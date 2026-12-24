@@ -59,7 +59,7 @@ Open a race in **Tracks** and press **Drive**. The first time, a card shows the 
 | **F** | View (Select) | Next camera |
 
 The keys are on the buttons under the picture, too, and you can change every one of them under **Keys**. Gamepads don't work in the desktop program on Linux yet. On a
-phone you drive with your thumbs: the left one steers, and slides from side to side; the right one has gas and brake. A keyboard or gamepad that is connected to it works, too.
+phone you drive with your thumbs: the left one steers, and slides from side to side; the right one has gas and brake. That is new, and has been tried on few phones so far: [tell us](https://github.com/hmatt1/tmds-toolkit/issues) how it goes on yours. A keyboard or gamepad that is connected to it works, too.
 
 **At the finish** a card tells your time and which medal it is worth. **Keep it** turns the drive into a ghost: watch it from any side, drive against it, or take the wheel in the
 middle of it with **Drive from here** and do the rest better. If you go on without keeping it, your last and your fastest finish can still be kept for a while.

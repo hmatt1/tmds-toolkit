@@ -109,7 +109,7 @@ impl Phone {
 fn a_whole_race_with_two_thumbs() {
     for size in [UPRIGHT, LYING] {
         let mut p = Phone::new(size);
-        assert!(!is_used(&p.w.ctx) && !has_the_window(&p.w.ctx));
+        assert!(!is_used(&p.w.ctx) && has_the_window(&p.w.ctx).is_none());
         p.drive();
         // No list of keys, which a phone doesn't have, and no bar.
         assert!(!p.w.text.contains("How to drive"), "{}", p.w.text);
@@ -124,7 +124,8 @@ fn a_whole_race_with_two_thumbs() {
         ] {
             assert!(p.w.find(said).is_some(), "{size:?}: {said}: {}", p.w.text);
         }
-        assert!(p.w.find("Stop").is_none() && has_the_window(&p.w.ctx));
+        assert!(p.w.find("Stop").is_none() && has_the_window(&p.w.ctx) == Some(false));
+        let restart = p.w.find("Restart");
         let [gas, brake, steer] = [Part::Gas, Part::Brake, Part::Steer].map(|x| p.at(x));
         let (left, right) = (steer - vec2(40.0, 0.0), steer + vec2(40.0, 0.0));
 
@@ -150,8 +151,14 @@ fn a_whole_race_with_two_thumbs() {
         p.wait("the finish", |p| p.wheel(Wheel::status) == Status::Over);
         p.frame(vec![touch(1, TouchPhase::End, gas)]);
         p.frames(2);
-        // The bar is back with the card.
-        assert!(p.w.find("Stop").is_some(), "{}", p.w.text);
+        // A bar comes with the card, and the buttons stay where they were.
+        for said in ["Stop", "Restart", "Back 2 s", "Gas"] {
+            assert!(p.w.find(said).is_some(), "{size:?}: {said}: {}", p.w.text);
+        }
+        for said in ["Keys", "Physics"] {
+            assert!(p.w.find(said).is_none(), "{size:?}: {said}");
+        }
+        assert_eq!(p.w.find("Restart"), restart);
         p.tap("Keep it");
         p.wait("the check", |p| {
             p.v.playback.state().checks.contains_key(&1)
@@ -164,63 +171,179 @@ fn a_whole_race_with_two_thumbs() {
         });
         let check = p.v.playback.state().checks.get(&1).cloned();
         assert_eq!(check, Some(Check::Same), "{size:?}");
-        assert!(!has_the_window(&p.w.ctx) || !p.v.is_driving());
+        // Watching again, and all of the driving is gone.
+        assert!(
+            p.w.find("Play").is_some() && p.w.find("Gas").is_none(),
+            "{}",
+            p.w.text
+        );
+        assert!(!p.v.is_driving() && has_the_window(&p.w.ctx).is_none());
     }
 }
 
-/// Pause, a call that comes in, going on, back and restart.
+impl Phone {
+    /// Some way into the race, with a thumb (1) on the gas.
+    fn on_the_way(size: [u32; 2]) -> Self {
+        let mut p = Self::new(size);
+        p.drive();
+        p.frame(vec![touch(1, TouchPhase::Start, p.at(Part::Gas))]);
+        p.wait("some way", |p| p.wheel(Wheel::step_now) > 200);
+        p
+    }
+
+    fn tap_a_button(&mut self, d: Does) {
+        let at = self.at(Part::Button(d));
+        self.frame(vec![
+            touch(5, TouchPhase::Start, at),
+            touch(5, TouchPhase::End, at),
+        ]);
+    }
+
+    fn status(&self) -> Status {
+        self.wheel(Wheel::status)
+    }
+}
+
+/// The system takes a finger away: it counts as lifted, and the race goes on.
 #[test]
-fn what_else_there_is_while_driving() {
-    let mut p = Phone::new(LYING);
-    p.drive();
-    let gas = p.at(Part::Gas);
-    p.frame(vec![touch(1, TouchPhase::Start, gas)]);
-    p.wait("some way", |p| p.wheel(Wheel::step_now) > 200);
-    // The system takes the finger away, and the page loses the focus: nobody drives, and the race waits.
-    p.w.unfocused = true;
-    p.frame(vec![touch(1, TouchPhase::Cancel, gas)]);
+fn a_cancelled_finger_is_lifted() {
+    let mut p = Phone::on_the_way(LYING);
+    p.frame(vec![touch(1, TouchPhase::Cancel, p.at(Part::Gas))]);
     p.frames(3);
-    assert_eq!(
-        (p.held(), p.wheel(Wheel::status)),
-        (Buttons::NONE, Status::Paused)
-    );
+    assert_eq!((p.held(), p.status()), (Buttons::NONE, Status::Driving));
+}
+
+/// Another app comes to the front, and nobody ever tells what has become of the finger: nobody drives, and the race waits.
+#[test]
+fn a_finger_that_never_ends_does_not_hold_the_gas() {
+    let mut p = Phone::on_the_way(LYING);
+    p.w.unfocused = true;
+    p.frames(3);
+    assert_eq!((p.held(), p.status()), (Buttons::NONE, Status::Paused));
     let step = p.wheel(Wheel::step_now);
     p.frames(10);
     assert_eq!(p.wheel(Wheel::step_now), step);
-    assert!(p.w.find("Stop").is_some(), "{}", p.w.text);
-    // Back in the page, which has no focus before a finger is lifted. A thumb on the gas is enough.
-    p.frame(vec![touch(2, TouchPhase::Start, gas)]);
+    assert!(p.w.find("Resume").is_some(), "{}", p.w.text);
+    // Back in the page, which has no focus before a finger is lifted. A thumb on the gas is enough, and it has another number now.
+    p.frame(vec![touch(2, TouchPhase::Start, p.at(Part::Gas))]);
     assert_eq!(
-        (p.held(), p.wheel(Wheel::status)),
+        (p.held(), p.status()),
         (Buttons::ACCELERATE, Status::Driving)
     );
     p.frames(5);
     assert!(p.wheel(Wheel::step_now) > step);
     p.w.unfocused = false;
+    p.frame(vec![touch(2, TouchPhase::End, p.at(Part::Gas))]);
+    assert_eq!(p.held(), Buttons::NONE, "the first one has not come back");
+}
 
-    let tap = |p: &mut Phone, d: Does| {
-        let at = p.at(Part::Button(d));
-        p.frame(vec![
-            touch(5, TouchPhase::Start, at),
-            touch(5, TouchPhase::End, at),
-        ]);
-    };
+/// Back, going on, restart, pause and resume, each by a tap, while a thumb stays on the gas.
+#[test]
+fn the_small_buttons() {
+    let mut p = Phone::on_the_way(LYING);
     let step = p.wheel(Wheel::step_now);
-    tap(&mut p, Does::Back);
+    p.tap_a_button(Does::Back);
     assert!(p.wheel(Wheel::step_now) < step - 100);
-    assert_eq!(p.wheel(Wheel::status), Status::Paused);
+    assert_eq!(p.status(), Status::Paused);
     // Another thumb on the steering lets it go on, and the gas has been held all the while.
     let left = p.at(Part::Steer) - vec2(40.0, 0.0);
     p.frame(vec![touch(3, TouchPhase::Start, left)]);
     p.frame(Vec::new());
     assert_eq!(p.held(), Buttons::ACCELERATE | Buttons::LEFT);
-    assert_eq!(p.wheel(Wheel::status), Status::Driving);
-    tap(&mut p, Does::Restart);
+    assert_eq!(p.status(), Status::Driving);
+    p.tap_a_button(Does::Restart);
     assert!(p.wheel(Wheel::step_now) < -170, "from the countdown");
     p.frame(vec![touch(3, TouchPhase::End, left)]);
     p.frames(3);
-    tap(&mut p, Does::Pause);
-    assert_eq!(p.wheel(Wheel::status), Status::Paused);
+    p.tap_a_button(Does::Pause);
+    p.frames(2);
+    assert_eq!(p.status(), Status::Paused);
+    // In the same place.
+    let resume = p.w.find("Resume").expect("it is there").center();
+    assert!((resume - p.at(Part::Button(Does::Pause))).length() < 2.0);
+    p.tap_a_button(Does::Pause);
+    assert_eq!(p.status(), Status::Driving);
+    // Also from a pause.
+    p.wait("some way", |p| p.wheel(Wheel::step_now) > 30);
+    p.tap_a_button(Does::Pause);
+    p.frames(2);
+    p.tap_a_button(Does::Restart);
+    assert!(p.wheel(Wheel::step_now) < -170);
+    assert_eq!(p.status(), Status::Driving);
+}
+
+/// *Stop* with a second finger, of which egui does not know: the first one is still on the gas. The card that comes then waits until both are lifted.
+#[test]
+fn stop_with_a_thumb_on_the_gas() {
+    let mut p = Phone::on_the_way(UPRIGHT);
+    p.tap_a_button(Does::Pause);
+    p.frames(2);
+    let stop = p.w.find("Stop").expect("the bar").center();
+    p.frame(vec![touch(6, TouchPhase::Start, stop)]);
+    p.frame(vec![touch(6, TouchPhase::End, stop)]);
+    p.frames(2);
+    assert!(
+        p.w.find("Stopped before the finish").is_some(),
+        "{}",
+        p.w.text
+    );
+    p.tap("Keep it");
+    assert!(
+        p.v.is_driving(),
+        "a finger was still down when the card came"
+    );
+    p.frame(vec![touch(1, TouchPhase::End, p.at(Part::Gas))]);
+    p.tap("Keep it");
+    assert!(!p.v.is_driving());
+}
+
+/// For a laptop whose screen can be touched. A finger that the system also calls a mouse does nothing twice.
+#[test]
+fn a_mouse_presses_the_small_buttons() {
+    let mut p = Phone::on_the_way(LYING);
+    let press = |p: &Phone, d| Event::PointerButton {
+        pos: p.at(Part::Button(d)),
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let at = p.at(Part::Button(Does::Pause));
+    p.frame(vec![
+        touch(4, TouchPhase::Start, at),
+        press(&p, Does::Pause),
+    ]);
+    assert_eq!(p.status(), Status::Paused);
+    // As browsers do it: once more, after the finger.
+    p.frame(vec![press(&p, Does::Pause)]);
+    p.frame(vec![touch(4, TouchPhase::End, at)]);
+    p.frame(vec![press(&p, Does::Pause)]);
+    assert_eq!(p.status(), Status::Paused);
+    p.frame(vec![touch(1, TouchPhase::End, p.at(Part::Gas))]);
+    p.frames(70);
+    p.frame(vec![press(&p, Does::Pause)]);
+    assert_eq!(p.status(), Status::Driving);
+}
+
+/// Nothing can be drawn any more: that is said in the picture, and the race waits.
+#[test]
+fn the_graphics_card_is_lost() {
+    let Some(gpu) = crate::test_gpu::gpu("the_graphics_card_is_lost") else {
+        return;
+    };
+    let w = Window::new(Some(&gpu), LYING);
+    let v = view(&w);
+    let mut p = Phone { w, v };
+    p.frames(20);
+    p.drive();
+    p.wait("some way", |p| p.wheel(Wheel::step_now) > 30);
+    let words = "The graphics card has stopped";
+    assert!(!p.w.text.contains(words));
+    let health = &p.v.screen.gpu.as_ref().expect("a GPU").shared.health;
+    health.simulate_loss();
+    p.frames(3);
+    assert!(p.w.text.contains(words), "{}", p.w.text);
+    assert_eq!(p.status(), Status::Paused);
+    assert!(p.w.find("Stop").is_some());
 }
 
 /// Whoever has never touched sees nothing of it, and a key takes it away again.
@@ -243,7 +366,7 @@ fn it_comes_with_a_finger_and_goes_with_a_key() {
         }
     });
     p.wait("the keys", |p| p.w.text.contains("How to drive"));
-    assert!(p.w.find("Gas").is_none() && !has_the_window(&p.w.ctx));
+    assert!(p.w.find("Gas").is_none() && has_the_window(&p.w.ctx).is_none());
     p.frame(vec![key(true)]);
     p.wait("the race", |p| p.wheel(Wheel::step_now) > -100);
     assert!(p.w.find("Pause").is_some() && p.w.find("Gas").is_none());
@@ -259,5 +382,5 @@ fn it_comes_with_a_finger_and_goes_with_a_key() {
     p.frame(vec![key(false)]);
     p.frame(vec![key(true)]);
     p.frames(2);
-    assert!(p.w.find("Gas").is_none() && !has_the_window(&p.w.ctx));
+    assert!(p.w.find("Gas").is_none() && has_the_window(&p.w.ctx).is_none());
 }

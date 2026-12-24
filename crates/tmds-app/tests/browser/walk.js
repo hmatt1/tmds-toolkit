@@ -419,13 +419,14 @@ const walks = {
     step('the view that was open');
     await wait(1500);
     if (devices) throw new Error('a device for sound before the first click');
+    // Before anything is chosen: soon after *Tracks* that is stored instead.
+    await chosen('in the morning');
     await click('Tracks');
     await until('Drive 1, edited');
     never('Names in');
     await until('Speed, km/h');
     step('drives and lines are there');
     never('holds the sound back');
-    await chosen('in the morning');
     // The button, not the name in the picture.
     await click('Drive 1, edited', 0);
     await until('Checked: its buttons give exactly this drive.');

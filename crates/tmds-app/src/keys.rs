@@ -187,8 +187,24 @@ const PEDALS_AND_WHEEL: Buttons =
 /// Which finger it is, for as long as it is down.
 pub type Finger = (egui::TouchDeviceId, egui::TouchId);
 
+/// What a finger has done.
+#[derive(Clone, Copy, Debug)]
+pub struct Touch {
+    pub finger: Finger,
+    pub phase: egui::TouchPhase,
+    pub pos: egui::Pos2,
+    /// It has come down, and no other is there.
+    pub is_only_one: bool,
+}
+
 /// What fingers have done since the last turn, in order.
-pub fn touches(ctx: &egui::Context) -> Vec<(Finger, egui::TouchPhase, egui::Pos2)> {
+#[cfg(target_arch = "wasm32")]
+fn touches(_ctx: &egui::Context) -> Vec<Touch> {
+    crate::touch_web::take()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn touches(ctx: &egui::Context) -> Vec<Touch> {
     ctx.input(|i| {
         let all = i.raw.events.iter().filter_map(|e| match e {
             egui::Event::Touch {
@@ -197,11 +213,37 @@ pub fn touches(ctx: &egui::Context) -> Vec<(Finger, egui::TouchPhase, egui::Pos2
                 phase,
                 pos,
                 ..
-            } => Some(((*device_id, *id), *phase, *pos)),
+            } => Some(Touch {
+                finger: (*device_id, *id),
+                phase: *phase,
+                pos: *pos,
+                is_only_one: false,
+            }),
             _ => None,
         });
         all.collect()
     })
+}
+
+/// Where the mouse was pressed in this turn, and when it is.
+pub fn mouse_down(ctx: &egui::Context) -> (Option<egui::Pos2>, f64) {
+    ctx.input(|i| {
+        let at = i.raw.events.iter().find_map(|e| match e {
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                ..
+            } => Some(*pos),
+            _ => None,
+        });
+        (at, i.time)
+    })
+}
+
+/// Whether the window has the keyboard, and whether it can be seen, as far as the system tells.
+fn is_in_front(ctx: &egui::Context) -> [bool; 2] {
+    ctx.input(|i| [i.focused, i.viewport().visible() != Some(false)])
 }
 
 /// The hands of the person who drives: what of the keyboard, of the gamepad and of the fields for the thumbs is held. It is read at the
@@ -238,12 +280,13 @@ impl Hands {
         pads: &mut Pads,
         seen: Report,
     ) -> bool {
-        touch::notice(ctx);
+        let touches = touches(ctx);
+        touch::notice(ctx, &touches);
         if s.state().drive.who() != Some(Caller::Person) {
             *self = Self::default();
             return false;
         }
-        let touched = self.fingers.turn(ctx);
+        let touched = self.fingers.turn(ctx, &touches, is_in_front(ctx));
         let pad = pads.read();
         let before = std::mem::replace(&mut self.pad, pad);
         if pad.is_none() && is_with_pad(ctx) {

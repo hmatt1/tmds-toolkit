@@ -7,15 +7,17 @@ use std::sync::Arc;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, TouchPhase, vec2};
 use tmds_session::{Buttons, Does};
 
-use crate::keys::Finger;
+use crate::keys::{Finger, Touch};
 
 /// How far back a thumb slides for the other side, in points: about 4 mm.
 const REACH: f32 = 26.0;
 /// How far over the border between gas and brake it has to be: a thumb is never quite still.
 const OVER: f32 = 6.0;
 /// The height of a small button. Less is hard to hit.
-const SMALL: f32 = 44.0;
+pub const SMALL: f32 = 44.0;
 const GAP: f32 = 6.0;
+/// So far beside a field a thumb still means it: nobody looks where it lands.
+const BESIDE: f32 = 48.0;
 /// The iPhone's swipe back begins at the edge, and no page can switch it off.
 const EDGE: f32 = 20.0;
 /// Above the lower edge, where phones have a bar of their own.
@@ -28,6 +30,10 @@ pub enum Part {
     Gas,
     Brake,
     Button(Does),
+    /// The bar's *Stop*. egui presses its buttons with one finger only.
+    Stop,
+    /// It does nothing now, and nothing beside it is meant.
+    Off,
 }
 
 /// Where the picture and all parts are. None lies over another, nor over the picture: the game's clock and speed are in its corners.
@@ -63,10 +69,13 @@ impl Layout {
             } else {
                 picture.right() + GAP
             };
+            // A tablet is higher than a thumb is long: the fields end below, and the buttons are above them.
+            let rows = 2.0 * (SMALL + GAP);
+            let top = (all.top() + rows).max(all.bottom() - BELOW - 300.0);
             let at = |column: f32, row: f32| {
                 egui::pos2(
                     left + column * (half + GAP),
-                    all.top() + row * (SMALL + GAP),
+                    top - rows + row * (SMALL + GAP),
                 )
             };
             let [a, b, wide] = does;
@@ -80,8 +89,6 @@ impl Layout {
             ));
             let size = vec2(side - GAP, SMALL);
             parts.push((Part::Button(wide), Rect::from_min_size(at(0.0, 1.0), size)));
-            // A tablet is higher than a thumb is long.
-            let top = at(0.0, 2.0).y.max(all.bottom() - BELOW - 300.0);
             field[i] = Rect::from_min_max(
                 egui::pos2(left, top),
                 egui::pos2(left + side - GAP, all.bottom() - BELOW),
@@ -158,6 +165,7 @@ impl Role {
                 brakes: true,
             },
             Part::Button(d) => Self::Holds(d.button()?),
+            Part::Stop | Part::Off => return None,
         };
         role.moves(at);
         Some(role)
@@ -202,32 +210,68 @@ pub struct Touched {
     pub does: Vec<Does>,
     /// A finger is on one of the parts: whoever drives is here, though a page has no focus before the first finger is lifted.
     pub is_here: bool,
+    stops: bool,
+}
+
+impl Touched {
+    fn presses(&mut self, part: Part) {
+        self.is_here = true;
+        match part {
+            Part::Button(d) if d.button().is_none() => self.does.push(d),
+            Part::Stop => self.stops = true,
+            _ => {}
+        }
+    }
 }
 
 #[derive(Default)]
 pub struct Fingers {
     down: Vec<(Finger, Role)>,
+    /// Also those that are on nothing.
+    all: Vec<Finger>,
+    had_focus: bool,
+    /// When the last one has done something.
+    last: Option<f64>,
 }
 
+/// So long after a finger a press of the mouse is no mouse's: browsers and systems tell of fingers as if they were one, too.
+const NO_MOUSE: f64 = 1.0;
+
 impl Fingers {
-    pub fn turn(&mut self, ctx: &egui::Context) -> Touched {
-        let parts = placed(ctx).unwrap_or_default();
+    pub fn turn(
+        &mut self,
+        ctx: &egui::Context,
+        touches: &[Touch],
+        [has_focus, is_seen]: [bool; 2],
+    ) -> Touched {
+        let placed = placed(ctx);
         let mut touched = Touched::default();
-        for (finger, phase, pos) in crate::keys::touches(ctx) {
+        // Whoever has gone to another app has no finger here any more, whether somebody has told of its end or not.
+        if self.had_focus && !has_focus || !is_seen {
+            self.forget();
+        }
+        self.had_focus = has_focus;
+        for t in touches {
+            let Touch {
+                finger, phase, pos, ..
+            } = *t;
+            if t.is_only_one {
+                self.forget();
+            }
+            self.all.retain(|f| *f != finger);
+            if matches!(phase, TouchPhase::Start | TouchPhase::Move) {
+                self.all.push(finger);
+            }
             let known = self.down.iter().position(|(f, _)| *f == finger);
             let before = self.holds();
             match (phase, known) {
                 (TouchPhase::Start, _) => {
                     // One whose end nobody has told.
                     self.down.retain(|(f, _)| *f != finger);
-                    let on = parts.iter().find(|(_, r)| r.contains(pos));
+                    let on = placed.as_ref().and_then(|p| p.meant(pos));
                     let Some((part, rect)) = on else { continue };
-                    touched.is_here = true;
-                    match part {
-                        Part::Button(d) if d.button().is_none() => touched.does.push(*d),
-                        _ => {}
-                    }
-                    let role = Role::new(*part, *rect, pos);
+                    touched.presses(part);
+                    let role = Role::new(part, rect, pos);
                     self.down.extend(role.map(|r| (finger, r)));
                 }
                 (TouchPhase::Move, Some(k)) => self.down[k].1.moves(pos),
@@ -239,9 +283,34 @@ impl Fingers {
             }
             touched.pressed = touched.pressed | self.holds().without(before);
         }
+        let (mouse, now) = crate::keys::mouse_down(ctx);
+        if !touches.is_empty() || !self.all.is_empty() {
+            self.last = Some(now);
+        }
+        let is_mouse = self.last.is_none_or(|last| now - last > NO_MOUSE);
+        // For a laptop whose screen can be touched, too. Driving with a mouse makes no sense, but the small buttons are there to be pressed.
+        if let Some(at) = mouse.filter(|_| is_mouse)
+            && let Some((part @ Part::Button(d), _)) = placed.as_ref().and_then(|p| p.on(at))
+        {
+            touched.presses(part);
+            touched.pressed = touched.pressed | d.button().unwrap_or_default();
+        }
+        if touched.stops {
+            let pass = ctx.cumulative_pass_nr();
+            ctx.data_mut(|d| d.insert_temp(stops_id(), pass));
+        }
+        let is_down = !self.all.is_empty();
+        if is_down != any_down(ctx) {
+            ctx.data_mut(|d| d.insert_temp(down_id(), is_down));
+        }
         touched.holds = self.holds();
         touched.is_here |= !self.down.is_empty();
         touched
+    }
+
+    fn forget(&mut self) {
+        self.down.clear();
+        self.all.clear();
     }
 
     fn holds(&self) -> Buttons {
@@ -268,15 +337,67 @@ pub fn set_used(ctx: &egui::Context, yes: bool) {
 }
 
 /// Once in every turn, whether somebody drives or not: the button **Drive** is touched before.
-pub fn notice(ctx: &egui::Context) {
-    let mut all = crate::keys::touches(ctx).into_iter();
-    let is_touched = all.any(|(_, phase, _)| phase == TouchPhase::Start);
-    if is_touched {
+pub fn notice(ctx: &egui::Context, touches: &[Touch]) {
+    if touches.iter().any(|t| t.phase == TouchPhase::Start) {
         set_used(ctx, true);
     }
 }
 
-type Placed = Arc<Vec<(Part, Rect)>>;
+fn down_id() -> egui::Id {
+    egui::Id::unique("a finger is down")
+}
+
+fn any_down(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(down_id())).unwrap_or(false)
+}
+
+fn stops_id() -> egui::Id {
+    egui::Id::unique("a finger has pressed Stop")
+}
+
+/// Whether a finger has just pressed *Stop*.
+pub fn stops(ctx: &egui::Context) -> bool {
+    let pass = ctx.data_mut(|d| d.remove_temp::<u64>(stops_id()));
+    pass.is_some_and(|p| ctx.cumulative_pass_nr() <= p + 1)
+}
+
+/// Whether a card that is shown now has come up under somebody's fingers, and they have not all been lifted since: whoever still drives does not mean its
+/// buttons. To be asked in every pass in which it is there.
+pub fn waits_for_fingers(ctx: &egui::Context, card: &str) -> bool {
+    let id = egui::Id::unique(("a card under fingers", card));
+    let pass = ctx.cumulative_pass_nr();
+    let before = ctx.data(|d| d.get_temp::<(u64, bool)>(id));
+    let has_waited = before.is_none_or(|(last, waits)| waits || last + 1 < pass);
+    let waits = has_waited && any_down(ctx);
+    ctx.data_mut(|d| d.insert_temp(id, (pass, waits)));
+    waits
+}
+
+struct There {
+    picture: Rect,
+    parts: Vec<(Part, Rect)>,
+    stands: bool,
+}
+
+impl There {
+    fn on(&self, at: Pos2) -> Option<(Part, Rect)> {
+        self.parts.iter().find(|(_, r)| r.contains(at)).copied()
+    }
+
+    /// What a finger that comes down here is meant for: what it is on, or the field it has just missed. A small button has to be hit.
+    fn meant(&self, at: Pos2) -> Option<(Part, Rect)> {
+        self.on(at).or_else(|| {
+            let all = self.parts.iter().filter(|(p, _)| *p != Part::Stop);
+            let far = |r: &Rect| r.distance_to_pos(at);
+            let (part, rect) = all.min_by(|a, b| far(&a.1).total_cmp(&far(&b.1)))?;
+            let is_field = matches!(part, Part::Steer | Part::Gas | Part::Brake);
+            let is_near = far(rect) <= BESIDE && !self.picture.contains(at);
+            (is_field && is_near).then_some((*part, *rect))
+        })
+    }
+}
+
+type Placed = Arc<There>;
 
 fn placed_id() -> egui::Id {
     egui::Id::unique("where the fields for the thumbs are")
@@ -288,35 +409,34 @@ fn placed(ctx: &egui::Context) -> Option<Placed> {
     (ctx.cumulative_pass_nr() <= pass + 1).then_some(parts)
 }
 
-/// Whether the race has all of the window: nothing else fits beside it on a phone.
-pub fn has_the_window(ctx: &egui::Context) -> bool {
-    placed(ctx).is_some()
+/// Whether the race has all of the window, since nothing else fits beside it on a phone; and whether it stands.
+pub fn has_the_window(ctx: &egui::Context) -> Option<bool> {
+    placed(ctx).map(|p| p.stands)
 }
 
 // --- what is seen -----------------------------------------------------------------------------------------------
 
-/// Paints the parts, and remembers where they are. `held`: what is pressed now. `word`: what a small button says; `None`: it is not there now.
+/// Paints the parts, and remembers where they are. `held`: what is pressed now. Whether the race `stands`, and where *Stop* is then. `word`: what a small
+/// button says, and whether it does something now.
 pub fn show(
     ui: &egui::Ui,
     layout: Layout,
     held: Buttons,
-    word: impl Fn(Does) -> Option<&'static str>,
+    (stands, stop): (bool, Option<Rect>),
+    word: impl Fn(Does) -> (&'static str, bool),
 ) {
     let p = ui.painter();
-    let mut there = Vec::with_capacity(layout.parts.len());
+    let mut there: Vec<_> = stop.map(|r| (Part::Stop, r)).into_iter().collect();
     for (part, rect) in layout.parts {
-        let word = match part {
-            Part::Button(d) => match word(d) {
-                Some(w) => w,
-                None => continue,
-            },
-            Part::Gas => "Gas",
-            Part::Brake => "Brake",
-            Part::Steer => "",
+        let (word, is_on) = match part {
+            Part::Button(d) => word(d),
+            Part::Gas => ("Gas", true),
+            Part::Brake => ("Brake", true),
+            Part::Steer | Part::Stop | Part::Off => ("", true),
         };
-        there.push((part, rect));
+        there.push((if is_on { part } else { Part::Off }, rect));
         let ground = |on: bool| Color32::from_gray(if on { 90 } else { 45 });
-        let text = Color32::from_gray(230);
+        let text = Color32::from_gray(if is_on { 230 } else { 100 });
         if part == Part::Steer {
             for (b, side) in [
                 (Buttons::LEFT, rect.with_max_x(rect.center().x - 1.0)),
@@ -343,7 +463,11 @@ pub fn show(
         p.text(seen.center(), Align2::CENTER_CENTER, word, font, text);
     }
     let pass = ui.ctx().cumulative_pass_nr();
-    let placed: Placed = Arc::new(there);
+    let placed: Placed = Arc::new(There {
+        picture: layout.picture,
+        parts: there,
+        stands,
+    });
     ui.ctx()
         .data_mut(|d| d.insert_temp(placed_id(), (pass, placed)));
 }
@@ -410,6 +534,14 @@ mod tests {
                 rects.push(*r);
             }
         }
+        // A thumb that is on the fields of a tablet reaches the small buttons, too.
+        for [w, h] in SIZES {
+            let l = Layout::of(Rect::from_min_size(Pos2::ZERO, vec2(w, h)));
+            let of = |part| l.parts.iter().find(|(p, _)| *p == part).expect("there").1;
+            let lowest = LEFT.map(|d| of(Part::Button(d)).bottom());
+            let lowest = lowest.into_iter().fold(0.0, f32::max);
+            assert!(of(Part::Steer).top() - lowest < 60.0, "{w} x {h}");
+        }
         // On its side the picture has the shape of the game's screen.
         let l = Layout::of(Rect::from_min_size(Pos2::ZERO, vec2(844.0, 390.0)));
         assert!((l.picture.width() / l.picture.height() - 4.0 / 3.0).abs() < 0.01);
@@ -420,6 +552,12 @@ mod tests {
         ctx: egui::Context,
         fingers: Fingers,
         layout: Layout,
+        /// Whether the window has the keyboard, and can be seen.
+        front: [bool; 2],
+        stands: bool,
+        next_is_only_one: bool,
+        mouse: Vec<egui::Event>,
+        time: f64,
     }
 
     use TouchPhase::{Cancel, End, Move, Start};
@@ -431,6 +569,11 @@ mod tests {
                 ctx: egui::Context::default(),
                 fingers: Fingers::default(),
                 layout: Layout::of(all),
+                front: [true; 2],
+                stands: false,
+                next_is_only_one: false,
+                mouse: Vec::new(),
+                time: 0.0,
             };
             // Before anything is there to be touched.
             let t = new.turn(&[(1, Start, egui::pos2(60.0, 300.0))]);
@@ -440,22 +583,31 @@ mod tests {
         }
 
         fn turn(&mut self, touches: &[(u64, TouchPhase, Pos2)]) -> Touched {
-            let events = touches.iter().map(|(id, phase, pos)| egui::Event::Touch {
-                device_id: TouchDeviceId(0),
-                id: TouchId(*id),
+            let touches = touches.iter().map(|(id, phase, pos)| Touch {
+                finger: (TouchDeviceId(0), TouchId(*id)),
                 phase: *phase,
                 pos: *pos,
-                force: None,
+                is_only_one: std::mem::take(&mut self.next_is_only_one),
             });
+            let touches: Vec<Touch> = touches.collect();
+            self.time += 1.0 / 60.0;
             let input = egui::RawInput {
-                events: events.collect(),
+                events: std::mem::take(&mut self.mouse),
+                time: Some(self.time),
                 ..Default::default()
             };
             let mut touched = Touched::default();
             let mut out = self.ctx.run_ui(input, |ui| {
-                notice(ui.ctx());
-                touched = self.fingers.turn(ui.ctx());
-                show(ui, self.layout.clone(), touched.holds, |_| Some("a word"));
+                notice(ui.ctx(), &touches);
+                touched = self.fingers.turn(ui.ctx(), &touches, self.front);
+                let word = |d| ("a word", d != Does::Respawn || !self.stands);
+                show(
+                    ui,
+                    self.layout.clone(),
+                    touched.holds,
+                    (self.stands, None),
+                    word,
+                );
             });
             out.textures_delta.clear();
             touched
@@ -540,6 +692,100 @@ mod tests {
         );
         // Once, however long it is held.
         assert!(p.turn(&[(1, Move, pause)]).does.is_empty());
-        assert!(is_used(&p.ctx) && has_the_window(&p.ctx));
+        assert!(is_used(&p.ctx) && has_the_window(&p.ctx) == Some(false));
+    }
+
+    /// Nobody looks where a thumb lands. What is just beside a field belongs to it.
+    #[test]
+    fn a_thumb_beside_a_field_means_it() {
+        for [w, h] in SIZES {
+            let all = Rect::from_min_size(egui::pos2(8.0, 8.0), vec2(w - 16.0, h - 16.0));
+            let mut p = Phone::new();
+            p.layout = Layout::of(all);
+            p.turn(&[]);
+            let mut lands = |at: Pos2| {
+                let t = p.turn(&[(1, Start, at)]);
+                p.turn(&[(1, End, at)]);
+                (t.holds, t.does)
+            };
+            let rect = |part| {
+                let mut parts = Layout::of(all).parts.into_iter();
+                parts.find(|(p, _)| *p == part).expect("there").1
+            };
+            let (steer, gas) = (rect(Part::Steer), rect(Part::Gas));
+            let none: Vec<Does> = Vec::new();
+            for (at, holds) in [
+                // Below, where phones have a bar of their own, down to the edge of the window.
+                (egui::pos2(steer.left() + 5.0, h - 2.0), Buttons::LEFT),
+                (egui::pos2(steer.right() - 5.0, h - 2.0), Buttons::RIGHT),
+                (egui::pos2(gas.center().x, h - 2.0), Buttons::ACCELERATE),
+                // At the left and the right edge.
+                (egui::pos2(1.0, steer.center().y), Buttons::LEFT),
+                (egui::pos2(w - 1.0, gas.center().y), Buttons::ACCELERATE),
+                // Between the fields, or between one and the picture.
+                (
+                    egui::pos2(steer.right() + 2.0, steer.bottom() - 9.0),
+                    Buttons::RIGHT,
+                ),
+                (
+                    egui::pos2(gas.left() - 2.0, gas.center().y),
+                    Buttons::ACCELERATE,
+                ),
+            ] {
+                assert_eq!(lands(at), (holds, none.clone()), "{w} x {h}: {at:?}");
+            }
+            // Not in the picture, and a small button has to be hit.
+            let picture = Layout::of(all).picture;
+            assert_eq!(lands(picture.center()).0, Buttons::NONE);
+            let restart = rect(Part::Button(Does::Restart));
+            let above = restart.center_top() - vec2(0.0, 2.0);
+            assert_eq!(lands(above), (Buttons::NONE, none), "{w} x {h}");
+        }
+    }
+
+    /// Where a button does nothing now, a thumb does not mean the field beside it.
+    #[test]
+    fn a_pale_button_does_nothing() {
+        let mut p = Phone::new();
+        p.stands = true;
+        p.turn(&[]);
+        let t = p.turn(&[(1, Start, p.at(Part::Button(Does::Respawn)))]);
+        assert_eq!((t.holds, t.pressed), (Buttons::NONE, Buttons::NONE));
+        assert_eq!(has_the_window(&p.ctx), Some(true));
+    }
+
+    /// Browsers and systems don't always tell of the end of a finger.
+    #[test]
+    fn a_finger_that_never_ends_is_forgotten() {
+        let gas = Phone::new().at(Part::Gas);
+        let holds = |then: &dyn Fn(&mut Phone)| {
+            let mut p = Phone::new();
+            assert_eq!(p.turn(&[(1, Start, gas)]).holds, Buttons::ACCELERATE);
+            then(&mut p);
+            let t = p.turn(&[]);
+            (t.holds, t.is_here, any_down(&p.ctx))
+        };
+        let forgotten = (Buttons::NONE, false, false);
+        assert_eq!(holds(&|_| {}), (Buttons::ACCELERATE, true, true));
+        assert_eq!(
+            holds(&|p| p.front = [false, true]),
+            forgotten,
+            "another app"
+        );
+        assert_eq!(holds(&|p| p.front = [true, false]), forgotten, "hidden");
+        // The browser says of another one that it is the only one.
+        let another = |p: &mut Phone| {
+            p.next_is_only_one = true;
+            let brake = p.at(Part::Brake);
+            assert_eq!(p.turn(&[(2, Start, brake)]).holds, Buttons::BRAKE);
+            p.turn(&[(2, End, brake)]);
+        };
+        assert_eq!(holds(&another), forgotten);
+        // A page that never had the focus keeps its fingers.
+        let mut p = Phone::new();
+        p.fingers = Fingers::default();
+        p.front = [false, true];
+        p.turn(&[(1, Start, gas)]);
+        assert_eq!(p.turn(&[]).holds, Buttons::ACCELERATE);
     }
 }

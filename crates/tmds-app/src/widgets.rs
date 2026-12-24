@@ -228,6 +228,12 @@ impl<'a> Widgets<'a> {
         self.add(button, hover).clicked()
     }
 
+    /// The same, and where it is.
+    pub fn button_at(&mut self, button: egui::Button<'_>, hover: &str) -> (egui::Rect, bool) {
+        let r = self.add(button, hover);
+        (r.rect, r.clicked())
+    }
+
     /// A small button with an arrow down, which opens a card. `name`: for whoever does not see where it is. Whether it was pressed.
     pub fn arrow_here(&mut self, size: egui::Vec2, is_open: bool, name: &str, hover: &str) -> bool {
         let button = egui::Button::new("").selected(is_open).min_size(size);
@@ -776,6 +782,12 @@ pub fn before_the_picture(ui: &egui::Ui, studio: &Studio) {
     if studio.apply_before_the_picture() {
         ui.ctx().request_repaint();
     }
+}
+
+/// Lies over everything that is in `ui`, so that nothing there can be pressed. It is not seen.
+pub fn cover(ui: &egui::Ui) {
+    let id = ui.scope_id().with("covered");
+    ui.interact(ui.min_rect(), id, egui::Sense::click_and_drag());
 }
 
 /// Whether nobody can see the window: it is minimised, or something covers all of it. Not every system tells.

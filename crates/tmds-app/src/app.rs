@@ -312,6 +312,8 @@ pub struct TmdsApp {
     /// The latest uncaptured GPU errors (at most a few) and how many more there were.
     gpu_errors: Vec<String>,
     gpu_errors_dropped: usize,
+    #[cfg(target_arch = "wasm32")]
+    has_told_of_loss: bool,
     /// Whole-ROM views ([`viewers::SOURCE_VIEWS`]), built when the supported ROM loads.
     source_views: Vec<Box<dyn SourceView>>,
     /// The mode shown: `None` = the file browser, `Some(i)` = `source_views[i]`.
@@ -398,6 +400,8 @@ impl TmdsApp {
             gpu_health,
             gpu_errors: Vec::new(),
             gpu_errors_dropped: 0,
+            #[cfg(target_arch = "wasm32")]
+            has_told_of_loss: false,
             source_views: Vec::new(),
             mode: None,
             desk: Desk::new(library, &cc.egui_ctx),
@@ -501,6 +505,13 @@ impl TmdsApp {
     /// Moves newly recorded uncaptured GPU errors into the status bar's list (bounded).
     fn poll_gpu_health(&mut self) {
         let Some(h) = &self.gpu_health else { return };
+        // In a browser nothing that the app draws can be seen any more, so the page says it.
+        #[cfg(target_arch = "wasm32")]
+        if let Some(lost) = h.device_lost()
+            && !std::mem::replace(&mut self.has_told_of_loss, true)
+        {
+            crate::web::graphics_lost(&lost.to_string());
+        }
         let (errors, dropped) = h.take_errors();
         for e in errors {
             log::error!("GPU error: {e}");
@@ -512,6 +523,15 @@ impl TmdsApp {
             self.gpu_errors.drain(..excess);
             self.gpu_errors_dropped += excess;
         }
+    }
+
+    /// Whether the line at the bottom says more than how things are.
+    fn has_something_to_say(&self) -> bool {
+        let of_files = self.files.as_ref().and_then(|f| f.error.as_ref());
+        self.error.is_some()
+            || of_files.is_some()
+            || self.loader.progress().is_some()
+            || !self.gpu_errors.is_empty()
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
@@ -640,8 +660,12 @@ impl eframe::App for TmdsApp {
         self.handle_input(&ctx);
         self.poll_gpu_health();
 
-        // Whoever drives on a phone needs all of it.
-        let is_raced = crate::touch::has_the_window(&ctx);
+        // Whoever drives on a phone needs all of it, unless something has gone wrong: at once if nothing can be drawn, else when the race stands.
+        let lost = self.gpu_health.as_ref().and_then(|h| h.device_lost());
+        let is_raced = match crate::touch::has_the_window(&ctx) {
+            Some(stands) => lost.is_none() && !(stands && self.has_something_to_say()),
+            None => false,
+        };
         if !is_raced {
             self.bars(ui);
         }

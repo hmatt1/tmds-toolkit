@@ -27,8 +27,7 @@ sys.dont_write_bytecode = True
 import run as app  # noqa: E402
 
 # So that this can run beside the other tests.
-app.PORT = 8824
-DEBUG = 8825
+PORT = 8824
 # Pixels in a point. Said to the browser itself: one that is only emulated does not reach the size of the canvas.
 SHARP = 2
 SIZES = {"upright": (390, 844), "lying": (844, 390)}
@@ -45,23 +44,26 @@ ADD = """(async () => {
 class Page:
     """A page, by the browser's developer protocol: a WebSocket with JSON in it."""
 
-    def __init__(self):
+    def __init__(self, profile):
         end = time.time() + 30
         while True:
             try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{DEBUG}/json/list", timeout=2) as r:
+                # The browser takes a free port, and writes down which.
+                with open(os.path.join(profile, "DevToolsActivePort"), encoding="utf-8") as f:
+                    port = int(f.readline())
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=2) as r:
                     pages = [p for p in json.load(r) if p["type"] == "page"]
                 if pages:
                     break
-            except OSError:
+            except (OSError, ValueError):
                 pass
             if time.time() > end:
                 raise RuntimeError("the browser does not answer")
             time.sleep(0.2)
-        path = pages[0]["webSocketDebuggerUrl"].split(str(DEBUG), 1)[1]
-        self.s = socket.create_connection(("127.0.0.1", DEBUG), timeout=60)
+        path = pages[0]["webSocketDebuggerUrl"].split(str(port), 1)[1]
+        self.s = socket.create_connection(("127.0.0.1", port), timeout=60)
         key = base64.b64encode(os.urandom(16)).decode()
-        self.s.sendall(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{DEBUG}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n".encode())
+        self.s.sendall(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n".encode())
         self.f = self.s.makefile("rb")
         while self.f.readline().strip():
             pass
@@ -191,7 +193,8 @@ def drive(p, size, keep, name):
     # The arrows have no text. The field is on the other side of the window, as high as the pedals.
     middle = (w * 0.25 + 6, brake[1] + 30) if h > w else (w - gas[0], brake[1] + 30)
     left, right = (middle[0] - 40, middle[1]), (middle[0] + 40, middle[1])
-    p.down(1, gas)
+    # Below the field: a thumb that has just missed it.
+    p.down(1, (gas[0], h - 3))
     p.shot(keep, f"{name}_countdown")
     time.sleep(3.2)
     def steers(want):
@@ -234,13 +237,16 @@ def drive(p, size, keep, name):
         p.move(3, (w / 2, h * (0.15 + 0.05 * y)))
     p.up(3)
     p.tap("Pause")
-    p.up(1)
     p.until("Paused")
     p.shot(keep, f"{name}_paused")
     if p.run("[visualViewport.scale, scrollX, scrollY]") != [1, 0, 0]:
         raise RuntimeError("the browser has zoomed or scrolled")
+    # The thumb is still on the gas. Until it is lifted, a card that has come up under it does nothing.
     p.tap("Stop")
     p.until("Stopped before the finish")
+    p.tap("Keep it")
+    p.until("Stopped before the finish")
+    p.up(1)
     p.shot(keep, f"{name}_stopped")
     p.tap("Keep it")
     p.until("Drive 1 is kept on this device.")
@@ -260,7 +266,27 @@ def drive(p, size, keep, name):
     all_lifted = kinds["touchstart"] == kinds["touchend"] and touches[-1][2] == 0
     if not all(trusted for _, trusted, _ in touches) or most != 2 or not all_lifted:
         raise RuntimeError(f"{kinds}, up to {most} fingers")
+    lose_the_card(p, keep, name)
     return f"{kinds}, up to {most} fingers"
+
+
+def lose_the_card(p, keep, name):
+    """As phones do to a page in the background. The canvas is empty then, so the page itself has to say it, with a way back."""
+    p.ask("Browser.crashGpuProcess")
+    end = time.time() + 20
+    while p.run("document.getElementById('home_reload').offsetParent === null"):
+        if time.time() > end:
+            raise RuntimeError("nobody says that the graphics card is gone")
+        time.sleep(0.2)
+    said = p.run("document.getElementById('home').innerText")
+    if "The graphics card has stopped" not in said or "Try one of these" in said:
+        raise RuntimeError(f"it says: {said}")
+    p.shot(keep, f"{name}_lost")
+    p.run("document.getElementById('home_reload').click()")
+    time.sleep(1)
+    # The game and the drive are still there.
+    p.until("Drive")
+    p.until("of 4 shown")
 
 
 def main():
@@ -269,9 +295,10 @@ def main():
     a.add_argument("--rom", required=True)
     a.add_argument("--only", help="one browser")
     a.add_argument("--keep", help="a folder for pictures, outside the repository")
+    a.add_argument("--port", type=int, default=PORT, help="where the pages come from; a free one if it is taken")
     a = a.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
-    app.server(a.store, None, a.rom)
+    app.server(a.store, None, a.rom, port=a.port)
     failed = 0
     for name, program in app.browsers():
         if name == "Firefox" or a.only and a.only != name:
@@ -279,11 +306,11 @@ def main():
         for which, size in SIZES.items():
             profile = tempfile.mkdtemp(prefix=f"tmds-{name}-")
             command = app.command(name, program, profile, "about:blank", False)
-            command[1:1] = [f"--remote-debugging-port={DEBUG}", f"--force-device-scale-factor={SHARP}", "--remote-allow-origins=*"]
+            command[1:1] = ["--remote-debugging-port=0", f"--force-device-scale-factor={SHARP}", "--remote-allow-origins=*"]
             process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             page = None
             try:
-                page = Page()
+                page = Page(profile)
                 print(f"{name}, {which}: ok.", drive(page, size, a.keep, f"{name}_{which}"), flush=True)
             except Exception as e:  # noqa: BLE001
                 failed += 1

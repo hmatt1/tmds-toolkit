@@ -24,7 +24,6 @@ use super::ghost_ui::{gap_color, raw_time};
 use super::{Opened, TracksView};
 use crate::keys::{Chosen, GOES_ON, again, back};
 use crate::save::{Kind, Saver};
-use crate::touch::Layout;
 use crate::viewers::on_a_phone;
 use crate::widgets::Widgets;
 
@@ -47,7 +46,7 @@ pub struct DriveView {
     /// Waits for a key to be pressed for this.
     changing: Option<Does>,
     /// Stop was pressed: what is to become of the drive?
-    stopping: bool,
+    pub(super) stopping: bool,
     /// The camera from before.
     before: Option<Mode>,
     was_on: bool,
@@ -75,7 +74,7 @@ pub struct DriveView {
 const NAME: usize = crate::library::rules::MAX_NAME;
 
 /// The word on the button for the last checkpoint, before there is one and after.
-const TO_THE: [&str; 2] = ["To the start", "Checkpoint"];
+pub(super) const TO_THE: [&str; 2] = ["To the start", "Checkpoint"];
 
 /// How the buttons under the picture are drawn: as roomy as they fit into as few rows as there have to be.
 #[derive(Clone, Copy)]
@@ -344,6 +343,9 @@ pub(super) fn card(ui: &egui::Ui, rect: egui::Rect, name: &str, add: impl FnOnce
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_width(width);
                 add(ui);
+                if crate::touch::waits_for_fingers(ui.ctx(), name) {
+                    crate::widgets::cover(ui);
+                }
             });
         });
 }
@@ -475,43 +477,10 @@ impl TracksView {
         true
     }
 
-    fn drive_picture(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn drive_picture(&mut self, ui: &mut egui::Ui) {
         let rect = ui.available_rect_before_wrap();
         self.viewport(ui);
         self.drive_over(ui, rect);
-    }
-
-    /// With fields for the thumbs. The bar is there while the race stands: it has what they don't.
-    fn drive_by_touch(&mut self, ui: &mut egui::Ui) {
-        let layout = Layout::of(ui.available_rect_before_wrap());
-        let (stands, held, to_start) = {
-            let s = self.playback.state();
-            let w = s.drive.wheel();
-            (
-                w.is_some_and(|w| w.has_begun() && !w.is_running()),
-                w.map(Wheel::held).unwrap_or_default(),
-                w.is_none_or(drive_hint::goes_to_start),
-            )
-        };
-        let place = egui::UiBuilder::new().max_rect(layout.picture);
-        ui.scope_builder(place, |ui| {
-            if stands || self.driving.stopping {
-                egui::Panel::bottom("tracks_drive").show(ui, |ui| self.drive_bar(ui));
-            }
-            self.drive_picture(ui);
-        });
-        crate::touch::show(ui, layout, held, |d| {
-            let runs = !stands;
-            Some(match d {
-                Does::Pause if runs => "Pause",
-                Does::Restart if runs => "Restart",
-                Does::Back if runs => "Back 2 s",
-                Does::Respawn if runs => TO_THE[usize::from(!to_start)],
-                Does::Camera => "Camera",
-                Does::Horn => "Horn",
-                _ => return None,
-            })
-        });
     }
 
     /// A card that somebody has opened lies over the picture. That of the finish is none of those.
@@ -1047,7 +1016,7 @@ impl TracksView {
             ui.label(egui::RichText::new("How to drive").size(20.0).strong());
             if on_a_phone(ui) {
                 ui.label(
-                    "Touch the screen to drive with your thumbs. These are the keys of a keyboard.",
+                    "Touch the screen to drive with your thumbs. That is new, and has been tried on few phones so far. These are the keys of a keyboard.",
                 );
             }
             egui::ScrollArea::vertical()

@@ -12,7 +12,8 @@
 //! frame is rendered only when something changed. The view model (no GPU) is in [`scene`], the cameras in [`camera`], what is drawn and
 //! how in [`picture`], and its place in the window in [`screen`].
 
-pub mod camera;
+pub mod by_touch;
+mod camera;
 mod camera_menu;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod camera_tests;

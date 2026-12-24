@@ -49,6 +49,8 @@ mod test_ui;
 #[allow(clippy::disallowed_methods)]
 mod texts;
 mod touch;
+#[cfg(target_arch = "wasm32")]
+mod touch_web;
 #[allow(clippy::disallowed_methods)]
 mod tracks;
 #[allow(clippy::disallowed_methods)]
@@ -130,6 +132,9 @@ mod web {
         /// error in a details element.
         #[wasm_bindgen(js_name = tmdsShowFailure)]
         fn show_failure(message: &str);
+        /// The same for a graphics card that is gone, with a way back.
+        #[wasm_bindgen(js_name = tmdsGraphicsLost)]
+        pub fn graphics_lost(message: &str);
     }
 
     /// Start the app on `<canvas id=canvas_id>`. Rejects if eframe/wgpu cannot start; the page
@@ -158,6 +163,7 @@ mod web {
                 canvas,
                 web_options,
                 Box::new(|cc| {
+                    crate::touch_web::listen(&cc.egui_ctx);
                     #[cfg(feature = "browser-tests")]
                     crate::browser_eyes::open(&cc.egui_ctx);
                     let library = crate::library::Library::of_this_user();
