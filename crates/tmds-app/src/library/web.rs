@@ -7,13 +7,22 @@
 //! closed in the middle, and lets the changes of several tabs wait for each other. The database is opened for each job and closed
 //! again, so that a tab with an older version of the site is never in the way of a newer one that wants to change its form.
 //!
+//! **A browser may never answer.** Chrome and Edge do that now and then where a page was closed in the middle of writing, and the database was deleted and
+//! made again later (`docs/studio/library.md` 7.2). Each request of a transaction that stores a file is answered then, its end is never told, and it cannot be
+//! taken back. Nothing at this address gets any answer from then on, no other database and no other tab, also after a reload; closing the whole browser
+//! helps. So nothing here waits for ever ([`in_time`]). What has got no answer is taken back, counts as not done, and is [`Trouble::Busy`]; the next job
+//! opens the database anew. If it was done all the same, whoever asks again finds it there: a thing with the same bytes is never stored twice.
+//!
 //! What is in the recycle bin has its bytes under another name (`index::bin_name`). Moving something there writes them under that, takes them away
 //! under the old one, and writes the list, all in one transaction.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::future::{Future, poll_fn};
+use std::pin::pin;
 use std::rc::Rc;
 use std::sync::mpsc::Receiver;
+use std::task::Poll;
 
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
@@ -137,10 +146,12 @@ pub fn wake() {
 
 /// Works on jobs as long as the page is there.
 pub(super) fn work_on(todo: Receiver<Job>, reply: impl Fn(Reply) + 'static) {
+    PATIENCE.set(AT_FIRST);
     spawn_local(async move {
         loop {
             while let Ok(job) = todo.try_recv() {
                 reply(work(job).await);
+                PATIENCE.set(USUAL);
             }
             let next = Promise::new(&mut |resolve, _| {
                 WAKE.with(|w| *w.borrow_mut() = Some(resolve));
@@ -169,7 +180,12 @@ async fn work(job: Job) -> Reply {
         Job::Export(index) => {
             let mut files = Vec::new();
             for i in &index.items {
-                files.push(read(&i.file, i.len).await);
+                let is_silent = matches!(files.last(), Some(Err(Trouble::Busy)));
+                // One that does not answer is not asked for each of a thousand files.
+                files.push(match is_silent {
+                    true => Err(Trouble::Busy),
+                    false => read(&i.file, i.len).await,
+                });
             }
             exported(index, files)
         }
@@ -200,9 +216,75 @@ fn refused(e: JsValue) -> Trouble {
     trouble(&e)
 }
 
+/// So many seconds a single answer may take. Another tab that changes something is a reason to wait, and a slow phone is.
+const USUAL: u64 = 8;
+/// For the first job, which reads the list: a browser that has just begun may be slow, nothing is lost by waiting, and what comes late is shown without a click.
+const AT_FIRST: u64 = 30;
+/// And one more for each so many bytes that are on their way to the disk or from it: a phone may need long for a game.
+const A_SECOND_HAS: u64 = 2 << 20;
+
+fn patience(bytes: f64) -> u64 {
+    PATIENCE.get() + bytes as u64 / A_SECOND_HAS
+}
+
+thread_local! {
+    /// How many it is for the job that is worked on.
+    static PATIENCE: Cell<u64> = const { Cell::new(USUAL) };
+    /// How long a second is, in milliseconds. Tests have shorter ones.
+    static SECOND: Cell<i32> = const { Cell::new(1000) };
+}
+
+#[cfg(feature = "browser-tests")]
+pub fn a_second_is(ms: i32) {
+    SECOND.set(ms);
+}
+
+/// A second of the page's time. Its timer goes with it.
+struct Second(Option<i32>, JsFuture);
+
+impl Second {
+    fn new() -> Self {
+        let mut id = None;
+        let over = Promise::new(&mut |resolve, _| {
+            let set = web_sys::window().map(|w| {
+                w.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, SECOND.get())
+            });
+            id = set.and_then(Result::ok);
+        });
+        Self(id, JsFuture::from(over))
+    }
+}
+
+impl Drop for Second {
+    fn drop(&mut self) {
+        if let (Some(id), Some(w)) = (self.0, web_sys::window()) {
+            w.clear_timeout_with_handle(id);
+        }
+    }
+}
+
+/// What this brings, if it comes in time. **Seconds are counted one by one:** a phone stops a page in the background, and when it goes on, both the answer and
+/// the end of one long timer would be there, in any order.
+async fn in_time<T>(seconds: u64, answer: impl Future<Output = T>) -> Answer<T> {
+    let mut answer = pin!(answer);
+    for _ in 0..seconds {
+        let mut second = Second::new();
+        let mut is_over = pin!(&mut second.1);
+        let got = poll_fn(|cx| match answer.as_mut().poll(cx) {
+            Poll::Ready(got) => Poll::Ready(Some(got)),
+            Poll::Pending => is_over.as_mut().poll(cx).map(|_| None),
+        });
+        if let Some(got) = got.await {
+            return Ok(got);
+        }
+    }
+    log::warn!("the browser's storage has not answered in {seconds} s");
+    Err(Trouble::Busy)
+}
+
 type Hook = Closure<dyn FnMut()>;
 
-/// The result of a request. What is done with it in the same turn is still part of its transaction.
+/// The result of a request, or [`Trouble::Busy`] if there is none in time. What is done with it in the same turn is still part of its transaction.
 async fn answer(request: &IdbRequest) -> Answer<JsValue> {
     // Both are freed at the end. One of them is never called, and would hold the request for ever, with the bytes it has brought.
     let mut hooks: Option<[Hook; 2]> = None;
@@ -224,7 +306,8 @@ async fn answer(request: &IdbRequest) -> Answer<JsValue> {
         request.set_onerror(Some(no.as_ref().unchecked_ref()));
         hooks = Some([ok, no]);
     });
-    let answer = JsFuture::from(promise).await.map_err(refused);
+    let answer = in_time(patience(0.0), JsFuture::from(promise)).await;
+    let answer = answer.and_then(|a| a.map_err(refused));
     request.set_onsuccess(None);
     request.set_onerror(None);
     drop(hooks);
@@ -237,6 +320,8 @@ struct Change {
     end: Promise,
     _no: Option<Hook>,
     is_done: Cell<bool>,
+    /// How many bytes are to be written.
+    bytes: Cell<f64>,
 }
 
 impl Drop for Change {
@@ -244,7 +329,7 @@ impl Drop for Change {
         self.transaction.set_oncomplete(None);
         self.transaction.set_onabort(None);
         if !self.is_done.get() {
-            // One that has only read may be over already.
+            // One that has only read may be over already. One whose end is not told in time may still come to it, if it cannot be taken back any more.
             let _ = self.transaction.abort();
         }
     }
@@ -277,6 +362,7 @@ impl Change {
             end,
             _no: hook,
             is_done: Cell::new(false),
+            bytes: Cell::new(0.0),
         })
     }
 
@@ -331,9 +417,16 @@ impl Change {
         Ok(keys.iter().filter_map(|k| k.as_string()).collect())
     }
 
+    fn put_file(&self, name: &str, bytes: &Blob) -> Answer<()> {
+        let put = self.store(FILES)?.put_with_key(bytes, &name.into());
+        self.bytes.set(self.bytes.get() + bytes.size());
+        put.map(drop).map_err(refused)
+    }
+
     /// Waits until all of it is on the disk.
     async fn done(self) -> Answer<()> {
-        let end = JsFuture::from(self.end.clone()).await;
+        let end = JsFuture::from(self.end.clone());
+        let end = in_time(patience(self.bytes.get()), end).await?;
         self.is_done.set(true);
         end.map(drop).map_err(refused)
     }
@@ -382,6 +475,19 @@ async fn open_or_make(make: bool, is_new: &Rc<Cell<bool>>) -> Answer<Open> {
     });
     request.set_onupgradeneeded(Some(upgrade.as_ref().unchecked_ref()));
     let db = answer(&request).await;
+    if let Err(Trouble::Busy) = db {
+        // It may still come. Then it gets its form as ever, or there would be a database without any; and it is closed, or it would be in everybody's way.
+        let r = request.clone();
+        let closes = Closure::once_into_js(move || {
+            let db = r.result().ok();
+            if let Some(db) = db.and_then(|db| db.dyn_into::<IdbDatabase>().ok()) {
+                db.close();
+            }
+        });
+        request.set_onsuccess(Some(closes.unchecked_ref()));
+        upgrade.forget();
+        return Err(Trouble::Busy);
+    }
     request.set_onupgradeneeded(None);
     drop(upgrade);
     db?.dyn_into().map(Open).map_err(refused)
@@ -541,7 +647,7 @@ async fn whole(db: &IdbDatabase, hash: &str, len: Option<u64>) -> Answer<(Vec<u8
     if size > crate::loader::MAX_FILE_LEN as f64 || len.is_some_and(|len| size != len as f64) {
         return Err(Trouble::Damaged);
     }
-    let buffer = JsFuture::from(blob.array_buffer()).await;
+    let buffer = in_time(patience(size), JsFuture::from(blob.array_buffer())).await?;
     let buffer = buffer.map_err(|e| {
         let name = Reflect::get(&e, &"name".into()).ok();
         // The browser has lost the file behind it. Anything else may be better the next time.
@@ -605,13 +711,11 @@ pub async fn change(edit: &Edit, bytes: Option<&Blob>) -> Answer<Index> {
     }
     let second = index.make_with(edit, now(), &damaged)?;
     if let Some((new, bytes)) = new {
-        let put = files.put_with_key(bytes, &new.file.as_str().into());
-        put.map_err(refused)?;
+        change.put_file(&new.file, bytes)?;
     }
     for (from, to) in second {
         let bytes = there.get(&from).ok_or(Trouble::Damaged)?;
-        let put = files.put_with_key(bytes, &to.as_str().into());
-        put.map_err(refused)?;
+        change.put_file(&to, bytes)?;
     }
     // Both at once: nothing is left to be removed later.
     for gone in index.gone.drain(..) {

@@ -343,6 +343,10 @@ impl TmdsApp {
             Because::IsFull { bin: false } => "your library is full",
             Because::IsFull { bin: true } => "your library is full with what is in its recycle bin",
             Because::Trouble(Trouble::Full) => "there is no room left on this device",
+            Because::Trouble(Trouble::Busy) if HERE == Place::Browser => {
+                "your browser's storage doesn't answer"
+            }
+            Because::Trouble(_) if n == 1 => "it can't be stored just now",
             Because::Trouble(_) => "they can't be stored just now",
             Because::NotWanted => "you have chosen to store no files",
         };
@@ -362,6 +366,9 @@ impl TmdsApp {
             ui.strong(format!("{drives} not stored: {why}."));
             if !whole {
                 return;
+            }
+            if HERE == Place::Browser && because == Because::Trouble(Trouble::Busy) {
+                ui.label(format!("If it stays so, save {them} as a file and close the whole browser. Loading the page again is not enough."));
             }
             // One dialog at a time: what comes of it is about those that were in its file.
             let button = egui::Button::new(format!("Save {them} as a file"));
@@ -408,7 +415,7 @@ impl TmdsApp {
             file: h.file.sha1.clone(),
             len: h.file.bytes.len() as u64,
             source: None,
-            ghost: Some(h.file.facts),
+            ghost: Some(h.file.facts.clone()),
             on: h.on.clone(),
             look: None,
             from: Some(DRIVE),

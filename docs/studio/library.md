@@ -91,7 +91,7 @@ A save without the game waits, with one button: **Add your game…**.
 |---|---|
 | Refused by the browser, or no folder to write to | Everything works. Things are marked *not stored*, with **Close** and without **Keep it** or **Move to the bin**. Library says why, and so does the start page, in place of the box, which could not keep its word. No message pops up |
 | Full | The file is open anyway. A message says that it could not be stored. A newer version of a save is then open beside the old one, which is still kept. Deleting works all the same: the bytes go first. Moving to the bin never does that: if the list can't be written, nothing has moved (§15.3) |
-| It never answers | After 10 s it counts as refused, and a message says so. If it does answer after all, what is still open is kept, and that is said; what was closed since is forgotten again |
+| It never answers | In a browser each single answer has 8 s, and one more for each 2 MB, or 30 s for the first look at the list: then the change counts as not done, and is tried again later ([7.2](#72-limits-and-clearing)). Whatever takes longer than 10 s in all counts as refused, and a message says so. If it does answer after all, what is still open is kept, and that is said; what was closed since is forgotten again |
 | Something has failed, and everything that was kept is gone | "What you had stored is not in this browser any more: another tab has forgotten everything, or the browser has cleared its storage." What is open stays open. It is said as well if the next thing works, because it finds a list as new as on a first visit |
 | Another window holds it (desktop) | "What you have kept can't be read just now", with **Try again**. Never "nothing is kept" |
 | Something can't be read this time | "Your game couldn't be opened just now", with **Try again**. Only bytes that were read whole and are not what they were are called damaged |
@@ -200,7 +200,7 @@ Single files   car.nsbmd                    Model · 38 KB · kept         [Open
   were tried, the line says what came of it: *its buttons give exactly this drive*. **Watch it** opens the race, puts the ghost there and plays it.
 - **Which race** is told by the fingerprint of the track, if our block is behind the ghost ([studio-ghost.md](../formats/studio-ghost.md) §2.5), and nothing else counts then. Without one it is told by laps, checkpoints and the place where the car stands at the start, compared with the game's own gold ghosts (27 ms for all 90, once).
   Medal ghosts of one track begin less than 0.01 u apart, and other tracks with as many laps and checkpoints at least 1 u away, except for Stadium E4 and E5, which begin alike: both are named
-  then, **Watch it** asks which, and the answer is remembered (`on`, 7.4). "Fits none of the game's races" means a platform or puzzle track, or one that somebody has built.
+  then, **Watch it** asks which, and the answer is remembered (`on`, 7.4). A platform track has no ghosts of the game to compare with, so a drive there is known by its fingerprint alone. "Fits none of the game's races and platform tracks" means a puzzle, a track that somebody has built, or a platform track without our block.
 - **A ghost has no mark at its beginning**, so everything has to fit: version 4; at most 255 laps and checkpoints; times that the game's clock can show; every record exactly as the game would
   have written it, up to the size the header names; and a drive in it, which means at least 60 records, 30 of them with a movement, and a first one with a place on the map. A shorter drive, given up right after the start, is only told by our own block behind it: its mark, its length and its SHA-1 of the whole file have to be right.
   Zeros alone are valid records in which
@@ -312,6 +312,17 @@ Sources: [MDN](https://developer.mozilla.org/en-US/docs/Web/API/Storage_API/Stor
 - Clearing by the browser is rare according to Chrome's team (web.dev, same page), and costs the user two actions. That is why export is a
   button and not a reminder.
 
+**Chrome's and Edge's storage can stop for good.** Seen in the tests (`store.html`) in up to one of ten visits, in Firefox never, and always at the same place. Measured in December 2026:
+
+- A page was closed in the middle of writing a file, some time later the database was deleted under the open page and made again, and then a file is stored. All requests of that transaction are answered, `complete` and `abort` never come, and `abort()` is refused (`InvalidStateError`): the browser is
+  writing already, and does not come to an end.
+- **From then on nothing at this address gets an answer:** no new connection, no other database, no other tab, and not after a reload either. It works again as soon as the whole browser was closed and opened (each time that was tried).
+- What takes part, in Edge: it hung in 12 of 106 visits as we store now; **in none of 100 without `durability: "strict"`**; in none of 40 without the pages that are closed in the middle. Whether our own code makes and takes back a database to find out if there is one makes no difference (2 of 35). The same steps without any of our code have not brought it about in some thousand rounds, so there is no small page for a report to the browser's makers yet.
+- **Open:** without `strict` a change is told as done once the system has it, and not once it is on the disk, which is what browsers do unless they are asked. Then a power cut can take the last seconds of what was said to be stored. A browser that crashes or is killed takes nothing.
+
+So nobody waits for ever (`in_time` in `web.rs`). What gets no answer is taken back if that is still possible, counts as not stored, and is tried again on the usual occasions, each time with a new connection; one that opens too late is closed. If the first try was done after all, the next one finds it: the same bytes
+are never on the list twice. The line says what helps, and that a reload does not. A finished drive that only waits for the storage is in `localStorage` when the browser is closed ([hunting.md](hunting.md) 3.1), and the next visit stores it.
+
 ### 7.3 Desktop: a copy in our folder
 
 | System | Folder |
@@ -360,7 +371,8 @@ The same JSON on both sides, as `library.json` or as one record in the database:
 - **`gone`** (only while it is not empty): files that are forgotten and still have to be removed (§7.3).
 - **`generation`** goes up with each change, and is never below the clock in milliseconds, so that an index made anew is not taken for an old one. Windows and tabs compare it when they get the focus, and read the index again. No messages between
   tabs are needed.
-- **`ghost`** (only for ghosts): finish time, laps, checkpoints, where the car starts, and the fingerprint of its track if it has one (`track`), so that the page need not read them all. It is read from the file again whenever that comes in.
+- **`ghost`** (only for ghosts): finish time, laps, checkpoints, where the car starts, the fingerprint of its track if it has one (`track`), and on a platform track its retries (`retries`), which decide there what the best one is: so the page need not read them all. It is read from the file again whenever that comes in. Fields in it that a version does not know stay, from 2026-12-24 on. Versions before that drop them, and with them `retries`: where a
+  drive on a platform track has none on the list, its file is read once, and the list gets them back (`Edit::Know`, which brings back how it was driven as well).
 - **`on`** (only for ghosts): the race it was driven on (`sta/extreme/4`), or that somebody has said it is of. It only decides between races that fit.
 - **`look`** (only for ghosts, and only if somebody has chosen anything): paint, colour, how solid, name tag, start, tags, lock, and whether its line is shown and its one colour ([ghost-list.md](ghost-list.md) 5). Each field is checked by itself when it is
   used, and what a newer version has written there stays. An exported library does not have it.
@@ -521,8 +533,9 @@ One sentence says what happened, a second what it means or what to do. "Game", n
 | Full | There is no room to keep this file on this device. You can use it until you close this tab. | Open the library · OK |
 | Damaged | This file was damaged while it was stored. Delete it, or add it again. *(The game: Forget it, …)* | Delete for good… |
 | Not readable now | Your game couldn't be opened just now. | Try again · OK |
-| In use | What you have kept can't be read just now. Another window or program may be using it. | Try again |
-| No answer | This browser's storage doesn't answer, so nothing can be stored now. Everything works until you close this tab. | OK |
+| In use | What you have stored can't be read just now. Another window or program may be using it. | Try again |
+| In use, in a browser | What you have stored can't be read just now: your browser's storage doesn't answer. If trying again doesn't help, close the whole browser and open it again. Loading the page again is not enough. | Try again |
+| No answer | This browser's storage doesn't answer, so nothing can be stored now. Everything works until you close this tab. If it stays so, save what you need as files, close the whole browser and open it again: loading the page again is not enough. | OK |
 | Not wholly deleted | It is deleted from your library, but the copy is still on this device, because another program is using it. The toolkit removes it as soon as it can. *(Or the other reasons: changed by another window, no room at all, library in use, not allowed.)* | Open the library · OK |
 | Forgotten, the game | Forgotten. Your own file is still where it was. | Undo · OK |
 | Closed, a ghost | Closed. It was not stored. *(Several: 2 ghosts are closed. They were not stored.)* | Undo · OK |
@@ -849,7 +862,7 @@ So it is at each moment in the library or in the bin. Several things together ar
 | Moved | "Drive 7" is in the recycle bin. *(30 ghosts are in the recycle bin.)* Always about the last action; many at once are one | Undo · Open the recycle bin *(if there is more in it)* · OK |
 | …some of them only open | 2 ghosts are in the recycle bin, and 1 ghost that was not stored is closed. | Undo · OK |
 | Removed on the track, only open | Closed. It was not stored. | Undo · OK |
-| …the fastest of several | "Drive 7" is in the recycle bin. It was your fastest on Desert C3. | Undo · OK |
+| …the fastest of several, or on a platform track the best | "Drive 7" is in the recycle bin. It was your fastest on Desert C3. *(It was your best on Platform A1.)* | Undo · OK |
 | …a save | "Summer" is in the recycle bin. **It still holds player names there.** | Undo · Delete for good… · OK |
 | On the track, off the library | **Drive 7 is in the recycle bin.** | Put it back |
 | Put back | "Drive 7" is back. | Watch it · OK |

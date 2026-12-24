@@ -1009,6 +1009,10 @@ fn nothing_personal_is_shown_or_logged_without_a_rom() {
     // The search does find a piece, here cut out of the middle.
     let found = |t: &str| !leaks.search.find(t).is_empty();
     assert!(found(&format!("by {}...", &HIDDEN[0].1[3..7])) && !found("by nobody"));
+    // A node's number can look like one. It is not looked at, and the text beside it is.
+    let spoken = |text| crate::test_ui::without_numbers(&format!("(#8947161662556698905, {text})"));
+    assert!(found("#8947161662556698905") && !found(&spoken("nobody")));
+    assert!(found(&spoken(HIDDEN[0].1)));
 }
 
 #[test]

@@ -230,6 +230,12 @@ held together too; and RallyD3's balloon, landed on.
 
 All agree with `tmds-sim` in every compared field of every step ([oracle.md](../oracle.md), M10): 162 traces, 367 834 steps.
 
+On 2026-12-24 **all 15 platform tracks to the finish**, 14 with retries, with the button files of `tmds-oracle/tests/drives`; one of them with Y after two retries; and StadiumC2 with X at the ring that is its first checkpoint; and **seven puzzles as they are given**, nothing placed. With these 186 traces, 635 516 steps, no difference. The new ones have the game's own `retries`, `laps_left`
+and `checkpoints` in every step, and the pictures of `PlatformA1-finish` have them beside them.
+
+**Buttons for one update.** Where much is to be drawn the game makes two updates in one picture, and reads the buttons once for each picture. So `-:1 x:1` can lose its empty update, and X is then not pressed anew, or `x:1` can count for two. In
+`pla-easy-0` that was so at update 7370; without the empty update before it the drive is the same in the simulation and in the game. X and Y belong right behind other buttons.
+
 The drives were found with `tmds-sim` itself, by trying many short continuations from a state and keeping the best, and then played in the
 real game. That finds places quickly, but says nothing about the simulation being right: the comparison does, and it takes only
 the buttons the game read.
@@ -240,5 +246,5 @@ buttons planned per step arrive at other steps than planned. The trace shows it 
 
 ## Not checked
 
-- Platform and puzzle tracks, quick races and hot seat: `state` only knows the menus of the 90 races.
+- Puzzles with blocks placed, own tracks, quick races and hot seat.
 - Whether a real DS computes the same as the emulator: no console was compared.

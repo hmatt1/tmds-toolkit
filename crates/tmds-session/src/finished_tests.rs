@@ -418,6 +418,13 @@ fn a_drive_of_a_window_that_went_is_found() {
     assert!(!new.found_finished(track, b"nothing"));
     assert!(!new.found_finished(track, &one.file()[..one.file().len() / 2]));
     assert!(new.found_finished(track, one.file()));
+    // On a platform track its retries come along: they decide there what is better.
+    let platform = tmds_core::tracks::TrackSource::parse("pla/practice/0").expect("a track");
+    let mut other = storing();
+    assert!(other.found_finished(platform, one.file()));
+    let found = other.finished_not_written().next().expect("found");
+    let retries = found.score().expect("a finish").retries;
+    assert_eq!(retries, crate::Retries::Known(0));
     let found = new.take_finished();
     assert_eq!((times(&found), found[0].track), (vec![time], track));
     assert!(found[0].file() == one.file());
@@ -474,8 +481,12 @@ fn a_ghost_goes_back_without_a_step() {
         ("the best", |s, n| {
             let ghost = Some(n);
             let track = s.state().race.as_ref().expect("a race").source;
-            let worth = crate::Worth { time_raw: 9 };
-            s.set_best(track, Some(Best { worth, ghost }));
+            let retries = crate::Retries::DontCount;
+            let score = crate::Score {
+                time_raw: 9,
+                retries,
+            };
+            s.set_best(track, Some(Best { score, ghost }));
         }),
         ("named and undone", |s, n| {
             let set = json!({ "ghosts": format!("g{n}"), "name": "Mine" });

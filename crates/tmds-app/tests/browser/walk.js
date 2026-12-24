@@ -192,7 +192,8 @@ const walks = {
     await until('Drive 2 is stored on this device.');
     step('another one');
     // Nothing would be lost: the page may be left without a question.
-    if (asks()) throw new Error('it asks although everything is kept');
+    // The page knows it with the picture after the one that says so.
+    await safe(true, 'everything is stored');
   },
   // Comes back: watches it, races against it, gives it another name, saves it as a file.
   async back() {
@@ -271,12 +272,24 @@ const walks = {
     await safe(false, 'it is only here');
     press_r();
     await until(() => !texts().includes('0:16.70'));
+    // Then a storage that takes everything and never says that it is done.
+    const { transaction } = IDBDatabase.prototype;
+    const goes_on = (store) => { try { store.get('').onsuccess = () => goes_on(store); } catch { /* It was taken back. */ } };
+    IDBDatabase.prototype.transaction = function (...a) {
+      const t = transaction.apply(this, a);
+      if (a[1] === 'readwrite') goes_on(t.objectStore('lists'));
+      return t;
+    };
+    IDBObjectStore.prototype.put = function (...a) { tried += 1; return put.apply(this, a); };
     tmdsFinish(5, true);
     const before = tried;
-    await until('2 finished drives are not stored');
     // It is tried again with that one.
+    await until("2 finished drives are not stored: your browser's storage doesn't answer.");
     await until(() => tried > before);
+    never('Stored as Drive 5');
+    await safe(false, 'both are only here');
     IDBObjectStore.prototype.put = put;
+    IDBDatabase.prototype.transaction = transaction;
     press_r();
     await until(() => !texts().includes('0:16.70'));
     tmdsFinish(6, true);
@@ -561,13 +574,14 @@ const walks = {
     step('the view that was open');
     await wait(1500);
     if (devices) throw new Error('a device for sound before the first click');
+    // Before anything is chosen: soon after *Tracks* that is stored instead.
+    await chosen('in the morning');
     await click('Tracks');
     await until('Drive 1, edited');
     never('Names in');
     await until('Speed, km/h');
     step('drives and lines are there');
     never('holds the sound back');
-    await chosen('in the morning');
     // The button, not the name in the picture.
     await click('Drive 1, edited', 0);
     await until('Checked: its buttons give exactly this drive.');
@@ -677,7 +691,7 @@ const walks = {
   async film() {
     await until('Add your game');
     drop(new File([await (await fetch('/rom')).blob()], 'PERSONAL NAME.nds'));
-    await until('It is kept in this browser');
+    await until('It is stored in this browser');
     await click('OK');
     await click('Play');
     await until('Pause');
@@ -723,6 +737,16 @@ const walks = {
     } else if (blobs.length !== 1) throw new Error(`${blobs.length} files`);
   },
   async after() {
+    // The storage needs long to begin. The app says so, and what is stored comes all the same, without a click.
+    const { get, set } = Object.getOwnPropertyDescriptor(IDBRequest.prototype, 'onsuccess');
+    let is_first = true;
+    Object.defineProperty(IDBRequest.prototype, 'onsuccess', { configurable: true, enumerable: true, get, set(f) {
+      if (!f || !is_first || !(this instanceof IDBOpenDBRequest)) return set.call(this, f);
+      is_first = false;
+      set.call(this, (e) => setTimeout(() => f.call(this, e), 12000));
+    } });
+    await until("storage doesn't answer");
+    step('nothing for ten seconds');
     for (const n of [1, 2, 3]) await until(`Drive ${n}`);
     step('all three the next time');
   },

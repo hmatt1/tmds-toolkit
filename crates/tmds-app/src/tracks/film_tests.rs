@@ -598,3 +598,86 @@ fn a_film_of_a_real_race_shows_what_the_screen_shows() {
         }
     }
 }
+
+/// Somebody drives a platform track with the buttons of `tmds-oracle/tests/drives`, and keeps it: two retries, and a third one where X is pressed again at once,
+/// so that the car stands where it stood already and the recording does not jump.
+pub fn drive_a_platform_track(w: &mut Window, v: &mut TracksView) {
+    use super::drive_tests::platform::{drive_of, held};
+    use serde_json::json;
+    v.select("pla/practice/0").expect("a track");
+    settle_whole(w, v);
+    let call = |w: &Window, name: &str, params| {
+        let mut session = w.host.shell().session();
+        let r = session.call(tmds_session::Caller::Person, name, params);
+        r.unwrap_or_else(|e| panic!("{name}: {e}"));
+    };
+    call(w, "drive.start", json!({}));
+    let patience = Patience::new();
+    while v.playback.state().drive.wheel().is_none() {
+        w.frame(Vec::new(), |ui| v.ui(ui));
+        patience.check("the car");
+    }
+    let mut all = drive_of("pla/practice/0");
+    let x = all.iter().rposition(|(_, b)| b.iter().any(|b| b == "x"));
+    let x = x.expect("it goes back");
+    all.splice(x..x, [(1, vec!["x".to_owned()]), (1, vec![])]);
+    all.push((40, vec![]));
+    for (n, now) in &all {
+        call(w, "drive.hold", held(now));
+        call(w, "drive.step", json!({ "steps": n }));
+    }
+    call(w, "drive.stop", json!({ "keep": true }));
+    settle_whole(w, v);
+}
+
+/// A platform track has its retries in a film where the screen has them: at each step around every X, for a ghost that is watched, and for a run in the editor.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_film_of_a_platform_track_has_its_retries() {
+    let test = "a_film_of_a_platform_track_has_its_retries";
+    let Some(gpu) = gpu(test) else {
+        return;
+    };
+    let mut w = Window::new(Some(&gpu), [1280, 720]);
+    let mut v = rom_view(&w);
+    drive_a_platform_track(&mut w, &mut v);
+    let run = tmds_session::RunsAdd {
+        name: None,
+        open: false,
+        ..tmds_session::RunsAdd::of(tmds_session::GhostKey::Number(1))
+    };
+    v.playback.run(run);
+    settle_whole(&mut w, &mut v);
+    let order = FilmOrder {
+        size: (1280, 720),
+        ..order()
+    };
+    let hidden = FilmOrder {
+        shown: Shown {
+            race_display: false,
+            ..Shown::default()
+        },
+        ..order
+    };
+    v.set_mode(Mode::Follow);
+    for number in [1, 2] {
+        let key = tmds_session::GhostKey::Number(number);
+        v.playback.run(GhostsFollow::of(key));
+        settle_whole(&mut w, &mut v);
+        let f = film(&w, &v, &order);
+        let without = film(&w, &v, &hidden);
+        let mut seen = Vec::new();
+        for (n, step) in (0..).zip([600, 1344, 1345, 2000, 3312, 3313, 3314, 3315, 3400, 5000]) {
+            let want = whole_screen(&gpu, &mut w, &mut v, f64::from(step));
+            let shown = v.playback.state().race_display(None).expect("shown");
+            assert!(shown.is_clock_seen && shown.split.is_none(), "{step}");
+            seen.push(shown.retries.expect("a platform track"));
+            let got = pixels(&gpu, &f, n, at(step.into(), 0));
+            assert_same(&got, &want, &format!("g{number} at {step}"));
+            // The number is in the picture, and not only the same as nothing.
+            let other = differ(&got, &pixels(&gpu, &without, n, at(step.into(), 0)), 8);
+            assert!(other > 5.0, "g{number} at {step}: {other}");
+        }
+        assert_eq!(seen, [0, 0, 1, 1, 1, 2, 2, 3, 3, 3], "g{number}");
+    }
+}

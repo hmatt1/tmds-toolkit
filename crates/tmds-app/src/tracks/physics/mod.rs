@@ -7,7 +7,7 @@ mod draw;
 pub mod held;
 mod panel;
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod rom_tests;
+pub(super) mod rom_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
@@ -81,7 +81,10 @@ impl TracksView {
 
     /// To be called in every frame, before the panels.
     pub(super) fn begin_lab(&mut self, ui: &egui::Ui) {
-        self.lab.has_room = !crate::viewers::on_a_phone(ui) && self.playback.has_race();
+        // Nor beside the fields for the thumbs.
+        let by_touch = self.is_driving() && crate::touch::is_used(ui.ctx());
+        self.lab.has_room =
+            !crate::viewers::on_a_phone(ui) && !by_touch && self.playback.has_race();
         if !self.lab.has_room {
             // The camera then goes its own way.
             self.playback.studio.tell_no_room_for_the_lab();

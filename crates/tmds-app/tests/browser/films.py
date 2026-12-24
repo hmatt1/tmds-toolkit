@@ -26,7 +26,7 @@ sys.dont_write_bytecode = True
 import run as app  # noqa: E402
 
 # So that this can run beside the other tests.
-app.PORT = 8821
+PORT = 8821
 SIZE = (320, 180)
 RATE = 48000
 
@@ -125,9 +125,10 @@ def main():
     p.add_argument("--native", required=True)
     p.add_argument("--only", help="one browser")
     p.add_argument("--keep", help="a folder outside the repository")
+    p.add_argument("--port", type=int, default=PORT, help="where the pages come from; a free one if it is taken")
     a = p.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
-    app.server(a.store, None, a.rom)
+    app.server(a.store, None, a.rom, port=a.port)
     failed = 0
     for name, program in app.browsers():
         if a.only and a.only != name:

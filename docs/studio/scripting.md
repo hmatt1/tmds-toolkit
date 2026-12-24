@@ -257,7 +257,7 @@ What it finds comes into the studio as ghost files: importing many of them is to
 | `jobs.wait` | Q | `job`? | `state`, and with `job` what it has made; or the job's error |
 | `calls.cancel` | V | `id`, `batch`? | `asked_to_stop`: how many |
 | `events.subscribe` | V | `events` | `events`: in place of those chosen before; an empty list ends it |
-| `tracks.list` | Q | `environment`?, `with_ghosts`? | `tracks`: `track`, `name` (`Stadium A1`, as in the app), `environment`, `kind`, `has_ghosts` |
+| `tracks.list` | Q | `environment`?, `with_ghosts`? | `tracks`: `track`, `name` (`Stadium A1`, as in the app), `environment`, `kind`, `has_ghosts`, `can_drive` |
 | `tracks.get` | Q | `track`? | `laps`, `checkpoints`, `blocks`, `medals`, `start_m`, `open` |
 | `tracks.open` | J | `track`, `balloon`? | `job`, `state` (`running` with `wait: false`), `track`, `name`, `ghosts` |
 | `ghosts.get_path` | Q | `ghost`, `from_step`?, `to_step`?, `every_steps`?, `along`? | `points`: `step`, `position_m`, `distance_m`, `kmh`, `steering`, `lean_rad`, and with `along` `progress_m` |

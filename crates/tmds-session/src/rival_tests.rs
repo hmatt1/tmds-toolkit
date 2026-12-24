@@ -81,7 +81,7 @@ fn bring(s: &mut Session, file: &[u8], time: u32) -> u32 {
     s.set_best(
         track,
         Some(Best {
-            worth: Worth { time_raw: time },
+            score: timed(time),
             ghost: Some(n),
         }),
     );
@@ -237,7 +237,7 @@ fn a_finish_is_held_against_the_best_before_it() {
     s.hand_over();
     let is_best = |time_raw: u32| {
         Some(Best {
-            worth: Worth { time_raw },
+            score: timed(time_raw),
             ghost: None,
         })
     };
@@ -251,12 +251,9 @@ fn a_finish_is_held_against_the_best_before_it() {
     };
     assert_eq!(worth(&mut s, 0), (Verdict::AsGood, quick));
     let (slower, time) = worth(&mut s, 60);
-    assert_eq!(slower, Verdict::Worse(Worth { time_raw: quick }));
+    assert_eq!(slower, Verdict::Worse(timed(quick)));
     s.set_best(track, is_best(time));
-    assert_eq!(
-        worth(&mut s, 0).0,
-        Verdict::Better(Worth { time_raw: time })
-    );
+    assert_eq!(worth(&mut s, 0).0, Verdict::Better(timed(time)));
     // Another track's best is none of this one.
     s.set_best(
         tmds_core::tracks::TrackSource::parse("des/easy/1").expect("a track"),
@@ -297,11 +294,19 @@ fn a_drive_is_not_held_against_itself() {
     let track = source(&s);
     let time = finish(&mut s, 0);
     s.hand_over();
-    let worth = Worth { time_raw: time };
-    s.set_best(track, Some(Best { worth, ghost: None }));
+    let score = timed(time);
+    s.set_best(track, Some(Best { score, ghost: None }));
     s.advance(1.0 / 60.0, SEEN);
     assert_eq!(s.state().verdict(), None);
     // The next one is.
     finish(&mut s, 0);
     assert_eq!(s.state().verdict().map(|v| v.0), Some(Verdict::AsGood));
+}
+
+/// A finish on a track that is rated by time.
+fn timed(time_raw: u32) -> Score {
+    Score {
+        time_raw: time_raw.cast_signed(),
+        retries: Retries::DontCount,
+    }
 }

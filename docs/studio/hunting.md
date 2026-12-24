@@ -85,6 +85,7 @@ Built is all of 3, the lines about the best time with 6. In the code: `finished.
 | | A pause, a window without the keyboard and a hidden page behind the line hand the drive over as well: whoever stands there is done with it |
 | **Watch it** in the place of **Pause** | A click there does nothing for the first half second: it was meant for the other one |
 | Each drive is written when it is finished | One after the other, in their order, and not the next one before the last is there. If one fails, the others wait with it |
+| By touch ([touch.md](touch.md)) | Behind the line gas and brake give their place to one large **Restart**, after half a second. **Watch it** is in *Pause*'s place, **Stop** asks nothing, *Against* and the switch are in the bar under the picture. Messages lie over the picture there as well |
 | Only a gamepad | Nothing that comes by itself needs a click, and RB drives again. **Watch it**, **Stop** and the lists need a mouse for now |
 | A page that is closed right behind the line | A browser's database answers too late then. The drive goes into `localStorage`, which takes it at once, and the next visit stores it and says so. It is only there from the moment the tab is hidden until everything is written, and *Forget everything* takes it along. Chromium writes `localStorage` to the disk only some seconds later, or up to a minute: if the whole browser is killed or crashes within that time, this drive is lost. A version before this one doesn't know of it: if it is the next one to be opened and forgets everything, that one drive stays, without a name |
 | | The window of the desktop program waits until the drive is written, and closes by itself. It asks only if that can't be done |
@@ -134,11 +135,10 @@ On branch `bin`; how it works is in [app.md](../app.md) and `tracks/drive_hint.r
 
 Built, but for the tries and what is beside the clock. In the code: `rival.rs` in the session, `library/best.rs` in the app.
 
-**What is better is said in one place,** `worth.rs` in the session: `Worth::rank`, less is better, and the words beside it (*0:00.42 faster*, *0:00.05 to gold*, *your ten fastest*). Nothing else compares the times of two of one's drives: not the finish line, not whom one races, not
-making room. On a platform track the fewest retries come first (`more-tracks.md` 1), so when both are here:
+**What is better is said in one place,** `score.rs` in the session: `Score::rank`, less is better, and the words beside it (*0:00.42 faster*, *0:00.05 to gold*). Nothing else compares two of one's drives: not the finish line, not whom one races, not the bin, not making room.
 
-- `Score` of `score.rs` takes the place of `Worth`: `rank` has the same shape, and `text`, `missing` and `grade_of` are there already. New for platform are only the words for `beside` (*1 retry fewer*) and `BEST_ONES`.
-- `worth_of` in `best.rs` reads what the library's list has of a ghost. The retries are in the ghost's file, but not in the list: they have to come into it (`ghost` in 7.4 of library.md), or a platform track would go by time alone there.
+- **On a platform track the fewest retries come first,** and only between as many the time (`more-tracks.md` 1): *New best, 1 retry fewer*, *1 retry to gold*, *As good as your best*. One test goes through all places with a slower drive that has fewer retries (`the_fewest_retries_win_everywhere`).
+- **Retries that nobody knows are not none.** A version that does not know them drops them from the list, as it does with how a drive was driven (`going`). Then each file is read once, for both, and the list gets all of it in one change (`Links::known`, `Edit::Know`). Until all are read nobody is told of a best on that track. A drive whose file does not say them is no best, and making room leaves it alone.
 - Of two alike the earlier one stays the best, on every track.
 - A drive belongs to its track by the fingerprint of the layout, as `Links::places` finds it; a slot of a save is only where the track lies.
 
@@ -153,6 +153,7 @@ making room. On a platform track the fewest retries come first (`more-tracks.md`
 | *My best* needs part 3 | A ghost without it counts if somebody says that it is theirs: they know. The file is read once for that, and until then nothing is said of a best |
 | A library from a friend | The file says where its ghosts are from. Whatever is in the library already, it is asked once for the whole file: *Whose drives are these?* **Mine** · **A friend's**. Without an answer they are nobody's best, and no track asks about them. There is no silent way to a wrong best |
 | | A run that is kept without a change is the drive of whoever drove its original, and so is where it is from |
+| *Gold* on a platform track | It is not in the list: the game has no ghosts there. Without a best nobody is raced |
 | **All mine** | With one **Undo** in its message, as **Mine** for a whole library has |
 | Two that are as fast as each other | To the last bit, not to the hundredth that is shown |
 

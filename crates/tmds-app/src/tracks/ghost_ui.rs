@@ -389,7 +389,12 @@ impl TracksView {
         seconds: Option<f64>,
     ) -> Result<(), String> {
         use tmds_session::{GhostsFollow, GhostsSet, Moment, PlaybackPause, PlaybackSeek};
-        if !self.playback.has_race() {
+        let has_medals = {
+            let s = self.playback.state();
+            let mut all = s.race.iter().flat_map(|r| &r.ghosts);
+            all.any(|e| e.key.medal().is_some())
+        };
+        if !has_medals {
             return Err("this track has no ghosts, only the 90 races have".into());
         }
         let studio = self.playback.studio.clone();

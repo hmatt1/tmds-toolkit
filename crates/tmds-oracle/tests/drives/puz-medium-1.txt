@@ -1,0 +1,17 @@
+# puz/medium/1
+# begins at update 0
+a:181 b+left:9 a+right:14 b:6 a+left:19 b:22 a+left:29 a:20 -:13 a+right:41 b+right:34 right:9 b+left:17 a+left:5 a:52 a+left:10
+a:22 a+left:20 a+right:22 a+left:32 b+right:14 a+left:10 right:8 a:15 b+left:32 a+left:5 a+right:12 a+left:23 right:37 a+right:22 a:26 a+right:28
+b+left:13 a:19 -:23 a+left:25 right:7 a+left:21 left:8 a:30 right:18 -:1 x:1 -:1 b+right:8 b+left:34 b:11 a+left:4
+right:18 a:6 b+right:17 a:32 a+left:100 b:11 b+left:13 left:14 a:25 a+right:4 a:40 a+right:8 b:4 right:14 a+left:4 a+right:2
+b+left:32 a+right:28 a:35 b+right:1 left:10 a+right:17 right:23 a+left:34 a:10 b+left:14 a:6 b:18 a+right:24 b:12 a+right:11 right:36
+a:49 right:15 a+left:7 b:2 a+right:16 -:12 a+left:20 right:28 a+left:33 b+left:19 b:23 left:7 a+right:32 a:2 a+right:21 b:15
+-:1 x:1 -:1 a:9 a+left:11 -:9 right:11 a+left:27 a:26 left:6 right:34 a+right:8 a+left:12 a:36 a+right:84 a+left:32
+a+right:64 a+left:9 right:3 a:12 left:30 a+right:27 a:33 a+right:17 a+left:17 a:58 b:30 a+left:4 b:12 -:11 a+right:37 a:12
+left:19 a+right:33 a:23 b+left:32 a:29 a+right:8 b:25 a:71 a+left:12 left:14 b:14 a+left:5 b+right:3 left:26 a+left:13 -:19
+a+left:12 a:14 left:35 a+left:37 a+right:7 a+left:34 a:47 a+left:12 a+right:18 a:29 b:9 a+right:12 a:50 -:10 a:46 b+left:6
+a+right:34 a+left:58 a:25 b:11 a+left:20 a:15 a+left:35 a+right:26 b:24 left:22 right:33 a:17 b+left:33 b:20 a:7 b:26
+a+left:12 b+left:31 a+right:3 b:16 left:41 a:52 a+right:59 a:4 a+left:30 a:26 left:9 b+right:14 a+right:5 a+left:32 a+right:28 a:15
+a+right:17 a:12 a+left:48 -:13 a+right:36 left:7 a:4 -:20 b+right:15 b:20 a:22 a+left:21 a+right:10 a:36 a+right:25 b+right:11
+a:24 a+right:4 left:4 a:14 -:2 a+left:9 a+right:27 a+left:36 a+right:12 -:9 b:26 a+left:11 right:14 -:4 a+right:46 a:19
+a+left:35 a+right:5 a:23 a+right:15 a+left:8

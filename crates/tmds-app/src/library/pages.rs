@@ -219,10 +219,25 @@ impl Place {
     pub fn silent(self) -> &'static str {
         match self {
             Self::Browser => {
-                "This browser's storage doesn't answer, so nothing can be stored now. Everything works until you close this tab."
+                "This browser's storage doesn't answer, so nothing can be stored now. Everything works until you close this tab. If it stays so, save what you \
+                 need as files, close the whole browser and open it again: loading the page again is not enough."
             }
             Self::Computer => {
                 "The folder of the toolkit doesn't answer, so nothing can be stored now. Everything works until you close this window."
+            }
+        }
+    }
+
+    /// There is a library, but it cannot be read.
+    fn unread(self) -> &'static str {
+        match self {
+            // Where Chrome's storage has stopped, only another start of the browser brings it back (`web.rs`).
+            Self::Browser => {
+                "What you have stored can't be read just now: your browser's storage doesn't answer. If trying again doesn't help, close the whole browser and \
+                 open it again. Loading the page again is not enough."
+            }
+            Self::Computer => {
+                "What you have stored can't be read just now. Another window or program may be using it."
             }
         }
     }
@@ -287,7 +302,10 @@ impl Place {
             }
             (Trouble::Damaged, _) if n > 1 => "they were damaged while they were stored.",
             (Trouble::Damaged, _) => "it was damaged while it was stored.",
-            (Trouble::Busy, _) => "another window is using the library. Try again.",
+            (Trouble::Busy, Self::Browser) => {
+                "your browser's storage doesn't answer. Try again. If that doesn't help, close the whole browser and open it again."
+            }
+            (Trouble::Busy, Self::Computer) => "another window is using the library. Try again.",
             (Trouble::Refused, Self::Browser) => {
                 "your browser doesn't let this page change what it has stored."
             }
@@ -324,10 +342,7 @@ const NO_ORIGINAL: &str = "A drive that you have made here has no original elsew
 const KEEP: &str = "Keep my game, saves, drives and settings for next time";
 const SHARED: &str = "Untick this on a shared computer.";
 
-/// Another window holds the library.
 const LOST: &str = "You have stored files in this browser before, and they are not here any more.";
-const UNREAD: &str =
-    "What you have stored can't be read just now. Another window or program may be using it.";
 
 // --- the start page -----------------------------------------------------------------------------------------
 
@@ -398,7 +413,7 @@ pub fn start(ui: &mut egui::Ui, s: &mut Start<'_>) -> Option<Act> {
                     }
                 }
                 None if s.unread => {
-                    ui.colored_label(ui.visuals().warn_fg_color, UNREAD);
+                    ui.colored_label(ui.visuals().warn_fg_color, s.place.unread());
                     if ui.button("Try again").clicked() {
                         act = Some(Act::TryAgain);
                     }
@@ -1129,7 +1144,7 @@ fn storing(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
             ui.weak("Reading what is stored…");
         } else {
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(ui.visuals().warn_fg_color, UNREAD);
+                ui.colored_label(ui.visuals().warn_fg_color, s.place.unread());
                 if ui.button("Try again").clicked() {
                     act = Some(Act::TryAgain);
                 }

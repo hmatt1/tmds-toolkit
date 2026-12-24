@@ -29,21 +29,43 @@ impl Place {
         found.next().unwrap_or_else(|| panic!("no such file"))
     }
 
-    /// The names and contents of all files in it.
+    /// The names and contents of all files in it. The library may still be writing something, and Windows lets nobody read what is locked: then all of them are
+    /// read once more. None is left out: whatever stays locked is the end of the test.
     pub(super) fn files(&self) -> Vec<(String, Vec<u8>)> {
+        let patience = crate::test_ui::Patience::new();
+        loop {
+            match self.files_now() {
+                Ok(all) => return all,
+                Err(why) => patience.check(&why),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// Or which one cannot be read just now.
+    fn files_now(&self) -> Result<Vec<(String, Vec<u8>)>, String> {
         let mut out = Vec::new();
         let mut dirs = vec![self.path()];
         while let Some(dir) = dirs.pop() {
-            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-                if e.path().is_dir() {
-                    dirs.push(e.path());
-                } else {
-                    let name = e.file_name().to_string_lossy().into_owned();
-                    out.push((name, std::fs::read(e.path()).expect("reads")));
+            let why = |e: std::io::Error| format!("what is in {}: {e}", dir.display());
+            let entries = match std::fs::read_dir(&dir) {
+                // Nothing was ever stored.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && dir == self.path() => break,
+                entries => entries.map_err(why)?,
+            };
+            for e in entries {
+                let path = e.map_err(why)?.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
                 }
+                let bytes = std::fs::read(&path);
+                let bytes = bytes.map_err(|e| format!("{}: {e}", path.display()))?;
+                let name = path.file_name().expect("a name").to_string_lossy();
+                out.push((name.into_owned(), bytes));
             }
         }
-        out
+        Ok(out)
     }
 }
 
@@ -1752,4 +1774,26 @@ fn the_real_library_is_out_of_reach() {
         let opened = std::panic::catch_unwind(|| Disk::new(real));
         assert!(opened.is_err());
     }
+}
+
+/// Looking at all files waits for one that is locked, and leaves none out.
+#[cfg(windows)]
+#[test]
+fn a_locked_file_is_waited_for() {
+    let place = Place::new("locked");
+    std::fs::create_dir_all(place.path()).expect("a folder");
+    let path = place.path().join("locked");
+    std::fs::write(&path, b"all of it").expect("writes");
+    let file = std::fs::File::open(&path).expect("opens");
+    file.lock().expect("locks");
+    assert!(place.files_now().is_err_and(|why| why.contains("locked")));
+    let lets_go = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        drop(file);
+    });
+    assert_eq!(
+        place.files(),
+        [("locked".to_owned(), b"all of it".to_vec())]
+    );
+    lets_go.join().expect("ends");
 }

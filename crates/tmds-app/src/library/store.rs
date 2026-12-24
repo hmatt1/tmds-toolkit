@@ -26,7 +26,7 @@ pub enum Trouble {
     Left,
     /// The library was written by a newer version, and is left alone.
     Newer,
-    /// It cannot be read just now: another window holds it and does not let go, or a file cannot be read of which a damaged list would be
+    /// It cannot be read or changed just now: another window holds it and does not let go, the browser does not answer, or a file cannot be read of which a damaged list would be
     /// made again.
     Busy,
 }

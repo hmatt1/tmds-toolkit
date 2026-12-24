@@ -10,8 +10,7 @@
 )]
 
 pub mod folder;
+pub mod ghost;
 pub mod index;
 pub mod rules;
 pub mod store;
-
-pub use super::ghost;

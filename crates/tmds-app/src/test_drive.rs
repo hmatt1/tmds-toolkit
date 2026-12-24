@@ -52,19 +52,7 @@ pub fn to_the_line_with_going_back(s: &mut Session, n: usize) -> bool {
     drives(s, n, 0, true)
 }
 
-fn drives(s: &mut Session, n: usize, lifts: usize, mut goes_back: bool) -> bool {
-    let call = |s: &mut Session, name: &str, params: serde_json::Value| {
-        let done = s.call(Caller::Person, name, params);
-        if let Err(e) = &done {
-            log::error!("{name}: {e}");
-        }
-        done.is_ok()
-    };
-    if !call(s, "drive.restart", json!({})) || !call(s, "drive.resume", json!({})) {
-        return false;
-    }
-    s.let_go(false);
-    let first = s.state().drive.wheel().map_or(0, Wheel::step_now);
+fn drives(s: &mut Session, n: usize, lifts: usize, goes_back: bool) -> bool {
     let mut held = Vec::new();
     for word in PRESSES.split_whitespace() {
         let (bits, steps) = word.split_once('*').expect("bits*steps");
@@ -78,6 +66,41 @@ fn drives(s: &mut Session, n: usize, lifts: usize, mut goes_back: bool) -> bool 
     for b in &mut held[straight..straight + lifts] {
         *b = b.without(Buttons::ACCELERATE);
     }
+    follow(s, &held, goes_back.then_some(straight - 100))
+}
+
+/// Buttons by their names, each so often, as `drive_of` of the platform tests has them.
+#[cfg(test)]
+pub fn buttons(all: &[(usize, Vec<String>)]) -> Vec<Buttons> {
+    let of = |name: &String| match name.as_str() {
+        "a" => Buttons::ACCELERATE,
+        "b" => Buttons::BRAKE,
+        "left" => Buttons::LEFT,
+        "right" => Buttons::RIGHT,
+        "x" => Buttons::RESPAWN,
+        "-" => Buttons::NONE,
+        other => panic!("{other}"),
+    };
+    let one = |names: &[String]| names.iter().map(of).fold(Buttons::NONE, |a, b| a | b);
+    let all = all.iter().map(|(n, names)| vec![one(names); *n]);
+    all.collect::<Vec<_>>().concat()
+}
+
+/// The person at the wheel begins again and holds these buttons, one entry for each step from the first of the countdown on, until they are behind the line.
+/// `goes_back`: at this step they go back a little and drive that bit again.
+pub fn follow(s: &mut Session, held: &[Buttons], mut goes_back: Option<usize>) -> bool {
+    let call = |s: &mut Session, name: &str, params: serde_json::Value| {
+        let done = s.call(Caller::Person, name, params);
+        if let Err(e) = &done {
+            log::error!("{name}: {e}");
+        }
+        done.is_ok()
+    };
+    if !call(s, "drive.restart", json!({})) || !call(s, "drive.resume", json!({})) {
+        return false;
+    }
+    s.let_go(false);
+    let first = s.state().drive.wheel().map_or(0, Wheel::step_now);
     // The list has the way behind the line as well. A picture has one step at most.
     for _ in 0..3 * held.len() {
         let Some(w) = s.state().drive.wheel() else {
@@ -90,8 +113,8 @@ fn drives(s: &mut Session, n: usize, lifts: usize, mut goes_back: bool) -> bool 
         let Some(now) = held.get(at) else {
             return false;
         };
-        if goes_back && at == straight - 100 {
-            goes_back = false;
+        if goes_back == Some(at) {
+            goes_back = None;
             if !call(s, "drive.back", json!({ "steps": 5 })) || !call(s, "drive.resume", json!({}))
             {
                 return false;

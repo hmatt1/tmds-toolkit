@@ -9,7 +9,7 @@
 //!
 //! Messages here name things. So they are not logged like the others.
 
-use tmds_core::ghosts::TICK;
+use tmds_session::Retries;
 
 use super::*;
 use crate::library::index::{Index, MAX_KEPT, Meant, bin_name, by as whom, how};
@@ -110,6 +110,12 @@ fn tracks_of(tracks: &[TrackSource]) -> String {
         [some @ .., last] if some.len() < 3 => format!("{} and {last}", some.join(", ")),
         all => format!("{} tracks", all.len()),
     }
+}
+
+/// What the best drive on these is called: "fastest", or with a platform track among them, where retries count, "best".
+fn best_on(tracks: &[TrackSource]) -> &'static str {
+    let mut all = tracks.iter().map(tmds_session::best_is_called);
+    all.find(|b| *b == "best").unwrap_or("fastest")
 }
 
 /// "\"Lap\" and \"Dash\"", or how many there are.
@@ -499,14 +505,17 @@ impl TmdsApp {
         };
         let fastest = self.fastest_of(items, false);
         if let [one] = items {
-            let time = one.ghost.map(|g| g.time_text());
+            let time = one.ghost.as_ref().map(Facts::time_text);
             let about = match (time, on(one)) {
                 (Some(time), Some(t)) => format!(" {time} on {}.", race_name(&t)),
                 (Some(time), None) => format!(" {time}."),
                 _ => String::new(),
             };
-            let fastest = match fastest[..] {
+            let fastest = match &fastest[..] {
                 [] => "",
+                [(t, _), ..] if best_on(&[*t]) == "best" => {
+                    " None that you have stored there is better."
+                }
                 _ => " None that you have stored there is faster.",
             };
             return format!(
@@ -523,10 +532,14 @@ impl TmdsApp {
         };
         let fastest = match &fastest[..] {
             [] => String::new(),
-            [(t, time)] => format!(" Your fastest on {}, {time}, is one of them.", race_name(t)),
+            [(t, time)] => {
+                let best = best_on(&[*t]);
+                format!(" Your {best} on {}, {time}, is one of them.", race_name(t))
+            }
             all => {
                 let all: Vec<TrackSource> = all.iter().map(|f| f.0).collect();
-                format!(" Your fastest on {} are among them.", tracks_of(&all))
+                let best = best_on(&all);
+                format!(" Your {best} on {} are among them.", tracks_of(&all))
             }
         };
         format!(
@@ -535,40 +548,44 @@ impl TmdsApp {
         )
     }
 
-    /// Those of these drives of one's own that are faster than every other one that is kept on their track, one for each track. `beside`: only where there are others.
+    /// Those of these drives of one's own that are the best of all that are kept on their track, one for each track: the fastest, on a platform track the one
+    /// with the fewest retries, and of two that are as good the earlier one. Where nobody knows the retries of one, none is said to be the best. `beside`:
+    /// only where there are others.
     fn fastest_of(&self, items: &[Item], beside: bool) -> Vec<(TrackSource, String)> {
         let index = self.desk.library.index();
-        // Only one's own can be that, and only what can be driven like that.
-        let finish = |i: &Item| {
-            let facts = i.ghost.filter(|g| g.time >= TICK.unsigned_abs())?;
+        // Its track, whether it is one of these, and by what it is compared: less is better. Only one's own can be that, and only what can be driven like that.
+        let finish = |i: &Item, is_this: bool| {
+            let facts = i.ghost.as_ref()?;
             let is_own = i.from.as_deref() == Some(DRIVE);
             let is_one_go = self.is_one_go(i.own_file(), facts) != Some(false);
             if !is_own || !is_one_go {
                 return None;
             }
-            match self.places(i.own_file(), i.on.as_deref())[..] {
-                [t] => Some((t, facts)),
-                _ => None,
-            }
+            let [t] = self.places(i.own_file(), i.on.as_deref())[..] else {
+                return None;
+            };
+            let score = facts.score_on(&t)?;
+            Some((t, is_this, (score.rank(), i.added), score))
         };
-        let mut best: Vec<(TrackSource, Facts)> = Vec::new();
-        for (t, facts) in items.iter().filter_map(finish) {
-            match best.iter_mut().find(|b| b.0 == t) {
-                Some(b) if b.1.time <= facts.time => {}
-                Some(b) => b.1 = facts,
-                None => best.push((t, facts)),
-            }
-        }
         let these: HashSet<&str> = items.iter().map(|i| i.id.as_str()).collect();
         let others = index.into_iter().flat_map(Index::kept);
         let others = others.filter(|i| !these.contains(i.id.as_str()));
-        let others: Vec<(TrackSource, Facts)> = others.filter_map(finish).collect();
-        best.retain(|(t, facts)| {
-            let mut there = others.iter().filter(|o| o.0 == *t).peekable();
-            (!beside || there.peek().is_some()) && there.all(|o| facts.time < o.1.time)
-        });
-        let said = best.into_iter().map(|(t, facts)| (t, facts.time_text()));
-        said.collect()
+        let all = items.iter().filter_map(|i| finish(i, true));
+        let all: Vec<_> = all.chain(others.filter_map(|i| finish(i, false))).collect();
+        let mut tracks: Vec<TrackSource> = Vec::new();
+        for (t, is_this, ..) in &all {
+            if *is_this && !tracks.contains(t) {
+                tracks.push(*t);
+            }
+        }
+        let best_on = |t: TrackSource| {
+            let there = || all.iter().filter(move |a| a.0 == t);
+            let has_others = there().any(|a| !a.1);
+            let is_known = there().all(|a| a.3.retries != Retries::Unknown);
+            let (_, is_this, _, score) = there().min_by_key(|a| a.2)?;
+            (*is_this && is_known && (has_others || !beside)).then(|| (t, score.text()))
+        };
+        tracks.into_iter().filter_map(best_on).collect()
     }
 
     /// The person has said yes.
@@ -876,8 +893,16 @@ impl TmdsApp {
         let tracks: Vec<TrackSource> = fastest.iter().map(|f| f.0).collect();
         match (&tracks[..], items.len()) {
             ([], _) => {}
-            (t, 1) => text.push_str(&format!(" It was your fastest on {}.", tracks_of(t))),
-            (t, _) => text.push_str(&format!(" Your fastest on {} went, too.", tracks_of(t))),
+            (t, 1) => {
+                text.push_str(&format!(" It was your {} on {}.", best_on(t), tracks_of(t)));
+            }
+            (t, _) => {
+                text.push_str(&format!(
+                    " Your {} on {} went, too.",
+                    best_on(t),
+                    tracks_of(t)
+                ));
+            }
         }
         let meant = items.iter().map(Item::meant).collect();
         let mut what = vec![Do::PutBack(meant, closed)];
@@ -990,7 +1015,7 @@ impl TmdsApp {
         let rows = rows.map(|i| {
             let on = i.on.as_deref();
             let what = match i.own_kind() {
-                GHOST => self.ghost_text(i.own_file(), i.ghost, on, i.len),
+                GHOST => self.ghost_text(i.own_file(), i.ghost.as_ref(), on, i.len),
                 SAVE => format!("Save · {} · holds player names", rules::size(i.len)),
                 MODEL => format!("Model · {}", rules::size(i.len)),
                 SCRIPT => format!("Script · {}", rules::size(i.len)),

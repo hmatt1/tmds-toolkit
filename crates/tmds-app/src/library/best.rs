@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use tmds_core::ghosts::Ghost;
 use tmds_core::tracks::TrackSource;
-use tmds_session::{BEST_ONES, Best, GhostKey, Whence, Worth, drive_number};
+use tmds_session::{Best, GhostKey, Retries, Score, Whence, drive_number};
 use tmds_sim::ghost::{Extra, is_one_go, read_extra};
 
 use super::*;
@@ -19,11 +19,6 @@ use crate::library::index::{ASKED, DRIVE, FILE, PROGRAM};
 const BEST_ONES_STAY: usize = 10;
 /// So many go at once.
 pub const AT_ONCE: usize = 100;
-
-/// What the list knows of a ghost's finish. `None`: it has none. On a platform track its retries belong here as well, and into the list with them.
-fn worth_of(facts: Facts) -> Option<Worth> {
-    Worth::of(facts.time)
-}
 
 /// Whether a ghost's file says that it was driven in one go. Without a word about it, as in all from before there was one, it counts: whoever says that such
 /// a drive is theirs knows.
@@ -42,26 +37,28 @@ pub fn is_in_one_go(file: &[u8]) -> bool {
 pub struct Here {
     of: Option<Looked>,
     /// The best one's file, and its finish.
-    pub best: Option<(String, Worth)>,
+    pub best: Option<(String, Score)>,
     /// A file has to be read first.
     pub waits_for: Option<String>,
+    /// The retries of one are not known yet: nobody can say which is the best.
+    is_unclear: bool,
     /// Finished ghosts that are stored, and of which nobody has said whose they are.
     unknown: Vec<Meant>,
 }
 
 /// Track, lists, what is only open, what is known of files, and of places.
-type Looked = (TrackSource, u64, usize, u32, usize, usize, usize);
+type Looked = (TrackSource, u64, usize, u32, [usize; 4]);
 
 /// One that can be a best, if its file agrees.
 struct Runner {
     file: String,
-    worth: Worth,
+    score: Score,
     id: Option<String>,
 }
 
 impl TmdsApp {
     /// Whether a ghost was driven in one go. `None`: nobody has looked into its file yet.
-    pub(super) fn is_one_go(&self, file: &str, facts: Facts) -> Option<bool> {
+    pub(super) fn is_one_go(&self, file: &str, facts: &Facts) -> Option<bool> {
         let told = facts.going.map(is_one_go);
         told.or_else(|| self.desk.links.going.get(file).copied())
     }
@@ -82,9 +79,9 @@ impl TmdsApp {
         let here = &self.desk.links.here;
         if let Some(file) = here.waits_for.clone() {
             self.look_into(&file);
-        } else {
-            let best = here.best.as_ref().map(|(file, worth)| Best {
-                worth: *worth,
+        } else if !here.is_unclear {
+            let best = here.best.as_ref().map(|(file, score)| Best {
+                score: *score,
                 ghost: self.desk.links.number_of(file),
             });
             self.host.shell().session().set_best(track, best);
@@ -111,9 +108,12 @@ impl TmdsApp {
             desk.library.lists,
             desk.ghosts.len(),
             desk.last_ghost,
-            desk.links.going.len(),
-            desk.links.places.len(),
-            desk.unread.len(),
+            [
+                desk.links.going.len(),
+                desk.links.known.len(),
+                desk.links.places.len(),
+                desk.unread.len(),
+            ],
         );
         if desk.links.here.of == Some(looked) {
             return;
@@ -121,18 +121,29 @@ impl TmdsApp {
         let is_here = |file: &str, on: Option<&str>| self.places(file, on)[..] == [track];
         let mut runners = Vec::new();
         let mut unknown = Vec::new();
+        let mut is_unclear = false;
         let items = desk.library.index().into_iter().flat_map(|i| &i.items);
         for i in items.filter(|i| i.kind == GHOST && !desk.unread.contains_key(&i.id)) {
-            let Some(worth) = i.ghost.and_then(worth_of) else {
+            let score = i.ghost.as_ref().and_then(|g| g.score_on(&track));
+            let Some(mut score) = score else {
                 continue;
             };
+            let known = desk.links.known.get(&i.file);
+            if let (Retries::Unknown, Some(known)) = (score.retries, known) {
+                // It has just been read, and the list does not have it yet.
+                score.retries = Retries::on(&track, known.retries);
+            }
             if !is_here(&i.file, i.on.as_deref()) {
                 continue;
             }
             match self.whence(&i.file) {
+                // Nobody knows its retries: as long as its file has not been read, it could be the best.
+                Some(DRIVE) if score.retries == Retries::Unknown => {
+                    is_unclear |= known.is_none();
+                }
                 Some(DRIVE) => runners.push(Runner {
                     file: i.file.clone(),
-                    worth,
+                    score,
                     id: Some(i.id.clone()),
                 }),
                 None => unknown.push(i.meant()),
@@ -141,7 +152,7 @@ impl TmdsApp {
         }
         for g in &desk.ghosts {
             let file = &g.held.file.sha1;
-            let Some(worth) = worth_of(g.held.file.facts) else {
+            let Some(score) = g.held.file.facts.score_on(&track) else {
                 continue;
             };
             let is_mine = self.whence(file) == Some(DRIVE);
@@ -149,22 +160,23 @@ impl TmdsApp {
             if is_mine && !is_stored && is_here(file, g.held.on.as_deref()) {
                 runners.push(Runner {
                     file: file.clone(),
-                    worth,
+                    score,
                     id: None,
                 });
             }
         }
         // Of two that are alike the earlier one, which is the first on the list.
-        runners.sort_by_key(|r| r.worth.rank());
+        runners.sort_by_key(|r| r.score.rank());
         let mut here = Here {
             of: Some(looked),
             unknown,
+            is_unclear,
             ..Here::default()
         };
         for r in runners {
             match self.is_known_to_be_one_go(&r) {
                 Some(true) => {
-                    here.best = Some((r.file, r.worth));
+                    here.best = Some((r.file, r.score));
                     break;
                 }
                 Some(false) => {}
@@ -178,7 +190,8 @@ impl TmdsApp {
     }
 
     fn is_known_to_be_one_go(&self, r: &Runner) -> Option<bool> {
-        let item = self.desk.library.with_file(&r.file).and_then(|i| i.ghost);
+        let item = self.desk.library.with_file(&r.file);
+        let item = item.and_then(|i| i.ghost.as_ref());
         let known = item.and_then(|facts| self.is_one_go(&r.file, facts));
         let known = known.or_else(|| self.desk.links.going.get(&r.file).copied());
         known.or_else(|| {
@@ -220,11 +233,12 @@ impl TmdsApp {
 
     /// One of the person's that has finished.
     fn is_finished_drive(&self, file: &str) -> bool {
-        let item = self.desk.library.with_file(file).and_then(|i| i.ghost);
+        let item = self.desk.library.with_file(file);
+        let item = item.and_then(|i| i.ghost.as_ref());
         let mut open = self.desk.ghosts.iter();
         let open = open.find(|g| g.held.file.sha1 == file);
-        let facts = item.or(open.map(|g| g.held.file.facts));
-        facts.and_then(worth_of).is_some() && self.whence(file) == Some(DRIVE)
+        let facts = item.or(open.map(|g| &g.held.file.facts));
+        facts.is_some_and(Facts::has_finished) && self.whence(file) == Some(DRIVE)
     }
 
     // --- whose they are -------------------------------------------------------------------------------------
@@ -268,20 +282,22 @@ impl TmdsApp {
         let mine = items.filter(|i| i.kind == GHOST && i.from.as_deref() == Some(DRIVE));
         let mut tracks: BTreeMap<TrackSource, Vec<&Item>> = BTreeMap::new();
         for i in mine {
-            if let ([track], Some(_)) = (&self.places(&i.file, i.on.as_deref())[..], i.ghost) {
+            if let ([track], Some(_)) = (&self.places(&i.file, i.on.as_deref())[..], &i.ghost) {
                 tracks.entry(*track).or_default().push(i);
             }
         }
         let mut stay: HashSet<&str> = HashSet::new();
-        for all in tracks.values() {
+        for (track, all) in &tracks {
             let finished = || {
                 let all = all.iter().copied();
-                all.filter_map(|i| Some((worth_of(i.ghost?)?.rank(), i)))
+                all.filter_map(|i| Some((i.ghost.as_ref()?.score_on(track)?, i)))
             };
             stay.extend(finished().next().map(|f| f.1.id.as_str()));
             let finished = || {
-                let is_one_go = |i: &Item| self.is_one_go(&i.file, i.ghost?);
-                finished().filter(move |f| is_one_go(f.1) == Some(true))
+                let is_one_go = |i: &Item| self.is_one_go(&i.file, i.ghost.as_ref()?);
+                let known = finished().filter(|f| f.0.retries != Retries::Unknown);
+                let known = known.filter(move |f| is_one_go(f.1) == Some(true));
+                known.map(|(score, i)| (score.rank(), i))
             };
             let mut ranks: Vec<_> = finished().map(|(rank, _)| rank).collect();
             ranks.sort_unstable();
@@ -298,8 +314,14 @@ impl TmdsApp {
             }
         }
         let links = &self.desk.links;
+        let is_rated = |i: &Item| {
+            let places = self.places(&i.file, i.on.as_deref());
+            let score = i.ghost.as_ref().and_then(|g| g.score_on(places.first()?));
+            score.is_some_and(|s| s.retries != Retries::Unknown)
+        };
         let can_go = |i: &&&Item| {
             i.is_untouched_drive()
+                && is_rated(i)
                 && !stay.contains(i.id.as_str())
                 && !links.have_files.contains(&i.file)
                 && links.number_of(&i.file).is_none()
@@ -345,7 +367,7 @@ impl TmdsApp {
             }
             if there.is_empty() {
                 ui.strong("There are no drives here that nobody would miss.");
-                ui.label(format!("Every one has a name, looks or a tag of its own, was your best once, or is one of the ten {BEST_ONES} on its track. Move to the bin what you don't need."));
+                ui.label("Every one has a name, looks or a tag of its own, was your best once, or is one of the ten best on its track. Move to the bin what you don't need.");
                 done = ui.button("OK").clicked();
                 return;
             }
@@ -353,14 +375,15 @@ impl TmdsApp {
                 1 => "Move this drive to the recycle bin?".to_owned(),
                 n => format!("Move your {n} oldest untouched drives to the recycle bin?"),
             });
-            ui.label(format!("They were stored by themselves, and you have not named, painted or tagged them. On each track your ten {BEST_ONES} stay, and every drive that was your best when you drove it."));
+            ui.label("They were stored by themselves, and you have not named, painted or tagged them. On each track your ten best stay, and every drive that was your best when you drove it.");
             egui::ScrollArea::vertical()
                 .id_salt("library_room")
                 .max_height(180.0)
                 .auto_shrink([false, true])
                 .show_rows(ui, 18.0, there.len(), |ui, rows| {
                     for i in &there[rows] {
-                        let time = i.ghost.map(|g| g.time_text()).unwrap_or_default();
+                        let time = i.ghost.as_ref().map(Facts::time_text);
+                        let time = time.unwrap_or_default();
                         let places = names(&self.places(&i.file, i.on.as_deref()));
                         ui.weak(format!("{} \u{b7} {time} \u{b7} {places}", i.name));
                     }
@@ -390,7 +413,8 @@ impl Item {
             && self.by_itself
             && self
                 .ghost
-                .is_some_and(|g| worth_of(g).is_some() && g.going.is_some())
+                .as_ref()
+                .is_some_and(|g| g.has_finished() && g.going.is_some())
             && drive_number(&self.name).is_some()
             && self.look.is_none()
             && self.put_back.is_none()

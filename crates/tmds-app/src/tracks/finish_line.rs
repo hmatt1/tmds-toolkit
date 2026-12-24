@@ -4,7 +4,7 @@
 #![forbid(clippy::disallowed_methods)]
 
 use eframe::egui::{self, Align2, Color32};
-use tmds_session::{AS_GOOD, Caller, DriveStop, Fate, Grade, State, Verdict, Wish, Worth};
+use tmds_session::{Caller, DriveStop, Fate, Grade, Score, State, Verdict, Wish};
 use tmds_sim::ghost::{BY_HAND, FROM_ANOTHER, WENT_BACK};
 
 use super::TracksView;
@@ -15,13 +15,13 @@ use crate::widgets::Widgets;
 const GOLDEN: Color32 = Color32::from_rgb(255, 214, 90);
 
 /// The finish and what it is beside one's own best. Whether that is something to be glad of. `won`: its medal. What is better, and by how much, is for
-/// [`Worth`] to say.
+/// [`Score`] to say.
 fn beside_the_best(
-    now: Worth,
+    now: Score,
     won: Option<Grade>,
     known: Option<(Verdict, Option<Grade>)>,
 ) -> (String, bool) {
-    let by = |best: Worth| now.beside(best).unwrap_or_default();
+    let by = |best: Score| now.beside(best).unwrap_or_default();
     let time = now.text();
     let medal = won.map(|w| format!(" \u{b7} {} medal", w.name()));
     let medal = medal.unwrap_or_default();
@@ -35,7 +35,7 @@ fn beside_the_best(
             (format!("{time} \u{b7} First {first} here, {by}"), true)
         }
         (Verdict::Better(best), None) => (format!("{time} \u{b7} New best, {}", by(best)), true),
-        (Verdict::AsGood, _) => (format!("{time} \u{b7} {AS_GOOD}"), false),
+        (Verdict::AsGood, _) => (format!("{time} \u{b7} {}", now.as_good()), false),
         (Verdict::Worse(best), _) => (format!("{time} \u{b7} {} than your best", by(best)), false),
         (Verdict::Apart(bits), _) => {
             let how = match bits {
@@ -106,12 +106,12 @@ impl TracksView {
             return;
         }
         let s = self.playback.state();
-        let Some(now) = s.drive.wheel().and_then(|w| w.worth()) else {
+        let Some(now) = s.drive.wheel().and_then(|w| w.score()) else {
             return;
         };
         let race = s.race.as_ref();
         let goals = race.map(|r| r.goals()).unwrap_or_default();
-        let won = race.and_then(|r| now.grade(r));
+        let won = race.and_then(|r| r.grade_of(now));
         let [mut big, mut mid] = if rect.width() < NARROW {
             [18.0, 14.0]
         } else {
@@ -189,8 +189,9 @@ mod tests {
         use Verdict::*;
         let gold = Some(Grade::Gold);
         // The best was so much slower.
-        let worth = |by: i32| Worth {
-            time_raw: (20 * 4096 + by).unsigned_abs(),
+        let worth = |by: i32| Score {
+            time_raw: 20 * 4096 + by,
+            retries: tmds_session::Retries::DontCount,
         };
         let all = [
             (None, None, "0:20.00", false),

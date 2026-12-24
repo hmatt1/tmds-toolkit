@@ -103,6 +103,7 @@ mod tests {
             display: Some(RaceDisplay {
                 clock: None,
                 is_clock_seen: true,
+                retries: None,
                 kmh: 0,
                 lap: (1, 1),
                 split: None,

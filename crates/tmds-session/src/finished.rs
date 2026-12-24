@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use tmds_core::ghosts::Ghost;
 use tmds_core::ghosts::SplitPoint;
-use tmds_core::tracks::TrackSource;
+use tmds_core::tracks::{TrackKind, TrackSource};
 use tmds_sim::ghost::{Extra, read_extra};
 
 use crate::document::Part;
@@ -179,16 +179,19 @@ impl Session {
         let Ok(ghost) = Ghost::decode(file) else {
             return false;
         };
-        if !matches!(read_extra(file, &ghost), Extra::Good(_)) {
+        let Extra::Good(block) = read_extra(file, &ghost) else {
             return false;
-        }
+        };
         let finish = ghost
             .splits()
             .iter()
             .find(|s| s.point == SplitPoint::Finish)
             .and_then(|s| i32::try_from(s.time_raw).ok());
         let Some(time) = finish else { return false };
-        let new = LastDrive::found(track, time, file.into());
+        let mut new = LastDrive::found(track, time, file.into());
+        if track.kind == TrackKind::Platform {
+            new.retries = Some(block.respawns);
+        }
         let new = self.numbered(new);
         self.state_mut().finished.found.insert(new.id);
         self.wait_to_be_written(new);
@@ -284,6 +287,7 @@ impl LastDrive {
         Self {
             track,
             time_raw: Some(time_raw),
+            retries: None,
             won: None::<Grade>,
             was: None,
             skin: 0,

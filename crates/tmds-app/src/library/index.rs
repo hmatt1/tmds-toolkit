@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 use tmds_session::choices::{self, Changes, Choices};
 
 pub use super::ghost::Facts;
+use super::ghost::Learnt;
 use super::store::Trouble;
 
 pub const FORMAT: &str = "tmds-library";
@@ -276,6 +277,8 @@ pub enum Edit {
     Touch(Vec<Meant>),
     /// How ghosts look now, by the hash of their files. What is not there any more is left out.
     Look(Vec<(String, Option<Value>)>),
+    /// What is in the files with these hashes and not on the list: an older version has written it anew.
+    Know(Vec<(String, Learnt)>),
 }
 
 impl Edit {
@@ -298,7 +301,8 @@ impl Edit {
             | Self::Delete(_)
             | Self::From { .. }
             | Self::Touch(_)
-            | Self::Look(_) => None,
+            | Self::Look(_)
+            | Self::Know(_) => None,
         }
     }
 
@@ -877,6 +881,17 @@ impl Index {
                 }
                 self.changed(now);
             }
+            Edit::Know(all) => {
+                for i in &mut self.items {
+                    let known = all.iter().find(|(file, _)| file == i.own_file());
+                    let known = known.map(|(_, k)| *k);
+                    if let (Some(known), Some(facts)) = (known, i.ghost.as_mut()) {
+                        facts.retries = facts.retries.or(known.retries);
+                        facts.going = facts.going.or(known.going);
+                    }
+                }
+                self.changed(now);
+            }
             Edit::Forget { id, file } => {
                 let before = self.items.len();
                 self.items.retain(|i| !(i.id == *id && i.file == *file));
@@ -1015,7 +1030,7 @@ impl Index {
             added: now,
             updated: None,
             source: new.source.clone(),
-            ghost: new.ghost,
+            ghost: new.ghost.clone(),
             on: new.on.clone(),
             look: new.look.clone(),
             from: new.from.map(str::to_owned),

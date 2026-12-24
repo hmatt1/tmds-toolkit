@@ -12,14 +12,14 @@ use std::cell::OnceCell;
 use std::collections::BTreeMap;
 
 use tmds_core::ghosts::TrackLayout;
-use tmds_core::tracks::{PlaceOptions, TrackLibrary, TrackSource};
+use tmds_core::tracks::{PlaceOptions, TrackKind, TrackLibrary, TrackSource};
 use tmds_session::{
     Caller, Check, Command, GhostKey, GhostLook, GhostsFollow, GhostsRemove, GhostsSet, MAX_SHOWN,
     Moment, PlaybackSeek, Stored, Wish, drive_number,
 };
 
 use super::*;
-use crate::library::ghost::{self, Facts, Look, Print, Prints};
+use crate::library::ghost::{self, Facts, Learnt, Look, Print, Prints};
 use crate::library::index::{DRIVE, PROGRAM, whence};
 
 /// Ghosts out of the library that are on their track when it is opened: the newest. More would fill it, and the bar under the picture, which has
@@ -79,6 +79,11 @@ pub struct Links {
     undone: BTreeMap<u32, String>,
     /// The list in which it is known where all ghosts belong ([`crate::library::Library::lists`]).
     places_in: Option<u64>,
+    /// What the files of drives say that is not on the list, by their hashes, as far as they were read: their retries, and how they were driven.
+    pub known: HashMap<String, Learnt>,
+    /// The name of the stored file that is being read for that, and the list in which all are known or were asked for.
+    reads: Option<String>,
+    known_in: Option<u64>,
     /// Looks that were not stored yet when the game was closed, by the ghosts' files.
     late_looks: BTreeMap<String, Option<serde_json::Value>>,
     /// The hashes of the files of copies, by their numbers.
@@ -120,6 +125,7 @@ impl Links {
         self.waiting.extend(there.map(|l| (l.number, l.file)));
         self.places.clear();
         self.places_in = None;
+        self.known_in = None;
         self.watch = None;
     }
 
@@ -153,6 +159,11 @@ impl Links {
             None => self.from.remove(file),
         };
         self.here = best::Here::default();
+    }
+
+    /// Something has been read that the list may lack.
+    pub fn look_again(&mut self) {
+        self.known_in = None;
     }
 
     /// The numbers and files of those that are on the track.
@@ -322,6 +333,7 @@ impl TmdsApp {
         }
         self.name_drives();
         self.know_places();
+        self.know_drives();
         self.take_kept_drives();
         let mut follows = Follows::default();
         for i in 0..self.desk.links.all.len() {
@@ -392,16 +404,77 @@ impl TmdsApp {
         let index = self.desk.library.index().filter(|_| is_new);
         let items = index.into_iter().flat_map(|i| &i.items);
         let stored = items.filter(|i| i.own_kind() == GHOST);
-        let stored = stored.filter_map(|i| Some((i.own_file(), i.ghost?)));
+        let stored = stored.filter_map(|i| Some((i.own_file(), i.ghost.as_ref()?)));
         let open = self.desk.ghosts.iter();
-        let open = open.map(|g| (g.held.file.sha1.as_str(), g.held.file.facts));
+        let open = open.map(|g| (g.held.file.sha1.as_str(), &g.held.file.facts));
         let known = &self.desk.links.places;
         let new = stored.chain(open).filter(|(f, _)| !known.contains_key(*f));
-        let new: Vec<(String, Facts)> = new.map(|(f, facts)| (f.to_owned(), facts)).collect();
+        let new: Vec<(String, Facts)> = new
+            .map(|(f, facts)| (f.to_owned(), facts.clone()))
+            .collect();
         for (file, facts) in new {
             let places = self.places_for(&facts);
             self.desk.links.places.insert(file, places);
         }
+    }
+
+    /// Which drives are on the list without what counts: on a platform track their retries, and of those that were stored by themselves how they were driven.
+    /// A version that does not know these has written it, today or some time. One of them, and nobody could say what the best drive of its track is. So each
+    /// file is read once, one after the other, for both, and then the list gets all of it in one change.
+    fn know_drives(&mut self) {
+        let desk = &self.desk;
+        let (library, links) = (&desk.library, &desk.links);
+        let lists = library.lists;
+        if links.known_in == Some(lists) || links.reads.is_some() || library.is_changing() {
+            return;
+        }
+        let lacks = |i: &Item, facts: &Facts| {
+            let lacks_retries = facts.track.is_some() && facts.retries.is_none();
+            let places = lacks_retries.then(|| links.places.get(i.own_file()));
+            let places = places.flatten();
+            let is_platform =
+                places.is_some_and(|p| p.iter().any(|t| t.kind == TrackKind::Platform));
+            let is_unclear = is_platform || i.by_itself && facts.going.is_none();
+            is_unclear && !desk.unread.contains_key(&i.id)
+        };
+        let items = library.index().into_iter().flat_map(|i| &i.items);
+        let items = items.filter_map(|i| Some((i, i.ghost.as_ref()?)));
+        let (mut known, mut next) = (Vec::new(), None);
+        for (i, facts) in items {
+            match links.known.get(i.own_file()) {
+                Some(k) if k.is_more_than(facts) => known.push((i.own_file().to_owned(), *k)),
+                Some(_) => {}
+                None if lacks(i, facts) => next = next.or(Some(i.clone())),
+                None => {}
+            }
+        }
+        let desk = &mut self.desk;
+        if let Some(i) = next {
+            desk.links.reads = Some(i.file.clone());
+            desk.library.read(&i);
+            return;
+        }
+        desk.links.known_in = Some(lists);
+        if !known.is_empty() {
+            desk.library.change(Edit::Know(known), None);
+        }
+    }
+
+    /// A file out of the library is there. Whether it was read for that alone: then nobody else waits for it, and nothing is said if it could not be.
+    pub(super) fn learns_of_a_drive(&mut self, item: &Item, bytes: &Answer<Vec<u8>>) -> bool {
+        let desk = &mut self.desk;
+        if desk.links.reads.as_ref() != Some(&item.file) {
+            return false;
+        }
+        desk.links.reads = None;
+        let facts = bytes.as_ref().ok().map(|b| ghost::look(b));
+        let known = match facts {
+            Some(Look::Ghost(f)) => f.known(),
+            _ => Learnt::default(),
+        };
+        let file = item.own_file().to_owned();
+        desk.links.known.insert(file, known);
+        !desk.wanted.iter().any(|(id, _)| *id == item.id)
     }
 
     /// The races that such a ghost can be of. None without the game.

@@ -17,8 +17,8 @@ use crate::drive::{Driving, Grade, Wheel};
 use crate::history::Caller;
 use crate::names::GhostKey;
 use crate::race::{Entry, Race};
+use crate::score::Score;
 use crate::session::{Session, State};
-use crate::worth::Worth;
 
 /// Whom the person wants to race. Theirs, whatever track is open.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -34,7 +34,7 @@ pub enum Against {
 /// The person's best drive on a track, of those that were driven in one go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Best {
-    pub worth: Worth,
+    pub score: Score,
     /// Its number, if it is on the track.
     pub ghost: Option<u32>,
 }
@@ -56,11 +56,11 @@ pub enum Whence {
 pub enum Verdict {
     First,
     /// The best until then.
-    Better(Worth),
+    Better(Score),
     /// To the last bit. The earlier one stays the best.
     AsGood,
     /// The best, which it stays.
-    Worse(Worth),
+    Worse(Score),
     /// Not driven in one go: why, as [`tmds_sim::ghost::Block::not_in_one_go`] has it. That is no best time.
     Apart(u32),
 }
@@ -71,7 +71,7 @@ pub(crate) enum Before {
     /// The host has not said.
     Unknown,
     Nothing,
-    Best(Worth),
+    Best(Score),
 }
 
 #[derive(Default)]
@@ -141,7 +141,7 @@ impl State {
         let here = self.race.as_ref().map(|r| r.source);
         match self.rivals.best {
             Some((track, best)) if Some(track) == here => {
-                best.map_or(Before::Nothing, |b| Before::Best(b.worth))
+                best.map_or(Before::Nothing, |b| Before::Best(b.score))
             }
             _ => Before::Unknown,
         }
@@ -243,7 +243,7 @@ impl State {
     /// person's other drives.
     pub fn verdict(&self) -> Option<(Verdict, Option<Grade>)> {
         let w = self.drive.wheel()?;
-        let now = w.worth()?;
+        let now = w.score()?;
         // Once it is handed over, the best that the host tells of can be this very drive.
         let now_known = || (!w.is_handed).then(|| self.before());
         let before = match w.best_before.or_else(now_known)? {
@@ -254,7 +254,7 @@ impl State {
         if !is_one_go(w.not_in_one_go) {
             return Some((Verdict::Apart(w.not_in_one_go), None));
         }
-        let grade = |w: Worth| w.grade(self.race.as_ref()?);
+        let grade = |s: Score| self.race.as_ref()?.grade_of(s);
         let verdict = match before {
             None => Verdict::First,
             Some(b) => match now.rank().cmp(&b.rank()) {

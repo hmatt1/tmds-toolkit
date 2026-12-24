@@ -79,6 +79,16 @@ impl Drop for Window {
     }
 }
 
+/// Without the numbers of the nodes, as in "#8947161662556698905": nobody reads them out. Some are others in every run, and whoever takes such digits for
+/// letters finds a piece of any word in them now and then.
+pub fn without_numbers(spoken: &str) -> String {
+    let mut parts = spoken.split('#');
+    let first = parts.next().unwrap_or_default().to_owned();
+    parts.fold(first, |all, part| {
+        all + "#" + part.trim_start_matches(|c: char| c.is_ascii_digit())
+    })
+}
+
 impl Window {
     pub fn new(gpu: Option<&Gpu>, size: [u32; 2]) -> Self {
         crate::model_view::forget_shared_gpu();
@@ -164,7 +174,7 @@ impl Window {
             }
         }
         let spoken = out.platform_output.accesskit_update.as_ref();
-        self.spoken = spoken.map_or_else(String::new, |s| format!("{s:?}"));
+        self.spoken = spoken.map_or_else(String::new, |s| without_numbers(&format!("{s:?}")));
         self.text.clear();
         self.places.clear();
         self.painted.clear();

@@ -71,7 +71,8 @@ const LOOK_EVERY: Duration = Duration::from_millis(250);
 const WAIT_FOR_LIBRARY: Duration = Duration::from_secs(2);
 
 /// Why a ghost cannot be watched.
-const NO_RACE: &str = "It fits none of the game's 90 races, so there is no track to show it on.";
+const NO_RACE: &str =
+    "It fits none of the game's races and platform tracks, so there is no track to show it on.";
 
 /// The view a game opens on, by title: what most people come for.
 pub const FIRST_VIEW: &str = "Tracks";
@@ -761,7 +762,7 @@ impl TmdsApp {
                         file: file.sha1.clone(),
                         len: file.bytes.len() as u64,
                         source: None,
-                        ghost: Some(file.facts),
+                        ghost: Some(file.facts.clone()),
                         on: on.clone(),
                         look: look.clone(),
                         from: self.desk.links.whence(&file.sha1),
@@ -1143,7 +1144,7 @@ impl TmdsApp {
         ids.push(item.id.clone());
         let mut text = HERE.ghosts_kept(ids.len());
         let mut watch = None;
-        if let (1, Some(facts)) = (ids.len(), item.ghost) {
+        if let (1, Some(facts)) = (ids.len(), item.ghost.clone()) {
             let places = self.places_for(&facts);
             text.push_str(&self.fits(&facts, &places));
             watch = (!places.is_empty()).then(|| Do::Watch(item.file.clone()));
@@ -1177,7 +1178,7 @@ impl TmdsApp {
     }
 
     /// What the page says about a ghost: its time, the race it is on, if the game is open, and what is known of its buttons.
-    fn ghost_text(&self, file: &str, facts: Option<Facts>, on: Option<&str>, len: u64) -> String {
+    fn ghost_text(&self, file: &str, facts: Option<&Facts>, on: Option<&str>, len: u64) -> String {
         let Some(facts) = facts else {
             return format!("Ghost · {}", rules::size(len));
         };
@@ -1185,7 +1186,7 @@ impl TmdsApp {
         if self.desk.game.is_some() {
             let places = self.places(file, on);
             all.push(match (&places[..], facts.track) {
-                ([], _) => "fits none of the game's races".into(),
+                ([], _) => "fits none of the game's races and platform tracks".into(),
                 ([one], Some(_)) => race_name(one),
                 (several, _) => format!("fits {}", names(several)),
             });
@@ -1290,7 +1291,9 @@ impl TmdsApp {
                 true
             }
             GHOST => {
-                let Some(facts) = new.ghost else { return false };
+                let Some(facts) = new.ghost.clone() else {
+                    return false;
+                };
                 let file = WholeGhost {
                     facts,
                     name: new.name.clone(),
@@ -2346,6 +2349,7 @@ impl TmdsApp {
                 }
                 self.look_at_failures(false);
             }
+            Done::Read(item, bytes, _) if self.learns_of_a_drive(&item, &bytes) => {}
             Done::Read(item, bytes, took) => {
                 if item.kind == GAME {
                     self.desk.reading = false;
@@ -2439,6 +2443,9 @@ impl TmdsApp {
                 let text = "Whose these ghosts are could not be stored just now.";
                 self.warn(text.into(), None);
             }
+            (Edit::Know(_), Ok(())) => say("remembered what is in the files of drives"),
+            // The next time.
+            (Edit::Know(_), Err(_)) => {}
             (Edit::Look(_), Err(_)) => self.has_not_kept_looks(),
             (Edit::Place { .. }, Err(_)) => {
                 self.stop_watching();
@@ -2500,6 +2507,11 @@ impl TmdsApp {
         };
         let is_one_go = best::is_in_one_go(&file.bytes);
         self.desk.links.going.insert(file.sha1.clone(), is_one_go);
+        // Read once is enough, whatever for: what the list lacks of it comes with the next change.
+        let known = file.facts.known();
+        if self.desk.links.known.insert(file.sha1.clone(), known) != Some(known) {
+            self.desk.links.look_again();
+        }
         let held = Held {
             file: Rc::new(file),
             name: item.name.clone(),
@@ -2821,7 +2833,7 @@ impl TmdsApp {
 
     /// **Nothing that comes by itself changes the size of the picture while somebody drives.** So messages lie over it, and those that can wait come as soon as
     /// the car stands still: at a pause, or behind the finish.
-    fn over_the_race(&mut self, ui: &mut egui::Ui) {
+    pub fn over_the_race(&mut self, ui: &mut egui::Ui) {
         let stands = {
             let shell = self.host.shell();
             let session = shell.session();
@@ -2851,11 +2863,18 @@ impl TmdsApp {
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_max_width((room.width() - 40.0).max(120.0));
+                    if crate::touch::is_used(ui.ctx()) {
+                        ui.spacing_mut().interact_size.y = crate::touch::SMALL;
+                    }
                     if any {
                         self.notice_bar(ui, !stands);
                     }
                     if only_here {
                         self.only_here_bar(ui, stands);
+                    }
+                    // It has come up under the fingers of whoever still drives.
+                    if crate::touch::waits_for_fingers(ui.ctx(), "over_the_race") {
+                        crate::widgets::cover(ui);
                     }
                 });
             });
@@ -3106,7 +3125,7 @@ impl TmdsApp {
         let open = desk.ghosts.iter().map(|g| {
             let Held { file, name, on, .. } = &g.held;
             let len = file.bytes.len() as u64;
-            let what = self.ghost_text(&file.sha1, Some(file.facts), on.as_deref(), len);
+            let what = self.ghost_text(&file.sha1, Some(&file.facts), on.as_deref(), len);
             row(
                 Thing::Ghost(g.id),
                 name.as_str(),
@@ -3120,7 +3139,7 @@ impl TmdsApp {
         let ghosts = kept
             .map(|i| {
                 let thing = Thing::Stored(i.id.clone());
-                let what = self.ghost_text(&i.file, i.ghost, i.on.as_deref(), i.len);
+                let what = self.ghost_text(&i.file, i.ghost.as_ref(), i.on.as_deref(), i.len);
                 row(thing, i.name.as_str(), &i.file, what, state(Some(i)))
             })
             .chain(open)

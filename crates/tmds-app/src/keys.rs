@@ -10,6 +10,7 @@ use tmds_session::{
 };
 
 use crate::host::pads::{Pad, Pads};
+use crate::touch;
 
 /// A step of the arrow keys with Shift: about a second.
 const LONG_STEP: i32 = 60;
@@ -183,8 +184,70 @@ const MOST: usize = 32;
 const PEDALS_AND_WHEEL: Buttons =
     Buttons(Buttons::ACCELERATE.0 | Buttons::BRAKE.0 | Buttons::LEFT.0 | Buttons::RIGHT.0);
 
-/// The hands of the person who drives: what of the keyboard and of the gamepad is held. It is read at the beginning of a turn, before time
-/// goes by, so what is pressed in a frame is driven in that frame.
+/// Which finger it is, for as long as it is down.
+pub type Finger = (egui::TouchDeviceId, egui::TouchId);
+
+/// What a finger has done.
+#[derive(Clone, Copy, Debug)]
+pub struct Touch {
+    pub finger: Finger,
+    pub phase: egui::TouchPhase,
+    pub pos: egui::Pos2,
+    /// It has come down, and no other is there.
+    pub is_only_one: bool,
+}
+
+/// What fingers have done since the last turn, in order.
+#[cfg(target_arch = "wasm32")]
+fn touches(_ctx: &egui::Context) -> Vec<Touch> {
+    crate::touch_web::take()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn touches(ctx: &egui::Context) -> Vec<Touch> {
+    ctx.input(|i| {
+        let all = i.raw.events.iter().filter_map(|e| match e {
+            egui::Event::Touch {
+                device_id,
+                id,
+                phase,
+                pos,
+                ..
+            } => Some(Touch {
+                finger: (*device_id, *id),
+                phase: *phase,
+                pos: *pos,
+                is_only_one: false,
+            }),
+            _ => None,
+        });
+        all.collect()
+    })
+}
+
+/// Where the mouse was pressed in this turn, and when it is.
+pub fn mouse_down(ctx: &egui::Context) -> (Option<egui::Pos2>, f64) {
+    ctx.input(|i| {
+        let at = i.raw.events.iter().find_map(|e| match e {
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                ..
+            } => Some(*pos),
+            _ => None,
+        });
+        (at, i.time)
+    })
+}
+
+/// Whether the window has the keyboard, and whether it can be seen, as far as the system tells.
+fn is_in_front(ctx: &egui::Context) -> [bool; 2] {
+    ctx.input(|i| [i.focused, i.viewport().visible() != Some(false)])
+}
+
+/// The hands of the person who drives: what of the keyboard, of the gamepad and of the fields for the thumbs is held. It is read at the
+/// beginning of a turn, before time goes by, so what is pressed in a frame is driven in that frame.
 #[derive(Default)]
 pub struct Hands {
     /// The keys that are down and were pressed for driving, by the names that egui gives them, and what they do.
@@ -195,6 +258,7 @@ pub struct Hands {
     pad_holds: Buttons,
     /// This drive has been driven with a pad.
     pad_drives: bool,
+    fingers: touch::Fingers,
 }
 
 /// What a key does. It goes by its place on the keyboard, if the system tells; a key without a letter also by what it means, since a number pad
@@ -216,10 +280,13 @@ impl Hands {
         pads: &mut Pads,
         seen: Report,
     ) -> bool {
+        let touches = touches(ctx);
+        touch::notice(ctx, &touches);
         if s.state().drive.who() != Some(Caller::Person) {
             *self = Self::default();
             return false;
         }
+        let touched = self.fingers.turn(ctx, &touches, is_in_front(ctx));
         let pad = pads.read();
         let before = std::mem::replace(&mut self.pad, pad);
         if pad.is_none() && is_with_pad(ctx) {
@@ -228,7 +295,7 @@ impl Hands {
         }
         let pad_before = self.pad_holds;
         self.pad_holds = pad.unwrap_or_default().buttons(pad_before);
-        let is_here = ctx.input(|i| i.focused) && seen.picture.is_some();
+        let is_here = (ctx.input(|i| i.focused) || touched.is_here) && seen.picture.is_some();
         if !is_here || ctx.text_edit_focused() || is_choosing(ctx) {
             self.down.clear();
             self.ignored.clear();
@@ -287,7 +354,7 @@ impl Hands {
             self.ignored.retain(|k| i.keys_down.contains(k));
         });
         let down = self.down.iter().filter_map(|(_, d)| d.button());
-        let holds = down.fold(self.pad_holds, |a, b| a | b);
+        let holds = down.fold(self.pad_holds | touched.holds, |a, b| a | b);
         for (does, pressed) in changes.iter().copied().flatten() {
             match (does.button(), pressed) {
                 (Some(b), true) => s.press(b),
@@ -298,13 +365,17 @@ impl Hands {
             }
         }
         press(s, self.pad_holds.without(pad_before));
+        press(s, touched.pressed);
+        touched.does.iter().for_each(|d| command(s, *d));
         self.pad_drives |= self.pad_holds != Buttons::NONE;
         let on_pad = self.pad_holds.without(pad_before) != Buttons::NONE
             || pad.is_some_and(|p| p.commands(&before.unwrap_or_default()).next().is_some());
         if on_pad {
             ctx.data_mut(|d| d.insert_temp(pad_id(), true));
+            touch::set_used(ctx, false);
         } else if changes.iter().flatten().any(|(_, pressed)| *pressed) {
             ctx.data_mut(|d| d.insert_temp(pad_id(), false));
+            touch::set_used(ctx, false);
         }
         match (&pad, before) {
             (Some(now), before) => {
@@ -329,7 +400,7 @@ impl Hands {
             press(s, holds.without(held));
         } else if runs {
             // A trigger that has been held all the while, also when everything else was let go.
-            let pedals = Buttons(self.pad_holds.0 & PEDALS_AND_WHEEL.0);
+            let pedals = Buttons((self.pad_holds | touched.holds).0 & PEDALS_AND_WHEEL.0);
             press(s, pedals.without(held));
         }
         pads.need_watching(pad)
@@ -582,8 +653,12 @@ fn is_with_pad(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp(pad_id())).unwrap_or(false)
 }
 
-/// What somebody has to press for this, in the words of what they drive with: the pad, if that was used last, else the first key they have for it.
+/// What somebody has to press for this, in the words of what they drive with: the pad, if that was used last, else the first key they have for it. Buttons for
+/// fingers say themselves what they do.
 pub fn shown(ctx: &egui::Context, keys: &tmds_session::Keys, d: Does) -> Option<String> {
+    if touch::is_used(ctx) {
+        return None;
+    }
     if is_with_pad(ctx) {
         return Pad::name(d).map(str::to_owned);
     }

@@ -146,7 +146,7 @@ impl Show {
 }
 
 /// The whole window, painted once more into a picture that can be read.
-fn window_png(w: &mut Window, v: &mut TracksView) -> Vec<u8> {
+pub(in crate::tracks) fn window_png(w: &mut Window, v: &mut TracksView) -> Vec<u8> {
     let [width, height] = w.size;
     let rs = w.render_state.clone().expect("a device");
     let size = wgpu::Extent3d {

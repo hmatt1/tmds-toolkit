@@ -692,7 +692,7 @@ The car, the triggers, X and Y, the clock and the recording are the same in all 
 | Quick race (3) | `QuickRace` | none in the drive |
 | Platform (8), also your own track made as one | `PlatformRace` | none in the drive. The result is the respawn count of W1. `restartCount` is counted, but nothing reads it |
 | Your own track, raced (1) | `RaceModeRace` | none |
-| Puzzle (7) | `PuzzleTestDrive`, `src/race/puzzle_test_drive.cpp` | W9 and W10 come before W1. Always **one lap**, whatever the track says (`EditorTestDrive::startTestDrive` with `fullRun` 0). The run-out begins one update later, and the update that ends it still drives: 100 updates follow the crossing one |
+| Puzzle (7) | `PuzzleTestDrive`, `src/race/puzzle_test_drive.cpp` | W9 and W10 come before W1. Always **one lap**, whatever the track says (`EditorTestDrive::startTestDrive` with `fullRun` 0). The run-out begins one update later, and the update that ends it still drives: 100 updates follow the crossing one. Record 0 of its recording is written in the update of the "go" itself, not in the next one, since the countdown comes before `updateRace` |
 | The editor's test drive from the start (6) | `EditorTestDrive` with `fullRun`, `src/overlay2/ov002_editor_test_drive.cpp` | The track's laps. Nothing is recorded (`raceTrackRestart`, `ov002_race_track.cpp:1080`). After the end `finished` stays set and X and Y stay off |
 
 A test drive **from a placed piece** (`fullRun` 0) has no countdown, no checkpoints and no finish, and starts under the place that
@@ -760,7 +760,7 @@ That is the game's state after the ghost menu closes (`GhostSelectScreen::leave`
 One of these leaks can move the car: a second piece that the menu's updates switched on ([collision.md](collision.md) §7) is still
 there when the car settles. **(measured)** On all 131 built-in tables the car stands exactly as at the defined start. Of 160 made-up
 layouts, 3 had such a second piece, and on one of them the car then stood a few raw units differently: a drive from
-there is not one from the defined start. Y does not always switch the piece off, because no slot holds it any more: it did on one of the three.
+there is not one from the defined start. Y does not always switch the piece off, because no slot holds it any more: it did on one of the three. Of 240 layouts of any blocks anywhere (`odd_tracks_agree`) 15 had one, all with blocks in each other; on 10 the car stood differently, and after Y it stood as at the defined start on 14. Platform tracks have no such menu and none of this.
 
 ### 9.5 Falling off
 

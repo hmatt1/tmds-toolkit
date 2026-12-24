@@ -28,8 +28,12 @@ fn variable(name: &str) -> PathBuf {
         .into()
 }
 
-/// StadiumC2 is `sta/medium/1`.
-fn source_of(race: &str) -> TrackSource {
+/// Of the state that a trace begins with. StadiumC2 is `sta/medium/1`, `pla-practice-0` is a platform track's name in the files.
+fn source_of(state: &str) -> TrackSource {
+    if let Some(t) = TrackSource::parse(&state.replace('-', "/")) {
+        return t;
+    }
+    let race = state.split('-').next().expect("a name");
     let (name, number) = race.split_at(race.len() - 2);
     let folder = match name {
         "Stadium" => "sta",
@@ -60,7 +64,7 @@ impl Game<'_> {
         let options = PlaceOptions {
             balloon_variant: head["balloon_variant"].as_u64().unwrap_or(0) as u8,
         };
-        let source = source_of(state.split('-').next().unwrap());
+        let source = source_of(state);
         let track = self.tracks.load(&self.vfs, &source, options).unwrap();
         let world = World::load(&self.vfs, &self.tracks, &self.cars, &track).unwrap();
         let mut keys = Vec::new();
@@ -128,13 +132,12 @@ fn every_equation_gives_the_games_number_again() {
         cars: CarLibrary::from_vfs(&vfs).unwrap(),
         vfs,
     };
-    let mut files: Vec<PathBuf> = std::fs::read_dir(variable("TMDS_EMULATOR_TRACES"))
-        .expect("the folder with the traces")
-        .map(|f| f.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
-        .collect();
-    files.sort();
-    assert!(files.len() >= 162, "only {} traces", files.len());
+    // Those of the list, which `sim_vs_emulator.rs` compares with the simulation. What somebody has just added is not in it yet.
+    let folder = variable("TMDS_EMULATOR_TRACES");
+    let list = include_str!("../../tmds-oracle/tests/emulator_traces.txt").lines();
+    let names = list.filter_map(|l| l.split(' ').next().filter(|n| n.ends_with(".jsonl")));
+    let files: Vec<PathBuf> = names.map(|n| folder.join(n)).collect();
+    assert!(files.len() >= 186, "only {} traces", files.len());
 
     let next = AtomicUsize::new(0);
     let total = Mutex::new((0usize, 0usize, BTreeMap::<Rule, usize>::new(), Vec::new()));
@@ -203,19 +206,10 @@ fn every_equation_gives_the_games_number_again() {
         let idle = proof.idle();
         let no_car = |r: Rule| matches!(r, Rule::SteeringSpringSpeed | Rule::SpringSteering);
         let idle: Vec<_> = idle.into_iter().filter(|at| !no_car(at.0)).collect();
-        // Nobody braked on a speed trap, and one crash there had nothing left to lose; the made-up drives have both. A wheel in the air hangs down as
-        // far as its spring goes, whatever its radius.
-        let rare = [
-            (Rule::Drive, "forward_speed"),
-            (Rule::SpringPressed, "radius"),
-            (Rule::CrashDriveLoss, "kept_drive"),
-        ];
-        assert_eq!(idle, rare);
-        // That one crash on a speed trap, again.
-        let mut zero = proof.always_zero();
-        zero.retain(|at| at.0 != Rule::CrashDriveLoss);
-        assert_eq!(zero, NOTHING);
+        // A wheel in the air hangs down as far as its spring goes, whatever its radius. Braking and crashing on a speed trap are in the platform drives.
+        assert_eq!(idle, [(Rule::SpringPressed, "radius")]);
+        assert_eq!(proof.always_zero(), NOTHING);
         assert!(proof.blunt(0.03).iter().all(|at| at.0 == Rule::Drag));
     }
-    assert!(steps * every > 360_000);
+    assert!(steps * every > 630_000);
 }

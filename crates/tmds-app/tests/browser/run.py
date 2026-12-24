@@ -32,6 +32,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import struct
 import subprocess
 import sys
@@ -41,6 +42,7 @@ import time
 import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# Where the pages come from. `--port` says another one, and `server` takes a free one if that is taken.
 PORT = 8791
 results = []
 # Files that a visitor has saved.
@@ -60,7 +62,7 @@ def library(save):
     return out + directory + b"PK\5\6" + struct.pack("<4H2IH", 0, 0, 2, 2, len(directory), len(out), 0)
 
 
-def server(store, app, rom, save=None, live=None):
+def server(store, app, rom, save=None, live=None, port=PORT):
     def names(dist):
         files = os.listdir(dist)
         js = next(f for f in files if re.fullmatch(r"tmds-app-[0-9a-f]+\.js", f))
@@ -128,10 +130,24 @@ def server(store, app, rom, save=None, live=None):
             self.end_headers()
 
     class Server(http.server.ThreadingHTTPServer):
+        # On Windows two servers could else have the same port, and each would get some of the other's answers.
+        allow_reuse_address = sys.platform != "win32"
+
+        def server_bind(self):
+            if sys.platform == "win32":
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            super().server_bind()
+
         def handle_error(self, *_):
             """A browser that is stopped drops its connections."""
 
-    s = Server(("127.0.0.1", PORT), Handler)
+    global PORT
+    try:
+        s = Server(("127.0.0.1", port), Handler)
+    except OSError:
+        s = Server(("127.0.0.1", 0), Handler)
+        print(f"Port {port} is taken, so this uses {s.server_address[1]}.", flush=True)
+    PORT = s.server_address[1]
     threading.Thread(target=s.serve_forever, daemon=True).start()
 
 
@@ -162,13 +178,16 @@ def command(name, program, profile, url, private):
 
 
 def stop(process, profile):
-    """This browser, and what it has started: whatever has our profile on its command line."""
+    """This browser, and what it has started: only browsers that have our profile on their command line."""
     if sys.platform == "win32":
-        subprocess.run(["taskkill", "/T", "/PID", str(process.pid)], capture_output=True)
-        time.sleep(1)
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
-        find = "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*%s*' -and $_.Name -ne 'powershell.exe' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
-        subprocess.run(["powershell", "-NoProfile", "-Command", find % os.path.basename(profile)], capture_output=True)
+        # Once it has ended, its number may be somebody else's.
+        if process.poll() is None:
+            subprocess.run(["taskkill", "/T", "/PID", str(process.pid)], capture_output=True)
+            time.sleep(1)
+        if process.poll() is None:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
+        find = "Get-CimInstance Win32_Process -Filter \"Name='%s'\" | Where-Object { $_.CommandLine -like '*%s*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+        subprocess.run(["powershell", "-NoProfile", "-Command", find % (os.path.basename(process.args[0]), os.path.basename(profile))], capture_output=True)
     else:
         process.terminate()
     time.sleep(2)
@@ -220,10 +239,11 @@ def main():
     p.add_argument("--save", help="a made-up save, never a real one")
     p.add_argument("--live", help="a build for tests of the version on the site")
     p.add_argument("--only", help="one browser")
+    p.add_argument("--port", type=int, default=PORT, help="where the pages come from; a free one if it is taken")
     a = p.parse_args()
     # What the app has painted holds characters that a Windows console does not know.
     sys.stdout.reconfigure(encoding="utf-8")
-    server(a.store, a.app, a.rom, a.save, a.live)
+    server(a.store, a.app, a.rom, a.save, a.live, a.port)
     failed = 0
     for name, program in browsers():
         if a.only and a.only != name:

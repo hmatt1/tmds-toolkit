@@ -939,7 +939,11 @@ fn many_drives(memory: &Memory, n: usize) {
     for i in 0..n {
         let bytes = format!("d{i:04}").into_bytes();
         let file = sha1_smol::Sha1::from(&bytes).digest().to_string();
-        let facts = index.items.iter().find_map(|i| i.ghost).expect("a ghost");
+        let facts = index
+            .items
+            .iter()
+            .find_map(|i| i.ghost.clone())
+            .expect("a ghost");
         let new = NewItem {
             kind: GHOST,
             name: format!("Drive {}", 100 + i),
@@ -1241,7 +1245,7 @@ fn the_line_says_what_is_so_now() {
             file: file.sha1.clone(),
             len: file.bytes.len() as u64,
             source: None,
-            ghost: Some(file.facts),
+            ghost: Some(file.facts.clone()),
             on: some("sta/practice/0"),
             look: None,
             from: Some(DRIVE),
@@ -1282,7 +1286,7 @@ fn a_library_is_asked_about_once() {
     let best = |a: &App| {
         let studio = a.app.host.studio();
         let s = studio.read();
-        s.my_best().map(|b| b.worth.time_raw)
+        s.my_best().map(|b| b.score.time_raw)
     };
     for (answer, is_mine) in [("Mine", true), ("A friend's", false), ("", false)] {
         // Also with nothing there but the game.
@@ -1457,8 +1461,9 @@ fn a_finish_is_told_beside_the_best() {
     assert!(!a.w.text.contains("your best"));
     // As if the best until now had been silver.
     let silver = tmds_session::Best {
-        worth: tmds_session::Worth {
+        score: tmds_session::Score {
             time_raw: 18 * 4096,
+            retries: tmds_session::Retries::DontCount,
         },
         ghost: None,
     };
@@ -1660,7 +1665,7 @@ fn making_room_never_takes_the_best() {
     let goings: Vec<Option<u32>> = a
         .items()
         .iter()
-        .map(|i| i.ghost.and_then(|g| g.going))
+        .map(|i| i.ghost.as_ref().and_then(|g| g.going))
         .collect();
     assert_eq!(goings.iter().filter(|g| **g == Some(0)).count(), 12);
     assert_eq!(a.items().iter().filter(|i| i.by_itself).count(), 25);
@@ -1668,16 +1673,23 @@ fn making_room_never_takes_the_best() {
     // But for the newest five, which are on their track.
     let going_back: Vec<String> = (14..=20).map(|n| format!("Drive {n}")).collect();
     assert_eq!(a.can_go(), going_back);
-    // What nobody has looked into stays. A version before this one drops what it does not know there.
-    {
-        let mut kept = memory.0.lock().expect("the memory");
-        let items = &mut kept.index.as_mut().expect("a list").items;
-        for i in items.iter_mut().filter(|i| i.name == "Drive 20") {
-            i.ghost.as_mut().expect("a ghost").going = None;
+    // A version before this one drops from the list what it does not know there. Then the file is read once more; and as long as nobody can look into it, it stays.
+    for can_be_read in [true, false] {
+        {
+            let mut kept = memory.0.lock().expect("the memory");
+            let kept = &mut *kept;
+            let items = &mut kept.index.as_mut().expect("a list").items;
+            let one = items.iter_mut().find(|i| i.name == "Drive 20");
+            let one = one.expect("there");
+            one.ghost.as_mut().expect("a ghost").going = None;
+            if !can_be_read {
+                kept.files.remove(&one.file);
+            }
         }
+        a = a.elsewhere(&memory);
+        let n = if can_be_read { 7 } else { 6 };
+        assert_eq!(a.can_go(), going_back[..n]);
     }
-    a = a.elsewhere(&memory);
-    assert_eq!(a.can_go(), going_back[..6]);
     // While the card is open, somebody watches one of them: it stays, whatever the card said.
     a.app.offer_room();
     a.turns(3);
@@ -1755,6 +1767,18 @@ fn untouched_is_what_nobody_has_touched() {
         a.drive_once(n, 0);
     }
     let a = a.elsewhere(&memory);
+    assert_eq!(a.can_go(), ["Drive 16", "Drive 17"]);
+    // An older version has dropped how they were driven, and another track is open: they are read for that alone.
+    drop(a);
+    {
+        let mut kept = memory.0.lock().expect("the memory");
+        let items = &mut kept.index.as_mut().expect("a list").items;
+        for g in items.iter_mut().filter_map(|i| i.ghost.as_mut()) {
+            g.going = None;
+        }
+    }
+    let a = with_game(&memory);
+    assert!(a.on_track().is_empty(), "another track");
     assert_eq!(a.can_go(), ["Drive 16", "Drive 17"]);
 }
 
@@ -1864,4 +1888,282 @@ fn close_anyway_covers_what_was_named() {
     a.says("Drive 1 and Drive 2 are not stored on this device.");
     a.press("Close anyway");
     assert!(!stays(&mut a));
+}
+
+/// A platform track, in every place where one's own drives are compared: the one with fewer retries is the best, although it takes longer. The words say so.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_fewest_retries_win_everywhere() {
+    use tmds_session::Buttons;
+
+    use crate::tracks::drive_tests::platform::drive_of;
+    const TRACK: &str = "pla/practice/0";
+    let all = drive_of(TRACK);
+    let last = all.iter().rposition(|(_, b)| b.iter().any(|b| b == "x"));
+    let last = last.expect("it goes back");
+    let held = |between: &[(usize, &str)], horn: usize| -> Vec<Buttons> {
+        let between: Vec<_> = between
+            .iter()
+            .map(|(n, name)| (*n, vec![(*name).to_owned()]))
+            .collect();
+        let whole = [&all[..last], &between, &all[last..]].concat();
+        let mut held = crate::test_drive::buttons(&whole);
+        held[20 + horn] = held[20 + horn] | Buttons::HORN;
+        held
+    };
+    // Behind X the car stands at its checkpoint: one presses X once more, the other one waits there for ten seconds.
+    let three = |horn| held(&[(1, "x"), (1, "-")], horn);
+    let two = |horn| held(&[(600, "-")], horn);
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.track(TRACK);
+    a.app.desk.notices.clear();
+    a.take_the_wheel();
+    // The game has no ghosts here, so there is no gold to be raced.
+    a.turns(5);
+    let button =
+        a.w.places
+            .iter()
+            .find(|p| p.0.starts_with("Against: Nobody"));
+    let button = button.expect("in the bar").0.clone();
+    a.press(&button);
+    a.turns(3);
+    a.says("My best \u{b7} none yet");
+    assert!(!a.w.text.contains("Gold") && !a.w.text.contains("so gold"));
+    a.press(&button);
+    a.turns(3);
+    let drive = |a: &mut App, held: &[Buttons]| {
+        if !a.is_driving() {
+            a.take_the_wheel();
+        }
+        let is_there = crate::test_drive::follow(&mut a.app.host.shell().session(), held, None);
+        assert!(is_there, "it does not get to the finish");
+        a.roll_out();
+    };
+    drive(&mut a, &three(1));
+    a.says("Your first time here: 3 retries, ");
+    a.says(" · silver medal");
+    a.says("Stored as Drive 1");
+    drive(&mut a, &two(2));
+    a.says("2 retries, ");
+    a.says("New best, 1 retry fewer");
+    // It is raced from the next start on, though it takes longer.
+    drive(&mut a, &three(3));
+    a.says("1 retry more than your best");
+    let raced = {
+        let studio = a.app.host.studio();
+        let s = studio.read();
+        let key = s.drive.wheel().expect("at the wheel").against;
+        s.doc.name(key.expect("somebody")).map(str::to_owned)
+    };
+    assert_eq!(raced.as_deref(), Some("Drive 2"));
+    drive(&mut a, &two(4));
+    a.says("As good as your best");
+    // One retry too many for the medal.
+    let silver = {
+        let goals = a.app.host.studio().read().race.as_ref().map(|r| r.goals());
+        let mut goals = goals.expect("a race").into_iter();
+        let silver = goals.find(|g| g.0 == tmds_session::Grade::Silver);
+        silver.expect("a goal").1
+    };
+    let more = [(1, "x"), (1, "-")].repeat(silver as usize - 1);
+    drive(&mut a, &held(&more, 5));
+    a.says("1 retry to silver");
+    a.call("drive.stop", json!({}));
+    a.rest();
+    let facts = |a: &App| -> Vec<_> {
+        let ghosts = a.items().into_iter().map(|i| i.ghost.expect("a ghost"));
+        ghosts.map(|g| (g.retries, g.going)).collect()
+    };
+    let known = [3, 2, 3, 2, silver + 1].map(|n| (Some(n), Some(0)));
+    assert_eq!(facts(&a), known);
+    let best = |a: &App| {
+        let studio = a.app.host.studio();
+        let s = studio.read();
+        let ghost = s.my_best().and_then(|b| b.ghost)?;
+        s.doc
+            .name(tmds_session::GhostKey::Number(ghost))
+            .map(str::to_owned)
+    };
+    assert_eq!(best(&a).as_deref(), Some("Drive 2"));
+    assert_eq!(a.ticked(), ["Drive 2"]);
+
+    // The version on the site has written the list, and does not know either of the two. Each file is read once more, for both.
+    drop(a);
+    {
+        let mut kept = memory.0.lock().expect("the memory");
+        let index = kept.index.as_mut().expect("a list");
+        for g in index.items.iter_mut().filter_map(|i| i.ghost.as_mut()) {
+            (g.retries, g.going) = (None, None);
+        }
+    }
+    let mut a = with_game(&memory);
+    a.rest();
+    assert_eq!(facts(&a), known);
+    assert_eq!(best(&a).as_deref(), Some("Drive 2"));
+
+    // If only the best ones lack them, no other one is the best in the meantime, not for one picture.
+    drop(a);
+    {
+        let mut kept = memory.0.lock().expect("the memory");
+        let index = kept.index.as_mut().expect("a list");
+        for g in index.items.iter_mut().filter_map(|i| i.ghost.as_mut()) {
+            g.retries = g.retries.filter(|n| *n == 3);
+        }
+        // Slow enough for the race to be there before their files are.
+        kept.takes = std::time::Duration::from_millis(400);
+    }
+    let mut a = App::with([1280, 1000], Box::new(memory.clone()));
+    a.turn_until("the best", |a| {
+        let studio = a.app.host.studio();
+        let score = studio.read().my_best().map(|b| b.score.retries);
+        assert!(score.is_none_or(|r| r == tmds_session::Retries::Known(2)));
+        score.is_some() && facts(a) == known
+    });
+    memory.0.lock().expect("the memory").takes = std::time::Duration::ZERO;
+    a.app.desk.notices.clear();
+    a.rest();
+
+    // The bin.
+    let id = a.items()[1].id.clone();
+    a.app.desk.notices.clear();
+    a.app.remove(&pages::Thing::Stored(id));
+    a.rest();
+    a.says("\"Drive 2\" is in the recycle bin.");
+    // Drive 4 is as good, and is still there: the earlier one was the best all the same.
+    a.says("It was your best on Platform A1.");
+    assert_eq!(best(&a).as_deref(), Some("Drive 4"));
+    a.press("Undo");
+    a.rest();
+    assert_eq!(best(&a).as_deref(), Some("Drive 2"));
+
+    // Making room: of twenty more each is faster than the one before, and has one retry more.
+    drop(a);
+    {
+        let mut kept = memory.0.lock().expect("the memory");
+        let kept = &mut *kept;
+        let index = kept.index.as_mut().expect("a list");
+        let facts = index.items.iter().find_map(|i| i.ghost.clone());
+        let facts = facts.expect("a ghost");
+        for i in 0..20_u32 {
+            let bytes = format!("p{i:04}").into_bytes();
+            let file = sha1_smol::Sha1::from(&bytes).digest().to_string();
+            let new = NewItem {
+                kind: GHOST,
+                name: format!("Drive {}", 100 + i),
+                file: file.clone(),
+                len: 5,
+                source: None,
+                ghost: Some(crate::library::ghost::Facts {
+                    time: 90_000 - 100 * i,
+                    // Nobody knows those of the last one.
+                    retries: (i < 19).then_some(10 + i),
+                    ..facts.clone()
+                }),
+                on: some(TRACK),
+                look: None,
+                from: Some(DRIVE),
+                by_itself: true,
+            };
+            index.apply(&Edit::Keep(new), 1).expect("keeps");
+            kept.files.insert(file, bytes);
+        }
+    }
+    let a = with_game(&memory);
+    let can_go = a.can_go();
+    // Five real ones and the first five of these are the best ten. By time alone it would be the other way round.
+    let want: Vec<String> = (105..119).map(|n| format!("Drive {n}")).collect();
+    assert_eq!(can_go, want);
+}
+
+/// On a phone: the lines of the hunt lie over the picture, which keeps its size, and what can be chosen is within reach of a thumb.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_phone_says_all_of_it() {
+    for size in [[390, 844], [844, 390]] {
+        let memory = Memory::default();
+        let mut a = App::with(size, Box::new(memory.clone()));
+        a.open(&rom_path());
+        a.rest();
+        a.app.desk.notices.clear();
+        a.app.desk.hunt.as_in_a_browser = true;
+        crate::touch::set_used(&a.w.ctx, true);
+        a.call("drive.start", json!({}));
+        a.turn_until("the wheel", |a| {
+            a.app.host.studio().read().drive.wheel().is_some()
+        });
+        a.finish(1, 0);
+        a.turns(3);
+        let camera = |a: &App| a.w.find("Camera").expect("there");
+        let was = camera(&a);
+        a.roll_out();
+        a.says("Your first time here: ");
+        a.says("Stored as Drive 1");
+        a.says("Your first drive is stored in this browser.");
+        assert_eq!(camera(&a), was, "nothing moves");
+        assert!(
+            !a.w.text.contains("Renderer"),
+            "the rest of the app is gone"
+        );
+        // Over the picture, and not over any field.
+        let ask = a.w.find("Ask my browser to keep them").expect("a button");
+        assert!(ask.height() > 10.0 && !ask.intersects(was));
+        // Nor over what the finish was worth.
+        let first = a.w.find("Your first drive is stored in this browser. It may clear what it keeps when it needs room.");
+        let line = a.w.find("Stored as Drive 1").expect("there");
+        // With what its box has around it.
+        assert!(
+            first.expect("there").top() > line.bottom() + 20.0,
+            "{size:?}"
+        );
+        a.press("OK");
+        a.turns(2);
+        trouble(&memory, Some(Trouble::Full));
+        a.finish(2, 0);
+        // What comes up under a finger waits until it is lifted.
+        let finger = |a: &mut App, phase| {
+            let event = egui::Event::Touch {
+                device_id: egui::TouchDeviceId(0),
+                id: egui::TouchId(7),
+                phase,
+                pos: egui::pos2(size[0] as f32 / 2.0, 150.0),
+                force: None,
+            };
+            let app = &mut a.app;
+            a.w.frame(vec![event], |ui| {
+                eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+            });
+        };
+        finger(&mut a, egui::TouchPhase::Start);
+        a.app
+            .notice("A message that came while driving.".into(), false, None);
+        a.roll_out();
+        a.press("OK");
+        a.turns(2);
+        a.says("A message that came while driving.");
+        finger(&mut a, egui::TouchPhase::End);
+        a.turns(2);
+        a.press("OK");
+        a.turns(2);
+        assert!(!a.w.text.contains("A message that came"), "{size:?}");
+        a.says("1 finished drive is not stored: there is no room left on this device.");
+        assert!(a.sees("Save it as a file"));
+        assert_eq!(camera(&a), was);
+        for text in ["Watch it", "Stop", "Restart", "Sound"] {
+            let place = a.w.find(text).unwrap_or_else(|| panic!("{size:?}: {text}"));
+            assert!(place.left() >= 0.0 && place.right() <= size[0] as f32);
+        }
+        let now = a.w.places.iter().find(|p| p.0.starts_with("Against: "));
+        let (text, place) = now.expect("in the bar").clone();
+        assert!(place.right() <= size[0] as f32, "{size:?}: {place:?}");
+        a.press(&text);
+        a.turns(3);
+        a.says("Store finished drives");
+        a.press("Nobody");
+        a.turns(2);
+        assert_eq!(
+            a.app.host.studio().read().against(),
+            tmds_session::Against::Nobody
+        );
+    }
 }

@@ -411,7 +411,10 @@ fn what_is_not_known_is_not_claimed() {
     };
     frames(&mut w, &mut c);
     assert!(!w.text.contains("Nothing is stored"), "{}", w.text);
-    assert!(w.text.contains(UNREAD));
+    assert!(
+        w.text
+            .contains("What you have stored can't be read just now")
+    );
     assert_eq!(click(&mut w, &mut c, "Try again"), Some(Act::TryAgain));
     c.known = true;
     frames(&mut w, &mut c);
@@ -849,7 +852,11 @@ fn the_start_page_says_when_the_library_is_in_use() {
         lost: false,
     };
     first(&mut w, &mut f, None);
-    assert!(w.text.contains(UNREAD) && !w.text.contains("for next time"));
+    assert!(
+        w.text
+            .contains("What you have stored can't be read just now")
+            && !w.text.contains("for next time")
+    );
     assert_eq!(
         first(&mut w, &mut f, Some("Try again")),
         Some(Act::TryAgain)

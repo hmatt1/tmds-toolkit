@@ -18,6 +18,12 @@ fn trouble(why: Trouble) -> String {
     format!("{why:?}")
 }
 
+/// How long the store's seconds are, for tests that wait until it has no more patience.
+#[wasm_bindgen]
+pub fn library_second(ms: i32) {
+    web::a_second_is(ms);
+}
+
 /// The list as JSON, or the name of the trouble.
 #[wasm_bindgen]
 pub async fn library_load() -> String {
