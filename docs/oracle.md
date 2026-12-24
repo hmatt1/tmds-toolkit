@@ -794,6 +794,23 @@ By reading the editor's code, case 2 can come from a track built in the game, th
 The tests also pass optimized, and under MSVC's AddressSanitizer (`CFLAGS` and `CXXFLAGS` = `/fsanitize=address`), each
 test alone and all together.
 
+### The editor at work (M21)
+
+`tests/build_vs_game.rs` builds at random with the ROM's blocks, in the game's editor and with `tmds_core::build`. What runs is the
+game's: `TrackEditor::placeNewPiece` and `commitMove` (`src/editor/track_editor.cpp`), the functions of `EditorGrid` they call, undo and
+redo, and `trackPieceMaxHeight`. A run: `TrackGame::open_editor` with a packed track, then `edit` step by step, and `editor` for the
+slots and the grid.
+
+- **Stand-ins:** the editor's buttons and sounds (empty); `progression->unlockAll` is 1, so that `editorGridIsFull` goes by the number
+  of blocks alone. **The two costs are not compared.**
+- **The hand is ours:** a selected block is turned with `trackPieceRotate` and set down with `trackPieceSetPosition`, as the editor's
+  buttons do it. `trackPiecePlace` would not do: it leaves the pillars as they were.
+- **Compared after each step:** whether the game did it, the blocks and their slots, the block in each cell, full or not. After undo and
+  redo only the blocks: the game puts them into other slots.
+- **Known difference:** Rally's 45 and 57 in one column, in three forms: the two above, and a 45 put into a 57 or its pillars, which
+  `editorGridFindOverlap` does not notice, since a 45 there has no pillars and its own level is taken for one below. The test counts them,
+  and fails for any other.
+
 ### Not run, and why
 
 - **Read, but not compared** (tmds-core has no such value, or the test does not look): a hit's normal, surface number (pinned for the

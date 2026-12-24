@@ -10,6 +10,7 @@
 
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use tmds_core::ghosts::TrackLayout;
 use tmds_core::tracks::{PlaceOptions, TrackKind, TrackLibrary, TrackSource};
@@ -17,6 +18,8 @@ use tmds_session::{
     Caller, Check, Command, GhostKey, GhostLook, GhostsFollow, GhostsRemove, GhostsSet, MAX_SHOWN,
     Moment, PlaybackSeek, Stored, Wish, drive_number,
 };
+
+use tmds_session::build::BuiltTrack;
 
 use super::*;
 use crate::library::ghost::{self, Facts, Look, Print, Prints, RaceKind};
@@ -83,6 +86,17 @@ pub struct Watch {
     play: bool,
 }
 
+/// A track that is built here, as far as ghosts are concerned.
+struct BuiltHere {
+    number: u32,
+    /// The state that the rest is of, and the version of its record.
+    of: Arc<BuiltTrack>,
+    version: u64,
+    is: TrackSource,
+    /// The layouts it has had. A ghost that was driven on one of them is not on another one's track, but on an earlier state of this one.
+    had: Vec<[u8; 20]>,
+}
+
 /// What only the comparison needs.
 #[derive(Default)]
 pub struct Links {
@@ -96,6 +110,8 @@ pub struct Links {
     /// slot. And of which saves they are, by their ids and hashes.
     own: Vec<(TrackSource, u32, u8)>,
     own_of: Vec<(u32, String)>,
+    /// The same for those that are built here.
+    built: Vec<BuiltHere>,
     /// Files that do not belong on their track after all.
     misfits: HashSet<String>,
     /// Ghosts of which the person has the file: nothing is lost with ours.
@@ -301,7 +317,9 @@ impl TmdsApp {
         }
         self.desk.links.waiting.clear();
         for w in self.host.shell().take_wishes() {
-            self.grant(w);
+            if !self.grant_track(w) {
+                self.grant(w);
+            }
         }
         self.name_drives();
         self.know_places();
@@ -371,6 +389,7 @@ impl TmdsApp {
     /// Finds out where the ghosts belong that have come since.
     fn know_places(&mut self) {
         self.know_own_tracks();
+        self.know_built_tracks();
         let lists = self.desk.library.lists;
         let is_new = self.desk.links.places_in.replace(lists) != Some(lists);
         let index = self.desk.library.index().filter(|_| is_new);
@@ -405,6 +424,50 @@ impl TmdsApp {
             .flat_map(|s| s.save.used_slots().map(|t| (s.id, t)));
         let known = slots.filter_map(|(id, t)| Some((t.track()?.identity()?, id, t.number)));
         links.own = known.collect();
+    }
+
+    /// The tracks that are built here, as they are now.
+    fn know_built_tracks(&mut self) {
+        let session = self.host.shell().session();
+        let s = session.state();
+        let mut old = std::mem::take(&mut self.desk.links.built);
+        let Some(kit) = s.building.kit() else { return };
+        for (number, track) in s.doc.all_built() {
+            let Some(record) = s.building.record(number) else {
+                continue;
+            };
+            let version = record.version();
+            let is_same = |b: &BuiltHere| {
+                (b.number, b.version) == (number, version) && Arc::ptr_eq(&b.of, track)
+            };
+            if let Some(i) = old.iter().position(is_same) {
+                self.desk.links.built.push(old.swap_remove(i));
+                continue;
+            }
+            let packed = kit.packed(track, record).ok();
+            let Some(is) = packed.and_then(|p| p.identity()) else {
+                continue;
+            };
+            self.desk.links.built.push(BuiltHere {
+                number,
+                of: Arc::clone(track),
+                version,
+                is,
+                had: kit.had(track, record),
+            });
+        }
+    }
+
+    /// The name of the track that is built here and was laid out as this ghost says, but is not any more.
+    fn was_built_as(&self, file: &str) -> Option<String> {
+        let print = self.desk.links.places.get(file)?.print?;
+        self.had_layout(print)
+    }
+
+    pub(super) fn had_layout(&self, print: Print) -> Option<String> {
+        let mut all = self.desk.links.built.iter();
+        let found = all.find(|b| b.had.contains(&print.0))?;
+        Some(found.of.name.to_string())
     }
 
     /// Which platform drives are on the list without their retries: a version that does not know these has written it, today or some time. One of them, and
@@ -508,7 +571,12 @@ impl TmdsApp {
     /// `on` comes first: the track that a drive was kept on, or what somebody has said about a ghost that fits several. A built one that cannot be opened
     /// now has no other in its place, also if one of the game's is laid out like it. Without it a ghost is of the game's track, if one fits.
     fn places_of(&self, fits: &Fits, on: Option<&str>) -> Vec<TrackSource> {
-        let own = || self.desk.links.own.iter().map(|o| o.0);
+        // Those in the open saves, and those that are built here.
+        let own = || {
+            let links = &self.desk.links;
+            let built = links.built.iter().map(|b| b.is);
+            links.own.iter().map(|o| o.0).chain(built)
+        };
         if let Some(t) = built_one(fits, on) {
             let is_there = self.open_race() == Some(t) || own().any(|o| o == t);
             return is_there.then_some(t).into_iter().collect();
@@ -541,7 +609,11 @@ impl TmdsApp {
         let save = own.and_then(|o| self.desk.saves.iter().find(|s| s.id == o.1));
         match save {
             Some(s) => format!("{} in \"{}\"", race_name(t), s.name),
-            None => race_name(t),
+            None => {
+                let mut built = self.desk.links.built.iter();
+                let built = built.find(|b| b.is == *t);
+                built.map_or_else(|| race_name(t), |b| format!("your track \"{}\"", b.of.name))
+            }
         }
     }
 
@@ -657,6 +729,8 @@ impl TmdsApp {
         let (number, keep) = match w {
             Wish::Keep(n) => (n, true),
             Wish::DontKeep(n) => (n, false),
+            // Granted before.
+            Wish::BinTrack(_) => return,
             Wish::Older => {
                 self.desk.links.all_of = self.open_race();
                 return;
@@ -1156,7 +1230,10 @@ impl TmdsApp {
         let on = items.and_then(|i| i.on.clone());
         let on = on.or_else(|| open.and_then(|g| g.held.on.clone()));
         match self.places(file, on.as_deref())[..] {
-            [] if self.is_of_a_built_one(file, on.as_deref()) => self.warn(NOT_OPEN.into(), None),
+            [] if self.is_of_a_built_one(file, on.as_deref()) => {
+                let is_earlier = self.was_built_as(file).is_some();
+                self.warn(if is_earlier { EARLIER } else { NOT_OPEN }.into(), None);
+            }
             [] => self.warn(NO_RACE.into(), None),
             [track] => self.watch_there(file, track),
             ref several => {

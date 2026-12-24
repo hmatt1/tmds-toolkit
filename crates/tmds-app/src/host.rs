@@ -10,6 +10,8 @@ use web_time::{Duration, Instant};
 use crate::keys::Hands;
 
 #[cfg(target_arch = "wasm32")]
+mod goes_tracks;
+#[cfg(target_arch = "wasm32")]
 mod leave;
 mod pace;
 pub mod pads;
@@ -18,6 +20,19 @@ pub mod pads;
 const JOBS_BUDGET: Duration = Duration::from_millis(4);
 /// How often a gamepad is looked at while the race waits. While it runs, that is once a frame.
 const PAD: Duration = Duration::from_millis(100);
+
+/// Another number in every window.
+fn chance() -> u64 {
+    #[cfg(target_arch = "wasm32")]
+    let any = web_sys::js_sys::Math::random().to_bits();
+    #[cfg(not(target_arch = "wasm32"))]
+    let any = {
+        // The standard library has its own for its tables.
+        use std::hash::{BuildHasher as _, RandomState};
+        RandomState::new().hash_one(crate::library::store::now())
+    };
+    any
+}
 
 /// The day in UTC, as days since 1970-01-01, if the clock can be right.
 fn today() -> Option<u32> {
@@ -51,6 +66,11 @@ pub struct Host {
     pub keeping: bool,
     /// The names of drives that are only open, and on no track, so that the session does not know of them.
     pub only_open: Vec<String>,
+    /// The tracks that are built here and not stored, in words. They come back when the game is only closed.
+    pub open_tracks: Vec<String>,
+    /// What the storage has of each track, for a tab that goes.
+    #[cfg(target_arch = "wasm32")]
+    goes: goes_tracks::Goes,
     /// How ghosts look could not be stored yet, and would be lost with the window.
     pub looks_wait: bool,
     /// A film is being made, or waits to be downloaded, and would be lost with the window.
@@ -106,8 +126,12 @@ impl Host {
 
     #[cfg_attr(target_arch = "wasm32", expect(unused_variables))]
     fn with(runner: Runner, ctx: &egui::Context) -> Self {
+        let shell = Shell::default();
+        shell.session().set_chance(chance());
+        #[cfg(target_arch = "wasm32")]
+        let shell_studio = shell.studio();
         Self {
-            shell: Shell::default(),
+            shell,
             runner,
             last: None,
             pace: pace::Pace::default(),
@@ -118,6 +142,9 @@ impl Host {
             window_may_close: false,
             keeping: false,
             only_open: Vec::new(),
+            open_tracks: Vec::new(),
+            #[cfg(target_arch = "wasm32")]
+            goes: goes_tracks::Goes::new(shell_studio),
             looks_wait: false,
             films: false,
             #[cfg(target_arch = "wasm32")]
@@ -146,8 +173,37 @@ impl Host {
     pub fn unsaved(&self) -> Vec<String> {
         let mut all = self.shell.session().unsaved();
         all.extend(self.only_open.iter().cloned());
+        all.extend(self.open_tracks.iter().cloned());
         all.extend(self.looks_wait.then(|| "how your ghosts look".to_owned()));
         all
+    }
+
+    /// See [`goes_tracks::Goes`].
+    #[cfg(target_arch = "wasm32")]
+    pub fn left_by_others(&mut self) -> Vec<crate::library::left_tracks::LeftTrack> {
+        self.goes.left_by_others()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn nothing_is_left(&mut self) {
+        self.goes.nothing_is_left();
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn forget_left_tracks(&mut self) {
+        self.goes.forget();
+    }
+
+    /// What the library has of each track ([`goes_tracks`]), and whether anything may be kept. On a desktop the window waits instead.
+    pub fn tell_bases(
+        &mut self,
+        bases: std::collections::BTreeMap<u32, Option<crate::library::index::Meant>>,
+        may_keep: bool,
+    ) {
+        #[cfg(target_arch = "wasm32")]
+        self.goes.tell(bases, may_keep);
+        #[cfg(not(target_arch = "wasm32"))]
+        drop((bases, may_keep));
     }
 
     /// Everything is forgotten.
@@ -176,12 +232,14 @@ impl Host {
             }
             session.advance(seconds, seen);
             session.set_today(today());
+            session.set_now(crate::library::store::now());
             #[cfg(target_arch = "wasm32")]
             self.leave.asks(
                 self.keeping
                     || self.looks_wait
                     || self.films
                     || !self.only_open.is_empty()
+                    || !self.open_tracks.is_empty()
                     || session.has_unsaved(),
             );
         }

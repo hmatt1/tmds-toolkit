@@ -197,6 +197,7 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `tracks/view_tests.rs` | The view's loading, drawing and input on a made-up scene, without a ROM.              |
 | `tracks/own.rs`  | "Your tracks": the lists of the open saves, what is said about one of its tracks, damage in plain words. |
 | `tracks/own_tests.rs` | Made-up saves in the list; with a ROM its 123 tables as custom tracks, and their pictures. |
+| `tracks/build/` | The track builder: the picture and the hand, the list of blocks, the bars, their names, the test drive (`trial.rs`) ([design](studio/track-builder.md)). |
 | `cars/mod.rs`    | The Cars view (whole-ROM): list with small pictures, looks, turntable, info panel.          |
 | `cars/draw.rs`   | Drawing cars, without the view: a look's models, a skin's paint, draws for any number of cars. |
 | `cars/figures.rs` | The figures that compare the three cars.                                                   |
@@ -377,7 +378,7 @@ With a ROM a visitor also goes the whole way (`walk.js`), with clicks and keys: 
 that file in a browser that has never seen it, where its buttons have to give exactly the same drive. In a third profile drives are undone several times, from another track, and moved to the recycle bin one after the other: each has to come back,
 and the page has to ask before it is left whenever one is nowhere else, also while a download has only begun. In a fifth one somebody switches the sound on, colours the lines by speed, drives, edits the drive with the mouse and keeps the edit: when the browser is started again, all of it is there,
 the sound too, and no audio device is opened before the first click. In one more somebody listens to a piece of music, holds it, saves it, and hears it in a race. The script finds what to click on by its text: `browser_eyes.rs` tells it what is painted where, and is only in a build with the feature
-`browser-tests`, never in the published one. `touch.py` beside it drives with two thumbs in Chrome and Edge as a phone, upright and on its side. `films.py` lets a visitor save a race as a video in Chrome and Edge, and compares each picture and the sound with the desktop's film. Firefox offers no graphics adapter without a window (on the computer this was tried on), so there only the
+`browser-tests`, never in the published one. `touch.py` beside it drives with two thumbs in Chrome and Edge as a phone, upright and on its side. `films.py` lets a visitor save a race as a video in Chrome and Edge, and compares each picture and the sound with the desktop's film. With `tracks.py` somebody builds a first track, drives it to the finish, leaves the page right after a change, and has to find all of it; and once more with fingers, upright and on its side. Firefox offers no graphics adapter without a window (on the computer this was tried on), so there only the
 store is tried.
 
 ## Viewers

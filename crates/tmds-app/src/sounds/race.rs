@@ -233,7 +233,6 @@ impl RaceSound {
 
     /// While somebody builds in this environment: once in every pass, instead of [`RaceSound::turn`], and with the same answer. The background sound is there
     /// if the person wants music, and goes on through a test drive and back.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn builds(
         &mut self,
         studio: &Studio,
@@ -254,20 +253,22 @@ impl RaceSound {
     }
 
     /// The open race is a test drive of the track that is built, until [`RaceSound::builds`] or [`RaceSound::over`].
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn test_drive(&mut self) {
         self.is_test_drive = true;
     }
 
+    #[cfg(test)]
+    pub fn is_test_drive(&self) -> bool {
+        self.is_test_drive
+    }
+
     /// Nobody builds any more: silence, and the next race has its music.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn over(&mut self) {
         self.is_test_drive = false;
         self.hide();
     }
 
     /// Something was done to the track, or could not be. It is heard with the next [`RaceSound::builds`], if the sound is on.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn play(&mut self, sound: BuildSound) {
         if self.asked.len() == MOST_ASKED {
             self.asked.remove(0);

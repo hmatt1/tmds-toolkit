@@ -99,6 +99,64 @@ impl<'g> App<'g> {
         self.settle();
     }
 
+    /// Clicks, and does not wait until nothing moves.
+    fn press(&mut self, text: &str) {
+        let app = &mut self.app;
+        self.w.click(text, |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+    }
+
+    fn hold(&mut self, key: eframe::egui::Key, pressed: bool) {
+        let event = eframe::egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: eframe::egui::Modifiers::NONE,
+        };
+        let app = &mut self.app;
+        self.w.frame(vec![event], |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+    }
+
+    /// A finger comes down in the middle of this text, or is lifted there.
+    fn finger(&mut self, text: &str, down: bool) {
+        use eframe::egui::{Event, TouchDeviceId, TouchId, TouchPhase};
+        let at = self.w.find(text).map(|r| r.center());
+        let event = Event::Touch {
+            device_id: TouchDeviceId(1),
+            id: TouchId(1),
+            phase: if down {
+                TouchPhase::Start
+            } else {
+                TouchPhase::End
+            },
+            pos: at.unwrap_or_else(|| panic!("no {text}:\n{}", self.w.text)),
+            force: None,
+        };
+        let app = &mut self.app;
+        self.w.frame(vec![event], |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+    }
+
+    /// The step of whoever drives, once the race has begun.
+    fn step(&self) -> Option<i64> {
+        let session = self.app.host.shell().session();
+        let w = session.state().drive.wheel()?;
+        w.has_begun().then(|| w.step_now())
+    }
+
+    fn until(&mut self, is_so: impl Fn(&Self) -> bool) {
+        let patience = Patience::new();
+        while !is_so(self) {
+            self.frame();
+            patience.check("what is waited for");
+        }
+    }
+
     /// Unfolds the card's **More**, and not the options beside the picture.
     fn more(&mut self) {
         let all = self.w.places.iter().rev();
@@ -117,6 +175,55 @@ impl<'g> App<'g> {
     fn click_if_there(&mut self, text: &str) {
         if self.w.find(text).is_some() {
             self.click(text);
+        }
+    }
+
+    fn click_at(&mut self, at: eframe::egui::Pos2) {
+        let app = &mut self.app;
+        self.w.click_at(at, |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+        self.settle();
+    }
+
+    /// Puts the block down that is in the hand.
+    fn put(&mut self, is_phone: bool) {
+        for _ in 0..25 {
+            self.frame();
+        }
+        if is_phone {
+            return self.click("Put it here");
+        }
+        // Not far from where the road goes on, which is about the middle.
+        let [w, h] = self.w.size.map(|v| v as f32);
+        self.click_at(eframe::egui::pos2(334.0 + (w - 334.0) / 2.0, h / 2.0));
+    }
+
+    /// Builds on by itself: `which` of the blocks that fit, for each step.
+    fn grow(&mut self, steps: usize, which: impl Fn(usize, &[serde_json::Value]) -> usize) {
+        self.settle();
+        for i in 0..steps {
+            let ask = |a: &Self, name: &str, params| {
+                let mut session = a.app.host.shell().session();
+                session
+                    .call(Caller::Person, name, params)
+                    .unwrap_or_else(|e| panic!("{name}: {e}"))
+            };
+            let ends = ask(self, "build.ends", json!({}));
+            let Some(end) = ends["ends"].as_array().and_then(|e| e.last()) else {
+                return;
+            };
+            let end = json!({ "cell": end["cell"], "side": end["side"] });
+            let fits = ask(self, "build.fits", json!({ "end": end, "limit": 60 }));
+            let fits = fits["fits"].as_array().cloned().unwrap_or_default();
+            let Some(f) = fits.get(which(i, &fits)) else {
+                return;
+            };
+            let way = &f["ways"][0];
+            let block =
+                json!({ "block": f["block"], "cell": way["cell"], "rotation": way["rotation"] });
+            self.call("build.place", json!({ "blocks": [block] }));
+            self.frame();
         }
     }
 
@@ -377,5 +484,290 @@ fn write_app_review_renders() {
         a.click_if_there("Sounds");
         a.click_if_there("Stadium race music");
         a.save("11_music");
+    }
+}
+
+/// Building and driving with fingers, upright and on its side.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
+fn write_builder_touch_review_renders() {
+    let dir = folder();
+    let Some(shared) = gpu("write_builder_touch_review_renders") else {
+        return;
+    };
+    for (size, name) in [(PHONE, "upright"), ([844, 390], "lying")] {
+        let w = Window::new(Some(&shared), size);
+        let mut cc = eframe::CreationContext::_new_kittest(w.ctx.clone());
+        cc.wgpu_render_state.clone_from(&w.render_state);
+        let mut a = App {
+            app: TmdsApp::new(&cc, Library::new(Box::new(Memory::default()))),
+            w,
+            gpu: &shared,
+            dir: dir.clone(),
+        };
+        let rom = std::env::var_os("TMDS_ROM").expect("TMDS_ROM");
+        a.app.loader.load_path(&a.w.ctx, rom.into());
+        let patience = Patience::new();
+        while a.app.source_views.is_empty() || a.app.loader.is_busy() {
+            a.frame();
+            patience.check("the game");
+        }
+        a.settle();
+        a.click_if_there("OK");
+        a.call(
+            "build.new",
+            json!({ "environment": "stadium", "open": true }),
+        );
+        a.settle();
+        a.finger("Fits here", true);
+        a.finger("Fits here", false);
+        a.settle();
+        a.save(&format!("f0_{name}_building"));
+        a.grow(3, |_, fits| {
+            let is_straight = |f: &serde_json::Value| f["block"] == "sta/0x02";
+            fits.iter().position(is_straight).unwrap_or(0)
+        });
+        a.grow(1, |_, fits| {
+            let is_finish = |f: &serde_json::Value| f["block"] == "sta/0x07";
+            fits.iter().position(is_finish).unwrap_or(0)
+        });
+        a.settle();
+        a.finger("Test drive", true);
+        a.finger("Test drive", false);
+        a.press("Test drive");
+        a.until(|a| a.step() >= Some(-100));
+        a.finger("Gas", true);
+        a.until(|a| a.step() >= Some(60));
+        a.save(&format!("f1_{name}_driving"));
+        a.until(|a| a.w.text.contains("Drive again"));
+        a.finger("Gas", false);
+        for _ in 0..40 {
+            a.frame();
+        }
+        a.save(&format!("f2_{name}_finish"));
+    }
+}
+
+/// The builder: from nothing to a track with a start, a curve and a finish, and what is seen on the way.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
+fn write_builder_review_renders() {
+    let dir = folder();
+    let Some(shared) = gpu("write_builder_review_renders") else {
+        return;
+    };
+    for size in [DESKTOP, LAPTOP, PHONE] {
+        let w = Window::new(Some(&shared), size);
+        let mut cc = eframe::CreationContext::_new_kittest(w.ctx.clone());
+        cc.wgpu_render_state.clone_from(&w.render_state);
+        let mut a = App {
+            app: TmdsApp::new(&cc, Library::new(Box::new(Memory::default()))),
+            w,
+            gpu: &shared,
+            dir: dir.clone(),
+        };
+        let rom = std::env::var_os("TMDS_ROM").expect("TMDS_ROM");
+        a.app.loader.load_path(&a.w.ctx, rom.into());
+        let patience = Patience::new();
+        while a.app.source_views.is_empty() || a.app.loader.is_busy() {
+            a.frame();
+            patience.check("the game");
+        }
+        a.settle();
+        a.click_if_there("OK");
+        let is_phone = size == PHONE;
+        if is_phone {
+            a.click("List");
+        }
+        a.save("b0_list");
+        a.click("Build a track");
+        a.save("b1_new");
+        a.tell("b1_new");
+        a.put(is_phone);
+        a.put(is_phone);
+        a.save("b2_two");
+        a.click("Tight curve");
+        a.save("b3_other");
+        a.put(is_phone);
+        a.put(is_phone);
+        a.save("b4_curve");
+        a.click("Show finish blocks");
+        a.save("b5_finish");
+        a.put(is_phone);
+        a.save("b6_done");
+        a.tell("b6_done");
+        a.press("Test drive");
+        a.until(|a| a.step() >= Some(-100));
+        a.save("d0_countdown");
+        a.hold(eframe::egui::Key::ArrowUp, true);
+        a.until(|a| a.step() >= Some(60));
+        a.save("d1_driving");
+        // It may need somebody who steers: then there is only the way back.
+        a.until(|a| a.w.text.contains("Drive again") || a.step() >= Some(1500));
+        a.save("d2_finish");
+        a.hold(eframe::egui::Key::ArrowUp, false);
+        a.click("Back to building");
+        a.settle();
+        a.save("d3_back");
+        a.click("View");
+        a.save("b7_view");
+        a.click("Show all of it");
+        a.click_at(eframe::egui::pos2(size[0] as f32 - 60.0, 330.0));
+        a.save("b8_all");
+        a.click("More");
+        a.save("b9_more");
+        a.click("More");
+        for (env, name) in [("desert", "c1_desert"), ("rally", "c2_rally")] {
+            a.call("build.new", json!({ "environment": env, "open": true }));
+            a.grow(7, |i, fits| if i % 3 == 1 { fits.len() / 2 } else { 1 });
+            a.settle();
+            a.click("View");
+            a.click("Show all of it");
+            a.click_at(eframe::egui::pos2(size[0] as f32 - 60.0, 330.0));
+            a.save(name);
+        }
+        // As high as it goes.
+        a.call(
+            "build.new",
+            json!({ "environment": "stadium", "open": true }),
+        );
+        let top = |f: &serde_json::Value| f["ways"][0]["cell"][1].as_u64().unwrap_or(0);
+        a.grow(24, |_, fits| {
+            let highest = fits.iter().map(top).max();
+            let steep = fits.iter().position(|f| f["block"] == "sta/0x05");
+            let up = fits.iter().position(|f| Some(top(f)) == highest);
+            steep.or(up).unwrap_or(0)
+        });
+        a.settle();
+        a.click("View");
+        a.click("Show all of it");
+        a.click_at(eframe::egui::pos2(size[0] as f32 - 60.0, 330.0));
+        a.save("c3_tall");
+        // Over the end of the road.
+        a.call(
+            "build.new",
+            json!({ "environment": "stadium", "open": true }),
+        );
+        a.grow(4, |_, fits| {
+            let is_straight = |f: &serde_json::Value| f["block"] == "sta/0x02";
+            fits.iter().position(is_straight).unwrap_or(0)
+        });
+        a.settle();
+        a.press("Test drive");
+        a.hold(eframe::egui::Key::ArrowUp, true);
+        a.until(|a| a.step() >= Some(330));
+        a.hold(eframe::egui::Key::ArrowUp, false);
+        a.click("Back to building");
+        a.settle();
+        a.save("d4_left_the_road");
+        a.call("build.close", json!({}));
+        a.settle();
+        if a.w.find("Your tracks (").is_none() {
+            a.click("List");
+        }
+        a.click("Your tracks (");
+        a.save("c4_your_tracks");
+        // Beside two from a save, which is made up.
+        let mut image = crate::test_saves::Image::default();
+        for (slot, name) in [(0, "BIG JUMP"), (4, "NIGHT RUN")] {
+            let mut p = crate::test_saves::Packed::roads(6 + slot);
+            p.track_name = crate::test_saves::name(name);
+            image.save(slot.into(), &p.pack());
+        }
+        let file = a.dir.join("made up.sav");
+        std::fs::write(&file, image.build()).expect("writes");
+        a.app.loader.load_path(&a.w.ctx, file);
+        a.settle();
+        if a.w.find("Your tracks (").is_none() {
+            a.click("List");
+        }
+        a.save("c5_with_a_save");
+        let layout = {
+            let session = a.app.host.shell().session();
+            let s = session.state();
+            let kit = s.building.kit().expect("the game");
+            let (number, track) = s.doc.all_built().last().expect("a track");
+            let record = s.building.record(number).expect("its record");
+            kit.packed(track, record).expect("packs").identity()
+        };
+        for v in &mut a.app.source_views {
+            v.open_track(layout.expect("a layout"));
+        }
+        a.settle();
+        a.save("c6_shown");
+        if size == PHONE {
+            a.click("Details");
+            a.save("c7_shown_info");
+        }
+        // A track of the game, a copy of it, and a block of that which is being moved.
+        let race = tmds_core::tracks::TrackSource::parse("des/practice/2").expect("a race");
+        for v in &mut a.app.source_views {
+            v.open_track(race);
+        }
+        a.settle();
+        if a.w.find("Build on this track").is_none() {
+            a.click("Details");
+        }
+        a.save("g0_of_the_game");
+        a.click("Build on this track");
+        a.settle();
+        a.save("g1_copy");
+        let middle = eframe::egui::pos2(size[0] as f32 * 0.5, size[1] as f32 * 0.45);
+        a.click_at(middle);
+        a.settle();
+        a.save("g2_chosen");
+        if a.w.find("Move").is_some() {
+            a.click("Move");
+            let app = &mut a.app;
+            let to = middle + eframe::egui::vec2(60.0, 50.0);
+            for _ in 0..3 {
+                let there = eframe::egui::Event::PointerMoved(to);
+                a.w.frame(vec![there], |ui| {
+                    eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+                });
+            }
+            a.settle();
+            a.save("g3_moved");
+        }
+        a.click("More");
+        a.save("g4_more");
+        a.click("More");
+        if size != DESKTOP {
+            continue;
+        }
+        // For the README.
+        a.call(
+            "build.new",
+            json!({ "environment": "stadium", "open": true, "name": "My first track" }),
+        );
+        let way = [0x02, 0x0c, 0x02, 0x18, 0x0f, 0x02, 0x0c, 0x08, 0x02];
+        a.grow(way.len(), |i, fits| {
+            let is_it = |f: &serde_json::Value| f["block"] == format!("sta/0x{:02x}", way[i]);
+            fits.iter().position(is_it).unwrap_or(0)
+        });
+        a.settle();
+        a.click("View");
+        a.click("Show all of it");
+        a.click_at(eframe::egui::pos2(size[0] as f32 - 60.0, 330.0));
+        let middle = eframe::egui::pos2(1150.0, 380.0);
+        for _ in 0..3 {
+            let wheel = eframe::egui::Event::MouseWheel {
+                unit: eframe::egui::MouseWheelUnit::Point,
+                delta: eframe::egui::vec2(0.0, 60.0),
+                phase: eframe::egui::TouchPhase::Move,
+                source: eframe::egui::MouseWheelSource::Wheel,
+                modifiers: eframe::egui::Modifiers::NONE,
+            };
+            let events = vec![eframe::egui::Event::PointerMoved(middle), wheel];
+            let app = &mut a.app;
+            a.w.frame(events, |ui| {
+                eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+            });
+        }
+        a.settle();
+        a.save("e0_readme");
+        let arrow = a.w.sound_arrow().expect("the arrow");
+        a.click_at(arrow);
+        a.save("e1_sound");
     }
 }

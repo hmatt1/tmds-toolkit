@@ -40,6 +40,10 @@ impl Tracks for MadeUp {
     fn about(&self, track: TrackSource) -> Result<Json, Error> {
         Ok(json!({ "track": track.name() }))
     }
+
+    fn blocks(&self) -> Option<Arc<tmds_session::build::BlockKit>> {
+        Some(Arc::new(tmds_session::build::made_up::kit()))
+    }
 }
 
 pub fn ghost() -> Vec<u8> {

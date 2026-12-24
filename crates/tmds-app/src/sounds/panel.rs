@@ -74,7 +74,10 @@ fn horn(w: &mut Widgets<'_>, studio: &Studio) {
 fn why_silent(s: &State) -> Option<&'static str> {
     let t = &s.stage.transport;
     if s.race.is_none() {
-        return Some("There is sound when a race with ghosts is open.");
+        return match s.building.open() {
+            Some(_) => is_off(s).or_else(|| Some(while_building(s))),
+            None => Some("There is sound when a race with ghosts is open."),
+        };
     }
     let stands = match s.drive.wheel() {
         Some(w) if !w.is_running() => Some("There is sound while you drive."),
@@ -88,6 +91,18 @@ fn why_silent(s: &State) -> Option<&'static str> {
         None => None,
     };
     stands.or_else(|| is_off(s))
+}
+
+/// What somebody hears while they build a track. The background goes with the switch for the music (`docs/studio/sound.md`).
+fn while_building(s: &State) -> &'static str {
+    match s.doc.effect(Effect::Music).on {
+        true => {
+            "While you build you hear the game's track editor: its background, and a sound for what you do."
+        }
+        false => {
+            "While you build you hear a sound for what you do. The background is off, as the music is."
+        }
+    }
 }
 
 const OTHER_SPEED: &str = "There is sound only at 1x speed.";

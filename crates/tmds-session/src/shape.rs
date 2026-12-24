@@ -146,6 +146,13 @@ impl Shape for i32 {
     }
 }
 
+/// A cell of the building grid.
+impl Shape for [i32; 3] {
+    fn schema() -> Json {
+        json!({ "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 19 }, "minItems": 3, "maxItems": 3 })
+    }
+}
+
 impl Shape for u32 {
     fn schema() -> Json {
         json!({ "type": "integer", "minimum": 0 })
@@ -400,6 +407,9 @@ pub(crate) const LIMITS: &[(&str, &str, f64, f64)] = &[
     ("runs.try", "most_steps", 1.0, 100_000.0),
     ("physics.step_stages", "stages", -100_000.0, 100_000.0),
     ("tracks.open", "balloon", 0.0, 2.0),
+    ("build.move", "rotation", 0.0, 3.0),
+    ("build.set", "laps", 2.0, 50.0),
+    ("build.fits", "limit", 1.0, 200.0),
     ("video.get_plan", "rate", 1.0, 240.0),
     ("video.get_plan", "speed", 0.0625, 16.0),
     ("video.export", "rate", 1.0, 240.0),
@@ -499,7 +509,27 @@ pub enum EnvironmentName {
     Rally,
 }
 
+impl From<tmds_core::pieces::Environment> for EnvironmentName {
+    fn from(e: tmds_core::pieces::Environment) -> Self {
+        use tmds_core::pieces::Environment as E;
+        match e {
+            E::Stadium => Self::Stadium,
+            E::Desert => Self::Desert,
+            E::Rally => Self::Rally,
+        }
+    }
+}
+
 impl EnvironmentName {
+    pub(crate) fn core(self) -> tmds_core::pieces::Environment {
+        use tmds_core::pieces::Environment as E;
+        match self {
+            Self::Stadium => E::Stadium,
+            Self::Desert => E::Desert,
+            Self::Rally => E::Rally,
+        }
+    }
+
     pub fn is(self, e: tmds_core::pieces::Environment) -> bool {
         use tmds_core::pieces::Environment as E;
         matches!(

@@ -19,8 +19,9 @@ small cars on tracks built from blocks, and you can build your own tracks in an 
 Everything in the game is stored in one file, the **ROM** (see [Words you might meet](#words-you-might-meet)). This toolkit reads that file, the same
 way the game itself reads it. With it you can:
 
-- **drive** the game's 90 races, its 15 platform tracks, its 15 puzzles as they are given and the tracks you built yourself, by keyboard or gamepad, with the game's own physics;
+- **drive** the game's 90 races, its 15 platform tracks, its 15 puzzles as they are given and the tracks you built yourself, by keyboard, gamepad or touch, with the game's own physics;
 - **race and compare ghosts**: the bronze, silver and gold ones of the game, your own, and those of friends, as many as you like;
+- **build your own tracks** out of the game's blocks, and drive them at once;
 - **change a drive afterwards**, one button press at a time;
 - **see why the car does what it does**, step by step, in the physics lab;
 - **look at everything in the game**: tracks, blocks, cars, pictures, sounds, music and texts, and **the tracks you built yourself**, from your save file;
@@ -67,6 +68,12 @@ middle of it with **Drive from here** and do the rest better. If you go on witho
 **To share a drive,** click **Save as a file** and send the file to a friend. They drop it on the toolkit and click **Watch it**: it opens
 on the right track, and they can race it, with their own copy of the game. The file holds the day of the drive, but no name. It also holds the
 buttons you pressed, so the toolkit can drive it again and say whether **its buttons give exactly this drive**.
+
+## Build a track
+
+In **Tracks** click **Build a track**: the next block is in your hand already, a click puts it down, and **Test drive** takes you onto your track and back to the same place. Or begin with a track you know: **Build on this track** makes a copy of any track of the game, or of one from your save, that is yours to change.
+
+![The track builder: a road with curves and a checkpoint on a grid of grass, seen from above and behind. The next block lies at its end in a green frame. On the left are the pictures of the blocks that fit there, above the picture Undo, Redo and a large button Test drive](docs/images/build.png)
 
 ## Cameras, sound and what you see
 

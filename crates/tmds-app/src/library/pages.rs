@@ -197,6 +197,24 @@ impl Place {
         )
     }
 
+    /// A track that is built here can't be stored.
+    pub fn no_room_for_track(self) -> &'static str {
+        match self {
+            Self::Browser => {
+                "Your track is not stored: this browser has no room left for it. It stays open until you close this tab, and is tried again as soon as you \
+                 delete something or come back here."
+            }
+            Self::Computer => {
+                "Your track is not stored: there is no room left on this device. It stays open until you close this window, and is tried again as soon as \
+                 you delete something or come back here."
+            }
+        }
+    }
+
+    pub fn track_waits(self) -> &'static str {
+        "Your track is not stored yet: another window is using the library. It is tried again as soon as you come back here, or build on."
+    }
+
     pub fn full_for_update(self) -> String {
         format!(
             "There is no room to keep the newer version of your save. It is open beside the old one {}.",
@@ -372,7 +390,7 @@ pub fn start(ui: &mut egui::Ui, s: &mut Start<'_>) -> Option<Act> {
             let below = if s.save_waits {
                 "Your save is here. Your tracks are built from the blocks in the game."
             } else {
-                "Drive on the tracks in your own copy of the game, edit your drives, and look at everything that is in it."
+                "Drive on the tracks in your own copy of the game, build your own, edit your drives, and look at everything that is in it."
             };
             ui.label(egui::RichText::new(below).size(15.0));
             ui.add_space(24.0);

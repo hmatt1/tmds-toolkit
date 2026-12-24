@@ -284,6 +284,7 @@ impl TracksView {
             view_id: _,
             films: _,
             film_card: _,
+            builder: _,
             no_drive: _,
             driven,
         } = self;

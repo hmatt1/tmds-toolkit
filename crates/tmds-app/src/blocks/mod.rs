@@ -11,7 +11,7 @@
 //! overlays once, frees the previous piece's GPU buffers, and uploads on the shared renderer; frames are drawn only
 //! when something changed. The view model (no GPU) is in [`scene`].
 
-mod icons;
+pub mod icons;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod rom_tests;
 pub mod scene;

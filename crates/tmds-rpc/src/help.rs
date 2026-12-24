@@ -385,7 +385,7 @@ pub const HELP: &[Help] = &[
     row(
         "edit.undo",
         "{}",
-        "`undone`: what it was, in words; `null` if there was nothing.",
+        "`undone`: what it was, in words; `null` if there was nothing. For the person also `also`: how many `blocks` that others have put into the same track went with it, and whose (`by`).",
     ),
     row(
         "edit.redo",
@@ -416,6 +416,62 @@ pub const HELP: &[Help] = &[
     row("ghosts.remove", r#"{ "ghosts": "g1" }"#, COUNT),
     // `g5` is another run.
     row("runs.discard", r#"{ "run": "g5" }"#, NOTHING),
+    // The tracks that are built here come last: they are counted with the ghosts, whose numbers are written above.
+    row(
+        "build.new",
+        r#"{ "environment": "stadium", "name": "Mine" }"#,
+        "`track`: its name from now on, like `t4`.",
+    ),
+    row("build.open", r#"{ "track": "last" }"#, NOTHING),
+    row(
+        "build.place",
+        r#"{ "blocks": [{ "block": "sta/0x01", "cell": [8, 0, 16] }, { "block": "sta/0x07", "cell": [8, 0, 15] }] }"#,
+        "`track`, and what was `replaced`: a list of blocks with `block`, `cell` and `rotation`.",
+    ),
+    row(
+        "build.move",
+        r#"{ "block": { "block": "sta/0x07", "cell": [8, 0, 15] }, "cell": [8, 0, 14] }"#,
+        "As `build.place`: `track`, `replaced`.",
+    ),
+    row(
+        "build.remove",
+        r#"{ "blocks": [{ "block": "sta/0x07", "cell": [8, 0, 14] }] }"#,
+        NOTHING,
+    ),
+    row("build.set", r#"{ "laps": 3 }"#, NOTHING),
+    // Earlier visits are in the person's library.
+    only(
+        Place::Person,
+        row("build.go_back", r#"{ "when": 60 }"#, NOTHING),
+    ),
+    with(
+        &["tracks[].name"],
+        row(
+            "build.list",
+            "{}",
+            "`tracks`: each `track` with its `name`, `environment`, how many `blocks`, whether it is `open` in the builder, and whether you `may_change` it.",
+        ),
+    ),
+    with(
+        &["name"],
+        row(
+            "build.get",
+            "{}",
+            "`track`, `name`, `environment`, `blocks`, `open`, `may_change`; `list`: its blocks in the game's order, each with `block`, `cell`, `rotation`; `most_blocks` there can be; `laps`; `missing`: what it still needs; `best_s`: the best time on exactly these blocks, or `null`; `best_in_one_go`: whether it was driven without going back in time; `before`: the states for `build.go_back`, each with `when` and its number of `blocks`.",
+        ),
+    ),
+    row(
+        "build.ends",
+        "{}",
+        "`ends`: each `cell` and `side`, as `build.fits` takes them, and the `block` whose road ends there.",
+    ),
+    row(
+        "build.fits",
+        r#"{ "end": { "cell": [8, 0, 16], "side": "-z" } }"#,
+        "`fits`: each `block`, the `ways` to put it there (`cell`, `rotation`), and how `often` the game's tracks go on like that; `total`: how many there are.",
+    ),
+    row("build.copy", r#"{ "track": "last" }"#, "`track`: the copy."),
+    row("build.close", "{}", NOTHING),
 ];
 
 /// What is done in the visit between the examples: before this method, these calls.
@@ -466,7 +522,7 @@ fn leave_out(path: &[&str], within: &mut Json) -> usize {
             .sum();
     }
     // The number of the ghost or run that this is about, which is what it is called until somebody gives it a name.
-    let number = ["ghost", "run", "stored"]
+    let number = ["ghost", "run", "stored", "track"]
         .iter()
         .find_map(|k| within.get(*k).filter(|v| v.is_string()).cloned());
     let Some(field) = within.get_mut(*first) else {

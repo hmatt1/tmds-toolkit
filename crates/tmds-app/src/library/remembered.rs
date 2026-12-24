@@ -25,12 +25,14 @@ const STEADY: Duration = Duration::from_millis(250);
 const RUNS: Duration = Duration::from_secs(10);
 const VIEW: &str = "app.view";
 const TRACK: &str = "tracks.track";
+/// The track in the builder.
+const BUILT: &str = "tracks.built";
 /// What is printed on the driving keys, where that is another letter than on an American keyboard: `{ "Q": "A" }`. Nobody tells before one is pressed.
 const PRINTED: &str = "keyboard.printed";
 
 /// Where somebody was and what they have, not how they like it: "Usual settings" leaves it, and another window does not take it over.
 fn is_place(name: &str) -> bool {
-    [VIEW, TRACK, PRINTED].contains(&name) || name.starts_with("window.")
+    [VIEW, TRACK, BUILT, PRINTED].contains(&name) || name.starts_with("window.")
 }
 
 /// Whether the session knows it.
@@ -253,7 +255,7 @@ impl TmdsApp {
         let library = &mut self.desk.library;
         let r = &mut self.desk.remembered;
         let is_left = r.opening.is_none() && library.note.was_left();
-        let places = [VIEW, TRACK];
+        let places = [VIEW, TRACK, BUILT];
         if is_left
             && places
                 .map(|p| r.views.remove(p))
@@ -433,6 +435,7 @@ impl TmdsApp {
     /// The window is about to go: what has just been chosen is not lost.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn store_the_last(&mut self) {
+        self.store_tracks_now();
         let library = &mut self.desk.library;
         let r = &mut self.desk.remembered;
         if r.read == 0 || library.trouble().is_some() || !library.keeps() {

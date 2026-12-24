@@ -37,6 +37,8 @@ pub const SAVE: &str = "save";
 pub const GHOST: &str = "ghost";
 pub const MODEL: &str = "model";
 pub const SCRIPT: &str = "script";
+/// A track that was built here. Its name on this list is ours, and not the one that somebody has given it.
+pub const TRACK: &str = "track";
 /// Something that was in the storage when the list was lost, and is none of these.
 pub const OTHER: &str = "other";
 /// Before the kind of a thing that is in the recycle bin, whatever kind that is. Older versions know no such kind, and show it nowhere.
@@ -214,6 +216,12 @@ pub enum Edit {
         new: NewItem,
         how: &'static str,
     },
+    /// Newer bytes of a track, which changes all the time. What it was goes at once: its file has the states that somebody can go back to.
+    Rewrite {
+        id: String,
+        file: String,
+        new: NewItem,
+    },
     Rename {
         id: String,
         file: String,
@@ -259,7 +267,7 @@ impl Edit {
     /// What comes with bytes.
     pub fn new_item(&self) -> Option<&NewItem> {
         match self {
-            Self::Keep(new) | Self::Replace { new, .. } => Some(new),
+            Self::Keep(new) | Self::Replace { new, .. } | Self::Rewrite { new, .. } => Some(new),
             Self::Rename { .. }
             | Self::Place { .. }
             | Self::Forget { .. }
@@ -806,6 +814,24 @@ impl Index {
                 self.lets_go(&name);
                 self.changed(now);
             }
+            Edit::Rewrite { id, file, new } => {
+                if self.item(id).is_some_and(|i| i.file == new.file) {
+                    // Another window has stored exactly this.
+                    return Ok(());
+                }
+                if self.with_file(&new.file).is_some() {
+                    return Err(Trouble::Changed);
+                }
+                let item = self.meant(id, file)?;
+                item.kind = new.kind.into();
+                item.name.clone_from(&new.name);
+                item.file.clone_from(&new.file);
+                item.len = new.len;
+                item.updated = Some(now);
+                self.wants(&new.file);
+                self.lets_go(file);
+                self.changed(now);
+            }
             Edit::Rename { id, file, name } => {
                 self.meant(id, file)?.name.clone_from(name);
                 self.changed(now);
@@ -961,6 +987,8 @@ impl Index {
             SAVE => format!("s{number}"),
             // A file, not a ghost of an open project: those are `g1`.
             GHOST => format!("gf{number}"),
+            // The same for a track.
+            TRACK => format!("tf{number}"),
             _ => format!("f{number}"),
         };
         self.made = Some(id.clone());

@@ -13,6 +13,7 @@ use tmds_session::Retries;
 
 use super::*;
 use crate::library::index::{Index, MAX_KEPT, Meant, bin_name, by as whom, how};
+use crate::library::store::ago;
 
 /// What becomes of something in the window when it has gone into the bin.
 pub enum Leaving {
@@ -134,17 +135,6 @@ fn named(names: &[String]) -> String {
 /// One word or the other, for one or for several.
 fn of<'a>(n: usize, one: &'a str, many: &'a str) -> &'a str {
     if n == 1 { one } else { many }
-}
-
-/// How long ago, for people. The clock's own time would need the time zone, which nobody tells us on a desktop.
-fn ago(then: u64, now: u64) -> String {
-    let (n, what) = match now.saturating_sub(then) {
-        0..60 => return "just now".into(),
-        s @ 60..3600 => (s / 60, "minute"),
-        s @ 3600..86_400 => (s / 3600, "hour"),
-        s => (s / 86_400, "day"),
-    };
-    format!("{n} {what}{} ago", if n == 1 { "" } else { "s" })
 }
 
 /// How it has got there.
@@ -387,7 +377,7 @@ impl TmdsApp {
         }
         let mut text = match &back[..] {
             [] => String::new(),
-            [one] => format!("\"{}\" is back.", one.name),
+            [one] => format!("\"{}\" is back.", self.desk.built.called(one)),
             all => format!("{} are back.", rules::list_of(&kinds(all))),
         };
         match (twice, back.len()) {
@@ -518,7 +508,7 @@ impl TmdsApp {
             };
             return format!(
                 "Delete \"{}\" for good?{about}{fastest} Nobody can bring it back after that.",
-                one.name
+                self.desk.built.called(one)
             );
         }
         let mut tracks: Vec<TrackSource> = items.iter().filter_map(on).collect();
@@ -584,13 +574,15 @@ impl TmdsApp {
     /// The person has said yes.
     pub(super) fn delete(&mut self, items: Vec<Meant>) {
         let there = self.still_there(&items, false).into_iter();
-        let deleting = there.map(|i| Deleting {
-            kind: i.own_kind().to_owned(),
-            file: i.own_file().to_owned(),
-            was_in_bin: i.is_in_bin(),
-            id: i.id,
-            name: i.name,
-        });
+        let deleting: Vec<_> = there
+            .map(|i| Deleting {
+                kind: i.own_kind().to_owned(),
+                file: i.own_file().to_owned(),
+                was_in_bin: i.is_in_bin(),
+                name: self.desk.built.called(&i).to_owned(),
+                id: i.id,
+            })
+            .collect();
         self.desk.bin.deleting.extend(deleting);
         self.desk.library.change(Edit::Delete(items), None);
     }
@@ -834,7 +826,7 @@ impl TmdsApp {
     // --- messages -------------------------------------------------------------------------------------------
 
     /// A message with the name of a thing in it. What is logged says nothing of that.
-    fn name_it(&mut self, text: String, warn: bool, what: Vec<Do>) {
+    pub(super) fn name_it(&mut self, text: String, warn: bool, what: Vec<Do>) {
         self.desk.notices.retain(|n| n.text != text);
         self.desk.notices.push(Notice::new(text, warn, what));
     }
@@ -865,11 +857,17 @@ impl TmdsApp {
         self.name_it(text, false, what);
     }
 
+    /// What somebody knows a thing by. The list never has the name of a track.
+    fn shown_name<'a>(&'a self, i: &'a Item) -> &'a str {
+        let own = self.desk.built.name_in(i.own_file());
+        own.filter(|_| i.own_kind() == TRACK).unwrap_or(&i.name)
+    }
+
     fn moved_says(&self, items: &[Item], closed: Vec<Held>) -> (String, Vec<Do>) {
         let saves = items.iter().filter(|i| i.own_kind() == SAVE);
         let saves: Vec<Meant> = saves.map(Item::meant).collect();
         let mut text = match items {
-            [one] => format!("\"{}\" is in the recycle bin", one.name),
+            [one] => format!("\"{}\" is in the recycle bin", self.shown_name(one)),
             all => format!("{} are in the recycle bin", rules::list_of(&kinds(all))),
         };
         text.push_str(&match closed.len() {
@@ -1009,6 +1007,8 @@ impl TmdsApp {
             let on = i.on.as_deref();
             let what = match i.own_kind() {
                 GHOST => self.ghost_text(i.own_file(), i.ghost.as_ref(), on, i.len),
+                // What the list calls it is what it is.
+                TRACK => i.name.clone(),
                 SAVE => format!("Save · {} · holds player names", rules::size(i.len)),
                 MODEL => format!("Model · {}", rules::size(i.len)),
                 SCRIPT => format!("Script · {}", rules::size(i.len)),
@@ -1021,7 +1021,7 @@ impl TmdsApp {
             };
             pages::BinRow {
                 meant: i.meant(),
-                name: &i.name,
+                name: self.shown_name(i),
                 what: format!("{what} · {since}"),
             }
         });

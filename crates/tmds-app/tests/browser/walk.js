@@ -124,6 +124,14 @@ const drive = async (ms) => {
   await until('Stopped before the finish');
 };
 
+// The longest that anything has worked in a frame since this was set to 0.
+let work = 0;
+const next_frame = window.requestAnimationFrame.bind(window);
+window.requestAnimationFrame = (then) => next_frame((now) => {
+  const from = performance.now();
+  then(now);
+  work = Math.max(work, performance.now() - from);
+});
 // The pieces of sound that the page has handed to the browser: when each begins and ends, and whether anything is in it.
 const pieces = [];
 const begin = AudioBufferSourceNode.prototype.start;
@@ -643,6 +651,142 @@ const walks = {
       await fetch('/ghost', { method: 'POST', body: blobs[1] });
       step('its sound');
     } else if (blobs.length !== 1) throw new Error(`${blobs.length} files`);
+  },
+  // Builds a first track and drives it to the finish. Then the page goes, right after a change: the next one has to find it (tracks.py).
+  async builds() {
+    await until('Add your game');
+    drop(new File([await (await fetch('/rom')).blob()], 'PERSONAL NAME.nds'));
+    await until('It is kept in this browser');
+    await click('OK');
+    await click('Build a track');
+    await until('To be raced it still needs a finish.');
+    step('a new track');
+    // About where the road goes on. A second click right after one is none of its own.
+    const put = async () => {
+      const [x, y] = [334 + (innerWidth - 334) / 2, innerHeight / 2];
+      await wait(500);
+      point('mousemove', x, y, 0); await wait(60);
+      point('pointerdown', x, y, 1); await wait(30);
+      point('pointerup', x, y, 0); await wait(60);
+      point('mousemove', 5, 795, 0); await wait(120);
+    };
+    // The app's own work in its longest frame, in ms: the time between two frames would have that of all other programs in it.
+    const longest = async (what) => {
+      work = 0;
+      await what();
+      await wait(600);
+      return Math.round(work * 10) / 10;
+    };
+    steps['the longest frame, with a block that is there'] = await longest(() => click('Straight'));
+    await put();
+    await put();
+    await until('3 of 126 blocks');
+    for (const name of ['Checkpoint', 'Boost', 'Curve 2 x 2', 'Tight curve']) steps[`the longest frame with ${name}`] = await longest(() => click(name));
+    await put();
+    await put();
+    await click('Show finish blocks');
+    await put();
+    await until('Your track is ready.');
+    await until('6 of 126 blocks');
+    step('it is ready');
+    await safe(true, 'the track is stored by itself');
+    const from = performance.now();
+    await click('Test drive');
+    await until('Back to building');
+    steps['until the drive is there'] = Math.round(performance.now() - from);
+    never('How to drive');
+    // A browser that gets no turn for a second pauses the drive, as for a tab that was hidden, and a key that is still held does not go on with it.
+    let pauses = 0, pressed = performance.now();
+    key('keydown', 'ArrowUp');
+    await until(() => {
+      if (texts().includes('Drive again')) return true;
+      if (/^Paused$/m.test(texts()) && performance.now() - pressed > 500) {
+        if (++pauses > 5) throw new Error('the drive does not go on after a pause');
+        pressed = performance.now();
+        key('keyup', 'ArrowUp'); key('keydown', 'ArrowUp');
+      }
+      return false;
+    }, 60);
+    key('keyup', 'ArrowUp');
+    if (pauses) steps['the browser had no turn, pauses'] = pauses;
+    const time = texts().match(/^\d+:\d\d\.\d\d$/m)?.[0];
+    if (!time) throw new Error(`no time: ${texts()}`);
+    never('Keep');
+    await click('Back to building');
+    await until(`Your best time: ${time}.`);
+    step(`driven in ${time}`);
+    // Again, and away with Escape.
+    await click('Test drive');
+    await until('Restart');
+    await wait(700);
+    key('keydown', 'Escape'); key('keyup', 'Escape');
+    await until('Your track is ready.');
+    await safe(true, 'the time is stored as well');
+    never('not kept');
+    // The page goes before that can be stored.
+    await click('Undo');
+    await until('5 of 126 blocks');
+    // It is stored a second after the change: on a busy computer that can be over before anybody looks. Then once more.
+    for (let i = 0; i < 5 && !asks(); i++) {
+      await click('Redo');
+      await until('6 of 126 blocks');
+      await click('Undo');
+      await until('5 of 126 blocks');
+    }
+    if (!asks()) throw new Error('it was stored already: this tries nothing');
+    sessionStorage.setItem('steps', JSON.stringify(steps));
+    location.href = '/walk/?run=found';
+    await new Promise(() => {});
+  },
+  async found() {
+    // The browser of the visit before was killed soon after it had opened this, which the app rightly takes for a page that stopped (`stops`). Here that was us.
+    // This runs before the app does. To wait there until the note is gone is no help: a killed browser forgets that it has taken it away.
+    localStorage.removeItem(OPENING);
+    Object.assign(steps, JSON.parse(sessionStorage.getItem('steps') ?? '{}'));
+    sessionStorage.removeItem('steps');
+    // The page went while somebody was building: they go on there. Out of it, there is one track, however often somebody has been here.
+    await until('5 of 126 blocks');
+    await click('< Tracks');
+    await click('Your tracks (1)');
+    if (seen().filter(([t]) => t.startsWith('My track')).length !== 1) throw new Error(`not one track: ${texts()}`);
+    await click('My track');
+    await until('5 of 126 blocks');
+    await until('To be raced it still needs a finish.');
+    await until('Stored on this device');
+    never('Not stored');
+    await safe(true, 'the track is stored');
+    const left = () => Object.keys(localStorage).filter((k) => k.startsWith('tmds-toolkit.tracks.'));
+    await until(() => left().length === 0, 10).catch(() => { throw new Error(`still put aside: ${left()}`); });
+    await click('Test drive');
+    await until('Back to building');
+    key('keydown', 'Escape'); key('keyup', 'Escape');
+    await until('To be raced it still needs a finish.');
+    step('found again');
+  },
+  // With the box unticked nothing is kept, a track neither: the page asks before it is left, and three visits leave nothing behind (tracks.py).
+  async unticked() {
+    const visit = Number(sessionStorage.getItem('visit') ?? 1);
+    await until('Add your game');
+    await wait(300);
+    const kept = () => Object.keys(localStorage).filter((k) => k.startsWith('tmds-toolkit.tracks.'));
+    if (kept().length) throw new Error(`visit ${visit} finds ${kept()}`);
+    if (visit === 1) await click('Keep my game, saves, drives and settings for next time');
+    drop(new File([await (await fetch('/rom')).blob()], 'PERSONAL NAME.nds'));
+    await until('Build a track');
+    never('Your tracks (');
+    await wait(1500);
+    never('Your tracks (');
+    await click('Build a track');
+    await until('1 of 126 blocks');
+    await until('Not stored');
+    await safe(false, 'a track that is kept nowhere');
+    step(`visit ${visit}`);
+    if (visit === 3) return;
+    Object.assign(steps, JSON.parse(sessionStorage.getItem('steps') ?? '{}'));
+    sessionStorage.setItem('steps', JSON.stringify(steps));
+    sessionStorage.setItem('visit', visit + 1);
+    location.href = `/walk/?run=unticked&visit=${visit + 1}`;
+    await new Promise(() => {});
   },
   async after() {
     for (const n of [1, 2, 3]) await until(`Drive ${n}`);

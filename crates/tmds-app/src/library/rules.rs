@@ -6,7 +6,7 @@ use tmds_core::rom::{SUPPORTED_SHA1_HEX, SUPPORTED_SIZE};
 use tmds_core::save::SaveFile;
 
 use super::ghost::{self, Look};
-use super::index::{GAME, GHOST, MODEL, NewItem, OTHER, SAVE, SCRIPT};
+use super::index::{GAME, GHOST, MODEL, NewItem, OTHER, SAVE, SCRIPT, TRACK};
 
 /// What the game is called, whatever its file is.
 pub const GAME_NAME: &str = "TrackMania DS (USA)";
@@ -242,6 +242,8 @@ pub fn recognise(file: &str, bytes: &[u8]) -> NewItem {
     } else if let Look::Ghost(f) = ghost::look(bytes) {
         facts = Some(f);
         (GHOST, "A ghost")
+    } else if tmds_session::build::is_ours(bytes) {
+        (TRACK, "A track")
     } else {
         (OTHER, "A file")
     };
@@ -267,6 +269,7 @@ pub fn list_of(kinds: &[&str]) -> String {
     for (n, one) in [
         (count(&[SAVE]), "save"),
         (count(&[GHOST]), "ghost"),
+        (count(&[TRACK]), "track"),
         (count(&[MODEL, SCRIPT, OTHER]), "file"),
     ] {
         if n > 0 {

@@ -822,6 +822,49 @@ fn m4_extracts() -> Vec<M3Extract> {
                 "the game has no check for a footprint outside the grid; the glue refuses it instead of writing there",
             )],
         },
+        // ---- the editor at work (M21) ----
+        extract(
+            "m4_editor_edits.inc",
+            "overlay2/ov002_editor_grid.cpp",
+            vec![
+                One("static const s32 envCostLimits[3] ="),
+                One("static inline void pushRedo(EditorGrid* self, EditorUndoEntry* entry) {"),
+                One("extern \"C\" BOOL editorGridRemovePiece("),
+                One("extern \"C\" u16 editorGridNewUndoGroup(EditorGrid* self) {"),
+                One("extern \"C\" BOOL editorGridFits(EditorGrid* self, TrackPiece* piece) {"),
+                One("extern \"C\" TrackPiece* editorGridFindOverlap("),
+                One("extern \"C\" BOOL editorGridOverlapsFixed("),
+                One("extern \"C\" BOOL editorGridIsFull(EditorGrid* self) {"),
+                One("extern \"C\" void editorGridPushUndo("),
+                One("extern \"C\" void editorGridUndo(EditorGrid* self) {"),
+                One("extern \"C\" void editorGridRedo(EditorGrid* self) {"),
+                One("extern \"C\" TrackPiece* editorGridFindUndoPiece("),
+            ],
+        ),
+        extract(
+            "m4_editor_hand.inc",
+            "editor/track_editor.cpp",
+            vec![
+                One("BOOL TrackEditor::placeNewPiece(TrackPiece* piece) {"),
+                One("BOOL TrackEditor::commitMove() {"),
+            ],
+        ),
+        extract(
+            "m4_editor_heights.inc",
+            "editor/track_editor.cpp",
+            vec![
+                One("static inline TrackPieceInfo* getPiece(void* table, u32 id) {"),
+                One("static inline TrackPieceShape* getShape(void* table, u32 id) {"),
+                One("static inline BOOL hasCombo(void* table, u32 id) {"),
+                One("static inline fx32 intToFx32(int a) {"),
+                One("static inline fx32 trackPieceMaxHeight(TrackPiece* self) {"),
+            ],
+        ),
+        extract(
+            "m4_author_retries.inc",
+            "race/track_info.cpp",
+            vec![One("void TrackInfo::setAuthorRetries(")],
+        ),
         extract(
             "m4_race_state.inc",
             "race/race_state.cpp",

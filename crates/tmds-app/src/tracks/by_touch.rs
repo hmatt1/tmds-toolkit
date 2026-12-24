@@ -4,7 +4,7 @@
 #![forbid(clippy::disallowed_methods)]
 
 use eframe::egui;
-use tmds_session::{Does, DrivePause, Status, Wheel};
+use tmds_session::{Does, DrivePause, DriveStop, Status, Wheel};
 
 use super::drive::TO_THE;
 use super::{TracksView, drive_hint};
@@ -13,7 +13,8 @@ use crate::widgets::Widgets;
 
 impl TracksView {
     pub(super) fn drive_by_touch(&mut self, ui: &mut egui::Ui) {
-        let layout = Layout::of(ui.available_rect_before_wrap());
+        let is_test = self.is_testing();
+        let layout = Layout::with(ui.available_rect_before_wrap(), is_test);
         let (stands, status, held, to_start, finished, refused) = {
             let s = self.playback.state();
             let w = s.drive.wheel();
@@ -35,7 +36,7 @@ impl TracksView {
         ui.scope_builder(place, |ui| {
             if stands || self.driving.stopping {
                 let bar = egui::Panel::bottom("tracks_drive_by_touch");
-                stop = Some(bar.show(ui, |ui| self.bar_by_touch(ui)).inner);
+                stop = bar.show(ui, |ui| self.bar_by_touch(ui)).inner;
             }
             self.drive_picture(ui);
         });
@@ -59,22 +60,30 @@ impl TracksView {
             Does::Camera => ("Camera", Now::Usual),
             _ => ("Horn", if_it_can(!stands)),
         });
+        if is_test && crate::touch::stops(ui.ctx()) {
+            self.playback.studio.send(DriveStop::of());
+        }
     }
 
-    /// While the race stands. Where *Stop* is: any finger may press it, also while a thumb is still on the gas.
-    fn bar_by_touch(&mut self, ui: &mut egui::Ui) -> egui::Rect {
+    /// While the race stands. Where *Stop* is: any finger may press it, also while a thumb is still on the gas. A test drive has its way back among the small
+    /// buttons instead, also while it runs.
+    fn bar_by_touch(&mut self, ui: &mut egui::Ui) -> Option<egui::Rect> {
+        let is_test = self.is_testing();
         ui.add_space(4.0);
-        let (mut at, mut stop, mut open_sound) = (egui::Rect::NOTHING, false, false);
+        let (mut at, mut stop, mut open_sound) = (None, false, false);
         ui.horizontal(|ui| {
             let w = &mut Widgets::new(ui, &self.playback.studio);
             let hover = "Stop driving, and choose what becomes of this drive";
             let button = egui::Button::new("Stop").min_size(egui::vec2(96.0, SMALL));
-            (at, stop) = w.button_at(button, hover);
+            if !is_test {
+                let (place, pressed) = w.button_at(button, hover);
+                (at, stop) = (Some(place), pressed);
+            }
             let (studio, is_open) = (&self.playback.studio, self.sound_open.get());
             open_sound = crate::sounds::panel::button_with_card(w, studio, is_open, SMALL);
         });
         ui.add_space(4.0);
-        if stop | crate::touch::stops(ui.ctx()) {
+        if !is_test && (stop | crate::touch::stops(ui.ctx())) {
             self.driving.stopping = true;
         }
         if open_sound {

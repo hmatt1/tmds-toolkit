@@ -148,7 +148,7 @@ pub fn resolve_script(vfs: &Vfs<'_>, name: &str) -> Option<String> {
         .find(|p| vfs.find(p).is_some())
 }
 
-fn read(vfs: &Vfs<'_>, path: &str) -> Result<Vec<u8>, TrackError> {
+pub(crate) fn read(vfs: &Vfs<'_>, path: &str) -> Result<Vec<u8>, TrackError> {
     vfs.read_path(path)
         .map(|b| b.into_owned())
         .map_err(|source| TrackError::Vfs {

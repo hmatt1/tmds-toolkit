@@ -1,5 +1,6 @@
 //! Writing a ghost file as the game's recorder makes one in memory (`docs/formats/studio-ghost.md` 1).
 
+use crate::build::Block;
 use crate::custom::{CustomError, MIN_PACKED_LEN, PackedPiece, PackedTrack};
 use crate::pieces::Environment;
 use crate::rom::sha1;
@@ -87,15 +88,31 @@ impl TrackLayout {
     const PIECE: usize = 5;
 
     pub fn of(track: &Track) -> Self {
+        let pieces = track.placement.pieces.iter().map(|p| Block {
+            id: p.id,
+            cell: p.cell,
+            turn: p.rotation,
+        });
+        Self::of_blocks(track.placement.environment, track.table.lap_count, pieces)
+    }
+
+    /// The same of blocks in the order of a [`crate::build::Layout`], which is not placed for it.
+    pub fn of_blocks(
+        environment: Environment,
+        laps: u8,
+        blocks: impl IntoIterator<Item = Block>,
+    ) -> Self {
         let mut bytes = Self::HEAD.to_vec();
-        let pieces = &track.placement.pieces;
-        bytes.push(track.placement.environment.index() as u8);
-        bytes.push(track.table.lap_count);
+        let is_first = |b: &Block| environment == Environment::Rally && b.id == RALLY_FIRST_ID;
+        let (mut pieces, rest): (Vec<Block>, Vec<Block>) = blocks.into_iter().partition(is_first);
+        pieces.extend(rest);
+        bytes.push(environment.index() as u8);
+        bytes.push(laps);
         // `place` takes at most MAX_PIECES.
         bytes.extend_from_slice(&(pieces.len() as u16).to_le_bytes());
         for p in pieces {
             let [x, y, z] = p.cell;
-            bytes.extend_from_slice(&[p.id, x, y, z, p.rotation]);
+            bytes.extend_from_slice(&[p.id, x, y, z, p.turn]);
         }
         Self(bytes)
     }

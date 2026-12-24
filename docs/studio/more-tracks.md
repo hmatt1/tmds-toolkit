@@ -153,7 +153,8 @@ for programs, or `tracks.get`, where they are `to_build_with`.
 card has the time, the medal, *Back to building* and *Next puzzle*.
 
 - **What is built there is called a solution** here, finished or not. It is a track of the builder with three things of its own: which puzzle it is for, its rules, its goals.
-- **Our button *Build on this track* stays something else:** a free copy, with every block, a race's rules and goals of one's own. For a puzzle it should say so: *Copy as a track of your own*.
+- **Our button for a copy stays something else:** a free one, with every block, a race's rules and goals of one's own. Elsewhere it is *Build on this track*, and beside a puzzle it says so: *Copy as a track of your own* (**built**).
+- **What one hears while building** is the race's music of the environment, and none of the builder's sounds: by the game's code a puzzle is not the track editor there ([sound.md](../formats/sound.md) 2, 5.7). Blocks are put down in silence, unless we say that ours do sound.
 - **What is left is never stored, but counted:** the stock less one's own blocks on the field. The game keeps a number and changes it at every step (`ui:1088`, `:1113`). Counted, it is right after any undo, going back and opening, and nobody can write a wrong one into a file.
 
 **Functions.** The first five are ours to write, once `Block` is there; the sixth is built.
@@ -217,7 +218,7 @@ So the order *every 57 first* does not matter here either, and the layout as rac
 - **The library knows the kind since 2026-12-24** (`Facts::kind`, on its list `kind`): a drive in a puzzle is on no race that somebody has built with the same blocks, and the other way round. What is left to add is the third column.
 - **Lists of earlier versions do not have it.** A drive that was *kept* there has its `on`, and that comes first. One that *came as a file* has none, since those versions knew no track for it: it is found by its fingerprint now, and if a puzzle and a race of
   one's own share that, it goes to the puzzle, as the game's come first. If that is wrong, the page *Ghosts* says so once it is followed: *Its buttons could not be tried: it was driven by other rules.* Opening its file once more changes nothing of that.
-- **An unchanged free copy of a puzzle** (*Build on this track*) is such a case: a race with the puzzle's fingerprint. So *a drive on one is a drive on the other* (4.1 there) is true for races and platform tracks, and not for puzzles.
+- **An unchanged free copy of a puzzle** is such a case: a race with the puzzle's fingerprint. A drive on it is none in the puzzle, and the other way round.
 
 ### 3.8 Its file
 
@@ -316,7 +317,7 @@ The saves are made up and lie beside the recordings, outside the repository, wit
    - **What is said before the drive** is a line above the bar, and stays there when somebody has driven.
    - **Names of tracks:** `tmds_session::track_named` reads both kinds, `sta/easy/0` and `own/race/stadium/<fingerprint>`. Whoever takes a name out of a session, a table or a stored list (hunting, scripts that join the app) has to ask it; `TrackSource::parse` knows the game's only.
    - **The builder's track and the open one:** `TracksView::drive_on` remembers the track it was given. Other balloons or another time of day of the open track no longer put that one's ground under it.
-   - **From the track builder** the library needs two things once its tracks lie there as files: the identity of each (`TrackSource::custom` with `CustomSource::Layout` and the fingerprint it works out already), beside those of the saves in `Links::own`; and that `TracksView::open_layout` opens a built track, too, if no save has the layout. It answers whether it has found one; if not, the library says that the save is not open. Then *Watch it*, the list and a restart work for built tracks as they do for saves. An older layout of a built track is in its file (`before`, `times`): the builder can say *Driven on another version of this track*.
+   - **From the track builder** (*built*): the library knows the layouts of the tracks that are built here beside those of the saves (`know_built_tracks`), and `TracksView::open_layout` opens such a track if no save has the layout (`tracks/build/shown.rs`). It is shown like any other race, with *Build on it*. If the track is another one by now, the library says that the drive is from an earlier state of it: it knows those layouts from the track's file (`before`, `times`). The name stands on the page only, never in a message, which goes into the log.
 3. **Puzzles as given** (*built*): goals by time, the sentence, one lap, no times at the checkpoints; what the game gives and allows is in 3.2 to 3.4, and the plan for solving them in the builder in 3.5 to 3.9.
 
 **Where:** goals and what is better in `tmds-session/src/score.rs`, a file of its own; the others only ask it.

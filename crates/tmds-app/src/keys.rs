@@ -3,10 +3,11 @@
 #![allow(clippy::disallowed_methods)]
 
 use eframe::egui::{self, Key, Modifiers};
+use tmds_session::build::TrackRef;
 use tmds_session::{
-    Buttons, Caller, CameraChoose, Command, Does, DriveBack, DriveHold, DrivePause, DriveRestart,
-    DriveResume, Driving, EditRedo, EditUndo, PhysicsStep, PlaybackPause, PlaybackPlay,
-    PlaybackStep, Report, Session, Status, Studio, Wheel, WhenHidden, WhichCar,
+    BuildOpen, Buttons, Caller, CameraChoose, Command, Does, DriveBack, DriveHold, DrivePause,
+    DriveRestart, DriveResume, Driving, EditRedo, EditUndo, PhysicsStep, PlaybackPause,
+    PlaybackPlay, PlaybackStep, Report, Session, Status, Studio, Wheel, WhenHidden, WhichCar,
 };
 
 use crate::host::pads::{Pad, Pads};
@@ -22,9 +23,9 @@ pub fn race(ctx: &egui::Context, studio: &Studio, timeline: egui::Id, picture: O
     if ctx.text_edit_focused() {
         return;
     }
-    for undo in undo_presses(ctx) {
-        if undo {
-            studio.send(EditUndo {});
+    for undoes in undo_presses(ctx) {
+        if undoes {
+            studio.send(undo(studio));
         } else {
             studio.send(EditRedo {});
         }
@@ -130,6 +131,105 @@ pub fn editor(
                 _ => return true,
             };
             keys.push(key);
+            false
+        });
+    });
+    keys
+}
+
+/// What undoes the last step. If that was in a track that is built here and nobody sees it, the track is opened first, and the next press undoes it.
+pub fn undo(studio: &Studio) -> Command {
+    let unseen = studio.track_of_last_step();
+    let unseen = unseen.filter(|n| studio.read().building.open() != Some(*n));
+    match unseen {
+        Some(n) => BuildOpen::of(TrackRef::Number(n)).into(),
+        None => EditUndo {}.into(),
+    }
+}
+
+/// What a key does where somebody builds a track, besides undo and redo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuilderKey {
+    /// R, and with Shift the other way round.
+    Turn {
+        back: bool,
+    },
+    Higher,
+    Lower,
+    TakeAway,
+    /// Nothing in the hand.
+    Nothing,
+    NextEnd,
+    FromAbove,
+    ShowAll,
+    /// Space, for whoever builds without a mouse.
+    Put,
+    /// Enter.
+    TestDrive,
+}
+
+/// Whether any key is down, whatever it was pressed for.
+pub fn is_any_down(ctx: &egui::Context) -> bool {
+    ctx.input(|i| !i.keys_down.is_empty())
+}
+
+/// The builder's keys. Not while a text field, a button or a list has the keyboard.
+pub fn builder(ctx: &egui::Context, studio: &Studio, picture: egui::Id) -> Vec<BuilderKey> {
+    if ctx.text_edit_focused() {
+        return Vec::new();
+    }
+    // Only what was done to this track: nothing happens where nobody sees it.
+    for undoes in undo_presses(ctx) {
+        let (can_undo, can_redo) = {
+            let s = studio.read();
+            (s.building.can_undo(), s.building.can_redo())
+        };
+        if undoes && can_undo {
+            studio.send(EditUndo {});
+        } else if !undoes && can_redo {
+            studio.send(EditRedo {});
+        }
+    }
+    let focused = ctx.memory(|m| m.focused());
+    if focused.is_some_and(|f| f != picture) || egui::Popup::is_any_open(ctx) {
+        return Vec::new();
+    }
+    let mut keys = Vec::new();
+    ctx.input_mut(|i| {
+        i.events.retain(|e| {
+            let egui::Event::Key {
+                key,
+                pressed: true,
+                repeat,
+                modifiers: m,
+                ..
+            } = e
+            else {
+                return true;
+            };
+            if *key == Key::R && (m.is_none() || m.shift_only()) {
+                keys.push(BuilderKey::Turn { back: m.shift });
+                return false;
+            }
+            if !m.is_none() {
+                return true;
+            }
+            let does = match key {
+                Key::PageUp => BuilderKey::Higher,
+                Key::PageDown => BuilderKey::Lower,
+                Key::Delete | Key::Backspace => BuilderKey::TakeAway,
+                Key::Escape => BuilderKey::Nothing,
+                Key::N => BuilderKey::NextEnd,
+                Key::T => BuilderKey::FromAbove,
+                Key::F => BuilderKey::ShowAll,
+                Key::Space => BuilderKey::Put,
+                Key::Enter => BuilderKey::TestDrive,
+                _ => return true,
+            };
+            // Held down, only the height goes on. Others may be down still from the way into a test drive, or out of it.
+            if !repeat || matches!(does, BuilderKey::Higher | BuilderKey::Lower) {
+                keys.push(does);
+            }
             false
         });
     });

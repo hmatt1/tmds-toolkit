@@ -203,7 +203,7 @@ fn a_platform_track_to_the_finish() {
     h.no_problems();
 }
 
-fn touch(id: u64, phase: egui::TouchPhase, pos: egui::Pos2) -> Event {
+pub(super) fn touch(id: u64, phase: egui::TouchPhase, pos: egui::Pos2) -> Event {
     Event::Touch {
         device_id: egui::TouchDeviceId(0),
         id: egui::TouchId(id),
@@ -214,10 +214,14 @@ fn touch(id: u64, phase: egui::TouchPhase, pos: egui::Pos2) -> Event {
 }
 
 /// Somebody drives by touch in a window of this size. Where the middles of the fields and buttons are.
-fn by_touch(shared: &Gpu, size: [u32; 2]) -> (Hall, impl Fn(Part) -> egui::Pos2 + use<>) {
+pub(super) fn by_touch(
+    shared: &Gpu,
+    size: [u32; 2],
+    track: &str,
+) -> (Hall, impl Fn(Part) -> egui::Pos2 + use<>) {
     let mut h = rom_hall(Some(shared));
     h.w.size = size;
-    h.select("pla/practice/0");
+    h.select(track);
     h.frames(20);
     let [w, high] = size.map(|v| v as f32);
     // Anywhere: from then on the fields are there.
@@ -240,7 +244,7 @@ fn by_touch(shared: &Gpu, size: [u32; 2]) -> (Hall, impl Fn(Part) -> egui::Pos2 
     (h, at)
 }
 
-const HELD: [([u32; 2], &str); 2] = [([390, 844], "upright"), ([844, 390], "lying")];
+pub(super) const HELD: [([u32; 2], &str); 2] = [([390, 844], "upright"), ([844, 390], "lying")];
 
 /// By touch, on a phone in both ways it is held: the retries are in the picture, *Checkpoint* counts one, and *Restart* begins with none.
 #[test]
@@ -250,7 +254,7 @@ fn a_platform_track_by_touch() {
         return;
     };
     for (size, name) in HELD {
-        let (mut h, at) = by_touch(&shared, size);
+        let (mut h, at) = by_touch(&shared, size, "pla/practice/0");
         let tap = |h: &mut Hall, d| {
             let at = at(Part::Button(d));
             h.frame(vec![touch(7, TouchPhase::Start, at)]);
@@ -299,7 +303,7 @@ fn the_button_that_helps_is_lit() {
         return;
     };
     for (size, name) in HELD {
-        let (mut h, at) = by_touch(&shared, size);
+        let (mut h, at) = by_touch(&shared, size, "pla/practice/0");
         h.frame(vec![touch(3, TouchPhase::Start, at(Part::Gas))]);
         h.wait("some speed", |h| h.wheel(|w| w.kmh()) > 60);
         h.frame(vec![touch(3, TouchPhase::Move, at(Part::Brake))]);

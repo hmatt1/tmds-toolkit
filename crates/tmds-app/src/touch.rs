@@ -4,7 +4,8 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, TouchPhase, vec2};
+use eframe::egui::text::LayoutJob;
+use eframe::egui::{self, Color32, FontId, Pos2, Rect, TouchPhase, vec2};
 use tmds_session::{Buttons, Does};
 
 use crate::keys::{Finger, Touch};
@@ -16,6 +17,8 @@ const OVER: f32 = 6.0;
 /// The height of a small button. Less is hard to hit.
 pub const SMALL: f32 = 44.0;
 const GAP: f32 = 6.0;
+/// What the way back to the builder is called here: in two lines it fits everywhere.
+pub const LEAVES: &str = "Back to\nbuilding";
 /// So far beside a field a thumb still means it: nobody looks where it lands.
 const BESIDE: f32 = 48.0;
 /// The iPhone's swipe back begins at the edge, and no page can switch it off.
@@ -30,7 +33,7 @@ pub enum Part {
     Gas,
     Brake,
     Button(Does),
-    /// The bar's *Stop*. egui presses its buttons with one finger only.
+    /// The bar's *Stop*, or *Back to building* in a test drive. egui presses its buttons with one finger only.
     Stop,
     /// It does nothing now, and nothing beside it is meant.
     Off,
@@ -44,9 +47,9 @@ pub struct Layout {
 }
 
 /// The row above, and the one next to the fields. What costs time, or on a platform track a medal, is above: a thumb lands too high now and then.
-const ROWS: [[Does; 3]; 2] = [
-    [Does::Restart, Does::Back, Does::Respawn],
-    [Does::Pause, Does::Camera, Does::Horn],
+const ROWS: [&[Does]; 2] = [
+    &[Does::Restart, Does::Back, Does::Respawn],
+    &[Does::Pause, Does::Camera, Does::Horn],
 ];
 /// The same on its side, at the left and at the right of the picture. A row there has two small ones, or a wide one.
 const SIDES: [[&[Does]; 2]; 2] = [
@@ -55,16 +58,22 @@ const SIDES: [[&[Does]; 2]; 2] = [
 ];
 
 impl Layout {
+    #[cfg(test)]
     pub fn of(all: Rect) -> Self {
+        Self::with(all, false)
+    }
+
+    /// `leaves`: there is one more button, the way back to the builder. It is above as well, and beside the others of its row, which get narrower.
+    pub fn with(all: Rect, leaves: bool) -> Self {
         if all.width() > all.height() {
-            Self::lying(all)
+            Self::lying(all, leaves)
         } else {
-            Self::upright(all)
+            Self::upright(all, leaves)
         }
     }
 
     /// Beside the picture, which gets the shape of the game's screen if there is room for that.
-    fn lying(all: Rect) -> Self {
+    fn lying(all: Rect, leaves: bool) -> Self {
         let side = ((all.width() - all.height() * 4.0 / 3.0) / 2.0).clamp(130.0, 210.0);
         let picture = all.shrink2(vec2(side, 0.0));
         let half = (side - GAP - GAP) / 2.0;
@@ -80,7 +89,13 @@ impl Layout {
             let rows = 2.0 * (SMALL + GAP);
             let top = (all.top() + rows).max(all.bottom() - BELOW - 300.0);
             for (row, does) in does.into_iter().enumerate() {
-                let wide = if does.len() == 1 { side - GAP } else { half };
+                let leaves = leaves && does.contains(&Does::Respawn);
+                let is_alone = does.len() == 1 && !leaves;
+                let wide = if is_alone { side - GAP } else { half };
+                if leaves {
+                    let at = egui::pos2(left + half + GAP, top - rows);
+                    parts.push((Part::Stop, Rect::from_min_size(at, vec2(half, SMALL))));
+                }
                 for (column, d) in does.iter().enumerate() {
                     let at = egui::pos2(
                         left + column as f32 * (half + GAP),
@@ -99,22 +114,26 @@ impl Layout {
     }
 
     /// Below it.
-    fn upright(all: Rect) -> Self {
+    fn upright(all: Rect, leaves: bool) -> Self {
         let high = (all.height() * 0.24).clamp(140.0, 260.0);
         let field = Rect::from_min_max(
             egui::pos2(all.left(), all.bottom() - BELOW - high),
             egui::pos2(all.right(), all.bottom() - BELOW),
         );
         let buttons = field.top() - 2.0 * (SMALL + GAP);
-        let wide = (all.width() - 2.0 * GAP) / 3.0;
         let mut parts = Vec::new();
         for (row, does) in ROWS.into_iter().enumerate() {
-            for (column, d) in does.into_iter().enumerate() {
+            let own = does.iter().map(|d| Part::Button(*d));
+            let first = (leaves && row == 0).then_some(Part::Stop);
+            let all_of_it: Vec<Part> = first.into_iter().chain(own).collect();
+            let n = all_of_it.len() as f32;
+            let wide = (all.width() - (n - 1.0) * GAP) / n;
+            for (column, part) in all_of_it.into_iter().enumerate() {
                 let at = egui::pos2(
                     all.left() + column as f32 * (wide + GAP),
                     buttons + row as f32 * (SMALL + GAP),
                 );
-                parts.push((Part::Button(d), Rect::from_min_size(at, vec2(wide, SMALL))));
+                parts.push((part, Rect::from_min_size(at, vec2(wide, SMALL))));
             }
         }
         let middle = all.center().x;
@@ -291,10 +310,13 @@ impl Fingers {
         let is_mouse = self.last.is_none_or(|last| now - last > NO_MOUSE);
         // For a laptop whose screen can be touched, too. Driving with a mouse makes no sense, but the small buttons are there to be pressed.
         if let Some(at) = mouse.filter(|_| is_mouse)
-            && let Some((part @ Part::Button(d), _)) = placed.as_ref().and_then(|p| p.on(at))
+            && let Some((part @ (Part::Button(_) | Part::Stop), _)) =
+                placed.as_ref().and_then(|p| p.on(at))
         {
             touched.presses(part);
-            touched.pressed = touched.pressed | d.button().unwrap_or_default();
+            if let Part::Button(d) = part {
+                touched.pressed = touched.pressed | d.button().unwrap_or_default();
+            }
         }
         if touched.stops {
             let pass = ctx.cumulative_pass_nr();
@@ -449,7 +471,8 @@ pub fn show(
             Part::Button(d) => word(d),
             Part::Gas => ("Gas", Now::Usual),
             Part::Brake => ("Brake", Now::Usual),
-            Part::Steer | Part::Stop | Part::Off => ("", Now::Usual),
+            Part::Stop => (LEAVES, Now::Usual),
+            Part::Steer | Part::Off => ("", Now::Usual),
         };
         let is_on = now != Now::Pale;
         there.push((if is_on { part } else { Part::Off }, rect));
@@ -467,6 +490,7 @@ pub fn show(
         }
         let (is_held, size) = match part {
             Part::Button(d) => (d.button().is_some_and(|b| held.has(b)), 14.0),
+            Part::Stop => (false, 14.0),
             Part::Brake => (held.has(Buttons::BRAKE), 20.0),
             _ => (held.has(Buttons::ACCELERATE), 20.0),
         };
@@ -481,8 +505,20 @@ pub fn show(
             _ => ground(is_held),
         };
         p.rect_filled(seen, 10.0, ground);
-        let font = FontId::proportional(size);
-        p.text(seen.center(), Align2::CENTER_CENTER, word, font, text);
+        let of = |size| {
+            let mut job =
+                LayoutJob::simple(word.into(), FontId::proportional(size), text, f32::MAX);
+            job.halign = egui::Align::Center;
+            p.layout_job(job)
+        };
+        // On the smallest phones a longer word gets smaller instead of reaching over its button.
+        let (as_usual, room) = (of(size), seen.width() - 6.0);
+        let galley = match as_usual.size().x > room {
+            true => of(size * room / as_usual.size().x),
+            false => as_usual,
+        };
+        let at = seen.center() - galley.rect.center().to_vec2();
+        p.galley(at, galley, text);
     }
     let pass = ui.ctx().cumulative_pass_nr();
     let placed: Placed = Arc::new(There {
@@ -531,29 +567,37 @@ mod tests {
     fn nothing_lies_over_anything_else() {
         for [w, h] in SIZES {
             let all = Rect::from_min_size(egui::pos2(8.0, 8.0), vec2(w - 16.0, h - 16.0));
-            let l = Layout::of(all);
-            assert!(
-                l.picture.width() > 220.0 && l.picture.height() > 180.0,
-                "{w} x {h}: {l:?}"
-            );
-            assert_eq!(l.parts.len(), 9);
-            let mut rects = vec![l.picture];
-            for (part, r) in &l.parts {
+            for leaves in [false, true] {
+                let l = Layout::with(all, leaves);
                 assert!(
-                    all.expand(0.01).contains_rect(*r),
-                    "{w} x {h}: {part:?} is outside"
+                    l.picture.width() > 220.0 && l.picture.height() > 180.0,
+                    "{w} x {h}: {l:?}"
                 );
-                let least = if *part == Part::Steer { 110.0 } else { 44.0 };
-                assert!(
-                    r.width() >= least && r.height() >= 43.9,
-                    "{w} x {h}: {part:?} {r:?}"
-                );
-                for other in &rects {
-                    let both = r.intersect(*other);
-                    let is_over = both.width() > 0.1 && both.height() > 0.1;
-                    assert!(!is_over, "{w} x {h}: {part:?} over {other:?}");
+                assert_eq!(l.parts.len(), if leaves { 10 } else { 9 });
+                // The way back is no neighbour of the fields.
+                let is_field = |p: &Part| matches!(p, Part::Steer | Part::Gas | Part::Brake);
+                for (_, stop) in l.parts.iter().filter(|(p, _)| *p == Part::Stop) {
+                    let mut fields = l.parts.iter().filter(|(p, _)| is_field(p));
+                    assert!(fields.all(|(_, f)| f.distance_to_pos(stop.center_bottom()) > SMALL));
                 }
-                rects.push(*r);
+                let mut rects = vec![l.picture];
+                for (part, r) in &l.parts {
+                    assert!(
+                        all.expand(0.01).contains_rect(*r),
+                        "{w} x {h}: {part:?} is outside"
+                    );
+                    let least = if *part == Part::Steer { 110.0 } else { 44.0 };
+                    assert!(
+                        r.width() >= least && r.height() >= 43.9,
+                        "{w} x {h}: {part:?} {r:?}"
+                    );
+                    for other in &rects {
+                        let both = r.intersect(*other);
+                        let is_over = both.width() > 0.1 && both.height() > 0.1;
+                        assert!(!is_over, "{w} x {h}: {part:?} over {other:?}");
+                    }
+                    rects.push(*r);
+                }
             }
         }
         // A thumb that is on the fields of a tablet reaches the small buttons, too.

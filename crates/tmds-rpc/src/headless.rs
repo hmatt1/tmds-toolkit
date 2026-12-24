@@ -1,10 +1,12 @@
 //! A studio without a window: a session, the game's tracks, and somebody who does its jobs at once.
 
 use std::cell::Cell;
+use std::hash::{Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{Value as Json, json};
+use tmds_core::build::Fits;
 use tmds_core::cars::CarLibrary;
 use tmds_core::custom::{CustomTrack, PackedTrack};
 use tmds_core::pieces::Environment;
@@ -13,6 +15,7 @@ use tmds_core::tracks::{
     CustomSource, Medals, PlaceOptions, TimeOfDay, Track, TrackKind, TrackLibrary, TrackSource, fx,
 };
 use tmds_core::vfs::Vfs;
+use tmds_session::build::BlockKit;
 use tmds_session::{Error, Grounds, JobId, Kind, Race, Reader, Session, Shell, can_drive};
 
 /// A track that has been read, for a session.
@@ -40,6 +43,10 @@ pub trait Tracks: Send + Sync {
     /// # Errors
     /// It cannot be read.
     fn about(&self, track: TrackSource) -> Result<Json, Error>;
+    /// The blocks to build with, if there is a game.
+    fn blocks(&self) -> Option<Arc<BlockKit>> {
+        None
+    }
     /// The game's file, which is never written.
     fn file(&self) -> Option<&Path> {
         None
@@ -220,6 +227,14 @@ impl Tracks for &'static Game {
         }))
     }
 
+    fn blocks(&self) -> Option<Arc<BlockKit>> {
+        let game: &'static Game = self;
+        let work_out = move |env| Fits::from_game(&game.library, &game.vfs, env).ok();
+        let kit = BlockKit::with_game(Arc::clone(&game.library), Box::new(work_out));
+        let read = |of: TrackSource| of.has_track_table().then(|| game.load(of, 0).ok())?;
+        Some(Arc::new(kit.with_tracks(Box::new(read))))
+    }
+
     fn file(&self) -> Option<&Path> {
         Some(&self.file)
     }
@@ -236,7 +251,18 @@ pub struct Headless {
 impl Headless {
     pub fn new(tracks: Option<Arc<dyn Tracks>>) -> Self {
         let shell = Shell::default();
-        shell.session().without_window();
+        {
+            let mut s = shell.session();
+            s.without_window();
+            s.set_blocks(tracks.as_ref().and_then(|t| t.blocks()));
+            let since_1970 = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+            let since_1970 = since_1970.unwrap_or_default();
+            s.set_now(since_1970.as_secs());
+            // Two studios do not begin in the same nanosecond of the same process.
+            let mut chance = std::hash::DefaultHasher::new();
+            (since_1970.as_nanos(), std::process::id()).hash(&mut chance);
+            s.set_chance(chance.finish());
+        }
         Self {
             shell,
             opening: Cell::new(None),

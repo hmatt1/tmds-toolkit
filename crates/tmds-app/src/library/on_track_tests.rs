@@ -23,6 +23,12 @@ mod bin_tests;
 #[path = "own_ghost_tests.rs"]
 mod own_ghost_tests;
 
+/// Tracks that are built here.
+#[path = "built_tests.rs"]
+mod built_tests;
+#[path = "built_walk.rs"]
+mod built_walk;
+
 impl App {
     /// A frame with a turn of the session before it, as the real window has them.
     fn turns(&mut self, n: usize) {
@@ -2041,7 +2047,7 @@ fn the_views_are_as_they_were() {
         .into_iter()
         .chain(["message", "bronze", "us fr", "fr", "none", "sta/easy/3"])
         .chain(["ghosts", "name", "kind"])
-        .chain(["720p", "30", "small"]);
+        .chain(["720p", "30", "small", "0123456789abcdef"]);
     let values = [
         json!(true),
         json!(false),
@@ -2116,7 +2122,7 @@ fn the_views_are_as_they_were() {
     b.rest();
     b.says("Your settings are as in the beginning.");
     let left: Vec<String> = b.told().into_keys().collect();
-    assert_eq!(left, ["tracks.track"]);
+    assert_eq!(left, ["tracks.built", "tracks.track"]);
     assert!(stored(&memory).expect("settings").get("cars").is_none());
     b.press("Undo");
     b.rest();

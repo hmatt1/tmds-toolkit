@@ -22,7 +22,7 @@ use crate::library::bundle::{self, Bundle};
 use crate::library::ghost::{Facts, Races, names, race_name};
 use crate::library::index::{
     Edit, GAME, GHOST, Index, Item, MAX_SAVES, MODEL, Meant, NewItem, OTHER, SAVE, SCRIPT, Setting,
-    how,
+    TRACK, how,
 };
 use crate::library::pages::{self, Act, Export, HERE, Place, Promise, Saves, State, Thing};
 use crate::library::store::{Answer, Before, Trouble, now};
@@ -42,6 +42,10 @@ mod bin;
 
 #[path = "remembered.rs"]
 mod remembered;
+
+/// Tracks that are built here.
+#[path = "built.rs"]
+mod built;
 
 use bin::{Bin, Leaving, Others};
 use on_track::Links;
@@ -64,6 +68,10 @@ const WAIT_FOR_LIBRARY: Duration = Duration::from_secs(2);
 /// Why a ghost cannot be watched.
 /// Of a ghost that says which layout it was driven on, and that is none of the game's, nor one in an open save.
 const NOT_OPEN: &str = "It was driven on a track that somebody has built. Open the save which has that track to watch it.";
+
+/// Why a ghost of a track that is built here cannot be watched: it is laid out in another way by now. Its name is not said: this is written into the log.
+const EARLIER: &str = "It was driven on a track of yours as that was before you changed it. It can be watched as soon as the track is like that again.";
+
 const NO_RACE: &str = "It fits none of the game's races, platform tracks and puzzles, so there is no track to show it on.";
 
 /// The view a game opens on, by title: what most people come for.
@@ -206,6 +214,8 @@ pub enum Do {
     /// The same with the window.
     #[cfg(not(target_arch = "wasm32"))]
     CloseWindow,
+    /// A track that is stored nowhere, by its number: for good.
+    DeleteTrack(u32),
 }
 
 impl Do {
@@ -215,7 +225,7 @@ impl Do {
             Self::Undo(_) | Self::PutBack(..) | Self::MoveBack(_) => "Undo",
             Self::AskDelete(_) => "Delete for good…",
             Self::Delete(all) if all.len() > 1 => "Delete them for good",
-            Self::Delete(_) => "Delete it for good",
+            Self::Delete(_) | Self::DeleteTrack(_) => "Delete it for good",
             Self::OpenBin => "Open the recycle bin",
             Self::Keep(all) if all.len() > 1 => "Keep them",
             Self::Keep(_) => "Keep it",
@@ -304,7 +314,7 @@ impl Notice {
 
     /// It asks whether something is to be deleted for good.
     fn asks_to_delete(&self) -> bool {
-        matches!(self.what.first(), Some(Do::Delete(_)))
+        matches!(self.what.first(), Some(Do::Delete(_) | Do::DeleteTrack(_)))
     }
 
     /// It has ghosts that are nowhere else.
@@ -398,6 +408,8 @@ pub struct Desk {
     races: Option<Races>,
     /// Which of the ghosts are on their track.
     pub links: Links,
+    /// Which of the tracks are in the project.
+    pub built: built::Built,
     pub bin: Bin,
     pub remembered: Remembered,
     /// What is to be exported, while that is being chosen.
@@ -469,6 +481,7 @@ impl Desk {
             importing: None,
             races: None,
             links: Links::default(),
+            built: built::Built::default(),
             bin: Bin::default(),
             remembered: Remembered::default(),
             export: None,
@@ -622,6 +635,7 @@ impl TmdsApp {
     }
 
     fn close_game(&mut self) {
+        self.put_tracks_aside();
         self.source_views.clear();
         self.hold_looks();
         self.host.close_game();
@@ -1124,6 +1138,9 @@ impl TmdsApp {
         }
         let is_sure = facts.track.is_some();
         if places.is_empty() {
+            if facts.track.is_some_and(|t| self.had_layout(t).is_some()) {
+                return format!(" {EARLIER}");
+            }
             return format!(" {}", if is_sure { NOT_OPEN } else { NO_RACE });
         }
         let how = if is_sure { "was driven on" } else { "fits" };
@@ -1139,10 +1156,11 @@ impl TmdsApp {
         if self.desk.game.is_some() {
             let places = self.places(file, on);
             all.push(match (&places[..], facts.track) {
-                ([], Some(_)) if self.is_of_a_built_one(file, on) => {
-                    "on a track that somebody has built, in none of the open saves".into()
-                }
-                ([], _) => "fits none of the game's races, platform tracks and puzzles".into(),
+                ([], Some(t)) => match self.had_layout(t) {
+                    Some(was) => format!("on an earlier state of your track \"{was}\""),
+                    None => "on a track that somebody has built, in none of the open saves".into(),
+                },
+                ([], None) => "fits none of the game's races, platform tracks and puzzles".into(),
                 ([one], Some(_)) => self.place_name(one),
                 (several, _) => format!("fits {}", names(several)),
             });
@@ -1239,6 +1257,16 @@ impl TmdsApp {
                 self.hand_over_saves(None);
                 true
             }
+            // Without the game nobody can say what its blocks are: it waits for it.
+            TRACK if self.desk.game.is_none() => {
+                let base = None;
+                self.desk
+                    .built
+                    .left
+                    .push(crate::library::left_tracks::LeftTrack { base, bytes });
+                true
+            }
+            TRACK => self.host.shell().session().bring_track(&bytes).is_ok(),
             GHOST => {
                 let Some(facts) = new.ghost.clone() else {
                     return false;
@@ -1383,7 +1411,7 @@ impl TmdsApp {
         let index = index.only(|i| match i.kind.as_str() {
             GAME => what.game,
             SAVE => what.saves,
-            GHOST | MODEL | SCRIPT | OTHER => true,
+            GHOST | MODEL | SCRIPT | OTHER | TRACK => true,
             _ => false,
         });
         self.desk.is_exporting = true;
@@ -1954,6 +1982,7 @@ impl TmdsApp {
                 self.host.window_may_close = true;
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
+            Some(Do::DeleteTrack(number)) => self.delete_track(number),
             None => {}
         }
     }
@@ -2049,7 +2078,15 @@ impl TmdsApp {
 
     // --- the library ----------------------------------------------------------------------------------------
 
-    fn poll_library(&mut self, ctx: &egui::Context) {
+    /// A window that nobody sees has no frames: what is on its way into the library goes on all the same.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn follow_unseen(&mut self, ctx: &egui::Context) {
+        if self.desk.library.is_busy() || self.desk.built.waits() {
+            self.poll_library(ctx);
+        }
+    }
+
+    pub(super) fn poll_library(&mut self, ctx: &egui::Context) {
         // Another window may have changed something while this one was not looked at.
         let focus = ctx.input(|i| i.focused);
         if focus && !self.desk.had_focus && !self.desk.library.is_busy() {
@@ -2069,6 +2106,7 @@ impl TmdsApp {
         self.take_bundles();
         self.save_exported(ctx);
         self.follow_ghosts(ctx);
+        self.follow_tracks(ctx);
         if !ctx.input(|i| i.pointer.any_down()) {
             self.keep_looks();
         }
@@ -2076,6 +2114,10 @@ impl TmdsApp {
         if let Some(item) = self.next_read() {
             self.desk.reading = item.kind == GAME;
             self.desk.library.read(&item);
+        } else if let Some(item) = self.next_name() {
+            self.desk.library.read(&item);
+        } else {
+            self.names_are_known();
         }
         #[cfg(target_arch = "wasm32")]
         if let Some(answer) = self.desk.promised.take() {
@@ -2111,7 +2153,8 @@ impl TmdsApp {
             desk.saves.iter().any(is_it)
         };
         let mut saves = index.items.iter().filter(|i| i.kind == SAVE);
-        saves.find(|i| is_good(i) && !is_open(i)).cloned()
+        let save = saves.find(|i| is_good(i) && !is_open(i)).cloned();
+        save.or_else(|| self.next_track())
     }
 
     /// Whether everything that is kept is open, as far as it can be.
@@ -2202,6 +2245,10 @@ impl TmdsApp {
         }
         match done {
             Done::Loaded(Ok((remade, before))) => {
+                // Somebody has looked here again, or another window has made room.
+                if !self.desk.built.was_own_load() {
+                    self.desk.built.try_again();
+                }
                 let n = self.desk.library.index().map_or(0, |i| i.items.len());
                 let there = match before {
                     Before::None => "there was none before".to_owned(),
@@ -2217,6 +2264,7 @@ impl TmdsApp {
                 self.look_at_failures(true);
             }
             Done::Loaded(Err(why)) => {
+                self.desk.built.was_own_load();
                 if why == Trouble::Newer {
                     self.library_trouble(why);
                 } else {
@@ -2233,7 +2281,10 @@ impl TmdsApp {
                 self.has_read(&item, bytes, took);
             }
             Done::Changed(edit, answer) => self.has_changed(edit, answer),
-            Done::Chosen(Setting::Keep(_), Ok(())) => say("remembered whether to keep files"),
+            Done::Chosen(Setting::Keep(_), Ok(())) => {
+                self.desk.built.try_again();
+                say("remembered whether to keep files");
+            }
             Done::Chosen(Setting::Choices(c), Ok(())) => {
                 self.desk.remembered.has_stored(&c, true);
             }
@@ -2270,6 +2321,7 @@ impl TmdsApp {
     fn has_changed(&mut self, edit: Edit, answer: Answer<()>) {
         // The list here may be an old one, or something has happened all the same.
         match (&edit, answer) {
+            (Edit::Delete(_) | Edit::Forget { .. }, Ok(())) => self.desk.built.try_again(),
             (_, Ok(())) => {}
             (Edit::Delete(_) | Edit::Forget { .. }, Err(Trouble::Left)) => self.desk.library.load(),
             (
@@ -2285,7 +2337,12 @@ impl TmdsApp {
         {
             return;
         }
+        if self.track_is_stored(&edit, answer) {
+            return;
+        }
         match (edit, answer) {
+            // Only tracks are.
+            (Edit::Rewrite { .. }, _) => {}
             (Edit::Keep(new), Ok(())) => self.has_kept(&new),
             (Edit::Keep(new), Err(why)) => self.has_not_kept(&new, why),
             (Edit::Replace { id: item, new, .. }, answer) => {
@@ -2340,6 +2397,9 @@ impl TmdsApp {
         let wanted = &mut self.desk.wanted;
         let at = wanted.iter().position(|(id, _)| *id == item.id);
         let want = at.and_then(|at| wanted.remove(at)).map(|(_, w)| w);
+        if item.own_kind() == TRACK && item.is_in_bin() {
+            return self.desk.built.learn_name(item, bytes.ok().as_deref());
+        }
         // Forgotten meanwhile, or replaced.
         let index = self.desk.library.index();
         if index.and_then(|i| i.item(&item.id)).map(|i| &i.file) != Some(&item.file) {
@@ -2353,6 +2413,7 @@ impl TmdsApp {
         match (item.kind.as_str(), want) {
             (GAME, _) => self.game_out_of_library(item, bytes, took),
             (SAVE, _) => self.save_out_of_library(item, bytes),
+            (TRACK, _) | (OTHER, None) => self.track_out_of_library(item, &bytes),
             (_, None) => {}
             (GHOST, Some(want)) => self.ghost_out_of_library(item, bytes, want),
             (_, Some(_)) => {
@@ -2463,8 +2524,12 @@ impl TmdsApp {
 
     /// Everything has been forgotten: as for a new visitor.
     fn start_anew(&mut self) {
+        // Before the game is closed: that stores what is not stored yet.
+        self.forget_tracks();
         self.close_game();
         self.host.forget_drives();
+        #[cfg(target_arch = "wasm32")]
+        self.host.forget_left_tracks();
         self.forget_settings();
         let desk = &mut self.desk;
         desk.saves.clear();
@@ -2477,6 +2542,7 @@ impl TmdsApp {
         desk.wanted.clear();
         desk.ghosts.clear();
         desk.links = Links::default();
+        desk.built.forget();
         desk.bin = Bin::default();
         desk.ghosts_waiting.clear();
         desk.bundles.clear();
@@ -2565,17 +2631,19 @@ impl TmdsApp {
         }
     }
 
+    fn show_first_view(&mut self) {
+        let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
+        self.mode = view_named(&titles, FIRST_VIEW);
+        self.desk.page = Page::Views;
+    }
+
     pub(super) fn act(&mut self, act: &Act, ctx: &egui::Context) {
         if self.asks_about_drives(act) {
             return;
         }
         match act {
             Act::Add => self.pick_file(ctx),
-            Act::Show(Thing::Game) => {
-                let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
-                self.mode = view_named(&titles, FIRST_VIEW);
-                self.desk.page = Page::Views;
-            }
+            Act::Show(Thing::Game) => self.show_first_view(),
             Act::Show(Thing::Save(id)) => self.show_save(*id),
             Act::Show(Thing::Single) => {
                 self.desk.back = Page::Library;
@@ -2584,9 +2652,10 @@ impl TmdsApp {
             Act::Show(Thing::Stored(id)) => {
                 let index = self.desk.library.index();
                 let item = index.and_then(|i| i.item(id));
-                match item.filter(|i| i.kind == GHOST).map(|i| i.file.clone()) {
-                    Some(file) => self.watch(&file),
-                    None => self.want(id.clone(), Want::Show),
+                match item.map(|i| (i.kind.as_str(), i.file.clone())) {
+                    Some((GHOST, file)) => self.watch(&file),
+                    Some((TRACK, _)) => self.show_track(id),
+                    _ => self.want(id.clone(), Want::Show),
                 }
             }
             Act::Show(Thing::Ghost(id)) => {
@@ -2884,8 +2953,30 @@ impl TmdsApp {
         });
         let shown = desk.kept_single().map(|i| &i.id);
         let singles = items().filter(|i| Some(&i.id) != shown);
+        // The name that somebody has given a track is only known where it is open, and nowhere on the list.
+        let names: HashMap<&str, std::sync::Arc<str>> = {
+            let session = self.host.shell().session();
+            let doc = &session.state().doc;
+            let tracks = items().filter(|i| i.kind == TRACK);
+            let name = |i: &'_ Item| Some(doc.built(desk.built.number_of(&i.id)?)?.name.clone());
+            tracks
+                .filter_map(|i| Some((i.id.as_str(), name(i)?)))
+                .collect()
+        };
         let singles = singles.filter_map(|i| {
             let kind = match i.kind.as_str() {
+                TRACK => {
+                    let (thing, what, state) = stored(i, "Track that you have built");
+                    return Some(pages::Row {
+                        thing,
+                        name: names.get(i.id.as_str()).map_or(i.name.as_str(), |n| &**n),
+                        what,
+                        state,
+                        can_show: desk.game.is_some(),
+                        can_rename: false,
+                        is_ghost: false,
+                    });
+                }
                 MODEL => "Model",
                 SCRIPT => "Script",
                 OTHER => "File",
@@ -2931,7 +3022,7 @@ impl TmdsApp {
                 row(thing, i.name.as_str(), &i.file, what, state(Some(i)))
             })
             .chain(open);
-        let known = [GAME, SAVE, GHOST, MODEL, SCRIPT, OTHER];
+        let known = [GAME, SAVE, GHOST, MODEL, SCRIPT, OTHER, TRACK];
         let mut page = pages::Shown {
             place: HERE,
             game,

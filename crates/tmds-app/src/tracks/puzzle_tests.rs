@@ -233,6 +233,54 @@ fn the_engine_fades_at_a_puzzles_finish() {
     h.no_problems();
 }
 
+/// By touch, on a phone in both ways it is held, with the race's music of the environment, which the game plays in its puzzles as well. It goes on when the
+/// button for the checkpoint puts the car back to the start.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_puzzle_by_touch_with_its_music() {
+    use super::platform::{HELD, by_touch, touch};
+    use crate::sounds::output::tests::{Fake, Told};
+    use crate::touch::Part;
+    use eframe::egui::TouchPhase::{End, Start};
+    let Some(shared) = gpu("a_puzzle_by_touch_with_its_music") else {
+        return;
+    };
+    for (size, name) in HELD {
+        // One of the Desert.
+        let (mut h, at) = by_touch(&shared, size, "puz/practice/1");
+        let told = std::rc::Rc::new(std::cell::RefCell::new(Told::default()));
+        let device = Box::new(Fake(std::rc::Rc::clone(&told)));
+        h.v.sound = crate::sounds::race::RaceSound::on(device);
+        h.call_person("effects.set", json!({ "music": { "on": true } }));
+        h.call_person("sound.set", json!({ "on": true }));
+        let go = |h: &mut Hall, frames: usize| {
+            for _ in 0..frames {
+                h.frame(Vec::new());
+                told.borrow_mut().run(1.0);
+            }
+        };
+        h.frame(vec![touch(3, Start, at(Part::Gas))]);
+        go(&mut h, 260);
+        let now = |h: &Hall| h.wheel(|w| (w.step_now(), w.kmh()));
+        let (step, fast) = now(&h);
+        assert!(step > 30 && fast > 20, "{name}: {step} {fast}");
+        told.borrow_mut().steps.clear();
+        let x = at(Part::Button(Does::Respawn));
+        h.frame(vec![touch(7, Start, x)]);
+        h.frame(vec![touch(7, End, x)]);
+        go(&mut h, 30);
+        // There is no checkpoint, so it begins anew, as in the game.
+        assert!(now(&h).1 < fast, "{name}");
+        h.picture(&format!("puzzle-touch-{name}"));
+        let told = told.borrow();
+        let music = Sound::Music(tmds_core::pieces::Environment::Desert);
+        let has_music = |s: &Vec<Heard>| s.iter().any(|h| h.sound == music);
+        assert!(told.steps.len() > 20, "{name}: {}", told.steps.len());
+        assert!(told.steps.iter().all(has_music), "{name}");
+        h.no_problems();
+    }
+}
+
 /// The goals out of the game's own file, by the names and numbers in its rows. The app has them from the track, which has them by their place in a table.
 fn goals_in_the_file(ev: &Evaluated, track: &TrackSource) -> [i32; 3] {
     let field = |t: TableId, i: i32| {

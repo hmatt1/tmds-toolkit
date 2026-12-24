@@ -5,6 +5,7 @@
 //! - Kept drives that Ctrl+Z has taken away can come back ([`State::undone`]), until the person lets them go.
 //! - Kept drives that are nowhere but here have to be named before they go ([`State::unsaved`]). When a game is closed they are set aside, and they are
 //!   back as soon as a game is open again.
+//! - A test drive on the track in the builder is none of all these ([`crate::build::TestDrive`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -281,7 +282,8 @@ fn hold(last: &mut Option<LastDrive>, earlier: &mut Vec<LastDrive>, new: LastDri
 }
 
 fn persons_finish(w: &Wheel) -> Option<Score> {
-    let open = w.who == Caller::Person && !w.is_kept;
+    // Whoever tries their own track twenty times is not asked twenty times what is to become of it.
+    let open = w.who == Caller::Person && !w.is_kept && !w.is_test();
     open.then(|| w.score()).flatten()
 }
 

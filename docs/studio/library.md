@@ -358,6 +358,7 @@ The same JSON on both sides, as `library.json` or as one record in the database:
 - **`gone`** (only while it is not empty): files that are forgotten and still have to be removed (§7.3).
 - **`generation`** goes up with each change, and is never below the clock in milliseconds, so that an index made anew is not taken for an old one. Windows and tabs compare it when they get the focus, and read the index again. No messages between
   tabs are needed.
+- **`track`** is the kind of a track that is built here, with ids like `tf4` ([track-builder.md](track-builder.md) 4.2). Its `name` here is only what it is, like *A Stadium track, 12 blocks*: the name somebody has given it is in its file. It is the one thing that changes while it is kept: `Edit::Rewrite` stores the new bytes, then the list, and then the old bytes go, all under the same id. If another window has changed it meanwhile, that is refused (`Changed`), and both are kept. Versions that don't know it leave it alone; one that somebody opens there is filed under `other`, and this version finds it there.
 - **`ghost`** (only for ghosts): finish time, laps, checkpoints, where the car starts, the fingerprint of its track if it has one (`track`), and on a platform track its retries (`retries`), which decide there what the best one is: so the page need not read them all; and by which rules it was driven (`kind`: `race`, `platform`, `puzzle`), since a race that somebody has built can have a puzzle's fingerprint ([more-tracks.md](more-tracks.md) 3.7). It is read from the file again whenever that comes in. Fields in it that a version does not know stay, from 2026-12-24 on. Versions before that drop them, and with them `retries`: where a
   drive on a platform track has none on the list, its file is read once, and the list gets them back (`Edit::Retries`).
 - **`on`** (only for ghosts): the race it was driven on (`sta/extreme/4`), or that somebody has said it is of. It only decides between races that fit.
@@ -416,7 +417,8 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | List and Details | `tracks.list`, `tracks.details`, `blocks.list`, `blocks.details`, `cars.list`, `cars.details`, `pictures.list`, `pictures.details`, `sounds.list`, `sounds.details`, `texts.details` | yes, as they are where both fit beside the picture. On a phone one is opened for a moment |
 | How wide a panel is, which sections are unfolded ("More options"), how far a list is scrolled | | no: it goes with what is shown just now |
 | **Tracks and ghosts** | | |
-| The open track | `tracks.track` | yes, a built-in one. One of your own depends on a save that may be gone |
+| The open track | `tracks.track` | yes, a built-in one. One of your own out of a save depends on that, and it may be gone |
+| The track in the track builder, if the app is closed while somebody builds | `tracks.built` | yes, by its random id: the next time they go on there. Whoever has left the builder before finds the open track |
 | The language of the names | `tracks.language` | yes |
 | The time of day | `tracks.time_of_day` | yes, for every track, once it is another than the track's own. Choosing the track's own time again lets every track have its own |
 | The camera | `tracks.camera` | yes, one that somebody has picked. Without that, a track opens in the overview, and Play goes behind the car |
@@ -432,6 +434,9 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | The balloon's picture | | no: the game picks one at random, and on some tracks it decides what a car drives into |
 | Detailed cars; Hide ghosts that overlap; Names over the ghosts | `tracks.detailed_cars`, `tracks.hide_overlaps`, `tracks.names` | yes |
 | Remind me of the keys after a crash | `tracks.drive_hints` | yes |
+| In the track builder: Follow the road | `tracks.build_follow` | yes |
+| What somebody has done there once, so that its hint goes | `tracks.build_knows_*` | yes: a hint that comes back is in the way |
+| Its list (Fits here, All blocks, one kind, Only blocks in use), the search, the block in the hand, the camera | | no: that is what somebody is doing |
 | Which medals' ghosts are shown | `medals.*` | yes |
 | The medal that is compared with | `tracks.against` | yes. A ghost of one's own is another one on every track |
 | The ghost that is followed | | no: it is one of this race. Which one it is to be at first comes with hunting a track |
