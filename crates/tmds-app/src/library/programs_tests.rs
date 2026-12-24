@@ -208,10 +208,10 @@ fn what_a_program_makes_is_kept_by_the_person() {
     assert_eq!(a.app.host.shell().session().doings().taken, ["Fast"]);
 }
 
-/// A run that is kept again takes the place of what it was kept as. The library loses nothing by that, if a program does it.
+/// What the person has kept is theirs, and stored: the program that has made it can neither undo that nor change the run any more.
 #[test]
 #[ignore = "needs TMDS_ROM"]
-fn a_program_that_keeps_a_run_again_takes_no_stored_one() {
+fn a_program_takes_back_nothing_that_was_kept() {
     let (place, mut a) = with_two("programs-runs");
     let press = |from: i32| {
         json!({ "run": "g3", "from_step": 0, "to_step": 100, "buttons": ["left"],
@@ -226,15 +226,13 @@ fn a_program_that_keeps_a_run_again_takes_no_stored_one() {
     a.rest();
     assert_eq!(a.items().len(), 3);
     let before = everything(&place);
-    a.program("edit.undo", json!({}));
-    a.rest();
-    a.program("runs.set_presses", press(50));
-    a.program("runs.keep", json!({ "run": "g3" }));
+    assert!(a.program("edit.undo", json!({}))["undone"].is_null());
+    let shell = a.app.host.shell();
+    let e = shell.session().call(SCRIPT, "runs.set_presses", press(50));
+    assert_eq!(e.expect_err("it is no run").why(), Some("no_run"));
     a.rest();
     a.turns(20);
-    assert!(everything(&place) == before);
-    let there = a.on_track().len();
-    assert_eq!(there, 3, "the other one does not come back beside it");
+    assert!(everything(&place) == before && a.on_track().len() == 3);
 }
 
 /// No choice of a program is there the next time, in the settings or in another window.
@@ -389,7 +387,8 @@ fn ghosts_that_come_and_go_leave_nothing_behind() {
     assert!(most.1 < all as usize / 2, "{} links of {all}", most.1);
 }
 
-/// The person's run that a program has kept again, with other buttons: put back, it is the recording that it was, and the library has never lost it.
+/// The person has kept a run and taken that back, and a program keeps it with other buttons. The library hears nothing of that; put back, it is the person's run again,
+/// and doing again gives them the ghost that they had.
 #[test]
 #[ignore = "needs TMDS_ROM"]
 fn a_run_that_was_kept_again_can_be_put_back() {
@@ -403,42 +402,221 @@ fn a_run_that_was_kept_again_can_be_put_back() {
     a.rest();
     a.call("runs.keep", json!({ "run": "g3" }));
     a.rest();
+    let file = |a: &App| {
+        let studio = a.app.host.studio();
+        let s = studio.read();
+        s.doc.file(3).map(|f| f.bytes.to_vec())
+    };
+    let buttons = |a: &App| {
+        let studio = a.app.host.studio();
+        let s = studio.read();
+        s.doc.run(3).map(|r| r.buttons.to_vec())
+    };
+    let mine = file(&a).expect("kept");
     assert_eq!(a.items().len(), 3);
-    let before = everything(&place);
-    let file = |a: &App| a.app.host.studio().read().file_of(3);
-    let mine = file(&a);
-    a.program("edit.undo", json!({}));
-    a.program("runs.add", json!({ "of": "g3" }));
-    a.program("ghosts.set", json!({ "ghosts": "g3", "name": "X" }));
-    a.program("ghosts.remove", json!({ "ghosts": "g3" }));
+    a.call("edit.undo", json!({}));
     a.rest();
-    assert!(everything(&place) == before);
+    let (before, run) = (everything(&place), buttons(&a).expect("a run"));
+    a.program("runs.set_presses", press(50));
+    a.program("runs.keep", json!({ "run": "g3" }));
+    a.rest();
+    a.turns(20);
+    assert!(
+        file(&a).is_some_and(|f| f != mine),
+        "it is another recording"
+    );
+    assert!(everything(&place) == before, "and nobody has stored that");
     a.app.host.shell().session().put_back();
     a.rest();
-    assert_eq!(file(&a), mine);
-    assert!(everything(&place) == before, "it was never away");
-    a.turns(20);
+    assert!(
+        file(&a).is_none() && buttons(&a) == Some(run),
+        "it is a run"
+    );
     assert!(everything(&place) == before);
+    a.call("edit.redo", json!({}));
+    a.rest();
+    assert!(file(&a) == Some(mine) && a.items().len() == 3);
 }
 
-/// A ghost that a program has taken off the track, and that the person forgets in the library, or keeps there, before they have answered: what would be lost
-/// goes by how it is then.
+/// A ghost that a program has taken off the track, and that the person moves into the recycle bin before they have answered: it is safe there, **Put back** brings it onto
+/// the track and leaves it in the bin. Deleted for good, it is held no more either.
 #[test]
 #[ignore = "needs TMDS_ROM"]
-fn what_would_be_lost_goes_by_the_library() {
-    let (_place, mut a) = with_two("programs-lost");
-    let gone = |a: &App| a.app.host.shell().session().would_be_gone();
+fn put_back_and_the_recycle_bin() {
+    for for_good in [false, true] {
+        let (place, mut a) = with_two("programs-bin");
+        let left = |a: &App| a.app.host.shell().session().left_to_ask().gone;
+        a.program("ghosts.remove", json!({ "ghosts": "g1" }));
+        a.rest();
+        assert_eq!(left(&a), Vec::<String>::new(), "the library has it");
+        let id = a.items()[0].id.clone();
+        let ctx = a.w.ctx.clone();
+        a.app
+            .act(&pages::Act::Remove(pages::Thing::Stored(id)), &ctx);
+        a.rest();
+        a.turns(5);
+        let binned = |a: &App| a.app.desk.library.bin().map_or(0, |b| b.all.len());
+        assert_eq!((a.names_kept(), binned(&a)), (vec!["Drive 2".into()], 1));
+        assert_eq!(left(&a), Vec::<String>::new(), "it is in the bin");
+        assert_eq!(a.app.host.unsaved(), Vec::<String>::new());
+        if for_good {
+            let index = a.app.desk.library.index().expect("a list");
+            let item = index.items.iter().find(|i| i.is_in_bin());
+            let meant = item.expect("there").meant();
+            a.app.act(&pages::Act::AskDelete(vec![meant]), &ctx);
+            a.turns(3);
+            a.press("Delete it for good");
+            a.rest();
+            assert_eq!(binned(&a), 0);
+            let session = a.app.host.shell();
+            assert!(session.session().doings().is_empty(), "nor is it held");
+        }
+        let before = everything(&place);
+        a.app.host.shell().session().put_back();
+        a.rest();
+        a.turns(10);
+        assert_eq!(a.on_track().len(), if for_good { 1 } else { 2 });
+        assert!(everything(&place) == before, "the library is as it was");
+        // The person takes it out themselves, and it is that same ghost.
+        if !for_good {
+            let index = a.app.desk.library.index().expect("a list");
+            let item = index.items.iter().find(|i| i.is_in_bin());
+            let meant = item.expect("there").meant();
+            a.app.act(&pages::Act::PutBack(vec![meant]), &ctx);
+            a.rest();
+            assert_eq!((a.names_kept().len(), a.on_track().len()), (2, 2));
+        }
+    }
+}
+
+/// Out of the bin, or out of the library, while a program has it off the track: it is the same ghost, and not a second one beside it that could still be put back.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn what_was_taken_off_does_not_come_twice() {
+    let (_place, mut a) = with_two("programs-twice");
     a.program("ghosts.remove", json!({ "ghosts": "g1" }));
     a.rest();
-    assert_eq!(gone(&a), Vec::<String>::new(), "the library has it");
     let id = a.items()[0].id.clone();
-    a.app
-        .act(&pages::Act::Forget(pages::Thing::Stored(id)), &a.w.ctx);
-    a.rest();
-    a.turns(5);
-    assert_eq!(a.names_kept(), ["Drive 2"]);
-    assert_eq!(gone(&a), ["Drive 1"], "nobody has it now but this window");
-    a.app.host.shell().session().put_back();
+    let ctx = a.w.ctx.clone();
+    a.app.act(&pages::Act::Show(pages::Thing::Stored(id)), &ctx);
     a.rest();
     assert_eq!(a.on_track().len(), 2);
+    assert!(a.app.host.shell().session().doings().is_empty());
+}
+
+/// A program brings the file of a stored drive (`--ghost`): that is another ghost. Whatever becomes of it, the stored one stays as it is, and only what the person removes goes
+/// into the bin.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_copy_of_a_stored_ghost_is_another_one() {
+    for case in [
+        "it goes with its program",
+        "the person removes it",
+        "the stored one first",
+    ] {
+        let (place, mut a) = with_two("programs-copy");
+        let before = everything(&place);
+        let bytes = a.app.host.studio().read().file_of(1).expect("a file");
+        let from = json!({ "bytes": tmds_session::to_base64(&bytes) });
+        let visit = json!({ "from": from, "name": "mine", "while_you_are_here": true });
+        a.program("ghosts.import", visit);
+        a.rest();
+        assert_eq!(a.on_track().len(), 3);
+        // What it does to its own copy is not about the stored one.
+        let set = json!({ "ghosts": "g3", "name": "Other", "skin": 6, "tags": ["x"] });
+        a.program("ghosts.set", set);
+        a.rest();
+        assert!(
+            everything(&place) == before,
+            "{case}: the stored one was changed"
+        );
+        match case {
+            "it goes with its program" => a.app.host.shell().session().caller_left(SCRIPT),
+            "the person removes it" => drop(a.call("ghosts.remove", json!({ "ghosts": "g3" }))),
+            _ => drop(a.call("ghosts.remove", json!({ "ghosts": "g1" }))),
+        }
+        a.rest();
+        a.turns(20);
+        assert_eq!(a.on_track().len(), 2, "{case}");
+        assert!(
+            everything(&place) == before,
+            "{case}: another one there has this file"
+        );
+        assert!(a.app.desk.notices.is_empty(), "{case}");
+        // The last one with this file, by the person: now it goes.
+        let last = if case == "the stored one first" {
+            "g3"
+        } else {
+            "g1"
+        };
+        a.call("ghosts.remove", json!({ "ghosts": last }));
+        a.rest();
+        assert_eq!(a.names_kept(), ["Drive 2"], "{case}");
+    }
+}
+
+/// What happens by itself is nobody's removing: the library lets go of nothing.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn only_the_person_moves_anything_into_the_bin() {
+    for (who, goes) in [
+        (Caller::Start, false),
+        (SCRIPT, false),
+        (Caller::Person, true),
+    ] {
+        let (place, mut a) = with_two("programs-start");
+        let before = everything(&place);
+        let remove = json!({ "ghosts": "g1" });
+        let done = a
+            .app
+            .host
+            .shell()
+            .session()
+            .call(who, "ghosts.remove", remove);
+        done.expect("removes");
+        a.rest();
+        a.turns(10);
+        assert_eq!(a.on_track().len(), 1);
+        assert_eq!(everything(&place) != before, goes, "{who}");
+        assert_eq!(a.names_kept().len(), if goes { 1 } else { 2 }, "{who}");
+    }
+}
+
+/// **Leave it so** asks before the library changes, and each answer does what it says.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn leave_it_so_asks_before_the_library_changes() {
+    for answer in ["Not now", "Only on the track", "In my library too"] {
+        let (place, mut a) = with_two("programs-leave");
+        let before = everything(&place);
+        a.program(
+            "ghosts.set",
+            json!({ "ghosts": "g1", "name": "X", "skin": 4 }),
+        );
+        a.program("ghosts.set", json!({ "ghosts": "g2", "name": "Y" }));
+        a.rest();
+        a.press("Leave it so");
+        a.turns(3);
+        a.says("Rename 2 ghosts, and change how Drive 1 looks, in your library as well?");
+        assert!(everything(&place) == before);
+        a.press(answer);
+        a.rest();
+        a.turns(10);
+        let kept = a.names_kept();
+        if answer == "In my library too" {
+            assert_eq!(kept, ["X", "Y"]);
+            assert_eq!(a.items()[0].look, Some(json!({ "skin": 4 })));
+        } else {
+            assert!(everything(&place) == before, "{answer}");
+        }
+        assert_eq!(a.names_there(), ["X", "Y"], "{answer}");
+        let is_open = !a.app.host.shell().session().doings().is_empty();
+        assert_eq!(is_open, answer == "Not now", "{answer}");
+        if answer == "Only on the track" {
+            // From here on it is followed as ever.
+            a.call("ghosts.set", json!({ "ghosts": "g2", "name": "Mine" }));
+            a.rest();
+            assert_eq!(a.names_kept(), ["Drive 1", "Mine"]);
+        }
+    }
 }

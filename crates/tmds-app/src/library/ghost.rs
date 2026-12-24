@@ -243,8 +243,9 @@ pub fn race_name(t: &TrackSource) -> String {
     format!("{place} {suffix}")
 }
 
-/// What is said of the drives that Ctrl+Z has taken away, with the track where that is not the open one, and what two buttons are called.
-pub fn undone(s: &tmds_session::State) -> Option<(String, [&'static str; 2])> {
+/// What is said of the drives that Ctrl+Z has taken away, with the track where that is not the open one; what two buttons are called, and what the second
+/// one does.
+pub fn undone(s: &tmds_session::State) -> Option<(String, [&'static str; 3])> {
     let here = s.race.as_ref().map(|r| r.source);
     let all = s.undone.iter().filter_map(|u| {
         let name = &u.was.as_ref()?.1;
@@ -252,12 +253,30 @@ pub fn undone(s: &tmds_session::State) -> Option<(String, [&'static str; 2])> {
         let on = elsewhere.map(|t| format!(" ({})", race_name(&t)));
         Some(format!("{name}{}", on.unwrap_or_default()))
     });
+    let numbers = || s.undone.iter().filter_map(|u| u.was.as_ref()).map(|w| w.0);
+    let is_safe = numbers().all(|n| s.is_binned(n) || s.is_still_kept(n));
+    let more = match (is_safe, numbers().any(|n| s.is_still_kept(n))) {
+        (true, false) => " In the recycle bin.",
+        (true, true) if s.undone.len() == 1 => " Still in your library.",
+        (true, true) => " None of them is lost.",
+        (false, _) => "",
+    };
+    let (go, hover) = match is_safe {
+        true => (["OK"; 2], "Hides this line"),
+        false => (
+            ["Let it go", "Let them go"],
+            "Then nobody can bring back what is neither saved as a file nor in the recycle bin",
+        ),
+    };
     match &all.collect::<Vec<_>>()[..] {
         [] => None,
-        [one] => Some((format!("{one} was undone."), ["Bring it back", "Let it go"])),
+        [one] => {
+            let text = format!("{one} was undone.{more}");
+            Some((text, ["Bring it back", go[0], hover]))
+        }
         [some @ .., last] => {
-            let text = format!("{} and {last} were undone.", some.join(", "));
-            Some((text, ["Bring them back", "Let them go"]))
+            let text = format!("{} and {last} were undone.{more}", some.join(", "));
+            Some((text, ["Bring them back", go[1], hover]))
         }
     }
 }

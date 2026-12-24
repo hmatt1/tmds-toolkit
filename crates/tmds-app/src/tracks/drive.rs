@@ -1148,6 +1148,9 @@ impl TracksView {
                 Some(Stored::Waits) => {
                     ui.strong(format!("{name} is a ghost now."));
                 }
+                Some(Stored::Binned) => {
+                    ui.strong(format!("{name} is in the recycle bin."));
+                }
                 Some(Stored::Open { .. }) | None => {
                     ui.strong(format!(
                         "{name} is a ghost now, and not kept on this device."
@@ -1214,11 +1217,11 @@ impl TracksView {
     fn undone_line(&mut self, ui: &mut egui::Ui) {
         let count = self.playback.state().undone.len();
         let undone = crate::library::ghost::undone(&self.playback.state());
-        let Some((text, [back, go])) = undone else {
+        let Some((text, [back, go, hover])) = undone else {
             return;
         };
         let studio = &self.playback.studio;
-        let ok = [go, "Then nobody can bring back what is not saved as a file"];
+        let ok = [go, hover];
         let close = line(ui, "tracks_undone", &text, ok, |ui| {
             let w = &mut Widgets::new(ui, studio);
             let hover = "A ghost again, with its buttons and its name";
@@ -1290,8 +1293,13 @@ impl TracksView {
         let (text, hover, wish) = match stored {
             Some(Stored::Kept) => (
                 "Don't keep it",
-                "It stays here until you leave, and is not there the next time",
+                "It goes into the library's recycle bin, and stays here until you leave",
                 Wish::DontKeep(number),
+            ),
+            Some(Stored::Binned) => (
+                "Put it back",
+                "Out of the recycle bin: then it is on this track the next time, too",
+                Wish::Keep(number),
             ),
             Some(Stored::Open { can: true }) => (
                 "Keep it on this device",
@@ -1395,12 +1403,12 @@ impl TracksView {
             let w = &mut Widgets::new(ui, &self.playback.studio);
             let (text, hover) = match stored {
                 Some(Stored::Kept) => (
-                    "Forget it",
-                    "Takes it off this track and out of the library. Ctrl+Z brings it back.",
+                    "Move to the bin",
+                    "Takes it off this track, into the library's recycle bin. Ctrl+Z brings it back.",
                 ),
                 _ => (
-                    "Remove it",
-                    "Takes it off this track. Ctrl+Z brings it back.",
+                    "Remove",
+                    "Takes it off this track. It is not kept: Undo in the message brings it back, and so does Ctrl+Z.",
                 ),
             };
             w.button(egui::Button::new(text), hover, || GhostsRemove::of(key));
@@ -1423,7 +1431,7 @@ impl TracksView {
     }
 
     /// The balloons decide a collision shape on some tracks.
-    fn grounds(&self) -> Option<tmds_session::Grounds> {
+    pub(super) fn grounds(&self) -> Option<tmds_session::Grounds> {
         let (Some(rom), super::DataState::Ready(data), Some(Opened { track, .. })) =
             (self.rom.clone(), &self.state, &self.opened)
         else {

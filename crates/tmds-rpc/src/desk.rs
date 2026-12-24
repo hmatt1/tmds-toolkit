@@ -19,7 +19,7 @@ use crate::folders::{self, Folder};
 use crate::headless::{Headless, Tracks};
 use crate::help::leave_out_names;
 use crate::join::{Events, Joined};
-use crate::seat::{Begun, Event, Host, Seat, called_off, known};
+use crate::seat::{Begun, Event, Host, Seat, called_off, known, no_videos};
 use crate::stored;
 
 pub use crate::seat::first_sentence;
@@ -240,13 +240,21 @@ impl Desk {
             }
             (Err(e), Behind::Own(_)) => return Err(e),
         };
+        if self.is_joined() {
+            // Before any right is asked for: with none of them would it work.
+            no_videos(method, true)?;
+        }
         let needs = spec.needs(&mut params);
         self.rights.check(&needs)?;
         if method == "library.list" {
             return self.library_list(params, options, cancelled);
         }
         if let Some(path) = &needs.reads_file {
-            params["from"] = bytes_of(&folders::read(&self.rights.read, path, ending(method))?);
+            params["from"] = bytes_of(&folders::read(
+                &self.rights.read,
+                path,
+                ending(method, &params),
+            )?);
         }
         if let Some(id) = &needs.reads_stored {
             let (item, bytes) = stored::read(self.library(), id)?;
@@ -270,7 +278,7 @@ impl Desk {
         };
         let place = folders::place(
             &self.rights.write,
-            (path, ending(method)),
+            (path, ending(method, &params)),
             needs.overwrites,
             self.game(),
         )?;
@@ -461,10 +469,12 @@ impl Calls for Desk {
     }
 }
 
-/// What the files of a command end in.
-fn ending(method: &str) -> &'static str {
+/// What the files of a command end in. Nothing: it makes a new folder.
+fn ending(method: &str, params: &Json) -> &'static str {
     match method {
         "ghosts.import" | "ghosts.export" => "ghost",
+        "video.export" if params["kind"] == "pictures" => "",
+        "video.export" => "mp4",
         _ => "csv",
     }
 }

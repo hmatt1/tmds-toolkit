@@ -46,12 +46,24 @@ fn question(names: &[String], for_good: bool) -> String {
     )
 }
 
+/// The same before the window closes. `film`: one is being made. A game can go without that.
+#[cfg(not(target_arch = "wasm32"))]
+fn question_of_the_window(unsaved: &[String], film: bool) -> Option<String> {
+    let video = "A video is still being saved. Close anyway and lose it?";
+    match (unsaved, film) {
+        ([], false) => None,
+        ([], true) => Some(video.into()),
+        (all, false) => Some(question(all, true)),
+        (all, true) => Some(format!("{} {video}", question(all, true))),
+    }
+}
+
 impl TmdsApp {
     /// Whether something else has to be answered before this is done.
     pub(super) fn asks_about_drives(&mut self, act: &Act) -> bool {
         let closes = *act == Act::Close(Thing::Game);
         let for_good = *act == Act::ForgetEverything;
-        if !closes && !for_good && *act != Act::Forget(Thing::Game) {
+        if !closes && !for_good && *act != Act::Remove(Thing::Game) {
             return false;
         }
         let (unsaved, any) = {
@@ -67,6 +79,8 @@ impl TmdsApp {
         };
         if !unsaved.is_empty() && !std::mem::take(&mut self.host.drives_may_go) {
             let text = question(&unsaved, for_good);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.programs_ask_later();
             self.notice(text, true, Some(Do::Anyway(act.clone())));
             return true;
         }
@@ -90,7 +104,7 @@ impl TmdsApp {
             let s = studio.read();
             (ghost::undone(&s), s.undone.len(), s.race.is_some())
         };
-        let Some((text, [back, go])) = undone else {
+        let Some((text, [back, go, hover])) = undone else {
             return;
         };
         let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
@@ -107,7 +121,6 @@ impl TmdsApp {
                 } else if ui.button(back).clicked() {
                     (0..count).for_each(|_| studio.send(DriveBringBack {}));
                 }
-                let hover = "Then nobody can bring back what is not saved as a file";
                 if ui.button(go).on_hover_text(hover).clicked() {
                     studio.let_undone_go();
                 }
@@ -122,15 +135,14 @@ impl TmdsApp {
         if self.host.window_may_close || !ctx.input(|i| i.viewport().close_requested()) {
             return;
         }
-        let unsaved = self.host.unsaved();
-        if unsaved.is_empty() {
-            return;
-        }
+        let question = question_of_the_window(&self.host.unsaved(), self.host.films);
+        let Some(question) = question else { return };
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         // It can be closed from the taskbar as well, where nobody would see the question.
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-        self.notice(question(&unsaved, true), true, Some(Do::CloseWindow));
+        self.programs_ask_later();
+        self.notice(question, true, Some(Do::CloseWindow));
     }
 }
 
@@ -154,5 +166,11 @@ mod tests {
             "{some}"
         );
         assert!(question(&names(&["\u{e4}h"]), true).starts_with("\u{c4}h is"));
+        let window = |all: &[&str], film| question_of_the_window(&names(all), film);
+        assert_eq!(window(&[], false), None);
+        let video = "A video is still being saved. Close anyway and lose it?";
+        assert_eq!(window(&[], true).as_deref(), Some(video));
+        let both = window(&["Drive 1"], true).expect("a question");
+        assert!(both.starts_with("Drive 1 is not kept") && both.ends_with(video));
     }
 }

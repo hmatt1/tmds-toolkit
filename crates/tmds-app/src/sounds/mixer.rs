@@ -185,7 +185,11 @@ impl Mixer {
         let exact = self.owed + self.rate_hz * STEP.0 / STEP.1;
         let frames = exact.floor();
         self.owed = exact - frames;
-        let frames = frames as usize;
+        self.step_of(heard, frames as usize, out);
+    }
+
+    /// The same with so many samples on each side: a film has a clock of its own, which says how many a step has.
+    pub fn step_of(&mut self, heard: &[Heard], frames: usize, out: &mut Vec<f32>) {
         let begin = out.len();
         out.resize(begin + 2 * frames, 0.0);
         let out = &mut out[begin..];

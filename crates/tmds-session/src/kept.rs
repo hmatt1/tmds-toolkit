@@ -31,6 +31,8 @@ pub enum Stored {
     Waits,
     /// It is there the next time.
     Kept,
+    /// In the recycle bin: not there the next time, and not lost.
+    Binned,
     /// Only here. `can`: it could be kept.
     Open { can: bool },
 }
@@ -144,7 +146,6 @@ impl State {
         };
         let mut all: Vec<String> = kept.into_iter().map(name).collect();
         all.extend(self.undone_only_here().map(str::to_owned));
-        all.extend(self.only_here_by_programs());
         let finishes = self.finishes();
         let newest_open = finishes.iter().rposition(|f| f.open);
         for i in (0..finishes.len()).filter(|i| finishes[*i].open).rev() {
@@ -159,6 +160,8 @@ impl State {
                 all.push(format!("your fastest drive on {}", called(track)));
             }
         }
+        // What the person has done comes first, then what programs have.
+        all.extend(self.only_here_by_programs());
         all
     }
 
@@ -175,8 +178,20 @@ impl State {
     /// The names of undone drives that the person does not have as files.
     fn undone_only_here(&self) -> impl Iterator<Item = &str> {
         let was = self.undone.iter().filter_map(|u| u.was.as_ref());
-        was.filter(|(n, _)| !self.saved.contains(n))
+        let is_safe =
+            |n: &u32| self.saved.contains(n) || self.is_binned(*n) || self.still_kept.contains(n);
+        was.filter(move |(n, _)| !is_safe(n))
             .map(|(_, name)| &**name)
+    }
+
+    /// Whether the host still has this undone drive in its library: it could not move it, or a program has undone it.
+    pub fn is_still_kept(&self, number: u32) -> bool {
+        self.still_kept.contains(&number)
+    }
+
+    /// Whether this undone drive is in the host's recycle bin ([`Session::set_safe`]).
+    pub fn is_binned(&self, number: u32) -> bool {
+        self.binned.contains(&number)
     }
 
     /// Copies of ghosts whose file is nowhere else: neither on a track, nor in the host's storage, nor on the person's disk.
@@ -375,6 +390,24 @@ impl Session {
     /// This file is there again in another way: nobody has to bring it back.
     pub fn came_back(&mut self, file: &[u8]) {
         self.state_mut().undone.retain(|u| *u.file != *file);
+    }
+
+    /// The host has these undone drives in its recycle bin, or still in its library: they are not lost, and nobody is asked about them.
+    pub fn set_safe(&mut self, binned: BTreeSet<u32>, still_kept: BTreeSet<u32>) {
+        let s = self.state_mut();
+        (s.binned, s.still_kept) = (binned, still_kept);
+    }
+
+    /// The host has deleted a ghost for good, as the person wanted. If it is still in the project it stays there. If not, neither undo nor anything
+    /// else brings it back.
+    pub fn is_gone_for_good(&mut self, number: u32) {
+        if self.state().doc.has(number) {
+            return;
+        }
+        self.forget_steps_of(number);
+        let of_another = |u: &LastDrive| u.was.as_ref().is_none_or(|w| w.0 != number);
+        self.state_mut().undone.retain(of_another);
+        self.look_at_guests();
     }
 
     /// The person does not want them back.
@@ -646,6 +679,8 @@ impl Session {
         s.unsaved = BTreeSet::new();
         s.saved = BTreeSet::new();
         s.stored = BTreeMap::new();
+        s.binned = BTreeSet::new();
+        s.still_kept = BTreeSet::new();
         s.brought = BTreeSet::new();
         s.copies = BTreeMap::new();
         s.named = 0;

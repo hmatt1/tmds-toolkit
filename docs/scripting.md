@@ -257,7 +257,7 @@ tmds call playback.play --join
 The app opens the track, goes behind the silver medal and plays. If another page is open in the app, press **Show** in the line at the top.
 
 A ghost file of yours can come along. In the app there may be ghosts already, so it is not `g1` there: `ghost=last` means the one you have just brought. It leaves the track again when `tmds` is done, unless you keep it or do
-something with it:
+something with it, and not while you race, follow or have selected it:
 
 ```sh
 tmds call ghosts.get_gaps ghost=last against=gold --join --track sta/easy/0 --ghost mine.ghost
@@ -342,8 +342,8 @@ It looks for the app when it opens its studio, so the order in which you start t
 - **Stop**, in the line at the top, sends everybody away at once and lets nobody in any more. A program that drives lets go of the wheel.
 - **Put back**, beside it, brings back all that programs have changed of yours: your settings, your ghosts on the track with their names, colours, tags and locks, and the buttons of your runs. Your own changes stay,
   also those that you have made since, and Ctrl+Z goes on where you were.
-- **Leave it so** makes the settings yours as they are now. If a ghost or a run would be gone for good by that, you are asked first, by its name.
-- **Your library.** Whatever a program renames, repaints or takes off the track, your stored ghosts stay as they are. Nobody but you can delete one.
+- **Leave it so** makes the settings yours as they are now. Before ghosts in your library get another name or look by it, you are asked, and so you are, by its name, if a ghost or a run would be gone for good.
+- **Your library and its recycle bin.** Whatever a program renames, repaints or takes off the track, your stored ghosts stay as they are, and nothing goes into the bin or comes out of it. Nobody but you can delete one.
 - **Your settings.** The speed, the camera, the lines or the sounds that a program chooses are not remembered for the next time.
 - **Your drive.** While you drive, a program can look, but it cannot touch the clock, the camera, the track or the ghost that you race against. It is told `busy` and tries again later.
 - **What a program makes** is on the track and only open, also after the game was closed and opened again. Choose **Keep it on this device** if you want to have it the next time.
@@ -361,6 +361,7 @@ It looks for the app when it opens its studio, so the order in which you start t
 - The first call opens the line and the last one ends it. A script with many calls is faster with `tmds run` or `tmds rpc`.
 - If two apps are open and both let programs join, `--join 1234` says which one, by the number of its process.
 - `jobs.wait` without a job waits for what you have begun, not for what others are doing. While the person drives, what takes long, like `runs.try` or `tracks.look`, is `busy` as well.
+- Programs cannot save videos yet. Ask the person to press **Save as video**; it saves what is on the screen.
 - `playback.play` answers with `shown`: whether the race is on the screen.
 
 ## When something does not work

@@ -121,6 +121,10 @@ fn a_hidden_window_serves_calls_and_plays() {
             let answer = outside.ask(name, params);
             answer.unwrap_or_else(|e| panic!("{name}: {e}"))
         };
+        // On a slow computer the race is still being worked out, and the clock waits for that.
+        while call("playback.get", json!({}))["waiting"] == "loading" {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         call("playback.play", json!({}));
         let start = Instant::now();
         for i in 0..100 {
@@ -284,6 +288,13 @@ fn a_held_timeline_is_silent() {
     let at = rail.expect("shown").rect.center();
     frame(&mut w, &mut v, vec![Event::PointerMoved(at)]);
     frame(&mut w, &mut v, vec![press(at, true)]);
+    // Playing may have begun another job, which tells of itself when it is done: only then it is silent.
+    let patience = crate::test_ui::Patience::new();
+    while w.host.shell().session().is_busy() {
+        frame(&mut w, &mut v, Vec::new());
+        patience.check("the jobs");
+    }
+    frame(&mut w, &mut v, Vec::new());
     let held = (v.playback.ticks(), v.playback.state().revision);
     for _ in 0..5 {
         frame(&mut w, &mut v, Vec::new());

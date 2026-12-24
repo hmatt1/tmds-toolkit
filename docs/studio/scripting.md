@@ -195,20 +195,26 @@ A script or an assistant joins the app that is open, and both work on the same p
 1. The session knows of each ghost **who** was the last to make it come or go, and who has named it (`History::hands`). Whichever way: a command, a table, undo, doing again. `edit.undo` counts as whoever calls it.
 2. **How the person had it** is held part by part (`before.rs`). A step leaves its number with every value it puts into the document; for each value that a program's step has left, the session holds what the person had there before any
    program came. So it does not matter how often a thing was changed, or whether the steps are still known. It holds for names, looks, locks, lines, the buttons of runs, their recordings, and ghosts that were taken off.
-3. **The library follows only what the person did.** `compare_ghost` lets go of a ghost that a program has taken off the track and leaves the library alone; names and looks go into the library as the person has them (`persons_name_of`,
+3. **The library follows only what the person did,** by the number of the ghost and not by its file: a program can bring the file of a stored drive, and that is another ghost. Only what `Caller::Person` removes goes into the recycle bin, and only if no
+   other ghost there has the same file. What a program removes, or what goes by itself (`Caller::Start`), changes nothing there; names and looks go into the library as the person has them (`persons_name_of`,
    `persons_look_of`).
 4. **What a program makes or brings** is on the track and only open: `waits_for_the_person`, also when it was made long ago and the game was closed since. The person has **Keep it on this device**, and it is stored with the name and the looks
    that it has then: from there on it is theirs. A ghost that a program has made and taken off again leaves nothing behind but the step that can bring it back.
 5. **Choices** ([library.md](library.md) 7.6): of each choice that a program changes, the session holds what it was before. `Session::persons_choices` is what the app remembers. Whoever changes the same thing in the app has
    chosen it. The open track is one of these: where a program goes is not where the person was.
-6. `do_it` is still the one way from the library onto the track, and what **Remove** means for the person has not changed.
+6. **The recycle bin** ([library.md](library.md) 15). A ghost in it counts as safe: nobody is asked about it. **Put back** brings a ghost onto its track and nothing out of the bin (`is_only_put_back`), nor does it store one. What the person deletes for good is
+   held no more either. If they take a ghost out of the bin or the library that a program has off the track, it is that same ghost.
+7. `do_it` is still the one way from the library onto the track, and what **Remove** means for the person has not changed.
 
 **Put back** takes back everything that programs have done to what is the person's: choices, looks, names, locks, buttons, and ghosts that were taken off. It is no step. The programs' steps about these things are gone with it, and the person's
 own steps find everything as they have left it, so Ctrl+Z goes on from where they were. What a program has made itself stays. What the person has done
-since stays as well, also on the same ghost. The track from before is not opened again.
+since stays as well, also on the same ghost. The track from before is not opened again. The settings always come back; if there is no room for a ghost, everything else is back and that one is named and held on.
 
-**Leave it so** settles the choices. Ghosts and runs follow if nothing is lost by it. If something would be gone for good, since no storage and no file has it, the person is asked by its name, and until they have answered it is held, and named
-as unsaved.
+**Leave it so** settles the choices. The rest follows if there is nothing to ask. Before stored ghosts get another name, look, tags or lock in the library, the person is asked: *Rename 5 ghosts in your library as well?* **Only on the track** leaves the
+library as it is. If something would be gone for good, since no storage and no file has it, it is asked about by the name that the person knows. Until they have answered, all of it is held. When the window is to be closed or everything forgotten, that
+question comes first and names what the person has done, then what programs have, then a video that is being saved.
+
+**What the person keeps is theirs at once:** no step of a program is about it any more, so its `edit.undo` cannot take it away. A ghost that is only here for a visit goes with whoever has brought it, but not while it is raced, followed or selected.
 
 **8.2 One way in.** `Desk` has the rights and the files, and sits in the program `tmds`, also in front of the app. In the app each connection has a `Seat`, which has neither: a call that names a file is `not_allowed` there, whoever has sent it. So **the app gives no right to any file**,
 and nothing in it has to be chosen or shown about that. `tmds` reads the file that a call names and sends its bytes, and writes what comes back. `library.list` is read by `tmds` as well.
@@ -223,7 +229,7 @@ and nothing in it has to be chosen or shown about that. `tmds` reads the file th
 - Calls run between two frames, for at most 4 ms, 1 ms while the person drives, 50 ms in a hidden window. After an answer its program is given half a millisecond to send the next one: so a program that asks and waits gets a few dozen calls into a frame, not one.
 - **No single call may take long.** `runs.try` stops after 20 000 steps with a window, whatever `most_steps` says, and `tried` says how far it got. `tracks.open` takes as long as a click on the track does, and `tracks.look` 10 ms.
 - **While the person drives, or is about to,** a program can ask anything, and changes nothing that belongs to the drive: `busy`, `why: driving`, for the clock, the camera, sounds, lines, opening a track, and for the ghost that
-  they race against and the one they have taken over. This holds for undo and doing again as well. Other ghosts can still be edited. What takes long is `busy` as well, also if it only looks: `runs.try`, everything that has a run driven, tables, files, `tracks.look`, `physics.explain`. While they hold the timeline, nobody else moves it (`why: held`).
+  they race against and the one they have taken over. This holds for undo and doing again as well. Other ghosts can still be edited. What takes long is `busy` as well, also if it only looks: `runs.try`, everything that has a run driven, tables, files, `tracks.look`, `physics.explain`, and undo or doing again if a run gets other buttons by that. While they hold the timeline, nobody else moves it (`why: held`).
 - The person can take the wheel from a program at any time, and pause or stop its drive.
 - Whoever goes calls off what they have not waited for, imports that have begun as well, and lets go of the wheel.
 - **A mistake of ours outside of a call** sends all programs away and is said in the card. The person's work goes on.
@@ -276,11 +282,12 @@ and nothing in it has to be chosen or shown about that. `tmds` reads the file th
 - **`tracks.open` asks the Tracks view**, which opens the track at once, also when another page is shown or none is drawn; the job ends when the ghosts have been read. The design had moved the reading of tracks out of the view first. That would have been a larger
   change of the app for the same result, and can still come. The balloons of a track are chosen in the app: naming others is `unavailable`.
 - **While the person drives,** a program can still edit ghosts that do not belong to the drive. A list of all that belongs to it (8.3) is what keeps them apart, and a test goes through every command that changes the view.
+- **Videos are the person's, for now.** `video.get_plan` and `video.export` are `unavailable` (`the_persons`) for whoever has joined, and the answer says that the person can press **Save as video**. What it takes to give them to programs is in 8.7.
 - **`tracks.look` is new:** the picture of the tool `look` had to come through the pipe. So everybody has it.
 - **`edit.undo` of a program that has gone** is nobody's. **Put back** is the way, and the answer to an `edit.undo` with nothing to undo says so.
 - **`connections.*` are no commands.** Who is there, and **Stop**, are the person's and the app's.
 
-**8.7 What comes later, and what must stay possible for it.** Nothing of this is built. It is written down as these three could not be added later without breaking what programs do by then.
+**8.7 What comes later, and what must stay possible for it.** Nothing of this is built, and the videos of the app (`Films::export`) wait for it. It is written down as these three could not be added later without breaking what programs do by then.
 
 - **A right that is given in the app** has to reach the program that has joined. So far a `Seat` has no rights (`Rights::default()`), and `Desk` fills in `rights` of `app.hello` with those of its own program. The app's come beside them, as
   `rights.app`, and are never mixed with them: a program can have a folder of its own and still nothing in the app. A right given or taken while a program is there is told by an event, `rights.changed`. Whoever does not know the field has what they
@@ -318,7 +325,7 @@ What it finds comes into the studio as ghost files: importing many of them is to
 **What came in from other milestones has the same names and rules:** `physics.*`, `drive.from_here`, `effects.set` with `seen` and seven more effects, `drive.keep_last` with `fastest`, `lines.*` with `trail_s`. They need no right: none of them reads or writes a file. `physics.explain`
 without a `stage` is long (an assistant is told to ask for one). All that `drive.get` says of finished drives (`last`, `fastest`) is about the person's own.
 
-`from` takes `{ "path" }` and `{ "stored" }` besides `{ "bytes" }`, `to` takes `{ "path" }` besides `"return"`; what writes has `overwrite`. Without a window `playback.play` and `drive.resume` are `unavailable` (`no_window`) and name
+`from` takes `{ "path" }` and `{ "stored" }` besides `{ "bytes" }`, `to` takes `{ "path" }` besides `"return"`; what writes has `overwrite`. Without a window `video.*` are `unavailable` (`needs_app`), and so are `playback.play` and `drive.resume` (`no_window`) and name
 `playback.advance` and `drive.step`.
 
 **Renamed before the names are public:**

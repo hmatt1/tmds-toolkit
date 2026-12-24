@@ -448,7 +448,8 @@ fn leaving_it_so_deletes_nothing_by_itself() {
     let mut s = shared();
     call(&mut s, SCRIPT, "playback.set", json!({ "speed": 2 }));
     call(&mut s, SCRIPT, "ghosts.remove", json!({ "ghosts": "g1" }));
-    assert_eq!(s.leave_it_so(), ["Anna"]);
+    assert!(!s.leave_it_so());
+    assert_eq!(s.left_to_ask().gone, ["Anna"]);
     assert_eq!(s.persons_choices()["speed"], json!(2.0), "that is settled");
     assert!(s.unsaved().contains(&"Anna".to_owned()));
     assert_eq!(
@@ -461,11 +462,12 @@ fn leaving_it_so_deletes_nothing_by_itself() {
     // One that is stored: nothing to ask.
     call(&mut s, SCRIPT, "ghosts.remove", json!({ "ghosts": "g1" }));
     s.set_stored(1, Stored::Kept, true);
-    assert_eq!(s.leave_it_so(), Vec::<String>::new());
+    assert!(s.leave_it_so());
     assert!(s.doings().is_empty() && !s.state().doc.has(1));
     // And if they say so, it is gone; their own steps before it are not in the way.
     call(&mut s, SCRIPT, "ghosts.remove", json!({ "ghosts": "g2" }));
-    assert_eq!(s.leave_it_so(), ["Berta"]);
+    assert!(!s.leave_it_so());
+    assert_eq!(s.left_to_ask().gone, ["Berta"]);
     s.leave_all_of_it_so();
     assert!(s.doings().is_empty() && s.unsaved().is_empty());
     assert_eq!(
@@ -547,7 +549,8 @@ fn a_visiting_ghost_goes_with_whoever_brought_it() {
         ("its own changes", false),
         ("the person's", true),
         ("kept", true),
-        ("stored", true),
+        // The same recording is in the host's storage, as another ghost.
+        ("stored", false),
     ] {
         let mut s = shared();
         bring(&mut s);
@@ -666,4 +669,165 @@ fn playing_says_whether_anybody_sees_it() {
             (&waiting, &json!(false))
         );
     }
+}
+
+/// How stored ghosts are called and look is the host's to change, and that is asked about. The settings are settled all the same.
+#[test]
+fn leaving_it_so_asks_about_stored_ghosts() {
+    let mut s = shared();
+    s.set_stored(1, Stored::Kept, true);
+    s.set_stored(2, Stored::Kept, true);
+    call(&mut s, SCRIPT, "playback.set", json!({ "speed": 2 }));
+    call(
+        &mut s,
+        SCRIPT,
+        "ghosts.set",
+        json!({ "ghosts": "g1", "name": "X", "tags": ["wet"] }),
+    );
+    call(
+        &mut s,
+        SCRIPT,
+        "ghosts.set",
+        json!({ "ghosts": "g2", "locked": true }),
+    );
+    assert!(!s.leave_it_so());
+    let left = s.left_to_ask();
+    assert_eq!(
+        (&left.renamed[..], &left.look_otherwise[..]),
+        (
+            &["Anna".to_owned()][..],
+            &["Anna".to_owned(), "Berta".into()][..]
+        )
+    );
+    assert_eq!((left.stored.clone(), left.gone.len()), (vec![1, 2], 0));
+    assert_eq!(s.persons_choices()["speed"], json!(2.0));
+    assert_eq!(
+        s.persons_name_of(1).as_deref(),
+        Some("Anna"),
+        "until they say so"
+    );
+    s.leave_ghosts_so(&left.stored);
+    assert!(s.left_to_ask().is_empty() && s.leave_it_so());
+    assert_eq!(s.persons_name_of(1).as_deref(), Some("X"));
+    assert!(s.persons_look_of(2).locked);
+    // One that is only here is nobody's storage: nothing to ask.
+    let mut s = shared();
+    call(
+        &mut s,
+        SCRIPT,
+        "ghosts.set",
+        json!({ "ghosts": "g1", "name": "X" }),
+    );
+    assert!(s.leave_it_so() && s.doings().is_empty());
+}
+
+/// What the person has kept is theirs: no program takes it away again, by undo, by doing again, or as it has gone.
+#[test]
+fn a_kept_ghost_cannot_be_undone_away() {
+    for way in ["undo", "undone before", "the visit ends"] {
+        let mut s = shared();
+        let mut params = import("Clara");
+        params["while_you_are_here"] = json!(true);
+        call(&mut s, SCRIPT, "ghosts.import", params);
+        made_up::finish_jobs(&mut s);
+        call(
+            &mut s,
+            SCRIPT,
+            "ghosts.set",
+            json!({ "ghosts": "g3", "skin": 5 }),
+        );
+        if way == "undone before" {
+            call(&mut s, SCRIPT, "edit.undo", json!({}));
+        }
+        s.take_on(3);
+        let kept = s.state().doc.clone();
+        for name in ["edit.undo", "edit.undo", "edit.redo"] {
+            let _ = s.call(SCRIPT, name, json!({}));
+        }
+        if way == "the visit ends" {
+            s.caller_left(SCRIPT);
+        }
+        assert!(s.state().doc == kept, "{way}");
+        // Removed as such, it is held for the person.
+        if way != "the visit ends" {
+            call(&mut s, SCRIPT, "ghosts.remove", json!({ "ghosts": "g3" }));
+            assert_eq!(s.doings().taken, ["Clara"], "{way}");
+        }
+    }
+}
+
+/// Nobody's ghost disappears in the middle of their race: it goes when nobody races, follows or has selected it any more.
+#[test]
+fn a_visiting_ghost_stays_while_it_is_in_use() {
+    for case in ["raced", "followed", "selected"] {
+        let mut s = shared();
+        let mut params = import("Visit");
+        params["while_you_are_here"] = json!(true);
+        call(&mut s, SCRIPT, "ghosts.import", params);
+        made_up::finish_jobs(&mut s);
+        let free = match case {
+            "raced" => {
+                call(&mut s, ME, "drive.start", json!({ "against": "g3" }));
+                for _ in 0..10 {
+                    s.advance(1.0 / 60.0, SEEN);
+                    s.start_jobs();
+                }
+                ("drive.stop", json!({}))
+            }
+            "followed" => {
+                call(&mut s, ME, "ghosts.follow", json!({ "ghost": "g3" }));
+                ("ghosts.follow", json!({ "ghost": "gold" }))
+            }
+            _ => {
+                call(&mut s, ME, "ghosts.select", json!({ "ghosts": "g3" }));
+                ("ghosts.select", json!({ "ghosts": "g1" }))
+            }
+        };
+        s.caller_left(SCRIPT);
+        s.advance(0.01, SEEN);
+        assert!(s.state().doc.has(3), "{case}");
+        call(&mut s, ME, free.0, free.1);
+        call(&mut s, ME, "ghosts.follow", json!({ "ghost": "gold" }));
+        s.advance(0.01, SEEN);
+        assert!(!s.state().doc.has(3), "{case}: nobody needs it any more");
+        assert!(s.unsaved().iter().all(|n| n != "Visit"));
+    }
+}
+
+/// There is no room for a ghost that was taken away: everything else is back, and that one is named and held on.
+#[test]
+fn put_back_does_what_it_can() {
+    let mut s = shared();
+    call(
+        &mut s,
+        SCRIPT,
+        "ghosts.set",
+        json!({ "ghosts": "g2", "name": "X" }),
+    );
+    call(&mut s, SCRIPT, "playback.set", json!({ "speed": 2 }));
+    call(&mut s, SCRIPT, "ghosts.remove", json!({ "ghosts": "g1" }));
+    // Until no more can be shown on one track.
+    call(
+        &mut s,
+        ME,
+        "ghosts.set",
+        json!({ "ghosts": "gold", "shown": true }),
+    );
+    while s
+        .call(SCRIPT, "ghosts.duplicate", json!({ "ghosts": "gold" }))
+        .is_ok()
+    {}
+    s.take_troubles();
+    s.put_back();
+    assert_eq!(s.choices().get("speed"), None, "the settings are back");
+    assert_eq!(s.state().doc.name(GhostKey::Number(2)), Some("Berta"));
+    let told = s.take_troubles();
+    assert!(
+        told.len() == 1 && told[0].message.starts_with("Anna could not be put back: "),
+        "{told:?}"
+    );
+    assert_eq!(s.doings().taken, ["Anna"]);
+    call(&mut s, ME, "ghosts.remove", json!({ "ghosts": "last" }));
+    s.put_back();
+    assert!(s.state().doc.has(1) && s.doings().is_empty());
 }

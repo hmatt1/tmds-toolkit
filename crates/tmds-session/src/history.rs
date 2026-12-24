@@ -106,6 +106,15 @@ fn note(hands: &mut BTreeMap<u32, Hands>, who: Caller, changes: &BTreeMap<Part, 
     }
 }
 
+/// The things that come or go, or get another recording.
+fn moved(changes: &BTreeMap<Part, (Kept, Kept)>) -> impl Iterator<Item = u32> + '_ {
+    changes.iter().filter_map(|(p, (was, now))| match p {
+        Part::Name(n) if value(was).is_some() != value(now).is_some() => Some(*n),
+        Part::File(n) => Some(*n),
+        _ => None,
+    })
+}
+
 /// Parts, and things with all their parts.
 #[derive(Default)]
 struct Reach {
@@ -144,6 +153,8 @@ pub struct History {
     pub(crate) changed_by: Option<Caller>,
     /// By the ghosts' numbers. Steps can be forgotten, this is not.
     hands: BTreeMap<u32, Hands>,
+    /// Ghosts that **Put back** has brought onto their track, until somebody moves them again. That says nothing about where the host has them.
+    returned: BTreeSet<u32>,
     /// How the person had what programs have changed.
     pub(crate) before: Before,
     /// See [`crate::Session::past_locks`].
@@ -168,6 +179,7 @@ impl History {
             limit,
             changed_by: None,
             hands: BTreeMap::new(),
+            returned: BTreeSet::new(),
             before: Before::default(),
             past_locks: false,
             driven_with: None,
@@ -268,6 +280,9 @@ impl History {
         *doc = after;
         self.is_changed(who);
         note(&mut self.hands, who, &changes);
+        for n in moved(&changes) {
+            self.returned.remove(&n);
+        }
         self.before.note(who, id, &changes);
         if who == Caller::Start {
             let of_no_thing = changes.keys().filter(|p| p.thing().is_none());
@@ -390,20 +405,38 @@ impl History {
             .for_each(|all| all.retain(|s| !is_empty(s)));
     }
 
+    /// Takes a thing that is gone out of all steps, whoever's they are: nobody brings it back, **Put back** neither.
+    pub(crate) fn forget_thing(&mut self, thing: u32) {
+        self.before.forget(|p| p.thing() == Some(thing));
+        let steps = self.steps.iter().chain(self.undone.values().flatten());
+        let parts = steps.flat_map(|s| s.changes.keys().copied());
+        let its = parts.filter(|p| p.thing() == Some(thing)).collect();
+        self.take_out(&its);
+    }
+
+    pub(crate) fn has_returned(&self, thing: u32) -> bool {
+        self.returned.contains(&thing)
+    }
+
     pub(crate) fn hands(&self, thing: u32) -> Hands {
         self.hands.get(&thing).copied().unwrap_or_default()
     }
 
-    /// Everything is as the person had it before programs came, and no step of anybody: only the person's own steps are left, and each finds things as it has
+    /// These parts are as the person had them before programs came, and no step of anybody: only the person's own steps are left, and each finds things as it has
     /// left them. What programs have made themselves stays, with their steps about it. Whether there was anything.
     ///
     /// # Errors
     /// `too_large` if it does not fit any more beside what others have added. Nothing has changed then.
-    pub(crate) fn put_back(&mut self, doc: &mut Document) -> Result<bool, Error> {
-        let had: Vec<(Part, Kept)> = self.before.now(doc).map(|(p, k)| (p, k.clone())).collect();
+    pub(crate) fn put_back(
+        &mut self,
+        doc: &mut Document,
+        which: impl Fn(Part) -> bool,
+    ) -> Result<bool, Error> {
+        let had = self.before.now(doc).filter(|(p, _)| which(*p));
+        let had: Vec<(Part, Kept)> = had.map(|(p, k)| (p, k.clone())).collect();
         if had.is_empty() {
             // It can still lie under what the person has done since, and come back when they undo that.
-            self.leave_out_programs(|_| true);
+            self.leave_out_programs(which);
             return Ok(false);
         }
         let mut back = doc.clone();
@@ -416,7 +449,9 @@ impl History {
         *doc = back;
         self.is_changed(Caller::Person);
         note(&mut self.hands, Caller::Person, &changes);
-        self.leave_out_programs(|_| true);
+        self.returned
+            .extend(moved(&changes).filter(|n| doc.has(*n)));
+        self.leave_out_programs(which);
         Ok(true)
     }
 
@@ -488,11 +523,6 @@ impl History {
         self.steps.retain(|s| s.who != who);
     }
 
-    /// No step is about this thing any more.
-    pub(crate) fn forget_thing(&mut self, doc: &Document, thing: u32) {
-        self.take_out(&doc.parts_of(thing).collect());
-    }
-
     fn forget_undone(&mut self, who: Caller) {
         for s in self.undone.remove(&who).into_iter().flatten() {
             self.size -= s.size();
@@ -516,6 +546,17 @@ impl History {
         let parts = all.flat_map(|s| s.changes.keys());
         let things = parts.filter_map(|p| p.thing());
         things.chain(self.before.things()).collect()
+    }
+
+    /// Whether what this caller would take back next, or do again, gives a run other buttons.
+    pub(crate) fn next_has_a_run(&self, who: Caller, again: bool) -> bool {
+        let step = if again {
+            self.undone.get(&who).and_then(|all| all.last())
+        } else {
+            self.newest_of(who).map(|at| &self.steps[at])
+        };
+        let mut parts = step.into_iter().flat_map(|s| s.changes.keys());
+        parts.any(|p| matches!(p, Part::Run(_)))
     }
 
     /// Whose step this was, if it is still known.
@@ -609,6 +650,9 @@ impl History {
         let words = step.words.clone();
         *doc = back;
         note(&mut self.hands, who, &step.changes);
+        for n in moved(&step.changes) {
+            self.returned.remove(&n);
+        }
         self.is_changed(who);
         if let Some(step) = self.take(at) {
             self.size += step.size();
@@ -657,6 +701,9 @@ impl History {
         crate::ghost_looks::check_locks(doc, &again, changed, Some(step.at))?;
         *doc = again;
         note(&mut self.hands, who, &step.changes);
+        for n in moved(&step.changes) {
+            self.returned.remove(&n);
+        }
         self.is_changed(who);
         let at = self.number();
         let step = self.undone.get_mut(&who).and_then(Vec::pop);
@@ -701,6 +748,7 @@ impl History {
         self.steps.clear();
         self.undone.clear();
         self.hands.clear();
+        self.returned.clear();
         self.before.close();
         self.size = 0;
     }
@@ -1035,7 +1083,7 @@ mod tests {
             }
             in_the_way += u32::from(b.h.newest_of(ME).is_some() && b.clone_of().undo(ME).is_err());
             let there = b.h.before.now(&b.doc).count();
-            let did = b.h.put_back(&mut b.doc).expect("it fits");
+            let did = b.h.put_back(&mut b.doc, |_| true).expect("it fits");
             assert_eq!(did, there > 0);
             put += u32::from(did);
             assert_eq!(b.h.before.now(&b.doc).count(), 0);
@@ -1072,10 +1120,33 @@ mod tests {
             b.edit(SCRIPT, name(1, &format!("its {i}")));
             assert!(b.h.before.len() < 1500, "{i}: {}", b.h.before.len());
         }
-        b.h.put_back(&mut b.doc).expect("it fits");
+        b.h.put_back(&mut b.doc, |_| true).expect("it fits");
         assert_eq!((b.name(1), b.h.before.len()), (Some("mine"), 0));
         b.undo(ME).expect("mine").expect("a step");
         assert_eq!(b.name(1), None);
+    }
+
+    /// Deleted for good, it is in no step any more. The rest of those steps stays, and nobody is stuck.
+    #[test]
+    fn a_thing_can_be_taken_out_of_all_steps() {
+        let mut b = Both::new();
+        b.edit(ME, name(1, "Anna"));
+        b.edit(ME, name(2, "Berta"));
+        b.edit(SCRIPT, show(1, false));
+        b.edit(ME, |cx| {
+            cx.remove(1);
+            cx.remove(2);
+        });
+        b.h.forget_thing(1);
+        let size: usize = b.h.steps.iter().map(Step::size).sum();
+        assert_eq!((b.h.len(), b.h.size()), (2, size));
+        assert_eq!(b.undo(SCRIPT), Ok(None));
+        b.undo(ME).expect("undoes").expect("the other one");
+        assert_eq!((b.name(1), b.name(2)), (None, Some("Berta")));
+        // Nor by doing again.
+        b.h.forget_thing(2);
+        assert!(!b.h.can_redo(ME));
+        assert_eq!(b.undo(ME), Ok(None));
     }
 
     /// The step that came between can be forgotten before the drag goes on. What it has set is still theirs.

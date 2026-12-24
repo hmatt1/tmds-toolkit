@@ -1352,9 +1352,20 @@ fn a_program_destroys_no_run_of_the_person() {
             }
             _ => {}
         }
+        if case != "removed" {
+            // It is asked about by the name that the person knows.
+            call(
+                &mut s,
+                SCRIPT,
+                "ghosts.set",
+                json!({ "ghosts": "g2", "name": "Trust me" }),
+            );
+        }
+        assert!(!s.leave_it_so(), "{case}: it has to be asked about");
+        let gone = s.left_to_ask().gone;
         assert!(
-            !s.leave_it_so().is_empty(),
-            "{case}: it has to be asked about"
+            gone.len() == 1 && gone[0].starts_with("Mine, edited"),
+            "{gone:?}"
         );
         assert!(s.has_unsaved(), "{case}");
         s.put_back();
@@ -1390,4 +1401,45 @@ fn a_visiting_ghost_with_a_run_stays() {
             (has_run, has_run)
         );
     }
+}
+
+/// While the person drives, a program can neither change the buttons of a run nor take that back or do it again: each time all of it would be driven anew.
+#[test]
+fn undo_of_a_run_waits_for_the_person_who_drives() {
+    let mut s = editing();
+    // One that has nothing to do with the drive: what has is refused anyway.
+    call(&mut s, SCRIPT, "runs.add", json!({ "of": "g1" }));
+    finish_jobs(&mut s);
+    let set = |from: i32| json!({ "run": "g3", "from_step": 0, "to_step": 90, "buttons": ["right"], "presses": [{ "button": "right", "from_step": from, "to_step": 90 }] });
+    let drives = |s: &mut Session, name: &str| {
+        call(s, ME, name, json!({}));
+        for _ in 0..10 {
+            s.advance(1.0 / 60.0, SEEN);
+            s.start_jobs();
+        }
+    };
+    call(&mut s, SCRIPT, "runs.set_presses", set(10));
+    finish_jobs(&mut s);
+    for what in ["edit.undo", "edit.redo"] {
+        drives(&mut s, "drive.start");
+        let e = s.call(SCRIPT, what, json!({})).expect_err(what);
+        assert_eq!((e.kind, e.why()), (Kind::Busy, Some("driving")), "{what}");
+        drives(&mut s, "drive.stop");
+        assert!(
+            call(&mut s, SCRIPT, what, json!({}))
+                .to_string()
+                .contains("one"),
+            "{what}"
+        );
+        finish_jobs(&mut s);
+    }
+    // Steps of another kind are quick.
+    call(
+        &mut s,
+        SCRIPT,
+        "ghosts.set",
+        json!({ "ghosts": "g1", "skin": 4 }),
+    );
+    drives(&mut s, "drive.start");
+    call(&mut s, SCRIPT, "edit.undo", json!({}));
 }

@@ -119,6 +119,11 @@ impl Transport {
         self.ticks
     }
 
+    /// For a film: it is there now, and nothing has played.
+    pub(crate) fn place(&mut self, ticks: f64) {
+        self.ticks = ticks;
+    }
+
     /// Between the records in slow motion or if somebody has asked for it, an addition of this viewer; else as the game.
     pub fn interpolation(&self) -> Interpolation {
         if self.speed < 1.0 || self.smooth {

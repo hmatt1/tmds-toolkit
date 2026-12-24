@@ -700,6 +700,97 @@ fn an_assistant_minds_the_person() {
     assert_eq!(closed, json!({ "closed": true }));
 }
 
+/// Several programs call as fast as they can, and each call takes 2 ms. While the person drives a picture waits for one of them at most; else for a few more. Nobody is
+/// forgotten all the same.
+#[test]
+fn the_picture_comes_before_the_calls() {
+    let mut s = Shared::with_race("join-picture");
+    let most = |s: &mut Shared| {
+        let programs: Vec<_> = (0..6).map(|_| s.a.app.host.caller()).collect();
+        let answers: Vec<_> = programs
+            .into_iter()
+            .map(|mut p| {
+                std::thread::spawn(move || {
+                    (0..5).for_each(|_| drop(p.ask("drive.get", json!({})).expect("answers")));
+                    p
+                })
+            })
+            .collect();
+        s.a.app.host.door.slow.0 = Duration::from_millis(2);
+        let ctx = s.a.w.ctx.clone();
+        let (mut most, patience) = (0, Patience::new());
+        while answers.iter().any(|a| !a.is_finished()) {
+            s.a.app.host.door.slow.1 = 0;
+            s.a.app.serve_programs(&ctx);
+            most = most.max(s.a.app.host.door.slow.1);
+            patience.check("the answers");
+            // Long enough for all of them to ask again.
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        answers
+            .into_iter()
+            .for_each(|a| drop(a.join().expect("no panic")));
+        s.a.app.host.door.slow.0 = Duration::ZERO;
+        most
+    };
+    let idle = most(&mut s);
+    assert!((1..=3).contains(&idle), "{idle} calls in 4 ms");
+    s.session()
+        .call(Caller::Person, "drive.start", json!({}))
+        .expect("begins");
+    s.until("the wheel", |s| s.session().state().drive.wheel().is_some());
+    assert_eq!(most(&mut s), 1);
+}
+
+/// The window is to be closed while **Leave it so** still asks: one question at a time, and that one names everything, what the person has done first.
+#[test]
+fn closing_the_window_asks_first() {
+    let mut s = Shared::with_race("join-closing");
+    s.switch_on();
+    s.session()
+        .call(Caller::Person, "drive.start", json!({}))
+        .expect("begins");
+    s.until("the wheel", |s| s.session().state().drive.wheel().is_some());
+    for (name, params) in [
+        ("drive.step", json!({ "steps": 300 })),
+        ("drive.stop", json!({ "keep": true, "name": "Theirs" })),
+        ("ghosts.duplicate", json!({ "ghosts": "g1" })),
+    ] {
+        s.session().call(Caller::Person, name, params).expect(name);
+    }
+    let program = Caller::Connection(9);
+    s.session()
+        .call(program, "ghosts.remove", json!({ "ghosts": "g1" }))
+        .expect("removes");
+    s.a.frames(2);
+    s.a.click("Leave it so");
+    s.a.frames(3);
+    s.a.says("Let Theirs go for good?");
+    s.a.app.programs_ask_later();
+    s.a.frames(2);
+    assert!(!s.a.w.text.contains("go for good?"));
+    assert!(s.a.app.host.unsaved().contains(&"Theirs".to_owned()));
+}
+
+/// Videos are the person's for now, and a program is told so in words, whatever rights it has.
+#[test]
+fn programs_save_no_videos() {
+    let mut s = Shared::with_race("join-video");
+    let mut p = s.a.app.host.caller();
+    let asks = std::thread::spawn(move || {
+        [
+            ("video.get_plan", json!({})),
+            ("video.export", json!({ "to": { "path": "x/a.mp4" } })),
+        ]
+        .map(|(name, params)| p.ask(name, params).expect_err(name))
+    });
+    s.until("the answers", |_| asks.is_finished());
+    for e in asks.join().expect("no panic") {
+        assert_eq!((e.kind, e.why()), (Kind::Unavailable, Some("the_persons")));
+        assert!(e.message.contains("Save as video"), "{e}");
+    }
+}
+
 /// Nobody is waited for: `jobs.wait` without a job is about the caller's own.
 #[test]
 fn others_work_is_not_waited_for() {

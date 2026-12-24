@@ -21,7 +21,7 @@ impl App {
     /// The names of what is kept, with their kinds.
     fn kept(&self) -> Vec<String> {
         let index = self.app.desk.library.index();
-        let items = index.into_iter().flat_map(|i| &i.items);
+        let items = index.into_iter().flat_map(Index::kept);
         items.map(|i| format!("{} {}", i.kind, i.name)).collect()
     }
 
@@ -382,10 +382,10 @@ fn ghosts_are_kept_and_listed() {
             assert!(!a.w.places.iter().any(|(t, _)| t == never), "{never}");
         }
 
-        // One is forgotten, and comes back.
-        a.press("Forget");
+        // One is moved to the bin, and comes back.
+        a.press("Move to the bin");
         a.load();
-        a.says("Forgotten. If you have it as a file, that stays.");
+        a.says("\"Lap 2\" is in the recycle bin.");
         assert_eq!(a.kept().len(), 2);
         a.press("Undo");
         a.load();
@@ -415,16 +415,16 @@ fn ghosts_that_are_not_to_be_kept_are_not() {
     a.drop_files(&files);
     a.press("Don't keep them");
     a.load();
-    a.says("Your 2 ghosts are no longer kept. They are open until you close this window.");
+    a.says("Your 2 ghosts are in the recycle bin now. They are open until you close this window.");
     assert_eq!(a.app.desk.notices.len(), 1);
-    assert!(a.kept().is_empty() && App::bytes_kept(&memory).is_empty());
+    assert!(a.kept().is_empty() && App::bytes_kept(&memory).len() == 2);
     assert_eq!(a.app.desk.ghosts.len(), 2);
     // Added again, it is still not to be.
     a.open(&files[0]);
     assert!(a.kept().is_empty() && a.app.desk.ghosts.len() == 2);
     // Until somebody says so.
     a.library();
-    assert_eq!(a.w.text.matches("only open now").count(), 2);
+    assert_eq!(a.w.text.matches("open, and in the recycle bin").count(), 2);
     a.press("Close");
     a.frames(1);
     assert_eq!(a.app.desk.ghosts.len(), 1);

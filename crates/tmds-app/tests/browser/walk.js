@@ -1,6 +1,8 @@
 // A visitor from the first visit to a ghost in somebody else's browser, with clicks and keys, in the real app. Put into its page by run.py before
 // anything else. `window.tmdsSeen` (src/browser_eyes.rs, only in the build for tests) tells what is painted and where.
 const run = new URLSearchParams(location.search).get('run');
+// As a browser that has no AAC, like Firefox.
+if (new URLSearchParams(location.search).has('silent')) delete window.AudioEncoder;
 const said = [], steps = {}, start = performance.now();
 for (const kind of ['info', 'log', 'warn', 'error', 'debug']) {
   const before = console[kind].bind(console);
@@ -100,7 +102,8 @@ const drop = (file) => {
 // What the browser would download goes to run.py.
 const make = URL.createObjectURL.bind(URL);
 let blob = null;
-URL.createObjectURL = (b) => { blob = b; return make(b); };
+const blobs = [];
+URL.createObjectURL = (b) => { blob = b; blobs.push(b); return make(b); };
 const click_link = HTMLAnchorElement.prototype.click;
 HTMLAnchorElement.prototype.click = function () { if (!this.download) return click_link.call(this); };
 
@@ -229,9 +232,9 @@ const walks = {
     for (const said of ['Drive 3 was undone.', 'Drive 3 and Drive 2 were undone.', 'Drive 3, Drive 2 and Drive 1 were undone.']) {
       undo();
       await until(said);
-      // Until it has left the library.
-      await wait(700);
-      await safe(false, said);
+      // It is in the recycle bin, and not lost: nobody asks before the page is left.
+      await until('In the recycle bin.');
+      await safe(true, said);
     }
     await click('Bring them back');
     await safe(true, 'they are back');
@@ -241,8 +244,8 @@ const walks = {
     await wait(1500);
     undo();
     await until('(Stadium A1) was undone.');
-    await wait(700);
-    await safe(false, 'undone from another track');
+    await until('In the recycle bin.');
+    await safe(true, 'undone from another track');
     await click('Bring it back');
     await safe(true, 'it is back');
     step('one from another track, too');
@@ -251,23 +254,48 @@ const walks = {
     await until('Your ghosts');
     const ghosts = () => texts().split('\n').filter((t) => /^Drive \d$/.test(t)).sort().join();
     await until(() => ghosts() === 'Drive 1,Drive 2,Drive 3');
-    await click('Forget');
-    await until('Forgotten. If you have it as a file, that stays.');
+    await click('Move to the bin');
+    await until('is in the recycle bin.');
     await wait(300);
-    await click('Forget');
-    await until('2 ghosts are forgotten.');
-    drop(new File(['nothing at all'], 'nothing.txt'));
-    await until("The toolkit can't open this file.");
-    if (!texts().includes('2 ghosts are forgotten.')) throw new Error('a file has taken the way back away');
-    await click('Undo');
+    await click('Move to the bin');
+    // Undo is for the last one, and the bin has both.
+    await click('Open the recycle bin');
+    await until('2 ghosts, ');
+    await click('Put all back');
+    await until('2 ghosts are back.');
+    await click('Back to the library');
     await until(() => ghosts() === 'Drive 1,Drive 2,Drive 3');
-    step('two forgotten ones are back');
+    step('two that were moved to the bin are back');
+    await click('Move to the bin');
+    await until('is in the recycle bin.');
+    await click('OK');
+    await click('Open the bin');
+    await until('It stays here until you delete it.');
+    await click('Empty the bin…');
+    await until('Nobody can bring it back after that.');
+    await click('Not now');
+    await wait(300);
+    await click('Put back');
+    await until('is back.');
+    await click('Back to the library');
+    await until(() => ghosts() === 'Drive 1,Drive 2,Drive 3');
+    step('one is put back on the page of the bin');
 
     await click('Watch it');
     await until('Pause');
     await click('Pause');
     await click('Ghosts (6)');
     await click("Don't keep it");
+    await until('is in the recycle bin.');
+    await safe(true, 'it is in the recycle bin');
+    await click('Library');
+    await click('Open the bin');
+    await click('Empty the bin…');
+    // Nobody can say that at once.
+    await wait(700);
+    await click('Delete it for good');
+    await until('is deleted.');
+    await click('Tracks');
     await safe(false, 'it is only here');
     await click('Save as a file');
     await until('Check that it arrived.');
@@ -303,7 +331,15 @@ const walks = {
     await safe(true, 'it is kept');
     step('Keep it counts without the game');
     await click("Don't keep it");
-    await until('Your ghost is no longer kept.');
+    await until('Your ghost is in the recycle bin now.');
+    await safe(true, 'it is in the recycle bin');
+    await click('Open the bin');
+    await click('Empty the bin…');
+    // Nobody can say that at once.
+    await wait(700);
+    await click('Delete it for good');
+    await until('is deleted.');
+    await click('Back to the library');
     await safe(false, 'it is not kept any more');
     await click('Close');
     await until('Closed. It was not kept.');
@@ -409,6 +445,8 @@ const walks = {
     await click('Library');
     await click('Forget everything…');
     await until('Your settings are as in the beginning then.');
+    // Nobody can say that at once.
+    await wait(700);
     await click('Yes, forget everything');
     await until('Everything is forgotten.');
     await wait(500);
@@ -492,6 +530,55 @@ const walks = {
     await until(() => localStorage.getItem(OPENING) === null, 14);
     never('This page stopped the last time');
     step('all is well after ten seconds');
+  },
+  // Saves the race as a video, calls one off, and looks at the card in between. The film goes to films.py.
+  async film() {
+    await until('Add your game');
+    drop(new File([await (await fetch('/rom')).blob()], 'PERSONAL NAME.nds'));
+    await until('It is kept in this browser');
+    await click('OK');
+    await click('Play');
+    await until('Pause');
+    // Longer than the tyres need to come out of the loading.
+    await wait(1500);
+    const open = async () => {
+      if (!texts().includes('Save video')) await click('Save as video\u2026');
+      await until(' long, ');
+    };
+    await open();
+    await click('1920 x 1080');
+    await click('1280 x 720');
+    await until(' long, ');
+    const silent = texts().includes('cannot put sound into');
+    if (silent !== texts().includes('With the sound beside it')) throw new Error(`the sound: ${texts()}`);
+    step('the card');
+    await click('Save video');
+    await until('Saving a video');
+    await safe(false, 'a video is being made');
+    await until(() => / [1-9]\d* of \d+ pictures/.test(texts()));
+    await click('Cancel');
+    await until('The video was cancelled.');
+    await safe(true, 'it was called off');
+    if (blobs.length) throw new Error('a cancelled film was handed over');
+    step('cancelled');
+    await click('OK');
+    await open();
+    const from = performance.now();
+    await click('Save video');
+    await until('Saving a video');
+    // The app goes on: the race plays, on another track.
+    await click('Stadium A2');
+    await click('Play');
+    await until('Your browser is downloading', 100);
+    step(`the film after ${Math.round(performance.now() - from)} ms`);
+    if (blobs[0].type !== 'video/mp4') throw new Error(`it is ${blobs[0].type}`);
+    await fetch('/ghost', { method: 'POST', body: blobs[0] });
+    if (silent) {
+      await until('The sound is ready.');
+      await click('Download the sound');
+      await fetch('/ghost', { method: 'POST', body: blobs[1] });
+      step('its sound');
+    } else if (blobs.length !== 1) throw new Error(`${blobs.length} files`);
   },
   async after() {
     for (const n of [1, 2, 3]) await until(`Drive ${n}`);

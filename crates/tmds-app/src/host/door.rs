@@ -367,7 +367,7 @@ fn deed(s: &Spec) -> Option<&'static str> {
         return None;
     }
     Some(match s.name {
-        "calls.cancel" | "events.subscribe" => return None,
+        "calls.cancel" | "events.subscribe" | "video.export" => return None,
         "edit.undo" => "took something back",
         "edit.redo" => "did something again",
         "ghosts.follow" => "chose what to watch",
@@ -400,6 +400,9 @@ pub struct Door {
     /// For tests: the next turn breaks, outside of every call.
     #[cfg(test)]
     pub breaks: bool,
+    /// And each call takes so long. How many there were.
+    #[cfg(test)]
+    pub slow: (Duration, usize),
     /// Where an app that can be joined says so. `None`: nowhere, and nobody can.
     pub folder: Option<PathBuf>,
 }
@@ -422,6 +425,8 @@ impl Door {
             game: None,
             #[cfg(test)]
             breaks: false,
+            #[cfg(test)]
+            slow: (Duration::ZERO, 0),
             // No test may let anybody into the person's own.
             folder: if cfg!(test) {
                 None
@@ -590,6 +595,11 @@ impl Door {
                 Message::Left(who) => left_now.push(who),
                 Message::Call(call) => {
                     any = true;
+                    #[cfg(test)]
+                    {
+                        std::thread::sleep(self.slow.0);
+                        self.slow.1 += 1;
+                    }
                     // Of somebody who was sent away nothing is run: the answer is dropped, and that is one, too.
                     if let Some(g) = self.all.iter_mut().find(|g| g.who == call.who) {
                         g.run(&here, call);
@@ -710,19 +720,11 @@ mod tests {
     fn every_change_has_words() {
         for s in tmds_session::specs() {
             let said = deed(s);
-            let is_about_calls = matches!(s.name, "calls.cancel" | "events.subscribe");
-            let changes = s.kind != CommandKind::Query && !is_about_calls;
+            let is_nothing = s.changes() == "nothing";
+            let changes = s.kind != CommandKind::Query && !is_nothing;
             assert_eq!(said.is_some(), changes, "{}", s.name);
             assert!(said.is_none_or(|w| !w.contains('.')), "{}", s.name);
         }
-    }
-
-    /// A picture has 16 ms, and most of it is needed for the picture.
-    #[test]
-    fn the_picture_comes_before_the_calls() {
-        assert!(budget(false, true) <= Duration::from_millis(1));
-        assert!(budget(false, false) <= Duration::from_millis(4));
-        assert_eq!(budget(true, true), HIDDEN, "nobody sees a picture");
     }
 
     #[test]

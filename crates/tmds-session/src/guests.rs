@@ -14,7 +14,7 @@ use crate::document::{Document, Part, Slot, StepId, Value};
 use crate::drive::Driving;
 use crate::error::{Error, Kind};
 use crate::ghost_looks::GhostLook;
-use crate::history::{Caller, Hands};
+use crate::history::Caller;
 use crate::kept::Stored;
 use crate::names::GhostKey;
 use crate::registry::{CommandKind, Spec};
@@ -40,6 +40,8 @@ pub(crate) struct Guests {
     pub runs: Vec<String>,
     /// Ghosts that are only here for as long as whoever has brought them.
     pub visiting: BTreeMap<u32, Caller>,
+    /// The same, where that one has gone and the ghost is still in somebody's hands.
+    pub leaving: BTreeSet<u32>,
     /// How many ghosts a program has changed, at which revision that was counted.
     edited: (u64, usize),
 }
@@ -53,6 +55,24 @@ pub struct Doings {
     pub taken: Vec<String>,
     /// How many of those that are there are not as the person had them.
     pub edited: usize,
+}
+
+/// What **Leave it so** cannot decide by itself. All by the names that the person knows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LeftToAsk {
+    /// Ghosts and runs that would be gone for good.
+    pub gone: Vec<String>,
+    /// Ghosts of the host's storage that would get another name there, or another look, tags or a lock.
+    pub renamed: Vec<String>,
+    pub look_otherwise: Vec<String>,
+    /// The numbers of those two.
+    pub stored: Vec<u32>,
+}
+
+impl LeftToAsk {
+    pub fn is_empty(&self) -> bool {
+        self.gone.is_empty() && self.stored.is_empty()
+    }
 }
 
 impl Doings {
@@ -172,9 +192,13 @@ impl Session {
     /// `busy`.
     pub fn may_take_long(&self, who: Caller, method: &str) -> Result<(), Error> {
         let is_persons = self.state().drive.who() == Some(Caller::Person);
-        // A run that gets other buttons is driven again at once.
-        let is_heavy =
-            || HEAVY.contains(&method) || method.starts_with("runs.") && method != "runs.get";
+        // A run that gets other buttons is driven again at once, by whatever way it gets them.
+        let is_heavy = || match method {
+            "edit.undo" => self.history().next_has_a_run(who, false),
+            "edit.redo" => self.history().next_has_a_run(who, true),
+            "runs.get" => false,
+            _ => HEAVY.contains(&method) || method.starts_with("runs."),
+        };
         if is_program(who) && is_persons && self.has_window() && is_heavy() {
             return Err(driving());
         }
@@ -253,7 +277,9 @@ impl Session {
         }
         let (held, s) = (&self.history().before, self.state());
         let gone = held.gone(&s.doc);
-        let is_safe = |n: u32| s.stored(n) == Some(Stored::Kept) || s.saved.contains(&n);
+        // In the recycle bin it is not lost either.
+        let is_stored = |n: u32| matches!(s.stored(n), Some(Stored::Kept | Stored::Binned));
+        let is_safe = |n: u32| is_stored(n) || s.saved.contains(&n);
         let runs = held.runs(&s.doc);
         // As without programs: a run that is still as what it was copied from can be made again.
         let is_lost = |n: u32, run: &Run| run.changed_from().is_some() && !s.is_run_saved(n, run);
@@ -269,11 +295,10 @@ impl Session {
         let there = runs
             .iter()
             .filter(|(n, run)| s.doc.has(*n) && is_lost(*n, run));
+        // As the person calls it, whatever a program calls it now.
         let name = |n: u32| {
-            s.doc
-                .name(GhostKey::Number(n))
-                .unwrap_or("A run")
-                .to_owned()
+            let name = self.persons_name_of(n);
+            name.unwrap_or_else(|| "A run".to_owned())
         };
         let runs = there.map(|(n, _)| name(*n)).collect();
         let guests = &mut self.state_mut().guests;
@@ -327,13 +352,12 @@ impl Session {
     }
 
     /// The person wants it back as it was before programs came: what they had chosen, their ghosts with all they had, and the buttons of their runs. No step of
-    /// anybody, and their own steps are in reach again. What programs have made stays.
+    /// anybody, and their own steps are in reach again. What programs have made stays. If there is no room for some of it, everything else is back, and those are named.
     pub fn put_back(&mut self) {
         // As undo does: what was kept there may go by it.
         let was = self.state().doc.clone();
-        if let Err(e) = self.take_programs_back() {
-            // Others have filled the project since. It is held on.
-            return self.trouble(e);
+        if self.take_programs_back(|_| true).is_err() {
+            self.put_back_what_can_be();
         }
         self.look_for_undone(&was);
         // What is no part of the project.
@@ -346,21 +370,95 @@ impl Session {
         self.look_at_guests();
     }
 
-    /// The person is content with how it is now: that is their choice from here on. The settings at once; ghosts only if nothing would be gone for good by that.
-    /// Else nothing of them is decided, and these are the names of what would ([`Session::leave_all_of_it_so`]).
-    pub fn leave_it_so(&mut self) -> Vec<String> {
-        self.state_mut().guests.before.clear();
-        self.adopt(|p| p.thing().is_none());
-        let only_here: Vec<String> = self.state().only_here_by_programs().collect();
-        if only_here.is_empty() {
-            self.leave_all_of_it_so();
+    /// One after the other, since not all of it fits. The rest is held on.
+    fn put_back_what_can_be(&mut self) {
+        let mut left = Vec::new();
+        let mut why = self.take_programs_back(|p| p.thing().is_none()).err();
+        let held = self.history().before.now(&self.state().doc);
+        let things: BTreeSet<u32> = held.filter_map(|(p, _)| p.thing()).collect();
+        for n in things {
+            let name = self.persons_name_of(n);
+            if let Err(e) = self.take_programs_back(|p| p.thing() == Some(n)) {
+                left.push(name.unwrap_or_else(|| GhostKey::Number(n).to_string()));
+                why = Some(e);
+            }
         }
-        only_here
+        if let Some(e) = why {
+            let text = match &left[..] {
+                [] => format!("Not everything could be put back: {}.", e.message),
+                all => format!(
+                    "{} could not be put back: {}. Remove some ghosts, and try again.",
+                    all.join(", "),
+                    e.message
+                ),
+            };
+            self.trouble(Error { message: text, ..e });
+        }
     }
 
-    /// What would be gone for good if the person left all of it so, by name.
-    pub fn would_be_gone(&self) -> Vec<String> {
-        self.state().only_here_by_programs().collect()
+    /// The person has brought this one back in another way, such as out of the host's library: it is the same ghost, as they had it. Whether there was one.
+    pub fn put_this_back(&mut self, number: u32) -> bool {
+        if !self.state().is_taken(number) {
+            return false;
+        }
+        let done = self.take_programs_back(|p| p.thing() == Some(number));
+        self.look_at_guests();
+        done.is_ok() && self.state().doc.has(number)
+    }
+
+    /// Whether **Put back** has brought this one onto its track, or its recording, and nobody has moved it since. Only that was asked for: a host stores nothing by
+    /// it, and takes nothing out of its recycle bin.
+    pub fn is_only_put_back(&self, number: u32) -> bool {
+        !IN_A_BROWSER && self.history().has_returned(number)
+    }
+
+    /// The person is content with how it is now: that is their choice from here on. The settings at once; ghosts and runs only if there is nothing to ask about them
+    /// ([`Session::left_to_ask`]). Else nothing of them is decided. Whether that is all.
+    pub fn leave_it_so(&mut self) -> bool {
+        self.state_mut().guests.before.clear();
+        self.adopt(|p| p.thing().is_none());
+        let is_all = self.left_to_ask().is_empty();
+        if is_all {
+            self.leave_all_of_it_so();
+        }
+        is_all
+    }
+
+    /// What the person has to say something about before it can stay as programs have made it.
+    pub fn left_to_ask(&self) -> LeftToAsk {
+        let mut out = LeftToAsk::default();
+        if IN_A_BROWSER {
+            return out;
+        }
+        out.gone = self.state().only_here_by_programs().collect();
+        let s = self.state();
+        let held = self.history().before.now(&s.doc);
+        let things: BTreeSet<u32> = held.filter_map(|(p, _)| p.thing()).collect();
+        let is_stored = |n: &u32| matches!(s.stored(*n), Some(Stored::Kept | Stored::Waits));
+        for n in things
+            .into_iter()
+            .filter(|n| s.doc.has(*n))
+            .filter(is_stored)
+        {
+            let name = self.persons_name_of(n).unwrap_or_default();
+            let is_renamed = s.doc.name(GhostKey::Number(n)) != Some(&name);
+            let looks_otherwise = self.persons_look_of(n) != s.look_of(n);
+            if is_renamed || looks_otherwise {
+                out.stored.push(n);
+            }
+            if is_renamed {
+                out.renamed.push(name.clone());
+            }
+            if looks_otherwise {
+                out.look_otherwise.push(name);
+            }
+        }
+        out
+    }
+
+    /// The person wants these ghosts as they are now.
+    pub fn leave_ghosts_so(&mut self, numbers: &[u32]) {
+        self.adopt(|p| p.thing().is_some_and(|n| numbers.contains(&n)));
     }
 
     /// All of it stays as it is, and what was before is gone.
@@ -387,35 +485,59 @@ impl Session {
         if IN_A_BROWSER {
             return;
         }
-        self.adopt(|p| p.thing() == Some(number));
+        // First whose it is: what is a program's own keeps that one's steps, and it could take away again what the person has just kept.
         self.is_kept(number);
+        self.adopt(|p| p.thing() == Some(number));
     }
 
     /// Somebody has gone and never comes back. What they have brought only for their visit goes with them, unless the person has done anything with it, or a run
     /// was made of it; and what they have begun and not waited for is called off.
     pub(crate) fn guest_left(&mut self, who: Caller) {
         self.call_off_imports(who);
-        let visiting = &mut self.state_mut().guests.visiting;
-        let theirs: Vec<u32> = {
-            let all = visiting.iter().filter(|(_, w)| **w == who);
-            all.map(|(n, _)| *n).collect()
-        };
-        visiting.retain(|_, w| *w != who);
-        for n in theirs {
-            let s = self.state();
-            let is_kept = matches!(s.stored(n), Some(Stored::Kept | Stored::Waits));
-            let is_used = s.doc.runs().any(|(_, r)| r.of == n);
-            if self.history().before.is_nobodys_now(n) && !is_kept && !is_used && s.doc.has(n) {
-                self.take_away_for_good(n);
-            }
-        }
+        let guests = &mut self.state_mut().guests;
+        let theirs = guests.visiting.iter().filter(|(_, w)| **w == who);
+        let theirs: Vec<u32> = theirs.map(|(n, _)| *n).collect();
+        guests.visiting.retain(|_, w| *w != who);
+        guests.leaving.extend(theirs);
+        self.see_visits_out();
         self.forget_caller(who);
         self.look_at_guests();
     }
 
-    /// Who has made this ghost of the project come or go last, and who has named it.
-    pub fn hands(&self, number: u32) -> Hands {
-        self.history().hands(number)
+    /// Takes away the ghosts that were only here with somebody who has gone, but not out of anybody's hands: one that is raced, followed or selected goes when it is not
+    /// any more. By their numbers, and not by their files: the same recording can be in the host's storage, and that is another ghost.
+    pub(crate) fn see_visits_out(&mut self) {
+        if IN_A_BROWSER || self.state().guests.leaving.is_empty() {
+            return;
+        }
+        for n in std::mem::take(&mut self.state_mut().guests.leaving) {
+            let s = self.state();
+            let is_used = s.doc.runs().any(|(_, r)| r.of == n);
+            if !self.history().before.is_nobodys_now(n) || is_used || !s.doc.has(n) {
+                // The person has done something with it, or a run is about it.
+                continue;
+            }
+            if self.is_in_use(n) {
+                self.state_mut().guests.leaving.insert(n);
+            } else {
+                self.take_away_for_good(n);
+            }
+        }
+    }
+
+    fn is_in_use(&self, number: u32) -> bool {
+        let key = GhostKey::Number(number);
+        let s = self.state();
+        let raced = match &s.drive {
+            Driving::At(w) => [w.against, w.run.map(GhostKey::Number)],
+            Driving::Preparing(p) => [p.against, p.over.map(|o| GhostKey::Number(o.0))],
+            _ => [None, None],
+        };
+        let stage = &s.stage;
+        raced.contains(&Some(key))
+            || stage.followed == key
+            || stage.timeline == Some(key)
+            || stage.selected.contains(&key)
     }
 
     /// Whether a program has made this ghost come or go last: then nobody's storage follows that by itself.

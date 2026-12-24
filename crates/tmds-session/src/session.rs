@@ -1,6 +1,7 @@
 //! The state, and the one place where it changes.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::Value as Json;
@@ -15,7 +16,7 @@ use crate::commands::{
 use crate::document::{Document, EditCx, Part, Value, Whose};
 use crate::drive::{Check, Driving, Ended, Preparing, UpTo, Wheel};
 use crate::error::{Error, Kind};
-use crate::history::{By, Caller, History};
+use crate::history::{By, Caller, Hands, History};
 use crate::jobs::{Ask, Import, JobId, JobState, Jobs, Outcome, Over, Slice, Target, What, gone};
 use crate::kept::{Drives, LastDrive, Stored};
 use crate::keys::Keys;
@@ -144,6 +145,10 @@ pub struct State {
     pub(crate) saved: BTreeSet<u32>,
     /// See [`State::stored`].
     pub(crate) stored: BTreeMap<u32, Stored>,
+    /// See [`State::is_binned`].
+    pub(crate) binned: BTreeSet<u32>,
+    /// See [`State::is_still_kept`].
+    pub(crate) still_kept: BTreeSet<u32>,
     /// The numbers of ghosts that the host has brought out of its storage ([`Session::bring_ghost`]).
     pub(crate) brought: BTreeSet<u32>,
     /// The numbers of copies of ghosts, and whether anybody outside this session has the file ([`Session::set_copy_known`]).
@@ -505,11 +510,20 @@ impl Session {
         self.jobs.drive()
     }
 
+    pub(crate) fn film_job(&mut self) -> JobId {
+        self.jobs.film()
+    }
+
     pub fn end_job(&mut self, job: JobId, result: Result<(), Error>) {
         self.jobs.end(
             job,
             result.map_or_else(JobState::Failed, |()| JobState::Done),
         );
+    }
+
+    /// The film of this job is there. `file`: where it really is, which can be another name than the one that was asked for.
+    pub fn end_film(&mut self, job: JobId, file: PathBuf) {
+        self.jobs.film_is_in(job, file);
     }
 
     /// Something has changed: the list of ghosts follows the document, and the clock stays within what is left of the race.
@@ -664,25 +678,18 @@ impl Session {
     }
 
     /// See [`Session::put_back`].
-    pub(crate) fn take_programs_back(&mut self) -> Result<(), Error> {
-        let doc = &self.state.doc;
-        // Runs that a program has kept again: they are the recording that they were, and the host has to know which.
-        let others = self.history.before.now(doc).filter_map(|(p, had)| {
-            let Part::File(n) = p else { return None };
-            let is_there = had.as_ref().is_some_and(|s| s.value.is_some());
-            (is_there && doc.file(n).is_some()).then_some(n)
-        });
-        let others: Vec<u32> = others.collect();
-        if self.history.put_back(&mut self.state.doc)? {
-            self.fresh.extend(others);
+    pub(crate) fn take_programs_back(&mut self, which: impl Fn(Part) -> bool) -> Result<(), Error> {
+        if self.history.put_back(&mut self.state.doc, which)? {
             self.are_back();
             self.settle();
         }
+        self.tell_history();
         Ok(())
     }
 
     pub(crate) fn adopt_parts(&mut self, which: impl Fn(Part) -> bool) {
         self.history.adopt(&self.state.doc, which);
+        self.tell_history();
     }
 
     pub(crate) fn is_kept(&mut self, number: u32) {
@@ -714,7 +721,7 @@ impl Session {
             .past_locks(|s| s.edit_at_start("A visit is over", away))
             .is_ok()
         {
-            self.history.forget_thing(&self.state.doc, number);
+            self.forget_steps_of(number);
             self.is_kept(number);
         }
     }
@@ -858,6 +865,7 @@ impl Session {
     /// Lets real time go by. Whether the picture has changed.
     pub fn advance(&mut self, seconds: f64, seen: Report) -> bool {
         self.state.seen = seen;
+        self.see_visits_out();
         if let Driving::Preparing(p) = &mut self.state.drive {
             // One pass has shown that something is being prepared: the work can begin.
             p.turns = p.turns.saturating_add(1);
@@ -1279,6 +1287,16 @@ impl Session {
         is_back
     }
 
+    /// Who has done something with a ghost of the project last. A host follows the person in its storage, and nobody else.
+    pub fn hands(&self, number: u32) -> Hands {
+        self.history.hands(number)
+    }
+
+    pub(crate) fn forget_steps_of(&mut self, number: u32) {
+        self.history.forget_thing(number);
+        self.tell_history();
+    }
+
     /// Undone drives that are there again need not be brought back.
     fn are_back(&mut self) {
         let doc = &self.state.doc;
@@ -1312,6 +1330,12 @@ impl Session {
     /// The ghost a finished job has made.
     pub fn made(&self, id: JobId) -> Option<GhostKey> {
         self.jobs.made(id)
+    }
+
+    /// The file or folder that a job has made, for the host. The folders in it can have the person's name: other programs are told only the last part, as they know the
+    /// folder themselves.
+    pub fn made_file(&self, id: JobId) -> Option<&Path> {
+        self.jobs.file(id)
     }
 
     /// Whether anything is still being worked on, or waits for that.

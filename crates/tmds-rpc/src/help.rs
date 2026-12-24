@@ -12,6 +12,8 @@ pub enum Place {
     Window,
     /// About what the person at the app has done, or only for them.
     Person,
+    /// Only in the app: it needs whatever draws the picture.
+    App,
 }
 
 impl Place {
@@ -21,6 +23,7 @@ impl Place {
             Self::Anywhere => None,
             Self::Window => Some("a window: without one use playback.advance"),
             Self::Person => Some("the person at the app"),
+            Self::App => Some("the person at the app, for now: Save as video is theirs"),
         }
     }
 }
@@ -117,12 +120,12 @@ pub const HELP: &[Help] = &[
     row(
         "jobs.get",
         r#"{ "job": "j1" }"#,
-        "`job`, `state` (`running`, `done`, `failed`), `ghost` that it has made, `error`.",
+        "`job`, `state` (`running`, `done`, `failed`), `ghost` that it has made, `file`: the name of the video or of the folder with its pictures, `error`.",
     ),
     row(
         "jobs.wait",
         "{}",
-        "`state`: `done`, when nothing of yours is being worked on. With a `job` also that, and the `ghost` that it has made. If the job has failed, its error.",
+        "`state`: `done`, when nothing of yours is being worked on. With a `job` also that, and the `ghost` or the `file` that it has made. If the job has failed, its error.",
     ),
     row(
         "calls.cancel",
@@ -405,6 +408,22 @@ pub const HELP: &[Help] = &[
         "drive.take_over",
         r#"{ "ghost": "g3", "at": { "of": { "ghost": "g3", "step": 60 } } }"#,
         "`job`, `state`. The car is there then, and waits.",
+    ),
+    only(
+        Place::App,
+        row(
+            "video.get_plan",
+            r#"{ "from_step": 0, "to_step": 600, "size_px": [1280, 720] }"#,
+            "`from_step`, `to_step`, `length_s`, `pictures`, `size_px`, `about_bytes` (that many or fewer; `null` for numbered pictures), whether it is `possible` here and has `sound`, and `why` if something is missing.",
+        ),
+    ),
+    only(
+        Place::App,
+        row(
+            "video.export",
+            r#"{ "to": { "path": "ghosts/race.mp4" }, "without": ["names"] }"#,
+            "All of `video.get_plan`, and `job`, `state`.",
+        ),
     ),
     row("ghosts.remove", r#"{ "ghosts": "g1" }"#, COUNT),
     // `g5` is another run.

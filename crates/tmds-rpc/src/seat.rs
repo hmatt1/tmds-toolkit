@@ -175,6 +175,7 @@ impl Seat {
         if params.is_null() {
             params = json!({});
         }
+        no_videos(spec.name, host.session().has_window())?;
         Rights::default().check(&spec.needs(&mut params))?;
         if spec.of_the_host {
             return self.of_the_host(host, spec, params, options);
@@ -227,7 +228,8 @@ impl Seat {
                     On::Track(_, track) => opened(&session, *id, *track),
                     _ => {
                         let made = session.made(*id).map(|g| g.to_string());
-                        json!({ "job": id.to_string(), "state": "done", "ghost": made })
+                        let file = session.made_file(*id).and_then(tmds_session::last_part);
+                        json!({ "job": id.to_string(), "state": "done", "ghost": made, "file": file })
                     }
                 }),
             },
@@ -441,6 +443,25 @@ pub(crate) fn which_is_older(api: &str, version: &str) -> String {
             format!("they were built differently ({both}). Take both from the same release")
         }
     }
+}
+
+/// Videos are not for programs yet, wherever they are (`docs/studio/scripting.md` 8.7): the app would write a large file for them, and nobody can say there where it may.
+///
+/// # Errors
+/// `unavailable`, for these commands.
+pub(crate) fn no_videos(method: &str, joined: bool) -> Result<(), Error> {
+    if !matches!(method, "video.get_plan" | "video.export") {
+        return Ok(());
+    }
+    let (why, text) = if joined {
+        let text = "programs cannot save videos yet: ask the person to press Save as video in the app, which saves what is on the screen";
+        ("the_persons", text)
+    } else {
+        let text =
+            "a video is drawn by the app, and this studio has no window: use Save as video there";
+        ("needs_app", text)
+    };
+    Err(Error::unavailable(why, text))
 }
 
 /// The command, or that there is none.

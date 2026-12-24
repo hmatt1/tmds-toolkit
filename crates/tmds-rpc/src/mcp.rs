@@ -16,7 +16,7 @@ use crate::folders::random;
 use crate::headless::{Headless, Tracks};
 use crate::join::Joined;
 use crate::protocol::{as_json, guarded};
-use crate::seat::MAX_CALLER;
+use crate::seat::{MAX_CALLER, no_videos};
 
 const MODERN: &str = "2026-07-28";
 /// Those that begin with a handshake, the newest first.
@@ -203,6 +203,9 @@ fn is_not_for_tools(method: &str) -> bool {
             | "commands.get"
             // That is the tool look.
             | "tracks.look"
+            // Not for programs yet.
+            | "video.get_plan"
+            | "video.export"
     )
 }
 
@@ -802,6 +805,7 @@ fn may(desk: &mut Desk, c: &mut One, only_reads: bool) -> Result<(), Error> {
             "there is no such command: find_commands has them",
         )
     };
+    no_videos(&c.method, desk.is_joined())?;
     if is_not_for_tools(&c.method) {
         return Err(none());
     }

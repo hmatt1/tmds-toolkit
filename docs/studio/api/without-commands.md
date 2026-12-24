@@ -118,6 +118,10 @@ Only the person, for now: a program can look at the stored ghosts (`library.list
 `library.list`, and everything that names a file or a stored ghost, is done by the program `tmds` with the rights that it was started with, also when it has joined the app ([scripting.md](../scripting.md) 8.2). `playback.advance` and `drive.step` work in
 both; without a window they are the only way in which time goes by.
 
+## Only in the app
+
+`video.get_plan` and `video.export` need whatever draws the picture. `tmds` says `unavailable` (`needs_app`), and a program that has joined the app hears that they are the person's for now ([scripting.md](../scripting.md) 8.6); `tmds-app --film` does it from the command line ([app.md](../../app.md)).
+
 ## Never commands
 
 **Window layout** (R6.2): **List** and **Details**, the width of panels, scrolling, opening *More options*, *Technical details* and other headers, menus, focus, tooltips, and typing before Enter. The same for *Find and sort* and *More* in the list of

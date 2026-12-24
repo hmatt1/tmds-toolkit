@@ -76,8 +76,8 @@ struct App {
 
 impl App {
     /// Removes a save from the library and the window, as its button does.
-    fn forget_save(&mut self, id: u32) {
-        self.app.forget(&pages::Thing::Save(id));
+    fn bin_save(&mut self, id: u32) {
+        self.app.remove(&pages::Thing::Save(id));
         self.load();
     }
 
@@ -125,7 +125,20 @@ impl App {
         }
     }
 
+    /// Nobody can say yes to a question about what is deleted for good before half a second has gone by.
+    fn until_it_can_be(&mut self, clicked: &str) {
+        let yes = [
+            "Delete it for good",
+            "Delete them for good",
+            "Yes, forget everything",
+        ];
+        if yes.contains(&clicked) {
+            self.frames(35);
+        }
+    }
+
     fn click(&mut self, text: &str) {
+        self.until_it_can_be(text);
         let app = &mut self.app;
         self.w.click(text, |ui| {
             eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
@@ -299,11 +312,17 @@ fn a_save_without_a_rom_asks_for_the_rom() {
         // Both are in the library. The save is kept, the file is only open.
         a.app.desk.notices.clear();
         a.click("Library");
-        for button in ["Close", "Forget"] {
+        for button in ["Close", "Move to the bin"] {
             a.click(button);
             a.load();
         }
         assert!(a.save().is_none() && a.app.desk.single.is_none());
+        // What is in the bin is still there to be put back, or deleted.
+        assert!(a.w.find("Open the bin").is_some());
+        a.click("Delete for good…");
+        a.frames(2);
+        a.click("Delete it for good");
+        a.load();
         a.says("TrackMania DS toolkit");
         assert!(a.w.find("Library").is_none(), "as for a new visitor");
     }
@@ -389,11 +408,11 @@ fn outdated_saves_are_left_out() {
     for s in &saves {
         a.app.loader.load_path(&a.w.ctx, s.clone());
     }
-    a.forget_save(1);
+    a.bin_save(1);
     assert_eq!(open(&a), ["b 2"]);
-    // Asked for after that, it opens.
+    // Asked for after that, it opens; and as it comes out of the recycle bin, it is where it was.
     a.open(&saves[0]);
-    assert_eq!(open(&a), ["b 2", "a 1"]);
+    assert_eq!(open(&a), ["a 1", "b 2"]);
     // Everything is forgotten while they are on their way once more.
     a.app.desk.library.clear();
     for s in &saves {
@@ -450,7 +469,7 @@ fn a_read_that_never_ends_can_be_cancelled() {
             a.app.desk.single.is_none(),
             "{width}: the one given up opens"
         );
-        a.forget_save(1);
+        a.bin_save(1);
         a.pick(&save);
         assert!(a.save().is_some(), "{width}: opened again");
     }
@@ -1009,7 +1028,7 @@ fn nothing_personal_is_shown_or_logged_with_the_rom() {
     for (n, (file, bytes)) in conditions(&base).into_iter().enumerate() {
         let path = dir.file(&format!("{FILE} {file}"), &bytes);
         for id in 1..=a.app.desk.saves.last().map_or(0, |s| s.id) {
-            a.forget_save(id);
+            a.bin_save(id);
         }
         a.app.desk.notices.clear();
         a.open_somehow(n, &path);
@@ -1157,7 +1176,7 @@ fn a_rom_and_a_save_open_together_in_any_order() {
         a.says("You already have this file.");
         a.says("SECOND");
         // The one from the command line is not kept, the other one is.
-        for (name, button) in [("SECOND", "Forget"), ("FIRST", "Close")] {
+        for (name, button) in [("SECOND", "Move to the bin"), ("FIRST", "Close")] {
             a.says(name);
             a.app.desk.notices.clear();
             a.click("Library");

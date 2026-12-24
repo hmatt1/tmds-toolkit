@@ -230,7 +230,7 @@ fn is_in_the_cloud(_: &fs::Metadata) -> bool {
 }
 
 /// The place that a call means, in one of these folders. The last part may not be there yet. `ending`: what files of this sort end in. So no program, script
-/// or setting can be made, and no other file of the person can be read out.
+/// or setting can be made, and no other file of the person can be read out. Without one it is a folder.
 fn find(folders: &[Folder], path: &str, ending: &str) -> Result<PathBuf, Error> {
     let wrong =
         |text: &str| Error::invalid(format!("this path does not work: {text}")).with("why", "path");
@@ -245,7 +245,11 @@ fn find(folders: &[Folder], path: &str, ending: &str) -> Result<PathBuf, Error> 
         return Err(wrong("it is a folder's name, a / and the file's name"));
     };
     let own = file.rsplit_once('.').map(|(_, e)| e);
-    if !own.is_some_and(|e| e.eq_ignore_ascii_case(ending)) {
+    if ending.is_empty() {
+        if own.is_some() {
+            return Err(wrong("this makes a folder: its name has no dot in it"));
+        }
+    } else if !own.is_some_and(|e| e.eq_ignore_ascii_case(ending)) {
         return Err(wrong(&format!("this file has to end in .{ending}")));
     }
     let folder = folders.iter().find(|f| f.name == *name);
@@ -325,7 +329,8 @@ pub struct Place {
     pub replaces: bool,
 }
 
-/// Looks whether a file can be written in one of these folders. `overwrite`: it may replace one that is there.
+/// Looks whether a file can be written in one of these folders, or a new folder be made if there is no `ending`. `overwrite`: it may replace a file that is there.
+/// A folder is never replaced.
 ///
 /// # Errors
 /// `not_allowed`, `not_found` for a folder that is not there, `exists`.
@@ -336,6 +341,19 @@ pub fn place(
     never: Option<&Path>,
 ) -> Result<Place, Error> {
     let at = find(folders, path, ending)?;
+    if ending.is_empty() {
+        return match fs::symlink_metadata(&at) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(Place {
+                at,
+                replaces: false,
+            }),
+            Err(e) => Err(failed(&e, true)),
+            Ok(_) => Err(Error::new(
+                Kind::Exists,
+                "a folder or file of this name is there already: choose another name",
+            )),
+        };
+    }
     let replaces = look(&at, true)?.is_some();
     // The game is what everything else comes from. Its ending is another one, but whoever has renamed it has the same file.
     if replaces && never.is_some_and(|n| fs::canonicalize(&at).is_ok_and(|real| real == n)) {
@@ -454,6 +472,29 @@ pub mod tests {
 
     fn why(e: &Error) -> (Kind, &str) {
         (e.kind, e.why().unwrap_or_default())
+    }
+
+    /// Numbered pictures go into a folder that is made for them. It never takes the place of anything.
+    #[test]
+    fn a_new_folder_has_no_ending() {
+        let room = Room::new();
+        let all = [room.folder("out")];
+        let place = |path: &str, overwrite| super::place(&all, (path, ""), overwrite, None);
+        let new = place("out/race", false).expect("a place");
+        assert!(!new.replaces && new.at.ends_with("race"));
+        for bad in ["out/race.mp4", "out/run.bat", "out/.x", "out/..", "race"] {
+            assert_eq!(
+                place(bad, true).expect_err(bad).kind,
+                Kind::Invalid,
+                "{bad}"
+            );
+        }
+        fs::create_dir(room.0.join("out/race")).expect("a folder");
+        fs::write(room.0.join("out/file"), b"mine").expect("a file");
+        for there in ["out/race", "out/file"] {
+            let e = place(there, true).expect_err(there);
+            assert_eq!(e.kind, Kind::Exists, "{there}: {e}");
+        }
     }
 
     #[test]

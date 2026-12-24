@@ -7,7 +7,7 @@ use eframe::egui;
 
 use super::TmdsApp;
 use crate::host::door::{Around, Shown};
-use tmds_session::Doings;
+use tmds_session::{Doings, LeftToAsk};
 
 /// The card with the switch, and what it says.
 #[derive(Default)]
@@ -56,6 +56,30 @@ fn list(all: &[String]) -> String {
 /// The last things of what was done: a line has no room for more, and beside it stands what concerns the person. The card has them all.
 fn lately(did: &[String]) -> String {
     list(&did[did.len().saturating_sub(2)..])
+}
+
+/// "Rename 5 ghosts in your library as well?" `None`: nothing would change there.
+fn in_the_library(left: &LeftToAsk) -> Option<String> {
+    let of = |all: &[String]| match all {
+        [one] => one.clone(),
+        all => format!("{} ghosts", all.len()),
+    };
+    let what = match (&left.renamed[..], &left.look_otherwise[..]) {
+        ([], []) => return None,
+        (names, []) => format!("Rename {}", of(names)),
+        ([], looks) => format!(
+            "Change how {} {}",
+            of(looks),
+            if looks.len() == 1 { "looks" } else { "look" }
+        ),
+        (names, looks) => format!(
+            "Rename {}, and change how {} {},",
+            of(names),
+            of(looks),
+            if looks.len() == 1 { "looks" } else { "look" }
+        ),
+    };
+    Some(format!("{what} in your library as well?"))
 }
 
 /// Who has joined, on one line. `last`: who was here before, if nobody is.
@@ -171,10 +195,9 @@ impl TmdsApp {
                 if press(!doings.is_empty(), "Put back", hover) {
                     self.host.shell().session().put_back();
                 }
-                let hover = "What programs have changed is as you want it. If anything would be gone for good by that, you are asked first.";
+                let hover = "What programs have changed is as you want it. You are asked first if that changes your library, or if anything would be gone for good.";
                 if press(!doings.is_empty(), "Leave it so", hover) {
-                    let gone = self.host.shell().session().leave_it_so();
-                    self.programs.asks = !gone.is_empty();
+                    self.programs.asks = !self.host.shell().session().leave_it_so();
                 }
                 if press(is_unseen, "Show", "Goes to the track") {
                     self.show_the_race();
@@ -200,34 +223,63 @@ impl TmdsApp {
         self.desk.page = super::Page::Views;
     }
 
-    /// Asks before something is gone that is nowhere else. In the middle of the window, away from the button that has asked for it.
-    fn asks_about_gone(&mut self, ctx: &egui::Context) {
+    /// Asks what **Leave it so** cannot decide: whether stored ghosts change as well, and whether something may go that is nowhere else. In the middle of the window, away
+    /// from the button that has asked for it.
+    fn asks_what_is_left(&mut self, ctx: &egui::Context) {
         if !self.programs.asks {
             return;
         }
-        let gone = self.host.shell().session().would_be_gone();
-        let modal = egui::Modal::new(egui::Id::unique("programs_gone"));
+        let left = self.host.shell().session().left_to_ask();
+        if left.is_empty() {
+            // All is answered.
+            self.programs.asks = false;
+            return self.host.shell().session().leave_all_of_it_so();
+        }
+        let (question, why, buttons) = match in_the_library(&left) {
+            Some(question) => {
+                let why = "Programs have changed that on the track. Your library is as it was.";
+                (
+                    question,
+                    why,
+                    ["Not now", "Only on the track", "In my library too"],
+                )
+            }
+            None => {
+                let question = format!("Let {} go for good?", list(&left.gone));
+                let why = "A program has taken it away or changed it, and it is kept nowhere else.";
+                (question, why, ["Not now", "Put back", "Let it go for good"])
+            }
+        };
+        let modal = egui::Modal::new(egui::Id::unique("programs_asks"));
         let shown = modal.show(ctx, |ui| {
-            ui.set_max_width(380.0);
-            ui.strong(format!("Let {} go for good?", list(&gone)));
-            ui.label("A program has taken it away or changed it, and it is kept nowhere else.");
+            ui.set_max_width(400.0);
+            ui.strong(question);
+            ui.label(why);
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let keep = ui.button("Not now").clicked();
-                let back = ui.button("Put back").clicked();
-                let go = ui.button("Let it go for good").clicked();
-                (keep, back, go)
-            })
-            .inner
+            let one = |ui: &mut egui::Ui| buttons.map(|b| ui.button(b).clicked());
+            ui.horizontal(one).inner
         });
-        let (keep, back, go) = shown.inner;
-        if back {
-            self.host.shell().session().put_back();
+        let is_about_library = !left.stored.is_empty();
+        match shown.inner {
+            [_, true, _] if is_about_library => self.leave_them_on_the_track(&left.stored),
+            [_, _, true] if is_about_library => {
+                self.host.shell().session().leave_ghosts_so(&left.stored);
+            }
+            [_, true, _] => {
+                self.programs.asks = false;
+                self.host.shell().session().put_back();
+            }
+            [_, _, true] => {
+                self.programs.asks = false;
+                self.host.shell().session().leave_all_of_it_so();
+            }
+            [not_now, ..] => self.programs.asks = !(not_now || shown.should_close()),
         }
-        if go {
-            self.host.shell().session().leave_all_of_it_so();
-        }
-        self.programs.asks = !(keep || back || go || gone.is_empty() || shown.should_close());
+    }
+
+    /// The window is to be closed, or everything forgotten: that question comes first, and names what this one is about as well.
+    pub(super) fn programs_ask_later(&mut self) {
+        self.programs.asks = false;
     }
 
     fn guests(&self) -> Vec<Shown> {
@@ -241,7 +293,7 @@ impl TmdsApp {
 
     /// The card.
     pub(super) fn programs_card(&mut self, ctx: &egui::Context) {
-        self.asks_about_gone(ctx);
+        self.asks_what_is_left(ctx);
         if !self.programs.is_open {
             return;
         }

@@ -101,6 +101,15 @@ impl Studio {
         Ref::map(self.0.session.borrow(), Session::state)
     }
 
+    /// The race as it is now, for a film ([`Session::for_film`]).
+    ///
+    /// # Errors
+    /// There is nothing to film.
+    pub fn for_film(&self, countdown: bool) -> Result<Shell, Error> {
+        let film = self.0.session.borrow().for_film(countdown)?;
+        Ok(Shell::around(film))
+    }
+
     /// Runs a command for the person at the app, before the picture is drawn or at the end of this pass of the UI.
     pub fn send(&self, command: impl Into<Command>) {
         self.0.send(Caller::Person, command.into());
@@ -235,6 +244,14 @@ impl Default for Shell {
 }
 
 impl Shell {
+    /// Around a session that is there already, such as a film's ([`Session::for_film`]).
+    pub fn around(session: Session) -> Self {
+        Self(Rc::new(Inner {
+            session: RefCell::new(session),
+            ..Inner::default()
+        }))
+    }
+
     /// The end for the views.
     pub fn studio(&self) -> Studio {
         Studio(Rc::clone(&self.0))

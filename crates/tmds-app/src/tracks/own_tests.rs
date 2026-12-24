@@ -412,7 +412,7 @@ fn a_save_says_whether_it_is_kept() {
         frames(&mut w, &mut v, 4);
         w.click("About this save", |ui| v.ui(ui));
         frames(&mut w, &mut v, 40);
-        let stays = "A copy is kept on this device until you forget it.";
+        let stays = "A copy is kept on this device until you delete it.";
         let goes = "It is not kept: it is gone from here when you close it or leave.";
         let said = [stays, goes].map(|t| w.text.contains(t));
         assert_eq!(said, [kept, !kept], "{}", w.text);
@@ -476,6 +476,7 @@ fn rom_view(w: &Window) -> TracksView {
         source,
         render_state: w.render_state.clone(),
         studio: w.host.studio(),
+        films: Default::default(),
     });
     v.read_data();
     assert!(matches!(v.state, DataState::Ready(_)));

@@ -235,7 +235,7 @@ fn names_every_command(joined: bool) {
             both.contains(s.name) || both.contains(&format!(".{verb}")) || s.name == "tracks.look";
         assert!(
             is_there
-                || ["calls", "events", "app", "commands"]
+                || ["calls", "events", "app", "commands", "video"]
                     .iter()
                     .any(|g| s.name.starts_with(g)),
             "{}",

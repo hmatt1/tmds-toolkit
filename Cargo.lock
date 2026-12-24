@@ -3671,6 +3671,7 @@ dependencies = [
  "tmds-rpc",
  "tmds-session",
  "tmds-sim",
+ "tmds-video",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -3754,6 +3755,28 @@ name = "tmds-sim"
 version = "0.0.0"
 dependencies = [
  "tmds-core",
+]
+
+[[package]]
+name = "tmds-video"
+version = "0.0.0"
+dependencies = [
+ "crc32fast",
+ "js-sys",
+ "miniz_oxide 0.9.1",
+ "naga",
+ "pollster",
+ "thiserror 2.0.21",
+ "tmds-render",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
+ "wgpu",
+ "windows",
+ "windows-collections",
+ "windows-future",
+ "zip",
 ]
 
 [[package]]

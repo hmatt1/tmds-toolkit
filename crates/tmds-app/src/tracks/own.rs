@@ -684,7 +684,7 @@ fn about_save(ui: &mut egui::Ui, save: &SaveFile, is_kept: bool) {
         ui.label(format!("Note: {n}."));
     }
     ui.weak(if is_kept {
-        "Your file is only read. A copy is kept on this device until you forget it."
+        "Your file is only read. A copy is kept on this device until you delete it."
     } else {
         "Your file is only read. It is not kept: it is gone from here when you close it or leave."
     });
