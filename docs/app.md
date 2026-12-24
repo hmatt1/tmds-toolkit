@@ -180,6 +180,7 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `tracks/ghosts.rs` | What the view reads of the race in the session, and the ghosts' options that are still its own. |
 | `tracks/ghost_bar.rs` | The bar: play, the timeline, which ghosts. It only reads the session and sends commands.       |
 | `tracks/drive.rs` | Driving: the button, the bar, time and speed over the picture, the cards for keys and results, what can be done with a kept drive. |
+| `touch.rs`, `tracks/touch_tests.rs` | The fields for the thumbs: where they are, what the fingers on them hold, what they look like. A whole race driven with them. |
 | `tracks/drive_tests.rs` | Whole drives through the real UI with made-up clocks, keys and pads; with a ROM the emulator's six drives by commands, and one of them by keys. |
 | `tracks/garage.rs` | Car models and paints on the GPU, shared by all cars and bounded.                          |
 | `tracks/ghost_ui.rs` | Handing the race to the session, loading the ghosts' cars, their details, `--ghosts`.   |
@@ -375,7 +376,7 @@ With a ROM a visitor also goes the whole way (`walk.js`), with clicks and keys: 
 that file in a browser that has never seen it, where its buttons have to give exactly the same drive. In a third profile drives are undone several times, from another track, and moved to the recycle bin one after the other: each has to come back,
 and the page has to ask before it is left whenever one is nowhere else, also while a download has only begun. In a fifth one somebody switches the sound on, colours the lines by speed, drives, edits the drive with the mouse and keeps the edit: when the browser is started again, all of it is there,
 the sound too, and no audio device is opened before the first click. The script finds what to click on by its text: `browser_eyes.rs` tells it what is painted where, and is only in a build with the feature
-`browser-tests`, never in the published one. `films.py` beside it lets a visitor save a race as a video in Chrome and Edge, and compares each picture and the sound with the desktop's film. Firefox offers no graphics adapter without a window (on the computer this was tried on), so there only the
+`browser-tests`, never in the published one. `touch.py` beside it drives with two thumbs in Chrome and Edge as a phone, upright and on its side. `films.py` lets a visitor save a race as a video in Chrome and Edge, and compares each picture and the sound with the desktop's film. Firefox offers no graphics adapter without a window (on the computer this was tried on), so there only the
 store is tried.
 
 ## Viewers
@@ -624,7 +625,9 @@ trigger positions are in a collapsed **Technical details** section.
     for two or three pictures, which only this option evens out.
   - **Camera:** F, or Select on a pad, goes to the next one: near, on board, far; with **Physics** open only near and far. In a loop and after the finish that does nothing, as in the game. What the camera does by itself is on the card with the keys
     ([formats/cameras.md](formats/cameras.md)).
-  - **Differences from the game:** no music. On a phone it says that a keyboard or a gamepad is needed.
+  - **Differences from the game:** no music.
+  - **With the thumbs** ([studio/touch.md](studio/touch.md)): after a touch there are fields for steering, gas and brake beside or below the picture, and buttons for the rest. They have the window to themselves
+    while the race runs. A driving key or a pad takes them away again.
 - **Notes** say what is odd, worked out from the data rather than listed: the damaged recording, the 9 (that one
   included) whose clock runs ahead of the car by a sixth of a second or more at the last point they pass, the checkpoint whose time does not fit; and that the medals'
   recordings do not hold the buttons.

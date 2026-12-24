@@ -1,0 +1,304 @@
+"""A visitor drives a race with two thumbs, in real Chrome and Edge as a phone, upright and on its side (`docs/studio/touch.md`).
+
+    cd crates/tmds-app
+    trunk build --release --locked --features browser-tests --dist ../../target/browser-tests --public-url /store/
+    cd ../..
+    python crates/tmds-app/tests/browser/touch.py target/browser-tests --rom path/to/rom.nds
+
+The touches are the browser's own (`Input.dispatchTouchEvent` of its developer protocol), so they go the whole way that a finger's go, with everything a
+browser does with them besides. Without windows, muted, with throwaway profiles, from 127.0.0.1. `--keep` keeps pictures in a folder.
+Only Python's own library is needed. Nothing leaves this computer.
+"""
+
+import argparse
+import base64
+import json
+import os
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+sys.dont_write_bytecode = True
+import run as app  # noqa: E402
+
+# So that this can run beside the other tests.
+app.PORT = 8824
+DEBUG = 8825
+# Pixels in a point. Said to the browser itself: one that is only emulated does not reach the size of the canvas.
+SHARP = 2
+SIZES = {"upright": (390, 844), "lying": (844, 390)}
+
+ADD = """(async () => {
+  const game = await (await fetch('/rom')).blob();
+  const data = new DataTransfer();
+  data.items.add(new File([game], 'PERSONAL NAME.nds'));
+  for (const type of ['dragenter', 'dragover', 'drop'])
+    document.getElementById('tmds_canvas').dispatchEvent(new DragEvent(type, { dataTransfer: data, bubbles: true, cancelable: true }));
+})()"""
+
+
+class Page:
+    """A page, by the browser's developer protocol: a WebSocket with JSON in it."""
+
+    def __init__(self):
+        end = time.time() + 30
+        while True:
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{DEBUG}/json/list", timeout=2) as r:
+                    pages = [p for p in json.load(r) if p["type"] == "page"]
+                if pages:
+                    break
+            except OSError:
+                pass
+            if time.time() > end:
+                raise RuntimeError("the browser does not answer")
+            time.sleep(0.2)
+        path = pages[0]["webSocketDebuggerUrl"].split(str(DEBUG), 1)[1]
+        self.s = socket.create_connection(("127.0.0.1", DEBUG), timeout=60)
+        key = base64.b64encode(os.urandom(16)).decode()
+        self.s.sendall(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{DEBUG}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n".encode())
+        self.f = self.s.makefile("rb")
+        while self.f.readline().strip():
+            pass
+        self.n = 0
+        self.fingers = {}
+
+    def read(self):
+        whole = b""
+        while True:
+            a, b = self.f.read(2)
+            n = b & 127
+            if n > 125:
+                n = struct.unpack(">H" if n == 126 else ">Q", self.f.read(2 if n == 126 else 8))[0]
+            part = self.f.read(n)
+            if a & 15 < 3:
+                whole += part
+                if a & 128:
+                    return json.loads(whole)
+
+    def ask(self, method, **params):
+        self.n += 1
+        text = json.dumps({"id": self.n, "method": method, "params": params}).encode()
+        mask = os.urandom(4)
+        n = len(text)
+        head = bytes([129, 128 | n]) if n < 126 else bytes([129, 254]) + struct.pack(">H", n) if n < 65536 else bytes([129, 255]) + struct.pack(">Q", n)
+        self.s.sendall(head + mask + bytes(c ^ mask[i % 4] for i, c in enumerate(text)))
+        while True:
+            got = self.read()
+            if got.get("id") == self.n:
+                if "error" in got:
+                    raise RuntimeError(f"{method}: {got['error']}")
+                return got["result"]
+
+    def run(self, code):
+        got = self.ask("Runtime.evaluate", expression=code, awaitPromise=True, returnByValue=True)
+        if "exceptionDetails" in got:
+            raise RuntimeError(json.dumps(got["exceptionDetails"])[:600])
+        return got["result"].get("value")
+
+    def seen(self):
+        return json.loads(self.run("window.tmdsSeen ? window.tmdsSeen() : '[]'"))
+
+    def until(self, what, seconds=40):
+        end = time.time() + seconds
+        while time.time() < end:
+            texts = [t for t, _ in self.seen()]
+            if what(texts) if callable(what) else any(what in t for t in texts):
+                return texts
+            time.sleep(0.05)
+        raise RuntimeError(f"never seen: {what}\n" + "\n".join(t for t, _ in self.seen())[:1500])
+
+    def place(self, text):
+        found = [at for t, at in self.seen() if t == text or t.startswith(text + "\n")]
+        if not found:
+            raise RuntimeError(f"there is no {text}")
+        return found[-1]
+
+    def touch(self, kind, fingers=None):
+        points = [{"x": x, "y": y, "id": i} for i, (x, y) in (fingers or self.fingers).items()]
+        self.ask("Input.dispatchTouchEvent", type=kind, touchPoints=points)
+
+    def down(self, finger, at):
+        self.fingers[finger] = at
+        self.touch("touchStart")
+
+    def move(self, finger, at):
+        self.fingers[finger] = at
+        self.touch("touchMove")
+
+    def up(self, finger):
+        """Here the browser wants to know who is lifted, not who is still there."""
+        self.touch("touchEnd", {finger: self.fingers.pop(finger)})
+
+    def tap(self, text):
+        self.until(lambda all: any(t == text or t.startswith(text + "\n") for t in all))
+        time.sleep(0.15)
+        self.down(9, self.place(text))
+        time.sleep(0.06)
+        self.up(9)
+        time.sleep(0.25)
+
+    def turn(self, w, h):
+        self.ask("Emulation.setDeviceMetricsOverride", width=w, height=h, deviceScaleFactor=0, mobile=True)
+
+    def is_lit(self, at):
+        """Whether a field is painted as held here. The app paints what the drive holds, not where fingers are."""
+        shot = self.ask("Page.captureScreenshot", format="png")["data"]
+        gray = self.run("""(async () => {
+          const picture = await createImageBitmap(await (await fetch('data:image/png;base64,%s')).blob());
+          const c = new OffscreenCanvas(picture.width, picture.height).getContext('2d');
+          c.drawImage(picture, 0, 0);
+          return c.getImageData(%d * picture.width / innerWidth, %d * picture.height / innerHeight, 1, 1).data[0];
+        })()""" % (shot, *at))
+        return gray > 65
+
+    def shot(self, keep, name):
+        if keep:
+            with open(os.path.join(keep, name + ".png"), "wb") as f:
+                f.write(base64.b64decode(self.ask("Page.captureScreenshot", format="png")["data"]))
+
+
+def drive(p, size, keep, name):
+    w, h = size
+    p.ask("Page.enable")
+    # What the page has asked the browser not to do, and what reached it nevertheless.
+    p.ask("Page.addScriptToEvaluateOnNewDocument", source="""window.tmdsTouches = [];
+      for (const t of ['touchstart', 'touchmove', 'touchend', 'touchcancel'])
+        window.addEventListener(t, (e) => window.tmdsTouches.push([t, e.isTrusted, e.touches.length]), { capture: true, passive: true });""")
+    p.turn(w, h)
+    p.ask("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5)
+    p.ask("Page.navigate", url=f"http://127.0.0.1:{app.PORT}/store/index.html")
+    p.until("Add your game")
+    inside = p.run("[innerWidth, innerHeight, visualViewport.scale]")
+    if inside != [w, h, 1]:
+        raise RuntimeError(f"the page is {inside}")
+    canvas = p.run("(() => { const c = document.getElementById('tmds_canvas'); return [c.width, c.height]; })()")
+    if canvas != [w * SHARP, h * SHARP]:
+        raise RuntimeError(f"the canvas is {canvas}")
+    p.run(ADD)
+    p.until("It is kept in this browser")
+    p.tap("OK")
+    p.tap("Drive")
+    texts = p.until("Gas")
+    if any("How to drive" in t for t in texts) or "Library" in texts:
+        raise RuntimeError(f"it is not alone: {texts}")
+    gas, brake = p.place("Gas"), p.place("Brake")
+    # The arrows have no text. The field is on the other side of the window, as high as the pedals.
+    middle = (w * 0.25 + 6, brake[1] + 30) if h > w else (w - gas[0], brake[1] + 30)
+    left, right = (middle[0] - 40, middle[1]), (middle[0] + 40, middle[1])
+    p.down(1, gas)
+    p.shot(keep, f"{name}_countdown")
+    time.sleep(3.2)
+    def steers(want):
+        end = time.time() + 5
+        while (is_so := (p.is_lit(left), p.is_lit(right))) != want:
+            if time.time() > end:
+                raise RuntimeError(f"left and right are {is_so}, not {want}")
+
+    steers((False, False))
+    p.down(2, left)
+    steers((True, False))
+    p.move(2, right)
+    steers((False, True))
+    if not p.is_lit((gas[0], gas[1] + 25)):
+        raise RuntimeError("the gas is not held")
+    p.up(2)
+    steers((False, False))
+    # Both thumbs: left, over to right without being lifted, up; and once from the gas to the brake.
+    for i in range(6):
+        p.down(2, left)
+        time.sleep(0.12)
+        for x in range(4):
+            p.move(2, (left[0] + 20 * (x + 1), left[1]))
+            time.sleep(0.02)
+        if i == 2:
+            p.shot(keep, f"{name}_driving")
+        time.sleep(0.1)
+        p.up(2)
+        time.sleep(0.25)
+        if i == 3:
+            p.move(1, brake)
+            time.sleep(0.15)
+            p.move(1, gas)
+    # A double tap and a pull downwards on the picture: a browser would zoom, or load the page again.
+    for _ in range(2):
+        p.down(3, (w / 2, h * 0.3))
+        p.up(3)
+    p.down(3, (w / 2, h * 0.15))
+    for y in range(8):
+        p.move(3, (w / 2, h * (0.15 + 0.05 * y)))
+    p.up(3)
+    p.tap("Pause")
+    p.up(1)
+    p.until("Paused")
+    p.shot(keep, f"{name}_paused")
+    if p.run("[visualViewport.scale, scrollX, scrollY]") != [1, 0, 0]:
+        raise RuntimeError("the browser has zoomed or scrolled")
+    p.tap("Stop")
+    p.until("Stopped before the finish")
+    p.shot(keep, f"{name}_stopped")
+    p.tap("Keep it")
+    p.until("Drive 1 is kept on this device.")
+    p.until("Library")
+    p.shot(keep, f"{name}_kept")
+    # On its side there is no room for the list. So the phone is turned.
+    p.turn(*SIZES["upright"])
+    time.sleep(1)
+    p.tap("Details")
+    ghosts = p.until(lambda all: any(t.startswith("Ghosts (") for t in all))
+    p.tap(next(t for t in ghosts if t.startswith("Ghosts (")))
+    p.until("Checked: its buttons give exactly this drive.")
+    p.shot(keep, f"{name}_checked")
+    touches = p.run("window.tmdsTouches")
+    most = max(n for _, _, n in touches)
+    kinds = {k: sum(t == k for t, _, _ in touches) for k in ("touchstart", "touchmove", "touchend", "touchcancel")}
+    all_lifted = kinds["touchstart"] == kinds["touchend"] and touches[-1][2] == 0
+    if not all(trusted for _, trusted, _ in touches) or most != 2 or not all_lifted:
+        raise RuntimeError(f"{kinds}, up to {most} fingers")
+    return f"{kinds}, up to {most} fingers"
+
+
+def main():
+    a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    a.add_argument("store")
+    a.add_argument("--rom", required=True)
+    a.add_argument("--only", help="one browser")
+    a.add_argument("--keep", help="a folder for pictures, outside the repository")
+    a = a.parse_args()
+    sys.stdout.reconfigure(encoding="utf-8")
+    app.server(a.store, None, a.rom)
+    failed = 0
+    for name, program in app.browsers():
+        if name == "Firefox" or a.only and a.only != name:
+            continue
+        for which, size in SIZES.items():
+            profile = tempfile.mkdtemp(prefix=f"tmds-{name}-")
+            command = app.command(name, program, profile, "about:blank", False)
+            command[1:1] = [f"--remote-debugging-port={DEBUG}", f"--force-device-scale-factor={SHARP}", "--remote-allow-origins=*"]
+            process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            page = None
+            try:
+                page = Page()
+                print(f"{name}, {which}: ok.", drive(page, size, a.keep, f"{name}_{which}"), flush=True)
+            except Exception as e:  # noqa: BLE001
+                failed += 1
+                print(f"{name}, {which}: FAILED: {e}", flush=True)
+                if page and a.keep:
+                    try:
+                        page.shot(a.keep, f"{name}_{which}_failed")
+                    except Exception:  # noqa: BLE001
+                        pass
+            finally:
+                app.stop(process, profile)
+                shutil.rmtree(profile, ignore_errors=True)
+    print("failed:", failed)
+    return failed != 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -48,6 +48,7 @@ mod test_saves;
 mod test_ui;
 #[allow(clippy::disallowed_methods)]
 mod texts;
+mod touch;
 #[allow(clippy::disallowed_methods)]
 mod tracks;
 #[allow(clippy::disallowed_methods)]

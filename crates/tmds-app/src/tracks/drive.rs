@@ -24,6 +24,7 @@ use super::ghost_ui::{gap_color, raw_time};
 use super::{Opened, TracksView};
 use crate::keys::{Chosen, GOES_ON, again, back};
 use crate::save::{Kind, Saver};
+use crate::touch::Layout;
 use crate::viewers::on_a_phone;
 use crate::widgets::Widgets;
 
@@ -421,7 +422,8 @@ impl TracksView {
             self.driving.hint.begin();
             self.driving.kept = None;
             self.driving.before = Some(self.mode);
-            self.driving.keys_open = is_persons && !self.driving.knows_keys;
+            let by_touch = crate::touch::is_used(ctx);
+            self.driving.keys_open = is_persons && !self.driving.knows_keys && !by_touch;
             self.set_mode(Mode::Follow);
             return;
         }
@@ -445,13 +447,15 @@ impl TracksView {
         self.screen.load(super::LOAD_BUDGET);
         let loads_track = self.screen.picture.loading.is_some();
         let loads_cars = self.step_ghosts(ui.ctx());
-        egui::Panel::bottom("tracks_drive").show(ui, |ui| self.drive_bar(ui));
-        if self.has_lab() {
-            self.lab_side(ui);
+        if crate::touch::is_used(ui.ctx()) {
+            self.drive_by_touch(ui);
+        } else {
+            egui::Panel::bottom("tracks_drive").show(ui, |ui| self.drive_bar(ui));
+            if self.has_lab() {
+                self.lab_side(ui);
+            }
+            self.drive_picture(ui);
         }
-        let rect = ui.available_rect_before_wrap();
-        self.viewport(ui);
-        self.drive_over(ui, rect);
         if self.has_card() {
             crate::keys::card_is_open(ui.ctx());
         }
@@ -469,6 +473,45 @@ impl TracksView {
             ui.ctx().request_repaint();
         }
         true
+    }
+
+    fn drive_picture(&mut self, ui: &mut egui::Ui) {
+        let rect = ui.available_rect_before_wrap();
+        self.viewport(ui);
+        self.drive_over(ui, rect);
+    }
+
+    /// With fields for the thumbs. The bar is there while the race stands: it has what they don't.
+    fn drive_by_touch(&mut self, ui: &mut egui::Ui) {
+        let layout = Layout::of(ui.available_rect_before_wrap());
+        let (stands, held, to_start) = {
+            let s = self.playback.state();
+            let w = s.drive.wheel();
+            (
+                w.is_some_and(|w| w.has_begun() && !w.is_running()),
+                w.map(Wheel::held).unwrap_or_default(),
+                w.is_none_or(drive_hint::goes_to_start),
+            )
+        };
+        let place = egui::UiBuilder::new().max_rect(layout.picture);
+        ui.scope_builder(place, |ui| {
+            if stands || self.driving.stopping {
+                egui::Panel::bottom("tracks_drive").show(ui, |ui| self.drive_bar(ui));
+            }
+            self.drive_picture(ui);
+        });
+        crate::touch::show(ui, layout, held, |d| {
+            let runs = !stands;
+            Some(match d {
+                Does::Pause if runs => "Pause",
+                Does::Restart if runs => "Restart",
+                Does::Back if runs => "Back 2 s",
+                Does::Respawn if runs => TO_THE[usize::from(!to_start)],
+                Does::Camera => "Camera",
+                Does::Horn => "Horn",
+                _ => return None,
+            })
+        });
     }
 
     /// A card that somebody has opened lies over the picture. That of the finish is none of those.
@@ -1004,7 +1047,7 @@ impl TracksView {
             ui.label(egui::RichText::new("How to drive").size(20.0).strong());
             if on_a_phone(ui) {
                 ui.label(
-                    "Driving needs a keyboard or a gamepad. Buttons for the finger come later.",
+                    "Touch the screen to drive with your thumbs. These are the keys of a keyboard.",
                 );
             }
             egui::ScrollArea::vertical()

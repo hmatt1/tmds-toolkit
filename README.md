@@ -58,8 +58,8 @@ Open a race in **Tracks** and press **Drive**. The first time, a card shows the 
 | **H**, or Space | Cross up | Horn |
 | **F** | View (Select) | Next camera |
 
-The keys are on the buttons under the picture, too, and you can change every one of them under **Keys**. Gamepads don't work in the desktop program on Linux yet. A phone has
-no buttons to drive with yet, but a keyboard or gamepad that is connected to it works.
+The keys are on the buttons under the picture, too, and you can change every one of them under **Keys**. Gamepads don't work in the desktop program on Linux yet. On a
+phone you drive with your thumbs: the left one steers, and slides from side to side; the right one has gas and brake. A keyboard or gamepad that is connected to it works, too.
 
 **At the finish** a card tells your time and which medal it is worth. **Keep it** turns the drive into a ghost: watch it from any side, drive against it, or take the wheel in the
 middle of it with **Drive from here** and do the rest better. If you go on without keeping it, your last and your fastest finish can still be kept for a while.
@@ -198,7 +198,7 @@ The details are in [docs/oracle.md](docs/oracle.md#m10-driving).
 </tr>
 </table>
 
-**Not here yet:** buttons for driving on a phone, driving on platform tracks, puzzles and your own tracks, and the game's four pieces of
+**Not here yet:** driving on platform tracks, puzzles and your own tracks, and the game's four pieces of
 music, which are stored as notes instead of recordings. See the
 [roadmap](ROADMAP.md) for what is planned.
 

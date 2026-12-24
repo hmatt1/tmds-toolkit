@@ -28,6 +28,12 @@
     /* While the app runs, eframe owns the whole window. */
     body.app-running { overflow: hidden; height: 100%; }
     body.app-running, html:has(body.app-running) { height: 100%; }
+    /* On a phone the browser's own gestures would take fingers away from whoever drives. */
+    body.app-running, html:has(body.app-running) {
+      touch-action: none; overscroll-behavior: none;
+      -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+    }
+    canvas#tmds_canvas { touch-action: none; }
     canvas#tmds_canvas {
       position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: block;
     }

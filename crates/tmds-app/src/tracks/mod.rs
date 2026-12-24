@@ -71,6 +71,8 @@ mod sound;
 mod sound_tests;
 mod stage;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod touch_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod trial_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod view_tests;

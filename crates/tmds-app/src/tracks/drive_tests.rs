@@ -1580,7 +1580,7 @@ fn alone_and_on_a_phone() {
     h.v.driving = Default::default();
     h.click("Drive");
     h.frames(5);
-    h.says("Driving needs a keyboard or a gamepad.");
+    h.says("Touch the screen to drive with your thumbs.");
     for button in ["Start", "Not now", "Pause", "Restart", "Back 2 s", "Stop"] {
         assert!(h.w.find(button).is_some(), "{button} cannot be seen");
     }
@@ -1590,7 +1590,7 @@ fn alone_and_on_a_phone() {
     h.click("Leave");
     h.click("Drive");
     h.frames(5);
-    h.says("Driving needs a keyboard or a gamepad.");
+    h.says("Touch the screen to drive with your thumbs.");
     h.click("Not now");
     h.frames(2);
     assert!(!h.v.is_driving());

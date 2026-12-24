@@ -640,9 +640,15 @@ impl eframe::App for TmdsApp {
         self.handle_input(&ctx);
         self.poll_gpu_health();
 
-        self.bars(ui);
+        // Whoever drives on a phone needs all of it.
+        let is_raced = crate::touch::has_the_window(&ctx);
+        if !is_raced {
+            self.bars(ui);
+        }
         self.hide_others();
-        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        if !is_raced {
+            egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        }
         self.page(ui);
         for problem in self.host.after_ui(&ctx) {
             self.notice(problem, true, None);
