@@ -17,6 +17,8 @@ use crate::test_gpu::gpu;
 use crate::test_ui::{Patience, Window};
 use crate::viewers::SourceView as _;
 
+#[path = "layout_tests.rs"]
+mod layouts;
 #[path = "platform_tests.rs"]
 pub(crate) mod platform;
 

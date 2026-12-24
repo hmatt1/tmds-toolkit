@@ -53,6 +53,8 @@ pub enum GameRules {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GameRaceTrack {
     pub rules: GameRules,
+    /// Somebody has built it: then a race has no ghost menu before it.
+    pub is_own: bool,
     /// 0 Stadium, 1 Desert, 2 Rally.
     pub environment: usize,
     pub laps: u8,
@@ -256,6 +258,7 @@ mod session {
                 t.checkpoint_count.into(),
                 t.model_height,
                 t.rules as i32,
+                t.is_own,
             )
             .map_err(fault)?;
             for p in &t.pieces {

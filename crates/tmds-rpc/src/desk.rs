@@ -331,7 +331,7 @@ impl Desk {
         let race = race.ok_or_else(|| Error::needs("track", "no track is open"))?;
         let world = match race.world() {
             Some(w) => w.clone(),
-            None => self.host.tracks()?.world(race.source, race.balloon)?,
+            None => self.host.world(race.balloon)?,
         };
         crate::picture::draw(session.state(), &world, look)
     }

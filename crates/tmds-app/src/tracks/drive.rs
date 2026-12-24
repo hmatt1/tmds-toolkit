@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Align2, Color32, FontId};
 use tmds_core::hzc::Hzc;
-use tmds_core::tracks::HudTime;
+use tmds_core::tracks::{HudTime, Track};
 use tmds_session::{
     Change, Check, Does, DriveBringBack, DriveKeepLast, DrivePause, DriveResume, DriveSetKeys,
     DriveStart, DriveStop, DriveTakeOver, Driving, GhostKey, GhostsFollow, GhostsRemove, GhostsSet,
@@ -17,11 +17,11 @@ use tmds_session::{
 };
 use tmds_sim::{CarModel, SetupError, TrackMap};
 
+use super::TracksView;
 use super::camera::Mode;
 use super::drive_hint::{self, Hint};
 use super::garage::Car;
 use super::ghost_ui::{gap_color, raw_time};
-use super::{Opened, TracksView};
 use crate::keys::{Chosen, GOES_ON, again, back};
 use crate::save::{Kind, Saver};
 use crate::viewers::on_a_phone;
@@ -1436,22 +1436,23 @@ impl TracksView {
         self.playback.studio.bring_grounds(balloon, self.grounds());
     }
 
-    /// The balloons decide a collision shape on some tracks.
     pub(super) fn grounds(&self) -> Option<tmds_session::Grounds> {
-        let (Some(rom), super::DataState::Ready(data), Some(Opened { track, .. })) =
-            (self.rom.clone(), &self.state, &self.opened)
-        else {
+        self.ground_of(Arc::clone(&self.opened.as_ref()?.track))
+    }
+
+    /// What a car drives on. `shown`: a track placed with the balloons that are shown; they decide a collision shape on some tracks.
+    pub(super) fn ground_of(&self, shown: Arc<Track>) -> Option<tmds_session::Grounds> {
+        let (Some(rom), super::DataState::Ready(data)) = (self.rom.clone(), &self.state) else {
             return None;
         };
-        let (library, shown) = (Arc::clone(&data.library), Arc::clone(track));
+        let library = Arc::clone(&data.library);
         let shown_with = self.options.balloon_variant;
         Some(Box::new(move |balloon_variant| {
             let read = rom.with_views(|_, vfs| {
                 let track = if balloon_variant == shown_with {
                     Arc::clone(&shown)
                 } else {
-                    let options = tmds_core::tracks::PlaceOptions { balloon_variant };
-                    let track = library.load(vfs, &shown.source, options);
+                    let track = shown.with_balloons(&library, vfs, balloon_variant);
                     Arc::new(track.map_err(|e| e.to_string())?)
                 };
                 let cars = tmds_core::cars::CarLibrary::from_vfs(vfs).map_err(|e| e.to_string())?;

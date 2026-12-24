@@ -45,7 +45,7 @@ fn open(saves: &[&Rc<SaveFile>]) -> Vec<OpenSave> {
 
 impl TracksView {
     /// One save in place of all others, as if it had just been opened.
-    fn set_save(&mut self, save: Option<&Rc<SaveFile>>) -> bool {
+    pub(crate) fn set_save(&mut self, save: Option<&Rc<SaveFile>>) -> bool {
         // An id is never used twice.
         self.replace_saves(&[], None);
         let mut saves = open(&save.into_iter().collect::<Vec<_>>());
@@ -491,7 +491,7 @@ fn built_in(v: &TracksView) -> Vec<TrackSource> {
 }
 
 /// A built-in track as its author would have saved it.
-fn saved(t: &Track, name_of_it: &str) -> Packed {
+pub(crate) fn saved(t: &Track, name_of_it: &str) -> Packed {
     let author = t.table.author_time.unwrap_or(0).max(1 << 12);
     let step = 1 << 12;
     Packed {
@@ -542,7 +542,7 @@ fn drawn(s: &Stage) -> String {
 #[test]
 #[ignore = "needs TMDS_ROM"]
 fn every_table_is_shown_as_a_custom_track() {
-    let mut w = Window::new(None, [1280, 1400]);
+    let mut w = Window::new(None, [1280, 1800]);
     let mut v = rom_view(&w);
     frames(&mut w, &mut v, 1);
     let sources = built_in(&v);
@@ -594,7 +594,9 @@ fn every_table_is_shown_as_a_custom_track() {
             for said in says {
                 assert!(w.text.contains(&said), "{what}: {said}\n{}", w.text);
             }
-            assert!(!v.playback.has_race(), "{what}: ghosts");
+            // It can be driven, and the ghosts of the game's track are not its own.
+            assert!(v.playback.has_race(), "{what}: cannot be driven");
+            assert!(v.playback.list().is_empty(), "{what}: ghosts");
             assert!(!w.text.contains("cannot be shown") && !w.text.contains("Driven lines"));
             shown += 1;
         }
@@ -827,11 +829,14 @@ fn every_kind_of_slot_opens_or_says_why() {
     assert_eq!(v.time_of_day, TimeOfDay::Rise);
     frames(&mut w, &mut v, 2);
     assert!(w.text.contains("none that the game has"), "{}", w.text);
-    // From behind a ghost to a track without any: there is a camera.
-    v.select("sta/practice/0").expect("selects");
-    v.set_mode(Mode::Follow);
-    v.select("save/0").expect("selects");
-    assert_eq!(v.mode, Mode::Overview);
+    // From behind a ghost to a track without any: there is a camera, also where no car can stand.
+    for (slot, mode, can_drive) in [(0, Mode::Follow, true), (2, Mode::Overview, false)] {
+        v.select("sta/practice/0").expect("selects");
+        v.set_mode(Mode::Follow);
+        v.select(&format!("save/{slot}")).expect("selects");
+        assert_eq!((v.mode, v.playback.has_race()), (mode, can_drive), "{slot}");
+        frames(&mut w, &mut v, 2);
+    }
 }
 
 /// A save whose first tracks stick out of the grid, which only placing shows: the next one is opened. With none left a built-in track
@@ -921,10 +926,11 @@ fn an_own_track_opens_while_a_ghost_drives() {
         } else {
             v.select("save/0").expect("selects");
         }
-        assert!(!v.playback.playing() && !v.playback.has_race());
-        assert_eq!((v.mode, v.playback.ticks()), (Mode::Overview, 0.0));
+        assert!(!v.playback.playing() && v.playback.list().is_empty());
+        assert_eq!((v.mode, v.playback.ticks()), (Mode::Follow, 0.0));
         idle(&mut w, &mut v);
-        assert!(w.text.contains("by NOBODY") && w.find("Restart").is_none());
+        assert!(w.text.contains("by NOBODY"), "{}", w.text);
+        assert!(w.text.contains("Nobody has driven here yet."), "{}", w.text);
         assert!(
             v.screen
                 .picture

@@ -277,3 +277,49 @@ fn every_id_in_every_environment() {
     assert!(good > 500 && bad > 1500, "{good} placed, {bad} refused");
     println!("ids: {good} pieces placed, {bad} refused by name");
 }
+
+/// One that somebody has built can be placed with other balloons out of itself alone, without the save it is from. It stays the same track.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn other_balloons_need_nothing_but_the_track() {
+    let vfs = vfs();
+    let mut others = 0;
+    for t in tracks() {
+        let name = t.source.name();
+        assert_eq!(t.identity(), t.source);
+        let packed = PackedTrack::decode(&saved(t).pack()).expect("decodes");
+        let load = |balloon_variant| {
+            let options = PlaceOptions { balloon_variant };
+            let from = CustomSource::Slot(7);
+            let own = CustomTrack::load(library(), &vfs, from, &packed, None, options);
+            own.unwrap_or_else(|e| panic!("{name}: {e}")).track
+        };
+        let shown = load(1);
+        let is = shown.identity();
+        assert!(matches!(is.as_custom(), Some(CustomSource::Layout(_))));
+        for balloon in 0..3 {
+            let (own, want) = (shown.with_balloons(library(), &vfs, balloon), load(balloon));
+            let own = own.unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(
+                without_rows(&own.placement) == without_rows(&want.placement),
+                "{name}"
+            );
+            assert!(own.start == want.start && own.table == want.table, "{name}");
+            assert_eq!(
+                (own.source, own.medals),
+                (want.source, want.medals),
+                "{name}"
+            );
+            assert_eq!(own.identity(), is, "{name}");
+            others += usize::from(own.placement != shown.placement);
+            let built_in = t
+                .with_balloons(library(), &vfs, balloon)
+                .expect("the game's");
+            assert!(
+                without_rows(&built_in.placement) == without_rows(&want.placement),
+                "{name}"
+            );
+        }
+    }
+    assert!(others > 0, "no track has balloons");
+}

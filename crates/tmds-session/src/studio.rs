@@ -298,6 +298,17 @@ impl Shell {
         all
     }
 
+    /// What is driven on where the open track lies, at once and for whoever only looks: the session gets it by [`Shell::answer_asks`].
+    ///
+    /// # Errors
+    /// No track that can be driven on is open, or its files cannot be read.
+    pub fn world(&self, balloon: u8) -> Result<tmds_sim::World, String> {
+        match &*self.0.grounds.borrow() {
+            Some(make) => make(balloon)?(),
+            None => Err("this track cannot be driven here".into()),
+        }
+    }
+
     /// Reads the files the jobs have asked for, for as long as `more` says yes, at least one.
     pub fn answer_asks(&self, mut more: impl FnMut() -> bool) {
         // Somebody waits for this one.

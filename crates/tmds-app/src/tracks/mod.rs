@@ -629,7 +629,7 @@ impl TracksView {
             Mode::Overview => true,
             Mode::Fly => false,
             Mode::Start => has_start,
-            Mode::Follow | Mode::Above => tmds_session::can_drive(&source),
+            Mode::Follow | Mode::Above => has_start && tmds_session::can_drive(&source),
         }
     }
 

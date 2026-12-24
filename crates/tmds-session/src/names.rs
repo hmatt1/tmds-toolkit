@@ -60,7 +60,7 @@ pub struct GhostRef {
 impl GhostRef {
     pub(crate) fn parse(s: &str) -> Option<Self> {
         let (track, key) = match s.rsplit_once(':') {
-            Some((track, key)) => (Some(TrackSource::parse(track)?), key),
+            Some((track, key)) => (Some(track_named(track)?), key),
             None => (None, s),
         };
         let key = GhostKey::parse(key)?;
@@ -96,6 +96,11 @@ impl<'de> Deserialize<'de> for GhostRef {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TrackName(pub TrackSource);
 
+/// A track by its name in the files, or a layout by its fingerprint.
+pub(crate) fn track_named(name: &str) -> Option<TrackSource> {
+    TrackSource::parse(name).or_else(|| TrackSource::parse_own(name))
+}
+
 /// What the app calls a track of the game: `Stadium A1`, `Platform B2`.
 pub fn track_title(t: &TrackSource) -> String {
     let word = match (t.kind, t.folder_environment) {
@@ -114,7 +119,7 @@ impl TrackName {
             let mut all = TrackSource::with_track_table().into_iter();
             all.find(|t| plain(&track_title(t)) == wanted)
         };
-        TrackSource::parse(text).or_else(by_title).map(Self)
+        track_named(text).or_else(by_title).map(Self)
     }
 }
 

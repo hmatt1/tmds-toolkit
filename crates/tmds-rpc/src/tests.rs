@@ -9,7 +9,6 @@ use std::time::Duration;
 use serde_json::{Value as Json, json};
 use tmds_core::tracks::TrackSource;
 use tmds_session::{Error, Needs, Options, made_up, specs, to_base64};
-use tmds_sim::World;
 
 use crate::folders::tests::Room;
 use crate::help::{HELP, Place, VISIT, help};
@@ -34,12 +33,8 @@ impl Tracks for MadeUp {
         Ok(Opened {
             race,
             reader: Some(Box::new(reader)),
-            grounds: None,
+            grounds: Some(Box::new(|_| Ok(Box::new(|| Ok(made_up::ground()))))),
         })
-    }
-
-    fn world(&self, _: TrackSource, _: u8) -> Result<World, Error> {
-        Ok(made_up::ground())
     }
 
     fn about(&self, track: TrackSource) -> Result<Json, Error> {
@@ -839,9 +834,6 @@ fn a_mistake_of_ours_ends_it() {
         fn about(&self, _: TrackSource) -> Result<Json, Error> {
             unreachable!()
         }
-        fn world(&self, _: TrackSource, _: u8) -> Result<World, Error> {
-            unreachable!()
-        }
     }
     let mut d = Desk::new(Headless::new(Some(Arc::new(Breaks))), Rights::default());
     let one =
@@ -1059,5 +1051,79 @@ fn more_is_tried_where_nobody_looks() {
     assert_eq!(
         r["tried"], 30,
         "about 45000 steps, more than the 10000 beside a picture"
+    );
+}
+
+/// Without a window: a layout is opened as somebody has just built it, and driven like the game's own track that it is a copy of.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_layout_can_be_opened_without_a_window() {
+    use tmds_core::ghosts::TrackLayout;
+    use tmds_session::Caller;
+    let rom = std::env::var("TMDS_ROM").expect("TMDS_ROM must name the game's file");
+    let game = crate::Game::open(std::path::Path::new(&rom)).expect("the game");
+    let mut h = Headless::new(Some(Arc::new(game)));
+    let drive = |h: &mut Headless| {
+        assert!(h.finish(&never));
+        h.session()
+            .call(Caller::Connection(1), "drive.start", json!({}))
+            .expect("begins");
+        assert!(h.finish(&never));
+        for (steps, left) in [(300, false), (40, true), (200, false)] {
+            let hold = json!({ "accelerate": true, "left": left });
+            for (name, params) in [
+                ("drive.hold", hold),
+                ("drive.step", json!({ "steps": steps })),
+            ] {
+                let done = h.session().call(Caller::Connection(1), name, params);
+                done.expect(name);
+            }
+        }
+        let is = h
+            .session()
+            .state()
+            .drive
+            .wheel()
+            .expect("drives")
+            .drive()
+            .state()
+            .car;
+        h.session()
+            .call(Caller::Connection(1), "drive.stop", json!({}))
+            .expect("stops");
+        is
+    };
+    let built_in = TrackSource::parse("des/practice/1").expect("a race");
+    h.open(built_in, 1).expect("opens");
+    let want = drive(&mut h);
+    let layout = {
+        let world = h.world(1).expect("a world");
+        let id = world.track.id.as_ref().expect("a track");
+        TrackLayout::parse(id.layout.bytes()).expect("a layout")
+    };
+    let mut packed = layout.to_track(false).expect("a track");
+    // As an editor has it: nobody has chosen a time of day.
+    packed.header.time_of_day = None;
+    h.open_own(&packed, 1).expect("opens");
+    assert_eq!(drive(&mut h), want);
+    let source = h.session().state().race.as_ref().expect("a race").source;
+    assert_eq!(source.layout, Some(layout.fingerprint()));
+    // Also with other balloons than it was opened with.
+    for balloon in 0..3 {
+        let world = h.world(balloon).expect("a world");
+        let id = world.track.id.as_ref().expect("a track");
+        assert_eq!(
+            (id.layout.fingerprint(), &id.name),
+            (layout.fingerprint(), &None)
+        );
+    }
+    // No start: it says so, and what was open stays.
+    let start = usize::from(h.world(0).expect("a world").track.start);
+    packed.pieces.remove(start);
+    let e = h.open_own(&packed, 1).expect_err("no start");
+    assert!(e.message.contains("no start"), "{e}");
+    assert_eq!(
+        h.session().state().race.as_ref().map(|r| r.source),
+        Some(source)
     );
 }

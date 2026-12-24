@@ -421,38 +421,9 @@ fn odd_tracks_agree() {
         let course = Course::of(track, format!("odd track {made}"));
         g.track(&course.game, 0).unwrap();
         let mut s = course.world.start(Buttons::NONE);
-        // What was switched on beside the start while the race was loaded can stay on, and then the car stands a little differently
-        // (physics.md 9.4). Ours is the start without that, which the game has after Y where a slot still holds the block.
-        if let Err(e) = same_state(&course.world, &s, &mut g) {
-            n.add("starts with a block left on");
-            if same_car(&s.car, &g.car().unwrap().words).is_err() {
-                n.add("starts where the car stands differently");
-            }
-            let p = &course.track.placement;
-            let start = p.start.unwrap();
-            if p.overlaps.is_empty() {
-                n.add("starts with a block left on, no block in another");
-            }
-            let is_near = |q: &PlacedPiece| {
-                let d = |k: usize| {
-                    (i32::from(q.grid_pos[k]) - i32::from(p.pieces[start].grid_pos[k])).abs()
-                };
-                d(0) <= 2 && d(1) <= 2 && d(2) <= 2
-            };
-            let near = p.pieces.iter().filter(|q| is_near(q)).count() - 1;
-            let mut again = s;
-            let raw = Buttons::RESTART;
-            tmds_sim::step(&course.world, &mut again, raw, &mut ()).unwrap();
-            g.update(raw.0, 1).unwrap();
-            let is_same = same_car(&again.car, &g.car().unwrap().words).is_ok();
-            n.add(format!("the same after Y: {is_same}"));
-            eprintln!(
-                "{} ({:?}): {e}; {near} blocks near the start; the same after Y: {is_same}",
-                course.name, course.game.rules
-            );
-            g.track(&course.game, 0).unwrap();
-            set_game(&course.world, &s, &mut g);
-        }
+        // Whatever lies beside it, in it or over it.
+        same_state(&course.world, &s, &mut g)
+            .unwrap_or_else(|e| panic!("{}: the start: {e}", course.name));
         let mut driver = Driver::new(made as u64, Vec::new());
         driver.wild_one_in = 20;
         driver.respawn_one_in = 400;
@@ -491,10 +462,5 @@ fn odd_tracks_agree() {
         ("tracks with blocks in each other", 100),
         ("tracks with laps", 120),
     ]);
-    // Rare, and only where blocks are in each other: a race behind the ghost menu, never a platform track.
-    let of = |what: &str| n.0.get(what).copied().unwrap_or(0);
-    assert!(of("starts with a block left on") <= 20);
-    assert_eq!(of("starts with a block left on, no block in another"), 0);
-    assert!(of("the same after Y: false") <= 2);
     assert!(refused.is_empty());
 }
