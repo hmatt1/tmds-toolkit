@@ -451,6 +451,7 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | How the lines and trails of all ghosts look | `lines.*` | yes. A line and a trail each have their own thickness and strength (`lines.width`, `lines.trail_width` and so on), and `next_s` and `trail_s` their own length, whichever is shown: `lines.get` tells only those in use |
 | Save as video: size, pictures a second, quality, sound, the music in it, and what over the picture is in it | `tracks.video_*` | yes. The music only if it was chosen otherwise there than for listening |
 | Which part of the race the video has, its speed, the countdown in it, numbered pictures instead | | no: that is about one video |
+| Save as 3D model, in every view: the light, the collision shape, the simple models, the landscape | | no, only until the app is closed: with a choice from weeks ago somebody would get a dark file, and not know why |
 | The physics lab: whether it is open, and what it draws into the picture | `physics.*` | yes. On a phone there is no room for it, and it stays as it was chosen elsewhere |
 | Whether its parts and formulas are unfolded | `tracks.physics_*` | yes: whoever wants them wants them for every step |
 | How the line of one ghost looks | | no: it is the project's |

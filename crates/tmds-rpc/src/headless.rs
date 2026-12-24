@@ -10,7 +10,9 @@ use tmds_core::pieces::Environment;
 use tmds_core::rom::Rom;
 use tmds_core::tracks::{Medals, PlaceOptions, Track, TrackKind, TrackLibrary, TrackSource, fx};
 use tmds_core::vfs::Vfs;
-use tmds_session::{Error, Grounds, JobId, Kind, Race, Reader, Session, Shell};
+use tmds_models::Thing;
+use tmds_models::wanted::{self, Refused, What, Wishes};
+use tmds_session::{Error, Grounds, JobId, Kind, Race, Reader, Session, Shell, TrackName};
 
 /// A track that has been read, for a session.
 pub struct Opened {
@@ -35,6 +37,11 @@ pub trait Tracks: Send + Sync {
     /// # Errors
     /// It cannot be read.
     fn about(&self, track: TrackSource) -> Result<Json, Error>;
+    /// Something to save as a 3D model.
+    ///
+    /// # Errors
+    /// There is no such thing, it does not have what was wished for, or it cannot be read.
+    fn model(&self, what: &What, wishes: &Wishes) -> Result<Thing, Refused>;
     /// The game's file, which is never written.
     fn file(&self) -> Option<&Path> {
         None
@@ -73,6 +80,12 @@ impl Game {
         let track = self.library.load(&self.vfs, &track, options);
         track.map_err(|e| e.to_string())
     }
+}
+
+/// What somebody means who asks for a model: a track also by its name in the app.
+pub fn what(text: &str) -> Option<What> {
+    let track = TrackName::parse(text).map(|t| What::Track(t.0));
+    track.or_else(|| What::parse(text))
 }
 
 fn failed(why: String) -> Error {
@@ -187,6 +200,11 @@ impl Tracks for &'static Game {
             "medals": medals,
             "start_m": t.start.as_ref().map(|s| s.matrix.m[3].map(fx::to_f64)),
         }))
+    }
+
+    fn model(&self, what: &What, wishes: &Wishes) -> Result<Thing, Refused> {
+        let title = tmds_session::track_title;
+        wanted::make(what, wishes, &self.vfs, &self.library, &self.cars, title)
     }
 
     fn file(&self) -> Option<&Path> {

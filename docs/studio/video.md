@@ -111,7 +111,7 @@ There is no day or name in the file. Numbers are written in their short form whe
   will not fit.
 - **Slow disks.** Opening the files, asking for room, putting the film together, waiting until it is on the disk and giving it its name are done on a thread (`beside.rs`), and so is writing the sound beside a silent film. The window never waits for them, not even
   for a USB stick. Numbered pictures are written and removed on such a thread, too; four of them may wait for the disk. Before the program ends it waits for these threads (`beside::wait_for_all`), so that a cancelled film is really gone, but for a minute at most: a
-  drive that has gone may never answer.
+  drive that has gone may never answer. **In every turn the film asks whether that thread has failed,** and not only when it hands over a picture: with four waiting it hands over none, and would wait for ever (`Shelf::check`). Both encoders of .mp4 are asked in every turn as well.
 - **Room in a browser:** a page cannot find out. So a film is refused above an estimate of **2 GB**, which is 21 minutes at 1920 x 1080, 60 a second and *Good*. Chrome can do more. But Firefox had 17 GB of memory in use with a film of 4.9 GB, and
   got stuck at 4 GB when it was to hand it on. And the finished film is **read once more**, piece by piece, before it is handed over: if the
   browser could not keep it, that shows here, and not in a broken download. Numbered pictures have the same limit: they stop at 2 GB, and after five of them it is said if they will.
@@ -119,7 +119,7 @@ There is no day or name in the file. Numbers are written in their short form whe
 - **Saved means saved.** A film gets its name only when the disk has said that it has all of it (`beside::settle`); until then the line says "waiting for the disk", and what was there stays as it is. Only of a drive that cannot tell at all is it believed. After the naming
   counts what is there with all of its bytes, and not what the system says.
 - **A file that is there** is replaced only if somebody has said so: the dialog has asked about it, or the command has `overwrite`. If it has appeared since then, or the dialog could not ask, the film gets the next free name (`IfThere`). A command can only write files that end in `.mp4`.
-- **Cancel** works at any moment. After that, or after an error, nothing is left behind. Once the film is getting its name it is there: whoever cancels then is told that it is saved, and not that it is gone.
+- **Cancel** works at any moment. After that, or after an error, nothing is left behind, also none of the numbered pictures that were finished. Once the film is getting its name it is there: whoever cancels then is told that it is saved, and not that it is gone.
 - **Errors** are in our own words. What Windows, the browser or the graphics card says is only in the log.
 - **After a crash** working files stay, perhaps of many GB. `working::leftovers` finds them in a folder, to offer to remove them: only files with our own long ending (`film.mp4.tmds-video-encoding1`) that look like ours and that
   nobody has open. One that turns out to be a whole film is told as such and not removed.

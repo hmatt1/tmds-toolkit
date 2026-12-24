@@ -237,6 +237,7 @@ pub fn ground_model(texture: Option<RgbaTexture>, color: Rgb5) -> RenderModel {
     };
     RenderModel {
         meshes: vec![Mesh {
+            name: "ground".into(),
             material: 0,
             matrix: scale4([scale, 1.0, scale]),
             normal_matrix: IDENTITY3,

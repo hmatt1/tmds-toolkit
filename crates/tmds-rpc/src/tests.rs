@@ -7,8 +7,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value as Json, json};
+use tmds_core::pieces::Environment;
 use tmds_core::tracks::TrackSource;
-use tmds_session::{Error, Needs, Options, made_up, specs, to_base64};
+use tmds_models::wanted::{Refused, What, Wishes};
+use tmds_models::{Thing, synth, things};
+use tmds_render::presets::Preset;
+use tmds_session::{Error, Kind, Needs, Options, made_up, specs, to_base64};
 use tmds_sim::World;
 
 use crate::folders::tests::Room;
@@ -45,6 +49,75 @@ impl Tracks for MadeUp {
     fn about(&self, track: TrackSource) -> Result<Json, Error> {
         Ok(json!({ "track": track.name() }))
     }
+
+    fn model(&self, what: &What, wishes: &Wishes) -> Result<Thing, Refused> {
+        if wishes.raised {
+            return Err(Refused::Wish("it looks the same above the ground".into()));
+        }
+        if *what == What::Block(Environment::Stadium, 0xff) {
+            return Err(Refused::NotFound("there is no such block".into()));
+        }
+        let bytes = synth::Spec::new(2).with_tex0().build();
+        let read = |_: &str| Some(bytes.clone());
+        let made = things::model("graphics/a.nsbmd", Preset::Neutral, &read);
+        let mut out = made.map_err(Refused::Unreadable)?;
+        out.name = format!("{what:?}");
+        Ok(out)
+    }
+}
+
+/// A model is written like a ghost: only where that is allowed, only as `.glb`, and nothing is replaced unasked.
+#[test]
+fn a_model_becomes_a_file() {
+    let room = Room::new();
+    let mut d = desk(&room);
+    let to = |path: &str| json!({ "what": "sta/0x07", "to": { "path": path } });
+    let kind = |r: Result<Json, Error>| r.expect_err("refused").kind;
+    let dry = Options {
+        dry_run: true,
+        ..Options::default()
+    };
+    let file = room.0.join("ghosts/a.glb");
+    let said = d.call("models.export", to("ghosts/a.glb"), &dry, &never);
+    assert_eq!(said.expect("tried")["would_replace"], false);
+    assert!(!file.exists());
+    let said = call(&mut d, "models.export", to("ghosts/a.glb")).expect("written");
+    let bytes = std::fs::read(&file).expect("there");
+    assert_eq!(said["size"], bytes.len());
+    assert!(said["bytes"].is_null() && said["triangles"] == 4, "{said}");
+    tmds_models::read(&bytes, tmds_models::Reading::Others).expect("a model");
+    // The same in the answer.
+    let back = json!({ "what": "sta/0x07", "to": "return" });
+    let said = call(&mut d, "models.export", back.clone()).expect("given");
+    assert_eq!(said["bytes"], to_base64(&bytes));
+
+    let again = call(&mut d, "models.export", to("ghosts/a.glb"));
+    assert_eq!(kind(again), Kind::Exists);
+    let ghost = call(&mut d, "models.export", to("ghosts/a.ghost"));
+    assert_eq!(kind(ghost), Kind::Invalid);
+    let none = json!({ "what": "sta/0xff", "to": "return" });
+    assert_eq!(kind(call(&mut d, "models.export", none)), Kind::NotFound);
+    // A track also as every other command knows it.
+    for track in ["sta/easy/0", "Stadium B1", "stadium b1"] {
+        let one = json!({ "what": track, "to": "return" });
+        let said = call(&mut d, "models.export", one).expect("a track");
+        let name = said["name"].as_str().expect("a name");
+        assert!(name.starts_with("Track("), "{name}");
+    }
+    for bad in [
+        json!({ "what": "nothing", "to": "return" }),
+        json!({ "what": "sta/0x07", "to": "return", "raised": true }),
+        json!({ "what": "sta/0x07", "to": "return", "light": "sun" }),
+    ] {
+        assert_eq!(kind(call(&mut d, "models.export", bad)), Kind::Invalid);
+    }
+    let mut d = poor();
+    let refused = call(&mut d, "models.export", to("ghosts/b.glb"));
+    assert_eq!(kind(refused), Kind::NotAllowed);
+    call(&mut d, "models.export", back).expect("no file, no right");
+    let mut d = Desk::new(Headless::new(None), Rights::default());
+    let none = json!({ "what": "sta/0x07", "to": "return" });
+    assert_eq!(kind(call(&mut d, "models.export", none)), Kind::NotNow);
 }
 
 pub fn ghost() -> Vec<u8> {
@@ -509,11 +582,7 @@ fn without_rights_there_are_no_files() {
             }
         }
     }
-    assert_eq!(
-        tried,
-        3 * 2 + 3 + 3,
-        "three from, three to, three overwrite"
-    );
+    assert_eq!(tried, 3 * 2 + 4 + 4, "three from, four to, four overwrite");
     let e = call(&mut d, "library.list", json!({})).expect_err("not allowed");
     assert_eq!(e.why(), Some("no_right"));
     // The rest of it works.
@@ -840,6 +909,9 @@ fn a_mistake_of_ours_ends_it() {
             unreachable!()
         }
         fn world(&self, _: TrackSource, _: u8) -> Result<World, Error> {
+            unreachable!()
+        }
+        fn model(&self, _: &What, _: &Wishes) -> Result<Thing, Refused> {
             unreachable!()
         }
     }
