@@ -621,6 +621,57 @@ mod tests {
     use super::*;
     use crate::settings::tests::some;
 
+    /// Windows cannot write any more in the middle of a film. It is noticed although its queue may stay full.
+    #[test]
+    #[ignore = "needs Windows' encoder"]
+    fn what_windows_cannot_write_ends_the_film() {
+        let s = Settings {
+            size: (640, 360),
+            sound: false,
+            ..some()
+        };
+        let folder = std::env::temp_dir().join(format!("tmds-video-lost-{}", std::process::id()));
+        std::fs::create_dir(&folder).expect("a folder");
+        let mut film =
+            MediaFoundation::new(&s, &folder.join("a.mp4"), IfThere::Refuse).expect("a film");
+        let picture = vec![128; film.pixels().bytes(s.size)];
+        let start = std::time::Instant::now();
+        let (mut given, mut is_closed) = (0, false);
+        let e = loop {
+            match film.poll() {
+                Ok(None) => {}
+                Ok(Some(_)) => panic!("a film without its file"),
+                Err(e) => break e,
+            }
+            if given < s.clock().pictures() && film.wants_picture() {
+                film.picture(given, &picture).expect("a picture");
+                given += 1;
+                if given == s.clock().pictures() {
+                    film.end_of_pictures().expect("the end");
+                }
+            }
+            if given == 100 && !is_closed {
+                assert!(matches!(film.stage, Stage::Encoding(_)));
+                film.encoded.as_mut().expect("its file").close();
+                is_closed = true;
+            }
+            assert!(
+                start.elapsed().as_secs() < 60,
+                "it waits for ever, after {given} pictures"
+            );
+            std::thread::yield_now();
+        };
+        eprintln!("after {given} pictures: {e} ({e:?})");
+        assert!(is_closed);
+        film.stop();
+        drop(film);
+        assert!(crate::beside::wait_for_all(std::time::Duration::from_secs(
+            60
+        )));
+        assert_eq!(std::fs::read_dir(&folder).expect("the folder").count(), 0);
+        std::fs::remove_dir(&folder).expect("the folder");
+    }
+
     #[test]
     fn a_film_that_may_not_fit_is_refused_with_both_numbers() {
         let s = some();

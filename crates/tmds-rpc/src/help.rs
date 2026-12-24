@@ -413,6 +413,11 @@ pub const HELP: &[Help] = &[
             "All of `video.get_plan`, and `job`, `state`.",
         ),
     ),
+    row(
+        "models.export",
+        r#"{ "what": "sta/0x07", "to": { "path": "ghosts/finish.glb" }, "collision": true }"#,
+        "`name`, `triangles`, `lost`: in sentences what of it other programs cannot show. With `return` the file as `bytes`, in base64; with a path `path`, `size`, `replaced`.",
+    ),
     row("ghosts.remove", r#"{ "ghosts": "g1" }"#, COUNT),
     // `g5` is another run.
     row("runs.discard", r#"{ "run": "g5" }"#, NOTHING),

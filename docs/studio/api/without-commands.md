@@ -115,7 +115,7 @@ Only the person, for now: a program can look at the stored ghosts (`library.list
 
 ## Only without a window
 
-`tracks.list`, `tracks.get`, `tracks.open` and `library.list` work in `tmds`, and are `unavailable` in the app until its views follow the session ([scripting.md](../scripting.md) 8).
+`tracks.list`, `tracks.get`, `tracks.open`, `library.list` and `models.export` work in `tmds`, and are `unavailable` in the app until its views follow the session ([scripting.md](../scripting.md) 8).
 
 ## Only in the app
 

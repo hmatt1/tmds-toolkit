@@ -4,6 +4,8 @@ use std::sync::Arc;
 
 use serde_json::{Value as Json, json};
 use tmds_core::tracks::TrackSource;
+use tmds_models::Thing;
+use tmds_models::wanted::{Refused, What, Wishes};
 use tmds_session::Error;
 
 use crate::folders::tests::Room;
@@ -508,6 +510,9 @@ fn a_mistake_of_ours_ends_one_studio() {
             MadeUp.open(t, b)
         }
         fn about(&self, _: TrackSource) -> Result<Json, Error> {
+            unreachable!()
+        }
+        fn model(&self, _: &What, _: &Wishes) -> Result<Thing, Refused> {
             unreachable!()
         }
     }

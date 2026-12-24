@@ -93,6 +93,7 @@ The last column says where it is now: a button of the app, or a command of `tmds
 | `models.get` | Q | `entry` | names, materials, textures, what is missing | **Details**; `model info` |
 | `models.set` | V | `light`? (`race`, `car_viewer`, `neutral`), `show`? (`shaded`, `normals`, `vertex_colours`, `texture_coordinates`, `texture`), `outlines`?, `find_textures_anywhere`?, `side`?, `texture_zoom`? | | menus above and beside the model |
 | `models.export_textures` | J ⚠ | `entry`, `to`, `overwrite`? | | `model textures` |
+| `models.export` | Q | `what`, `to`, `light`? (`game`, `program`), `collision`?, `distance`?, `landscape`?, `raised`?, `time_of_day`? (`rise`, `day`, `set`), `overwrite`? | **Built** without a window ([models.md](models.md) 5): a model, block, car or track (also as `Stadium B1`; one that is built here as `t4`, or by its name while it is open, `own/race/stadium/...`) as `.glb`, at a path or in base64. `not_found` for what the game has not. In the app *Save as 3D model…* does it, and the command is `unavailable` until its views follow the session | `model export` |
 | `scripts.get_values` | Q | `entry` | the evaluated values | `lua eval` |
 | `scripts.get_code` | Q | `entry` | the instructions | Disassembly; `lua dis` |
 | `collision.get` | Q | `entry` | counts, surfaces, materials | `hzc info` |

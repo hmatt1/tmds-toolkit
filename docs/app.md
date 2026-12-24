@@ -157,7 +157,8 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `viewers/mod.rs` | The viewer registries: per file (`Viewer`, `REGISTRY`, `viewers_for`) and whole-ROM (`SourceView`, `SOURCE_VIEWS`). |
 | `viewers/lua.rs` | The Lua chunk viewer: value tree and disassembly (tmds-core `lua`).                       |
 | `model_view/mod.rs` | The model viewer (`.nsbmd`): load context, presets, orbit view, side panel, gallery.   |
-| `model_view/adapter.rs` | tmds-core `nsbmd` → tmds-render input (draw list, materials, textures, game edits). |
+| `../../tmds-models/` | tmds-core's models as tmds-render's input (`adapter.rs`), put together as blocks, cars and tracks, and written as `.glb` files ([design](studio/models.md)). Shared with `tmds`. |
+| `model_view/save_card.rs` | **Save as 3D model…**: the button and its card. Each view has a `save_model` that says what it shows (`blocks/`, `cars/`, `tracks/save_model.rs`). |
 | `model_view/library.rs` | The game's files by their names, and a model with the files it is loaded with. No egui. |
 | `model_view/camera.rs` | The orbit camera, and the mouse and touch input over a 3D view.                      |
 | `model_view/rom_tests.rs` | ROM tests: all models through the adapter, headless renders, review PNGs.        |
@@ -905,6 +906,8 @@ M12, step 4 and ghosts: wasm 6,730,942 B raw, 2,763,168 B gzip.
 The music: wasm 9,554,178 B raw, 3,904,096 B gzip; without it, the same day, 9,503,191 B and 3,880,382 B. So it adds 24 KB to the download. In Chrome and Edge
 (headless, WebGPU, muted) a piece played in real time past its end, and its 501 parts lay end to end; the four saved files were byte for byte those of the
 native `tmds sounds export`.
+
+M22 (models as files): wasm 10,068,555 B raw, 4,125,170 B gzip; without it, the same day, 9,896,485 B and 4,053,722 B. So it adds 71 KB to the download.
 
 ## Known limits
 

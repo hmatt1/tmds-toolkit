@@ -113,7 +113,8 @@ pub fn track_title(t: &TrackSource) -> String {
 }
 
 impl TrackName {
-    fn parse(text: &str) -> Option<Self> {
+    /// Reads `sta/easy/0`, or its name in the app, like `Stadium B1`.
+    pub fn parse(text: &str) -> Option<Self> {
         let plain = |s: &str| s.replace(char::is_whitespace, "").to_lowercase();
         let wanted = plain(text);
         let by_title = || {

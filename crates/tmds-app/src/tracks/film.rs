@@ -287,6 +287,7 @@ impl TracksView {
             builder: _,
             no_drive: _,
             driven,
+            save_card: _,
         } = self;
         let gpu = screen.gpu.as_ref().filter(|_| !screen.device_lost());
         let gpu = gpu.ok_or_else(|| {

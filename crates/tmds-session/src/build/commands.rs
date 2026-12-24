@@ -5,7 +5,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
 use tmds_core::build::{Block, Cannot, End, Layout, MAX_BLOCKS};
-use tmds_core::custom::Missing;
+use tmds_core::custom::{Missing, PackedTrack};
+use tmds_core::ghosts::TrackLayout;
 use tmds_core::pieces::Environment;
 use tmds_core::tracks::{
     DupOutcome, GRID_SIZE, PlaceOptions, Track, TrackKind, TrackSource, place,
@@ -219,6 +220,39 @@ pub(super) fn cannot(why: Cannot) -> Error {
 fn kit(b: &Building) -> Result<&Arc<BlockKit>, Error> {
     let text = "the blocks are in the game: open that first";
     b.kit().ok_or_else(|| Error::needs("game", text))
+}
+
+impl Session {
+    /// A track that somebody has built, for whoever wants it as it is: `t4`, `last`, or the one that is open or built here by the name it has when it is open,
+    /// `own/race/stadium/...`. `None`: this names no such track.
+    pub fn own_track(&self, name: &str, who: Caller) -> Option<Result<PackedTrack, Error>> {
+        let s = self.state();
+        let packed = |number: u32| {
+            let record = s.building.record(number);
+            let track = s.doc.built(number).zip(record);
+            let track = track.ok_or_else(|| Error::new(Kind::Internal, "a track is gone"));
+            track.and_then(|(t, record)| kit(&s.building)?.packed(t, record))
+        };
+        if let Ok(track) = serde_json::from_value::<TrackRef>(json!(name)) {
+            let number = s.building.number(&s.doc, Some(track), who);
+            return Some(number.and_then(packed));
+        }
+        let is = TrackSource::parse_own(name)?;
+        let open = s.race.as_ref().and_then(|r| r.track.as_ref());
+        if let Some(open) = open.filter(|t| t.identity() == is) {
+            let layout = TrackLayout::of(open);
+            let track = layout.to_track(is.kind == TrackKind::Platform);
+            let track = track.map(|mut t| {
+                t.header.time_of_day = Some(open.table.time_of_day);
+                t
+            });
+            return Some(track.map_err(|e| Error::new(Kind::Internal, e.to_string())));
+        }
+        let mut built = s.doc.all_built().filter_map(|(n, _)| packed(n).ok());
+        let found = built.find(|t| t.identity() == Some(is));
+        let text = "that track is not open here, and none that is built here is laid out like it";
+        Some(found.ok_or_else(|| Error::new(Kind::NotFound, text)))
+    }
 }
 
 impl Building {

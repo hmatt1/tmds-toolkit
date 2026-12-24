@@ -129,6 +129,14 @@ Why did it slide there? **Physics**, under **More options** or in the bar while 
 car, what each wheel touches, how much grip there is and how much the car needs. Beside it the same is said in sentences, and if you want to know it exactly, with the game's
 formulas and this step's numbers. The invisible shapes that the car really drives on can be shown, too. It isn't there on a phone.
 
+## Take a model into Blender
+
+**Save as 3D model…** is beside every block and car, with a track under **More options**, and beside the models under **Game files**. It saves a `.glb` file. We have tried it with Blender, Godot and three.js. It looks as in the game right away, or you choose
+**Light of the other program** and set up lamps of your own. A track comes with each block as an object of its own, and a car with wheels you can turn. If you tick them, you also get the shapes that
+cars really drive on, the game's simple models for the distance, and a track's sky, ground and surroundings.
+
+The models belong to the makers of the game. Bringing your own models in isn't possible yet.
+
 ## For programs and AI assistants
 
 With the command-line tool `tmds`, a script, a program or an AI assistant can drive, compare and edit ghosts, and try thousands of variants of a drive in a second or two. The guide,

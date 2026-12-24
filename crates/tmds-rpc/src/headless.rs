@@ -15,8 +15,12 @@ use tmds_core::tracks::{
     CustomSource, Medals, PlaceOptions, TimeOfDay, Track, TrackKind, TrackLibrary, TrackSource, fx,
 };
 use tmds_core::vfs::Vfs;
+use tmds_models::Thing;
+use tmds_models::wanted::{self, Refused, What, Wishes};
 use tmds_session::build::BlockKit;
-use tmds_session::{Error, Grounds, JobId, Kind, Race, Reader, Session, Shell, can_drive};
+use tmds_session::{
+    Error, Grounds, JobId, Kind, Race, Reader, Session, Shell, TrackName, can_drive,
+};
 
 /// A track that has been read, for a session.
 pub struct Opened {
@@ -46,6 +50,18 @@ pub trait Tracks: Send + Sync {
     /// The blocks to build with, if there is a game.
     fn blocks(&self) -> Option<Arc<BlockKit>> {
         None
+    }
+    /// Something to save as a 3D model.
+    ///
+    /// # Errors
+    /// There is no such thing, it does not have what was wished for, or it cannot be read.
+    fn model(&self, what: &What, wishes: &Wishes) -> Result<Thing, Refused>;
+    /// The same with a track that somebody has built.
+    ///
+    /// # Errors
+    /// As [`Tracks::model`], or there is no game to place it with.
+    fn model_of_own(&self, _track: &PackedTrack, _wishes: &Wishes) -> Result<Thing, Refused> {
+        Err(Refused::NotFound("no game is open".into()))
     }
     /// The game's file, which is never written.
     fn file(&self) -> Option<&Path> {
@@ -117,6 +133,12 @@ impl Game {
             grounds: Some(grounds),
         })
     }
+}
+
+/// What somebody means who asks for a model: a track also by its name in the app.
+pub fn what(text: &str) -> Option<What> {
+    let track = TrackName::parse(text).map(|t| What::Track(t.0));
+    track.or_else(|| What::parse(text))
 }
 
 fn failed(why: String) -> Error {
@@ -233,6 +255,20 @@ impl Tracks for &'static Game {
         let kit = BlockKit::with_game(Arc::clone(&game.library), Box::new(work_out));
         let read = |of: TrackSource| of.has_track_table().then(|| game.load(of, 0).ok())?;
         Some(Arc::new(kit.with_tracks(Box::new(read))))
+    }
+
+    fn model(&self, what: &What, wishes: &Wishes) -> Result<Thing, Refused> {
+        let title = tmds_session::track_title;
+        wanted::make(what, wishes, &self.vfs, &self.library, &self.cars, title)
+    }
+
+    fn model_of_own(&self, track: &PackedTrack, wishes: &Wishes) -> Result<Thing, Refused> {
+        let (from, options) = (CustomSource::PackedFile, PlaceOptions::default());
+        let time = track.header.time_of_day.or(Some(TimeOfDay::Day));
+        let own = CustomTrack::load(&self.library, &self.vfs, from, track, time, options);
+        let own = own.map_err(|e| Refused::Unreadable(e.to_string()))?;
+        let title = tmds_session::track_title;
+        wanted::track(&own.track, wishes, &self.vfs, &self.library, title)
     }
 
     fn file(&self) -> Option<&Path> {
