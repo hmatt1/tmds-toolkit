@@ -27,6 +27,7 @@ mod sounds_cmd;
 mod saves_cmd;
 // M18.
 mod studio_cmd;
+mod writing;
 
 use clap::error::ErrorKind;
 use clap::{Parser, Subcommand};
@@ -34,6 +35,8 @@ use tmds_core::lua;
 use tmds_core::rom::{Rom, SUPPORTED_SHA1_HEX};
 use tmds_core::tracks::TimeOfDay;
 use tmds_core::vfs::{NodeKind, Vfs};
+
+use writing::Writer;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -303,7 +306,7 @@ enum GhostsCommand {
         /// track then; its name and yours are not in it.
         #[arg(long)]
         include_track: bool,
-        /// Write over an existing file.
+        /// Write over an existing file. Never over a game, a save, or a file that this command reads.
         #[arg(long)]
         force: bool,
         /// A skin for the car (folder 0..15), kept in the file.
@@ -694,8 +697,13 @@ fn main() -> ExitCode {
                     },
                     from: from.or(from_go.then_some(tmds_sim::driver::COUNTDOWN)),
                 };
+                let mut inputs = vec![&*rom, &*buttons];
+                inputs.extend(save.as_deref());
+                inputs.extend(packed.then_some(Path::new(&track)));
+                let to = Writer::new(inputs);
+                to.look_first(&output, force)?;
                 let which = track_to_drive(&track, save.as_deref(), packed)?;
-                ghosts_drive(&rom, &which, &buttons, &output, force, json, options)
+                ghosts_drive(&rom, &which, &buttons, (&to, &output), json, options)
             }),
         Command::Ghosts {
             command:
@@ -934,23 +942,15 @@ fn ghosts_drive(
     rom: &Path,
     which: &drive_cmd::Which,
     buttons: &Path,
-    output: &Path,
-    force: bool,
+    (to, output): (&Writer<'_>, &Path),
     json: bool,
     options: drive_cmd::DriveOptions,
 ) -> Result<()> {
-    if output.exists() && !force {
-        return Err(format!(
-            "{} exists already; --force writes over it",
-            output.display()
-        )
-        .into());
-    }
     let list = String::from_utf8(read_small(buttons)?)
         .map_err(|_| format!("{}: this is not a text file", buttons.display()))?;
     let done = with_game(rom, |game| drive_cmd::drive(game, which, &list, options))?;
     let fail = |e: std::io::Error| format!("{}: {e}", output.display());
-    std::fs::write(output, &done.file).map_err(fail)?;
+    to.write(output, &done.file)?;
     if std::fs::read(output).map_err(fail)? != done.file {
         return Err(format!(
             "{}: what is on the disk is not what was written",
@@ -1035,7 +1035,13 @@ fn images_export(
     let rom = Rom::open(&data)?;
     let vfs = Vfs::from_rom(&rom)?;
     std::fs::create_dir_all(outdir)?;
-    let done = images_cmd::export(&rom, &vfs, &entries, &options, outdir)?;
+    let done = images_cmd::export(
+        &rom,
+        &vfs,
+        &entries,
+        &options,
+        (&Writer::new([rom_path]), outdir),
+    )?;
     print!("wrote {} images to {}", done.files, outdir.display());
     if done.blank_cells > 0 {
         print!(" ({} blank cells left out)", done.blank_cells);
@@ -1069,7 +1075,7 @@ fn sounds_export(
     let (archive, library) = sounds_cmd::load(&rom)?;
     let sounds = sounds_cmd::select(&library, ids, music)?;
     std::fs::create_dir_all(outdir)?;
-    let count = sounds_cmd::export(archive, &sounds, outdir)?;
+    let count = sounds_cmd::export(archive, &sounds, (&Writer::new([rom_path]), outdir))?;
     println!("wrote {count} sounds to {}", outdir.display());
     Ok(())
 }
@@ -1149,7 +1155,7 @@ fn model_textures(rom_path: &Path, file: &str, outdir: &Path, force: bool) -> Re
     let vfs = Vfs::from_rom(&rom)?;
     let loaded = model_cmd::load(&vfs, file)?;
     std::fs::create_dir_all(outdir)?;
-    let written = model_cmd::write_textures(&loaded, outdir)?;
+    let written = model_cmd::write_textures(&loaded, (&Writer::new([rom_path]), outdir))?;
     println!(
         "wrote {} textures of {} to {}",
         written.len(),
@@ -1434,6 +1440,7 @@ fn vfs_extract(path: &Path, outdir: &Path, force: bool) -> Result<()> {
     let data = read_rom(path)?;
     let rom = Rom::open(&data)?;
     let vfs = Vfs::from_rom(&rom)?;
+    let to = Writer::new([path]);
     let (mut files, mut bytes, mut failures) = (0usize, 0u64, 0usize);
     for node in vfs.files().collect::<Vec<_>>() {
         let result = (|| -> Result<u64> {
@@ -1454,8 +1461,7 @@ fn vfs_extract(path: &Path, outdir: &Path, force: bool) -> Result<()> {
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            std::fs::write(&target, &contents)
-                .map_err(|e| format!("writing {}: {e}", target.display()))?;
+            to.write(&target, &contents)?;
             Ok(contents.len() as u64)
         })();
         match result {

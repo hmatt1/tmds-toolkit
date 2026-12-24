@@ -96,6 +96,8 @@ VFS paths are matched as the game matches them: case-insensitive, `/` or `\` sep
 
 ## Rules
 
+- `tmds` never writes over a DS game, a save, or a file that it reads, also not with `--force`. So every command writes through `crates/tmds-cli/src/writing.rs`, and what programs ask for through
+  `folders.rs` in `tmds-rpc`; both ask `never_over`. A test looks that no command has a way of its own.
 - Never commit game content: no ROM bytes, extracted files, ROM-derived fixtures, or decompilation source.
   Tests read the ROM from `TMDS_ROM`; synthetic test data is built in the test.
 - Formats are specified in `docs/formats/` from the game's code before they are implemented
