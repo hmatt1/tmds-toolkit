@@ -171,6 +171,7 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `model_view/mod.rs` | The model viewer (`.nsbmd`): load context, presets, orbit view, side panel, gallery.   |
 | `../../tmds-models/` | tmds-core's models as tmds-render's input (`adapter.rs`), put together as blocks, cars and tracks, and written as `.glb` files ([design](studio/models.md)). Shared with `tmds`. |
 | `model_view/save_card.rs` | **Save as 3D model…**: the button and its card. Each view has a `save_model` that says what it shows (`blocks/`, `cars/`, `tracks/save_model.rs`). |
+| `model_view/glb_view.rs` | An opened `.glb`: a changed block or car beside its original, or any model beside a car ([design](studio/model-import.md)). |
 | `model_view/library.rs` | The game's files by their names, and a model with the files it is loaded with. No egui. |
 | `model_view/camera.rs` | The orbit camera, and the mouse and touch input over a 3D view.                      |
 | `model_view/rom_tests.rs` | ROM tests: all models through the adapter, headless renders, review PNGs.        |
@@ -918,6 +919,8 @@ The music: wasm 9,554,178 B raw, 3,904,096 B gzip; without it, the same day, 9,5
 native `tmds sounds export`.
 
 M22 (models as files): wasm 10,068,555 B raw, 4,125,170 B gzip; without it, the same day, 9,896,485 B and 4,053,722 B. So it adds 71 KB to the download.
+
+M22 (models in): wasm 10,433,032 B raw, 4,286,968 B gzip; before it, the same day, 10,027,665 B and 4,110,075 B. So it adds 177 KB to the download, 60 KB of them for reading PNG and JPEG. After its review: 10,525,338 B raw, 4,315,511 B gzip, 29 KB more.
 
 ## Known limits
 

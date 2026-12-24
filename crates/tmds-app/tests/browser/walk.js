@@ -546,6 +546,12 @@ const walks = {
     }
     await click('Close');
     never('Blender');
+    // The same file, dropped: it is told what it is.
+    drop(new File([blob], 'PERSONAL NAME.glb'));
+    await until('Saved from the game');
+    await until("can't be kept or put on a track yet");
+    never('Keep it');
+    step('and opened again');
   },
   // Looks at the cars last, and at another track.
   async place() {

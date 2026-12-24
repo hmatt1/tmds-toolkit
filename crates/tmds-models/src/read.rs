@@ -139,8 +139,16 @@ fn number(v: &Value, key: &str) -> Result<usize> {
     n.ok_or_else(|| ReadError(format!("no number: {key}")))
 }
 
+/// The most letters of a name. Ours are far shorter, and one is there for each piece that it belongs to: a stranger's of 3 MB on ten thousand pieces would
+/// be 30 GB.
+pub(crate) const LONGEST_NAME: usize = 100;
+
+pub(crate) fn cut(name: &str) -> String {
+    name.chars().take(LONGEST_NAME).collect()
+}
+
 fn text_of(v: &Value, key: &str) -> Result<String> {
-    let t = v[key].as_str().map(str::to_owned);
+    let t = v[key].as_str().map(cut);
     t.ok_or_else(|| ReadError(format!("no text: {key}")))
 }
 
@@ -353,7 +361,7 @@ impl File<'_> {
                     .for_each(|t| t.swap(1, 2));
             }
             out.meshes.push(Mesh {
-                name: notes["shape"].as_str().unwrap_or_default().to_owned(),
+                name: cut(notes["shape"].as_str().unwrap_or_default()),
                 material: out.materials.len(),
                 matrix: IDENTITY4,
                 normal_matrix: IDENTITY3,

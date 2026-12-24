@@ -1124,6 +1124,26 @@ fn nothing_personal_is_shown_or_logged_with_the_rom() {
     }
 }
 
+/// Whoever looks at a changed block adds the game to see the original beside it, and is not taken away from it.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_3d_model_stays_in_sight_when_the_game_comes() {
+    let dir = Folder::new("model");
+    let mut a = App::new([1280, 800]);
+    a.open(&dir.file("mine.glb", &crate::model_view::made_up_glb()));
+    a.says("Saved from the game");
+    assert!(a.app.desk.page == Page::Single);
+    a.open(&rom_path());
+    assert!(a.app.desk.game.is_some() && a.app.desk.page == Page::Single);
+    a.says("Saved from the game");
+    // Any other single file makes room for the tracks, as before.
+    let mut a = App::new([1280, 800]);
+    a.open(&dir.file("a.nsbmd", &synth::Spec::new(1).with_tex0().build()));
+    assert!(a.app.desk.page == Page::Single);
+    a.open(&rom_path());
+    assert_eq!(a.view(), "Tracks");
+}
+
 // --- with the ROM -------------------------------------------------------------------------------------------
 
 /// The command line's two files in either order, through the real loader; then other files, and another save.

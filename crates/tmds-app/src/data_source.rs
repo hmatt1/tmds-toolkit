@@ -18,7 +18,11 @@
 //! - Nothing panics on bad input: failures come back as [`DataSourceError`].
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::fmt;
+use std::rc::Rc;
+
+use tmds_models::open::{Opened, Opening, open};
 
 /// One file the source can provide.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,14 +67,20 @@ pub trait DataSource {
 
     /// The bytes of one entry.
     fn read(&self, path: &str) -> Result<Cow<'_, [u8]>, DataSourceError>;
+
+    /// The 3D model that the source is, if it is a `.glb`: opened already, as that can take a second.
+    fn model(&self) -> Option<Rc<Opened>> {
+        None
+    }
 }
 
 /// The picked or dropped file itself, as a one-entry source.
 pub struct LoadedFile {
     name: String,
-    sha1_hex: String,
+    sha1_hex: Box<str>,
     bytes: Vec<u8>,
     entries: Vec<Entry>,
+    model: OnceCell<Box<Result<Rc<Opened>, String>>>,
 }
 
 impl LoadedFile {
@@ -83,10 +93,25 @@ impl LoadedFile {
         }];
         Self {
             name,
-            sha1_hex,
+            sha1_hex: sha1_hex.into(),
             bytes,
             entries,
+            model: OnceCell::new(),
         }
+    }
+
+    /// Whether it begins like a 3D model as a `.glb`.
+    pub fn is_model(bytes: &[u8]) -> bool {
+        bytes.starts_with(b"glTF")
+    }
+
+    /// The 3D model in it, or why it can't be opened. `None`: it is none. The first call does the work.
+    pub fn open_model(&self) -> Option<&Result<Rc<Opened>, String>> {
+        let all = || {
+            let opened = open(&self.bytes, &Opening::default());
+            Box::new(opened.map(Rc::new).map_err(|e| e.to_string()))
+        };
+        Self::is_model(&self.bytes).then(|| &**self.model.get_or_init(all))
     }
 
     pub fn sha1_hex(&self) -> &str {
@@ -99,7 +124,7 @@ impl LoadedFile {
 
     /// `(name, bytes, sha1_hex)`, for sources built on top of the loaded file.
     pub fn into_parts(self) -> (String, Vec<u8>, String) {
-        (self.name, self.bytes, self.sha1_hex)
+        (self.name, self.bytes, self.sha1_hex.into())
     }
 }
 
@@ -123,7 +148,7 @@ impl DataSource for LoadedFile {
                 "Size".to_owned(),
                 format!("{len} bytes (0x{len:X}, {})", human_size(len as u64)),
             ),
-            ("SHA-1".to_owned(), self.sha1_hex.clone()),
+            ("SHA-1".to_owned(), self.sha1_hex.to_string()),
         ]
     }
 
@@ -133,6 +158,9 @@ impl DataSource for LoadedFile {
         } else {
             Err(DataSourceError::NotFound(path.to_owned()))
         }
+    }
+    fn model(&self) -> Option<Rc<Opened>> {
+        self.open_model()?.as_ref().ok().cloned()
     }
 }
 
