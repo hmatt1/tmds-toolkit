@@ -28,7 +28,7 @@ use tmds_core::build::{Block, Cells, Crowd, End, Fits, Layout, Offer, WORTH_A_WO
 use tmds_core::custom::Missing;
 use tmds_core::pieces::Environment;
 use tmds_core::strings::Language;
-use tmds_core::tracks::TrackSource;
+use tmds_core::tracks::{GameMemory, TrackSource};
 use tmds_session::build::{BlockAt, BlockKit, BuiltTrack, TrackKept};
 use tmds_session::{BuildClose, BuildNew, BuildOpen, BuildRemove, EnvironmentName};
 
@@ -101,8 +101,8 @@ struct Work {
     dead_end: Option<End>,
     offers: Vec<Offer>,
     missing: Vec<Missing>,
-    /// What is to be said if the original game may have too little memory for it, and of which state that is known.
-    memory: Option<&'static str>,
+    /// How much memory the original game has left for it, and of which state that is known.
+    memory: Option<GameMemory>,
     memory_of: Option<Layout>,
     /// How large the game's files are for which that was asked.
     sizes: RefCell<HashMap<String, usize>>,

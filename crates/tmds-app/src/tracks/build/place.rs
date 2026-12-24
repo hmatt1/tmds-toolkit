@@ -9,7 +9,8 @@ use tmds_core::build::{Block, End, Layout};
 use tmds_core::custom::PackedPiece;
 use tmds_core::pieces::Environment;
 use tmds_core::tracks::{
-    CustomSource, Medals, PlaceOptions, TimeOfDay, Track, TrackSource, place, vfs_model_exists,
+    CustomSource, GameMemory, Medals, PlaceOptions, TimeOfDay, Track, TrackSource, place,
+    vfs_model_exists,
 };
 use tmds_render::{Camera, LineOverlay};
 use tmds_session::BuildPlace;
@@ -259,8 +260,8 @@ fn placed(w: &Work, hand: Option<Block>, time: TimeOfDay) -> Result<Track, Strin
     })
 }
 
-/// What is to be said if the original game may have too little memory for the track. Unlike [`placed`] this counts the simpler models that it loads as well.
-pub(super) fn memory(w: &Work, rom: &RomSource) -> Option<&'static str> {
+/// How much memory the original game has left for the track. Unlike [`placed`] this counts the simpler models that it loads as well.
+pub(super) fn memory(w: &Work, rom: &RomSource) -> Option<GameMemory> {
     let packed = w.track.layout.to_track(w.track.laps_driven(&w.kit), false);
     let table = packed.ok()?.table("built", Some(TimeOfDay::Day)).ok()?;
     let library = w.kit.library();
@@ -282,7 +283,7 @@ pub(super) fn memory(w: &Work, rom: &RomSource) -> Option<&'static str> {
         );
         placement.ok().map(|p| p.game_memory(&size))
     });
-    left.ok()??.warning()
+    left.ok()?
 }
 
 impl Work {

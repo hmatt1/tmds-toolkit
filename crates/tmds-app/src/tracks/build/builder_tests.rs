@@ -1652,3 +1652,98 @@ fn many_tracks_leave_room_for_those_of_a_save() {
         assert!(button(&s), "{size:?}:\n{}", s.w.text);
     }
 }
+
+/// Whoever has not driven a track to the finish has to do so in the game's own editor, which leaves less memory than a race does. With a time from here, in
+/// one go, that is not needed; with another block it is needed again.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_track_that_is_too_much_for_the_games_editor() {
+    use tmds_core::build::Block;
+    const SAID: &str = "too much for the original game's editor: it can freeze in the test drive.";
+    let mut s = whole(DESKTOP);
+    assert!(!s.says(SAID));
+    let env = s.work().env();
+    // Other kinds beside the road, which stays as it is, until there are enough of them.
+    // A checkpoint there would have to be driven through.
+    let checkpoint = |n: &&super::names::Named| n.group != super::names::Group::Checkpoint;
+    let ids = s.v.builder.names.iter().filter(checkpoint).map(|n| n.id);
+    let mut ids: Vec<u8> = ids.collect();
+    ids.sort_unstable();
+    let road: Vec<u8> = s.blocks().iter().map(|b| b.1[0]).collect();
+
+    for id in ids {
+        if s.says(SAID) {
+            break;
+        }
+        let found = {
+            let w = s.work();
+            let (rules, layout) = (w.kit.rules(), &w.track.layout);
+            let cells = rules.cells(layout).expect("they stand there");
+            let Ok((low, _)) = rules.rows(env, id) else {
+                continue;
+            };
+            let mut places = (0..400u16).map(|i| Block {
+                id,
+                cell: [(i % 20) as u8, low, (i / 20) as u8],
+                turn: 0,
+            });
+            let is_beside = |b: &Block| {
+                let all = rules.footprint(env, *b).unwrap_or_default();
+                all.iter()
+                    .all(|c| road.iter().all(|x| x.abs_diff(c[0]) > 2))
+            };
+            let is_whole = |b: &Block| {
+                let mut with = w.track.as_ref().clone();
+                with.layout.put(*b).is_some() && w.kit.missing(&with).is_empty()
+            };
+            places.find(|b| {
+                rules.is_free(layout, &cells, *b) == Ok(true) && is_beside(b) && is_whole(b)
+            })
+        };
+        let Some(b) = found else { continue };
+        let name = tmds_session::build::block_name(env, id);
+        let block = json!({ "block": name, "cell": b.cell, "rotation": 0 });
+        s.call("build.place", json!({ "blocks": [block] }));
+        s.frames(2);
+    }
+    assert!(s.says(SAID), "{}", s.w.text);
+    assert!(!s.says(tmds_core::tracks::MEMORY_WARNING));
+
+    // To the finish with the gas held.
+    let drive = |s: &mut Site, goes_back: bool| {
+        s.press("Test drive");
+        s.until_step(-120);
+        s.down(Key::ArrowUp, true, false);
+        if goes_back {
+            // Farther than two seconds: going back to the start is a new drive.
+            s.until_step(180);
+            s.key(Key::B, Modifiers::NONE);
+            s.down(Key::ArrowUp, false, false);
+            s.down(Key::ArrowUp, true, false);
+        }
+        for _ in 0..5000 {
+            if s.says("Drive again") {
+                break;
+            }
+            s.frames(1);
+        }
+        assert!(s.says("Drive again"), "{}", s.w.text);
+        s.down(Key::ArrowUp, false, false);
+        s.key(Key::Escape, Modifiers::NONE);
+        s.frames(2);
+        assert!(s.says("best time"), "{}", s.w.text);
+    };
+    drive(&mut s, true);
+    assert!(s.says("with going back") && s.says(SAID), "{}", s.w.text);
+    drive(&mut s, false);
+    assert!(!s.says(SAID), "{}", s.w.text);
+    // Without one of its blocks it is another track, which nobody has driven; with it, it is this one again.
+    let straight = s.blocks()[2];
+    let at = json!({ "block": format!("sta/0x{:02x}", straight.0), "cell": straight.1 });
+    s.call("build.remove", json!({ "blocks": [at] }));
+    s.frames(2);
+    assert!(s.says(SAID), "{}", s.w.text);
+    s.call("edit.undo", json!({}));
+    s.frames(2);
+    assert!(!s.says(SAID), "{}", s.w.text);
+}

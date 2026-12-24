@@ -234,7 +234,9 @@ impl TracksView {
                 }
             });
         }
-        if let Some(memory) = w.memory {
+        // Only a time in one go can become the author's, and spare whoever has it the test drive in the game.
+        let is_driven = best.is_some_and(|(_, is_one_go)| is_one_go);
+        if let Some(memory) = w.memory.and_then(|m| m.warning(is_driven)) {
             ui.weak(memory);
         }
         let is_narrow = crate::viewers::on_a_phone(ui);
