@@ -551,13 +551,18 @@ fn a_save_in_the_roms_place_is_not_quoted() {
 
 // ---- Copies of a save. ----
 
-/// As if nobody had played for an hour.
-fn rest(file: &Path) {
-    let hour = std::time::Duration::from_secs(3600);
+const HOUR: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// Gives a file another date.
+fn date(file: &Path, date: std::time::SystemTime) {
     let file = std::fs::File::options().write(true).open(file);
     let file = file.expect("a temporary file");
-    file.set_modified(std::time::SystemTime::now() - hour)
-        .expect("another time");
+    file.set_modified(date).expect("another date");
+}
+
+/// As if nobody had played for an hour.
+fn rest(file: &Path) {
+    date(file, std::time::SystemTime::now() - HOUR);
 }
 
 /// What is in the folder: names and bytes, to see that nothing but the new file came or changed.
@@ -638,6 +643,14 @@ fn a_track_is_taken_out_of_a_copy() {
     // There is one now.
     let run = remove("0", &out);
     assert!(run.err.contains("nothing is ever overwritten"));
+    // A flash card with a wrong clock: nobody can tell when that was.
+    date(&save, std::time::SystemTime::now() + HOUR);
+    let run = remove("0", &dir.0.join("c.sav"));
+    assert_eq!(run.code, Some(0));
+    assert!(
+        run.out
+            .contains("Warning: your save's date is in the future")
+    );
 }
 
 /// What is odd about a save, and that the new file is of the same kind, whatever it is called.
@@ -918,6 +931,22 @@ fn a_track_is_put_into_a_copy() {
     for part in ["MY TRACK", "ME ", "set", "2031-02-03 04:05"] {
         assert!(line.contains(part), "no {part:?}");
     }
+
+    // In the place of one whose size does not fit its blocks: it was there, whatever it was.
+    let mut i = Image::default();
+    let mut odd = named(&base, name("ODD"), name("A")).pack();
+    odd.push(0);
+    i.save(0, &odd);
+    let odd = dir.file("odd.sav", &i.build());
+    let mut over = from.to_vec();
+    over.extend(["--replace", "0"]);
+    let (run, _) = add(&odd, &over);
+    assert_eq!((run.code, run.err.as_str()), (Some(0), ""));
+    assert!(
+        run.out
+            .contains("It took the place of a track that cannot be read")
+    );
+    assert!(!run.out.contains("ODD"));
 
     // Unfinished: it goes, but the game must not think that somebody has reached the finish.
     let open = Packed {

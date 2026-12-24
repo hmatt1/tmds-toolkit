@@ -3,7 +3,7 @@
 //! Bytes in, bytes out: the person's own file is never written, by nobody here. Whoever stores the result gives it another name.
 
 use super::container::{self, Container};
-use super::record::{Check, Record, write_record};
+use super::record::{Check, Record, markers_are_right, write_record};
 use super::slots::SlotState;
 use super::{
     IMAGE_LEN, SLOT_COPIES, SLOT_COUNT, SLOT_LEN, SLOT_SIZE_BITS, SaveError, SaveFile, SaveNote,
@@ -338,6 +338,8 @@ impl SaveCopy {
             };
             sure(good, "a track")?;
         }
+        // No check value covers the markers, and the reader does not insist on them.
+        sure(markers_are_right(file, may_differ), "a marker")?;
         // Without what was written, it has to be the old file, and behind that only what a longer one needs.
         let whole = self.whole();
         let len = self.before.data_len();
@@ -482,6 +484,25 @@ mod tests {
         for sizes in [&[55][..], &[0, 55], &[55, 55, 55], &[55, 58]] {
             assert_eq!(with(&|f| list(f, sizes)), Some("a track"), "{sizes:?}");
         }
+    }
+
+    /// **Every** byte that was written, one after the other, and each of its bits: nothing passes.
+    #[test]
+    fn no_byte_that_was_written_can_be_wrong() {
+        let (copy, good, may) = made();
+        let written: Vec<usize> = (0..IMAGE_LEN).filter(|k| may[*k]).collect();
+        assert_eq!(written.len(), (0xC39 - 0xBE8) + 2 * 61);
+        let mut markers = 0;
+        for at in written {
+            for bit in 0..8 {
+                let mut file = good.clone();
+                file[at] ^= 1 << bit;
+                let what = alarm(&copy, &file, &may).expect("an alarm");
+                markers += usize::from(what == "a marker");
+            }
+        }
+        // Two bytes in the list, and two in each copy of the new track. In the first copy the reader notices it, too.
+        assert_eq!(markers, 2 * 2 * 8);
     }
 
     /// The bytes a short file grew by belong to what is compared.

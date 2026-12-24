@@ -7,10 +7,7 @@
 
 use std::cell::Cell;
 use std::fmt::Write as _;
-use std::fs::File;
-use std::io::{Read as _, Seek};
-use std::path::{Component, Path, PathBuf};
-use std::time::Duration;
+use std::path::{Path, PathBuf};
 
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use tmds_core::custom::{
@@ -19,9 +16,10 @@ use tmds_core::custom::{
 };
 use tmds_core::lua::fx32_decimal;
 use tmds_core::rom::Rom;
-use tmds_core::save::{Check, Container, CopyError, MAX_FILE_LEN, SaveCopy, SaveFile, Slot};
+use tmds_core::save::{Check, Container, CopyError, MAX_FILE_LEN, SaveFile, Slot};
 use tmds_core::tracks::{CustomSource, GameMemory, PlaceOptions, TimeOfDay, TrackLibrary};
 use tmds_core::vfs::Vfs;
+use tmds_files::{NewFileError, OwnSave, StoreError, Written, read};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -57,26 +55,6 @@ pub fn usage_error(e: &clap::Error) -> String {
          tmds saves add-track <ROM> <SAVE> --out <NEW> (--packed <FILE> | --from-save <SAVE> --from-slot <SLOT>)\n  \
          tmds saves remove-track <SAVE> <SLOT> --out <NEW>\n\nSlots are numbered 0 to 59. For more, try 'tmds saves --help'."
     )
-}
-
-/// Reads a file of at most `max` bytes. `what` names it in errors, which leave its path out.
-fn read(path: &Path, what: &str, max: usize) -> Result<Vec<u8>> {
-    let fail = |e: std::io::Error| format!("reading {what}: {e}");
-    let file = std::fs::File::open(path).map_err(fail)?;
-    let len = file.metadata().map_err(fail)?.len();
-    let too_long = |len: u64| format!("{what} has {len} bytes, more than the {max} it can have");
-    if len > max as u64 {
-        return Err(too_long(len).into());
-    }
-    let mut out = Vec::new();
-    // The file can have grown since.
-    file.take(max as u64 + 1)
-        .read_to_end(&mut out)
-        .map_err(fail)?;
-    if out.len() > max {
-        return Err(too_long(out.len() as u64).into());
-    }
-    Ok(out)
 }
 
 pub fn open(path: &Path) -> Result<SaveFile> {
@@ -245,92 +223,60 @@ fn copy_error(e: CopyError) -> String {
     }
 }
 
-/// A person's own save, of which a copy is made. It is only read, at the beginning and once more at the end.
-struct OwnSave<'a> {
-    path: &'a Path,
-    bytes: Vec<u8>,
-    copy: SaveCopy,
+fn store_error(e: StoreError) -> String {
+    match e {
+        StoreError::Copy(e) => copy_error(e),
+        StoreError::NewFile(e @ NewFileError::NoGood { .. }) => {
+            format!("{e}. Your own save was not changed by this")
+        }
+        StoreError::NewFile(e) => format!("--out: {e}"),
+        e => e.to_string(),
+    }
 }
 
-/// So long after the save was written somebody may still be playing.
-const JUST_NOW: Duration = Duration::from_secs(10 * 60);
-
-impl<'a> OwnSave<'a> {
-    fn open(path: &'a Path) -> Result<Self> {
-        let bytes = read(path, "the save file", MAX_FILE_LEN)?;
-        let copy = SaveCopy::open(&bytes)?;
-        Ok(Self { path, bytes, copy })
+/// What the person should know about the copy that was stored, and do with it.
+fn what_now(save: &OwnSave, out: &Path) -> String {
+    let mut o = String::new();
+    for n in save.copy.notes() {
+        let _ = writeln!(o, "Note: {n}");
     }
-
-    /// Stores the finished copy. Returns what the person should know about it and do with it.
-    fn store(&self, out: &Path) -> Result<String> {
-        let file = self.copy.finish()?;
-        let still = || unchanged(self.path, &self.bytes);
-        // Once before there is a file, and once more when it is written.
-        still()?;
-        write_new(out, &file, &still)?;
-        Ok(self.what_now(out))
-    }
-
-    fn what_now(&self, out: &Path) -> String {
-        let mut o = String::new();
-        for n in self.copy.notes() {
-            let _ = writeln!(o, "Note: {n}");
-        }
-        let ending = match self.copy.container() {
-            Container::Raw => "sav",
-            Container::Desmume => "dsv",
-        };
-        if !out
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case(ending))
-        {
-            let _ = writeln!(
-                o,
-                "Warning: the new file is of the same kind as your save, and such a file ends in .{ending}"
-            );
-        }
-        let written = std::fs::metadata(self.path).and_then(|m| m.modified());
-        let age = written.ok().and_then(|t| t.elapsed().ok());
-        if age.is_some_and(|a| a < JUST_NOW) {
-            let _ = writeln!(
-                o,
-                "Warning: your save was written only minutes ago. If the game is still running, close it and make the copy again"
-            );
-        }
-        let _ = write!(
+    let ending = match save.copy.container() {
+        Container::Raw => "sav",
+        Container::Desmume => "dsv",
+    };
+    if !out
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(ending))
+    {
+        let _ = writeln!(
             o,
-            "The new file was read again, and all else in it is as before. Your own save was not changed.\n\n\
-             Now, with the game closed:\n  \
-             1. Rename your old save, to \"game old.{ending}\" for example, and keep it.\n  \
-             2. Put the new file where it was, with the name it had.\n  \
-             3. Start the game anew. Don't load a save state from before: your old save is in it.\n\
-             On a flash card: eject the card properly before you take it out.\n\n\
-             The new file holds all that your save does, also the names of all players. Think of that before you pass it on.\n"
+            "Warning: the new file is of the same kind as your save, and such a file ends in .{ending}"
         );
-        o
     }
-}
-
-/// Whether the save is still what was read of it.
-fn unchanged(path: &Path, bytes: &[u8]) -> Result<()> {
-    if read(path, "the save file", MAX_FILE_LEN)? == bytes {
-        return Ok(());
+    let when = match save.written() {
+        Written::LongAgo => None,
+        Written::JustNow => Some("your save was written only minutes ago"),
+        Written::NoTelling => Some(
+            "your save's date is in the future or missing, so it may have been written just now",
+        ),
+    };
+    if let Some(when) = when {
+        let _ = writeln!(
+            o,
+            "Warning: {when}. If the game is still running, close it and make the copy again"
+        );
     }
-    Err(
-        "your save was changed while the copy was made. Close the game, then make the copy again"
-            .into(),
-    )
-}
-
-/// On Windows `my.sav:x` is not a file of its own but a hidden part of `my.sav`, which can be the person's own save.
-fn check_out(out: &Path) -> Result<()> {
-    let hidden =
-        |c: Component<'_>| matches!(c, Component::Normal(n) if n.to_string_lossy().contains(':'));
-    if cfg!(windows) && out.components().any(hidden) {
-        return Err("--out: a file's name cannot have a colon".into());
-    }
-    Ok(())
+    let _ = write!(
+        o,
+        "The new file was read again, and all else in it is as before. Your own save was not changed.\n\n\
+         Now, with the game closed:\n  \
+         1. Rename your old save, to \"game old.{ending}\" for example, and keep it.\n  \
+         2. Put the new file where it was, with the name it had.\n  \
+         3. Start the game anew. Don't load a save state from before: your old save is in it.\n\
+         On a flash card: eject the card properly before you take it out.\n\n\
+         The new file holds all that your save does, also the names of all players. Think of that before you pass it on.\n"
+    );
+    o
 }
 
 /// `tmds saves add-track`. What to tell when it has worked.
@@ -339,9 +285,8 @@ pub fn add_track(a: &AddTrack) -> Result<String> {
     let date = date(a.date.as_deref())?;
     let author = a.author.as_deref();
     let author = author.map(|t| game_name(t, "--author", true)).transpose()?;
-    check_out(&a.out)?;
     // Everything that can be wrong without the ROM comes first.
-    let mut save = OwnSave::open(&a.save)?;
+    let mut save = OwnSave::open(&a.save).map_err(store_error)?;
     let (source, mut track) = match (&a.packed, &a.from_save, a.from_slot) {
         (Some(file), ..) => (CustomSource::PackedFile, read_packed(file)?),
         (None, Some(file), Some(slot)) => {
@@ -388,7 +333,7 @@ pub fn add_track(a: &AddTrack) -> Result<String> {
             None => save.copy.add(&new),
         };
         let slot = slot.map_err(copy_error)?;
-        let what_now = save.store(&a.out)?;
+        save.store(&a.out).map_err(store_error)?;
 
         let mut o = String::new();
         // A name that nobody has typed here is out of a file.
@@ -399,20 +344,26 @@ pub fn add_track(a: &AddTrack) -> Result<String> {
             new.pieces.len(),
             new.environment.name()
         );
-        if let Some(t) = before {
-            let date = t
-                .date
-                .text()
-                .map_or_else(String::new, |d| format!(", saved {d}"));
-            let _ = writeln!(
-                o,
-                "It took the place of a track of {} blocks{date}",
-                t.blocks
-            );
+        match before {
+            Some(t) => {
+                let date = t
+                    .date
+                    .text()
+                    .map_or_else(String::new, |d| format!(", saved {d}"));
+                let _ = writeln!(
+                    o,
+                    "It took the place of a track of {} blocks{date}",
+                    t.blocks
+                );
+            }
+            None if a.replace.is_some() => {
+                let _ = writeln!(o, "It took the place of a track that cannot be read");
+            }
+            None => {}
         }
         let had_goals = track.header.has_author_run();
         o.push_str(&where_it_is(&new, had_goals, &placed.missing, memory));
-        Ok(o + &what_now)
+        Ok(o + &what_now(&save, &a.out))
     })
 }
 
@@ -454,84 +405,14 @@ fn where_it_is(
 
 /// `tmds saves remove-track`.
 pub fn remove_track(save: &Path, slot: u8, out: &Path) -> Result<String> {
-    check_out(out)?;
-    let mut save = OwnSave::open(save)?;
+    let mut save = OwnSave::open(save).map_err(store_error)?;
     save.copy.remove(slot)?;
-    let what_now = save.store(out)?;
+    save.store(out).map_err(store_error)?;
+    let what_now = what_now(&save, out);
     Ok(format!(
         "Slot {slot} of the new file is free. As when the game deletes a track, its bytes are still in there until another \
          track is saved in that slot\n{what_now}"
     ))
-}
-
-/// A file that was made a moment ago and is still open.
-trait NewFile: std::io::Read + std::io::Write + Seek {
-    /// Waits until all of it is on the disk.
-    fn sync(&mut self) -> std::io::Result<()>;
-    /// Takes everything out of it.
-    fn empty(&mut self) -> std::io::Result<()>;
-}
-
-impl NewFile for File {
-    fn sync(&mut self) -> std::io::Result<()> {
-        self.sync_all()
-    }
-
-    fn empty(&mut self) -> std::io::Result<()> {
-        self.set_len(0)?;
-        self.sync_all()
-    }
-}
-
-/// Makes a file that is not there yet. Nothing that exists is ever opened for writing. On Windows nobody else can write to it, rename or delete it
-/// as long as it is open here.
-fn create_new(path: &Path) -> std::io::Result<File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true).write(true).create_new(true);
-    #[cfg(windows)]
-    {
-        const FILE_SHARE_READ: u32 = 1;
-        std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, FILE_SHARE_READ);
-    }
-    options.open(path)
-}
-
-/// Stores a file that is not there yet and reads it again. `still`: whether it is still wanted then.
-fn write_new(path: &Path, bytes: &[u8], still: &dyn Fn() -> Result<()>) -> Result<()> {
-    let mut file = create_new(path).map_err(|e| match e.kind() {
-        std::io::ErrorKind::AlreadyExists => {
-            "--out: there is something of that name already, and nothing is ever overwritten"
-                .to_owned()
-        }
-        _ => format!("--out: {e}"),
-    })?;
-    fill(&mut file, bytes, still)
-}
-
-/// Writes a new file and reads it back **through the same handle**. If something is wrong, the file is emptied through it and stays there: by its
-/// name one could hit a file that somebody else has put there meanwhile.
-fn fill(file: &mut impl NewFile, bytes: &[u8], still: &dyn Fn() -> Result<()>) -> Result<()> {
-    let mut store = || -> std::io::Result<bool> {
-        file.write_all(bytes)?;
-        file.sync()?;
-        file.rewind()?;
-        let mut there = Vec::with_capacity(bytes.len() + 1);
-        file.take(bytes.len() as u64 + 1).read_to_end(&mut there)?;
-        Ok(there == bytes)
-    };
-    let problem = match store() {
-        Ok(true) => match still() {
-            Ok(()) => return Ok(()),
-            Err(e) => e.to_string(),
-        },
-        Ok(false) => "the new file is not what was written".to_owned(),
-        Err(e) => format!("the new file could not be written: {e}"),
-    };
-    let left = match file.empty() {
-        Ok(()) => "The new file is no good and was emptied; you can delete it",
-        Err(_) => "The new file is no good: don't use it, delete it",
-    };
-    Err(format!("{problem}. {left}. Your own save was not changed by this").into())
 }
 
 // ---- Shared. ----
@@ -958,156 +839,4 @@ pub fn track_json(shown: &Shown, names: bool) -> String {
         .map(|(k, v)| format!("{}: {v}", quoted(k)))
         .collect();
     format!("{{{}}}\n", v.join(",\n "))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A disk that gives back something else than what was written, or fails, and what others try to do with the file meanwhile.
-    struct Bad<'a> {
-        file: File,
-        path: &'a Path,
-        what: &'static str,
-    }
-
-    impl std::io::Read for Bad<'_> {
-        fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
-            if cfg!(windows) {
-                let write = std::fs::OpenOptions::new().write(true).open(self.path);
-                assert!(write.is_err(), "somebody else can write to it");
-                assert!(std::fs::remove_file(self.path).is_err());
-                assert!(std::fs::rename(self.path, self.path.with_extension("x")).is_err());
-            }
-            let n = self.file.read(to)?;
-            match self.what {
-                "read" => Err(std::io::Error::other("a bad disk")),
-                "other" if n > 0 => {
-                    to[0] ^= 1;
-                    Ok(n)
-                }
-                _ => Ok(n),
-            }
-        }
-    }
-
-    impl std::io::Write for Bad<'_> {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            let n = self.file.write(&bytes[..bytes.len().min(100)])?;
-            if self.what == "write" {
-                return Err(std::io::Error::other("a full disk"));
-            }
-            Ok(n)
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            self.file.flush()
-        }
-    }
-
-    impl Seek for Bad<'_> {
-        fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
-            self.file.seek(to)
-        }
-    }
-
-    impl NewFile for Bad<'_> {
-        fn sync(&mut self) -> std::io::Result<()> {
-            NewFile::sync(&mut self.file)
-        }
-
-        fn empty(&mut self) -> std::io::Result<()> {
-            if self.what == "stuck" {
-                return Err(std::io::Error::other("a bad disk"));
-            }
-            NewFile::empty(&mut self.file)
-        }
-    }
-
-    fn folder(test: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("tmds-{test}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("a temporary folder");
-        dir
-    }
-
-    #[test]
-    fn a_copy_that_is_no_good_is_emptied_and_never_deleted() {
-        let dir = folder("no-good");
-        let bytes: Vec<u8> = (0..1000u32).map(|k| k as u8).collect();
-        let good = || Ok(());
-        let changed = || Err("your save was changed".into());
-        for (what, still, says) in [
-            (
-                "read",
-                &good as &dyn Fn() -> Result<()>,
-                "could not be written: a bad disk. The new file is no good and was emptied",
-            ),
-            (
-                "write",
-                &good,
-                "could not be written: a full disk. The new file is no good and was emptied",
-            ),
-            (
-                "other",
-                &good,
-                "is not what was written. The new file is no good and was emptied",
-            ),
-            (
-                "nothing",
-                &changed,
-                "your save was changed. The new file is no good and was emptied",
-            ),
-            (
-                "stuck",
-                &changed,
-                "your save was changed. The new file is no good: don't use it",
-            ),
-        ] {
-            let path = dir.join(format!("{what}.sav"));
-            let file = create_new(&path).expect("a new file");
-            let mut bad = Bad {
-                file,
-                path: &path,
-                what,
-            };
-            let error = fill(&mut bad, &bytes, still).expect_err(what).to_string();
-            assert!(error.contains(says), "{what}: {error}");
-            drop(bad);
-            let len = std::fs::metadata(&path).expect("it is still there").len();
-            assert_eq!(len, if what == "stuck" { 1000 } else { 0 }, "{what}");
-            // It is in nobody's way, but it is not written a second time either.
-            let again = write_new(&path, &bytes, &good).expect_err(what);
-            assert!(again.to_string().contains("nothing is ever overwritten"));
-        }
-        // A disk that takes little at a time is a good one.
-        let path = dir.join("less.sav");
-        let file = create_new(&path).expect("a new file");
-        let mut slow = Bad {
-            file,
-            path: &path,
-            what: "nothing",
-        };
-        fill(&mut slow, &bytes, &good).expect("a good file");
-        drop(slow);
-        assert!(std::fs::read(&path).expect("a file") == bytes);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_save_that_changes_meanwhile_is_noticed() {
-        let dir = folder("changes");
-        let path = dir.join("a.sav");
-        std::fs::write(&path, [1, 2, 3]).expect("a file");
-        assert!(unchanged(&path, &[1, 2, 3]).is_ok());
-        for other in [&[1, 2, 4][..], &[1, 2], &[1, 2, 3, 4], &[]] {
-            std::fs::write(&path, other).expect("a file");
-            let e = unchanged(&path, &[1, 2, 3])
-                .expect_err("changed")
-                .to_string();
-            assert!(e.contains("Close the game, then make the copy again"));
-        }
-        std::fs::remove_file(&path).expect("a file");
-        assert!(unchanged(&path, &[1, 2, 3]).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }

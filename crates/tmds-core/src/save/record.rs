@@ -122,6 +122,14 @@ pub(super) fn write_record(
     w.at + usize::from(w.bit != 0)
 }
 
+/// Whether every marker within the bytes that were `written` is one. A record never begins behind the first byte of a marker.
+pub(super) fn markers_are_right(image: &[u8], written: &[bool]) -> bool {
+    let places = (0..image.len().min(written.len())).step_by(MARKER_SPACING);
+    places
+        .filter(|at| written[*at])
+        .all(|at| image[at..].starts_with(&MARKER))
+}
+
 struct Writer<'a> {
     image: &'a mut [u8],
     at: usize,

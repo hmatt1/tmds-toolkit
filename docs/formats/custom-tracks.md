@@ -404,8 +404,8 @@ Nothing in the game looks whether a track is too much for it. Two things are:
 - **How much is left,** in KB: *room - 1.221 x KB of files - 0.64 x blocks - 1.15 x pillars*, with a room of 1117 in the Stadium, 1193 in the Desert, 1178 in Rally
   (`Placement::game_memory`). It was made from 113 of the tracks: wrong by 22 KB at most, and less than 0 for all 32 that froze.
   Against the 55 measured later it is too hopeful by 33 KB at most, and less than 0 for both that froze.
-- **A test drive in the game's editor needs more,** since the editor stays in memory: 330 KB in the Stadium, 414 in the Desert, 388 in Rally (measured with 90 tracks, 53 driven, 37 frozen; within
-  17 to 26 KB). So from about 600 KB of files on, a track freezes there that is raced without trouble. The game itself does not look at that either.
+- **A test drive in the game's editor needs more,** since the editor stays in memory: 330 KB in the Stadium, 414 in the Desert, 388 in Rally (made from 90 tracks, 53 driven, 37 frozen; within
+  17 to 26 KB. On 57 later ones around the limit it is too hopeful by 23 KB at most, and at most 2 for the 11 that froze). So from about 600 KB of files on, a track freezes there that is raced without trouble. The game itself does not look at that either.
 - **No single number of KB is right for all:** in the Stadium 871 KB of files froze the game, in the Desert 906 KB were still raced.
 - It is not the number of kinds: of two tracks with 56 kinds one was loaded and one was not, and one with 62 was. The editor's second meter (`envCost`) is no measure either.
 - **Below 40 KB left the person is told:** *This track may be too much for the original game: it can freeze, also at the finish.* It is never forbidden, and this toolkit has no trouble with

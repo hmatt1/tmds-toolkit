@@ -12,6 +12,8 @@ path = "src/main.rs"
 
 [dependencies]
 tmds-core = { path = "../tmds-core" }
+# New files, and copies of a save: the app does it the same way.
+tmds-files = { path = "../tmds-files" }
 # Driving: `tmds ghosts drive` and `check`.
 tmds-sim = { path = "../tmds-sim" }
 # The studio's commands without its window: `tmds call`, `run`, `commands`, `rpc`.
