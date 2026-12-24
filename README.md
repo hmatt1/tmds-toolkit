@@ -128,7 +128,7 @@ They work on their own, without a window, and reach only the folders you allow. 
 
 | | |
 |---|---|
-| **Exact** | How your car drives. It is moved by the same calculations as in the game, written anew after the game's own code and compared with it number by number: with that code on all 123 built-in tracks, and with 162 drives recorded with the original game in an emulator, all 90 races to the finish among them. We found no difference. So your own drives, and ghosts with their buttons, sound exactly as they were driven, and the physics lab knows everything about them. Medal ghosts are exactly where the game has recorded them. The music has every note as the game's own sound program plays it: when, how high, how loud and on which side. |
+| **Exact** | How your car drives. It is moved by the same calculations as in the game, written anew after the game's own code and compared with it number by number: with that code on all 123 built-in tracks, and with 162 drives recorded with the original game in an emulator, all 90 races to the finish among them. We found no difference. So your own drives, and ghosts with their buttons, sound exactly as they were driven, and the physics lab knows everything about them. Medal ghosts are exactly where the game has recorded them. Every note of the music is played as the game plays it: when, how high, how loud and on which side. We compared all four pieces with recordings of the original game in an emulator, from beginning to end. A DS has few channels, so old notes are cut short for new ones; in the Stadium piece that is sometimes another one than in the recording. |
 | **Estimated** | What the game doesn't store about its medal ghosts: which buttons were pressed. Their skidding, their smoke and what their wheels touch are worked out from how they move, and the toolkit says so. When they brake is only a guess, so that is off at first. |
 | **Ours** | What the game doesn't have: lines and trails, going back 2 seconds, slow motion, the editor, the lab's words and arrows, and smoke and lights on ghosts, which the game shows only on your own car. |
 | **Not compared** | A real Nintendo DS. Nobody has tried that yet. |
@@ -183,11 +183,11 @@ The details are in [docs/oracle.md](docs/oracle.md#m10-driving).
 </tr>
 <tr>
 <td><img src="docs/images/pictures.png" alt="The main menu's two screens, one above the other, with small pictures of other menus on the left"></td>
-<td><img src="docs/images/sounds.png" alt="A list of sound effects with play buttons on the left, and the wave of a car horn in the middle"></td>
+<td><img src="docs/images/sounds.png" alt="A list of music and sound effects with play buttons on the left, and all notes of the Stadium race music as coloured bars in the middle"></td>
 </tr>
 <tr>
 <td align="center">The <b>pictures</b> behind the main menu, on both DS screens.</td>
-<td align="center">One of the car <b>horns</b>. Press Play to hear it.</td>
+<td align="center">The <b>music</b> of the Stadium races, note by note. Press Play to hear it.</td>
 </tr>
 </table>
 
@@ -261,7 +261,8 @@ cargo run -p tmds-cli --release -- tracks list   "path/to/rom.nds"        # ever
 cargo run -p tmds-cli --release -- cars list     "path/to/rom.nds"        # the three cars and their figures
 cargo run -p tmds-cli --release -- ghosts list   "path/to/rom.nds"        # the 270 medal ghosts
 cargo run -p tmds-cli --release -- images export "path/to/rom.nds" out/images   # menu screens, icons, sprites
-cargo run -p tmds-cli --release -- sounds export "path/to/rom.nds" out/sounds   # the sound effects and the music
+cargo run -p tmds-cli --release -- sounds export "path/to/rom.nds" out/sounds   # the sound effects
+cargo run -p tmds-cli --release -- sounds export "path/to/rom.nds" out/music --music   # and the music
 cargo run -p tmds-cli --release -- saves show    "path/to/save.sav"       # the tracks you built (never changes the save)
 cargo run -p tmds-cli --release -- pieces list   "path/to/rom.nds"        # every block, by environment
 cargo run -p tmds-cli --release -- strings get   "path/to/rom.nds" us netracecomplete   # "Race Complete"

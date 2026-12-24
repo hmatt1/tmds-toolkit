@@ -45,6 +45,7 @@ State --> Listening::turn --> steps of Heard --> Output --> Mixer --> samples
   whoever drives, they are at the game's own, with its behaviour in jumps and loops.
 - **The music** is that of the environment, as in the game ([sound.md](../formats/sound.md) 5.7). Every step says that it is heard (`Sound::Music`), and the mixer lets it go on from where it was. So it stands while the race does, and
   is not touched by a restart or a jump. The game lets it go on while the race is paused, after the finish and in the replay, which the card says. When the device is let go, after 10 seconds without a sound, it is forgotten, and begins anew.
+  It is mixed before anything is cut off: the DS cuts off the sum ([sound.md](../formats/sound.md) 5.6). For a video from the middle of a race `Mixer::skip_music` brings it to where it is after so many steps, without making the sound in between.
   It belongs to nobody, so it has no *whose*.
 - **The countdown** is a preference of whoever watches: `playback.set { countdown }`. The timeline then begins at step -181. Its beeps, its pictures and the lamps of the start have a switch
   each; what is seen of it is in [race-display.md](../formats/race-display.md).
@@ -54,6 +55,8 @@ State --> Listening::turn --> steps of Heard --> Output --> Mixer --> samples
 | As in the game | the music; all of the followed ghost; the nearest other car's engine |
 | Everything | the music; all of all ghosts |
 | Signals only (`quiet`) | checkpoints and countdown |
+
+Whoever had chosen **Signals only**, or no sound at all, before there was music does not hear any now: what they stored does not speak of it (`choices::without_music`). Since then it always does when these sounds are off.
 
 The switches also have effects that are not heard: `countdown_pictures`, `start_lamps`, `race_display`, `fades`, `turning_sky`, `tyre_smoke`, `car_lights` and `guessed_braking`. That the view widens on boost pads is the camera's (`camera.choose`, `boosts`). They have presets of their own
 (`effects.set { seen }`), and neither kind changes the other. The card has a side for each, **Hear** and **See**.

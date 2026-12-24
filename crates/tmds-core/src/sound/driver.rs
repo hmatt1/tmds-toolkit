@@ -230,6 +230,8 @@ pub(super) struct Driver {
     tempo: u16,
     tempo_counter: u32,
     pub ticks: u32,
+    /// Commands that have been carried out.
+    pub commands: u64,
 }
 
 impl Driver {
@@ -243,12 +245,26 @@ impl Driver {
             // The first tick comes at once.
             tempo_counter: TICK,
             ticks: 0,
+            commands: 0,
+        }
+    }
+
+    /// What another piece has left in the channels when it was stopped: the quietest of the free ones gets the next note.
+    pub fn leave(&mut self, volumes: [(u8, u8); CHANNELS]) {
+        for (c, (factor, divider)) in self.channels.iter_mut().zip(volumes) {
+            c.volume = Volume { factor, divider };
         }
     }
 
     pub fn places(&self) -> [Place; TRACKS] {
         self.tracks
             .map(|t| (t.is_open, t.at, t.rest, t.calls, t.depth, t.note_wait))
+    }
+
+    /// The notes that the last period has begun: track, key and length in ticks.
+    pub fn new_notes(&self) -> impl Iterator<Item = (u8, u8, u32)> + '_ {
+        let new = self.channels.iter().filter(|c| c.starts);
+        new.map(|c| (c.track, c.key, c.length))
     }
 
     /// Tells what the last period has decided for the registers: the channel, what to do, and volume, timer and pan.
@@ -307,6 +323,7 @@ impl Driver {
             while self.tracks[t].rest == 0 {
                 self.command(t, song)?;
                 commands += 1;
+                self.commands += 1;
                 if commands > MOST_COMMANDS {
                     return Err("a track goes in a circle without a rest");
                 }

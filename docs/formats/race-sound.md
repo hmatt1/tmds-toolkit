@@ -228,4 +228,7 @@ call, rarely three. Measured with the setting "Stereo" only, and without the hor
 | 14 cars close together, *Everything*, at 100 % | 5.0 to 7.1 | 15 to 32 % | 6 to 18 % | 6 to 11 dB |
 | The same at 70 % | 2.5 to 3.5 | 2 to 7 % | 0.9 to 1.5 % | 2 to 6 dB |
 
+These are the effects alone. With the music, Stadium B1 twice: at 100 % up to 2.07, above 1 in 0.16 to 0.21 % of the samples, and 0.5 dB lost; at 70 % up to 1.02, above 0.7 in 0.01 %, and 0.0 dB
+lost. The DS cuts off more than that ([sound.md](sound.md) 5.6).
+
 So the game's own sounds are left as they are. The last two rows are something the game never does.

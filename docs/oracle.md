@@ -1791,7 +1791,7 @@ emulator. Our files hold no hot-seat or network drives.
 
 - Crate `unicorn-engine` 2.1.5, features `arch_arm` only. **License GPL-2.0.** It is an optional dependency of a
   `publish = false` test crate behind the off-by-default feature `unicorn`. Nothing that is distributed (CLI,
-  app, web build) depends on it.
+  app, web build) depends on it. A test program that was built with it is under that license as a whole: nobody hands one out.
 - **FX_Mul is not in the ROM**: in the NitroSDK it is an inline function in the headers, so there is no code to
   run. `FX_Div`, `FX_Sqrt` and friends drive the DS's divider and square-root units (I/O registers), which
   Unicorn does not emulate. Writing our own divider model would make the oracle share our assumptions. The pure
@@ -1881,37 +1881,50 @@ ROM code under Unicorn (leaf functions only):
 
 ## The music
 
-L2 for the music: [formats/sound.md](formats/sound.md) 5, implemented in `tmds_core::sound` (`Song`, `Synth`). The decompilation has the driver's sequencer and channels as headers
-only, so nothing can be compiled for the host. But the ROM has the whole driver, as machine code of its ARM7 program. `tmds_oracle::rom_sound` runs that under Unicorn, and
-`tests/music_vs_driver.rs` compares it with ours.
+L2 and L3 for the music: [formats/sound.md](formats/sound.md) 5, implemented in `tmds_core::sound` (`Song`, `Synth`, `Hardware`). It is compared twice: with the driver's machine code, and with the original game.
 
-**No difference (2026-12-24).** After every period, for each of the 16 sound channels: control register (busy bit, format, repeat mode, pan, divider, volume), timer, source, loop start,
-length, and how often it has been started.
+### With the game's own driver
+
+The decompilation has the driver's sequencer and channels as headers only, so nothing can be compiled for the host. But the ROM has the whole driver, as machine code of its ARM7 program. `tmds_oracle::rom_sound`
+runs that under Unicorn, and `tests/music_vs_driver.rs` compares it with ours.
+
+**No difference (2026-12-24),** given the same start and the same moments at which recordings end. After every period, for each of the 16 sound channels: control register (busy bit, format, repeat mode, pan, divider,
+volume), timer, source, loop start, length, and how often it has been started.
 
 | Test | What | How much |
 |---|---|---|
-| `the_games_music_is_the_drivers` | the four pieces, until each has gone back twice | 186 079 periods, 21 556 notes, 9920 of them on a channel that still played; 10 601 recordings that came to their end |
-| `made_up_pieces_are_the_drivers` | 60 pieces of everything the reader takes, by chance: 1 to 16 tracks, changing tempos up to 1023, every bend and range, calls, notes that are their own rests; with other releases, pans and root notes in the game's banks | 460 740 periods, 161 714 notes, 114 582 on a channel that still played; 45 121 recordings that came to their end |
+| `the_games_music_is_the_drivers` | the four pieces, until each has gone back twice, with the two channels locked that the output effect has; the menus' piece also with all eight | 229 343 periods, 26 140 notes, 13 473 of them on a channel that still played; 12 220 recordings that came to their end |
+| `made_up_pieces_are_the_drivers` | 60 pieces of everything the reader takes, by chance: 1 to 16 tracks, some of which open later, changing tempos up to 1023, every bend and range, calls three deep, notes that are their own rests; with other releases, pans and root notes in the game's banks, a third of the recordings each taken for 8 bits, 16 bits and ADPCM; with other priorities; on channels 0 to 7, 8 to 15, all, and any | 460 740 periods, 116 994 notes, 57 872 on a channel that still played; 57 163 recordings that came to their end; up to 16 notes at once |
 | `the_tables_are_the_drivers` | our formulas against `SND_CalcTimer`, `SND_CalcChannelVolume` and `SNDi_DecibelSquareTable` | 20 000 timers, 1100 volumes, 128 decibels |
 | `a_wrong_volume_is_seen` | the control: a tenth of a decibel too much is found in the first note | |
 
 **How.** The program's parts are put where its own start code puts them. The sound thread's loop is ours: `SND_UpdateExChannel`, `SND_SeqMain`, `SND_ExChannelMain`, in the order of `SndThread` in
-`snd_main.c`. A piece is started with the driver's functions for the ARM9's commands (`SND_PrepareSeq`, `SND_SetTrackAllocatableChannel`, `SNDi_SetPlayerParam`, `SNDi_SetTrackParam`,
-`SND_StartPreparedSeq`), with the values of the archive and the game's volume. The addresses were found by the driver's tables and the thread's calls, and hold for the supported ROM only.
+`snd_main.c`, without the rounds between two periods. A piece is started with the driver's functions for the ARM9's commands (`SND_LockChannel`, `SND_PrepareSeq`, `SND_SetTrackAllocatableChannel`, `SNDi_SetPlayerParam`,
+`SNDi_SetTrackParam`, `SND_StartPreparedSeq`), with the values of the archive and the game's volume. The addresses were found by the driver's tables and the thread's calls, and hold for the supported ROM only.
 
-**What is not the driver's in it:**
+**What is not the driver's in it:** the hardware, which is plain memory with our model of when a recording ends, for both sides; two tables of the console's BIOS, for pitch and volume, which the cartridge does not have and which are
+read at run time from the SDK's source; and what the ARM9 sends. **That the test first gave the driver eight channels, as ours had, was such a mistake: both sides were the same, and both wrong for a race.** The comparison below
+found it, and is the reason why there are two.
 
-- **The hardware.** The sound registers are plain memory. That a recording has ended, which the driver reads from a busy bit, both sides learn from our model of the hardware (GBATEK). If that is wrong by some
-  samples, both are wrong together.
-- **Two tables of the console's BIOS,** for pitch and volume. The cartridge does not have them. They are read at run time from the SDK's source, which has them for programs without that BIOS.
-- **What NitroSystem sends on the ARM9** (`NNS_SndArcPlayerStartSeq`): channels, priority and volume come from the archive by our reading. Its source is not in the decompilation.
-- The samples: how the hardware mixes is not compared with anything. ADPCM is confirmed by a separate decoder (above).
+### With the original game
 
-**Still to be compared:** a recording of the real sound from an emulator, for the mixer and for what NitroSystem sends.
+`tests/music_vs_emulator.rs`, against recordings of the game in melonDS that are not in the repository: every write to the sound registers with the sample before which it came, and what came out of the mixer. The four pieces
+from the first note through one pass and three seconds more, 8 minutes in all; and three logs of half a minute.
+
+| Test | What | Result (2026-12-24) |
+|---|---|---|
+| `the_notes_are_the_games` | our driver against the game's writes: each note's channel, moment, recording, timer, volume and pan, and in every period the registers of all channels that sound | 10 651 notes, 529 000 times a channel's registers: no difference, if 17 looks at the busy bits come 2 or 3 samples earlier than ours do. Without that 443 notes are on another channel, and 2 are missing |
+| `the_mixer_is_the_emulators` | our channels and mixer, led by the game's writes, against the recorded sound | 15 791 619 samples on two sides, no difference. What is cut off is the same as well |
+| `the_channels_are_the_games` | how many notes each channel gets in half a minute | the menus, switched on just now: the same, 65, 64, 47, 48, 101, 100, 132 and 63. A Stadium race: none on 1 and 3; the menus after a race: none there either |
+
+**The 17 looks.** The test does not know when exactly the console has looked which recordings have ended. It starts from ours, and where a note is on another channel it tries the few recordings that end within 3 samples of
+such a look. It also tries which of the channels still had the volume of the music before. What it needs for that is pinned, so a new difference is not taken for one of these.
 
 ```powershell
 # Needs the requirements for Unicorn, above. About a minute.
 cargo test --release -p tmds-oracle --features unicorn --test music_vs_driver -- --include-ignored --nocapture
+# Needs TMDS_ROM, and TMDS_EMULATOR_TRACES with `listen/music` in it.
+cargo test --release -p tmds-oracle --test music_vs_emulator -- --include-ignored --nocapture
 ```
 
 ## The cameras of a race

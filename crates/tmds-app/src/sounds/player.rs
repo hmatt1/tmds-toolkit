@@ -14,6 +14,7 @@
 use std::sync::Arc;
 
 use tmds_core::sound::Song;
+use web_time::Duration;
 
 /// A recording to play.
 #[derive(Clone, Debug, PartialEq)]
@@ -55,6 +56,12 @@ pub trait Player {
     fn stop(&mut self);
     /// The sample that is playing, `None` when it has ended or was stopped. For music: the seconds it has played, however often it has gone back.
     fn position(&mut self) -> Option<f64>;
+    /// How long from now [`Self::position`] has to be asked although a piece is held: then it lets go of the device.
+    fn lets_go(&self) -> Option<Duration> {
+        None
+    }
+    /// The page will do nothing else for some seconds: what is heard meanwhile has to be made before.
+    fn will_be_busy(&mut self) {}
     /// What went wrong since the start, once.
     fn take_error(&mut self) -> Option<String>;
     /// Nothing will be played for a while: lets go of the sound device.
@@ -166,6 +173,7 @@ mod native {
     use cpal::traits::{DeviceTrait as _, HostTrait as _, StreamTrait as _};
     use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample, StreamConfig};
     use tmds_core::sound::Song;
+    use web_time::{Duration, Instant};
 
     use super::super::feed::FADE_S;
     use super::super::music::Stream;
@@ -182,16 +190,26 @@ mod native {
         error: Mutex<Option<String>>,
     }
 
+    /// So long a held piece keeps the device, as long as a race does: it keeps the computer awake.
+    const KEEPS: Duration = Duration::from_secs(10);
+
     #[derive(Default)]
     pub struct Native {
         playing: Option<(cpal::Stream, Arc<Shared>)>,
+        /// The piece that plays or is held.
+        song: Option<Arc<Song>>,
+        /// Since when it is held.
+        held: Option<Instant>,
+        /// Where it stands, in seconds, if it has let go of the device.
+        stands: Option<f64>,
         error: Option<String>,
     }
 
     /// What is played.
     enum Source {
         Clip(Arc<Clip>),
-        Music(Arc<Song>),
+        /// From so many seconds after its beginning.
+        Music(Arc<Song>, f64),
     }
 
     /// Makes the samples, on the device's thread.
@@ -282,11 +300,16 @@ mod native {
                     voice: Voice::new(clip, rate),
                     tail: (rate * TAIL_S) as usize,
                 }),
-                Source::Music(song) => Box::new(MusicMaker {
-                    stream: Stream::new(song, rate),
-                    gain: 0.0,
-                    fade: (1.0 / (FADE_S * rate)) as f32,
-                }),
+                Source::Music(song, from) => {
+                    let mut stream = Stream::new(song, rate);
+                    stream.skip(from);
+                    shared.at.store(from.to_bits(), Relaxed);
+                    Box::new(MusicMaker {
+                        stream,
+                        gain: 0.0,
+                        fade: (1.0 / (FADE_S * rate)) as f32,
+                    })
+                }
             };
             let s = Arc::clone(&shared);
             let stream = match format {
@@ -312,18 +335,34 @@ mod native {
         }
 
         fn play_music(&mut self, song: Arc<Song>) -> Result<(), String> {
-            self.start(Source::Music(song), true)
+            self.start(Source::Music(Arc::clone(&song), 0.0), true)?;
+            self.song = Some(song);
+            Ok(())
         }
 
         fn set_paused(&mut self, paused: bool) {
+            let Some(song) = self.song.clone().filter(|_| paused == self.held.is_none()) else {
+                return;
+            };
             if let Some((_, s)) = &self.playing {
                 s.paused.store(paused, Relaxed);
+                self.held = paused.then(Instant::now);
+            } else if let Some(at) = self.stands {
+                match self.start(Source::Music(Arc::clone(&song), at), true) {
+                    Ok(()) => self.song = Some(song),
+                    // The next look at the position finds that nothing plays, and why.
+                    Err(e) => self.error = Some(e),
+                }
             }
         }
 
         fn is_paused(&self) -> bool {
-            let playing = self.playing.as_ref();
-            playing.is_some_and(|(_, s)| s.paused.load(Relaxed))
+            self.held.is_some()
+        }
+
+        fn lets_go(&self) -> Option<Duration> {
+            let since = self.held.filter(|_| self.playing.is_some())?;
+            Some(KEEPS.saturating_sub(since.elapsed()))
         }
 
         fn set_repeat(&mut self, repeat: bool) {
@@ -334,17 +373,25 @@ mod native {
 
         fn stop(&mut self) {
             self.playing = None;
+            (self.song, self.held, self.stands) = (None, None, None);
         }
 
         fn position(&mut self) -> Option<f64> {
+            if self.stands.is_some() {
+                return self.stands;
+            }
             let (_, s) = self.playing.as_ref()?;
             let failed = s.error.lock().ok().and_then(|mut e| e.take());
             if failed.is_some() || s.ended.load(Relaxed) {
+                self.stop();
                 self.error = failed;
-                self.playing = None;
                 return None;
             }
-            Some(f64::from_bits(s.at.load(Relaxed)))
+            let at = f64::from_bits(s.at.load(Relaxed));
+            if self.lets_go().is_some_and(|left| left.is_zero()) {
+                (self.playing, self.stands) = (None, Some(at));
+            }
+            Some(at)
         }
 
         fn take_error(&mut self) -> Option<String> {
@@ -497,6 +544,8 @@ struct Ahead {
 impl Ahead {
     /// So much is handed over at least: pictures, with which this goes on, may come late by as much.
     const AHEAD_S: f64 = 1.0;
+    /// The same before the page is busy with a file.
+    const BUSY_S: f64 = 10.0;
     const PIECE_S: f64 = 0.25;
     /// So late it begins, at first and after a gap.
     const BEGINS_S: f64 = 0.05;
@@ -509,9 +558,9 @@ impl Ahead {
         }
     }
 
-    /// When the next piece begins, in seconds, and how many samples it has; `None` if enough is there already.
-    fn next(&mut self, now_s: f64) -> Option<(f64, u32)> {
-        if self.end as f64 / self.rate_hz >= now_s + Self::AHEAD_S {
+    /// When the next piece begins, in seconds, and how many samples it has; `None` if there is enough for so many seconds already.
+    fn next(&mut self, now_s: f64, ahead_s: f64) -> Option<(f64, u32)> {
+        if self.end as f64 / self.rate_hz >= now_s + ahead_s {
             return None;
         }
         if self.end as f64 / self.rate_hz < now_s {
@@ -638,11 +687,11 @@ mod web {
 
     impl Music {
         /// Hands over what will be heard soon.
-        fn go_on(&mut self, context: &AudioContext) -> Result<(), JsValue> {
+        fn go_on(&mut self, context: &AudioContext, ahead_s: f64) -> Result<(), JsValue> {
             let now = context.current_time();
             self.nodes.retain(|(_, end)| *end > now);
             let rate = context.sample_rate();
-            while let Some((begin, frames)) = self.ahead.next(now) {
+            while let Some((begin, frames)) = self.ahead.next(now, ahead_s) {
                 let mut both = [Vec::new(), Vec::new()];
                 for _ in 0..frames {
                     let s = self.stream.next();
@@ -688,7 +737,7 @@ mod web {
                 since: context.current_time(),
                 paused: false,
             };
-            music.go_on(&context)?;
+            music.go_on(&context, Ahead::AHEAD_S)?;
             self.music = Some(music);
             Ok(())
         }
@@ -713,7 +762,7 @@ mod web {
                 if let Some(why) = m.watch.look(running, now - m.since, since) {
                     return Some(Err(why.to_owned()));
                 }
-                if let Err(e) = m.go_on(c) {
+                if let Err(e) = m.go_on(c, Ahead::AHEAD_S) {
                     return Some(Err(say(&e)));
                 }
             }
@@ -789,6 +838,16 @@ mod web {
             self.state.borrow().music.as_ref().is_some_and(|m| m.paused)
         }
 
+        fn will_be_busy(&mut self) {
+            let state = &mut *self.state.borrow_mut();
+            if let (Some(m), Some(c)) = (&mut state.music, &state.context)
+                && !m.paused
+            {
+                // If it does not work, the next picture says so.
+                let _ = m.go_on(c, Ahead::BUSY_S);
+            }
+        }
+
         fn set_repeat(&mut self, repeat: bool) {
             let state = &mut *self.state.borrow_mut();
             if let (Some(p), Some(c)) = (&mut state.playing, &state.context) {
@@ -861,6 +920,9 @@ pub mod tests {
         pub paused: bool,
         pub plays: usize,
         pub released: usize,
+        /// How often it was told that the page will be busy.
+        pub busy: usize,
+        pub lets_go: Option<Duration>,
         pub at: f64,
         /// Why the next one does not play.
         pub fault: Option<String>,
@@ -899,6 +961,12 @@ pub mod tests {
         fn is_paused(&self) -> bool {
             let h = self.0.borrow();
             h.paused && h.music.is_some()
+        }
+        fn lets_go(&self) -> Option<Duration> {
+            self.0.borrow().lets_go
+        }
+        fn will_be_busy(&mut self) {
+            self.0.borrow_mut().busy += 1;
         }
         fn set_repeat(&mut self, repeat: bool) {
             if let Some(p) = &mut self.0.borrow_mut().playing {
@@ -1032,7 +1100,7 @@ pub mod tests {
         assert_eq!(a.played(3.0), 0.0);
         let mut end: Option<f64> = None;
         let mut put = |a: &mut Ahead, now: f64| {
-            while let Some((begin, frames)) = a.next(now) {
+            while let Some((begin, frames)) = a.next(now, Ahead::AHEAD_S) {
                 assert!(begin >= now, "not in the past");
                 if let Some(end) = end {
                     assert!((begin - end).abs() < 1e-9, "{begin} after {end}");
@@ -1048,11 +1116,21 @@ pub mod tests {
             now += if i % 7 == 0 { 0.9 } else { 0.033 };
         }
         assert!((a.played(now) - (now - 3.0 - Ahead::BEGINS_S)).abs() < 0.001);
+        // Before a file is made there is enough for as long as that takes, end to end with the rest. Then nothing until that is used up.
+        let mut busy = a;
+        let mut end = busy.end as f64 / rate;
+        while let Some((begin, frames)) = busy.next(now, Ahead::BUSY_S) {
+            assert!((begin - end).abs() < 1e-9);
+            end = begin + f64::from(frames) / rate;
+        }
+        assert!(end >= now + Ahead::BUSY_S);
+        assert!((busy.played(now + 5.0) - a.played(now) - 5.0).abs() < 0.001);
+        assert_eq!(busy.next(now + 8.0, Ahead::AHEAD_S), None);
         // After a gap nothing of the music is missing.
         let all = a.music as f64 / rate;
         assert!((a.played(now + 60.0) - all).abs() < 1e-9);
         let mut b = a;
-        assert!(b.next(now + 60.0).is_some());
+        assert!(b.next(now + 60.0, Ahead::AHEAD_S).is_some());
         let begins = now + 60.0 + Ahead::BEGINS_S;
         assert!((b.played(begins) - all).abs() < 0.001);
     }

@@ -806,11 +806,11 @@ The 47 effects and the 4 pieces of music (spec `docs/formats/sound.md`), from `t
   device's rate with straight lines between its samples. For Windows it adds two crates, `cpal` and `dasp_sample`; the `windows` crates are
   there for wgpu. **On Linux the desktop app does not play:** `cpal` needs the ALSA development files there for every build, and
   this app builds without dev packages. It then says so, as it does without a sound device; everything else works.
-- **Music.** Play, pause and stop, a bar with where it is, how long it is and a line where it goes back to, which it does for ever, as in the game. On the right, when the game plays it, and
+- **Music.** Play, pause and stop, all notes of the piece as bars (`Song::notes`) with where it is, how long it is and a line where it goes back to, which it does for ever, as in the game. On the right, when the game plays it, and
   that it is played from notes. It is made while it plays (`tmds_core::sound::Synth`, `sounds/music.rs`): on the desktop on the sound device's thread, in the browser in pieces of 0.25 s, at least one second
-  ahead, each of which begins on the very sample on which the one before ends. A pause fades in 10 ms on the desktop; in the browser the audio context sleeps, and a hidden tab pauses instead of stopping.
+  ahead, each of which begins on the very sample on which the one before ends. A pause fades in 10 ms on the desktop, and after 10 seconds it lets go of the device, as a race does; in the browser the audio context sleeps, and a hidden tab pauses instead of stopping.
   **Save as WAV** writes two channels of 16 bits at 32 728 Hz, the rate at which the DS mixes: the whole piece, then it goes back once and fades out over 10 seconds, which the view says. That is the same file as
-  `tmds sounds export` writes, 16 to 18 MB. `--select "Stadium race music"` opens one.
+  `tmds sounds export --music` writes, 16 to 18 MB. In the browser that takes 0.7 seconds, in which the page does nothing else; so 10 seconds are handed over before, and what plays has no gap. `--select "Stadium race music"` opens one.
 - **Cost.** The archive's names are read once. Only the chosen effect is decoded, and its waveform worked out again only for another
   width. While a sound plays, about 30 frames per second are asked for. When another view is shown, the sound stops and is freed.
 

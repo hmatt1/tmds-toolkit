@@ -10,7 +10,7 @@ use eframe::egui;
 use tmds_core::sound::{Music, Playback, Song, SoundEffect, SoundGroup, SoundLibrary, Wave};
 
 use super::player::tests::{Fake, Heard};
-use super::{SoundsView, State, archive_path, not_as_heard, used_for};
+use super::{Piece, SoundsView, State, archive_path, not_as_heard, used_for};
 use crate::data_source::DataSource;
 use crate::test_ui::{Files, Window};
 use crate::viewers::SourceView;
@@ -190,7 +190,12 @@ fn view_with_music() -> (Rc<RefCell<Heard>>, SoundsView) {
             title: "Stadium race music".to_owned(),
         }];
     }
-    v.opened = Some((3, Ok(Arc::new(Song::made_up()))));
+    let song = Song::made_up();
+    let notes = song.notes();
+    assert_eq!((notes.len(), notes[0].start_s, notes[0].key), (1, 0.0, 60));
+    assert!((notes[0].length_s - song.duration_s()).abs() < 0.01);
+    let song = Arc::new(song);
+    v.opened = Some((3, Ok(Piece { song, notes })));
     (heard, v)
 }
 
@@ -225,6 +230,9 @@ fn music_plays_and_pauses() {
     settle(&mut w, &mut v);
     assert_eq!(frame(&mut w, &mut v, Vec::new()), Duration::MAX, "idle");
     assert!(w.text.contains("0:12 of 0:20"), "it stands there");
+    // A real one lets go of the device after a while. For that it has to be asked, though nothing moves.
+    heard.borrow_mut().lets_go = Some(Duration::from_secs(9));
+    assert_eq!(frame(&mut w, &mut v, Vec::new()), Duration::from_secs(9));
     click(&mut w, &mut v, "Play");
     assert!(!heard.borrow().paused);
     assert_eq!(
@@ -269,6 +277,7 @@ fn music_is_saved_and_faults_are_said() {
             .contains("plays once, goes back as in the game, and fades out over 10 seconds")
     );
     click(&mut w, &mut v, "Save as WAV…");
+    assert_eq!(heard.borrow().busy, 1, "what plays gets no gap");
     let (name, bytes) = v.saver.saved.last().expect("a file");
     assert_eq!(
         (name.as_str(), &bytes[..4]),

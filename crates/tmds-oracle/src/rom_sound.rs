@@ -21,6 +21,7 @@ const EX_CHANNEL_MAIN: u32 = 0x037f_f378;
 const PREPARE_SEQ: u32 = 0x0380_0080;
 const START_PREPARED_SEQ: u32 = 0x0380_02bc;
 const SET_TRACK_ALLOCATABLE_CHANNEL: u32 = 0x0380_0518;
+const LOCK_CHANNEL: u32 = 0x037f_fbac;
 const SET_PLAYER_PARAM: u32 = 0x0380_0670;
 const SET_TRACK_PARAM: u32 = 0x0380_06b4;
 const CALC_TIMER: u32 = 0x037f_ec78;
@@ -178,12 +179,13 @@ impl RomSound {
     }
 
     /// Puts the archive into memory and starts a piece, as the game's calls do that reach the driver: `notes`, `bank` and `waves` are offsets of the
-    /// notes, of the bank's file and of its wave archive's file; `volume` what the game's volume makes of it, in tenths of a decibel.
+    /// notes, of the bank's file and of its wave archive's file; `locked` the channels that somebody else has taken; `volume` what the game's volume
+    /// makes of it, in tenths of a decibel.
     pub fn play(
         &mut self,
         archive: &[u8],
         [notes, bank, waves]: [u32; 3],
-        channels: u16,
+        [channels, locked]: [u16; 2],
         priority: u8,
         volume: i16,
     ) -> Result<(), RomArmError> {
@@ -201,6 +203,7 @@ impl RomSound {
         const ALL: u32 = 0xffff;
         // `SNDPlayer::prio` and `SNDTrack::extFader`.
         let (player_priority, track_fader) = (4, 0xa);
+        self.call(LOCK_CHANNEL, &[locked.into(), 0])?;
         self.call(PREPARE_SEQ, &[0, ARCHIVE + notes, 0, ARCHIVE + bank])?;
         self.call(SET_TRACK_ALLOCATABLE_CHANNEL, &[0, ALL, channels.into()])?;
         self.call(SET_PLAYER_PARAM, &[0, player_priority, priority.into(), 1])?;
@@ -212,9 +215,14 @@ impl RomSound {
         Ok(())
     }
 
-    /// One round of the sound thread. The registers then hold what the round before has decided.
-    pub fn period(&mut self) -> Result<(), RomArmError> {
+    /// The first part of a round of the sound thread. The registers then hold what the round before has decided.
+    pub fn write(&mut self) -> Result<(), RomArmError> {
         self.call(UPDATE_EX_CHANNEL, &[])?;
+        Ok(())
+    }
+
+    /// The rest of the round: the notes, and what becomes of them. Here it looks at the busy bits.
+    pub fn decide(&mut self) -> Result<(), RomArmError> {
         self.call(SEQ_MAIN, &[1])?;
         self.call(EX_CHANNEL_MAIN, &[1])?;
         Ok(())

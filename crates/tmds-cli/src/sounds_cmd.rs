@@ -153,11 +153,10 @@ impl<'l> Sound<'l> {
     }
 }
 
-/// The effects and pieces of music with these ids (letters in any case), each once, or all.
-pub fn select<'l>(l: &'l SoundLibrary, ids: &[String]) -> Result<Vec<Sound<'l>>> {
-    if ids.is_empty() {
-        let effects = l.effects.iter().map(Sound::Effect);
-        return Ok(effects.chain(l.music.iter().map(Sound::Music)).collect());
+/// The effects and pieces of music with these ids (letters in any case), each once; with `music` all pieces as well. Without either: all effects.
+pub fn select<'l>(l: &'l SoundLibrary, ids: &[String], music: bool) -> Result<Vec<Sound<'l>>> {
+    if ids.is_empty() && !music {
+        return Ok(l.effects.iter().map(Sound::Effect).collect());
     }
     let mut found: Vec<Sound<'l>> = Vec::new();
     for id in ids {
@@ -166,6 +165,11 @@ pub fn select<'l>(l: &'l SoundLibrary, ids: &[String]) -> Result<Vec<Sound<'l>>>
         let e = e.ok_or_else(|| format!("no sound {id:?} (`tmds sounds list` shows the ids)"))?;
         if !found.iter().any(|f| f.id() == e.id()) {
             found.push(e);
+        }
+    }
+    for m in l.music.iter().filter(|_| music) {
+        if !found.iter().any(|f| f.id() == m.id) {
+            found.push(Sound::Music(m));
         }
     }
     Ok(found)
@@ -257,6 +261,14 @@ mod tests {
         (w, wave)
     }
 
+    fn piece(id: &str) -> Music {
+        Music {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            title: id.to_owned(),
+        }
+    }
+
     fn library() -> SoundLibrary {
         let effect = |id: &str, title: &str, playback, looped| SoundEffect {
             id: id.to_owned(),
@@ -305,13 +317,20 @@ mod tests {
 
     #[test]
     fn ids_are_checked() {
-        let l = library();
-        assert_eq!(select(&l, &[]).unwrap().len(), 2);
-        let one = select(&l, &["X/Lap".to_owned()]).unwrap();
-        assert!(matches!(one[0], Sound::Effect(e) if e.title == "Lap"));
-        assert!(select(&l, &["lap".to_owned()]).is_err());
-        let twice = ["x/lap", "X/LAP"].map(str::to_owned);
-        assert_eq!(select(&l, &twice).unwrap().len(), 1);
+        let mut l = library();
+        l.music = ["one", "two"].map(piece).into();
+        let ids = |ids: &[&str], music| {
+            let ids: Vec<String> = ids.iter().map(|i| (*i).to_owned()).collect();
+            let found = select(&l, &ids, music).ok()?;
+            Some(found.iter().map(|s| s.id()).collect::<Vec<_>>().join(" "))
+        };
+        let is = |found: Option<String>, want: &str| assert_eq!(found.as_deref(), Some(want));
+        is(ids(&[], false), "x/skid x/lap");
+        is(ids(&[], true), "one two");
+        is(ids(&["X/Lap"], false), "x/lap");
+        is(ids(&["x/lap", "X/LAP", "Two"], false), "x/lap two");
+        is(ids(&["two", "x/lap"], true), "two x/lap one");
+        assert_eq!(ids(&["lap"], true), None);
     }
 
     #[test]
@@ -341,7 +360,7 @@ mod tests {
         l.effects[0].wave = plain;
         let dir = std::env::temp_dir().join(format!("tmds-sounds-names-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let count = export(&bytes, &select(&l, &[]).unwrap(), &dir);
+        let count = export(&bytes, &select(&l, &[], false).unwrap(), &dir);
         let files = ["x_lap.wav", "x_lap_2.wav"].map(|f| dir.join(f).is_file());
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!((count.unwrap(), files), (2, [true, true]));
@@ -411,7 +430,10 @@ mod tests {
 
         let dir = std::env::temp_dir().join(format!("tmds-sounds-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let count = export(archive, &select(&l, &[]).unwrap(), &dir);
+        let mut all = select(&l, &[], false).unwrap();
+        assert_eq!(all.len(), 47, "without a word only the effects");
+        all.extend(select(&l, &[], true).unwrap());
+        let count = export(archive, &all, &dir);
         let sizes: Vec<u64> = std::fs::read_dir(&dir)
             .unwrap()
             .map(|f| f.unwrap().metadata().unwrap().len())

@@ -328,13 +328,16 @@ mod tests {
 
     #[test]
     fn it_asks_for_no_memory() {
-        let mut f = feed();
+        let env = tmds_core::pieces::Environment::Stadium;
+        let music = heard(7, Sound::Music(env), 126, 0, 0);
+        let mut f = Feed::new(Mixer::new(Arc::new(Bank::waves(env)), RATE, 1.0));
         let room = |f: &Feed| (f.made.capacity(), f.waiting.capacity(), f.made.as_ptr());
         let before = room(&f);
         for i in 0..400u32 {
             for _ in 0..(i % 5) {
                 let one = |k| heard(i * 60 + k, ENGINE, 90, 0, 0);
-                f.push(Step::new(&(0..60).map(one).collect::<Vec<_>>()));
+                let all = std::iter::once(music).chain((0..60).map(one));
+                f.push(Step::new(&all.collect::<Vec<_>>()));
             }
             if i % 50 == 0 {
                 f.silence();

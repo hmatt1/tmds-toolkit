@@ -270,7 +270,7 @@ fn effects() {
 }
 
 /// SHA-1 of a line per piece with the SHA-1 of its samples.
-const MUSIC_SHA1: &str = "8a3837a63be7dc69da261642d03feffc4bc6e36b";
+const MUSIC_SHA1: &str = "c4fcd23dceccd0e08b6aca493e78160052553e3a";
 
 /// 1.2, 5: all four pieces can be read, are as long as the notes say, and go back to where they have been.
 #[test]
@@ -308,17 +308,24 @@ fn music() {
         seen.push((
             m.id.clone(),
             [length.round() as u32, (back * 10.0).round() as u32],
-            [song.tempo().into(), tracks, song.channels() as usize],
+            [
+                song.tempo().into(),
+                tracks,
+                song.channels() as usize,
+                song.notes().len(),
+            ],
         ));
     }
-    let want = |id: &str, times: [u32; 2], tempo: usize| (id.to_owned(), times, [tempo, 8, 8]);
+    let want = |id: &str, times, [tempo, channels, played]: [usize; 3]| {
+        (id.to_owned(), times, [tempo, 8, channels, played])
+    };
     assert_eq!(
         seen,
         [
-            want("frontendmusic", [110, 0], 122),
-            want("desertmusic", [124, 0], 124),
-            want("rallymusic", [121, 11], 112),
-            want("stadiummusic", [124, 73], 132),
+            want("frontendmusic", [110, 0], [122, 8, 2287]),
+            want("desertmusic", [124, 0], [124, 6, 2318]),
+            want("rallymusic", [121, 11], [112, 6, 2931]),
+            want("stadiummusic", [124, 73], [132, 6, 3065]),
         ]
     );
     for env in Environment::ALL {

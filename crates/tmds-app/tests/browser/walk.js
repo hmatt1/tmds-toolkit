@@ -493,11 +493,16 @@ const walks = {
     await until('0:06 of 2:03');
     whole(pieces);
     step('it is held, and goes on');
-    await click('Stop');
+    // The page does nothing else while it makes the file. What plays goes on.
+    const before = performance.now();
     await click('Save as WAV…');
     for (let i = 0; i < 200 && !blob; i++) await wait(50);
+    const busy = Math.round(performance.now() - before);
+    await wait(1500);
+    whole(pieces);
     await fetch('/ghost', { method: 'POST', body: blob });
-    step('saved as a file');
+    await click('Stop');
+    step(`saved as a file in ${busy} ms while it plays, without a gap`);
     await click('Tracks');
     await until('Gold');
     pieces.length = 0;
@@ -505,7 +510,14 @@ const walks = {
     await click('Play');
     await until(() => pieces.length > 60);
     if (!pieces.some((p) => p.loud)) throw new Error('a silent race');
-    step('and it is there in a race');
+    // Only the music is left, and then nothing.
+    const silent = async (is) => { await wait(1500); pieces.length = 0; await until(() => pieces.length > 60); return pieces.every((p) => !p.loud) === is; };
+    await click('Sound', -1, 37);
+    await click('Signals only');
+    if (!await silent(true)) throw new Error('"Signals only" is loud');
+    await click('Music');
+    if (!await silent(false)) throw new Error('no music in a race');
+    step('and it is there in a race, without the engine');
   },
   // Looks at the cars last, and at another track.
   async place() {

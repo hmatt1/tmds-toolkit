@@ -6,8 +6,8 @@ use common::Rng;
 use std::sync::Arc;
 
 use tmds_core::sound::{
-    MAX_LIST, MAX_SAMPLES, MIXER_HZ, Playback, Song, SoundArchive, SoundError, SoundGroup,
-    SoundLibrary, Synth, Wave, WaveFormat, horn_for_skin, listening_copy,
+    MAX_LIST, MAX_SAMPLES, MIXER_HZ, OUTPUT_EFFECT, Playback, Song, SoundArchive, SoundError,
+    SoundGroup, SoundLibrary, Synth, Wave, WaveFormat, horn_for_skin, listening_copy,
 };
 
 // ---- A made-up archive: one set of two effects, their bank and waves, one piece of music, one player. ----
@@ -432,7 +432,7 @@ fn piece(notes: &[u8]) -> Spec {
 fn open(s: &Spec) -> Result<Song, SoundError> {
     let bytes = s.build();
     let archive = SoundArchive::parse(&bytes).unwrap();
-    Song::open(&bytes, &archive, "seqarc_desertmusic")
+    Song::open(&bytes, &archive, "seqarc_desertmusic", OUTPUT_EFFECT)
 }
 
 /// The loudest sample of each side in each tick of 240 beats per minute.
@@ -470,7 +470,7 @@ fn a_made_up_piece_plays() {
     assert!((song.duration_s() - 62.0 * tick).abs() < 1e-9);
     assert_eq!(song.loop_start_s(), 0.0);
     assert!((song.place_s(song.duration_s() * 3.0 + 0.1) - 0.1).abs() < 1e-9);
-    assert_eq!(song.channels(), 16);
+    assert_eq!(song.channels(), 14, "all but the two of the output effect");
 
     let heard = loudest(song, 130);
     // Nothing on the left, and on the right from the tick after the rest on, for as long as the note is. Both begin a period later, when the
@@ -518,19 +518,19 @@ fn a_full_piece_never_stops() {
     assert_eq!(notes.len(), 22);
     notes.extend([0xC7, 0, 0x95, 36, 0, 0, 0x81, 0, 0x80, 10, JUMP, 22, 0, 0]);
     assert_eq!(notes.len(), 36);
-    for key in 40..52 {
+    for key in 40..56 {
         notes.extend([key, 127, 100]);
     }
     notes.push(0xFD);
     let song = Arc::new(open(&piece(&notes)).unwrap());
-    assert_eq!(song.counts(), [2, 12, 2]);
+    assert_eq!(song.counts(), [2, 16, 2]);
     let mut synth = Synth::new(Arc::clone(&song));
     let mut busy = 0;
     for _ in 0..200_000 {
         synth.next_sample();
         busy = busy.max(synth.registers().iter().filter(|r| r.is_busy).count());
     }
-    assert_eq!(busy, 16);
+    assert_eq!(busy, 14);
     let whole = (song.duration_s() * MIXER_HZ) as usize + (10.0 * MIXER_HZ) as usize;
     let copy = listening_copy(&song);
     assert_eq!(copy.len(), 2 * whole);
@@ -539,6 +539,55 @@ fn a_full_piece_never_stops() {
         copy[copy.len() - 200..].iter().all(|s| s.abs() < 3),
         "it has faded"
     );
+}
+
+/// Somebody who comes later hears the same as whoever has listened all along.
+#[test]
+fn skipping_is_playing_in_silence() {
+    let notes = [
+        &[0xFE, 1, 0, 0xE1, 200, 0, 0xC7, 0][..],
+        &[0x81, 1, 60, 127, 30, 0x81, 0, 70, 90, 20, 0x80, 7],
+        &[0x81, 1, 0xC4, 30, 67, 100, 9, 0x80, 11, JUMP, 8, 0, 0],
+    ];
+    let song = Arc::new(open(&piece(&notes.concat())).unwrap());
+    let mut played = Synth::new(Arc::clone(&song));
+    for skip in [1u64, 170, 171, 5000, 1, 99_999, 341] {
+        let mut skipped = played.clone();
+        for _ in 0..skip {
+            played.next_sample();
+        }
+        skipped.skip(skip);
+        assert_eq!(skipped.played_s(), played.played_s());
+        for i in 0..2000 {
+            assert_eq!(skipped.next_sum(), played.next_sum(), "{i} after {skip}");
+            assert_eq!(skipped.registers(), played.registers());
+        }
+    }
+}
+
+/// Made to keep us busy: many commands in every tick, and tracks that hardly ever stand together where they have stood before.
+#[test]
+fn a_piece_without_an_end_is_refused_soon() {
+    let mut notes = vec![0xFE, 7, 0, 0xE1, 0xFF, 3];
+    let place = |at: usize| [at as u8, (at >> 8) as u8, 0];
+    // Two others, which rest for so many ticks each time.
+    let others = notes.len() + 2 * 5 + 200 + 2 + 4;
+    for i in 0..2 {
+        notes.extend([0x93, i + 1]);
+        notes.extend(place(others + 7 * usize::from(i)));
+    }
+    let begin = notes.len();
+    notes.extend([0xC1, 100].repeat(100));
+    notes.extend([0x80, 1, JUMP]);
+    notes.extend(place(begin));
+    assert_eq!(notes.len(), others);
+    for rest in [8191u16, 8179] {
+        let begin = notes.len();
+        notes.extend([0x80, (rest >> 7) as u8 | 0x80, rest as u8 & 0x7F, JUMP]);
+        notes.extend(place(begin));
+    }
+    let e = open(&piece(&notes)).unwrap_err().to_string();
+    assert!(e.contains("too many commands"), "{e}");
 }
 
 /// What the game's music does not have is refused, by name and place, and never played wrongly.
@@ -619,8 +668,8 @@ fn pieces_that_are_refused() {
     assert!(change(&|s| s.piece_volume = 100).contains("volume"));
     let bytes = piece(&good).build();
     let archive = SoundArchive::parse(&bytes).unwrap();
-    assert!(Song::open(&bytes, &archive, "OTHER").is_err());
-    assert!(Song::open(&bytes[..90], &archive, "SEQARC_DesertMusic").is_err());
+    assert!(Song::open(&bytes, &archive, "OTHER", 0).is_err());
+    assert!(Song::open(&bytes[..90], &archive, "SEQARC_DesertMusic", 0).is_err());
 }
 
 /// Notes of any bytes, and good ones with some of them changed: an error or a piece, never a panic.

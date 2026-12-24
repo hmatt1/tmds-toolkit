@@ -1,7 +1,7 @@
 //! The effects and the music by name, and what the game does with them (`docs/formats/sound.md` 1, 2).
 
 use super::archive::EffectRecord;
-use super::{Pcm, Song, SoundArchive, SoundError, Wave};
+use super::{OUTPUT_EFFECT, Pcm, Song, SoundArchive, SoundError, Wave};
 use crate::pieces::Environment;
 
 /// All effect and music names start with this.
@@ -131,7 +131,21 @@ pub struct Music {
 impl Music {
     /// Reads its notes and instruments. `archive` is the file the library was read from.
     pub fn open(&self, archive: &[u8]) -> Result<Song, SoundError> {
-        Song::open(archive, &SoundArchive::parse(archive)?, &self.name)
+        Song::open(
+            archive,
+            &SoundArchive::parse(archive)?,
+            &self.name,
+            self.locked(),
+        )
+    }
+
+    /// The channels that the game's output effect takes from it (5.4). In the menus it does not run before the first race.
+    pub fn locked(&self) -> u16 {
+        if self.id == "frontendmusic" {
+            0
+        } else {
+            OUTPUT_EFFECT
+        }
     }
 
     /// When the game plays it (5.7).

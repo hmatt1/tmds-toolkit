@@ -22,7 +22,7 @@ write-ups. All of it was checked on the bytes.
   That is also what the game plays for menu, editor and signal sounds. In a race it changes the volume, pan and
   sometimes the pitch of the car sounds all the time (2.1); label those "the recording, not as heard in a race".
 - **4 pieces of music**: note data for 8 tracks, played on short recorded instruments by a small synthesiser (5). What it does
-  with the notes is compared with the driver's own code, and there is no difference.
+  with the notes is compared with the driver's own code and with recordings of the original game in an emulator (5.8).
 - There are **no streams**, so there is no finished recording of the music to play instead.
 
 ## 1. What exists
@@ -107,8 +107,8 @@ game".
   each a volume and a range of rpm in which it fades in, holds and fades out, per gear (`carAudioLoadParams`,
   `src/overlay2/ov002_car_audio.cpp:208-312`; [cars.md](cars.md) 5.7), and `carAudioUpdateEngine` (`:652`) sets volume
   and pitch each frame.
-- **Sound mode.** Stereo, surround and headphones are effects applied by the library to the final output
-  (`setSoundMode`, `sound_system.cpp:214`). The samples themselves are mono.
+- **Sound mode.** Stereo (as a new profile has it), surround and headphones are effects applied by the library to the final output
+  (`setSoundMode`, `sound_system.cpp:214`). The samples themselves are mono. All three take two channels away from the music (5.4).
 - **Track objects.** A track could place a looping sound in the world: the `SoundSource` handler reads `Sample` and
   `MinDistance` (`SoundSourceHandler::create`, `src/overlay2/ov002_sound_source_handler.cpp:42-51`). **(ROM)** None of
   the 135 built-in tracks or 28 scripts contains the word, so it is never used.
@@ -285,11 +285,18 @@ The driver's thread works once in **0xAA8 ticks of the system's clock** (`SND_PR
 
 ### 5.4 Which channel a note gets
 
-The music's player may only use **channels 0 to 7** (`INFO`, 4.1); the effects' has 8 to 15. So neither ever takes a channel from the other, and at most 8 notes
-sound at once. For a new note the channels are looked at in the order 4, 5, 6, 7, 2, 0, 3, 1 (`SND_AllocExChannel`, `0x037FF91C`): the one with the lowest
+The music's player may only use **channels 0 to 7** (`INFO`, 4.1); the effects' has 8 to 15. So neither ever takes a channel from the other. **And in a race the music has only six
+of its eight: 0, 2, 4, 5, 6 and 7.** The game starts NitroSystem's output effect there, whatever the sound mode (`InGameMode::enter`, `src/core/in_game_mode.cpp:269`;
+`setSoundMode`, `sound_system.cpp:230`). That records the sum of all channels and plays it through 1 and 3, which it locks first (`NNSi_SndCaptureStart`). In the menus the music has
+all eight after the console has been switched on, and six after the first race. Ours has eight for the menus' piece and six for the three others.
+
+For a new note the channels are looked at in the order 4, 5, 6, 7, 2, 0, 3, 1 (`SND_AllocExChannel`, `0x037FF91C`): the one with the lowest
 priority is taken, and among equals the quietest one, the first of them. A free channel has priority 0, a fading note 1, a sounding one 128 (64 of the piece and 64 of
-the track). As all notes are equal, a ninth one takes the quietest of the others away. More than half of all notes in the Stadium piece begin on a channel on which another one still sounds or
+the track). As all notes are equal, one more takes the quietest of the others away. Two thirds of all notes in the Stadium piece begin on a channel on which another one still sounds or
 fades.
+
+A free channel counts as quiet as it was when its sound was stopped, or as silent, if that came to its end. So the first notes of a piece depend on what was heard before. Ours begins with
+channels in which nothing has ever been.
 
 ### 5.5 Volume, pitch and pan
 
@@ -305,13 +312,21 @@ fades.
 
 A fading note keeps the volume, bend and pan it had. The code works the tables out by these formulas; they have been compared with the driver's, entry by entry.
 
-### 5.6 What the hardware makes of it (GBATEK)
+### 5.6 What the hardware makes of it
+
+After GBATEK, and the same as an emulator, sample for sample (5.8).
 
 - **Channels.** A sample of a recording lasts *timer* ticks of a clock of 16 756 991 Hz and is held until the next one. A recording in ADPCM begins 11 of its
-  samples after its start bit: 3, and 8 for the header. One that does not repeat clears its busy bit when its last sample begins, and by that the driver knows
+  samples after its start bit: 3, and 8 for the header. One that does not repeat clears its busy bit when its last sample is over, and by that the driver knows
   that the channel is free. A new timer counts from the next sample on.
+- **When the driver looks at that bit: estimated.** It does so after it has read the notes, 5 to 9 samples of the mixer after it has written the registers, and not always equally late. We take 8. If a
+  recording ends in just these samples, the next note can get another channel than in the game (5.8).
 - **Mixer.** One sample in 512 ticks, 32 728.5 per second. Each channel's sample is divided and multiplied by its volume, shared between left and right in a straight line
-  (`128 - pan` and `pan`, with 127 for 128), and cut to 8 bits after the point. The sum is cut off beyond 16 bits. That happens in all four pieces, in at most 0.05 % of the samples.
+  (`128 - pan` and `pan`, with 127 for 128), and cut to 8 bits after the point.
+- **What is too loud is cut off** at 16 bits. **That is the DS's, not ours.** In the emulator's recordings of the music alone it happens to 2662 samples of the Stadium piece (0.034 %),
+  947 of the Desert's, 143 of the Rally's and 172 of the menus', and ours are the same ones. In a race the sum of music and effects is cut off, more often: of the Stadium's, with a car that only
+  stands at the start, 0.9 %. In the Sounds view and in saved files we do the same. A race of ours adds the music before anything is cut off and bends what is too loud instead ([race-sound.md](race-sound.md) 7).
+- **The output effect** (5.4) plays all of it 1024 samples later, 31 ms. In the mode "Stereo" it changes nothing else (measured). We leave the delay out.
 - The DS gives its loudspeakers 10 bits of that. We keep 16.
 
 ### 5.7 When the game plays it
@@ -322,17 +337,24 @@ A fading note keeps the volume, bend and pan it had. The code works the tables o
 | `SEQARC_StadiumMusic`, `SEQARC_DesertMusic`, `SEQARC_RallyMusic` | on a track of that environment, in all modes but the track editor | `audioManagerLoadRaceSounds`, `src/sound/audio_manager.cpp:459-473` |
 
 **While driving there is music**, then. It begins from its beginning while the track is loaded, before the countdown, and is not touched by a restart (`carAudioReset` stops only the car's sounds),
-by the pause menu (nothing in the program calls `pauseAll`), by the finish or by the replay after it. It stops when the race is left. The profile has a
+by the pause menu (nothing in the program calls `pauseAll`), by the finish or by the replay after it. If one race follows on another without a menu between them, the music goes on into the next track:
+what is loaded stays loaded (`audioManagerLoadRaceSounds` and `audioManagerUnloadSounds`, `:386` and `:499`). Ours goes on into another track of the same environment, too, as long as the sound device is open; another
+environment has its own piece, from the beginning. It stops when the race is left for a menu. The profile has a
 switch for the music of the menus and one for that of the races (`menuMusic`, `raceMusic`, `src/io/profile.cpp:57-59`), both on at first.
 
 ### 5.8 How sure this is
 
-- **Exact:** everything up to the registers. The ROM's own driver ran in an emulated processor beside ours, and after each period all registers of all channels were the
-  same: in the four pieces until they had gone back twice (186 079 periods, 21 556 notes), and in 60 made-up ones with everything the reader takes (460 740 periods, 161 714 notes) ([oracle.md](../oracle.md), "The music").
-- **After GBATEK, not compared:** 5.6. When a channel is free again follows from it, too, so an error of a few samples there could give a note another channel.
-- **Not the same:** the sound mode. The game sends its sound through an effect for stereo, surround or headphones (2); ours is the plain mix.
+- **Every note is the original game's.** All four pieces were recorded in an emulator, from the first note through one pass and three seconds more, with every write to the sound registers. All
+  10 651 notes are the same in ours: the moment (at most 5 samples of the mixer apart, 0.15 ms), the recording, its timer, volume and pan. So are the registers of every sounding channel in every period in between.
+- **Its channel is certain but for 17 places,** one in the menus' piece and 16 in the Stadium's. There a recording ends while the driver looks for a free channel (5.6), and the console decides one way or the other:
+  the same bar of the music, which comes again and again, has both in one recording. After such a place the following notes sit on other channels for a while, and may cut off another old note. As ours decides, 442 of the 3000 notes of the
+  Stadium's recording are on another channel, and 2 are missing because another one takes their place at once. If ours decides as the console did in these 17 places, there is no difference. Desert and Rally have none.
+- **The driver:** the same as the game's own machine code, given the same start and the same moments at which recordings end: in the four pieces, with eight and with six channels, and in 60 made-up ones with everything the reader takes: 8 and 16 bits as well as
+  ADPCM, all sixteen channels, other priorities, any bend, three calls inside of each other, tracks that open later. Numbers in [oracle.md](../oracle.md), "The music".
+- **The hardware:** the same as in the emulator. Led by the recorded writes, our channels and mixer make each of the 15.8 million recorded samples, on both sides, to the last bit. **Nobody has compared it with a real DS.**
+- **Not modelled:** the driver's thread is also woken between two periods when the ARM9 has sent it something. It then writes the registers early, but no note goes on (`SndThread`, `snd_main.c:430`). No trace of it is in the recordings.
+- **Not the same:** the start of a piece after another one (5.4), the output effect's delay, and the modes "surround" and "headphones" (2): ours is the plain mix.
 - **Ours:** fitting it to the rate of the computer's sound device, with a curve through four samples, and the fade at the end of a saved file.
-- **Not heard:** nobody has compared it with a recording of the real sound yet.
 
 ## 6. What a viewer can show
 

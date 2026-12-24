@@ -7,7 +7,9 @@ mod common;
 use std::sync::Arc;
 
 use common::{rom_bytes, u16_at, u32_at};
-use tmds_core::sound::{SOUND_DATA_PATH, Song, SoundArchive, Synth, Wave};
+use tmds_core::sound::{
+    LOOKS_LATER, OUTPUT_EFFECT, SOUND_DATA_PATH, Song, SoundArchive, SoundLibrary, Synth, Wave,
+};
 use tmds_oracle::rom_sound::{ARCHIVE, BiosTables, RomSound, SoundChannel};
 
 const WHY: &str = "the driver runs";
@@ -75,10 +77,11 @@ fn compare(
     sdat: &[u8],
     name: &str,
     seconds: f64,
-    volume: i16,
+    [locked, volume]: [i16; 2],
 ) -> Compared {
+    let locked = locked as u16;
     let archive = SoundArchive::parse(sdat).unwrap_or_else(|e| panic!("{name}: {e}"));
-    let song = Song::open(sdat, &archive, name).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let song = Song::open(sdat, &archive, name, locked).unwrap_or_else(|e| panic!("{name}: {e}"));
     let number = archive.sequences.iter().position(|s| s.name == name);
     let number = number.expect("the piece");
     let record = &archive.sequences[number];
@@ -88,8 +91,14 @@ fn compare(
         .collect();
     let mut game = RomSound::from_rom(rom, tables.clone()).expect(WHY);
     let start = parts(sdat, number);
-    game.play(sdat, start, record.channels, record.priority, volume)
-        .expect(WHY);
+    game.play(
+        sdat,
+        start,
+        [record.channels, locked],
+        record.priority,
+        volume,
+    )
+    .expect(WHY);
 
     let mut ours = Synth::new(Arc::new(song));
     let mut c = Compared {
@@ -102,9 +111,13 @@ fn compare(
     let mut before = ours.registers();
     while ours.played_s() < seconds {
         assert!(ours.turn(), "a period begins");
-        game.period().expect(WHY);
+        game.write().expect(WHY);
         let now = ours.registers();
         for (i, (ours, game)) in now.iter().zip(game.channels().expect(WHY)).enumerate() {
+            if locked & 1 << i != 0 {
+                assert_eq!((ours.starts, game.starts), (0, 0), "it is locked");
+                continue;
+            }
             let place = || format!("{name}, period {}, channel {i}", c.periods);
             assert_eq!(ours.starts, game.starts, "{}", place());
             if ours.starts == 0 {
@@ -135,16 +148,25 @@ fn compare(
         }
         c.most_at_once = c.most_at_once.max(now.iter().filter(|r| r.is_busy).count());
         c.periods += 1;
-        // Our hardware goes on to the next period and tells the game's driver what has ended.
-        ours.next_sample();
-        while !is_due(&ours) {
-            ours.next_sample();
-        }
-        before = ours.registers();
-        for (i, (was, is)) in now.iter().zip(&before).enumerate() {
-            if was.is_busy && !is.is_busy {
-                game.end(i).expect(WHY);
-                c.ended += 1;
+        // Our hardware goes on and tells the game's driver what has ended: until that looks, and then to the next period.
+        before = now;
+        for to_the_look in [true, false] {
+            if to_the_look {
+                for _ in 0..LOOKS_LATER {
+                    ours.next_sample();
+                }
+            } else {
+                game.decide().expect(WHY);
+                while !is_due(&ours) {
+                    ours.next_sample();
+                }
+            }
+            let was = std::mem::replace(&mut before, ours.registers());
+            for (i, (was, is)) in was.iter().zip(&before).enumerate() {
+                if was.is_busy && !is.is_busy {
+                    game.end(i).expect(WHY);
+                    c.ended += 1;
+                }
             }
         }
     }
@@ -162,26 +184,31 @@ fn sound_data(rom: &[u8]) -> Vec<u8> {
     rom.file(SOUND_DATA_PATH).expect("the sounds").to_vec()
 }
 
-/// All four pieces, from the beginning until they have gone back twice.
+/// All four pieces, from the beginning until they have gone back twice. In a race the output effect has two channels, and in the menus after the first
+/// race as well.
 #[test]
 #[ignore = "needs TMDS_ROM and TMDS_DECOMP_DIR (and --features unicorn)"]
 fn the_games_music_is_the_drivers() {
     let rom = rom_bytes();
     let (tables, sdat) = (tables(), sound_data(&rom));
-    let archive = SoundArchive::parse(&sdat).expect("the archive");
-    assert_eq!(archive.sequences.len(), 4);
+    let library = SoundLibrary::parse(&sdat).expect("the library");
+    assert_eq!(library.music.len(), 4);
     let (mut periods, mut starts) = (0, 0);
-    for s in &archive.sequences {
-        let song = Song::open(&sdat, &archive, &s.name).expect("a song");
+    for m in &library.music {
+        let song = m.open(&sdat).expect("a song");
         let seconds = song.duration_s() * 2.0 - song.loop_start_s() + 5.0;
-        let c = compare(&rom, &tables, &sdat, &s.name, seconds, GAME_VOLUME);
-        eprintln!(
-            "{}: {seconds:.0} s, {} periods, {} notes, {} on a channel that still played, {} recordings ended, {} at once",
-            s.name, c.periods, c.starts, c.stolen, c.ended, c.most_at_once
-        );
-        assert!(c.starts > 1000);
-        periods += c.periods;
-        starts += c.starts;
+        let both = [m.locked(), OUTPUT_EFFECT];
+        for locked in &both[usize::from(both[0] == both[1])..] {
+            let volume = [*locked as i16, GAME_VOLUME];
+            let c = compare(&rom, &tables, &sdat, &m.name, seconds, volume);
+            eprintln!(
+                "{}, {locked:#x} locked: {seconds:.0} s, {} periods, {} notes, {} on a channel that still played, {} recordings ended, {} at once",
+                m.name, c.periods, c.starts, c.stolen, c.ended, c.most_at_once
+            );
+            assert!(c.starts > 1000);
+            periods += c.periods;
+            starts += c.starts;
+        }
     }
     eprintln!("{periods} periods, {starts} notes: no difference");
 }
@@ -193,7 +220,7 @@ fn the_games_music_is_the_drivers() {
 fn a_wrong_volume_is_seen() {
     let rom = rom_bytes();
     let sdat = sound_data(&rom);
-    compare(&rom, &tables(), &sdat, "SEQARC_RallyMusic", 5.0, 0);
+    compare(&rom, &tables(), &sdat, "SEQARC_RallyMusic", 5.0, [0xa, 0]);
 }
 
 /// The formulas of our tables against the driver's own functions.
@@ -244,24 +271,28 @@ fn made_up(rng: &mut Rng, instruments: u32) -> Vec<u8> {
     let place = |v: usize| [v as u8, (v >> 8) as u8, (v >> 16) as u8];
     let tracks = rng.between(1, 16) as usize;
     let mut out = vec![0xfe, 0xff, 0xff];
-    let mut openings = Vec::new();
-    for t in 1..tracks {
-        out.extend([0x93, t as u8]);
-        openings.push(out.len());
-        out.extend([0; 3]);
-    }
     let speed = [90, 240, 700][rng.below(3) as usize];
     let length = rng.between(500, 4000);
-    // The first track goes on right here.
-    let mut calls = Vec::new();
+    let (mut calls, mut opening) = (Vec::new(), None::<usize>);
     for t in 0..tracks {
-        if t > 0 {
+        if let Some(at) = opening.take() {
             let here = place(out.len());
-            out[openings[t - 1]..][..3].copy_from_slice(&here);
+            out[at..at + 3].copy_from_slice(&here);
         }
+        if t + 1 < tracks {
+            // Each opens the next one, some of them only after a while.
+            if rng.below(3) == 0 {
+                out.push(0x80);
+                long(&mut out, rng.between(1, 200));
+            }
+            out.extend([0x93, t as u8 + 1]);
+            opening = Some(out.len());
+            out.extend([0; 3]);
+        }
+        // From here on it goes round.
+        let begin = out.len();
         let mut waits = rng.below(2) == 1;
         out.extend([0xc7, waits.into()]);
-        let begin = out.len();
         let mut ticks = 0;
         while ticks < length {
             match rng.below(12) {
@@ -279,7 +310,7 @@ fn made_up(rng: &mut Rng, instruments: u32) -> Vec<u8> {
                 }
                 7 => out.extend([0x81, rng.below(instruments) as u8]),
                 8 => out.extend([0xc0, rng.below(128) as u8, 0xc1, rng.below(128) as u8]),
-                9 => out.extend([0xc4, rng.below(256) as u8, 0xc5, rng.below(48) as u8]),
+                9 => out.extend([0xc4, rng.below(256) as u8, 0xc5, rng.below(256) as u8]),
                 10 if t == 0 => {
                     let tempo = rng.between(1, 3) * speed / 2;
                     out.push(0xe1);
@@ -293,19 +324,22 @@ fn made_up(rng: &mut Rng, instruments: u32) -> Vec<u8> {
                     waits = false;
                 }
                 _ => {
-                    // All tracks have to begin in the same way each time round.
                     waits = !waits;
                     out.extend([0xc7, waits.into()]);
                 }
             }
         }
         out.push(0x94);
-        // Back to the command that sets how notes wait.
-        out.extend(place(begin - 2));
+        // All tracks begin in the same way each time round.
+        out.extend(place(begin));
     }
-    // What is called: a chord and new values, and one more call inside.
+    // What is called: a chord and new values, and in it one more call, and in that another one: as many as the driver remembers.
+    let innermost = place(out.len());
+    out.extend([0xc4, 20, 50, 100, 12, 0xfd]);
     let inner = place(out.len());
-    out.extend([0xc4, 20, 0xfd]);
+    out.extend([0xc0, 30, 0x95]);
+    out.extend(innermost);
+    out.extend([0xc5, 200, 0xfd]);
     let here = place(out.len());
     out.extend([0xc7, 0, 40, 90, 30, 47, 127, 10, 0xc1, 80, 0x95]);
     out.extend(inner);
@@ -316,7 +350,8 @@ fn made_up(rng: &mut Rng, instruments: u32) -> Vec<u8> {
     out
 }
 
-/// The game's pieces are only so many cases. Made-up ones on its instruments, with made-up releases and notes at which they sound as recorded.
+/// The game's pieces are only so many cases. Made-up ones on its instruments, some of which are taken for PCM8 or PCM16, with made-up releases, pans and notes
+/// at which they sound as recorded, with other priorities, and with other channels up to all 16.
 #[test]
 #[ignore = "needs TMDS_ROM and TMDS_DECOMP_DIR (and --features unicorn)"]
 fn made_up_pieces_are_the_drivers() {
@@ -324,9 +359,11 @@ fn made_up_pieces_are_the_drivers() {
     let (tables, original) = (tables(), sound_data(&rom));
     let archive = SoundArchive::parse(&original).expect("the archive");
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
-    let mut all = [0; 5];
+    let (mut all, mut most) = ([0; 4], 0);
+    let mut formats = [0; 3];
     for round in 0..60 {
         let number = round % archive.sequences.len();
+        let record = &archive.sequences[number];
         let mut sdat = original.clone();
         let [notes, bank, _] = parts(&sdat, number).map(|p| p as usize);
         let count = u32_at(&sdat, bank + 0x38);
@@ -335,26 +372,37 @@ fn made_up_pieces_are_the_drivers() {
             sdat[at + 4] = rng.between(30, 90) as u8;
             sdat[at + 8] = rng.below(128) as u8;
             sdat[at + 9] = rng.below(128) as u8;
+            let wave = archive.wave(record.bank, i as u8).expect("a wave").1;
+            let format = rng.below(3) as u8;
+            formats[usize::from(format)] += 1;
+            sdat[wave.offset()] = format;
         }
+        let list = |kind: usize, n: usize| {
+            let info = u32_at(&sdat, 0x18) as usize;
+            let list = info + u32_at(&sdat, info + 8 + 4 * kind) as usize;
+            info + u32_at(&sdat, list + 4 + 4 * n) as usize
+        };
+        let (piece, player) = (list(0, number), list(4, 0));
+        sdat[piece + 7] = rng.below(128) as u8;
+        // None stands for all.
+        let channels = [0x00ff, 0, 0xff00, rng.between(16, 0xffff) as u16][round / 4 % 4];
+        sdat[player + 2..player + 4].copy_from_slice(&channels.to_le_bytes());
+        let locked = [0, 0xa][round % 2];
         let new = made_up(&mut rng, count);
-        let room = archive.sequences[number].notes.1;
+        let room = record.notes.1;
         assert!(new.len() <= room, "{} of {room}", new.len());
         sdat[notes..notes + new.len()].copy_from_slice(&new);
-        let name = &archive.sequences[number].name;
-        let c = compare(&rom, &tables, &sdat, name, 40.0, GAME_VOLUME);
-        for (sum, v) in all.iter_mut().zip([
-            c.periods,
-            c.starts,
-            c.stolen,
-            c.ended,
-            c.most_at_once as u32,
-        ]) {
+        let volume = [locked, GAME_VOLUME];
+        let c = compare(&rom, &tables, &sdat, &record.name, 40.0, volume);
+        for (sum, v) in all.iter_mut().zip([c.periods, c.starts, c.stolen, c.ended]) {
             *sum += v;
         }
+        most = most.max(c.most_at_once);
     }
-    let [periods, starts, stolen, ended, _] = all;
+    let [periods, starts, stolen, ended] = all;
     eprintln!(
-        "60 made-up pieces, {periods} periods, {starts} notes, {stolen} on a channel that still played, {ended} recordings ended: no difference"
+        "60 made-up pieces, {periods} periods, {starts} notes, {stolen} on a channel that still played, {ended} recordings ended, up to {most} at once, \
+         recordings as PCM8, PCM16 and ADPCM: {formats:?}: no difference"
     );
-    assert!(stolen > 1000 && ended > 1000);
+    assert!(stolen > 1000 && ended > 1000 && most == 16);
 }

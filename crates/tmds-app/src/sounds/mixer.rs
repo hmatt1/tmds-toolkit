@@ -175,7 +175,7 @@ impl Mixer {
         };
         let song = bank.music.as_ref();
         Self {
-            music: song.map(|s| Stream::new(Arc::clone(s), rate_hz)),
+            music: song.map(|s| Stream::new(Arc::clone(s), rate_hz).uncut()),
             music_gain: 0.0,
             bank,
             rate_hz,
@@ -202,6 +202,15 @@ impl Mixer {
 
     pub fn rate_hz(&self) -> f64 {
         self.rate_hz
+    }
+
+    /// The music goes on by so many steps that nobody hears. For whoever begins in the middle of a race, as a video can: then the piece is where it
+    /// is if it has played since the start.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn skip_music(&mut self, steps: f64) {
+        if let Some(music) = &mut self.music {
+            music.skip(steps * STEP.0 / STEP.1);
+        }
     }
 
     /// From the next step on.
@@ -525,6 +534,30 @@ pub mod tests {
         assert!((later - at - 10.0 * STEP.0 / STEP.1).abs() < 0.001);
         let all: Vec<f32> = [first, off, again].concat();
         assert!(roughest(&side(&all, 0)) < 0.01, "no click");
+    }
+
+    /// A mix from the middle has the music of the whole mix.
+    #[test]
+    fn music_from_the_middle() {
+        let env = Environment::Stadium;
+        let bank = Arc::new(Bank::waves(env));
+        let music = [heard(0, Sound::Music(env), 126, 0, 0)];
+        let mix = |m: &mut Mixer, steps: usize| {
+            let mut out = Vec::new();
+            (0..steps).for_each(|_| m.step(&music, &mut out));
+            out
+        };
+        let mut all = Mixer::new(Arc::clone(&bank), RATE, 1.0);
+        mix(&mut all, 420);
+        let mut late = Mixer::new(bank, RATE, 1.0);
+        late.skip_music(418.0);
+        mix(&mut late, 2);
+        let (a, b) = (mix(&mut all, 30), mix(&mut late, 30));
+        // The two count the parts of a sample on their own, so they are up to one apart.
+        let steepest = 0.2 * std::f32::consts::TAU * 100.0 / RATE as f32;
+        let apart = |(a, b): (&f32, &f32)| (a - b).abs();
+        let apart = a.iter().zip(&b).map(apart).fold(0.0, f32::max);
+        assert!(apart < 1.5 * steepest, "{apart}");
     }
 
     #[test]

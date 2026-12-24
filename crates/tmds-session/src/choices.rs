@@ -39,6 +39,32 @@ pub const GROUPS: [&str; 10] = [
     "physics",
 ];
 
+const MUSIC: &str = "effects.music.on";
+
+/// Without all of these only the signals are left, or nothing.
+const MORE_THAN_SIGNALS: [Effect; 6] = [
+    Effect::Engine,
+    Effect::NearestEngine,
+    Effect::Skid,
+    Effect::Crash,
+    Effect::Horn,
+    Effect::BoostSound,
+];
+
+/// What was stored before there was music does not speak of it. Whoever had chosen "Signals only" then, or no sound at all, does not want any: that is added.
+/// Whether it was so. [`Session::choices`] always speaks of the music when these are off.
+pub fn without_music(stored: &mut Choices) -> bool {
+    let is_on = |e: &Effect| {
+        let on = stored.get(&format!("effects.{}.on", effect_name(*e)));
+        on.and_then(Json::as_bool).unwrap_or(usual(*e).on)
+    };
+    if stored.contains_key(MUSIC) || MORE_THAN_SIGNALS.iter().any(is_on) {
+        return false;
+    }
+    stored.insert(MUSIC.into(), false.into());
+    true
+}
+
 /// The parts of a line's look. Those of one row only make sense together.
 ///
 /// `lines.set` has one thickness and one strength, which are those of what is shown. Here lines and trails have their own, and so are both there again, whichever
@@ -311,6 +337,11 @@ impl Session {
             if now.whose != usual.whose {
                 all.insert(format!("effects.{name}.whose"), json!(now.whose));
             }
+        }
+        let is_on = |e: &Effect| s.doc.effect(*e).on;
+        if !MORE_THAN_SIGNALS.iter().any(is_on) {
+            // As usual or not: see `without_music`.
+            all.insert(MUSIC.into(), is_on(&Effect::Music).into());
         }
         s.doc.chosen_lines(&mut |name, value| {
             all.insert(format!("lines.{name}"), value);
@@ -674,6 +705,44 @@ mod tests {
                 assert_eq!(now, wanted, "{name} as {value:.40}");
             }
         }
+    }
+
+    /// "Signals only" from before there was music stays that, and so does silence. Who chose music with them now has it the next time.
+    #[test]
+    fn signals_only_stays_without_music() {
+        let quiet = |s: &mut Session, more: Json| {
+            call(s, "effects.set", json!({ "preset": "quiet" }));
+            call(s, "effects.set", more);
+            s.choices()
+        };
+        let mut s = session();
+        let signals = quiet(&mut s, json!({}));
+        let silence = quiet(
+            &mut s,
+            json!({ "checkpoint": { "on": false }, "countdown_beeps": { "on": false } }),
+        );
+        for now in [signals, silence] {
+            assert_eq!(now[MUSIC], json!(false));
+            let mut old = now.clone();
+            old.remove(MUSIC);
+            assert!(without_music(&mut old));
+            assert_eq!(old, now);
+            assert!(!without_music(&mut old), "once");
+        }
+        // Everybody else gets it.
+        for name in ["effects.horn.on", "effects.engine.on"] {
+            let mut old = quiet(&mut s, json!({}));
+            old.retain(|n, _| n != MUSIC && n != name);
+            assert!(!without_music(&mut old), "{name}");
+        }
+        assert!(!without_music(&mut Choices::new()));
+        let mut chosen = quiet(&mut s, json!({ "music": { "on": true } }));
+        assert_eq!(chosen[MUSIC], json!(true));
+        assert!(!without_music(&mut chosen));
+        let mut other = session();
+        other.set_choices(&all_new(&chosen));
+        assert!(other.state().doc.effect(Effect::Music).on);
+        assert_eq!(other.choices(), chosen);
     }
 
     /// Another window has changed one thing: only that is changed here, and half of a pair goes with the other half that is there.

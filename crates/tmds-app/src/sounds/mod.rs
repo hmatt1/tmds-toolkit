@@ -32,7 +32,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 use tmds_core::sound::{
-    FADE_S, MIXER_HZ, Music, Pcm, Playback, SOUND_DATA_PATH, Song, SoundEffect, SoundGroup,
+    FADE_S, MIXER_HZ, Music, Note, Pcm, Playback, SOUND_DATA_PATH, Song, SoundEffect, SoundGroup,
     SoundLibrary,
 };
 use web_time::Duration;
@@ -100,7 +100,13 @@ struct Decoded {
 }
 
 /// The chosen piece of music, with its number among all sounds.
-type Opened = (usize, Result<Arc<Song>, String>);
+type Opened = (usize, Result<Piece, String>);
+
+struct Piece {
+    song: Arc<Song>,
+    /// For the picture.
+    notes: Vec<Note>,
+}
 
 struct SoundsView {
     source: Rc<dyn DataSource>,
@@ -178,9 +184,13 @@ impl SoundsView {
             .get(self.selected.checked_sub(self.effects().len())?)
     }
 
+    fn open(&self) -> Option<&Piece> {
+        let (index, piece) = self.opened.as_ref()?;
+        piece.as_ref().ok().filter(|_| *index == self.selected)
+    }
+
     fn song(&self) -> Option<&Arc<Song>> {
-        let (index, song) = self.opened.as_ref()?;
-        song.as_ref().ok().filter(|_| *index == self.selected)
+        self.open().map(|p| &p.song)
     }
 
     /// Reads the chosen piece, unless it is there.
@@ -190,10 +200,14 @@ impl SoundsView {
             return;
         };
         let song = match self.source.read(&archive_path()) {
-            Ok(bytes) => piece.open(&bytes).map(Arc::new).map_err(|e| e.to_string()),
+            Ok(bytes) => piece.open(&bytes).map_err(|e| e.to_string()),
             Err(e) => Err(e.to_string()),
         };
-        self.opened = Some((self.selected, song));
+        let piece = song.map(|song| Piece {
+            notes: song.notes(),
+            song: Arc::new(song),
+        });
+        self.opened = Some((self.selected, piece));
     }
 
     fn choose(&mut self, index: usize) {
@@ -266,10 +280,16 @@ impl SoundsView {
         }
     }
 
-    /// While a sound plays there is a next frame, whatever is shown: it moves the line and notices the end.
+    /// While a sound plays there is a next frame, whatever is shown: it moves the line and notices the end. And one for a held piece, to let go of
+    /// the device.
     fn tick(&self, ctx: &egui::Context) {
-        if self.playing.is_some() && !self.player.is_paused() {
-            ctx.request_repaint_after(TICK);
+        let next = if self.player.is_paused() {
+            self.player.lets_go()
+        } else {
+            Some(TICK)
+        };
+        if let Some(next) = next.filter(|_| self.playing.is_some()) {
+            ctx.request_repaint_after(next);
         }
     }
 
@@ -440,6 +460,7 @@ impl SoundsView {
     }
 
     fn save(&mut self, ctx: &egui::Context) {
+        self.player.will_be_busy();
         if let (Some(m), Some(song)) = (self.piece(), self.song()) {
             let (name, file) = (m.id.clone(), wav::music_wav(song));
             match file {
@@ -464,13 +485,13 @@ impl SoundsView {
         }
     }
 
-    /// How far a piece of music is, and where it goes back to. `at`: the seconds it has played.
+    /// The notes of a piece of music, how far it is, and where it goes back to. `at`: the seconds it has played.
     fn progress(&self, ui: &mut egui::Ui, at: Option<f64>) {
         let size = ui.available_size().max(egui::vec2(32.0, 32.0));
         let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
         let painter = ui.painter().with_clip_rect(rect);
         let font = egui::TextStyle::Body.resolve(ui.style());
-        let Some(song) = self.song() else {
+        let Some(Piece { song, notes }) = self.open() else {
             painter.text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
@@ -481,14 +502,30 @@ impl SoundsView {
             return;
         };
         let whole = song.duration_s();
-        let height = rect.height().min(28.0);
+        // As tall as a waveform, with room for the text around it.
+        let height = (rect.height() - 120.0).clamp(28.0, 320.0);
         let bar = egui::Rect::from_center_size(rect.center(), egui::vec2(rect.width(), height));
         let x = |s: f64| bar.left() + bar.width() * (s / whole).clamp(0.0, 1.0) as f32;
         painter.rect_filled(bar, 4.0, ui.visuals().extreme_bg_color);
         let place = at.map(|played| song.place_s(played));
+        let keys = notes.iter().map(|n| n.key);
+        let (low, high) = (keys.clone().min().unwrap_or(0), keys.max().unwrap_or(0));
+        let row = (bar.height() - 8.0) / f32::from(high - low + 1);
+        let brightness = if ui.visuals().dark_mode { 0.9 } else { 0.65 };
+        let mut mesh = egui::Mesh::default();
+        for n in notes {
+            // A golden part of the circle further each time: no two of the tracks look alike.
+            let hue = (f32::from(n.track) * 0.618).fract();
+            let color = egui::ecolor::Hsva::new(hue, 0.6, brightness, 1.0);
+            let middle = bar.bottom() - 4.0 - (f32::from(n.key - low) + 0.5) * row;
+            let half = (row / 2.0).clamp(1.0, 4.0);
+            let to = x(n.start_s + n.length_s).max(x(n.start_s) + 1.0);
+            let min = egui::pos2(x(n.start_s), middle - half);
+            let bar = egui::Rect::from_min_max(min, egui::pos2(to, middle + half));
+            mesh.add_colored_rect(bar, color.into());
+        }
+        painter.add(mesh);
         if let Some(place) = place {
-            let done = egui::Rect::from_min_max(bar.min, egui::pos2(x(place), bar.bottom()));
-            painter.rect_filled(done, 4.0, ui.visuals().selection.bg_fill);
             let stroke = (2.0, ui.visuals().strong_text_color());
             painter.vline(x(place), bar.y_range(), stroke);
         }
@@ -505,10 +542,12 @@ impl SoundsView {
             painter.vline(x(back), bar.y_range(), (1.0, color));
         }
         let text = if begins {
-            "At the end it goes back to the beginning, as in the game.".to_owned()
+            "Every bar is a note, higher up if it is higher, with a colour for each track. At the end it goes back to the beginning, as in the game."
+                .to_owned()
         } else {
             format!(
-                "At the end it goes back to {}, as in the game. The line shows where that is.",
+                "Every bar is a note, higher up if it is higher, with a colour for each track. At the end it goes back to {}, as in the game: to the thin \
+                 line.",
                 minutes(back)
             )
         };

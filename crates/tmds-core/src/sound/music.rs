@@ -11,8 +11,15 @@ use crate::bytes;
 /// The driver's period, in ticks of the sound's clock ([`BASE_CLOCK_HZ`]): 0xAA8 ticks of the system's clock, which are 64 of the processor's
 /// or 32 of these.
 pub(super) const PERIOD: u32 = 0xAA8 * 32;
+/// The channels that the game's output effect takes away from everybody else, in all three sound modes: it records the sum of the others and plays
+/// it through these two (`SoundSystem::setSoundMode`, `NNSi_SndCaptureStart`). It runs in every race.
+pub const OUTPUT_EFFECT: u16 = 1 << 1 | 1 << 3;
 /// The longest piece that is looked through for its loop: three quarters of an hour. The game's have two minutes.
 const MOST_PERIODS: u32 = 1 << 19;
+/// Commands in that time, for a piece that somebody has made to keep us busy. The game's need less than 40 000.
+const MOST_COMMANDS: u64 = 1 << 23;
+/// Samples of all its recordings together: 32 MB. The game's pieces have less than half a million.
+const MOST_SAMPLES: usize = 1 << 24;
 
 /// An instrument with its recording.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +33,18 @@ pub(super) struct Instrument {
     pub root: u8,
     pub pan: u8,
     pub release: i32,
+}
+
+/// A note as it is played, for a picture of the piece.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Note {
+    /// From the piece's beginning, in seconds.
+    pub start_s: f64,
+    /// Without its fading.
+    pub length_s: f64,
+    /// 60 is the C in the middle, and 1 is a semitone.
+    pub key: u8,
+    pub track: u8,
 }
 
 /// See the module's text.
@@ -42,11 +61,17 @@ pub struct Song {
 }
 
 impl Song {
-    /// Reads a piece by its name in the archive (letters in any case), with its bank and all its recordings.
+    /// Reads a piece by its name in the archive (letters in any case), with its bank and all its recordings. `locked`: the channels that it cannot
+    /// have although its player may use them, a bit each ([`OUTPUT_EFFECT`]); [`super::Music::open`] knows them for the game's pieces.
     ///
     /// # Errors
     /// There is no such piece, or it needs something that the game's music does not and that is not played here.
-    pub fn open(bytes: &[u8], archive: &SoundArchive, name: &str) -> Result<Self, SoundError> {
+    pub fn open(
+        bytes: &[u8],
+        archive: &SoundArchive,
+        name: &str,
+        locked: u16,
+    ) -> Result<Self, SoundError> {
         let all = archive.sequences.iter();
         let record = all.into_iter().find(|s| s.name.eq_ignore_ascii_case(name));
         let record = record.ok_or_else(|| SoundError::NeedsMore {
@@ -59,6 +84,9 @@ impl Song {
         };
         if record.volume != 127 {
             return Err(needs("its own volume is not the full one"));
+        }
+        if record.priority > 127 {
+            return Err(needs("its priority is above 127"));
         }
         let (at, len) = record.notes;
         let notes = bytes::slice(bytes, at, len).ok_or(SoundError::OutOfBounds {
@@ -85,6 +113,7 @@ impl Song {
             return Err(needs("it has no instruments"));
         }
         let mut instruments = Vec::with_capacity(count);
+        let mut samples = 0;
         for n in 0..count {
             let n = u8::try_from(n).map_err(|_| needs("it has too many instruments"))?;
             let (i, wave) = archive.wave(record.bank, n)?;
@@ -93,6 +122,11 @@ impl Song {
             }
             if [i.release, i.pan, i.root_note].iter().any(|v| *v > 127) {
                 return Err(needs("an instrument has a value above 127"));
+            }
+            // Many instruments can have the same recording.
+            samples += wave.sample_count();
+            if samples > MOST_SAMPLES {
+                return Err(needs("its recordings are too long together"));
             }
             instruments.push(Instrument {
                 loop_start: wave.loop_start(),
@@ -109,12 +143,16 @@ impl Song {
                 samples: wave.decode(bytes)?.into_samples(),
             });
         }
+        let channels = record.channels & !locked;
+        if channels == 0 {
+            return Err(needs("it may use no sound channel"));
+        }
         let mut song = Self {
             events,
             instruments,
             // The player's and the track's, which no piece changes.
-            priority: record.priority.saturating_add(64),
-            channels: record.channels,
+            priority: record.priority + 64,
+            channels,
             loop_start: 0,
             end: 0,
         };
@@ -164,6 +202,9 @@ impl Song {
         let mut ticks = 0;
         for period in 0..MOST_PERIODS {
             driver.period(self, |_| true)?;
+            if driver.commands > MOST_COMMANDS {
+                return Err("it has too many commands");
+            }
             if std::mem::replace(&mut ticks, driver.ticks) == driver.ticks {
                 continue;
             }
@@ -173,6 +214,27 @@ impl Song {
             }
         }
         Err("it does not repeat within three quarters of an hour")
+    }
+
+    /// All notes from its beginning until it goes back, in their order.
+    pub fn notes(&self) -> Vec<Note> {
+        let mut driver = Driver::new();
+        let mut all = Vec::new();
+        // A tempo of 0 has no second tick.
+        let tick_s = Self::seconds(240) / f64::from(self.tempo().max(1));
+        for period in 0..self.end {
+            if driver.period(self, |_| true).is_err() {
+                break;
+            }
+            all.extend(driver.new_notes().map(|(track, key, ticks)| Note {
+                start_s: Self::seconds(period),
+                length_s: f64::from(ticks) * tick_s,
+                key,
+                track,
+            }));
+            driver.take_writes(|_, _, _, _, _| {});
+        }
+        all
     }
 
     fn seconds(periods: u32) -> f64 {

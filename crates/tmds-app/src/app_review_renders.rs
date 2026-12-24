@@ -214,5 +214,8 @@ fn write_app_review_renders() {
         a.call("playback.pause", json!({}));
         a.click_if_there("Library");
         a.save("10_library");
+        a.click_if_there("Sounds");
+        a.click_if_there("Stadium race music");
+        a.save("11_music");
     }
 }

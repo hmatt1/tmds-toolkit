@@ -46,9 +46,11 @@ pub use effects::{
     Music, Playback, SoundEffect, SoundGroup, SoundLibrary, engine_sounds, horn_for_skin,
     race_music,
 };
-pub use music::Song;
+pub use music::{Note, OUTPUT_EFFECT, Song};
 pub use race::{CAR_AUDIO_PATH, ENGINE_GEARS, EngineRange, EngineSounds, SideTables};
 pub use synth::{FADE_S, MIXER_HZ, Registers, Synth, listening_copy};
+#[doc(hidden)]
+pub use synth::{Hardware, LOOKS_LATER};
 pub use wave::{BASE_CLOCK_HZ, MAX_SAMPLES, Pcm, Wave, WaveFormat};
 
 /// The game's sounds, in the ROM's NitroFS.
