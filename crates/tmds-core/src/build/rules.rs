@@ -290,4 +290,4 @@ fn stops_pillars(env: Environment, above: Block, below: Option<Block>) -> bool {
 
 #[cfg(test)]
 #[path = "rules_tests.rs"]
-mod tests;
+pub(super) mod tests;

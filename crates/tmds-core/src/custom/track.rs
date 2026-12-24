@@ -207,9 +207,9 @@ impl PackedTrack {
 
 impl Track {
     /// Which track it is, for whoever drives on it and for the ghosts there: one of the game by its name, and one that somebody has built by its layout,
-    /// wherever it lies.
+    /// wherever it lies. The solution of a puzzle has both in its name already ([`TrackLibrary::solution`]).
     pub fn identity(&self) -> TrackSource {
-        if self.source.as_custom().is_none() {
+        if let None | Some(CustomSource::Solution { .. }) = self.source.as_custom() {
             return self.source;
         }
         let print = TrackLayout::of(self).fingerprint();

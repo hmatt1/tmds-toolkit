@@ -6,20 +6,20 @@ use super::*;
 use crate::pieces::{CodeTables, EnvCatalog, PieceList, RoleSets, Shape, Trigger};
 
 /// One cell, both forms.
-const ROAD: u8 = 1;
+pub const ROAD: u8 = 1;
 /// 2 x 1 x 3 cells, only on the ground.
-const WIDE: u8 = 2;
+pub const WIDE: u8 = 2;
 /// Two rows high, only above the ground.
-const HIGH: u8 = 3;
+pub const HIGH: u8 = 3;
 /// One cell, both forms, with pillars.
-const BRIDGE: u8 = 5;
+pub const BRIDGE: u8 = 5;
 /// The corners of 3 x 1 x 3 cells, both forms.
 const CORNERS: u8 = 6;
 
 const STA: Environment = Environment::Stadium;
 const RAL: Environment = Environment::Rally;
 
-fn catalog() -> Catalog {
+pub fn catalog() -> Catalog {
     let shape = |id, size, grid: Vec<u8>| Shape {
         id,
         size,
@@ -77,7 +77,7 @@ fn catalog() -> Catalog {
     }
 }
 
-fn at(id: u8, cell: [u8; 3], turn: u8) -> Block {
+pub fn at(id: u8, cell: [u8; 3], turn: u8) -> Block {
     Block { id, cell, turn }
 }
 

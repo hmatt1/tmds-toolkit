@@ -8,15 +8,19 @@
 //!
 //! - [`fullest`]: where so many blocks are close together that the game has no room for them.
 //!
+//! - [`Puzzle`]: a puzzle of the game, what is left to build with, and whether a layout is a solution of it.
+//!
 //! Nothing here places models: a layout becomes a track as every custom track does, by [`Layout::to_track`] and
 //! [`crate::custom::CustomTrack::load`].
 
 mod fit;
 mod layout;
 mod near;
+mod puzzle;
 mod rules;
 
 pub use fit::{End, Fits, Meshes, Offer};
 pub use layout::{Block, Layout, MAX_BLOCKS};
 pub use near::{Crowd, WORTH_A_WORD, fullest};
+pub use puzzle::{NoSolution, NotThis, Puzzle};
 pub use rules::{Cannot, Cells, Placed, Rules};

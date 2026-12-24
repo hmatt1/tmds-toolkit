@@ -160,6 +160,13 @@ pub enum CustomSource {
     /// Wherever it comes from: the one with this fingerprint ([`crate::ghosts::TrackLayout::fingerprint`]). A slot is no name, since another save has another
     /// track there. Ghosts belong to this.
     Layout([u8; 20]),
+    /// A puzzle of the game with blocks that somebody has placed: which one, and the fingerprint of all of it. Other rules and goals hold than on a race with
+    /// the same blocks, so that is another track.
+    Solution {
+        difficulty: Difficulty,
+        number: u8,
+        layout: [u8; 20],
+    },
 }
 
 impl CustomSource {
@@ -169,6 +176,7 @@ impl CustomSource {
             CustomSource::Slot(n) => format!("slot {n}"),
             CustomSource::PackedFile => "packed track".to_owned(),
             CustomSource::Layout(_) => "a track of your own".to_owned(),
+            CustomSource::Solution { .. } => "a solution of a puzzle".to_owned(),
         }
     }
 }
@@ -189,12 +197,14 @@ pub struct TrackSource {
     /// The track number n (races 0..4, platform and puzzle 0..2, prebuilds the environment index, saved tracks the
     /// slot).
     pub number: u8,
-    /// Only [`CustomSource::Layout`].
+    /// Only [`CustomSource::Layout`] and [`CustomSource::Solution`].
     pub layout: Option<[u8; 20]>,
 }
 
 /// What the names of layouts begin with.
 const OWN: &str = "own";
+/// And those of puzzles.
+const PUZ: &str = "puz";
 
 /// Races per environment and difficulty.
 pub const RACES_PER_DIFFICULTY: u8 = 5;
@@ -204,8 +214,22 @@ pub const CHALLENGES_PER_DIFFICULTY: u8 = 3;
 pub const CHALLENGE_DIFFICULTIES: usize = 5;
 
 impl TrackSource {
-    /// The source of a custom track.
+    /// The source of a custom track. A solution is a puzzle, whatever `is_platform` says, and like the puzzle itself it has no environment in its name.
     pub fn custom(from: CustomSource, environment: Environment, is_platform: bool) -> TrackSource {
+        if let CustomSource::Solution {
+            difficulty,
+            number,
+            layout,
+        } = from
+        {
+            return TrackSource {
+                kind: TrackKind::Puzzle,
+                folder_environment: None,
+                difficulty: Some(difficulty),
+                number,
+                layout: Some(layout),
+            };
+        }
         TrackSource {
             kind: if is_platform {
                 TrackKind::Platform
@@ -216,23 +240,48 @@ impl TrackSource {
             difficulty: None,
             number: match from {
                 CustomSource::Slot(n) => n,
-                CustomSource::PackedFile | CustomSource::Layout(_) => PACKED_FILE_NUMBER,
+                _ => PACKED_FILE_NUMBER,
             },
             layout: match from {
                 CustomSource::Layout(print) => Some(print),
-                CustomSource::Slot(_) | CustomSource::PackedFile => None,
+                _ => None,
             },
         }
     }
 
     /// Where a custom track comes from, `None` for a built-in one.
     pub fn as_custom(&self) -> Option<CustomSource> {
+        if self.kind == TrackKind::Puzzle {
+            return Some(CustomSource::Solution {
+                difficulty: self.difficulty?,
+                number: self.number,
+                layout: self.layout?,
+            });
+        }
         let custom =
             matches!(self.kind, TrackKind::Race | TrackKind::Platform) && self.difficulty.is_none();
         custom.then_some(match (self.layout, self.number) {
             (Some(print), _) => CustomSource::Layout(print),
             (None, PACKED_FILE_NUMBER) => CustomSource::PackedFile,
             (None, n) => CustomSource::Slot(n),
+        })
+    }
+
+    /// The puzzle as it is given, if this is one or a solution of one.
+    pub fn puzzle(&self) -> Option<TrackSource> {
+        let is_puzzle = self.kind == TrackKind::Puzzle;
+        is_puzzle.then_some(TrackSource {
+            layout: None,
+            ..*self
+        })
+    }
+
+    /// The solution of this puzzle with this fingerprint. `None`: it is no puzzle.
+    pub fn solved_by(&self, layout: [u8; 20]) -> Option<TrackSource> {
+        let puzzle = self.puzzle()?;
+        Some(TrackSource {
+            layout: Some(layout),
+            ..puzzle
         })
     }
 
@@ -298,11 +347,16 @@ impl TrackSource {
 
     /// The script name the game loads (`raceTrackLoad`, `TrackEditor::enter`): `sta/practice/0`,
     /// `pla/easy/1`, `puz/hard/2`, `puz/hard/2-Layout`, `tracks/prebuild0`. For a custom track, which has no script, its
-    /// [`CustomSource::name`], and for a layout `own/race/stadium/` with the fingerprint in hex, which [`TrackSource::parse_own`] reads.
+    /// [`CustomSource::name`], and for a layout `own/race/stadium/` with the fingerprint in hex, or for the solution of a puzzle that of the puzzle with the
+    /// fingerprint, `puz/easy/0/...`. [`TrackSource::parse_own`] reads both.
     pub fn name(&self) -> String {
-        if let (Some(print), Some(e)) = (self.layout, self.folder_environment) {
+        if let Some(print) = self.layout {
             let print: String = print.iter().map(|b| format!("{b:02x}")).collect();
-            let e = e.name().to_ascii_lowercase();
+            if let Some(puzzle) = self.puzzle() {
+                return format!("{}/{print}", puzzle.name());
+            }
+            let e = self.folder_environment.map_or("?", Environment::name);
+            let e = e.to_ascii_lowercase();
             return format!("{OWN}/{}/{e}/{print}", self.kind.name());
         }
         if let Some(c) = self.as_custom() {
@@ -330,12 +384,23 @@ impl TrackSource {
             .find(|s| s.name().to_ascii_lowercase() == lower)
     }
 
-    /// Parses the [`TrackSource::name`] of a layout (any case).
+    /// Parses the [`TrackSource::name`] of a layout or of a solution (any case).
     pub fn parse_own(name: &str) -> Option<TrackSource> {
         let lower = name.trim().to_ascii_lowercase();
-        let [OWN, kind, env, print] = lower.split('/').collect::<Vec<_>>()[..] else {
+        let [first, kind, env, print] = lower.split('/').collect::<Vec<_>>()[..] else {
             return None;
         };
+        let is_hex = print.len() == 40 && print.bytes().all(|b| b.is_ascii_hexdigit());
+        let mut bytes = [0; 20];
+        for (i, b) in bytes.iter_mut().enumerate().filter(|_| is_hex) {
+            *b = u8::from_str_radix(&print[2 * i..2 * i + 2], 16).ok()?;
+        }
+        if first == PUZ && is_hex {
+            return Self::parse(&format!("{PUZ}/{kind}/{env}"))?.solved_by(bytes);
+        }
+        if first != OWN {
+            return None;
+        }
         let is_platform = [TrackKind::Race, TrackKind::Platform]
             .into_iter()
             .find(|k| k.name() == kind)?
@@ -343,11 +408,6 @@ impl TrackSource {
         let env = Environment::ALL
             .into_iter()
             .find(|e| e.name().eq_ignore_ascii_case(env))?;
-        let is_hex = print.len() == 40 && print.bytes().all(|b| b.is_ascii_hexdigit());
-        let mut bytes = [0; 20];
-        for (i, b) in bytes.iter_mut().enumerate().filter(|_| is_hex) {
-            *b = u8::from_str_radix(&print[2 * i..2 * i + 2], 16).ok()?;
-        }
         let layout = CustomSource::Layout(bytes);
         is_hex.then(|| TrackSource::custom(layout, env, is_platform))
     }
@@ -391,8 +451,11 @@ impl TrackSource {
 
     /// The display name given the text of [`TrackSource::display_key`] (Latin-1 bytes as the text table holds
     /// them): text + suffix, decoded as Latin-1. Prebuilds: `Prebuild (<Environment>)`. Custom tracks:
-    /// [`CustomSource::name`].
+    /// [`CustomSource::name`]; the solution of a puzzle after the puzzle's.
     pub fn display_name(&self, key_text: &[u8]) -> String {
+        if let (Some(puzzle), Some(_)) = (self.puzzle(), self.layout) {
+            return format!("{}, a solution", puzzle.display_name(key_text));
+        }
         if let Some(c) = self.as_custom() {
             return c.name();
         }
@@ -522,6 +585,51 @@ mod tests {
             }
         }
         assert!(TrackSource::all().iter().all(|s| s.as_custom().is_none()));
+    }
+
+    /// Like the puzzle in all that counts, and no track of the game.
+    #[test]
+    fn a_solution_is_named_after_its_puzzle() {
+        let print: [u8; 20] = std::array::from_fn(|i| 0xF0 - i as u8);
+        let mut names = std::collections::BTreeSet::new();
+        for puzzle in TrackSource::all() {
+            let solution = puzzle.solved_by(print);
+            if puzzle.kind != TrackKind::Puzzle {
+                assert_eq!((solution, puzzle.puzzle()), (None, None));
+                continue;
+            }
+            let s = solution.expect("a solution");
+            assert_eq!((puzzle.puzzle(), s.puzzle()), (Some(puzzle), Some(puzzle)));
+            assert_eq!(s.solved_by(print), Some(s));
+            let from = s.as_custom().expect("it is none of the game's");
+            assert_eq!(TrackSource::custom(from, Environment::Rally, true), s);
+            assert!(!s.has_track_table() && s.ghost_paths().is_none());
+            assert_eq!((s.mode(), s.kind), (7, TrackKind::Puzzle));
+            assert_eq!(TrackSource::parse(&s.name()), None);
+            for name in [s.name(), s.name().to_uppercase()] {
+                assert_eq!(TrackSource::parse_own(&name), Some(s), "{name}");
+            }
+            assert_eq!(TrackSource::parse_own(&puzzle.name()), None);
+            names.insert(s.name());
+        }
+        assert_eq!(names.len(), 15);
+        let s = TrackSource::parse("puz/easy/0").unwrap();
+        let s = s.solved_by(print).unwrap();
+        assert!(s.name().starts_with("puz/easy/0/f0ef"), "{}", s.name());
+        assert_eq!(s.display_name(b"Puzzle "), "Puzzle B1, a solution");
+        let hex = &s.name()[11..];
+        for bad in [
+            format!("puz/easy/9/{hex}"),
+            format!("puz/bonus/0/{hex}"),
+            format!("pla/easy/0/{hex}"),
+            format!("sta/easy/0/{hex}"),
+            format!("puz/easy/0/{}", &hex[1..]),
+            format!("puz/easy/0/{hex}/"),
+            format!("puz/easy/0-Layout/{hex}"),
+            format!("own/puzzle/stadium/{hex}"),
+        ] {
+            assert_eq!(TrackSource::parse_own(&bad), None, "{bad}");
+        }
     }
 
     #[test]

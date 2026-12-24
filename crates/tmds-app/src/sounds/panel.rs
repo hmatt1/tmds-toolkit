@@ -151,7 +151,8 @@ impl Scene {
         let against = s.drive.wheel().and_then(|w| w.against);
         Self {
             driving: s.drive.is_on(),
-            own_track: track.is_some_and(|t| t.as_custom().is_some()),
+            // The solution of a puzzle is one for the game as well.
+            own_track: track.is_some_and(|t| t.as_custom().is_some() && t.puzzle().is_none()),
             platform: track.is_some_and(|t| t.kind == TrackKind::Platform),
             puzzle: track.is_some_and(|t| t.kind == TrackKind::Puzzle),
             against_own: against.is_some_and(|k| k.medal().is_none()),

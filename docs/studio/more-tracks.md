@@ -157,17 +157,17 @@ card has the time, the medal, *Back to building* and *Next puzzle*.
 - **What one hears while building** is the race's music of the environment, and none of the builder's sounds: by the game's code a puzzle is not the track editor there ([sound.md](../formats/sound.md) 2, 5.7). Blocks are put down in silence, unless we say that ours do sound.
 - **What is left is never stored, but counted:** the stock less one's own blocks on the field. The game keeps a number and changes it at every step (`ui:1088`, `:1113`). Counted, it is right after any undo, going back and opening, and nobody can write a wrong one into a file.
 
-**Functions.** The first five are ours to write, once `Block` is there; the sixth is built.
+**Functions.** 1 to 6 are **built** (`tmds-core/src/build/puzzle.rs`, `tracks/source.rs`).
 
 | | Function | For |
 |---|---|---|
 | **1** | `TrackLibrary::puzzle(vfs, puzzle) -> Puzzle`: `source`, `environment`, `time_of_day`, `given: Vec<Block>`, `stock: Vec<Stock>`, `medals` | everything of 3.2 in one, read once. `puzzle_stock` stays under it |
-| **2** | `Puzzle::left(&Layout) -> Result<Vec<Stock>, NotThis>`: `Given` (one is missing, moved or not in its place), `NotInStock(id)`, `TooMany(id)` | **the only place that says whether a layout is a solution.** For the bar, before a drive, after a file was read, and for whoever builds by command |
+| **2** | `Puzzle::left(&Rules, &Layout) -> Result<Vec<Stock>, NotThis>`: `Given` (one is missing, moved or not in its place), `NotInStock`, `TooMany`; and what the game's editor never makes, so only a file from elsewhere can have it: `OnGiven`, `InEachOther`, `CannotStand`, another `Environment` | **the only place that says whether a layout is a solution.** For the bar, before a drive, after a file was read, and for whoever builds by command |
 | **3** | `Puzzle::is_given(place) -> bool` | the hand, moving and deleting. The given blocks come first and never go, so theirs are always the first places |
 | **4** | `TrackLibrary::solution(vfs, &Puzzle, &Layout, options) -> Track` | the track to drive on: its blocks placed, its `source` as in 3.7, the puzzle's `medals`. Rules, goals, display and sound then follow by themselves, since they ask for the kind |
 | **5** | `CustomSource::Solution`, `TrackSource::puzzle()`, and `track_named` reads the name (3.7) | whoever stores a name or shows one |
 | **6** | `Facts::kind` in the library, and comparing by it (3.7): **built** | telling the three apart |
-| **7** | `Rules::place` with the number of given blocks, and `Cannot::Given`. In `core/build` | the rule below |
+| **7** | `Puzzle::is_clear_of_given(&Rules, Block)`, asked before `Rules::place`, which stays as it is | the rule below |
 | **8** | `Fits::offers`, less what is not left. In `core/build` | *what fits* offers nothing that is used up |
 | **9** | `State::tested_by` compares with the solution's name, not with `CustomSource::Layout`; `BestTime` has a kind instead of `is_platform`. In `session/build` | otherwise a drive on a solution is no test drive, and its time is lost |
 
