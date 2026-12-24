@@ -129,7 +129,9 @@ fn a_path_in_the_long_form() {
         let said = made.err().map(|e| e.to_string());
         println!("{said:?}");
         assert!(said.is_none_or(|e| e.contains("shorter")));
-        tmds_video::beside::wait_for_all();
+        assert!(tmds_video::beside::wait_for_all(
+            std::time::Duration::from_secs(60)
+        ));
         assert_eq!(std::fs::read_dir(&deep).expect("there").count(), 0);
     }
 }

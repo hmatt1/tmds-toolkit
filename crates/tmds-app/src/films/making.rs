@@ -255,7 +255,7 @@ mod native {
     use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
     use tmds_video::IfThere;
-    use tmds_video::beside::beside;
+    use tmds_video::beside::{beside, settle};
     use tmds_video::series::Folder;
 
     use super::super::is_mp4;
@@ -308,12 +308,12 @@ mod native {
             let path = film.with_file_name(new);
             match std::fs::File::create_new(&path) {
                 Ok(mut f) => {
-                    if let Err(e) = f.write_all(file).and_then(|()| f.sync_all()) {
+                    if let Err(e) = f.write_all(file).and_then(|()| settle(&f)) {
                         drop(f);
                         let _ = std::fs::remove_file(&path);
                         return Err(e.into());
                     }
-                    return Ok(Made { path, why: None });
+                    return Ok(Made::new(path, None));
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 100 => n += 1,
                 Err(e) => return Err(e.into()),
@@ -325,7 +325,11 @@ mod native {
     #[derive(Debug)]
     pub struct Made {
         pub path: PathBuf,
+        /// Why it has another name than the one that was asked for.
         why: Option<String>,
+        /// For tests: as in a browser, where somebody still has to download it.
+        #[cfg(test)]
+        pub waits: bool,
     }
 
     fn name(path: &Path) -> String {
@@ -340,10 +344,7 @@ mod native {
             };
             let shelf = Folder::new(&path)?;
             let series = Series::new(self.settings, shelf);
-            self.with(series, move |_| Made {
-                path: path.clone(),
-                why: None,
-            })
+            self.with(series, |path| Made::new(path, None))
         }
 
         #[cfg(windows)]
@@ -353,10 +354,7 @@ mod native {
                 return Err(Error::Source("nobody has said where it goes".into()));
             };
             let encoder = MediaFoundation::new(self.settings, &path, if_there)?;
-            self.with(encoder, |saved| Made {
-                path: saved.path,
-                why: saved.why,
-            })
+            self.with(encoder, |saved| Made::new(saved.path, saved.why))
         }
 
         #[cfg(not(windows))]
@@ -366,6 +364,19 @@ mod native {
     }
 
     impl Made {
+        pub fn new(path: PathBuf, why: Option<String>) -> Self {
+            Self {
+                path,
+                why,
+                #[cfg(test)]
+                waits: false,
+            }
+        }
+
+        pub fn elsewhere(&self) -> Option<&str> {
+            self.why.as_deref()
+        }
+
         /// Without the folders, which can hold the person's name.
         pub fn words(&self) -> String {
             let saved = format!("Saved as {}.", name(&self.path));
@@ -382,9 +393,15 @@ mod native {
         }
 
         /// Everything is on the disk.
+        #[cfg(not(test))]
         #[expect(clippy::unused_self)]
         pub fn waits(&self) -> bool {
             false
+        }
+
+        #[cfg(test)]
+        pub fn waits(&self) -> bool {
+            self.waits
         }
 
         #[cfg(windows)]
@@ -483,6 +500,8 @@ mod in_a_browser {
     use super::*;
     use crate::save::Download;
 
+    const SOUND: &str = "The sound";
+
     /// A finished film, or what belongs to it. The browser keeps it for as long as this lives.
     pub struct Made {
         name: String,
@@ -527,14 +546,14 @@ mod in_a_browser {
         pub fn with_sound(&self, file: Vec<u8>) -> Result<Writing, Error> {
             let name = self.name.replace(".mp4", ".wav");
             let blob = crate::save::blob(&file, "audio/wav").map_err(Error::Encoder)?;
-            Ok(Writing(Some(Self::new(name, "The sound", &blob, false))))
+            Ok(Writing(Some(Self::new(name, SOUND, &blob, false))))
         }
 
-        pub fn button(&self, ui: &mut egui::Ui, is_first: bool) {
+        pub fn button(&self, ui: &mut egui::Ui, _: bool) {
             let Ok(held) = &self.held else { return };
-            let text = match (is_first, self.has_begun.get()) {
-                (true, _) => "Download it again",
-                (false, _) => "Download the sound",
+            let text = match self.what {
+                SOUND => "Download the sound",
+                _ => "Download it again",
             };
             if button_here(ui, text, "") && held.begin().is_ok() {
                 self.has_begun.set(true);

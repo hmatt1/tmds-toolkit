@@ -168,7 +168,7 @@ pub struct Startup {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use film_at_start::has_failed as film_has_failed;
+pub use film_at_start::exit_code as film_exit_code;
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Startup {

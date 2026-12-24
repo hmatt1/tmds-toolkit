@@ -60,6 +60,27 @@ impl Screen {
         }
     }
 
+    /// The same track for a film, drawn with `gpu`. `None`: there is none, or not all of it yet.
+    pub fn for_film(&self, gpu: GpuView) -> Option<Self> {
+        // A new field does not compile until somebody has decided about it.
+        let Self {
+            gpu: _,
+            picture,
+            sky,
+            render_needed: _,
+        } = self;
+        let Sky { angle, clock: _ } = sky;
+        Some(Self {
+            gpu: Some(gpu),
+            picture: picture.for_film()?,
+            sky: Sky {
+                angle: *angle,
+                clock: 0.0,
+            },
+            render_needed: true,
+        })
+    }
+
     /// Whether there is a device and it is lost: nothing can be uploaded or drawn any more.
     pub fn device_lost(&self) -> bool {
         self.gpu

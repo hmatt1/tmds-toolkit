@@ -949,11 +949,12 @@ of_the_host! {
 
     /// Tells about a video of the race as it is on the screen now, without making it: how long and about how big it gets, and whether this computer can make it.
     Query VideoGetPlan = "video.get_plan" {} optional {
-        /// The first step in it. The start of the race, if it is left out; the countdown before it is from -181 on.
+        /// The first step in it. If it is left out, the start of the first ghost, or of the countdown if that is wanted, which is from -181 on.
         from_step: Option<i32>,
         /// The step after the last one. If it is left out, the video ends a moment after the followed ghost has finished.
         to_step: Option<i32>,
-        /// Whether the game's countdown is shown and heard before step 0. If it is left out: if the video begins before all ghosts do, else as on the screen now.
+        /// Whether the game's countdown is shown and heard before step 0. If it is left out, only if `from_step` lies before the start of the first ghost. With `true`
+        /// and without `from_step` the video begins with it: at step -181, or where a ghost starts even earlier.
         countdown: Option<bool>,
         /// Width and height in pixels, both even. `[1920, 1080]`, if it is left out.
         size_px: Option<VideoSize>,
@@ -977,11 +978,12 @@ of_the_host! {
         /// The file, ending in `.mp4`; for `pictures` a folder that is not there yet.
         to: Target,
     } optional {
-        /// The first step in it. The start of the race, if it is left out; the countdown before it is from -181 on.
+        /// The first step in it. If it is left out, the start of the first ghost, or of the countdown if that is wanted, which is from -181 on.
         from_step: Option<i32>,
         /// The step after the last one. If it is left out, the video ends a moment after the followed ghost has finished.
         to_step: Option<i32>,
-        /// Whether the game's countdown is shown and heard before step 0. If it is left out: if the video begins before all ghosts do, else as on the screen now.
+        /// Whether the game's countdown is shown and heard before step 0. If it is left out, only if `from_step` lies before the start of the first ghost. With `true`
+        /// and without `from_step` the video begins with it: at step -181, or where a ghost starts even earlier.
         countdown: Option<bool>,
         /// Width and height in pixels, both even. `[1920, 1080]`, if it is left out.
         size_px: Option<VideoSize>,
@@ -2122,7 +2124,14 @@ pub struct JobIs {
     pub state: &'static str,
     /// What it has made, once it is done.
     pub ghost: Option<String>,
+    /// The name of the video's file, or of the folder with its pictures. It is in the folder that was asked for, but can have another name there.
+    pub file: Option<String>,
     pub error: Option<Error>,
+}
+
+/// A path without its folders.
+pub fn last_part(path: &std::path::Path) -> Option<String> {
+    Some(path.file_name()?.to_string_lossy().into_owned())
 }
 
 impl JobsGet {
@@ -2138,6 +2147,7 @@ impl JobsGet {
             job: self.job.to_string(),
             state,
             ghost: s.made(self.job).map(|k| k.to_string()),
+            file: s.made_file(self.job).and_then(last_part),
             error,
         })
     }

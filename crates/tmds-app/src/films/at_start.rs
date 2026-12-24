@@ -1,8 +1,8 @@
 //! `--film`: a film without a click. The app opens, shows what its other options say, saves the film and closes. A script knows by the exit code
-//! whether it is there.
+//! whether it is there, and whether under its own name.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use eframe::egui;
 use serde_json::Value as Json;
@@ -47,6 +47,8 @@ impl Task {
 
 /// So long something may take that is only waited for: the game and its track, or a film that does not go on. Nobody sits there to cancel it.
 const PATIENCE: Duration = Duration::from_secs(300);
+/// So long a film may take to end that was given up. A drive that does not answer can hold it.
+const LAST_PATIENCE: Duration = Duration::from_secs(60);
 
 /// How far that is.
 #[derive(Default)]
@@ -57,15 +59,15 @@ pub enum AtStart {
     Starting(Option<Instant>),
     /// Since when what has to be filmed is not ready.
     Wanted(Task, Option<Instant>),
-    /// `gave_up`: it did not go on.
-    Making { gave_up: bool },
+    /// Since when it is given up, because it did not go on.
+    Making { gave_up: Option<Instant> },
     /// What was to be shown is not: another race is not what somebody wanted.
     Refused(String),
 }
 
-/// Whether that has taken too long.
-fn is_too_long(since: &mut Option<Instant>, now: Instant) -> bool {
-    now.duration_since(*since.get_or_insert(now)) >= PATIENCE
+/// Whether that has taken longer than `most`.
+fn is_too_long(since: &mut Option<Instant>, now: Instant, most: Duration) -> bool {
+    now.duration_since(*since.get_or_insert(now)) >= most
 }
 
 impl AtStart {
@@ -79,11 +81,16 @@ impl AtStart {
     }
 }
 
-static HAS_FAILED: AtomicBool = AtomicBool::new(false);
+/// The video is not there.
+const FAILED: u8 = 1;
+/// It is there, under another name than the one that was asked for. 2 is a command line that cannot be read.
+const ELSEWHERE: u8 = 3;
 
-/// Whether a film was asked for and is not there.
-pub fn has_failed() -> bool {
-    HAS_FAILED.load(Ordering::Relaxed)
+static EXIT_CODE: AtomicU8 = AtomicU8::new(0);
+
+/// What a script is told: 0 if all is well, or nobody has asked for a film.
+pub fn exit_code() -> i32 {
+    EXIT_CODE.load(Ordering::Relaxed).into()
 }
 
 impl TmdsApp {
@@ -96,7 +103,7 @@ impl TmdsApp {
             AtStart::Starting(since) => {
                 if is_loading {
                     *since = None;
-                } else if is_too_long(since, Instant::now()) {
+                } else if is_too_long(since, Instant::now(), PATIENCE) {
                     // Such as a save without its game.
                     self.film_at_start = AtStart::Refused("no game was opened".into());
                 }
@@ -105,15 +112,20 @@ impl TmdsApp {
             }
             AtStart::Making { gave_up } => {
                 if self.films.is_busy() {
-                    if self.films.quiet() >= PATIENCE && !*gave_up {
-                        *gave_up = true;
+                    if gave_up.is_some() {
+                        if is_too_long(gave_up, Instant::now(), LAST_PATIENCE) {
+                            self.films.abandon(&self.host);
+                        }
+                    } else if self.films.quiet() >= PATIENCE {
+                        *gave_up = Some(Instant::now());
                         self.films.cancel();
                     }
+                    ctx.request_repaint_after(Duration::from_secs(1));
                     return;
                 }
                 // Not under which name: that can be personal.
                 let why = match self.films.told() {
-                    _ if *gave_up => "it did not go on any more".to_owned(),
+                    _ if gave_up.is_some() => "it did not go on any more".to_owned(),
                     Some((text, _)) => text,
                     None => "it was cancelled".to_owned(),
                 };
@@ -141,10 +153,13 @@ impl TmdsApp {
                 };
                 match begun {
                     Ok(_) => {
-                        self.film_at_start = AtStart::Making { gave_up: false };
+                        self.film_at_start = AtStart::Making { gave_up: None };
                         return;
                     }
-                    Err(e) if e.kind == Kind::NotReady && !is_too_long(since, Instant::now()) => {
+                    Err(e)
+                        if e.kind == Kind::NotReady
+                            && !is_too_long(since, Instant::now(), PATIENCE) =>
+                    {
                         ctx.request_repaint_after(Duration::from_millis(50));
                         return;
                     }
@@ -154,9 +169,17 @@ impl TmdsApp {
         };
         self.film_at_start = AtStart::Nothing;
         match ended {
-            Ok(()) => say("The video is saved."),
+            Ok(()) => match self.films.elsewhere() {
+                None => say("The video is saved."),
+                Some(why) => {
+                    EXIT_CODE.store(ELSEWHERE, Ordering::Relaxed);
+                    say("The video is saved, but not under the name that was asked for.");
+                    // With both names. For whoever has typed one of them, and not for the log.
+                    eprintln!("tmds-app: {why}");
+                }
+            },
             Err(why) => {
-                HAS_FAILED.store(true, Ordering::Relaxed);
+                EXIT_CODE.store(FAILED, Ordering::Relaxed);
                 say(&format!("--film: {why}"));
             }
         }
@@ -192,9 +215,9 @@ mod tests {
     fn nothing_is_waited_for_without_end() {
         let start = Instant::now();
         let mut since = None;
-        assert!(!is_too_long(&mut since, start));
-        assert!(!is_too_long(&mut since, start + PATIENCE / 2));
-        assert!(is_too_long(&mut since, start + PATIENCE));
+        assert!(!is_too_long(&mut since, start, PATIENCE));
+        assert!(!is_too_long(&mut since, start + PATIENCE / 2, PATIENCE));
+        assert!(is_too_long(&mut since, start + PATIENCE, PATIENCE));
     }
 
     /// An app without a game whose film is over, with a drive that is kept nowhere: its window asks as always.
@@ -244,7 +267,7 @@ mod tests {
             Startup::from_args(std::iter::once(rom).chain(args)).expect("arguments");
         let app = TmdsApp::new(&cc, Library::new(Box::new(Memory::default())));
         let mut app = app.with_initial_file(&w.ctx, file, startup);
-        HAS_FAILED.store(false, Ordering::Relaxed);
+        EXIT_CODE.store(0, Ordering::Relaxed);
         let patience = Patience::new();
         loop {
             // As `App::logic` does.
@@ -258,7 +281,7 @@ mod tests {
             });
             let closes = |c: &egui::ViewportCommand| matches!(c, egui::ViewportCommand::Close);
             if w.asked.iter().any(closes) {
-                return !has_failed();
+                return exit_code() == 0;
             }
             patience.check("the end of the app");
         }
@@ -322,6 +345,20 @@ mod tests {
             let again = with.replace("{ ", r#"{ "overwrite": true, "#);
             assert!(run(&[&look[..], &["--film-with", &again]].concat()));
             assert_eq!(std::fs::metadata(&file).expect("the film").len(), bytes);
+            // While a player has it open the new one gets another name, and a script can tell that from a failure.
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt as _;
+                let mut player = std::fs::OpenOptions::new();
+                let player = player.read(true).share_mode(1).open(&file);
+                let player = player.expect("open");
+                assert!(!run(&[&look[..], &["--film-with", &again]].concat()));
+                assert_eq!(exit_code(), i32::from(ELSEWHERE));
+                drop(player);
+                let other = folder.join("cancelled 2.mp4");
+                assert_eq!(std::fs::metadata(&other).expect("the film").len(), bytes);
+                std::fs::remove_file(&other).expect("removes");
+            }
             std::fs::remove_file(&file).expect("removes");
         }
         // What cannot be ends the app, too, and writes nothing.

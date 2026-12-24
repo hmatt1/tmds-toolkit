@@ -22,7 +22,9 @@ impl Place {
 
     /// Once the threads are done that write and remove them.
     pub fn files(&self) -> Vec<String> {
-        tmds_video::beside::wait_for_all();
+        assert!(tmds_video::beside::wait_for_all(
+            std::time::Duration::from_secs(60)
+        ));
         let all = std::fs::read_dir(&self.0).expect("the folder");
         let name = |f: std::io::Result<std::fs::DirEntry>| {
             f.expect("a file")

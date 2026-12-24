@@ -2,7 +2,7 @@
 //! ([`crate::tracks::film`]); the encoder is the system's or the browser's (`tmds-video`).
 //!
 //! [`Films::turn`] runs before every pass of the UI, for about 10 ms. So the app can be used meanwhile, on the web as on the desktop. While somebody
-//! drives, the film waits: that needs the computer.
+//! drives, the film waits: that needs the computer. It goes on while their race is paused or over.
 
 #[cfg(not(target_arch = "wasm32"))]
 mod command;
@@ -13,7 +13,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use eframe::egui;
-use tmds_session::{Error, JobId, Kind, State};
+use tmds_session::{Driving, Error, JobId, Kind, State};
 #[cfg(not(target_arch = "wasm32"))]
 use tmds_video::IfThere;
 use tmds_video::{Offer, Quality, Ratio, Settings, Stage, Turn};
@@ -308,7 +308,11 @@ impl Films {
         let Some((making, _)) = &mut s.making else {
             return;
         };
-        let drives = host.studio().read().drive.is_on();
+        let drives = match &host.studio().read().drive {
+            // Whoever hunts a time stays at the wheel: behind the line, or with the race paused, the car stands.
+            Driving::At(w) => w.is_running(),
+            other => other.is_on(),
+        };
         if drives && !making.is_cancelled() {
             // The drive draws the next frame.
             s.waits_for_a_drive = true;
@@ -398,6 +402,24 @@ impl Films {
         self.0.borrow().told.last().map(|t| t.end) == Some(End::Saved)
     }
 
+    /// Why the last film is there under another name than the one that was asked for.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn elsewhere(&self) -> Option<String> {
+        let s = self.0.borrow();
+        let first = s.told.last()?.made.first()?;
+        first.elsewhere().map(str::to_owned)
+    }
+
+    /// Lets go of a film that does not even end when it is cancelled. What its threads still wait for is no longer anybody's.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn abandon(&self, host: &Host) {
+        let why = "it did not go on any more".to_owned();
+        let mut s = self.0.borrow_mut();
+        if s.making.is_some() {
+            s.has_ended(host, Err(tmds_video::Error::Encoder(why)));
+        }
+    }
+
     /// For how long nothing has gone on with the film.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn quiet(&self) -> Duration {
@@ -445,12 +467,24 @@ impl Inner {
         let job = wanted.job;
         match Making::new(wanted.race, &wanted.order, found, to) {
             Ok(m) => {
-                self.told.retain(Told::waits);
+                self.forget_what_is_done();
                 self.making = Some((m, job));
                 ctx.request_repaint();
             }
             Err(e) => self.tell(host, job, Err(e)),
         }
+    }
+
+    /// Of the films before stays only what somebody still has to download, such as the sound of a silent one. Not the film beside it: a browser can have all of that in
+    /// its memory.
+    fn forget_what_is_done(&mut self) {
+        for t in &mut self.told {
+            t.made.retain(Made::waits);
+            if let Some(m) = t.made.first() {
+                t.text = format!("From an earlier video: {}", m.words());
+            }
+        }
+        self.told.retain(Told::waits);
     }
 
     fn has_ended(&mut self, host: &Host, end: Result<Finished, tmds_video::Error>) {
@@ -460,14 +494,20 @@ impl Inner {
 
     fn tell(&mut self, host: &Host, job: Option<JobId>, end: Result<Finished, tmds_video::Error>) {
         if let Some(job) = job {
-            let result = end.as_ref().map(|_| ()).map_err(as_command_error);
-            host.shell().session().end_job(job, result);
+            let mut session = host.shell().session();
+            match &end {
+                #[cfg(not(target_arch = "wasm32"))]
+                Ok(Finished { made, .. }) if !made.is_empty() => {
+                    session.end_film(job, made[0].path.clone());
+                }
+                end => session.end_job(job, end.as_ref().map(|_| ()).map_err(as_command_error)),
+            }
         }
         // In the system's words, which are not for everybody.
         if let Err(e) = &end {
             log::info!("no video: {e:?}");
         }
-        self.told.retain(Told::waits);
+        self.forget_what_is_done();
         self.told.push(match end {
             Ok(made) => Told::done(made),
             Err(e) => {
@@ -580,6 +620,71 @@ pub fn sentence(text: &str) -> String {
     }
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    /// As in a browser without AAC: each film has its sound beside it, for which somebody has to click.
+    #[test]
+    fn only_the_sound_that_waits_is_kept() {
+        let ctx = egui::Context::default();
+        let host = Host::here(&ctx);
+        let films = Films::default();
+        let film = |n: u32| {
+            let mut sound = Made::new(format!("{n}.wav").into(), None);
+            sound.waits = true;
+            Finished {
+                made: vec![Made::new(format!("{n}.mp4").into(), None), sound],
+                trouble: None,
+            }
+        };
+        let kept = || -> Vec<Vec<String>> {
+            let s = films.0.borrow();
+            let names = |t: &Told| {
+                let names = t.made.iter().map(|m| m.path.display().to_string());
+                names.collect()
+            };
+            s.told.iter().map(names).collect()
+        };
+        for n in 1..=3 {
+            films.0.borrow_mut().tell(&host, None, Ok(film(n)));
+        }
+        // The films before are gone, and with them what a browser had in its memory.
+        let want = [vec!["1.wav"], vec!["2.wav"], vec!["3.mp4", "3.wav"]];
+        assert_eq!(kept(), want);
+        assert!(films.would_be_lost() && !films.is_busy());
+        let first = films.0.borrow().told[0].text.clone();
+        assert!(first.starts_with("From an earlier video: "), "{first}");
+        // Somebody has downloaded two of them.
+        for i in [0, 2] {
+            for m in &mut films.0.borrow_mut().told[i].made {
+                m.waits = false;
+            }
+        }
+        // One that is cancelled takes nothing with it.
+        let cancelled = Err(tmds_video::Error::Cancelled);
+        films.0.borrow_mut().tell(&host, None, cancelled);
+        assert_eq!(kept(), [vec!["2.wav"], vec![]]);
+        assert!(films.would_be_lost());
+        films.0.borrow_mut().told[0].made[0].waits = false;
+        assert!(!films.would_be_lost());
+    }
+
+    #[test]
+    fn the_last_part_is_the_disks() {
+        let p = |bytes, of| tmds_video::Progress {
+            stage: Stage::Saving { bytes, of },
+            pictures: 9,
+            of: 9,
+            warning: None,
+        };
+        let of = |bytes, of| progress(&p(bytes, of), None);
+        assert!(of(0, 0).ends_with("0 %"), "nobody knows how much it is yet");
+        assert!(of(199, 200).ends_with("99 %"));
+        assert!(of(200, 200).ends_with("waiting for the disk"));
+    }
+}
+
 /// A length for people: `1:12`.
 pub fn length(seconds: f64) -> String {
     let all = seconds.round() as u64;
@@ -600,6 +705,9 @@ fn progress(p: &tmds_video::Progress, left: Option<Duration>) -> String {
             format!("Saving a video: {} of {} pictures{left}", p.pictures, p.of)
         }
         Stage::Encoding => "Saving a video: the last pictures".into(),
+        Stage::Saving { bytes, of } if of > 0 && bytes >= of => {
+            "Saving a video: waiting for the disk".into()
+        }
         Stage::Saving { bytes, of } => {
             let part = 100 * bytes / of.max(1);
             format!("Saving a video: putting the file together, {part} %")

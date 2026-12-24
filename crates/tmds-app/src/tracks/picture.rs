@@ -131,6 +131,29 @@ impl TrackPicture {
         }
     }
 
+    /// The same track for a film. `None`: it is not all there yet. The marks at its start, checkpoints and finish are made anew, as is what belongs to cars and lines.
+    pub fn for_film(&self) -> Option<Self> {
+        // A new field does not compile until somebody has decided about it.
+        let Self {
+            library,
+            shown,
+            loading,
+            track: _,
+            converter: _,
+            overlays: _,
+            garage: _,
+            smoke: _,
+            lines: _,
+            over: _,
+            lab: _,
+            errors: _,
+            failed: _,
+        } = self;
+        let mut new = Self::new(library.clone());
+        new.shown = Some(shown.as_ref().filter(|_| loading.is_none())?.shared());
+        Some(new)
+    }
+
     /// A file of the game.
     pub fn read(&self, path: &str) -> Option<Vec<u8>> {
         self.library.read(path)

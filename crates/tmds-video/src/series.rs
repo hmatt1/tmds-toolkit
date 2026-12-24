@@ -1,5 +1,16 @@
 //! Where there is no encoder: every picture as a numbered PNG, and the sound as a WAV file. Any program that cuts films takes them.
 
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicU64, Ordering},
+    mpsc::{Receiver, Sender, channel},
+};
+
+#[cfg(not(target_arch = "wasm32"))]
+use crate::beside::{Verdict, answer, beside, settle};
 use crate::clock::SAMPLE_RATE;
 use crate::{BLOCK, Clock, Encoder, Error, Filled, Pixels, Settings, SoundSource, in_words};
 
@@ -15,8 +26,20 @@ pub trait Shelf {
     /// # Errors
     /// It cannot be written.
     fn finish(&mut self) -> Result<Option<Self::Made>, Error>;
-    /// Removes what was put.
+    /// Removes what was put, if not at once.
     fn remove(&mut self);
+    /// Whether it can take another picture now.
+    fn has_room(&self) -> bool {
+        true
+    }
+    /// See [`Encoder::can_stop`].
+    fn can_stop(&mut self) -> bool {
+        true
+    }
+    /// See [`Encoder::pulse`].
+    fn pulse(&self) -> u64 {
+        0
+    }
     /// The most bytes it can hold, as far as that is known.
     fn most(&self) -> u64 {
         u64::MAX
@@ -73,7 +96,7 @@ impl<S: Shelf> Encoder for Series<S> {
     }
 
     fn wants_picture(&self) -> bool {
-        true
+        self.shelf.has_room()
     }
 
     fn wants_sound(&self) -> bool {
@@ -118,6 +141,14 @@ impl<S: Shelf> Encoder for Series<S> {
 
     fn saving(&self) -> Option<(u64, u64)> {
         self.shelf.saving()
+    }
+
+    fn pulse(&self) -> u64 {
+        self.shelf.pulse()
+    }
+
+    fn can_stop(&mut self) -> bool {
+        self.shelf.can_stop()
     }
 
     fn warning(&self) -> Option<String> {
@@ -244,69 +275,169 @@ fn png((w, h): (u32, u32), rgba: &[u8]) -> Vec<u8> {
     o
 }
 
-/// A folder of its own.
+/// A folder of its own. A thread makes it, writes into it, and removes it again.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct Folder {
-    path: std::path::PathBuf,
-    /// Only what we made is removed again.
-    made: Vec<std::path::PathBuf>,
-    /// The room on its disk when it was made, once somebody has found out.
-    room: std::sync::Arc<std::sync::OnceLock<u64>>,
+    /// `None`: there will be nothing more.
+    to: Option<Sender<Order>>,
+    /// Files that the thread was given.
+    sent: u64,
+    done: Receiver<Result<PathBuf, Error>>,
+    about: Arc<About>,
+}
+
+/// Pictures that wait for the disk. Each has some MB.
+#[cfg(not(target_arch = "wasm32"))]
+const WAITING: u64 = 4;
+
+#[cfg(not(target_arch = "wasm32"))]
+enum Order {
+    File(String, Vec<u8>),
+    /// Those were all. Without this somebody has only gone away.
+    End,
+}
+
+/// What the thread tells meanwhile.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct About {
+    written: AtomicU64,
+    /// Of those, how many are really on the disk.
+    settled: AtomicU64,
+    /// The room on its disk at the beginning, if the system says.
+    room: OnceLock<u64>,
+    verdict: Verdict,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Folder {
-    /// Makes the folder.
+    /// Makes the folder. That it cannot be made, or is there already, is said by [`Shelf::put`] and [`Shelf::finish`]: nobody wants thousands of pictures among their files.
     ///
     /// # Errors
-    /// It cannot be made, or is there already: nobody wants thousands of pictures among their files.
-    pub fn new(path: &std::path::Path) -> Result<Self, Error> {
-        std::fs::create_dir(path).map_err(|e| match e.kind() {
-            std::io::ErrorKind::AlreadyExists => crate::there_already(),
-            _ => e.into(),
-        })?;
-        let room: std::sync::Arc<std::sync::OnceLock<u64>> = std::sync::Arc::default();
-        #[cfg(windows)]
-        {
-            let (path, to) = (path.to_owned(), std::sync::Arc::clone(&room));
-            // Without an answer it is tried.
-            let _ = crate::beside::beside(move || {
-                let path = crate::working::plain(std::path::absolute(path).ok()?);
-                to.set(crate::working::free_room(&path)?).ok()
-            });
-        }
+    /// There is no thread to be had.
+    pub fn new(path: &Path) -> Result<Self, Error> {
+        let (to, orders) = channel();
+        let about = Arc::new(About::default());
+        let (path, tell) = (path.to_owned(), Arc::clone(&about));
         Ok(Self {
-            path: path.to_owned(),
-            made: Vec::new(),
-            room,
+            to: Some(to),
+            sent: 0,
+            done: beside(move || fill(&path, &orders, &tell))?,
+            about,
         })
+    }
+}
+
+/// The thread's work: the folder with everything in it, or nothing.
+#[cfg(not(target_arch = "wasm32"))]
+fn fill(path: &Path, orders: &Receiver<Order>, about: &About) -> Result<PathBuf, Error> {
+    std::fs::create_dir(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => crate::there_already(),
+        _ => e.into(),
+    })?;
+    #[cfg(windows)]
+    if let Some(free) = std::path::absolute(path)
+        .ok()
+        .and_then(|p| crate::working::free_room(&crate::working::plain(p)))
+    {
+        let _ = about.room.set(free);
+    }
+    // Only what we made is removed again.
+    let mut made = Vec::new();
+    if let Err(e) = write_files(path, orders, about, &mut made) {
+        for f in made {
+            let _ = std::fs::remove_file(f);
+        }
+        // Stays if somebody has put something into it.
+        let _ = std::fs::remove_dir(path);
+        return Err(e);
+    }
+    Ok(path.to_owned())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_files(
+    path: &Path,
+    orders: &Receiver<Order>,
+    about: &About,
+    made: &mut Vec<PathBuf>,
+) -> Result<(), Error> {
+    loop {
+        match orders.recv() {
+            Ok(Order::File(name, bytes)) if !about.verdict.is_stopped() => {
+                let file = path.join(name);
+                made.push(file.clone());
+                std::fs::write(file, bytes)?;
+                about.written.fetch_add(1, Ordering::Relaxed);
+            }
+            Ok(Order::End) => break,
+            Ok(Order::File(..)) | Err(_) => return Err(Error::Cancelled),
+        }
+    }
+    // Most of them are there by now, so this is faster than one by one.
+    for file in made {
+        if about.verdict.is_stopped() {
+            return Err(Error::Cancelled);
+        }
+        settle(&std::fs::OpenOptions::new().write(true).open(file)?)?;
+        about.settled.fetch_add(1, Ordering::Relaxed);
+    }
+    if about.verdict.keep() {
+        Ok(())
+    } else {
+        Err(Error::Cancelled)
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Shelf for Folder {
-    type Made = std::path::PathBuf;
+    type Made = PathBuf;
 
     fn put(&mut self, name: &str, bytes: &[u8]) -> Result<(), Error> {
-        let path = self.path.join(name);
-        self.made.push(path.clone());
-        Ok(std::fs::write(path, bytes)?)
+        // Whether it has failed with an earlier one.
+        answer(&self.done)?;
+        let order = Order::File(name.into(), bytes.into());
+        if self.to.as_ref().is_none_or(|to| to.send(order).is_err()) {
+            // It has just ended, and says why.
+            let why = self.done.recv().ok().and_then(Result::err);
+            return Err(why.unwrap_or(Error::Cancelled));
+        }
+        self.sent += 1;
+        Ok(())
     }
 
-    fn finish(&mut self) -> Result<Option<Self::Made>, Error> {
-        Ok(Some(self.path.clone()))
-    }
-
-    fn most(&self) -> u64 {
-        self.room.get().copied().unwrap_or(u64::MAX)
+    fn finish(&mut self) -> Result<Option<PathBuf>, Error> {
+        if let Some(to) = self.to.take() {
+            // If nobody listens, the answer is there already.
+            let _ = to.send(Order::End);
+        }
+        answer(&self.done)
     }
 
     fn remove(&mut self) {
-        for f in self.made.drain(..) {
-            let _ = std::fs::remove_file(f);
-        }
-        // Stays if somebody has put something into it.
-        let _ = std::fs::remove_dir(&self.path);
+        self.about.verdict.stop();
+        self.to = None;
+    }
+
+    fn has_room(&self) -> bool {
+        self.sent - self.about.written.load(Ordering::Relaxed) < WAITING
+    }
+
+    fn can_stop(&mut self) -> bool {
+        self.about.verdict.stop()
+    }
+
+    fn pulse(&self) -> u64 {
+        self.about.written.load(Ordering::Relaxed)
+    }
+
+    fn most(&self) -> u64 {
+        self.about.room.get().copied().unwrap_or(u64::MAX)
+    }
+
+    fn saving(&self) -> Option<(u64, u64)> {
+        let settled = self.about.settled.load(Ordering::Relaxed);
+        self.to.is_none().then_some((settled, self.sent))
     }
 }
 

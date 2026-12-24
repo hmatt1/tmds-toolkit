@@ -56,7 +56,7 @@ it has taken more than a minute. After 3 s the terminal therefore says "Starting
 
 Linux needs no extra dev packages to build: winit loads X11 and Wayland libraries at run time.
 
-`--film <file>` (with `--view Tracks --select`) saves the race that the other options show as a video and closes the app: the exit code is 0 if it is there, else 1 with a line that says why. If a track or ghost was not found, nothing is filmed.
+`--film <file>` (with `--view Tracks --select`) saves the race that the other options show as a video and closes the app: the exit code is 0 if it is there, 1 if not, with a line that says why, and 3 if it is there under another name, such as `race 2.mp4` because the old one is open in a player. If a track or ghost was not found, nothing is filmed.
 `--film-with '{ "size_px": [1280, 720], "rate": 30 }'` takes the parameters of the command `video.export` (`tmds commands video.export`), but for `to`. The file has to end in `.mp4`, or be a new folder with `"kind": "pictures"`. One that is there stays, unless they have `"overwrite": true`.
 What does not go on for five minutes is given up. Drives that are kept nowhere are asked about before the window closes, as always.
 

@@ -167,7 +167,11 @@ impl Desk {
             return self.of_the_host(spec, params, options, cancelled);
         }
         if let Some(path) = &needs.reads_file {
-            params["from"] = bytes_of(&folders::read(&self.rights.read, path, ending(method))?);
+            params["from"] = bytes_of(&folders::read(
+                &self.rights.read,
+                path,
+                ending(method, &params),
+            )?);
         }
         if let Some(id) = &needs.reads_stored {
             let place = self
@@ -195,7 +199,7 @@ impl Desk {
                     path.clone(),
                     folders::place(
                         &self.rights.write,
-                        (path, ending(method)),
+                        (path, ending(method, &params)),
                         needs.overwrites,
                         game,
                     )?,
@@ -468,12 +472,13 @@ impl Desk {
         };
         let session = self.host.session();
         let made = session.made(id).map(|g| g.to_string());
+        let file = session.made_file(id).and_then(tmds_session::last_part);
         match session.job(id) {
             None => Err(Error::new(Kind::NotFound, "there is no such job")),
             Some(JobState::Failed(e)) => Err(e.clone().with("job", id.to_string())),
-            Some(state) => {
-                Ok(json!({ "job": id.to_string(), "state": word(state), "ghost": made }))
-            }
+            Some(state) => Ok(
+                json!({ "job": id.to_string(), "state": word(state), "ghost": made, "file": file }),
+            ),
         }
     }
 
@@ -552,10 +557,11 @@ fn word(s: &JobState) -> &'static str {
     }
 }
 
-/// What the files of a command end in.
-fn ending(method: &str) -> &'static str {
+/// What the files of a command end in. Nothing: it makes a new folder.
+fn ending(method: &str, params: &Json) -> &'static str {
     match method {
         "ghosts.import" | "ghosts.export" => "ghost",
+        "video.export" if params["kind"] == "pictures" => "",
         "video.export" => "mp4",
         _ => "csv",
     }

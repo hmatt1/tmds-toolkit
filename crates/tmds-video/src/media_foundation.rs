@@ -19,8 +19,8 @@ use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use windows::Foundation::{TimeSpan, TypedEventHandler};
@@ -41,7 +41,7 @@ use windows::Storage::Streams::{
 };
 use windows::core::{HSTRING, Interface, Ref};
 
-use crate::beside::beside;
+use crate::beside::{Verdict, answer, beside, settle};
 use crate::clock::SAMPLE_RATE;
 use crate::mp4::write::PACKET;
 use crate::mp4::{Index, Kind, find_index, read_index};
@@ -285,24 +285,7 @@ enum Stage {
 struct Finish {
     done: AtomicU64,
     of: AtomicU64,
-    /// [`GOING`], [`STOPPED`] or [`NAMED`]: whoever is first decides whether there is a film.
-    state: AtomicU8,
-}
-
-const GOING: u8 = 0;
-/// Somebody has cancelled it.
-const STOPPED: u8 = 1;
-/// It is getting its name.
-const NAMED: u8 = 2;
-
-impl Finish {
-    /// Whether it is so now. It never changes twice.
-    fn becomes(&self, state: u8) -> bool {
-        let old = self
-            .state
-            .compare_exchange(GOING, state, Ordering::Relaxed, Ordering::Relaxed);
-        old.map_or_else(|old| old == state, |_| true)
-    }
+    verdict: Verdict,
 }
 
 /// See the module's text.
@@ -412,16 +395,17 @@ fn put_together(
 ) -> Result<Saved, Error> {
     let mut from = File::open(&encoded.path)?;
     let (index, places) = index_of(settings, &mut from)?;
-    let all = places.iter().map(|p| p.1).sum();
+    let all: u64 = places.iter().map(|p| p.1).sum();
     finish.of.store(all, Ordering::Relaxed);
+    let head = index.head()?;
     let (mut film, file) = Part::new(to, Working::Film)?;
     let mut file = BufWriter::new(file);
-    file.write_all(&index.head()?)?;
+    file.write_all(&head)?;
     for (at, bytes) in places {
         from.seek(SeekFrom::Start(at))?;
         let mut left = bytes;
         while left > 0 {
-            if finish.state.load(Ordering::Relaxed) == STOPPED {
+            if finish.verdict.is_stopped() {
                 return Err(Error::Cancelled);
             }
             let now = left.min(SLICE);
@@ -433,15 +417,15 @@ fn put_together(
         }
     }
     let file = file.into_inner().map_err(io::IntoInnerError::into_error)?;
-    // Some network drives cannot tell whether it is really on the disk. Then nobody can.
-    let _ = file.sync_all();
+    // Before it gets its name, which may be that of a good one.
+    settle(&file)?;
     drop(file);
-    if !finish.becomes(NAMED) {
+    if !finish.verdict.keep() {
         return Err(Error::Cancelled);
     }
-    // Every byte is written. From here on nothing can make the film disappear.
+    // Every byte is on the disk. From here on nothing can make the film disappear.
     film.is_finished();
-    Ok(film.name(to, if_there))
+    Ok(film.name(to, if_there, head.len() as u64 + all)?)
 }
 
 /// The film's index, and where in Windows' file its pictures and its sound are, and how many bytes each has: neighbours as one.
@@ -489,17 +473,6 @@ fn index_of(settings: &Settings, from: &mut File) -> Result<(Index, Vec<(u64, u6
         return Err(wrong("it left out the sound"));
     }
     Ok((index, places))
-}
-
-/// What a thread has come to, if it is done.
-fn answer<T>(from: &Receiver<Result<T, Error>>) -> Result<Option<T>, Error> {
-    match from.try_recv() {
-        Ok(done) => done.map(Some),
-        Err(TryRecvError::Empty) => Ok(None),
-        Err(TryRecvError::Disconnected) => {
-            Err(Error::Encoder("its files could not be looked after".into()))
-        }
-    }
 }
 
 /// Whether a film fits, for as long as it is there twice. The estimate is more than most films need, so there is no reserve.
@@ -624,12 +597,12 @@ impl Encoder for MediaFoundation {
     }
 
     fn can_stop(&mut self) -> bool {
-        self.finish.becomes(STOPPED)
+        self.finish.verdict.stop()
     }
 
     fn stop(&mut self) {
         // The thread that opens or finishes the files removes them itself.
-        self.finish.becomes(STOPPED);
+        self.finish.verdict.stop();
         match std::mem::replace(&mut self.stage, Stage::Over) {
             Stage::Preparing(p) => _ = p.Cancel(),
             Stage::Encoding(e) => _ = e.Cancel(),

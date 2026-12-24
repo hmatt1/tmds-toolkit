@@ -115,12 +115,12 @@ pub const HELP: &[Help] = &[
     row(
         "jobs.get",
         r#"{ "job": "j1" }"#,
-        "`job`, `state` (`running`, `done`, `failed`), `ghost` that it has made, `error`.",
+        "`job`, `state` (`running`, `done`, `failed`), `ghost` that it has made, `file`: the name of the video or of the folder with its pictures, `error`.",
     ),
     row(
         "jobs.wait",
         "{}",
-        "`state`: `done`. With a `job` also that, and the `ghost` that it has made. If the job has failed, its error.",
+        "`state`: `done`. With a `job` also that, and the `ghost` or the `file` that it has made. If the job has failed, its error.",
     ),
     row(
         "calls.cancel",

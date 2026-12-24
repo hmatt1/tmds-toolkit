@@ -7,8 +7,12 @@ mod made_up;
 use std::io::Read;
 
 use made_up::{Beeper, Painter, paint};
+use tmds_video::beside;
 use tmds_video::series::{Folder, Series, Shelf, Wav, Zip};
 use tmds_video::{Encoder, Error, Film, Quality, Ratio, Settings, SoundSource};
+
+/// For threads that end in a moment.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Odd sides are fine for pictures.
 fn settings() -> Settings {
@@ -106,7 +110,9 @@ fn a_folder_with_every_picture_and_the_sound() {
     }
 
     // It is not written into a folder that is there.
-    assert!(matches!(Folder::new(&path), Err(Error::File(_))));
+    let refused = make().run();
+    assert!(matches!(refused, Err(Error::File(_))), "{refused:?}");
+    assert_eq!(std::fs::read_dir(&path).expect("the folder").count(), 12);
     std::fs::remove_dir_all(&path).expect("the folder");
     // A cancelled one takes its folder with it, but nothing of somebody else.
     for mine in [false, true] {
@@ -114,11 +120,16 @@ fn a_folder_with_every_picture_and_the_sound() {
         while film.progress().pictures < 3 {
             film.go(&mut || false).expect("it goes on");
         }
+        // Until the first one is there: a thread writes them.
+        while !path.join("picture-000000.png").exists() {
+            std::thread::yield_now();
+        }
         if mine {
             std::fs::write(path.join("mine.txt"), "mine").expect("a file");
         }
         film.cancel().cancel();
         assert!(film.go(&mut || true).is_err());
+        assert!(beside::wait_for_all(PATIENCE));
         assert_eq!(path.exists(), mine);
     }
     assert_eq!(std::fs::read_dir(&path).expect("the folder").count(), 1);

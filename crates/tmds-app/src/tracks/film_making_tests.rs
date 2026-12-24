@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui;
 use serde_json::{Value as Json, json};
 use tmds_core::ghosts::Medal;
-use tmds_session::{Caller, GhostsFollow, JobState, Kind, PlaybackSeek};
+use tmds_session::{Caller, GhostsFollow, JobState, Kind, PlaybackSeek, Status};
 
 use super::TracksView;
 use super::camera::Mode;
@@ -98,6 +98,33 @@ fn finish(w: &mut Window, v: &mut TracksView, films: &Films) -> (String, bool) {
     films.told().expect("a word about it")
 }
 
+/// Threads write and remove the pictures.
+fn wait_for_the_files() {
+    let most = std::time::Duration::from_secs(60);
+    assert!(tmds_video::beside::wait_for_all(most));
+}
+
+fn call(w: &Window, name: &str, params: Json) {
+    let shell = w.host.shell();
+    let done = shell.session().call(Caller::Person, name, params);
+    done.unwrap_or_else(|e| panic!("{name}: {e}"));
+}
+
+/// Somebody drives, and the race runs.
+fn at_the_wheel(w: &mut Window, v: &mut TracksView) {
+    call(w, "drive.start", json!({}));
+    let patience = Patience::new();
+    while v.playback.state().drive.wheel().is_none() {
+        w.frame(Vec::new(), |ui| assert!(v.drive_ui(ui)));
+        patience.check("the car");
+    }
+    // Without the card that explains the keys, which waits for a real one.
+    call(w, "drive.step", json!({ "steps": 1 }));
+    call(w, "drive.resume", json!({}));
+    let s = v.playback.state();
+    assert!(s.drive.wheel().is_some_and(tmds_session::Wheel::is_running));
+}
+
 /// Every file in a folder, with what is in it.
 fn all_of(folder: &Path) -> Vec<(String, Vec<u8>)> {
     let read = |n: String| {
@@ -128,7 +155,11 @@ fn nothing_that_happens_meanwhile_gets_into_a_film() {
         .shell()
         .session()
         .call(Caller::Person, "jobs.get", json!({ "job": job }));
-    assert_eq!(got.expect("known")["state"], "done");
+    let got = got.expect("known");
+    assert_eq!(
+        (&got["state"], &got["file"]),
+        (&json!("done"), &json!("quiet"))
+    );
     let quiet = all_of(&to);
     let mut want: Vec<String> = (0..11).map(|n| format!("picture-{n:06}.png")).collect();
     want.push("sound.wav".into());
@@ -140,18 +171,13 @@ fn nothing_that_happens_meanwhile_gets_into_a_film() {
     let to = place.0.join("busy");
     begin(&w, &v, &films, small(), path(&to));
     // The film waits for whoever drives. They begin before its first turn, or a fast computer would be done with it.
-    let call = |w: &Window, name: &str| {
-        let done = w
-            .host
-            .shell()
-            .session()
-            .call(Caller::Person, name, json!({}));
-        done.unwrap_or_else(|e| panic!("{name}: {e}"));
-    };
-    call(&w, "drive.start");
-    turn(&mut w, &mut v, &films);
+    at_the_wheel(&mut w, &mut v);
     for _ in 0..20 {
         turn(&mut w, &mut v, &films);
+    }
+    let patience = Patience::new();
+    while !to.exists() {
+        patience.check("the folder");
     }
     assert_eq!(names(&to), Vec::<String>::new());
     w.frame(Vec::new(), |ui| films.line(ui));
@@ -161,7 +187,7 @@ fn nothing_that_happens_meanwhile_gets_into_a_film() {
         w.text
     );
     assert!(films.is_busy());
-    call(&w, "drive.stop");
+    call(&w, "drive.stop", json!({}));
     // Another ghost, another camera, and in the end no race at all.
     v.playback.run(GhostsFollow::of(Medal::Bronze));
     v.set_mode(Mode::Overview);
@@ -174,6 +200,71 @@ fn nothing_that_happens_meanwhile_gets_into_a_film() {
     if draws(&gpu, "nothing_that_happens_meanwhile_gets_into_a_film") {
         assert!(quiet[0].1 != quiet[10].1, "nothing moves");
     }
+}
+
+/// Whoever hunts a time stays at the wheel. The film goes on while the race is paused, and while the car stands behind the line.
+#[test]
+fn a_film_goes_on_while_the_car_stands() {
+    let Some(gpu) = gpu("a_film_goes_on_while_the_car_stands") else {
+        return;
+    };
+    let place = Place::new("stands");
+    let (mut w, mut v, films) = made_up(&gpu);
+    let status = |v: &TracksView| {
+        let s = v.playback.state();
+        s.drive.wheel().expect("somebody drives").status()
+    };
+    for (n, want) in [Status::Paused, Status::Over].into_iter().enumerate() {
+        let to = place.0.join(n.to_string());
+        begin(&w, &v, &films, small(), path(&to));
+        at_the_wheel(&mut w, &mut v);
+        for _ in 0..10 {
+            films.turn(&w.ctx, &w.host);
+        }
+        assert!(films.is_busy(), "it waits while the race runs");
+        if want == Status::Paused {
+            call(&w, "drive.pause", json!({}));
+        } else {
+            call(&w, "drive.hold", json!({ "accelerate": true }));
+            call(&w, "drive.step", json!({ "steps": 10_800 }));
+        }
+        assert_eq!(status(&v), want);
+        let patience = Patience::new();
+        while films.is_busy() {
+            films.turn(&w.ctx, &w.host);
+            patience.check("the film");
+        }
+        assert!(films.is_saved(), "{:?}", films.told());
+        assert_eq!(names(&to).len(), 12);
+        assert!(v.playback.state().drive.is_on(), "they are still there");
+        call(&w, "drive.stop", json!({}));
+        settle(&mut w, &mut v);
+    }
+}
+
+/// The graphics card goes away before there is any picture. Nobody waits for one then.
+#[test]
+fn a_film_without_a_card_ends_at_once() {
+    let Some(gpu) = gpu("a_film_without_a_card_ends_at_once") else {
+        return;
+    };
+    let place = Place::new("lost");
+    let (w, v, films) = made_up(&gpu);
+    begin(&w, &v, &films, small(), path(&place.0.join("a")));
+    let health = &v.screen.gpu.as_ref().expect("a GPU").shared.health;
+    health.simulate_loss();
+    films.turn(&w.ctx, &w.host);
+    assert!(!films.is_busy(), "in the first turn");
+    let (text, is_error) = films.told().expect("a word");
+    assert!(
+        is_error && text.contains("graphics card was lost"),
+        "{text}"
+    );
+    wait_for_the_files();
+    assert_eq!(place.names(), Vec::<String>::new());
+    // Nor does another one begin.
+    let e = films.export(&w.ctx, &w.host, &v, small(), path(&place.0.join("b")));
+    assert_eq!(e.expect_err("no card").why(), Some("no_graphics"));
 }
 
 #[test]
@@ -205,6 +296,7 @@ fn a_cancelled_film_leaves_nothing() {
     w.click("Cancel", |ui| films.line(ui));
     let (text, is_error) = finish(&mut w, &mut v, &films);
     assert!(text.contains("cancelled") && !is_error, "{text}");
+    wait_for_the_files();
     assert_eq!(place.names(), Vec::<String>::new());
     let job = answer["job"].as_str().and_then(|j| j[1..].parse().ok());
     let session = w.host.shell().session();
@@ -219,11 +311,22 @@ fn a_cancelled_film_leaves_nothing() {
     w.click("OK", |ui| films.line(ui));
     assert_eq!(films.told(), None);
 
+    // One that does not even end is let go.
+    begin(&w, &v, &films, long.clone(), path(&place.0.join("d")));
+    films.turn(&w.ctx, &w.host);
+    films.abandon(&w.host);
+    assert!(!films.is_busy() && films.told().expect("a word").1);
+
     // The window closes in the middle.
     begin(&w, &v, &films, long, path(&place.0.join("c")));
     films.turn(&w.ctx, &w.host);
-    assert!(films.is_busy() && place.names() == ["c"]);
+    assert!(films.is_busy());
+    let patience = Patience::new();
+    while !place.0.join("c").exists() {
+        patience.check("the folder");
+    }
     drop((v, films));
+    wait_for_the_files();
     assert_eq!(place.names(), Vec::<String>::new());
 }
 
@@ -311,6 +414,19 @@ fn what_cannot_be_is_refused_before_anything_is_written() {
     );
     let p = plan(json!({ "from_step": -181 })).expect("a plan");
     assert_eq!(p["countdown"], true);
+    // What the person has on the screen makes no difference: whoever calls cannot see it.
+    let on_the_screen = |v: &TracksView, on: bool| {
+        v.playback.run(tmds_session::PlaybackSet {
+            countdown: Some(on),
+            ..tmds_session::PlaybackSet::of()
+        });
+    };
+    on_the_screen(&v, true);
+    for from in [Json::Null, json!(0), json!(20)] {
+        let p = plan(json!({ "from_step": from })).expect("a plan");
+        assert_eq!(p["countdown"], false, "from {from}");
+    }
+    on_the_screen(&v, false);
     // A head start is none.
     let head_start = |v: &TracksView, steps: i32| {
         v.playback.run(tmds_session::GhostsSet {
@@ -466,12 +582,7 @@ fn the_buttons_are_within_reach_on_a_phone() {
     let to = "a race with a very long name that says when and where and how it was driven";
     begin(&w, &v, &films, small(), path(&place.0.join(to)));
     // It waits for as long as somebody drives.
-    let call = |w: &Window, name: &str| {
-        let shell = w.host.shell();
-        let done = shell.session().call(Caller::Person, name, json!({}));
-        done.unwrap_or_else(|e| panic!("{name}: {e}"));
-    };
-    call(&w, "drive.start");
+    at_the_wheel(&mut w, &mut v);
     films.turn(&w.ctx, &w.host);
     w.size = [390, 700];
     // What cannot be seen whole is not found.
@@ -479,7 +590,7 @@ fn the_buttons_are_within_reach_on_a_phone() {
     for said in ["Cancel", "The video waits while you drive."] {
         assert!(w.find(said).is_some(), "{said}: {}", w.text);
     }
-    call(&w, "drive.stop");
+    call(&w, "drive.stop", json!({}));
     w.size = [1000, 700];
     let (text, _) = finish(&mut w, &mut v, &films);
     assert!(text.contains(to), "{text}");

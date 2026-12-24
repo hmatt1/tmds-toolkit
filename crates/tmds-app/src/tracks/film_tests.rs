@@ -281,6 +281,66 @@ fn a_film_has_all_that_lies_over_the_picture() {
     }
 }
 
+/// A scale of the colours that belongs to one ghost says whose it is. Where the names are off it doesn't: not on the screen, and not in a film.
+#[test]
+fn a_scale_names_nobody_where_the_names_are_off() {
+    let test = "a_scale_names_nobody_where_the_names_are_off";
+    let Some(gpu) = gpu(test) else {
+        return;
+    };
+    if !draws(&gpu, test) {
+        return;
+    }
+    let mut w = Window::new(Some(&gpu), [1280, 720]);
+    let mut v = view(&w);
+    let colour = serde_json::json!({ "by": "speed", "range": { "min": 20, "max": 60 } });
+    for params in [
+        serde_json::json!({ "shown": true }),
+        serde_json::json!({ "ghosts": "silver", "colour": colour }),
+    ] {
+        let shell = w.host.shell();
+        let done = shell
+            .session()
+            .call(tmds_session::Caller::Person, "lines.set", params);
+        done.expect("lines");
+    }
+    v.playback.run(GhostsSet {
+        shown: true.into(),
+        ..GhostsSet::of(Medal::Silver)
+    });
+    settle(&mut w, &mut v);
+    v.set_mode(Mode::Above);
+    let said = "The line of silver";
+    let order = FilmOrder {
+        size: (1280, 720),
+        ..order()
+    };
+    let without = FilmOrder {
+        shown: Shown {
+            names: false,
+            ..Shown::default()
+        },
+        ..order
+    };
+    v.playback.names = true;
+    let named = whole_screen(&gpu, &mut w, &mut v, 100.0);
+    assert!(w.text.contains(said), "{}", w.text);
+    let f = film(&w, &v, &order);
+    assert_same(&pixels(&gpu, &f, 0, at(100, 0)), &named, "with names");
+    let left_out = film(&w, &v, &without);
+    v.playback.names = false;
+    let bare = whole_screen(&gpu, &mut w, &mut v, 100.0);
+    assert!(
+        !w.text.contains(said) && w.text.contains("km/h"),
+        "{}",
+        w.text
+    );
+    let f = film(&w, &v, &order);
+    assert_same(&pixels(&gpu, &f, 0, at(100, 0)), &bare, "without names");
+    let got = pixels(&gpu, &left_out, 0, at(100, 0));
+    assert_same(&got, &bare, "names that only the film leaves out");
+}
+
 /// The same moment is the same picture however it was reached, and between two steps it is one of its own.
 #[test]
 fn a_film_is_the_same_twice() {

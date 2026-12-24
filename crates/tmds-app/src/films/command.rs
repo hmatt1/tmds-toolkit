@@ -46,11 +46,9 @@ fn order(host: &Host, p: &VideoGetPlan) -> Result<Order, Error> {
     }
     let ends = Ends::of(&s);
     let mut o = Order::usual(ends);
-    // Before the first ghost there is only the countdown.
-    let from = p.from_step.map_or(ends.start, i64::from);
-    let is_before = from < ends.start;
-    let on_the_screen = p.from_step.is_some() && s.stage.transport.countdown;
-    o.countdown = p.countdown.unwrap_or(is_before || on_the_screen);
+    // Before the first ghost there is only the countdown. What the person has chosen for the screen does not count: a program cannot see that.
+    let is_before = p.from_step.is_some_and(|f| i64::from(f) < ends.start);
+    o.countdown = p.countdown.unwrap_or(is_before);
     let first = if o.countdown {
         ends.first()
     } else {

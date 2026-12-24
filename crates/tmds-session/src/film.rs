@@ -1,6 +1,8 @@
 //! A session for a film of the open race (`docs/studio/video.md`, part 2). It is a copy, so whoever watches or drives meanwhile changes nothing in the
 //! film. Its clock never runs: whoever makes the film puts it where the next picture is.
 
+use std::collections::BTreeSet;
+
 use serde::Deserialize;
 
 use crate::drive::Check;
@@ -8,7 +10,7 @@ use crate::error::{Error, Kind};
 use crate::jobs::JobId;
 use crate::names::GhostKey;
 use crate::race::{Ground, Race, Recording};
-use crate::session::{Session, State};
+use crate::session::{Session, Stage, State};
 use crate::sounds::{Eyes, heard_at};
 
 /// Width and height in pixels.
@@ -48,7 +50,7 @@ pub enum VideoOver {
 }
 
 impl Session {
-    /// A job for a film. It goes on whatever is opened meanwhile, and holds up nobody. It ends with [`Session::end_job`].
+    /// A job for a film. It goes on whatever is opened meanwhile, and holds up nobody. It ends with [`Session::end_film`], or with [`Session::end_job`] if nothing comes of it.
     pub fn begin_film(&mut self) -> JobId {
         self.film_job()
     }
@@ -90,10 +92,65 @@ impl Session {
                 *g = Ground::Unknown;
             }
         }
-        let s = self.state();
-        let mut stage = s.stage.clone();
-        stage.timeline = None;
-        stage.selected.clear();
+        // Every field has its name here, so that a new one does not compile until somebody has decided whether a film has the same.
+        let State {
+            doc,
+            race: _,
+            stage,
+            checks,
+            runs,
+            motions,
+            // What is on its way, and what of the ghosts is nowhere else: that is for whoever keeps them.
+            coming: _,
+            can_redo: _,
+            saved_runs: _,
+            undone: _,
+            drives: _,
+            kept_last: _,
+            unsaved: _,
+            saved: _,
+            stored: _,
+            brought: _,
+            copies: _,
+            named: _,
+            older: _,
+            // Nobody drives in a film, nor looks into a step.
+            kept_drive: _,
+            kept_near: _,
+            drive: _,
+            ended: _,
+            keys: _,
+            keys_last: _,
+            last: _,
+            earlier: _,
+            held_so_far: _,
+            // Its own.
+            today: _,
+            revision: _,
+            seen: _,
+        } = self.state();
+        let Stage {
+            transport,
+            followed,
+            behind,
+            cameras,
+            sound,
+            lab,
+            horns,
+            selected: _,
+            timeline: _,
+        } = stage;
+        let mut stage = Stage {
+            transport: transport.clone(),
+            followed: *followed,
+            behind: *behind,
+            cameras: *cameras,
+            sound: *sound,
+            lab: *lab,
+            horns: *horns,
+            selected: BTreeSet::new(),
+            timeline: None,
+        };
         // Nobody can look into a step of a film.
         stage.lab.is_open = false;
         let t = &mut stage.transport;
@@ -101,17 +158,16 @@ impl Session {
         (t.playing, t.speed, t.smooth) = (false, 1.0, true);
         let mut film = Self::default();
         *film.state_mut() = State {
-            doc: s.doc.clone(),
+            doc: doc.clone(),
             race: Some(race),
             stage,
-            checks: s
-                .checks
+            checks: checks
                 .iter()
                 .filter(|(_, c)| !matches!(c, Check::Checking(_)))
                 .map(|(n, c)| (*n, c.clone()))
                 .collect(),
-            runs: s.runs.clone(),
-            motions: s.motions.finished(),
+            runs: runs.clone(),
+            motions: motions.finished(),
             ..State::default()
         };
         film
@@ -223,8 +279,19 @@ mod tests {
         p.0.open_race(Some(made_up::race()));
         p.0.close_game();
         assert_eq!(p.0.job(job), Some(&JobState::Running));
-        p.0.end_job(job, Ok(()));
+        let file = std::path::Path::new("someone").join("race 2.mp4");
+        p.0.end_film(job, file.clone());
         assert_eq!(p.0.job(job), Some(&JobState::Done));
+        assert_eq!(p.0.made_file(job), Some(file.as_path()));
+        // Other programs are not told whose folder it is.
+        let told =
+            p.0.call(
+                Caller::Person,
+                "jobs.get",
+                serde_json::json!({ "job": job.to_string() }),
+            )
+            .expect("known");
+        assert_eq!(told["file"], "race 2.mp4");
         assert!(!p.0.is_busy());
     }
 

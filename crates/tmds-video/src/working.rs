@@ -63,45 +63,73 @@ impl Part {
     }
 
     /// Gives a film that [is finished](Part::is_finished) its name, or the next free one ("film 2.mp4") if that cannot be had: the file that is there is open in another
-    /// program, or somebody has made one in the meantime.
-    pub fn name(self, to: &Path, if_there: IfThere) -> Saved {
+    /// program, or somebody has made one in the meantime. `bytes`: how many it has.
+    ///
+    /// # Errors
+    /// It is not there any more, or not all of it: the drive has gone.
+    pub fn name(self, to: &Path, if_there: IfThere, bytes: u64) -> io::Result<Saved> {
         let words = |p: &Path| p.file_name().unwrap_or_default().display().to_string();
-        if if_there == IfThere::Replace && std::fs::rename(&self.path, to).is_ok() {
-            return Saved {
+        if if_there == IfThere::Replace && self.moves_to(to, bytes) {
+            return Ok(Saved {
                 path: to.into(),
                 why: None,
-            };
+            });
         }
         for n in 1..1000 {
             let path = numbered(to, n);
             // An empty file of our own first: renaming would replace whatever is there.
             let place = OpenOptions::new().write(true).create_new(true).open(&path);
-            if place.is_err() {
-                continue;
+            match place {
+                Ok(f) => drop(f),
+                // A folder of this name is said to be forbidden.
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::AlreadyExists | io::ErrorKind::PermissionDenied
+                    ) =>
+                {
+                    continue;
+                }
+                // The drive does not answer: asking a thousand times would take as long as that a thousand times.
+                Err(_) => break,
             }
-            drop(place);
-            if std::fs::rename(&self.path, &path).is_ok() {
+            if self.moves_to(&path, bytes) {
                 let why = (n > 1).then(|| {
                     let (old, new) = (words(to), words(&path));
                     format!(
                         "There is another file called {old}, or it is open in another program. The video was saved as {new}."
                     )
                 });
-                return Saved { path, why };
+                return Ok(Saved { path, why });
             }
             if std::fs::metadata(&path).is_ok_and(|m| m.len() == 0) {
                 let _ = std::fs::remove_file(&path);
             }
             break;
         }
+        if !is_there(&self.path, bytes) {
+            let why = "the disk, or the connection to it, was gone at the very end";
+            return Err(io::Error::new(io::ErrorKind::NotFound, why));
+        }
         let name = words(&self.path);
-        Saved {
+        Ok(Saved {
             path: self.path.clone(),
             why: Some(format!(
                 "The video is finished, but Windows did not let it have its name. It is called {name} now. Give it a name that ends in .mp4."
             )),
-        }
+        })
     }
+
+    /// Moves it. What counts is what is there afterwards, and not what the system says: a drive in a network can do it and lose the answer, or go away with it.
+    fn moves_to(&self, path: &Path, bytes: u64) -> bool {
+        let _ = std::fs::rename(&self.path, path);
+        is_there(path, bytes) && matches!(self.path.try_exists(), Ok(false))
+    }
+}
+
+/// Whether there is a file with all of its bytes.
+fn is_there(path: &Path, bytes: u64) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == bytes)
 }
 
 impl Drop for Part {
@@ -273,15 +301,35 @@ mod tests {
         part
     }
 
+    fn named(part: Part, to: &Path, if_there: IfThere) -> Saved {
+        part.name(to, if_there, 3).expect("it is there")
+    }
+
+    /// The drive goes away with the finished film, or has kept only a part of it. Then nobody is told that it is saved.
+    #[test]
+    fn a_film_that_is_gone_at_the_end_is_not_saved() {
+        let f = Folder::new("gone");
+        let to = f.0.join("film.mp4");
+        for if_there in [IfThere::Replace, IfThere::TakeNext, IfThere::Refuse] {
+            let part = finished(&to);
+            std::fs::remove_file(&part.path).expect("removes");
+            let e = part.name(&to, if_there, 3).expect_err("it is gone");
+            assert!(e.to_string().contains("at the very end"), "{e}");
+            assert_eq!(f.names(), Vec::<String>::new(), "no empty file either");
+        }
+        let e = finished(&to).name(&to, IfThere::TakeNext, 4);
+        assert!(e.is_err(), "a byte is missing: {e:?}");
+    }
+
     #[test]
     fn a_film_gets_its_name_or_the_next_free_one() {
         let f = Folder::new("name");
         let to = f.0.join("film.mp4");
-        let saved = finished(&to).name(&to, IfThere::TakeNext);
+        let saved = named(finished(&to), &to, IfThere::TakeNext);
         assert_eq!((saved.path.as_path(), saved.why), (to.as_path(), None));
         // Another one is there now, and may not be replaced.
         f.write("film 2.mp4", b"old");
-        let saved = finished(&to).name(&to, IfThere::TakeNext);
+        let saved = named(finished(&to), &to, IfThere::TakeNext);
         assert_eq!(saved.path, f.0.join("film 3.mp4"));
         assert!(saved.why.expect("a word").contains("saved as film 3.mp4"));
         assert_eq!(std::fs::read(f.0.join("film 2.mp4")).expect("it"), b"old");
@@ -295,14 +343,14 @@ mod tests {
         // Others may read it, as most players allow, and nothing more.
         let player = OpenOptions::new().read(true).share_mode(1).open(&to);
         let player = player.expect("open");
-        let saved = finished(&to).name(&to, IfThere::Replace);
+        let saved = named(finished(&to), &to, IfThere::Replace);
         assert_eq!(saved.path, f.0.join("film 2.mp4"));
         assert_eq!(std::fs::read(&saved.path).expect("the film"), b"new");
         assert!(saved.why.is_some());
         drop(player);
         assert_eq!(std::fs::read(&to).expect("the old one"), b"old");
         // When it is closed again, it can be replaced.
-        let saved = finished(&to).name(&to, IfThere::Replace);
+        let saved = named(finished(&to), &to, IfThere::Replace);
         assert_eq!((saved.path, saved.why), (to.clone(), None));
         assert_eq!(std::fs::read(&to).expect("the new one"), b"new");
     }
@@ -312,7 +360,7 @@ mod tests {
     fn a_finished_film_is_never_removed() {
         let f = Folder::new("never");
         let part = finished(&f.0.join("film.mp4"));
-        let saved = part.name(&f.0.join("gone").join("film.mp4"), IfThere::Refuse);
+        let saved = named(part, &f.0.join("gone").join("film.mp4"), IfThere::Refuse);
         assert_eq!(std::fs::read(&saved.path).expect("the film"), b"new");
         assert!(saved.why.expect("a word").contains("ends in .mp4"));
         drop(finished(&f.0.join("film.mp4")));

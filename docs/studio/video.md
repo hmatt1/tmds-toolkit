@@ -108,11 +108,14 @@ There is no day or name in the file. Numbers are written in their short form whe
 - **Room under Windows:** two working files lie beside the film until it is done, so twice the estimate has to be free, or it is refused with both numbers. Of numbered pictures nobody knows the size before the first five; then it is said if all of them
   will not fit.
 - **Slow disks.** Opening the files, asking for room, putting the film together, waiting until it is on the disk and giving it its name are done on a thread (`beside.rs`), and so is writing the sound beside a silent film. The window never waits for them, not even
-  for a USB stick. Before the program ends it waits for these threads (`beside::wait_for_all`), so that a cancelled film is really gone.
+  for a USB stick. Numbered pictures are written and removed on such a thread, too; four of them may wait for the disk. Before the program ends it waits for these threads (`beside::wait_for_all`), so that a cancelled film is really gone, but for a minute at most: a
+  drive that has gone may never answer.
 - **Room in a browser:** a page cannot find out. So a film is refused above an estimate of **2 GB**, which is 21 minutes at 1920 x 1080, 60 a second and *Good*. Chrome can do more. But Firefox had 17 GB of memory in use with a film of 4.9 GB, and
   got stuck at 4 GB when it was to hand it on. And the finished film is **read once more**, piece by piece, before it is handed over: if the
   browser could not keep it, that shows here, and not in a broken download. Numbered pictures have the same limit: they stop at 2 GB, and after five of them it is said if they will.
 - **A finished film is never removed.** If it cannot have its name, because the old one is open in a player or a new one has appeared, it takes the next free one (`film 2.mp4`), and that is said.
+- **Saved means saved.** A film gets its name only when the disk has said that it has all of it (`beside::settle`); until then the line says "waiting for the disk", and what was there stays as it is. Only of a drive that cannot tell at all is it believed. After the naming
+  counts what is there with all of its bytes, and not what the system says.
 - **A file that is there** is replaced only if somebody has said so: the dialog has asked about it, or the command has `overwrite`. If it has appeared since then, or the dialog could not ask, the film gets the next free name (`IfThere`). A command can only write files that end in `.mp4`.
 - **Cancel** works at any moment. After that, or after an error, nothing is left behind. Once the film is getting its name it is there: whoever cancels then is told that it is saved, and not that it is gone.
 - **Errors** are in our own words. What Windows, the browser or the graphics card says is only in the log.
@@ -198,20 +201,23 @@ and so is the physics lab. What the view needed for that: `Screen`'s renderer is
 - **A picture is asked for again** (`Picture::NotYet`, `Filled::NotYet`) while something for it is worked out: what the ghosts' tyres and lamps do, a paint, a line. In a browser nobody may wait. The first picture is drawn twice, because there the graphics card tells only later whether all of it fitted.
 - **A film's shorter side has 720 points,** whatever its size in pixels and that of the window. So names and lines take the same part of the picture in every film, about as in a window on a desktop.
 - **Nothing is forgotten.** `race_film` names every field of the view and says whether a film has the same; a new field does not compile until somebody has decided. That is how moving clouds were found missing. They go on in the film as fast as on the screen, whatever the race's speed.
-- **The countdown** is there if somebody wants it (`Order::countdown`), and not because the film begins before step 0: a ghost with a head start does that too. From "here" on it is as on the screen.
+- **The countdown** is there if somebody wants it (`Order::countdown`), and not because the film begins before step 0: a ghost with a head start does that too. In the card it is as on the screen from "here" on. A command goes by its parameters
+  alone: there is none, unless `countdown` says so or `from_step` lies before the start of the first ghost.
 - **No fade at the beginning.** On the screen a race comes from white where it is played from its start. In a film the first picture would be white, and chats and folders show that one. So a film has none (`Audience::Film`).
 - **Between the steps** cars, camera and smoke glide. What the game has only in steps stays so: signs, display, sky.
 - **The sound** is that of the race, to the sample: a test compares every step with what is heard live, from the start and after a jump. It is mixed at half of what the mixer could do, as loud as the app usually is; the loudest sample of a race was 0.48. It is
   worked out from two seconds before the film on, so what began just before still sounds in it, and its last hundredth of a second gets quieter, so that nothing clicks.
-- **It runs on the page's own thread,** about 10 ms between two pictures of the window; 90 ms while the window is hidden. In 7 seconds of filming 6 turns took 20 ms or more, the longest 0.1 s, once. While somebody drives, the film waits.
+- **It runs on the page's own thread,** about 10 ms between two pictures of the window; 90 ms while the window is hidden. In 7 seconds of filming 6 turns took 20 ms or more, the longest 0.1 s, once. While the race of somebody who drives runs, the film waits; while it is paused, or the car stands behind the line, it goes on.
 - **Closing the window or the page asks first,** and leaves nothing behind. In a browser a sound that nobody has downloaded yet counts as well. Closing the game does not end a film, nor does *Forget everything*, which says so.
 - **What the encoder can do** is asked once for each size, rate, quality and speed. Which part of the race it is makes no difference to it, so *To here* can follow a race that goes on.
 - **Numbered pictures** are only offered where no video can be made; as a command they are there everywhere.
-- **A silent film** (no AAC, as in Firefox) gets its sound as a WAV file beside it, which is said before it begins. In a browser that is a second download, for which somebody has to click.
+- **A silent film** (no AAC, as in Firefox) gets its sound as a WAV file beside it, which is said before it begins. In a browser that is a second download, for which somebody has to click. When the next film begins, only such a sound is kept and not the film beside it: Firefox has all of that in its
+  memory.
 - **No name gets into a film** but those over the cars, which can be switched off. The file is called like the track.
 
 **The commands.** `Films::get_plan` and `Films::export` answer them in the app. Whoever lets other programs in takes `to` and `overwrite` out of the parameters, looks at their rights, and gives the path; for `dry_run` they ask for the plan. An answer `not_ready` means: ask again in a moment. A studio without
-a window cannot draw and says `needs_app`. The film's job goes on whatever is opened (`Session::begin_film`).
+a window cannot draw and says `needs_app`. The film's job goes on whatever is opened (`Session::begin_film`). When it is done, `jobs.get` and `jobs.wait` tell the `file`: its real name, which can be "race 2.mp4". The host knows the
+whole path (`Session::made_file`); other programs are told only the name, as the folders can have the person's.
 
 ### Checked with real races
 

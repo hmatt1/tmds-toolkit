@@ -1,6 +1,7 @@
 //! The state, and the one place where it changes.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::Value as Json;
@@ -492,6 +493,11 @@ impl Session {
             job,
             result.map_or_else(JobState::Failed, |()| JobState::Done),
         );
+    }
+
+    /// The film of this job is there. `file`: where it really is, which can be another name than the one that was asked for.
+    pub fn end_film(&mut self, job: JobId, file: PathBuf) {
+        self.jobs.film_is_in(job, file);
     }
 
     /// Something has changed: the list of ghosts follows the document, and the clock stays within what is left of the race.
@@ -1179,6 +1185,12 @@ impl Session {
     /// The ghost a finished job has made.
     pub fn made(&self, id: JobId) -> Option<GhostKey> {
         self.jobs.made(id)
+    }
+
+    /// The file or folder that a job has made, for the host. The folders in it can have the person's name: other programs are told only the last part, as they know the
+    /// folder themselves.
+    pub fn made_file(&self, id: JobId) -> Option<&Path> {
+        self.jobs.file(id)
     }
 
     /// Whether anything is still being worked on, or waits for that.

@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer};
@@ -123,6 +124,8 @@ struct Job {
     state: JobState,
     /// What it has made.
     made: Option<GhostKey>,
+    /// The file or folder that a film is in.
+    file: Option<PathBuf>,
 }
 
 impl Job {
@@ -323,6 +326,7 @@ impl Jobs {
             what,
             state: JobState::Running,
             made: None,
+            file: None,
         };
         let is_import = job.import().is_some();
         let kept = if is_import { KEPT_IMPORTS } else { KEPT_READS };
@@ -492,6 +496,18 @@ impl Jobs {
     /// What a finished job has made.
     pub fn made(&self, id: JobId) -> Option<GhostKey> {
         self.list.get(&id)?.made
+    }
+
+    /// A film is there.
+    pub fn film_is_in(&mut self, id: JobId, file: PathBuf) {
+        self.end(id, JobState::Done);
+        if let Some(j) = self.list.get_mut(&id) {
+            j.file = Some(file);
+        }
+    }
+
+    pub fn file(&self, id: JobId) -> Option<&Path> {
+        self.list.get(&id)?.file.as_deref()
     }
 
     pub fn state(&self, id: JobId) -> Option<&JobState> {

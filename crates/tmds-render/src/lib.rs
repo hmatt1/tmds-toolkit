@@ -223,6 +223,12 @@ impl GpuHealth {
         Self::install_waking(device, None)
     }
 
+    /// For tests: as if the device were lost now, without taking it from whoever shares it.
+    pub fn simulate_loss(&self) {
+        self.with(|s| s.lost = Some("simulated".into()));
+        self.wake();
+    }
+
     /// [`GpuHealth::install`], and `wake` is called after every recorded error or device loss. It runs
     /// inside wgpu's callback: keep it short and non-blocking (requesting a repaint is right), and it
     /// must not panic.

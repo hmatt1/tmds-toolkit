@@ -287,9 +287,9 @@ impl TracksView {
         let gpu = gpu.ok_or_else(|| {
             Error::unavailable("no_graphics", "there is no graphics device to draw with")
         })?;
-        let picture = &screen.picture;
-        let stage = picture.shown.as_ref().filter(|_| picture.loading.is_none());
-        let stage = stage.ok_or_else(|| {
+        let glass = Glass::new(&gpu.shared.rs, order.size);
+        let own = GpuView::of(gpu.shared.on(&glass.rs));
+        let screen = screen.for_film(own).ok_or_else(|| {
             let text = "the track is still being built: try again in a moment";
             Error::new(Kind::NotReady, text).with("why", "loading")
         })?;
@@ -302,13 +302,11 @@ impl TracksView {
             let off = Command::from(EffectsSet::one(Effect::RaceDisplay, off));
             shell.session().run(Caller::Start, off)?;
         }
-        let glass = Glass::new(&gpu.shared.rs, order.size);
-        let own = GpuView::of(gpu.shared.on(&glass.rs));
-        let mut v = Self::with_library(rom.clone(), library.clone(), Some(own), shell.studio());
+        let mut v = Self::with_library(rom.clone(), library.clone(), None, shell.studio());
         v.playback
             .studio
             .bring_grounds(options.balloon_variant, self.grounds());
-        v.screen.picture.shown = Some(stage.shared());
+        v.screen = screen;
         // Without a ROM, in tests, there is none.
         if let Some(o) = opened {
             let track = Arc::clone(&o.track);
@@ -336,8 +334,9 @@ impl TracksView {
         v.playback.names &= order.shown.names;
         v.lines = lines.for_film(glass.points, order.shown.lines);
         v.moving_sky = *moving_sky;
-        let sky = picture.sky().filter(|_| *moving_sky);
-        let clouds = sky.map(|(start, spin)| (screen.sky_angle().unwrap_or(start), spin));
+        let sky = v.screen.picture.sky().filter(|_| *moving_sky);
+        let clouds = sky.map(|(start, spin)| (v.screen.sky_angle().unwrap_or(start), spin));
+        let missing = v.screen.picture.stage().map_or(0, super::Stage::failed);
         v.audience = Audience::Film;
         let own_ctx = egui::Context::default();
         own_ctx.set_theme(ctx.theme());
@@ -345,7 +344,7 @@ impl TracksView {
         Ok(RaceFilm(Rc::new(RefCell::new(FilmRace {
             rate: order.rate,
             clouds,
-            missing: stage.failed(),
+            missing,
             view: v,
             shell,
             ctx: own_ctx,

@@ -103,10 +103,11 @@ fn main() -> eframe::Result {
             }),
         )
     });
-    // What was cancelled with the window is gone when the program is.
-    tmds_video::beside::wait_for_all();
-    if app::film_has_failed() {
-        std::process::exit(1);
+    // What was cancelled with the window is gone when the program is, unless a drive does not answer.
+    tmds_video::beside::wait_for_all(std::time::Duration::from_secs(60));
+    match app::film_exit_code() {
+        0 => {}
+        code => std::process::exit(code),
     }
     ended
 }
