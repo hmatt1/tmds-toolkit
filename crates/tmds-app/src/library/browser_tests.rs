@@ -83,6 +83,31 @@ pub async fn library_forget(id: String, file: String) -> String {
     said(web::change(&Edit::Forget { id, file }, None).await)
 }
 
+/// Into the recycle bin.
+#[wasm_bindgen]
+pub async fn library_move(id: String, file: String) -> String {
+    let items = vec![(id, file)];
+    let how = super::index::how::MOVED;
+    said(web::change(&Edit::Move { items, how }, None).await)
+}
+
+#[wasm_bindgen]
+pub async fn library_put_back(id: String, file: String) -> String {
+    said(web::change(&Edit::PutBack(vec![(id, file)]), None).await)
+}
+
+/// For good. `items`: `[["gf1", "<file>"]]`.
+#[wasm_bindgen]
+pub async fn library_delete(items: String) -> String {
+    let items = serde_json::from_str(&items).unwrap_or_default();
+    said(web::change(&Edit::Delete(items), None).await)
+}
+
+#[wasm_bindgen]
+pub fn library_bin_name(file: &str) -> String {
+    super::index::bin_name(file)
+}
+
 #[wasm_bindgen]
 pub async fn library_clear() -> String {
     web::clear()

@@ -350,7 +350,7 @@ fn the_details_know_a_run() {
         "Besides the drive",
         "on this device",
         "keep it",
-        "Forget it",
+        "Move to the bin",
     ] {
         assert!(!d.w.text.contains(text), "{text}:\n{}", d.w.text);
     }

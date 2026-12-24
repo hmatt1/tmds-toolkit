@@ -5,16 +5,20 @@
 //! library.json        the list (`index.rs`)
 //! settings.json       whether games and saves are to be kept, once somebody has chosen. Stays when everything is forgotten
 //! library.lock        empty; whoever changes something holds its lock
-//! files/<sha1>        the bytes of an item. Never changed, only written anew or removed
+//! files/<sha1>        the bytes of an item. Never changed, only written anew or removed. Those of things in the recycle bin have another
+//!                     name (`index::bin_name`), under which no older version takes them for a thing that it knows
 //! ```
 //!
 //! **Interrupted at any point,** the next start finds the old state or the new one. Every file is filled under another name, flushed, and
-//! then renamed. Keeping writes the bytes first and the list last. Forgetting first writes into the list what is to be removed.
+//! then renamed. Keeping writes the bytes first and the list last. Deleting first writes into the list what is to be removed. Moving to the bin and
+//! back gives the bytes their second name first, then writes the list, and takes the first name away at the end: at each moment they are there under
+//! the name that the list has.
 //!
 //! **Only what is ours is ever removed.** First, everything happens in a folder with a name of our own, also inside one that somebody has
 //! chosen ([`PLACE`]), and only if it is empty, has our mark, or has a list of ours. Then, in it: a file that the list names; one in
 //! `files` that is named after its own contents (keeping it was interrupted); and our own half-written ones, whose names have a form of
-//! their own. Nothing is removed because of where it is, and no folder that has something in it.
+//! their own. Nothing is removed because of where it is, and no folder that has something in it. **What was in the recycle bin and is on no list any
+//! more** has been lost by an older version, and comes back into the bin.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read as _, Write as _};
@@ -23,8 +27,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use super::index::{
-    Edit, Index, MAX_INDEX_LEN, Setting, Settings, Unusable, is_hash, keeps, settings,
-    settings_with, settings_without_choices,
+    Edit, Index, MAX_INDEX_LEN, NewItem, Setting, Settings, Unusable, bin_name, is_hash, keeps,
+    settings, settings_with, settings_without_choices,
 };
 use super::rules;
 use super::store::{Answer, Before, Found, Note, Store, Trouble, now};
@@ -44,7 +48,7 @@ const PATIENCE: Duration = Duration::from_secs(5);
 const MARK_BEGINS: &str = "The library of the TrackMania DS toolkit";
 const MARK_SAYS: &str = "
 The toolkit keeps copies of your game, your saves and your ghosts here, so that they are there the next time. Your own files are somewhere else.
-To remove the copies, use \"Forget\" on the toolkit's page \"Library\", or delete this folder.
+To remove the copies, use the toolkit's page \"Library\" and its recycle bin, or delete this folder.
 ";
 
 /// The folder for this user: in the one that `TMDS_LIBRARY_DIR` names, or else in the system's place for an app's data. `None` if
@@ -85,6 +89,9 @@ pub struct Folder {
     /// For tests: so many files still fit, until something has been removed.
     #[cfg(test)]
     room_for: Option<usize>,
+    /// For tests: a file system where a file has one name.
+    #[cfg(test)]
+    has_no_links: bool,
 }
 
 /// Whose folder it is.
@@ -180,6 +187,8 @@ impl Folder {
             dies_after: None,
             #[cfg(test)]
             room_for: None,
+            #[cfg(test)]
+            has_no_links: false,
         }
     }
 
@@ -349,25 +358,37 @@ impl Folder {
     }
 
     /// Made of every file that is whole, that is, named after its contents. If one cannot be read just now, there is no list: without it, it
-    /// would be tidied away as something that nobody knows.
+    /// would be tidied away as something that nobody knows. Those of the recycle bin are told by their names.
     fn list_of_files(&self) -> Answer<Index> {
         let files = self.root.join(FILES);
         let mut names = names_in(&files);
         names.retain(|n| is_hash(n) && !files.join(n).is_dir());
         names.sort();
-        let mut whole = Vec::new();
+        let (mut kept, mut binned) = (Vec::new(), Vec::new());
         for name in &names {
-            match self.bytes(name) {
-                Ok(bytes) => whole.push(rules::recognise(name, &bytes)),
+            match self.whole(name) {
+                Ok((bytes, own)) => {
+                    let new = rules::recognise(&own, &bytes);
+                    let is_in_bin = own != *name;
+                    if is_in_bin { &mut binned } else { &mut kept }.push(new);
+                }
                 // Not what it was: of no use to anybody.
                 Err(Trouble::Damaged) => {}
                 Err(_) => return Err(Trouble::Busy),
             }
         }
-        Ok(Index::of(whole, now()))
+        let mut index = Index::of(kept, now());
+        // Without room for them they stay where they are.
+        index.found(&binned, now());
+        Ok(index)
     }
 
     fn bytes(&self, hash: &str) -> Answer<Vec<u8>> {
+        self.whole(hash).map(|(bytes, _)| bytes)
+    }
+
+    /// The bytes that are stored under this name, if it is theirs, in the library or in the recycle bin; and their own SHA-1.
+    fn whole(&self, hash: &str) -> Answer<(Vec<u8>, String)> {
         let file = File::open(self.file(hash)?).map_err(|e| match e.kind() {
             ErrorKind::NotFound => Trouble::Damaged,
             _ => trouble(&e),
@@ -381,10 +402,11 @@ impl Folder {
         // A disk that fails in the middle of it says nothing about the file: it may be read the next time.
         let read = file.take(max + 1).read_to_end(&mut bytes);
         read.map_err(|e| trouble(&e))?;
-        if hash_of(&bytes) != hash {
+        let own = hash_of(&bytes);
+        if own != hash && bin_name(&own) != hash {
             return Err(Trouble::Damaged);
         }
-        Ok(bytes)
+        Ok((bytes, own))
     }
 
     // --- writing --------------------------------------------------------------------------------------------
@@ -425,12 +447,56 @@ impl Folder {
             let _ = fs::remove_file(&part);
             return Err(trouble(&e));
         }
-        // So that the new name is on the disk, too, where the system lets us ask for that.
+        Self::flush_names(path);
+        self.step()
+    }
+
+    /// So that a new name is on the disk, too, where the system lets us ask for that.
+    #[cfg_attr(not(unix), expect(unused_variables))]
+    fn flush_names(path: &Path) {
         #[cfg(unix)]
         if let Some(dir) = path.parent().and_then(|d| File::open(d).ok()) {
             let _ = dir.sync_all();
         }
-        self.step()
+    }
+
+    /// Gives stored bytes a second name, beside the one they have. `false`: they had it already. Only when the bytes can really be read under it is the
+    /// other one to be given up.
+    fn second_name(&mut self, from: &str, to: &str) -> Answer<bool> {
+        let (old, new) = (self.file(from)?, self.file(to)?);
+        self.step()?;
+        match self.bytes(to) {
+            Ok(_) => return Ok(false),
+            // Nothing is there, or nothing of use.
+            Err(Trouble::Damaged) => drop(fs::remove_file(&new)),
+            Err(e) => return Err(e),
+        }
+        #[cfg(test)]
+        let can = !self.has_no_links;
+        #[cfg(not(test))]
+        let can = true;
+        // A link takes no room. Where there are none, a copy.
+        if !can || fs::hard_link(&old, &new).is_err() {
+            let bytes = self.bytes(from)?;
+            self.put(&new, &bytes)?;
+        }
+        Self::flush_names(&new);
+        self.step()?;
+        if let Err(e) = self.bytes(to) {
+            let _ = fs::remove_file(&new);
+            return Err(e);
+        }
+        Ok(true)
+    }
+
+    /// Nothing has come of a change: its second names go again. The next start would see to that as well.
+    fn take_back(&mut self, made: &[String]) {
+        // Whoever is gone does nothing any more.
+        if self.step().is_ok() {
+            for file in made.iter().filter_map(|name| self.file(name).ok()) {
+                let _ = fs::remove_file(file);
+            }
+        }
     }
 
     /// Writes the list, then removes what it says is to go. Whether all of it is gone; what is not stays in the list, for the next
@@ -464,6 +530,10 @@ impl Folder {
 
     fn remove_gone(&mut self, index: &mut Index) -> Answer<()> {
         for hash in std::mem::take(&mut index.gone) {
+            // Whoever has written that: nothing goes that something on the list has.
+            if index.with_file(&hash).is_some() {
+                continue;
+            }
             match fs::remove_file(self.file(&hash)?) {
                 Err(e) if e.kind() != ErrorKind::NotFound => index.gone.push(hash),
                 _ => {
@@ -478,10 +548,12 @@ impl Folder {
         Ok(())
     }
 
-    /// Removes what an interrupted call has left. Needs a real lock: nobody is in the middle of something then.
-    fn tidy(&self, index: &Index, lock: &Lock) {
+    /// Removes what an interrupted call has left. Needs a real lock: nobody is in the middle of something then. What it has found besides: things that
+    /// were in the recycle bin, and that an older version has lost.
+    fn tidy(&self, index: &Index, lock: &Lock) -> Vec<NewItem> {
+        let mut found = Vec::new();
         if !lock.is_real {
-            return;
+            return found;
         }
         for name in names_in(&self.root) {
             if is_part(&name, |n| [LIST, MARK, SETTINGS].contains(&n)) {
@@ -493,10 +565,17 @@ impl Folder {
             let listed = index.with_file(&name).is_some() || index.gone.contains(&name);
             let unknown = is_hash(&name) && !listed;
             // Ours if it is named after its contents. That is read only here, where there is one too many.
-            if is_part(&name, is_hash) || unknown && self.bytes(&name).is_ok() {
+            let whole = unknown.then(|| self.whole(&name).ok()).flatten();
+            if let Some((bytes, own)) = &whole
+                && *own != name
+                && index.with_file(own).is_none()
+            {
+                found.push(rules::recognise(own, bytes));
+            } else if is_part(&name, is_hash) || whole.is_some() {
                 let _ = fs::remove_file(files.join(name));
             }
         }
+        found
     }
 }
 
@@ -617,7 +696,11 @@ impl Store for Folder {
                 done => drop(done?),
             }
         }
-        self.tidy(&found.index, &lock);
+        let lost = self.tidy(&found.index, &lock);
+        if !lost.is_empty() && found.index.found(&lost, now()) {
+            // If that cannot be written now, they are found again the next time.
+            let _ = self.put(&self.list(), &found.index.to_json());
+        }
         Ok(found)
     }
 
@@ -649,19 +732,35 @@ impl Store for Folder {
         let _lock = self.begin()?;
         let mut index = self.read_list()?.index;
         let was_there = new.is_some_and(|n| index.with_file(&n.file).is_some());
-        index.apply(edit, now())?;
+        let second = index.make(edit, now())?;
         if let Some(new) = new {
             Self::make_folder(&self.root.join(FILES))?;
             self.put(&self.file(&new.file)?, bytes)?;
         }
-        let put = self.put_list_and_remove(&mut index, new.is_some());
+        let mut made = Vec::new();
+        for (from, to) in &second {
+            match self.second_name(from, to) {
+                Ok(true) => made.push(to.clone()),
+                Ok(false) => {}
+                Err(e) => {
+                    self.take_back(&made);
+                    return Err(e);
+                }
+            }
+        }
+        // Then nothing goes before the list knows where it is.
+        let brings = new.is_some() || !second.is_empty();
+        let put = self.put_list_and_remove(&mut index, brings);
+        if put == Err(Trouble::Full) {
+            self.take_back(&made);
+        }
         if let (Err(Trouble::Full), Some(new), false) = (&put, new, was_there) {
             // It fitted, but not the list with it. The next start would remove it, too; but there is no room now.
             let _ = fs::remove_file(self.file(&new.file)?);
         }
         let all_gone = put?;
-        // An old version that is still there is said on the page; that something is forgotten must be true.
-        if !all_gone && matches!(edit, Edit::Forget { .. }) {
+        // An old version or name that is still there is said on the page; that something is deleted must be true.
+        if !all_gone && edit.deletes() {
             return Err(Trouble::Left);
         }
         Ok(index)
@@ -703,7 +802,10 @@ impl Store for Folder {
         }
         index.forget_all(now());
         let all_gone = self.put_list_and_remove(&mut index, false)?;
-        self.tidy(&index, &lock);
+        // Also what was in the recycle bin and is on no list: everything goes.
+        for lost in self.tidy(&index, &lock) {
+            let _ = fs::remove_file(self.file(&bin_name(&lost.file))?);
+        }
         if !all_gone {
             // The list stays, and with it they are removed the next time.
             return Err(Trouble::Left);
@@ -722,3 +824,8 @@ impl Store for Folder {
 #[cfg(test)]
 #[path = "folder_tests.rs"]
 mod tests;
+
+/// The recycle bin.
+#[cfg(test)]
+#[path = "bin_folder_tests.rs"]
+mod bin_tests;

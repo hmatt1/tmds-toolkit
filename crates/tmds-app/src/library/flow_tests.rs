@@ -539,15 +539,16 @@ fn a_save_can_be_open_without_being_kept() {
     assert_eq!(a.saves(), ["s2 Summer kept"]);
     a.press("Library");
     a.frames(1);
-    a.press("Forget");
+    a.press("Move to the bin");
     a.load();
-    a.says("Forgotten.");
+    a.says("\"Summer\" is in the recycle bin. It still holds player names there.");
     assert!(a.saves().is_empty());
-    // It comes back whole.
+    // It comes back whole, and is the same one.
     a.press("Undo");
     a.load();
-    assert_eq!(a.saves(), ["s3 Summer kept"]);
-    assert_eq!(a.tracks("s3"), ["ONE"]);
+    a.says("\"Summer\" is back.");
+    assert_eq!(a.saves(), ["s2 Summer kept"]);
+    assert_eq!(a.tracks("s2"), ["ONE"]);
 }
 
 /// The box on the start page counts for saves, too.
@@ -649,10 +650,10 @@ fn a_question_that_is_settled_goes() {
     a.says("Your save was updated: 1 new track.");
     assert!(!a.w.text.contains(ASKS), "{}", a.w.text);
     assert_eq!(a.saves(), ["s1 Summer kept"]);
-    // The save it is about is forgotten: then it is a new one.
+    // The save it is about goes into the recycle bin: then it is a new one.
     a.open(&dir.file("Summer.sav", &with_tracks(&["OTHER"])));
     a.says(ASKS);
-    a.forget_save(1);
+    a.bin_save(1);
     assert!(!a.w.text.contains(ASKS), "{}", a.w.text);
     assert_eq!(a.saves(), ["s2 Summer kept"]);
     assert_eq!(a.tracks("s2"), ["OTHER"]);
@@ -746,11 +747,11 @@ fn a_refusal_counts_for_the_whole_visit() {
     a.says("You already have this file.");
     assert!(a.saves()[0].ends_with("kept"));
     drop(a);
-    // The next visit asks nobody: forgotten then, and added again, it is kept.
+    // The next visit asks nobody: moved to the bin then, and added again, it is kept.
     let mut a = App::with([1280, 900], place.open());
     a.load();
     let id = a.app.desk.saves[0].id;
-    a.forget_save(id);
+    a.bin_save(id);
     a.open(&save);
     a.says(KEPT);
 }
@@ -776,7 +777,7 @@ fn the_box_is_remembered() {
     // On the Library page, too. What is open is not kept by that.
     a.press("Library");
     a.frames(1);
-    a.says("Files that are kept already stay until you forget them");
+    a.says("Files that are kept already stay until you delete them, and so does what is in the recycle bin.");
     a.click(BOX);
     a.load();
     assert_eq!(a.saves(), ["s1x a open"]);
@@ -844,10 +845,15 @@ fn an_update_against_the_box_is_said() {
     for button in ["Undo", "Don't keep it", "OK"] {
         assert!(a.sees(button), "{button}\n{}", a.w.text);
     }
+    // It has been here for longer than this message, so it is not deleted.
     a.press("Don't keep it");
     a.load();
     assert_eq!(a.saves(), ["s1x Summer open"]);
     assert_eq!(a.tracks("s1x"), ["ONE", "TWO"]);
+    a.says("Your save is in the recycle bin, and open until you close this window.");
+    a.press("Keep it");
+    a.load();
+    assert_eq!(a.saves(), ["s1 Summer kept"]);
 }
 
 /// One that is only open stays so when a newer version comes.
@@ -982,18 +988,22 @@ fn two_windows_with_the_same_saves() {
     a.load();
     a.says("This can't be undone any more: another window has changed the save since.");
     assert_eq!(a.tracks("s2"), ["b", "B2", "B3"]);
-    // Forgotten there, it is only open here, under another id.
-    a.forget_save(1);
-    a.says("Forgotten.");
+    // Moved to the bin there, it is only open here, under another id.
+    a.bin_save(1);
+    a.says("\"a\" is in the recycle bin.");
     b.comes_back();
     assert_eq!(b.saves(), ["s2 b kept", "s1x a open"]);
-    // Forgotten and added again there: it is another thing now. Here the old one is not known to be gone, and it is not said to be.
+    // Deleted and added again there: it is another thing now. Here the old one is not known to be gone, and nothing happens to the new one.
     a.open(&dir.file("b.sav", &with_tracks(&["b", "B2", "B3"])));
-    a.forget_save(2);
+    a.app
+        .act(&pages::Act::Delete(pages::Thing::Save(2)), &a.w.ctx);
+    a.frames(2);
+    a.press("Delete it for good");
+    a.load();
     a.open(&dir.file("b.sav", &with_tracks(&["b", "B2", "B3"])));
     assert_eq!(a.saves(), ["s3 b kept"]);
-    b.forget_save(2);
-    b.says("It was not forgotten, because another window has just changed it.");
+    b.bin_save(2);
+    b.says("It was not moved to the recycle bin, because another window has just changed it.");
     assert_eq!(b.saves(), ["s3 b kept", "s1x a open"]);
 }
 
@@ -1053,16 +1063,17 @@ fn a_single_file_is_kept_on_demand() {
     a.press("Back to the library");
     a.frames(1);
     assert!(!a.sees("Close"));
-    // Forgotten while it is not even open, it can still come back.
+    // Moved to the bin while it is not even open, it can still come back.
     drop(a);
     let mut a = App::with([390, 900], place.open());
     a.load();
     a.press("Library");
     a.frames(1);
-    a.press("Forget");
+    a.press("Move to the bin");
     a.load();
-    a.says("Forgotten.");
-    let is_there = |place: &Place| place.files().iter().any(|f| f.1 == model);
+    a.says("\"My car\" is in the recycle bin.");
+    let own = sha1_smol::Sha1::from(&model).digest().to_string();
+    let is_there = |place: &Place| place.files().iter().any(|f| f.1 == model && f.0 == own);
     assert!(!is_there(&place));
     a.press("Undo");
     a.load();
@@ -1103,9 +1114,9 @@ fn the_open_track_follows_its_save() {
     a.frames(3);
     assert!(!a.w.text.contains("GONE") && !details(&a).contains("SECOND"));
 
-    // Forgotten while it is on the screen.
+    // Moved to the bin while it is on the screen.
     click(&mut a, "ONE");
-    a.forget_save(1);
+    a.bin_save(1);
     a.frames(3);
     a.says("Finish faster than a time to win its medal.");
     assert!(!a.w.text.contains("ONE") && a.app.error.is_none());
@@ -1136,12 +1147,12 @@ fn the_open_track_follows_its_save() {
     let before = turn(&mut a);
     assert!(before.0);
     let id = a.app.desk.saves[0].id;
-    a.app.forget(&pages::Thing::Save(id));
+    a.app.remove(&pages::Thing::Save(id));
     a.load();
     let after = turn(&mut a);
     assert!(a.saves().is_empty() && after.0 && after.1 > before.1);
     // So it does when its own game is forgotten: then there is nothing left to play.
-    a.app.forget(&pages::Thing::Game);
+    a.app.remove(&pages::Thing::Game);
     a.load();
     assert!(studio.read().race.is_none() && a.sees("Add your game…"));
 }
@@ -1171,7 +1182,7 @@ fn kept_saves_do_not_push_forward() {
         a.w.text
     );
     // Nor when the game comes back beside a save that is open.
-    a.app.forget(&pages::Thing::Game);
+    a.app.remove(&pages::Thing::Game);
     a.load();
     a.press("Undo");
     a.load();
@@ -1342,8 +1353,10 @@ fn an_answer_that_comes_late_is_put_right() {
         a.answers_after_all(silence);
         assert!(!a.w.text.contains("doesn't answer"), "{}", a.w.text);
         if closed {
-            assert!(a.saves().is_empty() && stored(&memory).is_empty());
+            // Nobody has said that it may be deleted.
+            assert!(a.saves().is_empty() && stored(&memory).len() == 1);
             assert!(!a.w.text.contains("kept on this device"));
+            a.says("\"Summer\" is in the recycle bin.");
         } else {
             assert_eq!(a.saves(), ["s1 Summer kept"]);
             a.says(KEPT);
@@ -1410,7 +1423,8 @@ fn each_failure_is_said_as_it_is() {
     };
     a.open(&file(&["ONE"]));
     for (why, said) in [
-        (Trouble::Left, "the copy is still on this device"),
+        (Trouble::Damaged, "it was damaged while it was kept"),
+        (Trouble::TooMany, "as long as it can be"),
         (Trouble::Full, "no room left at all"),
         (Trouble::Busy, "another window is using the library"),
         (Trouble::Changed, "another window has just changed it"),
@@ -1418,10 +1432,11 @@ fn each_failure_is_said_as_it_is() {
     ] {
         on(None, Some(why));
         for _ in 0..2 {
-            a.forget_save(1);
+            a.bin_save(1);
         }
         a.says(said);
-        assert!(!a.w.text.contains("Forgotten."), "{why:?}");
+        a.says("It is still in your library.");
+        assert!(!a.w.text.contains("is in the recycle bin"), "{why:?}");
         assert_eq!(a.w.text.matches(said).count(), 1, "{why:?}");
         assert_eq!(a.saves().len(), 1);
         a.app.desk.notices.clear();

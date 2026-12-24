@@ -947,7 +947,7 @@ impl TracksView {
                     n if n == c.count() || n == 0 => "Remove".to_owned(),
                     n => format!("Remove {n} of them"),
                 };
-                let hover = "Takes them off this track, and out of the library. Medals stay: they can only be hidden. So does whoever is not in view now. Ctrl+Z brings them back.";
+                let hover = "Takes them off this track, and into the library's recycle bin. Medals stay: they can only be hidden. So does whoever is not in view now. Ctrl+Z brings them back.";
                 w.button(egui::Button::new(text), hover, || GhostsRemove::of(c.goes.iter().copied().collect::<Ghosts>()));
                 w.enabled = true;
             }

@@ -13,6 +13,9 @@ started again in between, and a private window. With the published form of the s
 it also adds the game to the real app, starts the browser again, and measures how long the game takes to come back. `--save` does the
 same with a made-up save, and adds a library with that save in it, in a private window.
 
+With `--live path`, a build for tests of the version that is on the site now (from its own sources, `--public-url /live/`), that version and this one use the
+same library in turns: nothing of the recycle bin may be lost by it. To be done before each release that changes how the library is stored.
+
 With `--rom`, a visitor goes the whole way, with clicks and keys (`walk.js`, in the build for tests): adds the game, drives, keeps it, comes back, races
 against it, saves it as a file, and opens that in a browser that has never seen it. In another profile everything that takes a drive away is tried: undone, from
 another track, forgotten, and a download that nobody can vouch for. In a last one somebody hears the race, colours the lines by speed and edits a drive, and
@@ -56,7 +59,7 @@ def library(save):
     return out + directory + b"PK\5\6" + struct.pack("<4H2IH", 0, 0, 2, 2, len(directory), len(out), 0)
 
 
-def server(store, app, rom, save=None):
+def server(store, app, rom, save=None, live=None):
     def names(dist):
         files = os.listdir(dist)
         js = next(f for f in files if re.fullmatch(r"tmds-app-[0-9a-f]+\.js", f))
@@ -84,7 +87,11 @@ def server(store, app, rom, save=None):
             if path == "/store.html":
                 js, wasm = names(store)
                 with open(os.path.join(HERE, "store.html"), encoding="utf-8") as f:
-                    return self.send(f.read().replace("{JS}", js).replace("{WASM}", wasm).encode(), "text/html; charset=utf-8")
+                    page = f.read().replace("{JS}", js).replace("{WASM}", wasm)
+                if live:
+                    js, wasm = names(live)
+                    page = page.replace("{LIVE_JS}", js).replace("{LIVE_WASM}", wasm)
+                return self.send(page.encode(), "text/html; charset=utf-8")
             for name, file in (("/rom", rom), ("/save", save)):
                 if path == name and file:
                     with open(file, "rb") as f:
@@ -102,7 +109,7 @@ def server(store, app, rom, save=None):
                 with open(os.path.join(app, "index.html"), encoding="utf-8") as f, open(os.path.join(HERE, "app.js"), encoding="utf-8") as s:
                     page = f.read().replace("<head>", "<head><script>(() => {" + s.read() + "})()</script>", 1)
                     return self.send(page.encode(), "text/html; charset=utf-8")
-            for prefix, dist in (("/store/", store), ("/app/", app)):
+            for prefix, dist in (("/store/", store), ("/app/", app), ("/live/", live)):
                 name = path[len(prefix):]
                 if dist and path.startswith(prefix) and name in os.listdir(dist):
                     kind = "text/javascript" if name.endswith(".js") else "application/wasm" if name.endswith(".wasm") else "text/html"
@@ -208,9 +215,10 @@ def main():
     p.add_argument("--app")
     p.add_argument("--rom")
     p.add_argument("--save", help="a made-up save, never a real one")
+    p.add_argument("--live", help="a build for tests of the version on the site")
     p.add_argument("--only", help="one browser")
     a = p.parse_args()
-    server(a.store, a.app, a.rom, a.save)
+    server(a.store, a.app, a.rom, a.save, a.live)
     failed = 0
     for name, program in browsers():
         if a.only and a.only != name:
@@ -221,7 +229,7 @@ def main():
                 for pref in ('"browser.sessionstore.resume_from_crash", false', '"toolkit.startup.max_resumed_crashes", -1', '"browser.aboutwelcome.enabled", false', '"datareporting.policy.dataSubmissionEnabled", false', '"app.update.enabled", false', '"media.volume_scale", "0.0"', '"dom.webgpu.enabled", true'):
                     f.write(f"user_pref({pref});\n")
         try:
-            for run in ("first", "second", "private"):
+            for run in ("first", "second", "private") + (("live",) if a.live else ()):
                 got = visit(name, program, profile, f"/store.html?run={run}", private=run == "private")
                 if not got:
                     print(f"{name}, {run}: NO ANSWER")

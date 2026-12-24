@@ -205,6 +205,8 @@ async function first() {
   same('nothing of that is left', await ours('lists', (s) => s.get('library')), before);
   same('nor its bytes', await ours('files', (s) => s.getAllKeys()), [bigHash]);
 
+  await recycleBin(a, b);
+
   // The page goes away in the middle of it.
   let kept = 0;
   for (const wait of [0, 1, 3, 8, 20, 50, 120]) {
@@ -321,6 +323,176 @@ async function first() {
   await a.library_keep(big);
 }
 
+// --- the recycle bin (docs/studio/library.md 15): everything of it is one transaction. `bigHash` is there before, and is not touched.
+const inBin = (text) => list(text).filter((i) => i.kind.startsWith('deleted_'));
+const keys = async () => (await ours('files', (s) => s.getAllKeys())).sort();
+const theList = () => ours('lists', (s) => s.get('library'));
+const binDelete = (t, items) => t.library_delete(JSON.stringify(items.map((i) => [i.id, i.file])));
+
+async function recycleBin(a, b) {
+  const before = await theList(), had = await keys();
+  const one = made(3000, 71), hash = await sha1(one), bin = a.library_bin_name(hash);
+  const two = made(4000, 72), hash2 = await sha1(two), bin2 = a.library_bin_name(hash2);
+  same('its name in the bin', bin, await sha1(new TextEncoder().encode('tmds-toolkit bin ' + hash)));
+  await a.library_keep(one);
+  const kept = list(await a.library_load()).find((i) => i.file === hash);
+  const moved = await a.library_move(kept.id, hash);
+  same('moved, it has another kind and file', inBin(moved).map((i) => [i.id, i.kind, i.file, i.name]), [[kept.id, 'deleted_save', bin, kept.name]]);
+  same('its bytes are there under that name alone', await keys(), [...had, bin].sort());
+  same('and whole', [await b.library_read(bin, 3000), await b.library_read(hash, 3000)], [hash, 'Damaged']);
+  const back = await b.library_put_back(kept.id, bin);
+  same('put back it is as it was', list(back).find((i) => i.id === kept.id), kept);
+  same('and so are its bytes', [await keys(), await a.library_read(hash, 3000)], [[...had, hash].sort(), hash]);
+  same('it is not there any more to be put back or deleted', [(await a.library_put_back(kept.id, bin)).slice(0, 1), files(await binDelete(a, [{ id: kept.id, file: bin }])).includes(hash)], ['{', true]);
+
+  // Two entries with the same bytes, as an older tab can make them: written here as it does.
+  await a.library_move(kept.id, hash);
+  const twice = async () => {
+    const l = JSON.parse(await theList());
+    l.items.push({ ...kept, id: 's900' });
+    await ours('lists', (s) => s.put(JSON.stringify(l), 'library'));
+    await ours('files', (s) => s.put(new Blob([one]), hash));
+  };
+  await twice();
+  await b.library_move('s900', hash);
+  same('both rows stay, with one file', [inBin(await a.library_load()).map((i) => i.id), await keys()], [[kept.id, 's900'], [...had, bin].sort()]);
+  await binDelete(a, [{ id: kept.id, file: bin }]);
+  same('one is deleted, the other is whole', [inBin(await b.library_load()).map((i) => i.id), await b.library_read(bin, 3000)], [['s900'], hash]);
+  await binDelete(b, [{ id: 's900', file: bin }]);
+  same('and then nothing is left', [await keys(), (await theList()).includes(hash), (await theList()).includes(bin)], [had, false, false]);
+  // The same file again is the one in the bin.
+  await a.library_keep(one);
+  const again = list(await a.library_load()).find((i) => i.file === hash);
+  await a.library_rename(again.id, hash, 'Mine');
+  await a.library_move(again.id, hash);
+  same('kept again, it comes out of the bin with its name', list(await b.library_keep(one)).filter((i) => i.file === hash).map((i) => [i.id, i.name]), [[again.id, 'Mine']]);
+  same('with its old file only', await keys(), [...had, hash].sort());
+
+  // The transaction ends after each single request that writes something: nothing of it has happened, and the next time all of it does.
+  await a.library_keep(two);
+  const other = list(await a.library_load()).find((i) => i.file === hash2);
+  await a.library_move(other.id, hash2);
+  const put = IDBObjectStore.prototype.put, remove1 = IDBObjectStore.prototype.delete;
+  const calls = {
+    'moving': () => a.library_move(again.id, hash),
+    'putting back': () => a.library_put_back(other.id, bin2),
+    'deleting': () => binDelete(a, [{ id: other.id, file: bin2 }]),
+    'keeping what is in the bin': () => a.library_keep(two),
+  };
+  for (const [name, call] of Object.entries(calls)) {
+    const [was, there] = [await theList(), await keys()];
+    let writes = 0, stopped = 0;
+    for (let after = 0; ; after++) {
+      let n = 0;
+      const wrap = (f) => function (...x) {
+        const r = f.apply(this, x);
+        if (n++ === after) { this.transaction.abort(); stopped++; }
+        return r;
+      };
+      IDBObjectStore.prototype.put = wrap(put);
+      IDBObjectStore.prototype.delete = wrap(remove1);
+      const got = await call();
+      IDBObjectStore.prototype.put = put;
+      IDBObjectStore.prototype.delete = remove1;
+      if (n <= after) { writes = after; same(`${name}: at the end it works`, got.slice(0, 1), '{'); break; }
+      same(`${name}: stopped at write ${after + 1}, it says so`, ['Refused', 'Full'].includes(got), true);
+      same(`${name}: and nothing has happened`, [await theList(), await keys()], [was, there]);
+    }
+    same(`${name}: there were some writes`, writes >= 2 && stopped === writes, true);
+    for (const i of list(await b.library_load())) if (i.len < 5000) same(`${name}: ${i.id} is whole`, [hash, hash2].includes(await b.library_read(i.file, i.len)), true);
+    // As it was, for the next one.
+    await ours('lists', (s) => s.put(was, 'library'));
+    for (const k of await keys()) if (!there.includes(k)) await ours('files', (s) => s.delete(k));
+    if (there.includes(hash)) await ours('files', (s) => s.put(new Blob([one]), hash));
+    if (there.includes(bin2)) await ours('files', (s) => s.put(new Blob([two]), bin2));
+  }
+  // No room for the second copy: it stays where it is.
+  IDBObjectStore.prototype.put = function (value, key) {
+    if (value instanceof Blob) throw new DOMException('full', 'QuotaExceededError');
+    return put.call(this, value, key);
+  };
+  const full = [await theList(), await keys()];
+  same('no room to move it', await a.library_move(again.id, hash), 'Full');
+  IDBObjectStore.prototype.put = put;
+  same('it is where it was', [await theList(), await keys()], full);
+  // What is damaged is not moved: nobody could put it back.
+  await ours('files', (s) => s.put('no blob', hash));
+  same('something damaged stays', [await a.library_move(again.id, hash), await theList()], ['Damaged', full[0]]);
+  await ours('files', (s) => s.put(new Blob([one]), hash));
+
+  // An older version has made the list anew, without the bin: it comes back, and once, whoever looks first.
+  const whole = await theList();
+  const lost = JSON.parse(whole);
+  lost.items = lost.items.filter((i) => i.id !== other.id);
+  await ours('lists', (s) => s.put(JSON.stringify(lost), 'library'));
+  const found = await Promise.all([a.library_load(), b.library_load(), a.library_load()]);
+  same('what was in the bin is found again', found.map((f) => inBin(f).map((i) => [i.file, i.bin.how])), [1, 2, 3].map(() => [[bin2, 'found']]));
+  same('once', inBin(await b.library_load()).length, 1);
+  await ours('lists', (s) => s.put('{', 'library'));
+  same('also when the list is made again here', [await b.library_load_remade(), inBin(await b.library_load()).map((i) => i.file), files(await b.library_load()).includes(hash)], ['true', [bin2], true]);
+  // One tab empties what it has seen, while the other one puts some of it back and moves more there.
+  const seen = inBin(await a.library_load());
+  const mine = list(await b.library_load()).find((i) => i.file === hash);
+  await b.library_put_back(seen[0].id, bin2);
+  await b.library_move(mine.id, hash);
+  await binDelete(a, seen);
+  same('only what was meant is deleted', [inBin(await a.library_load()).map((i) => i.file), files(await a.library_load()).includes(hash2)], [[bin], true]);
+
+  // The page goes away in the middle of moving a large one there and back: at each moment it is in one of both places, whole.
+  const large = made(GAME, 77), largeHash = await sha1(large);
+  await a.library_keep(large);
+  const id = list(await a.library_load()).find((i) => i.file === largeHash).id;
+  let moves = 0;
+  for (const wait of [0, 1, 3, 8, 20, 50, 120]) {
+    const at = list(await a.library_load()).find((i) => i.id === id);
+    await new Promise((done) => {
+      const frame = document.createElement('iframe');
+      onmessage = () => setTimeout(() => { frame.remove(); done(); }, wait);
+      frame.src = `?run=moves&id=${id}&file=${at.file}&back=${at.file !== largeHash}`;
+      document.body.append(frame);
+    });
+    const now = list(await b.library_load()).find((i) => i.id === id);
+    moves += now.file !== at.file;
+    same(`closed after ${wait} ms of moving: it is whole`, await b.library_read(now.file, GAME), largeHash);
+    same(`closed after ${wait} ms of moving: the list and the files agree`, await keys(), [...new Set(files(await b.library_load()))].sort());
+  }
+  times['of 7 interrupted, moved'] = moves;
+  await binDelete(a, list(await a.library_load()).filter((i) => ![...had].includes(i.file)));
+  same('the bin leaves nothing', [await keys(), files(await a.library_load())], [had, files(before)]);
+}
+
+/// The live site beside this one, at the same address: `--live` has a build of it (run.py).
+async function live() {
+  const now = await instance('one');
+  const old = await import('/live/{LIVE_JS}?old');
+  await old.default({ module_or_path: '/live/{LIVE_WASM}' });
+  await now.library_clear();
+  const bytes = made(3000, 5), hash = await sha1(bytes), bin = now.library_bin_name(hash);
+  // What it has kept opens here as it is.
+  const theirs = await old.library_keep(bytes);
+  same('the live list is not touched', [await now.library_load(), await theList()], [theirs, theirs]);
+  const { id } = list(theirs)[0];
+  // It is moved here; the old tab still has it, forgets it, renames it, and keeps it once more.
+  await now.library_move(id, hash);
+  const [full, there] = [await theList(), await keys()];
+  same('forgotten there, by the name it knows', [await old.library_forget(id, hash), await theList(), await keys()], ['Changed', full, there]);
+  same('renamed there', [await old.library_rename(id, hash, 'x'), await theList()], ['Changed', full]);
+  same('it does not find it', await old.library_read(hash, 3000), 'Damaged');
+  const more = list(await old.library_keep(bytes));
+  same('kept there again, it is another thing', more.map((i) => i.file), [bin, hash]);
+  await old.library_forget(more[1].id, hash);
+  same('and forgotten: the one in the bin is whole', [await now.library_read(bin, 3000), inBin(await now.library_load()).length], [hash, 1]);
+  // A damaged list, made again there: here the bin is back.
+  await ours('lists', (s) => s.put('{', 'library'));
+  same('made again there', [await old.library_load_remade(), await keys()], ['true', there]);
+  same('the bin is back here', inBin(await now.library_load()).map((i) => [i.file, i.bin.how]), [[bin, 'found']]);
+  const found = inBin(await now.library_load())[0];
+  await now.library_put_back(found.id, bin);
+  same('and can be put back', await old.library_read(hash, 3000), hash);
+  await now.library_move(found.id, hash);
+  same('everything forgotten there takes the bin along', [await old.library_clear(), await keys(), (await ours('lists', (s) => s.getAllKeys())).filter((k) => k !== 'settings')], ['cleared', [], []]);
+}
+
 async function second() {
   const a = await instance('one');
   const kept = list(await timed('list, next visit', () => a.library_load()));
@@ -353,11 +525,16 @@ try {
     const bytes = made(GAME, seed);
     parent.postMessage('begins', '*');
     await a.library_keep(bytes);
+  } else if (run === 'moves') {
+    const a = await instance('one');
+    const q = new URLSearchParams(location.search);
+    parent.postMessage('begins', '*');
+    await (q.get('back') === 'true' ? a.library_put_back : a.library_move)(q.get('id'), q.get('file'));
   } else if (run === 'refused') {
     const a = await instance('one');
     parent.postMessage([await a.library_load(), await a.library_keep(made(10, 1)), await a.library_clear()], '*');
   } else {
-    await { first, second, private: inPrivate }[run]();
+    await { first, second, private: inPrivate, live }[run]();
     await report();
   }
 } catch (e) {

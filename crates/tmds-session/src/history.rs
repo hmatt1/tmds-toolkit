@@ -74,6 +74,28 @@ impl Step {
     }
 }
 
+/// Who was the last to do something with a ghost of the project, whatever way: a command, undo, or doing again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Hands {
+    /// Made it come or go.
+    pub moved: Option<Caller>,
+    /// Gave it another name.
+    pub named: Option<Caller>,
+}
+
+/// Which way the changes go does not matter.
+fn note(hands: &mut BTreeMap<u32, Hands>, who: Caller, changes: &BTreeMap<Part, (Kept, Kept)>) {
+    for (part, (a, b)) in changes {
+        let Part::Name(n) = part else { continue };
+        let of = hands.entry(*n).or_default();
+        if value(a).is_some() == value(b).is_some() {
+            of.named = Some(who);
+        } else {
+            of.moved = Some(who);
+        }
+    }
+}
+
 /// Parts, and things with all their parts.
 #[derive(Default)]
 struct Reach {
@@ -108,6 +130,8 @@ pub struct History {
     /// In bytes, about, with what was undone.
     size: usize,
     limit: usize,
+    /// By the ghosts' numbers. Steps can be forgotten, this is not.
+    hands: BTreeMap<u32, Hands>,
     /// See [`crate::Session::past_locks`].
     pub(crate) past_locks: bool,
     /// See [`crate::Session::revision`].
@@ -124,6 +148,7 @@ impl History {
             next: 1,
             size: 0,
             limit,
+            hands: BTreeMap::new(),
             past_locks: false,
             revision: 0,
             only_tried: None,
@@ -206,6 +231,7 @@ impl History {
         }
         *doc = after;
         self.revision += 1;
+        note(&mut self.hands, who, &changes);
         if who == Caller::Start {
             let of_no_thing = changes.keys().filter(|p| p.thing().is_none());
             self.take_out(&of_no_thing.copied().collect());
@@ -323,6 +349,18 @@ impl History {
             .for_each(|all| all.retain(|s| !is_empty(s)));
     }
 
+    /// Takes a thing that is gone out of all steps, whoever's they are: nobody brings it back.
+    pub(crate) fn forget_thing(&mut self, thing: u32) {
+        let steps = self.steps.iter().chain(self.undone.values().flatten());
+        let parts = steps.flat_map(|s| s.changes.keys().copied());
+        let its = parts.filter(|p| p.thing() == Some(thing)).collect();
+        self.take_out(&its);
+    }
+
+    pub(crate) fn hands(&self, thing: u32) -> Hands {
+        self.hands.get(&thing).copied().unwrap_or_default()
+    }
+
     fn forget_undone(&mut self, who: Caller) {
         for s in self.undone.remove(&who).into_iter().flatten() {
             self.size -= s.size();
@@ -379,6 +417,7 @@ impl History {
         back.check()?;
         *doc = back;
         self.revision += 1;
+        self.hands.entry(thing).or_default().moved = Some(who);
         let step = &mut self.steps[at];
         let before = step.size();
         step.changes.retain(|p, _| !its(p));
@@ -422,6 +461,7 @@ impl History {
         let words = step.words.clone();
         *doc = back;
         self.revision += 1;
+        note(&mut self.hands, who, &step.changes);
         if let Some(step) = self.take(at) {
             self.size += step.size();
             self.undone.entry(who).or_default().push(step);
@@ -468,6 +508,7 @@ impl History {
         crate::ghost_looks::check_locks(doc, &again, changed, Some(step.at))?;
         *doc = again;
         self.revision += 1;
+        note(&mut self.hands, who, &step.changes);
         let at = self.number();
         let step = self.undone.get_mut(&who).and_then(Vec::pop);
         Ok(step.map(|s| {
@@ -507,6 +548,7 @@ impl History {
         self.revision += 1;
         self.steps.clear();
         self.undone.clear();
+        self.hands.clear();
         self.size = 0;
     }
 }
@@ -717,6 +759,65 @@ mod tests {
         assert_eq!(b.name(1), Some("Anna"));
         b.undo(ME).expect("undoes");
         assert_eq!(b.doc, Document::default());
+    }
+
+    /// Whoever it was, by a command, by undo and by doing again; also when the step itself is forgotten.
+    #[test]
+    fn who_did_it_is_known() {
+        let mut b = Both::new();
+        let is = |b: &Both, moved, named| {
+            assert_eq!(b.h.hands(1), Hands { moved, named });
+        };
+        is(&b, None, None);
+        b.edit(ME, name(1, "Anna"));
+        is(&b, Some(ME), None);
+        b.edit(SCRIPT, name(1, "Berta"));
+        is(&b, Some(ME), Some(SCRIPT));
+        b.edit(ME, name(1, "Clara"));
+        is(&b, Some(ME), Some(ME));
+        b.undo(ME).expect("undoes");
+        b.undo(SCRIPT).expect("undoes");
+        is(&b, Some(ME), Some(SCRIPT));
+        // Its looks are nobody's coming or going.
+        b.edit(ME, show(1, false));
+        is(&b, Some(ME), Some(SCRIPT));
+        b.edit(SCRIPT, |cx| cx.remove(1));
+        is(&b, Some(SCRIPT), Some(SCRIPT));
+        b.undo(SCRIPT).expect("undoes");
+        b.edit(ME, |cx| cx.remove(1));
+        is(&b, Some(ME), Some(SCRIPT));
+        b.undo(ME).expect("undoes");
+        b.h.redo(&mut b.doc, ME).expect("again");
+        assert_eq!(b.name(1), None);
+        b.edit(SCRIPT, medal(Medal::Silver, true));
+        is(&b, Some(ME), Some(SCRIPT));
+        b.h.bring_back(&mut b.doc, ME, 1).expect("fits");
+        assert_eq!(b.name(1), Some("Anna"));
+        b.h.clear();
+        is(&b, None, None);
+    }
+
+    /// Deleted for good, it is in no step any more. The rest of those steps stays, and nobody is stuck.
+    #[test]
+    fn a_thing_can_be_taken_out_of_all_steps() {
+        let mut b = Both::new();
+        b.edit(ME, name(1, "Anna"));
+        b.edit(ME, name(2, "Berta"));
+        b.edit(SCRIPT, show(1, false));
+        b.edit(ME, |cx| {
+            cx.remove(1);
+            cx.remove(2);
+        });
+        b.h.forget_thing(1);
+        let size: usize = b.h.steps.iter().map(Step::size).sum();
+        assert_eq!((b.h.len(), b.h.size()), (2, size));
+        assert_eq!(b.undo(SCRIPT), Ok(None));
+        b.undo(ME).expect("undoes").expect("the other one");
+        assert_eq!((b.name(1), b.name(2)), (None, Some("Berta")));
+        // Nor by doing again.
+        b.h.forget_thing(2);
+        assert!(!b.h.can_redo(ME));
+        assert_eq!(b.undo(ME), Ok(None));
     }
 
     /// The step that came between can be forgotten before the drag goes on. What it has set is still theirs.

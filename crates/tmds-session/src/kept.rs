@@ -31,6 +31,8 @@ pub enum Stored {
     Waits,
     /// It is there the next time.
     Kept,
+    /// In the recycle bin: not there the next time, and not lost.
+    Binned,
     /// Only here. `can`: it could be kept.
     Open { can: bool },
 }
@@ -153,8 +155,13 @@ impl State {
     /// The names of undone drives that the person does not have as files.
     fn undone_only_here(&self) -> impl Iterator<Item = &str> {
         let was = self.undone.iter().filter_map(|u| u.was.as_ref());
-        was.filter(|(n, _)| !self.saved.contains(n))
+        was.filter(|(n, _)| !self.saved.contains(n) && !self.is_binned(*n))
             .map(|(_, name)| &**name)
+    }
+
+    /// Whether this undone drive is in the host's recycle bin ([`Session::set_binned`]).
+    pub fn is_binned(&self, number: u32) -> bool {
+        self.binned.contains(&number)
     }
 
     /// The finished drives that nobody has decided about, the one at the wheel last.
@@ -331,6 +338,22 @@ impl Session {
     /// This file is there again in another way: nobody has to bring it back.
     pub fn came_back(&mut self, file: &[u8]) {
         self.state_mut().undone.retain(|u| *u.file != *file);
+    }
+
+    /// The host has these undone drives in its recycle bin: they are not lost, and nobody is asked about them.
+    pub fn set_binned(&mut self, numbers: BTreeSet<u32>) {
+        self.state_mut().binned = numbers;
+    }
+
+    /// The host has deleted a ghost for good, as the person wanted. If it is still in the project it stays there. If not, neither undo nor anything
+    /// else brings it back.
+    pub fn is_gone_for_good(&mut self, number: u32) {
+        if self.state().doc.has(number) {
+            return;
+        }
+        self.forget_steps_of(number);
+        let of_another = |u: &LastDrive| u.was.as_ref().is_none_or(|w| w.0 != number);
+        self.state_mut().undone.retain(of_another);
     }
 
     /// The person does not want them back.
@@ -535,6 +558,7 @@ impl Session {
         s.unsaved = BTreeSet::new();
         s.saved = BTreeSet::new();
         s.stored = BTreeMap::new();
+        s.binned = BTreeSet::new();
         s.brought = BTreeSet::new();
         s.named = 0;
     }

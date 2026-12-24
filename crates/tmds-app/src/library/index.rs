@@ -16,8 +16,16 @@ use super::store::Trouble;
 pub const FORMAT: &str = "tmds-library";
 /// Newer ones are left alone.
 const VERSION: u64 = 1;
-/// A list with a thousand items has 200 KB.
+/// A longer list is taken for a damaged one, by older versions, too. A thousand items have 200 to 450 KB.
 pub const MAX_INDEX_LEN: u64 = 4 << 20;
+/// Nothing is added to a longer one.
+const MAX_TO_ADD: usize = 3_500_000;
+/// Whatever makes an entry longer still works up to here, above all moving things to the recycle bin: a full library must not refuse the way out of it.
+const MAX_TO_CHANGE: usize = 3_900_000;
+/// Things in the list, with those in the bin.
+pub const MAX_ITEMS: usize = 5000;
+/// Things that are kept. No more than one exported file can hold, as long as there can be only one.
+pub const MAX_KEPT: usize = super::bundle::MAX_THINGS;
 
 /// [`Item::kind`] of the game. The kinds of a newer version are kept as they are, and only counted.
 pub const GAME: &str = "game";
@@ -27,6 +35,29 @@ pub const MODEL: &str = "model";
 pub const SCRIPT: &str = "script";
 /// Something that was in the storage when the list was lost, and is none of these.
 pub const OTHER: &str = "other";
+/// Before the kind of a thing that is in the recycle bin, whatever kind that is. Older versions know no such kind, and show it nowhere.
+const DELETED: &str = "deleted_";
+
+/// How a thing has got into the bin, as it is stored.
+pub mod how {
+    /// By a button, or off its track.
+    pub const MOVED: &str = "moved";
+    pub const NOT_KEPT: &str = "not_kept";
+    pub const UNDONE: &str = "undone";
+    /// It was closed before its slow write came through.
+    pub const CLOSED: &str = "closed";
+    /// A run was kept again with other buttons.
+    pub const REPLACED: &str = "replaced";
+    /// The list was lost, and with it all that was known of it.
+    pub const FOUND: &str = "found";
+}
+
+/// The name that bytes have in the storage while a thing in the recycle bin has them. Another one than their own SHA-1, by which every version knows a
+/// thing: an older one that forgets, undoes or adds a ghost can then not mean the one in the bin.
+pub fn bin_name(file: &str) -> String {
+    let text = format!("tmds-toolkit bin {file}");
+    sha1_smol::Sha1::from(text).digest().to_string()
+}
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Item {
@@ -55,9 +86,60 @@ pub struct Item {
     /// How a ghost looks on its track, if somebody has chosen anything (`docs/studio/ghost-list.md` 5). The session checks what is in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<Value>,
+    /// Only in the recycle bin: when it got there (`since`), [`how`], by whom (`by`), and what its file was called (`was`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bin: Option<Value>,
     /// What a newer version has written there.
     #[serde(flatten)]
     more: Map<String, Value>,
+}
+
+/// A thing by its id and its file: [`Edit`].
+pub type Meant = (String, String);
+
+impl Item {
+    pub fn meant(&self) -> Meant {
+        (self.id.clone(), self.file.clone())
+    }
+
+    pub fn is_in_bin(&self) -> bool {
+        self.kind.starts_with(DELETED)
+    }
+
+    /// What it is, in the bin or not.
+    pub fn own_kind(&self) -> &str {
+        self.kind.strip_prefix(DELETED).unwrap_or(&self.kind)
+    }
+
+    fn in_bin(&self, what: &str) -> Option<&Value> {
+        self.bin.as_ref()?.get(what)
+    }
+
+    /// The SHA-1 of its bytes, in the bin or not.
+    pub fn own_file(&self) -> &str {
+        let was = self.in_bin("was").and_then(Value::as_str);
+        was.filter(|_| self.is_in_bin()).unwrap_or(&self.file)
+    }
+
+    /// The same, if it is right: it becomes the name of a file again.
+    fn was(&self) -> Option<&str> {
+        let was = self.own_file();
+        (is_hash(was) && bin_name(was) == self.file).then_some(was)
+    }
+
+    /// Since when it is in the bin, in seconds since 1970.
+    pub fn binned_at(&self) -> u64 {
+        self.in_bin("since").and_then(Value::as_u64).unwrap_or(0)
+    }
+
+    /// See [`how`]. A newer version may have others.
+    pub fn how(&self) -> &str {
+        self.in_bin("how").and_then(Value::as_str).unwrap_or("")
+    }
+
+    pub fn is_by_program(&self) -> bool {
+        self.in_bin("by").is_some_and(|by| by == "program")
+    }
 }
 
 /// Something to keep.
@@ -100,10 +182,20 @@ pub enum Edit {
         file: String,
         on: String,
     },
+    /// Off the list at once, and its bytes with it: the game, and what has only just been added.
     Forget {
         id: String,
         file: String,
     },
+    /// Into the recycle bin, all or none. See [`how`].
+    Move {
+        items: Vec<Meant>,
+        how: &'static str,
+    },
+    /// Out of the bin again, just as they were. One whose bytes are in the library already stays in the bin.
+    PutBack(Vec<Meant>),
+    /// For good, out of the bin or out of the library. Whatever is not as it was meant stays.
+    Delete(Vec<Meant>),
     /// How ghosts look now, by the hash of their files. What is not there any more is left out.
     Look(Vec<(String, Option<Value>)>),
 }
@@ -120,8 +212,20 @@ impl Edit {
     pub fn new_item(&self) -> Option<&NewItem> {
         match self {
             Self::Keep(new) | Self::Replace { new, .. } => Some(new),
-            Self::Rename { .. } | Self::Place { .. } | Self::Forget { .. } | Self::Look(_) => None,
+            Self::Rename { .. }
+            | Self::Place { .. }
+            | Self::Forget { .. }
+            | Self::Move { .. }
+            | Self::PutBack(_)
+            | Self::Delete(_)
+            | Self::Look(_) => None,
         }
+    }
+
+    /// Whether it takes things off the list for good. Then that has to be true.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn deletes(&self) -> bool {
+        matches!(self, Self::Forget { .. } | Self::Delete(_))
     }
 }
 
@@ -363,20 +467,47 @@ impl Index {
         self.items.iter().find(|i| i.kind == GAME)
     }
 
+    /// What is kept under this id. Not in the recycle bin: whoever means that says so ([`Index::entry`]).
     pub fn item(&self, id: &str) -> Option<&Item> {
+        self.kept().find(|i| i.id == id)
+    }
+
+    /// The same, wherever it is.
+    pub fn entry(&self, id: &str) -> Option<&Item> {
         self.items.iter().find(|i| i.id == id)
     }
 
-    /// The item with these bytes. There is one at most.
+    /// The item with these bytes. There is one at most, and it is not in the recycle bin: what is there has another name.
     pub fn with_file(&self, file: &str) -> Option<&Item> {
         self.items.iter().find(|i| i.file == file)
     }
 
-    /// How many bytes all items have together.
-    pub fn len(&self) -> u64 {
-        self.items
-            .iter()
-            .fold(0, |sum, i| sum.saturating_add(i.len))
+    /// What is kept, without the recycle bin.
+    pub fn kept(&self) -> impl Iterator<Item = &Item> {
+        self.items.iter().filter(|i| !i.is_in_bin())
+    }
+
+    pub fn binned(&self) -> impl Iterator<Item = &Item> {
+        self.items.iter().filter(|i| i.is_in_bin())
+    }
+
+    /// The thing in the bin that has these bytes, by their own SHA-1. Of several, the one that was moved there last.
+    pub fn binned_with(&self, own_file: &str) -> Option<&Item> {
+        let its = self.binned().filter(|i| i.own_file() == own_file);
+        its.filter(|i| i.was().is_some())
+            .max_by_key(|i| i.binned_at())
+    }
+
+    /// Whether nothing more can be kept, as far as the number tells.
+    pub fn is_full(&self) -> bool {
+        self.kept().count() >= MAX_KEPT || self.items.len() >= MAX_ITEMS
+    }
+
+    /// How many bytes these have together. Several things in the bin can have the same.
+    pub fn len_of<'a>(items: impl Iterator<Item = &'a Item>) -> u64 {
+        let mut seen = std::collections::HashSet::new();
+        let one = items.filter(|i| seen.insert(i.file.as_str()));
+        one.fold(0, |sum, i| sum.saturating_add(i.len))
     }
 
     fn changed(&mut self, now: u64) {
@@ -384,10 +515,122 @@ impl Index {
         self.generation = (self.generation + 1).max(now.saturating_mul(1000));
     }
 
+    /// Makes a change, if there is room for it in the list. The second names that bytes need for it, each beside the one they have: **they have to
+    /// have both before this list is stored.** Of what is in [`Index::gone`] nothing goes before that either.
+    ///
+    /// # Errors
+    /// As [`Index::apply`], and [`Trouble::TooMany`]. This list is of no use then.
+    pub fn make(&mut self, edit: &Edit, now: u64) -> Result<Vec<(String, String)>, Trouble> {
+        let names = self.second_names(edit);
+        let before = self.items.len();
+        self.apply(edit, now)?;
+        let most = match edit {
+            _ if self.items.len() > before => {
+                if self.items.len() > MAX_ITEMS || self.kept().count() > MAX_KEPT {
+                    return Err(Trouble::TooMany);
+                }
+                MAX_TO_ADD
+            }
+            // They make room, or need none.
+            Edit::PutBack(_) | Edit::Delete(_) | Edit::Forget { .. } => return Ok(names),
+            _ => MAX_TO_CHANGE,
+        };
+        if self.to_json().len() > most {
+            return Err(Trouble::TooMany);
+        }
+        Ok(names)
+    }
+
+    fn second_names(&self, edit: &Edit) -> Vec<(String, String)> {
+        let find = |(id, file): &Meant| self.entry(id).filter(|i| i.file == *file);
+        let mut names: Vec<(String, String)> = match edit {
+            Edit::Move { items, .. } => {
+                let there = items.iter().filter_map(find);
+                there.map(|i| (i.file.clone(), bin_name(&i.file))).collect()
+            }
+            Edit::PutBack(items) => {
+                let there = items.iter().filter_map(find);
+                let names = there.filter_map(|i| Some((i.file.clone(), i.was()?.to_owned())));
+                names
+                    .filter(|(_, was)| self.with_file(was).is_none())
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// Bytes under this name are wanted, whatever was to happen with them.
+    fn wants(&mut self, file: &str) {
+        self.gone.retain(|g| g != file);
+    }
+
+    /// A thing does not have this file any more. **The one place where bytes are given up:** only when nothing on the list has them, neither in the
+    /// library nor in the recycle bin.
+    fn lets_go(&mut self, file: &str) {
+        if self.with_file(file).is_none() && !self.gone.iter().any(|g| g == file) {
+            self.gone.push(file.to_owned());
+        }
+    }
+
+    /// Puts a thing into the recycle bin, where it is on the list.
+    fn put_into_bin(&mut self, at: usize, how: &str, now: u64) {
+        let i = &mut self.items[at];
+        let was = std::mem::take(&mut i.file);
+        i.file = bin_name(&was);
+        i.kind = format!("{DELETED}{}", i.kind);
+        i.bin = Some(
+            serde_json::json!({ "since": now, "how": how, "by": "person", "was": was.as_str() }),
+        );
+        let file = i.file.clone();
+        self.wants(&file);
+        self.lets_go(&was);
+    }
+
+    /// Takes it out again. It has everything that it had, and its place on the list.
+    fn out_of_bin(&mut self, at: usize) {
+        let i = &mut self.items[at];
+        let Some(was) = i.was().map(str::to_owned) else {
+            return;
+        };
+        i.kind = i.own_kind().to_owned();
+        i.bin = None;
+        let file = std::mem::replace(&mut i.file, was.clone());
+        self.wants(&was);
+        self.lets_go(&file);
+    }
+
+    /// Bytes that are stored as those of things in the bin, which no list knows: an older version has made a list anew, and could not know them.
+    /// Whether there is room for them.
+    pub fn found(&mut self, things: &[NewItem], now: u64) -> bool {
+        let mut more = self.clone();
+        for new in things {
+            let is_known = more.with_file(&new.file).is_some()
+                || more.with_file(&bin_name(&new.file)).is_some();
+            if new.kind == GAME || is_known {
+                continue;
+            }
+            more.add(new, now);
+            let last = more.items.len() - 1;
+            more.put_into_bin(last, how::FOUND, now);
+            // They were never there under this name.
+            more.wants(&new.file);
+            more.changed(now);
+        }
+        let fits = more.to_json().len() <= MAX_TO_CHANGE;
+        if fits {
+            *self = more;
+        }
+        fits
+    }
+
     /// Makes a change. `now`: in seconds since 1970.
     ///
     /// # Errors
-    /// [`Trouble::Changed`]: the thing that was meant is not as it was. Nothing has happened then.
+    /// [`Trouble::Changed`]: the thing that was meant is not as it was; [`Trouble::Damaged`]: nobody can say what its file was called. Nothing is to be
+    /// stored then.
     pub fn apply(&mut self, edit: &Edit, now: u64) -> Result<(), Trouble> {
         match edit {
             Edit::Keep(new) => self.keep(new, now),
@@ -401,8 +644,8 @@ impl Index {
                 item.len = new.len;
                 item.source.clone_from(&new.source);
                 item.updated = Some(now);
-                self.gone.retain(|g| *g != new.file);
-                self.gone.push(file.clone());
+                self.wants(&new.file);
+                self.lets_go(file);
                 self.changed(now);
             }
             Edit::Rename { id, file, name } => {
@@ -425,12 +668,61 @@ impl Index {
                 let before = self.items.len();
                 self.items.retain(|i| !(i.id == *id && i.file == *file));
                 if self.items.len() < before {
-                    self.gone.push(file.clone());
+                    self.lets_go(file);
                     self.changed(now);
-                } else if self.item(id).is_some() || self.with_file(file).is_some() {
+                } else if self.entry(id).is_some() || self.with_file(file).is_some() {
                     // It has newer bytes, or another window has added the same ones again: they are not forgotten.
                     return Err(Trouble::Changed);
                 }
+            }
+            Edit::Move { items, how } => {
+                for (id, file) in items {
+                    let is_it = |i: &Item| i.id == *id && i.file == *file;
+                    if let Some(at) = self.items.iter().position(is_it) {
+                        if self.items[at].is_in_bin() || self.items[at].kind == GAME {
+                            return Err(Trouble::Changed);
+                        }
+                        self.put_into_bin(at, how, now);
+                    } else if self
+                        .entry(id)
+                        .is_some_and(|i| i.is_in_bin() && i.own_file() == file)
+                    {
+                        // Another window has been faster.
+                    } else {
+                        return Err(Trouble::Changed);
+                    }
+                }
+                self.changed(now);
+            }
+            Edit::PutBack(items) => {
+                let mut any = false;
+                for (id, file) in items {
+                    let is_it = |i: &Item| i.id == *id && i.file == *file && i.is_in_bin();
+                    let Some(at) = self.items.iter().position(is_it) else {
+                        // It is back already, by another window.
+                        any |= self.item(id).is_some();
+                        continue;
+                    };
+                    any = true;
+                    let was = self.items[at].was().ok_or(Trouble::Damaged)?;
+                    if self.with_file(was).is_none() {
+                        self.out_of_bin(at);
+                    }
+                }
+                if !any {
+                    return Err(Trouble::Changed);
+                }
+                self.changed(now);
+            }
+            Edit::Delete(items) => {
+                for (id, file) in items {
+                    let before = self.items.len();
+                    self.items.retain(|i| !(i.id == *id && i.file == *file));
+                    if self.items.len() < before {
+                        self.lets_go(file);
+                    }
+                }
+                self.changed(now);
             }
         }
         Ok(())
@@ -442,13 +734,21 @@ impl Index {
         item.ok_or(Trouble::Changed)
     }
 
-    /// What is there already, by its bytes, stays as it is.
+    /// What is there already, by its bytes, stays as it is. What is in the recycle bin comes back out of it: it is the same thing, with its name.
     fn keep(&mut self, new: &NewItem, now: u64) {
         self.changed(now);
-        self.gone.retain(|g| *g != new.file);
+        self.wants(&new.file);
         if self.with_file(&new.file).is_some() {
             return;
         }
+        let id = self.binned_with(&new.file).map(|i| i.id.clone());
+        match id.and_then(|id| self.items.iter().position(|i| i.id == id)) {
+            Some(at) => self.out_of_bin(at),
+            None => self.add(new, now),
+        }
+    }
+
+    fn add(&mut self, new: &NewItem, now: u64) {
         let number = self.next;
         self.next += 1;
         // As in docs/studio/session.md 2. There is one game, and no letter for it.
@@ -471,6 +771,7 @@ impl Index {
             ghost: new.ghost,
             on: new.on.clone(),
             look: new.look.clone(),
+            bin: None,
             more: Map::new(),
         });
     }
@@ -492,6 +793,7 @@ impl Index {
             added: 0,
             updated: None,
             look: None,
+            bin: None,
             more: Map::new(),
             ..i.clone()
         });
@@ -505,8 +807,8 @@ impl Index {
     /// Takes everything out. A browser empties its storage instead.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn forget_all(&mut self, now: u64) {
-        let files = self.items.drain(..).map(|i| i.file);
-        self.gone.extend(files);
+        let files: Vec<String> = self.items.drain(..).map(|i| i.file).collect();
+        files.iter().for_each(|f| self.lets_go(f));
         self.changed(now);
     }
 }
@@ -548,7 +850,7 @@ mod tests {
         i.keep(&new(MODEL, 'c'), 102);
         let ids: Vec<&str> = i.items.iter().map(|i| i.id.as_str()).collect();
         assert_eq!(ids, ["game1", "s2", "f3"]);
-        assert_eq!((i.generation, i.len()), (102_000, 15));
+        assert_eq!((i.generation, Index::len_of(i.items.iter())), (102_000, 15));
         let back = Index::parse(&i.to_json()).unwrap_or_else(|e| panic!("{e:?}"));
         assert!(back == i);
         assert_eq!(back.game().map(|g| g.added), Some(100));
@@ -802,6 +1104,255 @@ mod tests {
         // A newer one is told apart, whatever else is in it.
         let newer = r#"{"format":"tmds-library","version":2,"things":"other"}"#;
         assert_eq!(unusable(newer), Unusable::Newer);
+    }
+
+    fn hash(c: char) -> String {
+        c.to_string().repeat(40)
+    }
+
+    fn move_to_bin(i: &mut Index, at: usize, now: u64) -> Result<(), Trouble> {
+        let items = vec![i.items[at].meant()];
+        let how = how::MOVED;
+        i.make(&Edit::Move { items, how }, now).map(drop)
+    }
+
+    /// Everything that it was, and its place on the list; also what a newer version has written there.
+    #[test]
+    fn what_was_moved_to_the_bin_comes_back_as_it_was() {
+        let mut i = Index::of([new(SAVE, 'a'), new(GHOST, 'b'), new(GHOST, 'c')], 5);
+        i.items[1].look = Some(serde_json::json!({ "skin": 3, "tags": ["best"] }));
+        i.items[1].on = Some("sta/easy/0".into());
+        i.items[1].more.insert("new".into(), 7.into());
+        let before = i.items.clone();
+        move_to_bin(&mut i, 1, 9).expect("moves");
+        let in_bin = i.items[1].clone();
+        assert!(in_bin.is_in_bin() && in_bin.kind == "deleted_ghost");
+        assert_eq!((in_bin.own_kind(), in_bin.own_file()), (GHOST, &*hash('b')));
+        assert_eq!(
+            (in_bin.binned_at(), in_bin.how(), in_bin.is_by_program()),
+            (9, "moved", false)
+        );
+        assert_eq!(
+            (in_bin.file.clone(), &i.gone),
+            (bin_name(&hash('b')), &vec![hash('b')])
+        );
+        // Nobody finds it who does not look into the bin.
+        assert!(i.with_file(&hash('b')).is_none() && i.kept().count() == 2);
+        assert_eq!(
+            i.binned_with(&hash('b')).map(|i| i.id.as_str()),
+            Some("gf2")
+        );
+        // Moved once more, by a window that has not seen it: nothing more happens.
+        let again = Edit::Move {
+            items: vec![("gf2".into(), hash('b'))],
+            how: how::UNDONE,
+        };
+        assert_eq!(i.apply(&again, 10), Ok(()));
+        assert!(i.items[1] == in_bin);
+        // Over the disk and back.
+        let mut i = Index::parse(&i.to_json()).unwrap_or_else(|e| panic!("{e:?}"));
+        let names = i
+            .make(&Edit::PutBack(vec![in_bin.meant()]), 11)
+            .expect("back");
+        assert_eq!(names, [(bin_name(&hash('b')), hash('b'))]);
+        assert!(i.items == before, "it is as it was");
+        assert_eq!(i.gone, [bin_name(&hash('b'))]);
+        // Another window has put it back meanwhile, or deleted it.
+        assert_eq!(i.apply(&Edit::PutBack(vec![in_bin.meant()]), 12), Ok(()));
+        i.apply(&Edit::Delete(vec![before[1].meant()]), 13)
+            .expect("goes");
+        let gone = i.apply(&Edit::PutBack(vec![in_bin.meant()]), 14);
+        assert_eq!(gone, Err(Trouble::Changed));
+        // The game never goes there, nor what is not as it was meant.
+        let mut i = Index::of([new(GAME, 'a'), new(GHOST, 'b')], 1);
+        assert_eq!(move_to_bin(&mut i, 0, 2), Err(Trouble::Changed));
+        let other = Edit::Move {
+            items: vec![("gf2".into(), hash('c'))],
+            how: how::MOVED,
+        };
+        assert_eq!(i.apply(&other, 2), Err(Trouble::Changed));
+    }
+
+    /// Bytes go only when no entry names them any more, in whichever order the two are deleted.
+    #[test]
+    fn shared_bytes_outlive_one_of_two() {
+        let twice = || {
+            let mut i = Index::of([new(GHOST, 'a')], 1);
+            move_to_bin(&mut i, 0, 2).expect("moves");
+            // An older version keeps the same file as a new thing, which it does not find in the bin.
+            let next = Item {
+                id: "gf2".into(),
+                kind: GHOST.into(),
+                file: hash('a'),
+                bin: None,
+                ..i.items[0].clone()
+            };
+            i.items.push(next);
+            i.gone.clear();
+            i
+        };
+        let bin = bin_name(&hash('a'));
+        for first in [0, 1] {
+            let mut i = twice();
+            move_to_bin(&mut i, 1, 3).expect("moves, too");
+            assert_eq!(
+                (i.items.len(), &i.gone),
+                (2, &vec![hash('a')]),
+                "both rows stay"
+            );
+            assert!(i.items.iter().all(|i| i.file == bin));
+            assert_eq!(Index::len_of(i.items.iter()), 5, "the bytes are there once");
+            i.gone.clear();
+            i.make(&Edit::Delete(vec![i.items[first].meant()]), 4)
+                .expect("goes");
+            assert_eq!(
+                (i.items.len(), i.gone.len()),
+                (1, 0),
+                "the other one has them"
+            );
+            // And that one can still come back, or go.
+            let mut back = i.clone();
+            back.make(&Edit::PutBack(vec![i.items[0].meant()]), 5)
+                .expect("back");
+            assert_eq!(
+                (back.items[0].file.clone(), &back.gone),
+                (hash('a'), &vec![bin.clone()])
+            );
+            i.make(&Edit::Delete(vec![i.items[0].meant()]), 5)
+                .expect("goes");
+            assert_eq!(i.gone, std::slice::from_ref(&bin));
+        }
+        // Put back while the same one is in the library: both stay as they are.
+        let mut i = twice();
+        let before = i.items.clone();
+        let names = i
+            .make(&Edit::PutBack(vec![i.items[0].meant()]), 4)
+            .expect("nothing");
+        assert!(names.is_empty() && i.items == before && i.gone.is_empty());
+        // One of two in the bin comes back: the bytes keep their other name for the one that stays.
+        move_to_bin(&mut i, 1, 5).expect("moves");
+        i.gone.clear();
+        i.make(&Edit::PutBack(vec![i.items[0].meant()]), 6)
+            .expect("back");
+        assert_eq!(
+            (i.items[0].file.clone(), i.items[1].file.clone()),
+            (hash('a'), bin)
+        );
+        assert!(i.gone.is_empty());
+    }
+
+    /// The same file again is the thing in the bin, with its name; and it is wanted, so nothing of it is removed.
+    #[test]
+    fn keeping_what_is_in_the_bin_puts_it_back() {
+        let mut i = Index::of([new(GHOST, 'a'), new(GHOST, 'b')], 1);
+        i.items[0].name = "Mine".into();
+        let before = i.items.clone();
+        move_to_bin(&mut i, 0, 2).expect("moves");
+        i.make(&Edit::Keep(new(GHOST, 'a')), 3).expect("kept");
+        assert!(i.items == before && i.gone == [bin_name(&hash('a'))]);
+    }
+
+    /// Deleting means what was in the question, and nothing that has come in or changed since.
+    #[test]
+    fn deleting_takes_only_what_was_meant() {
+        let mut i = Index::of(['a', 'b', 'c', 'd'].map(|c| new(GHOST, c)), 1);
+        for at in 0..3 {
+            move_to_bin(&mut i, at, 2).expect("moves");
+        }
+        let asked: Vec<Meant> = i.items[..3].iter().map(Item::meant).collect();
+        i.make(&Edit::PutBack(vec![asked[1].clone()]), 3)
+            .expect("back");
+        move_to_bin(&mut i, 3, 3).expect("moves");
+        i.gone.clear();
+        i.make(&Edit::Delete(asked), 4).expect("goes");
+        let left: Vec<&str> = i.items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(left, ["gf2", "gf4"]);
+        assert_eq!(i.gone, [bin_name(&hash('a')), bin_name(&hash('c'))]);
+    }
+
+    /// Nobody can make a path, or the bytes of another thing, out of what an entry in the bin says.
+    #[test]
+    fn a_forged_entry_in_the_bin_goes_nowhere() {
+        for was in ["../../x", &hash('c'), &"A".repeat(40), ""] {
+            let mut i = Index::of([new(GHOST, 'a')], 1);
+            move_to_bin(&mut i, 0, 2).expect("moves");
+            if let Some(bin) = &mut i.items[0].bin {
+                bin["was"] = was.into();
+            }
+            let back = Edit::PutBack(vec![i.items[0].meant()]);
+            assert_eq!(i.clone().make(&back, 3), Err(Trouble::Damaged), "{was}");
+            assert!(i.second_names(&back).is_empty() && i.binned_with(was).is_none());
+        }
+        // One without anything, or with something else in its place, is still a list.
+        for bin in [
+            "null",
+            "5",
+            "{}",
+            r#"{"since":"x","how":1,"by":[],"was":7}"#,
+        ] {
+            let json = format!(
+                r#"{{"format":"tmds-library","version":1,"generation":1,"next":2,
+                    "items":[{{"id":"gf1","kind":"deleted_ghost","name":"n","file":"{}","len":1,"added":1,"bin":{bin}}}]}}"#,
+                hash('a')
+            );
+            let i = Index::parse(json.as_bytes()).unwrap_or_else(|e| panic!("{e:?} {bin}"));
+            assert_eq!((i.items[0].binned_at(), i.items[0].how()), (0, ""));
+        }
+    }
+
+    /// Nothing is added beyond 3.5 MB or 5,000 things, or a thousand that are kept. The way into the bin works up to 3.9 MB, and deleting always.
+    #[test]
+    fn a_list_does_not_grow_for_ever() {
+        let named = |n: usize, name: &str| {
+            let mut new = new(GHOST, 'a');
+            new.file = bin_name(&n.to_string());
+            new.name = name.into();
+            new
+        };
+        let of = |n: usize, name: &str| {
+            let mut i = Index::default();
+            (0..n).for_each(|k| i.add(&named(k, name), 1));
+            i
+        };
+        let add = |i: &Index| {
+            i.clone()
+                .make(&Edit::Keep(named(1 << 20, "x")), 2)
+                .map(drop)
+        };
+        let mut i = of(MAX_KEPT - 1, "x");
+        assert!(!i.is_full() && add(&i).is_ok());
+        i.add(&named(1 << 19, "x"), 1);
+        assert!(i.is_full());
+        assert_eq!(add(&i), Err(Trouble::TooMany));
+        // Something in the bin makes room.
+        move_to_bin(&mut i, 0, 2).expect("moves");
+        assert!(!i.is_full() && add(&i).is_ok());
+        // All in the bin: then their number counts.
+        let mut i = of(MAX_ITEMS - 1, "x");
+        for at in 0..i.items.len() {
+            i.put_into_bin(at, how::MOVED, 2);
+        }
+        assert!(add(&i).is_ok());
+        i.add(&named(1 << 19, "x"), 1);
+        assert!(i.is_full() && add(&i) == Err(Trouble::TooMany));
+        // The length: names of 3,000 letters stand for everything that can be in an entry.
+        let long = |bytes: usize| {
+            let mut i = of(990, "");
+            let each = (bytes - i.to_json().len()) / 990;
+            i.items.iter_mut().for_each(|i| i.name = "x".repeat(each));
+            assert!(i.to_json().len().abs_diff(bytes) < 1000);
+            i
+        };
+        assert!(add(&long(3_490_000)).is_ok());
+        let mut i = long(3_600_000);
+        assert_eq!(add(&i), Err(Trouble::TooMany));
+        move_to_bin(&mut i, 0, 2).expect("moves");
+        let mut i = long(3_905_000);
+        assert_eq!(move_to_bin(&mut i.clone(), 0, 2), Err(Trouble::TooMany));
+        let delete = Edit::Delete(vec![i.items[0].meant()]);
+        i.make(&delete, 2).expect("always");
+        // What is written is always a list for the versions before this one, too.
+        const { assert!((MAX_TO_CHANGE as u64) < MAX_INDEX_LEN) };
     }
 
     #[test]

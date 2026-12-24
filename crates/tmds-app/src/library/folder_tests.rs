@@ -45,7 +45,7 @@ impl Drop for Place {
     }
 }
 
-fn thing(kind: &'static str, bytes: &[u8]) -> NewItem {
+pub fn thing(kind: &'static str, bytes: &[u8]) -> NewItem {
     NewItem {
         kind,
         name: "a thing".into(),
@@ -78,7 +78,7 @@ fn names(index: &Index) -> Vec<&str> {
     index.items.iter().map(|i| i.file.as_str()).collect()
 }
 
-fn ok<T>(answer: Answer<T>) -> T {
+pub fn ok<T>(answer: Answer<T>) -> T {
     answer.unwrap_or_else(|e| panic!("{e:?}"))
 }
 

@@ -49,7 +49,8 @@ It never changes your game file or your save. Medals and best times in the game 
      A copy of the save is kept on your device, too, unless you click **Don't keep it**. Saves hold player names, and
      anyone who uses the same browser can see them, so untick the box on a shared computer.
    - **Cars** shows the three cars with all their skins, and compares them.
-   - **Library** shows what is open and what is kept. **Forget** removes the toolkit's copy. Your own files stay as they are,
+   - **Library** shows what is open and what is kept. **Move to the bin** takes something out of it, and
+     **Put back** in the recycle bin brings it back. Only **Delete for good** and **Empty the bin** delete it, after a question. Your own files stay as they are,
      but a drive that you made here has no other copy, unless you saved it as a file.
      **Export my library…** saves all of it as one file, to put away or to take to another computer: add it there like any other file.
      Your drives are here as well: **Watch it** opens one on its track.

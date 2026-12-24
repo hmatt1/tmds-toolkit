@@ -6,6 +6,9 @@
 //! The list and the bytes change in one transaction. The browser makes sure that all of it happens or nothing, also when the page is
 //! closed in the middle, and lets the changes of several tabs wait for each other. The database is opened for each job and closed
 //! again, so that a tab with an older version of the site is never in the way of a newer one that wants to change its form.
+//!
+//! What is in the recycle bin has its bytes under another name (`index::bin_name`). Moving something there writes them under that, takes them away
+//! under the old one, and writes the list, all in one transaction.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -21,8 +24,8 @@ use web_sys::{
 use web_time::Instant;
 
 use super::index::{
-    Edit, Index, MAX_INDEX_LEN, Setting, Settings, Unusable, is_hash, keeps, settings,
-    settings_with, settings_without_choices,
+    Edit, Index, MAX_INDEX_LEN, NewItem, Setting, Settings, Unusable, bin_name, is_hash, keeps,
+    settings, settings_with, settings_without_choices,
 };
 use super::store::{Answer, Before, Found, Note, Trouble, now};
 use super::{Done, Job, Reply, changed, chosen, exported, loaded};
@@ -404,6 +407,10 @@ pub async fn load() -> Answer<Found> {
     let json = change.settings().await?;
     let own = (keeps(json.as_deref()), settings(json.as_deref()));
     let list = change.list().await;
+    let list = match list {
+        Ok(index) => find_lost(&db.0, change, index).await,
+        Err(e) => Err(e),
+    };
     match list {
         Ok(index) => {
             let before = if is_new.get() {
@@ -425,6 +432,57 @@ pub async fn load() -> Answer<Found> {
     }
 }
 
+/// Things that were in the recycle bin and are on no list any more: an older version has made the list anew. They come back into the bin. If that does
+/// not work now, it is tried again the next time. `change`: the transaction that the list was read in.
+async fn find_lost(db: &IdbDatabase, change: Change, index: Index) -> Answer<Index> {
+    let names = change.files().await?;
+    let is_lost = |index: &Index, n: &String| is_hash(n) && index.with_file(n).is_none();
+    let names: Vec<String> = names.into_iter().filter(|n| is_lost(&index, n)).collect();
+    if names.is_empty() {
+        return Ok(index);
+    }
+    drop(change);
+    // One that cannot be read now is no reason to have no library.
+    let Ok((_, things)) = recognise(db, &names).await else {
+        return Ok(index);
+    };
+    if things.is_empty() {
+        return Ok(index);
+    }
+    // Another tab may have been faster.
+    let change = Change::begin(db, IdbTransactionMode::Readwrite)?;
+    let mut now_there = change.list().await?;
+    let files = change.files().await?;
+    let still = |t: &NewItem| {
+        let name = bin_name(&t.file);
+        files.contains(&name) && is_lost(&now_there, &name)
+    };
+    let things: Vec<NewItem> = things.into_iter().filter(still).collect();
+    if things.is_empty() || !now_there.found(&things, now()) {
+        return Ok(now_there);
+    }
+    let is_stored = change.put_list(&now_there).is_ok() && change.done().await.is_ok();
+    Ok(if is_stored { now_there } else { index })
+}
+
+/// What these stored files are: things of the library, and things of the recycle bin, which their names tell.
+async fn recognise(db: &IdbDatabase, names: &[String]) -> Answer<(Vec<NewItem>, Vec<NewItem>)> {
+    let (mut kept, mut binned) = (Vec::new(), Vec::new());
+    for name in names.iter().filter(|n| is_hash(n)) {
+        match whole(db, name, None).await {
+            Ok((bytes, own)) => {
+                let new = super::rules::recognise(&own, &bytes);
+                if own == *name { &mut kept } else { &mut binned }.push(new);
+            }
+            // Not what it was: of no use to anybody.
+            Err(Trouble::Damaged) => {}
+            // It would be missing from the new list for good.
+            Err(_) => return Err(Trouble::Busy),
+        }
+    }
+    Ok((kept, binned))
+}
+
 /// The list is damaged: a new one, made of the files. Reading them ends a transaction, so what they are is found out first. It is
 /// written only if the list is still damaged then and the files are the same: another tab may have been faster.
 /// `own`: the settings.
@@ -433,16 +491,7 @@ async fn remake(db: &IdbDatabase, own: (bool, Settings)) -> Answer<Found> {
         let names = Change::begin(db, IdbTransactionMode::Readonly)?
             .files()
             .await?;
-        let mut things = Vec::new();
-        for name in names.iter().filter(|n| is_hash(n)) {
-            match stored(db, name, None).await {
-                Ok(bytes) => things.push(super::rules::recognise(name, &bytes)),
-                // Not what it was: of no use to anybody.
-                Err(Trouble::Damaged) => {}
-                // It would be missing from the new list for good.
-                Err(_) => return Err(Trouble::Busy),
-            }
-        }
+        let (things, binned) = recognise(db, &names).await?;
         let change = Change::begin(db, IdbTransactionMode::Readwrite)?;
         match change.list().await {
             Err(Trouble::Damaged) => {}
@@ -460,7 +509,9 @@ async fn remake(db: &IdbDatabase, own: (bool, Settings)) -> Answer<Found> {
         if change.files().await? != names {
             continue;
         }
-        let index = Index::of(things, now());
+        let mut index = Index::of(things, now());
+        // Without room for them they stay where they are.
+        index.found(&binned, now());
         change.put_list(&index)?;
         change.done().await?;
         return Ok(Found {
@@ -475,8 +526,9 @@ async fn remake(db: &IdbDatabase, own: (bool, Settings)) -> Answer<Found> {
     Err(Trouble::Refused)
 }
 
-/// The bytes that are stored under a hash, if it is theirs. `len`: how many there have to be, if that is known.
-async fn stored(db: &IdbDatabase, hash: &str, len: Option<u64>) -> Answer<Vec<u8>> {
+/// The bytes that are stored under a hash, if it is theirs, in the library or in the recycle bin; and their own SHA-1. `len`: how many there have to be,
+/// if that is known.
+async fn whole(db: &IdbDatabase, hash: &str, len: Option<u64>) -> Answer<(Vec<u8>, String)> {
     let change = Change::begin(db, IdbTransactionMode::Readonly)?;
     let request = change.store(FILES)?.get(&hash.into()).map_err(refused)?;
     let blob: Blob = answer(&request)
@@ -504,10 +556,10 @@ async fn stored(db: &IdbDatabase, hash: &str, len: Option<u64>) -> Answer<Vec<u8
         // No fault of the file's.
         None => sha1_smol::Sha1::from(&bytes).digest().to_string(),
     };
-    if digest != hash {
+    if digest != hash && bin_name(&digest) != hash {
         return Err(Trouble::Damaged);
     }
-    Ok(bytes)
+    Ok((bytes, digest))
 }
 
 /// By the browser, which does it off the page's thread. It offers that only where it also offers WebGPU.
@@ -523,7 +575,8 @@ async fn sha1(buffer: &JsValue) -> Option<String> {
 
 pub async fn read(file: &str, len: u64) -> Answer<Vec<u8>> {
     let db = open().await?;
-    stored(&db.0, file, Some(len)).await
+    let whole = whole(&db.0, file, Some(len)).await;
+    whole.map(|(bytes, _)| bytes)
 }
 
 /// Makes one change, list and bytes at once. The new item has the hash of these bytes: the loader has just computed it.
@@ -538,10 +591,18 @@ pub async fn change(edit: &Edit, bytes: Option<&Blob>) -> Answer<Index> {
     let db = open().await?;
     let change = Change::begin(&db.0, IdbTransactionMode::Readwrite)?;
     let mut index = change.list().await?;
-    index.apply(edit, now())?;
+    let second = index.make(edit, now())?;
     let files = change.store(FILES)?;
     if let Some((new, bytes)) = new {
         let put = files.put_with_key(bytes, &new.file.as_str().into());
+        put.map_err(refused)?;
+    }
+    for (from, to) in second {
+        // As long as each request is made while another one is answered, it is still the same transaction.
+        let there = files.get(&from.as_str().into()).map_err(refused)?;
+        let there: Result<Blob, _> = answer(&there).await?.dyn_into();
+        let bytes = there.map_err(|_| Trouble::Damaged)?;
+        let put = files.put_with_key(&bytes, &to.as_str().into());
         put.map_err(refused)?;
     }
     // Both at once: nothing is left to be removed later.

@@ -51,7 +51,7 @@ impl TmdsApp {
     pub(super) fn asks_about_drives(&mut self, act: &Act) -> bool {
         let closes = *act == Act::Close(Thing::Game);
         let for_good = *act == Act::ForgetEverything;
-        if !closes && !for_good && *act != Act::Forget(Thing::Game) {
+        if !closes && !for_good && *act != Act::Remove(Thing::Game) {
             return false;
         }
         let (unsaved, any) = {
@@ -90,7 +90,7 @@ impl TmdsApp {
             let s = studio.read();
             (ghost::undone(&s), s.undone.len(), s.race.is_some())
         };
-        let Some((text, [back, go])) = undone else {
+        let Some((text, [back, go, hover])) = undone else {
             return;
         };
         let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
@@ -107,7 +107,6 @@ impl TmdsApp {
                 } else if ui.button(back).clicked() {
                     (0..count).for_each(|_| studio.send(DriveBringBack {}));
                 }
-                let hover = "Then nobody can bring back what is not saved as a file";
                 if ui.button(go).on_hover_text(hover).clicked() {
                     studio.let_undone_go();
                 }

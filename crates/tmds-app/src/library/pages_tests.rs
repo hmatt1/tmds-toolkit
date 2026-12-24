@@ -19,6 +19,8 @@ struct Case {
     /// The list has been read.
     known: bool,
     left: bool,
+    /// The kinds of what is in the recycle bin.
+    bin: Vec<&'static str>,
     choices: bool,
     trouble: Option<Trouble>,
     changing: bool,
@@ -38,6 +40,7 @@ fn full(place: Place) -> Case {
         others: 0,
         known: true,
         left: false,
+        bin: Vec::new(),
         choices: false,
         trouble: None,
         changing: false,
@@ -66,7 +69,9 @@ fn nobody_promises_a_file_that_may_not_be() {
             let hovers: Vec<_> = row.buttons(true).into_iter().map(|b| b.1).collect();
             let promises = hovers.iter().any(|h| h.contains("Your own file"));
             let warns = hovers.iter().any(|h| h.contains("there is no other copy"));
-            assert_eq!((promises, warns), (!is_ghost, is_ghost), "{hovers:?}");
+            // What goes into the recycle bin is not gone.
+            let is_gone = is_ghost && state == State::Open;
+            assert_eq!((promises, warns), (!is_ghost, is_gone), "{hovers:?}");
         }
     }
     for place in [Place::Browser, Place::Computer] {
@@ -120,6 +125,8 @@ fn draw(c: &mut Case, clicked: &mut Option<Act>) -> impl FnMut(&mut egui::Ui) {
                 .collect(),
             kept: c.known.then_some(GAME_LEN),
             left: c.left,
+            bin: c.bin.clone(),
+            bin_len: 20_480 * c.bin.len() as u64,
             choices: c.choices,
             own_settings: c.choices,
             others: c.others,
@@ -176,6 +183,9 @@ fn buttons(w: &Window) -> Vec<&str> {
         "Rename",
         "Keep it",
         "Forget",
+        "Move to the bin",
+        "Delete for good…",
+        "More",
         "Close",
         "Try again",
     ];
@@ -192,7 +202,7 @@ fn buttons(w: &Window) -> Vec<&str> {
     found.iter().map(|(t, _)| t.as_str()).collect()
 }
 
-/// What is kept can be forgotten; what is only open can be kept, or closed.
+/// What is kept can go into the bin, and the game be forgotten; what is only open can be kept, or closed.
 #[test]
 fn each_thing_offers_what_can_be_done_with_it() {
     for place in PLACES {
@@ -203,7 +213,7 @@ fn each_thing_offers_what_can_be_done_with_it() {
             buttons(&w),
             [
                 ["Show tracks", "Forget"].as_slice(),
-                &["Show tracks", "Rename", "Forget"],
+                &["Show tracks", "Rename", "Move to the bin", "More"],
                 &["Show tracks", "Rename", "Keep it", "Close"],
                 &["Open", "Keep it", "Close"],
             ]
@@ -218,7 +228,8 @@ fn each_thing_offers_what_can_be_done_with_it() {
             assert!(w.find(said).is_some(), "{said}\n{}", w.text);
         }
         for (button, act) in [
-            ("Forget", Act::Forget(Thing::Game)),
+            ("Forget", Act::Remove(Thing::Game)),
+            ("Move to the bin", Act::Remove(Thing::Save(1))),
             ("Show tracks", Act::Show(Thing::Game)),
             ("Open", Act::Show(Thing::Single)),
             ("Keep it", Act::Keep(Thing::Save(2))),
@@ -235,7 +246,12 @@ fn each_thing_offers_what_can_be_done_with_it() {
         frames(&mut w, &mut c);
         assert_eq!(w.text.matches("damaged while it was kept").count(), 2);
         assert!(w.find("It couldn't be opened just now.").is_some());
-        assert_eq!(buttons(&w), ["Forget", "Forget", "Try again", "Forget"]);
+        // A damaged one could not come back.
+        let unread = ["Try again", "Move to the bin", "More"];
+        assert_eq!(
+            buttons(&w),
+            [&["Forget", "Delete for good…"][..], &unread].concat()
+        );
         assert_eq!(click(&mut w, &mut c, "Try again"), Some(Act::TryAgain));
 
         c.game = None;
@@ -244,8 +260,28 @@ fn each_thing_offers_what_can_be_done_with_it() {
         assert!(w.find("Not here yet.").is_some());
         assert_eq!(
             buttons(&w),
-            ["Rename", "Forget", "Rename", "Keep it", "Close"]
+            [
+                "Rename",
+                "Move to the bin",
+                "More",
+                "Rename",
+                "Keep it",
+                "Close"
+            ]
         );
+        // In the menu, and beside it where nothing is to be kept.
+        assert_eq!(click(&mut w, &mut c, "More"), None);
+        frames(&mut w, &mut c);
+        let delete = Some(Act::Delete(Thing::Save(1)));
+        assert_eq!(click(&mut w, &mut c, "Delete for good…"), delete);
+        c.keep = false;
+        frames(&mut w, &mut c);
+        frames(&mut w, &mut c);
+        assert_eq!(
+            buttons(&w)[..3],
+            ["Rename", "Delete for good…", "Move to the bin"]
+        );
+        assert_eq!(click(&mut w, &mut c, "Delete for good…"), delete);
     }
 }
 
@@ -260,6 +296,7 @@ fn while_the_library_changes_nothing_else_does() {
     frames(&mut w, &mut c);
     for button in [
         "Forget",
+        "Move to the bin",
         "Rename",
         "Keep it",
         "Close",
@@ -279,7 +316,7 @@ fn while_the_library_changes_nothing_else_does() {
     assert!(!c.keep, "the box is here, too");
     assert_eq!(
         click(&mut w, &mut c, "Forget"),
-        Some(Act::Forget(Thing::Game))
+        Some(Act::Remove(Thing::Game))
     );
 }
 
@@ -413,12 +450,30 @@ fn everything_is_forgotten_only_after_a_question() {
         ),
         (Some(open), vec![kept], None, 0, "Forget 1 save, and close"),
         (None, vec![], None, 1, "Forget 1 other thing, and close"),
+        // With two ghosts in the recycle bin (90).
+        (
+            Some(kept),
+            vec![kept],
+            None,
+            90,
+            "Forget the game and 1 save, delete 2 ghosts in the recycle bin for good, and close everything? Drives that you have not saved",
+        ),
+        (
+            None,
+            vec![],
+            None,
+            90,
+            "Delete 2 ghosts in the recycle bin for good, and close everything? Drives that you have not saved",
+        ),
     ] {
+        let bin = vec!["ghost"; if others == 90 { 2 } else { 0 }];
+        let others = others % 90;
         let mut c = Case {
             game,
             saves,
             single,
             others,
+            bin,
             ..full(Place::Browser)
         };
         frames(&mut w, &mut c);
@@ -603,7 +658,9 @@ fn every_button_is_within_reach() {
             let all = [
                 ("Show tracks", 4),
                 ("Rename", 3),
-                ("Forget", 4),
+                ("Forget", 1),
+                ("Move to the bin", 3),
+                ("More", 3),
                 ("Keep it", 1),
                 ("Close", 1),
                 ("Open", 1),
