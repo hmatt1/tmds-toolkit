@@ -10,6 +10,8 @@ use tmds_core::pieces::Environment;
 use tmds_core::rom::Rom;
 use tmds_core::tracks::{Medals, PlaceOptions, Track, TrackKind, TrackLibrary, TrackSource, fx};
 use tmds_core::vfs::Vfs;
+use tmds_models::Thing;
+use tmds_models::wanted::{self, What, Wishes};
 use tmds_session::{Error, Grounds, JobId, Kind, Race, Reader, Session, Shell};
 
 /// A track that has been read, for a session.
@@ -35,6 +37,13 @@ pub trait Tracks: Send + Sync {
     /// # Errors
     /// It cannot be read.
     fn about(&self, track: TrackSource) -> Result<Json, Error>;
+    /// Something to save as a 3D model.
+    ///
+    /// # Errors
+    /// In words: there is no such thing, or it does not have what was wished for.
+    fn model(&self, _: &What, _: &Wishes) -> Result<Thing, String> {
+        Err("there are no models here".into())
+    }
     /// The game's file, which is never written.
     fn file(&self) -> Option<&Path> {
         None
@@ -187,6 +196,11 @@ impl Tracks for &'static Game {
             "medals": medals,
             "start_m": t.start.as_ref().map(|s| s.matrix.m[3].map(fx::to_f64)),
         }))
+    }
+
+    fn model(&self, what: &What, wishes: &Wishes) -> Result<Thing, String> {
+        let title = tmds_session::track_title;
+        wanted::make(what, wishes, &self.vfs, &self.library, &self.cars, title)
     }
 
     fn file(&self) -> Option<&Path> {

@@ -24,19 +24,21 @@ pub enum Reading {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Document {
     pub name: String,
-    /// The parts that can be seen, each at its place in the world.
+    /// Its parts, each at its place in the world.
     pub nodes: Vec<Node>,
     pub models: Vec<RenderModel>,
-    /// The names of each model's meshes.
-    pub shapes: Vec<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
     pub name: String,
-    /// Which of the models.
-    pub model: usize,
+    /// Which of the models. `None`: only a place.
+    pub model: Option<usize>,
     pub transform: ModelTransform,
+    /// What it is listed under.
+    pub group: String,
+    /// Not shown at first.
+    pub aside: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -67,22 +69,20 @@ pub fn read(bytes: &[u8], with: Reading) -> Result<Document> {
     }
     let mut d = Document::default();
     for m in f.list("meshes") {
-        let (model, shapes) = f.model(m, with)?;
-        d.models.push(model);
-        d.shapes.push(shapes);
+        d.models.push(f.model(m, with)?);
     }
-    let scene = f.item("scenes", number(&f.json, "scene")?)?;
-    let [root] = whole(&scene["nodes"])?[..] else {
-        return bad("not one thing in the scene");
-    };
-    let root = f.item("nodes", root)?;
-    d.name = text_of(root, "name")?;
-    if root.get("mesh").is_some() {
-        d.nodes.push(node(root, d.models.len())?);
-        return Ok(d);
+    if number(&f.json, "scene")? != 0 || f.list("scenes").len() > 2 {
+        return bad("scenes that we do not write");
     }
-    for child in whole(&root["children"])? {
-        d.nodes.push(node(f.item("nodes", child)?, d.models.len())?);
+    for (i, scene) in f.list("scenes").iter().enumerate() {
+        let [root] = whole(&scene["nodes"])?[..] else {
+            return bad("not one thing in the scene");
+        };
+        let root = f.item("nodes", root)?;
+        if i == 0 {
+            d.name = text_of(root, "name")?;
+        }
+        f.nodes(root, "", i == 1, &mut d)?;
     }
     Ok(d)
 }
@@ -155,14 +155,19 @@ fn node(n: &Value, models: usize) -> Result<Node> {
     if let Some(r) = n.get("rotation") {
         transform.rotation = turn(floats(r)?)?;
     }
-    let model = number(n, "mesh")?;
-    if model >= models {
-        return bad("a part without a model");
+    let model = match n.get("mesh") {
+        Some(_) => Some(number(n, "mesh")?),
+        None => None,
+    };
+    if model.is_some_and(|m| m >= models) {
+        return bad("a part without its model");
     }
     Ok(Node {
         name: text_of(n, "name")?,
         model,
         transform,
+        group: String::new(),
+        aside: false,
     })
 }
 
@@ -196,6 +201,33 @@ struct File<'a> {
 }
 
 impl File<'_> {
+    /// An object, or everything in it. Ours are never deeper than a group.
+    fn nodes(&self, n: &Value, group: &str, aside: bool, d: &mut Document) -> Result<()> {
+        let Some(children) = n.get("children") else {
+            let node = node(n, d.models.len())?;
+            d.nodes.push(Node {
+                group: group.to_owned(),
+                aside,
+                ..node
+            });
+            return Ok(());
+        };
+        for child in whole(children)? {
+            let child = self.item("nodes", child)?;
+            if child.get("children").is_some() && !group.is_empty() {
+                return bad("objects in objects that we do not write");
+            }
+            let within = child.get("children").map(|_| text_of(child, "name"));
+            self.nodes(
+                child,
+                &within.transpose()?.unwrap_or(group.to_owned()),
+                aside,
+                d,
+            )?;
+        }
+        Ok(())
+    }
+
     fn list(&self, key: &str) -> &[Value] {
         self.json[key].as_array().map_or(&[], Vec::as_slice)
     }
@@ -250,9 +282,8 @@ impl File<'_> {
     }
 
     /// The model of a glTF mesh, with only the materials and pictures that it uses.
-    fn model(&self, m: &Value, with: Reading) -> Result<(RenderModel, Vec<String>)> {
+    fn model(&self, m: &Value, with: Reading) -> Result<RenderModel> {
         let mut out = RenderModel::default();
-        let mut shapes = Vec::new();
         // Which image became which texture.
         let mut pictures: Vec<(usize, usize)> = Vec::new();
         let primitives = m["primitives"].as_array().filter(|p| !p.is_empty());
@@ -307,6 +338,7 @@ impl File<'_> {
                     .for_each(|t| t.swap(1, 2));
             }
             out.meshes.push(Mesh {
+                name: notes["shape"].as_str().unwrap_or_default().to_owned(),
                 material: out.materials.len(),
                 matrix: IDENTITY4,
                 normal_matrix: IDENTITY3,
@@ -317,9 +349,8 @@ impl File<'_> {
                 }],
             });
             out.materials.push(read);
-            shapes.push(notes["shape"].as_str().unwrap_or_default().to_owned());
         }
-        Ok((out, shapes))
+        Ok(out)
     }
 
     fn image(&self, i: usize) -> Result<RgbaTexture> {

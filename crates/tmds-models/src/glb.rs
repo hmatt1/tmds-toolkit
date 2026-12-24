@@ -1,6 +1,8 @@
 //! The container: a `.glb` is a short header, a description in JSON, and one block of bytes that the description points into by
 //! "views" (stretches of bytes) and "accessors" (numbers in a view).
 
+use std::collections::HashMap;
+
 use serde_json::{Value, json};
 
 pub const MAGIC: [u8; 4] = *b"glTF";
@@ -21,9 +23,39 @@ pub struct Bin {
     bytes: Vec<u8>,
     pub views: Vec<Value>,
     pub accessors: Vec<Value>,
+    /// The views by their length and check value, to find the same bytes again: a block that is turned differs only in its colours.
+    known: HashMap<(usize, u32, bool), Vec<(usize, usize)>>,
 }
 
 impl Bin {
+    /// Of numbers, the accessor that is there already with the same bytes.
+    fn numbers(
+        &mut self,
+        bytes: &[u8],
+        target: u32,
+        describe: impl FnOnce(usize) -> Value,
+    ) -> usize {
+        let key = (bytes.len(), crc32fast::hash(bytes), target == INDICES);
+        let found = self.known.get(&key).into_iter().flatten();
+        let at = |(at, _): &&(usize, usize)| self.bytes[*at..*at + bytes.len()] == *bytes;
+        let new = found.into_iter().find(at).map(|(_, view)| *view);
+        let view = new.unwrap_or_else(|| {
+            let view = self.view(bytes, Some(target));
+            let begins = self.bytes.len() - bytes.len();
+            self.known.entry(key).or_default().push((begins, view));
+            view
+        });
+        let accessor = describe(view);
+        let known = self
+            .accessors
+            .iter()
+            .rposition(|a| new.is_some() && *a == accessor);
+        known.unwrap_or_else(|| {
+            self.accessors.push(accessor);
+            self.accessors.len() - 1
+        })
+    }
+
     fn view(&mut self, bytes: &[u8], target: Option<u32>) -> usize {
         // Every number has to begin at a multiple of its size.
         pad(&mut self.bytes, 0);
@@ -45,21 +77,21 @@ impl Bin {
     /// places. The accessor.
     pub fn floats<const N: usize>(&mut self, all: &[[f32; N]], range: bool) -> usize {
         let bytes: Vec<u8> = all.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
-        let view = self.view(&bytes, Some(CORNERS));
-        let mut a = json!({
-            "bufferView": view, "componentType": F32, "count": all.len(), "type": format!("VEC{N}"),
-        });
-        if range {
-            let ends = |start: f32, pick: fn(f32, f32) -> f32| -> Vec<f32> {
-                (0..N)
-                    .map(|k| all.iter().map(|v| v[k]).fold(start, pick))
-                    .collect()
-            };
-            a["min"] = ends(f32::INFINITY, f32::min).into();
-            a["max"] = ends(f32::NEG_INFINITY, f32::max).into();
-        }
-        self.accessors.push(a);
-        self.accessors.len() - 1
+        let ends = |start: f32, pick: fn(f32, f32) -> f32| -> Vec<f32> {
+            (0..N)
+                .map(|k| all.iter().map(|v| v[k]).fold(start, pick))
+                .collect()
+        };
+        self.numbers(&bytes, CORNERS, |view| {
+            let mut a = json!({
+                "bufferView": view, "componentType": F32, "count": all.len(), "type": format!("VEC{N}"),
+            });
+            if range {
+                a["min"] = ends(f32::INFINITY, f32::min).into();
+                a["max"] = ends(f32::NEG_INFINITY, f32::max).into();
+            }
+            a
+        })
     }
 
     /// One colour for each corner, as light. The accessor.
@@ -70,11 +102,11 @@ impl Bin {
             .flat_map(|c| [c[0], c[1], c[2], u16::MAX])
             .flat_map(u16::to_le_bytes)
             .collect();
-        let view = self.view(&bytes, Some(CORNERS));
-        self.accessors.push(json!({
-            "bufferView": view, "componentType": U16, "normalized": true, "count": all.len(), "type": "VEC4",
-        }));
-        self.accessors.len() - 1
+        self.numbers(&bytes, CORNERS, |view| {
+            json!({
+                "bufferView": view, "componentType": U16, "normalized": true, "count": all.len(), "type": "VEC4",
+            })
+        })
     }
 
     /// Which corners the triangles have, of `corners` in all. The accessor.
@@ -86,11 +118,10 @@ impl Bin {
         } else {
             all.iter().flat_map(|i| i.to_le_bytes()).collect()
         };
-        let view = self.view(&bytes, Some(INDICES));
-        self.accessors.push(json!({
-            "bufferView": view, "componentType": if small { U16 } else { U32 }, "count": all.len(), "type": "SCALAR",
-        }));
-        self.accessors.len() - 1
+        self.numbers(&bytes, INDICES, |view| {
+            let size = if small { U16 } else { U32 };
+            json!({"bufferView": view, "componentType": size, "count": all.len(), "type": "SCALAR"})
+        })
     }
 
     /// The whole file. `None` if it is too large for the format (4 GiB).

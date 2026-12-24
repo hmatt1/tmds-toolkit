@@ -124,6 +124,7 @@ fn model() -> RenderModel {
     let strip = PrimitiveKind::TriangleStrip;
     let mut meshes: Vec<Mesh> = (0..materials.len())
         .map(|i| Mesh {
+            name: format!("{} shape", materials[i].name),
             material: i,
             primitives: vec![wall(i as f32 * 1.25, strip, |v| match i {
                 1 => (v.lit, v.normal, v.color) = (false, None, Some(Rgb5::new(31, 9, 2))),
@@ -165,17 +166,13 @@ fn scene() -> Scene {
 }
 
 fn save(m: &RenderModel, light: Light, transform: ModelTransform) -> tmds_models::Written {
-    let shapes: Vec<String> = m
-        .materials
-        .iter()
-        .map(|m| format!("{} shape", m.name))
-        .collect();
     let scene = scene();
     let parts = vec![Part {
         name: "walls".into(),
-        model: m,
-        shapes: &shapes,
+        model: Some(m),
         transform,
+        group: "",
+        aside: false,
     }];
     let e = Export {
         name: "Walls",
@@ -210,11 +207,11 @@ fn our_own_reading_gives_back_what_was_saved() {
     let d = read(&w.bytes, Reading::Ours).expect("our own file");
     assert_eq!((d.name.as_str(), d.nodes.len()), ("Walls", 1));
     assert_eq!(d.nodes[0].transform, ModelTransform::default());
-    let back = &d.models[d.nodes[0].model];
+    let back = &d.models[d.nodes[0].model.expect("a model")];
     // All but the lamp that is off.
     let drawn = m.meshes.len() - 1;
     assert_eq!((back.meshes.len(), w.triangles), (drawn, 2 * drawn));
-    assert_eq!(d.shapes[0][3], "fence shape");
+    assert_eq!(back.meshes[3].name, "fence shape");
     assert_eq!(back.textures, m.textures);
     for (i, (a, b)) in m.meshes.iter().zip(&back.meshes).enumerate() {
         let (old, new) = (&m.materials[i], &back.materials[b.material]);
@@ -325,8 +322,9 @@ fn parts_with_the_same_model_share_it() {
     let turns = [IDENTITY3, IDENTITY3, rot_y_fx(4096, 6)];
     let parts = turns.iter().enumerate().map(|(i, r)| Part {
         name: format!("part {i}"),
-        model: &m,
-        shapes: &[],
+        model: Some(&m),
+        group: "",
+        aside: false,
         transform: ModelTransform {
             rotation: *r,
             translation: [i as f32 * 32.0, 8.0, 0.0],
@@ -341,7 +339,7 @@ fn parts_with_the_same_model_share_it() {
     };
     let w = write(&e).expect("saved");
     let d = read(&w.bytes, Reading::Ours).expect("read");
-    let models: Vec<usize> = d.nodes.iter().map(|n| n.model).collect();
+    let models: Vec<usize> = d.nodes.iter().filter_map(|n| n.model).collect();
     assert_eq!(models, [0, 0, 1], "turned, the light falls otherwise");
     assert_eq!(d.nodes[2].transform.translation, [64.0, 8.0, 0.0]);
     let r = d.nodes[2].transform.rotation;
@@ -357,6 +355,53 @@ fn parts_with_the_same_model_share_it() {
     assert!(matches!(write(&e), Err(WriteError::Transform(p)) if p == "part 1"));
     e.parts.clear();
     assert!(matches!(write(&e), Err(WriteError::Empty)));
+}
+
+/// A place with only a name, groups, and what is not shown at first.
+#[test]
+fn a_file_has_groups_and_a_second_scene() {
+    let m = model();
+    let scene = scene();
+    let part = |name: &str, group, model, aside| Part {
+        name: name.into(),
+        model,
+        transform: ModelTransform {
+            translation: [0.0, f32::from(u8::from(aside)), 4.0],
+            ..ModelTransform::default()
+        },
+        group,
+        aside,
+    };
+    let parts = vec![
+        part("Road 001", "Blocks", Some(&m), false),
+        part("Start", "Lines", None, false),
+        part("Road 001 collision", "", Some(&m), true),
+        part("Road 002", "Blocks", Some(&m), false),
+        part("Sky", "", Some(&m), false),
+    ];
+    let e = Export {
+        name: "Track",
+        parts,
+        light: Light::Game,
+        scene: &scene,
+    };
+    let w = write(&e).expect("saved");
+    let d = read(&w.bytes, Reading::Others).expect("read");
+    let all: Vec<_> = d
+        .nodes
+        .iter()
+        .map(|n| (n.name.as_str(), n.group.as_str(), n.model, n.aside))
+        .collect();
+    let want = [
+        ("Sky", "", Some(0), false),
+        ("Road 001", "Blocks", Some(0), false),
+        ("Road 002", "Blocks", Some(0), false),
+        ("Start", "Lines", None, false),
+        ("Road 001 collision", "", Some(0), true),
+    ];
+    assert_eq!(all, want);
+    // What is not shown does not count.
+    assert_eq!(w.triangles, 3 * 2 * (m.meshes.len() - 1));
 }
 
 #[test]

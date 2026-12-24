@@ -13,15 +13,13 @@
 //! panel size change. Gallery textures are decoded when they scroll into view, within a time budget per frame
 //! and a texel budget. One renderer per GPU device serves every viewer ([`install_gpu`]).
 
-pub mod adapter;
 pub mod camera;
 pub mod library;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod rom_tests;
+pub mod save_card;
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod saved_tests;
-#[cfg(test)]
-pub(crate) mod synth;
+mod save_card_tests;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -41,6 +39,9 @@ use crate::viewers::{OpenContext, Panels, Tabs, Viewer, extension, on_a_phone};
 use adapter::{AdaptCache, Adapted, ExtraTexture, GallerySource, TextureStatus};
 use camera::Orbit;
 pub use library::{Library, LoadedSet, game_path, load_set};
+pub use tmds_models::adapter;
+#[cfg(test)]
+pub(crate) use tmds_models::synth;
 
 /// Time a "find textures anywhere" step may take per frame (like the loader's hashing slices).
 const SCAN_BUDGET: Duration = Duration::from_millis(8);
@@ -467,6 +468,7 @@ struct ModelViewer {
     find_anywhere: bool,
     scan: Option<Scan>,
     extra: HashMap<ResName, ExtraTexture>,
+    save_card: save_card::SaveCard,
 }
 
 impl ModelViewer {
@@ -507,6 +509,7 @@ impl ModelViewer {
             find_anywhere: false,
             scan: None,
             extra: HashMap::new(),
+            save_card: Default::default(),
         };
         v.readapt();
         v.orbit = Orbit::fitted(v.adapted.as_ref().and_then(|a| a.bounds));
@@ -696,8 +699,24 @@ impl ModelViewer {
                     .reset(self.adapted.as_ref().and_then(|a| a.bounds));
                 self.render_needed = true;
             }
+            self.save_model(ui);
         });
         ui.weak("Drag: rotate · right-drag: pan · wheel: zoom · double-click: reset");
+    }
+
+    /// The model as it is shown, as a file for other 3D programs.
+    fn save_model(&mut self, ui: &mut egui::Ui) {
+        let mut card = std::mem::take(&mut self.save_card);
+        if let (Ok(set), Some(a)) = (&self.set, &self.adapted) {
+            card.ui(ui, save_card::Has::default(), |_| {
+                let name = set.file.model().map(|m| m.name.to_text());
+                let name = name.map_err(|e| e.to_string())?;
+                let light = preset_of(self.choice, self.race);
+                let thing = tmds_models::Thing::of_model(name, a.model.clone(), light);
+                Ok((thing, self.orbit.camera()))
+            });
+        }
+        self.save_card = card;
     }
 
     fn viewport(&mut self, ui: &mut egui::Ui) {

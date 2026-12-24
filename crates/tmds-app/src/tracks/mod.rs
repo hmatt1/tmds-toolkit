@@ -64,6 +64,7 @@ mod race_display;
 mod race_display_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod rom_tests;
+mod save_model;
 pub mod scene;
 mod screen;
 mod smoke;
@@ -263,6 +264,7 @@ struct TracksView {
     audience: Audience,
     films: Films,
     film_card: film_card::FilmCard,
+    save_card: crate::model_view::save_card::SaveCard,
 }
 
 impl TracksView {
@@ -355,6 +357,7 @@ impl TracksView {
             audience: Audience::Person,
             films: Films::default(),
             film_card: film_card::FilmCard::default(),
+            save_card: Default::default(),
         }
     }
 
@@ -1227,6 +1230,7 @@ impl TracksView {
             .show(ui, |ui| {
                 self.about(ui);
                 ui.add_space(8.0);
+                self.save_model(ui);
                 self.more_options(ui);
                 if let (Some(o), Some(stage)) = (&self.opened, self.screen.picture.stage()) {
                     egui::CollapsingHeader::new("Technical details")

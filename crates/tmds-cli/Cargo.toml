@@ -17,6 +17,8 @@ tmds-sim = { path = "../tmds-sim" }
 # The studio's commands without its window: `tmds call`, `run`, `commands`, `rpc`.
 tmds-rpc = { path = "../tmds-rpc" }
 tmds-session = { path = "../tmds-session" }
+# `tmds models export`. No GPU with it.
+tmds-models = { path = "../tmds-models" }
 serde_json = "1.0"
 # Argument parsing with subcommands and generated help.
 clap = { version = "4.6", features = ["derive"] }

@@ -22,10 +22,10 @@ use tmds_render::presets::{Preset, RaceConfig};
 use tmds_render::{OverlayDraw, Renderer, RgbaImage, ViewMode, Wireframe};
 
 use super::scene::{self, PieceView, Placement, Texts, Variant};
-use crate::model_view::adapter::AdaptCache;
 use crate::model_view::camera::Orbit;
 use crate::model_view::scene_for;
 use crate::test_gpu::gpu;
+use tmds_models::adapter::AdaptCache;
 
 struct Corpus {
     catalog: Catalog,

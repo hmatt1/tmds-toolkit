@@ -259,7 +259,7 @@ fn every_from_and_to_is_seen() {
             seen += usize::from(is_file);
         }
     }
-    assert_eq!(seen, 6, "ghosts.import, two for tables, three for writing");
+    assert_eq!(seen, 7, "ghosts.import, two for tables, four for writing");
 }
 
 #[test]

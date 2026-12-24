@@ -127,6 +127,8 @@ pub struct Primitive {
 /// A shape drawn with one material under one node matrix.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mesh {
+    /// The shape's name, for files; the renderer does not look at it.
+    pub name: String,
     /// Index into [`RenderModel::materials`].
     pub material: usize,
     /// Position matrix from the vertex's command space to the model root: `Scale(posScale) ·
@@ -144,6 +146,7 @@ pub struct Mesh {
 impl Default for Mesh {
     fn default() -> Self {
         Self {
+            name: String::new(),
             material: 0,
             matrix: IDENTITY4,
             normal_matrix: IDENTITY3,

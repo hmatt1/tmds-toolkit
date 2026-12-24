@@ -1,0 +1,186 @@
+//! *Save as 3D model…* through the views' real UI: a made-up model without a ROM; a block, a car and a track against the user's own ROM (ignored by
+//! default; it fails, never passes, without `TMDS_ROM`). With the `review-renders` feature pictures of the card go to `TMDS_RENDER_DIR`.
+
+use std::rc::Rc;
+
+use tmds_models::{Document, Reading, read};
+
+use super::save_card::take_saved;
+use super::synth;
+use crate::data_source::{DataSource, LoadedFile};
+use crate::rom_source::RomSource;
+use crate::test_gpu::Gpu;
+use crate::test_ui::{Patience, Window};
+use crate::viewers::{OpenContext, SourceContext, SourceView};
+
+const BUTTON: &str = "Save as 3D model\u{2026}";
+const SAVE: &str = "Save\u{2026}";
+
+/// The file that was saved last, and its name.
+fn saved() -> (String, Document) {
+    let (name, bytes) = take_saved().pop().expect("a file");
+    let d = read(&bytes, Reading::Others).unwrap_or_else(|e| panic!("{name}: {e}"));
+    (name, d)
+}
+
+#[test]
+fn a_made_up_model_is_saved_as_it_is_shown() {
+    let mut w = Window::new(None, [1000, 700]);
+    let bytes = synth::Spec::new(2).with_tex0().build();
+    let cx = OpenContext {
+        path: "thing.nsbmd",
+        bytes: &bytes,
+        source: None,
+        render_state: None,
+    };
+    let mut tabs = super::open(&cx);
+    let mut v = tabs.remove(0);
+    for _ in 0..3 {
+        w.frame(Vec::new(), |ui| v.ui(ui, &bytes));
+    }
+    assert!(!w.text.contains("Blender"), "{}", w.text);
+    w.click(BUTTON, |ui| v.ui(ui, &bytes));
+    // Its first frame is only measured.
+    w.frame(Vec::new(), |ui| v.ui(ui, &bytes));
+    for says in [
+        "Blender and most other 3D programs",
+        "Light and reflections stay as you see them now.",
+        "The models belong to the makers of the game.",
+    ] {
+        assert!(w.text.contains(says), "{says}:\n{}", w.text);
+    }
+    // Only what there is to choose.
+    assert!(!w.text.contains("collision") && !w.text.contains("distance"));
+    w.click(SAVE, |ui| v.ui(ui, &bytes));
+    assert!(w.text.contains("Saved as model.glb."), "{}", w.text);
+    let (name, d) = saved();
+    assert_eq!((name.as_str(), d.name.as_str()), ("model.glb", "model"));
+    assert_eq!(d.models[0].meshes.len(), 2);
+
+    w.click("Light of the other program", |ui| v.ui(ui, &bytes));
+    let says = "Reflections stay as you see them now.";
+    assert!(w.text.contains(says), "{}", w.text);
+    w.click(SAVE, |ui| v.ui(ui, &bytes));
+    saved();
+    // Escape closes the card, and so does its button.
+    for closes in [true, false] {
+        if closes {
+            let key = eframe::egui::Event::Key {
+                key: eframe::egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            };
+            w.frame(vec![key], |ui| v.ui(ui, &bytes));
+        } else {
+            w.click(BUTTON, |ui| v.ui(ui, &bytes));
+            w.frame(Vec::new(), |ui| v.ui(ui, &bytes));
+            w.click("Close", |ui| v.ui(ui, &bytes));
+        }
+        w.frame(Vec::new(), |ui| v.ui(ui, &bytes));
+        assert!(!w.text.contains("Blender"), "{}", w.text);
+    }
+}
+
+fn game(w: &Window) -> SourceContext {
+    let path = match std::env::var_os("TMDS_ROM") {
+        Some(v) if !v.is_empty() => std::path::PathBuf::from(v),
+        _ => panic!("TMDS_ROM is not set: this test needs the ROM; see docs/development.md"),
+    };
+    let bytes = std::fs::read(&path).expect("reading TMDS_ROM");
+    let sha1 = tmds_core::rom::sha1_hex(&bytes);
+    let rom = RomSource::try_new(LoadedFile::new("rom.nds".into(), bytes, sha1));
+    let rom = Rc::new(rom.map_err(|(_, r)| r).expect("the supported ROM opens"));
+    let source: Rc<dyn DataSource> = rom.clone();
+    SourceContext {
+        rom,
+        source,
+        render_state: w.render_state.clone(),
+        studio: w.host.studio(),
+        films: Default::default(),
+    }
+}
+
+/// A picture of the window, for looking at.
+#[cfg(feature = "review-renders")]
+fn shoot(w: &mut Window, gpu: &Gpu, v: &mut dyn SourceView, name: &str) {
+    use crate::tracks::ghost_lines::renders;
+    if std::env::var_os("TMDS_RENDER_DIR").is_some() {
+        // It fades in.
+        for _ in 0..30 {
+            w.frame(Vec::new(), |ui| v.ui(ui));
+        }
+        let file = renders::folder().join(format!("{name}.png"));
+        renders::shoot(w, gpu, &file, |ui| v.ui(ui));
+    }
+}
+
+#[cfg(not(feature = "review-renders"))]
+fn shoot(_: &mut Window, _: &Gpu, _: &mut dyn SourceView, _: &str) {}
+
+/// Shows it, opens the card, ticks what is to be ticked, and saves.
+fn save(
+    w: &mut Window,
+    gpu: &Gpu,
+    v: &mut dyn SourceView,
+    (what, ticks): (&str, &[&str]),
+) -> (String, Document) {
+    v.select(what).unwrap_or_else(|e| panic!("{what}: {e}"));
+    let patience = Patience::new();
+    let mut calm = 0;
+    while calm < 5 {
+        w.frame(Vec::new(), |ui| v.ui(ui));
+        let is_ready = w.find(BUTTON).is_some() && !w.text.contains("Building the track");
+        calm = if is_ready { calm + 1 } else { 0 };
+        patience.check(what);
+    }
+    w.click(BUTTON, |ui| v.ui(ui));
+    for t in ticks {
+        w.click(t, |ui| v.ui(ui));
+    }
+    w.click(SAVE, |ui| v.ui(ui));
+    let name = what.replace('/', "_");
+    shoot(w, gpu, v, &format!("card_{name}"));
+    let out = saved();
+    assert!(w.text.contains(&format!("Saved as {}.", out.0)), "{what}");
+    w.click("Close", |ui| v.ui(ui));
+    out
+}
+
+const SHAPE: &str = "With its collision shape";
+const SIMPLE: &str = "The simple model for the distance";
+
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_block_a_car_and_a_track_are_saved() {
+    let Some(gpu) = crate::test_gpu::gpu("a_block_a_car_and_a_track_are_saved") else {
+        return;
+    };
+    let mut w = Window::new(Some(&gpu), [1280, 800]);
+    let cx = game(&w);
+
+    let mut v = crate::blocks::open(&cx);
+    let (name, d) = save(&mut w, &gpu, v.as_mut(), ("sta/0x07", &[SHAPE]));
+    assert_eq!(name, "FinishDonut.glb");
+    let aside: Vec<bool> = d.nodes.iter().map(|n| n.aside).collect();
+    assert_eq!(aside, [false, true]);
+    // The choice stays: now both.
+    let (name, d) = save(&mut w, &gpu, v.as_mut(), ("sta/0x07", &[SIMPLE]));
+    assert!(name.ends_with("_distance.glb"), "{name}");
+    assert_eq!(d.nodes.len(), 2);
+    drop(v);
+
+    let mut v = crate::cars::open(&cx);
+    let (name, d) = save(&mut w, &gpu, v.as_mut(), ("rally/3", &[]));
+    assert_eq!(name, "Rally_car_skin_3.glb");
+    assert_eq!(d.nodes.len(), 5);
+    assert!(!w.text.contains(SHAPE), "cars have none");
+    drop(v);
+
+    let mut v = crate::tracks::open(&cx);
+    let (name, d) = save(&mut w, &gpu, v.as_mut(), ("sta/easy/0", &[]));
+    assert_eq!(name, "Stadium_B1.glb");
+    let has = |n: &str| d.nodes.iter().any(|x| x.name == n);
+    assert!(has("Sky") && has("Start") && has("Finish") && has("Checkpoint 1"));
+}

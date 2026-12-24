@@ -33,10 +33,13 @@ pub struct Export<'a> {
 /// A model at a place. Parts with the same model share it in the file, too.
 pub struct Part<'a> {
     pub name: String,
-    pub model: &'a RenderModel,
-    /// The names of the model's meshes, if they have any.
-    pub shapes: &'a [String],
+    /// `None`: only a place with a name.
+    pub model: Option<&'a RenderModel>,
     pub transform: ModelTransform,
+    /// What it is listed under. Empty: nothing.
+    pub group: &'a str,
+    /// Not shown at first: it is in a second scene of the file, which other programs keep apart or leave out.
+    pub aside: bool,
 }
 
 /// Who lights the model.
@@ -80,41 +83,43 @@ const COPYRIGHT: &str = "The models and pictures belong to the makers of TrackMa
 /// A model that the renderer would refuse, a mirrored part, or nothing to see.
 pub fn write(e: &Export<'_>) -> Result<Written, WriteError> {
     let mut w = Writer::new(e);
-    let mut nodes = Vec::new();
     let mut triangles = 0;
     let mut known: Vec<Known<'_>> = Vec::new();
+    // What is seen first, and what is not.
+    let mut scenes: [Vec<(&str, Value)>; 2] = [Vec::new(), Vec::new()];
     for p in &e.parts {
         let mut node = node(p).ok_or_else(|| WriteError::Transform(p.name.clone()))?;
-        let r = p.transform.rotation;
-        let same = known
-            .iter()
-            .find(|(m, turned, _)| std::ptr::eq(*m, p.model) && *turned == r);
-        let mesh = if let Some((_, _, mesh)) = same {
-            *mesh
-        } else {
-            validate_model(p.model).map_err(|source| WriteError::Model {
-                part: p.name.clone(),
-                source,
-            })?;
-            let mesh = w.model(p);
-            known.push((p.model, r, mesh));
-            mesh
-        };
-        if let Some((mesh, n)) = mesh {
+        if let Some(model) = p.model {
+            let r = p.transform.rotation;
+            let same = known
+                .iter()
+                .find(|(m, turned, _)| std::ptr::eq(*m, model) && *turned == r);
+            let mesh = if let Some((_, _, mesh)) = same {
+                *mesh
+            } else {
+                validate_model(model).map_err(|source| WriteError::Model {
+                    part: p.name.clone(),
+                    source,
+                })?;
+                let mesh = w.model(&p.name, model, &p.transform);
+                known.push((model, r, mesh));
+                mesh
+            };
+            let Some((mesh, n)) = mesh else { continue };
             node["mesh"] = mesh.into();
-            triangles += n;
-            nodes.push(node);
+            triangles += if p.aside { 0 } else { n };
         }
+        scenes[usize::from(p.aside)].push((p.group, node));
     }
-    if nodes.is_empty() {
+    if triangles == 0 {
         return Err(WriteError::Empty);
     }
-    let only_itself = nodes.len() == 1 && nodes[0].get("translation").is_none();
-    if only_itself && nodes[0].get("rotation").is_none() && nodes[0].get("scale").is_none() {
-        nodes[0]["name"] = e.name.into();
-    } else {
-        let parts: Vec<usize> = (1..=nodes.len()).collect();
-        nodes.insert(0, json!({"name": e.name, "children": parts}));
+    let mut nodes: Vec<Value> = Vec::new();
+    let [seen, aside] = scenes;
+    let mut roots = vec![json!({"name": e.name, "nodes": [tree(&mut nodes, e.name, seen)]})];
+    if !aside.is_empty() {
+        let name = format!("{} collision", e.name);
+        roots.push(json!({"name": name, "nodes": [tree(&mut nodes, &name, aside)]}));
     }
     let lost: Vec<String> = w.lost.into_iter().collect();
     let mut d = json!({
@@ -125,7 +130,7 @@ pub fn write(e: &Export<'_>) -> Result<Written, WriteError> {
             "extras": {"tmds": {"version": 1, "lost": lost}},
         },
         "scene": 0,
-        "scenes": [{"name": e.name, "nodes": [0]}],
+        "scenes": roots,
         "nodes": nodes,
         "meshes": w.meshes,
         "materials": w.materials,
@@ -153,6 +158,43 @@ pub fn write(e: &Export<'_>) -> Result<Written, WriteError> {
 /// A model that is in the file, for each way it is turned, since light and reflections depend on that: its place there and its
 /// triangles, or None if nothing of it can be seen.
 type Known<'a> = (&'a RenderModel, Mat3, Option<(usize, usize)>);
+
+/// Adds what is in a scene: everything under one object with its name, and what has a group under that. One thing alone at 0 is that object. Its number.
+fn tree(nodes: &mut Vec<Value>, name: &str, all: Vec<(&str, Value)>) -> usize {
+    let root = nodes.len();
+    let is_still = |n: &Value| {
+        ["translation", "rotation", "scale"]
+            .iter()
+            .all(|k| n.get(k).is_none())
+    };
+    if let [("", only)] = &all[..]
+        && is_still(only)
+    {
+        let mut only = only.clone();
+        only["name"] = name.into();
+        nodes.push(only);
+        return root;
+    }
+    nodes.push(Value::Null);
+    // The groups, and which objects are in them.
+    let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
+    let mut top = Vec::new();
+    for (group, node) in all {
+        nodes.push(node);
+        let i = nodes.len() - 1;
+        match groups.iter_mut().find(|(g, _)| *g == group) {
+            _ if group.is_empty() => top.push(i),
+            Some((_, members)) => members.push(i),
+            None => groups.push((group, vec![i])),
+        }
+    }
+    for (group, members) in groups {
+        nodes.push(json!({"name": group, "children": members}));
+        top.push(nodes.len() - 1);
+    }
+    nodes[root] = json!({"name": name, "children": top});
+    root
+}
 
 /// The extension that says: show the colours as they are.
 const UNLIT: &str = "KHR_materials_unlit";
@@ -277,17 +319,21 @@ impl<'a> Writer<'a> {
     }
 
     /// A model's place in the file and its triangles; `None` if nothing of it can be seen.
-    fn model(&mut self, p: &Part<'a>) -> Option<(usize, usize)> {
+    fn model(
+        &mut self,
+        name: &str,
+        model: &'a RenderModel,
+        transform: &ModelTransform,
+    ) -> Option<(usize, usize)> {
         let mut primitives = Vec::new();
         let mut triangles = 0;
-        for (i, mesh) in p.model.meshes.iter().enumerate() {
-            let Some(material) = p.model.materials.get(mesh.material) else {
+        for mesh in &model.meshes {
+            let Some(material) = model.materials.get(mesh.material) else {
                 continue;
             };
-            let name = p.shapes.get(i).map(String::as_str);
             let texture = material.texture.as_ref();
-            let texture = texture.and_then(|t| Some((t, p.model.textures.get(t.texture)?)));
-            if let Some((primitive, n)) = self.mesh(mesh, name, material, texture, &p.transform) {
+            let texture = texture.and_then(|t| Some((t, model.textures.get(t.texture)?)));
+            if let Some((primitive, n)) = self.mesh(mesh, material, texture, transform) {
                 primitives.push(primitive);
                 triangles += n;
             }
@@ -296,14 +342,13 @@ impl<'a> Writer<'a> {
             return None;
         }
         self.meshes
-            .push(json!({"name": p.name, "primitives": primitives}));
+            .push(json!({"name": name, "primitives": primitives}));
         Some((self.meshes.len() - 1, triangles))
     }
 
     fn mesh(
         &mut self,
         mesh: &Mesh,
-        name: Option<&str>,
         material: &Material,
         texture: Option<(&MaterialTexture, &'a RgbaTexture)>,
         transform: &ModelTransform,
@@ -456,8 +501,8 @@ impl<'a> Writer<'a> {
             attributes["COLOR_0"] = self.bin.colours(&all).into();
         }
         let mut notes = json!({"colour": colour.name()});
-        if let Some(n) = name {
-            notes["shape"] = n.into();
+        if !mesh.name.is_empty() {
+            notes["shape"] = mesh.name.as_str().into();
         }
         if lift {
             notes["lifted"] = LIFT.into();

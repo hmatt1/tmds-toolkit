@@ -4,14 +4,19 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "3D models as glTF files (.glb), out of what the renderer draws, and those files read back. No I/O."
+description = "The game's 3D models as the renderer draws them, and as glTF files (.glb). No I/O, no GPU."
 
 [lints]
 workspace = true
 
+[features]
+# Made-up model files for tests, here and in tmds-app. Never on in a normal build.
+made-up = []
+
 [dependencies]
-# What is saved is what it draws, with the same formulas.
-tmds-render = { path = "../tmds-render" }
+tmds-core = { path = "../tmds-core" }
+# What is saved is what it draws, with the same formulas. Only its types and formulas: whoever draws switches the rest on.
+tmds-render = { path = "../tmds-render", default-features = false }
 # The description inside a .glb is JSON. Already in the tree (tmds-app, tmds-session).
 serde_json = "1.0"
 # The pictures inside are PNGs. Both already in the tree (tmds-core).
@@ -21,5 +26,7 @@ crc32fast = "1.5"
 thiserror = "2.0"
 
 [dev-dependencies]
+# The tests draw what was saved.
+tmds-render = { path = "../tmds-render" }
 # Blocks on wgpu's futures in the test that draws. Already in the tree.
 pollster = "1.0"

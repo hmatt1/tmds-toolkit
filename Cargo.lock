@@ -3662,6 +3662,7 @@ dependencies = [
  "clap",
  "serde_json",
  "tmds-core",
+ "tmds-models",
  "tmds-rpc",
  "tmds-session",
  "tmds-sim",
@@ -3687,6 +3688,7 @@ dependencies = [
  "pollster",
  "serde_json",
  "thiserror 2.0.21",
+ "tmds-core",
  "tmds-render",
 ]
 
@@ -3721,6 +3723,8 @@ dependencies = [
  "serde",
  "serde_json",
  "tmds-core",
+ "tmds-models",
+ "tmds-render",
  "tmds-session",
  "tmds-sim",
 ]

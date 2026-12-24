@@ -19,7 +19,7 @@ same library in turns: nothing of the recycle bin may be lost by it. To be done 
 With `--rom`, a visitor goes the whole way, with clicks and keys (`walk.js`, in the build for tests): adds the game, drives, keeps it, comes back, races
 against it, saves it as a file, and opens that in a browser that has never seen it. In another profile everything that takes a drive away is tried: undone, from
 another track, forgotten, and a download that nobody can vouch for. In a last one somebody hears the race, colours the lines by speed and edits a drive, and
-finds all of it again after the browser was started anew. Somebody listens to the music, holds it, and saves it. At the end the app stops soon after it has opened what was looked at last, which must happen only once.
+finds all of it again after the browser was started anew. Somebody listens to the music, holds it, and saves it; and saves a track as a 3D model. At the end the app stops soon after it has opened what was looked at last, which must happen only once.
 
 Only Python's own library is needed. Nothing leaves this computer.
 """
@@ -213,7 +213,7 @@ def walk(name, program):
     try:
         # "runs" has a profile without "stops" before it: that one writes its note several times, the browser brings notes to the disk only now and
         # then, and it is killed at the end of a visit. An older note is then still there, and counts as left.
-        for run, profile in (("first", mine), ("back", mine), ("other", other), ("gone", third), ("after", third), ("closed", fourth), ("evening", fifth), ("morning", fifth), ("place", sixth), ("stops", sixth), ("place", seventh), ("runs", seventh), ("music", eighth)):
+        for run, profile in (("first", mine), ("back", mine), ("other", other), ("gone", third), ("after", third), ("closed", fourth), ("evening", fifth), ("morning", fifth), ("place", sixth), ("stops", sixth), ("place", seventh), ("runs", seventh), ("music", eighth), ("model", eighth)):
             # A script's click is nobody's, so a browser would hold the sound back.
             more = ["--autoplay-policy=no-user-gesture-required"] if run == "music" else []
             got = visit(name, program, profile, f"/walk/?run={run}", seconds=120, more=more)
