@@ -1,0 +1,14 @@
+//! Building tracks from the game's blocks: a [`Layout`] and the [`Rules`] of the game's editor. Design: `docs/studio/track-builder.md`.
+//!
+//! - [`Layout`]: up to [`MAX_BLOCKS`] blocks in the places the game's editor would keep them in. Their order decides checkpoint
+//!   numbers, the first start and collision variants, so it is part of the track.
+//! - [`Rules`]: where a block can stand, which cells it fills, and which blocks it would take the place of.
+//!
+//! Nothing here places models: a layout becomes a track as every custom track does, by [`Layout::to_track`] and
+//! [`crate::custom::CustomTrack::load`].
+
+mod layout;
+mod rules;
+
+pub use layout::{Block, Layout, MAX_BLOCKS};
+pub use rules::{Cannot, Cells, Placed, Rules};

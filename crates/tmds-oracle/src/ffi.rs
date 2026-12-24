@@ -473,6 +473,19 @@ mod imp {
         ) -> c_int;
         fn tmds_tracks_load_packed(editor: c_int) -> c_int;
         fn tmds_tracks_check(result: *mut c_int, valid: *mut c_int, laps: *mut c_int) -> c_int;
+        fn tmds_tracks_edit_begin() -> c_int;
+        fn tmds_tracks_edit(
+            op: c_int,
+            block5: *const c_int,
+            slot: c_int,
+            done: *mut c_int,
+        ) -> c_int;
+        fn tmds_tracks_edit_state(
+            rows635: *mut c_int,
+            grid8000: *mut u8,
+            full: *mut c_int,
+        ) -> c_int;
+        fn tmds_tracks_top_row(id: c_int, row: *mut c_int) -> c_int;
         fn tmds_tracks_custom_medal(platform: c_int, value: c_int, medal: *mut c_int) -> c_int;
         // M8: cpp/saves_harness.cpp
         fn tmds_saves_chip(bytes: *const u8);
@@ -589,6 +602,42 @@ mod imp {
         // SAFETY: writable ints; common precondition.
         tracks_result(unsafe { tmds_tracks_check(&mut result, &mut valid, &mut laps) })?;
         Ok((result, valid != 0, laps))
+    }
+
+    /// The editor with the last [`tracks_packed`]. Preconditions: as [`tracks_load_packed`] for the editor.
+    pub fn tracks_edit_begin() -> Result<(), String> {
+        // SAFETY: preconditions; common precondition.
+        tracks_result(unsafe { tmds_tracks_edit_begin() })
+    }
+
+    /// One step in the editor (the glue lists the numbers of `op`), and whether the game did it. Preconditions: `block` (id, rotation
+    /// 0..=3, cell 0..=19) is in the loaded catalog; a moved block keeps its id.
+    pub fn tracks_edit(op: i32, block: [i32; 5], slot: i32) -> Result<bool, String> {
+        let mut done = 0;
+        // SAFETY: five readable ints, one writable; the glue checks the slot; preconditions; common precondition.
+        tracks_result(unsafe { tmds_tracks_edit(op, block.as_ptr(), slot, &mut done) })?;
+        Ok(done != 0)
+    }
+
+    /// The editor's 127 slots (id, rotation, cell; id 0: empty), its grid (y, x, z), and whether it is full.
+    #[allow(clippy::type_complexity)]
+    pub fn tracks_edit_state() -> Result<(Vec<[i32; 5]>, Vec<u8>, bool), String> {
+        let mut rows = vec![[0; 5]; 127];
+        let mut grid = vec![0; 8000];
+        let mut full = 0;
+        // SAFETY: room for 127 x 5 ints and for 8000 bytes, which is what the glue writes; common precondition.
+        tracks_result(unsafe {
+            tmds_tracks_edit_state(rows.as_mut_ptr().cast(), grid.as_mut_ptr(), &mut full)
+        })?;
+        Ok((rows, grid, full != 0))
+    }
+
+    /// The highest row of a block. Precondition: the id is in the loaded catalog.
+    pub fn tracks_top_row(id: i32) -> Result<i32, String> {
+        let mut row = 0;
+        // SAFETY: a writable int; precondition; common precondition.
+        tracks_result(unsafe { tmds_tracks_top_row(id, &mut row) })?;
+        Ok(row)
     }
 
     /// The medal on the last [`tracks_packed`], of which only the header is read.
