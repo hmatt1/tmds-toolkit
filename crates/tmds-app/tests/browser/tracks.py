@@ -50,10 +50,19 @@ def with_fingers(p, size, keep, name):
     p.tap("Put it here")
     p.until("4 of 126")
     p.tap("Test drive")
-    texts = p.until("Gas")
+    # While the car is got ready the rest of the window is still there.
+    texts = p.until(lambda all: "Gas" in all and "Getting the car ready." not in all)
     if any("keyboard" in t or "accelerate" in t for t in texts) or "Library" in texts:
         raise RuntimeError(f"it is not alone: {texts}")
     p.down(1, p.place("Gas"))
+    # A browser that gets no turn for a second pauses the drive, as for a tab that was hidden, and a finger that is still there does not go on with it.
+    for _ in range(5):
+        if "Drive again" in "\n".join(p.until(lambda all: "Paused" in all or any("Drive again" in t for t in all))):
+            break
+        print(f"{name}: the browser had no turn, a pause", flush=True)
+        p.up(1)
+        p.down(1, p.place("Gas"))
+        time.sleep(0.5)
     p.until("Drive again")
     p.up(1)
     p.shot(keep, f"{name}_finish")

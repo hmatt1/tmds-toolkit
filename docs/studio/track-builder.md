@@ -121,6 +121,7 @@ Pictures of a first sketch were made with the real renderer and the real block p
 | Undo, redo | Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z | the buttons |
 | Nothing in the hand | Esc, or click on its picture | **Put back**, or tap its picture |
 | Test drive, and back | Enter; Esc | the button |
+| Test drive from the chosen block, or the one in the middle of the picture | Shift+Enter, or **Drive from here** | **Drive from here** on a chosen block |
 
 - **Only a click builds.** Whoever drags looks around, with either button; nothing is ever taken away by the right one. A click beside an open menu only closes it. *(First planned: the left button builds and nothing else. But everybody drags with it first, and nothing happened.)*
 - **R** leaves out what looks the same: a straight that is turned half round is the same straight. After a full round the block is back on the road. A boost has a direction, so it has all its turns.
@@ -160,7 +161,12 @@ Pictures of a first sketch were made with the real renderer and the real block p
 - **Whoever has never driven here** sees the keys in one line at the lower edge until they have steered once, or for five seconds after the start. A card would hold up the drive; it comes with the first race, whatever was tested before.
 - **Nothing is asked, and nothing is left behind but the best time.** Somebody may drive twenty times in ten minutes. So a drive of the person on the track that is open in the builder is no drive like others (`tmds_session::build::TestDrive`): it is not held, not offered, not named before closing, and whoever stores finished drives does not get it, since all of that asks `Session::finished`. At the finish the best time on this layout stays in the track (4.5), with the buttons it was driven with. A program's drive there is one like any other.
 - **Only a drive in one go is a best time,** as in hunting (`hunting.md` 6, on its branch): who goes back two seconds has not driven it like that. As long as there is no other, such a time is shown, *with going back*; the first one in one go takes its place, however slow it is, and only that can become the author's time.
-- **From here** (step 2) drops the car on the block in the middle of the view, facing along its road, as the game does. Nothing counts there. It needs a rule of its own in `tmds-sim`, a start without countdown, checkpoints and finish, compared with the game's `EditorTestDrive` like the others.
+- **From here** (**built**, step 2) puts the car down on the chosen block, or on the one in the middle of the picture, at that end of its road from which it drives away from whoever looks at it. It drives at once, and R and X lead back there.
+  - **Nothing counts, as in the game:** no countdown, no checkpoints, no laps, no retries, no finish, and no time is shown. It says so in one line: *Just a try from here. Nothing counts: checkpoints, the finish.* With laps, and on a platform track, *laps* and *retries* stand there too.
+  - **It can't become anything:** the simulation notes no "go", no crossing and no record for such a drive (`World::from_here`), so there is no best time, no ghost, nothing to keep or to be asked about, whoever asks.
+  - The game puts the car down twice: at the start as always, then at the place, which it looks for downwards from 6 u above the cell. What it has found is where the next restart begins to look; so that is in the state. Compared with the game's own `EditorTestDrive` on all 123 tracks: 984 places, 688,800 updates, 4,457 times put back, no difference in any number of the car (`from_any_place_agrees`).
+  - **Which cell:** the middle of a cell need not be on the road, and the road need not be in the row of its block. So the car is tried in the cells that come into question on the finished ground, and the first is taken in which it is on the road of that block. On the 123 tracks, looked at from four sides, that is so in 21,288 of 22,460 cases (`from_here_is_on_the_road`). The others are holes, pillars and Rally's wooden corner, which have no road in the middle: *There is no road in the middle of this block to put the car on. Take the block before it.* The game drops the car through the hole there, or puts it on the pillar.
+  - A track needs a start for it. In the game it doesn't.
 - It is the same car and the same physics as everywhere (`more-tracks.md` 4 has what is proven).
 
 ### 2.5 Words
@@ -383,7 +389,7 @@ Everything a hand can do, as [commands.md](commands.md) 1 wants it. `build` is w
 - **A block that is there** is named by what it is and its cell, `{ "block": "sta/0x07", "cell": [12, 0, 6] }`, never by its place in the list, which changes. If another one is there by now, or none, it is `not_found`, and nothing happens.
 - Reasons are fixed words beside the sentence (`invalid`, `why`): `outside`, `too_high`, `only_ground`, `only_raised`, `too_many_alike`; and `too_large` for the 127th.
 - `occupied` is a new kind of error, code 1017, exit 7: `exists` is about files. Its `by` lists the blocks.
-- Test drive is `drive.start`, as on every track.
+- Test drive is `drive.start`, as on every track; from here is the same with `place`: `{ "cell": [8, 0, 11], "rotation": 0 }`.
 - **No command deletes a track.** That is the library's, and the person's.
 - `track` can be left out for the one in the builder, or `last`.
 

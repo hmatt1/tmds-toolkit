@@ -175,6 +175,35 @@ impl Shape for EndAt {
     }
 }
 
+/// Where a car is put down, and which way it looks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlaceAt {
+    pub cell: [i32; 3],
+    #[serde(default)]
+    pub rotation: i32,
+}
+
+impl PlaceAt {
+    pub(crate) fn read(self) -> Result<tmds_sim::Place, Error> {
+        Ok(tmds_sim::Place {
+            cell: read_cell(self.cell)?,
+            turn: read_rotation(self.rotation)?,
+        })
+    }
+}
+
+impl Shape for PlaceAt {
+    fn schema() -> Json {
+        let rotation = json!({ "type": "integer", "minimum": 0, "maximum": 3,
+            "description": "As a start block that is turned so: 0 looks towards -z, 1 towards -x, 2 towards +z, 3 towards +x. 0 if it is left out." });
+        object(
+            &json!({ "cell": cell_schema(), "rotation": rotation }),
+            &["cell"],
+        )
+    }
+}
+
 fn known_name(env: Environment, name: &str) -> Result<u8, Error> {
     let bad = |text: &str| Error::invalid(text).with("field", "block");
     let (e, id) = parse_block_name(name).ok_or_else(|| bad("a block is named like sta/0x07"))?;

@@ -66,6 +66,8 @@ pub struct GameRaceTrack {
     pub grid: Vec<u8>,
     /// Finish lines, then checkpoints.
     pub triggers: Vec<GameTrigger>,
+    /// Only of a [`GameRules::TestDrive`]: it begins in this cell, with this rotation, and counts nothing.
+    pub from: Option<([u8; 3], u8)>,
 }
 
 /// How a call of the game's code ended.
@@ -284,6 +286,15 @@ mod session {
             }
             for x in &t.triggers {
                 ffi::trigger(x.checkpoint, x.piece as i32, &flat(&x.matrix)).map_err(fault)?;
+            }
+            if let Some((cell, rotation)) = t.from {
+                if cell.iter().any(|c| *c >= 20) || rotation > 3 {
+                    return rejected("the place to begin at");
+                }
+                // The cursor's place, and 2 u above it (`TrackEditor::toggleTestDrive`).
+                let [x, y, z] = cell.map(i32::from);
+                let point = [x * 0x20000, y * 0x8000 + 0x2000, z * 0x20000];
+                ffi::from(&point, rotation.into()).map_err(fault)?;
             }
             ended(ffi::race(grid, menu_updates.min(100_000) as i32))
         }

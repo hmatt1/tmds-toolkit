@@ -17,7 +17,7 @@ use crate::commands::{
     Around, Done, Edit, EffectsGet, EffectsSet, SoundHorn, SoundSet, View, ViewCx, within,
 };
 use crate::document::{Document, EditCx, Part, Value};
-use crate::drive::{COUNTDOWN, Check, Hearing};
+use crate::drive::{Check, Hearing};
 use crate::error::Error;
 use crate::heard::{
     CarNow, Doing, Ears, Guess, Heard, Moment, Motion, Rules, Scene, Sound, Wanted, Worth, start_of,
@@ -1080,7 +1080,7 @@ impl Listening {
                 return Turn::On(Vec::new());
             };
             self.ears.silence();
-            if first > 1 - COUNTDOWN {
+            if first > 1 - w.lead() {
                 // Its own past is not known here, and nobody hears it either. The others were on their way.
                 let moment = &Moment {
                     velocity: m.velocity,

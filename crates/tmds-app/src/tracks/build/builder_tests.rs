@@ -1971,3 +1971,145 @@ fn a_track_of_the_game_is_built_on() {
         assert_eq!(s.w.problems, Vec::<String>::new());
     }
 }
+
+/// Onto the chosen block, at once and without a countdown; it says that nothing counts, and nothing does. Back leads to the same place.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_test_drive_from_here() {
+    let mut s = whole(DESKTOP);
+    // The straight before the finish.
+    let third = s.blocks()[3];
+    let grip = s.place([
+        f32::from(third.1[0]) * 32.0,
+        0.5,
+        f32::from(third.1[2]) * 32.0,
+    ]);
+    s.click(grip);
+    s.frames(2);
+    assert_eq!(s.work().chosen.map(|b| b.cell), Some(third.1));
+    let now = |s: &Site| {
+        let (w, o) = (s.work(), &s.work().orbit);
+        let view = (o.yaw, o.pitch, o.distance, o.target);
+        (s.blocks(), w.hand, w.chosen, w.changes, view)
+    };
+    let before = now(&s);
+    s.press("Drive from here");
+    for _ in 0..200 {
+        s.frames(1);
+        let state = s.v.playback.state();
+        if state.drive.wheel().is_some_and(|w| w.has_begun()) {
+            break;
+        }
+    }
+    let at = |s: &Site| {
+        let state = s.v.playback.state();
+        let w = state.drive.wheel().expect("at the wheel");
+        assert!(w.is_from_here() && w.is_test() && w.countdown().is_none());
+        (w.position(), w.step_now())
+    };
+    let (p, step) = at(&s);
+    let there = [f32::from(third.1[0]) * 32.0, f32::from(third.1[2]) * 32.0];
+    assert!((p[0] - there[0]).hypot(p[2] - there[1]) < 4.0, "{p:?}");
+    assert!((0..30).contains(&step), "{step}");
+    let says = "Just a try from here. Nothing counts: checkpoints, the finish.";
+    assert!(s.says(says), "{}", s.w.text);
+    // Away from whoever looks at it, so towards the finish, and through it.
+    s.down(Key::ArrowUp, true, false);
+    s.until_step(600);
+    let finish = f32::from(s.blocks()[4].1[2]) * 32.0;
+    assert!(at(&s).0[2] < finish, "{:?}", at(&s));
+    assert!(!s.says("Drive again") && !s.says("Finish!"), "{}", s.w.text);
+    // Y leads back here, not to the start.
+    s.key(Key::R, Modifiers::NONE);
+    s.frames(2);
+    let (p, _) = at(&s);
+    assert!((p[2] - there[1]).abs() < 8.0, "{p:?}");
+    s.down(Key::ArrowUp, false, false);
+    s.key(Key::Escape, Modifiers::NONE);
+    s.frames(2);
+    assert!(!s.drives());
+    assert_eq!(now(&s), before);
+    assert!(!s.says("best time"), "{}", s.w.text);
+    // By the keyboard, from what is in the middle of the picture; and with nothing there it says so.
+    s.key(Key::Escape, Modifiers::NONE);
+    s.work_mut().orbit.target = [
+        f32::from(third.1[0]) * 32.0,
+        1.0,
+        f32::from(third.1[2]) * 32.0,
+    ];
+    s.frames(1);
+    s.key(Key::Enter, Modifiers::SHIFT);
+    s.frames(3);
+    assert!(s.drives(), "{}", s.w.text);
+    s.until_step(1);
+    at(&s);
+    s.key(Key::Escape, Modifiers::NONE);
+    s.frames(2);
+    s.work_mut().orbit.target = [620.0, 0.0, 40.0];
+    s.work_mut().orbit.distance = 60.0;
+    s.frames(1);
+    s.key(Key::Enter, Modifiers::SHIFT);
+    s.frames(3);
+    assert!(!s.drives() && s.says("There is no block in the middle of the picture."));
+    // From the start it is a drive like always.
+    s.key(Key::Enter, Modifiers::NONE);
+    s.until_step(-100);
+    let state = s.v.playback.state();
+    assert!(!state.drive.wheel().expect("at the wheel").is_from_here());
+}
+
+/// On every block with a road in the game's 123 tracks, looked at from all four sides: the car stands on the road of that block, or it is said that it can't.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn from_here_is_on_the_road() {
+    use tmds_core::build::{Block, Fits};
+    let s = Site::new(DESKTOP);
+    let kit = std::sync::Arc::clone(&s.work().kit);
+    let rom = std::rc::Rc::clone(s.v.rom.as_ref().expect("the game"));
+    let (mut all, mut nowhere, mut longest) = (0, std::collections::BTreeMap::new(), 0.0f64);
+    rom.with_views(|_, vfs| {
+        let cars = tmds_core::cars::CarLibrary::from_vfs(vfs).expect("cars");
+        for of in tmds_core::tracks::TrackSource::with_track_table() {
+            let track = kit.library().load(vfs, &of, Default::default());
+            let track = track.expect("a track");
+            let env = track.table.environment;
+            // Two puzzles have no start before somebody puts one there.
+            let Ok(world) = tmds_sim::World::load(vfs, kit.library(), &cars, &track) else {
+                continue;
+            };
+            if kit.fits(env).is_none() {
+                let fits = Fits::from_game(kit.library(), vfs, env);
+                kit.set_fits(fits.expect("the game's"));
+            }
+            for p in &track.table.pieces {
+                let b = Block {
+                    id: p.id,
+                    cell: p.cell,
+                    turn: p.rotation,
+                };
+                for ahead in [[0.1, -1.0], [-0.1, 1.0], [1.0, 0.1], [-1.0, -0.1]] {
+                    let begun = std::time::Instant::now();
+                    let places = super::hand::from_here(&kit, env, b, ahead);
+                    let has_road = places.iter().any(|(_, high)| high.is_some());
+                    let place = super::hand::stands_there(&world, b, &places);
+                    longest = longest.max(begun.elapsed().as_secs_f64());
+                    if has_road {
+                        all += 1;
+                        if place.is_none() {
+                            // In the middle is a hole, a pillar, or nothing at all.
+                            let info = &kit.library().catalog.env(env).pieces[&b.id];
+                            let name = info.name2.clone().unwrap_or_default();
+                            let has_none = ["Hole", "Pillar", "WoodCorner"];
+                            assert!(has_none.iter().any(|w| name.contains(w)), "{name}");
+                            *nowhere.entry(name).or_insert(0) += 1;
+                        }
+                    }
+                }
+            }
+        }
+    })
+    .expect("the game");
+    let none: i32 = nowhere.values().sum();
+    println!("{none} of {all} nowhere, the longest took {longest:.4} s: {nowhere:?}");
+    assert!(all > 20_000 && none * 15 < all, "{none} of {all}");
+}

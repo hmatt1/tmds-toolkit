@@ -187,7 +187,8 @@ impl Driven {
 impl Wheel {
     /// The retries that count, where the drive waits. `None` on a track that is rated by time.
     pub fn retries(&self) -> Option<u32> {
-        is_platform(self.world()).then(|| self.respawns_at_the_end())
+        let they_count = is_platform(self.world()) && !self.is_from_here();
+        they_count.then(|| self.respawns_at_the_end())
     }
 
     /// The finish of this drive, if it has got there.

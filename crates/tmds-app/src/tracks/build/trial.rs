@@ -9,14 +9,15 @@
 use std::sync::Arc;
 
 use eframe::egui;
-use tmds_core::build::Cells;
+use tmds_core::build::{Block, Cells};
 use tmds_core::custom::{CustomTrack, Missing};
 use tmds_core::tracks::{CustomSource, HudTime, Track};
+use tmds_session::build::PlaceAt;
 use tmds_session::{Buttons, Does, DriveStart, DriveStop, Wheel};
 
 use super::super::drive::card;
 use super::super::{DataState, Opened, TracksView, scene};
-use super::{Work, words};
+use super::{Work, hand, words};
 use crate::touch::SMALL;
 use crate::widgets::Widgets;
 
@@ -36,6 +37,8 @@ pub struct Trial {
     /// The line with the keys has done its work, or has been there for long enough.
     has_steered: bool,
     is_late: bool,
+    /// It has begun in the middle of the track.
+    is_from_here: bool,
 }
 
 /// So many steps after the start the line with the keys goes, also if nobody has steered: about five seconds.
@@ -104,7 +107,7 @@ impl TracksView {
         let b = &self.builder;
         b.trial
             .as_ref()
-            .is_some_and(|t| !(b.has_steered || t.has_steered || t.is_late))
+            .is_some_and(|t| !(t.is_late || !t.is_from_here && (b.has_steered || t.has_steered)))
     }
 
     /// Whether somebody drives on the track in the builder, or is about to.
@@ -114,6 +117,7 @@ impl TracksView {
 
     /// Behind the builder's last frame: from the next one on the drive has the view.
     pub(super) fn begin_test_drive(&mut self, ctx: &egui::Context) {
+        let from = self.builder.from.take();
         let Some(w) = self.builder.work.as_ref().filter(|w| w.has_start()) else {
             return;
         };
@@ -131,6 +135,16 @@ impl TracksView {
                 return;
             }
         };
+        let from = match from.map(|(block, ahead)| self.where_on(&track, block, ahead)) {
+            Some(None) => {
+                self.open_ghosts();
+                if let Some(w) = &mut self.builder.work {
+                    w.said = Some(words::NOT_ON_THIS_BLOCK.to_owned());
+                }
+                return;
+            }
+            place => place.flatten(),
+        };
         self.time_of_day = track.table.time_of_day;
         let (markers, labels) = scene::markers(&track);
         let marked = (Arc::clone(&track), markers);
@@ -147,10 +161,29 @@ impl TracksView {
         // What the builder shows stays until this is complete. Nearly all of its models are there.
         self.load_stage(true);
         self.trial_begins_heard();
-        self.playback.studio.send(DriveStart::of());
-        self.builder.trial = Some(Trial::default());
+        self.playback.studio.send(DriveStart {
+            place: from,
+            ..DriveStart::of()
+        });
+        self.builder.trial = Some(Trial {
+            is_from_here: from.is_some(),
+            ..Trial::default()
+        });
         crate::keys::card_is_open(ctx);
         ctx.request_repaint();
+    }
+
+    /// Where on this block the car is put down. It is tried on the track as it is.
+    fn where_on(&self, track: &Arc<Track>, block: Block, ahead: [f32; 2]) -> Option<PlaceAt> {
+        let kit = &self.builder.work.as_ref()?.kit;
+        let ground = self.ground_of(Arc::clone(track))?;
+        let world = ground(self.options.balloon_variant).ok()?().ok()?;
+        let all = hand::from_here(kit, track.table.environment, block, ahead);
+        let place = hand::stands_there(&world, block, &all)?;
+        Some(PlaceAt {
+            cell: place.cell.map(i32::from),
+            rotation: place.turn.into(),
+        })
     }
 
     /// Nobody drives any more. The builder is as it was; only its picture has to be made again.
@@ -205,17 +238,36 @@ impl TracksView {
                 .filter_map(|d| crate::keys::shown(ui.ctx(), &s.keys, *d));
             keys.collect::<Vec<_>>().join(", ")
         };
+        let trial = self.builder.trial.as_ref();
+        let knows = self.builder.has_steered || trial.is_some_and(|t| t.has_steered);
         let part = |all: &[Does], what: &str| {
             let keys = of(all);
-            (!keys.is_empty()).then(|| format!("{keys}: {what}"))
+            (!knows && !keys.is_empty()).then(|| format!("{keys}: {what}"))
         };
+        let wheel = s.drive.wheel().filter(|w| w.is_from_here());
+        let from_here = wheel.map(|w| {
+            let track = &w.world().track;
+            let is_platform = track.id.as_ref().is_some_and(|id| id.is_platform);
+            let new_line = if between.starts_with('\n') {
+                between
+            } else {
+                " "
+            };
+            words::from_here(track.laps > 1, is_platform, new_line)
+        });
         let all = [
             part(&[Does::Accelerate], "accelerate"),
             part(&[Does::Left, Does::Right], "steer"),
             part(&[Does::Brake], "brake"),
             Some("Esc: back to building".into()),
         ];
-        all.into_iter().flatten().collect::<Vec<_>>().join(between)
+        let all = all.into_iter().flatten().collect::<Vec<_>>().join(between);
+        // In a line of its own: with the keys it is too long for a small window.
+        from_here
+            .into_iter()
+            .chain([all])
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// After the finish: the time, and where to go. Nothing is asked.

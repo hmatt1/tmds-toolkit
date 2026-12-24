@@ -1081,3 +1081,77 @@ fn the_times_of_good_states_stay() {
     assert_eq!(record.times.len(), MAX_TIMES);
     assert!(record.best(good).is_some(), "the good state has its time");
 }
+
+/// From the middle of the track somebody drives at once, and nothing of it counts or stays, also if they drive through the finish: whoever asks for a time, a
+/// ghost or what is not stored gets nothing.
+#[test]
+fn from_here_nothing_counts() {
+    let get_there = |s: &mut Session| {
+        for _ in 0..20 {
+            s.advance(1.0 / 60.0, made_up::SEEN);
+            s.start_jobs();
+        }
+    };
+    for (who, in_the_builder) in [(PERSON, true), (PERSON, false), (PROGRAM, false)] {
+        let mut s = with_a_track();
+        if in_the_builder {
+            open_the_road(&mut s);
+        } else {
+            s.open_race(Some(made_up::race()));
+        }
+        let steps = s.history().len();
+        let from = json!({ "cell": [8, 0, 5], "rotation": 0 });
+        ok(&mut s, who, "drive.start", json!({ "place": from }));
+        get_there(&mut s);
+        let at_first = {
+            let w = s.state().drive.wheel().expect("at the wheel");
+            assert!(w.is_from_here() && w.is_test());
+            assert_eq!((w.countdown(), w.lead()), (None, 0));
+            assert!(w.step_now() >= 0);
+            w.position()
+        };
+        assert_eq!(s.state().start_sign(), None, "nobody counts down");
+        ok(&mut s, who, "drive.hold", json!({ "accelerate": true }));
+        let driven = ok(&mut s, who, "drive.step", json!({ "steps": 400 }));
+        assert_eq!(driven["driven"], 400, "no finish ends it");
+        let is = ok(&mut s, who, "drive.get", json!({}));
+        assert_eq!(is["step"], driven["step"]);
+        {
+            let w = s.state().drive.wheel().expect("at the wheel");
+            let [x, _, z] = w.position();
+            assert!((x - at_first[0]).hypot(z - at_first[2]) > 20.0, "it drives");
+            assert_eq!((w.finish_raw(), w.score(), w.retries()), (None, None, None));
+            assert_eq!(w.last_split(), None);
+        }
+        // Back, and once more from the same place.
+        ok(&mut s, who, "drive.back", json!({ "steps": 100_000 }));
+        assert_eq!(s.state().drive.wheel().expect("there").step_now(), 0);
+        ok(&mut s, who, "drive.step", json!({ "steps": 30 }));
+        ok(&mut s, who, "drive.restart", json!({}));
+        assert!(s.state().drive.wheel().expect("there").is_from_here());
+        ok(&mut s, who, "drive.step", json!({ "steps": 200 }));
+        let e = call(&mut s, who, "drive.stop", json!({ "keep": true })).unwrap_err();
+        assert_eq!(e.kind, Kind::NotNow, "{e}");
+        ok(&mut s, who, "drive.stop", json!({}));
+        assert_eq!(s.state().held(), (None, None));
+        assert!(!s.has_unsaved());
+        assert_eq!(s.history().len(), steps);
+        let times = &s.state().building.record(1).expect("a track").times;
+        assert!(times.is_empty(), "never a best time");
+        // The next one from the start is one like always.
+        ok(&mut s, who, "drive.start", json!({}));
+        get_there(&mut s);
+        let w = s.state().drive.wheel().expect("at the wheel");
+        assert_eq!((w.is_from_here(), w.lead()), (false, crate::COUNTDOWN));
+    }
+    let mut s = with_a_track();
+    s.open_race(Some(made_up::race()));
+    for bad in [
+        json!({ "cell": [20, 0, 0] }),
+        json!({ "cell": [1, 0, 0], "rotation": 4 }),
+        json!({ "rotation": 1 }),
+    ] {
+        assert!(call(&mut s, PERSON, "drive.start", json!({ "place": bad })).is_err());
+        assert!(!s.state().drive.is_on());
+    }
+}

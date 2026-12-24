@@ -342,6 +342,21 @@ impl Work {
         }
     }
 
+    /// On which block a test drive begins that is to begin here: the chosen one, else the one in the middle of the picture. And in which direction somebody
+    /// looks at it, x and z.
+    pub fn block_here(&self, aspect: f32) -> Option<(Block, [f32; 2])> {
+        let camera = self.orbit.camera_for(aspect);
+        let in_the_middle = || {
+            let eye = Eye::new(&camera, aspect);
+            let place = eye.block([0.0, 0.0], self.cells.as_ref()?)?;
+            self.track.layout.get(place)
+        };
+        let moved = self.hand.and_then(|h| h.from);
+        let block = self.chosen.or(moved).or_else(in_the_middle)?;
+        let ahead = [0, 2].map(|i| camera.target[i] - camera.eye[i]);
+        Some((block, ahead))
+    }
+
     pub fn is_from_above(&self) -> bool {
         self.turned.is_some()
     }
@@ -905,6 +920,11 @@ impl TracksView {
             }
             if can && w.button_here(egui::Button::new("Remove"), "Del") {
                 acts.push(Act::TakeAway);
+            }
+            let from_here = egui::Button::new("Drive from here");
+            let hover = "Shift+Enter. Puts the car down on it, without a countdown; nothing counts";
+            if can && work.has_start() && w.button_here(from_here, hover) {
+                acts.push(Act::FromHere);
             }
             return;
         }

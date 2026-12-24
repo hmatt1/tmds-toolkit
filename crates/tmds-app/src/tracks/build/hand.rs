@@ -2,11 +2,12 @@
 //! pointer.
 
 use tmds_core::build::{Block, Cells, End, Layout, Offer};
-use tmds_core::pieces::{EnvCatalog, Role};
+use tmds_core::pieces::{EnvCatalog, Environment, Role};
 use tmds_render::Camera;
 use tmds_render::math::{cross, normalize, sub};
 use tmds_session::Error;
 use tmds_session::build::BlockKit;
+use tmds_sim::{Buttons, Place, World};
 
 use super::names::has_direction;
 
@@ -70,6 +71,77 @@ impl Hand {
 /// The place of a block in the track's list.
 pub fn place_of(layout: &Layout, b: Block) -> Option<usize> {
     layout.blocks().find(|(_, x)| *x == b).map(|(p, _)| p)
+}
+
+/// Where a car can be put down on a block, and which way it looks: first at that end of its road from which it drives away from whoever looks at it, then at the others.
+/// `ahead`: x and z of where they look. With each the height of the road there, `None` for a block without one.
+pub fn from_here(
+    kit: &BlockKit,
+    env: Environment,
+    b: Block,
+    ahead: [f32; 2],
+) -> Vec<(Place, Option<f32>)> {
+    let Some(alone) = Layout::from_blocks(env, &[b]) else {
+        return Vec::new();
+    };
+    let mut ends = kit.ends(&alone).unwrap_or_default();
+    // Also those that lead out of the building area.
+    ends.extend(kit.dead_ends(&alone));
+    let along = |d: [i32; 2]| d[0] as f32 * ahead[0] + d[1] as f32 * ahead[1];
+    let into = |e: &End| e.onwards().map(|v| -v);
+    ends.sort_by(|a, b| along(into(b)).total_cmp(&along(into(a))));
+    // As a start block that is turned so: 0 leads to lower z.
+    const WAYS: [[i32; 2]; 4] = [[0, -1], [-1, 0], [0, 1], [1, 0]];
+    let turn = |d: [i32; 2]| WAYS.iter().position(|w| *w == d).unwrap_or(0) as u8;
+    let mut all = Vec::new();
+    for e in &ends {
+        // The middle of its cell need not be on the road, and that need not be in the row of the block: the next cells and rows are tried as well.
+        let high = e.at()[1];
+        let row = (high / 8.0).floor() as i32;
+        for step in 0..2 {
+            let on = into(e).map(|v| v * step);
+            for row in [row, row + 1, row - 1] {
+                let cell = [
+                    i32::from(e.cell[0]) + on[0],
+                    row,
+                    i32::from(e.cell[2]) + on[1],
+                ];
+                if cell.iter().all(|c| (0..GRID).contains(c)) {
+                    let cell = cell.map(|c| c as u8);
+                    let turn = turn(into(e));
+                    all.push((Place { cell, turn }, Some(high)));
+                }
+            }
+        }
+    }
+    if ends.is_empty() {
+        let way = WAYS.into_iter();
+        let way = way.max_by(|a, b| along(*a).total_cmp(&along(*b)));
+        let turn = turn(way.unwrap_or([0, -1]));
+        let cells = kit.rules().footprint(env, b).unwrap_or_default();
+        let cell = cells.get(cells.len() / 2).copied().unwrap_or(b.cell);
+        all.push((Place { cell, turn }, None));
+    }
+    all
+}
+
+/// The first of these places where the car really stands on the road of this block, tried with the simulation.
+pub fn stands_there(world: &World, b: Block, all: &[(Place, Option<f32>)]) -> Option<Place> {
+    /// So far the road can rise or fall from its end to the middle of the cell (u): steep ones go up by a row.
+    const NEAR: f32 = 9.0;
+    let is_on_it = |(place, high): &&(Place, Option<f32>)| {
+        let Some(high) = high else { return true };
+        let state = world.clone().from_here(*place).start(Buttons::NONE);
+        let y = state.race.shown.position[1] as f32 / 4096.0;
+        let is_this = |p: u8| world.track.pieces[usize::from(p)].id == b.id;
+        let [x, _, z] = place.cell.map(i32::from);
+        let row = (y / 8.0 + 0.1).floor() as i32;
+        let mut rows = [row, row - 1, row + 1].into_iter();
+        let is_its = rows.any(|r| world.track.piece_at(x, r, z).is_some_and(is_this));
+        // On a steep slope it is still in the air: it is put down level, and settles after that.
+        (y - high).abs() < NEAR && is_its
+    };
+    all.iter().find(is_on_it).map(|(p, _)| *p)
 }
 
 /// Where the block in the hand would stand, and what comes of it.

@@ -41,6 +41,7 @@ mod buttons;
 mod car;
 mod drive;
 pub mod driver;
+mod from_here;
 pub mod ghost;
 mod map;
 pub mod math;
@@ -59,6 +60,7 @@ pub use buttons::Buttons;
 pub use car::{CarChanges, CarModel, NETWORK_BOUNCE, model_height};
 pub use drive::{Attempt, Drive, DriveError, MAX_UPDATES, Mark, Progress, SAVE_EVERY};
 pub use driver::{Driver, Status, Turn};
+pub use from_here::Place;
 pub use map::{
     Body, GRID, MAX_TRIANGLES, MAX_TRIGGERS, Mesh, NO_PIECE, Piece, PieceParts, TrackId, TrackMap,
     TrackParts, Triangle, Trigger,
@@ -149,6 +151,8 @@ pub struct World {
     pub track: Arc<TrackMap>,
     pub car: Arc<CarModel>,
     pub rules: Rules,
+    /// Only of [`World::from_here`].
+    pub from: Option<Place>,
 }
 
 impl World {
@@ -158,6 +162,7 @@ impl World {
             track,
             car,
             rules: Rules::Race,
+            from: None,
         }
     }
 

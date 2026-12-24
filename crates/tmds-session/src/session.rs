@@ -1239,6 +1239,10 @@ impl Session {
         match start {
             Ok(Ok(world)) => {
                 self.jobs.end(p.job, JobState::Done);
+                let world = match p.from {
+                    Some(place) => world.from_here(place),
+                    None => world,
+                };
                 let wheel = Wheel::new(&p, tmds_sim::Driver::new(world), following);
                 self.sit_down(wheel);
             }
@@ -1370,6 +1374,7 @@ impl Session {
         over: Option<(u32, usize)>,
         skin: u8,
         against: Option<GhostKey>,
+        from: Option<tmds_sim::Place>,
     ) -> JobId {
         self.leave_the_wheel(false);
         let tests = self.state.tested_by(by.who).filter(|_| over.is_none());
@@ -1383,6 +1388,7 @@ impl Session {
             begun: false,
             turns: 0,
             tests,
+            from,
         });
         self.settle();
         self.get_to_the_wheel();

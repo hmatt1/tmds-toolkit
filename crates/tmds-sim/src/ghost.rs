@@ -190,7 +190,7 @@ pub enum Extra {
 /// Why a drive cannot be written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WriteError {
-    /// It ended before the "go": there is nothing to see.
+    /// It ended before the "go": there is nothing to see. A test drive from the middle of a track never has one.
     NotStarted,
     /// The car has numbers that are not its own. A ghost with it would look like a real one.
     ModifiedCar,

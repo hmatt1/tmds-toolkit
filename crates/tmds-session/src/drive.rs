@@ -13,7 +13,7 @@ use tmds_core::tracks::{HudTime, TriggerKind, fx};
 use tmds_sim::ghost::{About, Block, Difference, Extra, Misfit, What, WriteError};
 use tmds_sim::{Buttons, Driver as Sim, Events, PutBack, Status, Stop, World};
 
-use crate::build::Tested;
+use crate::build::{PlaceAt, Tested};
 use crate::cameras::{CarCamera, Following, Met, Rig, Rigs, Seen};
 use crate::commands::{
     DRIVEN, Done, DriveBack, DriveBringBack, DriveFromHere, DriveGet, DriveHold, DriveKeepLast,
@@ -73,6 +73,8 @@ pub struct Preparing {
     pub(crate) turns: u8,
     /// It is a test drive on the track in the builder.
     pub(crate) tests: Option<Tested>,
+    /// It begins there, and counts nothing.
+    pub(crate) from: Option<tmds_sim::Place>,
 }
 
 impl Driving {
@@ -249,8 +251,13 @@ impl Noise {
     }
 }
 
+/// The updates before step 0: those of the countdown, if there is one.
+fn before(drive: &tmds_sim::Drive) -> i64 {
+    drive.world().countdown() as i64
+}
+
 fn doing(sim: &Sim) -> Doing {
-    if sim.step() <= -COUNTDOWN {
+    if sim.step() <= -before(sim.drive()) {
         Doing::default()
     } else {
         Doing::from_here(sim.state())
@@ -363,8 +370,8 @@ impl Wheel {
         let all = n
             .last
             .len()
-            .min(usize::try_from(self.step_now() + COUNTDOWN).unwrap_or(0));
-        let is_start = self.step_now() + COUNTDOWN <= HEARD as i64 && all == n.last.len();
+            .min(usize::try_from(self.step_now() + self.lead()).unwrap_or(0));
+        let is_start = self.step_now() + self.lead() <= HEARD as i64 && all == n.last.len();
         let count = new.unwrap_or(if is_start { all } else { all.min(1) });
         // Each update has left a place behind, too.
         let rigs = self.past[self.past.len().saturating_sub(count)..].iter();
@@ -545,11 +552,12 @@ impl Wheel {
         let drive = self.sim.drive();
         let (first, driven) = (drive.attempt().first, drive.progress().driven);
         let end = self.step_now();
-        if !self.began || end <= -COUNTDOWN {
+        let lead = self.lead();
+        if !self.began || end <= -lead {
             return Err(Error::not_now("not_started", "nothing has been driven yet"));
         }
-        let step = step.clamp(1 - COUNTDOWN, end);
-        let back = driven - (first + (step + COUNTDOWN) as usize);
+        let step = step.clamp(1 - lead, end);
+        let back = driven - (first + (step + lead) as usize);
         let state = drive.state_at(driven - back);
         let gone = || Error::new(Kind::NotFound, "this drive has no such step");
         let state = state.ok_or_else(gone)?;
@@ -623,7 +631,16 @@ impl Wheel {
 
     /// Whether it is a test drive on the track that is in the builder: its best time stays with the track, and nothing else of it anywhere.
     pub fn is_test(&self) -> bool {
-        self.tests.is_some()
+        self.tests.is_some() || self.is_from_here()
+    }
+
+    /// Whether it has begun in the middle of the track: a test in which nothing counts, no checkpoint, no lap, no retry and no finish. It has no time either.
+    pub fn is_from_here(&self) -> bool {
+        self.world().from.is_some()
+    }
+
+    pub(crate) fn lead(&self) -> i64 {
+        before(self.sim.drive())
     }
 
     /// Whether the clock runs.
@@ -704,6 +721,10 @@ impl Wheel {
     }
 
     pub(crate) fn time_raw(&self) -> i32 {
+        if self.is_from_here() {
+            // The game's clock counts down to 0 there, and nobody waits for it.
+            return 0;
+        }
         let race = &self.state().race;
         let finish = self.finish_shown();
         finish.unwrap_or(if race.started { race.clock } else { 0 })
@@ -843,7 +864,7 @@ impl Wheel {
     fn splits(&self) -> impl DoubleEndedIterator<Item = (Split, i64)> + '_ {
         let first = self.sim.drive().attempt().first;
         self.marks().flat_map(move |m| {
-            let step = (m.update - first) as i64 + 1 - COUNTDOWN;
+            let step = (m.update - first) as i64 + 1 - self.lead();
             points(self.world(), &m.events).map(move |s| (s, step))
         })
     }
@@ -925,7 +946,11 @@ fn between(a: &CarPose, b: &CarPose, t: f64) -> CarPose {
 /// Where a car stands before its first update.
 fn first(drive: &tmds_sim::Drive, f: &Following) -> Past {
     // The game's camera looks at the car once before it has settled on its wheels.
-    standing(drive, Rigs::behind(f, start_of(drive.world())))
+    let start = match drive.world().from {
+        Some(_) => drive.state().race.shown,
+        None => start_of(drive.world()),
+    };
+    standing(drive, Rigs::behind(f, start))
 }
 
 /// Surfaces of the road (`hzc.md` 5).
@@ -970,7 +995,9 @@ fn next(drive: &tmds_sim::Drive, f: &Following, before: &Past, e: &Events) -> Pa
     };
     if e.put_back.is_some() {
         let piece = &drive.world().track.pieces[usize::from(state.race.respawn_piece)];
-        let from = piece.respawn.map_or(shown.position, |r| r.position);
+        let is_there = drive.world().from.is_none();
+        let from = piece.respawn.filter(|_| is_there);
+        let from = from.map_or(shown.position, |r| r.position);
         let met = met(from, false, false);
         return Past {
             distance: before.distance,
@@ -1366,7 +1393,8 @@ impl DriveStart {
             Some(g) => Some(resolve(&state.sight(), g)?),
             None => state.focus().map(|(k, _)| k),
         };
-        let job = s.wants_to_drive(by, None, skin, against).to_string();
+        let from = self.place.map(PlaceAt::read).transpose()?;
+        let job = s.wants_to_drive(by, None, skin, against, from).to_string();
         Ok(Getting { job })
     }
 }
@@ -1398,7 +1426,7 @@ impl DriveTakeOver {
         }
         let step = within("the step of this ghost", step, (from, last))?;
         let (until, skin) = ((step - from) as usize, entry.skin);
-        let job = s.wants_to_drive(by, Some((n, until)), skin, Some(key));
+        let job = s.wants_to_drive(by, Some((n, until)), skin, Some(key), None);
         let job = job.to_string();
         Ok(Getting { job })
     }
@@ -1773,7 +1801,7 @@ impl Wheel {
         let first = self.sim.drive().attempt().first;
         let mut out = Vec::new();
         for m in self.marks() {
-            let step = (m.update - first) as i64 + 1 - COUNTDOWN;
+            let step = (m.update - first) as i64 + 1 - self.lead();
             let mut add = |what| out.push(Happened { step, what });
             if let Some(to) = m.events.put_back {
                 add(Happening::PutBack {

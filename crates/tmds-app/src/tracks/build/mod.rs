@@ -80,6 +80,10 @@ pub struct Builder {
     picked_at: f64,
     /// Somebody wants to drive on it, as soon as this frame is over.
     wants_trial: bool,
+    /// The menu's button for [`Act::FromHere`] was pressed.
+    wants_from_here: bool,
+    /// On which block it begins then, if not at the start, and in which direction somebody looks at it.
+    from: Option<(Block, [f32; 2])>,
     /// Or to race on it.
     wants_race: bool,
     /// The track that was opened as a race last: of two that are laid out alike it is this one.
@@ -184,6 +188,8 @@ enum Act {
     Pick(u8),
     Help(Help),
     TestDrive,
+    /// A test drive from the chosen block, or from the one in the middle of the picture.
+    FromHere,
 }
 
 impl From<BuilderKey> for Act {
@@ -199,6 +205,7 @@ impl From<BuilderKey> for Act {
             BuilderKey::ShowAll => Self::ShowAll,
             BuilderKey::Put => Self::Put,
             BuilderKey::TestDrive => Self::TestDrive,
+            BuilderKey::FromHere => Self::FromHere,
         }
     }
 }
@@ -880,6 +887,9 @@ impl TracksView {
         self.building_place(ui, acts);
         self.builder_sound_card(ui, rect);
         self.builder_heard(ui.ctx());
+        if std::mem::take(&mut self.builder.wants_from_here) {
+            self.act(Act::FromHere);
+        }
         if std::mem::take(&mut self.builder.wants_trial) {
             self.begin_test_drive(ui.ctx());
         }
@@ -952,6 +962,10 @@ impl TracksView {
             }
             Act::Help(help) => self.help(help),
             Act::TestDrive => self.builder.wants_trial = true,
+            Act::FromHere => match w.block_here(self.aspect) {
+                Some(block) => (self.builder.wants_trial, self.builder.from) = (true, Some(block)),
+                None => w.said = Some(words::NO_BLOCK_HERE.to_owned()),
+            },
         }
         self.screen.render_needed = true;
     }

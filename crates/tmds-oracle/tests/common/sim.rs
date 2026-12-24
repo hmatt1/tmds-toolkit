@@ -180,6 +180,7 @@ impl Course {
                     matrix: rows(t.matrix),
                 })
                 .collect(),
+            from: None,
         };
         Self {
             name,
@@ -194,6 +195,14 @@ impl Course {
         self.game.rules = r;
         self.world = self.world.with_rules(rules(r));
         self.name = format!("{}, {r:?}", self.name);
+        self
+    }
+
+    /// A test drive that begins in the middle of the track, on both sides.
+    pub fn beginning_at(mut self, cell: [u8; 3], turn: u8) -> Self {
+        self = self.with_rules(GameRules::TestDrive);
+        self.game.from = Some((cell, turn));
+        self.world = self.world.from_here(tmds_sim::Place { cell, turn });
         self
     }
 

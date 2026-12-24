@@ -848,8 +848,12 @@ impl TracksView {
             left,
             Align2::LEFT_BOTTOM,
             // On a platform track the time does not count.
-            &w.retries()
-                .map_or_else(|| w.clock().to_string(), |_| retries_text(w.respawns())),
+            &match w.is_from_here() {
+                true => "Just a try".to_owned(),
+                false => w
+                    .retries()
+                    .map_or_else(|| w.clock().to_string(), |_| retries_text(w.respawns())),
+            },
             big,
             Color32::WHITE,
         );

@@ -716,6 +716,13 @@ fn write_builder_review_renders() {
         a.click_at(middle);
         a.settle();
         a.save("g2_chosen");
+        if a.w.find("Drive from here").is_some() {
+            a.press("Drive from here");
+            a.until(|a| a.step() >= Some(40));
+            a.save("g5_from_here");
+            a.press("Back to building");
+            a.settle();
+        }
         if a.w.find("Move").is_some() {
             a.click("Move");
             let app = &mut a.app;

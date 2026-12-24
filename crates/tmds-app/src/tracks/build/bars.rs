@@ -17,6 +17,8 @@ use crate::library::store;
 use crate::sounds::panel::{WITH_CARD, button_with_card};
 use crate::widgets::{Scale, Widgets};
 
+/// See [`Act::FromHere`].
+const FROM_HERE: &str = "Shift+Enter. From the chosen block, or the one in the middle of the picture. Nothing counts then";
 /// The one large button.
 const DRIVE: egui::Color32 = egui::Color32::from_rgb(0, 96, 150);
 const NEEDS: egui::Color32 = egui::Color32::from_rgb(255, 196, 80);
@@ -165,6 +167,9 @@ impl TracksView {
             true => "As on every track: what you drive there can be kept, with its ghost",
             false => super::trial::NO_START,
         };
+        if w.button_here(egui::Button::new("Test drive from here"), FROM_HERE) {
+            self.builder.wants_from_here = true;
+        }
         if w.button_here(egui::Button::new("Race it"), hover) {
             self.builder.wants_race = true;
         }

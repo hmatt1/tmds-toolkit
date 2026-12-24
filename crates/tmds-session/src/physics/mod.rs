@@ -301,12 +301,12 @@ fn record_of(drive: &Drive, update: usize) -> Result<StepRecord, Error> {
 }
 
 /// The update that leads to a step, counted from the first one of the countdown.
-fn update_of(step: i64) -> Result<usize, Error> {
+fn update_of(step: i64, lead: i64) -> Result<usize, Error> {
     let before = || {
         let text = "nothing has happened yet: the first step is -180";
-        Error::not_now("not_started", text).with("min", 1 - COUNTDOWN)
+        Error::not_now("not_started", text).with("min", 1 - lead)
     };
-    usize::try_from(step + COUNTDOWN - 1).map_err(|_| before())
+    usize::try_from(step + lead - 1).map_err(|_| before())
 }
 
 /// What a car at this place feels, with the rays the game would send: the wheels' first, then the corners'.
@@ -400,7 +400,7 @@ impl State {
                 let nobody = || Error::needs("drive", "nobody drives");
                 let w = self.drive.wheel().ok_or_else(nobody)?;
                 let step = step.unwrap_or(w.step_shown());
-                let update = w.drive().attempt().first + update_of(step)?;
+                let update = w.drive().attempt().first + update_of(step, w.lead())?;
                 let record = record_of(w.drive(), update)?;
                 Ok(Seen {
                     who,
@@ -428,7 +428,7 @@ impl State {
         };
         if let GhostKey::Number(n) = key {
             if let Some(d) = self.driven(n) {
-                let record = record_of(d.drive(), update_of(step)?)?;
+                let record = record_of(d.drive(), update_of(step, COUNTDOWN)?)?;
                 return Ok(exact((record, d.drive().world().clone())));
             }
             if matches!(self.checks.get(&n), Some(Check::Same))
@@ -439,7 +439,7 @@ impl State {
                     let drive = block.drive(world.clone());
                     drive.map_err(|e| Error::new(Kind::Failed, format!("{e}.")))
                 };
-                let update = update_of(step)?;
+                let update = update_of(step, COUNTDOWN)?;
                 return self.kept_drive.step(n, update, make).map(exact);
             }
         }

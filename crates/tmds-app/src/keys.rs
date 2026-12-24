@@ -166,6 +166,8 @@ pub enum BuilderKey {
     Put,
     /// Enter.
     TestDrive,
+    /// The same with Shift.
+    FromHere,
 }
 
 /// Whether any key is down, whatever it was pressed for.
@@ -209,6 +211,12 @@ pub fn builder(ctx: &egui::Context, studio: &Studio, picture: egui::Id) -> Vec<B
             };
             if *key == Key::R && (m.is_none() || m.shift_only()) {
                 keys.push(BuilderKey::Turn { back: m.shift });
+                return false;
+            }
+            if *key == Key::Enter && m.shift_only() {
+                if !repeat {
+                    keys.push(BuilderKey::FromHere);
+                }
                 return false;
             }
             if !m.is_none() {

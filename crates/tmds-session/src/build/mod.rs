@@ -28,7 +28,7 @@ use crate::document::{Document, Part, Value};
 use crate::error::{Error, Kind};
 use crate::history::Caller;
 
-pub use commands::{BlockAt, EndAt, NewBlock, SideName, TrackRef};
+pub use commands::{BlockAt, EndAt, NewBlock, PlaceAt, SideName, TrackRef};
 pub use file::{MAX_TRACK_FILE, is_ours, name_of};
 pub(crate) use file::{read, write, write_to_store};
 pub(crate) use tested::Tested;

@@ -13,14 +13,25 @@ const canvas = () => document.getElementById('tmds_canvas');
 const seen = () => (window.tmdsSeen ? JSON.parse(window.tmdsSeen()) : []);
 const texts = () => seen().map(([t]) => t).join('\n');
 const step = (name) => { steps[name] = Math.round(performance.now() - start); };
+// The longest time between two pictures since somebody began to wait: after more than a second the app lets a drive wait, since nobody has looked.
+let gap = 0, last_picture = performance.now();
+const picture = () => {
+  const now = performance.now();
+  gap = Math.max(gap, now - last_picture);
+  last_picture = now;
+  requestAnimationFrame(picture);
+};
+requestAnimationFrame(picture);
 const until = async (what, seconds = 30) => {
   const end = performance.now() + seconds * 1000;
+  gap = 0;
   const there = typeof what === 'function' ? what : () => texts().includes(what);
   while (performance.now() < end) {
     if (there()) return;
     await wait(10);
   }
-  throw new Error(`never seen: ${what}\n${texts().slice(0, 1500)}`);
+  gap = Math.max(gap, performance.now() - last_picture);
+  throw new Error(`never seen: ${what}\n(at most ${Math.round(gap)} ms between two pictures)\n${texts().slice(0, 1500)}`);
 };
 const never = (what) => { if (texts().includes(what)) throw new Error(`there is: ${what}`); };
 const point = (type, x, y, buttons) => {
@@ -695,9 +706,20 @@ const walks = {
     await until('Back to building');
     steps['until the drive is there'] = Math.round(performance.now() - from);
     never('How to drive');
+    // A browser that gets no turn for a second pauses the drive, as for a tab that was hidden, and a key that is still held does not go on with it.
+    let pauses = 0, pressed = performance.now();
     key('keydown', 'ArrowUp');
-    await until('Drive again', 60);
+    await until(() => {
+      if (texts().includes('Drive again')) return true;
+      if (/^Paused$/m.test(texts()) && performance.now() - pressed > 500) {
+        if (++pauses > 5) throw new Error('the drive does not go on after a pause');
+        pressed = performance.now();
+        key('keyup', 'ArrowUp'); key('keydown', 'ArrowUp');
+      }
+      return false;
+    }, 60);
     key('keyup', 'ArrowUp');
+    if (pauses) steps['the browser had no turn, pauses'] = pauses;
     const time = texts().match(/^\d+:\d\d\.\d\d$/m)?.[0];
     if (!time) throw new Error(`no time: ${texts()}`);
     never('Keep');
@@ -715,12 +737,22 @@ const walks = {
     // The page goes before that can be stored.
     await click('Undo');
     await until('5 of 126 blocks');
+    // It is stored a second after the change: on a busy computer that can be over before anybody looks. Then once more.
+    for (let i = 0; i < 5 && !asks(); i++) {
+      await click('Redo');
+      await until('6 of 126 blocks');
+      await click('Undo');
+      await until('5 of 126 blocks');
+    }
     if (!asks()) throw new Error('it was stored already: this tries nothing');
     sessionStorage.setItem('steps', JSON.stringify(steps));
     location.href = '/walk/?run=found';
     await new Promise(() => {});
   },
   async found() {
+    // The browser of the visit before was killed soon after it had opened this, which the app rightly takes for a page that stopped (`stops`). Here that was us.
+    // This runs before the app does. To wait there until the note is gone is no help: a killed browser forgets that it has taken it away.
+    localStorage.removeItem(OPENING);
     Object.assign(steps, JSON.parse(sessionStorage.getItem('steps') ?? '{}'));
     sessionStorage.removeItem('steps');
     // The page went while somebody was building: they go on there. Out of it, there is one track, however often somebody has been here.
