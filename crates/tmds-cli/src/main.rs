@@ -172,11 +172,15 @@ enum SavesCommand {
         options: CustomOptions,
     },
     /// Make a copy of a save with one more track in it, for the real game. SAVE stays as it is; the copy is a new file, all
-    /// else in it the same. It is read again and compared before this says that it worked. Make a copy of your own save
-    /// first all the same.
+    /// else in it the same. It is read again and compared before this says that it worked.
+    ///
+    /// CLOSE THE GAME FIRST, then make the copy: a running emulator can have a newer save than the file. Keep your old save.
+    /// Tried with saves of the American version, in melonDS and DeSmuME; nobody has tried a European save yet.
     AddTrack(saves_cmd::AddTrack),
     /// Make a copy of a save without the track of one slot. SAVE stays as it is; the copy is a new file. As when the game
     /// deletes a track, its bytes stay in the file until another one is saved there.
+    ///
+    /// CLOSE THE GAME FIRST, then make the copy: a running emulator can have a newer save than the file. Keep your old save.
     RemoveTrack {
         save: PathBuf,
         /// The slot's number in `saves show`.

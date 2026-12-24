@@ -19,7 +19,7 @@ mod record;
 mod slots;
 
 pub use container::Container;
-pub use copy::{CopyError, SaveCopy};
+pub use copy::{CopyError, CopyNote, SaveCopy, TrackThere};
 pub use record::Check;
 pub use slots::{Slot, SlotProblem, SlotState};
 

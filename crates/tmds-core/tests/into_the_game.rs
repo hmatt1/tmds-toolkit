@@ -420,8 +420,28 @@ fn a_track_that_was_read_is_packed_again() {
         ..whole.clone()
     };
     let t = of(&platform).unwrap();
-    assert!(t.is_driven() && t.times == TimeGoals::NONE);
+    assert!(t.is_driven());
     assert_eq!((t.retries.author, t.retries.bronze), (2, 5));
+    // The game keeps the times of a track that was a race before, and the other way round.
+    assert_eq!((t.times.author, t.times.bronze), (20 << 12, 30 << 12));
+    let both = Packed {
+        retries: [2, 3, 4, 5],
+        ..whole.clone()
+    };
+    let t = of(&both).unwrap();
+    assert_eq!((t.retries.author, t.times.author), (2, 20 << 12));
+    // If they are in no order the game could not have made them. Those that do not count are left out, the others are refused.
+    let odd = Packed {
+        retries: [5, 4, 3, 2],
+        ..whole.clone()
+    };
+    let t = of(&odd).unwrap();
+    assert!(t.retries == RetryGoals::NONE && t.is_driven() && t.pack().is_ok());
+    let odd = Packed {
+        platform: true,
+        ..odd
+    };
+    assert_eq!(of(&odd).unwrap().pack(), Err(vec![PackProblem::Retries]));
     // Laps are a matter of the start.
     let laps = |start, laps| {
         let mut pieces = vec![[start, 0, 10, 0, 10], [CHECKPOINT, 0, 10, 0, 12]];
@@ -444,8 +464,13 @@ fn a_track_that_was_read_is_packed_again() {
             time_of_day,
             ..whole.clone()
         };
-        assert!(of(&p).is_none());
+        assert_eq!(of(&p).err(), Some(PackProblem::NoEnvironment));
     }
+    // A number that the catalog has not, behind one it has.
+    let mut p = whole.clone();
+    p.pieces.push([250, 0, 1, 0, 1]);
+    let last = p.pieces.len() - 1;
+    assert_eq!(of(&p).err(), Some(PackProblem::NotInEditor(last)));
 }
 
 // ---- The copy. ----
@@ -527,6 +552,35 @@ fn taken_out_replaced_and_added_again() {
     let place = c.add(&race("GONE")).unwrap();
     c.remove(place).unwrap();
     assert!(c.finish().unwrap() == file);
+}
+
+/// What a person sees before a track is replaced: as the copy has it by now.
+#[test]
+fn what_is_at_a_place_can_be_shown() {
+    let mut i = Image::default();
+    let there = Packed {
+        track_name: name("THERE"),
+        ..Packed::roads(18)
+    };
+    i.save(4, &there.pack());
+    let mut copy = SaveCopy::open(&i.build()).unwrap();
+    let at = |c: &SaveCopy, place| {
+        let t = c.track_at(place)?;
+        Some((t.name, t.blocks, t.date.text().is_some()))
+    };
+    assert_eq!(at(&copy, 4), Some(("THERE".to_owned(), 18, true)));
+    assert_eq!(
+        (at(&copy, 0), at(&copy, 60), at(&copy, 255)),
+        (None, None, None)
+    );
+    let new = race("NEW");
+    copy.replace(4, &new).unwrap();
+    assert_eq!(
+        at(&copy, 4),
+        Some(("NEW".to_owned(), new.pieces.len(), true))
+    );
+    copy.remove(4).unwrap();
+    assert_eq!(at(&copy, 4), None);
 }
 
 #[test]

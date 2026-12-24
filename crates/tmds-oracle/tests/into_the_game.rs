@@ -14,12 +14,12 @@ use std::collections::BTreeSet;
 
 use packed::{Rng, built, built_in, open_tracks, random_pieces, setup};
 use tmds_core::custom::{
-    GAME_NAME_LEN, GameName, MAX_GAME_PIECES, NewTrack, PackedPiece, PackedTrack, RetryGoals,
-    SavedDate, TimeGoals,
+    CustomTrack, GAME_NAME_LEN, GameName, MAX_GAME_PIECES, NewTrack, PackedPiece, PackedTrack,
+    RetryGoals, SavedDate, TimeGoals,
 };
-use tmds_core::pieces::Environment;
+use tmds_core::pieces::{Environment, PieceList};
 use tmds_core::save::{SaveCopy, SaveFile};
-use tmds_core::tracks::{Difficulty, TimeOfDay, TrackKind};
+use tmds_core::tracks::{CustomSource, Difficulty, PlaceOptions, TimeOfDay, TrackKind};
 use tmds_oracle::saves::{CHIP_SIZE, SaveGame};
 use tmds_oracle::tracks::{GameTrackInfo, TrackGame};
 
@@ -213,6 +213,101 @@ fn made_up_tracks_are_packed_the_same() {
     }
     eprintln!("9000 tracks, {count} blocks, {} kinds", blocks.len());
     assert_eq!((sizes.len(), blocks.len()), (126, 402));
+}
+
+/// For every block the editor offers, in every environment and turned each way: which cells beside its own it takes, pillars included.
+fn reach() -> Vec<Vec<(u8, u8, [i32; 6])>> {
+    let place = |environment, id, rotation| {
+        let mut t = random_track(&mut Rng(1), environment, &[[id, rotation, 10, 8, 10]]);
+        t.name = GameName::new("ONE").unwrap();
+        let t = PackedTrack::decode(&t.pack().unwrap()).unwrap();
+        let (lib, vfs) = (packed::library(), packed::vfs());
+        let options = PlaceOptions::default();
+        let t = CustomTrack::load(lib, vfs, CustomSource::PackedFile, &t, None, options).unwrap();
+        let p = &t.track.placement.pieces[0];
+        let mut far = [0; 6];
+        for c in p.footprint_cells.iter().chain(&p.pillar_cells) {
+            for (k, own) in [10, 8, 10].into_iter().enumerate() {
+                let by = i32::from(c[k]) - own;
+                // Pillars go down to the ground from any height.
+                let by = if k == 1 { by.max(0) } else { by };
+                far[k] = far[k].min(by);
+                far[k + 3] = far[k + 3].max(by);
+            }
+        }
+        far
+    };
+    let catalog = &packed::library().catalog;
+    let of = |e: Environment| {
+        let all = catalog.env(e).pieces.values();
+        let ids = all.filter(|p| p.list == PieceList::TopFolder).map(|p| p.id);
+        let turned = ids.flat_map(|id| (0..4).map(move |rotation| (id, rotation)));
+        turned
+            .map(|(id, turn)| (id, turn, place(e, id, turn)))
+            .collect()
+    };
+    Environment::ALL.into_iter().map(of).collect()
+}
+
+/// Made-up tracks in no order of ours, **through the editor's own grid**: it takes the blocks as they come, orders them itself, and packs them. In the
+/// test above both sides were given them in order.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_DECOMP_DIR"]
+fn the_editor_orders_the_blocks_as_we_do() {
+    built();
+    let mut r = Rng(0x1470_0005);
+    let blocks = reach();
+    let mut g = open_tracks();
+    let (mut moved, mut kinds) = (0, BTreeSet::new());
+    for i in 0..9000 {
+        let environment = Environment::ALL[i % 3];
+        let n = 1 + (i / 3) % MAX_GAME_PIECES;
+        let pieces: Vec<[u8; 5]> = (0..n)
+            .map(|_| {
+                let all = &blocks[i % 3];
+                let (id, turn, far) = all[r.below(all.len())];
+                let cell = std::array::from_fn::<u8, 3, _>(|k| {
+                    let room = 20 + far[k] - far[k + 3];
+                    (r.below(room as usize) as i32 - far[k]) as u8
+                });
+                [id, turn, cell[0], cell[1], cell[2]]
+            })
+            .collect();
+        let t = random_track(&mut r, environment, &pieces);
+        let ours = t.pack().expect("a good track");
+        g.begin(setup(environment.index() as i32, 1, 6)).unwrap();
+        let (by_editor, _) = g
+            .pack_pieces(&pieces, &as_info(&t), true)
+            .unwrap_or_else(|e| panic!("track {i}: {e}"));
+        assert!(ours == by_editor, "track {i}");
+        moved += usize::from(rows(&t.stored_pieces()) != pieces);
+        kinds.extend(pieces.iter().map(|p| (i % 3, p[0])));
+    }
+    eprintln!(
+        "9000 tracks, {} kinds, {moved} put in another order",
+        kinds.len()
+    );
+    assert!(kinds.len() == 314 && moved > 500, "{} {moved}", kinds.len());
+}
+
+/// The signs a name can have are those on the keys of the ROM, and the space.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn names_have_the_keyboards_letters() {
+    // `qwertyKeyLayout`, `azertyKeyLayout`, `accentKeyLayout` (`src/menus/on_screen_keyboard.cpp`): 41 keys each, by language and for the accents.
+    let arm9 = packed::rom().arm9().expect("ARM9");
+    let mut keys: BTreeSet<u8> = BTreeSet::new();
+    for at in [0xD_B480, 0xD_B4AC, 0xD_B4D8] {
+        let layout: &[u8] = &arm9[at..at + 41];
+        assert_eq!(arm9[at + 41], 0);
+        keys.extend(layout);
+    }
+    assert!(keys.contains(&b' ') && keys.len() == 41 + 25 + 1);
+    for c in 0..=0xFF_u8 {
+        // Not at an end, where a space cannot be.
+        let text: String = ['A', char::from(c), 'A'].iter().collect();
+        assert_eq!(GameName::new(&text).is_ok(), keys.contains(&c), "{c:#04x}");
+    }
 }
 
 fn open_save() -> SaveGame {
