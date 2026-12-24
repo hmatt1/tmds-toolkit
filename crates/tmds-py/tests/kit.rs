@@ -508,6 +508,74 @@ fn the_last_decision_settles_what_is_open() {
     assert_eq!(car.unsettled_m(), 0.0);
 }
 
+/// What was won too fast is only paid in full at the finish: else a jump in the distances would pay whoever is stuck behind it.
+#[test]
+fn the_last_decision_does_not_pay_what_was_won_too_fast() {
+    let mut a = asked();
+    a.ends = vec![ends(
+        "time_limit",
+        f64::from(41 * 4) / f64::from(UPDATES_PER_S),
+    )];
+    let mut b = Batch::new(1, &a, 1);
+    for _ in 0..40 {
+        b.act(|_, _| 1);
+    }
+    let before = b.cars.list[0].to_finish_m;
+    // 60 m ahead on the road, as no car gets there in a decision.
+    b.cars.list[0].state.car.body.position[2] += 60 << 12;
+    b.act(|_, _| 1);
+    let car = &b.cars.list[0];
+    assert_eq!(b.end(0), End::TimeLimit as u8);
+    assert!(
+        before - car.to_finish_m > 40.0,
+        "{} {}",
+        before,
+        car.to_finish_m
+    );
+    assert!((0.99..1.01).contains(&b.paid[CLOSER]), "{}", b.paid[CLOSER]);
+}
+
+/// The number that tells stale kernels fits into torch's signed 64 bits, whatever the source: half of all sums would not.
+#[test]
+fn the_number_of_the_source_has_63_bits() {
+    let mut known = std::collections::HashSet::new();
+    for k in 0..200 {
+        let n = tmds_py::number_of(&["a source", &format!("of {k}")]);
+        assert!(i64::try_from(n).is_ok() && known.insert(n));
+    }
+    assert!(i64::try_from(tmds_py::SOURCE).is_ok());
+}
+
+/// Back where all begin: with a restart, or a respawn before the first checkpoint. Not with a respawn behind it.
+#[test]
+fn it_is_known_who_goes_back_to_the_start() {
+    let mut a = asked();
+    a.actions.extend([Buttons::RESPAWN, Buttons::RESTART]);
+    let checkpoint = Batch::new(1, &a, 1).given().way.rest[0];
+    for (button, behind, wanted) in [
+        (9, false, true),
+        (10, false, true),
+        (9, true, false),
+        (10, true, true),
+    ] {
+        let mut b = Batch::new(1, &a, 1);
+        let far = if behind {
+            checkpoint - 40.0
+        } else {
+            checkpoint + 60.0
+        };
+        while b.cars.list[0].to_finish_m > far {
+            b.act(|b, i| follow(b, i, 18.0));
+        }
+        assert!(!b.cars.list[0].back_at_start);
+        b.act(|_, _| button);
+        b.act(|_, _| 1);
+        assert_eq!(b.cars.list[0].back_at_start, wanted, "{button} {behind}");
+        b.reset(&[true]);
+        assert!(!b.cars.list[0].back_at_start);
+    }
+}
+
 /// Neither a restart nor a respawn makes a checkpoint new, and being put back is no driving.
 #[test]
 fn a_checkpoint_pays_once_and_being_put_back_is_no_driving() {
@@ -606,7 +674,7 @@ fn a_try_can_begin_in_mid_air() {
         b.act(|b, i| follow(b, i, 60.0));
     }
     let file = b.cars.ghost(0, Which::Current, &About::default()).unwrap();
-    let mut flying = 0;
+    let (mut flying, mut unknown, mut compared) = (0, 0, 0);
     for k in 1..200 {
         let start = Start::Run {
             file: file.clone(),
@@ -615,11 +683,47 @@ fn a_try_can_begin_in_mid_air() {
         };
         let rom = std::env::var_os("TMDS_ROM").map(Into::into);
         let setup = Setup::new("des/easy/0", rom, &a, &start).unwrap();
-        let car = &setup.first;
+        let (car, given) = (&setup.first, setup.given().unwrap());
         flying += i32::from(car.state.car.steps_in_air > 8);
         assert!(car.to_finish_m > 100.0, "{k}");
+        // Whether the distances know this place, or the one below it.
+        let (goal, place) = (
+            tmds_py::episode::next(given.world, given.way, &car.state).0,
+            car.place(),
+        );
+        let below = given.tree.hit(place, [0.0, -1.0, 0.0], 100.0);
+        let below = below.and_then(|h| given.way.to(goal, add(place, [0.0, -h.far_m, 0.0])));
+        if given.way.to(goal, place).or(below).is_some() || k < 25 {
+            continue;
+        }
+        unknown += 1;
+        // Varied from two seconds before on: how far it is then has to be that of where the car is, not of where its beginning was.
+        let start = Start::Run {
+            file: file.clone(),
+            at_s: f64::from(k) * 0.1,
+            vary_s: 2.0,
+        };
+        let earlier = Start::Run {
+            file: file.clone(),
+            at_s: f64::from(k) * 0.1 - 2.0,
+            vary_s: 0.0,
+        };
+        let varied = Batch::on("des/easy/0", 16, &a, 0, &start);
+        let earlier = Batch::on("des/easy/0", 1, &a, 1, &earlier).cars.list[0].to_finish_m;
+        if earlier < car.to_finish_m + 30.0 {
+            continue;
+        }
+        compared += 1;
+        let near = |c: &&tmds_py::cars::Car| {
+            (c.to_finish_m - car.to_finish_m).abs() < (c.to_finish_m - earlier).abs()
+        };
+        let fits = varied.cars.list.iter().filter(near).count();
+        assert!(fits >= 12, "{k}: {fits}");
     }
-    assert!(flying > 3, "{flying}");
+    println!(
+        "{flying} in the air, {unknown} where nobody knows how far it is, {compared} compared"
+    );
+    assert!(flying > 3 && unknown > 0 && compared > 0);
 }
 
 /// From a moment of a run: exactly that state, or varied by other buttons before it; and a ghost has the run's buttons in it.

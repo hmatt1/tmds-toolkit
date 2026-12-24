@@ -250,6 +250,7 @@ pub enum Field {
     Gained,
     Unsettled,
     Driven,
+    BackAtStart,
     ToCheckpoint,
     Counted,
     Crashed,
@@ -268,7 +269,7 @@ pub enum Field {
 pub const TASK_FIELDS_FROM: usize = Field::ToFinish as usize;
 
 /// All fields in the order of [`Field`], by their names with their units.
-pub const FIELDS: [(&str, Field, Kind); 36] = {
+pub const FIELDS: [(&str, Field, Kind); 37] = {
     use Field::*;
     use Kind::{Floats, Truth, Whole};
     [
@@ -296,6 +297,7 @@ pub const FIELDS: [(&str, Field, Kind); 36] = {
         ("gained_m", Gained, Floats(1)),
         ("unsettled_m", Unsettled, Floats(1)),
         ("driven_m", Driven, Floats(1)),
+        ("back_at_start", BackAtStart, Truth(1)),
         ("to_checkpoint_m", ToCheckpoint, Floats(3)),
         ("counted", Counted, Whole),
         ("crashed", Crashed, Truth(1)),
@@ -369,6 +371,7 @@ impl Field {
             Field::Gained => float(car.gained_m),
             Field::Unsettled => float(car.unsettled_m()),
             Field::Driven => float(car.driven_m),
+            Field::BackAtStart => truth(car.back_at_start),
             Field::ToCheckpoint => {
                 let (goal, _) = next(given.world, given.way, s);
                 floats(minus(given.way.centres[goal as usize], car.place()))

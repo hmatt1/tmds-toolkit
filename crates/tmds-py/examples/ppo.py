@@ -19,6 +19,7 @@ import csv
 import os
 import random
 import time
+import warnings
 from dataclasses import dataclass
 from typing import Literal, Optional
 
@@ -194,6 +195,10 @@ def for_the_cars(action, backend):
     return action if backend == "cuda" else action.cpu().numpy()
 
 
+#: Of agent.pt: goes up when what is in it means something else.
+FORMAT = 1
+
+
 def new_run(name):
     """A folder of its own, also for the second of two trainings that begin in the same second."""
     os.makedirs("runs", exist_ok=True)
@@ -211,7 +216,7 @@ def save_agent(path, agent, envs, args):
     """The weights, and what they belong to: plain values, so that nobody has to trust the file to open it."""
     torch.save(
         {
-            "format": 1,
+            "format": FORMAT,
             "interface": envs.interface(),
             "track": envs.track["name"],
             "gamma": args.gamma,
@@ -222,10 +227,24 @@ def save_agent(path, agent, envs, args):
     )
 
 
-def load_agent(path, agent, envs):
-    """An error if the agent was made for other senses or actions, a warning if for other versions."""
-    kept = torch.load(path, map_location=next(agent.parameters()).device, weights_only=True)
+def read_agent(path):
+    """What `save_agent` has kept. `weights_only=True` lets nothing but plain values in; in versions of PyTorch before 2.10.0 that has known holes
+    (CVE-2025-32434, CVE-2026-24747). It is a guard, no guarantee: open agents of people you trust."""
+    if tuple(int(n) for n in torch.__version__.split("+")[0].split(".")[:2]) < (2, 10):
+        raise SystemExit(
+            f"--load needs PyTorch 2.10 or newer: in {torch.__version__} opening somebody's file is not safe"
+        )
+    kept = torch.load(path, map_location="cpu", weights_only=True)
+    if not isinstance(kept, dict) or kept.get("format") != FORMAT:
+        raise SystemExit(f"{path} is no agent of this version of ppo.py")
+    return kept
+
+
+def load_agent(kept, agent, envs):
+    """An error if the agent was made for other senses, settings or actions, a warning if for other versions or another track."""
     envs.check_interface(kept["interface"])
+    if kept["track"] != envs.track["name"]:
+        warnings.warn(f"this agent has learned on {kept['track']}, and is on {envs.track['name']} now", stacklevel=2)
     agent.load_state_dict(kept["weights"])
 
 
@@ -248,6 +267,10 @@ if __name__ == "__main__":
         print("everything runs on the processor")
 
     # env setup
+    kept = read_agent(args.load) if args.load else None
+    if kept and not args.track and not args.env.endswith(".toml"):
+        # Where it has learned, unless somebody says otherwise.
+        args.track = kept["track"]
     envs = tmds_py.make(
         what=args.env,
         tracks=args.track,
@@ -259,7 +282,8 @@ if __name__ == "__main__":
         backend=backend,
     )
     # Without --seed: what the environment's file says, or 1.
-    args.seed = args.seed if args.seed is not None else envs.task.seed or 1
+    args.seed = args.seed if args.seed is not None else envs.task.seed
+    args.seed = args.seed if args.seed is not None else 1
     where = (
         f"{os.path.basename(args.env).removesuffix('.toml')}-{args.track or ''}".strip("-")
         .replace("/", "-")
@@ -274,8 +298,13 @@ if __name__ == "__main__":
     torch.backends.cudnn.deterministic = args.torch_deterministic
     torch.set_num_threads(args.torch_threads)
 
-    envs.save(f"runs/{run_name}/environment.toml")
-    args.gamma = args.gamma or envs.gamma
+    # With the seed that is used, whoever has named it.
+    envs.task.but(seed=args.seed).save(f"runs/{run_name}/environment.toml", envs.track["fingerprint"])
+    if args.gamma is not None and any(p.name == "closer" and p.settings.get("shaped") for p in envs.task.pays):
+        raise SystemExit(
+            "closer(shaped=1) has the discount in it, which is the environment's: set look_ahead_s there, not --gamma"
+        )
+    args.gamma = args.gamma if args.gamma is not None else envs.gamma
     # Here and not earlier, so that the seed and the discount are the ones that are used.
     writer = SummaryWriter(f"runs/{run_name}")
     writer.add_text(
@@ -286,8 +315,8 @@ if __name__ == "__main__":
     critic = bool(envs.critic_layout)
 
     agent = Agent(envs).to(device)
-    if args.load:
-        load_agent(args.load, agent, envs)
+    if kept:
+        load_agent(kept, agent, envs)
     optimizer = optim.Adam(agent.parameters(), lr=args.learning_rate, eps=1e-5)
 
     # ALGO Logic: Storage setup

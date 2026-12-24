@@ -17,19 +17,21 @@ pub mod way;
 
 /// A number for the source of all that decides what a car sees, is paid and does. The kernels for a graphics card are built by themselves; they
 /// carry it as well, so stale ones are noticed.
-pub const SOURCE: u64 = {
-    const FILES: [&str; 6] = [
-        include_str!("episode.rs"),
-        include_str!("kit.rs"),
-        include_str!("made_up.rs"),
-        include_str!("observe.rs"),
-        include_str!("tree.rs"),
-        include_str!("way.rs"),
-    ];
+pub const SOURCE: u64 = number_of(&[
+    include_str!("episode.rs"),
+    include_str!("kit.rs"),
+    include_str!("made_up.rs"),
+    include_str!("observe.rs"),
+    include_str!("tree.rs"),
+    include_str!("way.rs"),
+]);
+
+/// 63 bits of a sum over texts: torch has no unsigned numbers of 64, and a kernel hands it over as one of torch's.
+pub const fn number_of(files: &[&str]) -> u64 {
     let mut hash = 0xCBF2_9CE4_8422_2325u64;
     let mut f = 0;
-    while f < FILES.len() {
-        let bytes = FILES[f].as_bytes();
+    while f < files.len() {
+        let bytes = files[f].as_bytes();
         let mut i = 0;
         // Eight at a time, or the compiler complains how long it takes.
         while i + 8 <= bytes.len() {
@@ -49,5 +51,5 @@ pub const SOURCE: u64 = {
         }
         f += 1;
     }
-    hash
-};
+    hash >> 1
+}

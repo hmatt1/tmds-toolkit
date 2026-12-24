@@ -100,6 +100,9 @@ pub struct Car {
     got: u64,
     /// Metres driven in the last decision. Being put back is no driving.
     pub driven_m: f32,
+    /// Whether the agent has gone back to where the race begins, with a restart or a respawn before the first checkpoint: from there on all
+    /// tries are alike again, however differently they began.
+    pub back_at_start: bool,
     /// Where it was shown one update before.
     pub(crate) was: [i32; 3],
     /// The step of the race: updates since the "go", negative in the countdown.
@@ -229,6 +232,7 @@ impl Car {
             far_lap: 0,
             got: 0,
             driven_m: 0.0,
+            back_at_start: false,
             was: start.race.shown.position,
             step,
             updates: 0,
@@ -298,7 +302,7 @@ impl Car {
         }
     }
 
-    /// What of `closer` is still open. When a try ends it is settled at once.
+    /// What of `closer` is still open.
     pub fn unsettled_m(&self) -> f32 {
         self.settled_m - self.to_finish_m
     }
@@ -424,7 +428,7 @@ impl Car {
             // The agent's own begins here.
             self.gained_m = 0.0;
             (self.crashed, self.counted, self.driven_m) = (false, 0, 0.0);
-            (self.took, self.decisions) = (0, 0);
+            (self.took, self.decisions, self.back_at_start) = (0, 0, false);
             self.count_from_here(given.world);
             self.pressed = [255; PRESSED];
             (self.least_m, self.settled_m) = (self.to_finish_m, self.to_finish_m);
@@ -470,8 +474,11 @@ impl Car {
                 return end;
             }
             i += 1;
+            // On the way, too: it may end in the middle of a jump, where nobody knows how far it is, and then the last known distance counts.
+            if i % STRETCH as usize == 0 || i == n {
+                self.look(given.world, given.way, given.tree);
+            }
         }
-        self.look(given.world, given.way, given.tree);
         End::None
     }
 
@@ -575,12 +582,15 @@ impl Car {
         if end == End::None {
             end = self.closes(given);
         }
-        // What is over the limit is settled in the next decisions, and when there are none any more, at once. Dropped, it would pay to lose
-        // much and drive it again.
+        // What is over the limit is settled in the next decisions. When there are none any more, a loss is settled at once: dropped, it would pay
+        // to lose much and drive it again. What was won too fast is only paid in full at the finish, where there is no doubt about it.
+        let most = FASTEST_M_PER_S * kit.steps as f32 / UPDATES_PER_S;
         self.gained_m = self.unsettled_m();
+        if end != End::Finished {
+            self.gained_m = self.gained_m.min(most);
+        }
         if end == End::None {
-            let most = FASTEST_M_PER_S * kit.steps as f32 / UPDATES_PER_S;
-            self.gained_m = self.gained_m.clamp(-most, most);
+            self.gained_m = self.gained_m.max(-most);
         }
         self.settled_m -= self.gained_m;
         self.end = end;
@@ -621,7 +631,9 @@ impl Car {
     /// What the race has counted in an update.
     fn count(&mut self, kit: &Kit, events: &Events) {
         if let Some(PutBack::Start) = events.put_back {
+            // A restart, or a respawn before the first checkpoint: the game makes no difference.
             self.step = 1 - COUNTDOWN as i32;
+            self.back_at_start = true;
         }
         // Checkpoints count for the lap before the line, if both are in one update.
         let lap = events.lap - i32::from(events.laps_ended);

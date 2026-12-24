@@ -58,9 +58,9 @@ So the reward needs a sense of distance, which is the hard part (4). The lidar m
 
 | Name | Settings | Shape | Cost for 4096 cars on the card | Network | |
 |---|---|---|---|---|---|
-| `car` | which of speed, spin, tilt, wheels, steering, gear, air time | about 16 | none | small, dense | honest |
+| `car` | which of speed, spin, tilt, wheels, steering, gear, air time | about 16 | none | small, dense | honest, but for lost grip and the engine's pull |
 | `pressed` | how far back | 9 for each decision | none | dense | honest |
-| `compass` | direction; `distance` | 3 or 4 | none | dense | honest: a player sees the arch, or knows the track |
+| `compass` | direction; `distance` | 3 or 4 | none | dense | nearly honest: a player sees the arch, or knows the track; but where several checkpoints count, it gives away which one to take |
 | `lidar` | `rays`, `heights`, `angle`, `far_m`, `level`, `gives` | heights x rays x (1 to 3) | 64 rays: **0.2 ms** *(tried)* | dense, or 1D convolution | nearly honest |
 | `depth` | size, angle | 1 x 36 x 64 | 1.9 to 2.8 ms *(tried)* | convolution | nearly honest |
 | `picture` | size, `colours` | 3 x 84 x 84 | see 6 | convolution | honest |

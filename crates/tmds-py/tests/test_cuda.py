@@ -309,6 +309,11 @@ def test_an_action_that_does_not_exist_is_an_error_soon(action):
     # It is forgotten with a reset, also at once after such a step.
     envs.reset(seed=0)
     envs.step([4, action, 4])
+    torch.cuda.synchronize()
+    # A reset of some cars is none: whoever resets ended cars in every step would never hear of it.
+    envs.reset(options={"reset_mask": torch.tensor([True, True, True])})
+    with pytest.raises(ValueError, match="A whole reset"):
+        envs.step([4, 4, 4])
     envs.reset(seed=0)
     for _ in range(5):
         envs.step([4, 4, 4])

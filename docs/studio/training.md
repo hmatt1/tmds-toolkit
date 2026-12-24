@@ -36,8 +36,25 @@ functions run on one thread. Starting threads anew for each call would cost more
 
 As in the commands ([commands.md](commands.md)): `position_m`, `velocity_m_per_s`, `forward`, `up`, `left`, `spin_rad_per_s`, `speed_m_per_s`, `kmh` (the
 speedometer's whole number, which the game takes from how far the car was moved in the last update, not from `speed_m_per_s`), `steering` (1 is full left), `gear`, `wheels_touch`, `race_time_s`, `step` (the countdown from -181), `checkpoints`, `laps_left`, `respawns`,
-`finish_time_s` (NaN before), and of the task `to_finish_m`, `gained_m`, `driven_m`, `to_checkpoint_m`, `on_track`, `crashed`, `try_s`, `took_s`, `began` and others. `Batch.FIELDS` has them all. `left` is always the side; how far it still is to drive is `to_finish_m` everywhere (only the simulation's `laps_left` keeps its old name). Nothing here takes a range of steps yet; when it does, it is `first_step` and `last_step`, both included. 1 m is 1 u of the game, y is up. Numbers are `float32`, which holds the
+`finish_time_s` (NaN before), and of the task `to_finish_m`, `gained_m`, `driven_m`, `to_checkpoint_m`, `on_track`, `crashed`, `try_s`, `took_s`, `began` and others. `Batch.FIELDS` has them all, explained below. `left` is always the side; how far it still is to drive is `to_finish_m` everywhere (only the simulation's `laps_left` keeps its old name). Nothing here takes a range of steps yet; when it does, it is `first_step` and `last_step`, both included. 1 m is 1 u of the game, y is up. Numbers are `float32`, which holds the
 game's positions and speeds exactly.
+
+**What a function of one's own can read** (`Batch.FIELDS`), one value for each car unless said otherwise. Directions are of the world, with y up; multiplied with `forward`, `left` or `up` and added up they are the car's own.
+
+| Field | |
+|---|---|
+| `position_m`, `velocity_m_per_s`, `spin_rad_per_s` | 3 numbers each |
+| `forward`, `up`, `left` | the car's axes, 3 numbers each of length 1 |
+| `speed_m_per_s`, `kmh`, `steering`, `gear` | the physics' speed; the speedometer's; -1 (right) to 1 (left); the gear |
+| `wheels_touch`, `steps_in_air`, `upside_down` | 4 truths; steps of the game since the last touch; on its roof |
+| `race_time_s`, `step`, `started`, `finished`, `stopped`, `finish_time_s`, `best_time_s` | the race's clock; steps since the "go"; the last is the best finish of this car so far |
+| `checkpoints`, `laps_left`, `respawns` | what the race has counted |
+| `to_finish_m`, `to_checkpoint_m` | metres still to drive; the way to the middle of the next checkpoint as the crow flies, 3 numbers. *These come from the distances, as do the next three* |
+| `gained_m`, `unsettled_m`, `on_track` | made good in this decision; what of it is still open; on a piece of the track |
+| `driven_m`, `crashed`, `counted` | in this decision: metres driven; a hit that `crash` pays for; checkpoints and laps that count |
+| `try_s`, `took_s`, `decisions`, `pressed`, `began`, `back_at_start` | seconds of the try and of this decision; decisions so far; the last action, -1 for none; how the try began; whether the agent has gone back to where all begin |
+
+Besides them there are `paid`, by the terms' names, `end`, `just_begun` and `just_driven` (4).
 
 ## 4. The kit
 
@@ -64,7 +81,7 @@ both processors then have it.
 
 | Part | |
 |---|---|
-| `closer(per_m=0.1)` | metres made good, negative when lost. At once never more than a car can drive in a decision (150 m/s); **the rest is settled in the next ones, and all that is open when the try ends,** so the sum is always the way made good. Were it dropped, falling 400 m and driving them again would pay |
+| `closer(per_m=0.1)` | metres made good, negative when lost. At once never more than a car can drive in a decision (150 m/s); **the rest is settled in the next ones,** so the sum is the way made good. A loss that is still open when the try ends is settled at once; were it dropped, falling 400 m and driving them again would pay. A gain that is still open is only paid in full at the finish: elsewhere it would reward a jump in the distances |
 | `finish(points=10)`, `checkpoint(points=1)` | laps count like checkpoints. **Each once in a try,** also when the car begins again with `RESTART` |
 | `time(per_s=-0.1)`, `speed(per_m=0.01)` | `speed` is for metres driven, not for being put back |
 | `crash(points=-0.5, over_m_per_s=5)` | for a decision in which the body hit something harder than that |
@@ -90,7 +107,7 @@ last reward. `infos["end"]` says which, as a number; `envs.end_name(number)` is 
 `way.rs`, without anybody's drive. Points lie on every metre of every surface, neighbours are joined where a car could go from one to the other, also up a loop, and flights lead from edges to where a car would land. Then the distances are flooded backwards from every checkpoint and the finish. Flights are taken only where no road leads
 on. It takes up to 0.4 s for a track, once in a program.
 
-- **It has a version of its own** (`distances=1`), in every file and table. When A4 brings a better one, the old one stays, so that old agents and results can be compared.
+- **It has a version of its own** (`distances=1`), in every file and table. Every ready-made set names the one it has, so `tmds/Beginner-v1` stays what it is: when A4 brings a better one, that comes with sets of other names, and both run side by side. A file that does not say which one it wants is told which it gets.
 - **Nothing of it is stored in a file.** It is worked out from the visitor's own game when it is needed, so it neither goes stale nor gets into the repository.
 - **The next goal** is the first checkpoint, in the order found, that the race still counts. The list's own order is taken if it is at most 15 % longer than the best one; else the best, beginning the way the car looks.
 
@@ -110,7 +127,10 @@ How many cars and what drives them is not in it.
 
 **Tracks kept back:** `Tracks("Stadium B1", test=0.2)` is an error if this track is one of the fifth that is for tests. The rule looks at the track alone, a number made from its fingerprint, so no choice of tracks can ever train on what another one tests. Naming another track, `tracks="Stadium B2"` or `--track`, keeps the file's `test`. Several tracks at once come with A7.
 
-**An agent and what it fits to:** `envs.interface()` are plain values, senses with their places, actions, versions. `ppo.py` keeps them with the weights in `agent.pt`, and `--load` compares them (`envs.check_interface`): other senses or actions are an error, other versions a warning. The file is read with `weights_only=True`, so that opening somebody's agent runs nothing.
+**An agent and what it fits to:** `envs.interface()` are plain values, every sense with all its settings, its last moments and its place; actions; versions. `ppo.py` keeps them with the weights in `agent.pt`, and `--load` compares them (`envs.check_interface`): other senses, settings or actions are an error, other versions or another track a warning. Without `--track` it drives where it has learned.
+
+**Opening somebody's `agent.pt`:** `ppo.py` reads it with `weights_only=True`, which lets only plain values and tensors in. That is a guard, not a promise: PyTorch had holes in it twice, [CVE-2025-32434](https://nvd.nist.gov/vuln/detail/CVE-2025-32434) up to 2.5.1 and [CVE-2026-24747](https://nvd.nist.gov/vuln/detail/CVE-2026-24747) up to 2.9, through which a prepared file could run code. So `--load` refuses to work with anything
+older than 2.10.0, the first version without a known hole (looked up on 2026-12-23), and it is still best to open only agents of people you trust.
 
 ### Parts of one's own
 
@@ -149,8 +169,9 @@ too; `new_chance=True` changes that.
 **The test decides, whatever the agent's environment says** (version 1, `TEST_VERSION`):
 
 - **Where a try begins:** at the start of the race, then from 1 to 10 stretches of 4 steps of buttons at random, the same for every agent, and no two of the 256 alike. The table says how many really differ.
-- **When it ends:** at the finish, or when **twice the time of the bronze medal** is over (made-up track: 60 s), by the race's clock. That is the only measure of a track that rests neither on our distances nor on an agent; nobody sees it or learns from it. An agent that stands still for five seconds may go on. How many tries its own ends would have ended is noted.
-- **Chance:** the random numbers of Python, numpy and torch begin with the test's seed, and go on afterwards as if nothing had been. So a test can be repeated: `ppo.py --load agent.pt --total-timesteps 0` gave three agents of `sta/easy/0` the same table again on the same backend, and without chance on the other one, too. With chance another backend draws other numbers (72 and 73 %, 60 and 62 %), and so does another number of cars.
+- **Going back** to the start, with a restart or a respawn before the first checkpoint, ends a try: from there all are alike, and one good run would count 256 times. The table says how many did.
+- **When it ends:** at the finish, or when **twice the time of the bronze medal** is over (made-up track: 60 s), by the race's clock. That is the only measure of a track that rests neither on our distances nor on an agent; nobody sees it or learns from it. An agent that stands still for five seconds may go on. How many tries its own ends would have ended is noted, and how many of those that finished.
+- **Chance:** the random numbers of Python, numpy and torch begin with the test's seed, and go on afterwards as if nothing had been. So a test can be repeated: `ppo.py --load agent.pt --total-timesteps 0` gave three agents of `sta/easy/0` the same table again on the same backend, and without chance on the other one, too. With chance another backend draws other numbers, which made a difference of one to three in a hundred, and so does another number of cars.
 
 **The agent's own stay** its senses, its actions and how often it decides. What is unusual is in the table: "in the training tries began with run(mine.ghost, at_s=55)".
 
@@ -204,28 +225,27 @@ sees the state's layout, only named fields. What decides whether one is worth it
 
 | Track | Finish, with chance | Finish, the likeliest | Best of the test | Gold |
 |---|---|---|---|---|
-| **`sta/easy/0`, seeds 1 to 5** | **72, 67, 69, 66, 58 %** | 52, 52, 60, 54, 52 % | 61.06, 62.01, 62.62, 62.34, 62.02 s | 62.19 s |
-| the same, seeds 6 to 10 | 63, 62, 74, 64, 69 % | 61, 64, 58, 62, 45 % | 62.72, 61.49, 62.72, 62.37, 62.42 s | |
-| the same, **all of it on the card,** seed 1 | 62 % | 46 % | 62.52 s | |
-| the same, `SensorsOnly`, seeds 1, 2 | 84, 89 % | 67, 82 % | 63.70, 64.86 s | |
-| the same, `KnowsEverything`, seeds 1, 2 | 80, 77 % | 82, 68 % | 66.52, 64.70 s | |
-| `ral/easy/1`, seed 1 | 100 % | 95 % | 16.27 s | 19.90 s |
-| `des/easy/0`, seed 1 | **0 %** | 2 % | 28.99 s | 24.60 s |
-| the same, 4 million | 16 % | 8 % | 27.24 s | |
+| **`sta/easy/0`, seeds 1 to 5** | **68.4, 66.8, 69.1, 66.4, 64.8 %** | 53.1, 52.0, 59.8, 53.9, 53.9 % | 61.08, 62.01, 62.62, 62.34, 63.45 s | 62.19 s |
+| the same, seeds 6 to 10 | 62.9, 61.7, 65.6, 63.7, 69.1 % | 60.5, 37.1, 48.4, 61.7, 45.3 % | 62.72, 62.70, 61.79, 62.37, 62.42 s | |
+| the same, **all of it on the card,** seed 1 | 66.0 % | 49.2 % | 62.52 s | |
+| the same, `SensorsOnly`, seeds 1, 2 | 84.8, 89.1 % | 73.0, 82.0 % | 64.02, 64.86 s | |
+| the same, `KnowsEverything`, seeds 1, 2 | 80.1, 83.2 % | 81.6, 74.2 % | 66.52, 64.43 s | |
+| `ral/easy/1`, seed 1 | 100.0 %, but see below | 96.1 % | 14.86 s | 19.90 s |
+| `des/easy/0`, seed 1 | **0 %** | 2.0 % | 28.99 s | 24.60 s |
+| the same, 4 million | 15.6 % | 8.2 % | 27.24 s | |
 | `sta/hard/0`, seed 1 | **0 %** | 0 % | | 64.43 s |
 | `sta/easy/2`, with a loop, seed 1 | **0 %** | 0 % | | 38.99 s |
-| made-up, seed 1 | 100 % | 100 % | 14.91 s | |
+| made-up, seed 1 | 100.0 % | 100.0 % | 14.91 s | |
 
-- **The aim of A1 is reached, but narrowly:** at least 60 % in 4 of the 5 trainings on `sta/easy/0`, with chance in the actions as in the training. Of five more seeds, run to see how firm that is, all did it: 9 of 10.
-- **Without chance only 3 of 10 reach 60 %.** Those tries that do finish are quicker then: the middle one takes 64.1 to 65.7 s, with chance 69.7 to 71.3 s, in all ten trainings. But fewer finish in 9 of the 10, so these are partly the better ones.
-- **On the card** the cars do the same as on the processor, but the network rounds otherwise, so it is another training, not the same one again. One was run. An earlier one, with the test before this, stayed under the bar with 59 %.
-- **The test is not the training's own measure.** It draws its starts so that none is there twice and gives twice the bronze time, but a car may stand still for longer than five seconds. On `sta/easy/0` that changes nothing: whoever is stuck there stays so. On `ral/easy/1` 65 of the 256 tries that finished would have been ended as *stuck* by the agent's own environment.
+- **The aim of A1 is reached:** at least 60 % in 5 of the 5 trainings on `sta/easy/0`, with chance in the actions as in the training, and in all of the five more that were run to see how firm that is. The lowest is 61.7 %, so there is not much room. Two states of the reward before this one, each with a mistake in it, had 9 of 10.
+- **Without chance only 2 of 10 reach 60 %.** Those tries that do finish are quicker then: the middle one takes 63.4 to 65.7 s, with chance 69.2 to 71.3 s, in all ten trainings. But in all ten fewer finish, so these are partly the better ones.
+- **On the card** the cars do the same as on the processor, but the network rounds otherwise, so it is another training, not the same one again. One was run with this state; the two before had 62 % and, under the first test, 59 %.
+- **The test is not the training's own measure.** It draws its starts so that none is there twice and gives twice the bronze time, but a car may stand still for longer than five seconds. On `sta/easy/0` that hardly matters, at most two tries of 256. **On `ral/easy/1` it does:** 68 of the 256 that finished would have been ended as *stuck* by the agent's own environment; by its rules it is 188 of 256, 73.4 %.
 - **`Beginner` is not the best of the three here:** those that see more, or more moments, finish more often. That is two seeds each, so no more than a hint.
 - `ral/easy/1`, `des/easy/0`, `sta/hard/0` and `sta/easy/2` are among the tracks that the kit doubts (4).
-- `tmds ghosts check` drove the best runs of these trainings and tests on the game's tracks again, 38 files: "these buttons give exactly this ghost".
+- `tmds ghosts check` drove the best runs of these trainings and tests on the game's tracks again, 36 files: "these buttons give exactly this ghost".
 
-**What was tried on `sta/easy/0` before settling,** since a track on which one has chosen says less than a new one: with the prototype five trainings with the lidar (61 to 66 %), five without it (30 to 56 %) and one without the compass (79 %), which is why `Beginner` has both; then, with everything as it is now but for mistakes, five (62 to 72 %) and ten (57 to 75 %)
-trainings of the built kit. PPO's settings are those that were there before, from the time of the gold ghost's line; none was changed for this. Nothing was changed after looking at the test's results but mistakes in the reward and the test itself.
+**What was tried on `sta/easy/0` before settling,** since a track on which one has chosen says less than a new one: with the prototype five trainings with the lidar (61 to 66 %), five without it (30 to 56 %) and one without the compass (79 %), which is why `Beginner` has both; then the built kit, with everything as it is now but for mistakes in the reward, five (62 to 72 %), ten (57 to 75 %) and ten more trainings (58 to 74 %). PPO's settings are those that were there before, from the time of the gold ghost's line; none was changed for this. Nothing was changed after looking at the test's results but mistakes in the reward and the test itself.
 
 ### Before: with the gold ghost's line
 
@@ -355,7 +375,7 @@ stream counts: the one of the library that takes the data. Gymnasium's statistic
 - **Order.** Every kernel is started on torch's *current* stream of that moment, so it runs after what torch has put there and before what comes next. If the stream is another one than last time, it waits for the last one first.
 - **Nothing is asked in between.** An `if any car has ended` would bring a number to the processor in every step. So in `SAME_STEP` the cars that begin anew are chosen by a mask on the card, in every step, and `infos` always has all its entries, with their masks.
 - **What is handed out does not change:** every step writes into new tensors. With `copy=False` they are the same ones again.
-- **Mistakes are loud, but may be late.** An action that does not exist is noted on the card: that car stands still in that step, and a few steps later it is raised, until a `reset`. Fields and ghosts can still be read. **Numbers of cars** for `clone`, `moments` and `put` that lie on the card are looked at first, which waits for it once: a wrong one would end the whole program there.
+- **Mistakes are loud, but may be late.** An action that does not exist is noted on the card: that car stands still in that step, and a few steps later it is raised, until a whole `reset`; one with a mask is not enough. Fields and ghosts can still be read. **Numbers of cars** for `clone`, `moments` and `put` that lie on the card are looked at first, which waits for it once: a wrong one would end the whole program there.
 - **Kernels and module are of one source:** both carry a number made from it, and stale ones are refused. `DISABLED` has to ask in every step whether a car has ended, and does.
 - **`backend="cuda"`** is the same `RaceVectorEnv`, with torch in the place of NumPy. The user's functions get torch tensors.
 - **Ghosts.** Each car has three rows of buttons on the card: this episode, the one before, and its fastest finish so far. They are fetched when a file is written; the file is made on the processor, by driving again, as ever.

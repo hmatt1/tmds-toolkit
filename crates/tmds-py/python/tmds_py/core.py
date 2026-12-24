@@ -234,7 +234,10 @@ class Core:
             to = self.truncated if p.cut else self.terminated
             to[...] = to | says
         for k, per_m in self._settles:
-            self._paid[:, k] += xp.where(self.end >= OWN_ENDS, self.cars.get("unsettled_m") * per_m, 0.0)
+            # Losses only, as with our own ends.
+            open_m = self.cars.get("unsettled_m")
+            open_m = xp.where(open_m < 0, open_m, 0.0)
+            self._paid[:, k] += xp.where(self.end >= OWN_ENDS, open_m * per_m, 0.0)
         if self.own_pays:
             self.paid[:, : self._ours] = self._paid
             for k, (p, function) in enumerate(self.own_pays):

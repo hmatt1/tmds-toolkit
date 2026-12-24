@@ -4,7 +4,10 @@ import dataclasses
 import hashlib
 import multiprocessing
 import os
+import pathlib
 import pickle
+import subprocess
+import sys
 import tomllib
 import warnings
 
@@ -346,6 +349,37 @@ def test_a_file_in_few_words(tmp_path):
             make(path)
 
 
+def test_a_name_with_a_version_stays_what_it_is(tmp_path, monkeypatch):
+    """Another version of the distances changes neither a ready-made environment nor a file that does not speak of them."""
+    from tmds_py import _native
+
+    monkeypatch.setattr(_native, "DISTANCES", [1, 2, 3])
+    source = pathlib.Path(tmds_py.task.__file__).read_text(encoding="utf-8")
+    assert "max(_native.DISTANCES)" not in source
+    for name, task in PRESETS.items():
+        assert task.distances == 1 and name.endswith("-v1")
+    path = tmp_path / "s.toml"
+    path.write_text('sees = ["car"]\n')
+    with pytest.warns(
+        UserWarning, match="does not say which version of the distances it wants, and gets 1, that of tmds/Beginner-v1"
+    ):
+        envs = make(path, num_envs=1)
+    envs.save(tmp_path / "t.toml")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert make(tmp_path / "t.toml", num_envs=1).task.distances == 1
+
+
+def test_a_failed_beginning_says_one_thing_only():
+    for what in ['make(sees=["lidr"])', 'RaceEnv(sees=["lidr"])']:
+        code = f"import gc\nfrom tmds_py import RaceEnv, make\ntry:\n    {what}\nexcept ValueError as e:\n    print(e)\ngc.collect()"
+        p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        assert "did you mean" in p.stdout and p.stderr == ""
+    # Older versions of Gymnasium close by themselves what was never finished.
+    for kind in (RaceVectorEnv, tmds_py.RaceEnv):
+        kind.__new__(kind).close()
+
+
 def test_a_complete_file_outlives_the_environment_it_began_with(tmp_path):
     make("tmds/SensorsOnly-v1", num_envs=1).save(tmp_path / "a.toml")
     text = (tmp_path / "a.toml").read_text().replace("SensorsOnly-v1", "Forgotten-v1")
@@ -651,6 +685,32 @@ def test_an_own_end_settles_what_is_open():
     np.testing.assert_allclose(infos["earned"]["closer"][0], total, rtol=1e-4)
 
 
+def test_an_own_end_does_not_pay_what_was_won_too_fast():
+    @ends.part
+    def now(cars):
+        return cars.decisions >= 3
+
+    class Jumped:
+        """The cars, but for 30 m that they have won at once and that were not paid yet; or lost."""
+
+        def __init__(self, cars, open_m):
+            self.cars, self.open_m = cars, open_m
+
+        def __getattr__(self, name):
+            return getattr(self.cars, name)
+
+        def get(self, name):
+            return np.full(1, self.open_m, np.float32) if name == "unsettled_m" else self.cars.get(name)
+
+    paid = []
+    for open_m in (0, 30, -30):
+        envs = make(num_envs=1, pays=["closer"], ends=[now], starts=starts.countdown(0))
+        envs.reset(seed=0)
+        envs.core.cars = Jumped(envs.core.cars, open_m)
+        paid.append([envs.step([1])[1][0] for _ in range(3)][-1])
+    np.testing.assert_allclose(paid, [paid[0], paid[0], paid[0] - 3], atol=1e-5)
+
+
 # ---- moments ----
 
 
@@ -849,7 +909,13 @@ def test_the_fair_test(tmp_path):
     table.save(tmp_path / "t.toml")
     read = tomllib.loads((tmp_path / "t.toml").read_text())
     assert read["results"][0]["own_ends"] == {"time_limit": 20} and read["environment"]["sees"][1]["name"] == "advice"
-    assert "15 of 20 tries finished (75%)" in str(table) and "5 did not within 60 s" in str(table)
+    assert "15 of 20 tries finished (75.0 %)" in str(table)
+    # Those that finished had been cut off by their own environment before.
+    assert (
+        chance["finished_later"] == 15
+        and "of the finished, 15 would have been ended earlier" in str(table)
+        and "5 did not within 60 s" in str(table)
+    )
     nobody = make(num_envs=1).test(lambda seen: np.full(4, 4), tries=4)
     assert len(nobody.results) == 1 and nobody.ghost is None
     with pytest.raises(ValueError, match="no try has finished"):
@@ -899,6 +965,53 @@ def test_the_test_is_the_same_for_every_agent():
     assert "every 2 steps" in said
     for t in tables:
         assert t.about["limit_s"] == 60 and t.results[0]["out_of_time"] == 120
+
+
+def test_nobody_makes_the_beginnings_alike_again():
+    """An agent that begins with a restart would drive the same run 256 times, and could finish it 256 times."""
+
+    @sees.part(shape=(2,))
+    def when(cars):
+        return np.stack([cars.decisions, advice.function(cars)], 1)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        envs = make(num_envs=1, sees=[when], actions=[*ACTIONS, Buttons.RESPAWN, Buttons.RESTART])
+    for button in (9, 10):
+
+        def policy(seen, button=button):
+            now, sensible = seen["when"].T.astype(int)
+            # Half of them go back.
+            return np.where((now == 0) & (np.arange(10) % 2 == 0), button, sensible)
+
+        table = envs.test(policy, tries=10)
+        assert (table.results[0]["finished"], table.results[0]["back_at_start"]) == (5, 5)
+        assert "5 went back to the start, where all are alike" in str(table)
+
+
+def test_a_table_can_always_be_read(tmp_path):
+    envs = make(num_envs=1)
+    still = lambda seen: np.full(2, 4)  # noqa: E731
+    notes = {
+        "learning rate": np.float32(0.5),
+        "steps": np.int64(7),
+        "seeds": np.arange(3),
+        "who": 'K\u00e4the \U0001f697 \x7f "quoted"\n',
+        "tuned": np.bool_(True),
+        "more": {"with a space": [1, 2.5]},
+    }
+    table = envs.test(still, tries=2, about=notes)
+    table.save(tmp_path / "t.toml")
+    read = tomllib.loads((tmp_path / "t.toml").read_text(encoding="utf-8"))
+    assert (read["learning rate"], read["steps"], read["seeds"], read["tuned"]) == (0.5, 7, [0, 1, 2], True)
+    assert read["who"] == notes["who"] and read["more"] == notes["more"]
+    before = (tmp_path / "t.toml").read_bytes()
+    for wrong in [None, "\ud83d", object()]:
+        table = envs.test(still, tries=2, about={"note": wrong})
+        with pytest.raises(ValueError, match="cannot hold|a file can hold"):
+            table.save(tmp_path / "t.toml")
+    # What was there is still there.
+    assert (tmp_path / "t.toml").read_bytes() == before
 
 
 def test_a_test_with_chance_can_be_repeated():
@@ -969,6 +1082,18 @@ def test_the_table_says_what_an_agent_knew():
         "in the reward: near, which reads gained_m, to_finish_m",
     ]
     assert about["distances"] == 1
+
+    @pays.part
+    def twice(cars):
+        return sum(cars.paid.values())
+
+    # What `closer` has paid tells the way made good as well, but not what the finish has.
+    for ours, wanted in [
+        (["closer", "finish"], ["in the reward: closer", "in the reward: twice, which reads paid"]),
+        (["finish"], ["not at all"]),
+    ]:
+        envs = make(num_envs=1, sees=["lidar"], pays=[*ours, twice], ends=["time_limit"])
+        assert envs.test(lambda seen: np.full(3, 4), tries=3).about["distances_used"] == wanted
     blind = make(num_envs=1, sees=["lidar"], pays=["finish"], ends=["time_limit"])
     about = blind.test(lambda seen: np.full(3, 4), tries=3).about
     assert about["distances_used"] == ["not at all"] and about["no_player_could_know"] == []

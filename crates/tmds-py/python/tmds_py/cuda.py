@@ -143,17 +143,16 @@ class CudaCars:
         """What the processor has to do between decisions, and what a recorded graph cannot: `follow`, and see whether an action did not exist."""
         if self._noticed.item():
             raise ValueError(
-                "an action of an earlier step did not exist: that car stood still in it, while the others drove on. reset() begins again; "
+                "an action of an earlier step did not exist: that car stood still in it, while the others drove on. A whole reset() begins again; "
                 "until then ghosts and fields can still be read"
             )
         self.follow()
 
-    def forgive(self, wait: bool) -> None:
-        """After a reset an earlier forbidden action is no error any more. `wait`: also one that the processor has not heard of yet."""
+    def forgive(self) -> None:
+        """After a whole reset an earlier forbidden action is no error any more, also one that the processor has not heard of yet: so it waits."""
         self._trouble.zero_()
-        if wait or self._noticed.item():
-            self._stream.synchronize()
-            self._noticed.zero_()
+        self._stream.synchronize()
+        self._noticed.zero_()
 
     def close(self) -> None:
         """Torch may give memory to others as soon as we let go of it, so what we have started has to be over: on the last stream, and on the

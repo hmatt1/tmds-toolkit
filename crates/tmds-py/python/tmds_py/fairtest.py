@@ -18,7 +18,7 @@ from gymnasium.vector import AutoresetMode
 from . import _native
 from .core import ENDS
 from .parts import starts
-from .task import ACTIONS, button_names, toml
+from .task import ACTIONS, button_names, toml, write_toml
 
 #: Goes up when the same agent gets another result. 1 is the first that was published.
 TEST_VERSION = 1
@@ -30,6 +30,8 @@ VARY_S = 0.7
 _FINISHED, _REFUSED = ENDS.index("finished"), ENDS.index("refused")
 #: Fields that come from the distances over the track.
 _ROUTE = {"to_finish_m", "gained_m", "unsettled_m", "to_checkpoint_m"}
+#: How a try of the test ended, besides those of `ENDS`.
+_BACK = -1
 _SAID = ("method", "steps", "seeds", "learned_from")
 
 
@@ -48,10 +50,9 @@ class Table:
     ghost: bytes | None = None
 
     def save(self, path: str | os.PathLike) -> None:
-        with open(path, "w", encoding="utf-8", newline="\n") as f:
-            f.write(toml({**self.about, "results": self.results}))
-            # The same as in the environment's own file, one level down.
-            f.write("\n[environment]\n" + toml(self.task, "environment."))
+        # The environment is the same as in its own file, one level down.
+        text = toml({**self.about, "results": self.results}) + "\n[environment]\n" + toml(self.task, "environment.")
+        write_toml(path, text)
 
     def save_ghost(self, path: str | os.PathLike) -> None:
         if self.ghost is None:
@@ -62,12 +63,20 @@ class Table:
     def __str__(self):
         out = []
         for r in self.results:
-            line = f"{r['actions']}: {r['finished']} of {r['tries']} tries finished ({r['finished'] / r['tries']:.0%})"
+            line = f"{r['actions']}: {r['finished']} of {r['tries']} tries finished ({100 * r['finished'] / r['tries']:.1f} %)"
             if r["finished"]:
                 line += f", half of them within {r['median_s']:.2f} s, the best in {r['best_s']:.2f} s"
             line += f"; {r['out_of_time']} did not within {self.about['limit_s']:g} s"
             line += f"; {r['refused']} came to a place that cannot be simulated" if r["refused"] else ""
+            if r["back_at_start"]:
+                line += (
+                    f"; {r['back_at_start']} went back to the start, where all are alike, and do not count as finished"
+                )
             out.append(line)
+            if r["finished_later"]:
+                out.append(
+                    f"    of the finished, {r['finished_later']} would have been ended earlier by their own environment"
+                )
             if r["own_ends"]:
                 ends = ", ".join(f"{name} {n}" for name, n in r["own_ends"].items())
                 out.append(f"    its own environment would have ended tries earlier: {ends}")
@@ -113,6 +122,8 @@ def _tells(policy) -> bool:
 def _knowledge(task, reads: dict) -> dict:
     """What the agent saw that no player could, and whether and by whom the distances over the track were used."""
     hidden, own, route = [], [], []
+    # What our own terms have paid tells the way made good, if `closer` is among them.
+    uses = _ROUTE | ({"paid"} if any(p.name == "closer" and not p.function for p in task.pays) else set())
     for who, parts in [("", task.sees), ("the critic: ", task.critic_sees)]:
         for p in parts:
             read = sorted(reads.get(("sees", p.name), ())) if p.function else []
@@ -123,7 +134,7 @@ def _knowledge(task, reads: dict) -> dict:
                 )
             elif p.hidden:
                 hidden.append(f"{who}{p.name}: {p.hidden}")
-            used = _ROUTE & set(read)
+            used = uses & set(read)
             if p.name in ("to_finish", "everything") and not p.function:
                 route.append(f"seen by {who or 'the agent: '}{p.name}")
             elif p.name == "compass" and not p.function:
@@ -132,7 +143,7 @@ def _knowledge(task, reads: dict) -> dict:
                 route.append(f"seen by {who or 'the agent: '}{p.name}, which reads {', '.join(sorted(used))}")
     for where, parts, ours in [("reward", task.pays, "closer"), ("ends", task.ends, "stuck")]:
         for p in parts:
-            used = _ROUTE & set(reads.get((p.group, p.name), ())) if p.function else set()
+            used = uses & set(reads.get((p.group, p.name), ())) if p.function else set()
             if used or (p.name == ours and not p.function):
                 route.append(f"in the {where}: {p.name}" + (f", which reads {', '.join(sorted(used))}" if used else ""))
     return {"no_player_could_know": hidden, "own_senses": own, "distances_used": route or ["not at all"]}
@@ -164,7 +175,8 @@ def fair_test(
 
     The same for every agent, whatever its environment says: every try begins at the start of the race, then buttons are held at random for a
     moment, never twice in the same way; and it ends at the finish, or when twice the bronze medal's time is over. An agent that has given up
-    earlier in its own environment, for example as `stuck`, may go on. Its senses, its actions and how often it decides stay its own.
+    earlier in its own environment, for example as `stuck`, may go on. An agent that goes back to the start, with a restart or a respawn
+    before the first checkpoint, has ended its try: from there all would be alike. Its senses, its actions and how often it decides stay its own.
 
     policy      a function from what the cars see, as `envs.step` gives it, to an action for each. If it has a second parameter, `chance`, it is
                 told whether to choose with chance (True) or the likeliest action (False), and both are tested
@@ -216,6 +228,9 @@ def fair_test(
                     test.check()
                     end = _here(core.end).astype(int)
                     own = np.where((own == 0) & ~counted, end, own)
+                    # Who goes back to the start has made its beginning like everybody's: 256 such tries are one.
+                    back = _here(test._cars.get("back_at_start")) & ~counted
+                    ends[back], counted = _BACK, counted | back
                     new = np.isin(end, [_FINISHED, _REFUSED]) & ~counted
                     if new.any():
                         time = _here(core.told["finish_time_s"])
@@ -228,8 +243,8 @@ def fair_test(
                             first = finished[times[finished].argmin()]
                             best, ghost = float(times[first]), test.ghost(int(first), name=name)
                         counted |= new
-                        if counted.all():
-                            break
+                    if counted.all():
+                        break
             done = times[np.isfinite(times)]
             others = {
                 test.end_name(k): int((own == k).sum()) for k in np.unique(own) if k not in (0, _FINISHED, _REFUSED)
@@ -243,6 +258,8 @@ def fair_test(
                     "median_s": float(np.median(done)) if len(done) else math.nan,
                     "out_of_time": int((ends == 0).sum()),
                     "refused": int((ends == _REFUSED).sum()),
+                    "back_at_start": int((ends == _BACK).sum()),
+                    "finished_later": int(((ends == _FINISHED) & (own != 0) & (own != _FINISHED)).sum()),
                     "own_ends": others,
                 }
             )

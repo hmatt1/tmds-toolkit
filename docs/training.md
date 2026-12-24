@@ -83,10 +83,10 @@ The last line builds the package and fetches [PyTorch](https://pytorch.org/). It
 
 ### With an NVIDIA graphics card
 
-If you have an NVIDIA card of the RTX 20 series or newer, with a driver of version 580 or newer, the network can learn on it. PyTorch comes in several builds, and you need the one for CUDA. Fetch it **before** the package (on Windows and Linux alike, about 3 GB):
+If you have an NVIDIA card of the RTX 20 series or newer, with a driver of version 580 or newer, the network can learn on it. PyTorch comes in several builds, and you need the one for CUDA. Fetch it **before** the package (on Windows and Linux alike, about 3 GB). If you have done the steps above already, this begins anew:
 
 ```sh
-uv venv --python 3.12
+uv venv --clear --python 3.12
 uv pip install torch --index-url https://download.pytorch.org/whl/cu132
 uv pip install "./crates/tmds-py[examples]"
 ```
@@ -121,16 +121,18 @@ At the end the finished agent drives 256 tries as a test, without learning from 
 
 | | Tries that finish, with chance | The likeliest action | Best in the test | Gold |
 |---|---|---|---|---|
-| **Stadium B1,** `Beginner`, ten trainings | **58 to 74 %** | 45 to 64 % | 61.1 to 62.7 s | 62.2 s |
-| Stadium B1, `SensorsOnly`, two trainings | 84, 89 % | 67, 82 % | 63.7 and 64.9 s | |
-| Stadium B1, `KnowsEverything`, two trainings | 80, 77 % | 82, 68 % | 66.5 and 64.7 s | |
-| Rally B2, `Beginner`, one training | 100 % | 95 % | 16.3 s | 19.9 s |
+| **Stadium B1,** `Beginner`, ten trainings | **62 to 69 %** | 37 to 62 % | 61.1 to 63.5 s | 62.2 s |
+| Stadium B1, `SensorsOnly`, two trainings | 85, 89 % | 73, 82 % | 64.0 and 64.9 s | |
+| Stadium B1, `KnowsEverything`, two trainings | 80, 83 % | 82, 74 % | 66.5 and 64.4 s | |
+| Rally B2, `Beginner`, one training | 100 %* | 96 % | 14.9 s | 19.9 s |
 | Desert B1, one training | **0 %** | 2 % | 29.0 s | 24.6 s |
 | Desert B1, one with 4 million decisions | 16 % | 8 % | 27.2 s | |
 | Stadium B3, with a loop, and Stadium D1, one each | **0 %** | 0 % | | |
 | The made-up track, one training | 100 % | 100 % | 14.9 s | |
 
-So one try in three still fails on Stadium B1: the car gets stuck somewhere. **Without chance about half fail:** only 3 of the 10 agents bring 60 % of their tries to the finish then. With everything on a graphics card it was 62 and 46 % in one training.
+*In the test a car may stand still for a while and then go on; in the training a try ends after five seconds without getting closer. By that rule 188 of the 256 tries on Rally B2 would have finished, 73 %.
+
+So one try in three still fails on Stadium B1: the car gets stuck somewhere. **Without chance about half fail:** only 2 of the 10 agents bring at least 60 % of their tries to the finish then. With everything on a graphics card it was 66 and 49 % in one training.
 
 ## Watch
 
@@ -138,6 +140,14 @@ When it is done, the program names a folder in `runs`. In it is **`best.ghost`**
 [toolkit](https://hmatt1.github.io/tmds-toolkit/) with your game, add the file, and click **Watch it**. You can race against it, too. The file says that a program drove.
 
 Beside it are `environment.toml`, what you picked, and `test.toml`, the table of the test with everything that decides such a result: what the agent saw, how long it learned, on which track.
+
+**`agent.pt` is the agent itself.** Let it take the test again, or learn on from there, with the environment that lies beside it:
+
+```sh
+uv run --no-project crates/tmds-py/examples/ppo.py --env runs/NAME/environment.toml --load runs/NAME/agent.pt --total-timesteps 0
+```
+
+With `--total-timesteps 2000000` it learns on. An agent only fits to an environment with the same senses and actions; otherwise you are told what is different. Only open agents of people you trust: a file made with bad intent could do harm to your computer. The program guards against it as far as PyTorch can, and wants PyTorch 2.10 or newer for it.
 
 To see the curves:
 
@@ -187,7 +197,7 @@ An end of your own works in the same way, with `@ends.part` and a yes or no for 
 - **If your function has to remember something** from one step to the next, write `@sees.part(remembers=True)`, and let the function give another one that gets the cars. So the test at the end has a memory of its own: [an example](studio/training.md#parts-of-ones-own).
 - **The file** `environment.toml` names your functions, but can't hold them. To use it again: `make("environment.toml", own=[slip, flying])`.
 
-`tmds_py.Batch.FIELDS` lists what there is to know about the cars. `help(tmds_py.RaceVectorEnv)` says the rest: other buttons, longer or shorter decisions, a start in the middle of one of your own drives. Without any task, `tmds_py.Sim` is just cars that you can drive, save, copy and put back.
+What there is to know about the cars, such as `cars.steps_in_air`, is [in a table](studio/training.md#3-names-and-units). `help(tmds_py.RaceVectorEnv)` says the rest: other buttons, longer or shorter decisions, a start in the middle of one of your own drives. Without any task, `tmds_py.Sim` is just cars that you can drive, save, copy and put back.
 
 **Any agent can take the same test:** `print(envs.test(policy))`, where `policy` is a function from what the cars see to an action for each.
 

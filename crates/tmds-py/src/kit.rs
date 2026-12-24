@@ -179,7 +179,7 @@ pub const CATALOGUE: &[Entry] = &[
                 "1: with the discount in it. Then standing still pays as well: see the documents",
             ),
         ],
-        "getting closer to the finish over the track's surfaces. What a car cannot drive in that time is settled in the next decisions, and all of it when the try ends",
+        "getting closer to the finish over the track's surfaces. What a car cannot drive in that time is settled in the next decisions, and a loss at the latest when the try ends",
     ),
     pays("finish", &[("points", 10.0, "once")], "crossing the finish"),
     pays(

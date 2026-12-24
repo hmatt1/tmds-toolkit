@@ -1,5 +1,6 @@
 """The example and the guide: what docs/training.md tells a beginner to do is done here, word for word, on the made-up track."""
 
+import importlib.util
 import os
 import pathlib
 import re
@@ -87,7 +88,59 @@ def test_two_runs_at_once_a_seed_from_a_file_and_an_agent_that_is_kept(tmp_path)
     # It does not fit to other senses, and says why.
     p = run(PPO, tmp_path, "--load", agent, "--total-timesteps", "0")
     said = p.communicate(timeout=300)[0]
-    assert p.returncode != 0 and "made for another environment. sees: [['car', 0, 20, [20]]" in said
+    assert p.returncode != 0 and "made for another environment. sees: None there, lidar" in said
+
+
+def the_example():
+    spec = importlib.util.spec_from_file_location("ppo_example", PPO)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["ppo_example"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_two_runs_of_one_name_get_two_folders(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    ppo = the_example()
+    assert [ppo.new_run("a") for _ in range(3)] == ["a", "a-2", "a-3"]
+    assert {f.name for f in (tmp_path / "runs").iterdir()} == {"a", "a-2", "a-3"}
+
+
+def test_an_agent_is_opened_with_care(tmp_path, monkeypatch):
+    import tmds_py
+
+    monkeypatch.chdir(tmp_path)
+    ppo = the_example()
+    envs = tmds_py.make(num_envs=1, flat=True)
+    agent = ppo.Agent(envs)
+    args = ppo.Args(seed=0, gamma=0.9)
+    ppo.save_agent("agent.pt", agent, envs, args)
+    kept = ppo.read_agent("agent.pt")
+    assert kept["seed"] == 0 and kept["track"] == "made-up"
+    ppo.load_agent(kept, agent, envs)
+    with pytest.warns(UserWarning, match="has learned on sta/easy/0, and is on made-up now"):
+        ppo.load_agent({**kept, "track": "sta/easy/0"}, agent, envs)
+    torch.save({**kept, "format": 2}, "other.pt")
+    with pytest.raises(SystemExit, match="no agent of this version"):
+        ppo.read_agent("other.pt")
+    monkeypatch.setattr(torch, "__version__", "2.9.1+cu130")
+    with pytest.raises(SystemExit, match="2.10 or newer"):
+        ppo.read_agent("agent.pt")
+
+
+def test_the_seed_and_the_discount_that_are_used(tmp_path):
+    folder, _ = done(run(PPO, tmp_path, "--seed", "0", "--total-timesteps", "0"))
+    told = tomllib.loads((tmp_path / folder / "environment.toml").read_text())
+    assert told["seed"] == 0 and "__0__" in folder.name
+    # That file says 0, and 0 it stays.
+    again, _ = done(run(PPO, tmp_path, "--env", str(tmp_path / folder / "environment.toml"), "--total-timesteps", "0"))
+    assert "__0__" in again.name
+    text = (tmp_path / folder / "environment.toml").read_text().replace("shaped = 0.0", "shaped = 1.0")
+    (tmp_path / "shaped.toml").write_text(text)
+    p = run(PPO, tmp_path, "--env", "shaped.toml", "--gamma", "0.9", "--total-timesteps", "0")
+    said = p.communicate(timeout=300)[0]
+    assert p.returncode != 0 and "set look_ahead_s there, not --gamma" in said
+    done(run(PPO, tmp_path, "--env", "shaped.toml", "--total-timesteps", "0"))
 
 
 def test_an_agent_of_other_versions_is_warned_of():
@@ -97,6 +150,13 @@ def test_an_agent_of_other_versions_is_warned_of():
     envs.check_interface(envs.interface())
     with pytest.warns(UserWarning, match="other versions.*distances: 0 there, 1 here"):
         envs.check_interface({**envs.interface(), "distances": 0})
+    # The same shape, but another meaning; and other last moments.
+    one, other = (tmds_py.make(num_envs=1, sees=[tmds_py.sees.lidar(**{k: 1})]) for k in ("slope", "surface"))
+    assert one.layout[0].shape == other.layout[0].shape
+    with pytest.raises(ValueError, match="sees: lidar .*'slope': 1.0.*there, lidar"):
+        other.check_interface(one.interface())
+    with pytest.raises(ValueError, match="another version of the toolkit"):
+        envs.check_interface({**envs.interface(), "format": 0})
     with pytest.raises(ValueError, match="decision_steps: 1 there, 4 here"):
         envs.check_interface({**envs.interface(), "decision_steps": 1})
 

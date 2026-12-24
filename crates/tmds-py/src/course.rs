@@ -24,7 +24,8 @@ pub struct Course {
     pub name: String,
     pub world: World,
     pub tree: Tree,
-    way: OnceLock<Result<Way, String>>,
+    /// One for each of [`VERSIONS`], and all of them at the same time: agents of old ones go on driving.
+    ways: [OnceLock<Result<Way, String>>; VERSIONS.len()],
     /// The times of bronze, silver and gold in seconds, only for comparing afterwards.
     pub medals_s: Option<[f32; 3]>,
 }
@@ -86,19 +87,20 @@ impl Course {
             name: name.to_owned(),
             tree: Tree::new(&world.track),
             world,
-            way: OnceLock::new(),
+            ways: std::array::from_fn(|_| OnceLock::new()),
             medals_s,
         })
     }
 
     /// The distances of a version, worked out when they are first asked for.
     pub fn way(&self, version: u32) -> Result<&Way, String> {
-        if version != 1 {
-            return Err(format!(
+        let i = VERSIONS.iter().position(|v| *v == version);
+        let i = i.ok_or_else(|| {
+            format!(
                 "there is no version {version} of the distances, only {VERSIONS:?}: this toolkit is older than what asks for it"
-            ));
-        }
-        let way = self.way.get_or_init(|| Way::new(&self.world, &self.tree));
+            )
+        })?;
+        let way = self.ways[i].get_or_init(|| Way::new(&self.world, &self.tree));
         way.as_ref().map_err(|e| format!("{}: {e}", self.name))
     }
 

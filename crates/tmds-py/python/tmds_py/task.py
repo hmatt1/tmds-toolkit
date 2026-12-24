@@ -11,6 +11,8 @@ import tomllib
 import warnings
 from collections.abc import Sequence
 
+import numpy as np
+
 from . import _native
 from .parts import Part, Start, Tracks, ends, meant, number, pays, sees, starts, whole
 from .sim import Buttons, rom_path
@@ -35,7 +37,8 @@ class Task:
     decision_steps: int = 4
     look_ahead_s: float = 7.0
     #: Which way of working out how far it is to the finish (`_native.DISTANCES`).
-    distances: int = max(_native.DISTANCES)
+    #: A ready-made environment names its own, so that it stays what it is when another version comes.
+    distances: int = 1
     flat: bool = False
     seed: int | None = None
 
@@ -162,8 +165,7 @@ class Task:
         own = [p.name for p in self.own()]
         if own:
             head += f'# It uses functions that are not in it: make("this file", own=[{", ".join(own)}])\n'
-        with open(path, "w", encoding="utf-8", newline="\n") as f:
-            f.write(head + toml(self.described(fingerprint)))
+        write_toml(path, head + toml(self.described(fingerprint)))
 
     def own(self) -> list[Part]:
         return [p for p in (*self.sees, *self.critic_sees, *self.pays, *self.ends) if p.function]
@@ -178,26 +180,58 @@ def button_names(held: Buttons) -> str:
     return "+".join(b.name for b in Buttons if b & held) or "NONE"
 
 
+def _key(name) -> str:
+    """Names with spaces and the like in quotes."""
+    if not isinstance(name, str) or not name:
+        raise ValueError(f"a name has to be a text, not {name!r}")
+    return name if all(c.isascii() and (c.isalnum() or c in "-_") for c in name) else _text(name)
+
+
+def _text(text: str) -> str:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError(f"{text!r} is not a text that a file can hold") from None
+    # JSON's, but no pairs of surrogates, which TOML does not know, and the one control character that JSON leaves alone.
+    return json.dumps(text, ensure_ascii=False).replace("\x7f", "\\u007f")
+
+
+def _value(v) -> str:
+    if isinstance(v, (np.generic, np.ndarray)):
+        v = v.tolist()
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (list, tuple)):
+        return f"[{', '.join(_value(x) for x in v)}]"
+    if isinstance(v, dict):
+        return "{ " + ", ".join(f"{_key(k)} = {_value(x)}" for k, x in v.items()) + " }" if v else "{}"
+    if isinstance(v, str):
+        return _text(v)
+    if isinstance(v, (int, float)):
+        # As plain numbers, whatever they are called: an IntEnum, for example.
+        return repr(int(v) if isinstance(v, int) else float(v))
+    raise ValueError(f"a .toml file cannot hold {v!r}: only numbers, texts, yes and no, lists and tables of them")
+
+
 def toml(what: dict, within: str = "") -> str:
     """Numbers, texts, lists of them, tables and lists of tables: what a description consists of. `within`: goes before the tables' names."""
-
-    def value(v):
-        if isinstance(v, bool):
-            return "true" if v else "false"
-        if isinstance(v, (list, tuple)):
-            return f"[{', '.join(value(x) for x in v)}]"
-        if isinstance(v, dict):
-            return f"{{ {', '.join(f'{k} = {value(x)}' for k, x in v.items())} }}" if v else "{}"
-        # A text of JSON is one of TOML, too.
-        return json.dumps(v) if isinstance(v, str) else repr(v)
-
-    is_list = lambda v: isinstance(v, list) and v and isinstance(v[0], dict)  # noqa: E731
-    lines = [f"{k} = {value(v)}" for k, v in what.items() if not isinstance(v, dict) and not is_list(v)]
+    is_list = lambda v: isinstance(v, list) and v and all(isinstance(t, dict) for t in v)  # noqa: E731
+    lines = [f"{_key(k)} = {_value(v)}" for k, v in what.items() if not isinstance(v, dict) and not is_list(v)]
     for k, v in what.items():
         for table in [v] if isinstance(v, dict) else v if is_list(v) else []:
-            lines += ["", f"[{within}{k}]" if isinstance(v, dict) else f"[[{within}{k}]]"]
-            lines += [f"{n} = {value(x)}" for n, x in table.items()]
+            lines += ["", f"[{within}{_key(k)}]" if isinstance(v, dict) else f"[[{within}{_key(k)}]]"]
+            lines += [f"{_key(n)} = {_value(x)}" for n, x in table.items()]
     return "\n".join(lines) + "\n"
+
+
+def write_toml(path, text: str) -> None:
+    """Read before it is written: a file that nobody can open must not come to be, least of all in the place of one that was good."""
+    try:
+        tomllib.loads(text)
+    except tomllib.TOMLDecodeError as e:
+        raise ValueError(f"{path} would not be readable: {e}") from None
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
 
 
 #: What a file has if it is complete: then it needs no ready-made environment behind it.
@@ -328,6 +362,11 @@ def _from_file(path, own: Sequence[Part], otherwise) -> tuple[Task, str | None]:
         raise ValueError(
             f'{path}: there is no environment "{name}" (any more), and the file does not say {", ".join(lacks)}'
         )
+    if "distances" not in told and "distances" not in otherwise:
+        warnings.warn(
+            f"{path} does not say which version of the distances it wants, and gets {base.distances}, that of {name}. What is saved always says it",
+            stacklevel=outside(),
+        )
     tracks, fingerprint = _tracks(path, told)
     task = base.but(
         tracks=tracks,
@@ -347,6 +386,8 @@ BEGINNER = "tmds/Beginner-v1"
 _USUAL = {
     "pays": (pays.closer(), pays.finish()),
     "ends": (ends.stuck(), ends.time_limit()),
+    # Never "the newest": -v1 is to give the same for ever. Another version comes with other names.
+    "distances": 1,
 }
 #: By their names in Gymnasium. The number goes up when the same name would give something else.
 PRESETS = {

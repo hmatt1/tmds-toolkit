@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import collections
 import datetime
+import itertools
 import operator
 import os
 import warnings
@@ -57,7 +58,7 @@ class RaceVectorEnv(gym.vector.VectorEnv):
     preset          a ready-made environment by its name (`PRESETS`), or a `.toml` file. All that follows changes it
     tracks          "Stadium B1", "sta/easy/0", "made-up", or `Tracks(...)`
     sees            what an agent sees, a list of `sees.…`
-    critic_sees     what a critic sees besides, in `infos["critic"]`: only needed while learning
+    critic_sees     what a critic sees instead of the agent's senses, in `infos["critic"]`: only needed while learning. Without it, the same
     pays            what it is paid for, a list of `pays.…`
     ends            when a try ends, a list of `ends.…`. Besides, it ends at the finish, always
     starts          `starts.countdown(vary_s)` or `starts.run(file, at_s, vary_s)`
@@ -87,6 +88,9 @@ class RaceVectorEnv(gym.vector.VectorEnv):
     """
 
     metadata = {"render_modes": [], "autoreset_mode": AutoresetMode.NEXT_STEP}
+
+    # So that closing works also when making it has failed.
+    _cars = core = None
 
     def __init__(
         self,
@@ -184,8 +188,8 @@ class RaceVectorEnv(gym.vector.VectorEnv):
                     f"reset_mask must be {self.num_envs} booleans, one for each car, not {mask.dtype} of shape {tuple(mask.shape)}"
                 )
         self._follow()
-        if hasattr(self._cars, "forgive"):
-            self._cars.forgive(wait=mask is None)
+        if mask is None and hasattr(self._cars, "forgive"):
+            self._cars.forgive()
         if seed is not None or not self._begun:
             # Without a seed it is another one each time.
             self._cars.seed(seed if seed is not None else int(self.np_random.integers(2**63)))
@@ -255,10 +259,26 @@ class RaceVectorEnv(gym.vector.VectorEnv):
 
     def interface(self) -> dict:
         """What an agent has to fit to, as plain values: keep it with the agent's weights, and ask `check_interface` before you use them again."""
-        slots = lambda layout: [[s.name, s.at, s.width, list(s.shape)] for s in layout]  # noqa: E731
+
+        def senses(layout, parts):
+            # All settings: `lidar(slope=1)` and `lidar(surface=1)` have the same shape, and mean something else.
+            by_name = {p.name: p for p in parts}
+            return [
+                {
+                    "name": s.name,
+                    "at": s.at,
+                    "shape": list(s.shape),
+                    "last": by_name[s.name].last,
+                    "settings": {k: float(x) for k, x in by_name[s.name].settings.items()},
+                    "own": by_name[s.name].function is not None,
+                }
+                for s in layout
+            ]
+
         return {
-            "sees": slots(self.layout),
-            "critic_sees": slots(self.critic_layout),
+            "format": 1,
+            "sees": senses(self.layout, self.task.sees),
+            "critic_sees": senses(self.critic_layout, self.task.critic_sees),
             "actions": [button_names(a) for a in self.actions],
             "decision_steps": self.task.decision_steps,
             "distances": self.task.distances,
@@ -269,10 +289,14 @@ class RaceVectorEnv(gym.vector.VectorEnv):
     def check_interface(self, kept: dict) -> None:
         """An error if an agent with this `interface()` cannot drive here, a warning if it can but may find other numbers."""
         now = self.interface()
+        if not isinstance(kept, dict) or kept.get("format") != now["format"]:
+            raise ValueError(
+                "this agent was kept by another version of the toolkit, and cannot be compared: it has to be trained again"
+            )
         other = [name for name in now if kept.get(name) != now[name]]
         wrong = [n for n in other if n in ("sees", "critic_sees", "actions", "decision_steps")]
         if wrong:
-            says = "; ".join(f"{n}: {kept.get(n)} there, {now[n]} here" for n in wrong)
+            says = "; ".join(_differs(n, kept.get(n), now[n]) for n in wrong)
             raise ValueError(f"this agent was made for another environment. {says}")
         if other:
             says = "; ".join(f"{n}: {kept.get(n)} there, {now[n]} here" for n in other)
@@ -386,6 +410,16 @@ def _space(layout: Layout, flat: bool) -> gym.Space:
     )
 
 
+def _differs(what: str, there, here) -> str:
+    """The first sense that is not the same, rather than all of them."""
+    if isinstance(there, list) and what.endswith("sees"):
+        short = lambda s: s and f"{s['name']} {s['settings'] or ''} {s['shape']}".replace("  ", " ")  # noqa: E731
+        for a, b in itertools.zip_longest(there, here):
+            if a != b:
+                return f"{what}: {short(a)} there, {short(b)} here"
+    return f"{what}: {there} there, {here} here"
+
+
 def _of_one(value):
     """What a batch of one holds, for a single car."""
     if isinstance(value, dict):
@@ -397,6 +431,8 @@ class RaceEnv(gym.Env):
     """One car. The same arguments as `RaceVectorEnv`, but for those about the batch; own functions get a batch of one."""
 
     metadata = {"render_modes": []}
+
+    one = None
 
     def __init__(self, preset: str | os.PathLike | Task = BEGINNER, **kwargs):
         if kwargs.get("backend", "cpu") != "cpu":
@@ -425,7 +461,8 @@ class RaceEnv(gym.Env):
         self.one.save_ghost(path, 0, **about)
 
     def close(self):
-        self.one.close()
+        if self.one is not None:
+            self.one.close()
 
 
 def make(what: str | os.PathLike | Task = BEGINNER, *, num_envs: int = 256, **otherwise) -> RaceVectorEnv:
