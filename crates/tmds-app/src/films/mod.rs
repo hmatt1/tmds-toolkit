@@ -145,6 +145,8 @@ pub enum To {
     #[cfg(not(target_arch = "wasm32"))]
     Path {
         path: std::path::PathBuf,
+        // Elsewhere there are only numbered pictures so far, which never replace anything.
+        #[cfg_attr(not(windows), allow(dead_code))]
         if_there: IfThere,
     },
 }
