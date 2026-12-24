@@ -15,6 +15,7 @@ Clock --> PictureSource --> texture --> Reader --> NV12 ----> Encoder --> .mp4
 | `film.rs` | the traits `PictureSource`, `SoundSource` and `Encoder`, and `Film`, which leads them; progress and cancelling |
 | `gpu.rs`, `nv12.wgsl`, `colour.rs` | reading pictures back without waiting, and their colours |
 | `media_foundation.rs`, `working.rs` | Windows' encoder, and its files |
+| `beside.rs` | work with files on threads of their own, so that nobody waits for a slow disk |
 | `web.rs` | the browser's encoder |
 | `mp4/`, `avc.rs` | the file |
 | `series.rs` | numbered pictures and a WAV file, where there is no encoder |
@@ -39,6 +40,9 @@ already, for wgpu. Windows may refuse: the editions with an N in their name have
 **Why in software.** `MediaTranscoder` can use the graphics card. On the computer where this was tried, with an AMD and an NVIDIA chip, it refused every size with
 `MF_E_TRANSFORM_TYPE_NOT_SET`. Others [report the same](https://stackoverflow.com/questions/79657537/how-to-use-amd-av1-hardware-encoder-with-mediatranscoder) with AMD. The software encoder is fast enough (see *Speed*) and gives everybody
 the same film.
+
+**In a browser** the choice is the browser's. WebCodecs has a wish for it (`hardwareAcceleration`), and we leave it out. With `prefer-software` Chrome and Edge took another encoder at 1920 x 1080 and at 4K with 30 pictures a second: its files were twice as large (13.3 MB
+instead of 7.1), and once Chrome played one of them wrong. A phone needs its graphics card for this, too. Whatever encoder it is, it is tried before anything is promised, and its pictures are counted.
 
 **macOS, a proposal.** `objc2-av-foundation` is well kept, but its functions are `unsafe`. The crates `videotoolbox` and `avassetwriter` (MIT or Apache-2.0) have safe
 functions, but are young and need Swift to build. Whoever has a Mac should try those two first. If they won't do, a small crate of its own (`tmds-video-mac`) would hold the `unsafe` part, as `tmds-oracle` does for the game's code.
@@ -95,21 +99,27 @@ don't take them. Our own writer makes it on every system, because the encoders' 
 - Every encoder of AAC delays the sound, and Windows and Chrome lose their first packet. So a packet of silence goes first, and an edit list says where the film begins. In a browser the delay is measured with a short sound, as no browser tells it.
 - Firefox repeats its description inside the pictures, where it doesn't belong. It is taken out. Windows doesn't; a test looks.
 
-There is no day or name in the file.
+There is no day or name in the file. Numbers are written in their short form wherever they fit, as nearly every program does: 32-bit places below 4 GB, and boxes of version 0 for the times.
 
 ## Memory, room, cancelling, errors
 
 - **Memory** does not grow with the film under Windows, where it goes to the disk. In a browser it goes into `Blob`s, outside of our program. Chrome keeps 2 GB of those in memory and [puts the rest on the disk](https://chromium.googlesource.com/chromium/src/+/master/storage/browser/blob/README.md), up to a tenth of it; on
   Android much less. Firefox keeps all of it in memory. Of numbered pictures the sound is kept until the end, 11 MB a minute.
-- **Room under Windows:** two working files lie beside the film until it is done, so twice the estimate has to be free, or it is refused with both numbers.
+- **Room under Windows:** two working files lie beside the film until it is done, so twice the estimate has to be free, or it is refused with both numbers. Of numbered pictures nobody knows the size before the first five; then it is said if all of them
+  will not fit.
+- **Slow disks.** Opening the files, asking for room, putting the film together, waiting until it is on the disk and giving it its name are done on a thread (`beside.rs`), and so is writing the sound beside a silent film. The window never waits for them, not even
+  for a USB stick. Before the program ends it waits for these threads (`beside::wait_for_all`), so that a cancelled film is really gone.
 - **Room in a browser:** a page cannot find out. So a film is refused above an estimate of **2 GB**, which is 21 minutes at 1920 x 1080, 60 a second and *Good*. Chrome can do more. But Firefox had 17 GB of memory in use with a film of 4.9 GB, and
   got stuck at 4 GB when it was to hand it on. And the finished film is **read once more**, piece by piece, before it is handed over: if the
-  browser could not keep it, that shows here, and not in a broken download.
+  browser could not keep it, that shows here, and not in a broken download. Numbered pictures have the same limit: they stop at 2 GB, and after five of them it is said if they will.
 - **A finished film is never removed.** If it cannot have its name, because the old one is open in a player or a new one has appeared, it takes the next free one (`film 2.mp4`), and that is said.
-- **Cancel** works at any moment. After that, or after an error, nothing is left behind.
+- **A file that is there** is replaced only if somebody has said so: the dialog has asked about it, or the command has `overwrite`. If it has appeared since then, or the dialog could not ask, the film gets the next free name (`IfThere`). A command can only write files that end in `.mp4`.
+- **Cancel** works at any moment. After that, or after an error, nothing is left behind. Once the film is getting its name it is there: whoever cancels then is told that it is saved, and not that it is gone.
+- **Errors** are in our own words. What Windows, the browser or the graphics card says is only in the log.
 - **After a crash** working files stay, perhaps of many GB. `working::leftovers` finds them in a folder, to offer to remove them: only files with our own long ending (`film.mp4.tmds-video-encoding1`) that look like ours and that
   nobody has open. One that turns out to be a whole film is told as such and not removed.
-- **Progress** goes on after the last picture: the encoder's rest, then the bytes that are saved. If nothing has moved for 30 seconds, that is said, and the person decides.
+- **Progress** goes on after the last picture: the encoder's rest, then the bytes that are saved. If nothing has moved for 30 seconds, that is said, and for what the film waits: the encoder, the next picture or its sound, or the disk. The person decides. With `--film` nobody is there to decide, so that gives up after
+  five minutes. A lost graphics card ends the film at once.
 - **In a hidden tab** a browser gives a page a turn a second or fewer, and the app, which draws when the browser asks for a picture, may get none at all. The film then stands still. The panel has to say: keep this tab in front.
 
 ## What a visitor is told
@@ -120,9 +130,10 @@ first time that can take Windows several seconds.
 | | |
 |---|---|
 | All is well | the length, the size *or less*, *with sound* |
-| No AAC | "This browser cannot put sound into an .mp4, so the film will be silent. Chrome and Edge can, on Windows or a Mac. The sound can be saved beside it as a WAV file." (`series::Wav`) |
-| Slow motion | "Films have sound only at normal speed for now, so this one will be silent." |
-| No H.264 | "This browser cannot make videos." Then: numbered pictures and the sound, in a folder, or in a browser as one zip file of up to 4 GB. After five pictures it is worked out whether all of them will fit, and said if not |
+| No AAC | "This browser cannot put sound into an .mp4, so the video will be silent. Chrome and Edge can, on Windows or a Mac. The sound can be saved beside it as a WAV file." (`series::Wav`) |
+| Slow motion | "At this speed the video will be silent." |
+| 4K at 60 a second | "Many TVs and phones cannot play this size at 60 pictures a second.", with a button for 30. That is level 5.2 of H.264, and many stop at 5.1 |
+| No H.264 | "This browser cannot make videos." Then: numbered pictures and the sound, in a folder, or in a browser as one zip file of up to 2 GB. After five pictures it is worked out whether all of them will fit, and said if not |
 
 The size is an upper guess: the test film came out at half of it, one full of noise at 98 %.
 
@@ -136,7 +147,7 @@ The size is an upper guess: the test film came out at half of it, one full of no
 | Windows, 5 minutes | 167 | 735 MB |
 | Chrome, headless, 1 minute | 135 | 868 MB for the whole browser, 20 MB of it the program's own |
 
-So a film takes less time than it lasts, before the real race is drawn.
+So a film takes less time than it lasts, before the real race is drawn. At 3840 x 2160 it is about 20 to 30 pictures a second in Chrome and Edge and 35 in Firefox, so such a film takes twice as long as it lasts.
 
 **More than 4 GB,** with pictures full of noise, looked at with `ffmpeg` to the last picture and beep:
 
@@ -176,6 +187,8 @@ At the limit for browsers, 13 minutes of the same with 2.0 GB, Chrome had 3.4 GB
 | `tracks/film_card.rs` | the button and the card |
 | `films/` | the film that is being made: which encoder, where it goes, progress, the end; `command.rs` answers the commands, `at_start.rs` does `--film` |
 
+**Whom it calls what.** For people it is always a *video*: on buttons, in messages, in the help of the commands. In the code and in this document it is a *film*, and `--film` stays the option's name.
+
 **A film has a view of its own.** The first plan was to move everything that draws out of `TracksView`, step by step. Instead a film has a second `TracksView`, with the copied session and without a window: an egui that nobody sees draws it into a
 texture of the film's size, as `test_ui.rs` does. So cars, lines, names, labels, the legend and the game's display are those of the screen by construction (R7.5): it is the same code, and nothing can be forgotten. What is there for whoever has a mouse is left out,
 and so is the physics lab. What the view needed for that: `Screen`'s renderer is shared by both views, and `TracksView::audience` says who looks.
@@ -184,10 +197,16 @@ and so is the physics lab. What the view needed for that: `Screen`'s renderer is
 - **The track is on the graphics card once.** Both views share its models (`Stage::shared`). Only the cars are there twice.
 - **A picture is asked for again** (`Picture::NotYet`, `Filled::NotYet`) while something for it is worked out: what the ghosts' tyres and lamps do, a paint, a line. In a browser nobody may wait. The first picture is drawn twice, because there the graphics card tells only later whether all of it fitted.
 - **A film's shorter side has 720 points,** whatever its size in pixels and that of the window. So names and lines take the same part of the picture in every film, about as in a window on a desktop.
+- **Nothing is forgotten.** `race_film` names every field of the view and says whether a film has the same; a new field does not compile until somebody has decided. That is how moving clouds were found missing. They go on in the film as fast as on the screen, whatever the race's speed.
+- **The countdown** is there if somebody wants it (`Order::countdown`), and not because the film begins before step 0: a ghost with a head start does that too. From "here" on it is as on the screen.
+- **No fade at the beginning.** On the screen a race comes from white where it is played from its start. In a film the first picture would be white, and chats and folders show that one. So a film has none (`Audience::Film`).
 - **Between the steps** cars, camera and smoke glide. What the game has only in steps stays so: signs, display, sky.
-- **The sound** is that of the race, to the sample: a test compares every step with what is heard live, from the start and after a jump. It is mixed at half of what the mixer could do, as loud as the app usually is; the loudest sample of a race was 0.48.
+- **The sound** is that of the race, to the sample: a test compares every step with what is heard live, from the start and after a jump. It is mixed at half of what the mixer could do, as loud as the app usually is; the loudest sample of a race was 0.48. It is
+  worked out from two seconds before the film on, so what began just before still sounds in it, and its last hundredth of a second gets quieter, so that nothing clicks.
 - **It runs on the page's own thread,** about 10 ms between two pictures of the window; 90 ms while the window is hidden. In 7 seconds of filming 6 turns took 20 ms or more, the longest 0.1 s, once. While somebody drives, the film waits.
-- **Closing the window or the page asks first,** and leaves nothing behind. Closing the game does not end a film.
+- **Closing the window or the page asks first,** and leaves nothing behind. In a browser a sound that nobody has downloaded yet counts as well. Closing the game does not end a film, nor does *Forget everything*, which says so.
+- **What the encoder can do** is asked once for each size, rate, quality and speed. Which part of the race it is makes no difference to it, so *To here* can follow a race that goes on.
+- **Numbered pictures** are only offered where no video can be made; as a command they are there everywhere.
 - **A silent film** (no AAC, as in Firefox) gets its sound as a WAV file beside it, which is said before it begins. In a browser that is a second download, for which somebody has to click.
 - **No name gets into a film** but those over the cars, which can be switched off. The file is called like the track.
 
@@ -198,8 +217,9 @@ a window cannot draw and says `needs_app`. The film's job goes on whatever is op
 
 | | |
 |---|---|
-| `cargo test -p tmds-app film` | everywhere, with made-up ghosts: the film's pictures are the screen's to the last bit, with three cameras; the same film twice; names and lines left out; refusals, cancelling, the card by hand. Needs a GPU, or says loudly that it was skipped |
-| the same with `TMDS_ROM` and `--include-ignored` | three real tracks against the screen, to the last bit; an .mp4 from Windows' encoder, which `ffmpeg` reads back: every picture is nearer to the one that belongs there than to the one before it, and beeps and engine are where they belong to the sample; `--film` from the command line to the end of the app |
+| `cargo test -p tmds-app film` | everywhere, with made-up ghosts: the film's pictures are the screen's to the last bit, with three cameras; the same film twice; names and lines left out; refusals, cancelling, the card by hand, the buttons on a phone. The whole window with names and lines over it too, also between two steps and with a head start. Without a GPU they say on the terminal that they were skipped,
+and also if the device draws nothing |
+| the same with `TMDS_ROM` and `--include-ignored` | three real tracks against the screen, to the last bit; one with names, lines, signs, haze and moving clouds against the whole window; an .mp4 from Windows' encoder, which `ffmpeg` reads back: every picture is nearer to the one that belongs there than to the one before it, and beeps and engine are where they belong to the sample; `--film` from the command line to the end of the app |
 | `crates/tmds-app/tests/browser/films.py` | the whole way of a visitor in Chrome and Edge, without windows and muted: all 1150 pictures and the sound are those of the desktop's film. Once more with the browser's AAC taken away |
 
 | 1280 x 720, 60 a second, with sound, RTX 5070 Ti | Pictures | Time |
@@ -209,6 +229,9 @@ a window cannot draw and says `needs_app`. The film's job goes on whatever is op
 | Edge | 1150 | 5 to 16 s |
 
 **In-between pictures** (see *Speed*): in a real race Windows copied none from its neighbours, so its encoder keeps them. The estimate of the size was 12 % too high with a car on a detailed track, and is always "or less".
+
+**Players.** A film of a real race with sound was played to its end without a window in Chrome, Edge and Firefox (headless, muted, the sound measured), and decoded whole by `ffmpeg` and by Windows' own reader (Media Foundation), with all 603 pictures in order. That reader does not
+look at the edit list: it shows the pictures 17 ms and gives the sound 21 ms later, so they stay together. VLC, QuickTime, TVs and phones have not been tried.
 
 The web version grows by 120 KB, packed (3 %).
 

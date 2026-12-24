@@ -197,5 +197,5 @@ fn too_many_pictures_are_said_early() {
     );
     assert_eq!(series(about).warning(), None);
     let said = series(about - 1).warning().expect("a word");
-    assert!(said.contains("shorter film"), "{said}");
+    assert!(said.contains("shorter video"), "{said}");
 }

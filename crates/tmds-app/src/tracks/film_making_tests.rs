@@ -1,5 +1,5 @@
 //! Films from the first click to the finished file. Without a ROM they are numbered pictures of made-up ghosts, which need no encoder; against the ROM they
-//! are .mp4 files, looked at picture by picture with `ffmpeg`, which knows nothing of us. Skipped loudly without a GPU adapter.
+//! are .mp4 files, looked at picture by picture with `ffmpeg`, which knows nothing of us. Without a graphics card they say that they were skipped.
 
 use std::path::{Path, PathBuf};
 
@@ -10,7 +10,7 @@ use tmds_session::{Caller, GhostsFollow, JobState, Kind, PlaybackSeek};
 
 use super::TracksView;
 use super::camera::Mode;
-use super::film_tests::draws;
+use super::film_tests::{draws, gpu};
 #[cfg(windows)]
 use super::film_tests::{pixels, settle_whole};
 #[cfg(windows)]
@@ -19,7 +19,7 @@ use super::ghost_tests::{frame, settle, view};
 use crate::films::{Films, To};
 use crate::sounds::output::output;
 use crate::sounds::race::RaceSound;
-use crate::test_gpu::{Gpu, gpu};
+use crate::test_gpu::Gpu;
 use crate::test_ui::{Patience, Window};
 #[cfg(windows)]
 use crate::viewers::SourceView;
@@ -74,7 +74,7 @@ fn small() -> Json {
 fn path(path: &Path) -> To {
     To::Path {
         path: path.into(),
-        overwrite: false,
+        if_there: tmds_video::IfThere::Refuse,
     }
 }
 
@@ -171,7 +171,7 @@ fn nothing_that_happens_meanwhile_gets_into_a_film() {
     assert!(!finish(&mut w, &mut v, &films).1);
     let busy = all_of(&to);
     assert!(quiet == busy, "it is another film");
-    if draws(&gpu) {
+    if draws(&gpu, "nothing_that_happens_meanwhile_gets_into_a_film") {
         assert!(quiet[0].1 != quiet[10].1, "nothing moves");
     }
 }
@@ -184,7 +184,9 @@ fn a_cancelled_film_leaves_nothing() {
     let place = Place::new("cancelled");
     let (mut w, mut v, films) = made_up(&gpu);
     let mut long = small();
-    long["to_step"] = 300.into();
+    // Far more than one turn can make.
+    (long["to_step"], long["rate"]) = (300.into(), 240.into());
+    long["size_px"] = json!([640, 360]);
     let answer = begin(&w, &v, &films, long.clone(), path(&place.0.join("a")));
     let patience = Patience::new();
     let pictures = |place: &Place| match place.0.join("a") {
@@ -196,7 +198,7 @@ fn a_cancelled_film_leaves_nothing() {
         patience.check("the first picture");
     }
     // A second one has to wait.
-    let e = films.export(&w.ctx, &w.host, &v, long, path(&place.0.join("b")));
+    let e = films.export(&w.ctx, &w.host, &v, long.clone(), path(&place.0.join("b")));
     assert_eq!(e.expect_err("busy").kind, Kind::Busy);
     w.frame(Vec::new(), |ui| films.line(ui));
     assert!(w.text.contains("Saving a video"), "{}", w.text);
@@ -218,8 +220,9 @@ fn a_cancelled_film_leaves_nothing() {
     assert_eq!(films.told(), None);
 
     // The window closes in the middle.
-    begin(&w, &v, &films, small(), path(&place.0.join("c")));
+    begin(&w, &v, &films, long, path(&place.0.join("c")));
     films.turn(&w.ctx, &w.host);
+    assert!(films.is_busy() && place.names() == ["c"]);
     drop((v, films));
     assert_eq!(place.names(), Vec::<String>::new());
 }
@@ -243,22 +246,31 @@ fn what_cannot_be_is_refused_before_anything_is_written() {
         (json!({ "size_px": [8000, 64] }), "size_px"),
         (json!({ "size_px": [10, 10] }), "size"),
         (json!({ "from_step": -500 }), "from_step"),
+        (
+            json!({ "from_step": -100, "countdown": false }),
+            "from_step",
+        ),
         (json!({ "to_step": 20 }), "to_step"),
         (json!({ "to_step": 99_999 }), "to_step"),
         (json!({ "rate": 1000 }), "rate"),
         (json!({ "speed": 0.0 }), "speed"),
         (json!({ "speed": -1.0 }), "speed"),
         (json!({ "speed": 0.5, "sound": true }), "sound"),
+        // `a` is not called like a video.
+        (json!({ "size_px": [96, 64], "kind": "mp4" }), "to"),
     ] {
-        let e = films
-            .export(
-                &w.ctx,
-                &w.host,
-                &v,
-                with(more.clone()),
-                path(&place.0.join("a")),
-            )
-            .expect_err("refused");
+        let patience = Patience::new();
+        let e = loop {
+            let to = path(&place.0.join("a"));
+            match films.export(&w.ctx, &w.host, &v, with(more.clone()), to) {
+                Ok(_) => panic!("{more}: not refused"),
+                Err(e) if e.kind == Kind::NotReady => patience.check("the encoder's answer"),
+                // Where there is no encoder nobody gets so far.
+                Err(e) if e.kind == Kind::Unavailable && field == "to" => break None,
+                Err(e) => break Some(e),
+            }
+        };
+        let Some(e) = e else { continue };
         assert_eq!(e.kind, Kind::Invalid, "{more}: {e}");
         assert!(e.data.contains(&("field", json!(field))), "{more}: {e}");
     }
@@ -287,7 +299,31 @@ fn what_cannot_be_is_refused_before_anything_is_written() {
     let p = plan(json!({ "from_step": null, "to_step": null })).expect("a plan");
     // Gold, which is alone, takes 300 steps, and its recording is 50 longer.
     assert_eq!((&p["from_step"], &p["to_step"]), (&json!(0), &json!(350)));
-    assert_eq!(p["possible"], true);
+    assert_eq!(
+        (&p["possible"], &p["countdown"]),
+        (&json!(true), &json!(false))
+    );
+    // The countdown is there if somebody says so, or begins before everybody.
+    let p = plan(json!({ "from_step": null, "countdown": true })).expect("a plan");
+    assert_eq!(
+        (&p["from_step"], &p["countdown"]),
+        (&json!(-181), &json!(true))
+    );
+    let p = plan(json!({ "from_step": -181 })).expect("a plan");
+    assert_eq!(p["countdown"], true);
+    // A head start is none.
+    let head_start = |v: &TracksView, steps: i32| {
+        v.playback.run(tmds_session::GhostsSet {
+            offset_steps: steps.into(),
+            ..tmds_session::GhostsSet::of(Medal::Gold)
+        });
+    };
+    head_start(&v, -50);
+    for from in [Json::Null, json!(-50), json!(-1)] {
+        let p = plan(json!({ "from_step": from })).expect("a plan");
+        assert_eq!(p["countdown"], false, "from {from}");
+    }
+    head_start(&v, 0);
     assert!(plan(json!({ "nonsense": 1 })).is_err());
 
     // A folder that is there is nobody's to fill.
@@ -317,8 +353,11 @@ fn a_film_by_hand() {
     };
     let place = Place::new("by-hand");
     let (mut w, mut v, films) = made_up(&gpu);
+    // Then numbered pictures are offered.
+    films.take_the_encoder_away();
     films.choose_next(Some(place.0.join("by hand")));
     let show = |ui: &mut egui::Ui, v: &mut TracksView| {
+        v.leave_the_film_card(ui.ctx());
         v.ghost_frame(ui);
         let rect = ui.available_rect_before_wrap();
         v.viewport(ui);
@@ -338,11 +377,33 @@ fn a_film_by_hand() {
     ] {
         assert!(w.text.contains(said), "{said}: {}", w.text);
     }
-    w.click("More", |ui| show(ui, &mut v));
-    for _ in 0..30 {
+    // Escape closes an open list, and then the card.
+    let escape = || {
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]
+    };
+    w.click("1920 x 1080", |ui| show(ui, &mut v));
+    assert!(w.text.contains("1280 x 720"), "a list: {}", w.text);
+    for (list, card) in [(false, true), (false, false)] {
+        w.frame(escape(), |ui| show(ui, &mut v));
+        for _ in 0..30 {
+            w.frame(Vec::new(), |ui| show(ui, &mut v));
+        }
+        assert_eq!(w.text.contains("1280 x 720"), list, "{}", w.text);
+        assert_eq!(w.text.contains("With sound"), card, "{}", w.text);
+    }
+    w.click("Save as video", |ui| show(ui, &mut v));
+    assert!(w.text.contains("no video encoder"), "{}", w.text);
+    w.click("Save numbered pictures instead", |ui| show(ui, &mut v));
+    // The card has another size now.
+    for _ in 0..3 {
         w.frame(Vec::new(), |ui| show(ui, &mut v));
     }
-    w.click("Numbered pictures instead", |ui| show(ui, &mut v));
     w.click("the start", |ui| show(ui, &mut v));
     w.click("here, where", |ui| show(ui, &mut v));
     w.click("1920 x 1080", |ui| show(ui, &mut v));
@@ -367,10 +428,8 @@ fn a_film_by_hand() {
     assert!((5..25).contains(&all.len()), "{} files", all.len());
     assert!(all.contains(&"sound.wav".to_owned()));
 
-    // Whoever changes their mind in the dialog gets no film, and no reproach.
+    // Whoever changes their mind in the dialog gets no film, and no reproach, and the last one is still spoken of.
     films.choose_next(None);
-    w.frame(Vec::new(), |ui| films.line(ui));
-    w.click("OK", |ui| films.line(ui));
     w.frame(Vec::new(), |ui| show(ui, &mut v));
     w.click("Save as video", |ui| show(ui, &mut v));
     w.click("Save video", |ui| show(ui, &mut v));
@@ -379,8 +438,64 @@ fn a_film_by_hand() {
         turn(&mut w, &mut v, &films);
         patience.check("the dialog's end");
     }
-    assert_eq!(films.told(), None);
+    assert_eq!(films.told(), Some(("Saved as by hand.".into(), false)));
     assert_eq!(place.names(), ["by hand"]);
+
+    // Slow motion is silent, and the card says so without anybody pointing at something.
+    w.click("Save as video", |ui| show(ui, &mut v));
+    w.click("More", |ui| show(ui, &mut v));
+    for _ in 0..30 {
+        w.frame(Vec::new(), |ui| show(ui, &mut v));
+    }
+    assert!(!w.text.contains("will be silent"), "{}", w.text);
+    let speeds = w.places.iter().filter(|(t, _)| t == "1x");
+    let at = speeds.map(|(_, r)| r.center()).next_back();
+    w.click_at(at.expect("the speed"), |ui| show(ui, &mut v));
+    w.click("1/4x", |ui| show(ui, &mut v));
+    assert!(w.text.contains("will be silent"), "{}", w.text);
+}
+
+/// On a phone the buttons at the bottom can be reached, while a film is made and when it is there, however long its name is.
+#[test]
+fn the_buttons_are_within_reach_on_a_phone() {
+    let Some(gpu) = gpu("the_buttons_are_within_reach_on_a_phone") else {
+        return;
+    };
+    let place = Place::new("phone");
+    let (mut w, mut v, films) = made_up(&gpu);
+    let to = "a race with a very long name that says when and where and how it was driven";
+    begin(&w, &v, &films, small(), path(&place.0.join(to)));
+    // It waits for as long as somebody drives.
+    let call = |w: &Window, name: &str| {
+        let shell = w.host.shell();
+        let done = shell.session().call(Caller::Person, name, json!({}));
+        done.unwrap_or_else(|e| panic!("{name}: {e}"));
+    };
+    call(&w, "drive.start");
+    films.turn(&w.ctx, &w.host);
+    w.size = [390, 700];
+    // What cannot be seen whole is not found.
+    w.frame(Vec::new(), |ui| films.line(ui));
+    for said in ["Cancel", "The video waits while you drive."] {
+        assert!(w.find(said).is_some(), "{said}: {}", w.text);
+    }
+    call(&w, "drive.stop");
+    w.size = [1000, 700];
+    let (text, _) = finish(&mut w, &mut v, &films);
+    assert!(text.contains(to), "{text}");
+    w.size = [390, 700];
+    w.frame(Vec::new(), |ui| films.line(ui));
+    let show = if cfg!(any(windows, target_os = "macos")) {
+        "Show in folder"
+    } else {
+        "OK"
+    };
+    for button in [show, "OK"] {
+        assert!(w.find(button).is_some(), "{button}: {}", w.text);
+    }
+    // The words go on in the next line instead of leaving the window.
+    let words = w.find("a race with a very long name").expect("the words");
+    assert!(words.right() <= 390.0 && words.height() > 20.0, "{words:?}");
 }
 
 // --- against the ROM ----------------------------------------------------------------------------------------
@@ -448,6 +563,7 @@ fn a_real_race_as_mp4() {
     // The same race again, to compare with.
     let order = super::film::FilmOrder {
         size,
+        rate: tmds_video::Ratio { num: 60, den: 1 },
         countdown: true,
         shown: super::film::Shown::default(),
     };
@@ -590,7 +706,7 @@ fn write_the_browsers_film() {
     loop {
         let to = To::Path {
             path: to.clone(),
-            overwrite: true,
+            if_there: tmds_video::IfThere::Replace,
         };
         match films.export(&w.ctx, &w.host, &v, with.clone(), to) {
             Ok(_) => break,

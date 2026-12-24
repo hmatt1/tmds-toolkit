@@ -103,6 +103,8 @@ fn main() -> eframe::Result {
             }),
         )
     });
+    // What was cancelled with the window is gone when the program is.
+    tmds_video::beside::wait_for_all();
     if app::film_has_failed() {
         std::process::exit(1);
     }

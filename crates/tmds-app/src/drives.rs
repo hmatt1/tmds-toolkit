@@ -46,6 +46,18 @@ fn question(names: &[String], for_good: bool) -> String {
     )
 }
 
+/// The same before the window closes. `film`: one is being made. A game can go without that.
+#[cfg(not(target_arch = "wasm32"))]
+fn question_of_the_window(unsaved: &[String], film: bool) -> Option<String> {
+    let video = "A video is still being saved. Close anyway and lose it?";
+    match (unsaved, film) {
+        ([], false) => None,
+        ([], true) => Some(video.into()),
+        (all, false) => Some(question(all, true)),
+        (all, true) => Some(format!("{} {video}", question(all, true))),
+    }
+}
+
 impl TmdsApp {
     /// Whether something else has to be answered before this is done.
     pub(super) fn asks_about_drives(&mut self, act: &Act) -> bool {
@@ -122,15 +134,13 @@ impl TmdsApp {
         if self.host.window_may_close || !ctx.input(|i| i.viewport().close_requested()) {
             return;
         }
-        let unsaved = self.host.unsaved_with_the_window();
-        if unsaved.is_empty() {
-            return;
-        }
+        let question = question_of_the_window(&self.host.unsaved(), self.host.films);
+        let Some(question) = question else { return };
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         // It can be closed from the taskbar as well, where nobody would see the question.
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-        self.notice(question(&unsaved, true), true, Some(Do::CloseWindow));
+        self.notice(question, true, Some(Do::CloseWindow));
     }
 }
 
@@ -154,5 +164,11 @@ mod tests {
             "{some}"
         );
         assert!(question(&names(&["\u{e4}h"]), true).starts_with("\u{c4}h is"));
+        let window = |all: &[&str], film| question_of_the_window(&names(all), film);
+        assert_eq!(window(&[], false), None);
+        let video = "A video is still being saved. Close anyway and lose it?";
+        assert_eq!(window(&[], true).as_deref(), Some(video));
+        let both = window(&["Drive 1"], true).expect("a question");
+        assert!(both.starts_with("Drive 1 is not kept") && both.ends_with(video));
     }
 }

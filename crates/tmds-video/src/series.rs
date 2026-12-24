@@ -17,7 +17,7 @@ pub trait Shelf {
     fn finish(&mut self) -> Result<Option<Self::Made>, Error>;
     /// Removes what was put.
     fn remove(&mut self);
-    /// The most bytes it can hold.
+    /// The most bytes it can hold, as far as that is known.
     fn most(&self) -> u64 {
         u64::MAX
     }
@@ -124,7 +124,7 @@ impl<S: Shelf> Encoder for Series<S> {
         let most = self.shelf.most();
         let about = self.about_bytes().filter(|b| *b > most)?;
         Some(format!(
-            "These pictures may come to about {}, and here they have to fit into {}. Choose a shorter film or a smaller size, or it will stop before the end.",
+            "These pictures may come to about {}, and there is room for {}. Choose a shorter video or a smaller size, or it will stop before the end.",
             in_words(about),
             in_words(most)
         ))
@@ -250,6 +250,8 @@ pub struct Folder {
     path: std::path::PathBuf,
     /// Only what we made is removed again.
     made: Vec<std::path::PathBuf>,
+    /// The room on its disk when it was made, once somebody has found out.
+    room: std::sync::Arc<std::sync::OnceLock<u64>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -263,9 +265,20 @@ impl Folder {
             std::io::ErrorKind::AlreadyExists => crate::there_already(),
             _ => e.into(),
         })?;
+        let room: std::sync::Arc<std::sync::OnceLock<u64>> = std::sync::Arc::default();
+        #[cfg(windows)]
+        {
+            let (path, to) = (path.to_owned(), std::sync::Arc::clone(&room));
+            // Without an answer it is tried.
+            let _ = crate::beside::beside(move || {
+                let path = crate::working::plain(std::path::absolute(path).ok()?);
+                to.set(crate::working::free_room(&path)?).ok()
+            });
+        }
         Ok(Self {
             path: path.to_owned(),
             made: Vec::new(),
+            room,
         })
     }
 }
@@ -282,6 +295,10 @@ impl Shelf for Folder {
 
     fn finish(&mut self) -> Result<Option<Self::Made>, Error> {
         Ok(Some(self.path.clone()))
+    }
+
+    fn most(&self) -> u64 {
+        self.room.get().copied().unwrap_or(u64::MAX)
     }
 
     fn remove(&mut self) {
@@ -309,7 +326,7 @@ impl Zip {
     pub fn file(&mut self, name: &str, bytes: &[u8]) -> Result<Vec<u8>, Error> {
         let full = || {
             Error::Encoder(
-                "the pictures are more than 4 GB together. Choose a shorter film or a smaller size"
+                "the pictures are more than 4 GB together. Choose a shorter video or a smaller size"
                     .into(),
             )
         };

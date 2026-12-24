@@ -18,6 +18,7 @@ impl Order {
         Self {
             from: ends.start,
             to: ends.finish,
+            countdown: false,
             size: (1920, 1080),
             rate: Ratio { num: 60, den: 1 },
             quality: Quality::Good,
@@ -45,6 +46,16 @@ fn order(host: &Host, p: &VideoGetPlan) -> Result<Order, Error> {
     }
     let ends = Ends::of(&s);
     let mut o = Order::usual(ends);
+    // Before the first ghost there is only the countdown.
+    let from = p.from_step.map_or(ends.start, i64::from);
+    let is_before = from < ends.start;
+    let on_the_screen = p.from_step.is_some() && s.stage.transport.countdown;
+    o.countdown = p.countdown.unwrap_or(is_before || on_the_screen);
+    let first = if o.countdown {
+        ends.first()
+    } else {
+        ends.start
+    };
     let within = |what: &'static str, v: i64, min: i64, max: i64| {
         if (min..=max).contains(&v) {
             return Ok(v);
@@ -52,8 +63,10 @@ fn order(host: &Host, p: &VideoGetPlan) -> Result<Order, Error> {
         Err(Error::out_of_range(what, min as f64, max as f64).with("field", what))
     };
     if let Some(from) = p.from_step {
-        o.from = within("from_step", from.into(), ends.first(), ends.end - 1)?;
+        o.from = within("from_step", from.into(), first, ends.end - 1)?;
         o.to = o.to.max(o.from + 1);
+    } else if p.countdown == Some(true) {
+        o.from = first;
     }
     if let Some(to) = p.to_step {
         o.to = within("to_step", to.into(), o.from + 1, ends.end)?;
@@ -85,7 +98,7 @@ fn order(host: &Host, p: &VideoGetPlan) -> Result<Order, Error> {
     }
     let can_be_heard = o.settings().can_be_heard();
     if p.sound == Some(true) && !can_be_heard {
-        let text = "a film has sound only at speed 1 for now";
+        let text = "a video has sound only at speed 1 for now";
         return Err(Error::invalid(text).with("field", "sound"));
     }
     o.sound = p.sound.unwrap_or(can_be_heard);
@@ -109,6 +122,7 @@ fn plan(o: &Order, offer: &Offer) -> Json {
     json!({
         "from_step": o.from,
         "to_step": o.to,
+        "countdown": o.countdown,
         "length_s": clock.seconds(),
         "pictures": clock.pictures(),
         "size_px": [o.size.0, o.size.1],

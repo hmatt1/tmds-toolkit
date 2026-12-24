@@ -13,12 +13,12 @@ use judge::judge;
 use made_up::{Beeper, GpuPainter, Painter};
 use place::{Place, film, settings};
 use tmds_video::media_foundation::MediaFoundation;
-use tmds_video::{Film, Quality, Ratio, Settings, UPDATES};
+use tmds_video::{Film, IfThere, Quality, Ratio, Settings, UPDATES};
 
 fn make_and_judge(name: &str, s: &Settings) {
     let place = Place::new(name);
     let to = place.0.join("film.mp4");
-    let made = film(s, &to, false).run().expect("the film");
+    let made = film(s, &to, IfThere::Refuse).run().expect("the film");
     assert_eq!((made.path, made.why), (to.clone(), None));
     assert_eq!(place.files(), ["film.mp4"], "nothing else is left");
     judge(&to, s);
@@ -33,6 +33,23 @@ fn make_and_judge(name: &str, s: &Settings) {
 #[ignore = "needs ffmpeg"]
 fn ten_seconds_at_1080p60() {
     make_and_judge("ten", &settings((1920, 1080), 60, 0..599));
+}
+
+/// The largest size in the app, at the highest level of H.264 that is asked for.
+#[test]
+#[ignore = "needs ffmpeg"]
+fn four_k() {
+    for rate in [30, 60] {
+        let s = settings((3840, 2160), rate, 0..180);
+        assert_eq!(s.level(), Some(if rate == 30 { 51 } else { 52 }));
+        let start = std::time::Instant::now();
+        make_and_judge(&format!("4k{rate}"), &s);
+        let took = start.elapsed().as_secs_f64();
+        println!(
+            "{} pictures, {took:.1} s with the looking",
+            s.clock().pictures()
+        );
+    }
 }
 
 /// 18 000 pictures: nothing drifts.
@@ -99,7 +116,7 @@ fn a_path_in_the_long_form() {
     let long = std::fs::canonicalize(&place.0).expect("the folder");
     assert!(long.to_str().is_some_and(|p| p.starts_with(r"\\?\")));
     let s = settings((640, 360), 30, 0..60);
-    let made = film(&s, &long.join("film.mp4"), false).run();
+    let made = film(&s, &long.join("film.mp4"), IfThere::Refuse).run();
     assert_eq!(made.expect("the film").why, None);
     assert_eq!(place.files(), ["film.mp4"]);
     judge(&place.0.join("film.mp4"), &s);
@@ -108,10 +125,11 @@ fn a_path_in_the_long_form() {
     let deep = place.0.join(&name).join(&name);
     if std::fs::create_dir_all(&deep).is_ok() {
         let to = deep.join("film.mp4");
-        let made = MediaFoundation::new(&s, &to, false);
+        let made = film(&s, &to, IfThere::Refuse).run();
         let said = made.err().map(|e| e.to_string());
         println!("{said:?}");
         assert!(said.is_none_or(|e| e.contains("shorter")));
+        tmds_video::beside::wait_for_all();
         assert_eq!(std::fs::read_dir(&deep).expect("there").count(), 0);
     }
 }
@@ -130,7 +148,7 @@ fn pictures_from_the_gpu() {
         let s = settings(size, 60, 0..200);
         let place = Place::new(&format!("gpu{size:?}"));
         let to = place.0.join("film.mp4");
-        let encoder = MediaFoundation::new(&s, &to, false).expect("an encoder");
+        let encoder = MediaFoundation::new(&s, &to, IfThere::Refuse).expect("an encoder");
         let pictures = GpuPainter::new(&g.device, &g.queue, size);
         let sound = Some(Beeper { clock: s.clock() });
         let gpu = Some((g.device.clone(), g.queue.clone()));
@@ -152,7 +170,7 @@ fn more_than_four_gigabytes() {
     s.to_step = 540_000;
     let g = pollster::block_on(tmds_render::create_gpu()).expect("a GPU");
     let pictures = GpuPainter::of(&g.device, &g.queue, Painter::hard_to_pack(s.size));
-    let encoder = MediaFoundation::new(&s, &to, false).expect("an encoder");
+    let encoder = MediaFoundation::new(&s, &to, IfThere::Refuse).expect("an encoder");
     let sound = Some(Beeper { clock: s.clock() });
     let film = Film::new(&s, pictures, sound, encoder, Some((g.device, g.queue)));
     let start = std::time::Instant::now();

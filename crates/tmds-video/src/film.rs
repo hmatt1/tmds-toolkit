@@ -95,7 +95,11 @@ pub trait Encoder {
     /// # Errors
     /// The film cannot be made.
     fn poll(&mut self) -> Result<Option<Self::Made>, Error>;
-    /// Gives up, and removes everything it has written so far.
+    /// Somebody has cancelled the film. Whether it can still be stopped: once a film is getting its name it is there, and it would be wrong to say that it is not.
+    fn can_stop(&mut self) -> bool {
+        true
+    }
+    /// Gives up, and removes everything it has written so far, if not at once.
     fn stop(&mut self);
     /// While the finished film is put together or read again: how many bytes of how many are done.
     fn saving(&self) -> Option<(u64, u64)> {
@@ -151,7 +155,7 @@ pub struct Progress {
     pub warning: Option<String>,
 }
 
-/// After this time without anything done it is said that the encoder may be stuck.
+/// After this time without anything done it is said that something may be stuck.
 pub const QUIET: Duration = Duration::from_secs(30);
 /// A turn counts for this long at most: a page that sleeps in a hidden tab is no encoder that is stuck.
 const LONGEST_TURN: Duration = Duration::from_secs(1);
@@ -162,6 +166,15 @@ struct Watch {
     last: Option<Duration>,
     done: [u64; 6],
     quiet: Duration,
+}
+
+/// What a film waits for, to say it if that takes long.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum For {
+    Encoder,
+    /// Whoever draws or makes the sound says again and again that it is not there yet.
+    Source,
+    Disk,
 }
 
 impl Watch {
@@ -207,6 +220,7 @@ pub struct Film<P, S, E: Encoder> {
     heard: u64,
     /// How often a source has said that it is not there yet.
     not_yet: u64,
+    waits_for: For,
     /// The encoder knows that all pictures, all of the sound were there.
     ended: [bool; 2],
     over: bool,
@@ -235,7 +249,7 @@ impl<P: PictureSource, S: SoundSource, E: Encoder> Film<P, S, E> {
             Pixels::Rgba => settings.check_pictures()?,
         }
         if settings.sound && sound.is_none() {
-            return Err(Error::Source("the film's sound is missing".into()));
+            return Err(Error::Source("its sound is missing".into()));
         }
         Ok(Self {
             clock: settings.clock(),
@@ -250,6 +264,7 @@ impl<P: PictureSource, S: SoundSource, E: Encoder> Film<P, S, E> {
             given: 0,
             heard: 0,
             not_yet: 0,
+            waits_for: For::Encoder,
             ended: [false; 2],
             over: false,
             cancel: Cancel::default(),
@@ -277,10 +292,15 @@ impl<P: PictureSource, S: SoundSource, E: Encoder> Film<P, S, E> {
 
     #[must_use]
     pub fn progress(&self) -> Progress {
-        let quiet = self.watch.quiet;
+        let quiet = self.quiet();
         let stuck = (quiet >= QUIET).then(|| {
             let s = quiet.as_secs();
-            format!("The video encoder has not moved for {s} seconds. You can wait or cancel.")
+            let what = match self.waits_for {
+                For::Encoder => "The video encoder has not moved",
+                For::Source => "The next picture or its sound has not been ready",
+                For::Disk => "The disk has taken nothing",
+            };
+            format!("{what} for {s} seconds. You can wait or cancel.")
         });
         Progress {
             stage: match self.saving {
@@ -294,6 +314,12 @@ impl<P: PictureSource, S: SoundSource, E: Encoder> Film<P, S, E> {
         }
     }
 
+    /// For how long nothing has been done.
+    #[must_use]
+    pub fn quiet(&self) -> Duration {
+        self.watch.quiet
+    }
+
     /// Goes on for as long as `more` says so and there is something to do.
     ///
     /// # Errors
@@ -302,6 +328,7 @@ impl<P: PictureSource, S: SoundSource, E: Encoder> Film<P, S, E> {
         if self.over {
             return Err(Error::Cancelled);
         }
+        let not_yet = self.not_yet;
         let turn = self.turn(more);
         self.saving = match &turn {
             // The last piece and the end come at once.
@@ -309,9 +336,14 @@ impl<P: PictureSource, S: SoundSource, E: Encoder> Film<P, S, E> {
             _ => self.encoder.saving(),
         };
         let saved = self.saving.map_or(0, |s| s.0);
+        self.waits_for = match self.saving {
+            Some(_) => For::Disk,
+            None if self.not_yet > not_yet => For::Source,
+            None => For::Encoder,
+        };
         let done = [
-            // Whoever draws works meanwhile, too.
-            self.drawn + self.not_yet,
+            // Not how often it was not there yet: whoever draws may be stuck as well.
+            self.drawn,
             self.given,
             self.heard,
             self.ended.iter().map(|e| u64::from(*e)).sum(),
@@ -333,7 +365,7 @@ impl<P: PictureSource, S: SoundSource, E: Encoder> Film<P, S, E> {
 
     fn turn(&mut self, more: &mut dyn FnMut() -> bool) -> Result<Turn<E::Made>, Error> {
         loop {
-            if self.cancel.is_cancelled() {
+            if self.cancel.is_cancelled() && self.encoder.can_stop() {
                 return Err(Error::Cancelled);
             }
             let not_yet = self.not_yet;
@@ -428,14 +460,14 @@ impl<P: PictureSource, S: SoundSource, E: Encoder> Film<P, S, E> {
                     }
                 };
                 if !fits {
-                    let what = "the picture has another size than the film";
+                    let what = "the picture has another size than the video";
                     return Err(Error::Source(what.into()));
                 }
                 self.held = Some((n, out));
             }
             Picture::Texture(t) => {
                 let Some((device, queue)) = &self.gpu else {
-                    let what = "the film was not told which GPU its pictures are on";
+                    let what = "nobody has said which graphics card its pictures are on";
                     return Err(Error::Source(what.into()));
                 };
                 let new = || Reader::new(device, queue, self.size, self.encoder.pixels());

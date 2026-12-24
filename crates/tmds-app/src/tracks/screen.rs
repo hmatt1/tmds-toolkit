@@ -143,6 +143,11 @@ impl Screen {
         }
     }
 
+    /// Puts the clouds somewhere, for a film.
+    pub fn place_sky(&mut self, angle: i32) {
+        self.sky.angle = Some(angle);
+    }
+
     /// For [`Frame::sky_angle`].
     pub fn sky_angle(&self) -> Option<i32> {
         self.sky.angle

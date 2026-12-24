@@ -1110,7 +1110,7 @@ impl TracksView {
         }
         self.lab_over(ui, rect, &camera, &mut taken);
         self.ghost_names(ui, rect, &camera, &cars, &mut taken);
-        self.lines_legend(ui, rect.shrink(8.0));
+        self.lines_legend(ui, rect.shrink(8.0), self.playback.names);
         self.editor_marks(ui, rect, &camera);
         if (self.mode == Mode::Overview || self.mode.needs_ghost()) && !self.is_driving() {
             focus_ring(ui, rect, &response);
@@ -1750,6 +1750,7 @@ impl SourceView for TracksView {
         if self.drive_ui(ui) {
             return;
         }
+        self.leave_the_film_card(ui.ctx());
         self.prepare_own(ui.available_width());
         if self.selected.is_none()
             && let Some(first) = TrackSource::parse(&self.last_track)

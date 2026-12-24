@@ -9,6 +9,8 @@
 //! It knows nothing of the game, of windows or of buttons.
 
 pub mod avc;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod beside;
 pub mod clock;
 pub mod colour;
 pub mod film;
@@ -60,7 +62,7 @@ pub fn look(settings: &Settings) -> Offer {
     let offer = Offer {
         video: false,
         sound: false,
-        why: Some("On this system the toolkit cannot make .mp4 films yet. It can save numbered pictures and the sound.".into()),
+        why: Some("On this system the toolkit cannot make .mp4 videos yet. It can save numbered pictures and the sound.".into()),
     };
     offer.at_speed(settings)
 }
@@ -74,6 +76,17 @@ impl Offer {
         }
         self
     }
+}
+
+/// What happens if there is a file with the film's name already.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IfThere {
+    /// There will be no film.
+    Refuse,
+    /// Somebody has said that it may be replaced.
+    Replace,
+    /// It stays, and the film gets the next free name ("race 2.mp4").
+    TakeNext,
 }
 
 /// Nobody has said that it may be replaced.
@@ -91,7 +104,29 @@ fn in_words(bytes: u64) -> String {
     }
 }
 
-/// Why there is no film. The texts are for the visitor.
+/// What to say of a file that cannot be written. The system's own words and numbers are in the error's `Debug`.
+fn why_not_written(e: &std::io::Error) -> String {
+    use std::io::ErrorKind as K;
+    if let Some(ours) = e.get_ref().filter(|_| e.raw_os_error().is_none()) {
+        return ours.to_string();
+    }
+    match e.kind() {
+        K::StorageFull | K::QuotaExceeded => "the disk is full",
+        K::FileTooLarge => {
+            "this disk cannot hold a file of this size. Choose another disk or a shorter video"
+        }
+        K::PermissionDenied | K::ReadOnlyFilesystem => {
+            "nothing may be written into this folder. Choose another one"
+        }
+        K::NotFound | K::NotADirectory => "the folder is not there",
+        K::InvalidFilename => "it cannot have this name. Choose a shorter or simpler one",
+        K::AlreadyExists => "there is something with this name already",
+        _ => "the disk did not take it. Try another folder",
+    }
+    .into()
+}
+
+/// Why there is no film. The texts are for the visitor: what a system, a browser or a graphics card says itself is only in `Debug`, for the log.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// A setting that cannot be.
@@ -104,20 +139,50 @@ pub enum Error {
     #[error("There is no video encoder here for this: {0}")]
     NoEncoder(String),
     /// Whoever draws or makes the sound has failed.
-    #[error("The film could not be drawn: {0}")]
+    #[error("The video could not be drawn: {0}")]
     Source(String),
-    #[error("The graphics card lost a picture: {0}")]
+    /// With what the graphics card says.
+    #[error("The graphics card lost a picture. Try again, or choose a smaller size")]
     Gpu(String),
+    /// In our own words.
     #[error("The video encoder failed: {0}")]
     Encoder(String),
-    #[error("The film could not be written: {0}")]
+    /// With what the system or the browser says.
+    #[error("The video encoder gave up. Try again, or choose a smaller size")]
+    System(String),
+    #[error("The video could not be written: {}", why_not_written(.0))]
     File(#[from] std::io::Error),
     #[error(
-        "This film may need up to {} while it is made, and {} are free there. Choose another folder, a shorter film or a smaller size",
+        "This video may need up to {} while it is made, and {} are free there. Choose another folder, a shorter video or a smaller size",
         in_words(*.needed),
         in_words(*.free)
     )]
     NoRoom { needed: u64, free: u64 },
-    #[error("The film was cancelled.")]
+    #[error("The video was cancelled")]
     Cancelled,
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errors_are_in_our_own_words() {
+        // `ERROR_DISK_FULL`, `EDQUOT` or something else: whatever it is, its number is not said.
+        for code in [5, 13, 28, 112] {
+            let e = Error::from(std::io::Error::from_raw_os_error(code));
+            let said = e.to_string();
+            assert!(!said.contains("os error"), "{said}");
+            assert!(
+                said.starts_with("The video could not be written: "),
+                "{said}"
+            );
+            assert!(format!("{e:?}").contains(&code.to_string()), "for the log");
+        }
+        let said = there_already().to_string();
+        assert!(said.ends_with("something with this name already"), "{said}");
+        for e in [Error::Gpu("0xDEAD".into()), Error::System("0xDEAD".into())] {
+            assert!(!e.to_string().contains("0xDEAD"), "{e}");
+        }
+    }
 }

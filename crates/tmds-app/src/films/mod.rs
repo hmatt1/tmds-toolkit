@@ -14,6 +14,8 @@ use std::rc::Rc;
 
 use eframe::egui;
 use tmds_session::{Error, JobId, Kind, State};
+#[cfg(not(target_arch = "wasm32"))]
+use tmds_video::IfThere;
 use tmds_video::{Offer, Quality, Ratio, Settings, Stage, Turn};
 use web_time::{Duration, Instant};
 
@@ -38,6 +40,8 @@ pub struct Order {
     /// The first step, and the one after the last.
     pub from: i64,
     pub to: i64,
+    /// Whether the game's countdown is in it. A ghost with a head start is before step 0 without one.
+    pub countdown: bool,
     pub size: (u32, u32),
     pub rate: Ratio,
     pub quality: Quality,
@@ -61,11 +65,11 @@ impl Order {
         }
     }
 
-    /// Only a film that begins before the race has the countdown in it.
     fn film(&self) -> FilmOrder {
         FilmOrder {
             size: self.size,
-            countdown: self.from < 0,
+            rate: self.rate,
+            countdown: self.countdown,
             shown: self.shown,
         }
     }
@@ -75,7 +79,7 @@ impl Order {
     pub fn check(&self) -> Result<(), Error> {
         let (w, h) = self.size;
         if w.max(h) > LONGEST {
-            let text = format!("a film can have {LONGEST} pixels on its longer side at most");
+            let text = format!("a video can have {LONGEST} pixels on its longer side at most");
             return Err(Error::invalid(text).with("field", "size_px"));
         }
         let settings = Settings {
@@ -85,7 +89,10 @@ impl Order {
         let checked = if self.as_pictures {
             settings.check_pictures()
         } else {
-            settings.check()
+            let checked = settings.check();
+            #[cfg(target_arch = "wasm32")]
+            let checked = checked.and_then(|()| tmds_video::web::not_too_big(&settings));
+            checked
         };
         checked.map_err(|e| match e {
             tmds_video::Error::Invalid { field, why } => Error::invalid(why).with("field", field),
@@ -138,14 +145,28 @@ pub enum To {
     #[cfg(not(target_arch = "wasm32"))]
     Path {
         path: std::path::PathBuf,
-        overwrite: bool,
+        if_there: IfThere,
     },
+}
+
+/// Whether a file is called like a video.
+#[cfg(not(target_arch = "wasm32"))]
+fn is_mp4(path: &std::path::Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("mp4"))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum End {
+    Saved,
+    Cancelled,
+    Failed,
 }
 
 /// What became of the last film.
 struct Told {
     text: String,
-    is_error: bool,
+    end: End,
     made: Vec<Made>,
     #[cfg(windows)]
     left: Vec<tmds_video::working::Leftover>,
@@ -162,15 +183,13 @@ struct Inner {
     offers: Offers,
     /// Somebody chooses a place for this one.
     #[cfg(not(target_arch = "wasm32"))]
-    asking: Option<(
-        Wanted,
-        std::sync::mpsc::Receiver<Option<std::path::PathBuf>>,
-    )>,
+    asking: Option<(Wanted, std::sync::mpsc::Receiver<Option<making::Chosen>>)>,
     /// One that has its place, until it is known whether it can be made.
     waiting: Option<(Wanted, To)>,
     making: Option<(Making, Option<JobId>)>,
     waits_for_a_drive: bool,
-    told: Option<Told>,
+    /// What became of the last one, and of those before it that somebody still has to download.
+    told: Vec<Told>,
     /// For tests, where no dialog opens: what somebody would choose there.
     #[cfg(all(test, not(target_arch = "wasm32")))]
     chosen: Option<std::path::PathBuf>,
@@ -189,6 +208,11 @@ impl Films {
         #[cfg(target_arch = "wasm32")]
         let asks = false;
         asks || s.waiting.is_some() || s.making.is_some()
+    }
+
+    /// Whether something would be lost with the window or the page: a film on its way, or a file that nobody has downloaded yet.
+    pub fn would_be_lost(&self) -> bool {
+        self.is_busy() || self.0.borrow().told.iter().any(Told::waits)
     }
 
     /// What this computer can do for such a film. `None`: not known yet; it is being tried.
@@ -222,9 +246,17 @@ impl Films {
             return Err(Error::new(Kind::Busy, text));
         }
         order.check()?;
+        // Or a command could replace any file, whatever it is.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let To::Path { path, .. } = &to
+            && !order.as_pictures
+            && !is_mp4(path)
+        {
+            let text = "a video's name has to end in .mp4";
+            return Err(Error::invalid(text).with("field", "to"));
+        }
         let race = make(&order.film())?;
         let mut s = self.0.borrow_mut();
-        s.told = None;
         let to = match to {
             To::Ask(name) if !order.as_pictures => To::Ask(format!("{name}.mp4")),
             to => to,
@@ -248,6 +280,12 @@ impl Films {
     #[cfg(all(test, not(target_arch = "wasm32")))]
     pub fn choose_next(&self, place: Option<std::path::PathBuf>) {
         self.0.borrow_mut().chosen = place;
+    }
+
+    /// No encoder works from now on.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub fn take_the_encoder_away(&self) {
+        self.0.borrow_mut().offers.none = true;
     }
 
     /// Ends the film. Nothing of it stays.
@@ -307,36 +345,39 @@ impl Films {
         }
     }
 
-    /// The line about the film at the bottom of every page. Nothing without one.
+    /// The lines about films at the bottom of every page. Nothing without one. The buttons come first: the words are too long for a phone.
     pub fn line(&self, ui: &mut egui::Ui) {
         let mut cancels = false;
         let mut s = self.0.borrow_mut();
         if let Some((making, _)) = &s.making {
-            ui.spinner();
-            // Before the words, which are too long for a phone.
-            let hover = "Stop saving this video. Nothing of it stays.";
-            cancels = button_here(ui, "Cancel", hover);
-            let text = if s.waits_for_a_drive {
-                "The video waits while you drive.".to_owned()
-            } else {
-                making.words()
-            };
-            ui.label(text);
-            if let Some(w) = making.warning() {
-                ui.colored_label(ui.visuals().warn_fg_color, w);
-            }
-            if cfg!(target_arch = "wasm32") {
-                ui.weak("Keep this tab in front.");
-            }
-            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                ui.spinner();
+                let hover = if making.has_the_film() {
+                    "Stop saving the sound. The video is there, and stays."
+                } else {
+                    "Stop saving this video. Nothing of it stays."
+                };
+                cancels = button_here(ui, "Cancel", hover);
+                ui.label(if s.waits_for_a_drive {
+                    "The video waits while you drive.".to_owned()
+                } else {
+                    making.words()
+                });
+                if let Some(w) = making.warning() {
+                    ui.colored_label(ui.visuals().warn_fg_color, w);
+                }
+                if cfg!(target_arch = "wasm32") {
+                    ui.weak("Keep this tab in front.");
+                }
+            });
         } else if s.waiting.is_some() {
-            ui.spinner();
-            ui.label("Getting ready to save the video\u{2026}");
-            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                ui.spinner();
+                cancels = button_here(ui, "Cancel", "Do not save this video");
+                ui.label("Getting ready to save the video\u{2026}");
+            });
         }
-        if s.told.as_mut().is_some_and(|t| t.show(ui)) {
-            s.told = None;
-        }
+        s.told.retain_mut(|t| !t.show(ui));
         drop(s);
         if cancels {
             self.cancel();
@@ -347,7 +388,21 @@ impl Films {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn told(&self) -> Option<(String, bool)> {
         let s = self.0.borrow();
-        s.told.as_ref().map(|t| (t.text.clone(), t.is_error))
+        let last = s.told.last();
+        last.map(|t| (t.text.clone(), t.end == End::Failed))
+    }
+
+    /// Whether the last film is there.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn is_saved(&self) -> bool {
+        self.0.borrow().told.last().map(|t| t.end) == Some(End::Saved)
+    }
+
+    /// For how long nothing has gone on with the film.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn quiet(&self) -> Duration {
+        let s = self.0.borrow();
+        s.making.as_ref().map_or(Duration::ZERO, |m| m.0.quiet())
     }
 }
 
@@ -359,11 +414,9 @@ impl Inner {
             use std::sync::mpsc::TryRecvError;
             match answer.try_recv() {
                 Err(TryRecvError::Empty) => return,
-                Ok(Some(path)) => {
+                Ok(Some((path, if_there))) => {
                     let wanted = self.asking.take().map(|(w, _)| w);
-                    // Whoever has chosen a file that is there was asked by the dialog.
-                    let overwrite = true;
-                    self.waiting = wanted.map(|w| (w, To::Path { path, overwrite }));
+                    self.waiting = wanted.map(|w| (w, To::Path { path, if_there }));
                 }
                 // They changed their mind.
                 Ok(None) | Err(TryRecvError::Disconnected) => {
@@ -392,6 +445,7 @@ impl Inner {
         let job = wanted.job;
         match Making::new(wanted.race, &wanted.order, found, to) {
             Ok(m) => {
+                self.told.retain(Told::waits);
                 self.making = Some((m, job));
                 ctx.request_repaint();
             }
@@ -409,20 +463,31 @@ impl Inner {
             let result = end.as_ref().map(|_| ()).map_err(as_command_error);
             host.shell().session().end_job(job, result);
         }
-        self.told = Some(match end {
+        // In the system's words, which are not for everybody.
+        if let Err(e) = &end {
+            log::info!("no video: {e:?}");
+        }
+        self.told.retain(Told::waits);
+        self.told.push(match end {
             Ok(made) => Told::done(made),
-            Err(e) => Told {
-                is_error: !matches!(e, tmds_video::Error::Cancelled),
-                text: match e {
-                    tmds_video::Error::Cancelled => {
+            Err(e) => {
+                let is_cancelled = matches!(e, tmds_video::Error::Cancelled);
+                Told {
+                    end: if is_cancelled {
+                        End::Cancelled
+                    } else {
+                        End::Failed
+                    },
+                    text: if is_cancelled {
                         "The video was cancelled. Nothing of it was kept.".into()
-                    }
-                    e => format!("No video was saved. {e}"),
-                },
-                made: Vec::new(),
-                #[cfg(windows)]
-                left: Vec::new(),
-            },
+                    } else {
+                        format!("No video was saved. {}", sentence(&e.to_string()))
+                    },
+                    made: Vec::new(),
+                    #[cfg(windows)]
+                    left: Vec::new(),
+                }
+            }
         });
     }
 }
@@ -444,27 +509,39 @@ impl Told {
         let text: Vec<String> = made.iter().map(Made::words).chain(trouble).collect();
         Self {
             text: text.join(" "),
-            is_error: false,
+            end: End::Saved,
             #[cfg(windows)]
             left: made.first().map(Made::left_beside_it).unwrap_or_default(),
             made,
         }
     }
 
+    /// Whether somebody still has to download something of it.
+    fn waits(&self) -> bool {
+        self.made.iter().any(Made::waits)
+    }
+
     /// Whether somebody has seen it.
     fn show(&mut self, ui: &mut egui::Ui) -> bool {
-        if self.is_error {
-            ui.colored_label(ui.visuals().error_fg_color, &self.text);
-        } else {
-            ui.label(&self.text);
-        }
-        for (i, m) in self.made.iter().enumerate() {
-            m.button(ui, i == 0);
-        }
+        let mut ok = false;
+        ui.horizontal_wrapped(|ui| {
+            for (i, m) in self.made.iter().enumerate() {
+                m.button(ui, i == 0);
+            }
+            let hover = if self.waits() {
+                "Hide this line, without downloading that file"
+            } else {
+                "Hide this line"
+            };
+            ok = button_here(ui, "OK", hover);
+            if self.end == End::Failed {
+                ui.colored_label(ui.visuals().error_fg_color, &self.text);
+            } else {
+                ui.label(&self.text);
+            }
+        });
         #[cfg(windows)]
         self.offer_to_clean_up(ui);
-        let ok = button_here(ui, "OK", "Hide this line");
-        ui.separator();
         ok
     }
 
@@ -475,17 +552,31 @@ impl Told {
         if self.left.is_empty() {
             return;
         }
-        ui.separator();
-        ui.label(format!(
-            "An earlier video in this folder was not finished. It takes {}.",
-            crate::data_source::human_size(bytes)
-        ));
-        if button_here(ui, "Remove it", "") {
-            // What cannot be removed stays, and is offered again the next time.
-            for l in self.left.drain(..) {
-                let _ = l.remove();
+        ui.horizontal_wrapped(|ui| {
+            let removes = button_here(ui, "Remove it", "");
+            ui.label(format!(
+                "An earlier video in this folder was not finished. It takes {}.",
+                crate::data_source::human_size(bytes)
+            ));
+            if removes {
+                // What cannot be removed stays, and is offered again the next time.
+                for l in self.left.drain(..) {
+                    let _ = l.remove();
+                }
             }
-        }
+        });
+    }
+}
+
+/// An error's text as a sentence.
+pub fn sentence(text: &str) -> String {
+    let mut all = text.chars();
+    let first = all.next().map(|c| c.to_uppercase().to_string());
+    let text = first.unwrap_or_default() + all.as_str();
+    if text.ends_with('.') {
+        text
+    } else {
+        text + "."
     }
 }
 

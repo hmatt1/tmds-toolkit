@@ -16,7 +16,7 @@ use place::{Place, film, settings};
 use tmds_video::media_foundation::MediaFoundation;
 use tmds_video::mp4::{Kind, find_index, is_whole, read_index};
 use tmds_video::working::leftovers;
-use tmds_video::{Error, Film, Ratio, Stage, Turn, look};
+use tmds_video::{Error, Film, IfThere, Ratio, Stage, Turn, look};
 
 #[test]
 #[ignore = "needs Windows' encoder"]
@@ -41,7 +41,7 @@ fn a_cancelled_film_leaves_nothing() {
         let place = Place::new(&format!("cancel{pictures}"));
         let s = settings((640, 360), 60, 0..119);
         assert_eq!(s.clock().pictures(), 120);
-        let mut film = film(&s, &place.0.join("film.mp4"), false);
+        let mut film = film(&s, &place.0.join("film.mp4"), IfThere::Refuse);
         while film.progress().pictures < pictures {
             if film.go(&mut || false).expect("it goes on") == Turn::Waiting {
                 std::thread::yield_now();
@@ -57,13 +57,50 @@ fn a_cancelled_film_leaves_nothing() {
     }
 }
 
+/// While the film is put together somebody cancels it. Then it is either gone or there, and what is said is so.
+#[test]
+#[ignore = "needs Windows' encoder"]
+fn a_film_that_is_cancelled_late_is_gone_or_there() {
+    let mut there = Vec::new();
+    for turns in [0, 1, 2, 5, 20, 100, 1000] {
+        let place = Place::new(&format!("late{turns}"));
+        let s = settings((640, 360), 60, 0..119);
+        let mut film = film(&s, &place.0.join("film.mp4"), IfThere::Refuse);
+        while !matches!(film.progress().stage, Stage::Saving { .. }) {
+            assert!(!matches!(film.go(&mut || true), Ok(Turn::Done(_))));
+            std::thread::yield_now();
+        }
+        let mut end = None;
+        for _ in 0..turns {
+            if let Turn::Done(saved) = film.go(&mut || false).expect("it goes on") {
+                end = Some(saved);
+                break;
+            }
+            std::thread::yield_now();
+        }
+        film.cancel().cancel();
+        while end.is_none() {
+            match film.go(&mut || true) {
+                Ok(Turn::Done(saved)) => end = Some(saved),
+                Ok(_) => std::thread::yield_now(),
+                Err(Error::Cancelled) => break,
+                Err(e) => panic!("{e}"),
+            }
+        }
+        let files: &[&str] = if end.is_some() { &["film.mp4"] } else { &[] };
+        assert_eq!(place.files(), files, "after {turns}");
+        there.push(end.is_some());
+    }
+    println!("saved all the same: {there:?}");
+}
+
 /// An encoder that no film was made with, and a film that was refused.
 #[test]
 #[ignore = "needs Windows' encoder"]
 fn an_unused_encoder_leaves_nothing() {
     let place = Place::new("unused");
     let s = settings((640, 360), 60, 0..119);
-    let encoder = || MediaFoundation::new(&s, &place.0.join("film.mp4"), false);
+    let encoder = || MediaFoundation::new(&s, &place.0.join("film.mp4"), IfThere::Refuse);
     let one = encoder().expect("an encoder");
     assert_eq!(place.files().len(), 1, "Windows' own file");
     assert_eq!(leftovers(&place.0).expect("the folder"), [], "it is in use");
@@ -82,13 +119,17 @@ fn a_file_that_is_there_is_not_touched() {
     let to = place.0.join("film.mp4");
     std::fs::write(&to, "mine").expect("a file");
     let s = settings((640, 360), 30, 0..10);
-    assert!(matches!(
-        MediaFoundation::new(&s, &to, false),
-        Err(Error::File(_))
-    ));
+    let refused = film(&s, &to, IfThere::Refuse).run();
+    assert!(matches!(refused, Err(Error::File(_))), "{refused:?}");
     assert_eq!(std::fs::read(&to).expect("the file"), b"mine");
+    assert_eq!(place.files(), ["film.mp4"]);
+    // Or the film goes beside it.
+    let beside = film(&s, &to, IfThere::TakeNext).run().expect("the film");
+    assert_eq!(beside.path, place.0.join("film 2.mp4"));
+    assert_eq!(std::fs::read(&to).expect("the file"), b"mine");
+    std::fs::remove_file(&beside.path).expect("removes");
     // Unless that is wanted, and then not before the film is done.
-    let mut replacing = film(&s, &to, true);
+    let mut replacing = film(&s, &to, IfThere::Replace);
     assert_eq!(std::fs::read(&to).expect("the file"), b"mine");
     let saved = replacing.run().expect("the film");
     assert_eq!((saved.path, saved.why), (to.clone(), None));
@@ -96,14 +137,16 @@ fn a_file_that_is_there_is_not_touched() {
     // While a player has it open, the new one gets another name.
     let player = OpenOptions::new().read(true).share_mode(1).open(&to);
     let player = player.expect("open");
-    let saved = film(&s, &to, true).run().expect("the film");
+    let saved = film(&s, &to, IfThere::Replace).run().expect("the film");
     assert_eq!(saved.path, place.0.join("film 2.mp4"));
     assert!(saved.why.expect("a word").contains("film 2.mp4"));
     drop(player);
     // And so it does if somebody makes one in the meantime.
     let place = Place::new("meantime");
     let to = place.0.join("film.mp4");
-    let mut late = film(&s, &to, false);
+    let mut late = film(&s, &to, IfThere::Refuse);
+    // It has looked by now.
+    assert_eq!(place.files().len(), 1);
     std::fs::write(&to, "mine").expect("a file");
     let saved = late.run().expect("the film");
     assert_eq!(saved.path, place.0.join("film 2.mp4"));
@@ -121,7 +164,7 @@ fn a_film_of_one_picture() {
         let mut s = settings((640, 360), 30, 5..6);
         s.sound = sound;
         assert_eq!(s.clock().pictures(), 1);
-        film(&s, &to, false).run().expect("the film");
+        film(&s, &to, IfThere::Refuse).run().expect("the film");
         let mut file = File::open(&to).expect("the film");
         let tracks = read_index(&find_index(&mut file).expect("an index")).expect("tracks");
         assert_eq!(tracks.len(), 1 + usize::from(sound));
@@ -137,7 +180,8 @@ fn few_pictures_a_second_get_to_the_end() {
     for (rate, steps) in [(1, 1795), (2, 1800), (1, 30)] {
         let place = Place::new(&format!("few{rate}-{steps}"));
         let to = place.0.join("film.mp4");
-        let mut film = film(&settings((640, 360), rate, 0..steps), &to, false);
+        let s = settings((640, 360), rate, 0..steps);
+        let mut film = film(&s, &to, IfThere::Refuse);
         loop {
             match film.go(&mut || true).expect("it goes on") {
                 Turn::Done(_) => break,
@@ -155,7 +199,7 @@ fn progress_goes_on_after_the_last_picture() {
     let place = Place::new("progress");
     let to = place.0.join("film.mp4");
     let s = settings((640, 360), 60, 0..119);
-    let mut film = film(&s, &to, false);
+    let mut film = film(&s, &to, IfThere::Refuse);
     let mut seen = Vec::new();
     loop {
         let turn = film.go(&mut || false).expect("it goes on");
@@ -195,9 +239,8 @@ fn windows_does_not_repeat_its_description_in_the_pictures() {
     let place = Place::new("described");
     let to = place.0.join("film.mp4");
     // Long enough for several whole pictures.
-    film(&settings((640, 360), 60, 0..400), &to, false)
-        .run()
-        .expect("the film");
+    let s = settings((640, 360), 60, 0..400);
+    film(&s, &to, IfThere::Refuse).run().expect("the film");
     let mut file = File::open(&to).expect("the film");
     let tracks = read_index(&find_index(&mut file).expect("an index")).expect("tracks");
     let video = tracks.iter().find(|t| t.kind == Kind::Video);

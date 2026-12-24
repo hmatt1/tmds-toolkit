@@ -98,10 +98,25 @@ impl Default for GhostLines {
 impl GhostLines {
     /// The same choices for a film. `pixels`: in a point of it. `shown`: whether there are any lines at all.
     pub fn for_film(&self, pixels: f32, shown: bool) -> Self {
+        // A new field does not compile until somebody has decided about it.
+        let Self {
+            on,
+            wanted,
+            whose,
+            none: _,
+            is_open: _,
+            before: _,
+            scale: _,
+            pixels: _,
+            complete: _,
+            drawn: _,
+            runs: _,
+            trail: _,
+        } = self;
         Self {
-            on: self.on && shown,
-            wanted: self.wanted,
-            whose: self.whose,
+            on: *on && shown,
+            wanted: *wanted,
+            whose: *whose,
             none: !shown,
             pixels: Cell::new(pixels),
             ..Self::default()

@@ -6,13 +6,13 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek};
 use std::os::windows::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 use windows::Foundation::IPropertyValue;
 use windows::Storage::StorageFolder;
 use windows::core::{HSTRING, Interface};
 
-use crate::mp4;
+use crate::{IfThere, mp4};
 
 /// What our working files end in, before their number. Long, so that nobody else has files that are called so.
 const ENDINGS: [&str; 2] = [".tmds-video-encoding", ".tmds-video-film"];
@@ -64,9 +64,9 @@ impl Part {
 
     /// Gives a film that [is finished](Part::is_finished) its name, or the next free one ("film 2.mp4") if that cannot be had: the file that is there is open in another
     /// program, or somebody has made one in the meantime.
-    pub fn name(self, to: &Path, overwrite: bool) -> Saved {
+    pub fn name(self, to: &Path, if_there: IfThere) -> Saved {
         let words = |p: &Path| p.file_name().unwrap_or_default().display().to_string();
-        if overwrite && std::fs::rename(&self.path, to).is_ok() {
+        if if_there == IfThere::Replace && std::fs::rename(&self.path, to).is_ok() {
             return Saved {
                 path: to.into(),
                 why: None,
@@ -84,7 +84,7 @@ impl Part {
                 let why = (n > 1).then(|| {
                     let (old, new) = (words(to), words(&path));
                     format!(
-                        "There is another file called {old}, or it is open in another program. The film was saved as {new}."
+                        "There is another file called {old}, or it is open in another program. The video was saved as {new}."
                     )
                 });
                 return Saved { path, why };
@@ -98,7 +98,7 @@ impl Part {
         Saved {
             path: self.path.clone(),
             why: Some(format!(
-                "The film is finished, but Windows did not let it have its name. It is called {name} now. Give it a name that ends in .mp4."
+                "The video is finished, but Windows did not let it have its name. It is called {name} now. Give it a name that ends in .mp4."
             )),
         }
     }
@@ -110,6 +110,29 @@ impl Drop for Part {
             let _ = std::fs::remove_file(&self.path);
         }
     }
+}
+
+/// The same path without the long form (`\\?\C:\film.mp4`), which other programs and `fs::canonicalize` give, and which this part of Windows does not know.
+pub(crate) fn plain(path: PathBuf) -> PathBuf {
+    let mut parts = path.components();
+    let Some(Component::Prefix(p)) = parts.next() else {
+        return path;
+    };
+    let mut plain = std::ffi::OsString::new();
+    match p.kind() {
+        Prefix::VerbatimDisk(letter) => plain.push(format!("{}:\\", letter as char)),
+        Prefix::VerbatimUNC(server, share) => {
+            plain.push("\\\\");
+            plain.push(server);
+            plain.push("\\");
+            plain.push(share);
+            plain.push("\\");
+        }
+        _ => return path,
+    }
+    let mut plain = PathBuf::from(plain);
+    plain.extend(parts.filter(|c| !matches!(c, Component::RootDir)));
+    plain
 }
 
 /// `film.mp4`, `film 2.mp4`, `film 3.mp4` ...
@@ -254,11 +277,11 @@ mod tests {
     fn a_film_gets_its_name_or_the_next_free_one() {
         let f = Folder::new("name");
         let to = f.0.join("film.mp4");
-        let saved = finished(&to).name(&to, false);
+        let saved = finished(&to).name(&to, IfThere::TakeNext);
         assert_eq!((saved.path.as_path(), saved.why), (to.as_path(), None));
         // Another one is there now, and may not be replaced.
         f.write("film 2.mp4", b"old");
-        let saved = finished(&to).name(&to, false);
+        let saved = finished(&to).name(&to, IfThere::TakeNext);
         assert_eq!(saved.path, f.0.join("film 3.mp4"));
         assert!(saved.why.expect("a word").contains("saved as film 3.mp4"));
         assert_eq!(std::fs::read(f.0.join("film 2.mp4")).expect("it"), b"old");
@@ -272,14 +295,14 @@ mod tests {
         // Others may read it, as most players allow, and nothing more.
         let player = OpenOptions::new().read(true).share_mode(1).open(&to);
         let player = player.expect("open");
-        let saved = finished(&to).name(&to, true);
+        let saved = finished(&to).name(&to, IfThere::Replace);
         assert_eq!(saved.path, f.0.join("film 2.mp4"));
         assert_eq!(std::fs::read(&saved.path).expect("the film"), b"new");
         assert!(saved.why.is_some());
         drop(player);
         assert_eq!(std::fs::read(&to).expect("the old one"), b"old");
         // When it is closed again, it can be replaced.
-        let saved = finished(&to).name(&to, true);
+        let saved = finished(&to).name(&to, IfThere::Replace);
         assert_eq!((saved.path, saved.why), (to.clone(), None));
         assert_eq!(std::fs::read(&to).expect("the new one"), b"new");
     }
@@ -289,7 +312,7 @@ mod tests {
     fn a_finished_film_is_never_removed() {
         let f = Folder::new("never");
         let part = finished(&f.0.join("film.mp4"));
-        let saved = part.name(&f.0.join("gone").join("film.mp4"), false);
+        let saved = part.name(&f.0.join("gone").join("film.mp4"), IfThere::Refuse);
         assert_eq!(std::fs::read(&saved.path).expect("the film"), b"new");
         assert!(saved.why.expect("a word").contains("ends in .mp4"));
         drop(finished(&f.0.join("film.mp4")));
@@ -355,6 +378,16 @@ mod tests {
         rest[1].remove().expect("removed");
         drop(used);
         assert_eq!(f.names().len(), others.len() + 4);
+    }
+
+    #[test]
+    fn paths_lose_their_long_form() {
+        let is = |long: &str, short: &str| assert_eq!(plain(long.into()), PathBuf::from(short));
+        is(r"\\?\C:\a b\film.mp4", r"C:\a b\film.mp4");
+        is(r"\\?\UNC\server\share\film.mp4", r"\\server\share\film.mp4");
+        for same in [r"C:\film.mp4", r"\\server\share\film.mp4", "film.mp4"] {
+            is(same, same);
+        }
     }
 
     #[test]

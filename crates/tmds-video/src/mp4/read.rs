@@ -390,6 +390,38 @@ mod tests {
         Ratio { num: 60, den: 1 }
     }
 
+    /// Times have 4 bytes where they fit, which every player knows, and 8 in a film of days.
+    #[test]
+    fn times_are_as_short_as_they_can_be() {
+        for (rate, wide) in [
+            (good_rate(), 0),
+            (
+                Ratio {
+                    num: 1,
+                    den: 60_000,
+                },
+                1,
+            ),
+        ] {
+            let mut index = Index::new((64, 64), rate);
+            index.avc = vec![1];
+            (0..5).for_each(|i| index.picture(9, i == 0, i));
+            let head = index.head().expect("an index");
+            let moov = inside(&head, &[b"moov"]).expect("an index");
+            for path in [
+                &[b"mvhd"][..],
+                &[b"trak", b"tkhd"],
+                &[b"trak", b"edts", b"elst"],
+                &[b"trak", b"mdia", b"mdhd"],
+            ] {
+                let version = inside(moov, path).expect("the box")[0];
+                assert_eq!(version, wide, "{path:?}");
+            }
+            let video = &read_index(moov).expect("tracks")[0];
+            assert_eq!((video.begin, video.samples.len()), (0, 5));
+        }
+    }
+
     /// Beyond 4 GB places need 8 bytes. Only the index is made here.
     #[test]
     fn a_long_film_has_wide_places() {

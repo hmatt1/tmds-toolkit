@@ -26,6 +26,9 @@ const KEPT: usize = 16;
 pub struct Offers {
     known: Vec<(Settings, Found)>,
     asked: Option<Asked>,
+    /// For tests: there is no encoder.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub none: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -38,9 +41,28 @@ struct Asked {
     answer: Answer,
 }
 
+/// What an encoder is asked about: all but which part of the race it is. That makes no difference to it, and can change with every picture. How long a film may be
+/// is looked at elsewhere ([`super::Order::check`]).
+fn any_part(settings: &Settings) -> Settings {
+    Settings {
+        from_step: 0,
+        to_step: 60,
+        ..settings.clone()
+    }
+}
+
 impl Offers {
     /// The answer for these settings, if it is known. Else it is asked for, one after the other.
     pub fn of(&mut self, ctx: &egui::Context, settings: &Settings) -> Option<Found> {
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        if self.none {
+            return Some(Offer {
+                video: false,
+                sound: false,
+                why: Some("There is no video encoder in this test.".into()),
+            });
+        }
+        let settings = &any_part(settings);
         self.poll();
         if let Some((_, found)) = self.known.iter().find(|(s, _)| s == settings) {
             return Some(found.clone());
@@ -97,6 +119,40 @@ fn ask(ctx: &egui::Context, settings: Settings) -> Answer {
             ctx.request_repaint();
         });
     answer
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use tmds_video::{Quality, Ratio};
+
+    use super::*;
+
+    /// "To here" is another place in every picture while the race goes on. The encoder is asked about it once.
+    #[test]
+    fn a_race_that_goes_on_asks_nothing_new() {
+        let ctx = egui::Context::default();
+        let of = |to_step| Settings {
+            size: (1280, 720),
+            rate: Ratio { num: 60, den: 1 },
+            quality: Quality::Good,
+            from_step: 0,
+            to_step,
+            speed: Ratio::ONE,
+            sound: true,
+        };
+        let mut offers = Offers::default();
+        let yes = Offer {
+            video: true,
+            sound: true,
+            why: None,
+        };
+        // As if it had answered. Really asking it here would load Windows' libraries beside the test that creates the graphics device, and some drivers do not survive that.
+        offers.learn(any_part(&of(100)), yes.clone());
+        for to_step in 101..400 {
+            assert_eq!(offers.of(&ctx, &of(to_step)), Some(yes.clone()));
+        }
+        assert!(offers.asked.is_none());
+    }
 }
 
 #[cfg(target_arch = "wasm32")]

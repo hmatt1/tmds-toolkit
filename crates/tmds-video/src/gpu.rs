@@ -103,7 +103,7 @@ impl Reader {
     pub fn send(&mut self, number: u64, texture: &wgpu::Texture) -> Result<(), Error> {
         let bad = |what: &str| Err(Error::Source(what.into()));
         if (texture.width(), texture.height()) != self.size {
-            return bad("the picture has another size than the film");
+            return bad("the picture has another size than the video");
         }
         if texture.format() != wgpu::TextureFormat::Rgba8Unorm || texture.sample_count() != 1 {
             return bad("the picture is not a plain Rgba8Unorm texture");

@@ -10,7 +10,7 @@ use super::TracksView;
 use super::camera::Mode;
 use super::drive::card;
 use super::film::Shown;
-use crate::films::{Ends, Order, To, length};
+use crate::films::{Ends, Order, To, length, sentence};
 use crate::stays::Stays;
 use crate::widgets::Widgets;
 
@@ -45,10 +45,11 @@ const SIZES: [(&str, (u32, u32)); 5] = [
     ("1080 x 1920, tall for phones", (1080, 1920)),
     ("1080 x 1080, square", (1080, 1080)),
 ];
-const RATES: [(&str, Ratio); 2] = [
-    ("60", Ratio { num: 60, den: 1 }),
-    ("30", Ratio { num: 30, den: 1 }),
-];
+const SMOOTH: Ratio = Ratio { num: 60, den: 1 };
+const HALF: Ratio = Ratio { num: 30, den: 1 };
+const RATES: [(&str, Ratio); 2] = [("60", SMOOTH), ("30", HALF)];
+/// Many TVs and phones play videos up to level 5.1 of H.264: 4K at 30 pictures a second.
+const MOST_LEVEL: u8 = 51;
 const QUALITIES: [(&str, Quality); 3] = [
     ("Small file", Quality::Small),
     ("Good", Quality::Good),
@@ -142,7 +143,8 @@ impl FilmCard {
         s.flag("tracks.video_markers", &mut shown.markers, true);
     }
 
-    fn order(&self, ends: Ends, here: i64) -> Order {
+    /// `counts_down`: whether the race on the screen begins with the countdown.
+    fn order(&self, ends: Ends, here: i64, counts_down: bool) -> Order {
         let place = |p: Place| match p {
             Place::Start => ends.start,
             Place::Finish => ends.finish,
@@ -158,6 +160,11 @@ impl FilmCard {
         Order {
             from,
             to: to.min(ends.end),
+            // From here on it is as on the screen. A ghost with a head start brings no countdown with it.
+            countdown: match self.from {
+                Place::Start => self.countdown,
+                _ => counts_down,
+            },
             size: self.size,
             rate: self.rate,
             quality: self.quality,
@@ -211,11 +218,10 @@ impl FilmCard {
         ui.checkbox(&mut self.shown.lines, "Driven lines and trails");
         ui.checkbox(&mut self.shown.markers, "Start, checkpoints, finish");
         ui.weak("Only what is on the screen now can be in the video.");
-        ui.checkbox(
-            &mut self.as_pictures,
-            "Numbered pictures instead of a video",
-        )
-        .on_hover_text("PNG files and a WAV file, for programs that cut films");
+        // `docs/studio/video.md`, *Licences and patents*.
+        if !self.as_pictures {
+            ui.weak("The video encoders of Windows and of browsers are often licensed for personal use only. Read their terms before you earn money with a video.");
+        }
     }
 }
 
@@ -239,6 +245,13 @@ impl TracksView {
         }
     }
 
+    /// Escape closes the card, an open list in it first. Before anything is drawn.
+    pub(super) fn leave_the_film_card(&self, ctx: &egui::Context) {
+        if self.film_card.is_open.get() && crate::keys::leaves_card(ctx) {
+            self.film_card.is_open.set(false);
+        }
+    }
+
     /// The card, over the picture.
     pub(super) fn film_over(&mut self, ui: &egui::Ui, rect: egui::Rect) {
         let can = self.playback.focus().is_some() && !self.sound_open.get();
@@ -246,10 +259,6 @@ impl TracksView {
             self.film_card.is_open.set(false);
             return;
         }
-        let (ends, here) = {
-            let s = self.playback.state();
-            (Ends::of(&s), s.stage.transport.ticks().floor() as i64)
-        };
         let is_low = rect.height() < 480.0;
         let rect = if is_low {
             ui.ctx().content_rect().shrink(8.0)
@@ -263,7 +272,7 @@ impl TracksView {
             egui::ScrollArea::vertical()
                 .max_height((rect.height() - 110.0).max(60.0))
                 .show(ui, |ui| {
-                    save = self.film_choices(ui, &mut c, ends, here);
+                    save = self.film_choices(ui, &mut c);
                 });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -277,17 +286,32 @@ impl TracksView {
         });
         self.film_card = c;
         if save {
-            self.save_film(ui.ctx(), ends, here);
+            self.save_film(ui.ctx());
         }
         if close {
             self.film_card.is_open.set(false);
         }
     }
 
+    /// What the card's choices come to for the race as it stands now.
+    fn film_order(&self, c: &FilmCard) -> Order {
+        let s = self.playback.state();
+        let t = &s.stage.transport;
+        c.order(Ends::of(&s), t.ticks().floor() as i64, t.countdown)
+    }
+
     /// All of the card but its buttons. Whether it can be saved so.
-    fn film_choices(&self, ui: &mut egui::Ui, c: &mut FilmCard, ends: Ends, here: i64) -> bool {
+    fn film_choices(&self, ui: &mut egui::Ui, c: &mut FilmCard) -> bool {
         c.main_choices(ui);
-        let order = c.order(ends, here);
+        // Numbered pictures are only for where there is no video.
+        if c.as_pictures {
+            c.as_pictures = false;
+            let video = self.film_order(c);
+            let works = video.check().is_ok()
+                && (self.films.offer(ui.ctx(), &video)).is_some_and(|o| o.video);
+            c.as_pictures = !works;
+        }
+        let order = self.film_order(c);
         let possible = order.check();
         let offer = match &possible {
             Ok(()) => self.films.offer(ui.ctx(), &order),
@@ -306,6 +330,18 @@ impl TracksView {
             )
             .on_disabled_hover_text("Videos have sound only at normal speed for now.");
         });
+        if is_silent {
+            ui.label("At this speed the video will be silent.");
+        }
+        let level = order.settings().level();
+        if !c.as_pictures && order.rate == SMOOTH && level.is_some_and(|l| l > MOST_LEVEL) {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Take 30 a second").clicked() {
+                    c.rate = HALF;
+                }
+                ui.label("Many TVs and phones cannot play this size at 60 pictures a second.");
+            });
+        }
         let mut can = true;
         let warn = ui.visuals().warn_fg_color;
         match (&possible, &offer) {
@@ -331,8 +367,13 @@ impl TracksView {
                 if alone {
                     ui.label("The sound will be saved as a WAV file, to go with the video.");
                 }
-                if !o.video && ui.button("Save numbered pictures instead").clicked() {
+                let hover = "PNG files and a WAV file, for programs that make videos of them";
+                let pictures = egui::Button::new("Save numbered pictures instead");
+                if !o.video && ui.add(pictures).on_hover_text(hover).clicked() {
                     c.as_pictures = true;
+                }
+                if c.as_pictures {
+                    ui.label("Numbered pictures and the sound, as no video can be made here.");
                 }
             }
         }
@@ -365,8 +406,8 @@ impl TracksView {
         format!("{long} long, {size}, seen {camera}")
     }
 
-    fn save_film(&mut self, ctx: &egui::Context, ends: Ends, here: i64) {
-        let order = self.film_card.order(ends, here);
+    fn save_film(&mut self, ctx: &egui::Context) {
+        let order = self.film_order(&self.film_card);
         // The game's own words, and nobody's name.
         let name = self.playback.race().map(|r| track_title(&r.source));
         let to = To::Ask(name.unwrap_or_else(|| "Race".into()));
@@ -378,18 +419,6 @@ impl TracksView {
             }
             Err(e) => self.film_card.trouble = Some(sentence(&e.message)),
         }
-    }
-}
-
-/// An error's text as a sentence.
-fn sentence(text: &str) -> String {
-    let mut all = text.chars();
-    let first = all.next().map(|c| c.to_uppercase().to_string());
-    let text = first.unwrap_or_default() + all.as_str();
-    if text.ends_with('.') {
-        text
-    } else {
-        text + "."
     }
 }
 
@@ -407,7 +436,7 @@ mod tests {
     fn places_become_steps() {
         let mut c = FilmCard::default();
         let steps = |c: &FilmCard, here| {
-            let o = c.order(ENDS, here);
+            let o = c.order(ENDS, here, false);
             (o.from, o.to)
         };
         assert_eq!(steps(&c, 33), (0, 500));
@@ -418,11 +447,32 @@ mod tests {
         c.to = Place::Here;
         assert_eq!(steps(&c, 33), (33, 34), "one step at least");
         assert_eq!(steps(&c, 620), (620, 620));
-        assert!(c.order(ENDS, 620).check().is_err());
+        assert!(c.order(ENDS, 620, false).check().is_err());
         // In slow motion it is silent without anybody asking for that.
         c.speed = SPEEDS[0].1;
-        assert!(!c.order(ENDS, 33).sound);
-        c.order(ENDS, 33).check().expect("possible");
+        assert!(!c.order(ENDS, 33, false).sound);
+        c.order(ENDS, 33, false).check().expect("possible");
+    }
+
+    /// A ghost with a head start is on its way before step 0. That is no countdown.
+    #[test]
+    fn the_countdown_is_there_if_somebody_wants_it() {
+        let ends = Ends { start: -50, ..ENDS };
+        let mut c = FilmCard::default();
+        let of = |c: &FilmCard, counts_down| {
+            let o = c.order(ends, -20, counts_down);
+            (o.from, o.countdown)
+        };
+        for on_the_screen in [false, true] {
+            assert_eq!(of(&c, on_the_screen), (-50, false));
+        }
+        c.countdown = true;
+        assert_eq!(of(&c, false), (-COUNTDOWN, true));
+        // From here on it is as on the screen.
+        c.from = Place::Here;
+        for on_the_screen in [false, true] {
+            assert_eq!(of(&c, on_the_screen), (-20, on_the_screen));
+        }
     }
 
     #[test]

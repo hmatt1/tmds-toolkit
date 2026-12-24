@@ -200,12 +200,20 @@ fn write_film_review_renders() {
         a.save("film_3_more");
         a.tell("film_3_more");
         a.more();
+        a.click("1920 x 1080");
+        a.click("(4K)");
+        a.save("film_3_size");
         let film = dir.join("app_film.mp4");
         a.app.films.choose_next(Some(film.clone()));
-        a.click("Save video");
+        let app = &mut a.app;
+        // Without waiting for it: it would be done.
+        a.w.click("Save video", |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
         let patience = Patience::new();
-        for _ in 0..40 {
+        while !a.w.text.contains("seconds left") {
             a.frame();
+            patience.check("some pictures");
         }
         a.save("film_4_saving");
         while a.app.films.is_busy() {

@@ -53,7 +53,7 @@ pub struct Host {
     pub only_open: Vec<String>,
     /// How ghosts look could not be stored yet, and would be lost with the window.
     pub looks_wait: bool,
-    /// A film is being made, and would be lost with the window.
+    /// A film is being made, or waits to be downloaded, and would be lost with the window.
     pub films: bool,
     /// Asks before the page is left.
     #[cfg(target_arch = "wasm32")]
@@ -147,14 +147,6 @@ impl Host {
         let mut all = self.shell.session().unsaved();
         all.extend(self.only_open.iter().cloned());
         all.extend(self.looks_wait.then(|| "how your ghosts look".to_owned()));
-        all
-    }
-
-    /// The same when the window closes, and not only the game: a film goes on without that.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn unsaved_with_the_window(&self) -> Vec<String> {
-        let mut all = self.unsaved();
-        all.extend(self.films.then(|| "a video that is being saved".to_owned()));
         all
     }
 

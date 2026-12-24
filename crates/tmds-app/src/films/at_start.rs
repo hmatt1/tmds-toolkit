@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use eframe::egui;
 use serde_json::Value as Json;
 use tmds_session::Kind;
-use web_time::Duration;
+use tmds_video::IfThere;
+use web_time::{Duration, Instant};
 
 use super::{TmdsApp, say};
 use crate::films::To;
@@ -16,7 +17,8 @@ use crate::films::To;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Task {
     pub path: PathBuf,
-    /// The parameters of `video.export`, but for `to`.
+    pub overwrite: bool,
+    /// The parameters of `video.export`, but for `to` and `overwrite`.
     pub with: Json,
 }
 
@@ -25,30 +27,52 @@ impl Task {
     /// `with` is no object.
     pub fn new(path: PathBuf, with: Option<&str>) -> Result<Self, String> {
         let with = with.unwrap_or("{}");
-        let with: Json = serde_json::from_str(with)
+        let mut with: Json = serde_json::from_str(with)
             .ok()
             .filter(Json::is_object)
             .ok_or("--film-with: not an object in JSON, like {\"rate\": 30}")?;
-        Ok(Self { path, with })
+        let overwrite = match with.as_object_mut().and_then(|w| w.remove("overwrite")) {
+            None => false,
+            Some(Json::Bool(yes)) => yes,
+            // Whoever writes "yes" would find the old file.
+            Some(_) => return Err("--film-with: \"overwrite\" is true or false".into()),
+        };
+        Ok(Self {
+            path,
+            overwrite,
+            with,
+        })
     }
 }
+
+/// So long something may take that is only waited for: the game and its track, or a film that does not go on. Nobody sits there to cancel it.
+const PATIENCE: Duration = Duration::from_secs(300);
 
 /// How far that is.
 #[derive(Default)]
 pub enum AtStart {
     #[default]
     Nothing,
-    Wanted(Task),
-    Making,
+    /// The game is on its way. Since when nothing has been loaded.
+    Starting(Option<Instant>),
+    /// Since when what has to be filmed is not ready.
+    Wanted(Task, Option<Instant>),
+    /// `gave_up`: it did not go on.
+    Making { gave_up: bool },
     /// What was to be shown is not: another race is not what somebody wanted.
     Refused(String),
+}
+
+/// Whether that has taken too long.
+fn is_too_long(since: &mut Option<Instant>, now: Instant) -> bool {
+    now.duration_since(*since.get_or_insert(now)) >= PATIENCE
 }
 
 impl AtStart {
     /// `problems`: what of the other options did not work.
     pub fn new(task: &Task, problems: &[String]) -> Self {
         if problems.is_empty() {
-            Self::Wanted(task.clone())
+            Self::Wanted(task.clone(), None)
         } else {
             Self::Refused("what was to be filmed is not on the screen".into())
         }
@@ -65,29 +89,51 @@ pub fn has_failed() -> bool {
 impl TmdsApp {
     /// Once in every turn, after the films' own.
     pub(super) fn film_at_start(&mut self, ctx: &egui::Context) {
-        let ended = match &self.film_at_start {
+        let is_loading = self.loader.is_busy();
+        let ended = match &mut self.film_at_start {
             AtStart::Nothing => return,
             AtStart::Refused(why) => Err(why.clone()),
-            AtStart::Making => match self.films.told() {
-                None => return,
-                Some((text, is_error)) => {
-                    // Not under which name: that can be personal.
-                    let is_there = !is_error && !text.contains("cancelled");
-                    is_there.then_some(()).ok_or(text)
+            AtStart::Starting(since) => {
+                if is_loading {
+                    *since = None;
+                } else if is_too_long(since, Instant::now()) {
+                    // Such as a save without its game.
+                    self.film_at_start = AtStart::Refused("no game was opened".into());
                 }
-            },
-            AtStart::Wanted(task) => {
-                let mut with = task.with.clone();
-                let overwrite = with.as_object_mut().and_then(|w| w.remove("overwrite"));
+                ctx.request_repaint_after(Duration::from_secs(1));
+                return;
+            }
+            AtStart::Making { gave_up } => {
+                if self.films.is_busy() {
+                    if self.films.quiet() >= PATIENCE && !*gave_up {
+                        *gave_up = true;
+                        self.films.cancel();
+                    }
+                    return;
+                }
+                // Not under which name: that can be personal.
+                let why = match self.films.told() {
+                    _ if *gave_up => "it did not go on any more".to_owned(),
+                    Some((text, _)) => text,
+                    None => "it was cancelled".to_owned(),
+                };
+                self.films.is_saved().then_some(()).ok_or(why)
+            }
+            AtStart::Wanted(task, since) => {
                 let to = To::Path {
                     path: task.path.clone(),
-                    overwrite: overwrite == Some(true.into()),
+                    if_there: if task.overwrite {
+                        IfThere::Replace
+                    } else {
+                        IfThere::Refuse
+                    },
                 };
                 let view = self.mode.and_then(|i| self.source_views.get(i));
                 let begun = match view {
-                    Some(v) => self.films.export(ctx, &self.host, v.as_ref(), with, to),
-                    // The game is still on its way.
-                    None if self.loader.is_busy() || self.startup.is_some() => return,
+                    Some(v) => {
+                        let with = task.with.clone();
+                        self.films.export(ctx, &self.host, v.as_ref(), with, to)
+                    }
                     None => Err(tmds_session::Error::needs(
                         "track",
                         "no track is on the screen",
@@ -95,10 +141,10 @@ impl TmdsApp {
                 };
                 match begun {
                     Ok(_) => {
-                        self.film_at_start = AtStart::Making;
+                        self.film_at_start = AtStart::Making { gave_up: false };
                         return;
                     }
-                    Err(e) if e.kind == Kind::NotReady => {
+                    Err(e) if e.kind == Kind::NotReady && !is_too_long(since, Instant::now()) => {
                         ctx.request_repaint_after(Duration::from_millis(50));
                         return;
                     }
@@ -114,7 +160,8 @@ impl TmdsApp {
                 say(&format!("--film: {why}"));
             }
         }
-        self.host.window_may_close = true;
+        // Drives that are kept nowhere are asked about, as whenever a window closes.
+        self.host.films = self.films.would_be_lost();
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 }
@@ -128,8 +175,64 @@ mod tests {
     use crate::test_gpu::gpu;
     use crate::test_ui::{Patience, Window};
 
+    #[test]
+    fn overwriting_is_yes_or_no() {
+        let task = |with: &str| Task::new("a.mp4".into(), Some(with));
+        let t = task(r#"{ "overwrite": true, "rate": 30 }"#).expect("a task");
+        assert!(t.overwrite && t.with == serde_json::json!({ "rate": 30 }));
+        assert!(!task("{}").expect("a task").overwrite);
+        assert!(!task(r#"{ "overwrite": false }"#).expect("a task").overwrite);
+        for bad in [r#""yes""#, "1", "null"] {
+            let e = task(&format!(r#"{{ "overwrite": {bad} }}"#)).expect_err("refused");
+            assert!(e.contains("true or false"), "{e}");
+        }
+    }
+
+    #[test]
+    fn nothing_is_waited_for_without_end() {
+        let start = Instant::now();
+        let mut since = None;
+        assert!(!is_too_long(&mut since, start));
+        assert!(!is_too_long(&mut since, start + PATIENCE / 2));
+        assert!(is_too_long(&mut since, start + PATIENCE));
+    }
+
+    /// An app without a game whose film is over, with a drive that is kept nowhere: its window asks as always.
+    #[test]
+    fn drives_that_are_kept_nowhere_are_asked_about() {
+        for has_drive in [true, false] {
+            let mut w = Window::new(None, [1000, 700]);
+            let cc = eframe::CreationContext::_new_kittest(w.ctx.clone());
+            let mut app = TmdsApp::new(&cc, Library::new(Box::new(Memory::default())));
+            app.film_at_start = AtStart::Refused("a test".into());
+            let mut closed = Vec::new();
+            for closes in [false, true, false] {
+                w.closes = closes;
+                w.frame(Vec::new(), |ui| {
+                    let ctx = ui.ctx().clone();
+                    // As if there were one: the app looks for them in every pass.
+                    let drive = has_drive.then(|| "Drive 1".to_owned());
+                    app.host.only_open = drive.into_iter().collect();
+                    app.film_at_start(&ctx);
+                    app.asks_before_closing(&ctx);
+                    eframe::App::ui(&mut app, ui, &mut eframe::Frame::_new_kittest());
+                });
+                closed.push(w.asked.clone());
+            }
+            assert!(closed[0].contains(&egui::ViewportCommand::Close));
+            let stays = closed[1].contains(&egui::ViewportCommand::CancelClose);
+            assert_eq!(stays, has_drive);
+            assert_eq!(w.text.contains("Close anyway"), has_drive, "{}", w.text);
+        }
+    }
+
     /// The app from its command line to its end, without a window: whether the film is there, and what else is.
     fn run(args: &[&str]) -> bool {
+        run_and(args, |_, _| {})
+    }
+
+    /// `each`: done before every pass.
+    fn run_and(args: &[&str], mut each: impl FnMut(&mut TmdsApp, &Window)) -> bool {
         let gpu = gpu("--film").expect("a GPU");
         let mut w = Window::new(Some(&gpu), [1000, 700]);
         let mut cc = eframe::CreationContext::_new_kittest(w.ctx.clone());
@@ -147,7 +250,9 @@ mod tests {
             // As `App::logic` does.
             app.host.turn_by(&w.ctx, 1.0 / 60.0);
             app.films.turn(&w.ctx, &app.host);
+            app.host.films = app.films.would_be_lost();
             app.film_at_start(&w.ctx);
+            each(&mut app, &w);
             w.frame(Vec::new(), |ui| {
                 eframe::App::ui(&mut app, ui, &mut eframe::Frame::_new_kittest());
             });
@@ -159,13 +264,42 @@ mod tests {
         }
     }
 
+    /// *Forget everything* does not end a film, and says so.
+    #[test]
+    #[ignore = "needs TMDS_ROM"]
+    fn a_film_goes_on_when_everything_is_forgotten() {
+        let folder =
+            std::env::temp_dir().join(format!("tmds-app-film-forgotten-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let file = folder.join("pictures");
+        let to = file.to_str().expect("a plain name");
+        let with = r#"{ "kind": "pictures", "size_px": [96, 64], "from_step": 0, "to_step": 600 }"#;
+        let look = ["--view", "Tracks", "--select", "sta/easy/0"];
+        let (mut said, mut heard) = (false, false);
+        let is_there = run_and(
+            &[&look[..], &["--film", to, "--film-with", with]].concat(),
+            |app, w| {
+                if app.films.is_busy() && !said {
+                    app.act(&crate::library::pages::Act::ForgetEverything, &w.ctx);
+                    said = true;
+                    return;
+                }
+                heard |= w.text.contains("The video that is being saved goes on");
+            },
+        );
+        assert!(is_there && said && heard);
+        assert!(std::fs::read_dir(&file).expect("the pictures").count() > 500);
+        std::fs::remove_dir_all(&folder).expect("removes");
+    }
+
     #[test]
     #[ignore = "needs TMDS_ROM"]
     fn a_film_from_the_command_line() {
         let folder =
             std::env::temp_dir().join(format!("tmds-app-film-line-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("a folder");
-        let file = folder.join("a b.mp4");
+        // Its name says nothing of what became of it.
+        let file = folder.join("cancelled.mp4");
         let to = file.to_str().expect("a plain name");
         let look = [
             "--view",
@@ -201,7 +335,17 @@ mod tests {
                 &[&look[..], &["--film", to, "--film-with", with]].concat()
             ));
         }
-        assert_eq!(names(), 0);
+        // Nor does a film take the place of any other file.
+        let notes = folder.join("notes.txt");
+        std::fs::write(&notes, b"mine").expect("a file");
+        let again = with.replace("{ ", r#"{ "overwrite": true, "#);
+        let to = notes.to_str().expect("a plain name");
+        let look = ["--view", "Tracks", "--select", "sta/easy/0"];
+        assert!(!run(
+            &[&look[..], &["--film", to, "--film-with", &again]].concat()
+        ));
+        assert_eq!(std::fs::read(&notes).expect("it"), b"mine");
+        assert_eq!(names(), 1);
         std::fs::remove_dir_all(&folder).expect("removes");
     }
 }

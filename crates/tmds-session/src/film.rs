@@ -62,7 +62,7 @@ impl Session {
         let race = s.race.as_ref();
         let race = race.ok_or_else(|| Error::needs("track", "no track with ghosts is open"))?;
         if s.drive.is_on() {
-            let text = "somebody is driving: a film can be made afterwards";
+            let text = "somebody is driving: a video can be saved afterwards";
             return Err(Error::not_now("driving", text));
         }
         // Those that are not shown count, too: gaps are measured against them. A film must not depend on which was there first.
@@ -191,9 +191,9 @@ mod tests {
             "whatever the visitor plays"
         );
         assert_eq!(p.state().start(), 0.0, "theirs is as it was");
-        // It comes from white however it was reached, unlike for whoever looks at it.
-        assert_eq!(s.over(None, Audience::Film).white, 16);
-        assert_eq!(p.state().over(None, Audience::Person).white, 0);
+        // It does not come from white: chats and folders show the first picture.
+        assert_eq!(s.white(), 16);
+        assert_eq!(s.over(None, Audience::Film).white, 0);
     }
 
     #[test]

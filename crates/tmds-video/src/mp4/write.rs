@@ -119,7 +119,7 @@ impl Index {
             numbers[i] = number;
         }
         if !self.pictures[0].key {
-            return wrong("the film does not begin with a whole picture");
+            return wrong("it does not begin with a whole picture");
         }
         if self.packets.is_empty() != self.aac.is_empty() {
             return wrong("it gave sound without saying what it is, or none");
@@ -148,10 +148,11 @@ impl Index {
             } else {
                 video.max(self.samples)
             };
-            o.full(b"mvhd", 1, 0, |o| {
-                o.times();
+            let v = version(&[length]);
+            o.full(b"mvhd", v, 0, |o| {
+                o.times(v);
                 o.u32(MOVIE);
-                o.u64(length);
+                o.long(v, length);
                 o.u32(0x1_0000); // ordinary speed
                 o.u16(0x100); // full volume
                 o.zeros(10);
@@ -359,6 +360,12 @@ impl Index {
     }
 }
 
+/// Boxes with times are there with short numbers (0) and with long ones (1). The short form is what nearly every program writes, and so what every player has met.
+fn version(times: &[u64]) -> u8 {
+    // The highest bit is a sign in some boxes, and all bits together say "not known".
+    u8::from(times.iter().any(|t| *t > i32::MAX as u64))
+}
+
 /// Bytes of boxes. Numbers have their highest byte first.
 struct Out(Vec<u8>);
 
@@ -383,6 +390,14 @@ impl Out {
         self.raw(&v.to_be_bytes());
     }
 
+    /// A time in a box of this [`version`].
+    fn long(&mut self, version: u8, v: u64) {
+        match version {
+            0 => self.u32(v as u32),
+            _ => self.u64(v),
+        }
+    }
+
     fn list(&mut self, all: &[u32]) {
         self.u32(all.len() as u32);
         all.iter().for_each(|v| self.u32(*v));
@@ -405,8 +420,8 @@ impl Out {
     }
 
     /// When it was made and changed: not said, as nobody asked for it.
-    fn times(&mut self) {
-        self.zeros(16);
+    fn times(&mut self, version: u8) {
+        self.zeros(if version == 0 { 8 } else { 16 });
     }
 
     /// Neither turned nor stretched.
@@ -418,11 +433,12 @@ impl Out {
 
     fn track(&mut self, number: u32, length: u64, volume: u16, (w, h): (u32, u32)) {
         // 3: it is switched on, and part of the film.
-        self.full(b"tkhd", 1, 3, |o| {
-            o.times();
+        let v = version(&[length]);
+        self.full(b"tkhd", v, 3, |o| {
+            o.times(v);
             o.u32(number);
             o.zeros(4);
-            o.u64(length);
+            o.long(v, length);
             o.zeros(12);
             o.u16(volume);
             o.zeros(2);
@@ -435,20 +451,22 @@ impl Out {
     /// The film shows `length` of this track, from `begin` in its own time.
     fn edit(&mut self, length: u64, begin: u64) {
         self.boxed(b"edts", |o| {
-            o.full(b"elst", 1, 0, |o| {
+            let v = version(&[length, begin]);
+            o.full(b"elst", v, 0, |o| {
                 o.u32(1);
-                o.u64(length);
-                o.u64(begin);
+                o.long(v, length);
+                o.long(v, begin);
                 o.u32(0x1_0000);
             });
         });
     }
 
     fn media(&mut self, unit: u32, length: u64, kind: &[u8; 4], name: &[u8]) {
-        self.full(b"mdhd", 1, 0, |o| {
-            o.times();
+        let v = version(&[length]);
+        self.full(b"mdhd", v, 0, |o| {
+            o.times(v);
             o.u32(unit);
-            o.u64(length);
+            o.long(v, length);
             o.u16(0x55c4); // no language
             o.zeros(2);
         });

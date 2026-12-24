@@ -9,13 +9,18 @@
 //! **It is not told which colours it gets.** Told that they are BT.709, it turns those of films below 720 lines into BT.601, and still writes BT.709 into its
 //! file. Told nothing, it leaves them as they are; the file and the stream say it in our own words ([`crate::avc`]).
 //!
+//! **Files are for other threads** ([`crate::beside`]): opening them, putting the film together, and waiting until it is on the disk. [`MediaFoundation`] itself
+//! never waits for a disk.
+//!
 //! **In software only.** Windows would use the graphics card if it were told to. On the one computer where that was tried it refused every
 //! size, and a card's encoder that works a little differently would be noticed by nobody. The software one is the same everywhere.
 
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
-use std::path::{Component, Path, PathBuf, Prefix};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use windows::Foundation::{TimeSpan, TypedEventHandler};
@@ -36,19 +41,20 @@ use windows::Storage::Streams::{
 };
 use windows::core::{HSTRING, Interface, Ref};
 
-use crate::clock::{Clock, SAMPLE_RATE};
+use crate::beside::beside;
+use crate::clock::SAMPLE_RATE;
 use crate::mp4::write::PACKET;
 use crate::mp4::{Index, Kind, find_index, read_index};
 use crate::settings::SOUND_BITS;
-use crate::working::{Kind as Working, Part, Saved, free_room};
-use crate::{Encoder, Error, Offer, Pixels, Settings, avc, there_already};
+use crate::working::{Kind as Working, Part, Saved, free_room, plain};
+use crate::{Encoder, Error, IfThere, Offer, Pixels, Settings, avc, there_already};
 
 /// Pictures that wait for Windows. Each has 3 MB at 1920 x 1080.
 const PICTURES: usize = 4;
 /// Blocks of sound that wait: a second.
 const BLOCKS: usize = 48;
-/// Bytes copied at once when the film is put together.
-const SLICE: u64 = 8 << 20;
+/// Bytes copied at once when the film is put together. Between two of them it can be cancelled.
+const SLICE: u64 = 4 << 20;
 
 type Request = (
     MediaStreamSourceSampleRequest,
@@ -121,7 +127,7 @@ fn said(e: &windows::core::Error) -> Error {
         0x8007_0070 | 0x8007_0027 => Error::File(io::ErrorKind::StorageFull.into()),
         // A name that it does not take, or that is too long for it.
         0x8007_007B | 0x8007_00A1 | 0x8007_00CE => {
-            let why = "Windows cannot save a film under this path. Choose a shorter or simpler one";
+            let why = "Windows cannot save a video under this path. Choose a shorter or simpler one";
             Error::File(io::Error::new(io::ErrorKind::InvalidFilename, why))
         }
         // No such class, no such codec, no such encoder.
@@ -129,31 +135,8 @@ fn said(e: &windows::core::Error) -> Error {
             "Windows has none. The editions with an N in their name need Microsoft's free Media Feature Pack"
                 .into(),
         ),
-        code => Error::Encoder(format!("{} ({code:08X})", e.message())),
+        code => Error::System(format!("{} ({code:08X})", e.message())),
     }
-}
-
-/// The same path without the long form (`\\?\C:\film.mp4`), which other programs and `fs::canonicalize` give, and which this part of Windows does not know.
-fn plain(path: PathBuf) -> PathBuf {
-    let mut parts = path.components();
-    let Some(Component::Prefix(p)) = parts.next() else {
-        return path;
-    };
-    let mut plain = std::ffi::OsString::new();
-    match p.kind() {
-        Prefix::VerbatimDisk(letter) => plain.push(format!("{}:\\", letter as char)),
-        Prefix::VerbatimUNC(server, share) => {
-            plain.push("\\\\");
-            plain.push(server);
-            plain.push("\\");
-            plain.push(share);
-            plain.push("\\");
-        }
-        _ => return path,
-    }
-    let mut plain = PathBuf::from(plain);
-    plain.extend(parts.filter(|c| !matches!(c, Component::RootDir)));
-    plain
 }
 
 type Preparing = windows_future::IAsyncOperation<PrepareTranscodeResult>;
@@ -245,7 +228,7 @@ pub fn look(settings: &Settings) -> Offer {
         (Ok(()), Some(_)) => Offer {
             video: true,
             sound: false,
-            why: Some("Windows cannot encode sound here, so the film will be silent.".into()),
+            why: Some("Windows cannot encode sound here, so the video will be silent.".into()),
         },
         (Err(e), _) => Offer {
             video: false,
@@ -268,76 +251,93 @@ fn can(ready: &PrepareTranscodeResult) -> Result<(), Error> {
     }))
 }
 
-/// The film is put together from what Windows has written.
-struct Joining {
-    from: File,
-    to: BufWriter<File>,
-    /// Where the pictures and the sound are, and how many bytes each has: neighbours as one.
-    left: VecDeque<(u64, u64)>,
-    done: u64,
-    of: u64,
+/// What Windows writes into. It is closed before it is removed: an open file could be removed on the disks that Windows formats today, but not on every USB
+/// stick.
+struct Encoded {
+    stream: Option<FileRandomAccessStream>,
+    file: Option<Part>,
+}
+
+impl Encoded {
+    fn close(&mut self) {
+        if let Some(s) = self.stream.take() {
+            let _ = s.Close();
+        }
+    }
+}
+
+impl Drop for Encoded {
+    fn drop(&mut self) {
+        self.close();
+    }
 }
 
 enum Stage {
+    Opening(Receiver<Result<(Encoded, Preparing), Error>>),
     Preparing(Preparing),
     Encoding(Encoding),
-    Joining(Joining),
+    Finishing(Receiver<Result<Saved, Error>>),
     Over,
+}
+
+/// How far the thread is that puts the film together.
+#[derive(Default)]
+struct Finish {
+    done: AtomicU64,
+    of: AtomicU64,
+    /// [`GOING`], [`STOPPED`] or [`NAMED`]: whoever is first decides whether there is a film.
+    state: AtomicU8,
+}
+
+const GOING: u8 = 0;
+/// Somebody has cancelled it.
+const STOPPED: u8 = 1;
+/// It is getting its name.
+const NAMED: u8 = 2;
+
+impl Finish {
+    /// Whether it is so now. It never changes twice.
+    fn becomes(&self, state: u8) -> bool {
+        let old = self
+            .state
+            .compare_exchange(GOING, state, Ordering::Relaxed, Ordering::Relaxed);
+        old.map_or_else(|old| old == state, |_| true)
+    }
 }
 
 /// See the module's text.
 pub struct MediaFoundation {
     settings: Settings,
-    clock: Clock,
     shared: Shared,
     stage: Stage,
-    /// Before the files, so that it is let go before they are removed.
-    stream: Option<IRandomAccessStream>,
-    /// What Windows writes, and what we make of it.
-    encoded: Option<Part>,
-    film: Option<Part>,
+    encoded: Option<Encoded>,
+    finish: Arc<Finish>,
     to: PathBuf,
-    overwrite: bool,
+    if_there: IfThere,
     /// Samples of sound given so far, with the silence before them.
     heard: u64,
 }
 
 impl MediaFoundation {
-    /// Will make the film `to`. While it works, there are two more files beside it, which need about as much room each.
+    /// Will make the film `to`. While it works, there are two more files beside it, which need about as much room each. Whether they can be written, and whether
+    /// there is enough room ([`Error::NoRoom`]), is found out on a thread and said by [`Encoder::poll`].
     ///
     /// # Errors
-    /// `to` cannot be written, or it is there already and `overwrite` is not set, or there may not be enough room ([`Error::NoRoom`]).
-    pub fn new(settings: &Settings, to: &Path, overwrite: bool) -> Result<Self, Error> {
+    /// [`Error::Invalid`] for settings that cannot be, [`Error::File`] for a path that is none.
+    pub fn new(settings: &Settings, to: &Path, if_there: IfThere) -> Result<Self, Error> {
         settings.check()?;
         let to = plain(std::path::absolute(to)?);
-        if !overwrite && to.exists() {
-            return Err(there_already());
-        }
-        // Windows may not say how much there is, as for some network drives. Then it is tried.
-        if let Some(free) = to.parent().and_then(free_room) {
-            enough(settings, free)?;
-        }
-        let (encoded, file) = Part::new(&to, Working::Encoding)?;
-        drop(file);
         let shared = Shared::default();
-        let open = || -> windows::core::Result<_> {
-            let name = HSTRING::from(encoded.path.as_path());
-            let stream =
-                FileRandomAccessStream::OpenAsync(&name, FileAccessMode::ReadWrite)?.join()?;
-            let preparing = prepare(settings, &shared, &stream)?;
-            Ok((stream, preparing))
-        };
-        let (stream, preparing) = open().map_err(|e| said(&e))?;
+        let open = (settings.clone(), Arc::clone(&shared), to.clone());
+        let opening = beside(move || open_files(&open.0, &open.1, &open.2, if_there))?;
         let mut new = Self {
             settings: settings.clone(),
-            clock: settings.clock(),
             shared,
-            stage: Stage::Preparing(preparing),
-            stream: Some(stream),
-            encoded: Some(encoded),
-            film: None,
+            stage: Stage::Opening(opening),
+            encoded: None,
+            finish: Arc::default(),
             to,
-            overwrite,
+            if_there,
             heard: 0,
         };
         if settings.sound {
@@ -356,90 +356,148 @@ impl MediaFoundation {
         Ok(sample)
     }
 
-    /// Reads what Windows has written, and writes the film's index.
-    fn join(&mut self) -> Result<Joining, Error> {
-        let wrong = |what: &str| Error::Encoder(what.into());
-        let part = self
-            .encoded
-            .as_ref()
-            .ok_or_else(|| wrong("its file is gone"))?;
-        let mut from = File::open(&part.path)?;
-        let tracks = read_index(&find_index(&mut from)?)?;
-        let mut index = Index::new(self.settings.size, self.settings.rate);
-        // Where it lies, how many bytes, and for a picture its time and whether it is a whole one.
-        let mut all = Vec::new();
-        for t in tracks {
-            match t.kind {
-                Kind::Video => {
-                    index.avc = avc::with_colours(&t.config);
-                    let pictures = t.samples.iter();
-                    all.extend(pictures.map(|s| (s.at, s.bytes, Some((s.time, s.key)))));
-                }
-                Kind::Sound => {
-                    if t.unit != SAMPLE_RATE {
-                        return Err(wrong("the sound has another rate"));
-                    }
-                    index.aac = t.config;
-                    index.delay = PACKET;
-                    index.samples = self.clock.samples();
-                    all.extend(t.samples.iter().map(|s| (s.at, s.bytes, None)));
-                }
-            }
-        }
-        all.sort_unstable_by_key(|s| s.0);
-        let mut left: VecDeque<(u64, u64)> = VecDeque::new();
-        for (at, bytes, picture) in all {
-            match picture {
-                Some((time, key)) => index.picture(bytes, key, time),
-                None => index.packet(bytes),
-            }
-            match left.back_mut() {
-                Some(l) if l.0 + l.1 == at => l.1 += u64::from(bytes),
-                _ => left.push_back((at, bytes.into())),
-            }
-        }
-        if index.pictures() as u64 != self.clock.pictures() {
-            return Err(wrong("it left out pictures"));
-        }
-        if index.aac.is_empty() == self.settings.sound {
-            return Err(wrong("it left out the sound"));
-        }
-        let (film, to) = Part::new(&self.to, Working::Film)?;
-        self.film = Some(film);
-        let mut to = BufWriter::new(to);
-        to.write_all(&index.head()?)?;
-        let of = left.iter().map(|l| l.1).sum();
-        let done = 0;
-        Ok(Joining {
-            from,
-            to,
-            left,
-            done,
-            of,
-        })
+    /// Windows is done. A thread makes our film of what it has written.
+    fn finish(&mut self) -> Result<Stage, Error> {
+        let mut encoded = self.encoded.take();
+        let file = encoded.as_mut().and_then(|e| {
+            e.close();
+            e.file.take()
+        });
+        let file = file.ok_or_else(|| Error::Encoder("its file is gone".into()))?;
+        let (settings, to) = (self.settings.clone(), self.to.clone());
+        let (if_there, finish) = (self.if_there, Arc::clone(&self.finish));
+        let work = move || put_together(&settings, &file, &to, if_there, &finish);
+        Ok(Stage::Finishing(beside(work)?))
     }
+}
 
-    /// Gives the finished film its name.
-    fn finish(&mut self, joining: Joining) -> Result<Saved, Error> {
-        let file = joining
-            .to
-            .into_inner()
-            .map_err(io::IntoInnerError::into_error)?;
-        let film = self.film.take();
-        let mut film = film.ok_or_else(|| Error::Encoder("the film is gone".into()))?;
-        // Every byte is written. From here on nothing can make the film disappear.
-        film.is_finished();
-        // Some network drives cannot tell whether it is really on the disk. Then nobody can.
-        let _ = file.sync_all();
-        drop(file);
-        drop(joining.from);
-        self.encoded = None;
-        Ok(film.name(&self.to, self.overwrite))
+/// Makes the file that Windows writes into, and gets Windows ready.
+fn open_files(
+    settings: &Settings,
+    shared: &Shared,
+    to: &Path,
+    if_there: IfThere,
+) -> Result<(Encoded, Preparing), Error> {
+    if if_there == IfThere::Refuse && to.exists() {
+        return Err(there_already());
     }
+    // Windows may not say how much there is, as for some network drives. Then it is tried.
+    if let Some(free) = to.parent().and_then(free_room) {
+        enough(settings, free)?;
+    }
+    let (part, file) = Part::new(to, Working::Encoding)?;
+    drop(file);
+    let name = HSTRING::from(part.path.as_path());
+    let mut encoded = Encoded {
+        stream: None,
+        file: Some(part),
+    };
+    let mut open = || -> windows::core::Result<_> {
+        let stream = FileRandomAccessStream::OpenAsync(&name, FileAccessMode::ReadWrite)?.join()?;
+        let stream = stream.cast::<FileRandomAccessStream>()?;
+        let stream = encoded.stream.insert(stream);
+        prepare(settings, shared, &stream.cast()?)
+    };
+    let preparing = open().map_err(|e| said(&e))?;
+    Ok((encoded, preparing))
+}
 
-    fn close(&mut self) {
-        if let Some(s) = self.stream.take() {
-            let _ = s.Close();
+/// Puts the film together from what Windows has written, waits until it is on the disk, and gives it its name.
+fn put_together(
+    settings: &Settings,
+    encoded: &Part,
+    to: &Path,
+    if_there: IfThere,
+    finish: &Finish,
+) -> Result<Saved, Error> {
+    let mut from = File::open(&encoded.path)?;
+    let (index, places) = index_of(settings, &mut from)?;
+    let all = places.iter().map(|p| p.1).sum();
+    finish.of.store(all, Ordering::Relaxed);
+    let (mut film, file) = Part::new(to, Working::Film)?;
+    let mut file = BufWriter::new(file);
+    file.write_all(&index.head()?)?;
+    for (at, bytes) in places {
+        from.seek(SeekFrom::Start(at))?;
+        let mut left = bytes;
+        while left > 0 {
+            if finish.state.load(Ordering::Relaxed) == STOPPED {
+                return Err(Error::Cancelled);
+            }
+            let now = left.min(SLICE);
+            if io::copy(&mut (&mut from).take(now), &mut file)? != now {
+                return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+            }
+            left -= now;
+            finish.done.fetch_add(now, Ordering::Relaxed);
+        }
+    }
+    let file = file.into_inner().map_err(io::IntoInnerError::into_error)?;
+    // Some network drives cannot tell whether it is really on the disk. Then nobody can.
+    let _ = file.sync_all();
+    drop(file);
+    if !finish.becomes(NAMED) {
+        return Err(Error::Cancelled);
+    }
+    // Every byte is written. From here on nothing can make the film disappear.
+    film.is_finished();
+    Ok(film.name(to, if_there))
+}
+
+/// The film's index, and where in Windows' file its pictures and its sound are, and how many bytes each has: neighbours as one.
+fn index_of(settings: &Settings, from: &mut File) -> Result<(Index, Vec<(u64, u64)>), Error> {
+    let wrong = |what: &str| Error::Encoder(what.into());
+    let clock = settings.clock();
+    let tracks = read_index(&find_index(from)?)?;
+    let mut index = Index::new(settings.size, settings.rate);
+    // Where it lies, how many bytes, and for a picture its time and whether it is a whole one.
+    let mut all = Vec::new();
+    for t in tracks {
+        match t.kind {
+            Kind::Video => {
+                index.avc = avc::with_colours(&t.config);
+                let pictures = t.samples.iter();
+                all.extend(pictures.map(|s| (s.at, s.bytes, Some((s.time, s.key)))));
+            }
+            Kind::Sound => {
+                if t.unit != SAMPLE_RATE {
+                    return Err(wrong("the sound has another rate"));
+                }
+                index.aac = t.config;
+                index.delay = PACKET;
+                index.samples = clock.samples();
+                all.extend(t.samples.iter().map(|s| (s.at, s.bytes, None)));
+            }
+        }
+    }
+    all.sort_unstable_by_key(|s| s.0);
+    let mut places: Vec<(u64, u64)> = Vec::new();
+    for (at, bytes, picture) in all {
+        match picture {
+            Some((time, key)) => index.picture(bytes, key, time),
+            None => index.packet(bytes),
+        }
+        match places.last_mut() {
+            Some(l) if l.0 + l.1 == at => l.1 += u64::from(bytes),
+            _ => places.push((at, bytes.into())),
+        }
+    }
+    if index.pictures() as u64 != clock.pictures() {
+        return Err(wrong("it left out pictures"));
+    }
+    if index.aac.is_empty() == settings.sound {
+        return Err(wrong("it left out the sound"));
+    }
+    Ok((index, places))
+}
+
+/// What a thread has come to, if it is done.
+fn answer<T>(from: &Receiver<Result<T, Error>>) -> Result<Option<T>, Error> {
+    match from.try_recv() {
+        Ok(done) => done.map(Some),
+        Err(TryRecvError::Empty) => Ok(None),
+        Err(TryRecvError::Disconnected) => {
+            Err(Error::Encoder("its files could not be looked after".into()))
         }
     }
 }
@@ -451,32 +509,6 @@ fn enough(settings: &Settings, free: u64) -> Result<(), Error> {
         return Ok(());
     }
     Err(Error::NoRoom { needed, free })
-}
-
-impl Joining {
-    /// Copies a little more. Whether that was all.
-    fn go(&mut self) -> Result<bool, Error> {
-        let mut room = SLICE;
-        while room > 0 {
-            let Some((at, bytes)) = self.left.front_mut() else {
-                return Ok(true);
-            };
-            let now = room.min(*bytes);
-            self.from.seek(SeekFrom::Start(*at))?;
-            let copied = io::copy(&mut (&mut self.from).take(now), &mut self.to)?;
-            if copied != now {
-                return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
-            }
-            *at += now;
-            *bytes -= now;
-            room -= now;
-            self.done += now;
-            if *bytes == 0 {
-                self.left.pop_front();
-            }
-        }
-        Ok(self.left.is_empty())
-    }
 }
 
 /// `AsyncStatus` of work that still goes on.
@@ -533,19 +565,29 @@ impl Encoder for MediaFoundation {
 
     fn saving(&self) -> Option<(u64, u64)> {
         match &self.stage {
-            Stage::Joining(j) => Some((j.done, j.of)),
+            Stage::Finishing(_) => {
+                let of = |v: &AtomicU64| v.load(Ordering::Relaxed);
+                Some((of(&self.finish.done), of(&self.finish.of)))
+            }
             _ => None,
         }
     }
 
     /// Its file grows, also after the last picture.
     fn pulse(&self) -> u64 {
-        let size = self.stream.as_ref().and_then(|s| s.Size().ok());
+        let stream = self.encoded.as_ref().and_then(|e| e.stream.as_ref());
+        let size = stream.and_then(|s| s.Size().ok());
         size.unwrap_or(0) ^ u64::from(matches!(self.stage, Stage::Preparing(_))) << 63
     }
 
     fn poll(&mut self) -> Result<Option<Saved>, Error> {
         match &mut self.stage {
+            Stage::Opening(o) => {
+                if let Some((encoded, preparing)) = answer(o)? {
+                    self.encoded = Some(encoded);
+                    self.stage = Stage::Preparing(preparing);
+                }
+            }
             Stage::Preparing(p) => {
                 let ready = || -> windows::core::Result<_> {
                     if p.Status()?.0 == STARTED {
@@ -566,16 +608,14 @@ impl Encoder for MediaFoundation {
                     e.GetResults().map(|()| true)
                 };
                 if done().map_err(|e| said(&e))? {
-                    self.close();
                     self.stage = Stage::Over;
-                    self.stage = Stage::Joining(self.join()?);
+                    self.stage = self.finish()?;
                 }
             }
-            Stage::Joining(j) => {
-                if j.go()?
-                    && let Stage::Joining(j) = std::mem::replace(&mut self.stage, Stage::Over)
-                {
-                    return self.finish(j).map(Some);
+            Stage::Finishing(f) => {
+                if let Some(saved) = answer(f)? {
+                    self.stage = Stage::Over;
+                    return Ok(Some(saved));
                 }
             }
             Stage::Over => return Err(Error::Encoder("it is over already".into())),
@@ -583,7 +623,13 @@ impl Encoder for MediaFoundation {
         Ok(None)
     }
 
+    fn can_stop(&mut self) -> bool {
+        self.finish.becomes(STOPPED)
+    }
+
     fn stop(&mut self) {
+        // The thread that opens or finishes the files removes them itself.
+        self.finish.becomes(STOPPED);
         match std::mem::replace(&mut self.stage, Stage::Over) {
             Stage::Preparing(p) => _ = p.Cancel(),
             Stage::Encoding(e) => _ = e.Cancel(),
@@ -592,11 +638,8 @@ impl Encoder for MediaFoundation {
         // Windows' threads do not notice while they wait for a picture.
         let _ = self.end_of_pictures();
         let _ = self.end_of_sound();
-        // Nobody waits for them: what they still want to write fails, as the file is closed. An open file could be removed on the disks that
-        // Windows formats today, but not on every USB stick.
-        self.close();
+        // Nobody waits for them: what they still want to write fails, as the file is closed.
         self.encoded = None;
-        self.film = None;
     }
 }
 
@@ -604,16 +647,6 @@ impl Encoder for MediaFoundation {
 mod tests {
     use super::*;
     use crate::settings::tests::some;
-
-    #[test]
-    fn paths_lose_their_long_form() {
-        let is = |long: &str, short: &str| assert_eq!(plain(long.into()), PathBuf::from(short));
-        is(r"\\?\C:\a b\film.mp4", r"C:\a b\film.mp4");
-        is(r"\\?\UNC\server\share\film.mp4", r"\\server\share\film.mp4");
-        for same in [r"C:\film.mp4", r"\\server\share\film.mp4", "film.mp4"] {
-            is(same, same);
-        }
-    }
 
     #[test]
     fn a_film_that_may_not_fit_is_refused_with_both_numbers() {

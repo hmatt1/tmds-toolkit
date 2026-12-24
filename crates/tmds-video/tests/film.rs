@@ -40,6 +40,8 @@ struct Moody {
     mixes: Option<(Clock, f64)>,
     /// It takes nothing more, but it works.
     beats: bool,
+    /// It is too late to stop it.
+    is_named: bool,
 }
 
 impl Moody {
@@ -53,6 +55,7 @@ impl Moody {
             most: usize::MAX,
             mixes: None,
             beats: false,
+            is_named: false,
         };
         (new, got)
     }
@@ -122,6 +125,10 @@ impl Encoder for Moody {
         self.looks += 1;
         let ended = self.got.borrow().ended == [1; 2];
         Ok((ended && self.looks.is_multiple_of(5)).then_some("a film"))
+    }
+
+    fn can_stop(&mut self) -> bool {
+        !self.is_named
     }
 
     fn stop(&mut self) {
@@ -234,6 +241,20 @@ fn whatever_ends_a_film_removes_it_once() {
     assert_eq!(got.borrow().stopped, 1);
 }
 
+/// Whoever cancels a film that is as good as there gets it, and is not told that it is gone.
+#[test]
+fn a_film_that_has_its_name_is_not_cancelled() {
+    let s = settings();
+    let (mut encoder, got) = Moody::new(false, false);
+    encoder.is_named = true;
+    let sound = Some(Beeper { clock: s.clock() });
+    let film = Film::new(&s, Painter::new(s.size), sound, encoder, None);
+    let mut film = film.expect("a film");
+    film.cancel().cancel();
+    finish(&mut film, u32::MAX);
+    assert_eq!(got.borrow().stopped, 0);
+}
+
 /// Fails at the fourth picture, or draws another size.
 struct Bad {
     small: bool,
@@ -336,6 +357,49 @@ fn what_is_not_there_yet_is_asked_for_again() {
         assert_eq!(film.progress().warning, None);
     }
     assert!(*got.borrow() == *want.borrow());
+}
+
+/// Is never ready after so many pictures.
+struct Never(Painter, u64);
+
+impl PictureSource for Never {
+    fn draw(&mut self, number: u64, at: Moment) -> Result<Picture, String> {
+        if number < self.1 {
+            self.0.draw(number, at)
+        } else {
+            Ok(Picture::NotYet)
+        }
+    }
+}
+
+/// Whoever draws can be stuck as well as the encoder. It is said which of them it is.
+#[test]
+fn a_picture_that_never_comes_is_said() {
+    let s = settings();
+    let (encoder, _) = Moody::new(false, false);
+    let sound = Some(Beeper { clock: s.clock() });
+    let film = Film::new(&s, Never(Painter::new(s.size), 5), sound, encoder, None);
+    let now = Arc::new(AtomicU64::new(0));
+    let clock = Arc::clone(&now);
+    let time = move || Duration::from_secs(clock.load(Ordering::Relaxed));
+    let mut film = film.expect("a film").with_time(time);
+    let mut wait = || {
+        now.fetch_add(1, Ordering::Relaxed);
+        let mut left = 200;
+        let mut more = || {
+            left -= 1;
+            left > 0
+        };
+        assert_eq!(film.go(&mut more).expect("it goes on"), Turn::Working);
+        (film.progress().warning, film.quiet())
+    };
+    assert_eq!(wait().0, None);
+    for second in 1..30 {
+        assert_eq!(wait(), (None, Duration::from_secs(second)));
+    }
+    let said = wait().0.expect("a word");
+    assert!(said.starts_with("The next picture"), "{said}");
+    assert!(said.contains("30 seconds"), "{said}");
 }
 
 /// Has sound for the film's steps and nothing after them, and notes for which moments it was asked.

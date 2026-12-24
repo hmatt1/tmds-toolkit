@@ -1,5 +1,5 @@
 //! Films of the race on the screen: their pictures against those of the view itself, and their sound against what is heard live. The tests without a ROM
-//! use made-up ghosts on a made-up scene; they are skipped loudly without a GPU adapter.
+//! use made-up ghosts on a made-up scene. Without a graphics card they say that they were skipped, past the test runner, which hides what tests that pass say.
 
 use eframe::egui;
 use tmds_core::ghosts::Medal;
@@ -11,7 +11,7 @@ use super::camera::Mode;
 use super::film::{FilmOrder, RaceFilm, Shown};
 use super::ghost_tests::{frame, rom_view, settle, view};
 use super::view_tests::{assert_no_gpu_errors, picture};
-use crate::test_gpu::{Gpu, gpu};
+use crate::test_gpu::Gpu;
 use crate::test_ui::{Patience, Window};
 use crate::viewers::SourceView;
 
@@ -20,6 +20,7 @@ const SIZE: (u32, u32) = (640, 360);
 fn order() -> FilmOrder {
     FilmOrder {
         size: SIZE,
+        rate: Ratio { num: 60, den: 1 },
         countdown: false,
         shown: Shown::default(),
     }
@@ -128,9 +129,75 @@ fn on_the_screen(w: &mut Window, v: &mut TracksView, step: f64) -> Vec<u8> {
     image.rgba
 }
 
-/// What draws nothing cannot be compared.
-pub fn draws(gpu: &Gpu) -> bool {
-    gpu.adapter.get_info().backend != wgpu::Backend::Noop
+/// Says it where everybody sees it.
+fn say_skipped(test: &str, what: &str) {
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stderr(), "\n!!!!! SKIPPED {test}: {what} !!!!!");
+}
+
+/// The device, or loudly none.
+pub fn gpu(test: &str) -> Option<Gpu> {
+    let gpu = crate::test_gpu::gpu(test);
+    if gpu.is_none() {
+        say_skipped(test, "there is no graphics card");
+    }
+    gpu
+}
+
+/// What draws nothing cannot be compared. Then it is said that this part of `test` was skipped.
+pub fn draws(gpu: &Gpu, test: &str) -> bool {
+    let draws = gpu.adapter.get_info().backend != wgpu::Backend::Noop;
+    if !draws {
+        say_skipped(test, "its pictures, as this graphics device draws nothing");
+    }
+    draws
+}
+
+/// The view's picture on all of the window, and nothing for whoever has a mouse.
+fn on_all_of_it(ui: &mut egui::Ui, v: &mut TracksView) {
+    v.has_dragged = true;
+    let whole = ui.ctx().content_rect();
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(whole));
+    ui.set_clip_rect(whole);
+    v.step_ghosts(ui.ctx());
+    v.viewport(&mut ui);
+}
+
+/// Until all is there, but for clouds, which never rest.
+fn settle_with_clouds(w: &mut Window, v: &mut TracksView) {
+    let (patience, mut quiet) = (Patience::new(), 0);
+    while quiet < 4 {
+        w.frame(Vec::new(), |ui| {
+            v.ui(ui);
+        });
+        let loads = v.screen.picture.loading.is_some() || !v.playback.state().is_ready();
+        let waits = loads || v.step_ghosts(&w.ctx) || w.host.shell().session().has_work();
+        quiet = if waits { 0 } else { quiet + 1 };
+        patience.check("the race");
+    }
+}
+
+/// All of the window as the visitor sees it, but for what is only there for a mouse: names, lines, labels and the game's display over the picture. It has a film's
+/// size, and a point is a pixel in both.
+fn whole_screen(gpu: &Gpu, w: &mut Window, v: &mut TracksView, step: f64) -> Vec<u8> {
+    v.playback
+        .run(PlaybackSeek::of(tmds_session::Moment::Step(step)));
+    let patience = Patience::new();
+    let mut quiet = 0;
+    while quiet < 4 {
+        let delay = w.frame(Vec::new(), |ui| on_all_of_it(ui, v));
+        let waits = delay.is_zero() || w.host.shell().session().has_work();
+        quiet = if waits { 0 } else { quiet + 1 };
+        patience.check("a quiet picture");
+    }
+    assert_no_gpu_errors(v);
+    read(gpu, w.shot.as_ref().expect("a picture"))
+}
+
+/// The film's picture of this moment against the whole window. egui mixes its colours with a little noise on a screen, and not in a film.
+fn assert_same(got: &[u8], want: &[u8], what: &str) {
+    let off = differ(got, want, 2);
+    assert_eq!(off, 0.0, "{what}: that many of 1000 pixels are others");
 }
 
 /// With every camera a film has the pictures of the screen, to the last bit, and what the visitor does afterwards changes none of them.
@@ -144,32 +211,73 @@ fn a_film_shows_what_the_screen_shows() {
     v.playback.names = false;
     v.show = [false; 3];
     settle(&mut w, &mut v);
-    if !draws(&gpu) {
+    if !draws(&gpu, "a_film_shows_what_the_screen_shows") {
         return;
     }
     let mut last = Vec::new();
     for mode in [Mode::Follow, Mode::Above, Mode::Overview] {
         v.set_mode(mode);
         let steps = [0.0, 40.0, 200.0];
-        // From white, which whoever looks at a race that stands does not see.
         let want = steps.map(|s| on_the_screen(&mut w, &mut v, s));
         let f = film(&w, &v, &order());
         // Another ghost, camera and moment on the screen.
         v.playback.run(GhostsFollow::of(Medal::Bronze));
         v.set_mode(Mode::Overview);
         frame(&mut w, &mut v, Vec::new());
-        for (i, step) in steps.into_iter().enumerate().skip(1) {
+        for (i, step) in steps.into_iter().enumerate() {
             let got = pixels(&gpu, &f, i as u64, at(step as i64, 0));
             assert_eq!(differ(&got, &want[i], 0), 0.0, "{mode:?} at {step}");
             assert_ne!(got, last, "{mode:?} at {step}: another picture");
             last = got;
         }
-        let start = pixels(&gpu, &f, 0, at(0, 0));
-        let is_white = |p: &[u8; 4]| p[..3].iter().all(|v| *v > 240);
-        // From afar it is no picture of the game, and has no fades.
-        let all_white = start.as_chunks::<4>().0.iter().all(is_white);
-        assert_eq!(all_white, mode.needs_ghost(), "{mode:?}");
         v.playback.run(GhostsFollow::of(Medal::Gold));
+    }
+}
+
+/// The whole picture with everything that can lie over it, also between two steps, and of a race in which one has a head start.
+#[test]
+fn a_film_has_all_that_lies_over_the_picture() {
+    let test = "a_film_has_all_that_lies_over_the_picture";
+    let Some(gpu) = gpu(test) else {
+        return;
+    };
+    if !draws(&gpu, test) {
+        return;
+    }
+    let mut w = Window::new(Some(&gpu), [1280, 720]);
+    let mut v = view(&w);
+    settle(&mut w, &mut v);
+    v.playback.names = true;
+    v.playback.run(tmds_session::LinesSet {
+        shown: true.into(),
+        ..tmds_session::LinesSet::of()
+    });
+    v.playback.run(GhostsSet {
+        shown: true.into(),
+        offset_steps: (-50).into(),
+        ..GhostsSet::of(Medal::Silver)
+    });
+    v.playback.run(tmds_session::PlaybackSet {
+        smooth: Some(true),
+        ..tmds_session::PlaybackSet::of()
+    });
+    settle(&mut w, &mut v);
+    let order = FilmOrder {
+        size: (1280, 720),
+        ..order()
+    };
+    for mode in [Mode::Follow, Mode::Above, Mode::Overview] {
+        v.set_mode(mode);
+        let f = film(&w, &v, &order);
+        for (n, (step, part)) in (0..).zip([(-30, 0), (60, 0), (60, 50), (200, 25)]) {
+            let want = whole_screen(&gpu, &mut w, &mut v, f64::from(step) + part as f64 / 100.0);
+            let got = pixels(&gpu, &f, n, at(step.into(), part));
+            assert_same(&got, &want, &format!("{mode:?} at {step} and {part} %"));
+        }
+        // The one with the head start is on its way before the others, and no sign counts down for it.
+        let want = whole_screen(&gpu, &mut w, &mut v, -20.0);
+        assert!(v.playback.state().start_sign().is_none());
+        assert_same(&pixels(&gpu, &f, 9, at(-20, 0)), &want, "the head start");
     }
 }
 
@@ -200,7 +308,7 @@ fn a_film_is_the_same_twice() {
             "{m:?}"
         );
     }
-    if draws(&gpu) {
+    if draws(&gpu, "a_film_is_the_same_twice") {
         for (i, a) in first.iter().enumerate() {
             assert!(first[..i].iter().all(|b| a != b), "picture {i}");
         }
@@ -221,7 +329,7 @@ fn what_lies_over_the_picture_can_be_left_out() {
         ..tmds_session::LinesSet::of()
     });
     settle(&mut w, &mut v);
-    if !draws(&gpu) {
+    if !draws(&gpu, "what_lies_over_the_picture_can_be_left_out") {
         return;
     }
     v.set_mode(Mode::Above);
@@ -318,9 +426,86 @@ fn the_sound_does_not_depend_on_who_asks_for_it() {
     }
     assert!(all[0] == all[1], "whatever the portions");
     assert!(all[0] != all[2], "from above it is another place to listen");
+    // It gets quieter to nothing, so that its end does not click.
+    let end = &all[0][clock.samples() as usize - 480..];
+    let loudest = |s: &[[f32; 2]]| s.iter().flatten().fold(0.0_f32, |m, v| m.max(v.abs()));
+    assert!(loudest(&end[470..]) < 0.03 * loudest(&all[0]));
 }
 
 // --- against the ROM ----------------------------------------------------------------------------------------
+
+/// The whole window of a real race with names, lines, signs at the checkpoints, haze and clouds that move by themselves.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_film_of_a_real_race_has_all_that_lies_over_it() {
+    let gpu = gpu("a_film_of_a_real_race_has_all_that_lies_over_it").expect("a GPU");
+    let mut w = Window::new(Some(&gpu), [1280, 720]);
+    let mut v = rom_view(&w);
+    v.select("sta/easy/0").expect("a track");
+    // Only the skies of the day turn.
+    v.set_time_of_day(tmds_core::tracks::TimeOfDay::Day);
+    v.playback.names = true;
+    v.show[super::picture::MARKERS] = true;
+    v.moving_sky = true;
+    v.playback.run(tmds_session::LinesSet {
+        shown: true.into(),
+        ..tmds_session::LinesSet::of()
+    });
+    v.playback.run(GhostsSet {
+        shown: true.into(),
+        offset_steps: (-40).into(),
+        ..GhostsSet::of(Medal::Silver)
+    });
+    v.playback.run(tmds_session::PlaybackSet {
+        smooth: Some(true),
+        ..tmds_session::PlaybackSet::of()
+    });
+    settle_with_clouds(&mut w, &mut v);
+    let order = FilmOrder {
+        size: (1280, 720),
+        ..order()
+    };
+    for mode in [Mode::Follow, Mode::Overview] {
+        v.set_mode(mode);
+        v.haze = [true; 5];
+        for (step, part) in [(-20, 0), (90, 0), (400, 50)] {
+            let moment = f64::from(step) + part as f64 / 100.0;
+            v.playback
+                .run(PlaybackSeek::of(tmds_session::Moment::Step(moment)));
+            settle_with_clouds(&mut w, &mut v);
+            // The clouds rest for the picture: they are where they are when the film begins.
+            w.seconds = 0.0;
+            for _ in 0..3 {
+                w.frame(Vec::new(), |ui| on_all_of_it(ui, &mut v));
+            }
+            let want = read(&gpu, w.shot.as_ref().expect("a picture"));
+            w.seconds = 1.0 / 60.0;
+            let f = film(&w, &v, &order);
+            let got = pixels(&gpu, &f, 0, at(step.into(), part));
+            assert_same(&got, &want, &format!("{mode:?} at {moment}"));
+            if mode == Mode::Overview {
+                continue;
+            }
+            if step < 0 {
+                // Only whoever wants the countdown gets its sign, and not whoever has a ghost with a head start.
+                let countdown = true;
+                let with = film(&w, &v, &FilmOrder { countdown, ..order });
+                let other = differ(&pixels(&gpu, &with, 0, at(step.into(), part)), &want, 8);
+                assert!(other > 1.0, "no sign: {other}");
+            }
+            // Ten seconds later in the film, at the same moment of the race, only they have moved.
+            let later = pixels(&gpu, &f, 600, at(step.into(), part));
+            let other = differ(&got, &later, 4);
+            assert!(other > 0.5, "clouds at {moment}: {other}");
+            let plain = FilmOrder {
+                rate: Ratio { num: 30, den: 1 },
+                ..order
+            };
+            let slow = pixels(&gpu, &film(&w, &v, &plain), 300, at(step.into(), part));
+            assert_same(&slow, &later, "as fast at 30 pictures a second");
+        }
+    }
+}
 
 /// A real race with every camera of the game: the film's pictures are the screen's.
 #[test]

@@ -55,7 +55,7 @@ const LEVELS: [(u8, u32, u32, u32); 9] = [
 
 /// For the visitor.
 pub(crate) const NOT_AT_THIS_SPEED: &str =
-    "Films have sound only at normal speed for now, so this one will be silent.";
+    "Videos have sound only at normal speed for now, so this one will be silent.";
 
 impl Settings {
     /// Whether a film of this speed can have sound.
@@ -87,14 +87,14 @@ impl Settings {
             let (w, h) = (w & !1, h & !1);
             return bad(
                 "size",
-                format!("a film's width and height have to be even, such as {w} x {h}"),
+                format!("a video's width and height have to be even, such as {w} x {h}"),
             );
         }
         if self.level().is_none() {
             return bad(
                 "size",
                 format!(
-                    "{w} x {h} is too much at this rate: a film may have 4096 x 2304 at 56 a second, or fewer pixels and more pictures"
+                    "{w} x {h} is too much at this rate: a video may have 4096 x 2304 at 56 a second, or fewer pixels and more pictures"
                 ),
             );
         }
@@ -132,7 +132,7 @@ impl Settings {
         // Before the clock multiplies them.
         let steps = self.to_step.abs_diff(self.from_step);
         if steps > 16 * (MAX_SECONDS * 60.0) as u64 || self.clock().seconds() > MAX_SECONDS {
-            return bad("to_step", "a film can be 4 hours long at most".into());
+            return bad("to_step", "a video can be 4 hours long at most".into());
         }
         Ok(())
     }

@@ -49,7 +49,8 @@ fn main() -> Result<(), String> {
         #[cfg(windows)]
         {
             use tmds_video::media_foundation::MediaFoundation;
-            let encoder = MediaFoundation::new(&settings, to, true).map_err(|e| e.to_string())?;
+            let encoder = MediaFoundation::new(&settings, to, tmds_video::IfThere::Replace)
+                .map_err(|e| e.to_string())?;
             let saved = make(&settings, encoder, gpu, hard)?;
             let bytes = std::fs::metadata(&saved.path).map_or(0, |m| m.len());
             println!("{bytes} bytes, about {} expected", settings.about_bytes());

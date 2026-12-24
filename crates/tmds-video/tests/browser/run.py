@@ -41,6 +41,8 @@ FILMS = [
     {"name": "tall", "width": 720, "height": 1280, "rate": 60, "from": -10, "to": 200},
     {"name": "own", "width": 854, "height": 480, "rate": 33513982, "rate_den": 560190, "from": 0, "to": 200},
     {"name": "slow", "width": 640, "height": 360, "rate": 60, "from": -10, "to": 130, "speed": 1, "speed_den": 4},
+    {"name": "4k30", "width": 3840, "height": 2160, "rate": 30, "from": 0, "to": 120},
+    {"name": "4k60", "width": 3840, "height": 2160, "rate": 60, "from": 0, "to": 120},
     {"name": "one", "width": 640, "height": 360, "rate": 30, "from": 0, "to": 1},
     {"name": "late", "width": 640, "height": 360, "rate": 60, "from": 0, "to": 421},
     {"name": "huge", "width": 1920, "height": 1080, "rate": 60, "from": 0, "to": 800000, "refused": "2.0 GB"},

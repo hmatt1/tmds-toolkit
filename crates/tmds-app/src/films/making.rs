@@ -1,14 +1,15 @@
 //! A film on its way: which encoder takes it, where it goes, and the sound beside it where it has to be silent.
 
+#[cfg(target_arch = "wasm32")]
 use std::cell::Cell;
 
 use eframe::egui;
 use tmds_video::series::{Series, Wav};
-use tmds_video::{Cancel, Encoder, Error, Film, Progress, Settings, Stage, Turn};
+use tmds_video::{Cancel, Encoder, Error, Film, Progress, Settings, Turn};
 use web_time::{Duration, Instant};
 
 use super::offers::{Found, in_short};
-use super::{Order, To, progress};
+use super::{Order, To, progress, sentence};
 use crate::tracks::film::{Pictures, RaceFilm, Sound};
 use crate::widgets::button_here;
 
@@ -17,6 +18,8 @@ trait Goes {
     fn go(&mut self, more: &mut dyn FnMut() -> bool) -> Result<Turn<Made>, Error>;
     fn progress(&self) -> Progress;
     fn cancel(&self) -> Cancel;
+    #[cfg(not(target_arch = "wasm32"))]
+    fn quiet(&self) -> Duration;
 }
 
 struct With<E: Encoder, F> {
@@ -40,6 +43,11 @@ impl<E: Encoder, F: Fn(E::Made) -> Made> Goes for With<E, F> {
     fn cancel(&self) -> Cancel {
         self.film.cancel()
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn quiet(&self) -> Duration {
+        self.film.quiet()
+    }
 }
 
 /// The sound of a film that is silent, as a file of its own.
@@ -55,14 +63,48 @@ pub struct Finished {
     pub trouble: Option<String>,
 }
 
+/// How long a film will still take. Only the time counts in which it was worked on: it waits while somebody drives.
+#[derive(Default)]
+struct Pace {
+    last: Option<Duration>,
+    worked: Duration,
+    /// How long it had been worked on when the first picture was there, and how many there were.
+    first: Option<(Duration, u64)>,
+}
+
+impl Pace {
+    /// A turn is counted for this long at most.
+    const LONGEST_TURN: Duration = Duration::from_secs(1);
+
+    /// Once in every turn. `now`: since any beginning.
+    fn turn(&mut self, now: Duration, pictures: u64) {
+        let since = self.last.map_or(Duration::ZERO, |l| now.saturating_sub(l));
+        self.last = Some(now);
+        self.worked += since.min(Self::LONGEST_TURN);
+        if pictures > 0 {
+            self.first.get_or_insert((self.worked, pictures));
+        }
+    }
+
+    /// `None`: it is anybody's guess yet.
+    fn left(&self, pictures: u64, of: u64) -> Option<Duration> {
+        let (since, was) = self.first?;
+        let (done, took) = (pictures.saturating_sub(was), self.worked - since);
+        let is_known = took > Duration::from_secs(2) && done > 0;
+        is_known.then(|| took.mul_f64(of.saturating_sub(pictures) as f64 / done as f64))
+    }
+}
+
 pub struct Making {
     film: Box<dyn Goes>,
     /// The film, once it is there and only its sound is not.
     made: Option<Made>,
     beside: Option<Beside>,
+    /// That sound on its way to the disk.
+    writing: Option<Writing>,
     cancel: Cancel,
-    /// What of the film was there when its first picture was, and when that was.
-    first: Cell<Option<(Instant, u64)>>,
+    since: Instant,
+    pace: Pace,
 }
 
 impl Making {
@@ -100,7 +142,9 @@ impl Making {
             film,
             made: None,
             beside,
-            first: Cell::new(None),
+            writing: None,
+            since: Instant::now(),
+            pace: Pace::default(),
         })
     }
 
@@ -114,49 +158,70 @@ impl Making {
 
     pub fn go(&mut self, more: &mut dyn FnMut() -> bool) -> Result<Turn<Finished>, Error> {
         if self.made.is_none() {
-            match self.film.go(more)? {
+            let turn = self.film.go(more)?;
+            let pictures = self.film.progress().pictures;
+            self.pace.turn(self.since.elapsed(), pictures);
+            match turn {
                 Turn::Working => return Ok(Turn::Working),
                 Turn::Waiting => return Ok(Turn::Waiting),
                 Turn::Done(m) => self.made = Some(m),
             }
         }
-        // Whoever cancels now has the film.
-        let mut sound = None;
-        if let Some(b) = self.beside.as_mut().filter(|_| !self.cancel.is_cancelled()) {
-            sound = match b.wav.go(&mut b.sound, more) {
-                Ok(None) => return Ok(Turn::Working),
-                done => done.transpose(),
-            };
-        }
+        let sound = match self.sound_beside(more) {
+            Ok(None) if self.writing.is_some() => return Ok(Turn::Waiting),
+            Ok(None) if self.beside.is_some() => return Ok(Turn::Working),
+            sound => sound.transpose(),
+        };
         let mut made: Vec<Made> = self.made.take().into_iter().collect();
-        let sound = made
-            .first()
-            .zip(sound)
-            .map(|(film, file)| film.with_sound(file?));
         let mut trouble = None;
-        match sound.transpose() {
-            Ok(sound) => made.extend(sound),
-            Err(e) => trouble = Some(format!("Its sound could not be saved. {e}")),
+        match sound {
+            None => {}
+            Some(Ok(sound)) => made.push(sound),
+            Some(Err(Error::Cancelled)) => trouble = Some("Its sound was not saved.".into()),
+            Some(Err(e)) => {
+                log::info!("no sound beside a video: {e:?}");
+                let why = sentence(&e.to_string());
+                trouble = Some(format!("Its sound could not be saved. {why}"));
+            }
         }
         Ok(Turn::Done(Finished { made, trouble }))
     }
 
+    /// Goes on with the sound that is a file of its own. `None`: it is not there yet, or there is none.
+    fn sound_beside(&mut self, more: &mut dyn FnMut() -> bool) -> Result<Option<Made>, Error> {
+        if let Some(w) = &mut self.writing {
+            return w.poll();
+        }
+        let (Some(b), Some(film)) = (&mut self.beside, &self.made) else {
+            return Ok(None);
+        };
+        // Whoever cancels now has the film.
+        if self.cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if let Some(file) = b.wav.go(&mut b.sound, more)? {
+            self.writing = Some(film.with_sound(file)?);
+        }
+        Ok(None)
+    }
+
+    /// Whether the film is there, and only its sound is still being saved.
+    pub fn has_the_film(&self) -> bool {
+        self.made.is_some()
+    }
+
     pub fn words(&self) -> String {
         if self.made.is_some() {
-            return "Saving the sound of the video".into();
+            return "The video is saved. Saving its sound as a file of its own".into();
         }
         let p = self.film.progress();
-        if p.stage == Stage::Pictures && p.pictures > 0 && self.first.get().is_none() {
-            self.first.set(Some((Instant::now(), p.pictures)));
-        }
-        let left = self.first.get().and_then(|(since, was)| {
-            let (done, took) = (p.pictures - was, since.elapsed());
-            // Before that it is anybody's guess.
-            let is_known = took > Duration::from_secs(2) && done > 0;
-            let share = (p.of - p.pictures) as f64 / done as f64;
-            is_known.then(|| took.mul_f64(share))
-        });
-        progress(&p, left)
+        progress(&p, self.pace.left(p.pictures, p.of))
+    }
+
+    /// For how long nothing has gone on.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn quiet(&self) -> Duration {
+        self.film.quiet()
     }
 
     pub fn warning(&self) -> Option<String> {
@@ -187,11 +252,74 @@ impl Parts<'_> {
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use std::path::{Path, PathBuf};
-    use std::sync::mpsc::{Receiver, channel};
+    use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
+    use tmds_video::IfThere;
+    use tmds_video::beside::beside;
     use tmds_video::series::Folder;
 
+    use super::super::is_mp4;
     use super::*;
+
+    /// A place that somebody has chosen, and what is to happen if something is there.
+    pub type Chosen = (PathBuf, IfThere);
+
+    /// The dialog has asked about a file that was there when it was answered, and about no other. A file that comes later, or that is only met because the ending
+    /// was missing, stays.
+    pub fn chosen(path: PathBuf, is_video: bool) -> Chosen {
+        if is_video && !is_mp4(&path) {
+            let mut name = path.into_os_string();
+            name.push(".mp4");
+            return (name.into(), IfThere::TakeNext);
+        }
+        let if_there = if is_video && path.exists() {
+            IfThere::Replace
+        } else {
+            IfThere::TakeNext
+        };
+        (path, if_there)
+    }
+
+    /// A sound on its way to the disk, on a thread of its own.
+    pub struct Writing(Receiver<Result<Made, Error>>);
+
+    impl Writing {
+        pub fn poll(&mut self) -> Result<Option<Made>, Error> {
+            match self.0.try_recv() {
+                Ok(done) => done.map(Some),
+                Err(TryRecvError::Empty) => Ok(None),
+                Err(TryRecvError::Disconnected) => {
+                    Err(Error::Encoder("the file could not be looked after".into()))
+                }
+            }
+        }
+    }
+
+    /// Under the film's name. What is there already stays.
+    fn write_beside(film: &Path, file: &[u8]) -> Result<Made, Error> {
+        use std::io::Write as _;
+        let mut n = 1;
+        loop {
+            let mut new = film.file_stem().unwrap_or_default().to_owned();
+            if n > 1 {
+                new.push(format!(" {n}"));
+            }
+            new.push(".wav");
+            let path = film.with_file_name(new);
+            match std::fs::File::create_new(&path) {
+                Ok(mut f) => {
+                    if let Err(e) = f.write_all(file).and_then(|()| f.sync_all()) {
+                        drop(f);
+                        let _ = std::fs::remove_file(&path);
+                        return Err(e.into());
+                    }
+                    return Ok(Made { path, why: None });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 100 => n += 1,
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
 
     /// A finished film, or what belongs to it.
     #[derive(Debug)]
@@ -221,10 +349,10 @@ mod native {
         #[cfg(windows)]
         pub fn video(self, _: &Found, to: To) -> Result<Box<dyn Goes>, Error> {
             use tmds_video::media_foundation::MediaFoundation;
-            let To::Path { path, overwrite } = to else {
+            let To::Path { path, if_there } = to else {
                 return Err(Error::Source("nobody has said where it goes".into()));
             };
-            let encoder = MediaFoundation::new(self.settings, &path, overwrite)?;
+            let encoder = MediaFoundation::new(self.settings, &path, if_there)?;
             self.with(encoder, |saved| Made {
                 path: saved.path,
                 why: saved.why,
@@ -247,31 +375,16 @@ mod native {
             }
         }
 
-        /// The sound beside a film, under the same name. What is there already stays.
-        pub fn with_sound(&self, file: Vec<u8>) -> Result<Self, Error> {
-            use std::io::Write as _;
-            let mut n = 1;
-            loop {
-                let stem = self.path.file_stem().unwrap_or_default();
-                let mut new = stem.to_owned();
-                if n > 1 {
-                    new.push(format!(" {n}"));
-                }
-                new.push(".wav");
-                let path = self.path.with_file_name(new);
-                match std::fs::File::create_new(&path) {
-                    Ok(mut f) => {
-                        if let Err(e) = f.write_all(&file).and_then(|()| f.sync_all()) {
-                            drop(f);
-                            let _ = std::fs::remove_file(&path);
-                            return Err(e.into());
-                        }
-                        return Ok(Self { path, why: None });
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 100 => n += 1,
-                    Err(e) => return Err(e.into()),
-                }
-            }
+        /// The sound beside a film, under the same name.
+        pub fn with_sound(&self, file: Vec<u8>) -> Result<Writing, Error> {
+            let film = self.path.clone();
+            Ok(Writing(beside(move || write_beside(&film, &file))?))
+        }
+
+        /// Everything is on the disk.
+        #[expect(clippy::unused_self)]
+        pub fn waits(&self) -> bool {
+            false
         }
 
         #[cfg(windows)]
@@ -318,11 +431,12 @@ mod native {
         ctx: &egui::Context,
         place: fn(&str) -> Option<PathBuf>,
         name: String,
-    ) -> Receiver<Option<PathBuf>> {
+    ) -> Receiver<Option<Chosen>> {
         let (to, answer) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = to.send(place(&name));
+            let place = place(&name);
+            let _ = to.send(place.map(|p| chosen(p, is_mp4(name.as_ref()))));
             ctx.request_repaint();
         });
         answer
@@ -332,10 +446,11 @@ mod native {
     pub fn ask_for(
         _: &egui::Context,
         place: Option<PathBuf>,
-        _: String,
-    ) -> Receiver<Option<PathBuf>> {
+        name: String,
+    ) -> Receiver<Option<Chosen>> {
         let (to, answer) = channel();
-        to.send(place).expect("somebody waits");
+        to.send(place.map(|p| chosen(p, is_mp4(name.as_ref()))))
+            .expect("somebody waits");
         answer
     }
 
@@ -358,7 +473,7 @@ mod native {
 #[cfg(all(not(target_arch = "wasm32"), not(test)))]
 pub use native::ask;
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{Made, ask_for};
+pub use native::{Chosen, Made, Writing, ask_for};
 
 #[cfg(target_arch = "wasm32")]
 mod in_a_browser {
@@ -381,6 +496,9 @@ mod in_a_browser {
     impl Made {
         fn new(name: String, what: &'static str, blob: &Blob, begins: bool) -> Self {
             let held = Download::new(&name, blob);
+            if let Err(e) = &held {
+                log::warn!("no download: {e}");
+            }
             let begun = begins.then(|| held.as_ref().is_ok_and(|d| d.begin().is_ok()));
             Self {
                 name,
@@ -397,14 +515,19 @@ mod in_a_browser {
                     format!("Your browser is downloading {name}. Check that it arrived.")
                 }
                 Ok(_) => format!("{} is ready.", self.what),
-                Err(e) => format!("The browser did not take {}: {e}", self.name),
+                Err(_) => format!("The browser did not take {}.", self.name),
             }
         }
 
-        pub fn with_sound(&self, file: Vec<u8>) -> Result<Self, Error> {
+        /// Nobody has downloaded it yet.
+        pub fn waits(&self) -> bool {
+            self.held.is_ok() && !self.has_begun.get()
+        }
+
+        pub fn with_sound(&self, file: Vec<u8>) -> Result<Writing, Error> {
             let name = self.name.replace(".mp4", ".wav");
             let blob = crate::save::blob(&file, "audio/wav").map_err(Error::Encoder)?;
-            Ok(Self::new(name, "The sound", &blob, false))
+            Ok(Writing(Some(Self::new(name, "The sound", &blob, false))))
         }
 
         pub fn button(&self, ui: &mut egui::Ui, is_first: bool) {
@@ -416,6 +539,15 @@ mod in_a_browser {
             if button_here(ui, text, "") && held.begin().is_ok() {
                 self.has_begun.set(true);
             }
+        }
+    }
+
+    /// A sound that is there at once.
+    pub struct Writing(Option<Made>);
+
+    impl Writing {
+        pub fn poll(&mut self) -> Result<Option<Made>, Error> {
+            Ok(self.0.take())
         }
     }
 
@@ -440,4 +572,57 @@ mod in_a_browser {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub use in_a_browser::Made;
+pub use in_a_browser::{Made, Writing};
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use tmds_video::IfThere;
+
+    use super::native::chosen;
+    use super::*;
+
+    /// Whoever drives for a minute in between waits no longer for it.
+    #[test]
+    fn a_pause_is_no_part_of_the_time_that_is_left() {
+        let seconds = Duration::from_secs_f64;
+        let mut p = Pace::default();
+        let mut now = 100.0;
+        // 100 pictures a second.
+        for n in 0..=300 {
+            p.turn(seconds(now), n);
+            now += 0.01;
+        }
+        let before = p.left(300, 1300).expect("known");
+        assert!((9.9..10.1).contains(&before.as_secs_f64()), "{before:?}");
+        now += 60.0;
+        for n in 301..=600 {
+            p.turn(seconds(now), n);
+            now += 0.01;
+        }
+        // The pause counts for a second, and not for 60.
+        let after = p.left(600, 1300).expect("known");
+        assert!((6.9..9.5).contains(&after.as_secs_f64()), "{after:?}");
+        assert_eq!(Pace::default().left(0, 10), None);
+    }
+
+    #[test]
+    fn only_a_file_that_somebody_was_asked_about_is_replaced() {
+        let folder = std::env::temp_dir().join(format!("tmds-app-chosen-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        for there in ["race.MP4", "notes.txt", "notes.txt.mp4", "race.mp4.mp4"] {
+            std::fs::write(folder.join(there), b"mine").expect("a file");
+        }
+        let of = |name: &str| {
+            let (path, if_there) = chosen(folder.join(name), true);
+            let name = path.file_name().expect("a name").display().to_string();
+            (name, if_there)
+        };
+        assert_eq!(of("race.MP4"), ("race.MP4".into(), IfThere::Replace));
+        assert_eq!(of("new.mp4"), ("new.mp4".into(), IfThere::TakeNext));
+        // They were asked about the notes, and those stay in any case.
+        let notes = ("notes.txt.mp4".into(), IfThere::TakeNext);
+        assert_eq!(of("notes.txt"), notes);
+        assert_eq!(of("other"), ("other.mp4".into(), IfThere::TakeNext));
+        std::fs::remove_dir_all(&folder).expect("removes");
+    }
+}

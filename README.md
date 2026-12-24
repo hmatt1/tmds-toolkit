@@ -81,7 +81,7 @@ buttons you pressed, so the toolkit can drive it again and say whether **its but
 **Save as video.** beside the playback bar saves the race as an .mp4 file, as you see and hear it: with your camera, ghosts, lines and the game's display. Choose where it begins and ends, and how large it is. It is drawn picture by picture, so it
 is smooth on a slow computer as well, and you can go on using the app meanwhile.
 
-It works in the desktop app for Windows, and in Chrome and Edge. Firefox cannot put sound into a video, so there you get the sound as a second file. On a Mac or with Linux the desktop app saves numbered pictures and the sound, for a program that cuts films; use the browser for a video.
+It works in the desktop app for Windows, and in Chrome and Edge. Firefox cannot put sound into a video, so there you get the sound as a second file. On a Mac or with Linux the desktop app saves numbered pictures and the sound, for a program that makes videos of them; use the browser for a video.
 
 ## Many ghosts
 
@@ -294,7 +294,7 @@ One Rust codebase builds the website (WebAssembly), the desktop app and the comm
 | `tmds-sim` | The driving: the game's physics, step by step, in whole numbers, without a picture |
 | `tmds-session` | Playing, driving, editing, ghosts and undo as commands, without a window |
 | `tmds-rpc` | The same commands for scripts, programs and AI assistants: rights, files, JSON-RPC, MCP |
-| `tmds-video` | Films as .mp4, with the system's or the browser's own encoder |
+| `tmds-video` | Videos as .mp4, with the system's or the browser's own encoder |
 | `tmds-app` | The viewer app (desktop and web), built with `egui` |
 | `tmds-cli` | The `tmds` command-line tool |
 | `tmds-oracle` | Test-only: compiles the game's own code from a local decompilation and checks the toolkit against it |

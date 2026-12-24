@@ -16,7 +16,7 @@ use tmds_session::{
     Audience, Caller, Command, Effect, EffectChange, EffectsSet, Error, Eyes, Kind, Listening,
     Shell,
 };
-use tmds_video::{Clock, Filled, Moment, Picture, PictureSource, SAMPLE_RATE, SoundSource};
+use tmds_video::{Clock, Filled, Moment, Picture, PictureSource, Ratio, SAMPLE_RATE, SoundSource};
 use web_time::{Duration, Instant};
 
 use super::camera::{self, Mode};
@@ -33,6 +33,10 @@ const POINTS: f32 = 720.0;
 const JOBS_BUDGET: Duration = Duration::from_millis(4);
 /// How loud a film is, of what the mixer could do: as the app is with its usual volume. Louder, many cars at once would be bent out of shape.
 const VOLUME: f32 = 0.5;
+/// The sound begins so many steps before the film, and nobody hears that: what has begun there still sounds in the film. Two seconds.
+const LEAD: i64 = 120;
+/// The film's last samples get quieter, or an engine that is cut off would click. A hundredth of a second.
+const FADE: u64 = 480;
 
 /// What of the things that lie over the picture is in the film. What is not on the screen is not in the film either.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +63,8 @@ impl Default for Shown {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FilmOrder {
     pub size: (u32, u32),
+    /// Pictures a second: the clouds move by themselves, and not with the race.
+    pub rate: Ratio,
     pub countdown: bool,
     pub shown: Shown,
 }
@@ -69,6 +75,9 @@ struct FilmRace {
     shell: Shell,
     ctx: egui::Context,
     screen: Glass,
+    rate: Ratio,
+    /// Where the clouds are in the first picture, and how fast they are, if they move by themselves.
+    clouds: Option<(i32, i32)>,
     /// How many models of the track were missing when it began.
     missing: usize,
     is_settled: bool,
@@ -96,7 +105,8 @@ pub struct Sound {
     clock: Clock,
     listening: Listening,
     mixer: Mixer,
-    /// The next step to be heard.
+    /// The film's first step, and the next one to be heard: up to [`LEAD`] steps before that at first.
+    first: i64,
     step: i64,
     has_begun: bool,
     /// Left and right, from the sample `from` on.
@@ -211,21 +221,79 @@ impl TracksView {
         ctx: &egui::Context,
         order: &FilmOrder,
     ) -> Result<RaceFilm, Error> {
-        let gpu = self
-            .screen
-            .gpu
-            .as_ref()
-            .filter(|_| !self.screen.device_lost());
+        // Every field has its name here, so that a new one does not compile until somebody has decided whether a film has the same.
+        let Self {
+            // A film has the same.
+            rom,
+            library,
+            screen,
+            opened,
+            options,
+            time_of_day,
+            mode,
+            fly,
+            above,
+            orbit,
+            orbit_untouched,
+            haze,
+            moving_sky,
+            show,
+            on_top,
+            wireframe,
+            rigs,
+            playback,
+            lines,
+            sound,
+            // It works these out itself, as every view does.
+            foreground: _,
+            aspect: _,
+            drawn: _,
+            went_behind: _,
+            on_board: _,
+            camera_chosen: _,
+            audience: _,
+            // Which track, and in what light: it is open.
+            state: _,
+            env: _,
+            own: _,
+            selected: _,
+            open_error: _,
+            time_chosen: _,
+            last_track: _,
+            picked: _,
+            takes_picked: _,
+            // Lists and panels, and what is only for whoever has a mouse and a keyboard.
+            language: _,
+            names_for: _,
+            names: _,
+            words: _,
+            stock_names: _,
+            texts_error: _,
+            reveal: _,
+            take_keyboard: _,
+            panels: _,
+            width: _,
+            driving: _,
+            sound_open: _,
+            list: _,
+            editor: _,
+            lab: _,
+            has_dragged: _,
+            view_id: _,
+            films: _,
+            film_card: _,
+        } = self;
+        let gpu = screen.gpu.as_ref().filter(|_| !screen.device_lost());
         let gpu = gpu.ok_or_else(|| {
             Error::unavailable("no_graphics", "there is no graphics device to draw with")
         })?;
-        let picture = &self.screen.picture;
+        let picture = &screen.picture;
         let stage = picture.shown.as_ref().filter(|_| picture.loading.is_none());
         let stage = stage.ok_or_else(|| {
             let text = "the track is still being built: try again in a moment";
             Error::new(Kind::NotReady, text).with("why", "loading")
         })?;
-        let shell = self.playback.studio.for_film(order.countdown)?;
+        let shell = playback.studio.for_film(order.countdown)?;
         if !order.shown.race_display {
             let off = EffectChange {
                 on: Some(false),
@@ -236,18 +304,13 @@ impl TracksView {
         }
         let glass = Glass::new(&gpu.shared.rs, order.size);
         let own = GpuView::of(gpu.shared.on(&glass.rs));
-        let mut v = Self::with_library(
-            self.rom.clone(),
-            self.library.clone(),
-            Some(own),
-            shell.studio(),
-        );
+        let mut v = Self::with_library(rom.clone(), library.clone(), Some(own), shell.studio());
         v.playback
             .studio
-            .bring_grounds(self.options.balloon_variant, self.grounds());
+            .bring_grounds(options.balloon_variant, self.grounds());
         v.screen.picture.shown = Some(stage.shared());
         // Without a ROM, in tests, there is none.
-        if let Some(o) = &self.opened {
+        if let Some(o) = opened {
             let track = Arc::clone(&o.track);
             let (markers, _) = scene::markers(&track);
             let marked = (Arc::clone(&track), markers);
@@ -261,22 +324,27 @@ impl TracksView {
                 own: None,
             });
         }
-        (v.options, v.time_of_day) = (self.options, self.time_of_day);
-        (v.mode, v.fly, v.above) = (self.mode, self.fly, self.above);
-        (v.orbit, v.orbit_untouched) = (self.orbit, self.orbit_untouched);
+        (v.options, v.time_of_day) = (*options, *time_of_day);
+        (v.mode, v.fly, v.above) = (*mode, *fly, *above);
+        (v.orbit, v.orbit_untouched) = (*orbit, *orbit_untouched);
         v.camera_chosen = true;
-        (v.haze, v.show, v.on_top) = (self.haze, self.show, self.on_top);
+        (v.haze, v.show, v.on_top) = (*haze, *show, *on_top);
         v.show[MARKERS] &= order.shown.markers;
-        v.wireframe = self.wireframe;
-        v.rigs.clone_from(&self.rigs);
-        v.playback.like(&self.playback);
+        v.wireframe = *wireframe;
+        v.rigs.clone_from(rigs);
+        v.playback.like(playback);
         v.playback.names &= order.shown.names;
-        v.lines = self.lines.for_film(glass.points, order.shown.lines);
+        v.lines = lines.for_film(glass.points, order.shown.lines);
+        v.moving_sky = *moving_sky;
+        let sky = picture.sky().filter(|_| *moving_sky);
+        let clouds = sky.map(|(start, spin)| (screen.sky_angle().unwrap_or(start), spin));
         v.audience = Audience::Film;
         let own_ctx = egui::Context::default();
         own_ctx.set_theme(ctx.theme());
-        v.sound = self.sound.like();
+        v.sound = sound.like();
         Ok(RaceFilm(Rc::new(RefCell::new(FilmRace {
+            rate: order.rate,
+            clouds,
             missing: stage.failed(),
             view: v,
             shell,
@@ -312,13 +380,13 @@ impl TracksView {
             taken = draw_labels(ui, rect, &camera, &o.labels);
         }
         self.ghost_names(ui, rect, &camera, &cars, &mut taken);
-        self.lines_legend(ui, rect.shrink(8.0));
+        self.lines_legend(ui, rect.shrink(8.0), self.playback.names);
     }
 
-    /// Why the last picture is not as it should be.
+    /// Why the last picture is not as it should be, for the visitor. What the graphics card says is for the log.
     fn film_trouble(&self, missing: usize) -> Option<String> {
         if self.screen.device_lost() {
-            return Some("the graphics device was lost".into());
+            return Some("the graphics card was lost. Close the toolkit and open it again".into());
         }
         let p = &self.screen.picture;
         let gpu = self.screen.gpu.iter().flat_map(GpuView::errors);
@@ -334,6 +402,11 @@ impl TracksView {
             .chain(cars)
             .next();
         let models = || p.stage().is_some_and(|s| s.failed() > missing);
+        let first = first.map(|e| {
+            log::warn!("a picture of a video: {e}");
+            "the graphics card did not draw it, perhaps for lack of memory. Choose a smaller size"
+                .to_owned()
+        });
         first.or_else(|| models().then(|| "parts of the track did not fit any more".into()))
     }
 }
@@ -372,6 +445,16 @@ impl FilmRace {
     }
 
     fn draw(&mut self, number: u64, at: Moment) -> Result<Picture, String> {
+        // Nothing gets ready without it.
+        if self.view.screen.device_lost() {
+            return self.check().map(|()| Picture::NotYet);
+        }
+        if let Some((from, spin)) = self.clouds {
+            let updates = 60 * number * u64::from(self.rate.den) / u64::from(self.rate.num);
+            let updates = u32::try_from(updates).unwrap_or(u32::MAX);
+            let angle = tmds_render::track::sky_angle_after(from, spin, updates);
+            self.view.screen.place_sky(angle);
+        }
         self.shell.session().show_moment(at.steps());
         let is_known = self.shell.session().prepare_looks();
         if !is_known {
@@ -446,11 +529,14 @@ impl RaceFilm {
         let s = session.state();
         let open = s.race.as_ref().ok_or("no race is open")?;
         let (rules, bank) = race.view.sound.kit(race.view.rom.as_ref(), open.env)?;
+        let first = clock.picture(0).step;
+        let earliest = (s.start().floor() as i64).min(first);
         Ok(Sound {
             listening: Listening::new(s, open, rules),
             mixer: Mixer::new(bank, f64::from(SAMPLE_RATE), VOLUME),
             race: Rc::clone(&self.0),
-            step: clock.picture(0).step,
+            first,
+            step: earliest.max(first - LEAD),
             clock,
             has_begun: false,
             made: Vec::new(),
@@ -471,8 +557,11 @@ impl SoundSource for Sound {
         let old = first.saturating_sub(self.from) as usize;
         self.made.drain(..(2 * old).min(self.made.len()));
         self.from = first;
-        while self.made.len() < 2 * out.len() {
-            let samples = |step| self.clock.first_sample_of(step);
+        while self.step < self.first || self.made.len() < 2 * out.len() {
+            let is_early = self.step < self.first;
+            // Any steps are as long as those before the film.
+            let shift = if is_early { LEAD } else { 0 };
+            let samples = |step| self.clock.first_sample_of(step + shift);
             let frames = (samples(self.step + 1) - samples(self.step)) as usize;
             let mut race = self.race.borrow_mut();
             let Some(heard) = race.hear(&mut self.listening, self.has_begun, self.step) else {
@@ -481,9 +570,13 @@ impl SoundSource for Sound {
             self.has_begun = true;
             self.mixer.step_of(&heard, frames, &mut self.made);
             self.step += 1;
+            if is_early {
+                self.made.clear();
+            }
         }
-        for (o, made) in out.iter_mut().zip(self.made.as_chunks::<2>().0) {
-            *o = *made;
+        for ((k, o), made) in (first..).zip(out).zip(self.made.as_chunks::<2>().0) {
+            let left = self.clock.samples().saturating_sub(k).min(FADE);
+            *o = made.map(|v| v * (left as f32 / FADE as f32));
         }
         Ok(Filled::Yes)
     }

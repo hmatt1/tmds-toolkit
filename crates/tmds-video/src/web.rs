@@ -128,7 +128,7 @@ fn words(e: &JsValue) -> String {
 }
 
 fn failed(e: JsValue) -> Error {
-    Error::Encoder(words(&e))
+    Error::System(words(&e))
 }
 
 /// The bytes of an `ArrayBuffer`, or of a view of one.
@@ -255,9 +255,11 @@ impl Handover {
         match &self.reading.borrow().end {
             None => Ok(None),
             Some(Ok(())) => Ok(Some(self.film.clone())),
-            Some(Err(e)) => Err(Error::Encoder(format!(
-                "the browser could not keep the film, perhaps because its disk or memory is full ({e})"
-            ))),
+            // Why is for the browser's console.
+            Some(Err(_)) => Err(Error::Encoder(
+                "the browser could not keep the video, perhaps because its disk or memory is full"
+                    .into(),
+            )),
         }
     }
 }
@@ -479,7 +481,7 @@ pub async fn look_at_any_size(settings: &Settings) -> Choice {
             choice.offer.sound = true;
         } else {
             choice.offer.why = Some(
-                "This browser cannot put sound into an .mp4, so the film will be silent. Chrome and Edge can, on Windows or a Mac. The sound can be saved beside it as a WAV file.".into(),
+                "This browser cannot put sound into an .mp4, so the video will be silent. Chrome and Edge can, on Windows or a Mac. The sound can be saved beside it as a WAV file.".into(),
             );
         }
     }
@@ -487,7 +489,11 @@ pub async fn look_at_any_size(settings: &Settings) -> Choice {
     choice
 }
 
-fn not_too_big(settings: &Settings) -> Result<(), Error> {
+/// Whether a page may try a film of this length: below [`MOST_BYTES`].
+///
+/// # Errors
+/// [`Error::Invalid`], with both sizes.
+pub fn not_too_big(settings: &Settings) -> Result<(), Error> {
     let about = settings.about_bytes();
     if about <= MOST_BYTES {
         return Ok(());
@@ -495,7 +501,7 @@ fn not_too_big(settings: &Settings) -> Result<(), Error> {
     Err(Error::Invalid {
         field: "to_step",
         why: format!(
-            "This film may have up to {}, and in a browser the toolkit makes films of up to {}. Choose a shorter film or a smaller size, or use the desktop version",
+            "This video may have up to {}, and in a browser the toolkit makes videos of up to {}. Choose a shorter one or a smaller size, or use the desktop version",
             in_words(about),
             in_words(MOST_BYTES)
         ),
@@ -713,7 +719,7 @@ impl Web {
 
     fn check(&self) -> Result<(), Error> {
         match self.made.borrow_mut().error.take() {
-            Some(e) => Err(Error::Encoder(e)),
+            Some(e) => Err(Error::System(e)),
             None => Ok(()),
         }
     }
@@ -844,6 +850,8 @@ impl Encoder for Web {
 /// Numbered pictures and the sound as one zip file, for [`crate::series::Series`].
 #[derive(Default)]
 pub struct Zipped {
+    /// Of all files so far.
+    bytes: u64,
     zip: Zip,
     data: Pieces,
     handover: Option<Handover>,
@@ -853,6 +861,13 @@ impl Shelf for Zipped {
     type Made = Blob;
 
     fn put(&mut self, name: &str, bytes: &[u8]) -> Result<(), Error> {
+        self.bytes += bytes.len() as u64;
+        if self.bytes > MOST_BYTES {
+            let most = in_words(MOST_BYTES);
+            return Err(Error::Encoder(format!(
+                "the pictures are more than {most} together, which is too much for a browser. Choose a shorter video or a smaller size, or use the desktop version"
+            )));
+        }
         let head = self.zip.file(name, bytes)?;
         self.data.add(&head).map_err(failed)?;
         self.data.add(bytes).map_err(failed)
@@ -873,9 +888,9 @@ impl Shelf for Zipped {
         *self = Self::default();
     }
 
-    /// As much as a zip file of our simple kind holds.
+    /// As for a film: a browser may keep all of it in memory.
     fn most(&self) -> u64 {
-        u32::MAX.into()
+        MOST_BYTES
     }
 
     fn saving(&self) -> Option<(u64, u64)> {

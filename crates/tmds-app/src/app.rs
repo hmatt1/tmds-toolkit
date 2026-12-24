@@ -425,6 +425,9 @@ impl TmdsApp {
             self.desk.by_hand_from = self.loader.next_number();
         }
         // Without a file they are for the game that is kept.
+        if startup.film.is_some() {
+            self.film_at_start = film_at_start::AtStart::Starting(None);
+        }
         if is_given || startup != Startup::default() {
             self.startup = Some(startup);
         }
@@ -512,9 +515,8 @@ impl TmdsApp {
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
+        self.films.line(ui);
         ui.horizontal(|ui| {
-            // First, so that the buttons are within reach on a phone.
-            self.films.line(ui);
             let progress = self.loader.progress();
             let busy = progress.is_some();
             if let Some(progress) = progress {
@@ -619,7 +621,7 @@ impl eframe::App for TmdsApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.host.turn(ctx);
         self.films.turn(ctx, &self.host);
-        self.host.films = self.films.is_busy();
+        self.host.films = self.films.would_be_lost();
         #[cfg(not(target_arch = "wasm32"))]
         self.film_at_start(ctx);
         #[cfg(not(target_arch = "wasm32"))]

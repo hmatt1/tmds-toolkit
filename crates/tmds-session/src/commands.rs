@@ -947,19 +947,21 @@ of_the_host! {
         balloon: Option<u32>,
     }
 
-    /// Tells about a film of the race as it is on the screen now, without making it: how long and about how big it gets, and whether this computer can make it.
+    /// Tells about a video of the race as it is on the screen now, without making it: how long and about how big it gets, and whether this computer can make it.
     Query VideoGetPlan = "video.get_plan" {} optional {
         /// The first step in it. The start of the race, if it is left out; the countdown before it is from -181 on.
         from_step: Option<i32>,
-        /// The step after the last one. If it is left out, the film ends a moment after the followed ghost has finished.
+        /// The step after the last one. If it is left out, the video ends a moment after the followed ghost has finished.
         to_step: Option<i32>,
+        /// Whether the game's countdown is shown and heard before step 0. If it is left out: if the video begins before all ghosts do, else as on the screen now.
+        countdown: Option<bool>,
         /// Width and height in pixels, both even. `[1920, 1080]`, if it is left out.
         size_px: Option<VideoSize>,
         /// Pictures a second. 60, if it is left out.
         rate: Option<u32>,
         /// How much room it may take for how good it looks. `good`, if it is left out.
         quality: Option<VideoQuality>,
-        /// How fast the race goes by: 0.25 is slow motion. At any other speed than 1 a film is silent for now.
+        /// How fast the race goes by: 0.25 is slow motion. At any other speed than 1 a video is silent for now.
         speed: Option<f64>,
         /// Whether it has the sound of the race. If it is left out, it has.
         sound: Option<bool>,
@@ -969,7 +971,7 @@ of_the_host! {
         kind: Option<VideoKind>,
     }
 
-    /// Saves the race as it is on the screen now as a film: the same track, ghosts, looks, lines, effects and camera, with its sound. Whatever changes meanwhile
+    /// Saves the race as it is on the screen now as a video: the same track, ghosts, looks, lines, effects and camera, with its sound. Whatever changes meanwhile
     /// is not in it. It is done when the file is there; `jobs.wait` waits for it.
     Job VideoExport = "video.export" {
         /// The file, ending in `.mp4`; for `pictures` a folder that is not there yet.
@@ -977,15 +979,17 @@ of_the_host! {
     } optional {
         /// The first step in it. The start of the race, if it is left out; the countdown before it is from -181 on.
         from_step: Option<i32>,
-        /// The step after the last one. If it is left out, the film ends a moment after the followed ghost has finished.
+        /// The step after the last one. If it is left out, the video ends a moment after the followed ghost has finished.
         to_step: Option<i32>,
+        /// Whether the game's countdown is shown and heard before step 0. If it is left out: if the video begins before all ghosts do, else as on the screen now.
+        countdown: Option<bool>,
         /// Width and height in pixels, both even. `[1920, 1080]`, if it is left out.
         size_px: Option<VideoSize>,
         /// Pictures a second. 60, if it is left out.
         rate: Option<u32>,
         /// How much room it may take for how good it looks. `good`, if it is left out.
         quality: Option<VideoQuality>,
-        /// How fast the race goes by: 0.25 is slow motion. At any other speed than 1 a film is silent for now.
+        /// How fast the race goes by: 0.25 is slow motion. At any other speed than 1 a video is silent for now.
         speed: Option<f64>,
         /// Whether it has the sound of the race. If it is left out, it has.
         sound: Option<bool>,

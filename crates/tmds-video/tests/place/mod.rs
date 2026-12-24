@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use tmds_video::media_foundation::MediaFoundation;
-use tmds_video::{Film, Quality, Ratio, Settings};
+use tmds_video::{Film, IfThere, Quality, Ratio, Settings};
 
 use super::made_up::{Beeper, Painter};
 
@@ -20,7 +20,9 @@ impl Place {
         Self(path)
     }
 
+    /// Once the threads are done that write and remove them.
     pub fn files(&self) -> Vec<String> {
+        tmds_video::beside::wait_for_all();
         let all = std::fs::read_dir(&self.0).expect("the folder");
         let name = |f: std::io::Result<std::fs::DirEntry>| {
             f.expect("a file")
@@ -52,8 +54,8 @@ pub fn settings(size: (u32, u32), rate: u32, steps: std::ops::Range<i64>) -> Set
     }
 }
 
-pub fn film(s: &Settings, to: &Path, overwrite: bool) -> Film<Painter, Beeper, MediaFoundation> {
-    let encoder = MediaFoundation::new(s, to, overwrite).expect("an encoder");
+pub fn film(s: &Settings, to: &Path, if_there: IfThere) -> Film<Painter, Beeper, MediaFoundation> {
+    let encoder = MediaFoundation::new(s, to, if_there).expect("an encoder");
     let sound = s.sound.then(|| Beeper { clock: s.clock() });
     Film::new(s, Painter::new(s.size), sound, encoder, None).expect("a film")
 }

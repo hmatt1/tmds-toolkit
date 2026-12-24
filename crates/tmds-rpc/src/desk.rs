@@ -418,7 +418,7 @@ impl Desk {
             "tracks.open" => self.tracks_open(&read(params)?, options, cancelled),
             "library.list" => self.library_list(options),
             "video.get_plan" | "video.export" => {
-                let text = "a film is drawn by the app, and this studio has no window: use Save as video there";
+                let text = "a video is drawn by the app, and this studio has no window: use Save as video there";
                 Err(Error::unavailable("needs_app", text))
             }
             _ => Err(Error::new(Kind::Internal, "the command is not connected")),
