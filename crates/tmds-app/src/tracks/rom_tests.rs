@@ -417,7 +417,7 @@ fn track_limits_cover_the_rom() {
                     usage,
                 };
                 let c = converter
-                    .convert(&plan, &spec, &read)
+                    .convert(plan.colours(), &spec, &read)
                     .unwrap_or_else(|e| panic!("{e}"));
                 models += 1;
                 validate_model(&c.model).expect("valid").meshes
@@ -1022,7 +1022,7 @@ fn shoot(
     let mut converter = scene::Converter::default();
     for (spec, slot) in stage.plan.specs.iter().zip(&mut stage.models) {
         let c = converter
-            .convert(&stage.plan, spec, &read)
+            .convert(stage.plan.colours(), spec, &read)
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         let old = slot.as_ref().expect("loaded");
         *slot = Some(Rc::new(Loaded {

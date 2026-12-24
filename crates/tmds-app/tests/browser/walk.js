@@ -715,6 +715,36 @@ const walks = {
     await is_heard();
     step('and is there while they watch it');
   },
+  // Comes back, and saves the open track as a 3D model, with either light.
+  async model() {
+    await click('Tracks');
+    await click('Stadium A1');
+    await until('Gold');
+    await unfold('More options');
+    await click('Save as 3D model\u2026');
+    for (const [light, says] of [['Light as in the game', 'Light and reflections stay'], ['Light of the other program', 'Reflections stay']]) {
+      await click(light);
+      await until(says);
+      blob = null;
+      const before = performance.now();
+      await click('Save\u2026');
+      await until(() => blob, 10);
+      const took = Math.round(performance.now() - before);
+      const [magic, version, length] = new Uint32Array(await blob.slice(0, 12).arrayBuffer());
+      if (magic !== 0x46546c67 || version !== 2 || length !== blob.size) throw new Error('that is no glTF file');
+      await until('Stadium_A1.glb');
+      await fetch('/ghost', { method: 'POST', body: blob });
+      step(`${light}: ${blob.size} bytes, ${took} ms with the click`);
+    }
+    await click('Close');
+    never('Blender');
+    // The same file, dropped: it is told what it is.
+    drop(new File([blob], 'PERSONAL NAME.glb'));
+    await until('Saved from the game');
+    await until("can't be kept or put on a track yet");
+    never('Keep it');
+    step('and opened again');
+  },
   // Looks at the cars last, and at another track.
   async place() {
     await until('Add your game');

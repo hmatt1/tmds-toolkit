@@ -13,13 +13,16 @@
 //! panel size change. Gallery textures are decoded when they scroll into view, within a time budget per frame
 //! and a texel budget. One renderer per GPU device serves every viewer ([`install_gpu`]).
 
-pub mod adapter;
 pub mod camera;
+pub mod glb_view;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod glb_view_tests;
 pub mod library;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod rom_tests;
-#[cfg(test)]
-pub(crate) mod synth;
+pub mod save_card;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod save_card_tests;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -39,6 +42,20 @@ use crate::viewers::{OpenContext, Panels, Tabs, Viewer, extension, on_a_phone};
 use adapter::{AdaptCache, Adapted, ExtraTexture, GallerySource, TextureStatus};
 use camera::Orbit;
 pub use library::{Library, LoadedSet, game_path, load_set};
+pub use tmds_models::adapter;
+#[cfg(test)]
+pub(crate) use tmds_models::synth;
+
+/// Tests: a made-up model of the game as a `.glb`.
+#[cfg(test)]
+pub(crate) fn made_up_glb() -> Vec<u8> {
+    let bytes = synth::Spec::new(2).with_tex0().build();
+    let read = |_: &str| Some(bytes.clone());
+    let thing = tmds_models::things::model("graphics/a.nsbmd", Preset::Neutral, &read);
+    let thing = thing.expect("a model");
+    let file = thing.write(tmds_models::Light::Game, thing.first_look());
+    file.expect("a file").bytes
+}
 
 /// Time a "find textures anywhere" step may take per frame (like the loader's hashing slices).
 const SCAN_BUDGET: Duration = Duration::from_millis(8);
@@ -465,6 +482,26 @@ struct ModelViewer {
     find_anywhere: bool,
     scan: Option<Scan>,
     extra: HashMap<ResName, ExtraTexture>,
+    save_card: save_card::SaveCard,
+}
+
+/// What of a file could not be shown, and is not in a saved one either. In **Details** it stands more exactly.
+fn missing(a: &Adapted) -> Vec<String> {
+    let parts = match a.errors.len() + a.errors_suppressed {
+        0 => None,
+        1 => Some("1 part of the model could not be read, and is not in the file.".to_owned()),
+        n => Some(format!(
+            "{n} parts of the model could not be read, and are not in the file."
+        )),
+    };
+    let pictures = match a.unresolved.len() {
+        0 => None,
+        1 => Some("1 picture was not found, so its place is plain.".to_owned()),
+        n => Some(format!(
+            "{n} pictures were not found, so their places are plain."
+        )),
+    };
+    parts.into_iter().chain(pictures).collect()
 }
 
 impl ModelViewer {
@@ -505,6 +542,7 @@ impl ModelViewer {
             find_anywhere: false,
             scan: None,
             extra: HashMap::new(),
+            save_card: Default::default(),
         };
         v.readapt();
         v.orbit = Orbit::fitted(v.adapted.as_ref().and_then(|a| a.bounds));
@@ -694,8 +732,28 @@ impl ModelViewer {
                     .reset(self.adapted.as_ref().and_then(|a| a.bounds));
                 self.render_needed = true;
             }
+            self.save_model(ui);
         });
         ui.weak("Drag: rotate · right-drag: pan · wheel: zoom · double-click: reset");
+    }
+
+    /// The model as it is shown, as a file for other 3D programs.
+    fn save_model(&mut self, ui: &mut egui::Ui) {
+        let mut card = std::mem::take(&mut self.save_card);
+        if let (Ok(set), Some(a)) = (&self.set, &self.adapted) {
+            card.ui(ui, save_card::Has::default(), |_| {
+                let name = set.file.model().map(|m| m.name.to_text());
+                let name = name.map_err(|e| e.to_string())?;
+                let light = preset_of(self.choice, self.race);
+                let thing = tmds_models::Thing::of_model(name, a.model.clone(), light);
+                Ok(save_card::Made {
+                    thing,
+                    from: self.orbit.camera(),
+                    missing: missing(a),
+                })
+            });
+        }
+        self.save_card = card;
     }
 
     fn viewport(&mut self, ui: &mut egui::Ui) {
@@ -1331,6 +1389,7 @@ mod tests {
             path: "a.nsbmd",
             bytes: &bytes,
             source: None,
+            game: None,
             render_state: w.render_state.clone(),
         });
         let gpu = Rc::clone(&v.gpu.as_ref().expect("a GPU").shared);
@@ -1388,6 +1447,7 @@ mod tests {
             path: "vfs/graphics/x.nsbmd",
             bytes: b"BMD0 junk",
             source: None,
+            game: None,
             render_state: None,
         };
         let v = ModelViewer::new(&cx);
@@ -1412,6 +1472,7 @@ mod tests {
             path: "vfs/graphics/cars/stadium/0/lod1.nsbmd",
             bytes: &bytes,
             source: None,
+            game: None,
             render_state: None,
         };
         let mut v = ModelViewer::new(&cx);

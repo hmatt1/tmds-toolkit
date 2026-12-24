@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/tmds-core", "crates/tmds-cli", "crates/tmds-app", "crates/tmds-oracle", "crates/tmds-render", "crates/tmds-rpc", "crates/tmds-session", "crates/tmds-sim", "crates/tmds-video"]
+members = ["crates/tmds-core", "crates/tmds-cli", "crates/tmds-app", "crates/tmds-models", "crates/tmds-oracle", "crates/tmds-render", "crates/tmds-rpc", "crates/tmds-session", "crates/tmds-sim", "crates/tmds-video"]
 
 [workspace.package]
 version = "0.0.0"

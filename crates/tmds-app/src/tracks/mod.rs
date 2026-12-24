@@ -67,6 +67,7 @@ mod race_display;
 mod race_display_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod rom_tests;
+mod save_model;
 pub mod scene;
 mod screen;
 mod smoke;
@@ -267,6 +268,7 @@ struct TracksView {
     audience: Audience,
     films: Films,
     film_card: film_card::FilmCard,
+    save_card: crate::model_view::save_card::SaveCard,
 }
 
 impl TracksView {
@@ -359,6 +361,7 @@ impl TracksView {
             audience: Audience::Person,
             films: Films::default(),
             film_card: film_card::FilmCard::default(),
+            save_card: Default::default(),
         }
     }
 
@@ -1404,6 +1407,7 @@ impl TracksView {
                          picks one at random.",
                     );
                 }
+                self.save_model(ui);
             });
         if tod != self.time_of_day {
             let own = self.opened.as_ref().map(|o| o.track.table.time_of_day);

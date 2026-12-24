@@ -315,7 +315,7 @@ Sources: [MDN](https://developer.mozilla.org/en-US/docs/Web/API/Storage_API/Stor
 **What "stored" means in a browser: it is on the disk,** as far as a browser can say that. We ask it to wait for the disk before it says so (`durability: "strict"`), as **Move to the bin**, **Put back** and **Undo** write the bytes anew under another name and delete the old ones in the same change: otherwise a power
 cut within the next seconds could take an older drive or save with it, and not only the newest. What was half on the disk all the same is noticed by its SHA-1, and said to be damaged. On the desktop a file is on the disk before anything is said, too (7.3).
 
-**Chrome's and Edge's storage can stop for good.** Seen in the tests (`store.html`), in Chrome in up to one of four visits and in Edge in one of twenty, more or fewer with how busy the computer is; in Firefox never. Always at the same place. Measured in December 2026:
+**Chrome's and Edge's storage can stop for good.** Seen in the tests (`store.html`), in Chrome in up to one of four visits and in Edge in one of twenty, more or fewer with how busy the computer is; in those visits never in Firefox. Always at the same place. (On a computer that was nearly full, Firefox did not answer either, in 6 of 10 visits: there it was the opening of a database after it had been deleted. That has not been looked into.) Measured in December 2026:
 
 - A page was closed in the middle of writing a file, some time later the database was deleted under the open page and made again, and then a file is stored. All requests of that transaction are answered, `complete` and `abort` never come, and `abort()` is refused (`InvalidStateError`): the browser is
   writing already, and does not come to an end.
@@ -473,6 +473,8 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | How the lines and trails of all ghosts look | `lines.*` | yes. A line and a trail each have their own thickness and strength (`lines.width`, `lines.trail_width` and so on), and `next_s` and `trail_s` their own length, whichever is shown: `lines.get` tells only those in use |
 | Save as video: size, pictures a second, quality, sound, the music in it, and what over the picture is in it | `tracks.video_*` | yes. The music only if it was chosen otherwise there than for listening |
 | Which part of the race the video has, its speed, the countdown in it, numbered pictures instead | | no: that is about one video |
+| Save as 3D model, in every view: the light, the collision shape, the simple models, the landscape | | no, only until the app is closed: with a choice from weeks ago somebody would get a dark file, and not know why |
+| An opened `.glb`: a car for its size, leave its colours as they are | | no: they belong to that file, which isn't kept either |
 | The physics lab: whether it is open, and what it draws into the picture | `physics.*` | yes. On a phone there is no room for it, and it stays as it was chosen elsewhere |
 | Whether its parts and formulas are unfolded | `tracks.physics_*` | yes: whoever wants them wants them for every step |
 | How the line of one ghost looks | | no: it is the project's |
@@ -534,7 +536,8 @@ One sentence says what happened, a second what it means or what to do. "Game", n
 | Already here | You already have this file. | OK |
 | Another version of the game | This isn't the right game file. The toolkit works with TrackMania DS (USA) only, not with other versions or changed copies. | Which file do I need? · OK |
 | Packed | This file is packed (zip). Unpack it first, then add the file that is inside. | OK |
-| Something else | The toolkit can't open this file. It takes your game, saves and ghosts of it, and single models and scripts from it. | OK |
+| Something else | The toolkit can't open this file. It takes your game, saves and ghosts of it, and single models and scripts from it. It also takes 3D models as .glb files. | OK |
+| A 3D model in another form (`.blend`, `.obj`, `.fbx` and others) | The toolkit takes 3D models as .glb files. Open this one in Blender, and save it there with File, Export, glTF 2.0. | OK |
 | Refused | Your browser doesn't let this page keep files. Everything works until you close this tab. Its privacy settings may be the reason. | |
 | Full | There is no room to keep this file on this device. You can use it until you close this tab. | Open the library · OK |
 | Damaged | This file was damaged while it was stored. Delete it, or add it again. *(The game: Forget it, …)* | Delete for good… |

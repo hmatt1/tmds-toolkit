@@ -5,7 +5,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value as Json, json};
 
 use crate::clock::WhenHidden;
-use crate::commands::{Target, When, WhichCamera, WhichCar};
+use crate::commands::{ModelLight, Target, TimeOfDayName, When, WhichCamera, WhichCar};
 use crate::error::{Error, Kind};
 use crate::film::{VideoKind, VideoOver, VideoQuality, VideoSize};
 use crate::ghost_looks::{GapsBy, SelectHow};
@@ -478,6 +478,8 @@ words! {
     Does: "left" "right" "accelerate" "brake" "air_brake" "respawn" "horn" "restart" "back" "pause" "camera";
     EventName: "document.changed" "track.opened" "playback.changed";
     EnvironmentName: "stadium" "desert" "rally";
+    ModelLight: "game" "program";
+    TimeOfDayName: "rise" "day" "set";
     VideoQuality: "small" "good" "best";
     VideoKind: "mp4" "pictures";
     VideoOver: "race_display" "names" "lines" "markers";

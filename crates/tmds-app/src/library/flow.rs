@@ -90,10 +90,30 @@ pub enum Page {
     Single,
 }
 
+/// What a single file is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SingleKind {
+    /// Of the game.
+    Model,
+    Script,
+    /// A `.glb`, which somebody has changed or found. It can't be kept yet: `docs/studio/model-import.md` 10, step 3.
+    Glb,
+}
+
+impl SingleKind {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Model => "Model",
+            Self::Script => "Script",
+            Self::Glb => "3D model",
+        }
+    }
+}
+
 /// A single file that is open beside the game.
 pub struct Single {
     name: String,
-    is_model: bool,
+    kind: SingleKind,
     len: u64,
     /// The file itself, to keep it. A test may show something else.
     file: Option<Rc<LoadedFile>>,
@@ -652,6 +672,7 @@ impl TmdsApp {
         self.host.bring_drives_back();
         self.mode = self.views_as_before();
         self.desk.game = Some(rom);
+        self.compare_again();
         // A save that has waited for the game is what is wanted; those that are only kept are not.
         let arrived = self.desk.arrived.take();
         self.hand_over_saves(arrived);
@@ -664,6 +685,7 @@ impl TmdsApp {
         self.files = None;
         self.mode = None;
         self.desk.game = None;
+        self.compare_again();
         self.desk.races = None;
         self.desk.links.close();
         self.desk.from_library = None;
@@ -681,7 +703,11 @@ impl TmdsApp {
             }
             self.show_game(Rc::new(rom));
         }
-        self.desk.page = Page::Views;
+        // Whoever looks at a 3D model has added the game for it: now its original stands beside it.
+        let is_glb = |s: &Single| s.kind == SingleKind::Glb;
+        if self.desk.page != Page::Single || !self.desk.single.as_ref().is_some_and(is_glb) {
+            self.desk.page = Page::Views;
+        }
         if by_hand {
             self.desk.added = Some(!fresh);
             self.keep_added_game();
@@ -735,7 +761,11 @@ impl TmdsApp {
                 let items = self.desk.library.index().into_iter().flat_map(Index::kept);
                 let taken: Vec<&str> = items.map(|i| i.name.as_str()).collect();
                 let new = NewItem {
-                    kind: if single.is_model { MODEL } else { SCRIPT },
+                    kind: match single.kind {
+                        SingleKind::Model => MODEL,
+                        SingleKind::Script => SCRIPT,
+                        SingleKind::Glb => return,
+                    },
                     name: rules::accepted(&single.name, &taken).unwrap_or_else(|| "A file".into()),
                     file: file.sha1_hex().to_owned(),
                     len: single.len,
@@ -1885,7 +1915,14 @@ impl TmdsApp {
         let len = source.entries().iter().map(|e| e.size).sum();
         let first = source.entries().first();
         let bytes = first.and_then(|e| source.read(&e.path).ok());
-        let is_model = bytes.is_some_and(|b| b.starts_with(b"BMD0")) || extension(&name) == "nsbmd";
+        let begins = |with: &[u8]| bytes.as_ref().is_some_and(|b| b.starts_with(with));
+        let kind = if begins(b"glTF") {
+            SingleKind::Glb
+        } else if begins(b"BMD0") || extension(&name) == "nsbmd" {
+            SingleKind::Model
+        } else {
+            SingleKind::Script
+        };
         if self.desk.page != Page::Single {
             self.desk.back = self.desk.page;
         }
@@ -1893,12 +1930,24 @@ impl TmdsApp {
         self.desk.single = None;
         self.desk.single = Some(Single {
             name,
-            is_model,
+            kind,
             len,
             file,
-            files: Files::new(source, self.render_state.clone()),
+            files: Files::beside(source, self.desk.game.clone(), self.render_state.clone()),
         });
         self.desk.page = Page::Single;
+    }
+
+    /// The game has come or gone: a changed block has its original beside it only while there is one.
+    fn compare_again(&mut self) {
+        let game = self.desk.game.clone();
+        if let Some(single) = &mut self.desk.single
+            && single.kind == SingleKind::Glb
+            && let Some(file) = &single.file
+        {
+            let source: Rc<dyn DataSource> = file.clone();
+            single.files = Files::beside(source, game, self.render_state.clone());
+        }
     }
 
     /// What "Back" calls the place it leads to.
@@ -2943,12 +2992,17 @@ impl TmdsApp {
         };
         let is_kept = self.desk.kept_single().is_some();
         let can_keep = single.file.is_some() && !is_kept && self.desk.can_keep();
+        let can_keep = can_keep && single.kind != SingleKind::Glb;
         let changing = self.desk.library.is_changing();
         let (leave, keep) = ui
             .horizontal_wrapped(|ui| {
                 let leave = ui.button(back).clicked();
                 ui.strong(&single.name);
-                let what = if single.is_model { "model" } else { "script" };
+                let what = match single.kind {
+                    SingleKind::Model => "model",
+                    SingleKind::Script => "script",
+                    SingleKind::Glb => "3D model",
+                };
                 let kept = if is_kept { " · stored" } else { "" };
                 ui.weak(format!("a single {what}{kept}"));
                 let button = egui::Button::new("Keep it");
@@ -3101,12 +3155,11 @@ impl TmdsApp {
             pages::Row {
                 thing: Thing::Single,
                 name: &s.name,
-                what: format!(
-                    "{} · {}",
-                    if s.is_model { "Model" } else { "Script" },
-                    rules::size(s.len)
-                ),
-                state: state(kept),
+                what: format!("{} · {}", s.kind.word(), rules::size(s.len)),
+                state: match s.kind {
+                    SingleKind::Glb => State::Loose,
+                    _ => state(kept),
+                },
                 can_show: true,
                 can_rename: kept.is_some(),
                 is_ghost: false,

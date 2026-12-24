@@ -17,7 +17,7 @@ use crate::viewers::extension;
 pub enum Intake {
     Rom(Box<RomSource>),
     Save(Box<Save>),
-    /// A single file of the game that has a viewer.
+    /// A single file that has a viewer: one of the game's, or a 3D model as a `.glb`.
     Single(LoadedFile),
     /// A recorded drive.
     Ghost(Box<WholeGhost>),
@@ -63,6 +63,11 @@ const LOGO_CHECK: (usize, [u8; 2]) = (0x15C, [0x56, 0xCF]);
 const SAVE_ENDINGS: [&str; 6] = ["sav", "dsv", "duc", "dss", "srm", "sa1"];
 /// The size of the chip's image, and of a flash cartridge's save.
 const SAVE_LENS: [usize; 2] = [IMAGE_LEN, 0x80000];
+
+/// Endings of 3D models in other forms, all of which Blender opens. A `.gltf` has its parts in several files.
+const OTHER_MODELS: [&str; 11] = [
+    "gltf", "blend", "obj", "fbx", "stl", "dae", "ply", "usd", "usda", "usdc", "usdz",
+];
 
 fn is_a_rom(name: &str, bytes: &[u8]) -> bool {
     let (at, check) = LOGO_CHECK;
@@ -120,6 +125,17 @@ pub fn sort(file: LoadedFile) -> Intake {
     if Nsbmd::parse(bytes).is_ok() || Chunk::parse(bytes).is_ok() {
         return Intake::Single(file);
     }
+    if let Some(opened) = file.open_model() {
+        // A 3D model, from this toolkit or from anywhere. What is wrong with one is said, and it is not shown.
+        return match opened.as_ref().map(|_| ()) {
+            Ok(()) => Intake::Single(file),
+            Err(why) => Intake::Refused(format!("This 3D model can't be opened: {why}.")),
+        };
+    }
+    if OTHER_MODELS.contains(&extension(name).as_str()) {
+        let why = "The toolkit takes 3D models as .glb files. Open this one in Blender, and save it there with File, Export, glTF 2.0.";
+        return Intake::Refused(why.to_owned());
+    }
     match ghost::look(bytes) {
         Look::Ghost(facts) => {
             let (name, bytes, sha1) = file.into_parts();
@@ -146,7 +162,7 @@ pub fn sort(file: LoadedFile) -> Intake {
                    changed copies.";
         Intake::WrongGame(why.to_owned())
     } else {
-        let why = "The toolkit can't open this file. It takes your game, saves and ghosts of it, and single models and scripts from it.";
+        let why = "The toolkit can't open this file. It takes your game, saves and ghosts of it, and single models and scripts from it. It also takes 3D models as .glb files.";
         Intake::Refused(why.to_owned())
     }
 }
@@ -246,6 +262,26 @@ mod tests {
         let game = [&tmds_core::lua::HEADER[..], &foreign[22..]].concat();
         assert!(matches!(sorted("x", &game), Intake::Single(_)));
         assert!(matches!(sorted("x", &foreign), Intake::Refused(_)));
+    }
+
+    /// Going by the contents, too. What is wrong with one is said without anything out of it.
+    #[test]
+    fn a_3d_model_is_opened_or_refused_in_words() {
+        let good = crate::model_view::made_up_glb();
+        assert!(matches!(sorted("renamed.txt", &good), Intake::Single(_)));
+        let why = refusal("diary.glb", &good[..good.len() - 1]);
+        assert_eq!(why, "This 3D model can't be opened: it is cut off.");
+        // Blender's own are packed, and are not to be called a zip.
+        for (name, bytes) in [
+            ("diary.gltf", &b"{\"asset\": {}}"[..]),
+            ("diary.blend", b"\x1F\x8Babc"),
+            ("diary.OBJ", b"v 1 2 3"),
+        ] {
+            let why = refusal(name, bytes);
+            assert!(why.contains("File, Export, glTF 2.0"), "{why}");
+            assert!(!why.contains("diary"));
+        }
+        assert!(refusal("diary.glb", b"Dear diary").contains("also takes 3D models"));
     }
 
     #[test]
