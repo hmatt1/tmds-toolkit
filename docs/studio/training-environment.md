@@ -1,6 +1,6 @@
 # An environment to pick from
 
-The design of the kit, 2026-12-23. **Milestone A1 of it is built,** and what is built is described in [training.md](training.md) 4; where the two differ, that page counts. Not yet: `depth` and what follows it in the table of senses, `on_road` and the terms behind it, `acts`, several tracks, `starts.anywhere`, `place`, door 3, `hash`, `half`. What for, with which methods and in which order: [training-plan.md](training-plan.md); its milestones A1 to A11 are the only list. What small tries showed is marked *(tried)*; their numbers are rough and their code is not in the
+The design of the kit, 2026-12-23. **Milestone A1 of it is built,** and what is built is described in [training.md](training.md) 4; where the two differ, that page counts. **The numbers here are of the prototype,** not of what was built from it. Not yet: `depth` and what follows it in the table of senses, `on_road` and the terms behind it, `acts`, several tracks, `starts.anywhere`, `place`, door 3, `hash`, `half`. What for, with which methods and in which order: [training-plan.md](training-plan.md); its milestones A1 to A11 are the only list. What small tries showed is marked *(tried)*; their numbers are rough and their code is not in the
 repository.
 
 ## 1. The idea
@@ -68,7 +68,7 @@ So the reward needs a sense of distance, which is the hard part (4). The lidar m
 | `grid` | size, step | 1 x 16 x 32 x 32 | not tried | 3D convolution | nearly honest |
 | `pieces_near` | `most`, `far_m` | most x 12, and a mask | small | attention, or dense | nearly honest |
 | `road_ahead` | `most` | most x 12, and a mask | a look-up | attention, or dense | **privileged:** its order comes from the flood (4) and gives away the way |
-| `left` | | 1 | a look-up | dense | privileged |
+| `left`, built as `to_finish` | | 1 | a look-up | dense | privileged |
 | `everything` | | car, place, checkpoints, `left`, **and the clocks of the ends**: else nobody could know when it counts as stuck | none | dense | privileged |
 
 For comparison, a decision's physics with everything around it takes 2.6 ms for 4096 cars.
@@ -226,7 +226,7 @@ envs.hash(cars)                   # 64 bits: "have I been here"; one's own rule 
 
 ```python
 result = drive(lines, track="Rally B2", start=moment, until=None, backend="cuda")   # lines: tries x steps
-result.finish_time_s, result.left_m, result.first_difference_s, result.moments
+result.finish_time_s, result.to_finish_m, result.first_difference_s, result.moments
 save_ghost("faster.ghost", result, 17)
 ```
 

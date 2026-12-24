@@ -1,10 +1,15 @@
-"""One test for every finished agent, whatever made it: `envs.test(policy)`. Two tables with the same settings can be compared."""
+"""One test for every finished agent, whatever made it: `envs.test(policy)`. What the test fixes, and what stays the agent's, is said in
+docs/studio/training.md 4."""
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import inspect
+import math
 import os
+import random
+import sys
 import warnings
 
 import numpy as np
@@ -12,23 +17,32 @@ from gymnasium.vector import AutoresetMode
 
 from . import _native
 from .core import ENDS
-from .task import toml
+from .parts import starts
+from .task import ACTIONS, button_names, toml
 
+#: Goes up when the same agent gets another result. 1 is the first that was published.
+TEST_VERSION = 1
 #: Seeds of tests begin here, so that no training that counts its seeds from 0 has seen these starts.
 FIRST_SEED = 2**40
-#: No try of a test goes on for longer, whatever the environment's ends say.
-LONGEST_S = 600.0
+#: Before the agent takes over, buttons are held at random for up to so long, and at least for a moment.
+VARY_S = 0.7
+
+_FINISHED, _REFUSED = ENDS.index("finished"), ENDS.index("refused")
+#: Fields that come from the distances over the track.
+_ROUTE = {"to_finish_m", "gained_m", "unsettled_m", "to_checkpoint_m"}
+_SAID = ("method", "steps", "seeds", "learned_from")
 
 
 @dataclasses.dataclass
 class Table:
-    """What came out, and everything that decides it. `print(table)`, `table.save("test.toml")`, `table.save_ghost("best.ghost")`."""
+    """What came out, and everything that decides it. `print(table)`, `table.save("test.toml")`, `table.save_ghost("best.ghost")`.
+    Two tables can be compared if `test_version`, `track`, `tries`, `test_seed` and `limit_s` are the same."""
 
     #: One for each way to choose: with chance, and without.
     results: list[dict]
     #: What the agent knew, on which track, with which versions.
     about: dict
-    #: The whole environment, as in its file.
+    #: The environment that the agent has learned in, as in its file.
     task: dict
     #: The best run of all as a `.ghost` file, or None.
     ghost: bytes | None = None
@@ -51,9 +65,15 @@ class Table:
             line = f"{r['actions']}: {r['finished']} of {r['tries']} tries finished ({r['finished'] / r['tries']:.0%})"
             if r["finished"]:
                 line += f", half of them within {r['median_s']:.2f} s, the best in {r['best_s']:.2f} s"
-            others = ", ".join(f"{n} {name}" for name, n in r["others"].items())
-            out.append(line + (f"; the others: {others}" if others else ""))
-        out += [f"{k}: {', '.join(map(str, v)) if isinstance(v, list) else v}" for k, v in self.about.items()]
+            line += f"; {r['out_of_time']} did not within {self.about['limit_s']:g} s"
+            line += f"; {r['refused']} came to a place that cannot be simulated" if r["refused"] else ""
+            out.append(line)
+            if r["own_ends"]:
+                ends = ", ".join(f"{name} {n}" for name, n in r["own_ends"].items())
+                out.append(f"    its own environment would have ended tries earlier: {ends}")
+        for name, value in self.about.items():
+            if value not in ("", []):
+                out.append(f"{name}: {', '.join(map(str, value)) if isinstance(value, list) else value}")
         return "\n".join(out)
 
 
@@ -61,17 +81,73 @@ def _here(x) -> np.ndarray:
     return x.cpu().numpy() if hasattr(x, "cpu") else np.asarray(x)
 
 
-def _route(task) -> str:
-    """Whether the way over the track was used, and by whom."""
-    seen = [p.name for p in task.sees if p.name in ("left", "everything")]
-    critic = [p.name for p in task.critic_sees if p.name in ("left", "everything")]
-    out = [f"seen ({', '.join(seen)})"] if seen else []
-    out += [f"seen by the critic ({', '.join(critic)})"] if critic else []
-    paid = [p.name for p in task.pays if p.name == "closer"]
-    ended = [p.name for p in task.ends if p.name == "stuck"]
-    out += [f"in the reward ({paid[0]})"] if paid else []
-    out += [f"in the ends ({ended[0]})"] if ended else []
-    return ", ".join(out) or "not used"
+@contextlib.contextmanager
+def _same_chance(seed: int):
+    """Python's, numpy's and torch's own random numbers from this seed on; afterwards they go on as if nothing had been. A generator that a
+    policy has made for itself is its own affair."""
+    torch = sys.modules.get("torch")
+    kept = random.getstate(), np.random.get_state(), torch and torch.get_rng_state()
+    cards = torch and torch.cuda.is_available() and torch.cuda.is_initialized() and torch.cuda.get_rng_state_all()
+    random.seed(seed)
+    np.random.seed(seed % 2**32)
+    if torch:
+        torch.manual_seed(seed)
+    try:
+        yield
+    finally:
+        random.setstate(kept[0])
+        np.random.set_state(kept[1])
+        if torch:
+            torch.set_rng_state(kept[2])
+        if cards:
+            torch.cuda.set_rng_state_all(cards)
+
+
+def _tells(policy) -> bool:
+    try:
+        return "chance" in inspect.signature(policy).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _knowledge(task, reads: dict) -> dict:
+    """What the agent saw that no player could, and whether and by whom the distances over the track were used."""
+    hidden, own, route = [], [], []
+    for who, parts in [("", task.sees), ("the critic: ", task.critic_sees)]:
+        for p in parts:
+            read = sorted(reads.get(("sees", p.name), ())) if p.function else []
+            if p.function:
+                says = {None: "not said", "": "nothing, says its author"}.get(p.hidden, f"{p.hidden}, says its author")
+                own.append(
+                    f"{who}{p.name} reads {', '.join(read) or 'nothing'}; what of it no player could know: {says}"
+                )
+            elif p.hidden:
+                hidden.append(f"{who}{p.name}: {p.hidden}")
+            used = _ROUTE & set(read)
+            if p.name in ("to_finish", "everything") and not p.function:
+                route.append(f"seen by {who or 'the agent: '}{p.name}")
+            elif p.name == "compass" and not p.function:
+                route.append(f"seen by {who or 'the agent: '}compass, for the order of the checkpoints")
+            elif used:
+                route.append(f"seen by {who or 'the agent: '}{p.name}, which reads {', '.join(sorted(used))}")
+    for where, parts, ours in [("reward", task.pays, "closer"), ("ends", task.ends, "stuck")]:
+        for p in parts:
+            used = _ROUTE & set(reads.get((p.group, p.name), ())) if p.function else set()
+            if used or (p.name == ours and not p.function):
+                route.append(f"in the {where}: {p.name}" + (f", which reads {', '.join(sorted(used))}" if used else ""))
+    return {"no_player_could_know": hidden, "own_senses": own, "distances_used": route or ["not at all"]}
+
+
+def _unusual(task) -> list[str]:
+    """What an agent had otherwise than most, and what therefore belongs beside its result."""
+    out = []
+    if task.starts != starts.countdown(VARY_S):
+        out.append(f"in the training tries began with {task.starts}")
+    if task.actions != ACTIONS:
+        out.append(f"it can press {', '.join(button_names(a) for a in task.actions)}")
+    if task.decision_steps != 4:
+        out.append(f"it decides every {task.decision_steps} steps of the game, not every 4")
+    return out
 
 
 def fair_test(
@@ -79,83 +155,124 @@ def fair_test(
     policy,
     *,
     tries: int = 256,
-    chance=None,
+    chance: bool | None = None,
     seed: int = 0,
-    vary_s: float | None = None,
     name: str | None = None,
-    **made,
+    about: dict | None = None,
 ) -> Table:
-    """Lets an agent drive `tries` tries from slightly different starts, and nothing is learned from them.
+    """Lets an agent drive `tries` tries from different starts, and nothing is learned from them.
+
+    The same for every agent, whatever its environment says: every try begins at the start of the race, then buttons are held at random for a
+    moment, never twice in the same way; and it ends at the finish, or when twice the bronze medal's time is over. An agent that has given up
+    earlier in its own environment, for example as `stuck`, may go on. Its senses, its actions and how often it decides stay its own.
 
     policy      a function from what the cars see, as `envs.step` gives it, to an action for each. If it has a second parameter, `chance`, it is
                 told whether to choose with chance (True) or the likeliest action (False), and both are tested
     chance      only this one of the two
-    seed        other starts. They are never those of a training
-    vary_s      how different the starts are; the environment's own if it varies them, or 0.7 s
+    seed        other starts and other chance. Only tables with the same can be compared
     name        the driver's name in the ghost
-    made        how the agent came about, for the table: method="PPO", steps=2_000_000, seeds=[1], learned_from="its own tries", ...
+    about       notes for the table on how the agent came about: {"method": "PPO", "steps": 2_000_000, "seeds": [1],
+                "learned_from": "its own tries", ...}. What is not said is there as "not said"
     """
-    task = envs.task
-    varied = vary_s if vary_s is not None else task.starts.vary_s or 0.7
-    task = task.but(starts=dataclasses.replace(task.starts, vary_s=float(varied)))
-    tells = "chance" in inspect.signature(policy).parameters
+    if tries < 1:
+        raise ValueError("tries has to be at least 1")
+    notes = dict(about or {})
+    task, track = envs.task, envs.track
+    limit_s = float(track["test_limit_s"])
+    tells = _tells(policy)
+    asked = (
+        ""
+        if chance is None or tells
+        else "chance= was given, but the policy has no parameter of that name: it chose as it does"
+    )
+    if asked:
+        warnings.warn(asked, stacklevel=3)
     ways = [None] if not tells else [True, False] if chance is None else [bool(chance)]
     results, best, ghost = [], np.inf, None
     with warnings.catch_warnings():
         # What there is to say was said when `envs` was made.
         warnings.simplefilter("ignore")
-        test = type(envs)(tries, task, autoreset_mode=AutoresetMode.DISABLED, **envs._run)
-    xp = test._xp
+        test = type(envs)(
+            tries,
+            task.but(starts=starts.countdown(VARY_S), critic_sees=[]),
+            autoreset_mode=AutoresetMode.DISABLED,
+            _keep_s=limit_s + VARY_S + 1,
+            **envs._run,
+        )
+    xp, core = test._xp, test.core
     try:
+        test.reset(seed=0)
+        chances, different = test._cars.openings(FIRST_SEED + seed * 2**20, tries)
         for way in ways:
-            seen, _ = test.reset(seed=FIRST_SEED + seed * tries)
-            core = test.core
-            counted, ends, times = np.zeros(tries, bool), np.zeros(tries, int), np.full(tries, np.nan)
-            for _ in range(int(LONGEST_S / test.decision_s)):
-                test.check()
-                core.actions[...] = xp.given(policy(seen, chance=way) if tells else policy(seen))
-                # Not `step`: that wants those that have ended put back first. Here they go on, and only their first end counts.
-                core.decide()
-                new = _here(core.over) & ~counted
-                if new.any():
-                    ends[new] = _here(core.end)[new]
-                    finished = np.flatnonzero(new & (ends == 1))
-                    times[finished] = _here(core.told["finish_time_s"])[finished]
-                    if len(finished) and times[finished].min() < best:
-                        first = finished[times[finished].argmin()]
-                        best, ghost = float(times[first]), test.ghost(int(first), name=name)
-                    counted |= new
-                    if counted.all():
-                        break
-                seen = test.seen()
+            test._begin_with(chances)
+            counted, ends = np.zeros(tries, bool), np.zeros(tries, int)
+            times, own = np.full(tries, np.nan), np.zeros(tries, int)
+            with _same_chance(seed):
+                for _ in range(math.ceil(limit_s / test.decision_s) + 1):
+                    seen = test.seen()
+                    core.actions[...] = xp.given(policy(seen, chance=way) if tells else policy(seen))
+                    # Not `step`: the environment's own ends do not count here. They are only noted, and the car drives on.
+                    core.decide()
+                    test.check()
+                    end = _here(core.end).astype(int)
+                    own = np.where((own == 0) & ~counted, end, own)
+                    new = np.isin(end, [_FINISHED, _REFUSED]) & ~counted
+                    if new.any():
+                        time = _here(core.told["finish_time_s"])
+                        # In time by the race's clock, so that it does not matter how long a decision lasts.
+                        new &= (end == _REFUSED) | (time <= limit_s)
+                        ends[new] = end[new]
+                        finished = np.flatnonzero(new & (end == _FINISHED))
+                        times[finished] = time[finished]
+                        if len(finished) and times[finished].min() < best:
+                            first = finished[times[finished].argmin()]
+                            best, ghost = float(times[first]), test.ghost(int(first), name=name)
+                        counted |= new
+                        if counted.all():
+                            break
             done = times[np.isfinite(times)]
+            others = {
+                test.end_name(k): int((own == k).sum()) for k in np.unique(own) if k not in (0, _FINISHED, _REFUSED)
+            }
             results.append(
                 {
                     "actions": {True: "with chance", False: "the likeliest", None: "as the agent chooses"}[way],
                     "tries": tries,
                     "finished": len(done),
-                    "best_s": float(done.min()) if len(done) else float("nan"),
-                    "median_s": float(np.median(done)) if len(done) else float("nan"),
-                    "others": {n: int((ends == k).sum()) for k, n in enumerate(ENDS) if k != 1 and (ends == k).any()},
+                    "best_s": float(done.min()) if len(done) else math.nan,
+                    "median_s": float(np.median(done)) if len(done) else math.nan,
+                    "out_of_time": int((ends == 0).sum()),
+                    "refused": int((ends == _REFUSED).sum()),
+                    "own_ends": others,
                 }
             )
+        reads = {k: set(v) for k, v in core.reads.items()}
     finally:
         test.close()
-    track = envs.track
-    about = {
+    for who, fields in envs.core.reads.items():
+        reads.setdefault(who, set()).update(fields)
+    table = {
+        "test_version": TEST_VERSION,
         "track": track["name"],
         "fingerprint": track["fingerprint"],
-        "doubts": track["doubts"],
-        "sees": [str(p) for p in task.sees],
-        "sees_what_no_player_knows": [p.name for p in task.sees if not p.honest],
-        "critic_sees": [str(p) for p in task.critic_sees],
-        "route": _route(task),
-        "vary_s": float(varied),
+        "tries": tries,
         "test_seed": seed,
+        "limit_s": round(limit_s, 2),
+        "tries_begin": f"at the start of the race, then up to {VARY_S:g} s of buttons at random; {different} of {tries} differently",
+        "chance": asked or "python, numpy and torch were seeded with test_seed",
+        "backend": envs._run["backend"],
+        "unusual": _unusual(task),
+        "sees": [str(p) for p in task.sees],
+        **_knowledge(task, reads),
+        "critic_sees": [str(p) for p in task.critic_sees],
+        "distances": task.distances,
+        "doubts": track["doubts"],
         "kit_version": _native.KIT_VERSION,
         "sim_version": _native.SIM_VERSION,
         "medals_s": [round(m, 3) for m in track["medals_s"] or []],
-        **{k: made.pop(k, "not said") for k in ("method", "steps", "seeds", "learned_from")},
-        **made,
     }
-    return Table(results, about, task.described(track["fingerprint"]), ghost)
+    for key in notes:
+        if key in table or key == "results":
+            raise ValueError(f'about: "{key}" is what the test itself says')
+    table |= {key: notes.pop(key, "not said") for key in _SAID} | notes
+    return Table(results, table, task.described(track["fingerprint"]), ghost)

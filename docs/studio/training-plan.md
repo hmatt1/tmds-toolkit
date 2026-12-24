@@ -120,7 +120,7 @@ LeanRL reported up to 6.8 times for PPO on Atari and 5.7 for SAC, on a data cent
 
 | | Milestone | What it brings | Done when |
 |---|---|---|---|
-| **A1**, built | **The kit and one fair test** | Pick what it sees, is paid for, when a try ends; compass, **lidar** on processor and card; the distance to the finish without a ghost; copying cars with their buttons; one test and one table for all agents | At least 60 % of 256 tries finish `sta/easy/0` (Stadium B1) in 4 of 5 trainings, without a ghost anywhere |
+| **A1**, built | **The kit and one fair test** | Pick what it sees, is paid for, when a try ends; compass, **lidar** on processor and card; the distance to the finish without a ghost; copying cars with their buttons; one test and one table for all agents | At least 60 % of 256 tries finish `sta/easy/0` (Stadium B1) in 4 of 5 trainings, without a ghost anywhere. *Reached with chance in the actions, narrowly: 72, 67, 69, 66, 58 %, and 9 of 10 with five more; on the card 62 % in one training. Without chance only 3 of 10* |
 | **A2** | **Improve this part** | Places with their lap, and ends and pay there; shifting presses, beam search; the stretch marked in the input editor | Five drives get faster within a fixed computing time, proven by driving them again; compared with PPO in the same time |
 | **A3** | **Watch them learn** | In the app: many agents at once, the best one marked, a slider over the training; their drives as ghosts, marked as a program's | Somebody without Python can follow a training that runs |
 | **A4** | **Distances one can trust** | False shortcuts found by letting cars try them; a page that shows each track's distances | Right within 10 % on a number of tracks that is fixed beforehand; the kit names the others |
@@ -140,8 +140,8 @@ A1 kit, test -+-> A2 improve a part ---------------------------> A10 deeper sear
                                             +-> A11 faster
 ```
 
-**Order, and why.** Without a kit and one fair test nobody can tell which method is better. **A2 comes early** because it needs no training and polishes drives that exist; whether it also finds a fast drive from nothing quicker than PPO is open: PPO needed half a minute for 0:58.5 on a race whose gold
-is 1:02.2. A4 and A7 build on each other; A5 is small. A9 to A11 are the largest and can wait.
+**Order, and why.** Without a kit and one fair test nobody can tell which method is better. **A2 comes early** because it needs no training and polishes drives that exist; whether it also finds a fast drive from nothing quicker than PPO is open: PPO needed half a minute for a best of 1:01.1 to 1:02.7 on a race whose gold
+is 1:02.2 (0:58.5 was the prototype, before the kit). A4 and A7 build on each other; A5 is small. A9 to A11 are the largest and can wait.
 
 **Recorded drives need no large files:** track, start, buttons and version are enough, since everything an agent would have seen can be worked out again, for any choice of senses.
 

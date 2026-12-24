@@ -63,9 +63,12 @@ class Torch:
     def index(x, count: int):
         if not isinstance(x, torch.Tensor):
             return torch.from_numpy(Numpy.index(x, count)).to(DEVICE)
-        # On the card nobody looks whether they exist: that would mean waiting for it.
         x = x.to(DEVICE)
-        return (x.nonzero()[:, 0] if x.dtype == torch.bool else x.to(torch.int64)).reshape(-1)
+        x = (x.nonzero()[:, 0] if x.dtype == torch.bool else x.to(torch.int64)).reshape(-1)
+        # This waits for the card. But a number that does not exist would end the whole program there, not only this call.
+        if x.numel() and bool(((x < 0) | (x >= count)).any()):
+            raise IndexError(f"there are only 0 to {count - 1}, not all of {x.tolist()[:8]}")
+        return x
 
     @staticmethod
     def own(x, kind: str, what: str):
@@ -129,15 +132,34 @@ class CudaCars:
     def _bytes(x: bytes) -> torch.Tensor:
         return torch.from_numpy(np.frombuffer(x, np.uint8).copy())
 
-    def check(self) -> None:
-        """What the processor has to do between decisions, and what a recorded graph cannot: see whether an action did not exist, and when
-        torch's current stream is another one than last time, let it wait for what we have put on that."""
-        if self._noticed.item():
-            raise ValueError("an action of an earlier step does not exist; the cars have stood still since")
+    def follow(self) -> None:
+        """When torch's current stream is another one than last time, it waits for what we have put on that."""
         now = torch.cuda.current_stream(DEVICE)
         if now != self._stream:
             now.wait_stream(self._stream)
             self._stream = now
+
+    def check(self) -> None:
+        """What the processor has to do between decisions, and what a recorded graph cannot: `follow`, and see whether an action did not exist."""
+        if self._noticed.item():
+            raise ValueError(
+                "an action of an earlier step did not exist: that car stood still in it, while the others drove on. reset() begins again; "
+                "until then ghosts and fields can still be read"
+            )
+        self.follow()
+
+    def forgive(self, wait: bool) -> None:
+        """After a reset an earlier forbidden action is no error any more. `wait`: also one that the processor has not heard of yet."""
+        self._trouble.zero_()
+        if wait or self._noticed.item():
+            self._stream.synchronize()
+            self._noticed.zero_()
+
+    def close(self) -> None:
+        """Torch may give memory to others as soon as we let go of it, so what we have started has to be over: on the last stream, and on the
+        current one, where a recorded graph may have been played."""
+        for stream in (self._stream, torch.cuda.current_stream(DEVICE)):
+            stream.synchronize()
 
     @staticmethod
     def _on() -> int:
@@ -147,7 +169,9 @@ class CudaCars:
         there = torch.zeros(_cuda.LAYOUT, dtype=torch.int64, device=DEVICE)
         here = self._native.layout(self._on(), there.data_ptr())
         if there.tolist() != here:
-            raise RuntimeError("the kernels lay out a car differently than this module: build both anew")
+            raise RuntimeError(
+                "the kernels are not of the same source as this module: build both anew (cuda/build.ps1, then build-python.ps1)"
+            )
 
     # ---- as NativeCars ----
 
@@ -156,6 +180,13 @@ class CudaCars:
 
     def parts(self, critic: bool):
         return self._native.parts(critic)
+
+    def openings(self, seed: int, tries: int):
+        return self._native.openings(seed, tries)
+
+    def set_chances(self, chances) -> None:
+        given = torch.from_numpy(np.asarray(chances, dtype=np.uint64).view(np.int64)).to(DEVICE)
+        self._cars.view(torch.int64)[:, _cuda.CHANCE_AT // 8] = given
 
     def decide(self, actions, begin, seen, critic, paid, ends) -> None:
         tensors = [self._placed, self._cars, self._held, actions, begin, seen, critic, paid, ends, self._trouble]
@@ -185,8 +216,6 @@ class CudaCars:
         return to
 
     def ghost(self, car: int, *, which: str, **about) -> bytes:
-        if not 0 <= car < self._n:
-            raise ValueError("there is no such car")
         told = self._cars[car].cpu().numpy().tobytes()
         row, entries = self._native.told(told, which)
         held = self._held[car, row, :entries].cpu().numpy().astype(np.uint32)
@@ -200,7 +229,7 @@ class CudaCars:
         return self._native.text(self._cars[car].cpu().numpy().tobytes())
 
 
-if (_cuda.KIT_VERSION, _cuda.SIM_VERSION) != (_native.KIT_VERSION, _native.SIM_VERSION):
+if _cuda.SOURCE != _native.SOURCE or _cuda.SIM_VERSION != _native.SIM_VERSION:
     raise ValueError(
-        "the kernels are of another version than this module: build them anew (cuda/build.ps1, build-python.ps1)"
+        "the kernels were built from another state of the source than this module: build them anew (cuda/build.ps1, then build-python.ps1)"
     )

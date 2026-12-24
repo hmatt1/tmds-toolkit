@@ -15,7 +15,7 @@ import warnings
 import numpy as np
 from gymnasium.vector import AutoresetMode
 
-from tmds_py import ACTIONS, ENDS, Batch, Buttons, ends, make, pays, sees, starts
+from tmds_py import ACTIONS, Batch, Buttons, ends, make, pays, sees, starts
 
 #: The usual ones, and what puts a car back, turns it in the air, or slides.
 MORE_ACTIONS = (
@@ -44,12 +44,12 @@ def races():
 
 
 def follow(cars, pace):
-    """The action of a driver who goes by the distances alone: towards the place ahead with the least left, slower where it bends."""
+    """The action of a driver who goes by the distances alone: towards the place ahead with the shortest way to go, slower where it bends."""
     place, ahead, left = (cars.get(n) for n in ["position_m", "forward", "left"])
     sides = np.array([0, -2, 2, -5, 5, -9, 9, -14, 14], np.float32)
     there = (place + 14 * ahead)[:, None] + sides[:, None] * left[:, None]
     there[..., 1] = np.maximum(there[..., 1], 0.2)
-    best = sides[cars.left_from(there.astype(np.float32)).argmin(1)]
+    best = sides[cars.to_goal_from(there.astype(np.float32)).argmin(1)]
     steer = np.where(best > 1, 0, np.where(best < -1, 2, 1))
     speed = (cars.get("velocity_m_per_s") * ahead).sum(1)
     wanted = np.where(steer == 1, pace, 0.6 * pace)
@@ -86,7 +86,7 @@ class Drivers:
 #: Everything there is, and what is only there when asked for.
 EVERYTHING = {
     "sees": [sees.lidar(rays=9, heights=3, slope=1, surface=1), *(p for p in sees if p.name != "lidar")],
-    "critic_sees": [sees.lidar(rays=5, level=1, angle_deg=360, last=2), sees.left(last=3)],
+    "critic_sees": [sees.lidar(rays=5, level=1, angle_deg=360, last=2), sees.to_finish(last=3)],
     "pays": list(pays),
     "ends": [ends.stuck(4), ends.time_limit(60), ends.off_track(6), ends.upside_down(3)],
 }
@@ -179,7 +179,7 @@ def compare(
             check("_end", a[4].get("_end", np.zeros(cars, bool)), b[4]["_end"])
             check_infos(a[4], b[4])
             for e in a[4]["end"][over] if over.any() else []:
-                counts[ENDS[e]] += 1
+                counts[cpu.end_name(e)] += 1
             if fields and k % 40 == 0:
                 for name in Batch.FIELDS:
                     check(name, cpu.get(name), gpu.get(name))
@@ -209,13 +209,31 @@ def compare(
                 if files[0] != files[1]:
                     raise Different(f"{track}, {mode.value}: the ghost of car {car}, {which}, is different")
                 counts["ghosts"] += isinstance(files[0], bytes)
-        # Copies, and what they do next: with their own chance and with another.
+        # Copies, and what they do next: with their own chance and with another. The buttons that led there have to come along: a ghost is
+        # only written if they lead to the state that the copy is in.
         rows = np.arange(cars // 2)
         for env in (cpu, gpu):
             env.clone(rows, rows + cars // 2)
             env.put(env.moments(rows), rows[::-1].copy(), new_chance=True)
         check("what is seen after copying", cpu.seen(), gpu.seen())
         check_cars()
+
+        def check_copies(what):
+            for car in range(cars // 2 - 6, min(cars, cars // 2 + 6)):
+                files = []
+                for env in (cpu, gpu):
+                    try:
+                        files.append(env.ghost(car, current=True))
+                    except ValueError as e:
+                        files.append(str(e))
+                if files[0] != files[1]:
+                    raise Different(f"{track}, {mode.value}: the ghost of the copied car {car} {what} is different")
+                if isinstance(files[0], bytes):
+                    counts["ghosts of copies"] += 1
+                elif not any(why in files[0] for why in ["not driven", "ends before the start"]):
+                    raise Different(f"{track}, {mode.value}: the copied car {car} {what}: {files[0]}")
+
+        check_copies("at once")
         if mode is AutoresetMode.DISABLED:
             check("over", cpu.core.over, gpu.core.over)
         else:
@@ -223,10 +241,22 @@ def compare(
                 a, b = cpu.step(actions), gpu.step(gpu._xp.given(actions))
                 check("what is seen after copying", a[0], b[0])
             check_cars()
+            check_copies("some steps later")
     finally:
         cpu.close()
         gpu.close()
     return counts
+
+
+def a_run(track, seconds=8):
+    """A drive of the processor's cars, for tries that begin within it."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        one = make(num_envs=1, tracks=track, starts=starts.countdown(0), ends=[ends.time_limit(60)], threads=1)
+    one.reset(seed=0)
+    for _ in range(int(seconds / one.decision_s) + 1):
+        one.step(follow(one._cars, 30.0))
+    return one.ghost(0, current=True)
 
 
 def main():
@@ -240,6 +270,7 @@ def main():
     import torch
 
     torch.cuda.set_per_process_memory_fraction(0.2)
+    warnings.simplefilter("ignore")
     tracks = args.tracks or ["made-up", *races()]
     counts, begin, wrong = collections.Counter(), time.time(), 0
     for mode in args.modes:
@@ -248,6 +279,11 @@ def main():
                 # Every third track with little time, so that this end is reached as well; and decisions of different lengths.
                 more = {"ends": [ends.time_limit(20), ends.off_track(2)]} if i % 3 == 1 else {}
                 more |= {"decision_steps": [4, 7, 1][i // 3 % 3], "starts": starts.countdown([0.7, 3][i % 2])}
+                if i % 4 == 0:
+                    more["starts"] = starts.run(a_run(track), at_s=6.5, vary_s=[0, 2][i % 8 // 4])
+                    counts["tracks begun within a run"] += 1
+                if i % 5 == 0:
+                    more["pays"] = [pays.closer(shaped=1), *(p for p in pays if p.name != "closer")]
                 compare(track, mode, args.cars, args.steps, args.seed + i, counts, **more)
             except Different as e:
                 wrong += 1

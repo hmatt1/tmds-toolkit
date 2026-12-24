@@ -22,7 +22,7 @@ use crate::cars::{Cars, Moment, Out, Which, fingerprint, pool, spread};
 use crate::course::{Course, track_name};
 use crate::episode::{next, shown_before};
 use crate::kit::{
-    Asked, CATALOGUE, ENDS, End, Group, KIT_VERSION, Kit, LIMIT, Picked, UPDATES_PER_S,
+    Asked, CATALOGUE, ENDS, End, Group, KIT_VERSION, Kit, LIMIT, OWN_ENDS, Picked, UPDATES_PER_S,
 };
 use crate::observe::{FIELDS, Field, Kind, Seen, TASK_FIELDS_FROM};
 use crate::setup::{Setup, Start};
@@ -100,7 +100,7 @@ struct NativeMoments(Vec<Moment>);
 #[pymethods]
 impl NativeCars {
     #[new]
-    #[pyo3(signature = (*, track, rom, run, cars, actions, steps, vary_s, look_ahead_s, sees, critic, pays, ends, threads))]
+    #[pyo3(signature = (*, track, rom, run, cars, actions, steps, vary_s, look_ahead_s, distances, keep_s, sees, critic, pays, ends, threads))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -112,6 +112,8 @@ impl NativeCars {
         steps: u32,
         vary_s: f64,
         look_ahead_s: f64,
+        distances: u32,
+        keep_s: f64,
         sees: Vec<Part>,
         critic: Vec<Part>,
         pays: Vec<Part>,
@@ -123,6 +125,8 @@ impl NativeCars {
             steps,
             vary_s,
             look_ahead_s,
+            distances,
+            keep_s,
             sees: picked(sees),
             critic: picked(critic),
             pays: picked(pays),
@@ -233,7 +237,7 @@ impl NativeCars {
 
     /// Metres to each car's next goal from other places: `(cars, places, 3)` gives `(cars, places)`, infinite where nobody knows. For
     /// drivers in tests that go by the distances.
-    fn left_from<'py>(
+    fn to_goal_from<'py>(
         &self,
         py: Python<'py>,
         places: PyReadonlyArray3<'_, f32>,
@@ -267,6 +271,23 @@ impl NativeCars {
     fn moments(&self, cars: Vec<usize>) -> PyResult<NativeMoments> {
         let all = cars.into_iter().map(|i| self.0.moment(i));
         Ok(NativeMoments(all.collect::<Result<_, _>>().map_err(bad)?))
+    }
+
+    /// The chances of so many cars whose tries begin differently, and how many really do.
+    fn openings(&self, py: Python<'_>, seed: u64, tries: usize) -> PyResult<(Vec<u64>, usize)> {
+        py.detach(|| self.0.setup.openings(seed, tries))
+            .map_err(bad)
+    }
+
+    /// The chance of each car, from `openings`.
+    fn set_chances(&mut self, chances: Vec<u64>) -> PyResult<()> {
+        if chances.len() != self.0.list.len() {
+            return Err(bad("a chance is needed for each car"));
+        }
+        for (car, chance) in self.0.list.iter_mut().zip(chances) {
+            car.random = chance;
+        }
+        Ok(())
     }
 
     /// Another chance for these cars.
@@ -330,11 +351,12 @@ fn track_report<'py>(
     py: Python<'py>,
     track: &str,
     rom: Option<PathBuf>,
+    distances: u32,
 ) -> PyResult<Bound<'py, PyDict>> {
     let course = py
         .detach(|| Course::load(track, rom.as_deref()))
         .map_err(bad)?;
-    let way = py.detach(|| course.way()).map_err(bad)?;
+    let way = py.detach(|| course.way(distances)).map_err(bad)?;
     let out = PyDict::new(py);
     out.set_item("name", &course.name)?;
     let fingerprint = course.fingerprint().unwrap_or_default();
@@ -342,11 +364,13 @@ fn track_report<'py>(
     out.set_item("fingerprint", hex)?;
     out.set_item("medals_s", course.medals_s.map(|m| m.to_vec()))?;
     out.set_item("laps", course.world.laps())?;
+    out.set_item("test_limit_s", course.test_limit_s())?;
+    out.set_item("distances", distances)?;
     out.set_item("lap_m", way.report.metres)?;
     out.set_item("flights", way.report.flights)?;
     out.set_item("flown_m", way.report.flown_m)?;
     out.set_item("checkpoint_order", way.report.order.clone())?;
-    out.set_item("doubts", course.doubts().map_err(bad)?)?;
+    out.set_item("doubts", course.doubts(distances).map_err(bad)?)?;
     Ok(out)
 }
 
@@ -366,9 +390,15 @@ fn track_name_of(name: &str) -> String {
 /// Name, value, what it is.
 type SettingRow = (&'static str, f64, &'static str);
 
-/// All parts: "sees", "pays" or "ends", name, what it is, honest or not, settings.
+/// All parts: "sees", "pays" or "ends", name, what it is, what of it no player could know, settings.
 #[pyfunction]
-fn catalogue() -> Vec<(&'static str, &'static str, String, bool, Vec<SettingRow>)> {
+fn catalogue() -> Vec<(
+    &'static str,
+    &'static str,
+    String,
+    &'static str,
+    Vec<SettingRow>,
+)> {
     CATALOGUE
         .iter()
         .map(|e| {
@@ -378,7 +408,7 @@ fn catalogue() -> Vec<(&'static str, &'static str, String, bool, Vec<SettingRow>
                 Group::Ends => "ends",
             };
             let what = e.what.split_whitespace().collect::<Vec<_>>().join(" ");
-            (group, e.name, what, e.honest, e.settings.to_vec())
+            (group, e.name, what, e.hidden, e.settings.to_vec())
         })
         .collect()
 }
@@ -600,6 +630,9 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("SIM_VERSION", SIM_VERSION)?;
     m.add("UPDATES_PER_S", UPDATES_PER_S)?;
     m.add("ENDS", ENDS.to_vec())?;
+    m.add("OWN_ENDS", OWN_ENDS)?;
+    m.add("DISTANCES", crate::way::VERSIONS.to_vec())?;
+    m.add("SOURCE", crate::SOURCE)?;
     let those = |f: fn(End) -> bool| -> Vec<u8> {
         End::ALL
             .into_iter()

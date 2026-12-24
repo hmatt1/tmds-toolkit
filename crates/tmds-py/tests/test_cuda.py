@@ -1,5 +1,6 @@
 """`backend="cuda"`. Skipped without the kernels or a card for them. The long comparison is compare_cuda.py."""
 
+import importlib.util
 import os
 import signal
 import subprocess
@@ -15,15 +16,15 @@ import tmds_py
 from tmds_py import RaceEnv, ends, make, pays, sees, starts
 
 torch = pytest.importorskip("torch")
-try:
-    from tmds_py.cuda import available
+if importlib.util.find_spec("tmds_py._cuda") is None:
+    pytest.skip("the kernels were not built", allow_module_level=True)
+# From here on nothing is an excuse but the lack of a card: kernels that are there but broken, or of another source, are an error.
+from tmds_py.cuda import available  # noqa: E402
 
-    if not available():
-        pytest.skip("no card for these kernels", allow_module_level=True)
-except ValueError as e:
-    pytest.skip(str(e)[:80], allow_module_level=True)
+if not available():
+    pytest.skip("no card for these kernels", allow_module_level=True)
 
-from compare_cuda import Different, compare  # noqa: E402
+from compare_cuda import Different, a_run, compare  # noqa: E402
 
 MODES = [m.value for m in AutoresetMode]
 needs_rom = pytest.mark.skipif(not os.environ.get("TMDS_ROM"), reason="needs TMDS_ROM")
@@ -93,7 +94,7 @@ def own_parts(xp):
 
     @ends.part
     def far(cars):
-        return cars.left_m < 250
+        return cars.to_finish_m < 250
 
     @ends.part(cut=True)
     def enough(cars):
@@ -105,21 +106,50 @@ def own_parts(xp):
 @pytest.mark.parametrize("mode", MODES)
 def test_ones_own_parts(mode):
     counts = compare("made-up", mode, cars=30, steps=400, seed=8, own=(own_parts(np), own_parts(torch)))
-    assert counts["own"] > 10 and counts["stuck"] > 0
+    assert counts["far"] > 10 and counts["stuck"] > 0
 
 
 def test_the_fair_test_is_the_same():
+    """The same starts and the same time for both, and so the same table for an agent that takes no chances."""
     from test_envs import same
 
     tables = []
     for backend in ["cpu", "cuda"]:
         envs = make(num_envs=2, backend=backend, ends=[ends.time_limit(12), ends.stuck(3)])
-        table = envs.test(
-            lambda seen: 1 - (seen["compass"][:, 1] > 0.1) * 1 + (seen["compass"][:, 1] < -0.1) * 1, tries=30
-        )
-        tables.append({**table.results[0], **table.results[0]["others"], "ghost": table.ghost or b""})
-    del tables[0]["others"], tables[1]["others"]
+        steer = lambda seen: 1 - (seen["compass"][:, 1] > 0.1) * 1 + (seen["compass"][:, 1] < -0.1) * 1  # noqa: E731
+        table = envs.test(steer, tries=30)
+        assert table.about["backend"] == backend and "30 of 30 differently" in table.about["tries_begin"]
+        tables.append({**table.results[0], **table.results[0].pop("own_ends"), "ghost": table.ghost or b""})
+        tables[-1].pop("own_ends", None)
     same(*tables)
+
+
+def test_a_policy_with_chance_can_be_repeated_on_the_card():
+    envs = make(num_envs=1, backend="cuda", sees=["car"], ends=[ends.time_limit(3)])
+
+    def policy(seen, chance):
+        drawn.append(torch.randint(0, 9, (16,), device="cuda"))
+        return drawn[-1]
+
+    runs = []
+    for _ in range(2):
+        drawn = []
+        torch.rand(5, device="cuda")
+        envs.test(policy, tries=16, chance=True)
+        runs.append(torch.stack(drawn))
+    assert torch.equal(*runs)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_the_shaped_reward_is_the_same(mode):
+    compare("made-up", mode, cars=30, steps=200, seed=9, pays=[pays.closer(shaped=1), pays.finish()])
+
+
+@needs_rom
+@pytest.mark.parametrize("mode", MODES)
+def test_within_a_run_on_a_race_it_is_the_same(mode):
+    run = starts.run(a_run("ral/easy/1"), at_s=6, vary_s=1.5)
+    assert compare("ral/easy/1", mode, cars=20, steps=150, seed=3, starts=run)["ghosts of copies"] > 0
 
 
 # ---- a recorded graph ----
@@ -136,7 +166,7 @@ def test_a_decision_can_be_recorded(mode):
         "flat": True,
         "autoreset_mode": mode,
         "sees": [sees.car(last=2), sees.compass(), sees.lidar(rays=5), own_parts(torch)["sees"][0]],
-        "critic_sees": ["left"],
+        "critic_sees": ["to_finish"],
         "ends": [ends.time_limit(8), ends.off_track(2)],
     }
     recorded, plain = make(**task), make(**task)
@@ -186,7 +216,7 @@ def test_a_decision_can_be_recorded(mode):
     core.actions[7] = 9
     fixed.replay()
     torch.cuda.synchronize()
-    with pytest.raises(ValueError, match="does not exist"):
+    with pytest.raises(ValueError, match="did not exist"):
         recorded.check()
 
 
@@ -261,16 +291,59 @@ def test_what_is_wrong_is_said():
 
 @pytest.mark.parametrize("action", [9, -1, 2**40])
 def test_an_action_that_does_not_exist_is_an_error_soon(action):
-    envs = make(num_envs=3, backend="cuda")
+    task = {"autoreset_mode": "SameStep", "ends": [ends.time_limit(2)], "starts": starts.countdown(0)}
+    envs = make(num_envs=3, backend="cuda", **task)
     envs.reset(seed=0)
+    while not envs.step([1, 1, 1])[4]["_end"].any():
+        pass
     place = envs.get("position_m")
     envs.step([4, action, 4])
     torch.cuda.synchronize()
-    # That car has not moved.
-    now = envs._cars.get
-    assert now("decisions").tolist() == [1, 0, 1] and torch.equal(now("position_m")[1], place[1])
-    with pytest.raises(ValueError, match="does not exist"):
+    # That car has not moved, the others have; and what is there can still be had.
+    now = envs.get("position_m")
+    assert torch.equal(now[1], place[1]) and envs.get("decisions").tolist() == [1, 0, 1]
+    assert len(envs.ghost(1)) > 200 and len(envs.moments()) == 3
+    for _ in range(2):
+        with pytest.raises(ValueError, match="that car stood still in it, while the others drove on"):
+            envs.step([4, 4, 4])
+    # It is forgotten with a reset, also at once after such a step.
+    envs.reset(seed=0)
+    envs.step([4, action, 4])
+    envs.reset(seed=0)
+    for _ in range(5):
         envs.step([4, 4, 4])
+        torch.cuda.synchronize()
+    fresh = make(num_envs=3, backend="cuda", **task)
+    fresh.reset(seed=0)
+    for _ in range(5):
+        fresh.step([4, 4, 4])
+    assert torch.equal(fresh.get("position_m"), envs.get("position_m"))
+
+
+def test_a_car_that_does_not_exist_never_reaches_the_card():
+    envs = make(num_envs=3, backend="cuda")
+    envs.reset(seed=0)
+    kept = envs.moments([0, 1])
+    for wrong in [3, -1, [0, 3], torch.tensor([0, 3]), torch.tensor([-1, 0], device="cuda")]:
+        for call in [
+            lambda w=wrong: envs.moments(w),
+            lambda w=wrong: envs.clone(0, w),
+            lambda w=wrong: envs.put(kept, w),
+        ]:
+            with pytest.raises(IndexError, match="only 0 to 2"):
+                call()
+    for wrong in [3, -1]:
+        with pytest.raises(IndexError, match="only the cars 0 to 2"):
+            envs.ghost(wrong)
+    # The card still works, and nothing has changed.
+    torch.cuda.synchronize()
+    envs.step([1, 1, 1])
+
+
+def test_kernels_of_another_source_are_refused():
+    code = "import tmds_py._native as n; m = n.SOURCE; n.SOURCE = m + 1; import tmds_py.cuda"
+    p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert "built from another state of the source" in p.stderr
 
 
 def test_a_try_longer_than_its_row_has_no_ghost():
@@ -303,12 +376,15 @@ def test_the_processor_never_waits(mode, waits_are_errors):
     )
     actions = torch.randint(0, 9, (50, 16), device="cuda")
     rows = torch.tensor([[0, 1], [2, 3]], device="cuda")
-    waits_are_errors.begin()
+    # A whole reset waits once, for actions that did not exist.
     envs.reset(seed=0)
+    waits_are_errors.begin()
+    envs.reset(options={"reset_mask": actions[0] > 4})
     for a in actions:
         envs.step(a)
-    envs.clone(*rows, new_chance=True)
     waits_are_errors.end()
+    # Numbers of cars that lie on the card are looked at, which waits once: a wrong one would end the program there.
+    envs.clone(*rows, new_chance=True)
     assert envs.get("position_m").isfinite().all()
 
 
@@ -407,6 +483,23 @@ def test_closing_gives_the_memory_back():
     assert torch.cuda.memory_allocated() > before + 2_000_000
     envs.close()
     assert torch.cuda.memory_allocated() <= before
+
+
+def test_closing_waits_for_the_stream_that_ran_last():
+    """Else torch gives the memory away while kernels still write into it."""
+    envs = make(num_envs=2000, backend="cuda")
+    envs.reset(seed=0)
+    late = torch.cuda.Stream()
+    with torch.cuda.stream(late):
+        heavy = torch.rand(3000, 3000, device="cuda")
+        for _ in range(20):
+            heavy = heavy @ heavy / 1500
+        envs.step(torch.ones(2000, dtype=torch.int64, device="cuda"))
+        assert not late.query()
+    # Held on to, because the driver may wait by itself when the kernels go.
+    cars = envs._cars
+    envs.close()
+    assert late.query() and cars is not None
 
 
 def test_a_difference_is_found(monkeypatch):

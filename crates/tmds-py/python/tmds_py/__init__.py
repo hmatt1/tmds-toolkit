@@ -10,10 +10,10 @@ How to begin: docs/training.md. What everything means: docs/studio/training.md.
 
 import gymnasium
 
-from ._native import KIT_VERSION, SIM_VERSION, is_kept_back, track_name, track_report
+from ._native import DISTANCES, KIT_VERSION, SIM_VERSION, is_kept_back, track_name, track_report
 from .core import ENDS, Batch, Layout
 from .envs import BACKENDS, BEGAN, Moments, RaceEnv, RaceVectorEnv, make
-from .fairtest import Table, fair_test
+from .fairtest import TEST_VERSION, Table, fair_test
 from .parts import Tracks, ends, pays, sees, starts
 from .sim import Buttons, Sim
 from .task import ACTIONS, PRESETS, Task
@@ -22,10 +22,12 @@ __all__ = [
     "ACTIONS",
     "BACKENDS",
     "BEGAN",
+    "DISTANCES",
     "ENDS",
     "KIT_VERSION",
     "PRESETS",
     "SIM_VERSION",
+    "TEST_VERSION",
     "Batch",
     "Buttons",
     "Layout",

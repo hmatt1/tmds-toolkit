@@ -14,7 +14,7 @@ use tmds_sim::World;
 
 use crate::made_up;
 use crate::tree::Tree;
-use crate::way::Way;
+use crate::way::{VERSIONS, Way};
 
 /// The name of the track that needs no game.
 pub const MADE_UP: &str = "made-up";
@@ -91,8 +91,13 @@ impl Course {
         })
     }
 
-    /// The distances, worked out when they are first asked for.
-    pub fn way(&self) -> Result<&Way, String> {
+    /// The distances of a version, worked out when they are first asked for.
+    pub fn way(&self, version: u32) -> Result<&Way, String> {
+        if version != 1 {
+            return Err(format!(
+                "there is no version {version} of the distances, only {VERSIONS:?}: this toolkit is older than what asks for it"
+            ));
+        }
         let way = self.way.get_or_init(|| Way::new(&self.world, &self.tree));
         way.as_ref().map_err(|e| format!("{}: {e}", self.name))
     }
@@ -114,9 +119,19 @@ impl Course {
         (number as f64) / (u64::MAX as f64) < share
     }
 
+    /// How long the test for finished agents lets a car drive: twice the time of the bronze medal. It is the one measure of a track that rests
+    /// neither on the distances nor on an agent; nobody sees it or learns from it.
+    pub fn test_limit_s(&self) -> f32 {
+        match self.medals_s {
+            Some(medals) => 2.0 * medals[0],
+            None if self.name == MADE_UP => 60.0,
+            None => 240.0,
+        }
+    }
+
     /// What a person should know before trusting the distances; empty when there is nothing. See `docs/studio/training.md` 4.
-    pub fn doubts(&self) -> Result<Vec<String>, String> {
-        let way = self.way()?;
+    pub fn doubts(&self, version: u32) -> Result<Vec<String>, String> {
+        let way = self.way(version)?;
         let r = &way.report;
         let mut out = Vec::new();
         // Shorter ones are nearly always real jumps: measured in `tests/way.rs` against the ways that gold drove.

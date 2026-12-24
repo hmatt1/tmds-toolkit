@@ -18,7 +18,7 @@ $env:TMDS_ROM = "C:\path\to\the.nds"
 ./build-python.ps1                       # `tmds_py._cuda`, for backend="cuda"; -Python <python.exe> for an installed tmds_py
 ```
 
-Then `python crates/tmds-py/tests/compare_cuda.py` compares the environments on card and processor, 7 minutes for each mode.
+Then `python crates/tmds-py/tests/compare_cuda.py` compares the environments on card and processor, 5 minutes for each mode (`--modes`).
 
 `gpu-sim.exe` without a command lists the others. `mistakes.ps1` puts deliberate mistakes into the GPU's side.
 

@@ -108,7 +108,7 @@ fn one_car(bytes: &[u8]) -> PyResult<Car> {
 #[pymethods]
 impl CudaCars {
     #[new]
-    #[pyo3(signature = (*, track, rom, run, cars, actions, steps, vary_s, look_ahead_s, sees, critic, pays, ends))]
+    #[pyo3(signature = (*, track, rom, run, cars, actions, steps, vary_s, look_ahead_s, distances, keep_s, sees, critic, pays, ends))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -120,6 +120,8 @@ impl CudaCars {
         steps: u32,
         vary_s: f64,
         look_ahead_s: f64,
+        distances: u32,
+        keep_s: f64,
         sees: Vec<Part>,
         critic: Vec<Part>,
         pays: Vec<Part>,
@@ -130,6 +132,8 @@ impl CudaCars {
             steps,
             vary_s,
             look_ahead_s,
+            distances,
+            keep_s,
             sees: picked(sees),
             critic: picked(critic),
             pays: picked(pays),
@@ -183,6 +187,11 @@ impl CudaCars {
         )?;
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         Ok(PyBytes::new(py, &bytes))
+    }
+
+    /// As `NativeCars.openings`.
+    fn openings(&self, py: Python<'_>, seed: u64, tries: usize) -> PyResult<(Vec<u64>, usize)> {
+        py.detach(|| self.setup.openings(seed, tries)).map_err(bad)
     }
 
     /// What an agent sees, or the critic: each part's name, where its numbers begin, and its shape.
@@ -367,6 +376,7 @@ fn _cuda(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("LAYOUT", LAYOUT.len() + placed::LAYOUT.len())?;
     // Where a car keeps its chance: an int64.
     m.add("CHANCE_AT", std::mem::offset_of!(Car, random))?;
+    m.add("SOURCE", tmds_py::SOURCE)?;
     m.add("KIT_VERSION", KIT_VERSION)?;
     m.add("SIM_VERSION", tmds_sim_gpu::SIM_VERSION)?;
     Ok(())

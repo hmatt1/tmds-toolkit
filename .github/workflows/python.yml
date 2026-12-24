@@ -1,5 +1,5 @@
-# The Python side of tmds-py: lints, its tests, and the example that trains an agent on the made-up track. No ROM. Apart from CI, which
-# stays without Python. Runs by hand (Actions > Python > Run workflow) and when tmds-py or the simulation below it changes.
+# The Python side of tmds-py: lints, its tests, and the example that trains an agent on the made-up track. No ROM and no graphics card. Apart
+# from CI, which stays without Python. Runs by hand (Actions > Python > Run workflow) and when tmds-py or something below it changes.
 name: Python
 
 on:
@@ -8,11 +8,23 @@ on:
     paths:
       - "crates/tmds-py/**"
       - "crates/tmds-sim/**"
+      - "crates/tmds-core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      # The guide's own steps are a test (tests/test_ppo.py).
+      - "docs/training.md"
       - ".github/workflows/python.yml"
   pull_request:
     paths:
       - "crates/tmds-py/**"
       - "crates/tmds-sim/**"
+      - "crates/tmds-core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      # The guide's own steps are a test (tests/test_ppo.py).
+      - "docs/training.md"
       - ".github/workflows/python.yml"
 
 permissions:
@@ -24,10 +36,19 @@ env:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python: "3.12" }
+          # The oldest that the package allows.
+          - { os: ubuntu-latest, python: "3.11" }
+          - { os: windows-latest, python: "3.12" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     defaults:
       run:
+        shell: bash
         working-directory: crates/tmds-py
     steps:
       - uses: actions/checkout@v4
@@ -39,7 +60,7 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
 
       - name: Clippy (with the Python module)
         run: cargo clippy -p tmds-py --features python --all-targets --locked -- -D warnings
@@ -55,11 +76,13 @@ jobs:
       - name: Lints
         run: ruff check . && ruff format --check .
 
+      # `-rs` lists what was skipped and why: the tests with the game, and those for a graphics card. Among them are the steps of the guide
+      # with parts of one's own, trained for a moment.
       - name: Tests
-        run: python -m pytest
+        run: python -m pytest -rs
 
       # The whole example with its usual settings. Then the finished agent drives 256 tries: most must reach the finish. Only those with
-      # chance in the actions count, as in the training: without it, some agents miss the checkpoint every time (docs/studio/training.md 9).
+      # chance in the actions count, as in the training.
       - name: Train an agent on the made-up track
         run: |
           python examples/ppo.py --torch-threads 4 --env-threads 4

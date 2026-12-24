@@ -19,7 +19,9 @@ pub struct Placed {
 }
 
 /// As `tmds_py::episode::LAYOUT`.
-pub const LAYOUT: [usize; 7] = [
+pub const LAYOUT: [usize; 8] = [
+    // Kernels from another source than the module's are noticed by this one.
+    tmds_py::SOURCE as usize,
     size_of::<Placed>(),
     offset_of!(Placed, world),
     offset_of!(Placed, kit),

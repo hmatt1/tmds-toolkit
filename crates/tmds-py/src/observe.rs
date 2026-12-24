@@ -70,7 +70,7 @@ pub fn observe(given: Given<'_>, car: &Car, sees: &[See], out: &mut [f32]) {
                 pen.put((far / 200.0).min(3.0));
             }
             Sense::Lidar => lidar(given, car, see, &axes, &mut pen),
-            Sense::Left => pen.put(car.left_m / 1000.0),
+            Sense::ToFinish => pen.put(car.to_finish_m / 1000.0),
             Sense::Everything => everything(given, car, &axes, &mut pen),
         }
         i += 1;
@@ -161,7 +161,7 @@ fn everything(given: Given<'_>, car: &Car, axes: &Axes, pen: &mut Pen<'_>) {
     }
     pen.three(plain(s.car.velocity), 50.0);
     pen.put(number(s.race.clock) / 60.0);
-    pen.put(car.left_m / 1000.0);
+    pen.put(car.to_finish_m / 1000.0);
     pen.put(s.race.laps_left as f32 / 5.0);
     // The clocks: how much of the time for each end is gone.
     let since = [
@@ -181,7 +181,8 @@ fn everything(given: Given<'_>, car: &Car, axes: &Axes, pen: &mut Pen<'_>) {
             }
             k += 1;
         }
-        pen.put(gone);
+        // The test lets cars drive on after the ends that they have learned with, and they are to see nothing that they never saw.
+        pen.put(gone.min(1.0));
         i += 1;
     }
     pen.put(s.race.respawn_count.min(10) as f32 / 10.0);
@@ -245,8 +246,10 @@ pub enum Field {
     Stopped,
     Kmh,
     // Only a car with a task has these.
-    LeftM,
+    ToFinish,
     Gained,
+    Unsettled,
+    Driven,
     ToCheckpoint,
     Counted,
     Crashed,
@@ -262,10 +265,10 @@ pub enum Field {
 }
 
 /// The first of [`FIELDS`] that only a car with a task has.
-pub const TASK_FIELDS_FROM: usize = Field::LeftM as usize;
+pub const TASK_FIELDS_FROM: usize = Field::ToFinish as usize;
 
 /// All fields in the order of [`Field`], by their names with their units.
-pub const FIELDS: [(&str, Field, Kind); 34] = {
+pub const FIELDS: [(&str, Field, Kind); 36] = {
     use Field::*;
     use Kind::{Floats, Truth, Whole};
     [
@@ -289,8 +292,10 @@ pub const FIELDS: [(&str, Field, Kind); 34] = {
         ("finished", Finished, Truth(1)),
         ("stopped", Stopped, Truth(1)),
         ("kmh", Kmh, Whole),
-        ("left_m", LeftM, Floats(1)),
+        ("to_finish_m", ToFinish, Floats(1)),
         ("gained_m", Gained, Floats(1)),
+        ("unsettled_m", Unsettled, Floats(1)),
+        ("driven_m", Driven, Floats(1)),
         ("to_checkpoint_m", ToCheckpoint, Floats(3)),
         ("counted", Counted, Whole),
         ("crashed", Crashed, Truth(1)),
@@ -360,8 +365,10 @@ impl Field {
             return [0; 4];
         };
         match self {
-            Field::LeftM => float(car.left_m),
+            Field::ToFinish => float(car.to_finish_m),
             Field::Gained => float(car.gained_m),
+            Field::Unsettled => float(car.unsettled_m()),
+            Field::Driven => float(car.driven_m),
             Field::ToCheckpoint => {
                 let (goal, _) = next(given.world, given.way, s);
                 floats(minus(given.way.centres[goal as usize], car.place()))

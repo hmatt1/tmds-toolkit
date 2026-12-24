@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import collections
 import datetime
+import operator
 import os
 import warnings
 from collections.abc import Callable
@@ -15,9 +16,9 @@ from gymnasium.vector.utils import batch_space
 
 from . import _native
 from .arrays import Numpy
-from .core import ENDS, TOLD, Batch, Core, Layout
+from .core import ENDS, OWN_ENDS, TOLD, Batch, Core, Layout
 from .parts import Part, Start, Tracks
-from .task import BEGINNER, Task, read
+from .task import BEGINNER, Task, button_names, outside, read
 
 #: What the numbers in `infos["began"]` mean.
 BEGAN = ("countdown", "run", "placed")
@@ -63,8 +64,11 @@ class RaceVectorEnv(gym.vector.VectorEnv):
     actions         what each action holds, a list of `Buttons`
     decision_steps  steps of the game that a decision lasts, 59.83 a second
     look_ahead_s    how far an agent should look ahead, in seconds. `envs.gamma` is the discount for a decision that follows from it
-    flat            True: what is seen is one vector, not a dictionary of parts. `envs.layout` says what is where
+    distances       which version of how far it is to the finish, for results that stay comparable; without it the newest (`DISTANCES`)
+    flat            True: what is seen is one vector of 32-bit floats, not a dictionary of parts. `envs.layout` says what is where. For senses that
+                    are numbers, as all are today
     seed            for the first `reset`, if that gets none
+    own             for a file that uses functions of your own: a list of them
 
     These say how it runs, and never change a result:
 
@@ -78,7 +82,7 @@ class RaceVectorEnv(gym.vector.VectorEnv):
                     entries in every step
 
     `infos` has in every step `paid`, what each term of the reward gave, and `took_s`, how long the decision was. For the cars whose try ends
-    (`infos["_end"]`): `end` (`ENDS`), `left_m`, `finish_time_s`, `try_s`, `began` (`BEGAN`), `earned`, the sums of each term, and
+    (`infos["_end"]`): `end` (`envs.end_name`), `to_finish_m`, `finish_time_s`, `try_s`, `began` (`BEGAN`), `earned`, the sums of each term, and
     `final_obs`, in every mode.
     """
 
@@ -86,7 +90,7 @@ class RaceVectorEnv(gym.vector.VectorEnv):
 
     def __init__(
         self,
-        num_envs: int = 1,
+        num_envs: int = 256,
         preset: str | os.PathLike | Task = BEGINNER,
         *,
         tracks: str | Tracks | None = None,
@@ -98,38 +102,43 @@ class RaceVectorEnv(gym.vector.VectorEnv):
         actions=None,
         decision_steps: int | None = None,
         look_ahead_s: float | None = None,
+        distances: int | None = None,
         flat: bool | None = None,
         seed: int | None = None,
+        own: list[Part] = (),
         rom: str | os.PathLike | None = None,
         autoreset_mode: AutoresetMode | str = AutoresetMode.NEXT_STEP,
         copy: bool = True,
         threads: int = 0,
         backend: str = "cpu",
         render_mode: None = None,
+        _keep_s: float = 0.0,
     ):
         if backend not in BACKENDS:
             raise ValueError(f"there is no backend {backend!r}, only {', '.join(BACKENDS)}")
-        task, fingerprint = read(preset)
-        self.task = task = task.but(
-            tracks=tracks,
-            sees=sees,
-            critic_sees=critic_sees,
-            pays=pays,
-            ends=ends,
-            starts=starts,
-            actions=actions,
-            decision_steps=decision_steps,
-            look_ahead_s=look_ahead_s,
-            flat=flat,
-            seed=seed,
-        )
+        changes = {
+            "tracks": tracks,
+            "sees": sees,
+            "critic_sees": critic_sees,
+            "pays": pays,
+            "ends": ends,
+            "starts": starts,
+            "actions": actions,
+            "decision_steps": decision_steps,
+            "look_ahead_s": look_ahead_s,
+            "distances": distances,
+            "flat": flat,
+            "seed": seed,
+        }
+        task, fingerprint = read(preset, own, [name for name, value in changes.items() if value is not None])
+        self.task = task = task.but(**changes)
         self.num_envs, self.render_mode = num_envs, render_mode
         self.mode = AutoresetMode(autoreset_mode)
         self.metadata = {**self.metadata, "autoreset_mode": self.mode}
         self._run = {"rom": rom, "threads": threads, "backend": backend}
-        self._cars = BACKENDS[backend](**task.native(rom), cars=num_envs, threads=threads)
+        self._cars = BACKENDS[backend](**task.native(rom, _keep_s), cars=num_envs, threads=threads)
         #: What is known of the track: its name, fingerprint, laps, metres, the medals' times, and what is doubtful about its distances.
-        self.track = _native.track_report(task.tracks.name, task.rom(rom))
+        self.track = _native.track_report(task.tracks.name, task.rom(rom), task.distances)
         self._check_track(fingerprint if tracks is None else None)
         self._xp = getattr(self._cars, "arrays", Numpy)
         self._copy, self._flat = copy, task.flat
@@ -157,9 +166,9 @@ class RaceVectorEnv(gym.vector.VectorEnv):
             raise ValueError(
                 f"{track['name']} is one of the {share:.0%} of tracks that are kept back for tests: train on another one, or leave out test="
             )
-        doubts = [f'{track["name"]}: {d}: "closer" and "left" may lead astray' for d in track["doubts"]]
+        doubts = [f'{track["name"]}: {d}: "closer" and "to_finish" may lead astray' for d in track["doubts"]]
         for text in doubts + self.task.advice():
-            warnings.warn(text, stacklevel=3)
+            warnings.warn(text, stacklevel=outside())
 
     # ---- Gymnasium ----
 
@@ -174,7 +183,9 @@ class RaceVectorEnv(gym.vector.VectorEnv):
                 raise ValueError(
                     f"reset_mask must be {self.num_envs} booleans, one for each car, not {mask.dtype} of shape {tuple(mask.shape)}"
                 )
-        self.check()
+        self._follow()
+        if hasattr(self._cars, "forgive"):
+            self._cars.forgive(wait=mask is None)
         if seed is not None or not self._begun:
             # Without a seed it is another one each time.
             self._cars.seed(seed if seed is not None else int(self.np_random.integers(2**63)))
@@ -221,19 +232,57 @@ class RaceVectorEnv(gym.vector.VectorEnv):
         return self._shown(core.seen, self.layout, self._copy), xp.copy(core.reward), terminated, truncated, infos
 
     def close_extras(self, **kwargs):
+        if hasattr(self._cars, "close"):
+            self._cars.close()
         self._cars = self.core = None
 
     # ---- ours ----
 
     def check(self) -> None:
         """What the processor has to look at between decisions; `step` does it. Only with a recorded graph of `core.decide()` it is yours to do."""
-        look = getattr(self._cars, "check", None)
-        if look:
-            look()
+        if hasattr(self._cars, "check"):
+            self._cars.check()
+
+    def _follow(self) -> None:
+        """What is needed before anything is read from the cars, also after a forbidden action."""
+        if hasattr(self._cars, "follow"):
+            self._cars.follow()
+
+    def end_name(self, code: int) -> str:
+        """What a number in `infos["end"]` means: one of `ENDS`, or the name of your own function."""
+        code = int(code)
+        return self.core.own_ends[code - OWN_ENDS][0].name if code >= OWN_ENDS else ENDS[code]
+
+    def interface(self) -> dict:
+        """What an agent has to fit to, as plain values: keep it with the agent's weights, and ask `check_interface` before you use them again."""
+        slots = lambda layout: [[s.name, s.at, s.width, list(s.shape)] for s in layout]  # noqa: E731
+        return {
+            "sees": slots(self.layout),
+            "critic_sees": slots(self.critic_layout),
+            "actions": [button_names(a) for a in self.actions],
+            "decision_steps": self.task.decision_steps,
+            "distances": self.task.distances,
+            "kit_version": _native.KIT_VERSION,
+            "sim_version": _native.SIM_VERSION,
+        }
+
+    def check_interface(self, kept: dict) -> None:
+        """An error if an agent with this `interface()` cannot drive here, a warning if it can but may find other numbers."""
+        now = self.interface()
+        other = [name for name in now if kept.get(name) != now[name]]
+        wrong = [n for n in other if n in ("sees", "critic_sees", "actions", "decision_steps")]
+        if wrong:
+            says = "; ".join(f"{n}: {kept.get(n)} there, {now[n]} here" for n in wrong)
+            raise ValueError(f"this agent was made for another environment. {says}")
+        if other:
+            says = "; ".join(f"{n}: {kept.get(n)} there, {now[n]} here" for n in other)
+            warnings.warn(
+                f"this agent has learned with other versions, and may see other numbers here. {says}", stacklevel=2
+            )
 
     def get(self, name: str):
         """A field of every car, one of `Batch.FIELDS`: a new array."""
-        self.check()
+        self._follow()
         return self._cars.get(name)
 
     def save(self, path: str | os.PathLike) -> None:
@@ -252,8 +301,9 @@ class RaceVectorEnv(gym.vector.VectorEnv):
         self.put(self.moments(source), to, new_chance=new_chance)
 
     def moments(self, cars=None) -> Moments:
-        """These cars (numbers, or a mask; None: all) as they are now, to go back to with `put`, any number of times."""
-        self.check()
+        """These cars (numbers, or a mask; None: all) as they are now, to go back to with `put`, any number of times. Numbers that are on the
+        graphics card are looked at first, which waits for it once."""
+        self._follow()
         n = self.num_envs
         rows = self._xp.index(np.arange(n) if cars is None else cars, n)
         tables = [t[rows] for t in self.core.tables]
@@ -265,7 +315,7 @@ class RaceVectorEnv(gym.vector.VectorEnv):
             raise ValueError(
                 "these moments are of another environment: what is seen, paid, and the track have to be the same"
             )
-        self.check()
+        self._follow()
         to = self._xp.index(cars, self.num_envs)
         if len(to) != len(moments):
             raise ValueError(f"{len(moments)} moments for {len(to)} cars")
@@ -292,7 +342,10 @@ class RaceVectorEnv(gym.vector.VectorEnv):
     ) -> bytes:
         """The last try of a car that has ended, as a `.ghost` file, marked as a program's. `current`: the one it is in, as far as it is.
         `fastest`: of all it has finished so far, the one with the best time, which is `get("best_time_s")`."""
-        self.check()
+        car = operator.index(car)
+        if not 0 <= car < self.num_envs:
+            raise IndexError(f"there are only the cars 0 to {self.num_envs - 1}, not {car}")
+        self._follow()
         today = (datetime.datetime.now(datetime.UTC).date() - datetime.date(1970, 1, 1)).days
         which = "fastest" if fastest else "current" if current or bool(self.core.over[car]) else "ended"
         return bytes(self._cars.ghost(car, which=which, name=name, skin=skin, date_utc=today))
@@ -303,8 +356,14 @@ class RaceVectorEnv(gym.vector.VectorEnv):
             f.write(self.ghost(car, **about))
 
     def _key(self):
-        run = self.task.starts.file()
-        return self.task.but(seed=0), self.track["fingerprint"], self.mode, run
+        return self.task.but(seed=0), self.track["fingerprint"], self.mode
+
+    def _begin_with(self, chances) -> None:
+        """New tries for all cars, whose chances are these: for the test."""
+        self._follow()
+        self._cars.set_chances(chances)
+        self.core.begin(self._xp.zeros(self.num_envs, "b") == 0)
+        self._begun = True
 
     def _shown(self, rows, layout: Layout, copy: bool = True):
         rows = self._xp.copy(rows) if copy else rows

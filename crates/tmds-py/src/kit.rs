@@ -8,7 +8,8 @@ use tmds_sim::{Buttons, TrackMap};
 
 use crate::tree::V3;
 
-/// The version of the kit's numbers: it goes up when the same settings, seeds and actions give others.
+/// The version of the kit's numbers: it goes up when the same settings, seeds and actions give others. A new part changes nothing of that.
+/// 1 is the first that was published.
 pub const KIT_VERSION: u32 = 1;
 /// Updates of the race in a second (`docs/formats/physics.md`): the seconds of the settings are counted in them.
 pub const UPDATES_PER_S: f32 = 59.826_17;
@@ -18,6 +19,32 @@ pub const PRESSED: usize = 16;
 pub const LIMIT: f32 = 5.0;
 /// Numbers of [`Sense::Car`].
 pub const CAR: usize = 20;
+/// Updates that the buttons drawn for the begin of a try are held at a time. Not a decision: agents that decide more often or hold other
+/// buttons begin just the same.
+pub const STRETCH: u32 = 4;
+
+/// What an agent can do unless told otherwise, and what the begin of a try is drawn from, always: gas, nothing or brake, each with left,
+/// straight or right.
+pub const ACTIONS: [Buttons; 9] = {
+    const A: Buttons = Buttons::ACCELERATE;
+    const B: Buttons = Buttons::BRAKE;
+    const L: Buttons = Buttons::LEFT;
+    const R: Buttons = Buttons::RIGHT;
+    const fn both(a: Buttons, b: Buttons) -> Buttons {
+        Buttons(a.0 | b.0)
+    }
+    [
+        both(A, L),
+        A,
+        both(A, R),
+        L,
+        Buttons::NONE,
+        R,
+        both(B, L),
+        B,
+        both(B, R),
+    ]
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Group {
@@ -35,14 +62,14 @@ pub struct Entry {
     pub group: Group,
     pub name: &'static str,
     pub what: &'static str,
-    /// Whether a player could know it from the screen. Only of senses.
-    pub honest: bool,
+    /// What of it no player could know from the screen; empty when there is nothing. Only of senses.
+    pub hidden: &'static str,
     pub settings: &'static [Setting],
 }
 
 const fn sees(
     name: &'static str,
-    honest: bool,
+    hidden: &'static str,
     settings: &'static [Setting],
     what: &'static str,
 ) -> Entry {
@@ -50,7 +77,7 @@ const fn sees(
         group: Group::Sees,
         name,
         what,
-        honest,
+        hidden,
         settings,
     }
 }
@@ -59,7 +86,7 @@ const fn pays(name: &'static str, settings: &'static [Setting], what: &'static s
         group: Group::Pays,
         name,
         what,
-        honest: true,
+        hidden: "",
         settings,
     }
 }
@@ -68,7 +95,7 @@ const fn ends(name: &'static str, settings: &'static [Setting], what: &'static s
         group: Group::Ends,
         name,
         what,
-        honest: true,
+        hidden: "",
         settings,
     }
 }
@@ -76,26 +103,26 @@ const fn ends(name: &'static str, settings: &'static [Setting], what: &'static s
 pub const CATALOGUE: &[Entry] = &[
     sees(
         "car",
-        true,
+        "lost grip, pull of the engine",
         &[],
         "speed forward, left and up (/ 50 m/s), spin (/ 5 rad/s), how the car's axes lie to the sky, wheels that touch, time in the air (/ 1 s), \
          steering, slowed steering, lost grip, pull of the engine, gear (/ 5), on a trap",
     ),
     sees(
         "pressed",
-        true,
+        "",
         &[("last", 3.0, "decisions that it looks back, at most 16")],
         "what was done in the last decisions, the newest first: one 1 among as many numbers as there are actions, all 0 before the first",
     ),
     sees(
         "compass",
-        true,
+        "which checkpoint to take next, where several count",
         &[],
         "where the next checkpoint is, as seen from the car: a direction (forward, left, up), and how far (/ 200 m, at most 3)",
     ),
     sees(
         "lidar",
-        true,
+        "",
         &[
             ("rays", 16.0, "in each fan, 1 to 256"),
             ("heights", 4.0, "fans one above the other, 1 to 16"),
@@ -126,17 +153,17 @@ pub const CATALOGUE: &[Entry] = &[
         "distances to the track around the car: 1 / (1 + metres / 20), 0 for nothing in sight",
     ),
     sees(
-        "left",
-        false,
+        "to_finish",
+        "how far it is to the finish",
         &[],
         "how far it is to drive to the finish (/ 1000 m), all laps",
     ),
     sees(
         "everything",
-        false,
+        "the place, how far it is to the finish, which checkpoints count, the clocks of the ends",
         &[],
-        "all of `car`; the place (/ 300 m), the axes and the velocity in the world; the race's clock (/ 60 s); `left`; laps left; the clocks of the \
-         ends, each from 0 to 1; and for each checkpoint whether it still counts",
+        "all of `car`; the place (/ 300 m), the axes and the velocity in the world; the race's clock (/ 60 s); `to_finish`; laps left; the clocks of the \
+         ends, each from 0 to 1; and for each checkpoint whether it still counts. Its size depends on the track, so it is for one track",
     ),
     pays(
         "closer",
@@ -152,12 +179,16 @@ pub const CATALOGUE: &[Entry] = &[
                 "1: with the discount in it. Then standing still pays as well: see the documents",
             ),
         ],
-        "getting closer to the finish over the track's surfaces. What a car cannot drive in that time is settled in the next decisions",
+        "getting closer to the finish over the track's surfaces. What a car cannot drive in that time is settled in the next decisions, and all of it when the try ends",
     ),
     pays("finish", &[("points", 10.0, "once")], "crossing the finish"),
     pays(
         "checkpoint",
-        &[("points", 1.0, "for each that counts, and each lap")],
+        &[(
+            "points",
+            1.0,
+            "for each that counts, and each lap; once in a try, also after a restart",
+        )],
         "checkpoints and laps",
     ),
     pays(
@@ -167,7 +198,11 @@ pub const CATALOGUE: &[Entry] = &[
     ),
     pays(
         "speed",
-        &[("per_m", 0.01, "for each metre driven, wherever to")],
+        &[(
+            "per_m",
+            0.01,
+            "for each metre driven, wherever to. Not for being put back",
+        )],
         "driving, in any direction",
     ),
     pays(
@@ -227,8 +262,21 @@ pub enum Sense {
     Pressed,
     Compass,
     Lidar,
-    Left,
+    ToFinish,
     Everything,
+}
+
+impl Sense {
+    pub fn name(self) -> &'static str {
+        match self {
+            Sense::Car => "car",
+            Sense::Pressed => "pressed",
+            Sense::Compass => "compass",
+            Sense::Lidar => "lidar",
+            Sense::ToFinish => "to_finish",
+            Sense::Everything => "everything",
+        }
+    }
 }
 
 /// A sense with its place among the numbers that an agent sees.
@@ -266,7 +314,7 @@ pub struct Pay {
     pub set: f32,
 }
 
-/// Why a try ended. The numbers are those of `infos["end"]`.
+/// Why a try ended. The numbers are those of `infos["end"]`; new ones come after them, and those from [`OWN_ENDS`] on are a user's own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]
 pub enum End {
@@ -279,11 +327,11 @@ pub enum End {
     TimeLimit = 4,
     OffTrack = 5,
     UpsideDown = 6,
-    /// A user's own function.
-    Own = 7,
 }
 
-pub const ENDS: [&str; 8] = [
+pub const OWN_ENDS: u8 = 100;
+
+pub const ENDS: [&str; 7] = [
     "none",
     "finished",
     "refused",
@@ -291,11 +339,10 @@ pub const ENDS: [&str; 8] = [
     "time_limit",
     "off_track",
     "upside_down",
-    "own",
 ];
 
 impl End {
-    pub const ALL: [End; 8] = [
+    pub const ALL: [End; 7] = [
         End::None,
         End::Finished,
         End::Refused,
@@ -303,7 +350,6 @@ impl End {
         End::TimeLimit,
         End::OffTrack,
         End::UpsideDown,
-        End::Own,
     ];
     /// The task is over: there is nothing after it.
     pub fn is_ended(self) -> bool {
@@ -333,8 +379,12 @@ pub struct Kit {
     pub actions: Vec<Buttons>,
     /// Updates that a decision lasts.
     pub steps: u32,
-    /// Up to this many decisions at random, before the agent takes over.
+    /// Before the agent takes over: from 1 to so many stretches of [`STRETCH`] updates with one of `opening`; 0 for none.
     pub vary: u32,
+    /// [`ACTIONS`], whatever the agent can do.
+    pub opening: Vec<Buttons>,
+    /// Updates of a try that are kept for a ghost.
+    pub kept: u32,
     pub sees: Vec<See>,
     pub critic: Vec<See>,
     pub pays: Vec<Pay>,
@@ -424,7 +474,7 @@ fn senses(
                 (Sense::Pressed, [last, actions as u32, 0])
             }
             "compass" => (Sense::Compass, [4, 0, 0]),
-            "left" => (Sense::Left, [1, 0, 0]),
+            "to_finish" => (Sense::ToFinish, [1, 0, 0]),
             "everything" => (
                 Sense::Everything,
                 [(CAR + 24 + track.triggers.len()) as u32, 0, 0],
@@ -490,6 +540,10 @@ pub struct Asked {
     pub steps: u32,
     pub vary_s: f64,
     pub look_ahead_s: f64,
+    /// Which way of working out the distances ([`crate::way::VERSIONS`]).
+    pub distances: u32,
+    /// Seconds of a try that are kept for a ghost; 0: as long as the time limit lets it go on, or 10 minutes.
+    pub keep_s: f64,
     pub sees: Vec<Picked>,
     pub critic: Vec<Picked>,
     pub pays: Vec<Picked>,
@@ -551,7 +605,9 @@ impl Kit {
                 "off_track" => End::OffTrack,
                 _ => End::UpsideDown,
             };
-            if !(get("seconds") > 0.0 && get("seconds") <= 36_000.0) {
+            // Not every end is about time.
+            let is_timed = e.settings.iter().any(|s| s.0 == "seconds");
+            if is_timed && !(get("seconds") > 0.0 && get("seconds") <= 36_000.0) {
                 return Err(format!(
                     "{}: seconds must be above 0, and at most ten hours",
                     e.name
@@ -570,10 +626,22 @@ impl Kit {
                 },
             });
         }
+        if !(0.0..=36_000.0).contains(&asked.keep_s) {
+            return Err("at most ten hours of a try are kept".into());
+        }
+        let limit = ends.iter().find(|e| e.what == End::TimeLimit);
+        let kept = match limit {
+            _ if asked.keep_s > 0.0 => updates(asked.keep_s),
+            Some(e) => e.updates,
+            None => updates(600.0),
+        };
+        let vary = (asked.vary_s as f32 * UPDATES_PER_S / STRETCH as f32).round() as u32;
         Ok(Self {
             actions: actions.clone(),
             steps: asked.steps,
-            vary: (asked.vary_s as f32 / decision_s).round() as u32,
+            vary: if asked.vary_s > 0.0 { vary.max(1) } else { 0 },
+            opening: ACTIONS.to_vec(),
+            kept,
             sees,
             critic,
             pays,
@@ -592,7 +660,7 @@ impl Kit {
     pub fn parts(sees: &[See]) -> Vec<(String, u32, Vec<u32>)> {
         sees.iter()
             .map(|s| {
-                let name = format!("{:?}", s.what).to_lowercase();
+                let name = s.what.name().to_owned();
                 let shape = s.shape.iter().copied().filter(|n| *n > 0);
                 (name, s.at, shape.collect())
             })
@@ -601,11 +669,5 @@ impl Kit {
 
     pub fn decision_s(&self) -> f32 {
         self.steps as f32 / UPDATES_PER_S
-    }
-
-    /// The most updates of a try, 10 minutes without a limit: so much of it is kept for a ghost.
-    pub fn longest(&self) -> u32 {
-        let limit = self.ends.iter().find(|e| e.what == End::TimeLimit);
-        limit.map_or((600.0 * UPDATES_PER_S) as u32, |e| e.updates)
     }
 }

@@ -14,3 +14,40 @@ mod python;
 pub mod setup;
 pub mod tree;
 pub mod way;
+
+/// A number for the source of all that decides what a car sees, is paid and does. The kernels for a graphics card are built by themselves; they
+/// carry it as well, so stale ones are noticed.
+pub const SOURCE: u64 = {
+    const FILES: [&str; 6] = [
+        include_str!("episode.rs"),
+        include_str!("kit.rs"),
+        include_str!("made_up.rs"),
+        include_str!("observe.rs"),
+        include_str!("tree.rs"),
+        include_str!("way.rs"),
+    ];
+    let mut hash = 0xCBF2_9CE4_8422_2325u64;
+    let mut f = 0;
+    while f < FILES.len() {
+        let bytes = FILES[f].as_bytes();
+        let mut i = 0;
+        // Eight at a time, or the compiler complains how long it takes.
+        while i + 8 <= bytes.len() {
+            let mut word = 0u64;
+            let mut k = 0;
+            while k < 8 {
+                word = word << 8 | bytes[i + k] as u64;
+                k += 1;
+            }
+            hash = (hash ^ word).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            hash ^= hash >> 29;
+            i += 8;
+        }
+        while i < bytes.len() {
+            hash = (hash ^ bytes[i] as u64).wrapping_mul(0x0100_0000_01B3);
+            i += 1;
+        }
+        f += 1;
+    }
+    hash
+};

@@ -1,6 +1,10 @@
 """The package as Gymnasium and a user's script see it. Without the game; with TMDS_ROM set, a race too. Run with gymnasium 1.4.0."""
 
+import dataclasses
+import hashlib
+import multiprocessing
 import os
+import pickle
 import tomllib
 import warnings
 
@@ -56,7 +60,7 @@ def test_the_vector_is_that_many_single_environments(flat, mode):
     n = 6
     kwargs = {
         "sees": [sees.car(last=3), sees.compass(), sees.lidar(rays=5), sees.pressed()],
-        "critic_sees": ["left"],
+        "critic_sees": ["to_finish"],
         "ends": [ends.stuck(3), ends.time_limit(9)],
         "flat": flat,
     }
@@ -68,7 +72,9 @@ def test_the_vector_is_that_many_single_environments(flat, mode):
         assert getattr(ours, space) == getattr(theirs, space)
     a, b = ours.reset(seed=3), theirs.reset(seed=3)
     same(a[0], b[0])
-    same(a[1]["critic"] if flat else a[1]["critic"]["left"], b[1]["critic"] if flat else b[1]["critic"]["left"])
+    same(
+        a[1]["critic"] if flat else a[1]["critic"]["to_finish"], b[1]["critic"] if flat else b[1]["critic"]["to_finish"]
+    )
     rng = np.random.default_rng(1)
     held = np.zeros(n, int)
     ended = 0
@@ -84,7 +90,7 @@ def test_the_vector_is_that_many_single_environments(flat, mode):
             same(x[4]["paid"]["closer"][~over], y[4]["paid"]["closer"][~over])
         if over.any():
             infos = (x[4]["final_info"], y[4]["final_info"]) if mode is AutoresetMode.SAME_STEP else (x[4], y[4])
-            for name in ["end", "left_m", "finish_time_s", "try_s", "began"]:
+            for name in ["end", "to_finish_m", "finish_time_s", "try_s", "began"]:
                 same(infos[0][name][over], infos[1][name][over].astype(infos[0][name].dtype))
             same(infos[0]["earned"]["closer"][over], infos[1]["earned"]["closer"][over].astype(np.float32))
         if mode is AutoresetMode.SAME_STEP:
@@ -152,7 +158,10 @@ def test_every_part_is_there_and_tells_what_it_is():
         assert all(p.what and p.name in str(group) for p in group)
         for p in group:
             assert getattr(group, p.name) == p and p() == p
-    assert not sees.everything.honest and not sees.left.honest and sees.lidar.honest
+    assert sees.everything.hidden and sees.to_finish.hidden and sees.lidar.hidden == "" == sees.pressed.hidden
+    # What looks honest and is not quite.
+    assert "lost grip" in sees.car.hidden and "which checkpoint" in sees.compass.hidden
+    assert "No player could know: lost grip" in str(sees)
     envs = make(num_envs=3, sees=list(sees), pays=list(pays), ends=list(ends))
     seen, _ = envs.reset(seed=0)
     for _ in range(50):
@@ -222,6 +231,9 @@ def test_advice():
         ({"pays": ["speed"]}, "circles"),
         ({"pays": ["time"]}, "end the try quickly"),
         ({"actions": [*ACTIONS, Buttons.RESPAWN]}, "RESPAWN"),
+        ({"actions": [*ACTIONS, Buttons.RESTART]}, "RESTART"),
+        ({"pays": ["closer", pays.time(0.1)]}, "pays for it"),
+        ({"pays": ["closer", pays.crash(0.5)]}, "pays for it"),
     ]:
         with pytest.warns(UserWarning, match=says):
             make(num_envs=1, **kwargs)
@@ -250,7 +262,8 @@ def test_a_file_is_the_same_again(tmp_path):
     # All settings are in it, also those left alone, the versions, and the track's fingerprint.
     told = tomllib.loads((tmp_path / "a.toml").read_text())
     assert told["sees"][0]["far_m"] == 80 and told["kit_version"] == tmds_py.KIT_VERSION
-    assert told["track"] == {"name": "made-up", "fingerprint": envs.track["fingerprint"], "test": 0.0}
+    assert told["tracks"] == {"test": 0.0, "list": [{"name": "made-up", "fingerprint": envs.track["fingerprint"]}]}
+    assert told["distances"] == 1
     # Written with other words, or for another track.
     text = (tmp_path / "a.toml").read_text()
     for old, new, says in [
@@ -272,6 +285,93 @@ def test_a_file_is_the_same_again(tmp_path):
     (tmp_path / "c.toml").write_text('preset = "tmds/KnowsEverything-v1"\n[[pays]]\nname = "finish"\npoints = 3\n')
     c = make(tmp_path / "c.toml", num_envs=1).task
     assert c.sees == PRESETS["tmds/KnowsEverything-v1"].sees and c.pays == (pays.finish(3),)
+
+
+def test_a_file_with_own_functions(tmp_path):
+    @pays.part(weight=2)
+    def fast(cars):
+        return cars.speed_m_per_s
+
+    @ends.part(cut=True)
+    def far(cars):
+        return cars.position_m[:, 2] > 130
+
+    own = [slides, fast, far]
+    envs = make(num_envs=2, sees=["car", slides(last=2)], pays=["closer", fast(weight=3)], ends=["stuck", far])
+    path = tmp_path / "own.toml"
+    envs.save(path)
+    assert tomllib.loads(path.read_text())["sees"][1] == {"name": "slides", "last": 2, "own": True, "shape": [2]}
+    # It names what it needs; with it, it is the same again, settings included.
+    with pytest.raises(
+        ValueError, match=r"slides \(sees\), fast \(pays\), far \(ends\): give them with own=\[slides, fast, far\]"
+    ):
+        make(path)
+    again = make(path, num_envs=2, own=own)
+    assert again.task == envs.task
+    assert make(path, num_envs=1, own=[slides, far], pays=["finish"]).task.pays == (pays.finish(),)
+    with pytest.raises(ValueError, match="does not use"):
+        make(path, own=[*own, sees.part()(lambda cars: cars.speed_m_per_s)])
+    with pytest.raises(ValueError, match=r"gave the shape \(2,\), now it gives \(3,\)"):
+        make(path, own=[sees.part(shape=(3,))(slides.function), fast, far])
+    with pytest.raises(ValueError, match="own= gives a .toml file"):
+        make(own=own)
+
+
+def test_a_file_in_few_words(tmp_path):
+    path = tmp_path / "s.toml"
+    path.write_text(
+        'track = "made-up"\nsees = ["car", {name = "lidar", rays = 5}]\npays = "closer"\nends = ["stuck"]\n'
+    )
+    task = make(path, num_envs=1).task
+    assert task.sees == (sees.car(), sees.lidar(rays=5)) and task.pays == (pays.closer(),)
+    assert task.tracks == Tracks("made-up")
+    path.write_text('tracks = ["made-up"]\n')
+    assert make(path, num_envs=1).task.tracks == Tracks("made-up")
+    for text, says in [
+        ("[tracks]\ntest = 0.2\n", 'tracks needs a "list"'),
+        ('[tracks]\nlist = ["made-up"]\ntset = 0.2\n', 'did you mean "test"'),
+        ('[track]\nfingerprint = "00"\n', 'a track needs a "name"'),
+        ('[track]\nname = "made-up"\nfingerprnt = "00"\n', 'did you mean "fingerprint"'),
+        ('tracks = ["Stadium B1", "Stadium B2"]\n', "milestone A7"),
+        ('track = "made-up"\ntracks = ["made-up"]\n', "either"),
+        ("[starts]\nvary = 0.2\n", 'did you mean "vary_s"'),
+        ('[starts]\nkind = "countdown"\nat_s = 3\n', 'no "at_s"'),
+        ('[starts]\nkind = "run"\nat_s = 3\n', 'needs a "run"'),
+        ("distances = 9\n", "no version 9 of the distances"),
+        ("[[sees]]\nrays = 3\n", 'needs a "name"'),
+        ('decision_steps = "four"\n', "decision_steps is a number"),
+    ]:
+        path.write_text(text)
+        with pytest.raises(ValueError, match=says):
+            make(path)
+
+
+def test_a_complete_file_outlives_the_environment_it_began_with(tmp_path):
+    make("tmds/SensorsOnly-v1", num_envs=1).save(tmp_path / "a.toml")
+    text = (tmp_path / "a.toml").read_text().replace("SensorsOnly-v1", "Forgotten-v1")
+    (tmp_path / "a.toml").write_text(text)
+    task = make(tmp_path / "a.toml", num_envs=1).task
+    assert dataclasses.replace(task, preset="tmds/SensorsOnly-v1") == PRESETS["tmds/SensorsOnly-v1"]
+    (tmp_path / "a.toml").write_text('preset = "tmds/Forgotten-v1"\nsees = ["car"]\n')
+    with pytest.raises(ValueError, match="does not say decision_steps, .*pays, ends"):
+        make(tmp_path / "a.toml")
+
+
+def test_numbers_of_numpy_are_numbers():
+    task = make(
+        num_envs=1,
+        sees=[sees.lidar(rays=np.int64(5), far_m=np.float32(40)), sees.car(last=np.int32(2))],
+        pays=[pays.closer(np.float64(0.2))],
+        ends=[ends.stuck(np.int64(3))],
+        decision_steps=np.int64(3),
+        look_ahead_s=np.float32(5),
+        starts=starts.countdown(np.float32(0.5)),
+        seed=np.int64(4),
+    ).task
+    values = [v for p in (*task.sees, *task.pays, *task.ends) for v in (*p.settings.values(), p.last)]
+    assert all(type(v) in (int, float) for v in [*values, task.decision_steps, task.look_ahead_s, task.seed])
+    with pytest.raises(ValueError, match="decision_steps is a whole number"):
+        make(decision_steps=2.5)
 
 
 # ---- seeds, arrays ----
@@ -394,7 +494,8 @@ def test_ones_own_parts():
         if k == 0:
             assert (seen["slip"][:, :, 1] == [0, 1, 1]).all()
         for i in np.flatnonzero(terminated | truncated):
-            assert ENDS[infos["end"][i]] == "own"
+            # Each by its own name, not only as "own".
+            assert envs.end_name(infos["end"][i]) == ("enough" if i < 2 else "far")
             kinds.append((int(i) < 2, bool(terminated[i]), bool(truncated[i])))
     assert set(kinds) == {(True, False, True), (False, True, False)}
     # Once for each step, for all cars together.
@@ -402,9 +503,6 @@ def test_ones_own_parts():
     np.testing.assert_allclose(envs.get("speed_m_per_s")[2:] * 2, infos["paid"]["fast"][2:], atol=1e-4)
     # Such a try is a ghost, too.
     assert len(envs.ghost(0)) > 300
-    with pytest.raises(ValueError, match="your own functions.*fast"):
-        envs.save("nothing.toml")
-    assert "slip" in envs.test(lambda seen: np.ones(5, int), tries=5).about["sees_what_no_player_knows"]
 
 
 def test_a_batch_does_not_change_after_its_step():
@@ -467,6 +565,90 @@ def test_the_last_moments_begin_anew_with_each_try(mode):
         wanted = np.where(begun[:, None, None], seen[:, :1], driven)
         np.testing.assert_array_equal(seen, wanted)
     assert ended > n
+
+
+def test_what_a_function_gets_is_its_own():
+    """Whatever it does to it, the reward and the ends stay what they are."""
+
+    @pays.part
+    def spoils(cars):
+        for x in [cars.paid["closer"], cars.end, cars.just_begun, cars.just_driven, cars.to_finish_m]:
+            x[...] = 1
+        return cars.speed_m_per_s * 0
+
+    @ends.part
+    def spoils_too(cars):
+        cars.end[...] = 1
+        return cars.speed_m_per_s < 0
+
+    for mode in MODES:
+        plain, spoiled = (
+            make(num_envs=3, sees=[sees.car(last=3)], pays=p, ends=e, autoreset_mode=mode)
+            for p, e in [(["closer"], ["stuck"]), (["closer", spoils], ["stuck", spoils_too])]
+        )
+        same(plain.reset(seed=0)[0], spoiled.reset(seed=0)[0])
+        for _ in range(100):
+            a, b = plain.step([1, 1, 4]), spoiled.step([1, 1, 4])
+            same(a[0], b[0])
+            for x, y in zip(a[1:4], b[1:4], strict=True):
+                np.testing.assert_array_equal(x, y)
+            if (a[2] | a[3]).any():
+                np.testing.assert_array_equal(a[4]["end"], b[4]["end"])
+                np.testing.assert_array_equal(a[4]["earned"]["closer"], b[4]["earned"]["closer"])
+                break
+
+
+def test_every_environment_has_a_memory_of_its_own():
+    made = []
+
+    @sees.part(shape=(1,), remembers=True)
+    def longest_drive():
+        most = {}
+        made.append(most)
+
+        def look(cars):
+            now = cars.try_s
+            most["s"] = np.maximum(most.get("s", now), now)
+            most["s"] = np.where(cars.just_begun, now, most["s"])
+            return most["s"]
+
+        return look
+
+    envs = make(num_envs=3, sees=["car", longest_drive], critic_sees=[longest_drive])
+    envs.reset(seed=0)
+    for _ in range(5):
+        envs.step([1, 1, 1])
+    before = made[0]["s"].copy()
+    # The test has seven cars and its own memory; that of the training stays.
+    envs.test(lambda seen: np.ones(7, int), tries=7)
+    assert len(made) == 3 and len({id(m) for m in made}) == 3
+    np.testing.assert_array_equal(made[0]["s"], before)
+    with pytest.raises(TypeError, match="has to give another one"):
+        make(num_envs=1, sees=[sees.part(remembers=True)(lambda: 3)])
+
+
+def test_an_own_end_settles_what_is_open():
+    """The sum of `closer` is the way made good, also if a user's own end ends the try in the decision in which much is lost."""
+
+    @ends.part
+    def lost(cars):
+        return cars.unsettled_m < -5
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        envs = make(
+            num_envs=1, pays=["closer"], ends=[lost], actions=[*ACTIONS, Buttons.RESTART], starts=starts.countdown(0)
+        )
+    envs.reset(seed=0)
+    begin = envs.get("to_finish_m")[0]
+    total, over, k = 0.0, False, 0
+    while not over:
+        action = 9 if k == 120 else int(follow(envs._cars, 18.0)[0])
+        _, reward, terminated, _, infos = envs.step([action])
+        total, over, k = total + reward[0], terminated[0], k + 1
+    assert k == 121 and envs.end_name(infos["end"][0]) == "lost"
+    np.testing.assert_allclose(total, (begin - infos["to_finish_m"][0]) * 0.1, atol=0.02)
+    np.testing.assert_allclose(infos["earned"]["closer"][0], total, rtol=1e-4)
 
 
 # ---- moments ----
@@ -570,17 +752,75 @@ def test_a_ghost_and_a_try_that_begins_within_it(tmp_path):
     # The file says where the run is, not the run itself.
     within.save(tmp_path / "w.toml")
     assert make(tmp_path / "w.toml", num_envs=1).task == within.task
-    with pytest.raises(ValueError, match="path of a .ghost"):
-        varied.save(tmp_path / "v.toml")
     with pytest.raises(ValueError, match="cannot be 99"):
         make(starts=starts.run(file, at_s=99))
+
+
+def changed(ghost, at, to):
+    """A ghost whose block says something else, with a checksum that fits: docs/formats/studio-ghost.md 2.3."""
+    begin = ghost.index(b"\xffTMDSg\r\n")
+    file = bytearray(ghost)
+    file[begin + at : begin + at + len(to)] = to
+    file[-20:] = hashlib.sha1(file[:-20]).digest()
+    return bytes(file)
+
+
+def test_a_run_has_to_be_of_this_track_and_simulation(tmp_path):
+    envs = make(num_envs=1, starts=starts.countdown(0))
+    envs.reset(seed=0)
+    for _ in range(80):
+        envs.step([1])
+    run = envs.ghost(0, current=True)
+    make(num_envs=1, starts=starts.run(changed(run, 10, run[:0]), at_s=2))
+    with pytest.raises(ValueError, match="version 999 of the simulation"):
+        make(starts=starts.run(changed(run, 10, (999).to_bytes(2, "little")), at_s=2))
+    with pytest.raises(ValueError, match="driven on another track"):
+        make(starts=starts.run(changed(run, 16, bytes(20)), at_s=2))
+
+    # Read once: afterwards the file may go, and copying cars needs it no more.
+    path = tmp_path / "mine.ghost"
+    path.write_bytes(run)
+    envs = make(num_envs=2, starts=starts.run(path, at_s=2))
+    path.unlink()
+    envs.reset(seed=0)
+    envs.clone(0, 1)
+    envs.test(lambda seen: np.full(2, 4), tries=2)
+
+    # A file of an environment has the run beside it, by its name alone.
+    folder = tmp_path / "school"
+    folder.mkdir()
+    envs.save(folder / "s.toml")
+    text = (folder / "s.toml").read_text()
+    assert (folder / "mine.ghost").read_bytes() == run
+    assert 'run = "mine.ghost"' in text and str(tmp_path) not in text and "tmp" not in text.lower()
+    assert make(folder / "s.toml", num_envs=1).task == envs.task
+    for name in [
+        "../mine.ghost",
+        "..\\\\mine.ghost",
+        "//server/share/mine.ghost",
+        "C:mine.ghost",
+        "\\\\\\\\server\\\\x",
+    ]:
+        (folder / "t.toml").write_text(text.replace('"mine.ghost"', f'"{name}"'))
+        with pytest.raises(ValueError, match="without a folder"):
+            make(folder / "t.toml")
+    envs.step([0, 0])
+    (folder / "mine.ghost").write_bytes(envs.ghost(0, current=True))
+    with pytest.raises(ValueError, match="another run than the one it was written with"):
+        make(folder / "s.toml")
+    with pytest.raises(ValueError, match="another mine.ghost"):
+        envs.save(folder / "u.toml")
+    (folder / "mine.ghost").unlink()
+    with pytest.raises(ValueError, match="has to be beside it"):
+        make(folder / "s.toml")
 
 
 # ---- the test for every agent ----
 
 
 def test_the_fair_test(tmp_path):
-    envs = make(num_envs=3, sees=["car", advice])
+    # An environment that would let nobody finish: it cuts everybody off after five seconds.
+    envs = make(num_envs=3, sees=["car", advice], ends=[ends.time_limit(5), "stuck"])
     told = []
 
     def policy(seen, chance):
@@ -589,12 +829,14 @@ def test_the_fair_test(tmp_path):
         return np.where(np.arange(20) < 15, seen["advice"], 4).astype(int)
 
     before = envs.reset(seed=1)[0]
-    table = envs.test(policy, tries=20, name="Me", method="a rule", seeds=[1, 2], learned_from="nothing", thought=3)
+    table = envs.test(policy, tries=20, name="Me", about={"method": "a rule", "seeds": [1, 2], "thought": 3})
     # Both ways to choose, from the same starts: this one does not care.
     chance, likeliest = table.results
     assert (chance["actions"], likeliest["actions"]) == ("with chance", "the likeliest") and set(told) == {True, False}
-    assert {**chance, "actions": 0, "others": 0} == {**likeliest, "actions": 0, "others": 0}
-    assert (chance["tries"], chance["finished"], chance["others"]) == (20, 15, {"stuck": 5})
+    assert {**chance, "actions": 0} == {**likeliest, "actions": 0}
+    # The ends of the environment do not count, but it is said what they would have done.
+    assert (chance["tries"], chance["finished"], chance["out_of_time"], chance["refused"]) == (20, 15, 5, 0)
+    assert chance["own_ends"] == {"time_limit": 20}
     assert 15 < chance["best_s"] <= chance["median_s"] < 60 and b"Me" in table.ghost
     # The best run is a ghost with that time.
     assert np.frombuffer(table.ghost[4:8], "<u4")[0] / 4096 == chance["best_s"]
@@ -602,24 +844,221 @@ def test_the_fair_test(tmp_path):
     same(envs.seen(), before)
     about = table.about
     assert about["method"] == "a rule" and about["steps"] == "not said" and about["thought"] == 3
-    assert about["route"] == "in the reward (closer), in the ends (stuck)" and about["vary_s"] == 0.7
+    assert (about["test_version"], about["limit_s"], about["backend"], about["tries"]) == (1, 60, "cpu", 20)
+    assert "20 of 20 differently" in about["tries_begin"] and about["unusual"] == []
     table.save(tmp_path / "t.toml")
     read = tomllib.loads((tmp_path / "t.toml").read_text())
-    assert read["results"][0]["tries"] == 20 and read["environment"]["sees"][1]["name"] == "advice"
-    assert "15 of 20 tries finished (75%)" in str(table)
-    # Seen by the agent, it is said so.
-    knows = make("tmds/KnowsEverything-v1", num_envs=1).test(lambda seen: np.full(4, 4), tries=4)
-    assert knows.about["route"].startswith("seen (everything)") and len(knows.results) == 1
-    assert knows.about["sees_what_no_player_knows"] == ["everything"] and knows.ghost is None
+    assert read["results"][0]["own_ends"] == {"time_limit": 20} and read["environment"]["sees"][1]["name"] == "advice"
+    assert "15 of 20 tries finished (75%)" in str(table) and "5 did not within 60 s" in str(table)
+    nobody = make(num_envs=1).test(lambda seen: np.full(4, 4), tries=4)
+    assert len(nobody.results) == 1 and nobody.ghost is None
     with pytest.raises(ValueError, match="no try has finished"):
-        knows.save_ghost(tmp_path / "x")
+        nobody.save_ghost(tmp_path / "x")
+
+
+def test_the_test_is_the_same_for_every_agent():
+    """Where a try begins and when it ends is not the environment's to say, whatever that is."""
+    begun = []
+
+    @sees.part(shape=(3,))
+    def begins(cars):
+        if cars.just_begun.all():
+            begun.append(np.column_stack([cars.position_m, cars.velocity_m_per_s, cars.steering, cars.race_time_s]))
+        return cars.position_m
+
+    envs = make(num_envs=1, starts=starts.countdown(0))
+    envs.reset(seed=0)
+    for _ in range(200):
+        envs.step([1])
+    run = envs.ghost(0, current=True)
+    still = lambda seen: np.zeros(120, int)  # noqa: E731
+    tables = [
+        make(num_envs=2, sees=[begins], **k).test(still, tries=120)
+        for k in [
+            {},
+            {"starts": starts.run(run, at_s=3), "decision_steps": 2, "actions": [Buttons.NONE, Buttons.ACCELERATE]},
+            {"starts": starts.countdown(0), "ends": [ends.stuck(1)], "seed": 5},
+        ]
+    ]
+    # `reset` before the test begins, then the test's own beginning.
+    firsts = begun[1::2]
+    assert len(firsts) == 3
+    # They are the ones that were drawn so that no two are alike (tests/kit.rs), not any.
+    drawn = make(num_envs=120)
+    chances, different = drawn._cars.openings(2**40, 120)
+    drawn._begin_with(chances)
+    assert different == 120
+    np.testing.assert_array_equal(drawn.get("position_m"), firsts[0][:, :3])
+    for other in firsts[1:]:
+        np.testing.assert_array_equal(other, firsts[0])
+    usual, within, _ = tables
+    assert usual.about["unusual"] == []
+    said = " ".join(within.about["unusual"])
+    # Who began to learn just before the finish does not begin there in the test, and it is said.
+    assert "began with run(run-" in said and "at_s=3" in said and "it can press NONE, ACCELERATE" in said
+    assert "every 2 steps" in said
+    for t in tables:
+        assert t.about["limit_s"] == 60 and t.results[0]["out_of_time"] == 120
+
+
+def test_a_test_with_chance_can_be_repeated():
+    envs = make(num_envs=1, sees=["car"])
+
+    def policy(seen, chance):
+        steps.append(np.random.random(8))
+        return (steps[-1] * 9).astype(int)
+
+    runs = []
+    for _ in range(2):
+        steps = []
+        np.random.random(7)
+        envs.test(policy, tries=8, chance=True)
+        runs.append(np.array(steps))
+    np.testing.assert_array_equal(*runs)
+    # Afterwards the caller's own random numbers go on as if there had been no test.
+    np.random.seed(3)
+    wanted = np.random.random(3)
+    np.random.seed(3)
+    envs.test(policy, tries=8, chance=True)
+    np.testing.assert_array_equal(np.random.random(3), wanted)
+
+
+def test_what_is_wrong_with_a_test_is_said():
+    envs = make(num_envs=1)
+    still = lambda seen: np.full(4, 4)  # noqa: E731
+    with pytest.raises(TypeError, match="trys"):
+        envs.test(still, trys=4)
+    with pytest.raises(TypeError, match="method"):
+        envs.test(still, tries=4, method="PPO")
+    with pytest.raises(ValueError, match='"track" is what the test itself says'):
+        envs.test(still, tries=4, about={"track": "easier"})
+    with pytest.warns(UserWarning, match="no parameter of that name"):
+        table = envs.test(still, tries=4, chance=True)
+    assert "no parameter of that name" in table.about["chance"]
+    assert table.results[0]["actions"] == "as the agent chooses"
+
+
+def test_the_table_says_what_an_agent_knew():
+    @sees.part()
+    def closer_now(cars):
+        return cars.gained_m
+
+    @sees.part(honest=True)
+    def speed(cars):
+        return cars.speed_m_per_s
+
+    @pays.part
+    def near(cars):
+        # What another function has read is noted for this one as well.
+        return -cars.gained_m * 0 - cars.to_finish_m
+
+    envs = make(num_envs=1, sees=["compass", closer_now, speed, "to_finish"], pays=[near], ends=["time_limit"])
+    about = envs.test(lambda seen: np.full(3, 4), tries=3).about
+    assert about["no_player_could_know"] == [
+        "compass: which checkpoint to take next, where several count",
+        "to_finish: how far it is to the finish",
+    ]
+    assert about["own_senses"] == [
+        "closer_now reads gained_m; what of it no player could know: not said",
+        "speed reads speed_m_per_s; what of it no player could know: nothing, says its author",
+    ]
+    assert about["distances_used"] == [
+        "seen by the agent: compass, for the order of the checkpoints",
+        "seen by the agent: closer_now, which reads gained_m",
+        "seen by the agent: to_finish",
+        "in the reward: near, which reads gained_m, to_finish_m",
+    ]
+    assert about["distances"] == 1
+    blind = make(num_envs=1, sees=["lidar"], pays=["finish"], ends=["time_limit"])
+    about = blind.test(lambda seen: np.full(3, 4), tries=3).about
+    assert about["distances_used"] == ["not at all"] and about["no_player_could_know"] == []
+
+
+# ---- what is worth learning ----
+
+
+@pytest.mark.parametrize("preset", PRESETS)
+def test_no_bad_habit_pays_more_than_finishing(preset):
+    """Scripts for bad habits against one that finishes: by the plain sum, and by the discounted one that agents learn from."""
+    actions = [*ACTIONS, Buttons.RESPAWN, Buttons.RESTART]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        envs = make(preset, num_envs=8, actions=actions, starts=starts.countdown(0), autoreset_mode="Disabled")
+    envs.reset(seed=0)
+    n, plain, discounted = 0, np.zeros(8), np.zeros(8)
+    ended = np.zeros(8, bool)
+    while not ended.all():
+        good = follow(envs._cars, 18.0)
+        to_go = envs.get("to_finish_m")
+        do = np.array(
+            [
+                good[0],
+                4,  # stands
+                0,  # drives in a circle
+                1 if n // 40 % 2 == 0 else 7,  # to and fro
+                9 if n % 60 == 59 else good[4],  # drives, and lets itself be put back every four seconds
+                10 if n % 150 == 149 else good[5],  # drives, and begins again every ten seconds
+                good[6] if to_go[6] > 60 else 4,  # stands still just before the finish
+                good[7] if to_go[7] > 60 else 0,  # leaves the road just before the finish
+            ]
+        )
+        envs.core.actions[...] = do
+        envs.core.decide()
+        paid = np.where(ended, 0, envs.core.reward)
+        plain += paid
+        discounted += paid * envs.gamma**n
+        ended |= envs.core.terminated | envs.core.truncated
+        n += 1
+    assert envs.get("finished")[0]
+    assert (plain[0] > plain[1:] + 5).all(), plain.round(1)
+    # From the start the finish itself is far away and counts little, but nothing counts more.
+    assert (discounted[0] > discounted[1:]).all(), discounted.round(2)
 
 
 def test_kept_back_tracks():
     share = next(k / 100 for k in range(1, 100) if tmds_py.is_kept_back("made-up", None, k / 100))
+    # Another track by its name alone does not get round the rule.
+    keeps = tmds_py.PRESETS["tmds/Beginner-v1"].but(tracks=Tracks("Stadium B1", test=share))
+    with pytest.raises(ValueError, match="kept back for tests"):
+        make(keeps, tracks="made-up")
     with pytest.raises(ValueError, match="kept back for tests"):
         make(tracks=Tracks("made-up", test=share))
     make(tracks=Tracks("made-up", test=share - 0.01), num_envs=1)
+
+
+# ---- in other processes ----
+
+
+@sees.part(shape=(2,), honest=True)
+def slides(cars):
+    return cars.velocity_m_per_s[:, :2]
+
+
+def _drives(task, out):
+    envs = make(task, num_envs=2)
+    envs.reset(seed=0)
+    out.put(envs.step([1, 1])[0]["slides"])
+
+
+def test_own_parts_go_to_other_processes():
+    task = PRESETS["tmds/Beginner-v1"].but(sees=["car", slides(last=2)])
+    assert pickle.loads(pickle.dumps(task)) == task
+    context = multiprocessing.get_context("spawn")
+    out = context.Queue()
+    p = context.Process(target=_drives, args=(task, out))
+    p.start()
+    there = out.get(timeout=60)
+    p.join()
+    envs = make(task, num_envs=2)
+    envs.reset(seed=0)
+    np.testing.assert_array_equal(there, envs.step([1, 1])[0]["slides"])
+
+    @sees.part()
+    def within(cars):
+        return cars.speed_m_per_s
+
+    with pytest.raises(pickle.PicklingError, match="top of a file"):
+        pickle.dumps(within)
 
 
 # ---- plain cars ----
@@ -689,10 +1128,10 @@ def test_the_visitors_own_race():
     assert envs.track["name"] == "sta/easy/0" and envs.track["laps"] == 3
     assert abs(envs.track["medals_s"][2] - 62.19) < 0.01
     envs.reset(seed=0)
-    begin = envs.get("left_m")
+    begin = envs.get("to_finish_m")
     for _ in range(60):
         envs.step(np.ones(8, int))
-    assert (envs.get("left_m") < begin - 40).all()
+    assert (envs.get("to_finish_m") < begin - 40).all()
     # The loop's distances believe in a shortcut, and it says so.
     with pytest.warns(UserWarning, match="nobody has proven"):
         make(tracks="sta/easy/2", num_envs=1)

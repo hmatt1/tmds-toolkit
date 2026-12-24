@@ -23,11 +23,11 @@ envs = make(
 
 | It sees | | |
 |---|---|---|
-| `car` | its speed, spin, tilt, wheels, steering, gear | |
+| `car` | its speed, spin, tilt, wheels, steering, gear | *no player sees two of its numbers: how much grip is lost, how the engine pulls* |
 | `lidar` | how far it is to things all around, like a robot vacuum: road, edges, walls | |
-| `compass` | in which direction the next checkpoint is, and how far | |
+| `compass` | in which direction the next checkpoint is, and how far | *where you may take several, it gives away which one is best* |
 | `pressed` | which buttons it held last | |
-| `left` | how far it still is to drive to the finish | *no player knows that* |
+| `to_finish` | how far it still is to drive to the finish | *no player knows that* |
 | `everything` | the car, its place on the map, the clock, the checkpoints | *no player knows all that* |
 
 | It is paid for | |
@@ -65,21 +65,28 @@ envs = make(
 
 ## Set it up
 
-You need [Rust](https://rustup.rs/) and [uv](https://docs.astral.sh/uv/) (or Python 3.11 or newer with pip), and this repository. In its folder:
+You need:
+
+- **[Git](https://git-scm.com/)**, to get this repository
+- **[Rust](https://rustup.rs/)**
+- **a C compiler.** On Windows the [Build Tools for Visual Studio](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with *Desktop development with C++* (Rust's installer offers them, too); on Linux `sudo apt install build-essential` or the like
+- **[uv](https://docs.astral.sh/uv/)**, which also fetches Python. Or Python 3.11 or newer with pip
 
 ```sh
-uv venv
+git clone https://github.com/hmatt1/tmds-toolkit
+cd tmds-toolkit
+uv venv --python 3.12
 uv pip install "./crates/tmds-py[examples]"
 ```
 
-The second line builds the package and fetches [PyTorch](https://pytorch.org/). It takes some minutes, once. Everything goes into the folder `.venv`.
+The last line builds the package and fetches [PyTorch](https://pytorch.org/). It takes some minutes, once. Everything goes into the folder `.venv`.
 
 ### With an NVIDIA graphics card
 
 If you have an NVIDIA card of the RTX 20 series or newer, with a driver of version 580 or newer, the network can learn on it. PyTorch comes in several builds, and you need the one for CUDA. Fetch it **before** the package (on Windows and Linux alike, about 3 GB):
 
 ```sh
-uv venv
+uv venv --python 3.12
 uv pip install torch --index-url https://download.pytorch.org/whl/cu132
 uv pip install "./crates/tmds-py[examples]"
 ```
@@ -96,7 +103,7 @@ The program says in its first line what runs where. Without a card, or with PyTo
 uv run --no-project crates/tmds-py/examples/ppo.py
 ```
 
-On a fast desktop computer (Ryzen 9 9950X, 16 cores) this takes about half a minute. A smaller computer takes longer. Every line is a round of 32 768 decisions. Watch **finished** go up, and the metres that were left and the time go down.
+On a fast desktop computer (Ryzen 9 9950X, 16 cores) this takes about half a minute. A smaller computer takes longer. Every line is a round of 32 768 decisions. Watch **finished** go up, and the time and how many metres short of the finish the cars were go down.
 
 For a track of the game, say where your ROM is and which track you want, by its name in the toolkit:
 
@@ -108,22 +115,22 @@ uv run --no-project crates/tmds-py/examples/ppo.py --track "Stadium B1"
 Another set, or your own from a file: `--env tmds/SensorsOnly-v1`, `--env my-school.toml`. With `envs.save("my-school.toml")` you write one.
 
 **Start with Stadium B1.** Many other tracks don't work yet. The toolkit works out by itself how far it is to the finish, over the track's own roads. Where that needs a long jump it may believe in a shortcut that no car can take, and then the agent tries that forever.
-You get a warning for such a track.
+For most such tracks you get a warning, but **not for four whose distances are wrong:** Rally B1, Stadium C3, Desert C5 and Desert E3. And of the 61 tracks with a warning about half are fine.
 
-At the end the finished agent drives 256 tries as a test, without learning from them. Once there is chance in its actions, as in the training. Once it always takes the likeliest action. This is what to expect after 2 million decisions:
+At the end the finished agent drives 256 tries as a test, without learning from them. It is the same test for every agent: each try begins a little differently, and has twice the bronze medal's time. Once there is chance in its actions, as in the training. Once it always takes the likeliest action. This is what to expect after 2 million decisions:
 
 | | Tries that finish, with chance | The likeliest action | Best in the test | Gold |
 |---|---|---|---|---|
-| **Stadium B1,** `Beginner`, ten trainings | **57 to 75 %** | 39 to 75 % | 60.9 to 63.9 s | 62.2 s |
-| Stadium B1, `SensorsOnly`, two trainings | 82, 84 % | 67, 86 % | 65.2 and 65.5 s | |
-| Stadium B1, `KnowsEverything`, two trainings | 77, 77 % | 73, 82 % | 65.6 and 64.5 s | |
-| Rally B2, `Beginner`, three trainings | 73, 83, 66 % | 71, 90, 88 % | 14.5 to 15.0 s | 19.9 s |
-| Desert B1, `Beginner`, three trainings | 0, 1, 0 % | 2, 1, 0 % | 29.1 s | 24.6 s |
-| Desert B1, one with 4 million decisions | 13 % | 23 % | 26.3 s | |
-| Stadium B3, with a loop, and Stadium D1 | 0 % | 0 % | | |
-| The made-up track | 100 % | 100 % | 14.9 s | |
+| **Stadium B1,** `Beginner`, ten trainings | **58 to 74 %** | 45 to 64 % | 61.1 to 62.7 s | 62.2 s |
+| Stadium B1, `SensorsOnly`, two trainings | 84, 89 % | 67, 82 % | 63.7 and 64.9 s | |
+| Stadium B1, `KnowsEverything`, two trainings | 80, 77 % | 82, 68 % | 66.5 and 64.7 s | |
+| Rally B2, `Beginner`, one training | 100 % | 95 % | 16.3 s | 19.9 s |
+| Desert B1, one training | **0 %** | 2 % | 29.0 s | 24.6 s |
+| Desert B1, one with 4 million decisions | 16 % | 8 % | 27.2 s | |
+| Stadium B3, with a loop, and Stadium D1, one each | **0 %** | 0 % | | |
+| The made-up track, one training | 100 % | 100 % | 14.9 s | |
 
-So one try in three still fails on Stadium B1: the car gets stuck somewhere. And without chance the agent is quicker but usually fails more often.
+So one try in three still fails on Stadium B1: the car gets stuck somewhere. **Without chance about half fail:** only 3 of the 10 agents bring 60 % of their tries to the finish then. With everything on a graphics card it was 62 and 46 % in one training.
 
 ## Watch
 
@@ -142,35 +149,45 @@ Under **earned** is what each kind of point gave, so you see what the agent real
 
 ## Make it your own
 
-Write a function that gets all cars at once, and put one line above it. Then it is a part like the others.
-
-**A reward of your own:** one number for each car.
+Write a function that gets all cars at once, and put one line above it. Then it is a part like the others. Here are a reward and a sense:
 
 ```python
+from tmds_py import pays, sees
+
+
+# A reward gives one number for each car.
 @pays.part
 def flying(cars):
     # It costs a little to be in the air for more than half a second.
     return -0.05 * (cars.steps_in_air > 30)
-```
 
-**A sense of your own:** as many numbers for each car as `shape` says.
 
-```python
+# A sense gives as many numbers for each car as `shape` says.
 @sees.part(shape=(1,))
 def slip(cars):
     # How fast the car slides sideways.
     return (cars.velocity_m_per_s * cars.left).sum(1) / 20
 ```
 
-Then pick them:
+To train with them:
+
+1. Make a copy of `crates/tmds-py/examples/ppo.py`.
+2. Put the block above right before the line `if __name__ == "__main__":`.
+3. Further down is a line `envs = tmds_py.make(`. Put this right below it:
 
 ```python
-envs = make(sees=[sees.car(), sees.lidar(), sees.compass(), slip], pays=[pays.closer(), pays.finish(), flying])
+        sees=[sees.car(), sees.lidar(), sees.compass(), slip],
+        pays=[pays.closer(), pays.finish(), flying],
 ```
 
-To train with it, make a copy of `crates/tmds-py/examples/ppo.py`, put the functions above the line `if __name__ == "__main__":`, and add `sees=` and `pays=` where it says `tmds_py.make(`. The network fits itself to what you picked. An end of your own works in the same way, with `@ends.part` and a yes or no for each car.
+4. Run your copy as before. The network fits itself to what you picked.
 
-`tmds_py.Batch.FIELDS` lists what there is to know about the cars. `help(tmds_py.make)` and `help(tmds_py.RaceVectorEnv)` say the rest: other buttons, longer or shorter decisions, a start in the middle of one of your own drives. Without any task, `tmds_py.Sim` is just cars that you can drive, save, copy and put back.
+An end of your own works in the same way, with `@ends.part` and a yes or no for each car.
+
+- **If your function has to remember something** from one step to the next, write `@sees.part(remembers=True)`, and let the function give another one that gets the cars. So the test at the end has a memory of its own: [an example](studio/training.md#parts-of-ones-own).
+- **The file** `environment.toml` names your functions, but can't hold them. To use it again: `make("environment.toml", own=[slip, flying])`.
+
+`tmds_py.Batch.FIELDS` lists what there is to know about the cars. `help(tmds_py.RaceVectorEnv)` says the rest: other buttons, longer or shorter decisions, a start in the middle of one of your own drives. Without any task, `tmds_py.Sim` is just cars that you can drive, save, copy and put back.
 
 **Any agent can take the same test:** `print(envs.test(policy))`, where `policy` is a function from what the cars see to an action for each.
 

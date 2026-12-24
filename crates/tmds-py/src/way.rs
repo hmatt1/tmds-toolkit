@@ -13,6 +13,10 @@ use tmds_sim::{Buttons, World};
 
 use crate::tree::{GROUND, Tree, V3, add, dot, length, minus, plain, times, unit};
 
+/// The ways of working out the distances that there are, the newest last. Whoever has learned with one can go on with it: when another one
+/// comes, this one stays (`Course::way`).
+pub const VERSIONS: [u32; 1] = [1];
+
 /// A car is at a point from this near on.
 const NEAR_M: f32 = 2.2;
 /// The side of a cell, in which points are looked for.
@@ -355,14 +359,14 @@ fn flights(
 
 /// What is left from a point: the metres, and what of them is flown.
 #[derive(Clone, Copy, PartialEq)]
-struct Left {
+struct ToGo {
     metres: f32,
     flights: u32,
     flown_m: f32,
     longest_m: f32,
 }
 
-const NEVER: Left = Left {
+const NEVER: ToGo = ToGo {
     metres: f32::INFINITY,
     flights: 0,
     flown_m: 0.0,
@@ -370,13 +374,13 @@ const NEVER: Left = Left {
 };
 
 /// From every point to the nearest of `goals`: as few flights as possible, then as few metres.
-fn flood(into: &[Vec<Step>], goals: &[u32]) -> Vec<Left> {
+fn flood(into: &[Vec<Step>], goals: &[u32]) -> Vec<ToGo> {
     let mut cost = vec![f32::INFINITY; into.len()];
     let mut left = vec![NEVER; into.len()];
     let mut next = BinaryHeap::new();
     for &g in goals {
         cost[g as usize] = 0.0;
-        left[g as usize] = Left {
+        left[g as usize] = ToGo {
             metres: 0.0,
             ..NEVER
         };
@@ -393,7 +397,7 @@ fn flood(into: &[Vec<Step>], goals: &[u32]) -> Vec<Left> {
             if all < cost[s.from as usize] {
                 cost[s.from as usize] = all;
                 let flown = if s.flies { s.metres } else { 0.0 };
-                left[s.from as usize] = Left {
+                left[s.from as usize] = ToGo {
                     metres: here.metres + s.metres,
                     flights: here.flights + u32::from(s.flies),
                     flown_m: here.flown_m + flown,
@@ -461,7 +465,7 @@ impl Way {
                     .collect()
             })
             .collect();
-        let left: Vec<Vec<Left>> = gates.par_iter().map(|g| flood(&into, g)).collect();
+        let left: Vec<Vec<ToGo>> = gates.par_iter().map(|g| flood(&into, g)).collect();
 
         let finish = track.triggers.iter().position(|t| !t.is_checkpoint());
         let finish = finish.ok_or("the track has no finish")?;
@@ -514,7 +518,7 @@ impl Way {
         order.push(finish);
         let mut legs = vec![from_place(order[0], place)];
         legs.extend(order.windows(2).map(|p| from_gate(p[0], p[1])));
-        let sum = |f: &dyn Fn(&Left) -> f32| legs.iter().map(f).sum::<f32>();
+        let sum = |f: &dyn Fn(&ToGo) -> f32| legs.iter().map(f).sum::<f32>();
         let report = Report {
             metres: sum(&|l| l.metres),
             flights: legs.iter().map(|l| l.flights).sum(),

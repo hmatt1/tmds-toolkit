@@ -51,6 +51,8 @@ fn main() -> Result<(), String> {
         steps: UPDATES,
         vary_s: 3.0,
         look_ahead_s: 7.0,
+        distances: 1,
+        keep_s: 0.0,
         sees: parts(Group::Sees, &["car", "compass", "lidar"]),
         critic: vec![],
         pays: parts(Group::Pays, &["closer", "finish"]),

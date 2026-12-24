@@ -37,8 +37,8 @@ import tmds_py
 class Args:
     exp_name: str = os.path.basename(__file__)[: -len(".py")]
     """the name of this experiment"""
-    seed: int = 1
-    """seed of the experiment"""
+    seed: Optional[int] = None
+    """seed of the experiment; without it that of the environment's file, or 1"""
     torch_deterministic: bool = True
     """if toggled, `torch.backends.cudnn.deterministic=False`"""
     cuda: bool = True
@@ -55,6 +55,8 @@ class Args:
     """the environment: tmds/Beginner-v1, tmds/SensorsOnly-v1, tmds/KnowsEverything-v1, or a .toml file"""
     track: Optional[str] = None
     """the track, such as "Stadium B1"; without it the environment's own, which is a made-up one"""
+    load: Optional[str] = None
+    """the agent.pt of an earlier run to begin with; with --total-timesteps 0 it only takes the test"""
     total_timesteps: int = 2_000_000
     """total timesteps of the experiments"""
     learning_rate: float = 1e-3
@@ -192,30 +194,46 @@ def for_the_cars(action, backend):
     return action if backend == "cuda" else action.cpu().numpy()
 
 
+def new_run(name):
+    """A folder of its own, also for the second of two trainings that begin in the same second."""
+    os.makedirs("runs", exist_ok=True)
+    for k in range(1, 1000):
+        run = name if k == 1 else f"{name}-{k}"
+        try:
+            os.mkdir(f"runs/{run}")
+            return run
+        except FileExistsError:
+            pass
+    raise SystemExit(f"there are too many runs called {name}")
+
+
+def save_agent(path, agent, envs, args):
+    """The weights, and what they belong to: plain values, so that nobody has to trust the file to open it."""
+    torch.save(
+        {
+            "format": 1,
+            "interface": envs.interface(),
+            "track": envs.track["name"],
+            "gamma": args.gamma,
+            "seed": args.seed,
+            "weights": agent.state_dict(),
+        },
+        path,
+    )
+
+
+def load_agent(path, agent, envs):
+    """An error if the agent was made for other senses or actions, a warning if for other versions."""
+    kept = torch.load(path, map_location=next(agent.parameters()).device, weights_only=True)
+    envs.check_interface(kept["interface"])
+    agent.load_state_dict(kept["weights"])
+
+
 if __name__ == "__main__":
     args = tyro.cli(Args)
     args.batch_size = int(args.num_envs * args.num_steps)
     args.minibatch_size = int(args.batch_size // args.num_minibatches)
     args.num_iterations = args.total_timesteps // args.batch_size
-    where = (
-        f"{os.path.basename(args.env).removesuffix('.toml')}-{args.track or ''}".strip("-")
-        .replace("/", "-")
-        .replace(" ", "")
-    )
-    run_name = f"{where}__{args.exp_name}__{args.seed}__{int(time.time())}"
-    writer = SummaryWriter(f"runs/{run_name}")
-    writer.add_text(
-        "hyperparameters",
-        "|param|value|\n|-|-|\n%s" % ("\n".join([f"|{key}|{value}|" for key, value in vars(args).items()])),
-    )
-
-    # TRY NOT TO MODIFY: seeding
-    random.seed(args.seed)
-    np.random.seed(args.seed)
-    torch.manual_seed(args.seed)
-    torch.backends.cudnn.deterministic = args.torch_deterministic
-    torch.set_num_threads(args.torch_threads)
-
     device = torch.device("cuda" if torch.cuda.is_available() and args.cuda else "cpu")
 
     backend, why = where_the_cars_drive(args, device)
@@ -231,7 +249,7 @@ if __name__ == "__main__":
 
     # env setup
     envs = tmds_py.make(
-        args.env,
+        what=args.env,
         tracks=args.track,
         num_envs=args.num_envs,
         # One row of numbers for each car, which fits the storage below; the network takes it apart again.
@@ -240,12 +258,36 @@ if __name__ == "__main__":
         threads=args.env_threads,
         backend=backend,
     )
+    # Without --seed: what the environment's file says, or 1.
+    args.seed = args.seed if args.seed is not None else envs.task.seed or 1
+    where = (
+        f"{os.path.basename(args.env).removesuffix('.toml')}-{args.track or ''}".strip("-")
+        .replace("/", "-")
+        .replace(" ", "")
+    )
+    run_name = new_run(f"{where}__{args.exp_name}__{args.seed}__{int(time.time())}")
+
+    # TRY NOT TO MODIFY: seeding
+    random.seed(args.seed)
+    np.random.seed(args.seed)
+    torch.manual_seed(args.seed)
+    torch.backends.cudnn.deterministic = args.torch_deterministic
+    torch.set_num_threads(args.torch_threads)
+
     envs.save(f"runs/{run_name}/environment.toml")
     args.gamma = args.gamma or envs.gamma
-    # Whether the critic sees something else than the actor.
+    # Here and not earlier, so that the seed and the discount are the ones that are used.
+    writer = SummaryWriter(f"runs/{run_name}")
+    writer.add_text(
+        "hyperparameters",
+        "|param|value|\n|-|-|\n%s" % ("\n".join([f"|{key}|{value}|" for key, value in vars(args).items()])),
+    )
+    # Whether the critic has senses of its own, instead of the actor's.
     critic = bool(envs.critic_layout)
 
     agent = Agent(envs).to(device)
+    if args.load:
+        load_agent(args.load, agent, envs)
     optimizer = optim.Adam(agent.parameters(), lr=args.learning_rate, eps=1e-5)
 
     # ALGO Logic: Storage setup
@@ -256,7 +298,7 @@ if __name__ == "__main__":
     rewards = torch.zeros((args.num_steps, args.num_envs)).to(device)
     dones = torch.zeros((args.num_steps, args.num_envs)).to(device)
     values = torch.zeros((args.num_steps, args.num_envs)).to(device)
-    # Of the episodes that end: the metres left, the finish time (NaN: none), and what each term of the reward gave.
+    # Of the episodes that end: the metres to the finish, the finish time (NaN: none), and what each term of the reward gave.
     terms = envs.core.terms
     ended = torch.zeros((args.num_steps, args.num_envs), dtype=torch.bool).to(device)
     told = torch.zeros((args.num_steps, args.num_envs, 2 + len(terms))).to(device)
@@ -264,7 +306,7 @@ if __name__ == "__main__":
     table = open(f"runs/{run_name}/progress.csv", "w", newline="")
     rows = csv.writer(table)
     rows.writerow(
-        ["global_step", "seconds", "episodes", "finished", "episodic_return", "left_m", "finish_time_s", *terms]
+        ["global_step", "seconds", "episodes", "finished", "episodic_return", "to_finish_m", "finish_time_s", *terms]
     )
     best_time_s = float("inf")
 
@@ -316,7 +358,7 @@ if __name__ == "__main__":
                 told[step] = torch.stack(
                     [
                         torch.as_tensor(x, device=device)
-                        for x in [infos["left_m"], infos["finish_time_s"], *(infos["earned"][t] for t in terms)]
+                        for x in [infos["to_finish_m"], infos["finish_time_s"], *(infos["earned"][t] for t in terms)]
                     ],
                     1,
                 )
@@ -426,11 +468,11 @@ if __name__ == "__main__":
         writer.add_scalar("losses/explained_variance", explained_var, global_step)
         writer.add_scalar("charts/SPS", int(global_step / (time.time() - start_time)), global_step)
         if len(episodes):
-            left, times, earned = episodes[:, 0], episodes[:, 1], episodes[:, 2:].mean(0)
+            to_go, times, earned = episodes[:, 0], episodes[:, 1], episodes[:, 2:].mean(0)
             finished = np.isfinite(times)
             middle = float(np.median(times[finished])) if finished.any() else float("nan")
             seconds = time.time() - start_time
-            line = [len(episodes), finished.mean(), earned.sum(), left.mean(), middle, *earned]
+            line = [len(episodes), finished.mean(), earned.sum(), to_go.mean(), middle, *earned]
             rows.writerow([global_step, f"{seconds:.1f}", line[0], *(f"{v:.3f}" for v in line[1:])])
             table.flush()
             writer.add_scalar("charts/episodic_return", earned.sum(), global_step)
@@ -442,22 +484,25 @@ if __name__ == "__main__":
             within = f", half of the finished within {middle:.2f} s" if finished.any() else ""
             print(
                 f"step {global_step:>9,}  {seconds:4.0f} s  {len(episodes):4} episodes, {finished.mean():4.0%} finished, "
-                f"{left.mean():5.0f} m were left on average{within}"
+                f"{to_go.mean():5.0f} m short of the finish on average{within}"
             )
 
-    torch.save(agent.state_dict(), f"runs/{run_name}/agent.pt")
+    save_agent(f"runs/{run_name}/agent.pt", agent, envs, args)
     best = f"the fastest took {best_time_s:.2f} s" if best_time_s < float("inf") else "no car has finished yet"
     print(f"training, all episodes: {best}")
     if args.test_episodes > 0:
         table_of_test = envs.test(
             agent.policy(backend),
             tries=args.test_episodes,
-            seed=args.seed,
             name="PPO",
-            method=f"PPO ({os.path.basename(__file__)})",
-            steps=args.num_iterations * args.batch_size,
-            seeds=[args.seed],
-            learned_from="its own tries",
+            # The starts and the time are the test's own, the same for every agent and every seed.
+            about={
+                "method": f"PPO ({os.path.basename(__file__)})",
+                "steps": args.num_iterations * args.batch_size,
+                "seeds": [args.seed],
+                "learned_from": "its own tries" + (f", after {os.path.basename(args.load)}" if args.load else ""),
+                "gamma": round(args.gamma, 6),
+            },
         )
         table_of_test.save(f"runs/{run_name}/test.toml")
         if table_of_test.ghost:

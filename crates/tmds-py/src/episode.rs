@@ -6,7 +6,7 @@ use tmds_sim::driver::COUNTDOWN;
 use tmds_sim::math::kmh;
 use tmds_sim::{Buttons, Events, PutBack, State, Stop, World, step};
 
-use crate::kit::{End, Kit, PRESSED, Term, UPDATES_PER_S};
+use crate::kit::{End, Kit, PRESSED, STRETCH, Term, UPDATES_PER_S};
 use crate::tree::{Tree, V3, add, length, minus, plain};
 use crate::way::Way;
 
@@ -85,16 +85,21 @@ pub struct Told {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Car {
     pub state: State,
-    /// How far it is to drive to the finish, all laps.
-    pub left_m: f32,
+    /// How far it still is to drive to the finish, all laps.
+    pub to_finish_m: f32,
     /// What the last decision has made good.
     pub gained_m: f32,
-    /// What was left when all that has been counted as gained was: behind `left_m` as long as more is lost or won than a car can drive.
+    /// Where `to_finish_m` would be if only what has been paid had been driven: behind it while more is lost or won than a car can drive.
     settled_m: f32,
     /// Whether the last decision had a crash in it that is paid for.
     pub crashed: bool,
-    /// Checkpoints and laps that counted in the last decision.
+    /// Checkpoints and laps that counted in the last decision, each only once in a try: a restart does not make them new.
     pub counted: u32,
+    /// The farthest lap of this try, and the checkpoints that counted in it, as bits.
+    far_lap: i32,
+    got: u64,
+    /// Metres driven in the last decision. Being put back is no driving.
+    pub driven_m: f32,
     /// Where it was shown one update before.
     pub(crate) was: [i32; 3],
     /// The step of the race: updates since the "go", negative in the countdown.
@@ -138,7 +143,7 @@ pub const LAYOUT: [usize; 22] = {
         offset_of!(Car, state.race.respawn_count),
         offset_of!(Car, state.buttons_before),
         offset_of!(Car, state.stopped),
-        offset_of!(Car, left_m),
+        offset_of!(Car, to_finish_m),
         offset_of!(Car, was),
         offset_of!(Car, updates),
         offset_of!(Car, took),
@@ -216,11 +221,14 @@ impl Car {
         };
         let mut car = Self {
             state: *start,
-            left_m: 0.0,
+            to_finish_m: 0.0,
             gained_m: 0.0,
             settled_m: 0.0,
             crashed: false,
             counted: 0,
+            far_lap: 0,
+            got: 0,
+            driven_m: 0.0,
             was: start.race.shown.position,
             step,
             updates: 0,
@@ -242,13 +250,57 @@ impl Car {
             fastest: none,
         };
         car.look(world, way, tree);
-        (car.least_m, car.settled_m) = (car.left_m, car.left_m);
+        car.count_from_here(world);
+        (car.least_m, car.settled_m) = (car.to_finish_m, car.to_finish_m);
         car
+    }
+
+    /// The same car, from the "go" on driven with these buttons of a whole run, countdown included: where a try within that run begins.
+    pub fn driven(
+        mut self,
+        world: &World,
+        way: &Way,
+        tree: &Tree,
+        buttons: &[Buttons],
+    ) -> Result<Self, String> {
+        for &held in &buttons[COUNTDOWN.min(buttons.len())..] {
+            let was = self.state.race.shown.position;
+            let events = step(world, &mut self.state, held, &mut ()).map_err(|e| e.to_string())?;
+            self.was = shown_before(world, was, &self.state, events.put_back);
+            self.step += 1;
+            if let Some(PutBack::Start) = events.put_back {
+                self.step = 1 - COUNTDOWN as i32;
+            }
+            self.look(world, way, tree);
+        }
+        self.began = Began::Run;
+        self.count_from_here(world);
+        (self.least_m, self.settled_m) = (self.to_finish_m, self.to_finish_m);
+        Ok(self)
     }
 
     /// The chance of car `i`: the same however many there are.
     pub fn seed(&mut self, seed: u64, i: usize) {
         self.random = mix(seed.wrapping_add(i as u64));
+    }
+
+    /// What has counted up to here is not paid any more.
+    fn count_from_here(&mut self, world: &World) {
+        self.far_lap = world.laps().wrapping_sub(self.state.race.laps_left);
+        self.got = 0;
+        let triggers = self.state.race.triggers(&world.track);
+        let mut i = 0;
+        while i < triggers.len() {
+            if !triggers[i].armed {
+                self.got |= 1 << i;
+            }
+            i += 1;
+        }
+    }
+
+    /// What of `closer` is still open. When a try ends it is settled at once.
+    pub fn unsettled_m(&self) -> f32 {
+        self.settled_m - self.to_finish_m
     }
 
     /// Another chance, for a copy: else its next try would begin like its original's.
@@ -309,7 +361,7 @@ impl Car {
             return End::None;
         }
         let again = self.has_nothing_left();
-        let (before, from) = (self.left_m, self.place());
+        let before = self.to_finish_m;
         let how = self.decide(given, rows, action);
         if again {
             // Somebody goes on with a car that has finished: nothing is paid twice.
@@ -319,12 +371,12 @@ impl Car {
         while i < given.kit.pays.len() {
             let pay = given.kit.pays[i];
             let of = match pay.what {
-                Term::Closer if pay.set != 0.0 => before - given.kit.gamma * self.left_m,
+                Term::Closer if pay.set != 0.0 => before - given.kit.gamma * self.to_finish_m,
                 Term::Closer => self.gained_m,
                 Term::Finish => f32::from(u8::from(how == End::Finished)),
                 Term::Checkpoint => self.counted as f32,
                 Term::Time => given.kit.decision_s(),
-                Term::Speed => length(minus(self.place(), from)),
+                Term::Speed => self.driven_m,
                 Term::Crash => f32::from(u8::from(self.crashed)),
             };
             paid[i] = pay.weight * of;
@@ -338,7 +390,7 @@ impl Car {
         how
     }
 
-    /// A new try, with its decisions at random.
+    /// A new try: the lead, then buttons at random for a moment, which are the same for every agent.
     pub fn begin(&mut self, given: Given<'_>, rows: &mut impl Rows) {
         // Chance alone may end a try. After a few of those the agent has it from the start.
         let mut tries = 0;
@@ -352,23 +404,30 @@ impl Car {
             self.row = self.free_row();
             let by_chance = tries < 7;
             let mut end = self.drive_the_lead(given, rows, by_chance);
-            let held = if by_chance {
-                self.chance(given.kit.vary + 1)
+            let stretches = if by_chance && given.kit.vary > 0 {
+                1 + self.chance(given.kit.vary)
             } else {
                 0
             };
             let mut k = 0;
-            while k < held && end == End::None {
-                let action = self.chance(given.kit.actions.len() as u32) as usize;
-                end = self.decide(given, rows, action);
+            while k < stretches && end == End::None {
+                let action = self.chance(given.kit.opening.len() as u32) as usize;
+                let mut n = 0;
+                while n < STRETCH && end == End::None {
+                    end = self.update(given, rows, given.kit.opening[action]);
+                    n += 1;
+                }
+                self.end = end;
+                self.look(given.world, given.way, given.tree);
                 k += 1;
             }
             // The agent's own begins here.
             self.gained_m = 0.0;
-            (self.crashed, self.counted) = (false, 0);
+            (self.crashed, self.counted, self.driven_m) = (false, 0, 0.0);
             (self.took, self.decisions) = (0, 0);
+            self.count_from_here(given.world);
             self.pressed = [255; PRESSED];
-            (self.least_m, self.settled_m) = (self.left_m, self.left_m);
+            (self.least_m, self.settled_m) = (self.to_finish_m, self.to_finish_m);
             (self.closer_at, self.track_at, self.upright_at) =
                 (self.updates, self.updates, self.updates);
             if end == End::None {
@@ -390,8 +449,8 @@ impl Car {
             while k < 2 {
                 let from = self.chance(n as u32) as usize;
                 let to = from + self.chance(20) as usize;
-                let action = self.chance(given.kit.actions.len() as u32) as usize;
-                other[k] = (from, to, given.kit.actions[action]);
+                let action = self.chance(given.kit.opening.len() as u32) as usize;
+                other[k] = (from, to, given.kit.opening[action]);
                 k += 1;
             }
         }
@@ -436,7 +495,7 @@ impl Car {
     }
 
     /// How far it is to the finish from here. Where nobody knows, it stays what it was.
-    fn look(&mut self, world: &World, way: &Way, tree: &Tree) {
+    pub(crate) fn look(&mut self, world: &World, way: &Way, tree: &Tree) {
         let (goal, rest) = next(world, way, &self.state);
         let place = self.place();
         let mut far = way.to(goal, place);
@@ -447,7 +506,7 @@ impl Car {
             far = way.to(goal, add(place, [0.0, -hit.far_m, 0.0]));
         }
         if let Some(far) = far {
-            self.left_m = far + rest;
+            self.to_finish_m = far + rest;
         }
     }
 
@@ -465,12 +524,15 @@ impl Car {
             self.entries as usize - 1,
             self.last_entry,
         );
-        let was = self.state.race.shown.position;
+        let (was, from) = (self.state.race.shown.position, self.place());
         match step(given.world, &mut self.state, held, &mut ()) {
             Ok(events) => {
                 self.was = shown_before(given.world, was, &self.state, events.put_back);
                 self.step += 1;
                 self.updates += 1;
+                if events.put_back.is_none() {
+                    self.driven_m += length(minus(self.place(), from));
+                }
                 self.count(given.kit, &events);
                 if let Some(time) = events.finish {
                     self.finish_time = Some(time);
@@ -485,7 +547,7 @@ impl Car {
     /// Holds an action's buttons for as long as a decision lasts.
     fn decide(&mut self, given: Given<'_>, rows: &mut impl Rows, action: usize) -> End {
         self.gained_m = 0.0;
-        (self.crashed, self.counted, self.took) = (false, 0, 0);
+        (self.crashed, self.counted, self.took, self.driven_m) = (false, 0, 0, 0.0);
         if self.has_nothing_left() {
             return self.end;
         }
@@ -506,17 +568,21 @@ impl Car {
         }
         self.took = self.updates - from;
         if end == End::Finished {
-            self.left_m = 0.0;
+            self.to_finish_m = 0.0;
         } else {
             self.look(given.world, given.way, given.tree);
         }
-        let most = FASTEST_M_PER_S * kit.steps as f32 / UPDATES_PER_S;
-        // The rest is settled in the next decisions. Dropped, it would pay to lose much at once and drive it again.
-        self.gained_m = (self.settled_m - self.left_m).clamp(-most, most);
-        self.settled_m -= self.gained_m;
         if end == End::None {
             end = self.closes(given);
         }
+        // What is over the limit is settled in the next decisions, and when there are none any more, at once. Dropped, it would pay to lose
+        // much and drive it again.
+        self.gained_m = self.unsettled_m();
+        if end == End::None {
+            let most = FASTEST_M_PER_S * kit.steps as f32 / UPDATES_PER_S;
+            self.gained_m = self.gained_m.clamp(-most, most);
+        }
+        self.settled_m -= self.gained_m;
         self.end = end;
         end
     }
@@ -535,8 +601,8 @@ impl Car {
             let close = given.kit.ends[i];
             let since = match close.what {
                 End::Stuck => {
-                    if self.left_m <= self.least_m - close.metres {
-                        (self.least_m, self.closer_at) = (self.left_m, self.updates);
+                    if self.to_finish_m <= self.least_m - close.metres {
+                        (self.least_m, self.closer_at) = (self.to_finish_m, self.updates);
                     }
                     self.closer_at
                 }
@@ -557,7 +623,19 @@ impl Car {
         if let Some(PutBack::Start) = events.put_back {
             self.step = 1 - COUNTDOWN as i32;
         }
-        self.counted += events.checkpoints.count_ones() + u32::from(events.laps_ended);
+        // Checkpoints count for the lap before the line, if both are in one update.
+        let lap = events.lap - i32::from(events.laps_ended);
+        if lap > self.far_lap {
+            (self.far_lap, self.got) = (lap, 0);
+        }
+        if lap == self.far_lap {
+            self.counted += (events.checkpoints & !self.got).count_ones();
+            self.got |= events.checkpoints;
+        }
+        if events.lap > self.far_lap {
+            self.counted += u32::from(events.laps_ended);
+            (self.far_lap, self.got) = (events.lap, 0);
+        }
         if events.step.corner_hits > 0 {
             let hard = plain([events.step.hardest_hit, 0, 0])[0];
             let mut i = 0;

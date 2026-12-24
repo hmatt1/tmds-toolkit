@@ -18,12 +18,12 @@ fn made_up_course() -> Course {
 #[test]
 fn the_way_of_the_made_up_track() {
     let c = made_up_course();
-    let way = c.way().unwrap();
+    let way = c.way(1).unwrap();
     // The middle of the road is 505 m long up to the finish; the way cuts its corners.
     let r = &way.report;
     assert!((370.0..=505.0).contains(&r.metres), "{r:?}");
     assert_eq!((r.flights, r.listed, r.order.len()), (0, true, 1));
-    assert!(c.doubts().unwrap().is_empty());
+    assert!(c.doubts(1).unwrap().is_empty());
     // Along the middle of the road the distance to each goal falls, steadily.
     let path: Vec<V3> = made_up::path().into_iter().map(plain).collect();
     let mut last = f32::INFINITY;
@@ -188,7 +188,7 @@ fn the_ways_of_the_90_races() {
         races += 1;
         let begin = std::time::Instant::now();
         let c = Course::new(&source.name(), Some(&rom)).unwrap();
-        let way = c.way().unwrap();
+        let way = c.way(1).unwrap();
         slowest = slowest.max(begin.elapsed().as_secs_f32());
         let gold: &Ghost = &load_medals(&vfs, &source).unwrap()[2];
         let path: Vec<[i32; 3]> = gold.positions().collect();
@@ -222,7 +222,7 @@ fn the_ways_of_the_90_races() {
             from = (metres, plain(path[i]));
         }
         let is_good = wrong == 0;
-        let is_doubted = !c.doubts().unwrap().is_empty();
+        let is_doubted = !c.doubts(1).unwrap().is_empty();
         good += usize::from(is_good);
         doubted += usize::from(is_doubted);
         good_doubted += usize::from(is_good && is_doubted);

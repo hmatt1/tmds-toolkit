@@ -10,6 +10,8 @@ use tmds_py::tree::{add, dot, plain, times};
 use tmds_sim::ghost::{About, Extra, Verdict, read_extra};
 use tmds_sim::{Buttons, State};
 
+const CLOSER: usize = 0;
+
 /// A part with its usual settings, but for these.
 fn part(group: Group, name: &str, other: &[(&str, f64)]) -> Picked {
     let entry = CATALOGUE
@@ -45,6 +47,8 @@ fn asked() -> Asked {
         steps: 4,
         vary_s: 0.0,
         look_ahead_s: 7.0,
+        distances: 1,
+        keep_s: 0.0,
         sees: vec![sees("car"), sees("compass"), sees("lidar")],
         critic: vec![],
         pays: vec![pays("closer"), pays("finish")],
@@ -63,7 +67,12 @@ struct Batch {
 
 impl Batch {
     fn start(n: usize, asked: &Asked, threads: usize, start: &Start) -> Self {
-        let setup = Setup::new(MADE_UP, None, asked, start).unwrap();
+        Self::on(MADE_UP, n, asked, threads, start)
+    }
+    /// On a race of the game, which `TMDS_ROM` names.
+    fn on(track: &str, n: usize, asked: &Asked, threads: usize, start: &Start) -> Self {
+        let rom = std::env::var_os("TMDS_ROM").map(Into::into);
+        let setup = Setup::new(track, rom, asked, start).unwrap();
         let kit = &setup.kit;
         let (a, b, c) = (
             Kit::width(&kit.sees),
@@ -151,14 +160,19 @@ fn finished() -> Batch {
     while b.end(0) == 0 {
         b.act(|b, i| follow(b, i, 18.0));
     }
-    assert_eq!(b.end(0), End::Finished as u8, "{:?}", b.cars.list[0].left_m);
+    assert_eq!(
+        b.end(0),
+        End::Finished as u8,
+        "{:?}",
+        b.cars.list[0].to_finish_m
+    );
     b
 }
 
 #[test]
 fn whoever_goes_by_the_distance_finishes_and_is_paid_for_the_way() {
     let mut b = Batch::new(1, &asked(), 1);
-    let begin = b.cars.list[0].left_m;
+    let begin = b.cars.list[0].to_finish_m;
     let (mut closer, mut finish) = (0.0, 0.0);
     while b.end(0) == 0 {
         b.act(|b, i| follow(b, i, 18.0));
@@ -317,14 +331,10 @@ fn every_sense_is_what_the_catalogue_says() {
         .rev()
         .map(|e| sees(e.name))
         .collect();
-    a.critic = vec![sees("left"), sees("car")];
+    a.critic = vec![sees("to_finish"), sees("car")];
     let mut b = Batch::new(6, &a, 0);
     let kit = b.cars.setup.kit.clone();
-    let names: Vec<String> = kit
-        .sees
-        .iter()
-        .map(|s| format!("{:?}", s.what).to_lowercase())
-        .collect();
+    let names: Vec<String> = kit.sees.iter().map(|s| s.what.name().to_owned()).collect();
     let order: Vec<&str> = CATALOGUE
         .iter()
         .filter(|e| e.group == Group::Sees)
@@ -416,7 +426,7 @@ fn a_decision_can_last_a_single_step() {
             .ghost(0, Which::Current, &About::default())
             .unwrap()
     );
-    assert!((closer - four.cars.setup.first.left_m * 0.1).abs() < 1.0);
+    assert!((closer - four.cars.setup.first.to_finish_m * 0.1).abs() < 1.0);
 }
 
 /// To and fro, and put back to the checkpoint: the sum is always the way made good.
@@ -427,18 +437,18 @@ fn going_back_costs_what_going_forward_gave() {
     a.ends = vec![ends("time_limit", 300.0)];
     a.pays.push(pays("checkpoint"));
     let mut b = Batch::new(1, &a, 1);
-    let begin = b.cars.list[0].left_m;
+    let begin = b.cars.list[0].to_finish_m;
     let mut sum = 0.0;
     let mut checkpoints = 0.0;
     for k in 0..150 {
         b.act(|_, _| if (60..120).contains(&k) { 7 } else { 1 });
         sum += b.paid[0];
     }
-    assert!((sum - (begin - b.cars.list[0].left_m) * 0.1).abs() < 1e-2);
+    assert!((sum - (begin - b.cars.list[0].to_finish_m) * 0.1).abs() < 1e-2);
     let mut b = Batch::new(1, &a, 1);
     let mut sum = 0.0;
     let checkpoint = b.given().way.rest[0];
-    while b.cars.list[0].left_m > checkpoint - 40.0 {
+    while b.cars.list[0].to_finish_m > checkpoint - 40.0 {
         b.act(|b, i| follow(b, i, 18.0));
         (sum, checkpoints) = (sum + b.paid[0], checkpoints + b.paid[2]);
         assert_eq!(b.end(0), 0);
@@ -446,15 +456,15 @@ fn going_back_costs_what_going_forward_gave() {
     assert_eq!(checkpoints, 1.0);
     // Put back again and again: what is lost at once is more than a car could drive in that time, so it is taken bit by bit, but all of it.
     for _ in 0..4 {
-        let before = b.cars.list[0].left_m;
+        let before = b.cars.list[0].to_finish_m;
         b.act(|_, _| 9);
         sum += b.paid[0];
-        assert!(b.cars.list[0].left_m > before + 25.0 && (-1.1..-0.9).contains(&b.paid[0]));
-        while b.cars.list[0].left_m > checkpoint - 40.0 {
+        assert!(b.cars.list[0].to_finish_m > before + 25.0 && (-1.1..-0.9).contains(&b.paid[0]));
+        while b.cars.list[0].to_finish_m > checkpoint - 40.0 {
             b.act(|b, i| follow(b, i, 18.0));
             (sum, checkpoints) = (sum + b.paid[0], checkpoints + b.paid[2]);
         }
-        let made_good = (begin - b.cars.list[0].left_m) * 0.1;
+        let made_good = (begin - b.cars.list[0].to_finish_m) * 0.1;
         assert!((sum - made_good).abs() < 0.1, "{sum} for {made_good}");
     }
     while b.end(0) == 0 {
@@ -464,6 +474,152 @@ fn going_back_costs_what_going_forward_gave() {
     assert_eq!((b.end(0), checkpoints), (End::Finished as u8, 1.0));
     assert!((sum - begin * 0.1).abs() < 0.6, "{sum}");
     assert!(b.cars.ghost(0, Which::Current, &About::default()).is_ok());
+}
+
+/// The try ends in the very decision in which much is lost: then all of it is settled at once.
+#[test]
+fn the_last_decision_settles_what_is_open() {
+    let mut a = asked();
+    a.actions.push(Buttons::RESPAWN);
+    a.ends = vec![ends("time_limit", 300.0)];
+    let past = |a: &Asked| {
+        let mut b = Batch::new(1, a, 1);
+        let checkpoint = b.given().way.rest[0];
+        let (mut sum, mut n) = (0.0, 0);
+        while b.cars.list[0].to_finish_m > checkpoint - 40.0 {
+            b.act(|b, i| follow(b, i, 18.0));
+            (sum, n) = (sum + b.paid[CLOSER], n + 1);
+        }
+        (b, sum, n)
+    };
+    let (_, _, n) = past(&a);
+    a.ends = vec![ends(
+        "time_limit",
+        f64::from((n + 1) * 4) / f64::from(UPDATES_PER_S),
+    )];
+    let (mut b, sum, _) = past(&a);
+    let begin = b.cars.setup.first.to_finish_m;
+    b.act(|_, _| 9);
+    assert_eq!(b.end(0), End::TimeLimit as u8);
+    let car = &b.cars.list[0];
+    let made_good = (begin - car.to_finish_m) * 0.1;
+    assert!(b.paid[CLOSER] < -2.5, "{}", b.paid[CLOSER]);
+    assert!((sum + b.paid[CLOSER] - made_good).abs() < 0.02);
+    assert_eq!(car.unsettled_m(), 0.0);
+}
+
+/// Neither a restart nor a respawn makes a checkpoint new, and being put back is no driving.
+#[test]
+fn a_checkpoint_pays_once_and_being_put_back_is_no_driving() {
+    let mut a = asked();
+    a.actions.extend([Buttons::RESPAWN, Buttons::RESTART]);
+    a.ends = vec![ends("time_limit", 300.0)];
+    a.pays = vec![pays("checkpoint"), pays("speed")];
+    let mut b = Batch::new(1, &a, 1);
+    let checkpoint = b.given().way.rest[0];
+    let mut points = 0.0;
+    for back in [9, 10, 10, 9] {
+        while b.cars.list[0].to_finish_m > checkpoint - 40.0 {
+            b.act(|b, i| follow(b, i, 18.0));
+            points += b.paid[0];
+            // 0.01 for each metre: at most 45 m/s here.
+            assert!(b.paid[1] < 0.031, "{}", b.paid[1]);
+        }
+        b.act(|_, _| back);
+        assert!(b.paid[1] < 0.031 && b.cars.list[0].to_finish_m > checkpoint - 15.0);
+        points += b.paid[0];
+    }
+    assert_eq!(points, 1.0);
+}
+
+/// The same with laps, on a race: the first lap driven twice pays once.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_lap_pays_once() {
+    let mut a = asked();
+    a.actions.push(Buttons::RESTART);
+    a.ends = vec![ends("time_limit", 900.0)];
+    a.pays = vec![pays("checkpoint")];
+    let mut b = Batch::on("sta/easy/0", 1, &a, 1, &Start::Countdown);
+    let track = &b.given().world.track;
+    let each = track.triggers.len() as f32;
+    let mut points = 0.0;
+    for (laps, wanted) in [(1, each), (1, each), (2, 2.0 * each)] {
+        while b.given().world.laps() - b.cars.list[0].state.race.laps_left < laps {
+            b.act(|b, i| follow(b, i, 24.0));
+            points += b.paid[0];
+            assert_eq!(b.end(0), 0);
+        }
+        // Every checkpoint of a lap, and its end.
+        assert_eq!(points, wanted);
+        b.act(|_, _| 9);
+        points += b.paid[0];
+    }
+}
+
+/// How a test begins is the same for every agent, whatever it can do and however often it decides, and each time different.
+#[test]
+fn beginnings_are_all_different_and_the_same_for_everybody() {
+    let mut a = asked();
+    a.vary_s = 0.7;
+    let setup = |a: &Asked| Setup::new(MADE_UP, None, a, &Start::Countdown).unwrap();
+    let (chances, different) = setup(&a).openings(1 << 40, 256).unwrap();
+    assert_eq!((chances.len(), different), (256, 256));
+    let states = |a: &Asked| -> Vec<State> {
+        let mut b = Batch::new(256, a, 0);
+        for (car, &chance) in b.cars.list.iter_mut().zip(&chances) {
+            car.random = chance;
+        }
+        b.reset(&[true; 256]);
+        b.cars.list.iter().map(|c| c.state).collect()
+    };
+    let first = states(&a);
+    let start = setup(&a).first.state;
+    let mut known = std::collections::HashSet::new();
+    assert!(
+        first
+            .iter()
+            .all(|s| known.insert(fingerprint(s)) && *s != start)
+    );
+    // Another agent: two actions, one step for each decision.
+    a.actions = vec![Buttons::ACCELERATE, Buttons::RESPAWN];
+    a.steps = 1;
+    assert!(states(&a) == first);
+    assert_eq!(setup(&a).openings(1 << 40, 256).unwrap().0, chances);
+    // There are no more than nine ways to begin with a single stretch, and that is said.
+    a.vary_s = 0.01;
+    let (chances, different) = setup(&a).openings(5, 64).unwrap();
+    assert!(
+        chances.len() == 64 && (5..=9).contains(&different),
+        "{different}"
+    );
+}
+
+/// A start in the middle of a jump: how far it is, is then the last that was known, never 0.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_try_can_begin_in_mid_air() {
+    let mut a = asked();
+    a.ends = vec![ends("time_limit", 60.0)];
+    let mut b = Batch::on("des/easy/0", 1, &a, 1, &Start::Countdown);
+    for _ in 0..330 {
+        b.act(|b, i| follow(b, i, 60.0));
+    }
+    let file = b.cars.ghost(0, Which::Current, &About::default()).unwrap();
+    let mut flying = 0;
+    for k in 1..200 {
+        let start = Start::Run {
+            file: file.clone(),
+            at_s: f64::from(k) * 0.1,
+            vary_s: 0.0,
+        };
+        let rom = std::env::var_os("TMDS_ROM").map(Into::into);
+        let setup = Setup::new("des/easy/0", rom, &a, &start).unwrap();
+        let car = &setup.first;
+        flying += i32::from(car.state.car.steps_in_air > 8);
+        assert!(car.to_finish_m > 100.0, "{k}");
+    }
+    assert!(flying > 3, "{flying}");
 }
 
 /// From a moment of a run: exactly that state, or varied by other buttons before it; and a ghost has the run's buttons in it.
@@ -521,6 +677,10 @@ fn a_try_can_begin_within_a_run() {
     // What cannot be.
     let refused = |start: Start| Setup::new(MADE_UP, None, &asked(), &start).err().unwrap();
     assert!(refused(run(1.0, 500.0)).contains("s long"));
+    // Behind the finish there is no try any more, also when the varied part begins before it.
+    let long = whole.cars.list[0].finish_time.unwrap() as f64 / 4096.0;
+    assert!(refused(run(3.0, long + 0.5)).contains("finished already"));
+    assert!(Setup::new(MADE_UP, None, &asked(), &run(3.0, long - 0.5)).is_ok());
     let none = Start::Run {
         file: b"nothing".to_vec(),
         at_s: 1.0,
@@ -565,6 +725,7 @@ fn what_cannot_be_is_refused() {
     assert!(refused(&|a| a.actions[0] = Buttons::LEFT | Buttons::RIGHT).contains("together"));
     assert!(refused(&|a| a.steps = 0).contains("1 to 600"));
     assert!(refused(&|a| a.look_ahead_s = 0.01).contains("longer than a decision"));
+    assert!(refused(&|a| a.distances = 7).contains("no version 7 of the distances"));
     assert!(refused(&|a| a.sees.push(sees("car"))).contains("twice"));
     assert!(
         refused(&|a| a.sees[2] = part(Group::Sees, "lidar", &[("rays", 2.5)]))
@@ -584,21 +745,23 @@ fn version_1_gives_these_numbers() {
     assert_eq!(KIT_VERSION, 1);
     let mut a = asked();
     a.vary_s = 0.7;
-    a.sees = CATALOGUE
-        .iter()
-        .filter(|e| e.group == Group::Sees)
-        .map(|e| sees(e.name))
-        .collect();
-    a.pays = CATALOGUE
-        .iter()
-        .filter(|e| e.group == Group::Pays)
-        .map(|e| pays(e.name))
-        .collect();
-    a.ends = CATALOGUE
-        .iter()
-        .filter(|e| e.group == Group::Ends)
-        .map(|e| ends(e.name, 9.0))
-        .collect();
+    // The parts there were when version 1 came out. A new one is none of its business, and is not added here.
+    a.sees = [
+        "car",
+        "pressed",
+        "compass",
+        "lidar",
+        "to_finish",
+        "everything",
+    ]
+    .map(sees)
+    .into();
+    a.pays = ["closer", "finish", "checkpoint", "time", "speed", "crash"]
+        .map(pays)
+        .into();
+    a.ends = ["stuck", "time_limit", "off_track", "upside_down"]
+        .map(|name| ends(name, 9.0))
+        .into();
     let mut b = Batch::new(9, &a, 0);
     let mut h = 0u64;
     let mut begin = vec![false; 9];
@@ -625,5 +788,5 @@ fn version_1_gives_these_numbers() {
             h = (h.rotate_left(5) ^ u64::from(bits)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
         }
     }
-    assert_eq!(h, 0x8599_746C_F1FB_F606, "{h:#x}");
+    assert_eq!(h, 0x86BA_5F2F_47DE_B207, "{h:#x}");
 }

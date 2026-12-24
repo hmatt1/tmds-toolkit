@@ -7,32 +7,12 @@ use tmds_sim::ghost::About;
 
 use crate::episode::updates;
 pub use crate::episode::{Began, Car, Given, ROWS, Told};
+pub use crate::kit::ACTIONS;
 use crate::kit::Kit;
 pub use crate::kit::{Asked, End, Picked};
 use crate::observe::observe;
 use crate::setup::Setup;
 
-/// What an agent can do unless told otherwise: gas, nothing or brake, each with left, straight or right.
-pub const ACTIONS: [Buttons; 9] = {
-    const A: Buttons = Buttons::ACCELERATE;
-    const B: Buttons = Buttons::BRAKE;
-    const L: Buttons = Buttons::LEFT;
-    const R: Buttons = Buttons::RIGHT;
-    const fn both(a: Buttons, b: Buttons) -> Buttons {
-        Buttons(a.0 | b.0)
-    }
-    [
-        both(A, L),
-        A,
-        both(A, R),
-        L,
-        Buttons::NONE,
-        R,
-        both(B, L),
-        B,
-        both(B, R),
-    ]
-};
 /// The fewest cars worth waking another thread for.
 const AT_LEAST: usize = 4;
 
@@ -46,8 +26,8 @@ pub struct Out<'a> {
     pub ends: &'a mut [u8],
 }
 
-/// A number for everything that is in a car, to compare two of them that cannot lie side by side.
-pub fn fingerprint(car: &Car) -> u64 {
+/// A number for everything that is in a car or a state, to compare two of them that cannot lie side by side.
+pub fn fingerprint(whole: &impl std::fmt::Debug) -> u64 {
     struct Hash(u64);
     impl std::fmt::Write for Hash {
         fn write_str(&mut self, text: &str) -> std::fmt::Result {
@@ -59,7 +39,7 @@ pub fn fingerprint(car: &Car) -> u64 {
     }
     let mut hash = Hash(0xCBF2_9CE4_8422_2325);
     // The text has every field, private ones too, and floats so that each bit counts.
-    let _ = std::fmt::Write::write_fmt(&mut hash, format_args!("{car:?}"));
+    let _ = std::fmt::Write::write_fmt(&mut hash, format_args!("{whole:?}"));
     hash.0
 }
 
