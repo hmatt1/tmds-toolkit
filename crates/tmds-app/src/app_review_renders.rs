@@ -17,6 +17,8 @@ const LAPTOP: [u32; 2] = [1000, 700];
 const PHONE: [u32; 2] = [390, 844];
 /// The same one on its side.
 const LYING: [u32; 2] = [844, 390];
+const SMALL_PHONE: [u32; 2] = [360, 640];
+const TABLET: [u32; 2] = [820, 1180];
 
 struct App<'g> {
     app: TmdsApp,
@@ -65,15 +67,6 @@ impl<'g> App<'g> {
         self.w.frame(Vec::new(), |ui| {
             eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
         })
-    }
-
-    /// A frame in which this happens.
-    fn with(&mut self, events: Vec<egui::Event>) {
-        let app = &mut self.app;
-        self.w.frame(events, |ui| {
-            app.host.turn_by(ui.ctx(), 1.0 / 60.0);
-            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
-        });
     }
 
     /// Until nothing moves, or for so long that it does not matter: these pictures are for looking at.
@@ -200,12 +193,10 @@ fn write_film_review_renders() {
         a.call("playback.pause", json!({}));
         a.settle();
         a.save("film_1_button");
-        let button = if size == PHONE {
-            "Video"
-        } else {
-            "Save as video"
-        };
-        a.click(button);
+        if size == PHONE {
+            a.press("More");
+        }
+        a.click("Save as video");
         a.save("film_2_card");
         a.more();
         a.save("film_3_more");
@@ -238,7 +229,8 @@ fn write_film_review_renders() {
     }
 }
 
-/// The way to a race on a phone, upright and on its side.
+/// The way to a race on a phone, upright and on its side, and on a tablet: from the first page to the finish and what comes after it. What can be pressed
+/// there and is smaller than a finger is written down.
 #[test]
 #[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
 fn write_phone_review_renders() {
@@ -246,56 +238,133 @@ fn write_phone_review_renders() {
     let Some(shared) = gpu("write_phone_review_renders") else {
         return;
     };
-    for size in [PHONE, LYING] {
+    let only = std::env::var("TMDS_RENDER_ONLY").unwrap_or_default();
+    for size in [SMALL_PHONE, PHONE, LYING, TABLET] {
+        if !only.is_empty() && only != size[0].to_string() {
+            continue;
+        }
         let mut a = App::new(&shared, size, &dir);
-        a.save("phone_1_start");
+        crate::phone::has_no_mouse(&a.w.ctx);
+        a.settle();
+        a.look("01_start");
         a.add_the_game();
-        a.save("phone_2_game");
+        a.look("02_game");
         a.click_if_there("OK");
-        a.save("phone_3_race");
-        a.tell("phone_3_race");
-        a.click_if_there("List");
-        a.save("phone_4_list");
-        a.click_if_there("Stadium A2");
-        a.save("phone_5_chosen");
-        // As if the button had been touched.
+        a.look("03_race");
+        if a.w.find("Stadium A2").is_none() {
+            a.press("Stadium A1");
+        }
+        a.look("04_list");
+        a.press("Stadium A2");
+        a.look("05_chosen");
+        a.press("Overview");
+        a.look("06_cameras");
+        a.close();
+        a.press("More");
+        a.look("07_more");
+        a.close();
+        a.press("Details");
+        a.look("08_details");
+        a.press("Ghosts (3)");
+        a.look("09_ghosts");
+        a.press("Details");
+        a.press("Tracks");
+        a.look("10_views");
+        a.close();
+        a.press("Library");
+        a.look("11_library");
+        a.press("Show tracks");
+        a.call("playback.play", json!({ "go_behind": true }));
+        for _ in 0..300 {
+            a.frame();
+        }
+        a.look("12_playing");
+        a.call("playback.pause", json!({}));
+        a.settle();
+        if a.w.sound_arrow().is_some() {
+            a.sound_card();
+            a.look("13_sound");
+            a.sound_card();
+        }
         crate::touch::set_used(&a.w.ctx, true);
         a.at_the_wheel();
-        for _ in 0..30 {
-            a.frame();
-        }
-        a.save("phone_6_countdown");
-        let [w, h] = size.map(|v| v as f32);
-        let whole = egui::Rect::from_min_max(egui::pos2(8.0, 8.0), egui::pos2(w - 8.0, h - 8.0));
-        let layout = crate::touch::Layout::of(whole);
-        let at = |part| {
-            let place = layout.parts.iter().find(|(p, _)| *p == part);
-            place.expect("there").1.center()
-        };
-        let touch = |id, pos| egui::Event::Touch {
-            device_id: egui::TouchDeviceId(0),
-            id: egui::TouchId(id),
-            phase: egui::TouchPhase::Start,
-            pos,
-            force: None,
-        };
-        use crate::touch::Part;
-        a.with(vec![touch(1, at(Part::Gas))]);
-        for _ in 0..420 {
-            a.frame();
-        }
-        let left = at(Part::Steer) - egui::vec2(40.0, 0.0);
-        a.with(vec![touch(2, left)]);
-        for _ in 0..12 {
-            a.frame();
-        }
-        a.save("phone_7_driving");
-        a.tell("phone_7_driving");
-        a.with(vec![touch(3, at(Part::Button(tmds_session::Does::Pause)))]);
+        a.call("drive.hold", json!({ "accelerate": true }));
+        a.call("drive.step", json!({ "steps": 420 }));
         a.settle();
-        a.save("phone_8_paused");
-        a.click_if_there("Stop");
-        a.save("phone_9_stopped");
+        a.look("14_paused");
+        a.press("Stop");
+        a.look("15_stopped");
+        a.call("drive.stop", json!({ "keep": true, "name": "Mine" }));
+        a.settle();
+        a.look("16_kept");
+        a.click_if_there("OK");
+        a.look("17_after");
+        a.press("Edit");
+        a.look("18_edit");
+        a.press("Close");
+        a.press("Save as video\u{2026}");
+        if a.w.find("Save as video\u{2026}").is_none() {
+            a.press("More");
+            a.press("Save as video\u{2026}");
+        }
+        a.look("19_video");
+    }
+}
+
+impl App<'_> {
+    /// Presses the last of these: what lies on top is painted last.
+    fn press(&mut self, text: &str) {
+        let all = self.w.places.iter().rev();
+        let is_it = |t: &str| t.lines().next() == Some(text);
+        let at = all
+            .filter(|(t, _)| is_it(t.trim()))
+            .map(|(_, r)| r.center());
+        let Some(at) = at.clone().next() else {
+            println!("no {text} at {}", self.w.size[0]);
+            return;
+        };
+        let app = &mut self.app;
+        self.w.click_at(at, |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+        self.settle();
+    }
+
+    /// Closes what has opened over the rest.
+    fn close(&mut self) {
+        let app = &mut self.app;
+        egui::Popup::close_all(&self.w.ctx);
+        self.w.frame(Vec::new(), |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+        self.settle();
+    }
+
+    /// A picture, and what is too small for a finger in it.
+    fn look(&mut self, name: &str) {
+        self.save(&format!("phone_{name}"));
+        let window = egui::vec2(self.w.size[0] as f32, self.w.size[1] as f32);
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, window);
+        let mut small: Vec<String> = Vec::new();
+        self.w.ctx.viewport(|v| {
+            for (_, all) in v.prev_pass.widgets.layers() {
+                for w in all {
+                    let at = w.interact_rect.intersect(window);
+                    let is_seen = w.enabled
+                        && w.sense.is_focusable()
+                        && w.sense.senses_click()
+                        && at.is_positive();
+                    let least = at.width().min(at.height());
+                    if is_seen && least < crate::phone::FINGER - 0.5 {
+                        let mut texts = self.w.places.iter();
+                        let text = texts.find(|(_, r)| at.expand(1.0).contains(r.center()));
+                        let text = text.map_or("?", |(t, _)| t.lines().next().unwrap_or("?"));
+                        small.push(format!("{text} {:.0}x{:.0}", at.width(), at.height()));
+                    }
+                }
+            }
+        });
+        println!("SMALL {name} {}: {}", self.w.size[0], small.join(" | "));
     }
 }
 
@@ -306,7 +375,8 @@ fn write_app_review_renders() {
     let Some(shared) = gpu("write_app_review_renders") else {
         return;
     };
-    for size in [DESKTOP, LAPTOP, PHONE] {
+    // Phones have a walk of their own, above.
+    for size in [DESKTOP, LAPTOP] {
         let mut a = App::new(&shared, size, &dir);
         a.save("1_start");
         a.add_the_game();

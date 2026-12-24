@@ -38,7 +38,7 @@ const TIMELINE_HEIGHT: [f32; 2] = [24.0, 40.0];
 
 /// A part of the live line.
 #[derive(Clone, Copy, PartialEq)]
-enum LinePart {
+pub(super) enum LinePart {
     /// Clock, speed and lap.
     Now,
     /// The last checkpoint and the gap there.
@@ -75,7 +75,7 @@ fn ghost_width(ui: &egui::Ui, text: &str) -> f32 {
     // The square is not as high as a line.
     let square = ui.text_style_height(&egui::TextStyle::Body);
     let name = text.size().x + 2.0 * space.button_padding.x;
-    SWITCH + square + name + 2.0 * space.item_spacing.x + 1.0
+    crate::phone::at_least(ui, SWITCH) + square + name + 2.0 * space.item_spacing.x + 1.0
 }
 
 /// What the timeline says at a place: a time that the followed ghost has there, or else the timeline's own. With an offset the two are not
@@ -133,41 +133,34 @@ impl TracksView {
             });
         }
         self.timeline(ui);
-        // What changes while a ghost drives never wraps. Where it is too long for one line it has two.
-        let line = |ui: &mut egui::Ui, parts: &[LinePart]| {
-            let size = egui::vec2(ui.available_width(), 24.0);
-            let (row, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-            let layout = egui::Layout::left_to_right(egui::Align::Center);
-            let mut line = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(layout));
-            line.set_clip_rect(row.intersect(ui.clip_rect()));
-            for part in parts {
-                self.live_text(&mut line, *part);
-            }
-        };
+        // Where it is too long for one line it has two.
         if ui.available_width() >= TWO_ROWS {
-            line(ui, &[LinePart::Now, LinePart::Last]);
+            self.live_line(ui, &[LinePart::Now, LinePart::Last]);
         } else {
-            line(ui, &[LinePart::Now]);
-            line(ui, &[LinePart::Last]);
+            self.live_line(ui, &[LinePart::Now]);
+            self.live_line(ui, &[LinePart::Last]);
         }
         ui.add_space(2.0);
     }
 
-    fn transport(&self, ui: &mut egui::Ui, has_room: bool) {
-        if !has_room {
-            // One row also on a phone.
-            ui.spacing_mut().item_spacing.x = 2.0;
-            ui.spacing_mut().button_padding.x = 4.0;
+    /// What changes while a ghost drives: it never wraps.
+    pub(super) fn live_line(&self, ui: &mut egui::Ui, parts: &[LinePart]) {
+        let size = egui::vec2(ui.available_width(), 24.0);
+        let (row, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let layout = egui::Layout::left_to_right(egui::Align::Center);
+        let mut line = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(layout));
+        line.set_clip_rect(row.intersect(ui.clip_rect()));
+        for part in parts {
+            self.live_text(&mut line, *part);
         }
-        let w = &mut Widgets::new(ui, &self.playback.studio);
+    }
+
+    /// Play or pause.
+    pub(super) fn play_button(&self, w: &mut Widgets<'_>, has_room: bool) {
         // Without a ghost there is nothing to play, but there is a track to drive on.
         let anyone = self.playback.focus().is_some();
         w.enabled = anyone;
-        let (start, _) = self.playback.ends();
-        let (playing, speed) = {
-            let t = &self.playback.state().stage.transport;
-            (t.playing, t.speed)
-        };
+        let playing = self.playback.state().stage.transport.playing;
         let text = if playing { "Pause" } else { "Play" };
         // Room for the symbol, which egui's fonts do not have.
         let (size, wide) = if has_room {
@@ -177,6 +170,11 @@ impl TracksView {
         };
         let room = if has_room { "      " } else { "     " };
         let text = egui::RichText::new(format!("{room}{text}")).size(size);
+        // As wide as the longer word needs it with the room that a finger gets.
+        let wide = match crate::phone::is_for_fingers(w.ui.ctx()) {
+            true => f32::max(wide, 84.0),
+            false => wide,
+        };
         let play = egui::Button::new(text.strong()).min_size(egui::vec2(wide, 30.0));
         let at = if playing {
             w.button(play, "Space", || PlaybackPause {})
@@ -186,8 +184,24 @@ impl TracksView {
         let left = if has_room { 20.0 } else { 14.0 };
         play_symbol(w.ui, at, left, (playing, anyone));
         w.enabled = true;
+    }
+
+    fn transport(&self, ui: &mut egui::Ui, has_room: bool) {
+        if !has_room {
+            // One row also on a phone.
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.spacing_mut().button_padding.x = 4.0;
+        }
+        let w = &mut Widgets::new(ui, &self.playback.studio);
+        let anyone = self.playback.focus().is_some();
+        let (start, _) = self.playback.ends();
+        let (playing, speed) = {
+            let t = &self.playback.state().stage.transport;
+            (t.playing, t.speed)
+        };
+        self.play_button(w, has_room);
         self.drive_button(w, has_room);
-        self.sound_buttons(w, 30.0);
+        self.sound_buttons(w, crate::phone::at_least(w.ui, 30.0));
         w.enabled = anyone;
         if has_room {
             self.film_button(w, "Save as video\u{2026}", 30.0);
@@ -196,13 +210,18 @@ impl TracksView {
         w.button(restart, "Back to the start", || {
             PlaybackSeek::of(Moment::Step(start))
         });
-        self.speed_list(w, speed, SPEED[usize::from(has_room)]);
+        self.speed_list(
+            w,
+            speed,
+            crate::phone::at_least(w.ui, SPEED[usize::from(has_room)]),
+        );
         // Single moments are for whoever has stopped it. At the end, so that nothing comes after the room they leave.
         for (text, steps, hover) in [
             ("‹", -1, "One moment back (comma)"),
             ("›", 1, "One moment on (full stop)"),
         ] {
-            let button = egui::Button::new(text).min_size(egui::vec2(18.0, 30.0));
+            let wide = crate::phone::at_least(w.ui, 18.0);
+            let button = egui::Button::new(text).min_size(egui::vec2(wide, 30.0));
             if playing {
                 w.room_for(button);
             } else {
@@ -329,9 +348,12 @@ impl TracksView {
         }
     }
 
-    fn timeline(&self, ui: &mut egui::Ui) {
+    pub(super) fn timeline(&self, ui: &mut egui::Ui) {
         let narrow = usize::from(ui.available_width() < TWO_ROWS);
-        let size = egui::vec2(ui.available_width().max(60.0), TIMELINE_HEIGHT[narrow]);
+        let size = egui::vec2(
+            ui.available_width().max(60.0),
+            crate::phone::at_least(ui, TIMELINE_HEIGHT[narrow]),
+        );
         let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
         let (start, end) = self.playback.ends();
         let now = self.playback.ticks();
@@ -400,8 +422,8 @@ impl TracksView {
     }
 
     /// Whom the clock and the camera are about, the way to the list of all ghosts, and to the buttons of this one.
-    fn whom(&self, ui: &mut egui::Ui) {
-        let size = egui::vec2(ui.available_width(), 24.0);
+    pub(super) fn whom(&self, ui: &mut egui::Ui) {
+        let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y.max(24.0));
         let (row, _) = ui.allocate_exact_size(size, egui::Sense::hover());
         let (rest, end) = row.split_left_right_at_x(row.right() - EDIT);
         let place = |ui: &mut egui::Ui, rect: egui::Rect, layout| {
@@ -413,6 +435,8 @@ impl TracksView {
         let list = self.playback.list();
         let on = list.iter().filter(|k| self.playback.is_on(**k)).count();
         let text = format!("Ghosts: {on} of {} shown", list.len());
+        // The square and the name say it, where there is no room for the word.
+        let has_room = line.available_width() > 290.0;
         let w = &mut Widgets::new(&mut line, &self.playback.studio);
         let hover =
             "The list of all ghosts: show and hide them, follow one, and change how they look";
@@ -422,9 +446,11 @@ impl TracksView {
         let Some((key, _)) = self.playback.focus() else {
             return;
         };
-        line.label("Following").on_hover_text(
-            "The ghost the camera, the clock and the details are about. The clock runs for all of them.",
-        );
+        if has_room {
+            line.label("Following").on_hover_text(
+                "The ghost the camera, the clock and the details are about. The clock runs for all of them.",
+            );
+        }
         swatch(&mut line, self.playback.color(key));
         line.add(egui::Label::new(self.playback.name(key)).truncate());
         // At the end of the row, so that nothing moves when another one is followed.
@@ -459,7 +485,8 @@ impl TracksView {
                 w.ui.set_row_height(w.ui.spacing().interact_size.y);
             }
             let on = self.playback.is_on(k);
-            let size = egui::vec2(SWITCH, w.ui.spacing().interact_size.y);
+            let wide = crate::phone::at_least(w.ui, SWITCH);
+            let size = egui::vec2(wide, w.ui.spacing().interact_size.y);
             let (place, _) = w.ui.allocate_exact_size(size, egui::Sense::hover());
             w.switch((box_id(k), place), on, &format!("Show {name}"), |on| {
                 GhostsSet {

@@ -84,6 +84,13 @@ pub struct OwnTrack {
     pub shop: Vec<u8>,
 }
 
+impl OwnTrack {
+    /// What somebody has called it.
+    pub fn title(&self) -> String {
+        self.header.track_name.shown().to_string()
+    }
+}
+
 /// Whether a time of day is all it takes to draw the track, as far as its own values and the catalog tell.
 fn is_drawable(t: &PackedTrack, catalog: &Catalog) -> bool {
     let known = |env| {
@@ -530,6 +537,7 @@ impl TracksView {
         }
         ui.add_space(4.0);
         egui::Grid::new("tracks_own_about")
+            .min_row_height(crate::phone::TEXT_ROW)
             .num_columns(2)
             .striped(true)
             .show(ui, |ui| {
@@ -658,8 +666,10 @@ pub fn medal_grid(ui: &mut egui::Ui, goals: &[Goal]) {
     ui.add_space(6.0);
     ui.strong("Medals");
     egui::Grid::new("tracks_medals")
+        .min_row_height(crate::phone::TEXT_ROW)
         .num_columns(2)
         .show(ui, |ui| {
+            crate::phone::dress_text(ui);
             for g in goals {
                 ui.horizontal(|ui| {
                     swatch(ui, g.color);

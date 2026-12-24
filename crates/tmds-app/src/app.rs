@@ -13,6 +13,7 @@ use crate::films::Films;
 use crate::host::Host;
 use crate::library::Library;
 use crate::loader::{LoadTimings, Loader};
+use crate::phone::Held;
 use crate::viewers::SourceView;
 use flow::Desk;
 #[cfg(not(target_arch = "wasm32"))]
@@ -528,7 +529,9 @@ impl TmdsApp {
     /// Whether the line at the bottom says more than how things are.
     fn has_something_to_say(&self) -> bool {
         let of_files = self.files.as_ref().and_then(|f| f.error.as_ref());
+        let lost = self.gpu_health.as_ref().and_then(|h| h.device_lost());
         self.error.is_some()
+            || lost.is_some()
             || of_files.is_some()
             || self.films.has_a_line()
             || self.loader.progress().is_some()
@@ -554,9 +557,12 @@ impl TmdsApp {
                 }
                 ui.separator();
             }
-            ui.label(format!("Renderer: wgpu / {}", self.backend))
-                .on_hover_text(&self.adapter);
-            if busy {
+            let is_phone = crate::phone::held(ui.ctx()) != Held::No;
+            if !is_phone {
+                ui.label(format!("Renderer: wgpu / {}", self.backend))
+                    .on_hover_text(&self.adapter);
+            }
+            if busy || is_phone {
                 // Said already.
             } else if let Some(took) = self.desk.from_library {
                 ui.separator();
@@ -640,6 +646,7 @@ impl Drop for TmdsApp {
 impl eframe::App for TmdsApp {
     /// Before every pass of the UI, and without one while the window is hidden.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        crate::phone::dress(ctx);
         self.host.turn(ctx);
         self.films.turn(ctx, &self.host);
         self.host.films = self.films.would_be_lost();
@@ -671,7 +678,7 @@ impl eframe::App for TmdsApp {
             self.bars(ui);
         }
         self.hide_others();
-        if !is_raced {
+        if !is_raced && (self.has_something_to_say() || crate::phone::held(&ctx) == Held::No) {
             egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         }
         self.page(ui);

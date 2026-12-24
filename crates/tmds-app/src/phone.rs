@@ -1,0 +1,156 @@
+//! Windows as small as a phone's, and sizes for whoever has no mouse (`docs/studio/touch.md`).
+
+use eframe::egui;
+
+use crate::viewers::Panels;
+
+/// As high and wide as something has to be for a finger, in points.
+pub const FINGER: f32 = 44.0;
+
+/// How high a row is that has only text, and nothing to press: as egui has it.
+pub const TEXT_ROW: f32 = 20.0;
+
+/// How a phone is held, by the shape of the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Held {
+    /// There is room for everything: no phone.
+    No,
+    Upright,
+    /// On its side: there is hardly any height, so nothing may lie above the picture or below it that can be beside it.
+    Lying,
+}
+
+/// Lower than this there is no room for rows of buttons. A large phone on its side has 440 points, a small tablet 740.
+const LOW: f32 = 460.0;
+/// A window as wide as this is somebody's own choice, however low it is.
+const WIDE: f32 = 1000.0;
+
+pub fn held(ctx: &egui::Context) -> Held {
+    let size = ctx.content_rect().size();
+    if size.x < Panels::ONE {
+        Held::Upright
+    } else if size.y < LOW && size.x < WIDE {
+        Held::Lying
+    } else {
+        Held::No
+    }
+}
+
+fn fingers_id() -> egui::Id {
+    egui::Id::unique("this device is used with fingers")
+}
+
+/// What the browser says: the device has no mouse, as phones and tablets. A laptop whose screen can be touched, too, has one.
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn has_no_mouse(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(fingers_id(), true));
+}
+
+/// Whether fingers do it: things are larger then.
+pub fn is_for_fingers(ctx: &egui::Context) -> bool {
+    held(ctx) != Held::No || ctx.data(|d| d.get_temp(fingers_id())).unwrap_or(false)
+}
+
+/// This, or as large as a finger needs it.
+pub fn at_least(ui: &egui::Ui, size: f32) -> f32 {
+    if is_for_fingers(ui.ctx()) {
+        size.max(FINGER)
+    } else {
+        size
+    }
+}
+
+/// In a list that has opened: egui takes the room around a word away there.
+pub fn dress_list(ui: &mut egui::Ui) {
+    if is_for_fingers(ui.ctx()) {
+        ui.spacing_mut().button_padding = ROOM;
+    }
+}
+
+/// Around the words on a button, for a finger.
+const ROOM: egui::Vec2 = egui::vec2(13.0, 4.0);
+
+/// For views that count on the usual sizes: they are for looking into the game, and nobody needs them on the way to a race.
+pub fn dress_usual(ui: &mut egui::Ui) {
+    *ui.spacing_mut() = egui::style::Spacing::default();
+}
+
+/// For the editor of buttons, which is made for a large screen and has more of them than fit in this size.
+pub fn dress_small(ui: &mut egui::Ui) {
+    if held(ui.ctx()) == Held::No {
+        return;
+    }
+    dress_usual(ui);
+    // Where there is some height, a little more.
+    if ui.ctx().content_rect().height() > 780.0 {
+        ui.spacing_mut().interact_size.y = 30.0;
+        ui.spacing_mut().button_padding = egui::vec2(6.0, 3.0);
+    }
+}
+
+/// Lines of text only, in a row that wraps: as close to each other as text is.
+pub fn dress_text(ui: &mut egui::Ui) {
+    ui.spacing_mut().interact_size.y = TEXT_ROW;
+}
+
+/// Makes everything large enough for a finger, or as it was. To be called before each pass.
+pub fn dress(ctx: &egui::Context) {
+    let is_large = is_for_fingers(ctx);
+    if (ctx.global_style().spacing.interact_size.y >= FINGER) == is_large {
+        return;
+    }
+    let mut s = egui::style::Spacing::default();
+    if is_large {
+        s.interact_size.y = FINGER;
+        s.button_padding = ROOM;
+        s.item_spacing = egui::vec2(6.0, 4.0);
+        (s.icon_width, s.icon_width_inner, s.icon_spacing) = (22.0, 13.0, 7.0);
+    }
+    ctx.all_styles_mut(|style| {
+        style.spacing = s.clone();
+        // A finger that is on a text wants to move the page.
+        style.interaction.selectable_labels = !is_large;
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_phone_is() {
+        let ctx = egui::Context::default();
+        let of = |w: f32, h: f32| {
+            for _ in 0..2 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(w, h),
+                    )),
+                    ..Default::default()
+                };
+                dress(&ctx);
+                ctx.run_ui(input, |_| {}).textures_delta.clear();
+            }
+            dress(&ctx);
+            (held(&ctx), ctx.global_style().spacing.interact_size.y)
+        };
+        let usual = egui::style::Spacing::default().interact_size.y;
+        assert_eq!(usual, TEXT_ROW);
+        for (w, h) in [(360.0, 640.0), (390.0, 664.0), (430.0, 932.0)] {
+            assert_eq!(of(w, h), (Held::Upright, FINGER), "{w} x {h}");
+        }
+        for (w, h) in [(844.0, 390.0), (667.0, 320.0), (932.0, 430.0)] {
+            assert_eq!(of(w, h), (Held::Lying, FINGER), "{w} x {h}");
+        }
+        // And back: nothing of it stays.
+        for (w, h) in [
+            (1280.0, 400.0),
+            (1000.0, 700.0),
+            (820.0, 1180.0),
+            (600.0, 500.0),
+        ] {
+            assert_eq!(of(w, h), (Held::No, usual), "{w} x {h}");
+        }
+    }
+}

@@ -28,6 +28,7 @@ use crate::library::pages::{self, Act, Export, HERE, Place, Promise, Saves, Stat
 use crate::library::store::{Answer, Before, Trouble, now};
 use crate::library::{Done, Exported, Library, bytes_to_keep, rules};
 use crate::loader::{LoadEvent, LoadTimings};
+use crate::phone;
 use crate::rom_source::RomSource;
 use crate::save::{Kind, Saver};
 use crate::viewers::{self, OpenSave, SaveRequest, SourceContext, extension};
@@ -57,6 +58,8 @@ const SAY_AGAIN_AFTER: Duration = Duration::from_secs(4);
 /// From then on the empty window says that something is being done.
 const SAY_AFTER: Duration = Duration::from_millis(700);
 /// How often the empty window looks at the clock.
+/// How wide the menu is beside a view, on a phone that lies on its side.
+const BESIDE: f32 = 112.0;
 const LOOK_EVERY: Duration = Duration::from_millis(250);
 /// A save that comes is compared with those that are kept. It waits for them, but not for ever.
 const WAIT_FOR_LIBRARY: Duration = Duration::from_secs(2);
@@ -1867,11 +1870,21 @@ impl TmdsApp {
         let mut chosen = None;
         for (i, n) in self.desk.notices.iter().enumerate() {
             ui.push_id(n.id, |ui| {
-                ui.horizontal_wrapped(|ui| {
+                let says = |ui: &mut egui::Ui| {
                     if n.warn {
                         ui.colored_label(ui.visuals().warn_fg_color, &n.text);
                     } else {
                         ui.strong(&n.text);
+                    }
+                };
+                // Between large buttons the lines of a text would be far apart.
+                let is_above = phone::held(ui.ctx()) == phone::Held::Upright;
+                if is_above {
+                    says(ui);
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if !is_above {
+                        says(ui);
                     }
                     if n.asks_to_delete() {
                         let yes = n.what[0].label(&self.desk.saves, false);
@@ -2657,7 +2670,19 @@ impl TmdsApp {
         // At the start it comes with the game, or not at all.
         let starting = self.desk.is_starting() && self.desk.page == Page::Views;
         if !self.desk.is_bare() && !starting {
-            egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+            match phone::held(ui.ctx()) {
+                phone::Held::No => {
+                    egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+                }
+                phone::Held::Upright => {
+                    let row = egui::Panel::top("menu");
+                    row.show(ui, |ui| ui.horizontal(|ui| self.small_menu(ui)));
+                }
+                phone::Held::Lying => {
+                    let beside = egui::Panel::left("menu_beside").exact_size(BESIDE);
+                    beside.resizable(false).show(ui, |ui| self.menu_beside(ui));
+                }
+            }
         }
         if self.desk.page == Page::Single {
             egui::Panel::top("single").show(ui, |ui| self.single_bar(ui));
@@ -2668,28 +2693,56 @@ impl TmdsApp {
         self.undone_bar(ui);
     }
 
+    /// For a phone: the views are in a list, so that all of it is one row.
+    fn small_menu(&mut self, ui: &mut egui::Ui) {
+        self.library_buttons(ui);
+        if self.source_views.is_empty() {
+            return;
+        }
+        let shown = (self.desk.page == Page::Views).then_some(self.mode);
+        let title = |mode: Option<usize>| match mode.and_then(|i| self.source_views.get(i)) {
+            Some(v) => v.title(),
+            None => FILES_VIEW,
+        };
+        let now = shown.map_or("Go to", title);
+        let titles = self.source_views.iter().map(|v| v.title());
+        let mut chosen = shown;
+        let wide = ui.available_width();
+        let button = crate::widgets::opens(ui, now, shown.is_some(), wide);
+        let list = egui::Popup::menu(&button).show(|ui| {
+            phone::dress_list(ui);
+            mode_buttons(ui, &mut chosen, titles)
+        });
+        if list.is_some_and(|l| l.inner)
+            && let Some(mode) = chosen
+        {
+            self.mode = mode;
+            self.desk.page = Page::Views;
+        }
+    }
+
+    /// The same on its side, and below it what belongs to the view.
+    fn menu_beside(&mut self, ui: &mut egui::Ui) {
+        let layout = egui::Layout::top_down_justified(egui::Align::Center);
+        let area = egui::ScrollArea::vertical().id_salt("menu_beside");
+        area.show(ui, |ui| {
+            ui.with_layout(layout, |ui| {
+                // The names of tracks need all of the width.
+                ui.spacing_mut().button_padding.x = 6.0;
+                self.small_menu(ui);
+                if self.desk.page == Page::Views
+                    && let Some(view) = self.mode.and_then(|i| self.source_views.get_mut(i))
+                {
+                    ui.separator();
+                    view.beside(ui);
+                }
+            })
+        });
+    }
+
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            let is_there = matches!(self.desk.page, Page::Library | Page::Bin);
-            let library = ui.selectable_label(is_there, "Library");
-            let hover = "Your game, your saves, and what is kept on this device";
-            if library.on_hover_text(hover).clicked() {
-                self.desk.page = Page::Library;
-            }
-            let text = if viewers::on_a_phone(ui) {
-                " + "
-            } else {
-                "+ Add file"
-            };
-            let enabled = !self.loader.is_busy();
-            let add = ui.add_enabled(enabled, egui::Button::new(text));
-            add.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Add a file")
-            });
-            let hover = "Add a file: your game, a save or a ghost of it, a single model or script, an exported library. Or drop it anywhere.";
-            if add.on_hover_text(hover).clicked() {
-                self.pick_file(ui.ctx());
-            }
+            self.library_buttons(ui);
             if self.source_views.is_empty() {
                 return;
             }
@@ -2703,6 +2756,28 @@ impl TmdsApp {
                 self.desk.page = Page::Views;
             }
         });
+    }
+
+    fn library_buttons(&mut self, ui: &mut egui::Ui) {
+        let is_there = matches!(self.desk.page, Page::Library | Page::Bin);
+        let library = ui.selectable_label(is_there, "Library");
+        let hover = "Your game, your saves, and what is kept on this device";
+        if library.on_hover_text(hover).clicked() {
+            self.desk.page = Page::Library;
+        }
+        let text = if viewers::on_a_phone(ui) {
+            " + "
+        } else {
+            "+ Add file"
+        };
+        let enabled = !self.loader.is_busy();
+        let least = egui::vec2(phone::at_least(ui, 0.0), 0.0);
+        let add = ui.add_enabled(enabled, egui::Button::new(text).min_size(least));
+        add.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Add a file"));
+        let hover = "Add a file: your game, a save or a ghost of it, a single model or script, an exported library. Or drop it anywhere.";
+        if add.on_hover_text(hover).clicked() {
+            self.pick_file(ui.ctx());
+        }
     }
 
     fn single_bar(&mut self, ui: &mut egui::Ui) {

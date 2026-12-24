@@ -30,7 +30,7 @@ Three ways, tried with those drives and a made-up thumb that needs 5 steps to go
 The thumb's numbers are guesses. With others (4 or 7 steps) the order stays the same. A slider with half steering makes no sense: the game has none.
 
 - **The usual way:** the left thumb steers in one field. It lands on the left or right half, and that is the side. From then on the border follows it at 26 points, so 26 points back are the other side, wherever the thumb is. Lifted, the car goes straight. The right thumb has the gas, and the brake above it; it slides between them.
-- **The one choice** (step 2), *Gas by itself*: a thumb for each side, both together brake. It is easier, and slower: every good drive lets go of the gas.
+- **The one choice** (step 3), *Gas by itself*: a thumb for each side, both together brake. It is easier, and slower: every good drive lets go of the gas.
 
 A thumb that lands up to 48 points beside a field means it: nobody looks where it lands. In the picture nothing is meant, and a small button has to be hit.
 
@@ -60,7 +60,7 @@ With the first touch, wherever in the app. On a laptop whose screen can be touch
 | Double tap, pinch, pull to refresh, text selection, long press | switched off over the app (`touch-action`, `overscroll-behavior`, `user-select`) |
 | Swipe back from the edge | Android: switched off. **iPhone: cannot be switched off**, so the steering keeps 20 points more away from the edge when it is held upright. On its side Safari's own distance for the notch has to do |
 | Notch and rounded corners | Safari keeps the page out of them by itself as long as nobody asks for them (`viewport-fit`), and we don't |
-| Full screen | Android: possible after a tap, and then the picture can be held sideways, too (step 2). [No iPhone can do it](https://bugs.webkit.org/show_bug.cgi?id=328773) for a page |
+| Full screen | Android: possible after a tap, and then the picture can be held sideways, too (step 3). [No iPhone can do it](https://bugs.webkit.org/show_bug.cgi?id=328773) for a page |
 | Focus | a page gets it only when a finger is lifted. So fingers count without it, unlike keys |
 | How soon a finger counts | eframe tells of it one picture later than of a key: it runs the app at `pointerdown`, before `touchstart` has said which finger it was. So `touch_web.rs` listens to `pointerdown` itself, before eframe |
 | The graphics card | phones take it away from pages in the background. The canvas is white then, whatever the app draws, so the page itself says it, with a button to reload |
@@ -68,24 +68,29 @@ With the first touch, wherever in the app. On a laptop whose screen can be touch
 
 ## The rest of the app on a phone
 
-What stands between a visitor and a race, the worst first. Seen at 390 x 844 and 844 x 390:
+A window is a phone's if it is narrower than 560 points (upright), or lower than 460 and narrower than 1000 (on its side). In both the picture comes first, and around it is only what a thumb needs (`phone.rs`, `tracks/on_phone.rs`). As an installed app there are no browser bars, and all of the height they took goes to the picture; it works down to 360 x 560 and 640 x 300.
 
-1. Driving: "needs a keyboard or a gamepad". *Step 1.*
-2. On its side the race has 65 to 130 points of height left, under four rows of buttons.
-3. The help over the picture speaks of right-drag, wheel and arrow keys. On its side it covers all of the picture.
-4. *How to drive* lists keys.
-5. Most buttons are 24 to 30 points high, and close together: the boxes of the ghosts, `<` and `>`, the cameras.
-6. Nine views in two rows, though somebody who wants to drive needs one. *List*, where the races are, looks like any other.
-7. The line at the bottom says "Renderer: wgpu / Vulkan" and is cut off.
-8. The first page says "drop the file anywhere on this window".
-9. What is only said when the mouse points at something is never said.
+| | Before | Now |
+|---|---|---|
+| Height of the picture of a race at 844 x 390 | 65 to 130 | 285 |
+| Rows of buttons above it at 390 x 844 | 4 or 5 | 2 |
+
+- **On its side** the app's menu is a column at the left, with the way to the other races, to the details and to the cameras; *Play*, *Drive*, *More*, the ghosts and the sound are one at the right. It is held like the fields for driving.
+- **Upright** the same is in two rows above the picture and one below it.
+- **Finding a race:** the button with the name of the open one leads to the others. The list is below a part of the picture, or beside it, never over all of it. It moves with the thumb, and what is tapped is there, with *Drive*.
+- **Other views** (Blocks, Cars and so on) are in a list behind the name of the one that is open. They have the usual small sizes inside: they are for looking into the game.
+- **Large enough for a finger** (44 points) is everything in Tracks, the library and the first page, also on a tablet. Whether nobody has a mouse there is what the browser says (`pointer: coarse`), so a laptop whose screen can be touched stays as it is.
+- **The first page** says what happens after *Add your game*: the phone shows its files. A `.zip` has to be opened there first. The page for a browser without WebGPU says what an iPhone and what an Android phone need.
+- **Not on a phone:** *Fly around*, which needs keys; the physics lab; the editor of buttons on its side. Upright it is there, and small. The line at the bottom is there only if it has something to say.
+
+What is only said when the mouse points at something is still never said.
 
 ## How well a phone keeps up
 
 Nobody has measured it yet; that needs a phone.
 
 - **WebGPU:** iPhones and iPads from Safari 26 on; Android from version 12 on in Chrome, with graphics from Qualcomm or ARM, on others not yet everywhere. The page says so where it is missing.
-- **A phone has two or three pixels in a point.** The picture is then up to 1500 x 1120 pixels for a game made for 256 x 192. *Step 3:* if the race runs late for two seconds, the picture gets 3/4 of the pixels each way, then 1/2, and it is said once: "This phone is busy: the picture has fewer pixels now." It does not go up again in the same drive, or it would flicker. The physics always runs at the game's rate, whatever the picture does.
+- **A phone has two or three pixels in a point.** The picture is then up to 1500 x 1120 pixels for a game made for 256 x 192. *Step 4:* if the race runs late for two seconds, the picture gets 3/4 of the pixels each way, then 1/2, and it is said once: "This phone is busy: the picture has fewer pixels now." It does not go up again in the same drive, or it would flicker. The physics always runs at the game's rate, whatever the picture does.
 - **Heat:** the picture is drawn only as often as something changes, and stands while paused. *Smoother picture* is off as usual.
 
 ## How it is built
@@ -95,16 +100,18 @@ Nobody has measured it yet; that needs a phone.
 ## Steps
 
 1. **Built:** both fields, the small buttons, both layouts, the browser's gestures, coming and going.
-2. *Gas by itself*, full screen and holding the picture sideways on Android, larger buttons while the race stands, the reminder after a crash.
-3. Fewer pixels when it is too slow.
-4. The rest of the app, in the order above.
+2. **Built:** the rest of the app, from the first page to the start line.
+3. *Gas by itself*, full screen and holding the picture sideways on Android.
+4. Fewer pixels when it is too slow.
 
 ## Tests
 
 | | |
 |---|---|
 | `cargo test -p tmds-app touch` | places in many window sizes; fingers that slide, leave, are cancelled, tap within one picture; a whole race on a made-up track by touch, whose buttons give exactly that drive |
-| `tests/browser/touch.py` | real Chrome and Edge as a phone, upright and on its side: touches that the browser itself makes, both thumbs, double tap and pull, and the stored drive driven again. It stops after some seconds; the whole race is in the test above |
+| `cargo test -p tmds-app on_phone` | with a ROM: eight sizes of phones and two of tablets, with and without browser bars; how much is left for the picture, that everything is large enough and within the window, that a list never takes all of the picture, turning |
+| `write_phone_review_renders` | with a ROM: pictures of the whole way at 360 x 640, 390 x 844, 844 x 390 and on a tablet, and what is too small in them |
+| `tests/browser/touch.py` | real Chrome and Edge as two phones, one on its side, and a tablet: touches that the browser itself makes. A race is looked for in the list, driven with both thumbs, interrupted, kept and driven again. It stops after some seconds; the whole race is in the first test |
 
 ## To try on a phone
 

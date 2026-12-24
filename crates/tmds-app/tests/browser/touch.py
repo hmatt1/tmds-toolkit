@@ -30,7 +30,7 @@ import run as app  # noqa: E402
 PORT = 8824
 # Pixels in a point. Said to the browser itself: one that is only emulated does not reach the size of the canvas.
 SHARP = 2
-SIZES = {"upright": (390, 844), "lying": (844, 390)}
+SIZES = {"small": (360, 640), "upright": (390, 844), "lying": (844, 390), "tablet": (820, 1180)}
 
 ADD = """(async () => {
   const game = await (await fetch('/rom')).blob();
@@ -170,6 +170,43 @@ class Page:
                 f.write(base64.b64decode(self.ask("Page.captureScreenshot", format="png")["data"]))
 
 
+def reach(p, text, beside):
+    """Moves a page with the thumb, from beside this text, until another one is seen."""
+    for _ in range(25):
+        if any(text in t for t, _ in p.seen()):
+            return
+        x, y = p.place(beside) if any(t.startswith(beside) for t, _ in p.seen()) else at
+        at = (x, y)
+        p.down(4, at)
+        for i in range(6):
+            p.move(4, (x, y - 12 * (i + 1)))
+            time.sleep(0.02)
+        time.sleep(0.15)
+        p.up(4)
+        time.sleep(0.2)
+
+
+def choose(p, size, keep, name):
+    """Another race: the list opens, moves with the thumb and not with a tap, and what is tapped is there."""
+    if not any(t.startswith("Stadium A3") for t, _ in p.seen()):
+        p.tap("Stadium A1")
+    at = p.until(lambda all: any(t.startswith("Stadium A3") for t in all)) and p.place("Stadium A3")
+    p.shot(keep, f"{name}_list")
+    p.down(4, at)
+    for y in range(12):
+        p.move(4, (at[0], at[1] - 15 * (y + 1)))
+        time.sleep(0.02)
+    # It stays where it is let go, and nothing was chosen.
+    time.sleep(0.2)
+    p.up(4)
+    time.sleep(0.4)
+    moved = [xy for t, xy in p.seen() if t.startswith("Stadium A3\n")]
+    if moved and at[1] - moved[0][1] < 100:
+        raise RuntimeError(f"the list does not move: {at}, {moved}")
+    p.tap("Stadium B1")
+    p.until(lambda all: "Drive" in all and any("0:52.84" in t or t == "Stadium B1" for t in all))
+
+
 def interrupt(p, size, gas):
     """With a thumb on the gas: the system takes it away, the phone is turned, another tab comes to the front. Never is anything held afterwards."""
     spot = (gas[0], gas[1] + 25)
@@ -239,6 +276,8 @@ def drive(p, size, keep, name):
     p.run(ADD)
     p.until("It is kept in this browser")
     p.tap("OK")
+    p.shot(keep, f"{name}_race")
+    choose(p, size, keep, name)
     p.tap("Drive")
     texts = p.until("Gas")
     if any("How to drive" in t for t in texts) or "Library" in texts:
@@ -307,12 +346,10 @@ def drive(p, size, keep, name):
     p.until("Drive 1 is kept on this device.")
     p.until("Library")
     p.shot(keep, f"{name}_kept")
-    # On its side there is no room for the list. So the phone is turned.
-    p.turn(*SIZES["upright"])
-    time.sleep(1)
     p.tap("Details")
     ghosts = p.until(lambda all: any(t.startswith("Ghosts (") for t in all))
     p.tap(next(t for t in ghosts if t.startswith("Ghosts (")))
+    reach(p, "Checked: its buttons give exactly this drive.", "Drive 1")
     p.until("Checked: its buttons give exactly this drive.")
     p.shot(keep, f"{name}_checked")
     touches = p.run("window.tmdsTouches")
@@ -341,7 +378,7 @@ def lose_the_card(p, keep, name):
     time.sleep(1)
     # The game and the drive are still there.
     p.until("Drive")
-    p.until("of 4 shown")
+    p.until("of 4")
 
 
 def main():

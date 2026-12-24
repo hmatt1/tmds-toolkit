@@ -1246,8 +1246,9 @@ fn your_tracks_work_on_a_phone() {
         assert!(a.w.find(said).is_some(), "{said}\n{}", a.w.text);
     }
     // So with the game's own tracks: the first tap opens one, the second only leaves the list.
-    for _ in 0..2 {
-        a.click("List");
+    // The button with the name of the track that is open leads to the others.
+    for open in ["FIRST", "Stadium A2"] {
+        a.click(open);
         a.click("Stadium");
         a.click("Stadium A2");
         a.frames(1);

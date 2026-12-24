@@ -151,6 +151,7 @@ impl Window {
             window.events.push(egui::ViewportEvent::Close);
         }
         crate::widgets::check::forget();
+        crate::phone::dress(&self.ctx);
         let (host, problems) = (&mut self.host, &mut self.problems);
         let mut out = self.ctx.run_ui(input, |ui| {
             let ctx = ui.ctx().clone();
@@ -293,12 +294,26 @@ impl Window {
         &mut self,
         v: &mut V,
         open: impl Fn(&mut V, Panels),
+        texts: [&str; 3],
+    ) where
+        V: SourceView,
+    {
+        let sizes = [([390, 700], true), ([788, 851], false)];
+        self.check_side_panels_in(&sizes, v, open, texts);
+    }
+
+    /// The same for one that has a layout of its own on a phone. `sizes`: small windows, and whether an open panel is alone there.
+    pub fn check_side_panels_in<V>(
+        &mut self,
+        sizes: &[([u32; 2], bool)],
+        v: &mut V,
+        open: impl Fn(&mut V, Panels),
         [list, info, picture]: [&str; 3],
     ) where
         V: SourceView,
     {
         let there = |w: &Self| [list, info, picture].map(|t| w.find(t).is_some());
-        for (size, alone) in [([390, 700], true), ([788, 851], false)] {
+        for &(size, alone) in sizes {
             self.size = size;
             for start in [(false, false), (true, false), (false, true), (true, true)] {
                 let what = format!("{size:?} {start:?}");

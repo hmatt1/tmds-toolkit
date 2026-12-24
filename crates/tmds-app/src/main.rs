@@ -25,6 +25,7 @@ mod library;
 mod loader;
 #[allow(clippy::disallowed_methods)]
 mod model_view;
+mod phone;
 #[allow(clippy::disallowed_methods)]
 mod pictures;
 mod rom_source;
@@ -164,6 +165,11 @@ mod web {
                 web_options,
                 Box::new(|cc| {
                     crate::touch_web::listen(&cc.egui_ctx);
+                    // Of a laptop whose screen can be touched, too, the browser says "fine".
+                    let coarse = web_sys::window().map(|w| w.match_media("(pointer: coarse)"));
+                    if coarse.is_some_and(|c| c.ok().flatten().is_some_and(|c| c.matches())) {
+                        crate::phone::has_no_mouse(&cc.egui_ctx);
+                    }
                     #[cfg(feature = "browser-tests")]
                     crate::browser_eyes::open(&cc.egui_ctx);
                     let library = crate::library::Library::of_this_user();

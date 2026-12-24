@@ -173,6 +173,7 @@ impl Files {
 
     /// Fills the window below the bars. A source with one file needs no list.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        crate::phone::dress_usual(ui);
         let texts = ["Show or hide the list of files", Panels::NO_DETAILS];
         let listed = self.source.entries().len() > 1;
         let panels = listed.then(|| Panels::begin(&mut self.panels, &mut self.width, ui, texts));

@@ -141,7 +141,7 @@ fn two_actions_the_first_time_and_none_after_that() {
         a.pick(&rom_path());
         assert_eq!(a.view(), "Tracks");
         a.says("Your game is ready. It is kept on this computer and opens by itself next time.");
-        assert!(a.is_kept() && a.sees("Overview"), "{}", a.w.text);
+        assert!(a.is_kept() && a.w.text.contains("Overview"), "{}", a.w.text);
         drop(a);
 
         // The next visit. Nothing but the empty window comes before the game: no start page, no question, no message.
@@ -152,9 +152,13 @@ fn two_actions_the_first_time_and_none_after_that() {
                 assert!(!before.contains(never), "{never} flashes up:\n{before}");
             }
             assert_eq!(a.view(), "Tracks");
-            assert!(a.app.desk.notices.is_empty() && a.sees("Overview"));
-            a.says("Your game came out of the library in");
-            assert!(a.sees("Library") && a.sees("Game files"));
+            assert!(a.app.desk.notices.is_empty() && a.w.text.contains("Overview"));
+            // On a phone there is room only for what is wanted there.
+            if size[0] > 560 {
+                a.says("Your game came out of the library in");
+                assert!(a.sees("Game files"));
+            }
+            assert!(a.sees("Library") && a.w.text.contains("Tracks"));
         }
     }
 }

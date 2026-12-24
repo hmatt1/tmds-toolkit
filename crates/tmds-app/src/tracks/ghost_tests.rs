@@ -889,7 +889,8 @@ fn nothing_of_the_bar_is_out_of_reach() {
         "A name of just about forty letters, really",
         "Drive 5",
     ];
-    for width in [340, 390, 560, 640, 788, 1000, 1280, 1579, 1600, 1920] {
+    // Below that is `on_phone.rs`.
+    for width in [560, 640, 788, 1000, 1280, 1579, 1600, 1920] {
         for own in [0, 1, 5] {
             let mut w = Window::new(None, [width, 800]);
             let mut v = view(&w);
@@ -1871,20 +1872,24 @@ fn side_panels_open_and_close_in_a_small_window() {
     let mut v = rom_view(&w);
     v.select("sta/easy/0").expect("selects");
     let texts = ["Names in", "Set in the file", "Overview"];
-    w.check_side_panels(&mut v, |v, p| v.panels = Some(p), texts);
+    let sizes = [([788, 851], false)];
+    w.check_side_panels_in(&sizes, &mut v, |v, p| v.panels = Some(p), texts);
     w.size = [390, 700];
     v.panels = None;
     full_settle_without_gpu(&mut w, &mut v);
+    // On a phone the race goes on beside the details: some of the picture is still there.
     v.playback.toggle();
     w.click("Details", |ui| v.ui(ui));
     let at = v.playback.ticks();
     for _ in 0..30 {
         full_frame(&mut w, &mut v);
     }
-    assert_eq!(v.playback.ticks(), at);
-    assert_eq!(full_frame(&mut w, &mut v), Duration::MAX, "nothing moves");
+    assert!(v.playback.ticks() > at);
+    v.playback.toggle();
     // A track that is chosen from the list is shown.
-    w.click("List", |ui| v.ui(ui));
+    w.click("Stadium B1", |ui| v.ui(ui));
+    w.click("Stadium A1", |ui| v.ui(ui));
+    w.click("Stadium A1", |ui| v.ui(ui));
     w.click("Stadium A2", |ui| v.ui(ui));
     full_settle_without_gpu(&mut w, &mut v);
     assert_eq!(v.selected, TrackSource::parse("sta/practice/1"));

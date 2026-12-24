@@ -117,6 +117,19 @@ impl TracksView {
 
     /// The ghosts' part of a frame, before the picture: keys, loading, and the bar under the picture.
     pub(super) fn ghost_frame(&mut self, ui: &mut egui::Ui) {
+        self.ghost_keys(ui);
+        if self.playback.has_race() {
+            if self.is_editing() {
+                self.editor_panel(ui);
+                return;
+            }
+            egui::Panel::bottom("tracks_ghosts").show(ui, |ui| self.ghost_bar(ui));
+            self.kept_line(ui);
+        }
+    }
+
+    /// Without the bar.
+    pub(super) fn ghost_keys(&mut self, ui: &mut egui::Ui) {
         if self.playback.has_race() {
             let timeline = if self.is_editing() {
                 super::editor::surface_id()
@@ -126,14 +139,6 @@ impl TracksView {
             crate::keys::race(ui.ctx(), &self.playback.studio, timeline, self.view_id);
         }
         self.step_ghosts(ui.ctx());
-        if self.playback.has_race() {
-            if self.is_editing() {
-                self.editor_panel(ui);
-                return;
-            }
-            egui::Panel::bottom("tracks_ghosts").show(ui, |ui| self.ghost_bar(ui));
-            self.kept_line(ui);
-        }
     }
 
     /// Loads one more thing the ghosts' cars need, once the track itself is complete: opening a track takes no longer because it
@@ -281,6 +286,7 @@ impl TracksView {
         }
         let passed = d.live(self.playback.ticks_of(k)).passed;
         egui::Grid::new("tracks_splits")
+            .min_row_height(crate::phone::TEXT_ROW)
             .num_columns(3)
             .striped(true)
             .show(ui, |ui| {

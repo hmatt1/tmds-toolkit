@@ -1024,6 +1024,8 @@ impl TracksView {
         // Beside each other they need more than a phone has.
         let is_narrow = rect.width() < NARROW;
         card(ui, rect, "tracks_keys", |ui| {
+            // Whoever has keys has no need of large buttons, and all of it has to be seen.
+            crate::phone::dress_usual(ui);
             ui.label(egui::RichText::new("How to drive").size(20.0).strong());
             if on_a_phone(ui) {
                 ui.label(
@@ -1157,6 +1159,8 @@ impl TracksView {
         let mut close = false;
         egui::Panel::bottom("tracks_kept").show(ui, |ui| {
             ui.add_space(2.0);
+            let row = &mut ui.spacing_mut().interact_size.y;
+            let usual = std::mem::replace(row, crate::phone::TEXT_ROW);
             ui.horizontal_wrapped(|ui| match stored {
                 Some(Stored::Kept) => {
                     ui.strong(format!("{name} is kept on this device."));
@@ -1175,6 +1179,7 @@ impl TracksView {
                     ui.label(ONLY_HERE);
                 }
             });
+            ui.spacing_mut().interact_size.y = usual;
             ui.horizontal_wrapped(|ui| {
                 let w = &mut Widgets::new(ui, &self.playback.studio);
                 let watch = [

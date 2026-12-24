@@ -353,7 +353,11 @@ pub fn start(ui: &mut egui::Ui, s: &mut Start<'_>) -> Option<Act> {
     let mut act = None;
     let area = ui.available_rect_before_wrap();
     let width = area.width().min(460.0);
-    let top = (area.height() * 0.2).clamp(12.0, 170.0);
+    let held = crate::phone::held(ui.ctx());
+    let top = match held {
+        crate::phone::Held::Lying => 6.0,
+        _ => (area.height() * 0.2).clamp(12.0, 170.0),
+    };
     let middle = egui::Rect::from_min_max(
         egui::pos2(area.center().x - width / 2.0, area.top()),
         egui::pos2(area.center().x + width / 2.0, area.bottom()),
@@ -384,7 +388,9 @@ pub fn start(ui: &mut egui::Ui, s: &mut Start<'_>) -> Option<Act> {
                 act = Some(Act::Add);
             }
             ui.add_space(4.0);
+            let for_fingers = "Your device then shows its files. Choose the one that ends in .nds. If it is a .zip, tap it in your files first: that unpacks it.";
             ui.weak(match s.place {
+                _ if crate::phone::is_for_fingers(ui.ctx()) => for_fingers,
                 Place::Browser => "or drop the file anywhere on this page",
                 Place::Computer => "or drop the file anywhere on this window",
             });
@@ -988,7 +994,11 @@ fn contents(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
         {
             act = Some(Act::Add);
         }
-        ui.weak("or drop files anywhere: your game, saves and ghosts of it, single models and scripts, or an exported library");
+        let or_drop = match crate::phone::is_for_fingers(ui.ctx()) {
+            true => "",
+            false => "or drop files anywhere: ",
+        };
+        ui.weak(format!("{or_drop}your game, saves and ghosts of it, single models and scripts, or an exported library"));
     });
     if s.trouble.is_none() {
         ui.add_space(10.0);
