@@ -11,6 +11,8 @@ use tmds_core::nsbmd::tex::{DecodeBudget, DecodedTexture};
 use tmds_core::nsbmd::{Model, NodeRotation, Nsbmd, TexMtxState};
 use tmds_core::vfs::Vfs;
 
+use crate::writing::Writer;
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// Finds a model in the VFS: the path as given (`graphics/tracks/sta/foo.nsbmd`), or a model name
@@ -418,9 +420,10 @@ fn file_stem(name: &str) -> String {
 /// without one, the textures its materials resolve to in the game's load context. Each texture is decoded,
 /// encoded and written before the next one is decoded; all of them go through one
 /// [`tmds_core::nsbmd::tex::DecodeBudget`]. Returns the files written.
-pub fn write_textures(l: &Loaded, outdir: &Path) -> Result<Vec<String>> {
+pub fn write_textures(l: &Loaded, (to, outdir): (&Writer<'_>, &Path)) -> Result<Vec<String>> {
     let mut budget = DecodeBudget::new();
     let mut writer = PngWriter {
+        to,
         outdir,
         used: HashSet::new(),
         written: Vec::new(),
@@ -456,6 +459,7 @@ pub fn write_textures(l: &Loaded, outdir: &Path) -> Result<Vec<String>> {
 }
 
 struct PngWriter<'a> {
+    to: &'a Writer<'a>,
     outdir: &'a Path,
     used: HashSet<String>,
     written: Vec<String>,
@@ -474,7 +478,7 @@ impl PngWriter<'_> {
         let (w, h) = (u32::try_from(d.width)?, u32::try_from(d.height)?);
         let png = png_rgba(w, h, &d.rgba)?;
         let path = self.outdir.join(&file);
-        std::fs::write(&path, png).map_err(|e| format!("writing {}: {e}", path.display()))?;
+        self.to.write(&path, &png)?;
         self.written.push(file);
         Ok(())
     }

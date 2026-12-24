@@ -681,6 +681,14 @@ pub struct RomLayout {
     arm7_overlays: Vec<Overlay>,
 }
 
+/// The check value of the logo in the header (0x15C). The logo is the same in every DS game, and so is this.
+const LOGO_CRC: u16 = 0xCF56;
+
+/// Whether a file is a DS game, of whatever region and make: for whoever must not write over one. Its first 0x200 bytes are enough.
+pub fn is_a_ds_game(file: &[u8]) -> bool {
+    u16_at(file, 0x15C) == Some(LOGO_CRC) || Header::parse(file).is_ok()
+}
+
 /// A parsed ROM image. Borrows the image; files are slices of it.
 #[derive(Debug, Clone)]
 pub struct Rom<'a> {

@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 use tmds_session::{Error, Kind};
 
+use crate::never_over::{Kept, never_over};
+
 /// The largest file that is read: a ghost of 4 MiB is the largest thing there is.
 const MAX_READ: u64 = 4 << 20;
 /// A folder, with the name by which calls know it. Where it is, nobody is told.
@@ -356,13 +358,28 @@ pub fn place(
     }
     let replaces = look(&at, true)?.is_some();
     // The game is what everything else comes from. Its ending is another one, but whoever has renamed it has the same file.
-    if replaces && never.is_some_and(|n| fs::canonicalize(&at).is_ok_and(|real| real == n)) {
-        return Err(refuse("game", "this is the game itself"));
+    if replaces {
+        never_over(&at, never.as_slice()).map_err(kept)?;
     }
     if replaces && !overwrite {
         return Err(exists());
     }
     Ok(Place { at, replaces })
+}
+
+/// It stays, also with `overwrite`.
+fn kept(why: Kept) -> Error {
+    match why {
+        Kept::Game | Kept::Input => refuse(
+            "game",
+            "this is a DS game, or the game itself: it is never replaced",
+        ),
+        Kept::Save => refuse("save", "this is a save: it is never replaced"),
+        Kept::Colon | Kept::Unknown => refuse(
+            "cannot_look",
+            "it is not known what is there, so it is not replaced",
+        ),
+    }
 }
 
 fn exists() -> Error {
@@ -412,6 +429,10 @@ impl Place {
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => return Err(exists()),
                 Err(e) => return Err(failed(&e, true)),
             }
+        }
+        // Much time may have gone by since somebody has looked.
+        if self.replaces {
+            never_over(&self.at, &[]).map_err(kept)?;
         }
         fs::rename(&beside, &self.at).map_err(|e| failed(&e, true))?;
         (part.0, claimed.0) = (None, None);
@@ -607,6 +628,23 @@ pub mod tests {
         let game = fs::canonicalize(room.0.join("out/a.csv")).expect("there");
         let e = place(&all, "out/a.csv", true, Some(&game)).expect_err("the game");
         assert_eq!(why(&e), (Kind::NotAllowed, "game"));
+        // Nor a save, or another game, that somebody has given this ending.
+        let mut other = vec![7; 0x4000];
+        other[0x15c..0x15e].copy_from_slice(&0xcf56_u16.to_le_bytes());
+        let save = [0xff; 0x10000];
+        for (bytes, what) in [(&other[..], "game"), (&save, "save")] {
+            let at = room.0.join("out/a.csv");
+            fs::write(&at, "harmless").expect("writes");
+            let early = place(&all, "out/a.csv", true, None).expect("harmless so far");
+            fs::write(&at, bytes).expect("writes");
+            let e = place(&all, "out/a.csv", true, None).expect_err("kept");
+            assert_eq!(why(&e), (Kind::NotAllowed, what));
+            // It has come there after somebody had looked.
+            let e = early.write(b"new").expect_err("kept");
+            assert_eq!(why(&e), (Kind::NotAllowed, what));
+            assert!(fs::read(&at).expect("there") == bytes);
+        }
+        assert_eq!(room.names("out").len(), 3, "nothing half done stays");
     }
 
     /// A write that fails leaves nothing, not even the name it had taken.

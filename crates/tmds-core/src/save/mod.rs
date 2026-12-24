@@ -129,6 +129,19 @@ pub enum SaveNote {
     WrongMarkers(u32),
 }
 
+/// The smallest chip that any DS game saves to.
+const SMALLEST_CHIP: usize = 512;
+
+/// Whether a file is a save, also of another game or an empty one, as far as its contents tell: for whoever must not write over one. A raw save of another game
+/// looks like nothing, and so does one of this game that is damaged beyond use.
+pub fn is_a_save(file: &[u8]) -> bool {
+    container::is_an_emulators(file)
+        || match SaveFile::parse(file) {
+            Ok(_) => true,
+            Err(e) => e == SaveError::Empty && file.len() >= SMALLEST_CHIP,
+        }
+}
+
 /// A save of this game, checked and read. See the [module](self) for what it does not hold.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SaveFile {
