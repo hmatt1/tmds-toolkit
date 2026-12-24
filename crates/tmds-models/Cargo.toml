@@ -1,0 +1,25 @@
+[package]
+name = "tmds-models"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "3D models as glTF files (.glb), out of what the renderer draws, and those files read back. No I/O."
+
+[lints]
+workspace = true
+
+[dependencies]
+# What is saved is what it draws, with the same formulas.
+tmds-render = { path = "../tmds-render" }
+# The description inside a .glb is JSON. Already in the tree (tmds-app, tmds-session).
+serde_json = "1.0"
+# The pictures inside are PNGs. Both already in the tree (tmds-core).
+miniz_oxide = "0.9"
+crc32fast = "1.5"
+# Typed errors. Already in the tree (tmds-core).
+thiserror = "2.0"
+
+[dev-dependencies]
+# Blocks on wgpu's futures in the test that draws. Already in the tree.
+pollster = "1.0"

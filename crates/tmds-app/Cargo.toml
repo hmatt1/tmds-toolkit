@@ -64,6 +64,8 @@ wgpu = { version = "30.0", default-features = false, features = ["std", "wgsl", 
 # Blocks on the GPU in the model viewer's ROM tests (headless renders). Already in the tree.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 pollster = "1.0"
+# Models saved as files. Only the tests use it so far.
+tmds-models = { path = "../tmds-models" }
 # With its made-up ghosts and races.
 tmds-session = { path = "../tmds-session", features = ["made-up"] }
 # To look into the ghosts that were driven.

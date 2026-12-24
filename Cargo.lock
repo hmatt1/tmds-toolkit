@@ -3642,6 +3642,7 @@ dependencies = [
  "serde_json",
  "sha1_smol",
  "tmds-core",
+ "tmds-models",
  "tmds-render",
  "tmds-session",
  "tmds-sim",
@@ -3675,6 +3676,18 @@ dependencies = [
  "sha1_smol",
  "thiserror 2.0.21",
  "zip",
+]
+
+[[package]]
+name = "tmds-models"
+version = "0.0.0"
+dependencies = [
+ "crc32fast",
+ "miniz_oxide 0.9.1",
+ "pollster",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tmds-render",
 ]
 
 [[package]]

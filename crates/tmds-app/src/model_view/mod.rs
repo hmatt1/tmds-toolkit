@@ -18,6 +18,8 @@ pub mod camera;
 pub mod library;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod rom_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod saved_tests;
 #[cfg(test)]
 pub(crate) mod synth;
 
