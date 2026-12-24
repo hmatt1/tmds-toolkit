@@ -10,6 +10,7 @@ use tmds_core::ghosts::{Ghost, Medal, MedalGhost, StreamEnd, TICK, flags, load_g
 use tmds_core::tracks::{HUD_MAX_TIME, TrackKind, TrackSource};
 use tmds_core::vfs::Vfs;
 use tmds_session::{Retries, Score};
+use tmds_sim::ghost::{Extra, read_extra};
 
 /// Four times as much as the longest drive that anything of ours records (30 minutes).
 const MAX_LEN: usize = 8 << 20;
@@ -82,6 +83,14 @@ fn retries_of(block: &[u8]) -> Option<u32> {
     let is_known = block.get(8..10) == Some(&[1, 0]) && block.get(36) == Some(&PLATFORM);
     let n = block.get(44..48).filter(|_| is_known)?;
     Some(u32::from_le_bytes(n.try_into().ok()?))
+}
+
+/// In [`Facts::more`]: our mark is in the file, but what is behind it is broken. Versions before that keep it like anything they don't know.
+const BROKEN: &str = "broken";
+
+/// Whether the file has our mark, and a block behind it that is not as it was written.
+fn has_broken_block(file: &[u8], ghost: &Ghost) -> bool {
+    matches!(read_extra(file, ghost), Extra::Damaged(_))
 }
 
 /// What the list says about a ghost. All of it can be read from its file again.
@@ -164,6 +173,10 @@ pub fn look(file: &[u8]) -> Look {
     if !is_whole {
         return Look::Damaged;
     }
+    let mut more = serde_json::Map::new();
+    if !is_ours && has_broken_block(file, &ghost) {
+        more.insert(BROKEN.to_owned(), true.into());
+    }
     Look::Ghost(Facts {
         time: h.finish_time,
         laps: h.lap_count,
@@ -171,7 +184,7 @@ pub fn look(file: &[u8]) -> Look {
         start,
         track: is_ours.then(|| print_of(&file[behind..])).flatten(),
         retries: is_ours.then(|| retries_of(&file[behind..])).flatten(),
-        more: serde_json::Map::new(),
+        more,
     })
 }
 
@@ -238,7 +251,12 @@ impl Races {
 
     /// The tracks that a ghost can be of. Nearly always one; two of the 90 races have the same start, laps and checkpoints, and only a fingerprint
     /// tells them apart. None: it is of a platform track and does not say so, of a puzzle or a track that somebody has built, or it was made up.
+    /// **None as well if its own part is broken:** it was driven in the toolkit, perhaps on one of the game's tracks with other blocks on it, and laps and
+    /// checkpoints would name the game's.
     pub fn places(&self, ghost: &Facts) -> Vec<TrackSource> {
+        if ghost.more.contains_key(BROKEN) {
+            return Vec::new();
+        }
         let fits = |f: &Facts| {
             let near = |(a, b): (&i32, &i32)| a.abs_diff(*b) <= SAME_START;
             (f.laps, f.checkpoints) == (ghost.laps, ghost.checkpoints)

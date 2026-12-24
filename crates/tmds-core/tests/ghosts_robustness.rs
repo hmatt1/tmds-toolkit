@@ -942,6 +942,9 @@ fn piece(roles: Vec<Role>) -> PlacedPiece {
             phantom: PhantomRead::default(),
         },
         collision_name: None,
+        kind: 0,
+        wears: None,
+        is_on_raised_shape: false,
         roles,
         checkpoint_number: None,
     }
@@ -999,6 +1002,7 @@ fn track(laps: u8, multilap: bool, finish: i32, cps: &[i32]) -> Track {
             overlaps: Vec::new(),
             phantom_word: 0,
             index0_has_same_id_neighbour: false,
+            own: Default::default(),
         },
         start: None,
         medals: Medals::None,

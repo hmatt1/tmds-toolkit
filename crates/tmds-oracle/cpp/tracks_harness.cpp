@@ -343,6 +343,9 @@ static BOOL observedWalk(const VecFx32* from, const VecFx32* to, BOOL (*inner)(u
 #define walkGridSegment observedWalk
 #include "m4_collision_mesh.inc"
 #undef walkGridSegment
+// How the game makes the grid of a mesh without one: no track needs it, writers of .hzc files are compared with it.
+#include "m4_unit_cube.inc"
+#include "m4_build_grid.inc"
 
 // The game's helper stores the material's MaterialProperties in a counted pointer to CollisionShape through a void* cast,
 // which works only because mwcc lays both classes' virtual base out alike; MSVC does not. Nothing here reads the
@@ -1576,6 +1579,42 @@ int tmds_tracks_race_medal(int author, const unsigned* ghosts3, int race_time, i
     screen.raceTime = race_time;
     *medal = screen.getRaceMedal();
     endRun();
+    TMDS_ENTRY_END
+}
+
+// CollisionMesh::createGrid, which runs buildGrid, on a fresh mesh of these vertices and triangles. Precondition (Rust gate): the
+// triangles' corners exist; along each axis the mesh is flat or thick enough to get a margin, so that no triangle lies in a cell
+// outside; dims are not 0; and there is room in 16 bits for every link.
+int tmds_tracks_build_grid(const int* vertices3, int vertexCount, const unsigned short* triangles3, int triangleCount,
+                           const unsigned* dims3, unsigned short* cells, int* min3size3, unsigned short* links2, int linkRoom,
+                           int* linkCount) {
+    TMDS_ENTRY_BEGIN
+    CollisionMesh mesh;
+    mesh.vertices.resize(vertexCount);
+    for (int i = 0; i < vertexCount; i++) {
+        mesh.vertices[i].x = vertices3[3 * i];
+        mesh.vertices[i].y = vertices3[3 * i + 1];
+        mesh.vertices[i].z = vertices3[3 * i + 2];
+    }
+    mesh.triangles.resize(triangleCount);
+    for (int i = 0; i < triangleCount; i++) {
+        mesh.triangles[i].v0 = triangles3[3 * i];
+        mesh.triangles[i].v1 = triangles3[3 * i + 1];
+        mesh.triangles[i].v2 = triangles3[3 * i + 2];
+    }
+    mesh.createGrid(dims3[0], dims3[1], dims3[2]);
+    memcpy(cells, mesh.cells, (size_t)dims3[0] * dims3[1] * dims3[2] * 2);
+    const VecFx32* v[2] = {&mesh.grid.origin, &mesh.grid.size};
+    for (int i = 0; i < 2; i++) {
+        min3size3[3 * i] = v[i]->x;
+        min3size3[3 * i + 1] = v[i]->y;
+        min3size3[3 * i + 2] = v[i]->z;
+    }
+    *linkCount = (int)mesh.cellLinks.size();
+    for (int i = 0; i < *linkCount && i < linkRoom; i++) {
+        links2[2 * i] = mesh.cellLinks[i].triangle;
+        links2[2 * i + 1] = mesh.cellLinks[i].next;
+    }
     TMDS_ENTRY_END
 }
 

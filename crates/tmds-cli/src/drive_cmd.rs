@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use tmds_core::cars::CarLibrary;
 use tmds_core::custom::{CustomTrack, PackedTrack};
-use tmds_core::ghosts::{Ghost, TICK, track_layout};
+use tmds_core::ghosts::{Ghost, TICK, TrackLayout, track_layout};
 use tmds_core::tracks::{
     CustomSource, HudTime, PlaceOptions, TimeOfDay, Track, TrackLibrary, TrackSource,
 };
@@ -430,7 +430,9 @@ pub fn drive(game: &Game<'_>, which: &Which, list: &str, options: DriveOptions) 
                     .into(),
             );
         }
-        if let Some(s) = game.built_in(&track_layout(&track), None) {
+        // Of the game with other blocks on it is still the game's.
+        let plain = TrackLayout::of(&track).plain().fingerprint();
+        if let Some(s) = game.built_in(&plain, None) {
             about.with_track = false;
             notes.push(format!(
                 "this layout is the game's own {}, so it was not put into the file",
@@ -670,7 +672,9 @@ fn look(
         Extra::Damaged(why) => Answer::new(
             Damaged,
             "block",
-            format!("damaged ({why}). The ghost can still be watched, without its buttons"),
+            format!(
+                "damaged ({why}). So nobody can tell which track it was driven on, or drive its buttons again. Try to get the file again"
+            ),
         ),
         Extra::Newer { version, part } => {
             let what = match part {

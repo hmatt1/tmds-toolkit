@@ -401,3 +401,175 @@ fn heaps_of_one_kind_have_shapes_enough() {
     println!("{found} found of {made}, highest {most:?}");
     assert!(made > 20_000 && found == 0 && most.contains_key(&8));
 }
+
+/// **The fingerprints of the game's own tracks never change:** every stored drive hangs on them. The sum is that of a list which was made before there were blocks of
+/// one's own, by another program: a line with name and fingerprint for each of the 123, sorted.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_games_tracks_keep_their_fingerprints() {
+    let mut lines: Vec<String> = Vec::new();
+    for source in TrackSource::with_track_table() {
+        let track = library()
+            .load(&vfs(), &source, PlaceOptions::default())
+            .unwrap();
+        let layout = tmds_core::ghosts::TrackLayout::of(&track);
+        assert_eq!(layout.plain(), layout);
+        let print: String = layout
+            .fingerprint()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        lines.push(format!("{} {print}\n", source.name()));
+    }
+    lines.sort();
+    let sum = tmds_core::rom::sha1(lines.concat().as_bytes());
+    let sum: String = sum.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(
+        (lines.len(), &sum[..]),
+        (123, "8f5fc639c0c0257280e7f33c7af61e50f7eedf28")
+    );
+}
+
+/// What makes another track of one, and what does not (`docs/studio/own-blocks.md` 4.1), on Stadium's plain straight, with made-up shapes.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn only_what_is_driven_on_makes_another_track() {
+    use std::sync::Arc;
+    use tmds_core::blocks::{Look, OwnBlock, Part, Shape};
+    use tmds_core::ghosts::TrackLayout;
+    use tmds_core::pieces::Environment;
+
+    const STRAIGHT: u8 = 0x02;
+    let square = |height: i32, surface: i16| {
+        let at = |x: i32, z: i32| [x * 16 * 4096, height, z * 16 * 4096];
+        let corners = [at(-1, -1), at(-1, 1), at(1, 1), at(1, -1)];
+        Shape::build(&corners, &[([0, 1, 2], surface), ([0, 2, 3], 0)], None)
+            .unwrap()
+            .0
+    };
+    let part = |shape: Option<Shape>, look: Option<&[u8]>| Part {
+        shape,
+        look: look.map(Look::new),
+        far: None,
+    };
+    let block = |ground: Part, raised: Part| {
+        Arc::new(OwnBlock {
+            environment: Environment::Stadium,
+            stands_for: STRAIGHT,
+            ground,
+            raised,
+        })
+    };
+    let vfs = vfs();
+    // A start, and plain straights: these on the ground, and those raised.
+    let track = |heights: &[u8]| -> Track {
+        let mut pieces = vec![[4, 0, 5, 0, 5]];
+        pieces.extend(
+            heights
+                .iter()
+                .enumerate()
+                .map(|(i, y)| [STRAIGHT, 0, 5, *y, 6 + i as u8]),
+        );
+        let packed = Packed {
+            pieces,
+            ..Packed::race()
+        };
+        let packed = PackedTrack::decode(&packed.pack()).unwrap();
+        let from = CustomSource::Slot(3);
+        let options = PlaceOptions::default();
+        CustomTrack::load(library(), &vfs, from, &packed, None, options)
+            .unwrap()
+            .track
+    };
+    let print = |t: &Track, blocks: &[Arc<OwnBlock>]| {
+        let worn = t.wearing(library(), &vfs, blocks).unwrap();
+        TrackLayout::of(&worn).fingerprint()
+    };
+    let (on_the_ground, mixed) = (track(&[0, 0, 0]), track(&[0, 0, 3]));
+    let plain = TrackLayout::of(&on_the_ground).fingerprint();
+    let hill = block(part(Some(square(4096, 0)), None), Part::default());
+    let with_hill = print(&on_the_ground, std::slice::from_ref(&hill));
+    assert_ne!(with_hill, plain);
+
+    // The same ground: another look, or a new version that only adds what nobody drives on here.
+    let painted = block(
+        part(Some(square(4096, 0)), Some(b"glTF blue")),
+        part(None, Some(b"glTF")),
+    );
+    let more = block(
+        part(Some(square(4096, 0)), None),
+        part(Some(square(0, 6)), None),
+    );
+    assert_eq!(print(&on_the_ground, &[painted]), with_hill);
+    assert_eq!(print(&on_the_ground, &[Arc::clone(&more)]), with_hill);
+    // Where one of them stands raised that is another matter.
+    assert_ne!(
+        print(&mixed, &[Arc::clone(&more)]),
+        print(&mixed, &[Arc::clone(&hill)])
+    );
+    // Another surface under one triangle, or another height.
+    let surface = block(part(Some(square(4096, 7)), None), Part::default());
+    let height = block(part(Some(square(4097, 0)), None), Part::default());
+    assert_ne!(print(&on_the_ground, &[surface]), with_hill);
+    assert_ne!(print(&on_the_ground, &[height]), with_hill);
+
+    // With another look alone it is the same track, wherever it came from; and so with a shape for a height at which none of them stands.
+    let look = block(part(None, Some(b"glTF red")), Part::default());
+    let raised_only = block(Part::default(), part(Some(square(0, 6)), None));
+    assert_eq!(print(&on_the_ground, &[Arc::clone(&look)]), plain);
+    assert_eq!(print(&on_the_ground, &[raised_only]), plain);
+    let stands_there = |t: &Track| {
+        t.placement
+            .pieces
+            .iter()
+            .any(|p| p.id == STRAIGHT && !p.raised)
+    };
+    let race = TrackSource::with_track_table()
+        .into_iter()
+        .find_map(|source| {
+            let t = library()
+                .load(&vfs, &source, PlaceOptions::default())
+                .unwrap();
+            let is_right =
+                t.placement.environment == Environment::Stadium && t.medals != Medals::None;
+            (is_right && stands_there(&t)).then_some(t)
+        });
+    let race = race.expect("a race of Stadium with a plain straight on the ground");
+    let seen = race.wearing(library(), &vfs, &[look]).unwrap();
+    assert_eq!(
+        (seen.source, &seen.medals, seen.identity()),
+        (race.source, &race.medals, race.source)
+    );
+    let piece = seen
+        .placement
+        .pieces
+        .iter()
+        .find(|p| p.wears.is_some() && !p.raised)
+        .unwrap();
+    let (of, look) = seen.placement.own_look(&piece.model).expect("its look");
+    assert_eq!(
+        (of.stands_for, look.bytes(), &piece.low_model),
+        (STRAIGHT, &b"glTF red"[..], &None)
+    );
+    assert!(!seen.models().iter().any(|m| m.contains("own-")));
+
+    // With the hill it is not that race any more: no medals, and a name by its layout. And with the game's blocks it is that race again.
+    let driven = race.wearing(library(), &vfs, &[hill]).unwrap();
+    assert_eq!(
+        (driven.source.as_custom().is_some(), &driven.medals),
+        (true, &Medals::None)
+    );
+    assert_eq!(driven.identity(), driven.source);
+    assert_ne!(driven.identity(), race.identity());
+    let layout = TrackLayout::of(&driven);
+    assert_eq!(layout.plain(), TrackLayout::of(&race));
+    assert_eq!(
+        driven
+            .with_balloons(library(), &vfs, 1)
+            .unwrap()
+            .placement
+            .own,
+        driven.placement.own
+    );
+    assert!(!driven.collision_files().iter().any(|f| f.contains("own-")));
+}

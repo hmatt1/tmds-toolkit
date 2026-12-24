@@ -80,10 +80,6 @@ pub fn car_model(e: Environment) -> Arc<CarModel> {
 
 /// The game's side, with every collision file of the ROM.
 pub fn open_game() -> SimGame<'static> {
-    assert!(
-        game_code_built(),
-        "the game code was not built: set TMDS_DECOMP_DIR and rebuild"
-    );
     let meshes = vfs()
         .files()
         .map(|n| (vfs().index().path(n), n))
@@ -93,6 +89,15 @@ pub fn open_game() -> SimGame<'static> {
             (p, bytes.into_owned())
         })
         .collect();
+    open_with(meshes)
+}
+
+/// The game's side with these collision files only, by their paths.
+pub fn open_with(meshes: Vec<(String, Vec<u8>)>) -> SimGame<'static> {
+    assert!(
+        game_code_built(),
+        "the game code was not built: set TMDS_DECOMP_DIR and rebuild"
+    );
     SimGame::open(car_files(), meshes).unwrap_or_else(|e| panic!("session: {e}"))
 }
 
@@ -128,9 +133,14 @@ impl Course {
 
     /// Of a track that is placed already: a built-in one or your own.
     pub fn of(track: Track, name: String) -> Self {
+        let map = TrackMap::load(vfs(), tracks(), &track).unwrap_or_else(|e| panic!("{name}: {e}"));
+        Self::made(track, name, map)
+    }
+
+    /// Of a placed track and its map, wherever the shapes in that are from.
+    pub fn made(track: Track, name: String, map: TrackMap) -> Self {
         let p = &track.placement;
         let environment = p.environment;
-        let map = TrackMap::load(vfs(), tracks(), &track).unwrap_or_else(|e| panic!("{name}: {e}"));
         let catalog = tracks().catalog.env(environment);
         let game = GameRaceTrack {
             rules: match track.source.kind {

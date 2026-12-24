@@ -198,8 +198,18 @@ impl Slice {
     /// Our block names the track by its layout, which is more exact than laps, checkpoints and lines.
     fn other_track(&self, bytes: &[u8], ghost: &Ghost) -> Option<Error> {
         let track = self.track.as_ref().filter(|_| self.is_new)?;
-        let Extra::Good(block) = read_extra(bytes, ghost) else {
-            return None;
+        let block = match read_extra(bytes, ghost) {
+            Extra::Good(block) => block,
+            // It was driven in the toolkit, and which track that was, or on which blocks of somebody's own, cannot be read any more. Laps and checkpoints would
+            // often fit the game's track, too.
+            Extra::Damaged(why) => {
+                let text = format!(
+                    "This ghost is damaged ({why}), so nobody can tell which track it was driven on. Try to get the file again."
+                );
+                let e = Error::new(Kind::RefusedFile, text);
+                return Some(e.with("why", "damaged"));
+            }
+            _ => return None,
         };
         let here = tmds_core::ghosts::TrackLayout::of(track).fingerprint();
         if block.track.fingerprint == here {

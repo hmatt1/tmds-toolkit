@@ -4,7 +4,7 @@
 use tmds_core::ghosts::{Ghost, RawRecord, StreamEnd, TrackLayout};
 use tmds_core::pieces::Environment;
 use tmds_core::rom::sha1;
-use tmds_core::tracks::MAX_PIECES;
+use tmds_core::tracks::{KindSums, MAX_PIECES};
 
 use crate::drive::{Drive, DriveError, MAX_UPDATES, SAVE_EVERY};
 use crate::{Buttons, NO_PIECE, Rules, RunStart, SIM_VERSION, Stop, TrackId, World};
@@ -28,6 +28,8 @@ const PART_HEAD: usize = 6;
 const MUST_UNDERSTAND: u16 = 0x8000;
 /// The part with the track's layout.
 const LAYOUT_PART: u16 = 1;
+/// The part that says on which blocks of one's own it was driven. (2 is taken by training, 3 by hunting.)
+const OWN_PART: u16 = 4;
 /// What [`Extra::Damaged`] says of a file that was sent or saved as text.
 pub const TEXT_TRANSFER: &str = "a text transfer changed it; it has to be sent as a binary file";
 const MAX_TRACK_NAME: usize = 32;
@@ -75,6 +77,46 @@ pub struct TrackRef {
     pub layout: Option<TrackLayout>,
 }
 
+/// The blocks of one's own that a ghost was driven on. **It only helps to find them:** the fingerprint decides whether it is the right track.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnGround {
+    /// The fingerprint of the same track with the game's blocks ([`TrackLayout::plain`]).
+    pub plain: [u8; 20],
+    /// The checksums of the shapes. As long as a drive names one it is needed, whatever newer version there is.
+    pub kinds: Vec<KindSums>,
+}
+
+impl OwnGround {
+    /// `None` for a track of the game's blocks.
+    fn of(layout: &TrackLayout) -> Option<Self> {
+        let kinds = layout.own_kinds();
+        (!kinds.is_empty()).then(|| Self {
+            plain: layout.plain().fingerprint(),
+            kinds,
+        })
+    }
+
+    fn to_bytes(&self) -> Vec<u8> {
+        let mut out = self.plain.to_vec();
+        // At most one for each piece of a track.
+        out.push(self.kinds.len() as u8);
+        out.extend(self.kinds.iter().flat_map(|k| k.to_bytes()));
+        out
+    }
+
+    fn read(bytes: &[u8]) -> Option<Self> {
+        let (plain, rest) = bytes.split_first_chunk::<20>()?;
+        let (count, kinds) = rest.split_first()?;
+        let kinds = KindSums::read_all(kinds)?;
+        let is_right =
+            kinds.len() == usize::from(*count) && (1..=MAX_PIECES).contains(&kinds.len());
+        is_right.then_some(Self {
+            plain: *plain,
+            kinds,
+        })
+    }
+}
+
 /// What whoever makes a file says about a drive. Track, car and kind are not among it: the world that was driven in knows them.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct About {
@@ -85,7 +127,8 @@ pub struct About {
     /// The day of the drive **in UTC**, as days since 1970-01-01.
     pub date_utc: Option<u32>,
     /// Puts the layout of an own track into the file, so that the ghost can be watched and checked without it. Whoever gets the file gets the
-    /// track: ask first. Not for the game's own tracks.
+    /// track: ask first, and say that whoever gets several such files sees which drives belong to one track. Not for the game's own tracks, **also with blocks of one's
+    /// own on them:** ask [`TrackLayout::plain`] whether it is one.
     pub with_track: bool,
 }
 
@@ -134,8 +177,10 @@ pub struct Part {
 pub struct Block {
     pub track: TrackRef,
     pub kind: Kind,
-    /// The balloons the track has to be placed with, 0 to 2.
+    /// The balloons the track has to be placed with, 0 to 2. 0 where they have a shape of one's own.
     pub balloon: u8,
+    /// The blocks of one's own that it was driven on.
+    pub own_ground: Option<OwnGround>,
     pub about: About,
     /// The file has a driver's name that is none ([`is_name`]). It is left out, and nothing else.
     pub name_refused: bool,
@@ -180,6 +225,8 @@ pub enum WriteError {
     ModifiedCar,
     /// The track was made of parts and has no [`TrackId`].
     NoTrack,
+    /// Blocks of one's own were driven on. The game's part alone cannot say that, and would look like a drive on the game's track.
+    OwnGround,
     /// Name, skin, date or `with_track` are not what the format can hold.
     About(&'static str),
     /// What was written could not be read back: a mistake in this program.
@@ -196,6 +243,9 @@ impl std::fmt::Display for WriteError {
                 "the car's physics was changed, and a drive with it is never written as a ghost",
             ),
             WriteError::NoTrack => f.write_str("the track cannot be named in a file"),
+            WriteError::OwnGround => f.write_str(
+                "this was driven on blocks of your own. Without the toolkit's part of the file it would look like a drive on the game's track",
+            ),
             WriteError::About(what) => write!(f, "this cannot be written into a ghost: {what}"),
             WriteError::ReadBack => f.write_str(
                 "the ghost could not be read back, so it was not kept: a mistake in this program",
@@ -208,8 +258,23 @@ impl std::error::Error for WriteError {}
 
 // ---- writing ----
 
-/// The game's part alone: the file its own recorder would have made of the last attempt.
+/// The game's part alone: the file its own recorder would have made of the last attempt. For giving it away: not for a drive on blocks of one's own.
+///
+/// # Errors
+/// [`WriteError`].
 pub fn write_plain(drive: &Drive) -> Result<Vec<u8>, WriteError> {
+    let id = drive.world().track.id.as_ref();
+    if id.is_some_and(|id| !id.layout.own_kinds().is_empty()) {
+        return Err(WriteError::OwnGround);
+    }
+    games_part(drive)
+}
+
+/// What the game's recorder would have made of the last attempt, wherever it was driven: to look at, and to put our block behind it.
+///
+/// # Errors
+/// [`WriteError`].
+pub fn games_part(drive: &Drive) -> Result<Vec<u8>, WriteError> {
     if drive.world().car.is_modified() {
         return Err(WriteError::ModifiedCar);
     }
@@ -221,7 +286,7 @@ pub fn write_plain(drive: &Drive) -> Result<Vec<u8>, WriteError> {
 
 /// The whole file: the game's part and our block, for the last attempt as far as it is driven. It was read back when this returns.
 pub fn write_ghost(drive: &Drive, about: &About) -> Result<Vec<u8>, WriteError> {
-    let plain = write_plain(drive)?;
+    let plain = games_part(drive)?;
     let world = drive.world();
     let TrackId {
         layout,
@@ -237,6 +302,7 @@ pub fn write_ghost(drive: &Drive, about: &About) -> Result<Vec<u8>, WriteError> 
         },
         kind: Kind::of(world.rules, *is_platform),
         balloon: *balloon,
+        own_ground: OwnGround::of(layout),
         about: about.clone(),
         name_refused: false,
         sim_version: SIM_VERSION,
@@ -313,6 +379,8 @@ impl Block {
             }
         }
         let mut parts: Vec<(u16, &[u8])> = Vec::new();
+        let own_ground = self.own_ground.as_ref().map(OwnGround::to_bytes);
+        parts.extend(own_ground.as_ref().map(|b| (OWN_PART, &b[..])));
         parts.extend(self.track.layout.as_ref().map(|l| (LAYOUT_PART, l.bytes())));
         parts.extend(self.other_parts.iter().map(|p| (p.number, &p.data[..])));
         parts.sort_by_key(|p| p.0);
@@ -448,6 +516,18 @@ impl Block {
                     layout
                 })
             });
+        // The same with what it was driven on, and if the layout is there the two have to say the same.
+        let own_ground = other_parts
+            .iter()
+            .position(|p| p.number == OWN_PART)
+            .and_then(|i| {
+                let own = OwnGround::read(&other_parts[i].data)?;
+                let is_it = |l: &TrackLayout| OwnGround::of(l).as_ref() == Some(&own);
+                layout.as_ref().is_none_or(is_it).then(|| {
+                    other_parts.remove(i);
+                    own
+                })
+            });
         let pieces = layout.as_ref().map_or(MAX_PIECES, TrackLayout::piece_count);
         if start.piece_ahead != NO_PIECE && usize::from(start.piece_ahead) >= pieces {
             return Err("the piece ahead does not exist".into());
@@ -464,6 +544,7 @@ impl Block {
         let block = Self {
             kind: *Kind::ALL.get(usize::from(byte(36)?)).ok_or("the kind")?,
             balloon: byte(38)?,
+            own_ground,
             name_refused: name.is_none() && !driver.is_empty(),
             about: About {
                 skin,

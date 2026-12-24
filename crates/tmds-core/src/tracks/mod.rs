@@ -39,6 +39,7 @@ mod scene;
 mod source;
 mod start;
 mod table;
+mod wear;
 
 pub use fx::Mtx43;
 pub use medals::{
@@ -51,7 +52,7 @@ pub use place::{
     BASE_Y, CELL_XZ, CELL_Y, CellOverlap, DUP_SLOTS, DupIndex, DupOutcome, GRID_CELLS, Grid,
     PHANTOM_GRID_OFFSET, PILLAR_HEIGHTS_ADDR, PhantomRead, Pillar, PlaceOptions, PlacedPiece,
     Placement, RAISED_ABOVE, RALLY_FIRST_ID, RALLY_PILLAR_STOP_ID, ROTATION_ANGLES_ADDR,
-    TILTED_CHECKPOINT_ID, TrackCode, TriggerBox, TriggerKind, Y_OFFSETS_ADDR, place,
+    TILTED_CHECKPOINT_ID, TrackCode, TriggerBox, TriggerKind, Y_OFFSETS_ADDR, place, place_wearing,
 };
 pub use scene::{
     COLOR_DIVISOR, FAR_CLIP, FOG_OFFSET, FOG_SLOPE, GROUND_ALPHA, GROUND_TEXCOORD, Ground,
@@ -72,6 +73,7 @@ pub use table::{
     AUTHOR_NAME_LEN, GRID_SIZE, MAX_PIECES, MAX_ROW_SLOTS, MAX_ROWS, PieceRow, RowType, TrackTable,
     read_track_table,
 };
+pub use wear::{Kind, KindSums, OwnPieces, ShapeSource, Wears};
 
 use crate::hzc::{Hzc, HzcError};
 use crate::lua::{self, Evaluated, LuaError};
@@ -160,13 +162,18 @@ pub fn vfs_model_exists<'v>(vfs: &'v Vfs<'_>) -> impl Fn(&str) -> bool + 'v {
     move |name: &str| vfs.find(&model_file(name)).is_some()
 }
 
-/// The collision mesh of a part of the start.
-pub(crate) fn read_collision(vfs: &Vfs<'_>, body: &CollisionBody) -> Result<Hzc, TrackError> {
-    let bytes = read(vfs, &body.hzc_path)?;
-    Hzc::parse(&bytes).map_err(|source| TrackError::Hzc {
-        path: body.hzc_path.clone(),
-        source,
-    })
+/// The collision mesh of a part of the start: one of the game's, or of a block of one's own.
+pub(crate) fn read_collision(
+    vfs: &Vfs<'_>,
+    placement: &Placement,
+    body: &CollisionBody,
+) -> Result<Hzc, TrackError> {
+    let path = match placement.shape_source(&body.collision_name) {
+        ShapeSource::Own(shape) => return Ok(shape.mesh().clone()),
+        ShapeSource::Game(path) => path,
+    };
+    let bytes = read(vfs, &path)?;
+    Hzc::parse(&bytes).map_err(|source| TrackError::Hzc { path, source })
 }
 
 /// The start of a track (§5.3-§5.5).
@@ -199,12 +206,13 @@ pub struct Track {
 }
 
 impl Track {
-    /// Every model the track's pieces and pillars use (full and existing low models), sorted, deduplicated.
+    /// Every model **of the game** that the track's pieces and pillars use (full and existing low models), sorted, deduplicated. The looks of
+    /// one's own are [`Placement::own_look`]'s.
     pub fn models(&self) -> Vec<String> {
         let mut v: Vec<String> = Vec::new();
         for p in &self.placement.pieces {
-            v.push(p.model.clone());
-            v.extend(p.low_model.clone());
+            let models = std::iter::once(&p.model).chain(&p.low_model);
+            v.extend(models.filter(|m| !wear::is_own_look(m)).cloned());
             for pl in &p.pillars {
                 v.push(pl.model.clone());
                 v.extend(pl.low_model.clone());
@@ -215,7 +223,8 @@ impl Track {
         v
     }
 
-    /// Every `.hzc` the pieces and pillars load (`_dup` names stripped), sorted, deduplicated.
+    /// Every `.hzc` **of the game** that the pieces and pillars load (`_dup` names stripped), sorted, deduplicated. Those of one's own are in the
+    /// placement ([`Placement::shape_source`]).
     pub fn collision_files(&self) -> Vec<String> {
         let mut v: Vec<String> = self
             .placement
@@ -226,7 +235,10 @@ impl Track {
                     .iter()
                     .chain(p.pillars.iter().flat_map(|pl| pl.collision_name.iter()))
             })
-            .map(|n| crate::pieces::collision_file(n))
+            .filter_map(|n| match self.placement.shape_source(n) {
+                ShapeSource::Game(path) => Some(path),
+                ShapeSource::Own(_) => None,
+            })
             .collect();
         v.sort_by_key(|s| s.to_ascii_lowercase());
         v.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
@@ -429,7 +441,7 @@ impl TrackLibrary {
         let chunk = read(vfs, &path)?;
         let exists = vfs_model_exists(vfs);
         let (table, placement) = self.place_chunk(&path, &chunk, options, &exists)?;
-        let start = self.start(&placement, &|b| read_collision(vfs, b))?;
+        let start = self.start(&placement, &|b| read_collision(vfs, &placement, b))?;
         let medals = self.medals(source, &table, &|p: &str| read(vfs, p).ok());
         Ok(Track {
             source: *source,

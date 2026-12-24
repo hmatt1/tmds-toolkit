@@ -13,13 +13,14 @@
 mod common;
 
 use common::rom_bytes;
-use tmds_core::hzc::{Hzc, atof_fx32, parse_material_values};
+use tmds_core::hzc::{Grid, GridError, Hzc, atof_fx32, parse_material_values};
 use tmds_core::rom::Rom;
 use tmds_core::vfs::Vfs;
 use tmds_oracle::m3::hzc::{
     FLOAT_OUT_OF_RANGE, GameMesh, GameProperties, check_file, check_values, check_values_with,
     game_load, game_parse_values,
 };
+use tmds_oracle::tracks::game_build_grid;
 use tmds_oracle::{OracleError, game_code_built};
 
 fn built() {
@@ -209,6 +210,106 @@ fn every_hzc_loads_as_tmds_core_reads_it() {
         "762 files compared in full, 9 with the `:tarmac ` value strings (docs/formats/hzc.md 6.2)"
     );
     assert!(triangles > 0 && materials > 0 && reads > 0);
+}
+
+/// tmds-core's grid against the game's own `buildGrid` for the same mesh and cells. The number of links.
+fn same_grid(what: &str, ours: &Grid, v: &[[i32; 3]], t: &[[u16; 3]]) -> usize {
+    let game = game_build_grid(v, t, ours.dims, ours.links.len());
+    let game = game.unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert_eq!((game.min, game.size), (ours.min, ours.size), "{what}");
+    assert!(game.cells == ours.cells, "{what}: the cells");
+    let links = ours.links.iter().map(|l| [l.triangle, l.next]);
+    assert!(game.links.into_iter().eq(links), "{what}: the links");
+    ours.links.len()
+}
+
+/// The grid of every file of the game, made anew from its vertices and triangles: by the game's code, by ours, and as it is in the file. And
+/// each file is written again byte for byte.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_DECOMP_DIR"]
+fn every_grid_of_the_rom_is_made_again() {
+    built();
+    let files = hzc_files();
+    assert_eq!(files.len(), 771);
+    let (mut links, mut same, mut others) = (0, 0, Vec::new());
+    for (path, bytes) in &files {
+        let mesh = Hzc::parse(bytes).unwrap_or_else(|e| panic!("{path}: {e}"));
+        assert!(
+            mesh.to_bytes().as_ref() == Some(bytes),
+            "{path}: written again"
+        );
+        let stored = mesh.grid.as_ref().expect("a grid");
+        let ours = Grid::build(&mesh.vertices, &mesh.triangles, stored.dims);
+        let ours = ours.unwrap_or_else(|e| panic!("{path}: {e}"));
+        links += same_grid(path, &ours, &mesh.vertices, &mesh.triangles);
+        if ours == *stored {
+            same += 1;
+            continue;
+        }
+        let room = (ours.min, ours.size) == (stored.min, stored.size);
+        let sets = |g: &Grid| -> Vec<std::collections::BTreeSet<u16>> {
+            (0..g.cells.len())
+                .map(|c| g.cell_triangles(c).collect())
+                .collect()
+        };
+        let (a, b) = (sets(&ours), sets(stored));
+        let differ = a.iter().zip(&b).filter(|(a, b)| a != b).count();
+        let more: usize = a.iter().zip(&b).map(|(a, b)| a.difference(b).count()).sum();
+        let fewer: usize = a.iter().zip(&b).map(|(a, b)| b.difference(a).count()).sum();
+        others.push(format!(
+            "{path}: room the same {room}, {differ} of {} cells hold others, {more} more, {fewer} fewer; {:?} {:?} stored {:?} {:?}",
+            a.len(), ours.min, ours.size, stored.min, stored.size
+        ));
+    }
+    eprintln!("{links} links the same as the game's own; {same} of 771 grids as stored");
+    for o in others.iter().take(40) {
+        eprintln!("  {o}");
+    }
+    eprintln!("  {} are not", others.len());
+}
+
+/// Meshes the game never had: any number of cells, corners anywhere, flat ones, thin ones, triangles without a surface.
+#[test]
+#[ignore = "needs TMDS_DECOMP_DIR"]
+fn grids_of_made_up_meshes_are_the_same() {
+    built();
+    let mut rng = Lcg(0x6121D);
+    let (mut made, mut links, mut thin, mut flat) = (0, 0, 0, 0);
+    while made < 4000 {
+        let most = [3usize, 8, 40, 300][rng.next(4)];
+        let count = 3 + rng.next(most);
+        let reach: [usize; 3] =
+            std::array::from_fn(|_| [0, 1, 30, 60, 4096, 40_000, 150_000, 3_000_000][rng.next(8)]);
+        // Often on round places, where a triangle ends just at the border of a cell.
+        let step = [1usize, 1, 256, 4096][rng.next(4)];
+        let vertices: Vec<[i32; 3]> = (0..count)
+            .map(|_| {
+                std::array::from_fn(|k| {
+                    let v = rng.next(2 * reach[k] + 1) / step * step;
+                    v as i32 - reach[k] as i32
+                })
+            })
+            .collect();
+        let triangles: Vec<[u16; 3]> = (0..1 + rng.next(most))
+            .map(|_| std::array::from_fn(|_| rng.next(count) as u16))
+            .collect();
+        let dims = std::array::from_fn(|_| {
+            let most = [2, 7, 20][rng.next(3)];
+            1 + rng.next(most) as u32
+        });
+        match Grid::build(&vertices, &triangles, dims) {
+            Ok(ours) => {
+                links += same_grid(&format!("mesh {made}"), &ours, &vertices, &triangles);
+                flat += usize::from(ours.size.contains(&0));
+                made += 1;
+            }
+            Err(GridError::TooThin) => thin += 1,
+            Err(GridError::TooManyLinks) => {}
+            Err(e) => panic!("mesh {made}: {e}"),
+        }
+    }
+    eprintln!("{made} meshes, {links} links, {flat} of them flat; {thin} too thin");
+    assert!(links > 500_000 && flat > 500 && thin > 100);
 }
 
 #[test]

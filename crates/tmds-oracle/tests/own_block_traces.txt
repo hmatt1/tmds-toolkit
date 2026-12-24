@@ -1,0 +1,36 @@
+# The drives over changed blocks (docs/studio/real-ds.md 2): copy, drive, steps up to the end of the race, whether the replay behind it is compared as well (race: not, since the
+# buttons begin another race there), SHA-1 of the trace. The traces and the shapes hold data of the game and stay outside of the repository.
+d-hill full 752 replay 1e8a806671fe76722be40e5a8a16e5be1fe4c75c
+d-hill made 3355 replay 3954598c428ab709e0c1a9922826867c3a9456ec
+w1-low full 638 replay 46066a18213ee294339a491de5d56db53fb5e408
+w1-low made 3355 replay 3f3d2495d45d87a35f27878da4e0dfc7bbb8f768
+w1-low tap1 675 replay 6845b4a51695844200bc9b229ccd7a248f21f7c1
+w1-low tap2 1377 replay f2777640d10fafc127cb24af1a177c1ceadbdd35
+w2-boost full 748 replay 9c60d1bc4956abc46cf74282ee7476e229b5c491
+w2-boost made 3355 replay 51853b5bd04835651beb5afda16f2ca7ba5a5265
+w2-boost tap1 1348 replay 073bc45a0192444e54bc56693207bc69bd3926be
+w2-boost tap2 762 race 6d383b49487e91dfb4d46583a615a93d0d88669d
+w3-steep full 1091 replay 14c61ac7fb241b145c3d8755fedb77837ef711ca
+w3-steep made 3354 replay 9c6f1980f65a55c3cf6ecd7a0762db9a07c60a79
+w3-steep tap1 1348 replay 33ffff2ab77d4d67539af55a63a3fefa9a4e73fb
+w3-steep tap2 1377 replay d417bfcd6d439997dfc24253e4b4ab626f8c0c6e
+w4-walls full 817 replay 8f8855315079d53e0772862b4515a7e5c93f39d7
+w4-walls made 3355 replay 1e602124237b1d9836ee74bc4f523fe5c5e87731
+w4-walls tap1 1348 replay 785ba4234a05cd9a1390bc57920473e25cacf011
+w4-walls tap2 1377 replay dba2557baa659e05c4502344e491e76117251ea1
+w5-loops full 842 replay 7d79d88b997134e2d07e2aeb27b38a43697c87f5
+w5-loops made 3355 replay 76845af19795bd07cfcaf4de8001ed4aded3445f
+w5-loops tap1 1348 replay 5582b1f11bead6c5191457f9447b141bb8ba8576
+w5-loops tap2 1377 replay 8a04cc38bb9603a7cbc44928c8532ed29caa88a0
+w6-tiny full 621 replay 7ee46b03393945fa6ede185ec06553734f14fb68
+w6-tiny made 3355 replay f372d748f99d1a8b02816619ef0d4c804eeda9a6
+w6-tiny tap1 612 replay dc0e07c61ab37776913713db4b51002dfbb677f7
+w6-tiny tap2 1376 replay 72927d7d6c652e8a02a7ac6caa5092daa92fb539
+w7-desert dfull 1091 replay e5858b65e7d6be8741d23d50e830c317855f00f0
+w7-desert dtap1 667 replay 3a161aad5a866088da738a953194b35a249da963
+w7-desert dtap2 1312 replay e353d189dcccfa3fdf67f8f0e6a040e4447e31a7
+w7-desert dtap3 635 race bb6fed39dce643bf0eda62218eb933391fafd565
+w8-rally rfull 580 replay 2f9c794d982477440586a312614a7c973af6388c
+w8-rally rtap1 1312 replay 7b2c73f9d373cabd86891aff51efdf306eec4d37
+w8-rally rtap2 1311 replay 21e4ad77d83c0de1db03f05f0691bc05f43d7b10
+w8-rally rtap3 1337 replay 73503c7f73667cb40754b3e4493abcebe87e9204

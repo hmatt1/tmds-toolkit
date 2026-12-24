@@ -6,13 +6,20 @@
 //! - `emulator_traces_agree`: every field of every step, for the traces in the folder `TMDS_EMULATOR_TRACES` (`*.jsonl`, format
 //!   `tmds-emulator-trace`, version 1). Traces hold game data and stay out of the repository.
 //!
+//! - `own_blocks_agree_with_the_real_game`: the same for copies of the game with other shapes under some blocks (`docs/studio/real-ds.md` 2), in the folder
+//!   `TMDS_OWN_BLOCK_TRACES`. Here it is the unchanged game, with these shapes as blocks of one's own.
+//!
 //! Ignored by default; fails (never passes) without its variables or with an empty folder.
 
 mod common;
 #[path = "common/sim.rs"]
 mod sim;
 
+use std::sync::Arc;
+
 use sim::*;
+use tmds_core::blocks::{OwnBlock, Part, Shape};
+use tmds_core::hzc::{Hzc, Parts, write};
 use tmds_core::pieces::Environment;
 use tmds_sim::math::div;
 use tmds_sim::trace::VelocityCause;
@@ -609,6 +616,29 @@ struct Agreed {
 
 /// Follows a trace. The error names the first difference.
 fn compare(text: &str) -> Result<Agreed, String> {
+    compare_wearing(text, &[], true)
+}
+
+/// The same of a game in which some blocks have other shapes: these. `with_replay`: also what the game shows after the race.
+fn compare_wearing(
+    text: &str,
+    blocks: &[Arc<OwnBlock>],
+    with_replay: bool,
+) -> Result<Agreed, String> {
+    let dressed = |course: Course| -> Result<Course, String> {
+        if blocks.is_empty() {
+            return Ok(course);
+        }
+        let track = course.track.wearing(tracks(), vfs(), blocks);
+        let track = track.map_err(|e| e.to_string())?;
+        if !track.placement.has_own_ground() {
+            return Err("none of the blocks is on this track".into());
+        }
+        Ok(Course::of(
+            track,
+            format!("{} with other blocks", course.name),
+        ))
+    };
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
     let header = Reader::read(lines.next().ok_or("an empty trace")?)?;
     if header.get("format").text() != "tmds-emulator-trace" || header.get("version").number() != 1 {
@@ -641,7 +671,7 @@ fn compare(text: &str) -> Result<Agreed, String> {
         .collect();
     // A track that is none of the game's is in the trace as a save has it.
     if let Some(own) = header.find("own") {
-        let course = own_course(&own.bytes(), balloon.unwrap_or(0))?;
+        let course = dressed(own_course(&own.bytes(), balloon.unwrap_or(0))?)?;
         let ours = course.track.placement.pieces.iter().map(|p| {
             let [x, y, z] = p.grid_pos.map(i64::from);
             [p.id.into(), x, y, z, p.rotation.into()]
@@ -649,7 +679,7 @@ fn compare(text: &str) -> Result<Agreed, String> {
         if !ours.eq(pieces.iter().copied()) {
             return Err("the blocks of the own track are not those of the trace".into());
         }
-        let mut a = compare_on(&course, &steps)?;
+        let mut a = compare_on(&course, &steps, with_replay)?;
         a.inputs = header.get("inputs").text().into();
         a.own = Some(own.bytes());
         return Ok(a);
@@ -665,8 +695,11 @@ fn compare(text: &str) -> Result<Agreed, String> {
         if !own.eq(pieces.iter().copied()) {
             continue;
         }
-        let known = balloon.map(|b| Course::new(&course.track.source, b));
-        match compare_on(known.as_ref().unwrap_or(course), &steps) {
+        let known = match (balloon, blocks) {
+            (None, []) => None,
+            (b, _) => Some(dressed(Course::new(&course.track.source, b.unwrap_or(0)))?),
+        };
+        match compare_on(known.as_ref().unwrap_or(course), &steps, with_replay) {
             Ok(mut a) => {
                 a.inputs = header.get("inputs").text().into();
                 return Ok(a);
@@ -746,7 +779,7 @@ fn drive_step(
     Ok((stop, watch))
 }
 
-fn compare_on(course: &Course, steps: &[Json]) -> Result<Agreed, String> {
+fn compare_on(course: &Course, steps: &[Json], with_replay: bool) -> Result<Agreed, String> {
     let first = steps.first().ok_or("no step")?;
     let mut count = word(&first.get("car").bytes(), FRAME_COUNT);
     let mut s = before_the_trace(course, count)?;
@@ -778,8 +811,17 @@ fn compare_on(course: &Course, steps: &[Json]) -> Result<Agreed, String> {
             if number("finish_time") != 0 {
                 return trouble("the simulation's race is over, the game's is not".into());
             }
-            replay_agrees(course, put_to, &steps[i..])
-                .map_err(|e| format!("replay, step {i} + {e}"))?;
+            if !with_replay {
+                break;
+            }
+            // The game shows it again and again, each time from clock 0.
+            let is_first = |k: usize| k == i || steps[k].get("clock").number() == 0;
+            let mut begins: Vec<usize> = (i..steps.len()).filter(|k| is_first(*k)).collect();
+            begins.push(steps.len());
+            for part in begins.windows(2) {
+                replay_agrees(course, put_to, &steps[part[0]..part[1]])
+                    .map_err(|e| format!("replay, step {} + {e}", part[0]))?;
+            }
             a.replay = steps.len() - i;
             break;
         }
@@ -1388,6 +1430,97 @@ fn emulator_traces_agree() {
         changing.len()
     ));
     assert_eq!(wrong, 0, "traces that differ");
+}
+
+/// The blocks of a changed copy: its `.hzc` files, `<sta|des|ral>-<model>.hzc`, for the blocks that have these models on the ground. The crude writer of that experiment
+/// named its material otherwise. That is all that is changed here: corners, triangles, surfaces and its odd grids stay.
+fn blocks_of_a_copy(folder: &std::path::Path) -> Vec<Arc<OwnBlock>> {
+    let files = std::fs::read_dir(folder).unwrap_or_else(|e| panic!("{}: {e}", folder.display()));
+    let blocks = files.map(|f| {
+        let path = f.unwrap().path();
+        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let (env, model) = name.split_once('-').unwrap();
+        let env = Environment::parse(env).unwrap();
+        let crude =
+            Hzc::parse(&std::fs::read(&path).unwrap()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let bytes = write(&Parts {
+            vertices: &crude.vertices,
+            triangles: &crude.triangles,
+            grid: crude.grid.as_ref(),
+            surfaces: &crude.surfaces,
+            materials: &[(b"own", b"")],
+        });
+        let shape = Shape::read(&bytes.unwrap()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let pieces = tracks().catalog.env(env).pieces.values();
+        let mut on_the_ground = pieces.filter(|p| {
+            p.name1
+                .as_deref()
+                .is_some_and(|n| n.eq_ignore_ascii_case(model))
+        });
+        let piece = on_the_ground
+            .next()
+            .unwrap_or_else(|| panic!("{name}: no such block"));
+        assert!(
+            on_the_ground.next().is_none(),
+            "{name}: more than one block"
+        );
+        Arc::new(OwnBlock {
+            environment: env,
+            stands_for: piece.id,
+            ground: Part {
+                shape: Some(shape),
+                ..Part::default()
+            },
+            raised: Part::default(),
+        })
+    });
+    blocks.collect()
+}
+
+/// The real game drove over these shapes in changed copies. The simulation does the same with the unchanged game and the shapes as blocks of one's own, laid over it by
+/// [`tmds_core::tracks::Track::wearing`]: every number of every step. And with the game's own blocks each drive is another one.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_OWN_BLOCK_TRACES"]
+fn own_blocks_agree_with_the_real_game() {
+    let folder = std::env::var("TMDS_OWN_BLOCK_TRACES")
+        .expect("TMDS_OWN_BLOCK_TRACES must name the folder with `traces` and `shapes`");
+    let folder = std::path::Path::new(&folder);
+    let list = include_str!("own_block_traces.txt").lines();
+    let (mut drives, mut steps, mut numbers, mut otherwise) = (0, 0, 0, 0);
+    let mut counts = Counts::default();
+    let mut wrong = Vec::new();
+    for line in list.filter(|l| !l.starts_with('#')) {
+        let [copy, drive, promised, until, sha1] = line.split(' ').collect::<Vec<_>>()[..] else {
+            panic!("own_block_traces.txt: {line:?}");
+        };
+        let name = format!("{copy}-{drive}");
+        let path = folder.join("traces").join(format!("{name}.jsonl"));
+        let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(
+            sha1_smol::Sha1::from(&text).digest().to_string(),
+            sha1,
+            "{name} was changed"
+        );
+        let blocks = blocks_of_a_copy(&folder.join("shapes").join(copy));
+        match compare_wearing(&text, &blocks, until == "replay") {
+            Ok(a) => {
+                eprintln!("{name}: {} steps agree", a.outcome.steps);
+                assert_eq!(a.outcome.steps, promised.parse().unwrap(), "{name}");
+                drives += 1;
+                steps += a.outcome.steps;
+                numbers += a.outcome.steps * a.numbers;
+                for (k, v) in &a.counts.0 {
+                    *counts.0.entry(k.clone()).or_default() += v;
+                }
+            }
+            Err(e) => wrong.push(format!("{name}: {e}")),
+        }
+        // A test that cannot fail proves nothing.
+        otherwise += usize::from(compare(&text).is_err());
+    }
+    counts.print(&format!("{drives} drives over other shapes: {steps} steps, {numbers} numbers; {otherwise} of them differ on the game's own blocks"));
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert_eq!((drives, otherwise), (34, 34));
 }
 
 /// A trace as the tool would write it, made from the simulation itself: it checks this reader, not the simulation. What the tool

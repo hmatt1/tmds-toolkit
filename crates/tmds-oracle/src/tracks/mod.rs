@@ -586,6 +586,55 @@ pub fn game_custom_medal(packed: &[u8], platform: bool, value: i32) -> Result<i3
     }
 }
 
+/// `CollisionMesh::createGrid` and with it `buildGrid`: the grid the game makes of a mesh without one.
+///
+/// Refused: a corner that does not exist, a dimension of 0 or above 64, a mesh of 2^28 raw or more, and one that is not flat along an axis but
+/// thinner than 51 raw: its margin is rounded to nothing there, and the game would write behind the last cell. `links`: how many the caller
+/// expects; more than 65 534 would not fit into the game's 16 bits.
+pub fn game_build_grid(
+    vertices: &[[i32; 3]],
+    triangles: &[[u16; 3]],
+    dims: [u32; 3],
+    links: usize,
+) -> Result<crate::m3::hzc::GameGrid, OracleError> {
+    let no = |why: &str| Err(rejected(format!("a mesh for buildGrid: {why}")));
+    if vertices.is_empty() || triangles.is_empty() || triangles.len() > 0xFFFF {
+        return no("its counts");
+    }
+    if triangles
+        .iter()
+        .flatten()
+        .any(|&c| usize::from(c) >= vertices.len())
+    {
+        return no("a corner that does not exist");
+    }
+    if dims.iter().any(|d| !(1..=64).contains(d)) || links >= 0xFFFF {
+        return no("its cells or links");
+    }
+    for k in 0..3 {
+        let along = || vertices.iter().map(|v| i64::from(v[k]));
+        let (low, high) = (along().min().unwrap_or(0), along().max().unwrap_or(0));
+        if low <= -(1 << 28) || high >= 1 << 28 || (1..51).contains(&(high - low)) {
+            return no("too thin or too large");
+        }
+    }
+    #[cfg(tmds_oracle_game)]
+    {
+        let _g = crate::lock::game();
+        let (cells, [min, size], links) = crate::ffi::tracks_build_grid(vertices, triangles, dims)
+            .map_err(OracleError::TracksFault)?;
+        Ok(crate::m3::hzc::GameGrid {
+            cells,
+            dims,
+            min,
+            size,
+            links,
+        })
+    }
+    #[cfg(not(tmds_oracle_game))]
+    Err(OracleError::NotBuilt)
+}
+
 /// The mode of the DS's divider (`DIVCNT` bits 0..1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DivMode {

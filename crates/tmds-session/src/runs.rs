@@ -11,7 +11,7 @@ use tmds_core::ghosts::{
     Ghost, GhostRecord, RECORDS_PER_SECOND, Split, speed_between, split_difference,
 };
 use tmds_core::tracks::{Track, TrackSource, fx};
-use tmds_sim::ghost::{About, write_ghost, write_plain};
+use tmds_sim::ghost::{About, games_part, write_ghost};
 use tmds_sim::{Buttons, Drive, MAX_UPDATES, PutBack, RunStart, SAVE_EVERY, Stop, World};
 
 use crate::commands::{
@@ -543,7 +543,7 @@ impl Driven {
 
     fn read(&mut self) {
         self.to_the_finish = OnceLock::new();
-        let plain = write_plain(&self.drive).ok();
+        let plain = games_part(&self.drive).ok();
         let result = plain.and_then(|file| read(&file, self.track.as_deref()).ok());
         let retries = Some(self.drive.state().race.respawn_count);
         let result = result.map(|mut d| {

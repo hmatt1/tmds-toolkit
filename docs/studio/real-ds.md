@@ -88,7 +88,7 @@ memory written down at every step, and the simulation with the same file and the
 
 **Result: no difference** in 34 drives with 51 563 steps, from the countdown to the finish or to the end of the buttons. Among them are 4072 steps in the air, 352 with a crash, 2397 on a boost, 3758 under a speed trap, 673 on a loop surface.
 
-- **The test can fail.** For the first seven copies the same drives were compared with the original's shape: each differs at the first step on the changed block. (Six more drives never touched one. They are not counted.)
+- **The test can fail.** For the first seven copies the same drives were compared with the original's shape: each differs at the first step on the changed block. (Six more drives never touched one. They are not counted.) Later all 34 were compared like that, Desert and Rally among them: each is another drive there.
 - **The grid in the `.hzc` need not be the game's own.** The writer here made it with random numbers of cells, and put each triangle into every cell its box touches. The game takes it, and the simulation reads the same file.
 - In two drives the buttons began a new race after the finish. The comparison ends there.
 

@@ -56,16 +56,20 @@ fn a_ghost_is_told_whatever_follows_it() {
             ..facts.clone()
         };
         assert_eq!(platform(1).time_text(), "1 retry, 0:04.98");
-        // Our own block, which is not settled yet, or anything else.
-        for behind in [
-            &b"\xFFTMDSg\r\n and more"[..],
-            &[0; 5000],
-            &[0xFF; 5000],
-            &Dice(1).bytes(5000),
-        ] {
+        // Anything else but our own block.
+        for behind in [&[0; 5000][..], &[0xFF; 5000], &Dice(1).bytes(5000)] {
             let long = [&good, behind].concat();
             assert_eq!(look(&long), Look::Ghost(facts.clone()));
         }
+        // Our mark, and nothing that was written behind it: it is watched, but nobody says on which track it was driven.
+        let broken = [&good[..], b"\xFFTMDSg\r\n and more"].concat();
+        let Look::Ghost(told) = look(&broken) else {
+            panic!("not told");
+        };
+        assert_eq!(
+            (told.time, told.track, told.more.len()),
+            (facts.time, None, 1)
+        );
         let kept = recognise("", &good);
         assert_eq!((kept.kind, kept.ghost), (GHOST, Some(facts.clone())));
         // One that has given up.
@@ -330,6 +334,10 @@ fn a_race_is_known_by_its_start() {
         assert_eq!(names(&races.places(&ghost)), fits);
     }
     assert_eq!(asked.get(), 0, "only when it is needed");
+    // One with our mark whose block is broken fits none: it may have been driven on that track with other blocks on it.
+    let mut broken = ghost(22, 1);
+    broken.more.insert("broken".into(), true.into());
+    assert!(races.places(&broken).is_empty());
     // With a fingerprint there is no doubt, and no other track is taken for it.
     let driven = |x, laps, by: Print| Facts {
         track: Some(by),
