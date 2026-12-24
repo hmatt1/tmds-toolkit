@@ -428,6 +428,7 @@ pub fn start(ui: &mut egui::Ui, s: &mut Start<'_>) -> Option<Act> {
                     *s.gone = true;
                 }
             }
+            licences(ui, s.place);
             ui.add_space(12.0);
         });
     });
@@ -799,7 +800,21 @@ fn item(
 }
 
 pub fn library(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
-    page(ui, "library", |ui| contents(ui, s))
+    page(ui, "library", |ui| {
+        let act = contents(ui, s);
+        licences(ui, s.place);
+        ui.add_space(12.0);
+        act
+    })
+}
+
+/// Whose work is in the website. The page is made when it is published (`tools/licences.py`), so a build of one's own has none.
+fn licences(ui: &mut egui::Ui, place: Place) {
+    if place == Place::Browser {
+        let text = egui::RichText::new("Libraries and fonts in the toolkit").weak();
+        // In a tab of its own: nobody leaves what is open here for that.
+        ui.add(egui::Hyperlink::from_label_and_url(text, "licences.html").open_in_new_tab(true));
+    }
 }
 
 /// A column in the middle of the window, which scrolls.

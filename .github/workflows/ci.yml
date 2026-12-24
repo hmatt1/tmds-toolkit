@@ -45,6 +45,10 @@ jobs:
       - name: Clippy (models, without a graphics library)
         run: cargo clippy -p tmds-models --locked -- -D warnings
 
+      # A library with a licence or a font that nobody has looked at is found here, and not only when the website is published.
+      - name: Licences of what is in the website
+        run: python3 tools/licences.py
+
       # A function in crates/tmds-app/clippy.toml that egui no longer has is only a warning, even with `-D warnings`, and forbids
       # nothing any more (docs/studio/session.md §4).
       - name: Every function that clippy.toml forbids exists

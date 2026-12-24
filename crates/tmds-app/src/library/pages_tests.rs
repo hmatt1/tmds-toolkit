@@ -692,6 +692,33 @@ fn every_button_is_within_reach() {
     }
 }
 
+/// Whose work is in it can be read on the website. On a computer it lies beside the program.
+#[test]
+fn the_licences_are_one_quiet_link() {
+    const LINK: &str = "Libraries and fonts in the toolkit";
+    for size in SIZES {
+        for place in PLACES {
+            let is_there = usize::from(place == Place::Browser);
+            let mut c = full(place);
+            let mut w = Window::new(None, [size[0], 1400]);
+            frames(&mut w, &mut c);
+            assert_eq!(how_many(&w, LINK), is_there, "{size:?}, {place:?}");
+            let mut f = First {
+                place,
+                save_waits: false,
+                trouble: None,
+                unread: false,
+                keep: true,
+                gone: false,
+                lost: false,
+            };
+            let mut w = Window::new(None, [size[0], 1400]);
+            first(&mut w, &mut f, None);
+            assert_eq!(how_many(&w, LINK), is_there, "start, {size:?}, {place:?}");
+        }
+    }
+}
+
 // --- the start page -----------------------------------------------------------------------------------------
 
 struct First {

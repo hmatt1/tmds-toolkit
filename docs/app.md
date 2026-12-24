@@ -75,6 +75,14 @@ trunk build --release                             # static site in crates/tmds-a
 `trunk serve` without `--release` also works (bigger, slower wasm). The page must be served from `localhost`
 /`127.0.0.1` or over HTTPS: browsers only expose WebGPU in secure contexts.
 
+### Licences
+
+The website carries other people's libraries and fonts, and nearly all of them want their licence to come along. `licences.html` has them: `tools/licences.py` makes it out of the packages themselves, after the build in `pages.yml`, so it is never
+older than the site. It lists what is in the WebAssembly, and not what only the desktop app or the building needs. CI runs the script as well: a new library whose licence nobody has read, or with a font that nobody has looked at, stops there.
+A build of one's own has no such page, unless one runs `python tools/licences.py crates/tmds-app/dist`.
+
+A small link on the start page and on *Library* opens it in a tab of its own. The app never loads it, and no service worker stores it: without a network the link leads nowhere.
+
 ### Startup and the "no WebGPU" screen
 
 egui itself is drawn through wgpu, so without WebGPU the app cannot draw anything at all. The fallback screen

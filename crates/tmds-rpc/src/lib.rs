@@ -12,6 +12,7 @@ pub mod help;
 mod mcp;
 #[cfg(test)]
 mod mcp_tests;
+mod never_over;
 mod picture;
 pub mod protocol;
 mod stored;
@@ -23,5 +24,6 @@ pub use desk::{API, Desk, Event, Rights, never};
 pub use folders::Folder;
 pub use headless::{Game, Headless, Opened, Tracks, what};
 pub use mcp::Mcp;
+pub use never_over::{Kept, never_over};
 pub use picture::Look;
 pub use stored::place as library_place;

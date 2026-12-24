@@ -80,6 +80,7 @@ No right comes from the environment, a script or the current folder. `TMDS_GAME`
 **Nobody but the person deletes a ghost for good** (the owner's rule, [requirements.md](requirements.md) R1.11). Deleted ghosts go to a recycle bin, and only emptying it deletes.
 
 - **No command and no tool deletes a stored ghost for good or empties the bin**, whatever rights a program has. That is the person's, in the app.
+- **A DS game and a save are never replaced,** whatever was allowed and whatever they are called: their contents tell (`tmds_rpc::never_over`; `not_allowed`, `game` or `save`). `tmds` asks the same function wherever it writes, also with `--force`.
 - `--allow-overwrite` is about files in allowed folders, never about the library. The library's folder cannot be allowed, neither for reading nor for writing: not where the system or `TMDS_LIBRARY_DIR` says
   it is, not before it is there, and, since the app may have been told another place than `tmds`, no folder with a part called `tmds-toolkit` or `tmds-toolkit-library`, in any case. Somebody whose copy of
   the source code is called that has to take a folder outside of it.
