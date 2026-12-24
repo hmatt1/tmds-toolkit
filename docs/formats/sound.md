@@ -324,9 +324,9 @@ After GBATEK, and the same as an emulator, sample for sample (5.8).
 - **Mixer.** One sample in 512 ticks, 32 728.5 per second. Each channel's sample is divided and multiplied by its volume, shared between left and right in a straight line
   (`128 - pan` and `pan`, with 127 for 128), and cut to 8 bits after the point.
 - **What is too loud is cut off** at 16 bits. **That is the DS's, not ours.** In the emulator's recordings of the music alone, one pass and three seconds more, it happens on one side or both in 2116 of the
-  Stadium's 3.9 million samples (0.054 %), in 891 of the Desert's (0.021 %), 139 of the Rally's (0.003 %) and 172 of the menus' (0.005 %), and ours are the same ones. In a race the DS cuts off the sum of music and effects. In the
+  Stadium's 3.9 million samples (0.054 %), in 891 of the Desert's (0.021 %), 139 of the Rally's (0.003 %) and 172 of the menus' (0.005 %), and ours are the same ones. The sum is up to 4 dB too loud. In a race the DS cuts off the sum of music and effects. In the
   Sounds view and in saved files we cut off as it does. A race of ours adds the music before anything is cut off, and bends what is too loud instead ([race-sound.md](race-sound.md) 7).
-- **The output effect** (5.4) plays all of it 1024 samples later, 31 ms. In the mode "Stereo" it changes nothing else (measured). We leave the delay out.
+- **The output effect** (5.4) plays all of it about 1025 samples later, 31 ms. In the mode "Stereo" it changes nothing else (measured). We leave the delay out.
 - The DS gives its loudspeakers 10 bits of that. We keep 16.
 
 ### 5.7 When the game plays it
@@ -353,6 +353,9 @@ switch for the music of the menus and one for that of the races (`menuMusic`, `r
 - **The driver:** the same as the game's own machine code, given the same start and the same moments at which recordings end: in the four pieces, with eight and with six channels, and in 60 made-up ones with everything the reader takes: 8 and 16 bits as well as
   ADPCM, all sixteen channels, other priorities, any bend, three calls inside of each other, tracks that open later. Numbers in [oracle.md](../oracle.md), "The music".
 - **The hardware:** the same as in the emulator. Led by the recorded writes, our channels and mixer make each of the 15.8 million recorded samples, on both sides, to the last bit. **Nobody has compared it with a real DS.**
+  Two more recordings, 2:20 of the Stadium and 2:10 of the menus, are the same as well: 8.8 million samples (tried by hand, not in a test).
+- **When the busy bit is cleared does not decide the 17 places.** Those two recordings also say when melonDS clears it: in all 2896 cases in the same sample of the mixer as ours. If ours clears it one sample of the recording later, which
+  a real DS may do, 0 to 2 samples of the mixer, the same 17 places are left, and the same 626 notes on another channel. What differs is when the driver looks. No moment from 5 to 9 samples fits all of them: the best one, 6, leaves 13 places.
 - **Not modelled:** the driver's thread is also woken between two periods when the ARM9 has sent it something. It then writes the registers early, but no note goes on (`SndThread`, `snd_main.c:430`). No trace of it is in the recordings.
 - **Not the same:** the start of a piece after another one (5.4), the output effect's delay, and the modes "surround" and "headphones" (2): ours is the plain mix.
 - **Ours:** fitting it to the rate of the computer's sound device, with a curve through four samples, and the fade at the end of a saved file.

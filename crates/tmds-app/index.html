@@ -6,6 +6,19 @@
   <meta name="color-scheme" content="light dark">
   <title>TrackMania DS toolkit: drive the tracks in your browser</title>
 
+  <!-- Which version this is. tools/site/worker.py writes it; where it is empty there is no service worker (docs/studio/offline.md). -->
+  <meta name="tmds-version" content="">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon-192.png">
+  <link rel="apple-touch-icon" href="icon-180.png">
+  <meta name="apple-mobile-web-app-title" content="TMDS toolkit">
+  <link data-trunk rel="copy-file" href="web/manifest.webmanifest">
+  <link data-trunk rel="copy-file" href="web/repair.html">
+  <link data-trunk rel="copy-file" href="web/icon-180.png">
+  <link data-trunk rel="copy-file" href="web/icon-192.png">
+  <link data-trunk rel="copy-file" href="web/icon-512.png">
+  <link data-trunk rel="copy-file" href="web/icon-maskable-512.png">
+
   <!-- The Rust app. Trunk replaces this tag with `pattern_script` from Trunk.toml, which only
        defines window.tmdsStart(); nothing is downloaded until the WebGPU check below passes. -->
   <link data-trunk rel="rust" data-bin="tmds-app" data-wasm-opt="2">
@@ -112,6 +125,93 @@
   <script type="module">
     const el = (id) => document.getElementById(id);
 
+    // --- Newer versions, and installing: docs/studio/offline.md. The app says it (src/site.rs); this only finds out.
+
+    const version = document.querySelector('meta[name="tmds-version"]').content;
+    const workers = version ? navigator.serviceWorker : undefined;
+    const HOUR = 3600e3;
+    let app = null, isNew = false, asks = null;
+    const alone = matchMedia('(display-mode: standalone), (display-mode: fullscreen)');
+
+    function install() {
+      // Only iPhones and iPads have this word, and Macs, which nobody touches.
+      if (navigator.standalone === true) return 'own library';
+      if (alone.matches) return 'no';
+      if (asks) return 'offered';
+      return navigator.standalone === false && navigator.maxTouchPoints > 1 ? 'by hand' : 'no';
+    }
+
+    function tellSite() {
+      app?.site(isNew, install());
+      // If the app has stopped, or never began, the page has to say it.
+      if (isNew && !el('home').hidden) {
+        el('home_reload').hidden = false;
+        el('home_reload').textContent = 'A new version is ready: reload the page';
+      }
+    }
+
+    window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); asks = e; tellSite(); });
+    window.addEventListener('appinstalled', () => { asks = null; tellSite(); });
+    alone.addEventListener('change', tellSite);
+    window.tmdsInstall = async () => {
+      const e = asks;
+      if (!e) return;
+      // It can be asked once.
+      asks = null;
+      try { await e.prompt(); await e.userChoice; } catch { /* then not */ }
+      tellSite();
+    };
+
+    // Another worker has taken over: the next page that is loaded comes from it.
+    async function askVersion() {
+      const answer = await new Promise((ok) => {
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = (e) => ok(e.data);
+        workers.controller?.postMessage('version', [port2]);
+        setTimeout(ok, 5000);
+      });
+      if (!answer) return;
+      isNew = answer !== version;
+      tellSite();
+    }
+    workers?.addEventListener('controllerchange', askVersion);
+    // It may have done so while this page was being loaded.
+    if (workers?.controller) askVersion();
+
+    // The worker fetches what the site is made of, so that it works without a network the next time.
+    async function keepSite() {
+      try {
+        const kept = await workers.register('sw.js', { updateViaCache: 'none' });
+        // The browser looks for a newer one with every visit. A page that stays open looks itself.
+        let last = Date.now();
+        const look = () => {
+          if (document.hidden || Date.now() - last < HOUR) return;
+          last = Date.now();
+          kept.update().catch(() => { /* no network */ });
+        };
+        setInterval(look, 60e3);
+        document.addEventListener('visibilitychange', look);
+      } catch (e) {
+        console.info(`This page needs a network the next time: ${e}`);
+      }
+    }
+
+    // What is stored does not fit together, though there is a network: all of it is fetched anew, once. The library is not touched.
+    const ANEW = 'tmds-toolkit.anew';
+    async function fetchAnew() {
+      try {
+        if (!workers?.controller || sessionStorage.getItem(ANEW)) return false;
+        if (!(await fetch('./repair.html', { cache: 'no-store' })).ok) return false;
+        sessionStorage.setItem(ANEW, '1');
+        await (await workers.getRegistration())?.unregister();
+        for (const k of await caches.keys()) if (k.startsWith('tmds-toolkit.site.')) await caches.delete(k);
+        location.reload();
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
     // `crashed`: the app had started (so WebGPU works) and then failed. Only the crash message and its
     // details are shown then; the browser suggestions and the intro would be misleading.
     function showHome(title, reason, detail, crashed = false) {
@@ -120,6 +220,7 @@
       el('loading').hidden = true;
       el('home').hidden = false;
       for (const node of document.querySelectorAll('[data-not-crash]')) node.hidden = crashed;
+      tellSite();
       if (title) el('home_title').textContent = title;
       if (reason) el('home_reason').textContent = reason;
       if (detail) {
@@ -186,10 +287,16 @@
       document.body.classList.add('app-running');
       el('tmds_canvas').hidden = false;
       try {
-        await window.tmdsStart('tmds_canvas');
+        app = await window.tmdsStart('tmds_canvas');
         el('loading').hidden = true;
+        tellSite();
+        // Not before: a first visit has enough to load.
+        if (workers) setTimeout(keepSite, 3000);
+        try { sessionStorage.removeItem(ANEW); } catch { /* no storage */ }
       } catch (e) {
-        if (!panicked) showHome('The app could not start',
+        if (e?.filesFailed && await fetchAnew()) {
+          // It is on its way.
+        } else if (!panicked) showHome('The app could not start',
                  'WebGPU looked available, but starting the app failed.',
                  String((e && (e.stack || e.message)) || e));
       }

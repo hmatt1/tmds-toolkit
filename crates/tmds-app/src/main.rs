@@ -30,6 +30,7 @@ mod pictures;
 mod rom_source;
 #[allow(clippy::disallowed_methods)]
 mod save;
+mod site;
 #[allow(clippy::disallowed_methods)]
 mod sounds;
 mod stays;
@@ -164,6 +165,7 @@ mod web {
                 web_options,
                 Box::new(|cc| {
                     crate::touch_web::listen(&cc.egui_ctx);
+                    crate::site::listen(&cc.egui_ctx);
                     #[cfg(feature = "browser-tests")]
                     crate::browser_eyes::open(&cc.egui_ctx);
                     let library = crate::library::Library::of_this_user();

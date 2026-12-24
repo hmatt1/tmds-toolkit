@@ -72,6 +72,8 @@ trunk serve --release                             # http://127.0.0.1:8080/
 trunk build --release                             # static site in crates/tmds-app/dist/
 ```
 
+Neither has a service worker. The published site gets one from `python tools/site/worker.py crates/tmds-app/dist` ([offline.md](studio/offline.md)).
+
 `trunk serve` without `--release` also works (bigger, slower wasm). The page must be served from `localhost`
 /`127.0.0.1` or over HTTPS: browsers only expose WebGPU in secure contexts.
 
@@ -141,6 +143,7 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `library/on_track_tests.rs` | Drives and ghosts in the whole app: kept, back the next time, undone, renamed and moved to the bin in both places (needs a ROM). |
 | `library/{bin,bin_folder}_tests.rs`, `live/` | The recycle bin in the whole app and on the disk, stopped after each write; `live/` is the store of the last version without a bin, frozen for these tests. |
 | `library/browser_tests.rs`, `browser_eyes.rs`, `../tests/browser/` | The browser's store, and a visitor's way through the whole app, in real browsers ([below](#the-library-in-real-browsers)). |
+| `site.rs`, `../web/`, `../../../tools/site/` | A new version of the site and installing it, as the page tells the app; the service worker, its switch, `repair.html`, manifest and icons; what writes them into a build ([offline.md](studio/offline.md)). |
 | `intake.rs`      | What an opened file is: the ROM, a save, a single file of the game, or something we don't open, and why. |
 | `app_save_tests.rs` | The whole app with made-up saves: any order, wrong files, a phone's width, the marker tests. |
 | `data_source.rs` | The `DataSource` seam, and `LoadedFile` (a single file of the game, shown as one entry).    |
@@ -379,6 +382,8 @@ and the page has to ask before it is left whenever one is nowhere else, also whi
 the sound too, and no audio device is opened before the first click. In one more somebody listens to a piece of music, holds it, saves it, and hears it in a race. The script finds what to click on by its text: `browser_eyes.rs` tells it what is painted where, and is only in a build with the feature
 `browser-tests`, never in the published one. `touch.py` beside it drives with two thumbs in Chrome and Edge as a phone, upright and on its side. `films.py` lets a visitor save a race as a video in Chrome and Edge, and compares each picture and the sound with the desktop's film. Firefox offers no graphics adapter without a window (on the computer this was tried on), so there only the
 store is tried.
+
+`offline.py` tries the site without a network, new versions, and the ways to be rid of its worker ([offline.md](studio/offline.md)). Run it before a release that changes `web/`, `index.html` or `tools/site/`.
 
 ## Viewers
 

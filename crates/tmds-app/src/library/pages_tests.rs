@@ -30,6 +30,7 @@ struct Case {
     keep: bool,
     export: Option<Export>,
     renaming: Option<(Thing, String)>,
+    install: Install,
 }
 
 fn full(place: Place) -> Case {
@@ -50,6 +51,7 @@ fn full(place: Place) -> Case {
         keep: true,
         export: None,
         renaming: None,
+        install: Install::No,
     }
 }
 
@@ -146,6 +148,7 @@ fn draw(c: &mut Case, clicked: &mut Option<Act>) -> impl FnMut(&mut egui::Ui) {
             export: &mut c.export,
             exporting: false,
             renaming: &mut c.renaming,
+            install: c.install,
         };
         if let Some(act) = library(ui, &mut shown) {
             *clicked = Some(act);
@@ -692,6 +695,43 @@ fn every_button_is_within_reach() {
     }
 }
 
+/// Installing is one row where it can be, and on an iPhone it is said before that the library there is empty.
+#[test]
+fn installing_is_offered_where_it_can_be() {
+    const HOME: &str = "Put the toolkit on your Home Screen";
+    const BUTTON: &str = "Install the toolkit…";
+    for size in SIZES {
+        for (install, button, home) in [
+            (Install::No, 0, 0),
+            (Install::OwnLibrary, 0, 0),
+            (Install::Offered, 1, 0),
+            (Install::ByHand, 0, 1),
+        ] {
+            let mut c = full(Place::Browser);
+            c.install = install;
+            let mut w = Window::new(None, [size[0], 1400]);
+            frames(&mut w, &mut c);
+            let there = (how_many(&w, BUTTON), how_many(&w, HOME));
+            assert_eq!(there, (button, home), "{size:?}, {install:?}\n{}", w.text);
+            if install == Install::Offered {
+                assert_eq!(click(&mut w, &mut c, BUTTON), Some(Act::Install));
+            }
+            if install == Install::ByHand {
+                assert!(!w.text.contains("Add to Home Screen"), "folded");
+                click(&mut w, &mut c, HOME);
+                (0..10).for_each(|_| frames(&mut w, &mut c));
+                for said in [
+                    "Add to Home Screen",
+                    "empty library there",
+                    "export it below",
+                ] {
+                    assert!(w.text.contains(said), "{size:?}: {said}\n{}", w.text);
+                }
+            }
+        }
+    }
+}
+
 // --- the start page -----------------------------------------------------------------------------------------
 
 struct First {
@@ -702,6 +742,7 @@ struct First {
     keep: bool,
     gone: bool,
     lost: bool,
+    install: Install,
 }
 
 fn first(w: &mut Window, f: &mut First, text: Option<&str>) -> Option<Act> {
@@ -716,6 +757,7 @@ fn first(w: &mut Window, f: &mut First, text: Option<&str>) -> Option<Act> {
             keep: &mut f.keep,
             gone: &mut f.gone,
             lost: f.lost,
+            install: f.install,
         };
         act = start(ui, &mut s).or(act.take());
     };
@@ -743,6 +785,7 @@ fn the_start_page_has_one_thing_to_do() {
                 keep: true,
                 gone: false,
                 lost: false,
+                install: Install::No,
             };
             first(&mut w, &mut f, None);
             for said in [
@@ -801,6 +844,7 @@ fn the_start_page_says_when_something_is_gone() {
             keep: true,
             gone: false,
             lost: true,
+            install: Install::No,
         };
         first(&mut w, &mut f, None);
         assert!(w.text.contains(LOST) && !w.text.contains("Been here before"));
@@ -808,6 +852,27 @@ fn the_start_page_says_when_something_is_gone() {
             w.text
                 .contains("Browsers sometimes clear what pages have kept.")
         );
+        assert!(w.find("Add your game…").is_some());
+    }
+}
+
+/// Whoever has played in Safari looks here for what they had.
+#[test]
+fn the_start_page_on_a_home_screen_says_where_the_library_is() {
+    for (install, says) in [(Install::OwnLibrary, true), (Install::ByHand, false)] {
+        let mut w = Window::new(None, [390, 700]);
+        let mut f = First {
+            place: Place::Browser,
+            save_waits: false,
+            trouble: None,
+            unread: false,
+            keep: true,
+            gone: false,
+            lost: false,
+            install,
+        };
+        first(&mut w, &mut f, None);
+        assert_eq!(w.text.contains("has a library of its own"), says);
         assert!(w.find("Add your game…").is_some());
     }
 }
@@ -826,6 +891,7 @@ fn the_start_page_promises_nothing_without_storage() {
                 keep: true,
                 gone: false,
                 lost: false,
+                install: Install::No,
             };
             first(&mut w, &mut f, None);
             assert!(!w.text.contains("for next time") && !w.text.contains("Been here before"));
@@ -847,6 +913,7 @@ fn the_start_page_says_when_the_library_is_in_use() {
         keep: true,
         gone: false,
         lost: false,
+        install: Install::No,
     };
     first(&mut w, &mut f, None);
     assert!(w.text.contains(UNREAD) && !w.text.contains("for next time"));

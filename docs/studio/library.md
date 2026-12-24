@@ -445,6 +445,7 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | Playing, the moment that is shown, a drive, a stretch or tool of the editor, an open card or question | | no: that is what somebody is doing, not how they like it |
 | The keys for driving | `keys.*` | yes |
 | What is printed on them, where that is another letter than on an American keyboard | `keyboard.printed` | yes: no system tells before a key is pressed. *Usual settings* leaves it, as it is no choice |
+| That somebody has been told once that the page can be installed | `app.install_told` | yes, so that it is never said again. *Usual settings* leaves it |
 | Sound, how loud, which sounds, the music among them, signs and lamps, what is seen (the race display, fades, sky, smoke, lights), and whose | `sound.*`, `effects.*` | yes. Nothing is heard before the first click. Whoever had only signals or no sound before there was music has none ([sound.md](sound.md)) |
 | Which side of the card Sound is open: Hear or See | | no: it goes with an open card |
 | How the lines and trails of all ghosts look | `lines.*` | yes. A line and a trail each have their own thickness and strength (`lines.width`, `lines.trail_width` and so on), and `next_s` and `trail_s` their own length, whichever is shown: `lines.get` tells only those in use |
@@ -624,12 +625,10 @@ files.rs            the file browser: one for the game, one for a single file
 switched on. Folders, locks and atomic files are in Rust's standard library. The zip is written and read by us: it is uncompressed, and `tmds-core` already reads zip
 files. Not needed: `dirs`, a database wrapper, a zip crate.
 
-### Working offline, later
+### Working offline
 
-Not now. It needs a service worker, a second place where an old version of the site can get stuck, and that risk deserves its own step. Nothing here is in its way: all
-addresses of the page are relative or carry the right prefix, Trunk's files have a hash in their names, a worker at `/tmds-toolkit/` is
-[limited to that folder](https://developer.mozilla.org/en-US/docs/Web/API/ServiceWorkerContainer/register), and its cache would be called `tmds-toolkit.site`. It should come
-together with a web app manifest, since *Add to Home Screen* also ends Safari's seven days.
+Built, with an icon of its own on a phone or computer: [offline.md](offline.md). The service worker stores the page's files, in caches that begin with `tmds-toolkit.site.`, and never opens
+the library. On an iPhone the page on the Home Screen has a library of its own, and is free of Safari's seven days.
 
 ## 11. Tests
 
@@ -676,7 +675,7 @@ Android and iOS, where the dialog may hide files with unknown endings.
    All three steps go live together.
 4. **Export and import.** Built, with ghosts as a kind of their own. After it the **recycle bin**, whose steps are in §15.9.
 5. **Commands**, when M11 is there: the page's buttons already call the functions behind them, one for each command of §9.
-6. Later, each on its own: working offline with a Home Screen icon; *Follow this file* on the desktop; projects. Watching ghosts and keeping drives is built (5.2).
+6. Later, each on its own: *Follow this file* on the desktop; projects. Watching ghosts and keeping drives is built (5.2).
 
 ## 13. Open questions
 

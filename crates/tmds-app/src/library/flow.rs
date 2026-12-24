@@ -30,6 +30,7 @@ use crate::library::{Done, Exported, Library, bytes_to_keep, rules};
 use crate::loader::{LoadEvent, LoadTimings};
 use crate::rom_source::RomSource;
 use crate::save::{Kind, Saver};
+use crate::site::Install;
 use crate::viewers::{self, OpenSave, SaveRequest, SourceContext, extension};
 
 /// One ghost in the library and on its track.
@@ -45,7 +46,7 @@ mod remembered;
 
 use bin::{Bin, Leaving, Others};
 use on_track::Links;
-use remembered::Remembered;
+use remembered::{INSTALL_TOLD, Remembered};
 
 /// Files taken from one drop: a ROM, a save, and some more to explain. The others are only counted.
 const MAX_DROPPED: usize = 4;
@@ -193,6 +194,7 @@ pub enum Do {
     WhichFile,
     OpenLibrary,
     Reload,
+    Install,
     /// Shows this ghost on its track.
     Watch(String),
     /// It belongs on this one of several.
@@ -242,6 +244,7 @@ impl Do {
             Self::WhichFile => "Which file do I need?",
             Self::OpenLibrary => "Open the library",
             Self::Reload => "Reload",
+            Self::Install => "Install…",
             Self::Anyway(Act::Close(_)) => "Close it anyway",
             Self::Anyway(_) => "Forget anyway",
             Self::Reopen(_) | Self::Settings(_) => "Undo",
@@ -260,6 +263,7 @@ impl Do {
                 | Self::OpenBin
                 | Self::AskDelete(_)
                 | Self::Reload
+                | Self::Install
                 | Self::Watch(_)
         )
     }
@@ -1947,6 +1951,7 @@ impl TmdsApp {
             }
             Some(Do::OpenLibrary) => self.desk.page = Page::Library,
             Some(Do::Reload) => reload(),
+            Some(Do::Install) => crate::site::install(),
             #[cfg(not(target_arch = "wasm32"))]
             Some(Do::CloseWindow) => {
                 self.host.window_may_close = true;
@@ -2618,6 +2623,7 @@ impl TmdsApp {
             Act::AskToKeep => self.ask_to_keep(ctx),
             Act::OpenFolder => open_folder(),
             Act::Reload => reload(),
+            Act::Install => crate::site::install(),
         }
     }
 
@@ -2954,6 +2960,7 @@ impl TmdsApp {
             export: &mut export,
             exporting: desk.is_exporting || desk.saver.is_busy(),
             renaming: &mut renaming,
+            install: crate::site::now(ui.ctx()).install,
         };
         let act = pages::library(ui, &mut page);
         self.desk.export = export;
@@ -3005,10 +3012,30 @@ impl TmdsApp {
             keep: &mut keep,
             lost: self.desk.lost,
             gone: &mut self.desk.gone,
+            install: crate::site::now(ui.ctx()).install,
         };
         let act = pages::start(ui, &mut start);
         self.choose(keep);
         act
+    }
+
+    /// Once ever, if the page can be installed.
+    pub(super) fn offer_to_install(&mut self, ctx: &egui::Context) {
+        let (text, what) = match crate::site::now(ctx).install {
+            Install::Offered => (
+                "More room for driving: the toolkit can have an icon of its own on this device, and opens without the browser's bars then.",
+                Do::Install,
+            ),
+            // How it is done, and what has to be known before, is there.
+            Install::ByHand => (
+                "More room for driving: the toolkit can be on your Home Screen, and opens without the browser's bars then. The page Library says how.",
+                Do::OpenLibrary,
+            ),
+            Install::No | Install::OwnLibrary => return,
+        };
+        if self.desk.remembered.is_first(INSTALL_TOLD) {
+            self.tell(text.into(), Some(what));
+        }
     }
 
     /// The box as it is now.
@@ -3019,7 +3046,7 @@ impl TmdsApp {
     }
 }
 
-fn reload() {
+pub(super) fn reload() {
     #[cfg(target_arch = "wasm32")]
     crate::library::web::reload_page();
 }

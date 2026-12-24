@@ -34,6 +34,10 @@ jobs:
         working-directory: crates/tmds-app
         # The site is served from https://<user>.github.io/<repo>/, so asset URLs need that prefix.
         run: trunk build --release --locked --public-url "/${{ github.event.repository.name }}/"
+      # The site works without a network (docs/studio/offline.md). If workers must go: add --off, publish, and leave it like that for months.
+      # Never publish without sw.js: old workers would stay.
+      - name: Give it its service worker
+        run: python3 tools/site/worker.py crates/tmds-app/dist
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

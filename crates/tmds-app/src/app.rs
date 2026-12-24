@@ -322,6 +322,8 @@ pub struct TmdsApp {
     desk: Desk,
     /// The film that is being made. It goes on whatever is shown.
     films: Films,
+    /// Whether somebody was at the wheel in the last turn.
+    drove: bool,
     #[cfg(not(target_arch = "wasm32"))]
     film_at_start: film_at_start::AtStart,
 }
@@ -406,6 +408,7 @@ impl TmdsApp {
             mode: None,
             desk: Desk::new(library, &cc.egui_ctx),
             films: Films::default(),
+            drove: false,
             #[cfg(not(target_arch = "wasm32"))]
             film_at_start: film_at_start::AtStart::default(),
         }
@@ -534,8 +537,29 @@ impl TmdsApp {
             || !self.gpu_errors.is_empty()
     }
 
+    /// Once ever, after somebody's first drive with their thumbs: that there can be more room for it.
+    fn tell_of_installing(&mut self, ctx: &egui::Context) {
+        let drives = self.host.studio().read().drive.is_on();
+        let has_driven = std::mem::replace(&mut self.drove, drives) && !drives;
+        if has_driven && crate::touch::is_used(ctx) {
+            self.offer_to_install(ctx);
+        }
+    }
+
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         self.films.line(ui);
+        if crate::site::now(ui.ctx()).is_new && self.host.is_at_ease() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("A new version is ready.");
+                let button = ui.button("Reload");
+                if button
+                    .on_hover_text("Loads this page anew. It opens where you are now.")
+                    .clicked()
+                {
+                    flow::reload();
+                }
+            });
+        }
         ui.horizontal(|ui| {
             let progress = self.loader.progress();
             let busy = progress.is_some();
@@ -642,6 +666,7 @@ impl eframe::App for TmdsApp {
         self.host.turn(ctx);
         self.films.turn(ctx, &self.host);
         self.host.films = self.films.would_be_lost();
+        self.tell_of_installing(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.film_at_start(ctx);
         #[cfg(not(target_arch = "wasm32"))]

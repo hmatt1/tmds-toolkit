@@ -11,6 +11,7 @@ use super::flow_tests::Place;
 use super::*;
 use crate::library::index::{Edit, GHOST, Item};
 use crate::library::store::Trouble;
+use crate::site::{Install, Site};
 use crate::stays::Stays;
 use crate::test_ui::Patience;
 
@@ -2509,6 +2510,105 @@ fn what_is_printed_on_the_keys_stays() {
         assert_eq!((label(&c, "Q"), label(&c, "E")), ("Q".into(), "E".into()));
         assert!(c.app.desk.notices.is_empty());
     }
+}
+
+const MORE_ROOM: &str = "More room for driving";
+
+fn can_install(a: &App, install: Install) {
+    let site = Site {
+        install,
+        ..Site::default()
+    };
+    crate::site::tell(&a.w.ctx, site);
+}
+
+/// That the page can be installed is said once ever, whatever becomes of the message.
+#[test]
+fn installing_is_spoken_of_once() {
+    for install in [Install::Offered, Install::ByHand] {
+        let memory = Memory::default();
+        let mut a = App::with(SMALL, Box::new(memory.clone()));
+        a.rest();
+        // Where it cannot be, it is not used up.
+        for never in [Install::No, Install::OwnLibrary] {
+            can_install(&a, never);
+            a.app.offer_to_install(&a.w.ctx);
+            assert!(a.app.desk.notices.is_empty());
+        }
+        can_install(&a, install);
+        a.app.offer_to_install(&a.w.ctx);
+        a.rest();
+        a.says(MORE_ROOM);
+        a.app.desk.notices.clear();
+        a.app.offer_to_install(&a.w.ctx);
+        assert!(a.app.desk.notices.is_empty(), "once");
+        a.app.act(&pages::Act::UsualSettings, &a.w.ctx);
+        a.rest();
+        a.app.desk.notices.clear();
+        drop(a);
+        let mut b = App::with(SMALL, Box::new(memory));
+        b.rest();
+        can_install(&b, install);
+        b.app.offer_to_install(&b.w.ctx);
+        assert!(b.app.desk.notices.is_empty(), "nor another time");
+    }
+}
+
+/// After the first drive with the thumbs, and not after one with keys.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn whoever_drives_by_touch_hears_of_installing() {
+    let mut a = with_game(&Memory::default());
+    can_install(&a, Install::Offered);
+    let drives = |a: &mut App| {
+        a.call("drive.start", json!({}));
+        a.turn_until("the wheel", |a| {
+            a.app.host.studio().read().drive.wheel().is_some()
+        });
+        a.app.tell_of_installing(&a.w.ctx);
+        assert!(a.app.desk.notices.is_empty(), "not while somebody drives");
+        a.call("drive.stop", json!({ "keep": false }));
+        a.turns(2);
+        a.app.tell_of_installing(&a.w.ctx);
+        a.turns(2);
+        a.w.text.contains(MORE_ROOM)
+    };
+    crate::touch::set_used(&a.w.ctx, false);
+    assert!(!drives(&mut a));
+    crate::touch::set_used(&a.w.ctx, true);
+    assert!(drives(&mut a));
+}
+
+/// A newer version is spoken of only when loading the page anew takes nothing from anybody.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_new_version_waits_until_nothing_is_lost() {
+    const READY: &str = "A new version is ready.";
+    let mut a = without_the_box(&Memory::default());
+    a.rest();
+    assert!(!a.sees(READY));
+    let site = Site {
+        is_new: true,
+        ..Site::default()
+    };
+    crate::site::tell(&a.w.ctx, site);
+    a.turns(2);
+    assert!(a.sees(READY) && a.sees("Reload"));
+    // Somebody drives.
+    a.call("drive.start", json!({}));
+    a.turn_until("the wheel", |a| {
+        a.app.host.studio().read().drive.wheel().is_some()
+    });
+    assert!(!a.sees(READY));
+    a.call("drive.stop", json!({ "keep": false }));
+    a.rest();
+    assert!(a.sees(READY));
+    // A drive that is kept nowhere.
+    a.drive(200);
+    assert!(!a.unsaved().is_empty() && !a.sees(READY));
+    a.undo_key();
+    a.rest();
+    assert_eq!(a.sees(READY), a.unsaved().is_empty());
 }
 
 /// One window chooses, the other sets it back, the first chooses the same again.
