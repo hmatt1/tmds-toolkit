@@ -230,6 +230,15 @@ def walk(name, program):
     return failed
 
 
+def again_in(name, profile):
+    """Another profile like this one, which goes."""
+    new = tempfile.mkdtemp(prefix=f"tmds-{name}-")
+    if name == "Firefox":
+        shutil.copy(os.path.join(profile, "user.js"), new)
+    shutil.rmtree(profile, ignore_errors=True)
+    return new
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("store")
@@ -253,11 +262,31 @@ def main():
                 for pref in ('"browser.sessionstore.resume_from_crash", false', '"toolkit.startup.max_resumed_crashes", -1', '"browser.aboutwelcome.enabled", false', '"datareporting.policy.dataSubmissionEnabled", false', '"app.update.enabled", false', '"media.volume_scale", "0.0"', '"dom.webgpu.enabled", true'):
                     f.write(f"user_pref({pref});\n")
         try:
-            for run in ("first", "second", "private") + (("live",) if a.live else ()):
+            runs = ["first", "second", "private"] + (["live"] if a.live else [])
+            has_hung = False
+            while runs:
+                run = runs.pop(0)
                 got = visit(name, program, profile, f"/store.html?run={run}", private=run == "private")
-                if not got:
-                    print(f"{name}, {run}: NO ANSWER")
-                    failed += 1
+                if not got or got.get("hangs"):
+                    where = got["hangs"] if got else "NO ANSWER"
+                    # Seen a few times in Chrome, with every version of the app: its database does not answer, right after pages were closed in the middle
+                    # of their work. Once may be the browser. What was checked before it hung counts all the same.
+                    again = run == "first" and not has_hung
+                    print(f"{name}, {run}: IT HANGS: {where}." + (" Once more, from the beginning." if again else ""), flush=True)
+                    if got:
+                        bad = {k: v for k, v in got["out"].items() if v is not True}
+                        failed += len(bad)
+                        for k, v in bad.items():
+                            print(f"  FAILED {k}: {v}")
+                    if not again:
+                        failed += 1
+                        if run == "first":
+                            runs.remove("second")
+                            print(f"{name}, second: not tried, as there is nothing from the first visit")
+                        continue
+                    has_hung = True
+                    profile = again_in(name, profile)
+                    runs.insert(0, run)
                     continue
                 bad = {k: v for k, v in got["out"].items() if v is not True}
                 failed += len(bad)

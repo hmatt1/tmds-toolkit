@@ -324,6 +324,63 @@ fn a_mouse_presses_the_small_buttons() {
     assert_eq!(p.status(), Status::Driving);
 }
 
+/// Another app is over the page for a while, or the phone is turned: a thumb that has not been lifted holds nothing any more, and nothing is braked.
+#[test]
+fn turned_with_a_thumb_on_the_gas() {
+    let mut p = Phone::on_the_way(LYING);
+    let gas = p.at(Part::Gas);
+    p.w.size = UPRIGHT;
+    for by in 0..6 {
+        let at = gas - vec2(0.0, 30.0 * by as f32);
+        p.frame(vec![touch(1, TouchPhase::Move, at)]);
+        assert_eq!(p.held(), Buttons::NONE, "{by}");
+    }
+    assert_eq!(p.status(), Status::Driving);
+    p.frame(vec![touch(1, TouchPhase::End, gas)]);
+    p.frame(vec![touch(2, TouchPhase::Start, p.at(Part::Gas))]);
+    assert_eq!(p.held(), Buttons::ACCELERATE);
+}
+
+/// Whoever leaves with a finger on the screen is not waited for the next time.
+#[test]
+fn a_finger_is_not_down_for_ever() {
+    let mut p = Phone::on_the_way(UPRIGHT);
+    p.tap_a_button(Does::Pause);
+    p.frames(2);
+    // By a command, with the thumb still there. Nobody hears of its end.
+    let stop = tmds_session::DriveStop::of();
+    p.v.playback.studio.send(stop);
+    p.frames(3);
+    assert!(!p.v.is_driving());
+    p.drive();
+    p.tap_a_button(Does::Pause);
+    p.frames(2);
+    p.frame(vec![touch(
+        8,
+        TouchPhase::Start,
+        p.w.find("Stop").expect("the bar").center(),
+    )]);
+    p.frame(vec![touch(8, TouchPhase::End, pos2(0.0, 0.0))]);
+    p.frames(2);
+    p.tap("Leave");
+    assert!(!p.v.is_driving(), "{}", p.w.text);
+}
+
+/// Somebody stands after having driven: where a key would be named, the button is lit, and it is the way out.
+#[test]
+fn the_button_that_helps() {
+    let mut p = Phone::on_the_way(UPRIGHT);
+    let helps = |p: &Phone| p.v.driving.hint.is_there();
+    assert!(!helps(&p));
+    p.frame(vec![touch(1, TouchPhase::Move, p.at(Part::Brake))]);
+    p.wait("standing", |p| p.wheel(|w| w.kmh()) == 0);
+    p.frame(vec![touch(1, TouchPhase::End, p.at(Part::Brake))]);
+    p.wait("the light", helps);
+    p.tap_a_button(Does::Respawn);
+    p.frames(2);
+    assert!(!helps(&p));
+}
+
 /// Nothing can be drawn any more: that is said in the picture, and the race waits.
 #[test]
 fn the_graphics_card_is_lost() {
