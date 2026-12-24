@@ -121,11 +121,15 @@ fn a_hidden_window_serves_calls_and_plays() {
                 .expect("the app is there");
             answer.unwrap_or_else(|e| panic!("{name}: {e}"))
         };
-        // On a slow computer the race is still being worked out, and the clock waits for that.
-        while call("playback.get", json!({}))["waiting"] == "loading" {
-            std::thread::sleep(Duration::from_millis(20));
-        }
         call("playback.play", json!({}));
+        // On a slow computer the race is still being worked out. The clock waits for that, and says so only once it should run.
+        let from = loop {
+            let is = call("playback.get", json!({}));
+            if is["waiting"].is_null() {
+                break is["step"].as_f64().expect("a number");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
         let start = Instant::now();
         for i in 0..100 {
             let is = call("playback.get", json!({}));
@@ -140,7 +144,7 @@ fn a_hidden_window_serves_calls_and_plays() {
         call("playback.pause", json!({}));
         let there = call("playback.seek", json!({ "at": { "step": 300 } }));
         assert_eq!(there["step"], 300.0);
-        (took, step.expect("a number"))
+        (took, step.expect("a number") - from)
     });
     hidden_turns(&mut host, &ctx, |_| program.is_finished());
     let (took, step) = program.join().expect("no panic");
