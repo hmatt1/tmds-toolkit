@@ -19,7 +19,7 @@ small cars on tracks built from blocks, and you can build your own tracks in an 
 Everything in the game is stored in one file, the **ROM** (see [Words you might meet](#words-you-might-meet)). This toolkit reads that file, the same
 way the game itself reads it. With it you can:
 
-- **drive** the game's 90 races, by keyboard or gamepad, with the game's own physics;
+- **drive** the game's 90 races and its 15 platform tracks, by keyboard or gamepad, with the game's own physics;
 - **race and compare ghosts**: the bronze, silver and gold ones of the game, your own, and those of friends, as many as you like;
 - **change a drive afterwards**, one button press at a time;
 - **see why the car does what it does**, step by step, in the physics lab;
@@ -58,8 +58,8 @@ Open a race in **Tracks** and press **Drive**. The first time, a card shows the 
 | **H**, or Space | Cross up | Horn |
 | **F** | View (Select) | Next camera |
 
-The keys are on the buttons under the picture, too, and you can change every one of them under **Keys**. Gamepads don't work in the desktop program on Linux yet. A phone has
-no buttons to drive with yet, but a keyboard or gamepad that is connected to it works.
+The keys are on the buttons under the picture, too, and you can change every one of them under **Keys**. Gamepads don't work in the desktop program on Linux yet. On a
+phone you drive with your thumbs: the left one steers, and slides from side to side; the right one has gas and brake. That is new, and has been tried on few phones so far: [tell us](https://github.com/hmatt1/tmds-toolkit/issues) how it goes on yours. A keyboard or gamepad that is connected to it works, too.
 
 **At the finish** a card tells your time and which medal it is worth. **Keep it** turns the drive into a ghost: watch it from any side, drive against it, or take the wheel in the
 middle of it with **Drive from here** and do the rest better. If you go on without keeping it, your last and your fastest finish can still be kept for a while.
@@ -76,6 +76,15 @@ buttons you pressed, so the toolkit can drive it again and say whether **its but
   **mouse wheel** to zoom, and **double-click** to reset it.
 - **Sound** is off until you switch it on: engines, skidding, crashes, boost pads, the countdown and the music, as in the game.
 - **The small arrow beside Sound** opens a card with a switch for each sound and for everything you see: the game's race display, tyre smoke, brake lights and more. **As in the game** sets them back.
+
+## Save a race as a video
+
+**Save as video.** beside the playback bar saves the race as an .mp4 file, as you see and hear it: with your camera, ghosts, lines and the game's display. Choose where it begins and ends, and how large it is. It is drawn picture by picture, so it
+is smooth on a slow computer as well, and you can go on using the app meanwhile.
+
+The video has the game's music if you hear it in the race. The music belongs to those who made the game, and some video sites object to that: **With music**, under **More**, leaves it out.
+
+It works in the desktop app for Windows, and in Chrome and Edge. Firefox cannot put sound into a video, so there you get the sound as a second file. On a Mac or with Linux the desktop app saves numbered pictures and the sound, for a program that makes videos of them; use the browser for a video.
 
 ## Many ghosts
 
@@ -128,7 +137,7 @@ They work on their own, without a window, and reach only the folders you allow. 
 
 | | |
 |---|---|
-| **Exact** | How your car drives. It is moved by the same calculations as in the game, written anew after the game's own code and compared with it number by number: with that code on all 123 built-in tracks, and with 162 drives recorded with the original game in an emulator, all 90 races to the finish among them. We found no difference. So your own drives, and ghosts with their buttons, sound exactly as they were driven, and the physics lab knows everything about them. Medal ghosts are exactly where the game has recorded them. Every note of the music is played as the game plays it: when, how high, how loud and on which side. We compared all four pieces with recordings of the original game in an emulator, from beginning to end. A DS has few channels, so old notes are cut short for new ones; in the Stadium piece that is sometimes another one than in the recording. |
+| **Exact** | How your car drives. It is moved by the same calculations as in the game, written anew after the game's own code and compared with it number by number: with that code on all 123 built-in tracks, and with 186 drives recorded with the original game in an emulator, all 90 races and all 15 platform tracks to the finish among them. We found no difference. So your own drives, and ghosts with their buttons, sound exactly as they were driven, and the physics lab knows everything about them. Medal ghosts are exactly where the game has recorded them. All but 2 of the 10,651 notes of the music are played when, as high, as loud and on the side where the game plays them: we compared all four pieces with recordings of the original game in an emulator, from beginning to end. In the Stadium piece 625 notes are on another sound channel than there, so now and then another old note is cut short for a new one. The reason is 17 moments that can go either way. |
 | **Estimated** | What the game doesn't store about its medal ghosts: which buttons were pressed. Their skidding, their smoke and what their wheels touch are worked out from how they move, and the toolkit says so. When they brake is only a guess, so that is off at first. |
 | **Ours** | What the game doesn't have: lines and trails, going back 2 seconds, slow motion, the editor, the lab's words and arrows, and smoke and lights on ghosts, which the game shows only on your own car. |
 | **Not compared** | A real Nintendo DS. Nobody has tried that yet. |
@@ -191,7 +200,7 @@ The details are in [docs/oracle.md](docs/oracle.md#m10-driving).
 </tr>
 </table>
 
-**Not here yet:** buttons for driving on a phone, and driving on platform tracks, puzzles and your own tracks. See the
+**Not here yet:** driving on puzzles and your own tracks. See the
 [roadmap](ROADMAP.md) for what is planned.
 
 ## Words you might meet
@@ -288,6 +297,7 @@ One Rust codebase builds the website (WebAssembly), the desktop app and the comm
 | `tmds-sim` | The driving: the game's physics, step by step, in whole numbers, without a picture |
 | `tmds-session` | Playing, driving, editing, ghosts and undo as commands, without a window |
 | `tmds-rpc` | The same commands for scripts, programs and AI assistants: rights, files, JSON-RPC, MCP |
+| `tmds-video` | Videos as .mp4, with the system's or the browser's own encoder |
 | `tmds-app` | The viewer app (desktop and web), built with `egui` |
 | `tmds-cli` | The `tmds` command-line tool |
 | `tmds-oracle` | Test-only: compiles the game's own code from a local decompilation and checks the toolkit against it |

@@ -1,0 +1,11 @@
+# puz/easy/0
+# begins at update 0
+a:214 a+left:15 a:18 a+right:32 left:27 -:18 b+right:1 a:35 a+right:29 a+left:24 a:14 b+left:6 a+right:25 -:26 a+right:37 a:20
+a+left:31 a:5 a+left:5 a+right:37 a+left:30 -:27 a+right:13 a:20 -:7 a+left:20 b:4 a+left:80 a:9 right:33 a+right:35 a:28
+b+right:19 a+left:17 a:41 b+left:7 a+right:15 b+left:11 a:30 a+left:38 a:2 a+right:23 -:32 a+left:5 a+right:47 a:1 right:18 a:23
+b+right:7 -:13 a+right:17 a+left:33 a+right:21 a+left:12 a:47 a+left:6 left:21 b:22 a+right:35 a:17 a+left:41 -:8 a+left:15 a+right:4
+left:6 a:26 a+right:26 a+left:22 right:14 a+right:37 b:1 a+right:21 a+left:30 a+right:21 a+left:20 left:4 a:21 a+left:15 a:24 a+left:24
+left:15 a:22 left:11 b+right:8 b+left:4 b+right:15 a+right:73 right:8 b:10 a:8 a+right:59 a+left:55 a:10 left:35 a+right:40 a+left:14
+a:9 a+left:37 a:32 a+left:15 a+right:17 b+left:7 a+right:30 right:6 a+left:19 a:15 b+right:26 a+right:70 a:20 a+left:31 a:21 right:2
+a:30 a+left:88 b+right:2 b:33 -:14 b+right:5 left:20 a+right:24 a+left:16 -:7 a+left:1 a:48 left:16 -:8 a+right:29 -:14
+a:30 -:8 a+left:4

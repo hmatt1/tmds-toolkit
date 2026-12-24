@@ -60,6 +60,8 @@ pub struct Window {
     /// What the device takes; egui assumes 2048 if nobody says.
     pub max_texture_side: Option<usize>,
     pub render_state: Option<RenderState>,
+    /// What the last frame looked like, all of it.
+    pub shot: Option<wgpu::Texture>,
     /// The session of the views in it. Its turn comes before every pass, as in the app.
     pub host: Host,
     /// Commands of the person that did not work, in words.
@@ -112,6 +114,7 @@ impl Window {
                     egui_wgpu::RendererOptions::default(),
                 ))),
             }),
+            shot: None,
             seconds: 1.0 / 60.0,
             time: 0.0,
         }
@@ -183,7 +186,7 @@ impl Window {
         let shapes = std::mem::take(&mut out.shapes);
         if let Some(rs) = &self.render_state {
             let jobs = self.ctx.tessellate(shapes, out.pixels_per_point);
-            paint(rs, self.size, &out.textures_delta, &jobs);
+            self.shot = Some(paint(rs, self.size, &out.textures_delta, &jobs));
         }
         out.textures_delta.clear();
         let asked = out.viewport_output.values();
@@ -365,7 +368,7 @@ fn paint(
     [width, height]: [u32; 2],
     textures: &epaint::textures::TexturesDelta,
     jobs: &[epaint::ClippedPrimitive],
-) {
+) -> wgpu::Texture {
     let screen = egui_wgpu::ScreenDescriptor {
         size_in_pixels: [width, height],
         pixels_per_point: 1.0,
@@ -381,7 +384,7 @@ fn paint(
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: rs.target_format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
     let view = output.create_view(&wgpu::TextureViewDescriptor::default());
@@ -417,6 +420,7 @@ fn paint(
     for id in &textures.free {
         renderer.free_texture(id);
     }
+    output
 }
 
 /// Files by path, made up by a test.

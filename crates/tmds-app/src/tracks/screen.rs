@@ -60,6 +60,27 @@ impl Screen {
         }
     }
 
+    /// The same track for a film, drawn with `gpu`. `None`: there is none, or not all of it yet.
+    pub fn for_film(&self, gpu: GpuView) -> Option<Self> {
+        // A new field does not compile until somebody has decided about it.
+        let Self {
+            gpu: _,
+            picture,
+            sky,
+            render_needed: _,
+        } = self;
+        let Sky { angle, clock: _ } = sky;
+        Some(Self {
+            gpu: Some(gpu),
+            picture: picture.for_film()?,
+            sky: Sky {
+                angle: *angle,
+                clock: 0.0,
+            },
+            render_needed: true,
+        })
+    }
+
     /// Whether there is a device and it is lost: nothing can be uploaded or drawn any more.
     pub fn device_lost(&self) -> bool {
         self.gpu
@@ -143,6 +164,11 @@ impl Screen {
         }
     }
 
+    /// Puts the clouds somewhere, for a film.
+    pub fn place_sky(&mut self, angle: i32) {
+        self.sky.angle = Some(angle);
+    }
+
     /// For [`Frame::sky_angle`].
     pub fn sky_angle(&self) -> Option<i32> {
         self.sky.angle
@@ -177,7 +203,18 @@ impl Screen {
             return;
         }
         if self.device_lost() {
-            // The status bar says what happened.
+            let text = if cfg!(target_arch = "wasm32") {
+                "The graphics card has stopped, so nothing can be drawn. Reload the page."
+            } else {
+                "The graphics card has stopped, so nothing can be drawn. Start the program again."
+            };
+            // At the top: a card or *Paused* may be in the middle.
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let color = ui.visuals().error_fg_color;
+            let text = text.to_owned();
+            let text = ui.painter().layout(text, font, color, rect.width() - 24.0);
+            let at = rect.min + egui::vec2(12.0, 12.0);
+            ui.painter().galley(at, text, color);
             return;
         }
         let Some(gpu) = &mut self.gpu else { return };

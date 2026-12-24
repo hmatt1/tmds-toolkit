@@ -9,6 +9,7 @@ use eframe::egui_wgpu::{self, wgpu};
 
 use crate::data_source::human_size;
 use crate::files::Files;
+use crate::films::Films;
 use crate::host::Host;
 use crate::library::Library;
 use crate::loader::{LoadTimings, Loader};
@@ -20,6 +21,10 @@ use flow::Page;
 /// Kept drives when a game is closed.
 #[path = "drives.rs"]
 mod drives;
+/// `--film`.
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "films/at_start.rs"]
+mod film_at_start;
 /// What happens with files: opening, keeping, closing, forgetting.
 #[path = "library/flow.rs"]
 mod flow;
@@ -158,11 +163,16 @@ pub struct Startup {
     pub open: Option<String>,
     /// The selected file's tab, 0-based; the hex view comes after the viewers.
     pub tab: Option<usize>,
+    /// Save the race as a film, and close.
+    pub film: Option<film_at_start::Task>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub use film_at_start::exit_code as film_exit_code;
+
+#[cfg(not(target_arch = "wasm32"))]
 impl Startup {
-    pub const USAGE: &'static str = "usage: tmds-app [FILE [SAVE]] [--view NAME [--select ITEM]] [--ghosts MEDALS] [--time SECONDS] [--open PATH] [--tab N]";
+    pub const USAGE: &'static str = "usage: tmds-app [FILE [SAVE]] [--view NAME [--select ITEM]] [--ghosts MEDALS] [--time SECONDS] [--film FILE [--film-with JSON]] [--open PATH] [--tab N]";
 
     /// Splits the command line (without the program name) into the file to open and the startup options. No message, here or
     /// when the options are applied, repeats what was typed: it can be a path in the wrong place.
@@ -175,10 +185,17 @@ impl Startup {
     ) -> Result<(Option<std::path::PathBuf>, Self), String> {
         let mut file = None;
         let mut startup = Self::default();
+        let (mut film, mut film_with) = (None, None);
         while let Some(arg) = args.next() {
             match arg.to_str() {
+                // Its folder can have any name.
+                Some("--film") => {
+                    let path = args.next().map(std::path::PathBuf::from);
+                    film = Some(path.ok_or("--film needs a value")?);
+                }
                 Some(
-                    flag @ ("--view" | "--select" | "--ghosts" | "--time" | "--open" | "--tab"),
+                    flag @ ("--view" | "--select" | "--ghosts" | "--time" | "--open" | "--tab"
+                    | "--film-with"),
                 ) => {
                     let value = args
                         .next()
@@ -194,6 +211,7 @@ impl Startup {
                             startup.time = Some(seconds.ok_or_else(bad)?);
                         }
                         "--open" => startup.open = Some(value),
+                        "--film-with" => film_with = Some(value),
                         _ => {
                             startup.tab = Some(
                                 value
@@ -217,6 +235,16 @@ impl Startup {
         }
         if (startup.ghosts.is_some() || startup.time.is_some()) && startup.select.is_none() {
             return Err("--ghosts and --time need --view Tracks and --select".to_owned());
+        }
+        match (film, film_with) {
+            (Some(path), with) => {
+                if startup.select.is_none() {
+                    return Err("--film needs --view Tracks and --select".to_owned());
+                }
+                startup.film = Some(film_at_start::Task::new(path, with.as_deref())?);
+            }
+            (None, Some(_)) => return Err("--film-with needs --film".to_owned()),
+            (None, None) => {}
         }
         Ok((file, startup))
     }
@@ -284,12 +312,18 @@ pub struct TmdsApp {
     /// The latest uncaptured GPU errors (at most a few) and how many more there were.
     gpu_errors: Vec<String>,
     gpu_errors_dropped: usize,
+    #[cfg(target_arch = "wasm32")]
+    has_told_of_loss: bool,
     /// Whole-ROM views ([`viewers::SOURCE_VIEWS`]), built when the supported ROM loads.
     source_views: Vec<Box<dyn SourceView>>,
     /// The mode shown: `None` = the file browser, `Some(i)` = `source_views[i]`.
     mode: Option<usize>,
     /// What is open, what is kept, and which page is shown.
     desk: Desk,
+    /// The film that is being made. It goes on whatever is shown.
+    films: Films,
+    #[cfg(not(target_arch = "wasm32"))]
+    film_at_start: film_at_start::AtStart,
 }
 
 /// For the log (in a browser its console) and natively the terminal. Never a file's name or folder, nor anything out of a
@@ -366,9 +400,14 @@ impl TmdsApp {
             gpu_health,
             gpu_errors: Vec::new(),
             gpu_errors_dropped: 0,
+            #[cfg(target_arch = "wasm32")]
+            has_told_of_loss: false,
             source_views: Vec::new(),
             mode: None,
             desk: Desk::new(library, &cc.egui_ctx),
+            films: Films::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            film_at_start: film_at_start::AtStart::default(),
         }
     }
 
@@ -390,6 +429,9 @@ impl TmdsApp {
             self.desk.by_hand_from = self.loader.next_number();
         }
         // Without a file they are for the game that is kept.
+        if startup.film.is_some() {
+            self.film_at_start = film_at_start::AtStart::Starting(None);
+        }
         if is_given || startup != Startup::default() {
             self.startup = Some(startup);
         }
@@ -454,12 +496,22 @@ impl TmdsApp {
         if !problems.is_empty() {
             say(&problems.join("; "));
         }
+        if let Some(task) = &startup.film {
+            self.film_at_start = film_at_start::AtStart::new(task, &problems);
+        }
         self.error = with_problems(reason, &problems);
     }
 
     /// Moves newly recorded uncaptured GPU errors into the status bar's list (bounded).
     fn poll_gpu_health(&mut self) {
         let Some(h) = &self.gpu_health else { return };
+        // In a browser nothing that the app draws can be seen any more, so the page says it.
+        #[cfg(target_arch = "wasm32")]
+        if let Some(lost) = h.device_lost()
+            && !std::mem::replace(&mut self.has_told_of_loss, true)
+        {
+            crate::web::graphics_lost(&lost.to_string());
+        }
         let (errors, dropped) = h.take_errors();
         for e in errors {
             log::error!("GPU error: {e}");
@@ -473,9 +525,18 @@ impl TmdsApp {
         }
     }
 
+    /// Whether the line at the bottom says more than how things are.
+    fn has_something_to_say(&self) -> bool {
+        let of_files = self.files.as_ref().and_then(|f| f.error.as_ref());
+        self.error.is_some()
+            || of_files.is_some()
+            || self.loader.progress().is_some()
+            || !self.gpu_errors.is_empty()
+    }
+
     fn status_bar(&mut self, ui: &mut egui::Ui) {
+        self.films.line(ui);
         ui.horizontal(|ui| {
-            // First, so that the button is within reach on a phone.
             let progress = self.loader.progress();
             let busy = progress.is_some();
             if let Some(progress) = progress {
@@ -579,6 +640,10 @@ impl eframe::App for TmdsApp {
     /// Before every pass of the UI, and without one while the window is hidden.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.host.turn(ctx);
+        self.films.turn(ctx, &self.host);
+        self.host.films = self.films.would_be_lost();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.film_at_start(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.asks_before_closing(ctx);
     }
@@ -595,9 +660,19 @@ impl eframe::App for TmdsApp {
         self.handle_input(&ctx);
         self.poll_gpu_health();
 
-        self.bars(ui);
+        // Whoever drives on a phone needs all of it, unless something has gone wrong: at once if nothing can be drawn, else when the race stands.
+        let lost = self.gpu_health.as_ref().and_then(|h| h.device_lost());
+        let is_raced = match crate::touch::has_the_window(&ctx) {
+            Some(stands) => lost.is_none() && !(stands && self.has_something_to_say()),
+            None => false,
+        };
+        if !is_raced {
+            self.bars(ui);
+        }
         self.hide_others();
-        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        if !is_raced {
+            egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        }
         self.page(ui);
         for problem in self.host.after_ui(&ctx) {
             self.notice(problem, true, None);
@@ -727,6 +802,13 @@ mod tests {
         assert_eq!(file, Some(std::path::PathBuf::from("rom.nds")));
         assert_eq!(s.save, Some(std::path::PathBuf::from("my.sav")));
         assert_eq!(s.select.as_deref(), Some("save/3"));
+        let film = ["--film", "out/a.mp4", "--film-with", r#"{ "rate": 30 }"#];
+        let s = parse(&[&track[..], &film].concat()).unwrap().1;
+        let film = s.film.expect("a film");
+        assert_eq!(film.path, std::path::PathBuf::from("out/a.mp4"));
+        assert_eq!(film.with["rate"], 30);
+        let bad = ["--film", "a.mp4", "--film-with", "30"];
+        assert!(parse(&[&track[..], &bad].concat()).is_err());
         // Without a file they are for the game that is kept.
         let (file, s) = parse(&["--view", "Blocks"]).unwrap();
         assert_eq!((file, s.view.as_deref()), (None, Some("Blocks")));
@@ -743,6 +825,9 @@ mod tests {
             &["rom.nds", "--select", "sta/easy/0"],
             &["rom.nds", "--view", "Tracks", "--select"],
             &["rom.nds", "--view", "Tracks", "--ghosts", "gold"],
+            &["rom.nds", "--film", "a.mp4"],
+            &["rom.nds", "--film"],
+            &["rom.nds", "--film-with", "{}"],
             &[
                 "rom.nds",
                 "--view",

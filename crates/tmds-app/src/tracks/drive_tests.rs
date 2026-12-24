@@ -17,6 +17,9 @@ use crate::test_gpu::gpu;
 use crate::test_ui::{Patience, Window};
 use crate::viewers::SourceView as _;
 
+#[path = "platform_tests.rs"]
+pub(crate) mod platform;
+
 const SCRIPT: Caller = Caller::Connection(1);
 
 /// The race's part of the view, as `ui` has it, without the ROM that all of it needs.
@@ -966,14 +969,12 @@ fn a_slower_finish_does_not_replace_a_faster_one() {
     let row: Vec<&str> = BAR.into_iter().chain(both.iter().map(|t| &**t)).collect();
     assert_eq!(h.rows(&row).len(), 1);
     assert!(h.bar_says("R") && h.bar_says("Backspace"));
-    // The same time once more is one drive less.
+    // The same time once more: the earlier one stays the best.
     assert_eq!(finish(&mut h, 1), fast);
     h.tap(Key::R);
     h.frames(2);
-    let (first, None) = held(&h) else {
-        panic!("one is both")
-    };
-    assert_eq!(first.0, fast);
+    let (last, best) = held(&h);
+    assert!(last.0 == fast && last.1 != first.1 && best == Some(first));
     // Going back over the line is a way out, too.
     finish(&mut h, 90);
     h.tap(Key::B);
@@ -1580,7 +1581,7 @@ fn alone_and_on_a_phone() {
     h.v.driving = Default::default();
     h.click("Drive");
     h.frames(5);
-    h.says("Driving needs a keyboard or a gamepad.");
+    h.says("Touch the screen to drive with your thumbs.");
     for button in ["Start", "Not now", "Pause", "Restart", "Back 2 s", "Stop"] {
         assert!(h.w.find(button).is_some(), "{button} cannot be seen");
     }
@@ -1590,7 +1591,7 @@ fn alone_and_on_a_phone() {
     h.click("Leave");
     h.click("Drive");
     h.frames(5);
-    h.says("Driving needs a keyboard or a gamepad.");
+    h.says("Touch the screen to drive with your thumbs.");
     h.click("Not now");
     h.frames(2);
     assert!(!h.v.is_driving());
@@ -2074,16 +2075,16 @@ fn a_drive_belongs_to_its_track() {
     assert_eq!(import("sta/practice/0")["state"], "done");
 }
 
-/// Only races can be driven in this round.
+/// Races and platform tracks can be driven.
 #[test]
 #[ignore = "needs TMDS_ROM"]
-fn drive_is_on_races_alone() {
+fn drive_is_on_races_and_platform_tracks() {
     let mut h = rom_hall(None);
     for (track, can) in [
         ("sta/extreme/0", true),
         ("des/easy/2", true),
         ("ral/hard/1", true),
-        ("pla/practice/0", false),
+        ("pla/practice/0", true),
         ("puz/practice/0", false),
     ] {
         if h.v.select(track).is_err() {

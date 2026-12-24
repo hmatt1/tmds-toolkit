@@ -12,7 +12,7 @@ What is still open:
   drives; what is drawn, only in part.
 - **A real save:** the code that reads your tracks agrees with the game's own save code, but it has not been tried on tracks
   somebody built in the game.
-- **Side-by-side comparison of the music** with a recording from an emulator. Every note is already compared with the game's own sound driver.
+- **The music on a real DS:** it is compared with recordings of the game in an emulator, note by note and sample by sample, but not with the console.
 
 ## M0: Project and app shell
 - Cargo workspace, CI (format, lint, unit tests, WebAssembly build).
@@ -66,16 +66,17 @@ What is still open:
 
 ## M10 to M20: TMDS Studio
 **There today:**
-- Driving on the 90 races with the game's physics, by keyboard and gamepad, and drives that are kept as ghosts, with their buttons (M10, M15).
+- Driving on the 90 races and the 15 platform tracks with the game's physics, by keyboard and gamepad, and drives that are kept as ghosts, with their buttons (M10, M15).
 - A library that remembers the game, saves, drives and settings, and can save your files as one (M12). What is removed goes to a recycle bin, and only you can empty that.
 - As many ghosts as you like, with looks, offsets, tags and a table; driven lines and trails, coloured by speed and other values (M13).
 - The race as in the game: its sound and music, countdown, display, smoke, lights and cameras, each with a switch (M14).
 - The input editor: change a button press and see at once how the rest of the drive changes (M16).
 - The physics lab: one step of the race, in arrows, sentences and numbers (M17).
+- Save a race as a video, with its sound, on Windows and in the browser (M19).
 - Scripts, programs and AI assistants can drive, compare and edit ghosts with the command-line tool (the first part of M18).
 
-**Still plans:** storing every finished drive by itself, driving on platform tracks, puzzles and your own tracks, buttons for the finger,
-scripts that join the app while it runs, videos, and AI drivers. What each step contains and in which order: [docs/studio/requirements.md](docs/studio/requirements.md).
+**Still plans:** storing every finished drive by itself, driving on puzzles and your own tracks, buttons for the finger,
+scripts that join the app while it runs, and AI drivers. What each step contains and in which order: [docs/studio/requirements.md](docs/studio/requirements.md).
 
 ## M21 to M25: build your own tracks and blocks
 A track builder, 3D models out and in, a block editor, a converter for tracks from other TrackMania games, and all of it on a real DS.

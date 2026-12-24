@@ -7,13 +7,14 @@ installs it the first time you run `cargo` in the repository (or run `rustup too
 
 ## Checks (what CI runs)
 
-CI (`.github/workflows/ci.yml`, on every push and pull request) runs exactly these on Linux, and `cargo check -p tmds-app` on
-Windows. `macos.yml` does the same check on macOS, weekly and by hand. They need no ROM and no decompilation.
+CI (`.github/workflows/ci.yml`, on every push and pull request) runs exactly these on Linux, and on Windows `cargo check -p tmds-app`
+and the tests of `tmds-video`. `macos.yml` does the same check on macOS, weekly and by hand. They need no ROM and no decompilation.
 
 ```powershell
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy -p tmds-app --target wasm32-unknown-unknown -- -D warnings   # the app's web-only code
+cargo clippy -p tmds-video --target wasm32-unknown-unknown -- -D warnings # the browser's video encoder
 cargo test --workspace
 cargo build -p tmds-core --target wasm32-unknown-unknown
 ```

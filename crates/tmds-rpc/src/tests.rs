@@ -320,6 +320,13 @@ fn every_command_works_through_the_pipe() {
                 assert_eq!(a["error"]["data"]["why"], "no_window", "{method}: {a}");
                 continue;
             }
+            Place::App => {
+                assert_eq!(a["error"]["data"]["why"], "needs_app", "{method}: {a}");
+                let example = serde_json::from_str(h.expect("a row").example).expect("JSON");
+                let schema = tmds_session::spec(method).expect("there").schema();
+                fits(&schema, &example).unwrap_or_else(|e| panic!("{method}: {e}"));
+                continue;
+            }
             Place::Person => {
                 assert!(a["error"]["data"]["kind"].is_string(), "{method}: {a}");
                 continue;
@@ -502,7 +509,11 @@ fn without_rights_there_are_no_files() {
             }
         }
     }
-    assert_eq!(tried, 3 * 2 + 2 + 2, "three from, two to, two overwrite");
+    assert_eq!(
+        tried,
+        3 * 2 + 3 + 3,
+        "three from, three to, three overwrite"
+    );
     let e = call(&mut d, "library.list", json!({})).expect_err("not allowed");
     assert_eq!(e.why(), Some("no_right"));
     // The rest of it works.

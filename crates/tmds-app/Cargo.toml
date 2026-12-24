@@ -24,6 +24,8 @@ tmds-render = { path = "../tmds-render" }
 tmds-session = { path = "../tmds-session" }
 # To look into the ghosts that were driven.
 tmds-sim = { path = "../tmds-sim" }
+# Films of the race.
+tmds-video = { path = "../tmds-video" }
 # App framework, wgpu renderer (no glow). eframe's default `wgpu` feature would also turn on
 # wgpu's WebGL backend (via egui-wgpu/default), so it is replaced by `wgpu_no_default_features`
 # and the backends are chosen below. The rest is eframe's default set minus system fonts and the
@@ -121,6 +123,7 @@ web-sys = { version = "0.3.103", features = [
     "IdbTransactionMode",
     "Location",
     "Navigator",
+    "PointerEvent",
     "Storage",
     "StorageManager",
     "SubtleCrypto",

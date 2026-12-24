@@ -200,7 +200,7 @@ Single files   car.nsbmd                    Model · 38 KB · kept         [Open
   were tried, the line says what came of it: *its buttons give exactly this drive*. **Watch it** opens the race, puts the ghost there and plays it.
 - **Which race** is told by the fingerprint of the track, if our block is behind the ghost ([studio-ghost.md](../formats/studio-ghost.md) §2.5), and nothing else counts then. Without one it is told by laps, checkpoints and the place where the car stands at the start, compared with the game's own gold ghosts (27 ms for all 90, once).
   Medal ghosts of one track begin less than 0.01 u apart, and other tracks with as many laps and checkpoints at least 1 u away, except for Stadium E4 and E5, which begin alike: both are named
-  then, **Watch it** asks which, and the answer is remembered (`on`, 7.4). "Fits none of the game's races" means a platform or puzzle track, or one that somebody has built.
+  then, **Watch it** asks which, and the answer is remembered (`on`, 7.4). A platform track has no ghosts of the game to compare with, so a drive there is known by its fingerprint alone. "Fits none of the game's races and platform tracks" means a puzzle, a track that somebody has built, or a platform track without our block.
 - **A ghost has no mark at its beginning**, so everything has to fit: version 4; at most 255 laps and checkpoints; times that the game's clock can show; every record exactly as the game would
   have written it, up to the size the header names; and a drive in it, which means at least 60 records, 30 of them with a movement, and a first one with a place on the map. A shorter drive, given up right after the start, is only told by our own block behind it: its mark, its length and its SHA-1 of the whole file have to be right.
   Zeros alone are valid records in which
@@ -358,7 +358,8 @@ The same JSON on both sides, as `library.json` or as one record in the database:
 - **`gone`** (only while it is not empty): files that are forgotten and still have to be removed (§7.3).
 - **`generation`** goes up with each change, and is never below the clock in milliseconds, so that an index made anew is not taken for an old one. Windows and tabs compare it when they get the focus, and read the index again. No messages between
   tabs are needed.
-- **`ghost`** (only for ghosts): finish time, laps, checkpoints, where the car starts, and the fingerprint of its track if it has one (`track`), so that the page need not read them all. It is read from the file again whenever that comes in.
+- **`ghost`** (only for ghosts): finish time, laps, checkpoints, where the car starts, the fingerprint of its track if it has one (`track`), and on a platform track its retries (`retries`), which decide there what the best one is: so the page need not read them all. It is read from the file again whenever that comes in. Fields in it that a version does not know stay, from 2026-12-24 on. Versions before that drop them, and with them `retries`: where a
+  drive on a platform track has none on the list, its file is read once, and the list gets them back (`Edit::Retries`).
 - **`on`** (only for ghosts): the race it was driven on (`sta/extreme/4`), or that somebody has said it is of. It only decides between races that fit.
 - **`look`** (only for ghosts, and only if somebody has chosen anything): paint, colour, how solid, name tag, start, tags, lock, and whether its line is shown and its one colour ([ghost-list.md](ghost-list.md) 5). Each field is checked by itself when it is
   used, and what a newer version has written there stays. An exported library does not have it.
@@ -447,6 +448,8 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | Sound, how loud, which sounds, the music among them, signs and lamps, what is seen (the race display, fades, sky, smoke, lights), and whose | `sound.*`, `effects.*` | yes. Nothing is heard before the first click. Whoever had only signals or no sound before there was music has none ([sound.md](sound.md)) |
 | Which side of the card Sound is open: Hear or See | | no: it goes with an open card |
 | How the lines and trails of all ghosts look | `lines.*` | yes. A line and a trail each have their own thickness and strength (`lines.width`, `lines.trail_width` and so on), and `next_s` and `trail_s` their own length, whichever is shown: `lines.get` tells only those in use |
+| Save as video: size, pictures a second, quality, sound, the music in it, and what over the picture is in it | `tracks.video_*` | yes. The music only if it was chosen otherwise there than for listening |
+| Which part of the race the video has, its speed, the countdown in it, numbered pictures instead | | no: that is about one video |
 | The physics lab: whether it is open, and what it draws into the picture | `physics.*` | yes. On a phone there is no room for it, and it stays as it was chosen elsewhere |
 | Whether its parts and formulas are unfolded | `tracks.physics_*` | yes: whoever wants them wants them for every step |
 | How the line of one ghost looks | | no: it is the project's |
@@ -841,7 +844,7 @@ So it is at each moment in the library or in the bin. Several things together ar
 | Moved | "Drive 7" is in the recycle bin. *(30 ghosts are in the recycle bin.)* Always about the last action; many at once are one | Undo · Open the recycle bin *(if there is more in it)* · OK |
 | …some of them only open | 2 ghosts are in the recycle bin, and 1 ghost that was not kept is closed. | Undo · OK |
 | Removed on the track, only open | Closed. It was not kept. | Undo · OK |
-| …the fastest of several | "Drive 7" is in the recycle bin. It was your fastest on Desert C3. | Undo · OK |
+| …the fastest of several, or on a platform track the best | "Drive 7" is in the recycle bin. It was your fastest on Desert C3. *(It was your best on Platform A1.)* | Undo · OK |
 | …a save | "Summer" is in the recycle bin. **It still holds player names there.** | Undo · Delete for good… · OK |
 | On the track, off the library | **Drive 7 is in the recycle bin.** | Put it back |
 | Put back | "Drive 7" is back. | Watch it · OK |

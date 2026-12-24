@@ -85,7 +85,8 @@ pub enum Audience {
     /// Somebody at the screen. A race that stands is there to be looked at: nothing blinks away. And white hides it only where it plays from its start,
     /// at the game's speed: not from whoever goes there step by step, jumps there, or looks at it slowly.
     Person,
-    /// A film, whose pictures are made one by one: each hangs on its step alone, whether the clock runs or not.
+    /// A film, whose pictures are made one by one: each hangs on its step alone, whether the clock runs or not. It does not come from white: that could only be
+    /// at its beginning, and a white picture is what chats and folders would show of it.
     Film,
 }
 
@@ -106,7 +107,9 @@ impl State {
             sign: self.start_sign(),
             white: self.white(),
         };
-        if audience == Audience::Person {
+        if audience == Audience::Film {
+            over.white = 0;
+        } else {
             over.white = self.white_for_a_person();
             if let Some(d) = over.display.as_mut().filter(|_| self.stands()) {
                 d.is_clock_seen = true;
@@ -318,17 +321,15 @@ mod tests {
 
     /// Whoever makes a film sets the clock and never plays: each picture hangs on its step.
     #[test]
-    fn a_film_fades_without_a_running_clock() {
+    fn a_film_hangs_on_its_steps_alone() {
         let mut p = playback();
         let of = |p: &Playback, a| p.state().over(None, a);
-        let whites: Vec<u8> = (0..18)
-            .map(|i| {
-                p.seek(f64::from(i));
-                assert!(p.state().stands());
-                of(&p, Audience::Film).white
-            })
-            .collect();
-        assert_eq!(whites, (0..18).map(from_white).collect::<Vec<_>>());
+        for step in 0..18 {
+            p.seek(f64::from(step));
+            assert!(p.state().stands());
+            assert_eq!(p.state().white(), from_white(step.into()));
+            assert_eq!(of(&p, Audience::Film).white, 0, "its first picture is seen");
+        }
         // Whoever only looks at the start sees it, and so does whoever goes there step by step.
         p.seek(0.0);
         assert_eq!(of(&p, Audience::Person).white, 0);
@@ -336,7 +337,6 @@ mod tests {
             p.step(1);
             assert_eq!(of(&p, Audience::Person).white, 0);
         }
-        assert_eq!(of(&p, Audience::Film).white, from_white(10));
         // The final time blinks in the film, and can be read by whoever stops there.
         p.follow(tmds_core::ghosts::Medal::Gold);
         let (_, d) = p.state().focus().expect("gold");

@@ -115,7 +115,12 @@ The first line is the clock at the checkpoint, white (cells 26-35, colon 36). Th
 ### 5.2 The finish (`raceHudOnFinish`)
 
 The clock stops, and it **blinks**: 10 updates off, 10 on, for 1000 updates (`HudTimer::update`; it is there in the first 9). If the time is a new best one, it is put in the place of the best time, which
-blinks as well.
+blinks as well. On a platform track the same goes for the number of retries, whose word stays, and for *Best* below it, where the word blinks as well (`RetriesPanel::update`). Compared with pictures of the running game (`the_retries_are_the_games`): the number
+of retries in 162 moments of a drive with 2 of them; and that they and *Best* with its word are there and away in the same pictures as ours, from 64 updates before the finish to 25 after it. That is one gap of ten updates and the beginning of what
+follows: after that this car is over the line again (below). The rest of the 1000 updates is from the code.
+
+**Known difference.** On a track without laps **every** crossing of the finish line calls `raceHudOnFinish`, also after the finish (`RaceState::onFinishLine`), and then the 1000 updates begin anew. So the blinking of a car that rolls back over the line in
+the run-out is out of step with ours from there on, by less than ten updates. (measured) PlatformA1 does that 26 updates after its finish.
 
 ### 5.3 The panels (`src/graphics/hud_backing.cpp`)
 
@@ -137,7 +142,10 @@ The panels of the speed and of the laps reach over the screen's side, so their o
 
 - **The clock is ours in its place and its digits.** The game's black ones are made for a white card, which would hide a large part of the picture. We take the white digits and the panel of the game's own
   split time and put them into the lower left corner, cut off at the side like the panel of the laps. On a track with laps it is above that.
-- **Target, best time, track and author are left out.** They are in the app's own panels. So are a platform track's retries: we show the time there as well.
+- **Target, best time, track and author are left out.** They are in the app's own panels.
+- **On a platform track the retries are where the clock would be,** as on the game's lower screen: its word *Retries* in its own font (`Font20`, there black on white, here white), and the number in the digits of the speed. They blink
+  at the finish as the time does, and there is no split. For a ghost that is watched they go up in the picture in which the car jumps back, by its buttons, or else by the jumps of the recording. If neither gives as many as its file says, they are
+  there from the finish on. A ghost of which nobody knows them shows its time.
 - **In a frame of another shape the panels go to its edges**, and nothing is bent: speed to the lower right corner, clock and laps to the lower left one, the split to the middle of the upper edge. The game's
   panels reach over the side of the screen, and so they do here.
 - **The difference is to the ghost that the person has chosen to compare with**, which can be one of their own, and it is there on every track. In the game it is a medal, and on tracks of one's own there is none
@@ -158,9 +166,10 @@ One brightness for all that is on a screen, the race display as well: 0 is norma
 | **From white** (`RaceState::restart`) | right after that | the results, and behind them the **replay**, which begins at step 0 without a countdown |
 | **From white** | after "Retry", which also goes to white | the menu "Select an Opponent", with the start behind it |
 
-- **A race itself never fades in.** When the opponent is chosen (`GhostSelectScreen::leave`) it begins at normal brightness, the first time and every other time. (An earlier version of this document had it come from white
+- **A race itself never fades in,** but for a platform track after *Retry* (below). When the opponent is chosen (`GhostSelectScreen::leave`) it begins at normal brightness, the first time and every other time. (An earlier version of this document had it come from white
   after the results. That was a wrong conclusion from `RaceState::restart`, which also runs behind the menus.)
 - **From white it is quicker than it should be:** both times the game has just loaded something and makes up for the frames, so the pictures are white, then 11, 11 and 1 sixteenths, then normal. That is four frames, not 17.
+- **On a platform track** there is no menu for an opponent: after *Retry* the countdown itself comes from white, over 17 updates. Ours begins without a fade there, too: whoever presses Restart wants to drive.
 - Restarting with the button (Y) or going back to a checkpoint (X) does not fade.
 
 Measured with `StadiumA1-fades`, 226 pictures of both screens from the finish to the next race.
@@ -171,7 +180,8 @@ Measured with `StadiumA1-fades`, 226 pictures of both screens from the finish to
   last picture, and we take 17 updates for that, too. The card is there from the start of that, and every button works at once.
 - **For whoever watches** a race comes from white where its timeline begins, over the first 16 steps, as the game's replay does; in the game that is quicker. With the countdown it is ours altogether.
 - It depends on the step alone (`State::white`), but for that after a drive, where no steps go by any more. **For a person** (`Audience::Person`) it is only there where the race plays from its start at the game's speed: whoever
-  goes into its first steps by a step or a jump, or looks at them slowly, wants to see them. A pause changes nothing, so going on does not flash. A film has it always.
+  goes into its first steps by a step or a jump, or looks at them slowly, wants to see them. A pause changes nothing, so going on does not flash. A video never has it: it
+  could only be at the beginning, and chats and folders would show a white picture of the video.
 
 ## 8. The turning sky (`trackSceneUpdateSky`, `src/overlay2/ov002_track_scene.cpp:375`)
 

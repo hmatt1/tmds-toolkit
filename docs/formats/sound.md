@@ -323,9 +323,9 @@ After GBATEK, and the same as an emulator, sample for sample (5.8).
   recording ends in just these samples, the next note can get another channel than in the game (5.8).
 - **Mixer.** One sample in 512 ticks, 32 728.5 per second. Each channel's sample is divided and multiplied by its volume, shared between left and right in a straight line
   (`128 - pan` and `pan`, with 127 for 128), and cut to 8 bits after the point.
-- **What is too loud is cut off** at 16 bits. **That is the DS's, not ours.** In the emulator's recordings of the music alone it happens to 2662 samples of the Stadium piece (0.034 %),
-  947 of the Desert's, 143 of the Rally's and 172 of the menus', and ours are the same ones. In a race the sum of music and effects is cut off, more often: of the Stadium's, with a car that only
-  stands at the start, 0.9 %. In the Sounds view and in saved files we do the same. A race of ours adds the music before anything is cut off and bends what is too loud instead ([race-sound.md](race-sound.md) 7).
+- **What is too loud is cut off** at 16 bits. **That is the DS's, not ours.** In the emulator's recordings of the music alone, one pass and three seconds more, it happens on one side or both in 2116 of the
+  Stadium's 3.9 million samples (0.054 %), in 891 of the Desert's (0.021 %), 139 of the Rally's (0.003 %) and 172 of the menus' (0.005 %), and ours are the same ones. In a race the DS cuts off the sum of music and effects. In the
+  Sounds view and in saved files we cut off as it does. A race of ours adds the music before anything is cut off, and bends what is too loud instead ([race-sound.md](race-sound.md) 7).
 - **The output effect** (5.4) plays all of it 1024 samples later, 31 ms. In the mode "Stereo" it changes nothing else (measured). We leave the delay out.
 - The DS gives its loudspeakers 10 bits of that. We keep 16.
 
@@ -344,11 +344,12 @@ switch for the music of the menus and one for that of the races (`menuMusic`, `r
 
 ### 5.8 How sure this is
 
-- **Every note is the original game's.** All four pieces were recorded in an emulator, from the first note through one pass and three seconds more, with every write to the sound registers. All
-  10 651 notes are the same in ours: the moment (at most 5 samples of the mixer apart, 0.15 ms), the recording, its timer, volume and pan. So are the registers of every sounding channel in every period in between.
-- **Its channel is certain but for 17 places,** one in the menus' piece and 16 in the Stadium's. There a recording ends while the driver looks for a free channel (5.6), and the console decides one way or the other:
-  the same bar of the music, which comes again and again, has both in one recording. After such a place the following notes sit on other channels for a while, and may cut off another old note. As ours decides, 442 of the 3000 notes of the
-  Stadium's recording are on another channel, and 2 are missing because another one takes their place at once. If ours decides as the console did in these 17 places, there is no difference. Desert and Rally have none.
+- **All but 2 of 10 651 notes are where the original game has them.** All four pieces were recorded in an emulator, melonDS, from the first note through one pass and three seconds more, with every write to the sound registers. The
+  same are: the moment (at most 5 samples of the mixer apart, 0.15 ms), the recording, its timer, volume and pan.
+- **626 of them are on another channel,** 625 in the Stadium piece and one in the menus'. Then another old note may be cut off for a new one, and the 2 are missing because another one takes their place at once. The reason is **17 places,** 16 in the Stadium
+  piece and one in the menus', at which a recording ends in the very samples in which the driver looks for a free channel (5.6). melonDS decides otherwise there than ours. It does not always decide in the same way itself: the same bar of the music, which comes
+  again and again, has both in one recording. **A real DS may decide otherwise again, and in other places:** in all there are 439 such close cases, in which a recording ends within 3 samples of a look.
+- **If ours decides as melonDS did in these 17 places, there is no difference:** not in a note, not in a register of any sounding channel in any period, and the same channels sound and are silent in every sample, but for the 5 by which the writes can be late.
 - **The driver:** the same as the game's own machine code, given the same start and the same moments at which recordings end: in the four pieces, with eight and with six channels, and in 60 made-up ones with everything the reader takes: 8 and 16 bits as well as
   ADPCM, all sixteen channels, other priorities, any bend, three calls inside of each other, tracks that open later. Numbers in [oracle.md](../oracle.md), "The music".
 - **The hardware:** the same as in the emulator. Led by the recorded writes, our channels and mixer make each of the 15.8 million recorded samples, on both sides, to the last bit. **Nobody has compared it with a real DS.**

@@ -29,6 +29,7 @@ const LETS_GO: Duration = Duration::from_secs(10);
 const TRIAL: usize = 24;
 
 /// What the game's files give for the sounds of one kind of car.
+#[derive(Clone)]
 pub(super) struct Kit {
     env: Environment,
     rules: Rules,
@@ -73,6 +74,8 @@ pub struct RaceSound {
     is_open: bool,
     /// Whether the last turn was silent.
     is_silent: bool,
+    /// Whether the last step had music.
+    had_music: bool,
     volume: f64,
     driving: bool,
     /// Since when nothing has been heard.
@@ -108,6 +111,7 @@ impl RaceSound {
             listening: None,
             is_open: false,
             is_silent: true,
+            had_music: false,
             volume: 0.0,
             driving: false,
             quiet: None,
@@ -117,6 +121,29 @@ impl RaceSound {
             error: None,
             has_wake: false,
         }
+    }
+
+    /// Another one, silent, with what this one has read.
+    pub fn like(&self) -> Self {
+        let mut like = Self::default();
+        like.kit.clone_from(&self.kit);
+        like
+    }
+
+    /// What the sounds of a race are made of, for whoever mixes them without a device.
+    ///
+    /// # Errors
+    /// The game's files cannot be read.
+    pub fn kit(
+        &self,
+        rom: Option<&Rc<RomSource>>,
+        env: Environment,
+    ) -> Result<(Rules, Arc<Bank>), String> {
+        let kit = match self.kit.as_ref().filter(|k| k.env == env) {
+            Some(k) => k.clone(),
+            None => Kit::read(rom.ok_or("no game is open")?, env)?,
+        };
+        Ok((kit.rules, kit.bank))
     }
 
     /// Why nothing is heard although the sound is on, and whether that is a fault.
@@ -276,7 +303,8 @@ impl RaceSound {
         let Some(kit) = &self.kit else {
             return Ok(None);
         };
-        if self.listening.as_ref().is_none_or(|l| !l.is_of(race)) {
+        let is_new = self.listening.as_ref().is_none_or(|l| !l.is_of(race));
+        if is_new {
             self.listening = Some(Listening::new(&s, race, kit.rules.clone()));
         }
         let Some(listening) = &mut self.listening else {
@@ -294,7 +322,12 @@ impl RaceSound {
                 return Ok(self.let_go());
             }
             Turn::Anew(steps) => {
-                self.silence();
+                // In the game the music goes on when the race begins again. Then the rest ends as every sound does that nobody asks for any more: within a
+                // step. Another race counts its sounds anew.
+                let has_music = steps.first().is_some_and(|s| has_music(s));
+                if is_new || !(self.had_music && has_music) {
+                    self.silence();
+                }
                 steps
             }
             Turn::On(steps) => steps,
@@ -309,6 +342,7 @@ impl RaceSound {
         self.is_silent = false;
         for step in &steps {
             self.output.push(step);
+            self.had_music = has_music(step);
         }
         Ok(None)
     }
@@ -367,6 +401,10 @@ impl RaceSound {
             self.output.silence();
         }
     }
+}
+
+fn has_music(step: &[Heard]) -> bool {
+    step.iter().any(|h| matches!(h.sound, Sound::Music(_)))
 }
 
 /// The game is closed, or the program: what sounds fades.

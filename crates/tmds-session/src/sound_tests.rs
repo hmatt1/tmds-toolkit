@@ -129,6 +129,54 @@ fn no_step_is_missing_or_heard_twice() {
     assert!(matches!(go(&mut p, &mut l, 1)[0], Turn::Anew(_)));
 }
 
+/// A film hears what whoever watches hears, step by step: from the start, and from the middle as after a jump there.
+#[test]
+fn a_film_sounds_like_the_race() {
+    let mut p = crate::made_up::crowd(4);
+    on(&mut p);
+    // Everybody's sounds, and every one is worked out.
+    p.run(EffectsSet {
+        preset: Some(Preset::Everything),
+        ..EffectsSet::of()
+    });
+    for from in [0, 150] {
+        let mut l = listening(&p);
+        l.turn(p.state(), None);
+        p.seek(from as f64);
+        p.play().expect("plays");
+        for _ in 0..3 {
+            let keys: Vec<GhostKey> = p
+                .state()
+                .race
+                .iter()
+                .flat_map(|r| &r.ghosts)
+                .map(|e| e.key)
+                .collect();
+            p.0.want_sounds(&keys);
+            finish_jobs(&mut p.0);
+        }
+        let mut live = Vec::new();
+        while live.len() < 60 {
+            live.extend(steps_of(&go(&mut p, &mut l, 1)).into_iter().cloned());
+        }
+        p.run(PlaybackPause::of());
+        let first = p.state().stage.transport.ticks().floor() as i64 - live.len() as i64 + 1;
+        let mut film = p.0.for_film(false).expect("a film");
+        let race = film.state().race.clone().expect("a race");
+        let mut heard = Listening::new(film.state(), &race, rules());
+        assert!(film.prepare_sounds(first, None), "known already");
+        heard.begin_film(film.state(), first, None);
+        for (step, live) in (first..).zip(&live) {
+            // Where its clock stands does not matter.
+            film.show_moment(7.0);
+            assert!(film.prepare_sounds(step, None));
+            let now = heard.film_step(film.state(), step, None);
+            assert!(!now.is_empty());
+            assert_eq!(&now, live, "step {step}");
+        }
+    }
+}
+
 /// A hidden window has a turn once in a while. That must not give a blip each time.
 #[test]
 fn big_strides_are_silent() {

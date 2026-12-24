@@ -50,6 +50,7 @@ fn view(w: &Window) -> CarsView {
         source,
         render_state: w.render_state.clone(),
         studio: w.host.studio(),
+        films: Default::default(),
     });
     v.read_data();
     if let DataState::Failed(e) = &v.state {

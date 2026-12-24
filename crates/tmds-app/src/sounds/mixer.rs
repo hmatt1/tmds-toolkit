@@ -206,7 +206,6 @@ impl Mixer {
 
     /// The music goes on by so many steps that nobody hears. For whoever begins in the middle of a race, as a video can: then the piece is where it
     /// is if it has played since the start.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn skip_music(&mut self, steps: f64) {
         if let Some(music) = &mut self.music {
             music.skip(steps * STEP.0 / STEP.1);
@@ -218,12 +217,22 @@ impl Mixer {
         self.wanted_volume = volume;
     }
 
+    /// The room that it has for sounds, and where that is.
+    #[cfg(test)]
+    pub fn room(&self) -> (usize, usize) {
+        (self.voices.capacity(), self.voices.as_ptr().addr())
+    }
+
     /// Adds the samples of one step to the end of `out`: left, right, left, right.
     pub fn step(&mut self, heard: &[Heard], out: &mut Vec<f32>) {
         let exact = self.owed + self.rate_hz * STEP.0 / STEP.1;
         let frames = exact.floor();
         self.owed = exact - frames;
-        let frames = frames as usize;
+        self.step_of(heard, frames as usize, out);
+    }
+
+    /// The same with so many samples on each side: a film has a clock of its own, which says how many a step has.
+    pub fn step_of(&mut self, heard: &[Heard], frames: usize, out: &mut Vec<f32>) {
         let begin = out.len();
         out.resize(begin + 2 * frames, 0.0);
         let out = &mut out[begin..];

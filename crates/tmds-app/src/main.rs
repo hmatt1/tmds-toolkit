@@ -1,5 +1,5 @@
-//! TrackMania DS toolkit viewer. Native: `cargo run -p tmds-app [rom [save]] [--view V] [--select NAME] [--ghosts MEDALS] [--time SECONDS] [--open PATH]
-//! [--tab N]`.
+//! TrackMania DS toolkit viewer. Native: `cargo run -p tmds-app [rom [save]] [--view V] [--select NAME] [--ghosts MEDALS] [--time SECONDS]
+//! [--film FILE [--film-with JSON]] [--open PATH] [--tab N]`.
 //! Web: `trunk serve` in this crate's directory. See `docs/app.md`.
 
 // The views that have not moved to the session yet may use egui's own widgets and input (clippy.toml). A test keeps this list.
@@ -14,6 +14,7 @@ mod cars;
 mod data_source;
 #[allow(clippy::disallowed_methods)]
 mod files;
+mod films;
 #[allow(clippy::disallowed_methods)]
 mod hex_view;
 mod host;
@@ -47,6 +48,9 @@ mod test_saves;
 mod test_ui;
 #[allow(clippy::disallowed_methods)]
 mod texts;
+mod touch;
+#[cfg(target_arch = "wasm32")]
+mod touch_web;
 #[allow(clippy::disallowed_methods)]
 mod tracks;
 #[allow(clippy::disallowed_methods)]
@@ -77,7 +81,7 @@ fn main() -> eframe::Result {
     // Taken by the app when it begins. A start that does not get so far leaves them for the next try.
     let waiting = Rc::new(RefCell::new(Some((library, initial, startup, graphics))));
     let has_begun = || waiting.borrow().is_none();
-    app::start_with(app::graphics_are_chosen(), has_begun, |with| {
+    let ended = app::start_with(app::graphics_are_chosen(), has_begun, |with| {
         let options = eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
                 .with_title("TrackMania DS toolkit")
@@ -101,7 +105,14 @@ fn main() -> eframe::Result {
                 Ok(Box::new(app))
             }),
         )
-    })
+    });
+    // What was cancelled with the window is gone when the program is, unless a drive does not answer.
+    tmds_video::beside::wait_for_all(std::time::Duration::from_secs(60));
+    match app::film_exit_code() {
+        0 => {}
+        code => std::process::exit(code),
+    }
+    ended
 }
 
 /// Web: nothing happens on module load. `index.html` first checks that the browser has WebGPU,
@@ -121,6 +132,9 @@ mod web {
         /// error in a details element.
         #[wasm_bindgen(js_name = tmdsShowFailure)]
         fn show_failure(message: &str);
+        /// The same for a graphics card that is gone, with a way back.
+        #[wasm_bindgen(js_name = tmdsGraphicsLost)]
+        pub fn graphics_lost(message: &str);
     }
 
     /// Start the app on `<canvas id=canvas_id>`. Rejects if eframe/wgpu cannot start; the page
@@ -149,6 +163,7 @@ mod web {
                 canvas,
                 web_options,
                 Box::new(|cc| {
+                    crate::touch_web::listen(&cc.egui_ctx);
                     #[cfg(feature = "browser-tests")]
                     crate::browser_eyes::open(&cc.egui_ctx);
                     let library = crate::library::Library::of_this_user();

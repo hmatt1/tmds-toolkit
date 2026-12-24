@@ -15,6 +15,7 @@ cargo run -p tmds-app --release -- <file>        # opens <file> at start (handy 
 cargo run -p tmds-app --release -- <file> --view Tracks          # then shows a whole-ROM view by its title
 cargo run -p tmds-app --release -- <file> --view Tracks --select sta/easy/0   # ... and one of its items
 cargo run -p tmds-app --release -- <file> --view Tracks --select sta/easy/0 --ghosts gold,silver --time 12.5
+cargo run -p tmds-app --release -- <file> --view Tracks --select sta/easy/0 --ghosts gold --film race.mp4   # saves a video, and closes
 cargo run -p tmds-app --release -- <rom> <save> --view Tracks --select save/3   # a track you built, by its slot (s2/3: of the one with this id)
 cargo run -p tmds-app --release -- --view Blocks          # without a file: the options are for the game that is kept
 cargo run -p tmds-app --release -- <file> --view Blocks --select sta/0x07
@@ -54,6 +55,10 @@ it has taken more than a minute. After 3 s the terminal therefore says "Starting
 (`tmds-app: wgpu backend Vulkan (...)`).
 
 Linux needs no extra dev packages to build: winit loads X11 and Wayland libraries at run time.
+
+`--film <file>` (with `--view Tracks --select`) saves the race that the other options show as a video and closes the app: the exit code is 0 if it is there, 1 if not, with a line that says why, and 3 if it is there under another name, such as `race 2.mp4` because the old one is open in a player. If a track or ghost was not found, nothing is filmed.
+`--film-with '{ "size_px": [1280, 720], "rate": 30 }'` takes the parameters of the command `video.export` (`tmds commands video.export`), but for `to`. The file has to end in `.mp4`, or be a new folder with `"kind": "pictures"`. One that is there stays, unless they have `"overwrite": true`.
+What does not go on for five minutes is given up. Drives that are kept nowhere are asked about before the window closes, as always.
 
 ## Run in the browser
 
@@ -124,6 +129,8 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `library/on_track.rs` | A part of `flow.rs`: one ghost in two places. Compares the library with the session in every frame, stores what is driven, and puts stored ghosts on their track. |
 | `library/mod.rs` | `Library`: gives jobs to the store, away from the UI, and has the last known list.        |
 | `library/remembered.rs` | A part of `flow.rs`: what somebody has chosen comes out of the library, and goes into it shortly after a change. |
+| `films/` | The video that is being made while the app goes on: `mod.rs` the turns and the line at the bottom, `making.rs` the encoder and the files, `offers.rs` what this computer can do, `command.rs` the commands, `at_start.rs` `--film`. Design: [studio/video.md](studio/video.md). |
+| `tracks/film.rs`, `film_card.rs` | The race on the screen as pictures and sound of a film; the card **Save as video**. |
 | `stays.rs` | What a view says of its choices, one line for each; `stays_tests.rs` fails for one that nobody has decided on. |
 | `library/index.rs`, `rules.rs` | The list of what is kept, as JSON; names, sizes, and whether a save is a newer version. Pure. |
 | `library/bundle.rs` | The library as one file: writes it, and reads it with limits, as it may come from a stranger. Pure. |
@@ -173,6 +180,7 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `tracks/ghosts.rs` | What the view reads of the race in the session, and the ghosts' options that are still its own. |
 | `tracks/ghost_bar.rs` | The bar: play, the timeline, which ghosts. It only reads the session and sends commands.       |
 | `tracks/drive.rs` | Driving: the button, the bar, time and speed over the picture, the cards for keys and results, what can be done with a kept drive. |
+| `touch.rs`, `tracks/touch_tests.rs` | The fields for the thumbs: where they are, what the fingers on them hold, what they look like. A whole race driven with them. |
 | `tracks/drive_tests.rs` | Whole drives through the real UI with made-up clocks, keys and pads; with a ROM the emulator's six drives by commands, and one of them by keys. |
 | `tracks/garage.rs` | Car models and paints on the GPU, shared by all cars and bounded.                          |
 | `tracks/ghost_ui.rs` | Handing the race to the session, loading the ghosts' cars, their details, `--ghosts`.   |
@@ -369,7 +377,7 @@ With a ROM a visitor also goes the whole way (`walk.js`), with clicks and keys: 
 that file in a browser that has never seen it, where its buttons have to give exactly the same drive. In a third profile drives are undone several times, from another track, and moved to the recycle bin one after the other: each has to come back,
 and the page has to ask before it is left whenever one is nowhere else, also while a download has only begun. In a fifth one somebody switches the sound on, colours the lines by speed, drives, edits the drive with the mouse and keeps the edit: when the browser is started again, all of it is there,
 the sound too, and no audio device is opened before the first click. In one more somebody listens to a piece of music, holds it, saves it, and hears it in a race. The script finds what to click on by its text: `browser_eyes.rs` tells it what is painted where, and is only in a build with the feature
-`browser-tests`, never in the published one. Firefox offers no graphics adapter without a window (on the computer this was tried on), so there only the
+`browser-tests`, never in the published one. `touch.py` beside it drives with two thumbs in Chrome and Edge as a phone, upright and on its side. `films.py` lets a visitor save a race as a video in Chrome and Edge, and compares each picture and the sound with the desktop's film. Firefox offers no graphics adapter without a window (on the computer this was tried on), so there only the
 store is tried.
 
 ## Viewers
@@ -540,7 +548,7 @@ trigger positions are in a collapsed **Technical details** section.
   size or the loaded models changed (while flying or with moving clouds: every frame).
 - **Not shown.** The low-detail models and the pieces' editor arrows.
 
-**Ghosts** (the 90 races; spec `docs/formats/ghosts.md`, from `tmds_core::ghosts`; code `tmds-session` and
+**Ghosts** (the 90 races; on the 15 platform tracks only one's own, since the game has none there; spec `docs/formats/ghosts.md`, from `tmds_core::ghosts`; code `tmds-session` and
 `tracks/ghost_bar.rs`, `ghost_ui.rs`, `garage.rs`). Bronze, silver and gold can each be shown; gold is, and waits at the start.
 
 - **Clock.** One clock in ticks for all ghosts, 59.83 per second at 1x (1/4x to 4x). Each car stands exactly where its record
@@ -586,7 +594,7 @@ trigger positions are in a collapsed **Technical details** section.
 - **Physics** (under **More options**, and in the bar while driving; not on a phone; [studio/physics-lab.md](studio/physics-lab.md)). What happened to the followed ghost's car, or to your own, in the step that led to the picture: arrows for each cause, wheel contacts, a bar for the
   grip, and on wish the collision shapes, surfaces and checkpoint planes; beside the picture in sentences. Behind "What the game works out" are the step's ten parts, their rules, and formulas with this step's numbers. On and back by a step or by a part. Your own drive is only looked into: it waits at its end and goes on from there, unless you press "Drive on from here". Exact for your own drive and for ghosts
   with buttons; of the medals only place, speed and steering are known, and it says so.
-- **Drive** (beside Play, on the 90 races only; [studio/driving.md](studio/driving.md)). While somebody drives, the picture has all the room: no list, no details, no lines of the
+- **Drive** (beside Play, on the 90 races and the 15 platform tracks; [studio/driving.md](studio/driving.md), [studio/more-tracks.md](studio/more-tracks.md)). On a platform track the retries count: they are in the display instead of the clock, on the card at the finish, and decide which drive is the best; the game has no ghosts there, so one's own are the first. While somebody drives, the picture has all the room: no list, no details, no lines of the
   track, the camera behind the car, and a small bar with **Pause**, **Restart**, **Back 2 s**, **Stop**, **Keys** and **Sound**. Over the picture are the game's own signs of the countdown and its race display ([formats/race-display.md](formats/race-display.md)): race time and lap in the lower left corner, speed in the lower right one, and
   for two seconds each checkpoint with the gap to the ghost that was followed. With "The game's race display" switched off (on the card beside **Sound**), the app says the same in words instead; never both. While a ghost is watched from behind or above, the game's display shows its numbers, too, against the ghost that is chosen for the comparison.
   A drive goes to white at its end, as in the game, a race that is watched comes from white at its start, the sky turns by day, tyres smoke, brake and reverse lamps light up ([formats/car-effects.md](formats/car-effects.md)); ghosts have the same. Each has its switch on the card beside **Sound**. The shown ghosts start at the same moment; one in the same place as the car is not drawn (the game's rule).
@@ -618,7 +626,9 @@ trigger positions are in a collapsed **Technical details** section.
     for two or three pictures, which only this option evens out.
   - **Camera:** F, or Select on a pad, goes to the next one: near, on board, far; with **Physics** open only near and far. In a loop and after the finish that does nothing, as in the game. What the camera does by itself is on the card with the keys
     ([formats/cameras.md](formats/cameras.md)).
-  - **Differences from the game:** the music stands still while the race does. On a phone it says that a keyboard or a gamepad is needed.
+  - **Differences from the game:** the music stands still while the race does.
+  - **With the thumbs** ([studio/touch.md](studio/touch.md)): after a touch there are fields for steering, gas and brake beside or below the picture, and buttons for the rest. They have the window to themselves
+    while the race runs. A driving key or a pad takes them away again.
 - **Notes** say what is odd, worked out from the data rather than listed: the damaged recording, the 9 (that one
   included) whose clock runs ahead of the car by a sixth of a second or more at the last point they pass, the checkpoint whose time does not fit; and that the medals'
   recordings do not hold the buttons.

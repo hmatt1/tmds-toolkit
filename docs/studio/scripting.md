@@ -257,7 +257,7 @@ What it finds comes into the studio as ghost files: importing many of them is to
 | `jobs.wait` | Q | `job`? | `state`, and with `job` what it has made; or the job's error |
 | `calls.cancel` | V | `id`, `batch`? | `asked_to_stop`: how many |
 | `events.subscribe` | V | `events` | `events`: in place of those chosen before; an empty list ends it |
-| `tracks.list` | Q | `environment`?, `with_ghosts`? | `tracks`: `track`, `name` (`Stadium A1`, as in the app), `environment`, `kind`, `has_ghosts` |
+| `tracks.list` | Q | `environment`?, `with_ghosts`? | `tracks`: `track`, `name` (`Stadium A1`, as in the app), `environment`, `kind`, `has_ghosts`, `can_drive` |
 | `tracks.get` | Q | `track`? | `laps`, `checkpoints`, `blocks`, `medals`, `start_m`, `open` |
 | `tracks.open` | J | `track`, `balloon`? | `job`, `state` (`running` with `wait: false`), `track`, `name`, `ghosts` |
 | `ghosts.get_path` | Q | `ghost`, `from_step`?, `to_step`?, `every_steps`?, `along`? | `points`: `step`, `position_m`, `distance_m`, `kmh`, `steering`, `lean_rad`, and with `along` `progress_m` |
@@ -268,7 +268,7 @@ What it finds comes into the studio as ghost files: importing many of them is to
 **What came in from other milestones has the same names and rules:** `physics.*`, `drive.from_here`, `effects.set` with `seen` and seven more effects, `drive.keep_last` with `fastest`, `lines.*` with `trail_s`. They need no right: none of them reads or writes a file. `physics.explain`
 without a `stage` is long (an assistant is told to ask for one). All that `drive.get` says of finished drives (`last`, `fastest`) is about the person's own.
 
-`from` takes `{ "path" }` and `{ "stored" }` besides `{ "bytes" }`, `to` takes `{ "path" }` besides `"return"`; what writes has `overwrite`. Without a window `playback.play` and `drive.resume` are `unavailable` (`no_window`) and name
+`from` takes `{ "path" }` and `{ "stored" }` besides `{ "bytes" }`, `to` takes `{ "path" }` besides `"return"`; what writes has `overwrite`. Without a window `video.*` are `unavailable` (`needs_app`), and so are `playback.play` and `drive.resume` (`no_window`) and name
 `playback.advance` and `drive.step`.
 
 **Renamed before the names are public:**

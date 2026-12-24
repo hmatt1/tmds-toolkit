@@ -331,7 +331,11 @@ mod tests {
         let env = tmds_core::pieces::Environment::Stadium;
         let music = heard(7, Sound::Music(env), 126, 0, 0);
         let mut f = Feed::new(Mixer::new(Arc::new(Bank::waves(env)), RATE, 1.0));
-        let room = |f: &Feed| (f.made.capacity(), f.waiting.capacity(), f.made.as_ptr());
+        // All there is that could grow. The music's notes and channels are of a fixed size.
+        let room = |f: &Feed| {
+            let made = (f.made.capacity(), f.made.as_ptr());
+            (made, f.waiting.capacity(), f.mixer.room())
+        };
         let before = room(&f);
         for i in 0..400u32 {
             for _ in 0..(i % 5) {

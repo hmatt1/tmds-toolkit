@@ -7,6 +7,7 @@ use serde_json::{Map, Value as Json, json};
 use crate::clock::WhenHidden;
 use crate::commands::{Target, When, WhichCamera, WhichCar};
 use crate::error::{Error, Kind};
+use crate::film::{VideoKind, VideoOver, VideoQuality, VideoSize};
 use crate::ghost_looks::{GapsBy, SelectHow};
 use crate::jobs::JobId;
 use crate::keys::Does;
@@ -214,6 +215,7 @@ impl Shape for Ghosts {
                 ("locked", bool::schema()),
                 ("finished", bool::schema()),
                 ("faster_than_s", f64::schema()),
+                ("retries_at_most", u32::schema()),
             ],
             &[],
         );
@@ -398,6 +400,10 @@ pub(crate) const LIMITS: &[(&str, &str, f64, f64)] = &[
     ("runs.try", "most_steps", 1.0, 100_000.0),
     ("physics.step_stages", "stages", -100_000.0, 100_000.0),
     ("tracks.open", "balloon", 0.0, 2.0),
+    ("video.get_plan", "rate", 1.0, 240.0),
+    ("video.get_plan", "speed", 0.0625, 16.0),
+    ("video.export", "rate", 1.0, 240.0),
+    ("video.export", "speed", 0.0625, 16.0),
 ];
 
 /// Writes the limits of a field into its schema.
@@ -472,6 +478,16 @@ words! {
     Does: "left" "right" "accelerate" "brake" "air_brake" "respawn" "horn" "restart" "back" "pause" "camera";
     EventName: "document.changed" "track.opened" "playback.changed";
     EnvironmentName: "stadium" "desert" "rally";
+    VideoQuality: "small" "good" "best";
+    VideoKind: "mp4" "pictures";
+    VideoOver: "race_display" "names" "lines" "markers";
+}
+
+impl Shape for VideoSize {
+    fn schema() -> Json {
+        let side = json!({ "type": "integer", "minimum": 64, "maximum": 4096 });
+        json!({ "type": "array", "minItems": 2, "maxItems": 2, "items": side })
+    }
 }
 
 /// Where a race is.

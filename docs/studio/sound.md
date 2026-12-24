@@ -44,7 +44,7 @@ State --> Listening::turn --> steps of Heard --> Output --> Mixer --> samples
 - **The ears** are at the picture's camera. In the view of the whole track they are behind the followed car, or nothing would be heard. While nobody has turned the camera behind the car, and always for
   whoever drives, they are at the game's own, with its behaviour in jumps and loops.
 - **The music** is that of the environment, as in the game ([sound.md](../formats/sound.md) 5.7). Every step says that it is heard (`Sound::Music`), and the mixer lets it go on from where it was. So it stands while the race does, and
-  is not touched by a restart or a jump. The game lets it go on while the race is paused, after the finish and in the replay, which the card says. When the device is let go, after 10 seconds without a sound, it is forgotten, and begins anew.
+  is not touched by a restart or a jump. At a restart it does not stop for a moment, neither at the wheel nor while a race is watched, nor through X and Y on a platform track: the other sounds fade within a step, and it goes on, as in the game. After a jump there is a gap, as for all sounds. The game lets it go on while the race is paused, after the finish and in the replay, which the card says. When the device is let go, after 10 seconds without a sound, it is forgotten, and begins anew.
   It is mixed before anything is cut off: the DS cuts off the sum ([sound.md](../formats/sound.md) 5.6). For a video from the middle of a race `Mixer::skip_music` brings it to where it is after so many steps, without making the sound in between.
   It belongs to nobody, so it has no *whose*.
 - **The countdown** is a preference of whoever watches: `playback.set { countdown }`. The timeline then begins at step -181. Its beeps, its pictures and the lamps of the start have a switch
@@ -68,7 +68,7 @@ The switches also have effects that are not heard: `countdown_pictures`, `start_
 | Nothing extra (`nothing`) | only 3, 2, 1, go and the start's lamps, or nobody would know when to go. Whoever drives has time, speed and checkpoints in the app's own words |
 
 **While somebody drives,** their car is the followed one. Every update of the drive is worked out a second time with a trace, which takes 2 µs and changes nothing in the drive, and gives what the kept ghost will give. Pause,
-**Back 2 s** and **Restart** are new beginnings. The card with the volume stops the car, so whoever moves the slider there hears a short beep as loud as everything will be.
+**Back 2 s** and **Restart** are new beginnings for everything but the music. The card with the volume stops the car, so whoever moves the slider there hears a short beep as loud as everything will be.
 
 ## The devices
 

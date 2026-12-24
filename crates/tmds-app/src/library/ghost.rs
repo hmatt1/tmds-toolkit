@@ -7,8 +7,9 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tmds_core::ghosts::{Ghost, Medal, MedalGhost, StreamEnd, TICK, flags, load_ghost};
-use tmds_core::tracks::{HUD_MAX_TIME, HudTime, TrackKind, TrackSource};
+use tmds_core::tracks::{HUD_MAX_TIME, TrackKind, TrackSource};
 use tmds_core::vfs::Vfs;
+use tmds_session::{Retries, Score};
 
 /// Four times as much as the longest drive that anything of ours records (30 minutes).
 const MAX_LEN: usize = 8 << 20;
@@ -75,8 +76,18 @@ fn print_of(block: &[u8]) -> Option<Print> {
     Some(Print(print.try_into().ok()?))
 }
 
+/// The retries of a drive on a platform track (`docs/formats/studio-ghost.md` 2.2: its kind and its respawns). They are what counts there.
+fn retries_of(block: &[u8]) -> Option<u32> {
+    const PLATFORM: u8 = 1;
+    let is_known = block.get(8..10) == Some(&[1, 0]) && block.get(36) == Some(&PLATFORM);
+    let n = block.get(44..48).filter(|_| is_known)?;
+    Some(u32::from_le_bytes(n.try_into().ok()?))
+}
+
 /// What the list says about a ghost. All of it can be read from its file again.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Versions from before platform tracks could be driven write back only what they know of this: with them the retries go. [`super::index::Edit::Retries`] brings them back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Facts {
     /// The finish time, raw. 0: it does not finish.
     pub time: u32,
@@ -88,9 +99,15 @@ pub struct Facts {
     /// Which track it was driven on. With it, the file has the buttons as well. Only ghosts that were driven in the toolkit have that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track: Option<Print>,
+    /// How often the car was put back, on a platform track, if our own part of the file says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retries: Option<u32>,
+    /// What a newer version has written there.
+    #[serde(flatten)]
+    pub more: serde_json::Map<String, serde_json::Value>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Look {
     Ghost(Facts),
     /// It is one, but its drive breaks off in the middle.
@@ -153,24 +170,36 @@ pub fn look(file: &[u8]) -> Look {
         checkpoints: h.checkpoint_count,
         start,
         track: is_ours.then(|| print_of(&file[behind..])).flatten(),
+        retries: is_ours.then(|| retries_of(&file[behind..])).flatten(),
+        more: serde_json::Map::new(),
     })
 }
 
 impl Facts {
-    /// "1:02.18", or that it does not finish.
+    /// Its finish, if it has one, by which it is compared with others on this track ([`Score::rank`]).
+    pub fn score_on(&self, track: &TrackSource) -> Option<Score> {
+        self.score(Retries::on(track, self.retries))
+    }
+
+    fn score(&self, retries: Retries) -> Option<Score> {
+        let time_raw = i32::try_from(self.time).ok().filter(|t| *t >= TICK)?;
+        Some(Score { time_raw, retries })
+    }
+
+    /// "1:02.18", on a platform track "2 retries, 1:02.18", or that it does not finish.
     pub fn time_text(&self) -> String {
         // The game shows a time that has just begun as 0:00.00; that is none.
-        match i32::try_from(self.time) {
-            Ok(t) if t >= TICK => HudTime::from_raw(t).to_string(),
-            _ => "not finished".into(),
-        }
+        let retries = self.retries.map_or(Retries::DontCount, Retries::Known);
+        self.score(retries)
+            .map_or("not finished".into(), Score::text)
     }
 }
 
 /// Finds out the fingerprint of a race. That takes some milliseconds: it is placed for that.
 pub type Prints = Box<dyn Fn(&TrackSource) -> Option<Print>>;
 
-/// Where the game's 90 races begin, with their laps and checkpoints: as its own ghosts have them.
+/// Where the game's 90 races begin, with their laps and checkpoints: as its own ghosts have them. Its platform tracks have none, so a drive there is
+/// known by its fingerprint alone.
 pub struct Races {
     all: Vec<(TrackSource, Facts)>,
     prints: Prints,
@@ -191,6 +220,8 @@ impl Races {
                 checkpoints: h.checkpoint_count,
                 start: first.position(),
                 track: None,
+                retries: None,
+                more: serde_json::Map::new(),
             };
             Some((g.source, facts))
         });
@@ -205,8 +236,8 @@ impl Races {
         }
     }
 
-    /// The races that a ghost can be of. Nearly always one; two of the 90 have the same start, laps and checkpoints, and only a fingerprint
-    /// tells them apart. None: it is of a platform track, a puzzle or a track that somebody has built, or it was made up.
+    /// The tracks that a ghost can be of. Nearly always one; two of the 90 races have the same start, laps and checkpoints, and only a fingerprint
+    /// tells them apart. None: it is of a platform track and does not say so, of a puzzle or a track that somebody has built, or it was made up.
     pub fn places(&self, ghost: &Facts) -> Vec<TrackSource> {
         let fits = |f: &Facts| {
             let near = |(a, b): (&i32, &i32)| a.abs_diff(*b) <= SAME_START;
@@ -221,13 +252,19 @@ impl Races {
             *known.entry(*t).or_insert_with(|| (self.prints)(t)) == Some(print)
         };
         let all = self.all.iter().filter(|(_, f)| fits(f));
-        all.map(|(t, _)| *t).filter(is_it).collect()
+        let races: Vec<TrackSource> = all.map(|(t, _)| *t).filter(is_it).collect();
+        if !races.is_empty() || ghost.track.is_none() {
+            return races;
+        }
+        let mut platform = TrackSource::with_track_table();
+        platform.retain(|t| t.kind == TrackKind::Platform);
+        platform.into_iter().filter(is_it).collect()
     }
 }
 
-/// The race with this name in the files.
+/// The track with this name in the files, if it can be driven here.
 pub fn race(name: &str) -> Option<TrackSource> {
-    TrackSource::parse(name).filter(|t| t.kind == TrackKind::Race && t.as_custom().is_none())
+    TrackSource::parse(name).filter(tmds_session::can_drive)
 }
 
 /// "Stadium E4 or Stadium E5"
@@ -238,9 +275,7 @@ pub fn names(places: &[TrackSource]) -> String {
 
 /// As the list of tracks calls it in English.
 pub fn race_name(t: &TrackSource) -> String {
-    let suffix = t.display_suffix().unwrap_or_default();
-    let place = t.folder_environment.map_or("", |e| e.name());
-    format!("{place} {suffix}")
+    tmds_session::track_title(t)
 }
 
 /// What is said of the drives that Ctrl+Z has taken away, with the track where that is not the open one; what two buttons are called, and what the second

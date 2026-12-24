@@ -541,6 +541,84 @@ fn sound_while_somebody_drives() {
     assert!(h.w.problems.is_empty(), "{:?}", h.w.problems);
 }
 
+/// Whether music sounds in each hundredth of a second of these samples, once it has begun.
+pub fn never_stops(samples: &[f32]) -> bool {
+    let top = |s: &[f32]| s.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+    let all = top(samples);
+    let begun = samples.iter().position(|s| s.abs() > 0.9 * all);
+    let samples = &samples[begun.unwrap_or(0)..];
+    all > 0.01
+        && samples
+            .as_chunks::<480>()
+            .0
+            .iter()
+            .all(|c| top(c) > 0.8 * all)
+}
+
+/// As in the game, the music does not stop for whoever goes back to a checkpoint or begins again, neither at the wheel nor while a race is watched.
+#[test]
+fn the_music_goes_on_when_somebody_begins_again() {
+    let mut h = Hall::new([1280, 800]);
+    h.v.playback.run(EffectsSet {
+        preset: Some(Preset::Quiet),
+        ..EffectsSet::of()
+    });
+    for (e, on) in [
+        (Effect::Music, true),
+        (Effect::CountdownBeeps, false),
+        (Effect::Checkpoint, false),
+    ] {
+        let to = EffectChange {
+            on: Some(on),
+            ..EffectChange::default()
+        };
+        h.v.playback.run(EffectsSet::one(e, to));
+    }
+    h.click("Sound");
+    h.click("Play");
+    h.frames(30);
+    h.click("Restart");
+    h.frames(30);
+    {
+        let told = h.told.borrow();
+        assert_eq!(told.silences, 0);
+        assert!(never_stops(&told.samples), "watched");
+    }
+    h.click("Drive");
+    let patience = Patience::new();
+    while !h.w.text.contains("How to drive") {
+        h.frame(Vec::new());
+        patience.check("the keys");
+    }
+    h.key(Key::ArrowUp, true);
+    let now = |h: &Hall| {
+        let s = h.v.playback.state();
+        let w = s.drive.wheel().filter(|w| w.has_begun());
+        w.map(|w| (w.step_now(), w.kmh()))
+    };
+    while now(&h).is_none_or(|n| n.0 < 60) {
+        h.frame(Vec::new());
+        patience.check("the start");
+    }
+    let silences = h.told.borrow().silences;
+    h.told.borrow_mut().samples.clear();
+    h.frames(20);
+    let before = now(&h).expect("drives").1;
+    h.key(Key::Backspace, true);
+    h.frames(3);
+    let stands = now(&h).expect("drives").1;
+    assert!(stands < before / 2, "it went back: {stands} after {before}");
+    h.key(Key::Backspace, false);
+    h.frames(20);
+    h.key(Key::R, true);
+    h.key(Key::R, false);
+    h.frames(40);
+    assert!(now(&h).expect("drives").0 < 0, "from the countdown");
+    let told = h.told.borrow();
+    assert_eq!(told.silences, silences);
+    assert!(never_stops(&told.samples), "at the wheel");
+}
+
 /// Seen from above the whole track, the ears are with the car: up there nothing would be heard.
 #[test]
 fn every_camera_hears_something() {

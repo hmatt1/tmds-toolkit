@@ -19,6 +19,7 @@ mod drive_tests;
 mod error;
 #[cfg(test)]
 mod examples;
+mod film;
 mod frame;
 mod ghost_looks;
 #[cfg(test)]
@@ -47,6 +48,7 @@ mod registry;
 mod runs;
 #[cfg(test)]
 mod runs_tests;
+mod score;
 #[cfg(test)]
 mod seen_tests;
 mod session;
@@ -69,6 +71,7 @@ pub use csv::{CsvChange, CsvPreview, CsvRow, without_names};
 pub use document::{Document, EditCx, Part, Value, Whose};
 pub use drive::{COUNTDOWN, Check, Driving, Ended, Grade, Preparing, Wheel};
 pub use error::{Error, Kind};
+pub use film::{VideoKind, VideoOver, VideoQuality, VideoSize};
 pub use frame::{CarOptions, Placed, cars, rolled};
 pub use ghost_looks::{
     GapsBy, GhostFilter, GhostKind, GhostLook, MAX_TAG, MAX_TAGS, SOLID, SelectHow,
@@ -93,13 +96,14 @@ pub use physics::{
     Estimate, Force, Known, Lab, Overlays, Pull, Seen as SeenStep, StageName, Text, Who, forces,
     phase_line, phase_title, sentences, surface_name, text_of, with_unit,
 };
-pub use race::{Driver, Entry, Ground, Live, Origin, Race, Recording, gap, point_name};
+pub use race::{Driver, Entry, Ground, Live, Origin, Race, Recording, can_drive, gap, point_name};
 pub use race_display::{RaceDisplay, ShownSplit};
 pub use registry::{CommandKind, FieldSpec, Spec};
 pub use runs::{
     CarAt, Driven, Ending, MAX_RUNS, MAX_STEPS, OF_A_RUN, Press, Rewrite, Run, RunButton,
     presses_of, to_make,
 };
+pub use score::{Retries, Score, best_is_called, retries_text};
 pub use session::{Answer, Behind, Session, Stage, State, Waiting};
 pub use shape::{EnvironmentName, EventName, Needs, Options, Overwrite, Shape, Visit};
 pub use sounds::{

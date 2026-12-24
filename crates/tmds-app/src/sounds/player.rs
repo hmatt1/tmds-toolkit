@@ -193,9 +193,13 @@ mod native {
     /// So long a held piece keeps the device, as long as a race does: it keeps the computer awake.
     const KEEPS: Duration = Duration::from_secs(10);
 
-    #[derive(Default)]
+    /// Opens the device and plays there. A test has another one, which is no device.
+    type Device = fn(Source, &Arc<Shared>) -> Result<Option<cpal::Stream>, String>;
+
     pub struct Native {
-        playing: Option<(cpal::Stream, Arc<Shared>)>,
+        device: Device,
+        /// While the device is there.
+        playing: Option<(Option<cpal::Stream>, Arc<Shared>)>,
         /// The piece that plays or is held.
         song: Option<Arc<Song>>,
         /// Since when it is held.
@@ -203,6 +207,19 @@ mod native {
         /// Where it stands, in seconds, if it has let go of the device.
         stands: Option<f64>,
         error: Option<String>,
+    }
+
+    impl Default for Native {
+        fn default() -> Self {
+            Self {
+                device: on_the_device,
+                playing: None,
+                song: None,
+                held: None,
+                stands: None,
+                error: None,
+            }
+        }
     }
 
     /// What is played.
@@ -284,49 +301,56 @@ mod native {
         fn start(&mut self, source: Source, repeat: bool) -> Result<(), String> {
             self.stop();
             self.error = None;
-            let device = cpal::default_host().default_output_device();
-            let device = device.ok_or(
-                "No sound device was found. Everything else works, and you can save the sound as a file.",
-            )?;
-            let say = |e: cpal::Error| format!("The sound device could not be used: {e}");
-            let config = device.default_output_config().map_err(say)?;
-            let format = config.sample_format();
             let shared = Arc::new(Shared::default());
             shared.repeat.store(repeat, Relaxed);
-            let config = StreamConfig::from(config);
-            let rate = f64::from(config.sample_rate);
-            let maker: Box<dyn Maker> = match source {
-                Source::Clip(clip) => Box::new(ClipMaker {
-                    voice: Voice::new(clip, rate),
-                    tail: (rate * TAIL_S) as usize,
-                }),
-                Source::Music(song, from) => {
-                    let mut stream = Stream::new(song, rate);
-                    stream.skip(from);
-                    shared.at.store(from.to_bits(), Relaxed);
-                    Box::new(MusicMaker {
-                        stream,
-                        gain: 0.0,
-                        fade: (1.0 / (FADE_S * rate)) as f32,
-                    })
-                }
-            };
-            let s = Arc::clone(&shared);
-            let stream = match format {
-                SampleFormat::F32 => open::<f32>(&device, config, maker, s),
-                SampleFormat::I16 => open::<i16>(&device, config, maker, s),
-                SampleFormat::I32 => open::<i32>(&device, config, maker, s),
-                other => {
-                    return Err(format!(
-                        "The sound device wants a format this app does not have ({other})."
-                    ));
-                }
-            };
-            let stream = stream.map_err(say)?;
-            stream.play().map_err(say)?;
+            if let Source::Music(_, from) = source {
+                shared.at.store(from.to_bits(), Relaxed);
+            }
+            let stream = (self.device)(source, &shared)?;
             self.playing = Some((stream, shared));
             Ok(())
         }
+    }
+
+    fn on_the_device(source: Source, shared: &Arc<Shared>) -> Result<Option<cpal::Stream>, String> {
+        let device = cpal::default_host().default_output_device();
+        let device = device.ok_or(
+                "No sound device was found. Everything else works, and you can save the sound as a file.",
+            )?;
+        let say = |e: cpal::Error| format!("The sound device could not be used: {e}");
+        let config = device.default_output_config().map_err(say)?;
+        let format = config.sample_format();
+        let config = StreamConfig::from(config);
+        let rate = f64::from(config.sample_rate);
+        let maker: Box<dyn Maker> = match source {
+            Source::Clip(clip) => Box::new(ClipMaker {
+                voice: Voice::new(clip, rate),
+                tail: (rate * TAIL_S) as usize,
+            }),
+            Source::Music(song, from) => {
+                let mut stream = Stream::new(song, rate);
+                stream.skip(from);
+                Box::new(MusicMaker {
+                    stream,
+                    gain: 0.0,
+                    fade: (1.0 / (FADE_S * rate)) as f32,
+                })
+            }
+        };
+        let s = Arc::clone(shared);
+        let stream = match format {
+            SampleFormat::F32 => open::<f32>(&device, config, maker, s),
+            SampleFormat::I16 => open::<i16>(&device, config, maker, s),
+            SampleFormat::I32 => open::<i32>(&device, config, maker, s),
+            other => {
+                return Err(format!(
+                    "The sound device wants a format this app does not have ({other})."
+                ));
+            }
+        };
+        let stream = stream.map_err(say)?;
+        stream.play().map_err(say)?;
+        Ok(Some(stream))
     }
 
     impl Player for Native {
@@ -438,6 +462,66 @@ mod native {
             },
             None,
         )
+    }
+
+    /// The player itself, on no device: nothing is opened, and nobody hears anything.
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn on_none(_: Source, _: &Arc<Shared>) -> Result<Option<cpal::Stream>, String> {
+            Ok(None)
+        }
+
+        /// The device goes after [`KEEPS`], and the piece goes on where it stood.
+        #[test]
+        fn a_held_piece_lets_go_of_the_device() {
+            let mut p = Native {
+                device: on_none,
+                ..Native::default()
+            };
+            p.set_paused(true);
+            assert!(!p.is_paused(), "nothing is there to be held");
+            p.play_music(Arc::new(Song::made_up())).expect("plays");
+            assert_eq!((p.position(), p.lets_go()), (Some(0.0), None));
+            let (_, shared) = p.playing.as_ref().expect("a device");
+            shared.at.store(12.5f64.to_bits(), Relaxed);
+            let wait = |p: &mut Native, seconds: u64| {
+                let held = p.held.as_mut().expect("it is held");
+                let earlier = held.checked_sub(Duration::from_secs(seconds));
+                *held = earlier.expect("the computer runs for longer");
+            };
+            p.set_paused(true);
+            wait(&mut p, 9);
+            assert_eq!(p.position(), Some(12.5));
+            assert!(p.playing.is_some() && p.lets_go().is_some_and(|t| t.as_secs() < 1));
+            wait(&mut p, 1);
+            assert_eq!(p.position(), Some(12.5));
+            assert!(p.playing.is_none(), "the device is gone");
+            assert_eq!((p.lets_go(), p.is_paused()), (None, true));
+            // Said twice it does not begin anew.
+            p.set_paused(true);
+            assert_eq!(p.position(), Some(12.5));
+            p.set_paused(false);
+            assert!(p.playing.is_some() && !p.is_paused());
+            assert_eq!(p.position(), Some(12.5), "it goes on from there");
+            // Held for a moment only, the device stays.
+            p.set_paused(true);
+            p.set_paused(false);
+            assert!(p.playing.is_some());
+            // The headphones were pulled out meanwhile, and there is no other device.
+            p.set_paused(true);
+            wait(&mut p, 10);
+            p.position();
+            p.device = |_, _| Err("No sound device was found.".into());
+            p.set_paused(false);
+            assert_eq!(p.position(), None);
+            assert!(
+                p.take_error()
+                    .is_some_and(|e| e.contains("No sound device"))
+            );
+            assert!(!p.is_paused());
+        }
     }
 }
 

@@ -12,8 +12,8 @@ use tmds_core::tracks::HudTime;
 use tmds_session::{
     Change, Check, Does, DriveBringBack, DriveKeepLast, DrivePause, DriveResume, DriveSetKeys,
     DriveStart, DriveStop, DriveTakeOver, Driving, GhostKey, GhostsFollow, GhostsRemove, GhostsSet,
-    Grade, LastDrive, Moment, PlaybackSeek, PlaybackSet, StartSign, Status, Stored, Wheel, When,
-    Wish, World, gap, point_name,
+    Grade, LastDrive, Moment, PlaybackSeek, PlaybackSet, Retries, Score, StartSign, Status, Stored,
+    Wheel, When, Wish, World, best_is_called, gap, point_name, retries_text,
 };
 use tmds_sim::{CarModel, SetupError, TrackMap};
 
@@ -46,7 +46,7 @@ pub struct DriveView {
     /// Waits for a key to be pressed for this.
     changing: Option<Does>,
     /// Stop was pressed: what is to become of the drive?
-    stopping: bool,
+    pub(super) stopping: bool,
     /// The camera from before.
     before: Option<Mode>,
     was_on: bool,
@@ -74,7 +74,7 @@ pub struct DriveView {
 const NAME: usize = crate::library::rules::MAX_NAME;
 
 /// The word on the button for the last checkpoint, before there is one and after.
-const TO_THE: [&str; 2] = ["To the start", "Checkpoint"];
+pub(super) const TO_THE: [&str; 2] = ["To the start", "Checkpoint"];
 
 /// How the buttons under the picture are drawn: as roomy as they fit into as few rows as there have to be.
 #[derive(Clone, Copy)]
@@ -169,7 +169,7 @@ fn small(key: &str) -> egui::RichText {
 const SMALL: f32 = 11.5;
 
 /// What a finish is worth, in words, and how much was missing for more.
-fn result(time: i32, won: Option<Grade>, goals: &[(Grade, u32)]) -> (String, Option<String>) {
+fn result(score: Score, won: Option<Grade>, goals: &[(Grade, u32)]) -> (String, Option<String>) {
     let title = match won {
         Some(Grade::Author) => "Author medal!",
         Some(Grade::Gold) => "Gold medal!",
@@ -177,13 +177,7 @@ fn result(time: i32, won: Option<Grade>, goals: &[(Grade, u32)]) -> (String, Opt
         Some(Grade::Bronze) => "Bronze medal!",
         None => "No medal this time",
     };
-    // As fast as a medal's time is not enough, as in the game.
-    let missed = goals.iter().find(|(_, goal)| time.unsigned_abs() >= *goal);
-    let more = missed.map(|(g, goal)| {
-        let by = HudTime::from_raw((time.unsigned_abs() - goal).min(i32::MAX as u32) as i32);
-        format!("{by} slower than {}", g.name())
-    });
-    (title.to_owned(), more)
+    (title.to_owned(), score.missing(goals))
 }
 
 /// What becomes of a run if a drive goes into it that is one's own from this step on, or all of it.
@@ -343,6 +337,9 @@ pub(super) fn card(ui: &egui::Ui, rect: egui::Rect, name: &str, add: impl FnOnce
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_width(width);
                 add(ui);
+                if crate::touch::waits_for_fingers(ui.ctx(), name) {
+                    crate::widgets::cover(ui);
+                }
             });
         });
 }
@@ -421,7 +418,8 @@ impl TracksView {
             self.driving.hint.begin();
             self.driving.kept = None;
             self.driving.before = Some(self.mode);
-            self.driving.keys_open = is_persons && !self.driving.knows_keys;
+            let by_touch = crate::touch::is_used(ctx);
+            self.driving.keys_open = is_persons && !self.driving.knows_keys && !by_touch;
             self.set_mode(Mode::Follow);
             return;
         }
@@ -445,13 +443,15 @@ impl TracksView {
         self.screen.load(super::LOAD_BUDGET);
         let loads_track = self.screen.picture.loading.is_some();
         let loads_cars = self.step_ghosts(ui.ctx());
-        egui::Panel::bottom("tracks_drive").show(ui, |ui| self.drive_bar(ui));
-        if self.has_lab() {
-            self.lab_side(ui);
+        if crate::touch::is_used(ui.ctx()) {
+            self.drive_by_touch(ui);
+        } else {
+            egui::Panel::bottom("tracks_drive").show(ui, |ui| self.drive_bar(ui));
+            if self.has_lab() {
+                self.lab_side(ui);
+            }
+            self.drive_picture(ui);
         }
-        let rect = ui.available_rect_before_wrap();
-        self.viewport(ui);
-        self.drive_over(ui, rect);
         if self.has_card() {
             crate::keys::card_is_open(ui.ctx());
         }
@@ -469,6 +469,12 @@ impl TracksView {
             ui.ctx().request_repaint();
         }
         true
+    }
+
+    pub(super) fn drive_picture(&mut self, ui: &mut egui::Ui) {
+        let rect = ui.available_rect_before_wrap();
+        self.viewport(ui);
+        self.drive_over(ui, rect);
     }
 
     /// A card that somebody has opened lies over the picture. That of the finish is none of those.
@@ -556,7 +562,12 @@ impl TracksView {
         let held: Vec<(String, bool)> = self
             .held_here()
             .into_iter()
-            .map(|(which, time, _, fastest)| (format!("Keep the {which} drive ({time})"), fastest))
+            .map(|(which, score, _, fastest)| {
+                (
+                    format!("Keep the {which} drive ({})", score.text()),
+                    fastest,
+                )
+            })
             .collect();
         let of = [Does::Pause, Does::Restart, Does::Respawn, Does::Back].map(|d| (d, named(d)));
         let key = |i: usize| of[i].1.as_deref().map(|k| (of[i].0, k));
@@ -647,16 +658,17 @@ impl TracksView {
         ui.add_space(4.0);
     }
 
-    /// The finished drives on this track that are held and not kept: the last one, and the fastest if that is another. What each is called, its time, what
-    /// tells it from others, and whether it is the fastest.
-    fn held_here(&self) -> Vec<(&'static str, HudTime, u64, bool)> {
+    /// The finished drives on this track that are held and not kept: the last one, and the fastest if that is another. On a platform track that is the one
+    /// with the fewest retries. What each is called, its finish, what tells it from others, and whether it is the fastest.
+    fn held_here(&self) -> Vec<(&'static str, Score, u64, bool)> {
         let s = self.playback.state();
         let here = s.race.as_ref().map(|r| r.source);
         let (last, fastest) = s.held();
-        let all = [("last", last, false), ("fastest", fastest, true)];
+        let best = here.as_ref().map_or("fastest", best_is_called);
+        let all = [("last", last, false), (best, fastest, true)];
         let of = |(which, d, is_fastest): (&'static str, Option<&LastDrive>, bool)| {
             let d = d.filter(|d| Some(d.track) == here)?;
-            Some((which, HudTime::from_raw(d.time_raw?), d.id(), is_fastest))
+            Some((which, d.score()?, d.id(), is_fastest))
         };
         all.into_iter().filter_map(of).collect()
     }
@@ -794,7 +806,9 @@ impl TracksView {
             p,
             left,
             Align2::LEFT_BOTTOM,
-            &w.clock().to_string(),
+            // On a platform track the time does not count.
+            &w.retries()
+                .map_or_else(|| w.clock().to_string(), |_| retries_text(w.respawns())),
             big,
             Color32::WHITE,
         );
@@ -826,11 +840,12 @@ impl TracksView {
                 say(p, at, Align2::CENTER_TOP, &said, mid, gap_color(&gap));
             }
         }
-        if let Some(time) = w.finish_shown()
+        if w.finish_shown().is_some()
+            && let Some(score) = w.score()
             && w.status() != Status::Over
         {
             let goals = race.map(|r| r.goals()).unwrap_or_default();
-            let (title, _) = result(time, race.and_then(|r| r.grade(time)), &goals);
+            let (title, _) = result(score, race.and_then(|r| r.grade_of(score)), &goals);
             say(
                 p,
                 middle,
@@ -870,13 +885,20 @@ impl TracksView {
         let Some(w) = s.drive.wheel() else { return };
         let race = s.race.as_ref();
         let goals = race.map(|r| r.goals()).unwrap_or_default();
-        let (title, lines) = match w.finish_raw() {
-            Some(time) => {
-                let won = race.and_then(|r| r.grade(time));
-                let (title, more) = result(time, won, &goals);
-                let mut lines = vec![HudTime::from_raw(time).to_string()];
-                lines.extend(more);
-                (title, lines)
+        let (title, lines) = match w.score() {
+            Some(score) => {
+                let won = race.and_then(|r| r.grade_of(score));
+                let (title, more) = result(score, won, &goals);
+                let time = HudTime::from_raw(score.time_raw).to_string();
+                // What counts comes first.
+                let (first, time) = match score.retries {
+                    Retries::Known(n) => (retries_text(n), Some(format!("Time: {time}"))),
+                    _ => (time, None),
+                };
+                (
+                    title,
+                    [Some(first), more, time].into_iter().flatten().collect(),
+                )
             }
             None if w.step_now() <= 0 => ("Not started yet".to_owned(), Vec::new()),
             None => (
@@ -890,16 +912,17 @@ impl TracksView {
         let can_keep = w.drive().record_count() > 0;
         let can_go_on = w.status() == Status::Paused;
         let finished = w.finish_raw().is_some();
-        // A faster one that is held already stays beside it.
+        // A better one that is held already stays beside it.
         let (last, fastest) = s.held();
         let here = race.map(|r| r.source);
         let faster = [last, fastest].into_iter().flatten();
         let faster = faster.filter(|d| Some(d.track) == here && !d.declined);
-        let faster = faster.filter_map(|d| d.time_raw).min();
-        let faster = faster.filter(|t| w.finish_raw().is_some_and(|now| *t < now));
-        let faster = faster.map(|t| {
-            let t = HudTime::from_raw(t);
-            format!("From the countdown. You can still keep this drive then, and your fastest, {t}, too: \"Keep the last drive\", \"Keep the fastest drive\".")
+        let faster = faster.filter_map(LastDrive::score).min_by_key(|f| f.rank());
+        let faster = faster.filter(|f| w.score().is_some_and(|now| f.rank() < now.rank()));
+        let faster = faster.map(|f| {
+            let best = here.as_ref().map_or("fastest", best_is_called);
+            let f = f.text();
+            format!("From the countdown. You can still keep this drive then, and your {best}, {f}, too: \"Keep the last drive\", \"Keep the {best} drive\".")
         });
         // What it replaces if it goes into the run it was taken over from.
         let into_run = w.run.map(|_| into_the_run(w.driven_from()));
@@ -1004,7 +1027,7 @@ impl TracksView {
             ui.label(egui::RichText::new("How to drive").size(20.0).strong());
             if on_a_phone(ui) {
                 ui.label(
-                    "Driving needs a keyboard or a gamepad. Buttons for the finger come later.",
+                    "Touch the screen to drive with your thumbs. That is new, and has been tried on few phones so far. These are the keys of a keyboard.",
                 );
             }
             egui::ScrollArea::vertical()
@@ -1186,10 +1209,11 @@ impl TracksView {
             return;
         }
         let text = match held[..] {
-            [(_, last, ..), (_, best, ..)] => {
-                format!("Your last drive, {last}, and your fastest, {best}, are not kept.")
+            [(_, last, ..), (which, best, ..)] => {
+                let (last, best) = (last.text(), best.text());
+                format!("Your last drive, {last}, and your {which}, {best}, are not kept.")
             }
-            [(_, time, ..), ..] => format!("Your last drive, {time}, is not kept."),
+            [(_, last, ..), ..] => format!("Your last drive, {}, is not kept.", last.text()),
             [] => return,
         };
         let studio = &self.playback.studio;
@@ -1425,7 +1449,7 @@ impl TracksView {
     }
 
     /// The balloons decide a collision shape on some tracks.
-    fn grounds(&self) -> Option<tmds_session::Grounds> {
+    pub(super) fn grounds(&self) -> Option<tmds_session::Grounds> {
         let (Some(rom), super::DataState::Ready(data), Some(Opened { track, .. })) =
             (self.rom.clone(), &self.state, &self.opened)
         else {
@@ -1488,7 +1512,11 @@ mod tests {
             (Grade::Silver, 27 * 4096),
             (Grade::Gold, 25 * 4096),
         ];
-        let said = |s: i32, won| result(s * 4096, won, &goals);
+        let at = |s: i32, retries| Score {
+            time_raw: s * 4096,
+            retries,
+        };
+        let said = |s: i32, won| result(at(s, Retries::DontCount), won, &goals);
         assert_eq!(said(20, Some(Grade::Gold)), ("Gold medal!".into(), None));
         let (title, more) = said(26, Some(Grade::Silver));
         assert_eq!(title, "Silver medal!");
@@ -1497,6 +1525,13 @@ mod tests {
         assert_eq!(title, "No medal this time");
         // As fast as bronze is not bronze.
         assert_eq!(more.as_deref(), Some("0:00.00 slower than bronze"));
+        // On a platform track as few as the goal is enough, and the time says nothing.
+        let goals = [(Grade::Bronze, 10), (Grade::Silver, 6), (Grade::Gold, 0)];
+        let more = |n| result(at(500, Retries::Known(n)), None, &goals).1;
+        assert_eq!(more(12).as_deref(), Some("2 retries fewer is bronze"));
+        assert_eq!(more(10).as_deref(), Some("4 retries fewer is silver"));
+        assert_eq!(more(1).as_deref(), Some("1 retry fewer is gold"));
+        assert_eq!(more(0), None);
     }
 }
 

@@ -164,6 +164,40 @@ impl Game {
     }
 }
 
+/// Our channels and mixer, led by the game's writes.
+struct Leader<'a> {
+    game: Game,
+    next: std::iter::Peekable<std::slice::Iter<'a, Wrote>>,
+    hardware: Hardware,
+}
+
+impl<'a> Leader<'a> {
+    fn new(sdat: &[u8], m: &Music, all: &'a [Wrote], song: &Arc<Song>) -> Self {
+        Self {
+            game: Game::new(sdat, m, all),
+            next: all.iter().peekable(),
+            hardware: Hardware::new(Arc::clone(song)),
+        }
+    }
+
+    /// The sum of this sample, after what was written before it. The samples are asked for one after the other.
+    fn next_sum(&mut self, sample: i64) -> [i32; 2] {
+        let ours = &mut self.hardware;
+        while let Some(w) = self.next.next_if(|w| w.sample <= sample) {
+            match self.game.take(*w) {
+                Some((c, Did::Stop)) => ours.stop(c),
+                Some((c, Did::Set((f, d, pan, timer, _)))) => ours.set(c, (f, d), timer, pan),
+                Some((c, Did::Start((f, d, pan, timer, i)))) => {
+                    ours.set(c, (f, d), timer, pan);
+                    ours.start(c, i);
+                }
+                None => {}
+            }
+        }
+        ours.next_sum()
+    }
+}
+
 fn piece(sdat: &[u8], id: &str) -> (Music, Arc<Song>) {
     let library = SoundLibrary::parse(sdat).expect("the library");
     let m = library.piece(id).expect("the piece").clone();
@@ -192,30 +226,17 @@ fn the_mixer_is_the_emulators() {
             .map(|[a, b, c, d]| [i16::from_le_bytes([*a, *b]), i16::from_le_bytes([*c, *d])])
             .collect();
         assert!(recorded.len() > 3_000_000);
-        let mut game = Game::new(&sdat, &m, &all);
-        let mut ours = Hardware::new(song);
-        let mut next = all.iter().peekable();
+        let mut ours = Leader::new(&sdat, &m, &all, &song);
         let (mut cut, mut loudest) = (0, 0);
         for (n, want) in recorded.iter().enumerate() {
-            while let Some(w) = next.next_if(|w| w.sample <= n as i64) {
-                match game.take(*w) {
-                    Some((c, Did::Stop)) => ours.stop(c),
-                    Some((c, Did::Set((f, d, pan, timer, _)))) => ours.set(c, (f, d), timer, pan),
-                    Some((c, Did::Start((f, d, pan, timer, i)))) => {
-                        ours.set(c, (f, d), timer, pan);
-                        ours.start(c, i);
-                    }
-                    None => {}
-                }
-            }
-            let sum = ours.next_sum();
+            let sum = ours.next_sum(n as i64);
             let got = sum.map(|s| s.clamp(-0x8000, 0x7fff) as i16);
             assert_eq!(got, *want, "{name}, sample {n}");
             cut += usize::from(sum != got.map(i32::from));
             loudest = loudest.max(sum[0].abs()).max(sum[1].abs());
         }
         eprintln!(
-            "{name}: {} samples, no difference; {cut} of them cut off, the loudest would be {:.2}",
+            "{name}: {} samples, no difference; {cut} of them cut off on one side or both, the loudest would be {:.2}",
             recorded.len(),
             f64::from(loudest) / 32768.0
         );
@@ -236,12 +257,12 @@ struct Played {
     edges: Vec<(u32, u32, i64)>,
 }
 
-/// Plays until so many samples after the first note. `each` gets the registers after each period and how long that note is ago.
+/// Plays until so many samples after the first note. `each` gets the registers after each sample, its number from that note on, and its number in the period.
 fn play(
     song: &Arc<Song>,
     unknown: &Unknown,
     until: i64,
-    mut each: impl FnMut(i64, &[Registers; 16]),
+    mut each: impl FnMut(i64, u32, &[Registers; 16]),
 ) -> Played {
     let mut synth = Synth::new(Arc::clone(song)).after(unknown.left);
     let (mut starts, mut edges) = (Vec::new(), Vec::new());
@@ -258,13 +279,13 @@ fn play(
                 starts.push((c, set_of(&now[c]), n - first));
             }
             before = now;
-            if let Some(first) = first {
-                each(n - first, &now);
-            }
         }
         synth.next_sum();
-        (n, since) = (n + 1, since + 1);
         let now = synth.registers();
+        if let Some(first) = first {
+            each(n - first, since, &now);
+        }
+        (n, since) = (n + 1, since + 1);
         if LOOKS_LATER.abs_diff(since) <= 3 && first.is_some() {
             let ended = |c: &usize| before[*c].is_busy && !now[*c].is_busy;
             let ended = (0..CHANNELS).filter(ended);
@@ -273,6 +294,21 @@ fn play(
         before = now;
     }
     Played { starts, edges }
+}
+
+/// What the test has found out about a piece, or counted.
+#[derive(Debug, Default, PartialEq)]
+struct Found {
+    /// The looks at another moment: the period's number, and after how many samples.
+    looks: Vec<(u32, u32)>,
+    /// Recordings that end within 3 samples of a look, those among them.
+    close: usize,
+    /// Channels that still had the volume of what was heard before, and in how many ways that could be chosen as well.
+    left: Vec<usize>,
+    ways: usize,
+    /// As ours decides by itself: notes on another channel, and notes that are missing.
+    elsewhere: usize,
+    missing: usize,
 }
 
 /// How many notes are the same from the beginning on, with their channels.
@@ -302,7 +338,7 @@ fn notes(sdat: &[u8], m: &Music, all: &[Wrote]) -> (Vec<Start>, i64) {
 #[ignore = "needs TMDS_ROM and TMDS_EMULATOR_TRACES"]
 fn the_notes_are_the_games() {
     let sdat = sound_data();
-    let (mut all_notes, mut otherwise) = (0, Vec::new());
+    let (mut all_notes, mut found) = (0, Vec::new());
     for (id, name) in PIECES {
         let (m, song) = piece(&sdat, id);
         let all = writes(name);
@@ -340,34 +376,53 @@ fn the_notes_are_the_games() {
                 left: of(*mask),
                 ..Unknown::default()
             };
-            same(&play(&song, &unknown, 400_000, |_, _| {}).starts, &theirs)
+            same(
+                &play(&song, &unknown, 400_000, |_, _, _| {}).starts,
+                &theirs,
+            )
         };
-        let mask = (0..1 << written.len()).max_by_key(good).expect("one");
+        let all_good: Vec<usize> = (0..1 << written.len()).map(|m| good(&m)).collect();
+        let most = all_good.iter().max().expect("one");
+        let mask = all_good.iter().position(|g| g == most).expect("one");
         unknown.left = of(mask);
+        let mut f = Found {
+            left: (0..CHANNELS)
+                .filter(|c| unknown.left[*c] != (0, 0))
+                .collect(),
+            ways: all_good.iter().filter(|g| *g == most).count(),
+            ..Found::default()
+        };
 
-        let ours = play(&song, &unknown, end, |_, _| {}).starts;
+        let ours = play(&song, &unknown, end, |_, _, _| {}).starts;
         assert_eq!(ours.len(), theirs.len(), "{name}");
         // By the number of the period, as those of one period have another order on other channels.
-        let numbered = |starts: &[Start]| -> Vec<(i64, Set)> {
+        let numbered = |starts: &[Start]| -> Vec<(i64, Set, usize)> {
             let period = |n: i64| (2 * n + 170) / 341;
-            starts.iter().map(|s| (period(s.2), s.1)).collect()
+            starts.iter().map(|s| (period(s.2), s.1, s.0)).collect()
         };
-        let mut heard = numbered(&ours);
-        let mut missing = numbered(&theirs);
-        missing.retain(|t| match heard.iter().position(|o| o == t) {
-            Some(at) => {
-                heard.swap_remove(at);
-                false
+        // A note is missing if ours has none like it in that period, and elsewhere if it has one on another channel.
+        let less = |mut all: Vec<(i64, Set, usize)>, by: &[(i64, Set, usize)]| {
+            for b in by {
+                if let Some(at) = all.iter().position(|a| a == b) {
+                    all.swap_remove(at);
+                }
             }
-            None => true,
-        });
-        let missing = missing.len();
-        let elsewhere = ours.iter().zip(&theirs).filter(|(a, b)| a.0 != b.0).count();
+            all.len()
+        };
+        let anywhere = |all: &[(i64, Set, usize)]| -> Vec<_> {
+            all.iter()
+                .map(|(period, set, _)| (*period, *set, 0))
+                .collect()
+        };
+        let (ours, theirs_too) = (numbered(&ours), numbered(&theirs));
+        f.missing = less(anywhere(&theirs_too), &anywhere(&ours));
+        f.elsewhere = less(theirs_too, &ours) - f.missing;
 
         loop {
-            let Played { starts, edges } = play(&song, &unknown, end, |_, _| {});
+            let Played { starts, edges } = play(&song, &unknown, end, |_, _, _| {});
             let good = same(&starts, &theirs);
             if good == theirs.len() {
+                f.close = edges.len();
                 break;
             }
             let at = theirs[good].2;
@@ -383,7 +438,7 @@ fn the_notes_are_the_games() {
                     ..unknown
                 };
                 other.looks.insert(*period, looks);
-                let starts = play(&song, &other, at + 200_000, |_, _| {}).starts;
+                let starts = play(&song, &other, at + 200_000, |_, _, _| {}).starts;
                 (same(&starts, &theirs), other)
             });
             let best = tried.max_by_key(|t| t.0).filter(|t| t.0 > good);
@@ -392,21 +447,29 @@ fn the_notes_are_the_games() {
                 .1;
         }
 
-        let mut game = Game::new(&sdat, &m, &all);
-        let mut next = all.iter().peekable();
-        let mut compared = 0;
-        let played = play(&song, &unknown, end, |n, registers| {
-            // Its writes of one period can lie on two samples.
-            while let Some(w) = next.next_if(|w| w.sample <= first + n + LATE) {
-                game.take(*w);
-            }
-            for (c, r) in registers.iter().enumerate().filter(|(_, r)| r.is_busy) {
-                assert_eq!(
-                    Some(set_of(r)),
-                    game.set(c),
-                    "{name}, sample {n}, channel {c}"
+        let mut game = Leader::new(&sdat, &m, &all, &song);
+        let (mut compared, mut differ, mut longest) = (0, [0; CHANNELS], 0);
+        let played = play(&song, &unknown, end, |n, since, registers| {
+            game.next_sum(first + n);
+            let theirs = game.hardware.registers();
+            for c in (0..CHANNELS).filter(|c| m.locked() & 1 << c == 0) {
+                // Which channels sound: both ways, and in every sample. The game's writes can be a little late.
+                let (a, b) = (&registers[c], &theirs[c]);
+                differ[c] = if a.is_busy == b.is_busy {
+                    0
+                } else {
+                    differ[c] + 1
+                };
+                longest = longest.max(differ[c]);
+                assert!(
+                    longest <= LATE,
+                    "{name}, sample {n}, channel {c}: {a:?} {b:?}"
                 );
-                compared += 1;
+                // By then the writes of a period are all there.
+                if i64::from(since) == LATE && (a.is_busy || b.is_busy) {
+                    assert_eq!(set_of(a), set_of(b), "{name}, sample {n}, channel {c}");
+                    compared += 1;
+                }
             }
         });
         let apart = |(a, b): (&Start, &Start)| (a.2 - b.2).abs();
@@ -418,17 +481,53 @@ fn the_notes_are_the_games() {
             .max()
             .unwrap_or(0);
         assert!(apart <= LATE, "{name}: {apart}");
+        f.looks = unknown.looks.into_iter().collect();
         eprintln!(
-            "{name}: {} notes, at most {apart} samples apart, {elsewhere} at first on another channel and {missing} replaced by another one at once; none with {} looks at another moment: {:?}; {compared} times a channel's registers",
+            "{name}: {} notes, at most {apart} samples apart, {compared} times a channel's registers, never for more than {longest} samples only one of them \
+             sounds. {f:?}",
             theirs.len(),
-            unknown.looks.len(),
-            unknown.looks.values()
         );
         all_notes += theirs.len();
-        otherwise.push([elsewhere, missing, unknown.looks.len()]);
+        found.push(f);
     }
     eprintln!("{all_notes} notes: no difference");
-    assert_eq!(otherwise, [[1, 0, 1], [442, 2, 16], [0; 3], [0; 3]]);
+    let of =
+        |looks: &[(u32, u32)], close, left: &[usize], ways, [elsewhere, missing]: [usize; 2]| {
+            Found {
+                looks: looks.to_vec(),
+                close,
+                left: left.to_vec(),
+                ways,
+                elsewhere,
+                missing,
+            }
+        };
+    // So nothing new is taken for one of these cases. In the menus nothing had been heard before.
+    let stadium = [
+        (3970, 6),
+        (4930, 6),
+        (6239, 5),
+        (8770, 6),
+        (9119, 5),
+        (9730, 6),
+        (10079, 5),
+        (12610, 6),
+        (13570, 6),
+        (14530, 6),
+        (14879, 5),
+        (17410, 6),
+        (18370, 6),
+        (19330, 6),
+        (19679, 5),
+        (20639, 5),
+    ];
+    let pinned = [
+        of(&[(1298, 6)], 82, &[], 32, [1, 0]),
+        of(&stadium, 315, &[0, 5, 6, 7], 2, [625, 2]),
+        of(&[], 1, &[0, 6, 7], 3, [0, 0]),
+        of(&[], 41, &[0, 4, 5, 6, 7], 2, [0, 0]),
+    ];
+    assert_eq!(found, pinned);
 }
 
 /// Half a minute, recorded from the console's start and from the start of a race: on which channels the notes are. After a race the menus have six
@@ -456,7 +555,7 @@ fn the_channels_are_the_games() {
         looks: BTreeMap::from([(1298, 6)]),
         ..Unknown::default()
     };
-    let ours = play(&song, &unknown, end, |_, _| {}).starts;
+    let ours = play(&song, &unknown, end, |_, _, _| {}).starts;
     assert_eq!(
         (same(&ours, &theirs), ours.len()),
         (theirs.len(), theirs.len())
@@ -465,7 +564,7 @@ fn the_channels_are_the_games() {
     let (counts, theirs, song) = of("stadiummusic", "channels-stadium-race-30s");
     assert_eq!(counts, [119, 0, 89, 0, 89, 112, 96, 91]);
     let end = theirs.last().expect("a note").2 + 100;
-    let ours = play(&song, &Unknown::default(), end, |_, _| {}).starts;
+    let ours = play(&song, &Unknown::default(), end, |_, _, _| {}).starts;
     eprintln!(
         "Stadium, 30 s: the game's {counts:?}, ours {:?}",
         count(&ours)

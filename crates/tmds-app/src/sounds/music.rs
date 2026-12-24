@@ -38,7 +38,6 @@ impl Stream {
 
     /// Goes on by so much without a sound, much quicker than by [`Self::next`]: then it is where it would be if it had been heard.
     // For a video, which can begin in the middle of a race.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn skip(&mut self, seconds: f64) {
         let to = self.part + seconds.max(0.0) * MIXER_HZ;
         self.part = to.fract();

@@ -37,7 +37,13 @@ pub fn button_with_card(w: &mut Widgets<'_>, studio: &Studio, is_open: bool, hei
     button(w, studio, height);
     w.ui.spacing_mut().item_spacing.x = space;
     let hover = "How loud it is, the horn, what you hear and see, and of which cars";
-    let size = egui::vec2(ARROW, height);
+    // For a thumb it is as wide as it is high: beside it is the switch.
+    let width = if height < crate::touch::SMALL {
+        ARROW
+    } else {
+        height
+    };
+    let size = egui::vec2(width, height);
     w.arrow_here(size, is_open, "What you hear and see", hover)
 }
 

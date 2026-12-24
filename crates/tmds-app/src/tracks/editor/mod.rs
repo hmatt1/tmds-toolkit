@@ -19,7 +19,8 @@ use tmds_session::{
     Buttons, Check, Command, DriveStart, DriveTakeOver, Driven, Driver, EditRedo, EditUndo, Ending,
     GhostKey, GhostsSet, LineBy, MAX_STEPS, Moment, OwnMoment, PlaybackPause, PlaybackSeek,
     PlaybackSet, PlaybackStep, Rewrite, RunsAdd, RunsDeleteSteps, RunsDiscard, RunsHoldLast,
-    RunsInsertSteps, RunsKeep, SPEEDS, TimelineClose, TimelineOpen, gap, point_name, to_make,
+    RunsInsertSteps, RunsKeep, SPEEDS, TimelineClose, TimelineOpen, gap, point_name, retries_text,
+    to_make,
 };
 
 use self::clip::Clip;
@@ -144,7 +145,14 @@ fn outcome_of(d: &Driven, original: &str) -> Outcome {
     let is_finish = |p: SplitPoint| p == SplitPoint::Finish;
     let had_finished = d.original().splits.iter().any(|s| is_finish(s.point));
     let title = match d.ending() {
-        Ending::Finished { time_raw } => format!("Finish {}", raw_time(time_raw.unsigned_abs())),
+        Ending::Finished { time_raw } => {
+            let time = raw_time(time_raw.unsigned_abs());
+            // On a platform track they are what counts.
+            match d.retries() {
+                Some(n) => format!("Finish with {}, {time}", retries_text(n)),
+                None => format!("Finish {time}"),
+            }
+        }
         Ending::Driving => "Driving it again.".into(),
         Ending::NoMoreButtons { step } if had_finished => {
             format!(
