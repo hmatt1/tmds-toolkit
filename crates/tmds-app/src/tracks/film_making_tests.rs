@@ -564,6 +564,7 @@ fn a_film_by_hand() {
         w.frame(Vec::new(), |ui| show(ui, &mut v));
     }
     assert!(!w.text.contains("will be silent"), "{}", w.text);
+    assert!(w.text.contains("With music"), "{}", w.text);
     let speeds = w.places.iter().filter(|(t, _)| t == "1x");
     let at = speeds.map(|(_, r)| r.center()).next_back();
     w.click_at(at.expect("the speed"), |ui| show(ui, &mut v));
@@ -677,6 +678,7 @@ fn a_real_race_as_mp4() {
         rate: tmds_video::Ratio { num: 60, den: 1 },
         countdown: true,
         shown: super::film::Shown::default(),
+        music: true,
     };
     let again = v.race_film(&w.ctx, &order).expect("a race");
     let start = std::time::Instant::now();
@@ -795,6 +797,89 @@ fn a_real_race_as_mp4() {
     }
     if let Some(keep) = std::env::var_os("TMDS_RENDER_DIR") {
         std::fs::copy(&file, Path::new(&keep).join("race.mp4")).expect("a copy");
+    }
+}
+
+/// A platform track as an .mp4, from before the X in the middle of it to after it: every picture is the one that belongs there, and in the lower left corner the
+/// number is another one from the picture on in which the car jumps back.
+#[cfg(windows)]
+#[test]
+#[ignore = "needs TMDS_ROM and ffmpeg"]
+fn a_platform_track_as_mp4() {
+    const BACK: i64 = 3313;
+    let Some(gpu) = gpu("a_platform_track_as_mp4") else {
+        return;
+    };
+    let place = Place::new("platform");
+    let mut w = Window::new(Some(&gpu), [1280, 720]);
+    let mut v = rom_view(&w);
+    super::film_tests::drive_a_platform_track(&mut w, &mut v);
+    v.set_mode(Mode::Follow);
+    settle_whole(&mut w, &mut v);
+    let films = v.films.clone();
+    let size = (1280_u32, 720_u32);
+    let (from, to) = (BACK - 30, BACK + 30);
+    let with = json!({ "size_px": [size.0, size.1], "from_step": from, "to_step": to });
+    let file = place.0.join("platform.mp4");
+    let patience = Patience::new();
+    loop {
+        match films.export(&w.ctx, &w.host, &v, with.clone(), path(&file)) {
+            Ok(_) => break,
+            Err(e) if e.kind == Kind::NotReady => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(e) => panic!("{e}"),
+        }
+        patience.check("the encoder's answer");
+    }
+    let rate = tmds_video::Ratio { num: 60, den: 1 };
+    let order = super::film::FilmOrder {
+        size,
+        rate,
+        countdown: false,
+        shown: super::film::Shown::default(),
+        music: true,
+    };
+    let again = v.race_film(&w.ctx, &order).expect("a race");
+    let patience = Patience::new();
+    while films.is_busy() {
+        films.turn(&w.ctx, &w.host);
+        w.host.turn_by(&w.ctx, 0.0);
+        patience.check("the film");
+    }
+    let told = films.told().expect("a word");
+    assert_eq!(told, ("Saved as platform.mp4.".into(), false));
+    let args = [
+        "-vf",
+        "scale=in_color_matrix=bt709:in_range=tv,format=rgb24",
+        "-fps_mode",
+        "passthrough",
+        "-f",
+        "rawvideo",
+        "-",
+    ];
+    let all = read_back(&file, &args);
+    let one = 3 * (size.0 * size.1) as usize;
+    let clock = tmds_video::Clock::new(from, to, rate, tmds_video::Ratio::ONE);
+    assert_eq!(all.len(), one * clock.pictures() as usize);
+    let (mut worst, mut seen) = (0.0_f64, std::collections::BTreeSet::new());
+    for (n, got) in (0..).zip(all.chunks_exact(one)) {
+        let at = clock.picture(n);
+        worst = worst.max(apart(&pixels(&gpu, &again, n, at), got));
+        // What the display says at that moment, as the window has it.
+        let step = at.step as f64;
+        v.playback
+            .run(PlaybackSeek::of(tmds_session::Moment::Step(step)));
+        let now = v.playback.state().race_display(None).expect("shown");
+        seen.insert((at.step >= BACK, now.retries));
+    }
+    println!("off by {worst:.2} of 255 at most");
+    assert!(worst < 9.0, "{worst}");
+    let seen: Vec<_> = seen.into_iter().collect();
+    assert_eq!(seen[0], (false, Some(1)));
+    assert!(seen[1..].iter().all(|s| s.0 && s.1 > Some(1)), "{seen:?}");
+    if let Some(keep) = std::env::var_os("TMDS_RENDER_DIR") {
+        std::fs::copy(&file, Path::new(&keep).join("platform.mp4")).expect("a copy");
     }
 }
 

@@ -310,7 +310,13 @@ fn a_thing_is_what_its_bytes_are() {
     let got = read(&lies, &both);
     let kinds: Vec<&str> = got.things.iter().map(|t| t.new.kind).collect();
     assert_eq!(kinds, [MODEL, GHOST]);
-    assert!(got.things[1].new.ghost.is_some_and(|f| f.laps == 2));
+    assert!(
+        got.things[1]
+            .new
+            .ghost
+            .as_ref()
+            .is_some_and(|f| f.laps == 2)
+    );
     // Other bytes than the ones that are named, or none.
     let got = read(&text, &[(&a, &ghost), (&b, &model)]);
     assert_eq!((got.things.len(), got.left_out), (0, 2));
@@ -348,7 +354,8 @@ fn a_thing_is_what_its_bytes_are() {
     // Which race a ghost is on: the name of a race, and only for a ghost.
     for (on, comes) in [
         ("sta/easy/0", Some("sta/easy/0")),
-        ("pla/easy/0", None),
+        ("pla/easy/0", Some("pla/easy/0")),
+        ("puz/easy/0", None),
         ("../sta/easy/0", None),
         ("C:/Users/somebody", None),
         ("", None),

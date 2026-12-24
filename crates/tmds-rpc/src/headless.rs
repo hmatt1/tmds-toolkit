@@ -117,8 +117,7 @@ impl Tracks for &'static Game {
         let chase = *game.library.chase1_params(env);
         let race = Race::new(source, env, chase, Some(Arc::clone(&track)));
         let race = race.ok_or_else(|| {
-            let text =
-                "only the 90 races can be opened here; tracks.list has them with with_ghosts";
+            let text = "only races and platform tracks can be opened here; in tracks.list they have can_drive";
             Error::unavailable("no_race", text)
         })?;
         let reader: Reader = Box::new(move |g| {
@@ -175,6 +174,15 @@ pub fn about(source: &TrackSource, t: &Track) -> Json {
             "author": time(u32::try_from(author).ok().filter(|t| *t > 0)),
             "gold": time(gold), "silver": time(silver), "bronze": time(bronze),
         }),
+        // As few retries as that are enough; a time has to be less.
+        Medals::Platform {
+            gold_retries,
+            silver_retries,
+            bronze_retries,
+        } => {
+            let of = |n: Option<i32>| json!({ "respawns": n });
+            json!({ "gold": of(gold_retries), "silver": of(silver_retries), "bronze": of(bronze_retries) })
+        }
         _ => Json::Null,
     };
     // With laps the line itself is counted as one by the game.

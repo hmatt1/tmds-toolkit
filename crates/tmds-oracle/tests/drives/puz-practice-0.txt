@@ -1,0 +1,6 @@
+# puz/practice/0
+# begins at update 0
+a:181 left:24 a+left:7 a+right:27 -:34 b+left:9 a+left:31 a+right:16 a+left:20 a:36 a+left:27 a+right:45 a+left:24 a+right:40 b:32 a+right:34
+a:2 left:6 a:21 a+right:35 a:29 left:5 a+left:33 a:24 b:3 a+left:34 a+right:43 a+left:9 a:42 a+right:25 b:15 a+left:63
+a:9 left:24 a+left:15 b+right:4 b:52 a+right:13 b+right:21 a+left:34 a+right:5 right:21 b+right:37 a+right:2 b+right:12 a:12 a+left:30 b+right:42
+right:5 b+right:19 a+left:15 a+right:6 a:17 a+left:10 right:14 a:37 a+right:21 b+right:24 left:27 a+right:66 right:15 a:24 a+right:37 a:34

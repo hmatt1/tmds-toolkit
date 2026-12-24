@@ -280,7 +280,8 @@ commands! {
     Edit GhostsSet = "ghosts.set" {
         /// One or several of `gold`, `silver`, `bronze`, a ghost of the project like `g12`, `last` (the one you have made last), `own` (all of the
         /// project's on the open track), `all`, `shown`, `followed`, `selected`; or a filter, which names those for which all of it is so: `{ "kind": "drive", "tag": "wet", "name":
-        /// "ann", "shown": true, "locked": false, "finished": true, "faster_than_s": 54 }`. `kind` is `medal`, `drive`, `file` or `run`.
+        /// "ann", "shown": true, "locked": false, "finished": true, "faster_than_s": 54 }`. `kind` is `medal`, `drive`, `file` or `run`. On a platform track the time does not count: there
+        /// `"retries_at_most": 2` names the good ones.
         ghosts: Ghosts,
     } optional {
         /// Whether they are shown. For medals this holds for every track. Of the project's own, 500 can be shown on one track.
@@ -420,6 +421,8 @@ commands! {
         /// without `guessed_braking`, and `nothing` leaves the pictures and lamps of the start. Without the game's race display whoever drives has
         /// the app's own.
         seen: Option<SeenPreset>,
+        /// The game's music for this environment. It goes on while the race does, and stands when that stands. It has no `whose`.
+        music: Change<EffectChange>,
         /// The full engine, by revolutions and gear: `{ "on": true, "whose": "all" }`. `whose` is `followed` or `all`; either can be left out.
         engine: Change<EffectChange>,
         /// The simple engine the game gives to the nearest other car. A car with the full one does not have this one, too.
@@ -550,7 +553,7 @@ commands! {
     /// Makes a ghost of the person's last finished drive that they have not kept: after a restart, on another track, whenever. Of the open track, if there
     /// is one, or else of the track that was driven last.
     Drive DriveKeepLast = "drive.keep_last" {} optional {
-        /// The fastest finished drive there that is not kept, instead of the last one.
+        /// The best finished drive there that is not kept, instead of the last one: the fastest, or on a platform track the one with the fewest retries.
         fastest: bool,
         /// What that ghost is called, in 1 to 64 letters.
         name: Option<String>,
@@ -936,11 +939,11 @@ of_the_host! {
     Query TracksList = "tracks.list" {} optional {
         /// Only those of `stadium`, `desert` or `rally`.
         environment: Option<EnvironmentName>,
-        /// Only those with medal ghosts, which can be driven here: the 90 races.
+        /// Only those with medal ghosts: the 90 races.
         with_ghosts: bool,
     }
 
-    /// Tells about a track: laps, checkpoints, medal times, where it starts.
+    /// Tells about a track: laps, checkpoints, what its medals take, where it starts.
     Query TracksGet = "tracks.get" {} optional {
         /// Which one, like `sta/easy/0` or `Stadium B1`. The open one, if it is left out.
         track: Option<TrackName>,
@@ -958,7 +961,7 @@ of_the_host! {
         size_px: Option<u32>,
     }
 
-    /// Opens a track, with its medal ghosts and the project's own. Whoever drives on the one before does not any more; the ghosts stay in the project.
+    /// Opens a race, with its medal ghosts and the project's own, or a platform track, which has only the project's. Whoever drives on the one before does not any more; the ghosts stay in the project.
     Job TracksOpen = "tracks.open" {
         /// Which one, like `sta/easy/0`, or by its name in the app, like `Stadium B1`.
         track: TrackName,
@@ -986,6 +989,9 @@ of_the_host! {
         speed: Option<f64>,
         /// Whether it has the sound of the race. If it is left out, it has.
         sound: Option<bool>,
+        /// Whether the game's music is in that sound. If it is left out, as `effects.get` says for the screen. It belongs to those who made the game: leave it out if a
+        /// video is for a place that objects to such music.
+        music: Option<bool>,
         /// What of the things over the picture is left out, even if it is on the screen.
         without: Vec<VideoOver>,
         /// `pictures`: numbered PNG files and a WAV file in a new folder, where no .mp4 can be made. `mp4`, if it is left out.
@@ -1015,6 +1021,9 @@ of_the_host! {
         speed: Option<f64>,
         /// Whether it has the sound of the race. If it is left out, it has.
         sound: Option<bool>,
+        /// Whether the game's music is in that sound. If it is left out, as `effects.get` says for the screen. It belongs to those who made the game: leave it out if a
+        /// video is for a place that objects to such music.
+        music: Option<bool>,
         /// What of the things over the picture is left out, even if it is on the screen.
         without: Vec<VideoOver>,
         /// `pictures`: numbered PNG files and a WAV file in a new folder, where no .mp4 can be made. `mp4`, if it is left out.
@@ -1704,6 +1713,9 @@ pub struct GhostIs {
     /// `null` until it has been read, and for one that has not finished.
     pub finish_time_raw: Option<u32>,
     pub finish_time_s: Option<f64>,
+    /// How often X put the car back. Only on a platform track, where that counts and not the time, and `null` if nobody knows it: the file is not one of
+    /// this toolkit.
+    pub retries: Option<u32>,
     pub shown: bool,
     pub skin: u8,
     pub offset_steps: i32,
@@ -1981,6 +1993,7 @@ fn ghost_is(s: &State, key: GhostKey) -> Option<GhostIs> {
         name: name.map_or_else(|| key.to_string(), str::to_owned),
         finish_time_raw: time,
         finish_time_s: time.map(seconds),
+        retries: s.retries_of(key),
         shown: Race::is_on(&s.doc, key),
         skin: entry.map_or_else(|| s.doc.skin(whose).unwrap_or(0), |(_, e)| e.skin),
         offset_steps: s.doc.offset(whose),

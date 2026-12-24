@@ -928,3 +928,78 @@ fn everything_is_forgotten_with_the_bin() {
     ok(f.clear());
     assert_eq!(place.files(), [LOCK, MARK]);
 }
+
+/// The live version writes back only what it knows of a ghost: the retries of a platform drive are gone from the list then, but not from its file, and they
+/// come back into the list, also for what is in the bin. This version keeps what it does not know.
+#[test]
+fn retries_come_back_after_the_live_version() {
+    use super::super::ghost::Facts;
+    use live::index::Edit as Old;
+    use live::store::Store as _;
+    let place = Place::new("bin-live-retries");
+    let facts = |retries| {
+        let more = serde_json::json!({ "stars": 5 });
+        Facts {
+            time: 4096 * 88,
+            laps: 1,
+            checkpoints: 4,
+            start: [1, 2, 3],
+            track: Some(super::super::ghost::Print([7; 20])),
+            retries,
+            more: more.as_object().expect("a map").clone(),
+        }
+    };
+    let mut f = place.open();
+    for (name, bytes, retries) in [("A", A, 2), ("B", B, 3)] {
+        let new = NewItem {
+            ghost: Some(facts(Some(retries))),
+            ..ghost(name, bytes)
+        };
+        ok(f.change(&Edit::Keep(new), bytes));
+    }
+    let index = ok(f.load()).index;
+    let b = meant(&index, &index.items[1].id);
+    ok(to_bin(&mut f, vec![b]));
+    let listed = |place: &Place| -> Vec<Facts> {
+        let items = ok(place.open().load()).index.items;
+        items.into_iter().map(|i| i.ghost.expect("facts")).collect()
+    };
+    assert_eq!(listed(&place), [facts(Some(2)), facts(Some(3))]);
+    // Whatever this one changes, the rest stays.
+    let (id, file) = meant(&index, &index.items[0].id);
+    let name = "Other".to_owned();
+    let rename = Edit::Rename {
+        id: id.clone(),
+        file: file.clone(),
+        name,
+    };
+    ok(f.change(&rename, &[]));
+    assert_eq!(listed(&place), [facts(Some(2)), facts(Some(3))]);
+    // The other one only renames something, and writes the whole list for that.
+    let mut site = old(&place);
+    site.load().map(drop).expect("reads");
+    let rename = Old::Rename {
+        id,
+        file: file.clone(),
+        name: "Old".into(),
+    };
+    site.change(&rename, &[]).map(drop).expect("renames");
+    let bare = Facts {
+        more: serde_json::Map::new(),
+        ..facts(None)
+    };
+    assert_eq!(listed(&place), [bare.clone(), bare.clone()]);
+    is_whole(&place, "after the live version");
+    // One that nobody has read stays as it is.
+    let known = vec![(file, 2), (hash_of(NEW), 9)];
+    ok(f.change(&Edit::Retries(known), &[]));
+    let two = Facts {
+        retries: Some(2),
+        ..bare.clone()
+    };
+    assert_eq!(listed(&place), [two, bare]);
+    ok(f.change(&Edit::Retries(vec![(hash_of(B), 3)]), &[]));
+    let retries: Vec<_> = listed(&place).into_iter().map(|f| f.retries).collect();
+    assert_eq!(retries, [Some(2), Some(3)], "in the bin, too");
+    is_whole(&place, "with the retries again");
+}

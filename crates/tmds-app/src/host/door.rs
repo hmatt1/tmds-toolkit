@@ -15,12 +15,12 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use serde_json::Value as Json;
 use tmds_core::cars::CarLibrary;
-use tmds_core::tracks::{PlaceOptions, TrackKind, TrackLibrary, TrackSource};
+use tmds_core::tracks::{PlaceOptions, TrackLibrary, TrackSource};
 use tmds_rpc::join::{Events, Guest, Server};
 use tmds_rpc::{Begun, Calls, Event, Seat, Tracks, Waits};
 use tmds_session::{
-    Caller, CommandKind, Error, JobId, JobState, Kind, Options, Session, Shell, Spec, spec,
-    track_title,
+    Caller, CommandKind, Error, JobId, JobState, Kind, Options, Session, Shell, Spec, can_drive,
+    spec, track_title,
 };
 
 use crate::rom_source::RomSource;
@@ -288,9 +288,8 @@ impl tmds_rpc::Host for Here<'_> {
 
     fn open(&self, track: TrackSource, balloon: Option<u8>) -> Result<JobId, Error> {
         self.tracks()?;
-        if track.kind != TrackKind::Race {
-            let text =
-                "only the 90 races can be opened here; tracks.list has them with with_ghosts";
+        if !can_drive(&track) {
+            let text = "only races and platform tracks can be opened here; in tracks.list they have can_drive";
             return Err(Error::unavailable("no_race", text));
         }
         let race = |s: &Session| {

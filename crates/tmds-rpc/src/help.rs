@@ -82,12 +82,12 @@ pub const HELP: &[Help] = &[
     row(
         "tracks.list",
         r#"{ "with_ghosts": true }"#,
-        "`tracks`: for each its `track`, its `name` in the app like `Stadium A1`, `environment`, `kind`, `has_ghosts`.",
+        "`tracks`: for each its `track`, its `name` in the app like `Stadium A1`, `environment`, `kind`, `has_ghosts`, and `can_drive`: whether `tracks.open` opens it.",
     ),
     row(
         "tracks.get",
         r#"{ "track": "sta/practice/0" }"#,
-        "`track`, `name`, `environment`, `kind`, `laps`, `checkpoints` in each lap, `blocks`, `medals` with the times to beat, `start_m`, `open`.",
+        "`track`, `name`, `environment`, `kind`, `laps`, `checkpoints` in each lap, `blocks`, `medals` with the times to beat, or on a platform track the `respawns` that are still enough, `start_m`, `open`.",
     ),
     row(
         "tracks.open",
@@ -137,7 +137,7 @@ pub const HELP: &[Help] = &[
         row(
             "ghosts.list",
             "{}",
-            "`ghosts`: for each `ghost`, `track`, `name`, `finish_time_s` and `finish_time_raw` (`null`: not finished), `shown`, `skin`, `offset_steps`, `kind`, `colour`, `opacity`, `name_tag`, `tags`, `locked`, `state` (`ready`, or `elsewhere` for another track), `job`, `why`, `buttons_state`.",
+            "`ghosts`: for each `ghost`, `track`, `name`, `finish_time_s` and `finish_time_raw` (`null`: not finished), `retries` (on a platform track, `null` if nobody knows them), `shown`, `skin`, `offset_steps`, `kind`, `colour`, `opacity`, `name_tag`, `tags`, `locked`, `state` (`ready`, or `elsewhere` for another track), `job`, `why`, `buttons_state`.",
         ),
     ),
     with(
@@ -228,7 +228,7 @@ pub const HELP: &[Help] = &[
     row(
         "effects.get",
         "{}",
-        "`preset` for what is heard and `seen` for what is seen (`null` if it is none of them), and for `engine`, `nearest_engine`, `checkpoint`, `skid`, `crash`, `horn`, `boost_sound`, `countdown_beeps`, `countdown_pictures`, `start_lamps`, `race_display`, `fades`, `turning_sky`, `tyre_smoke`, `car_lights`, `guessed_braking` each whether it is `on`, `whose`, `how` sure it is for the followed ghost (`exact`, `worked_out`, `partly_ours` or `ours`), and whether it is `in_the_game` here.",
+        "`preset` for what is heard and `seen` for what is seen (`null` if it is none of them), and for `music`, `engine`, `nearest_engine`, `checkpoint`, `skid`, `crash`, `horn`, `boost_sound`, `countdown_beeps`, `countdown_pictures`, `start_lamps`, `race_display`, `fades`, `turning_sky`, `tyre_smoke`, `car_lights`, `guessed_braking` each whether it is `on`, `whose`, `how` sure it is for the followed ghost (`exact`, `worked_out`, `partly_ours` or `ours`), and whether it is `in_the_game` here.",
     ),
     row(
         "sound.set",
@@ -296,7 +296,7 @@ pub const HELP: &[Help] = &[
     row(
         "drive.get",
         "{}",
-        "`state`, `who`, `against`, `step` that is shown, `waits_at_step` if the physics lab looks back from the drive's end, `position_m`, `race_time_s`, `kmh`, `lap`, `laps`, `respawns`, `last_split`, `finish_time_s`, `won`, `refused_piece`, `late_steps`, `events`, `kept`, `job`, and of the person's finished drives that nobody has decided about the `last` one and the `fastest`; times also as `_raw`.",
+        "`state`, `who`, `against`, `step` that is shown, `waits_at_step` if the physics lab looks back from the drive's end, `position_m`, `race_time_s`, `kmh`, `lap`, `laps`, `respawns`, `counts_respawns` (a platform track: they count, not the time), `last_split`, `finish_time_s`, `won`, `refused_piece`, `late_steps`, `events`, `kept`, `job`, and of the person's finished drives that nobody has decided about the `last` one and the `fastest`; times also as `_raw`.",
     ),
     row("drive.from_here", "{}", NOTHING),
     row("drive.back", r#"{ "steps": 120 }"#, NOTHING),
@@ -414,7 +414,7 @@ pub const HELP: &[Help] = &[
         row(
             "video.get_plan",
             r#"{ "from_step": 0, "to_step": 600, "size_px": [1280, 720] }"#,
-            "`from_step`, `to_step`, `length_s`, `pictures`, `size_px`, `about_bytes` (that many or fewer; `null` for numbered pictures), whether it is `possible` here and has `sound`, and `why` if something is missing.",
+            "`from_step`, `to_step`, `length_s`, `pictures`, `size_px`, `about_bytes` (that many or fewer; `null` for numbered pictures), whether it is `possible` here and has `sound` and `music`, and `why` if something is missing.",
         ),
     ),
     only(

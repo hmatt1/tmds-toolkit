@@ -15,6 +15,8 @@ use crate::tracks::ghost_lines::renders::{folder, shoot};
 const DESKTOP: [u32; 2] = [1280, 800];
 const LAPTOP: [u32; 2] = [1000, 700];
 const PHONE: [u32; 2] = [390, 844];
+/// The same one on its side.
+const LYING: [u32; 2] = [844, 390];
 
 struct App<'g> {
     app: TmdsApp,
@@ -63,6 +65,15 @@ impl<'g> App<'g> {
         self.w.frame(Vec::new(), |ui| {
             eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
         })
+    }
+
+    /// A frame in which this happens.
+    fn with(&mut self, events: Vec<egui::Event>) {
+        let app = &mut self.app;
+        self.w.frame(events, |ui| {
+            app.host.turn_by(ui.ctx(), 1.0 / 60.0);
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
     }
 
     /// Until nothing moves, or for so long that it does not matter: these pictures are for looking at.
@@ -227,6 +238,67 @@ fn write_film_review_renders() {
     }
 }
 
+/// The way to a race on a phone, upright and on its side.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
+fn write_phone_review_renders() {
+    let dir = folder();
+    let Some(shared) = gpu("write_phone_review_renders") else {
+        return;
+    };
+    for size in [PHONE, LYING] {
+        let mut a = App::new(&shared, size, &dir);
+        a.save("phone_1_start");
+        a.add_the_game();
+        a.save("phone_2_game");
+        a.click_if_there("OK");
+        a.save("phone_3_race");
+        a.tell("phone_3_race");
+        a.click_if_there("List");
+        a.save("phone_4_list");
+        a.click_if_there("Stadium A2");
+        a.save("phone_5_chosen");
+        // As if the button had been touched.
+        crate::touch::set_used(&a.w.ctx, true);
+        a.at_the_wheel();
+        for _ in 0..30 {
+            a.frame();
+        }
+        a.save("phone_6_countdown");
+        let [w, h] = size.map(|v| v as f32);
+        let whole = egui::Rect::from_min_max(egui::pos2(8.0, 8.0), egui::pos2(w - 8.0, h - 8.0));
+        let layout = crate::touch::Layout::of(whole);
+        let at = |part| {
+            let place = layout.parts.iter().find(|(p, _)| *p == part);
+            place.expect("there").1.center()
+        };
+        let touch = |id, pos| egui::Event::Touch {
+            device_id: egui::TouchDeviceId(0),
+            id: egui::TouchId(id),
+            phase: egui::TouchPhase::Start,
+            pos,
+            force: None,
+        };
+        use crate::touch::Part;
+        a.with(vec![touch(1, at(Part::Gas))]);
+        for _ in 0..420 {
+            a.frame();
+        }
+        let left = at(Part::Steer) - egui::vec2(40.0, 0.0);
+        a.with(vec![touch(2, left)]);
+        for _ in 0..12 {
+            a.frame();
+        }
+        a.save("phone_7_driving");
+        a.tell("phone_7_driving");
+        a.with(vec![touch(3, at(Part::Button(tmds_session::Does::Pause)))]);
+        a.settle();
+        a.save("phone_8_paused");
+        a.click_if_there("Stop");
+        a.save("phone_9_stopped");
+    }
+}
+
 #[test]
 #[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
 fn write_app_review_renders() {
@@ -302,6 +374,9 @@ fn write_app_review_renders() {
         a.call("playback.pause", json!({}));
         a.click_if_there("Library");
         a.save("10_library");
+        a.click_if_there("Sounds");
+        a.click_if_there("Stadium race music");
+        a.save("11_music");
     }
 }
 

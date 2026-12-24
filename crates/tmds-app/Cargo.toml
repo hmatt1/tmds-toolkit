@@ -125,9 +125,13 @@ web-sys = { version = "0.3.103", features = [
     "IdbTransactionMode",
     "Location",
     "Navigator",
+    "PointerEvent",
     "Storage",
     "StorageManager",
     "SubtleCrypto",
+    "Touch",
+    "TouchEvent",
+    "TouchList",
     "Url",
     "Window",
 ] }

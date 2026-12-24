@@ -251,7 +251,7 @@ fn a_programs_choices_are_not_stored() {
         ("sound.set", json!({ "on": false, "volume": 1 })),
         (
             "effects.set",
-            json!({ "horn": { "on": false }, "skid": { "on": false }, "start_lamps": { "on": true } }),
+            json!({ "music": { "on": false }, "horn": { "on": false }, "skid": { "on": false }, "start_lamps": { "on": true } }),
         ),
         (
             "lines.set",

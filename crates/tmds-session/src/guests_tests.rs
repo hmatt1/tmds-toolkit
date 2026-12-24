@@ -127,6 +127,46 @@ fn a_choice_is_the_persons_again_when_they_change_it() {
     assert!(s.doings().is_empty());
 }
 
+/// The music is a choice like any other. Whoever has only the signals left still hears it if only a program has switched it off, also the next time; and whoever
+/// chooses "Signals only" then does not.
+#[test]
+fn a_programs_music_is_not_the_persons() {
+    let music = "effects.music.on";
+    let off = json!({ "on": false });
+    let mut s = shared();
+    call(&mut s, SCRIPT, "effects.set", json!({ "music": off }));
+    assert_eq!(s.choices(), chosen(&[(music, json!(false))]));
+    assert_eq!(s.persons_choices(), Choices::new());
+    call(
+        &mut s,
+        ME,
+        "effects.set",
+        json!({ "engine": off, "nearest_engine": off, "skid": off, "crash": off, "horn": off, "boost_sound": off }),
+    );
+    let mine = s.persons_choices();
+    assert_eq!(mine[music], json!(true));
+    assert!(!choices::without_music(&mut mine.clone()));
+    s.put_back();
+    assert_eq!((s.choices(), s.persons_choices()), (mine.clone(), mine));
+
+    let mut s = shared();
+    let look = json!({ "music": off, "horn": off, "start_lamps": off });
+    call(&mut s, SCRIPT, "effects.set", look);
+    let quiet = EffectsSet {
+        preset: Some(Preset::Quiet),
+        ..EffectsSet::of()
+    };
+    s.run(ME, quiet.into()).expect("sets");
+    let mine = s.persons_choices();
+    assert_eq!(
+        (&mine[music], &mine["effects.horn.on"]),
+        (&json!(false), &json!(false))
+    );
+    assert!(!mine.contains_key("effects.start_lamps.on"));
+    s.put_back();
+    assert_eq!((s.choices(), s.persons_choices()), (mine.clone(), mine));
+}
+
 /// What a program takes off the track is held with all it had, whatever way it was taken, and counts as unsaved.
 #[test]
 fn what_a_program_takes_away_can_be_put_back() {

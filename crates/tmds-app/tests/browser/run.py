@@ -19,7 +19,7 @@ same library in turns: nothing of the recycle bin may be lost by it. To be done 
 With `--rom`, a visitor goes the whole way, with clicks and keys (`walk.js`, in the build for tests): adds the game, drives, keeps it, comes back, races
 against it, saves it as a file, and opens that in a browser that has never seen it. In another profile everything that takes a drive away is tried: undone, from
 another track, forgotten, and a download that nobody can vouch for. In a last one somebody hears the race, colours the lines by speed and edits a drive, and
-finds all of it again after the browser was started anew. At the end the app stops soon after it has opened what was looked at last, which must happen only once.
+finds all of it again after the browser was started anew. Somebody listens to the music, holds it, and saves it. At the end the app stops soon after it has opened what was looked at last, which must happen only once.
 
 Only Python's own library is needed. Nothing leaves this computer.
 """
@@ -31,6 +31,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import struct
 import subprocess
 import sys
@@ -40,6 +41,7 @@ import time
 import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# Where the pages come from. `--port` says another one, and `server` takes a free one if that is taken.
 PORT = 8791
 results = []
 # Files that a visitor has saved.
@@ -59,7 +61,7 @@ def library(save):
     return out + directory + b"PK\5\6" + struct.pack("<4H2IH", 0, 0, 2, 2, len(directory), len(out), 0)
 
 
-def server(store, app, rom, save=None, live=None):
+def server(store, app, rom, save=None, live=None, port=PORT):
     def names(dist):
         files = os.listdir(dist)
         js = next(f for f in files if re.fullmatch(r"tmds-app-[0-9a-f]+\.js", f))
@@ -127,10 +129,24 @@ def server(store, app, rom, save=None, live=None):
             self.end_headers()
 
     class Server(http.server.ThreadingHTTPServer):
+        # On Windows two servers could else have the same port, and each would get some of the other's answers.
+        allow_reuse_address = sys.platform != "win32"
+
+        def server_bind(self):
+            if sys.platform == "win32":
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            super().server_bind()
+
         def handle_error(self, *_):
             """A browser that is stopped drops its connections."""
 
-    s = Server(("127.0.0.1", PORT), Handler)
+    global PORT
+    try:
+        s = Server(("127.0.0.1", port), Handler)
+    except OSError:
+        s = Server(("127.0.0.1", 0), Handler)
+        print(f"Port {port} is taken, so this uses {s.server_address[1]}.", flush=True)
+    PORT = s.server_address[1]
     threading.Thread(target=s.serve_forever, daemon=True).start()
 
 
@@ -153,30 +169,33 @@ def browsers():
                 yield name, found
 
 
-def command(name, program, profile, url, private):
+def command(name, program, profile, url, private, more=()):
     if name == "Firefox":
         return [program, "--headless", "--no-remote", "-profile", profile] + (["-private-window", url] if private else [url])
     window = {"Chrome": "--incognito", "Edge": "--inprivate"}[name]
-    return [program, "--headless=new", "--user-data-dir=" + profile, "--no-first-run", "--mute-audio", "--enable-unsafe-webgpu", "--window-size=1280,800"] + ([window] if private else []) + [url]
+    return [program, "--headless=new", "--user-data-dir=" + profile, "--no-first-run", "--mute-audio", "--enable-unsafe-webgpu", "--window-size=1280,800", *more] + ([window] if private else []) + [url]
 
 
 def stop(process, profile):
-    """This browser, and what it has started: whatever has our profile on its command line."""
+    """This browser, and what it has started: only browsers that have our profile on their command line."""
     if sys.platform == "win32":
-        subprocess.run(["taskkill", "/T", "/PID", str(process.pid)], capture_output=True)
-        time.sleep(1)
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
-        find = "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*%s*' -and $_.Name -ne 'powershell.exe' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
-        subprocess.run(["powershell", "-NoProfile", "-Command", find % os.path.basename(profile)], capture_output=True)
+        # Once it has ended, its number may be somebody else's.
+        if process.poll() is None:
+            subprocess.run(["taskkill", "/T", "/PID", str(process.pid)], capture_output=True)
+            time.sleep(1)
+        if process.poll() is None:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
+        find = "Get-CimInstance Win32_Process -Filter \"Name='%s'\" | Where-Object { $_.CommandLine -like '*%s*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+        subprocess.run(["powershell", "-NoProfile", "-Command", find % (os.path.basename(process.args[0]), os.path.basename(profile))], capture_output=True)
     else:
         process.terminate()
     time.sleep(2)
 
 
-def visit(name, program, profile, path, private=False, seconds=150):
+def visit(name, program, profile, path, private=False, seconds=150, more=()):
     before = len(results)
     url = f"http://127.0.0.1:{PORT}{path}"
-    process = subprocess.Popen(command(name, program, profile, url, private), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    process = subprocess.Popen(command(name, program, profile, url, private, more), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     end = time.time() + seconds
     while len(results) == before and time.time() < end:
         time.sleep(0.2)
@@ -189,13 +208,15 @@ def visit(name, program, profile, path, private=False, seconds=150):
 def walk(name, program):
     """The way of a visitor, in profiles of its own. How many steps have failed."""
     failed = 0
-    profiles = [tempfile.mkdtemp(prefix=f"tmds-{name}-") for _ in range(7)]
-    mine, other, third, fourth, fifth, sixth, seventh = profiles
+    profiles = [tempfile.mkdtemp(prefix=f"tmds-{name}-") for _ in range(8)]
+    mine, other, third, fourth, fifth, sixth, seventh, eighth = profiles
     try:
         # "runs" has a profile without "stops" before it: that one writes its note several times, the browser brings notes to the disk only now and
         # then, and it is killed at the end of a visit. An older note is then still there, and counts as left.
-        for run, profile in (("first", mine), ("back", mine), ("other", other), ("gone", third), ("after", third), ("closed", fourth), ("evening", fifth), ("morning", fifth), ("place", sixth), ("stops", sixth), ("place", seventh), ("runs", seventh)):
-            got = visit(name, program, profile, f"/walk/?run={run}", seconds=120)
+        for run, profile in (("first", mine), ("back", mine), ("other", other), ("gone", third), ("after", third), ("closed", fourth), ("evening", fifth), ("morning", fifth), ("place", sixth), ("stops", sixth), ("place", seventh), ("runs", seventh), ("music", eighth)):
+            # A script's click is nobody's, so a browser would hold the sound back.
+            more = ["--autoplay-policy=no-user-gesture-required"] if run == "music" else []
+            got = visit(name, program, profile, f"/walk/?run={run}", seconds=120, more=more)
             if got and "home" in got:
                 print(f"{name} cannot show the app here, so nobody has walked through it")
                 return 0
@@ -211,6 +232,15 @@ def walk(name, program):
     return failed
 
 
+def again_in(name, profile):
+    """Another profile like this one, which goes."""
+    new = tempfile.mkdtemp(prefix=f"tmds-{name}-")
+    if name == "Firefox":
+        shutil.copy(os.path.join(profile, "user.js"), new)
+    shutil.rmtree(profile, ignore_errors=True)
+    return new
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("store")
@@ -219,12 +249,17 @@ def main():
     p.add_argument("--save", help="a made-up save, never a real one")
     p.add_argument("--live", help="a build for tests of the version on the site")
     p.add_argument("--only", help="one browser")
+    p.add_argument("--port", type=int, default=PORT, help="where the pages come from; a free one if it is taken")
     a = p.parse_args()
+    there = dict(browsers())
+    if a.only and a.only not in there:
+        # Else nobody is visited, and nothing has failed.
+        p.error(f"--only {a.only}: no such browser here, only {', '.join(there) or 'none'}")
     # What the app has painted holds characters that a Windows console does not know.
     sys.stdout.reconfigure(encoding="utf-8")
-    server(a.store, a.app, a.rom, a.save, a.live)
+    server(a.store, a.app, a.rom, a.save, a.live, a.port)
     failed = 0
-    for name, program in browsers():
+    for name, program in there.items():
         if a.only and a.only != name:
             continue
         profile = tempfile.mkdtemp(prefix=f"tmds-{name}-")
@@ -233,11 +268,31 @@ def main():
                 for pref in ('"browser.sessionstore.resume_from_crash", false', '"toolkit.startup.max_resumed_crashes", -1', '"browser.aboutwelcome.enabled", false', '"datareporting.policy.dataSubmissionEnabled", false', '"app.update.enabled", false', '"media.volume_scale", "0.0"', '"dom.webgpu.enabled", true'):
                     f.write(f"user_pref({pref});\n")
         try:
-            for run in ("first", "second", "private") + (("live",) if a.live else ()):
+            runs = ["first", "second", "private"] + (["live"] if a.live else [])
+            has_hung = False
+            while runs:
+                run = runs.pop(0)
                 got = visit(name, program, profile, f"/store.html?run={run}", private=run == "private")
-                if not got:
-                    print(f"{name}, {run}: NO ANSWER")
-                    failed += 1
+                if not got or got.get("hangs"):
+                    where = got["hangs"] if got else "NO ANSWER"
+                    # Seen a few times in Chrome, with every version of the app: its database does not answer, right after pages were closed in the middle
+                    # of their work. Once may be the browser. What was checked before it hung counts all the same.
+                    again = run == "first" and not has_hung
+                    print(f"{name}, {run}: IT HANGS: {where}." + (" Once more, from the beginning." if again else ""), flush=True)
+                    if got:
+                        bad = {k: v for k, v in got["out"].items() if v is not True}
+                        failed += len(bad)
+                        for k, v in bad.items():
+                            print(f"  FAILED {k}: {v}")
+                    if not again:
+                        failed += 1
+                        if run == "first":
+                            runs.remove("second")
+                            print(f"{name}, second: not tried, as there is nothing from the first visit")
+                        continue
+                    has_hung = True
+                    profile = again_in(name, profile)
+                    runs.insert(0, run)
                     continue
                 bad = {k: v for k, v in got["out"].items() if v is not True}
                 failed += len(bad)

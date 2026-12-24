@@ -355,6 +355,7 @@ impl TmdsApp {
             let is_left = |name: &String| left.contains_key(name.split('.').next().unwrap_or(name));
             there.retain(|name, _| !is_left(name));
         }
+        let is_new = choices::without_music(&mut there);
         // Once each time they are read.
         let cleans = r.read != read && !left.is_empty() && library.trouble().is_none();
         if r.read != read {
@@ -386,6 +387,10 @@ impl TmdsApp {
                     None => r.stored.remove(&name),
                 };
             }
+        }
+        if is_new {
+            // It is not there yet. Without it the music would come back with the first engine that is switched on.
+            r.stored.remove("effects.music.on");
         }
         // Unticking the box and forgetting everything take them out as well.
         r.stored.retain(|name, _| there.contains_key(name));

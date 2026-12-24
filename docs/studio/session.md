@@ -463,8 +463,8 @@ pub enum Extra { None, Damaged, Newer(u16), Good(Arc<Additions>) }   // Addition
 - **The recording is what is shown.** When a ghost with buttons is loaded, a job drives them again and compares. The ghost is then `same`,
   `differs` from a step on, or `not_checked` (no simulation for this kind of track yet). One that differs is still watched, and says so.
 - **Built so far:** importing a plain ghost onto the open track, as bytes. Its laps and checkpoints have to be the track's; if they are and it still never crosses the finish, it comes in with
-  a note. Of three real ghosts on all other races, 241 of 267 cases are refused and 26 get the note. Only the 90 races can have ghosts yet:
-  `Race::new` knows no other tracks, and own tracks need it most (M13). Our block ([studio-ghost.md](../formats/studio-ghost.md)) is read and kept to the last byte, also a damaged or newer one. The buttons are tried by a job, once per ghost and never while somebody drives; the result is in `State::checks`.
+  a note. Of three real ghosts on all other races, 241 of 267 cases are refused and 26 get the note. Races and platform tracks can have ghosts;
+  `Race::new` knows no puzzles and no own tracks yet ([more-tracks.md](more-tracks.md)). Our block ([studio-ghost.md](../formats/studio-ghost.md)) is read and kept to the last byte, also a damaged or newer one. The buttons are tried by a job, once per ghost and never while somebody drives; the result is in `State::checks`.
 - **Importing a plain ghost** needs a track. Without one, `ghosts.import` returns `needs_track` with the tracks whose laps and checkpoints fit the header.
   The person chooses; the session never does.
 - **Leftover bytes are not kept.** They are pieces of other recordings (ghosts.md §3.1). We write header, records and our block, nothing else.
@@ -724,7 +724,7 @@ parts that each go live. These are estimates from the code's size, not measureme
 | 1 | **`TrackPicture`.** Stages, uploads, garage, lines and drawing leave `TracksView`, **without the session**: it gets what to draw and draws it | nothing | *done*. Medium: 900 lines in three new files, 580 fewer in `tracks/mod.rs` |
 | 2a | **Ghosts by their ids** in the bar, the details, the names, the cars, the lines and the chase camera, instead of arrays of three medals. The overlap rule stays with the medals | nothing | *done*. Small |
 | 2b | **The project's own ghosts**: `ghosts.import` and `ghosts.remove`, name, skin and offset in the document, a signed timeline | nothing: there is no button yet | *done*. Medium. Put right after its review: limits, undo of an import, words, moments of a ghost's own |
-| 2c | Looks, tags, lock, order, duplicates, CSV and the list ([ghost-list.md](ghost-list.md)) | many ghosts (M13) | *done*. Ghosts on own and platform tracks are still missing |
+| 2c | Looks, tags, lock, order, duplicates, CSV and the list ([ghost-list.md](ghost-list.md)) | many ghosts (M13) | *done*. Ghosts on own tracks are still missing |
 | 3 | **Options** of the picture and the ghosts, and the cameras that are left | nothing | medium |
 | 4 | **The open track**: `RomSource`, list, placing as a job, time of day | nothing; `tracks.open` works in a hidden window | **large**: 2 parts |
 | 5 | **Own tracks** | nothing | medium |

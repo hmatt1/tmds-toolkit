@@ -1661,3 +1661,97 @@ fn nothing_is_left_of_what_is_deleted() {
     let log = logged();
     assert!(!log[read..].contains(FILE), "nor in the log");
 }
+
+/// On a platform track the drive with fewer retries is the best, also if it takes longer.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_best_on_a_platform_track_is_spoken_of() {
+    use crate::tracks::drive_tests::platform::{drive_of, held};
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.track("pla/practice/0");
+    let all = drive_of("pla/practice/0");
+    let has_x = |(_, b): &(usize, Vec<String>)| b.iter().any(|b| b == "x");
+    let last = all.iter().rposition(has_x).expect("it goes back");
+    // Whatever is before X, behind it the car stands at the checkpoint: one drive waits there for ten seconds, the other one presses X once more.
+    let waits = vec![(600, vec![])];
+    let again = vec![(1, vec!["x".to_owned()]), (1, vec![])];
+    for before in [waits, again] {
+        a.call("drive.start", json!({}));
+        a.turn_until("the wheel", |a| {
+            a.app.host.studio().read().drive.wheel().is_some()
+        });
+        for (n, now) in all[..last].iter().chain(&before).chain(&all[last..]) {
+            a.call("drive.hold", held(now));
+            a.call("drive.step", json!({ "steps": n }));
+        }
+        a.call("drive.stop", json!({ "keep": true }));
+        a.rest();
+    }
+    let facts: Vec<_> = a
+        .items()
+        .iter()
+        .map(|i| i.ghost.clone().expect("read"))
+        .collect();
+    let retries: Vec<_> = facts.iter().map(|f| f.retries).collect();
+    assert_eq!(retries, [Some(2), Some(3)]);
+    assert!(facts[1].time > 0 && facts[0].time > facts[1].time);
+    let ids: Vec<String> = a.items().into_iter().map(|i| i.id).collect();
+    a.app.desk.notices.clear();
+    a.app.remove(&pages::Thing::Stored(ids[1].clone()));
+    a.rest();
+    a.says("\"Drive 2\" is in the recycle bin.");
+    assert!(!a.w.text.contains("It was your"), "{}", a.w.text);
+    let back = a.index().binned().next().expect("there").meant();
+    a.app.act(&pages::Act::PutBack(vec![back]), &a.w.ctx);
+    a.rest();
+    a.app.desk.notices.clear();
+    a.app.remove(&pages::Thing::Stored(ids[0].clone()));
+    a.rest();
+    a.says("\"Drive 1\" is in the recycle bin. It was your best on Platform A1.");
+    let best = a.index().binned().next().expect("there").meant();
+    a.app.act(&pages::Act::AskDelete(vec![best]), &a.w.ctx);
+    a.turns(2);
+    a.says("Delete \"Drive 1\" for good? 2 retries, ");
+    a.says("on Platform A1. None that you keep there is better.");
+
+    // The version that is on the site has written the list since, and does not know retries. Whoever opens it now reads the files once, that in the bin,
+    // too, and the list has them again.
+    let of = |memory: &Memory| -> Vec<Option<u32>> {
+        let kept = memory.0.lock().expect("the memory");
+        let items = kept.index.iter().flat_map(|i| &i.items);
+        let ghosts = items.filter(|i| i.own_kind() == GHOST);
+        ghosts.map(|i| i.ghost.as_ref()?.retries).collect()
+    };
+    let strip = |memory: &Memory| {
+        let mut kept = memory.0.lock().expect("the memory");
+        let index = kept.index.as_mut().expect("a list");
+        index.generation += 1;
+        for i in &mut index.items {
+            if let Some(facts) = &mut i.ghost {
+                facts.retries = None;
+            }
+        }
+    };
+    let both = [Some(2), Some(3)];
+    assert_eq!(of(&memory), both);
+    drop(a);
+    strip(&memory);
+    assert_eq!(of(&memory), [None, None]);
+    let mut a = with_game(&memory);
+    a.rest();
+    assert_eq!(of(&memory), both);
+    let best = a.index().binned().next().expect("there").meant();
+    a.app.act(&pages::Act::AskDelete(vec![best]), &a.w.ctx);
+    a.turns(2);
+    a.says("Delete \"Drive 1\" for good? 2 retries, ");
+    a.says("None that you keep there is better.");
+    // An old tab does it again, beside this window. Its files are not needed any more: they are gone from the store, and it knows all the same.
+    let files = std::mem::take(&mut memory.0.lock().expect("the memory").files);
+    strip(&memory);
+    a.app.desk.library.load();
+    a.rest();
+    assert_eq!(of(&memory), both);
+    memory.0.lock().expect("the memory").files = files;
+    assert!(a.app.desk.unread.is_empty());
+}

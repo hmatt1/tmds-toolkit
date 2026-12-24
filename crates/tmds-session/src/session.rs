@@ -308,7 +308,17 @@ impl Session {
     /// Why it does not work. Nothing has changed then.
     pub fn run(&mut self, by: impl Into<By>, command: Command) -> Result<(), Error> {
         let by = by.into();
-        self.noting(by.who, |s| command.run(s, by))
+        let presets = match &command {
+            Command::EffectsSet(c) if by.who == Caller::Person => {
+                Some((c.preset.is_some(), c.seen.is_some()))
+            }
+            _ => None,
+        };
+        self.noting(by.who, |s| command.run(s, by))?;
+        if let Some((heard, seen)) = presets.filter(|p| p.0 || p.1) {
+            self.effects_are_mine(|e| if e.is_sound() { heard } else { seen });
+        }
+        Ok(())
     }
 
     /// Runs a command or answers a query from outside, by its name and with JSON.

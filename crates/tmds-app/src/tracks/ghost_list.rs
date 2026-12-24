@@ -12,10 +12,10 @@ use tmds_core::ghosts::{Medal, SplitPoint, TICK};
 use tmds_session::{
     Change, CsvChange, CsvPreview, Driver, FileFrom, GhostKey, GhostKind, Ghosts, GhostsDuplicate,
     GhostsFollow, GhostsImportCsv, GhostsMove, GhostsRemove, GhostsSelect, GhostsSet, LinesSet,
-    MAX_OFFSET, Rgb, SKINS, SOLID, SelectHow, State, Stored, Which, Whose,
+    MAX_OFFSET, Rgb, SKINS, SOLID, Score, SelectHow, State, Stored, Which, Whose,
 };
 
-use super::ghost_ui::{gap_color, goal, raw_time};
+use super::ghost_ui::{gap_color, goal};
 use super::ghosts::color_in;
 use super::{TracksView, scene};
 use crate::loader::{LoadEvent, Loader};
@@ -257,7 +257,8 @@ impl Kept {
         struct One {
             key: GhostKey,
             name: String,
-            time: Option<u32>,
+            /// [`tmds_session::Score::rank`].
+            finish: Option<(u64, i32)>,
             start: i32,
             kind: GhostKind,
             tags: Vec<String>,
@@ -279,7 +280,7 @@ impl Kept {
                     .doc
                     .name(e.key)
                     .map_or_else(|| e.key.to_string(), str::to_owned),
-                time: s.race.as_ref().and_then(|r| r.driver(e.key)?.time_raw()),
+                finish: s.score_of(e.key).map(Score::rank),
                 start: e.offset,
                 kind: s.doc.kind(e.key),
                 tags: own,
@@ -297,7 +298,7 @@ impl Kept {
             Sort::Own => {}
             Sort::Name => all.sort_by_cached_key(|o| o.name.to_lowercase()),
             // Whoever has not finished comes last.
-            Sort::Time => all.sort_by_key(|o| o.time.unwrap_or(u32::MAX)),
+            Sort::Time => all.sort_by_key(|o| o.finish.unwrap_or((u64::MAX, i32::MAX))),
             Sort::Start => all.sort_by_key(|o| o.start),
             Sort::Kind => all.sort_by_key(|o| o.kind),
         }
@@ -609,7 +610,11 @@ impl TracksView {
                     "The order in which names and cars lie over each other",
                 ),
                 (Sort::Name, "Name", "From A to Z"),
-                (Sort::Time, "Time", "The fastest first"),
+                (
+                    Sort::Time,
+                    "Time",
+                    "The fastest first; on a platform track the one with the fewest retries",
+                ),
                 (Sort::Start, "Start", "Whoever starts first is the first"),
                 (Sort::Kind, "Kind", "Medals, drives, files, runs"),
             ] {
@@ -801,7 +806,7 @@ impl TracksView {
         // A medal's is known before its ghost has been read.
         let medal = |m| self.opened.as_ref().and_then(|o| goal(&o.track, m));
         let time = match driver {
-            Some(d) => d.time_raw().map_or("no finish".into(), raw_time),
+            Some(_) => s.score_of(key).map_or("no finish".into(), Score::text),
             None => key.medal().and_then(medal).unwrap_or_default(),
         };
         let finish = |d: &std::sync::Arc<Driver>| {

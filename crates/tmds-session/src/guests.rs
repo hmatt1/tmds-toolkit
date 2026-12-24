@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::choices::{Changes, Choices, changes};
+use crate::choices::{Changes, Choices, changes, is_about, say_the_music};
 use crate::document::{Document, Part, Slot, StepId, Value};
 use crate::drive::Driving;
 use crate::error::{Error, Kind};
@@ -20,6 +20,7 @@ use crate::names::GhostKey;
 use crate::registry::{CommandKind, Spec};
 use crate::runs::Run;
 use crate::session::{Session, State};
+use crate::sounds::Effect;
 
 /// Something of the person's that a program has taken off the track.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -348,6 +349,7 @@ impl Session {
                 None => all.remove(name),
             };
         }
+        say_the_music(&mut all);
         all
     }
 
@@ -471,6 +473,16 @@ impl Session {
         self.adopt_parts(which);
         self.look_at_guests();
         self.turned();
+    }
+
+    /// The person has chosen all of these effects at once, by a preset. That is their choice also where a program had left the same.
+    pub(crate) fn effects_are_mine(&mut self, which: impl Fn(Effect) -> bool + Copy) {
+        if IN_A_BROWSER || !self.has_guests_changes() {
+            return;
+        }
+        let guests = &mut self.state_mut().guests;
+        guests.before.retain(|name, _| !is_about(name, which));
+        self.adopt(|p| matches!(p, Part::EffectOn(e) | Part::EffectOfAll(e) if which(e)));
     }
 
     /// The person has set all of their choices at once: none of them is a program's any more.

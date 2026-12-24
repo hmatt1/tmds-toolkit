@@ -735,6 +735,8 @@ fn compare_on(course: &Course, steps: &[Json]) -> Result<Agreed, String> {
     let model = &course.world.car;
     let constants = constants(model);
     let mut before: Option<Vec<i32>> = None;
+    // Where the car was put last: the game keeps that place also for the replay.
+    let mut put_to = course.world.track.start;
     for (i, t) in steps.iter().enumerate() {
         let trouble = |what: String| Err(format!("step {i}: {what}"));
         let number = |name: &str| t.get(name).number();
@@ -743,7 +745,8 @@ fn compare_on(course: &Course, steps: &[Json]) -> Result<Agreed, String> {
             if number("finish_time") != 0 {
                 return trouble("the simulation's race is over, the game's is not".into());
             }
-            replay_agrees(course, &steps[i..]).map_err(|e| format!("replay, step {i} + {e}"))?;
+            replay_agrees(course, put_to, &steps[i..])
+                .map_err(|e| format!("replay, step {i} + {e}"))?;
             a.replay = steps.len() - i;
             break;
         }
@@ -756,8 +759,28 @@ fn compare_on(course: &Course, steps: &[Json]) -> Result<Agreed, String> {
             return trouble(format!("the pad: sim {:?} game {held:?}", pad(keys)));
         }
         let frames = u8::try_from(number("frames")).map_err(|e| e.to_string())?;
+        let old = s.race;
         let (stop, watch) = drive_step(course, &mut s, keys, frames, &mut a.outcome, &mut cars)
             .map_err(|e| format!("step {i}: {e}"))?;
+        // Newer traces have what counts. At the tool's stop X and Y have been read already, and what this update passes comes later. Before the first
+        // step the game may have those of the race before.
+        if let Some(retries) = t.find("retries").filter(|_| i > 0) {
+            let game = [retries.number(), number("laps_left"), number("checkpoints")];
+            let (laps, passed) = match watch.put_back {
+                Some(true) => (course.world.laps(), 0),
+                _ => (old.laps_left, old.checkpoints_passed),
+            };
+            let sim = [s.race.respawn_count.into(), laps.into(), i64::from(passed)];
+            if sim != game {
+                return trouble(format!(
+                    "retries, laps left, checkpoints: sim {sim:?} game {game:?}"
+                ));
+            }
+            a.counts.add("steps with retries, laps and checkpoints");
+        }
+        if watch.put_back.is_some() {
+            put_to = s.race.respawn_piece;
+        }
         a.keys.push(keys);
         count = if watch.put_back.is_some() || i == 0 && count == 17 {
             17
@@ -842,13 +865,13 @@ fn compare_on(course: &Course, steps: &[Json]) -> Result<Agreed, String> {
     Ok(a)
 }
 
-/// After the race the game shows its replay: the ghosts drive, and the player's own car stands still. The game puts it to the start while
-/// the pieces' collision is off, with the buttons held at that moment, and then runs no physics for it: it lies on the ground plane, below
+/// After the race the game shows its replay: the ghosts drive, and the player's own car stands still. The game puts it to the start, or to the
+/// checkpoint where X has put it last (`raceTrackResetToStart` resets the cars before the start point is made anew), while the pieces' collision is off, with the buttons held at that moment, and then runs no physics for it: it lies on the ground plane, below
 /// the start piece. So every step of the replay has the same car, number for number that of 16 settling steps on bare ground.
-fn replay_agrees(course: &Course, steps: &[Json]) -> Result<(), String> {
+fn replay_agrees(course: &Course, put_to: u8, steps: &[Json]) -> Result<(), String> {
     let map = &course.world.track;
     let held = Buttons(steps[0].get("keys").number() as u16);
-    let mut car = CarState::at_rest(&map.pieces[usize::from(map.start)].respawn.unwrap());
+    let mut car = CarState::at_rest(&map.pieces[usize::from(put_to)].respawn.unwrap());
     for _ in 0..16 {
         let bare = tmds_sim::NearPieces::default();
         tmds_sim::step_car(&course.world.car, map, &bare, &mut car, held, &mut ());
@@ -1249,7 +1272,7 @@ fn emulator_traces_agree() {
         .collect();
     files.sort();
     // Every trace of the list has to be there, as it was.
-    let mut listed = 0;
+    let mut listed = std::collections::BTreeSet::new();
     for line in include_str!("emulator_traces.txt")
         .lines()
         .filter(|l| !l.starts_with('#'))
@@ -1269,9 +1292,19 @@ fn emulator_traces_agree() {
             1 + steps.parse::<usize>().unwrap(),
             "{name}"
         );
-        listed += 1;
+        listed.insert(name);
     }
-    assert!(listed >= 162, "the list of traces is short: {listed}");
+    assert!(listed.len() >= 186, "the list is short: {}", listed.len());
+    // A trace that somebody has just made is not compared before it is in the list.
+    files.retain(|f| {
+        let name = f.file_name().unwrap().to_string_lossy();
+        let is_listed = listed.contains(&*name);
+        if !is_listed {
+            eprintln!("{name}: not in emulator_traces.txt, not compared");
+        }
+        is_listed
+    });
+    assert_eq!(files.len(), listed.len());
     let (mut wrong, mut steps, mut numbers, mut replay) = (0, 0, 0, 0);
     let mut counts = Counts::default();
     let mut changing = std::collections::BTreeSet::<usize>::new();

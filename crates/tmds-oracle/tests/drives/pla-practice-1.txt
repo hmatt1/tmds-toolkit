@@ -1,0 +1,26 @@
+# pla/practice/1
+# begins at update 0
+a:181 right:8 a+left:16 b+right:30 left:6 b:22 a+left:2 a+right:11 a+left:30 b+right:34 a+right:26 b+left:4 a:14 a+right:1 a+left:5 a+right:24
+a:27 a+left:28 a:27 a+right:22 a+left:23 a:7 a+left:17 -:23 a+left:24 a+right:1 right:19 a:5 right:28 a:18 a+right:2 b+left:12
+a+left:36 a:24 a+right:8 a+left:28 -:31 left:8 -:9 a:12 a+right:32 a:4 left:18 -:6 b:18 left:4 a:38 left:12
+right:24 a+right:24 a+left:15 -:37 a+right:6 b+left:24 a:15 a+left:60 a+right:29 a:17 a+left:5 a:20 b+right:23 a+right:4 b+left:16 a+left:6
+a:20 a+right:11 a+left:28 b+right:12 right:8 -:9 a:35 b+right:8 b+left:16 b+right:31 a+right:30 b+left:19 a+left:6 right:15 a:27 a+right:12
+-:7 a+right:12 a+left:19 a:10 a+left:60 a+right:36 left:22 a+left:2 b+right:20 a:4 left:12 a+left:26 right:22 a:48 right:21 a:27
+-:12 a+left:4 a:13 a+right:36 b+left:7 a+right:25 b+left:14 a+right:14 a+left:7 a:24 b+right:26 a+right:22 b+left:24 a+left:12 b+left:12 a+right:12
+a:14 a+right:10 b+right:12 a+left:20 a:30 b:24 a+left:36 a+right:9 b:1 left:31 a+left:30 a:25 left:21 a+left:1 a:14 a+right:17
+b+left:5 a+left:22 a:12 -:14 b:37 a+right:12 a:23 b:23 a:36 b+left:24 -:13 b+left:8 a:11 b+right:10 a+left:27 a:16
+right:30 -:6 a:55 a+right:8 a+left:9 a+right:12 a+left:29 right:43 a+left:12 a:12 a+right:36 left:56 a+right:32 -:7 left:32 a+right:17
+a+left:6 a:7 left:27 a+left:80 a+right:28 a+left:8 -:6 right:9 b:7 -:16 a+left:24 b:10 a+left:46 a:4 left:22 b:35
+a:27 a+left:58 left:32 -:7 a+left:9 b+left:61 a:9 a+left:33 right:17 a:18 a+left:22 -:6 a+left:16 a+right:21 a+left:42 b+left:7
+b:29 a+left:9 b:10 a+left:43 a:21 right:20 a+left:52 a:77 left:3 a+right:11 a+left:6 a:17 a+right:24 b+right:2 a+right:25 b:21
+left:12 right:24 -:5 a+right:16 b+right:7 a+left:10 a:26 a+left:21 a:70 b+left:15 a+right:25 b:34 a+left:12 a+right:13 left:19 a:13
+-:28 a:36 b+left:23 a+left:7 b+right:7 a:50 a+right:14 b+left:31 a+left:22 -:6 a+right:16 left:20 b+left:8 right:37 a+right:46 a+left:25
+right:14 b:10 b+right:29 b+left:31 a+right:35 a+left:18 a+right:27 a+left:52 b+right:9 a+right:32 left:7 b+right:12 a+right:5 a+left:20 left:18 a+right:5
+b+right:28 a+left:7 a:25 a+left:34 b:24 a+left:26 right:24 a+left:24 left:24 a+left:6 a:19 a+left:27 b:8 a+left:18 b+left:5 left:36
+a:31 a+left:37 left:7 a+left:10 a+right:7 a+left:29 a+right:20 b+left:4 a:4 b+left:17 a+left:9 right:22 b+right:20 a+right:22 left:28 a:30
+b:28 a:15 a+left:32 b:13 left:14 a+right:21 a:1 b+left:14 a+left:26 a+right:4 a:27 b:11 right:8 b+left:18 a+right:30 b:13
+a+left:17 b:12 a+right:16 -:24 a:58 b:34 left:34 -:28 b:9 right:25 b:25 b+left:35 b+right:32 a+left:32 a:31 left:25
+a+right:30 b+right:16 a+right:44 b+right:17 right:13 a+right:26 right:10 a+right:15 b+left:19 a:2 a+left:25 a:59 a+left:27 b:40 left:7 a+right:10
+a+left:32 b:19 -:21 a+right:48 a+left:13 b+right:23 b+left:5 a:18 -:1 left:27 a:21 a+left:12 a:36 left:25 a:20 a+left:3
+b+right:24 b:36 a+right:66 b:6 a:30 left:6 a:17 left:28 a+left:15 b+right:4 a:34 b+right:27 a+right:4 b:4 a:11 a+left:50
+a:44

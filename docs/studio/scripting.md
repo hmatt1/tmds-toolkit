@@ -256,7 +256,7 @@ and nothing in it has to be chosen or shown about that. `tmds` reads the file th
 - **An app that does not answer** within 10 seconds of somebody joining is reported as that (`busy`, `why: no_answer`).
 - **The crate:** [`interprocess`](https://docs.rs/interprocess) 2.4 (0BSD or Apache-2.0), for Windows only and without its async part, since the standard library has no named pipes and `unsafe` is forbidden here. It is used for making the pipe and for whose the
   ends are. Reading and writing is the standard library's: `interprocess` calls an empty pipe a closed one. Elsewhere the standard library has all of it.
-- **Tracks out of a save** are not offered: `tracks.open` opens the 90 races.
+- **Tracks out of a save** are not offered: `tracks.open` opens the 90 races and the 15 platform tracks.
 
 **8.5 What has been tried on each system:**
 
@@ -313,7 +313,7 @@ What it finds comes into the studio as ghost files: importing many of them is to
 | `jobs.wait` | Q | `job`? | `state`, and with `job` what it has made; or the job's error. Without `job`: the caller's own work |
 | `calls.cancel` | V | `id`, `batch`? | `asked_to_stop`: how many |
 | `events.subscribe` | V | `events` | `events`: in place of those chosen before; an empty list ends it |
-| `tracks.list` | Q | `environment`?, `with_ghosts`? | `tracks`: `track`, `name` (`Stadium A1`, as in the app), `environment`, `kind`, `has_ghosts` |
+| `tracks.list` | Q | `environment`?, `with_ghosts`? | `tracks`: `track`, `name` (`Stadium A1`, as in the app), `environment`, `kind`, `has_ghosts`, `can_drive` |
 | `tracks.get` | Q | `track`? | `laps`, `checkpoints`, `blocks`, `medals`, `start_m`, `open` |
 | `tracks.open` | J | `track`, `balloon`? | `job`, `state` (`running` with `wait: false`), `track`, `name`, `ghosts` |
 | `ghosts.get_path` | Q | `ghost`, `from_step`?, `to_step`?, `every_steps`?, `along`? | `points`: `step`, `position_m`, `distance_m`, `kmh`, `steering`, `lean_rad`, and with `along` `progress_m` |

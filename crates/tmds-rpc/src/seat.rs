@@ -13,8 +13,8 @@ use tmds_core::tracks::{TrackKind, TrackSource};
 use tmds_session::{
     Answer, AppHello, Caller, CommandKind, CommandsGet, CommandsList, Error, EventName,
     EventsSubscribe, JobId, JobState, JobsWait, Kind, Moment, Options, Session, Spec, TracksGet,
-    TracksList, TracksLook, TracksOpen, Waiting, clean_text, read, spec, specs, to_base64,
-    track_title,
+    TracksList, TracksLook, TracksOpen, Waiting, can_drive, clean_text, read, spec, specs,
+    to_base64, track_title,
 };
 
 use crate::desk::{API, Rights};
@@ -493,7 +493,7 @@ fn tracks_list(host: &dyn Host, p: &TracksList) -> Result<Json, Error> {
         let there = p.environment.is_none_or(|w| env.is_some_and(|e| w.is(e)));
         let fits = there && (has_ghosts || !p.with_ghosts);
         let env = env.map(environment);
-        fits.then(|| json!({ "track": t.name(), "name": track_title(&t), "environment": env, "kind": kind(t.kind), "has_ghosts": has_ghosts }))
+        fits.then(|| json!({ "track": t.name(), "name": track_title(&t), "environment": env, "kind": kind(t.kind), "has_ghosts": has_ghosts, "can_drive": can_drive(&t) }))
     });
     Ok(json!({ "tracks": all.collect::<Vec<_>>() }))
 }

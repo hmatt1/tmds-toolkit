@@ -23,6 +23,7 @@ fn order() -> FilmOrder {
         rate: Ratio { num: 60, den: 1 },
         countdown: false,
         shown: Shown::default(),
+        music: true,
     }
 }
 
@@ -492,6 +493,84 @@ fn the_sound_does_not_depend_on_who_asks_for_it() {
     assert!(loudest(&end[470..]) < 0.03 * loudest(&all[0]));
 }
 
+/// The sound of a film of these steps, left and right.
+fn sound_of(f: &RaceFilm, from: i64, to: i64) -> Vec<[f32; 2]> {
+    let clock = Clock::new(from, to, Ratio { num: 60, den: 1 }, Ratio::ONE);
+    let mut sound = f.sound(clock).expect("a sound");
+    let mut out = vec![[0.0; 2]; clock.samples() as usize];
+    let patience = Patience::new();
+    while sound.fill(0, &mut out).expect("a sound") == Filled::NotYet {
+        patience.check("the sound");
+    }
+    out
+}
+
+/// Only the music is heard on the screen, and in a film as its order says.
+fn only_music(v: &mut TracksView) {
+    use tmds_session::{Effect, EffectChange, EffectsSet};
+    for e in Effect::sounds() {
+        let to = EffectChange {
+            on: Some(e == Effect::Music),
+            ..EffectChange::default()
+        };
+        v.playback.run(EffectsSet::one(e, to));
+    }
+}
+
+/// A film from the middle has the music that a race has there which was watched from its start, and not the piece's beginning. `v`: only the music is on.
+fn assert_music_from_the_middle(w: &Window, v: &TracksView, from: i64, to: i64) {
+    use crate::sounds::mixer::Mixer;
+    let of = |music| film(w, v, &FilmOrder { music, ..order() });
+    let got = sound_of(&of(true), from, to);
+    let silent = sound_of(&of(false), from, to);
+    assert!(silent.iter().all(|s| *s == [0.0; 2]), "without music");
+    // Watched: the mixer of a device, step by step from the start.
+    let env = v.playback.race().expect("a race").env;
+    let (_, bank) = v.sound.kit(v.rom.as_ref(), env).expect("the sounds");
+    let mut mixer = Mixer::new(bank, 48_000.0, 0.5);
+    let music = tmds_session::heard::Heard {
+        play: u32::MAX,
+        sound: tmds_session::heard::Sound::Music(env),
+        volume: 126,
+        pan: 0,
+        pitch: 0,
+    };
+    let (mut before, mut watched) = (Vec::new(), Vec::new());
+    (0..from).for_each(|_| mixer.step(&[music], &mut before));
+    (from..to).for_each(|_| mixer.step(&[music], &mut watched));
+    // The film's last samples fade.
+    let n = got.len().min(watched.len() / 2) - 600;
+    let one = |s: &[f32], shift: isize| -> f64 {
+        let pairs = (40..n - 40).map(|i| (got[i][0], s[2 * i.saturating_add_signed(shift)]));
+        pairs.map(|(a, b)| f64::from(a * b)).sum()
+    };
+    let best = (-40..=40).max_by(|a, b| one(&watched, *a).total_cmp(&one(&watched, *b)));
+    let best = best.expect("one");
+    // The device and the film each round a step to whole samples.
+    assert!(best.abs() <= 1, "{best} samples apart");
+    let power = |s: &mut dyn Iterator<Item = f32>| s.map(|v| f64::from(v).powi(2)).sum::<f64>();
+    let ours = power(&mut (40..n - 40).map(|i| got[i][0]));
+    let theirs = power(&mut (40..n - 40).map(|i| watched[2 * i]));
+    let like = one(&watched, best) / (ours * theirs).sqrt();
+    println!("from step {from}: {like:.4} alike, {best} samples apart");
+    assert!(ours > 1.0 && like > 0.98, "{like} {ours}");
+}
+
+#[test]
+fn a_film_from_the_middle_has_the_music_of_there() {
+    let Some(gpu) = gpu("a_film_from_the_middle_has_the_music_of_there") else {
+        return;
+    };
+    let mut w = Window::new(Some(&gpu), [900, 700]);
+    let mut v = view(&w);
+    v.sound = crate::sounds::race::RaceSound::made_up(crate::sounds::output::output());
+    only_music(&mut v);
+    settle(&mut w, &mut v);
+    for from in [0, 50, 217] {
+        assert_music_from_the_middle(&w, &v, from, from + 60);
+    }
+}
+
 // --- against the ROM ----------------------------------------------------------------------------------------
 
 /// The whole window of a real race with names, lines, signs at the checkpoints, haze and clouds that move by themselves.
@@ -596,5 +675,106 @@ fn a_film_of_a_real_race_shows_what_the_screen_shows() {
                 assert_eq!(differ(&got, &want, 0), 0.0, "{name} {mode:?} at {step}");
             }
         }
+    }
+}
+
+/// The same with the game's own music: from the start, from 0:07, where a film is that begins two seconds before it in silence, and from later.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_film_of_a_real_race_has_the_music_of_its_moment() {
+    let test = "a_film_of_a_real_race_has_the_music_of_its_moment";
+    let gpu = gpu(test).expect("a GPU");
+    for name in ["sta/practice/0", "ral/practice/1"] {
+        let mut w = Window::new(Some(&gpu), [900, 700]);
+        let mut v = rom_view(&w);
+        v.select(name).expect("a track");
+        only_music(&mut v);
+        settle_whole(&mut w, &mut v);
+        for from in [0, 419, 700] {
+            assert_music_from_the_middle(&w, &v, from, from + 180);
+        }
+    }
+}
+
+/// Somebody drives a platform track with the buttons of `tmds-oracle/tests/drives`, and keeps it: two retries, and a third one where X is pressed again at once,
+/// so that the car stands where it stood already and the recording does not jump.
+pub fn drive_a_platform_track(w: &mut Window, v: &mut TracksView) {
+    use super::drive_tests::platform::{drive_of, held};
+    use serde_json::json;
+    v.select("pla/practice/0").expect("a track");
+    settle_whole(w, v);
+    let call = |w: &Window, name: &str, params| {
+        let mut session = w.host.shell().session();
+        let r = session.call(tmds_session::Caller::Person, name, params);
+        r.unwrap_or_else(|e| panic!("{name}: {e}"));
+    };
+    call(w, "drive.start", json!({}));
+    let patience = Patience::new();
+    while v.playback.state().drive.wheel().is_none() {
+        w.frame(Vec::new(), |ui| v.ui(ui));
+        patience.check("the car");
+    }
+    let mut all = drive_of("pla/practice/0");
+    let x = all.iter().rposition(|(_, b)| b.iter().any(|b| b == "x"));
+    let x = x.expect("it goes back");
+    all.splice(x..x, [(1, vec!["x".to_owned()]), (1, vec![])]);
+    all.push((40, vec![]));
+    for (n, now) in &all {
+        call(w, "drive.hold", held(now));
+        call(w, "drive.step", json!({ "steps": n }));
+    }
+    call(w, "drive.stop", json!({ "keep": true }));
+    settle_whole(w, v);
+}
+
+/// A platform track has its retries in a film where the screen has them: at each step around every X, for a ghost that is watched, and for a run in the editor.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_film_of_a_platform_track_has_its_retries() {
+    let test = "a_film_of_a_platform_track_has_its_retries";
+    let Some(gpu) = gpu(test) else {
+        return;
+    };
+    let mut w = Window::new(Some(&gpu), [1280, 720]);
+    let mut v = rom_view(&w);
+    drive_a_platform_track(&mut w, &mut v);
+    let run = tmds_session::RunsAdd {
+        name: None,
+        open: false,
+        ..tmds_session::RunsAdd::of(tmds_session::GhostKey::Number(1))
+    };
+    v.playback.run(run);
+    settle_whole(&mut w, &mut v);
+    let order = FilmOrder {
+        size: (1280, 720),
+        ..order()
+    };
+    let hidden = FilmOrder {
+        shown: Shown {
+            race_display: false,
+            ..Shown::default()
+        },
+        ..order
+    };
+    v.set_mode(Mode::Follow);
+    for number in [1, 2] {
+        let key = tmds_session::GhostKey::Number(number);
+        v.playback.run(GhostsFollow::of(key));
+        settle_whole(&mut w, &mut v);
+        let f = film(&w, &v, &order);
+        let without = film(&w, &v, &hidden);
+        let mut seen = Vec::new();
+        for (n, step) in (0..).zip([600, 1344, 1345, 2000, 3312, 3313, 3314, 3315, 3400, 5000]) {
+            let want = whole_screen(&gpu, &mut w, &mut v, f64::from(step));
+            let shown = v.playback.state().race_display(None).expect("shown");
+            assert!(shown.is_clock_seen && shown.split.is_none(), "{step}");
+            seen.push(shown.retries.expect("a platform track"));
+            let got = pixels(&gpu, &f, n, at(step.into(), 0));
+            assert_same(&got, &want, &format!("g{number} at {step}"));
+            // The number is in the picture, and not only the same as nothing.
+            let other = differ(&got, &pixels(&gpu, &without, n, at(step.into(), 0)), 8);
+            assert!(other > 5.0, "g{number} at {step}: {other}");
+        }
+        assert_eq!(seen, [0, 0, 1, 1, 1, 2, 2, 3, 3, 3], "g{number}");
     }
 }

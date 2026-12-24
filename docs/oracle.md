@@ -12,8 +12,9 @@ Decision record for the M0 experiment "building one game function from the decom
    whose source the decompilation has, which is all of the game's own code.
 2. **ROM ARM code under Unicorn is a working second option**, behind the off-by-default cargo feature `unicorn`.
    The ROM's own `VEC_DotProduct` and `VEC_CrossProduct` run under Unicorn and agree with small Rust references
-   on boundary and random inputs. Use it for SDK/library leaf functions where the question is "what does the
-   shipped machine code do" (fixed-point rounding, overflow wrap), not for game logic. It has heavier build
+   on boundary and random inputs. Use it for SDK/library code where the question is "what does the
+   shipped machine code do" (fixed-point rounding, overflow wrap, or a library that the decompilation has no source for: the sound driver,
+   [The music](#the-music)), not for game logic. It has heavier build
    requirements (below) and is GPL-2.0, so it stays optional and test-only.
 3. Neither oracle runs in CI (no ROM, no decompilation there). CI builds the crate without them and runs its unit
    tests; the reference tests are `#[ignore]`d and run locally with `-- --include-ignored`. When included without
@@ -1263,14 +1264,15 @@ fail but `the_loop_points_count_words`, which runs no game code; without `TMDS_R
 
 - **ADPCM:** the sound hardware decodes it; the game has no code for it. tmds-core's `sound_corpus.rs` pins the samples' hash, which a
   separate decoder confirmed.
-- **Running a sequence:** the driver is an ARM7 program without source. That the four commands mean "this instrument, this note" is
-  tmds-core's reading; what they lead to is compared. `GetWaveData`, two lines of ARM7 code, is in the glue.
+- **Running an effect's sequence:** the driver is an ARM7 program without source. That the four commands mean "this instrument, this note" is
+  tmds-core's reading; what they lead to is compared. `GetWaveData`, two lines of ARM7 code, is in the glue. The music's sequences do run in the
+  driver itself: [The music](#the-music).
 - **The envelope:** attack and decay of 127 and "no release before the end" are taken for "no change" by reading; the code that
   applies them is the driver's. Only sustain goes into the loudness compared.
 - **Loop start and length in samples** (words x 8 - 8): the test and tmds-core both compute it our way. So are **`rate_hz` and the
   durations**, from a timer, a clock and a length that are compared.
-- **Pitch and loudness at other notes:** tmds-core plays none, so there is nothing to compare. One test shows that the host build
-  computes what the spec describes, for whoever adds the music.
+- **Pitch and loudness at other notes:** only the music has them ([The music](#the-music)). One test here shows that the host build
+  computes what the spec describes.
 - **Sounds while driving** (engine, skids, distance): not in tmds-core, which only labels them. **Which effects no code asks for:** by
   reading (sound.md 2.1).
 - **Too much hardware for what it would show:** `setLoadingSprites` (waits for the display, reads and writes palette memory; tmds-core
@@ -1489,10 +1491,9 @@ cargo test -p tmds-oracle --test custom_core_vs_game --test saves_core_vs_game -
 ## M10: driving
 
 **Bit for bit, as far as tested.** `tmds-sim` was compared with the game without any tolerance, in two ways, and no difference was found:
-with the game's own code, rebuilt for the PC from a decompilation, on all 90 races, the 33 other built-in tracks and 160 made-up layouts;
-with the original game in an emulator: 162 recorded runs, all 90 races to the finish, 367,834 steps, about 320,000 of them different, with
-loops, half loops, a speed trap, several laps, crashes and respawns. The emulator runs did not include platform tracks, puzzles or your own
-tracks. No real Nintendo DS was compared. Where the game would write outside its own memory (a sixth nearby piece), the simulation stops.
+with the game's own code, rebuilt for the PC from a decompilation, on all 90 races, the 33 other built-in tracks, every block of the editor and
+400 made-up layouts; with the original game in an emulator: 186 recorded runs, all 90 races, all 15 platform tracks and 7 puzzles as they are given to the finish,
+635,516 steps, with loops, half loops, a speed trap, several laps, crashes and respawns. The emulator runs did not include your own tracks. No real Nintendo DS was compared. Where the game would write outside its own memory (a sixth nearby piece), the simulation stops.
 
 L2 for M10: `tmds-sim`, a race update computed exactly, against the game's own `RaceModeRace::update`, host-built, and in it
 `updateRace` with everything that can influence the drive. Module `tmds_oracle::sim` (`SimGame`); tests
@@ -1573,6 +1574,10 @@ the start. In the order they were made:
 | `the_other_rules_agree` | the same for `QuickRace`, `PlatformRace`, `PuzzleTestDrive` and `EditorTestDrive`, on their own tracks and on all races | 2 448 858 updates, 431 finishes, 425 ends |
 | `an_old_piece_ahead_after_a_restart_agrees` | every start and checkpoint, with the `current` that matters there | 1342 times |
 | `own_tracks_agree` (2026-12-23) | 160 made-up layouts, as a save holds them: tables of the game moved in the grid, with holes, pieces of other tracks and other lap counts; 108 races, 52 platform tracks. Two drives and 12 made-up moments on each | 1 200 494 updates; 687 checkpoints, 69 finishes, 14 laps, 2791 respawns, 3336 restarts |
+| `platform_tracks_agree_to_the_finish`, `puzzles_as_given_agree_to_the_finish` (`drives_vs_game.rs`, 2026-12-24) | whole drives to the finish that a search has found (`tmds-sim/examples/find_drive.rs`): all 15 platform tracks, and 7 puzzles without a block placed | 220 514 and 39 528 updates; 14 with respawns |
+| `x_at_the_first_ring_begins_again` (the same) | X at a ring that is the only checkpoint so far, on StadiumC2, and then to the finish; and `pla-practice-0-y`: Y after two respawns, and two more that count | 3788 and 9169 updates |
+| `every_block_agrees` (`blocks_vs_game.rs`, 2026-12-24) | all 469 collision shapes that the editor offers, turned each way: 1876, each touched at least 10 times by a wheel and once by a corner of the body, or the test fails | 22 560 moments and more, 2 928 939 updates |
+| `blocks_that_no_track_has_agree`, `odd_tracks_agree`, `which_blocks_no_track_has` (`blocks_vs_game.rs`, 2026-12-24) | the 71 collision shapes that can be built with and are on none of the 123 tables; 240 layouts of any blocks anywhere, also in each other, without a finish or a checkpoint | 2 213 358 and 1 347 988 updates. On 15 layouts a block stays on beside the start ([physics.md](formats/physics.md) 9.4) |
 | `saved_states_go_on_exactly` | the state put into a race just begun: now and then, and after every single update | 290 642 updates with 1975 restores; 24 500 updates with one each |
 | `long_random_runs_agree` | 20 000 updates per drive, any driver | 1 129 620 updates in 20 s; longer runs on demand. 2026-12-23: **1 443 801 923 updates** (6700 hours of driving) in 103 423 drives, 46 853 finishes, 105 sixth pieces |
 
@@ -1608,16 +1613,17 @@ round both to 0, for every number but the most negative one.
 ### Traces from an emulator
 
 The second witness is the real game in an emulator ([emulator-trace.md](studio/emulator-trace.md)). `tests/sim_vs_emulator.rs`
-reads the tool's files as they are (`tmds-emulator-trace`, version 1).
+reads the tool's files as they are (`tmds-emulator-trace`, version 1): exactly those in `tests/emulator_traces.txt`, all of which have to be there, unchanged. A new one is compared once it is in that list.
 
-**Result (2026-12-23): 162 traces, 367 834 steps, no difference.** In each step 139 numbers that the simulation works out, 136 of which change somewhere
+**Result (2026-12-24): 186 traces, 635 516 steps, no difference**, with all 15 platform tracks to the finish (220 514 steps, 14 of them with retries) and 7 puzzles as they are given (39 294). In the 24 new ones the game's counts of retries, laps
+left and checkpoints are compared, too, in 267 658 steps. The numbers that follow are those of the 162 traces of 2026-12-23. In each step 139 numbers that the simulation works out, 136 of which change somewhere
 in the traces; the car's 127 constants; and the 5 numbers of the input. All three cars, all 90 races, each to the finish at least once; about
 320 000 different steps. In them: 46 492 steps in the air, 30 172 with air control, 2102 with a crash (781 with several corners), 6596 on a boost, 2599 on
 a loop, 3153 on a half loop, 561 under a speed trap, 970 upside down, 2229 at the world's edge, 45 813 with lost grip, 1588 in reverse, 15 that put the car
 back, 65 for more than one picture, 9798 of the run-out after a finish. The balloon comes from the trace's header; the 40 older traces do not
 have it, and both meshes are tried. In the 1584 steps of the
 replay after a finish the game's physics does not run. They are compared too: the game has put the car to the start while the pieces'
-collision was off, so it lies on the bare ground, and that is, number for number, 16 settling steps without a piece.
+collision was off, or, after an X, to the checkpoint where that has put it last, so it lies on the bare ground, and that is, number for number, 16 settling steps without a piece.
 
 **Which traces.** `tests/emulator_traces.txt` lists every trace with its steps and its SHA-1. The test fails when one is missing, changed or cut
 short, or when a step is missing. A new trace is added there.
@@ -1671,7 +1677,7 @@ misses a few pictures of the button file; how many is pinned too.
 | `desert-landing` | 2600 | 1 checkpoint |
 | `rally-finish` | 1997 | 1 checkpoint, finish in step 1897 at 28.797 s, end 99 steps later |
 
-**Not reached by any trace:** platform tracks, puzzles, the editor's test drive, your own tracks.
+**Not reached by any trace:** a puzzle with blocks placed, the editor's own test drive, your own tracks.
 
 ### Not run, and why
 
@@ -1748,8 +1754,8 @@ cargo test --release -p tmds-app sounds::race_tests -- --include-ignored --nocap
 
 ## M17: the explained step
 
-`tmds_sim::record` takes a step apart into the game's rules and works each of them out once more. `tests/record_vs_game.rs` of tmds-session does that in every step of all traces of the real game: 162 traces, 370 859 steps, 25 681 521 equations of 105 rules,
-no difference (2026-12-23). The formulas that people read are worked out from their text beside it, with the same numbers and with every input changed, and agree within the game's rounding. The two rules that never come up are the spring steering, which no car of the game has; `tmds-sim/tests/record.rs` has them with a changed car. That the simulation's numbers are the game's is M10's comparison.
+`tmds_sim::record` takes a step apart into the game's rules and works each of them out once more. `tests/record_vs_game.rs` of tmds-session does that in every step of all traces of the real game: 186 traces, 638 573 steps, 42 957 820 equations of 105 rules,
+no difference (2026-12-24). The formulas that people read are worked out from their text beside it, with the same numbers and with every input changed, and agree within the game's rounding. The two rules that never come up are the spring steering, which no car of the game has; `tmds-sim/tests/record.rs` has them with a changed car. That the simulation's numbers are the game's is M10's comparison.
 
 ```powershell
 cargo test --release -p tmds-session --test record_vs_game -- --ignored --nocapture   # TMDS_ROM, TMDS_EMULATOR_TRACES
@@ -1767,7 +1773,7 @@ L2 for M15: [formats/studio-ghost.md](formats/studio-ghost.md), implemented in `
 | `ghost_files_are_the_games_own` (`sim_vs_game.rs`) | Both sides drive the same buttons. Our file against the game's `RecordingManager`: every byte of the records, finish time, table. Then each file is read back, driven again from its buttons, and compared with the first drive | 213 drives on all 131 tables: 12.5 MB of records, 60 finishes, 18 with respawns, 81 after a restart, 15 with several laps, 36 longer than the game's buffer |
 | the same, second half | The game's own `loadFile` and `readFrame` on every file: header, table, the car of every record; nothing after the last one, so it never sees our block | 213 files, 877 026 records |
 | `the_six_drives_as_ghost_files` (`sim_vs_emulator.rs`) | The six button files: written, read, driven again; finish, checkpoints and respawns of the real game | 6 |
-| `emulator_traces_agree` | The buttons of every trace as a ghost file: driven again, and each record within 15 raw of the real car | 162 |
+| `emulator_traces_agree` | The buttons of every trace as a ghost file: driven again, and each record within 15 raw of the real car | 186 |
 | `medal_ghosts_have_no_block` | None of the ROM's ghosts is taken for one of ours, not for a damaged one either | 270, 259 of them with leftover bytes |
 | `own_tracks_agree`, ghosts | A ghost that brings its layout is driven again on the track made of the file alone: same places, meshes, car and drive | 160 made-up layouts |
 | the same, fingerprints | Every built-in table, and the same one with its pieces in the order in which the game's editor saves them (M8), have one fingerprint; no two tables have the same | 131 tables, 9 of them with another order |
@@ -1789,7 +1795,7 @@ emulator. Our files hold no hot-seat or network drives.
 
 - Crate `unicorn-engine` 2.1.5, features `arch_arm` only. **License GPL-2.0.** It is an optional dependency of a
   `publish = false` test crate behind the off-by-default feature `unicorn`. Nothing that is distributed (CLI,
-  app, web build) depends on it.
+  app, web build) depends on it. A test program that was built with it is under that license as a whole: nobody hands one out.
 - **FX_Mul is not in the ROM**: in the NitroSDK it is an inline function in the headers, so there is no code to
   run. `FX_Div`, `FX_Sqrt` and friends drive the DS's divider and square-root units (I/O registers), which
   Unicorn does not emulate. Writing our own divider model would make the oracle share our assumptions. The pure
@@ -1799,6 +1805,7 @@ emulator. Our files hold no hot-seat or network drives.
   0x20, RAM address 0x28, size 0x2c). In this ROM the binary is uncompressed, so its bytes come straight from the
   user's ROM, and the test checks the ROM's SHA-1 first. `call` sets r0-r3, SP and LR to a stop address, with a
   100,000-instruction cap.
+- `RomSound` (`rom_sound.rs`) does the same with the ARM7 program ([The music](#the-music)).
 - Test `tests/rom_arm.rs`: 1024 boundary combinations (rounding edges ±0x7ff/0x800/0x801, ±0x1000, `i32::MIN`,
   `i32::MAX`, ...) plus 20,000 random vectors of mixed magnitude, compared with a Rust reference for each
   function. All 21,024 cases agree for both functions.
@@ -1875,6 +1882,61 @@ ROM code under Unicorn (leaf functions only):
 2. Add a constant and a typed wrapper to `src/rom_arm.rs` that writes arguments to scratch memory and calls it.
 3. Test it against a small Rust reference on boundary values and random inputs, and check the ROM's SHA-1 first
    (the addresses are pinned to the supported ROM). Overlay code also needs that overlay loaded at its address.
+
+## The music
+
+L2 and L3 for the music: [formats/sound.md](formats/sound.md) 5, implemented in `tmds_core::sound` (`Song`, `Synth`, `Hardware`). It is compared twice: with the driver's machine code, and with the original game.
+
+### With the game's own driver
+
+The decompilation has the driver's sequencer and channels as headers only, so nothing can be compiled for the host. But the ROM has the whole driver, as machine code of its ARM7 program. `tmds_oracle::rom_sound`
+runs that under Unicorn, and `tests/music_vs_driver.rs` compares it with ours.
+
+**No difference (2026-12-24),** given the same start and the same moments at which recordings end. After every period, for each of the 16 sound channels: control register (busy bit, format, repeat mode, pan, divider,
+volume), timer, source, loop start, length, and how often it has been started.
+
+| Test | What | How much |
+|---|---|---|
+| `the_games_music_is_the_drivers` | the four pieces, until each has gone back twice, with the two channels locked that the output effect has; the menus' piece also with all eight | 229 343 periods, 26 140 notes, 13 473 of them on a channel that still played; 12 220 recordings that came to their end |
+| `made_up_pieces_are_the_drivers` | 60 pieces of everything the reader takes, by chance: 1 to 16 tracks, some of which open later, changing tempos up to 1023, every bend and range, calls three deep, notes that are their own rests; with other releases, pans and root notes in the game's banks, a third of the recordings each taken for 8 bits, 16 bits and ADPCM; with other priorities; on channels 0 to 7, 8 to 15, all, and any | 460 740 periods, 116 994 notes, 57 872 on a channel that still played; 57 163 recordings that came to their end; up to 16 notes at once |
+| `the_tables_are_the_drivers` | our formulas against `SND_CalcTimer`, `SND_CalcChannelVolume` and `SNDi_DecibelSquareTable` | 20 000 timers, 1100 volumes, 128 decibels |
+| `a_wrong_volume_is_seen` | the control: a tenth of a decibel too much is found in the first note | |
+
+**How.** The program's parts are put where its own start code puts them. The sound thread's loop is ours: `SND_UpdateExChannel`, `SND_SeqMain`, `SND_ExChannelMain`, in the order of `SndThread` in
+`snd_main.c`, without the rounds between two periods. A piece is started with the driver's functions for the ARM9's commands (`SND_LockChannel`, `SND_PrepareSeq`, `SND_SetTrackAllocatableChannel`, `SNDi_SetPlayerParam`,
+`SNDi_SetTrackParam`, `SND_StartPreparedSeq`), with the values of the archive and the game's volume. The addresses were found by the driver's tables and the thread's calls, and hold for the supported ROM only.
+
+**What is not the driver's in it:** the hardware, which is plain memory with our model of when a recording ends, for both sides; two tables of the console's BIOS, for pitch and volume, which the cartridge does not have and which are
+read at run time from the SDK's source; and what the ARM9 sends. **That the test first gave the driver eight channels, as ours had, was such a mistake: both sides were the same, and both wrong for a race.** The comparison below
+found it, and is the reason why there are two.
+
+### With the original game
+
+`tests/music_vs_emulator.rs`, against recordings of the game in melonDS that are not in the repository: every write to the sound registers with the sample before which it came, and what came out of the mixer. The four pieces
+from the first note through one pass and three seconds more, 8 minutes in all; and three logs of half a minute.
+
+| Test | What | Result (2026-12-24) |
+|---|---|---|
+| `the_notes_are_the_games` | our driver against the game's writes: each note's channel, moment, recording, timer, volume and pan; in every period the registers of all channels that sound; and in every sample which of them sound | 10 651 notes, 529 000 times a channel's registers: no difference, if 17 looks at the busy bits come 2 or 3 samples earlier than ours do. Without that 626 notes are on another channel, and 2 are missing |
+| `the_mixer_is_the_emulators` | our channels and mixer, led by the game's writes, against the recorded sound | 15 791 619 samples on two sides, no difference. What is cut off is the same as well |
+| `the_channels_are_the_games` | how many notes each channel gets in half a minute | the menus, switched on just now: the same, 65, 64, 47, 48, 101, 100, 132 and 63. A Stadium race: none on 1 and 3; the menus after a race: none there either |
+
+**The 17 looks.** At these places melonDS has decided otherwise than ours whether a recording had ended already. That says something about its clock and the time its ARM7 takes, and not about the game: a real DS may decide otherwise again, and in other
+places. The test starts from ours, and where a note is on another channel it tries the few recordings that end within 3 samples of a look. There are 439 of these in all: 82 in the menus' piece, 315 in the Stadium's, 1 in the Desert's and 41 in the Rally's. It
+also tries which channels still had the volume of what was heard before, as nobody has recorded that. **All it finds is pinned:** which looks, by the number of the period, how many close cases there are, which channels, and in how many ways these could be chosen
+as well (2 or 3 with the race pieces). So a new difference is not taken for one of these.
+
+| Piece | Periods whose look comes earlier: after 6 samples, and after 5 |
+|---|---|
+| Menus | 1298 |
+| Stadium | 3970, 4930, 8770, 9730, 12610, 13570, 14530, 17410, 18370, 19330; 6239, 9119, 10079, 14879, 19679, 20639 |
+
+```powershell
+# Needs the requirements for Unicorn, above. About a minute.
+cargo test --release -p tmds-oracle --features unicorn --test music_vs_driver -- --include-ignored --nocapture
+# Needs TMDS_ROM, and TMDS_EMULATOR_TRACES with `listen/music` in it.
+cargo test --release -p tmds-oracle --test music_vs_emulator -- --include-ignored --nocapture
+```
 
 ## The cameras of a race
 

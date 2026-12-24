@@ -85,6 +85,42 @@ impl Shared {
         });
     }
 
+    /// With a finger on the first one of this name, as egui hears of it: a touch, and after it a click made of it.
+    fn tap(&mut self, text: &str) {
+        let at = self.a.w.find(text);
+        let at = at.unwrap_or_else(|| panic!("no {text}:\n{}", self.a.w.text));
+        let pos = at.center();
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let touch = |phase| egui::Event::Touch {
+            device_id: egui::TouchDeviceId(0),
+            id: egui::TouchId(1),
+            phase,
+            pos,
+            force: None,
+        };
+        let App { app, w, .. } = &mut self.a;
+        for events in [
+            vec![
+                touch(egui::TouchPhase::Start),
+                egui::Event::PointerMoved(pos),
+                click(true),
+            ],
+            vec![touch(egui::TouchPhase::End), click(false)],
+            vec![egui::Event::PointerGone],
+        ] {
+            w.frame(events, |ui| {
+                // As eframe does it: fingers are looked at before the UI.
+                app.host.turn(ui.ctx());
+                eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+            });
+        }
+    }
+
     /// With the mouse, as a person does it.
     fn switch_on(&mut self) {
         self.a.click("Programs");
@@ -1168,4 +1204,112 @@ fn a_program_opens_tracks_wherever_somebody_is() {
     s.a.app.store_the_last();
     s.a.load();
     assert_eq!(kept(&s), json!("ral/easy/0"));
+}
+
+/// A platform track, where retries count: a program opens it, drives it to the finish with the buttons that the game's own code was given, and finds the good drives.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_program_drives_a_platform_track() {
+    use crate::tracks::drive_tests::platform::{drive_of, held};
+    let track = "pla/practice/0";
+    let mut s = Shared::with_game("join-platform");
+    let mut p = s.a.app.host.caller();
+    let work = std::thread::spawn(move || {
+        let mut ask = |name: &str, params: Json| {
+            p.ask(name, params)
+                .unwrap_or_else(|e| panic!("{name}: {e}"))
+        };
+        let all = ask("tracks.list", json!({}));
+        let about = ask("tracks.get", json!({ "track": track }));
+        let opened = ask("tracks.open", json!({ "track": track }));
+        ask("drive.start", json!({}));
+        for (n, now) in drive_of(track) {
+            ask("drive.hold", held(&now));
+            ask("drive.step", json!({ "steps": n }));
+        }
+        let drive = ask("drive.get", json!({}));
+        ask("drive.stop", json!({ "keep": true, "name": "By a script" }));
+        let ghosts = ask("ghosts.list", json!({}));
+        let retries = drive["respawns"].as_u64().expect("a number");
+        let mut count = |most: u64| {
+            let good = json!({ "ghosts": { "retries_at_most": most }, "locked": true });
+            ask("ghosts.set", good)["count"].clone()
+        };
+        let counts = [
+            count(retries),
+            retries.checked_sub(1).map_or(json!(0), &mut count),
+        ];
+        (all, about, opened, drive, ghosts, counts)
+    });
+    s.until("the drive", |_| work.is_finished());
+    let (all, about, opened, drive, ghosts, counts) = work.join().expect("no panic");
+    let all = all["tracks"].as_array().expect("a list");
+    let can = |kind: &str| {
+        let of = all.iter().filter(|t| t["kind"] == kind);
+        of.filter(|t| t["can_drive"] == true).count()
+    };
+    assert_eq!((can("race"), can("platform"), can("puzzle")), (90, 15, 0));
+    let medals = &about["medals"];
+    assert!(medals["bronze"]["respawns"].as_u64() > medals["gold"]["respawns"].as_u64());
+    assert_eq!(opened["ghosts"], json!([]), "the game has none there");
+    assert_eq!(
+        (&drive["won"], &drive["counts_respawns"]),
+        (&json!("silver"), &json!(true)),
+        "{drive}"
+    );
+    assert!(drive["respawns"].as_u64() > Some(0), "{drive}");
+    let [one] = &ghosts["ghosts"].as_array().expect("a list")[..] else {
+        panic!("{ghosts}");
+    };
+    assert_eq!(
+        (&one["track"], &one["retries"]),
+        (&json!(track), &drive["respawns"])
+    );
+    assert_eq!(counts, [json!(1), json!(0)]);
+    assert!(s.is_open(track));
+}
+
+/// Somebody drives with their fingers on a laptop. The bars are gone, but not the line: it is where it was, the fields stay where they are when the race stands, and one tap
+/// still ends it.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_line_stays_beside_the_large_fields() {
+    let mut s = Shared::with_game("join-touch");
+    s.switch_on();
+    s.click_last("Programs");
+    s.a.frames(3);
+    let there = buttons(&s);
+    s.tap("Drive");
+    s.until("the start", |s| {
+        let session = s.session();
+        let wheel = session.state().drive.wheel();
+        wheel.is_some_and(tmds_session::Wheel::has_begun)
+    });
+    s.a.frames(3);
+    let fields = |s: &Shared| ["Gas", "Brake"].map(|t| s.a.w.find(t).expect(t));
+    let on_the_way = fields(&s);
+    assert!(
+        !s.a.w.places.iter().any(|(t, _)| t == "Programs"),
+        "no bar at the bottom"
+    );
+    assert_eq!(buttons(&s), there);
+    let line = there.iter().fold(egui::Rect::NOTHING, |a, r| a.union(*r));
+    assert!(on_the_way.iter().all(|f| f.top() > line.bottom()));
+
+    s.tap("Pause");
+    s.a.frames(3);
+    assert_eq!(
+        crate::touch::has_the_window(&s.a.w.ctx),
+        Some(true),
+        "it stands"
+    );
+    assert_eq!((fields(&s), buttons(&s)), (on_the_way, there));
+    s.tap("Stop");
+    s.a.frames(3);
+    assert!(!s.a.app.host.door.is_open());
+    assert!(s.session().state().drive.is_on(), "the race goes on");
+    assert!(
+        s.a.w.find("Put back").is_none(),
+        "nothing is left to be said"
+    );
 }

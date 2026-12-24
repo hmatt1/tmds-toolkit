@@ -12,7 +12,8 @@
 //! frame is rendered only when something changed. The view model (no GPU) is in [`scene`], the cameras in [`camera`], what is drawn and
 //! how in [`picture`], and its place in the window in [`screen`].
 
-pub mod camera;
+pub mod by_touch;
+mod camera;
 mod camera_menu;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod camera_tests;
@@ -23,7 +24,7 @@ mod draw_log;
 mod drive;
 mod drive_hint;
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod drive_tests;
+pub(crate) mod drive_tests;
 mod editor;
 mod fade;
 pub mod film;
@@ -70,6 +71,8 @@ mod sound;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod sound_tests;
 mod stage;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod touch_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod trial_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -629,9 +632,7 @@ impl TracksView {
             Mode::Overview => true,
             Mode::Fly => false,
             Mode::Start => has_start,
-            Mode::Follow | Mode::Above => {
-                source.kind == TrackKind::Race && source.as_custom().is_none()
-            }
+            Mode::Follow | Mode::Above => tmds_session::can_drive(&source),
         }
     }
 
