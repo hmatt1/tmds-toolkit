@@ -32,6 +32,7 @@ fn a_made_up_model_is_saved_as_it_is_shown() {
         path: "thing.nsbmd",
         bytes: &bytes,
         source: None,
+        game: None,
         render_state: None,
     };
     let mut tabs = super::open(&cx);
@@ -96,6 +97,7 @@ fn the_card_says_what_is_missing() {
         path: "thing.nsbmd",
         bytes: &bytes,
         source: None,
+        game: None,
         render_state: None,
     };
     let mut v = super::open(&cx).remove(0);

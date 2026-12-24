@@ -1,0 +1,346 @@
+//! Pictures out of a `.glb` from anywhere, in sizes that the DS has.
+
+use std::io::Cursor;
+
+use jpeg_decoder::PixelFormat;
+
+use super::{Result, bad};
+
+/// The longest side that is unpacked, and all pictures of a file together, in pixels.
+const MAX_SIDE: usize = 4096;
+pub const MAX_PIXELS: usize = 1 << 27;
+/// The longest side here: that of the game's own largest picture. The shortest one that the DS has.
+const LONGEST: u32 = 512;
+const SHORTEST: u32 = 8;
+/// How often a JPEG may go over the picture.
+const MAX_STEPS: usize = 100;
+
+/// 4 bytes a pixel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Unpacks one. `room`: how many pixels all of the file may still have.
+pub fn read(bytes: &[u8], room: &mut usize) -> Result<Picture> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        png(bytes, room)
+    } else if bytes.starts_with(&[0xFF, 0xD8]) {
+        jpeg(bytes, room)
+    } else {
+        bad("it has a picture that is neither PNG nor JPEG. Save it with one of these")
+    }
+}
+
+/// Before anything is unpacked.
+fn take(room: &mut usize, width: usize, height: usize) -> Result<()> {
+    if width == 0 || height == 0 {
+        return bad("a picture in it is damaged");
+    }
+    if width > MAX_SIDE || height > MAX_SIDE {
+        return bad(format!(
+            "a picture in it has {width} x {height} pixels. At most {MAX_SIDE} x {MAX_SIDE} can be read"
+        ));
+    }
+    match room.checked_sub(width * height) {
+        Some(rest) => *room = rest,
+        None => return bad("its pictures are too large together"),
+    }
+    Ok(())
+}
+
+fn png(bytes: &[u8], room: &mut usize) -> Result<Picture> {
+    let damaged = |_| super::error("a picture in it is damaged");
+    // Besides the picture itself.
+    let limits = png::Limits { bytes: 16 << 20 };
+    let mut d = png::Decoder::new_with_limits(Cursor::new(bytes), limits);
+    d.set_ignore_text_chunk(true);
+    d.set_ignore_iccp_chunk(true);
+    d.set_transformations(png::Transformations::normalize_to_color8());
+    let head = d.read_header_info().map_err(damaged)?;
+    let (width, height) = (head.width, head.height);
+    take(room, width as usize, height as usize)?;
+    let mut r = d.read_info().map_err(damaged)?;
+    let size = r.output_buffer_size();
+    let most = width as usize * height as usize * 4;
+    let Some(size) = size.filter(|s| *s <= most) else {
+        return bad("a picture in it is damaged");
+    };
+    let mut raw = vec![0; size];
+    let info = r.next_frame(&mut raw).map_err(damaged)?;
+    if (info.width, info.height) != (width, height) {
+        return bad("a picture in it is damaged");
+    }
+    let channels = info.color_type.samples();
+    let pixels = raw.chunks_exact(channels).map(|p| match *p {
+        [v] => [v, v, v, 255],
+        [v, a] => [v, v, v, a],
+        [r, g, b] => [r, g, b, 255],
+        [r, g, b, a, ..] => [r, g, b, a],
+        [] => [0; 4],
+    });
+    whole(width, height, pixels.flatten().collect())
+}
+
+fn jpeg(bytes: &[u8], room: &mut usize) -> Result<Picture> {
+    let damaged = |_| super::error("a picture in it is damaged");
+    // One can be sent in many steps, each over the whole picture. Ten are usual, and a small file could have thousands.
+    let steps = bytes.windows(2).filter(|b| *b == [0xFF, 0xDA]);
+    if steps.count() > MAX_STEPS {
+        return bad("a picture in it is damaged");
+    }
+    let mut d = jpeg_decoder::Decoder::new(bytes);
+    d.read_info().map_err(damaged)?;
+    let Some(info) = d.info() else {
+        return bad("a picture in it is damaged");
+    };
+    let (width, height) = (info.width, info.height);
+    take(room, width.into(), height.into())?;
+    let is_grey = match info.pixel_format {
+        PixelFormat::L8 => true,
+        PixelFormat::RGB24 => false,
+        PixelFormat::L16 | PixelFormat::CMYK32 => {
+            return bad(
+                "a picture in it has colours for printing or for measuring. Save it as PNG",
+            );
+        }
+    };
+    let raw = d.decode().map_err(damaged)?;
+    let rgba = if is_grey {
+        raw.iter().flat_map(|&v| [v, v, v, 255]).collect()
+    } else {
+        let pixels = raw.as_chunks::<3>().0.iter();
+        pixels.flat_map(|&[r, g, b]| [r, g, b, 255]).collect()
+    };
+    whole(width.into(), height.into(), rgba)
+}
+
+fn whole(width: u32, height: u32, rgba: Vec<u8>) -> Result<Picture> {
+    if rgba.len() != width as usize * height as usize * 4 {
+        return bad("a picture in it is damaged");
+    }
+    Ok(Picture {
+        width,
+        height,
+        rgba,
+    })
+}
+
+/// The size of a picture here: both sides one of 8, 16, 32 to 512, as near as can be. One that has such a size stays.
+pub fn size_here(width: u32, height: u32) -> [u32; 2] {
+    let longest = width.max(height).max(1);
+    let shrink = (f64::from(LONGEST) / f64::from(longest)).min(1.0);
+    [width, height].map(|side| {
+        let side = (f64::from(side) * shrink).max(1.0);
+        let power = side.log2().round() as u32;
+        (1 << power).clamp(SHORTEST, LONGEST)
+    })
+}
+
+impl Picture {
+    /// The same in another size: each pixel is the mean of what lies under it. Colours that cannot be seen do not count.
+    pub fn resized(&self, [width, height]: [u32; 2]) -> Self {
+        // First as shares of light with the transparency worked in, one way after the other.
+        let wide = self.width as usize;
+        let from: Vec<[f32; 4]> = self.rgba.as_chunks::<4>().0.iter().map(weighed).collect();
+        let columns = shares(self.width, width);
+        let mut middle = Vec::with_capacity(width as usize * self.height as usize);
+        for row in from.chunks_exact(wide.max(1)) {
+            middle.extend(columns.iter().map(|s| mean(s, |i| row[i])));
+        }
+        let rows = shares(self.height, height);
+        let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
+        for s in &rows {
+            for x in 0..width as usize {
+                let p = mean(s, |y| middle[y * width as usize + x]);
+                let alpha = p[3];
+                let of = |v: f32| if alpha > 0.0 { v / alpha } else { 0.0 };
+                let colour = [of(p[0]), of(p[1]), of(p[2])].map(|v| v.round() as u8);
+                rgba.extend(colour);
+                rgba.push((alpha * 255.0).round() as u8);
+            }
+        }
+        Self {
+            width,
+            height,
+            rgba,
+        }
+    }
+}
+
+fn weighed(&[r, g, b, a]: &[u8; 4]) -> [f32; 4] {
+    let a = f32::from(a) / 255.0;
+    let of = |v: u8| f32::from(v) * a;
+    [of(r), of(g), of(b), a]
+}
+
+/// For each new pixel the old ones under it, with how much of it each covers.
+fn shares(old: u32, new: u32) -> Vec<Vec<(usize, f32)>> {
+    let step = f64::from(old) / f64::from(new);
+    let one = |i: u32| {
+        let (from, to) = (f64::from(i) * step, f64::from(i + 1) * step);
+        let first = from.floor() as u32;
+        let last = (to.ceil() as u32).min(old).max(first + 1);
+        let covers = |k: u32| (f64::from(k + 1).min(to) - f64::from(k).max(from)).max(0.0) / step;
+        let all = (first..last).map(|k| (k.min(old - 1) as usize, covers(k) as f32));
+        all.collect()
+    };
+    (0..new).map(one).collect()
+}
+
+fn mean(shares: &[(usize, f32)], of: impl Fn(usize) -> [f32; 4]) -> [f32; 4] {
+    let mut out = [0.0; 4];
+    for (i, share) in shares {
+        let p = of(*i);
+        for k in 0..4 {
+            out[k] += p[k] * share;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_are_those_of_the_ds() {
+        for (from, to) in [
+            ([16, 512], [16, 512]),
+            ([1024, 1024], [512, 512]),
+            ([2048, 1024], [512, 256]),
+            ([250, 130], [256, 128]),
+            ([4096, 3], [512, 8]),
+            ([1, 1], [8, 8]),
+        ] {
+            assert_eq!(size_here(from[0], from[1]), to, "{from:?}");
+        }
+    }
+
+    #[test]
+    fn a_smaller_picture_is_the_mean() {
+        // Red and blue columns; the lower half cannot be seen.
+        let pixel = |i: u32| match (i / 16 < 8, i % 2) {
+            (true, 0) => [200, 0, 0, 255],
+            (true, _) => [0, 0, 100, 255],
+            _ => [9, 99, 9, 0],
+        };
+        let p = Picture {
+            width: 16,
+            height: 16,
+            rgba: (0..256).flat_map(pixel).collect(),
+        };
+        let small = p.resized([8, 8]);
+        let at = |x: usize, y: usize| &small.rgba[(y * 8 + x) * 4..][..4];
+        assert_eq!(at(3, 1), [100, 0, 50, 255]);
+        assert_eq!(at(3, 6), [0, 0, 0, 0]);
+        // Larger, each pixel is there four times, and the same size is the same picture.
+        let large = p.resized([32, 32]);
+        assert_eq!(large.rgba[..8], [200, 0, 0, 255, 200, 0, 0, 255]);
+        let seen = |p: &Picture| p.rgba[..16 * 8 * 4].to_vec();
+        assert_eq!(seen(&p.resized([16, 16])), seen(&p));
+    }
+
+    #[test]
+    fn a_lie_about_the_size_takes_no_memory() {
+        // A PNG of 60000 x 60000, which has only its first lines.
+        let mut lie = crate::png::write(8, 8, &[7; 256]);
+        lie[16..24].copy_from_slice(&[0, 0, 0xEA, 0x60, 0, 0, 0xEA, 0x60]);
+        let check = crc32fast::hash(&lie[12..29]);
+        lie[29..33].copy_from_slice(&check.to_be_bytes());
+        let mut room = MAX_PIXELS;
+        let e = read(&lie, &mut room).expect_err("too large").to_string();
+        assert!(e.contains("60000 x 60000"), "{e}");
+        assert_eq!(room, MAX_PIXELS);
+        let good = crate::png::write(8, 8, &[7; 256]);
+        let mut little = 63;
+        assert!(read(&good, &mut little).is_err());
+        assert_eq!(read(&good, &mut room).expect("a picture").rgba, [7; 256]);
+        for n in 0..good.len() {
+            let _ = read(&good[..n], &mut room);
+        }
+    }
+
+    /// Made up: 16 x 16, the left half red, the right one blue. One in a single step, one in ten with half the colours.
+    const JPEGS: [&[&str]; 2] = [
+        &[
+            "ffd8ffdb0043000302020302020303030304030304050805050404050a070706080c0a0c0c0b0a0b0b0d0e12100d0e110e0b0b1016101113141515150c0f1718161418121415",
+            "14ffdb00430103040405040509050509140d0b0d1414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414",
+            "ffc00011080010001003011100021101031101ffc40014000100000000000000000000000000000008ffc40014100100000000000000000000000000000000ffc40016010101",
+            "0100000000000000000000000000090807ffc40014110100000000000000000000000000000000ffda000c03010002110311003f00253242163e2e01be41a1f2403e2e01beff",
+            "d9",
+        ],
+        &[
+            "ffd8ffdb0043000302020302020303030304030304050805050404050a070706080c0a0c0c0b0a0b0b0d0e12100d0e110e0b0b1016101113141515150c0f1718161418121415",
+            "14ffdb00430103040405040509050509140d0b0d1414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414",
+            "ffc20011080010001003012200021101031101ffc40014000100000000000000000000000000000007ffc4001501010100000000000000000000000000000406ffda000c0301",
+            "0002100310000001243e413e55efffc40014100100000000000000000000000000000020ffda00080101000105021fffc4001811000203000000000000000000000000000006",
+            "4382c2ffda0008010301013f017182d93fffc40018110002030000000000000000000000000000064382c1ffda0008010201013f01599aba7fffc40014100100000000000000",
+            "000000000000000020ffda0008010100063f021fffc40014100100000000000000000000000000000020ffda0008010100013f211fffda000c03010002000300000010afffc4",
+            "0014110100000000000000000000000000000000ffda0008010301013f1037ffc40014110100000000000000000000000000000000ffda0008010201013f100fffc400141001",
+            "00000000000000000000000000000020ffda0008010100013f101fffd9",
+        ],
+    ];
+
+    fn jpegs() -> [Vec<u8>; 2] {
+        JPEGS.map(|lines| {
+            let digits = lines.concat();
+            let two = |i| u8::from_str_radix(&digits[i..i + 2], 16).expect("two digits");
+            (0..digits.len()).step_by(2).map(two).collect()
+        })
+    }
+
+    #[test]
+    fn jpegs_are_read() {
+        for bytes in jpegs() {
+            let mut room = 256;
+            let p = read(&bytes, &mut room).expect("a picture");
+            assert_eq!((p.width, p.height, room), (16, 16, 0));
+            for (x, colour) in [(2, [200, 0, 0, 255]), (13, [0, 0, 100, 255])] {
+                let is = &p.rgba[(5 * 16 + x) * 4..][..4];
+                let far = is.iter().zip(colour).map(|(a, b)| a.abs_diff(b)).max();
+                assert!(far <= Some(12), "{is:?} is not {colour:?}");
+            }
+            assert!(read(&bytes, &mut 255).is_err());
+        }
+        // The same last step again and again.
+        let [_, mut many] = jpegs();
+        let last = many.windows(2).rposition(|b| b == [0xFF, 0xDA]);
+        let step = many[last.expect("a step")..many.len() - 2].to_vec();
+        (0..MAX_STEPS).for_each(|_| many.extend(&step));
+        assert!(read(&many, &mut 256).is_err());
+    }
+
+    /// On the web a panic would end the whole app.
+    #[test]
+    fn a_damaged_jpeg_never_breaks_anything() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as usize
+        };
+        for good in jpegs() {
+            for n in 0..good.len() {
+                let _ = read(&good[..n], &mut MAX_PIXELS.clone());
+            }
+            for _ in 0..4_000 {
+                let mut b = good.clone();
+                for _ in 0..=next(4) {
+                    let at = next(b.len());
+                    match next(4) {
+                        0 => b[at] = [0, 1, 0x7F, 0x80, 0xFF][next(5)],
+                        1 => b[at] ^= 1 << next(8),
+                        2 => b.truncate(at + 2),
+                        _ => b[at] = next(256) as u8,
+                    }
+                }
+                // Not larger than that, so that it is quick.
+                let _ = read(&b, &mut (1 << 16));
+            }
+        }
+    }
+}

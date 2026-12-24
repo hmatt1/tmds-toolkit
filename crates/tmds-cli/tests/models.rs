@@ -3,10 +3,14 @@
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
-fn export(args: &[&str]) -> Output {
+fn models(what: &str, args: &[&str]) -> Output {
     let mut c = Command::new(env!("CARGO_BIN_EXE_tmds"));
-    c.args(["models", "export"]).args(args);
+    c.args(["models", what]).args(args);
     c.output().expect("tmds runs")
+}
+
+fn export(args: &[&str]) -> Output {
+    models("export", args)
 }
 
 fn error(o: &Output) -> String {
@@ -43,6 +47,21 @@ fn a_block_and_a_track_are_written_and_nothing_is_replaced_unasked() {
     assert!(said.starts_with("wrote FinishDonut: "), "{said}");
     let first = std::fs::read(&file).expect("there");
     assert!(first.starts_with(b"glTF"));
+    // It needs no game to say what it is.
+    let said = models("check", &[to]);
+    let said = String::from_utf8_lossy(&said.stdout).into_owned();
+    for line in [
+        "Saved by this toolkit, and not changed since: sta/0x07",
+        "260 triangles, 1 objects, 11 pictures",
+        "What is driven on: ",
+        "On a DS: 13 % of the 2048",
+    ] {
+        assert!(said.contains(line), "{line}: {said}");
+    }
+    let half = dir.join("half.glb");
+    std::fs::write(&half, &first[..first.len() / 2]).expect("written");
+    let why = error(&models("check", &[half.to_str().expect("a path")]));
+    assert!(why.contains("can't be opened: it is cut off"), "{why}");
     let again = error(&export(&[&rom, "sta/easy/0", to]));
     assert!(again.contains("--force"), "{again}");
     assert_eq!(std::fs::read(&file).expect("there"), first);

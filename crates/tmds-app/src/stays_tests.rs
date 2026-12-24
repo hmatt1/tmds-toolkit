@@ -22,13 +22,14 @@ const CHOICES: [&str; 15] = [
 ];
 
 /// How many of them there are in each file, all of them decided on: `docs/studio/library.md` 7.6 says which stay, and why the others don't.
-const DECIDED: [(&str, usize); 23] = [
+const DECIDED: [(&str, usize); 24] = [
     ("app.rs", 1),
     ("blocks/mod.rs", 23),
     ("cars/mod.rs", 10),
     ("files.rs", 4),
     ("library/flow.rs", 1),
     ("library/pages.rs", 4),
+    ("model_view/glb_view.rs", 2),
     ("model_view/mod.rs", 11),
     ("model_view/save_card.rs", 5),
     ("pictures/mod.rs", 15),

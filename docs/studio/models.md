@@ -2,7 +2,7 @@
 
 The game's cars, blocks and tracks as files that Blender and other programs open. First **out** (this page), later **in** (7).
 
-**State:** out is built: in the app, as `tmds models export` and as the command `models.export`, for models, blocks, cars and whole tracks. In (7) is only a plan.
+**State:** out is built: in the app, as `tmds models export` and as the command `models.export`, for models, blocks, cars and whole tracks. In (7) is begun: a file opens beside its original.
 
 What somebody saves belongs to the makers of the game. Every file says that in its `copyright`, and the app says it in one quiet sentence.
 
@@ -151,4 +151,4 @@ from the place where the app looks first, so *light as in the game* can differ a
 
 ## 7. In again (later)
 
-The reader of today only knows our own files, and is strict. How models come in, ours and those from elsewhere: [model-import.md](model-import.md), a design that waits for its review.
+How models come in, ours, those that Blender has saved again, and those from elsewhere: [model-import.md](model-import.md).

@@ -514,6 +514,8 @@ pub enum State {
     Kept,
     /// Only until the window is closed.
     Open,
+    /// The same, and it can't be kept.
+    Loose,
     /// The same, but it is in the recycle bin as well.
     Binned,
     /// Kept, but its file is damaged.
@@ -605,7 +607,7 @@ impl Row<'_> {
     fn about(&self) -> (String, bool) {
         match self.state {
             State::Kept => (format!("{} · kept", self.what), false),
-            State::Open => (format!("{} · only open now", self.what), false),
+            State::Open | State::Loose => (format!("{} · only open now", self.what), false),
             State::Binned => (
                 format!("{} · open, and in the recycle bin", self.what),
                 false,
@@ -620,7 +622,10 @@ impl Row<'_> {
     fn buttons(&self, can_keep: bool) -> Vec<(&'static str, &'static str, Act, bool)> {
         let thing = || self.thing.clone();
         let mut all = Vec::new();
-        let is_whole = matches!(self.state, State::Kept | State::Open | State::Binned);
+        let is_whole = matches!(
+            self.state,
+            State::Kept | State::Open | State::Loose | State::Binned
+        );
         if is_whole && self.can_show {
             let is_file = matches!(
                 self.thing,
@@ -661,7 +666,7 @@ impl Row<'_> {
             let hover = if self.is_ghost { REMOVE_GHOST } else { REMOVE };
             all.push(("Move to the bin", hover, Act::Remove(thing()), true));
         } else {
-            if can_keep {
+            if can_keep && self.state != State::Loose {
                 let hover = "Then it is there next time";
                 all.push(("Keep it", hover, Act::Keep(thing()), true));
             }
@@ -988,7 +993,7 @@ fn contents(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
         {
             act = Some(Act::Add);
         }
-        ui.weak("or drop files anywhere: your game, saves and ghosts of it, single models and scripts, or an exported library");
+        ui.weak("or drop files anywhere: your game, saves and ghosts of it, single models and scripts, 3D models (.glb), or an exported library");
     });
     if s.trouble.is_none() {
         ui.add_space(10.0);

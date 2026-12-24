@@ -14,6 +14,9 @@
 //! and a texel budget. One renderer per GPU device serves every viewer ([`install_gpu`]).
 
 pub mod camera;
+pub mod glb_view;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod glb_view_tests;
 pub mod library;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod rom_tests;
@@ -42,6 +45,17 @@ pub use library::{Library, LoadedSet, game_path, load_set};
 pub use tmds_models::adapter;
 #[cfg(test)]
 pub(crate) use tmds_models::synth;
+
+/// Tests: a made-up model of the game as a `.glb`.
+#[cfg(test)]
+pub(crate) fn made_up_glb() -> Vec<u8> {
+    let bytes = synth::Spec::new(2).with_tex0().build();
+    let read = |_: &str| Some(bytes.clone());
+    let thing = tmds_models::things::model("graphics/a.nsbmd", Preset::Neutral, &read);
+    let thing = thing.expect("a model");
+    let file = thing.write(tmds_models::Light::Game, thing.first_look());
+    file.expect("a file").bytes
+}
 
 /// Time a "find textures anywhere" step may take per frame (like the loader's hashing slices).
 const SCAN_BUDGET: Duration = Duration::from_millis(8);
@@ -1375,6 +1389,7 @@ mod tests {
             path: "a.nsbmd",
             bytes: &bytes,
             source: None,
+            game: None,
             render_state: w.render_state.clone(),
         });
         let gpu = Rc::clone(&v.gpu.as_ref().expect("a GPU").shared);
@@ -1432,6 +1447,7 @@ mod tests {
             path: "vfs/graphics/x.nsbmd",
             bytes: b"BMD0 junk",
             source: None,
+            game: None,
             render_state: None,
         };
         let v = ModelViewer::new(&cx);
@@ -1456,6 +1472,7 @@ mod tests {
             path: "vfs/graphics/cars/stadium/0/lod1.nsbmd",
             bytes: &bytes,
             source: None,
+            game: None,
             render_state: None,
         };
         let mut v = ModelViewer::new(&cx);

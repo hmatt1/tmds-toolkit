@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod lua_cmd;
+mod model_check;
 mod model_cmd;
 mod model_export;
 // W-data (M3).
@@ -483,6 +484,12 @@ enum ModelCommand {
     ///
     /// The models belong to the makers of the game.
     Export(model_export::ExportArgs),
+    /// Say what a .glb file is, what of it is different here, and how much of a DS it would take. It can be one of ours, one that Blender has saved again, or
+    /// anybody's. Nothing is kept, and no ROM is needed.
+    Check {
+        /// The .glb file.
+        file: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -601,6 +608,9 @@ fn main() -> ExitCode {
         Command::Model {
             command: ModelCommand::Export(a),
         } => model_export::export(&a),
+        Command::Model {
+            command: ModelCommand::Check { file },
+        } => model_check::check(&file),
         Command::Hzc {
             command: HzcCommand::Info { rom, path },
         } => hzc_info(&rom, &path),

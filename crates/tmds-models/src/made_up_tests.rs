@@ -168,6 +168,11 @@ fn scene() -> Scene {
     s
 }
 
+/// One of ours, with the game's light in its colours.
+pub fn a_file() -> Vec<u8> {
+    save(&model(), Light::Game, ModelTransform::default()).bytes
+}
+
 fn save(m: &RenderModel, light: Light, transform: ModelTransform) -> Written {
     let scene = scene();
     let parts = vec![Part {
@@ -424,7 +429,7 @@ fn description(file: &[u8]) -> Value {
 }
 
 /// The file with another description.
-fn with_description(file: &[u8], change: impl FnOnce(&mut Value)) -> Vec<u8> {
+pub fn with_description(file: &[u8], change: impl FnOnce(&mut Value)) -> Vec<u8> {
     let long = u32::from_le_bytes(file[12..16].try_into().expect("four bytes")) as usize;
     let mut d = description(file);
     change(&mut d);

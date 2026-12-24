@@ -17,7 +17,7 @@ use crate::viewers::extension;
 pub enum Intake {
     Rom(Box<RomSource>),
     Save(Box<Save>),
-    /// A single file of the game that has a viewer.
+    /// A single file that has a viewer: one of the game's, or a 3D model as a `.glb`.
     Single(LoadedFile),
     /// A recorded drive.
     Ghost(Box<WholeGhost>),
@@ -120,6 +120,18 @@ pub fn sort(file: LoadedFile) -> Intake {
     if Nsbmd::parse(bytes).is_ok() || Chunk::parse(bytes).is_ok() {
         return Intake::Single(file);
     }
+    if bytes.starts_with(b"glTF") {
+        // A 3D model, from this toolkit or from anywhere. What is wrong with one is said, and it is not shown.
+        return match tmds_models::open::open(bytes, &Default::default()) {
+            Ok(_) => Intake::Single(file),
+            Err(why) => Intake::Refused(format!("This 3D model can't be opened: {why}.")),
+        };
+    }
+    if extension(name) == "gltf" {
+        let why =
+            "This 3D model is spread over several files. Save it as one .glb file, then add that.";
+        return Intake::Refused(why.to_owned());
+    }
     match ghost::look(bytes) {
         Look::Ghost(facts) => {
             let (name, bytes, sha1) = file.into_parts();
@@ -146,7 +158,7 @@ pub fn sort(file: LoadedFile) -> Intake {
                    changed copies.";
         Intake::WrongGame(why.to_owned())
     } else {
-        let why = "The toolkit can't open this file. It takes your game, saves and ghosts of it, and single models and scripts from it.";
+        let why = "The toolkit can't open this file. It takes your game, saves and ghosts of it, and single models and scripts from it. It also takes 3D models as .glb files.";
         Intake::Refused(why.to_owned())
     }
 }
@@ -246,6 +258,18 @@ mod tests {
         let game = [&tmds_core::lua::HEADER[..], &foreign[22..]].concat();
         assert!(matches!(sorted("x", &game), Intake::Single(_)));
         assert!(matches!(sorted("x", &foreign), Intake::Refused(_)));
+    }
+
+    /// Going by the contents, too. What is wrong with one is said without anything out of it.
+    #[test]
+    fn a_3d_model_is_opened_or_refused_in_words() {
+        let good = crate::model_view::made_up_glb();
+        assert!(matches!(sorted("renamed.txt", &good), Intake::Single(_)));
+        let why = refusal("diary.glb", &good[..good.len() - 1]);
+        assert_eq!(why, "This 3D model can't be opened: it is cut off.");
+        let why = refusal("diary.gltf", b"{\"asset\": {}}");
+        assert!(why.contains("as one .glb file") && !why.contains("diary"));
+        assert!(refusal("diary.glb", b"Dear diary").contains("also takes 3D models"));
     }
 
     #[test]

@@ -1,6 +1,7 @@
 # 3D models in (M22, second half)
 
-**State: reviewed and decided (11). Nothing of it is built.** The way out is built: [models.md](models.md). The plan it belongs to: [tracks-and-blocks.md](tracks-and-blocks.md) (M22, T2.1 to T2.4).
+**State: decided (11). Steps 1 and 2 of 10 are built:** a `.glb` opens in the app, a changed block or car beside its original, a model from elsewhere beside a car; and `tmds models check` says what a file is. Nothing is kept yet, and nothing stands on a track. The way out:
+[models.md](models.md). The plan it belongs to: [tracks-and-blocks.md](tracks-and-blocks.md) (M22, T2.1 to T2.4). The code: `crates/tmds-models/src/open/`, and `model_view/glb_view.rs` in the app.
 **(tried)** was tried for this page with Blender 5.2 and 4.4; **(?)** is a guess.
 
 ## 1. What somebody wants
@@ -15,10 +16,11 @@
 
 One drops a `.glb` on the window, or takes it by **+ Add file**.
 
-**A changed block of the game** is known by its note (`block`, `turn`, `raised`; [models.md](models.md) 2). It opens beside the original, both in the game's light, and turning one turns the other. Without a game open there is only the changed one.
+**A changed block or car of the game** is known by its note (`block`, `turn`, `raised`, or `car`; [models.md](models.md) 2), and **where the notes are gone by its name**: Blender keeps what objects and shapes are called, and the game's models have names of their own. It stands
+beside the original, in two pictures with one camera, both in the game's light: turning one turns the other. Beside them it is said what has changed: *106 corners are where the original has none. New material: Lawn. Another picture: photo.* Without a game open there is only the changed one, and a
+hint. A whole track has no original beside it yet.
 
-**Every other model** opens alone. **A car of the game always stands beside it,** drawn from the open game, or as a plain box of its size if there is none. *Is this the right size?* No rule can know that: glTF counts in metres, but many files are in centimetres. Buttons
-make it 100 times smaller or larger, and a field takes any other size.
+**A car of the game stands beside it,** drawn from the open game, or as a plain box of its size if there is none. *Is this the right size?* No rule can know that: glTF counts in metres, but many files are in centimetres. (Buttons that change the size come with step 3, when there is something that keeps it.)
 
 > **tree.glb**
 > 1,240 triangles, 2 pictures, 3.1 m high
@@ -29,7 +31,7 @@ make it 100 times smaller or larger, and a field takes any other size.
 >
 > **On a DS:** 60 % of what one picture may hold.
 
-- **Light:** the game's, or the file's own colours without light. What the file says is chosen first.
+- **Light:** the game's, or the file's own colours without light, as the file says.
 - **Whose it is:** `asset.copyright`, and the author and the licence where a file has them (`asset.extras`, as Sketchfab writes them), are read, shown, and kept with the model. They are texts of others.
 - Nothing is kept until somebody clicks **Keep it**, as with saves today.
 
@@ -56,7 +58,12 @@ So there are three kinds of file, and the reader finds out by itself which one i
 **The trap in 2:** *light as in the game* has the light in the colours already. If the game's light fell on it again, it would be there twice. So the note at the material says whose colour the corners have. **Only where it says `light`** the colours are dropped and the light
 is worked out anew from the directions, which are in the file for that. `own` stays as it is, and so does everything without a note. Whoever has painted over the light in Blender can switch to *Leave the colours as they are*.
 
+**A new material needs light, too (tried).** Blender has one set of colours for all of a shape. So the faces that get a new material still carry the old light in their colours. If a neighbour in the same shape says `light`, those colours are dropped for a new material that is to be lit, and it gets the
+game's light like all others.
+
 What lies exactly on another surface was lifted by 2 mm in the file. That stays, and its test for the same depth is dropped: Blender rounds directions, so it could not be put back exactly.
+
+**Blender 5.2 loses some colours (tried):** for half-transparent materials that are unlit it writes white. With our notes that does not matter where the light is worked out anew; without them those parts are too bright. 4.4 writes them right.
 
 **A collision shape** is known by the `role` in its note, or by its name (`... collision`), not by the scene it lies in. So are the simple models.
 
@@ -70,13 +77,16 @@ What lies exactly on another surface was lifted by 2 mm in the file. That stays,
 | A moved or turned picture (`KHR_texture_transform`) | worked into the places on the picture | |
 | Cut out, blended, both sides | the same on the DS | |
 | Lit, or unlit | the game's light by the directions at the corners, or the colours as they are. No directions: those of the triangles | |
-| A picture of any size | sides of 8, 16, 32 and so on up to 256 for scenery, whole texels | if it became smaller |
+| A picture of any size | sides of 8, 16, 32 and so on up to 512, which the game's largest has, whole texels. For scenery less may be enough (step 4) | if it has another size |
 | Smoothly drawn pictures | whole texels: the DS cannot smooth | once |
-| Shine, metal, bumps, glow, shadows | left out | yes, by name |
-| Bones and movement | left out; it stands as it does at rest | yes |
+| Glow without a picture | the DS has that, too | |
+| Shine, metal, bumps, glow and shadows as pictures | left out | yes, by name |
+| Colours at the corners and light at once | one colour for all becomes the material's; else the colours, without light: the DS has one or the other | yes |
+| Movement | left out; it stands as it does at rest | yes |
+| Bones | **refused for now:** without them the shape has another size or stands in another way | yes |
 | Cameras and lamps | left out | no: nobody expects them |
 
-**Refused, with a sentence that helps:** `.gltf` with files beside it (*Save it as one .glb file*), packed shapes (Draco, meshopt: *Save it without compression*), pictures in other formats than PNG and JPEG, and everything that is damaged.
+**Refused, with a sentence that helps:** bones; `.gltf` with files beside it (*Save it as one .glb file*), packed shapes (Draco, meshopt: *Save it without compression*), pictures in other formats than PNG and JPEG, and everything that is damaged.
 
 ## 5. Files from strangers
 
@@ -92,10 +102,14 @@ Every number in such a file can be a lie. The rules are those of our other reade
 - **An extension that a file *requires* and that we don't know is refused by its name.** One that it only uses is passed over, and said.
 - Nothing in a file can make the app open an address or another file.
 - Names are cleaned like those of ghosts, and shown to programs only as texts of others ([scripting.md](scripting.md)).
-- Tests: our own files with bytes changed at random by the thousand, cut off everywhere, and small made-up files for each row of the table in 4. The example models of the Khronos group are tried by hand, and are not in the repository.
+- Tests: files with bytes and values changed at random by the thousand, cut off everywhere, small files that would become large, and made-up files for the rows of the table in 4 (`open/tests.rs`). **Real files out of Blender** 5.2 and 4.4 (`tests/blender.rs`): untouched, moved corners, a new
+  material, a changed picture, a photo, a new name, a copy, stretched and mirrored, each with and without *Custom Properties*. Untouched and with our notes, **not one pixel differs** from the original, wherever one looks from. Of 37 example models of the Khronos group, tried by hand and not in the
+  repository, 32 open; four have bones, one has 501,776 triangles.
 
-**Pictures need crates.** Looked up in December 2026: `png` (MIT or Apache, `unsafe` forbidden) and `zune-jpeg` (MIT, Apache or Zlib, `unsafe` forbidden if its features for special processors are off). Both are in our lock file already. **JPEG is only for files from elsewhere:** ours have PNG, and
-Blender leaves them so. How much the web download grows is measured before it goes in; above 100 KB the browser unpacks JPEG itself.
+**Pictures need crates:** `png` and `jpeg-decoder`, both MIT or Apache and without `unsafe` (`jpeg-decoder` only with its feature `platform_independent`). **Measured:** together they add 60 KB to the web download (gzip); the reader, the comparison and the view add another 117 KB.
+The first choice for JPEG, `zune-jpeg`, would have made the two 132 KB, over the limit of 100 KB. `jpeg-decoder` is older, and its makers only mend it now. So it was tried with 6 million damaged pictures, and none broke it; a test in `open/pictures.rs` goes on with that.
+
+**JPEG is needed for our own blocks, too (tried):** whoever puts a photo on one in Blender has a JPEG in the file, and Blender has no choice for PNG there. JPEGs with four colours, for printing, are refused.
 
 ## 6. What the DS can do
 
@@ -139,13 +153,13 @@ The library and the track file are being worked on by others (`track-builder`). 
 
 ## 10. Commands and steps
 
-`models.import` with `from` (a file or bytes), `light`, `size`; it answers with what is different and what the DS says of it. `models.check` is the same without keeping anything. On the command line: `tmds models check <file.glb>`. Both need no game.
+`tmds models check <file.glb>` says what a file is, what is different here, and what a DS would say. It needs no game. For programs `models.check` and `models.import` come with step 3, when something can be kept.
 
 | | Step | Others are touched |
 |---|---|---|
-| **1** | **A block changed in Blender:** the reader for our own files, unchanged and changed, with all limits; `tmds models check`; a dropped `.glb` opens beside the original | the list of files that can be opened |
-| **2** | **Models from elsewhere:** the table of 4, JPEG, the car beside it, whose it is | nobody |
-| **3** | Keep it: the library's kind `model`, newer versions | the library |
+| **1** | **A block changed in Blender. Built:** the reader for our own files, unchanged and changed, with all limits; `tmds models check`; a dropped `.glb` opens beside the original | the list of files that can be opened |
+| **2** | **Models from elsewhere. Built** but for bones: the table of 4, JPEG, the car beside it, whose it is | nobody |
+| **3** | Keep it: the library's kind `model`, newer versions, another size | the library |
 | **4** | Scenery on a track, `solid: false` | the builder; only when it is merged |
 | **5** | Simple models for the distance (8), and with them scenery by the hundred | the builder's picture |
 
@@ -155,7 +169,7 @@ The library and the track file are being worked on by others (`track-builder`). 
 
 1. **The changed block of the game first, scenery after it.** Dropped here, it stands beside the original.
 2. A model may be larger than the DS allows, in the studio, with its share of a picture beside it.
-3. The light is worked out anew only where the note says `light`.
-4. Two crates for pictures, JPEG only for files from elsewhere.
+3. The light is worked out anew only where the note says `light`, and for new materials on such a shape (3).
+4. Two crates for pictures. JPEG was to be only for files from elsewhere; it turned out that ours have it, too (5).
 5. Scenery can be driven through at first. The track's file says `solid: false` from the beginning.
 6. Simple models by program belong to scenery, with the preview at the real distance.
