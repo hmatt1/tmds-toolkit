@@ -54,7 +54,7 @@ fn a_block_and_a_track_are_written_and_nothing_is_replaced_unasked() {
         "Saved by this toolkit, and not changed since: sta/0x07",
         "260 triangles, 1 objects, 11 pictures",
         "What is driven on: ",
-        "On a DS: 13 % of the 2048",
+        "On a DS: At most 13 % of the 2048",
     ] {
         assert!(said.contains(line), "{line}: {said}");
     }

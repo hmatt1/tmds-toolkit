@@ -103,7 +103,36 @@ def turned():
     o.location.z += 1
 
 
-for change in (untouched, corners, material, picture, photo, renamed, copied, turned):
+def painted():
+    """The corners of the material that covers the most become red."""
+    mesh = block().data
+    colours = mesh.color_attributes[0]
+    largest = largest_material()
+    for p in mesh.polygons:
+        if p.material_index == largest:
+            for i in p.loop_indices:
+                colours.data[i if colours.domain == "CORNER" else mesh.loops[i].vertex_index].color = (1, 0, 0, 1)
+
+
+def shifted():
+    """The picture that covers the most lies a quarter of itself farther on."""
+    mesh = block().data
+    largest = largest_material()
+    for p in mesh.polygons:
+        if p.material_index == largest:
+            for i in p.loop_indices:
+                mesh.uv_layers[0].data[i].uv.x += 0.25
+
+
+def cube():
+    """The one that Blender begins with was still there."""
+    bpy.ops.mesh.primitive_cube_add(size=2, location=(0, 0, 6))
+    m = bpy.data.materials.new("Material")
+    m.use_nodes = True
+    bpy.context.object.data.materials.append(m)
+
+
+for change in (untouched, corners, material, picture, photo, renamed, copied, turned, painted, shifted, cube):
     for ticked in (True, False):
         bpy.ops.wm.read_factory_settings(use_empty=True)
         bpy.ops.import_scene.gltf(filepath=source)

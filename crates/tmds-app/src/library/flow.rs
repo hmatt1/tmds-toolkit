@@ -666,7 +666,11 @@ impl TmdsApp {
             }
             self.show_game(Rc::new(rom));
         }
-        self.desk.page = Page::Views;
+        // Whoever looks at a 3D model has added the game for it: now its original stands beside it.
+        let is_glb = |s: &Single| s.kind == SingleKind::Glb;
+        if self.desk.page != Page::Single || !self.desk.single.as_ref().is_some_and(is_glb) {
+            self.desk.page = Page::Views;
+        }
         if by_hand {
             self.desk.added = Some(!fresh);
             self.keep_added_game();

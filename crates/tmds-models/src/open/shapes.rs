@@ -1,7 +1,7 @@
 //! The shapes of a `.glb` from anywhere, with their materials and pictures, as the DS would have them.
 
-use std::collections::HashMap;
-use std::rc::Rc;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use serde_json::Value;
 use tmds_render::math::{IDENTITY3, IDENTITY4};
@@ -11,7 +11,7 @@ use tmds_render::{
 };
 
 use super::file::{File, Numbers, floats, index, needed};
-use super::objects::{Place, cross, dot, name, note};
+use super::objects::{Place, cross, dot, name, note, without_number};
 use super::pictures::{self, MAX_PIXELS, Picture, size_here};
 use super::{Opening, Result, Said, bad};
 use crate::colour::from_linear;
@@ -22,17 +22,41 @@ pub const MAX_CORNERS: usize = limits::MAX_VERTICES;
 /// The most pixels of all pictures here, counted for each shape that has them.
 const MAX_TEXELS: usize = 1 << 24;
 /// Nothing is farther away than this, in metres.
-const FARTHEST: f64 = 1e6;
+pub const FARTHEST: f64 = 1e6;
+pub const TOO_FAR: &str = "a corner in it is farther away than 1000 km";
 
 /// What becomes of the transparency of a picture's pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Clear {
+pub enum Clear {
     /// It stays.
     Kept,
     /// There is none.
     Solid,
     /// All or nothing, from this share on (of 255).
     Holes(u8),
+}
+
+/// A picture that is unpacked, and how large it is in the file.
+#[derive(Debug)]
+pub struct Unpacked {
+    picture: RgbaTexture,
+    from: [u32; 2],
+}
+
+/// By their places in the file.
+pub type Pictures = HashMap<(usize, Clear), Arc<Unpacked>>;
+
+/// What the file itself says of the materials with one name, whatever becomes of that here: by this it is compared with the original.
+#[derive(Clone, Debug, Default)]
+pub struct InFile {
+    /// Its colour, how solid it is (of 31), and whether both sides are seen.
+    pub looks: BTreeSet<([u8; 3], u8, bool)>,
+    /// The colours at its corners.
+    pub colours: BTreeSet<[u8; 3]>,
+    /// Our note says that these are the light, and seen from where.
+    pub is_light: bool,
+    pub from: Option<[f32; 3]>,
+    pub is_unlit: bool,
 }
 
 /// Whose colour the corners have.
@@ -59,6 +83,8 @@ struct On {
 
 /// A material as it is read.
 struct Look {
+    /// In [`Maker::in_file`].
+    name: String,
     material: Material,
     on: Option<On>,
     colour: Colour,
@@ -75,13 +101,19 @@ pub struct Maker<'f, 'a> {
     /// How many pixels may still be unpacked, and kept.
     room: usize,
     texels: usize,
-    pictures: HashMap<(usize, Clear), Rc<RgbaTexture>>,
+    pub pictures: Pictures,
+    /// Those that are in what has been made.
+    used: HashSet<(usize, Clear)>,
+    /// Of what is seen, and not of simple models for the distance: those have materials with the same names.
+    pub in_file: BTreeMap<String, InFile>,
+    pub is_seen: bool,
 }
 
-/// How many corners a shape has once each triangle has its own three.
-pub fn corners(f: &File<'_>, mesh: usize) -> Result<usize> {
+/// How many corners a shape has once each triangle has its own three, and how many pieces, those without a surface as well.
+pub fn count(f: &File<'_>, mesh: usize) -> Result<[usize; 2]> {
     let mut all = 0usize;
-    for p in primitives(f.item("meshes", mesh)?)? {
+    let pieces = primitives(f.item("meshes", mesh)?)?;
+    for p in pieces {
         let n = match index(p, "indices")? {
             Some(i) => needed(f.item("accessors", i)?, "count")?,
             None => needed(
@@ -96,7 +128,7 @@ pub fn corners(f: &File<'_>, mesh: usize) -> Result<usize> {
         };
         all = all.saturating_add(n);
     }
-    Ok(all)
+    Ok([all, pieces.len()])
 }
 
 /// "Show the colours as they are."
@@ -131,14 +163,17 @@ fn unit(v: [f64; 3]) -> Option<[f32; 3]> {
 }
 
 impl<'f, 'a> Maker<'f, 'a> {
-    pub fn new(f: &'f File<'a>, how: &'f Opening, said: Said) -> Self {
+    pub fn new(f: &'f File<'a>, how: &'f Opening, said: Said, known: Pictures) -> Self {
         Self {
             f,
             how,
             said,
             room: MAX_PIXELS,
             texels: MAX_TEXELS,
-            pictures: HashMap::new(),
+            pictures: known,
+            used: HashSet::new(),
+            in_file: BTreeMap::new(),
+            is_seen: true,
         }
     }
 
@@ -163,7 +198,7 @@ impl<'f, 'a> Maker<'f, 'a> {
             let has_colours = index(&p["attributes"], "COLOR_0")?.is_some();
             let mut look = match index(p, "material")? {
                 Some(m) => self.look(self.f.item("materials", m)?, has_colours)?,
-                None => self.elsewhere(&Value::Null, has_colours)?,
+                None => self.look(&Value::Null, has_colours)?,
             };
             if look.can_tint && light_is_in {
                 look.can_tint = false;
@@ -181,6 +216,15 @@ impl<'f, 'a> Maker<'f, 'a> {
                     Some((_, _, slot)) => *slot,
                     None => {
                         out.textures.push(self.picture(on.image, on.clear)?);
+                        let texels = out.textures.iter().map(|t| t.rgba.len() / 4);
+                        if out.textures.len() > limits::MAX_TEXTURES
+                            || texels.sum::<usize>() > limits::MAX_TOTAL_TEXELS
+                        {
+                            return bad(format!(
+                                "one shape in it has too many pictures. At most {} can be shown on one, or 16 of 512 x 512",
+                                limits::MAX_TEXTURES
+                            ));
+                        }
                         used.push((on.image, on.clear, out.textures.len() - 1));
                         out.textures.len() - 1
                     }
@@ -212,12 +256,33 @@ impl<'f, 'a> Maker<'f, 'a> {
     // --- materials --------------------------------------------------------------------------------------------
 
     fn look(&mut self, m: &Value, has_colours: bool) -> Result<Look> {
+        if self.is_seen {
+            self.remember(m)?;
+        }
         // A note that somebody has changed so that it makes no sense is none.
         let noted = note(m)["dif_amb"].is_number().then(|| ours(m, None));
         match noted {
             Some(Ok(material)) => self.noted(m, material, has_colours),
             _ => self.elsewhere(m, has_colours),
         }
+    }
+
+    /// See [`InFile`].
+    fn remember(&mut self, m: &Value) -> Result<()> {
+        let base = &m["pbrMetallicRoughness"];
+        let [r, g, b, alpha] = floats::<4>(base, "baseColorFactor")?.unwrap_or([1.0; 4]);
+        let is_thin = m["alphaMode"] == "BLEND";
+        let alpha = if is_thin { alpha } else { 1.0 };
+        let solid = (alpha.clamp(0.0, 1.0) * 31.0).round() as u8;
+        let all = self.in_file.entry(name_of(m)).or_default();
+        let colour = shown([r, g, b]).to_array();
+        all.looks.insert((colour, solid, m["doubleSided"] == true));
+        all.is_unlit |= is_unlit(m);
+        all.is_light |= note(m)["colour"] == "light";
+        if let Ok(Some(from)) = floats::<3>(note(m), "seen_from") {
+            all.from = unit(from);
+        }
+        Ok(())
     }
 
     /// One of the game's: the DS's values from our note, and what somebody has changed since.
@@ -277,11 +342,13 @@ impl<'f, 'a> Maker<'f, 'a> {
             on.texture.orig_size = [side(w), side(h)];
         }
         Ok(Look {
+            name: name_of(m),
             material,
             on,
             colour,
             tint,
-            can_tint: false,
+            // Saved for the light of another program, and somebody has painted it: there is no light in that.
+            can_tint: has_colours && !is_unlit && colour == Colour::Light,
         })
     }
 
@@ -333,6 +400,7 @@ impl<'f, 'a> Maker<'f, 'a> {
         };
         let on = self.on(picture, clear)?;
         Ok(Look {
+            name: name_of(m),
             material,
             on,
             colour: if is_unlit { Colour::Own } else { Colour::Light },
@@ -425,23 +493,28 @@ impl<'f, 'a> Maker<'f, 'a> {
 
     /// Each is unpacked once, whatever uses it, and made smaller before the next one.
     fn picture(&mut self, image: usize, clear: Clear) -> Result<RgbaTexture> {
-        let known = self.pictures.get(&(image, clear)).cloned();
+        let key = (image, clear);
+        let known = self.pictures.get(&key).cloned();
         let out = match known {
             Some(p) => p,
             None => {
-                let p = Rc::new(self.unpack(image, clear)?);
-                self.pictures.insert((image, clear), Rc::clone(&p));
+                let p = Arc::new(self.unpack(image, clear)?);
+                self.pictures.insert(key, Arc::clone(&p));
                 p
             }
         };
-        match self.texels.checked_sub(out.rgba.len() / 4) {
+        let to = [out.picture.width, out.picture.height];
+        if self.used.insert(key) && out.from != to {
+            self.said.sizes.push((out.from, to));
+        }
+        match self.texels.checked_sub(out.picture.rgba.len() / 4) {
             Some(rest) => self.texels = rest,
             None => return bad("its pictures are too large together"),
         }
-        Ok((*out).clone())
+        Ok(out.picture.clone())
     }
 
-    fn unpack(&mut self, image: usize, clear: Clear) -> Result<RgbaTexture> {
+    fn unpack(&mut self, image: usize, clear: Clear) -> Result<Unpacked> {
         let v = self.f.item("images", image)?;
         let Some(view) = index(v, "bufferView")? else {
             return bad("its pictures are in other files. Save it as one .glb file");
@@ -451,20 +524,21 @@ impl<'f, 'a> Maker<'f, 'a> {
         if clear == Clear::Solid {
             alphas(&mut p, |_| 255);
         }
+        let from = [p.width, p.height];
         let size = size_here(p.width, p.height);
-        if size != [p.width, p.height] {
-            self.said.sizes.push(([p.width, p.height], size));
+        if size != from {
             p = p.resized(size);
         }
         if let Clear::Holes(from) = clear {
             alphas(&mut p, |a| if a < from { 0 } else { 255 });
         }
-        Ok(RgbaTexture {
+        let picture = RgbaTexture {
             name: name(v),
             width: p.width,
             height: p.height,
             rgba: p.rgba,
-        })
+        };
+        Ok(Unpacked { picture, from })
     }
 
     // --- corners ----------------------------------------------------------------------------------------------
@@ -537,6 +611,12 @@ impl<'f, 'a> Maker<'f, 'a> {
                 self.said.left_out.insert(what);
             }
         }
+        if let Some(c) = colours.as_ref().filter(|_| self.is_seen) {
+            let all = (0..triangles).flat_map(of_triangle).map(corner);
+            let all: BTreeSet<_> = all.map(|i| shown(c.get::<3>(i)).to_array()).collect();
+            let known = self.in_file.entry(look.name.clone()).or_default();
+            known.colours.extend(all);
+        }
         let is_mirrored = place.is_some_and(Place::is_mirrored);
         let [w, h] = size.unwrap_or_default().map(f64::from);
         let mut out = Vec::new();
@@ -553,7 +633,7 @@ impl<'f, 'a> Maker<'f, 'a> {
                 place.map_or(p, |m| m.of_point(p))
             });
             if !at.iter().flatten().all(|v| v.abs() < FARTHEST) {
-                return bad("a corner in it is farther away than 1000 km");
+                return bad(TOO_FAR);
             }
             let at = at.map(|p| p.map(|v| v as f32));
             // A line or a point.
@@ -594,6 +674,11 @@ impl<'f, 'a> Maker<'f, 'a> {
         }
         Ok((!out.is_empty()).then_some(out))
     }
+}
+
+/// What a material is called, without a number of Blender's.
+fn name_of(m: &Value) -> String {
+    without_number(&name(m)).to_owned()
 }
 
 fn alphas(p: &mut Picture, of: impl Fn(u8) -> u8) {

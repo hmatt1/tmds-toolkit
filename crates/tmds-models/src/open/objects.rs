@@ -263,6 +263,7 @@ fn walk(
             .get(i)
             .ok_or_else(|| error("its objects make no sense"))?;
         if std::mem::replace(&mut seen[i], true) {
+            said.twice = true;
             continue;
         }
         if n["extensions"]["KHR_node_visibility"]["visible"] == false {

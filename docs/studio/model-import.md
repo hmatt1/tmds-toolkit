@@ -16,8 +16,9 @@
 
 One drops a `.glb` on the window, or takes it by **+ Add file**.
 
-**A changed block or car of the game** is known by its note (`block`, `turn`, `raised`, or `car`; [models.md](models.md) 2), and **where the notes are gone by its name**: Blender keeps what objects and shapes are called, and the game's models have names of their own. It stands
-beside the original, in two pictures with one camera, both in the game's light: turning one turns the other. Beside them it is said what has changed: *106 corners are where the original has none. New material: Lawn. Another picture: photo.* Without a game open there is only the changed one, and a
+**A changed block or car of the game** is known by its note (`block`, `turn`, `raised`, or `car`; [models.md](models.md) 2), and **where the notes are gone by its names**: Blender keeps what objects and shapes are called, and the game's models have names of their own. One name is not enough, since a stranger's town
+can have a `Road`, too: a material or a picture has to be called like one of that block's. If several blocks fit, there is none beside it, and that is said. It stands
+beside the original, in two pictures with one camera, both in the game's light: turning one turns the other. Beside them it is said what has changed: *106 corners have moved or are new. New material: Lawn. Another picture: photo.* Without a game open there is only the changed one, and a
 hint. A whole track has no original beside it yet.
 
 **A car of the game stands beside it,** drawn from the open game, or as a plain box of its size if there is none. *Is this the right size?* No rule can know that: glTF counts in metres, but many files are in centimetres. (Buttons that change the size come with step 3, when there is something that keeps it.)
@@ -29,7 +30,7 @@ hint. A whole track has no original beside it yet.
 > - 1 picture was made smaller: 2048 x 2048 to 256 x 256.
 > - Shine and bumps are left out: the DS has none.
 >
-> **On a DS:** 60 % of what one picture may hold.
+> **On a DS:** at most 60 % of what one frame holds.
 
 - **Light:** the game's, or the file's own colours without light, as the file says.
 - **Whose it is:** `asset.copyright`, and the author and the licence where a file has them (`asset.extras`, as Sketchfab writes them), are read, shown, and kept with the model. They are texts of others.
@@ -58,12 +59,15 @@ So there are three kinds of file, and the reader finds out by itself which one i
 **The trap in 2:** *light as in the game* has the light in the colours already. If the game's light fell on it again, it would be there twice. So the note at the material says whose colour the corners have. **Only where it says `light`** the colours are dropped and the light
 is worked out anew from the directions, which are in the file for that. `own` stays as it is, and so does everything without a note. Whoever has painted over the light in Blender can switch to *Leave the colours as they are*.
 
+**Paint is told from light.** To compare, the original is saved and opened again in the very way of the file, with the light as seen from where that was saved (`seen_from` in the note at a material, since 2026-12-24). So whatever differs is somebody's: places, new objects, materials that look otherwise, where a
+picture lies, and colours at the corners. Paint over the light is not shown at first, and then it is said, with *Leave its colours as they are*. In files without that note nobody can tell paint from light, and that is said, too. The game's 402 blocks, each saved from another side, have nothing different.
+
 **A new material needs light, too (tried).** Blender has one set of colours for all of a shape. So the faces that get a new material still carry the old light in their colours. If a neighbour in the same shape says `light`, those colours are dropped for a new material that is to be lit, and it gets the
 game's light like all others.
 
 What lies exactly on another surface was lifted by 2 mm in the file. That stays, and its test for the same depth is dropped: Blender rounds directions, so it could not be put back exactly.
 
-**Blender 5.2 loses some colours (tried):** for half-transparent materials that are unlit it writes white. With our notes that does not matter where the light is worked out anew; without them those parts are too bright. 4.4 writes them right.
+**Blender 5.2 loses some colours (tried):** for some unlit materials, half-transparent ones and others, it writes white. So a material that is white all over is never called painted. With our notes that does not matter where the light is worked out anew; without them those parts are too bright. 4.4 writes them right.
 
 **A collision shape** is known by the `role` in its note, or by its name (`... collision`), not by the scene it lies in. So are the simple models.
 
@@ -86,7 +90,7 @@ What lies exactly on another surface was lifted by 2 mm in the file. That stays,
 | Bones | **refused for now:** without them the shape has another size or stands in another way | yes |
 | Cameras and lamps | left out | no: nobody expects them |
 
-**Refused, with a sentence that helps:** bones; `.gltf` with files beside it (*Save it as one .glb file*), packed shapes (Draco, meshopt: *Save it without compression*), pictures in other formats than PNG and JPEG, and everything that is damaged.
+**Refused, with a sentence that helps:** bones; `.gltf` with files beside it and other forms of 3D models such as `.blend` and `.obj` (*In Blender: File, Export, glTF 2.0*), packed shapes (Draco, meshopt: *Save it without compression*), pictures in other formats than PNG and JPEG, and everything that is damaged.
 
 ## 5. Files from strangers
 
@@ -101,13 +105,17 @@ Every number in such a file can be a lie. The rules are those of our other reade
   unpacked as a whole.
 - **An extension that a file *requires* and that we don't know is refused by its name.** One that it only uses is passed over, and said.
 - Nothing in a file can make the app open an address or another file.
+- **Counted for all objects together:** 174,762 triangles, 16,384 pieces of shapes, also those without a surface, and 4,096 objects. Ours that nobody has touched are read by the strict reader, which takes all there is in them: so only if nothing in them is hidden, in another scene or there twice, and what comes out is counted again.
+- **What the renderer would refuse is refused while opening:** 256 pictures or 16 of 512 x 512 on one shape.
+- **Nothing is farther away than 1000 km,** after everything is in its place.
+- **Pictures** are at most 4096 x 4096. They are made smaller row by row: the largest takes 75 to 170 MB for a moment instead of 360 (measured). A JPEG may go over its picture sixteen times at that size. Lossless ones are refused. Each picture is unpacked once, however often the file is looked at.
 - Names are cleaned like those of ghosts, and shown to programs only as texts of others ([scripting.md](scripting.md)).
 - Tests: files with bytes and values changed at random by the thousand, cut off everywhere, small files that would become large, and made-up files for the rows of the table in 4 (`open/tests.rs`). **Real files out of Blender** 5.2 and 4.4 (`tests/blender.rs`): untouched, moved corners, a new
-  material, a changed picture, a photo, a new name, a copy, stretched and mirrored, each with and without *Custom Properties*. Untouched and with our notes, **not one pixel differs** from the original, wherever one looks from. Of 37 example models of the Khronos group, tried by hand and not in the
+  material, a changed picture, a photo, a new name, a copy, stretched and mirrored, paint, a shifted picture, and Blender's cube beside it, each with and without *Custom Properties*. Untouched and with our notes, **not one pixel differs** from the original, wherever one looks from. Of 37 example models of the Khronos group, tried by hand and not in the
   repository, 32 open; four have bones, one has 501,776 triangles.
 
 **Pictures need crates:** `png` and `jpeg-decoder`, both MIT or Apache and without `unsafe` (`jpeg-decoder` only with its feature `platform_independent`). **Measured:** together they add 60 KB to the web download (gzip); the reader, the comparison and the view add another 117 KB.
-The first choice for JPEG, `zune-jpeg`, would have made the two 132 KB, over the limit of 100 KB. `jpeg-decoder` is older, and its makers only mend it now. So it was tried with 6 million damaged pictures, and none broke it; a test in `open/pictures.rs` goes on with that.
+The first choice for JPEG, `zune-jpeg`, would have made the two 132 KB, over the limit of 100 KB. `jpeg-decoder` is older, and its makers only mend it now. So it was tried with damaged pictures, and none broke it: 6 million of 16 x 16 (their headers can say up to 65,536 pixels), and 77,000 of 512 x 512, 1600 x 1200, 4096 x 16 and 4096 x 4096, in one step and in ten. A test in `open/pictures.rs` goes on with the small ones.
 
 **JPEG is needed for our own blocks, too (tried):** whoever puts a photo on one in Blender has a JPEG in the file, and Blender has no choice for PNG there. JPEGs with four colours, for printing, are refused.
 
@@ -115,7 +123,7 @@ The first choice for JPEG, `zune-jpeg`, would have made the two 132 KB, over the
 
 Measured for every model, shown as in 2, and only a warning in the studio:
 
-- **Polygons and corners:** 2048 and 6144 for *everything in one picture*, and the game itself aims at 2000. So a model has no limit of its own, but a share. For comparison: a Stadium bend has 132 triangles, the Desert's start 414, and the game's largest model 2714 polygons ([nsbmd.md](../formats/nsbmd.md)).
+- **Polygons and corners:** 2048 and 6144 for *everything in one frame*, and the game itself aims at 2000. **A square is one polygon there, and a file has only triangles,** so what is shown is *at most* so many percent. Nothing is called too much: the game's own largest model has 2714 polygons ([nsbmd.md](../formats/nsbmd.md)). For comparison: a Stadium bend has 132 triangles, the Desert's start 414.
 - **Pictures:** sides up to 1024, 256 colours or fewer in most formats. How much memory is left in a race is not known (tracks-and-blocks.md, *To find out first*, 4).
 
 **Not in the first version:** joining triangles to strips, and pictures in the DS's own formats with a palette (T2.4). They are of use only when something goes into the game (M25).

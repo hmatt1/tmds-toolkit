@@ -5,7 +5,7 @@ use std::io::Read as _;
 use std::path::Path;
 
 use tmds_models::Layer;
-use tmds_models::open::{DS_TRIANGLES, MAX_FILE, Opened, Opening, Origin, Subject, open};
+use tmds_models::open::{MAX_FILE, Opened, Opening, Origin, Subject, on_a_ds, open};
 use tmds_session::clean_text;
 
 use crate::{Result, write_stdout};
@@ -70,9 +70,6 @@ fn text(o: &Opened) -> String {
     for d in &o.different {
         line(clean_text(d));
     }
-    let share = (size.triangles * 100).div_ceil(DS_TRIANGLES);
-    line(format!(
-        "On a DS: {share} % of the {DS_TRIANGLES} triangles that one picture holds"
-    ));
+    line(format!("On a DS: {}", on_a_ds(size.triangles)));
     out
 }

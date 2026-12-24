@@ -1,6 +1,6 @@
 //! A block of the user's own ROM, changed in real Blenders without a window, and opened again (ignored by default; it fails, never passes, without what it
-//! needs): moved corners, a new material, another picture, a photo, a new name, a copy, and one that is stretched and mirrored; each with Blender's *Custom
-//! Properties* ticked and not.
+//! needs): moved corners, a new material, another picture, a photo, a new name, a copy, one that is stretched and mirrored, paint, a shifted picture, and a
+//! cube beside it; each with Blender's *Custom Properties* ticked and not.
 //!
 //! `TMDS_ROM=<rom> TMDS_BLENDER="<blender>;<another one>" cargo test -p tmds-models --test blender -- --ignored --nocapture`
 //!
@@ -108,9 +108,9 @@ fn beside(a: &RgbaImage, b: &RgbaImage) -> RgbaImage {
 }
 
 /// What each change is to be told as, by the start of the sentences.
-const CHANGES: [(&str, &[&str]); 8] = [
+const CHANGES: [(&str, &[&str]); 11] = [
     ("untouched", &[]),
-    ("corners", &["corners are where the original has none"]),
+    ("corners", &["corners have moved or are new"]),
     (
         "material",
         &["New material: Lawn.", "No longer there: the material"],
@@ -120,12 +120,18 @@ const CHANGES: [(&str, &[&str]); 8] = [
     ("renamed", &[]),
     (
         "copied",
+        &["The original has 260", "corners have moved or are new"],
+    ),
+    ("turned", &["corners have moved or are new"]),
+    (
+        "painted",
         &[
-            "The original has 260",
-            "corners are where the original has none",
+            "Painted at its corners: the material",
+            "Leave its colours as they are",
         ],
     ),
-    ("turned", &["corners are where the original has none"]),
+    ("shifted", &["The picture lies otherwise at "]),
+    ("cube", &["New object: Cube.", "New material: Material."]),
 ];
 
 #[test]
@@ -174,12 +180,17 @@ fn a_block_changed_in_blender() {
                 let bytes = std::fs::read(folder.join(format!("{name}.glb"))).expect("a file");
                 let o = open(&bytes, &Opening::default()).unwrap_or_else(|e| panic!("{name}: {e}"));
                 let told = compare(&original, &o);
+                // Without our notes nobody knows which light is in the colours, so nobody can tell paint from it.
+                assert_eq!(told.maybe_painted, !is_ticked, "{name}");
+                let told = told.different;
+                let is_hidden = what == "painted" && !is_ticked;
                 println!("{i} {name}: {told:?} {:?}", o.different);
                 check(&name, &o, is_ticked);
                 // A block that is in the file twice has twice the triangles.
                 let is_said = |s: &&str| told.iter().any(|t| t.contains(*s));
-                assert!(says.iter().all(is_said), "{name}: {told:?}");
-                assert_eq!(told.is_empty(), says.is_empty(), "{name}: {told:?}");
+                assert!(is_hidden || says.iter().all(is_said), "{name}: {told:?}");
+                let is_empty = says.is_empty() || is_hidden;
+                assert_eq!(told.is_empty(), is_empty, "{name}: {told:?}");
                 let pictures = [saved_from, elsewhere].map(|c| draw_opened(&mut r, &o, &look(c)));
                 let off = [0, 1].map(|k| differ(&seen[k], &pictures[k]));
                 println!("    pixels that differ from the original: {off:?}");
@@ -190,7 +201,17 @@ fn a_block_changed_in_blender() {
                     std::fs::write(folder.join(format!("{name}_elsewhere.png")), png)
                         .expect("written");
                 }
-                if matches!(what, "untouched" | "renamed") {
+                if what == "painted" && is_ticked {
+                    // Dropped, which was said; and it is there for whoever asks.
+                    assert_eq!([off[0].2, off[1].2], [0, 0], "{name}: {off:?}");
+                    let how = Opening {
+                        leaves_colours: true,
+                        ..Opening::default()
+                    };
+                    let left = o.again(&bytes, &how).expect("the same");
+                    let shown = draw_opened(&mut r, &left, &look(saved_from));
+                    assert!(differ(&seen[0], &shown).2 > 1000);
+                } else if matches!(what, "untouched" | "renamed") {
                     // With our notes it is the same, from wherever one looks. Without them only from where it was saved, but for what is half transparent:
                     // there Blender writes white instead of the colours.
                     let most = if is_ticked { [0, 0] } else { [400, usize::MAX] };
@@ -199,7 +220,9 @@ fn a_block_changed_in_blender() {
                         "{name}: {off:?}"
                     );
                 } else {
-                    assert!(off[0].2 > 1000, "{name}: {off:?}");
+                    // The cube is small.
+                    let least = if what == "cube" { 300 } else { 1000 };
+                    assert!(off[0].2 > least, "{name}: {off:?}");
                 }
             }
         }
@@ -225,7 +248,11 @@ fn change(blender: &Path, block: &Path, folder: &Path) {
 /// What it is, by the notes or by the names.
 fn check(name: &str, o: &Opened, is_ticked: bool) {
     let layers = |l: Layer| o.document.nodes.iter().filter(|n| n.layer == l).count();
-    let blocks = if name.starts_with("copied") { 2 } else { 1 };
+    let blocks = if name.starts_with("copied") || name.starts_with("cube") {
+        2
+    } else {
+        1
+    };
     let all = [Layer::Seen, Layer::Collision, Layer::Distance].map(layers);
     assert_eq!(all, [blocks, 1, 1], "{name}");
     assert!(o.names().contains("FinishDonut"), "{name}: {:?}", o.names());

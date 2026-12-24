@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use tmds_render::Rgb5;
 
 use super::*;
-use crate::png;
+use crate::{Thing, png};
 
 /// A file with this description and these bytes.
 fn glb(mut d: Value, bin: &[u8]) -> Vec<u8> {
@@ -65,8 +65,10 @@ fn opened(d: Value, bin: &[u8]) -> Opened {
 }
 
 fn refused(d: Value, bin: &[u8]) -> String {
-    let made = super::open(&glb(d, bin), &Opening::default());
-    made.expect_err("refused").to_string()
+    match super::open(&glb(d, bin), &Opening::default()) {
+        Ok(o) => panic!("opened, with {} objects", o.document.nodes.len()),
+        Err(e) => e.to_string(),
+    }
 }
 
 fn corners(o: &Opened) -> Vec<tmds_render::Vertex> {
@@ -281,7 +283,7 @@ fn whose_it_is_and_what_is_not_known() {
 #[test]
 fn what_cannot_be_opened_is_said() {
     type Change = fn(&mut Value);
-    let wrong: [(&str, Change); 13] = [
+    let wrong: [(&str, Change); 16] = [
         ("packed (KHR_draco", |d| {
             d["extensionsRequired"] = json!(["KHR_draco_mesh_compression"]);
         }),
@@ -316,6 +318,16 @@ fn what_cannot_be_opened_is_said() {
         }),
         ("farther away", |d| {
             d["nodes"][0]["scale"] = json!([1e30, 1, 1]);
+        }),
+        // Larger alike in all directions, so that it is not worked into the corners.
+        ("farther away", |d| {
+            d["nodes"][0]["scale"] = json!([1e30, 1e30, 1e30]);
+        }),
+        ("farther away", |d| {
+            d["nodes"][0]["translation"] = json!([0, 1e300, 0]);
+        }),
+        ("farther away", |d| {
+            d["nodes"][0]["translation"] = json!([0, 0, 1.1e6]);
         }),
         ("other files", |d| {
             d["images"][0] = json!({"uri": "https://example.org/a.png"});
@@ -383,6 +395,31 @@ fn small_files_do_not_become_large() {
     assert!(refused(d, &bin).contains("too large together"));
     assert!(begun.elapsed().as_secs() < 20, "{:?}", begun.elapsed());
 
+    // Seventeen of them on one shape are more than the renderer takes.
+    let (mut d, bin) = plain();
+    let bin = [&bin[..60], &picture].concat();
+    d["bufferViews"][1]["byteLength"] = picture.len().into();
+    let piece = d["meshes"][0]["primitives"][0].clone();
+    for key in ["materials", "textures", "images"] {
+        d[key] = vec![d[key][0].clone(); 17].into();
+    }
+    for i in 0..17 {
+        d["textures"][i]["source"] = i.into();
+        d["materials"][i]["pbrMetallicRoughness"]["baseColorTexture"]["index"] = i.into();
+    }
+    let on = |n: usize| -> Value {
+        let one = |i: usize| {
+            let mut p = piece.clone();
+            p["material"] = i.into();
+            p
+        };
+        (0..n).map(one).collect()
+    };
+    d["meshes"][0]["primitives"] = on(17);
+    assert!(refused(d.clone(), &bin).contains("too many pictures"));
+    d["meshes"][0]["primitives"] = on(16);
+    assert_eq!(opened(d, &bin).size(Layer::Seen).pictures, 1);
+
     let long = vec![b' '; MAX_FILE_AND_MORE];
     let e = super::open(&long, &Opening::default()).expect_err("too large");
     assert!(e.to_string().contains("64 MB"));
@@ -404,6 +441,13 @@ fn changed_files_never_break_anything() {
     let ours = crate::made_up_tests::a_file();
     let whole = [glb(d.clone(), &bin), ours.clone()];
     let mut good = 0;
+    // What can be opened can be compared, too, whatever is in it.
+    let thing = a_thing();
+    let is_good = |b: &[u8]| {
+        let opened = super::open(b, &Opening::default());
+        let told = opened.map(|o| (compare(&thing, &o), o.size(Layer::Seen)));
+        usize::from(told.is_ok())
+    };
     for w in &whole {
         for n in (0..w.len()).step_by(11) {
             assert!(super::open(&w[..n], &Opening::default()).is_err());
@@ -414,7 +458,7 @@ fn changed_files_never_break_anything() {
                 let at = next(b.len());
                 b[at] = next(256) as u8;
             }
-            good += usize::from(super::open(&b, &Opening::default()).is_ok());
+            good += is_good(&b);
         }
     }
     // The same with a description that can still be read: any value in it becomes another one.
@@ -445,7 +489,7 @@ fn changed_files_never_break_anything() {
             }
             // Its bytes are behind the second header.
             let b = glb(d, &w[28 + long..]);
-            good += usize::from(super::open(&b, &Opening::default()).is_ok());
+            good += is_good(&b);
         }
     }
     assert!(good > 1000, "most are only a little wrong: {good}");
@@ -519,4 +563,189 @@ fn our_own_files_by_their_notes() {
     let o = super::open(&blender, &left).expect("ours");
     assert!(corners(&o).iter().all(|c| !c.lit && c.color.is_some()));
     assert!(o.has_light_in_it && o.different[0].contains("stays there"));
+}
+
+/// Our own file with forty thousand more objects that are hidden. Nobody counts those, so nothing may bring them back.
+#[test]
+fn hidden_objects_stay_away() {
+    let ours = crate::made_up_tests::a_file();
+    let begun = std::time::Instant::now();
+    let forged = crate::made_up_tests::with_description(&ours, |d| {
+        let mesh = d["nodes"].as_array().expect("nodes").iter();
+        let mesh = mesh.filter_map(|n| n["mesh"].as_u64()).next();
+        let hidden = json!({
+            "name": "a", "mesh": mesh, "extensions": {"KHR_node_visibility": {"visible": false}},
+        });
+        let nodes = d["nodes"].as_array_mut().expect("nodes");
+        let first = nodes.len();
+        nodes.extend(vec![hidden; 40_000]);
+        // Beside what was there, under one object, as we write it.
+        let old = d["scenes"][0]["nodes"][0].clone();
+        let mut all = vec![old];
+        all.extend((first..first + 40_000).map(Value::from));
+        let nodes = d["nodes"].as_array_mut().expect("nodes");
+        nodes.push(json!({"name": "all", "children": all}));
+        let root = nodes.len() - 1;
+        d["scenes"][0]["nodes"] = json!([root]);
+    });
+    let o = super::open(&forged, &Opening::default()).expect("the rest of it");
+    let strict = read(&ours, Reading::Ours).expect("ours");
+    assert_eq!(o.document.nodes.len(), strict.nodes.len());
+    assert!(o.different.iter().any(|d| d.contains("Hidden objects")));
+    assert!(begun.elapsed().as_secs() < 5, "{:?}", begun.elapsed());
+}
+
+/// Ninety thousand pieces without a surface, in a shape that four thousand stretched objects show: each is worked out by itself.
+#[test]
+fn empty_pieces_are_counted_too() {
+    let (mut d, bin) = plain();
+    let mut pieces = vec![d["meshes"][0]["primitives"][0].clone()];
+    pieces.extend(vec![
+        json!({"attributes": {"POSITION": 0}, "mode": 0});
+        60_000
+    ]);
+    d["meshes"][0]["primitives"] = pieces.into();
+    d["nodes"] = (0..4000)
+        .map(|_| json!({"mesh": 0, "scale": [1, 2, 1]}))
+        .collect();
+    d["scenes"] = json!([{"nodes": (0..4000).collect::<Vec<usize>>()}]);
+    let begun = std::time::Instant::now();
+    let said = refused(d, &bin);
+    assert!(said.contains("240004000 pieces"), "{said}");
+    assert!(begun.elapsed().as_secs() < 5, "{:?}", begun.elapsed());
+}
+
+fn a_thing() -> Thing {
+    let race = tmds_render::presets::Preset::Race(RaceConfig::default());
+    Thing::of_model("walls".into(), crate::made_up_tests::model(), race)
+}
+
+/// A thing of the game, made up, and its file as Blender leaves it, after a change to the description.
+fn changed(change: impl FnOnce(&mut Value)) -> (Thing, Opened) {
+    let thing = a_thing();
+    let file = thing.write(crate::Light::Game, thing.first_look());
+    let file = crate::made_up_tests::with_description(&file.expect("saved").bytes, |d| {
+        d["asset"]["generator"] = "another program".into();
+        for m in d["meshes"].as_array_mut().into_iter().flatten() {
+            for p in m["primitives"].as_array_mut().into_iter().flatten() {
+                p.as_object_mut().expect("an object").remove("extras");
+            }
+        }
+        change(d);
+    });
+    let o = super::open(&file, &Opening::default()).expect("a file");
+    (thing, o)
+}
+
+fn told(thing: &Thing, o: &Opened) -> Vec<String> {
+    let told = compare(thing, o);
+    assert!(!told.maybe_painted);
+    told.different
+}
+
+/// The place of the first piece in the list of all with this material.
+fn piece_of(d: &Value, material: &str) -> usize {
+    let all = d["materials"].as_array().expect("materials");
+    let i = all.iter().position(|m| m["name"] == material);
+    let i = i.expect("the material");
+    let pieces = d["meshes"][0]["primitives"].as_array().expect("pieces");
+    let p = pieces.iter().position(|p| p["material"] == i);
+    p.expect("a piece")
+}
+
+#[test]
+fn whatever_is_different_is_said() {
+    let (thing, o) = changed(|_| {});
+    assert_eq!(
+        told(&thing, &o),
+        Vec::<String>::new(),
+        "nobody has touched it"
+    );
+
+    // The corners of the lit wall have the colours of another one: somebody has painted them. That is dropped unless somebody says otherwise.
+    let paint = |d: &mut Value| {
+        let [lit, own] = ["lit", "own"].map(|m| piece_of(d, m));
+        let of = d["meshes"][0]["primitives"][own]["attributes"]["COLOR_0"].clone();
+        d["meshes"][0]["primitives"][lit]["attributes"]["COLOR_0"] = of;
+    };
+    let (thing, o) = changed(paint);
+    let said = told(&thing, &o);
+    assert_eq!(said[0], "Painted at its corners: the material lit.");
+    assert!(
+        said[1].contains("Leave its colours as they are"),
+        "{said:?}"
+    );
+
+    let (thing, o) = changed(|d| {
+        let all = d["materials"].as_array_mut().expect("materials");
+        let road = all.iter_mut().find(|m| m["name"] == "road");
+        road.expect("the road")["pbrMetallicRoughness"]["baseColorFactor"] = json!([1, 0, 0, 1]);
+    });
+    let said = told(&thing, &o);
+    assert_eq!(said, ["Another look: the material road."]);
+
+    let (thing, o) = changed(|d| {
+        let all = d["materials"].as_array_mut().expect("materials");
+        let road = all.iter_mut().find(|m| m["name"] == "road");
+        let picture = &mut road.expect("the road")["pbrMetallicRoughness"]["baseColorTexture"];
+        picture["extensions"] = json!({"KHR_texture_transform": {"offset": [0.25, 0]}});
+    });
+    let said = told(&thing, &o);
+    assert_eq!(said, ["The picture lies otherwise at 4 corners."]);
+}
+
+/// Blender begins with a cube, and whoever imports a block often leaves it there.
+#[test]
+fn a_new_object_is_named() {
+    let add = |d: &mut Value, names: &[&str]| {
+        let mut cube = d["meshes"][0].clone();
+        cube["name"] = "Cube".into();
+        let of = d["meshes"].as_array_mut().expect("meshes");
+        of.push(cube);
+        let mesh = of.len() - 1;
+        let nodes = d["nodes"].as_array_mut().expect("nodes");
+        let first = nodes.len();
+        nodes.extend(names.iter().map(|n| json!({"name": n, "mesh": mesh})));
+        let all: Vec<usize> = (first..nodes.len()).collect();
+        let roots = d["scenes"][0]["nodes"].as_array_mut().expect("roots");
+        roots.extend(all.into_iter().map(Value::from));
+    };
+    let (thing, o) = changed(|d| add(d, &["Cube"]));
+    assert_eq!(told(&thing, &o)[0], "New object: Cube.");
+    // Not a hundred names.
+    let many = ["A", "B", "C", "D", "E", "F", "G"];
+    let (thing, o) = changed(|d| add(d, &many));
+    assert_eq!(told(&thing, &o)[0], "New object: A, B, C, D, E and 2 more.");
+}
+
+/// A second look at a file needs none of its pictures: here they are gone.
+#[test]
+fn pictures_are_unpacked_once() {
+    let (d, mut bin) = plain();
+    let o = opened(d.clone(), &bin);
+    bin[60..].fill(0);
+    assert!(refused(d.clone(), &bin).contains("a picture"));
+    let slot = tmds_render::presets::SlotColors {
+        diffuse: Rgb5::new(3, 2, 1),
+        ..RaceConfig::default().track_slot
+    };
+    let how = Opening {
+        slot,
+        ..Opening::default()
+    };
+    let again = o.again(&glb(d, &bin), &how).expect("the same");
+    let [a, b] = [&o, &again].map(|o| &o.document.models[0]);
+    assert_eq!(a.textures, b.textures);
+    assert_eq!(b.materials[0].diffuse, slot.diffuse);
+}
+
+/// A square is one polygon there, and nobody can see that in a file.
+#[test]
+fn how_much_of_a_ds_it_takes() {
+    assert!(on_a_ds(260).starts_with("At most 13 % of the 2048 triangles or squares"));
+    assert!(on_a_ds(2048).starts_with("At most 100 %"));
+    assert!(on_a_ds(4096).starts_with("Perhaps more than"));
+    let more = on_a_ds(4097);
+    assert!(more.starts_with("More than") && more.contains("largest model has 2714"));
+    assert!(!more.contains("too much"));
 }

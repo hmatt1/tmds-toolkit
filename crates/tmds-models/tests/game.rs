@@ -17,6 +17,7 @@ use tmds_core::rom::Rom;
 use tmds_core::tracks::{TrackLibrary, TrackSource};
 use tmds_core::vfs::Vfs;
 use tmds_models::adapter::model_kind;
+use tmds_models::open::{ByName, Opening, Subject, open};
 use tmds_models::wanted::{Refused, What, Wishes, make};
 use tmds_models::{Document, Layer, Light, Reading, Thing, bounds, read, things};
 use tmds_render::formula::polygon_iter;
@@ -624,4 +625,184 @@ fn write_samples() {
             put(format!("{folder}/{name}.glb"), &save(&t, Light::Game).bytes);
         }
     }
+}
+
+/// A file of ours as Blender leaves it without *Custom Properties*: all notes are gone.
+fn without_notes(file: &[u8]) -> Vec<u8> {
+    fn bare(v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::Object(o) => {
+                o.remove("extras");
+                o.values_mut().for_each(bare);
+            }
+            serde_json::Value::Array(l) => l.iter_mut().for_each(bare),
+            _ => {}
+        }
+    }
+    with_description(file, bare)
+}
+
+fn with_description(file: &[u8], change: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
+    let long = u32::from_le_bytes(file[12..16].try_into().expect("four")) as usize;
+    let mut d = serde_json::from_slice(&file[20..20 + long]).expect("a description");
+    change(&mut d);
+    let mut text = d.to_string().into_bytes();
+    text.resize(text.len().next_multiple_of(4), b' ');
+    let rest = &file[20 + long..];
+    let mut out = file[..8].to_vec();
+    out.extend(((20 + text.len() + rest.len()) as u32).to_le_bytes());
+    out.extend((text.len() as u32).to_le_bytes());
+    out.extend(b"JSON");
+    out.extend(text);
+    out.extend(rest);
+    out
+}
+
+/// Without our notes a block is known by its name. One word alone is not enough: a stranger's town has a finish, too.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_name_alone_makes_no_original() {
+    let g = game();
+    let wall = |object: &str, material: &str| {
+        let model = RenderModel {
+            meshes: vec![Mesh {
+                primitives: vec![tr::Primitive {
+                    kind: tr::PrimitiveKind::Triangles,
+                    vertices: [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+                        .map(|position| Vertex {
+                            position,
+                            ..Vertex::default()
+                        })
+                        .to_vec(),
+                }],
+                ..Mesh::default()
+            }],
+            materials: vec![tr::Material {
+                name: material.into(),
+                light_mask: 0,
+                ..tr::Material::default()
+            }],
+            textures: Vec::new(),
+        };
+        let t = Thing::of_model(object.into(), model, Preset::Neutral);
+        without_notes(&save(&t, Light::Game).bytes)
+    };
+    let find = |bytes: &[u8]| {
+        let o = open(bytes, &Opening::default()).expect("a file");
+        o.subject_by_name(&whole_game(g, &|p| read_file(g, p)))
+    };
+    assert_eq!(find(&wall("FinishDonut", "Bricks")), ByName::No);
+    assert_eq!(find(&wall("My house", "StadiumRoad")), ByName::No);
+    // As Blender leaves the finish, and with another name for the object: the shape has kept its own.
+    let finish = of_the_game("sta/0x07", Wishes::default());
+    let bare = without_notes(&save(&finish, Light::Game).bytes);
+    let is_it = |found: ByName| {
+        matches!(
+            found,
+            ByName::One(Subject::Block {
+                environment: Environment::Stadium,
+                id: 7,
+                ..
+            })
+        )
+    };
+    assert!(is_it(find(&bare)));
+    assert!(is_it(find(&wall("FinishDonut.001", "StadiumRoad"))));
+    let car = of_the_game("rally/3", Wishes::default());
+    let bare = without_notes(&save(&car, Light::Game).bytes);
+    assert!(
+        matches!(find(&bare), ByName::One(Subject::Car { skin: 2, .. })),
+        "{:?}",
+        find(&bare)
+    );
+}
+
+fn read_file(g: &Game, path: &str) -> Option<Vec<u8>> {
+    g.vfs.read_path(path).ok().map(|b| b.into_owned())
+}
+
+fn whole_game<'a>(g: &'a Game, read: things::Read<'a>) -> tmds_models::open::Game<'a> {
+    static COLOURS: OnceLock<[RaceConfig; 3]> = OnceLock::new();
+    let colours = COLOURS.get_or_init(|| {
+        tmds_models::race_colours(&|p| read_file(g, p)).expect("the race's colours")
+    });
+    tmds_models::open::Game {
+        catalog: &g.library.catalog,
+        cars: &g.cars,
+        colours,
+        read,
+    }
+}
+
+/// Every block of the game, as Blender leaves it, is found and has nothing different: with our notes by them, else by its names. A model that several blocks
+/// share says that it does.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn every_block_is_compared_with_itself() {
+    let g = game();
+    let read = |p: &str| read_file(g, p);
+    let all = whole_game(g, &read);
+    let (mut blocks, mut shared, mut unknown) = (0, 0, 0);
+    let begun = Instant::now();
+    for environment in Environment::ALL {
+        for id in g.library.catalog.env(environment).pieces.keys() {
+            let name = format!("{}/0x{id:02x}", environment.short_name().to_lowercase());
+            // With all that a file can have: the simple model for the distance has materials of the same names, and other light in them.
+            let more = Wishes {
+                distance: true,
+                ..Wishes::default()
+            };
+            let t = wanted(&name, more).or_else(|_| wanted(&name, Wishes::default()));
+            let Ok(t) = t else { continue };
+            // From any side.
+            let from = Camera {
+                eye: [
+                    30.0 + f32::from(*id),
+                    9.0 + f32::from(*id) / 4.0,
+                    80.0 - f32::from(*id),
+                ],
+                target: [0.0, 1.0, 0.0],
+                ..Camera::default()
+            };
+            let file = t.write(Light::Game, from).expect("saved").bytes;
+            let noted = saved_by_another(&file);
+            let o = open(&noted, &Opening::default()).expect("a file");
+            let subject = o.subject().expect("its notes");
+            let original = subject.original(&all).expect("the original");
+            let told = tmds_models::open::compare(&original, &o);
+            assert_eq!(told, Default::default(), "{name}");
+            blocks += 1;
+
+            let o = open(&without_notes(&file), &Opening::default()).expect("a file");
+            match o.subject_by_name(&all) {
+                ByName::One(s) => {
+                    let told = tmds_models::open::compare(&s.original(&all).expect("it"), &o);
+                    assert_eq!(told.different, Vec::<String>::new(), "{name}, by its name");
+                    unknown += usize::from(told.maybe_painted);
+                }
+                ByName::Several(n) => {
+                    assert!(n > 1);
+                    shared += 1;
+                }
+                ByName::No => panic!("{name}: {:?}", o.names()),
+            }
+        }
+    }
+    println!(
+        "{blocks} blocks, of which {shared} have a model that others have, too; {unknown} have light that nobody can tell from paint; {:?}",
+        begun.elapsed()
+    );
+    assert!(blocks > 250);
+}
+
+/// The notes at objects and materials stay, those at shapes go, and it is another program.
+fn saved_by_another(file: &[u8]) -> Vec<u8> {
+    with_description(file, |d| {
+        d["asset"]["generator"] = "another program".into();
+        for m in d["meshes"].as_array_mut().into_iter().flatten() {
+            for p in m["primitives"].as_array_mut().into_iter().flatten() {
+                p.as_object_mut().expect("an object").remove("extras");
+            }
+        }
+    })
 }

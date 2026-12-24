@@ -31,6 +31,7 @@ them and says so. Include them with `--include-ignored`. They read:
 |---|---|
 | `TMDS_ROM` | path to your TrackMania DS (USA) ROM, SHA-1 `cb3d7bc711edd63b3a079375bbab719d8f6f1ade` |
 | `TMDS_DECOMP_DIR` | path to a local checkout of the decompilation (uses its `extract/` and `src/`) |
+| `TMDS_GLB_DIR` | `.glb` files to look at in the app's viewer, such as the test with Blender leaves in `TMDS_RENDER_DIR`. Without it `files_that_are_there` checks nothing, and says so |
 | `TMDS_BLENDER` | Blender's program, or several with `;` between them, for `tmds-models`' test with real files (`tests/blender.rs`). Nothing of it is shown |
 
 When they are included and a variable is missing, they **fail**, they never pass silently.

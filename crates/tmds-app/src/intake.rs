@@ -64,6 +64,11 @@ const SAVE_ENDINGS: [&str; 6] = ["sav", "dsv", "duc", "dss", "srm", "sa1"];
 /// The size of the chip's image, and of a flash cartridge's save.
 const SAVE_LENS: [usize; 2] = [IMAGE_LEN, 0x80000];
 
+/// Endings of 3D models in other forms, all of which Blender opens. A `.gltf` has its parts in several files.
+const OTHER_MODELS: [&str; 11] = [
+    "gltf", "blend", "obj", "fbx", "stl", "dae", "ply", "usd", "usda", "usdc", "usdz",
+];
+
 fn is_a_rom(name: &str, bytes: &[u8]) -> bool {
     let (at, check) = LOGO_CHECK;
     extension(name) == "nds" || bytes.get(at..at + check.len()) == Some(&check)
@@ -120,16 +125,15 @@ pub fn sort(file: LoadedFile) -> Intake {
     if Nsbmd::parse(bytes).is_ok() || Chunk::parse(bytes).is_ok() {
         return Intake::Single(file);
     }
-    if bytes.starts_with(b"glTF") {
+    if let Some(opened) = file.open_model() {
         // A 3D model, from this toolkit or from anywhere. What is wrong with one is said, and it is not shown.
-        return match tmds_models::open::open(bytes, &Default::default()) {
-            Ok(_) => Intake::Single(file),
+        return match opened.as_ref().map(|_| ()) {
+            Ok(()) => Intake::Single(file),
             Err(why) => Intake::Refused(format!("This 3D model can't be opened: {why}.")),
         };
     }
-    if extension(name) == "gltf" {
-        let why =
-            "This 3D model is spread over several files. Save it as one .glb file, then add that.";
+    if OTHER_MODELS.contains(&extension(name).as_str()) {
+        let why = "The toolkit takes 3D models as .glb files. Open this one in Blender, and save it there with File, Export, glTF 2.0.";
         return Intake::Refused(why.to_owned());
     }
     match ghost::look(bytes) {
@@ -267,8 +271,16 @@ mod tests {
         assert!(matches!(sorted("renamed.txt", &good), Intake::Single(_)));
         let why = refusal("diary.glb", &good[..good.len() - 1]);
         assert_eq!(why, "This 3D model can't be opened: it is cut off.");
-        let why = refusal("diary.gltf", b"{\"asset\": {}}");
-        assert!(why.contains("as one .glb file") && !why.contains("diary"));
+        // Blender's own are packed, and are not to be called a zip.
+        for (name, bytes) in [
+            ("diary.gltf", &b"{\"asset\": {}}"[..]),
+            ("diary.blend", b"\x1F\x8Babc"),
+            ("diary.OBJ", b"v 1 2 3"),
+        ] {
+            let why = refusal(name, bytes);
+            assert!(why.contains("File, Export, glTF 2.0"), "{why}");
+            assert!(!why.contains("diary"));
+        }
         assert!(refusal("diary.glb", b"Dear diary").contains("also takes 3D models"));
     }
 

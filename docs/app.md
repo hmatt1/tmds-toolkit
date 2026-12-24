@@ -906,7 +906,7 @@ native `tmds sounds export`.
 
 M22 (models as files): wasm 10,068,555 B raw, 4,125,170 B gzip; without it, the same day, 9,896,485 B and 4,053,722 B. So it adds 71 KB to the download.
 
-M22 (models in): wasm 10,433,032 B raw, 4,286,968 B gzip; before it, the same day, 10,027,665 B and 4,110,075 B. So it adds 177 KB to the download, 60 KB of them for reading PNG and JPEG.
+M22 (models in): wasm 10,433,032 B raw, 4,286,968 B gzip; before it, the same day, 10,027,665 B and 4,110,075 B. So it adds 177 KB to the download, 60 KB of them for reading PNG and JPEG. After its review: 10,525,338 B raw, 4,315,511 B gzip, 29 KB more.
 
 ## Known limits
 

@@ -1,6 +1,10 @@
-//! An opened `.glb` through the viewer's real UI: a made-up one without a ROM; a changed block beside its original against the user's own ROM (ignored by
-//! default; it fails, never passes, without `TMDS_ROM`). With the `review-renders` feature pictures go to `TMDS_RENDER_DIR`, also of the files in
-//! `TMDS_GLB_DIR`, such as `tests/blender.rs` of tmds-models leaves there.
+//! An opened `.glb` through the viewer's real UI.
+//!
+//! - Without a ROM: a made-up one.
+//! - With the user's own ROM (ignored by default; they fail, never pass, without `TMDS_ROM`): a block and a car beside their originals, with our notes and by
+//!   their names alone.
+//! - `files_that_are_there` looks at the files in `TMDS_GLB_DIR`, such as `tests/blender.rs` of tmds-models leaves there. **Without that variable it checks
+//!   nothing and says so.** With the `review-renders` feature pictures go to `TMDS_RENDER_DIR`.
 
 use std::rc::Rc;
 
@@ -48,7 +52,7 @@ fn a_made_up_one_tells_what_it_is() {
         "4 triangles, 2 pictures",
         "1.0 m wide, 1.0 m high",
         "belong to the makers of the game they are from",
-        "1 % of the 2048 triangles",
+        "At most 1 % of the 2048 triangles or squares that one frame there holds",
         "can't be kept or put on a track yet",
         CAR,
         "no graphics device",
@@ -149,9 +153,113 @@ fn a_thing_of_the_game_stands_beside_its_original() {
         assert!(w.text.contains("On a DS"), "{}", w.text);
         w.size = [1280, 800];
     }
+}
+
+/// The same file without any note, as Blender saves it by itself, and one where only a word is the same.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn without_notes_it_is_known_by_its_names() {
+    let mut w = Window::new(None, [1280, 800]);
+    let game = game();
+    for name in ["sta/0x07", "rally/3"] {
+        let t = thing(&game, name);
+        let bytes = t.write(Light::Game, t.first_look()).expect("saved").bytes;
+        let bytes = without_notes(&bytes, |_| {});
+        let mut v = viewer(&w, &bytes, Some(&game));
+        frames(&mut w, v.as_mut(), &bytes);
+        for says in [
+            "Yours, made from the game",
+            "Nothing is different, as far as can be told.",
+            "Our notes are gone from this file",
+            "Tick Custom Properties",
+        ] {
+            assert!(w.text.contains(says), "{name}, {says}:\n{}", w.text);
+        }
+        assert!(!w.text.contains(LEAVE), "{}", w.text);
+        // A stranger's, with an object of that name.
+        let strange = without_notes(&bytes, |d| {
+            for key in ["materials", "images"] {
+                for m in d[key].as_array_mut().into_iter().flatten() {
+                    m["name"] = "brick".into();
+                }
+            }
+        });
+        let mut v = viewer(&w, &strange, Some(&game));
+        frames(&mut w, v.as_mut(), &strange);
+        assert!(w.text.contains("A 3D model"), "{}", w.text);
+        assert!(!w.text.contains("Compared"), "{}", w.text);
+    }
+}
+
+/// A note can speak of a block that the game does not have. Then the model is shown all the same.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_note_about_a_block_that_is_not_there() {
+    let mut w = Window::new(None, [1280, 800]);
+    let game = game();
+    let t = thing(&game, "sta/0x07");
+    let bytes = t.write(Light::Game, t.first_look()).expect("saved").bytes;
+    let bytes = with_description(&bytes, |d| {
+        for n in d["nodes"].as_array_mut().into_iter().flatten() {
+            n["extras"]["tmds"]["block"] = "sta/0xfe".into();
+        }
+    });
+    let mut v = viewer(&w, &bytes, Some(&game));
+    frames(&mut w, v.as_mut(), &bytes);
+    for says in [
+        "260 triangles",
+        "There is nothing to compare it with: Stadium has no block 0xfe.",
+    ] {
+        assert!(w.text.contains(says), "{says}:\n{}", w.text);
+    }
+}
+
+fn without_notes(file: &[u8], more: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
+    fn bare(v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::Object(o) => {
+                o.remove("extras");
+                o.values_mut().for_each(bare);
+            }
+            serde_json::Value::Array(l) => l.iter_mut().for_each(bare),
+            _ => {}
+        }
+    }
+    with_description(file, |d| {
+        bare(d);
+        more(d);
+    })
+}
+
+fn with_description(file: &[u8], change: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
+    let long = u32::from_le_bytes(file[12..16].try_into().expect("four")) as usize;
+    let mut d = serde_json::from_slice(&file[20..20 + long]).expect("a description");
+    change(&mut d);
+    let mut text = d.to_string().into_bytes();
+    text.resize(text.len().next_multiple_of(4), b' ');
+    let rest = &file[20 + long..];
+    let mut out = file[..8].to_vec();
+    out.extend(((20 + text.len() + rest.len()) as u32).to_le_bytes());
+    out.extend((text.len() as u32).to_le_bytes());
+    out.extend(b"JSON");
+    out.extend(text);
+    out.extend(rest);
+    out
+}
+
+/// See above: only with `TMDS_GLB_DIR`.
+#[test]
+#[ignore = "needs TMDS_ROM; looks only at what is in TMDS_GLB_DIR"]
+fn files_that_are_there() {
+    let game = game();
     let Some(dir) = std::env::var_os("TMDS_GLB_DIR").filter(|d| !d.is_empty()) else {
+        eprintln!("SKIPPED files_that_are_there: TMDS_GLB_DIR is not set, so nothing is checked");
         return;
     };
+    let Some(gpu) = crate::test_gpu::gpu("files_that_are_there") else {
+        return;
+    };
+    let mut w = Window::new(Some(&gpu), [1280, 800]);
     // Those of `tests/blender.rs`; else anybody's, only for looking at.
     let from_blender = std::path::Path::new(&dir).join("block.glb").is_file();
     for f in std::fs::read_dir(dir).expect("TMDS_GLB_DIR").flatten() {
@@ -172,6 +280,7 @@ fn a_thing_of_the_game_stands_beside_its_original() {
             assert!(w.text.contains("Compared with the game's"), "{name}");
             let has_notes = !name.ends_with("_unticked") && name != "block";
             assert_eq!(w.text.contains(LEAVE), has_notes, "{name}");
+            assert_eq!(w.text.contains("Painted at"), name == "painted", "{name}");
         }
         shoot(&mut w, &gpu, v.as_mut(), &bytes, &format!("app_{name}"));
     }

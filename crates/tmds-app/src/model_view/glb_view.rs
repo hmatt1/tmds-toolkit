@@ -7,7 +7,8 @@ use eframe::egui;
 use tmds_core::cars::CarLibrary;
 use tmds_core::pieces::{Catalog, Environment};
 use tmds_models::open::{
-    DS_TRIANGLES, Game, Opened, Opening, Origin, box_for_size, car_for_size, compare, open,
+    ByName, Game, Opened, Opening, Origin, Size, Subject, Told, box_for_size, car_for_size,
+    compare, on_a_ds, open,
 };
 use tmds_models::{Layer, Thing, extend_box, race_colours};
 use tmds_render::presets::{Preset, RaceConfig};
@@ -28,6 +29,10 @@ pub fn matches(path: &str, bytes: &[u8]) -> bool {
 
 pub fn tabs(cx: &OpenContext<'_>) -> Tabs {
     vec![Box::new(GlbViewer::new(cx))]
+}
+
+fn words(e: tmds_models::ReadError) -> String {
+    format!("This 3D model can't be opened: {e}.")
 }
 
 /// How far the car stands beside what is shown, in metres.
@@ -201,11 +206,12 @@ struct Setup {
 
 /// What is there once a file is read.
 struct Loaded {
-    opened: Opened,
+    opened: Rc<Opened>,
+    size: Size,
     /// What is different from the original. `None`: there is none beside it.
-    told: Option<Vec<String>>,
-    /// Why there is no original, or none of its notes.
-    hint: Option<String>,
+    told: Option<Told>,
+    /// Why there is no original, or none of its notes, and what is to be known about the colours.
+    hints: Vec<String>,
     /// The race's colours that both stand in.
     race: RaceConfig,
     original: Option<Pane>,
@@ -217,6 +223,8 @@ struct Loaded {
 
 struct GlbViewer {
     setup: Setup,
+    /// The file as it was opened first, with its pictures: another look at it needs no second one.
+    first: Option<Rc<Opened>>,
     file: Result<Box<Loaded>, String>,
     leaves_colours: bool,
     shows_car: bool,
@@ -253,17 +261,38 @@ impl FromGame {
     }
 }
 
+/// How somebody gets a file by which everything can be told.
+const TICK: &str =
+    "Tick Custom Properties in Blender's export, under Include, and save it once more.";
+
 impl Loaded {
-    fn new(bytes: &[u8], leaves_colours: bool, setup: &Setup) -> Result<Self, String> {
+    fn new(
+        bytes: &[u8],
+        first: &Rc<Opened>,
+        leaves_colours: bool,
+        setup: &Setup,
+    ) -> Result<Self, String> {
         let game = setup.game.as_ref().map(FromGame::read).transpose()?;
-        let words = |e: tmds_models::ReadError| format!("This 3D model can't be opened: {e}.");
-        let mut how = Opening {
-            leaves_colours,
-            ..Opening::default()
+        let read = |p: &str| game.as_ref().and_then(|g| g.library.read(p));
+        let of_game = game.as_ref().map(|g| Game {
+            catalog: &g.catalog,
+            cars: &g.cars,
+            colours: &g.colours,
+            read: &read,
+        });
+        let mut hints: Vec<String> = Vec::new();
+        let by_note = first.subject();
+        let by_name = || match first.subject_by_name(of_game.as_ref()?) {
+            ByName::One(s) => Some(s),
+            ByName::No => None,
+            ByName::Several(n) => {
+                hints.push(format!(
+                    "{n} blocks of the game are called so and have these materials, so nobody can say which one it was made from. {TICK}"
+                ));
+                None
+            }
         };
-        let mut opened = open(bytes, &how).map_err(words)?;
-        let by_note = opened.subject();
-        let by_name = || opened.subject_by_name(&game.as_ref()?.catalog);
+        let is_noted = by_note.is_some();
         let subject = by_note.or_else(by_name);
         let environment = subject
             .as_ref()
@@ -272,37 +301,51 @@ impl Loaded {
             .as_ref()
             .map(|g| g.colours[environment.index()])
             .unwrap_or_default();
-        if race.track_slot != how.slot {
-            // New materials get the colours of the place where the original stands.
-            how.slot = race.track_slot;
-            opened = open(bytes, &how).map_err(words)?;
-        }
-        let read = |p: &str| game.as_ref().and_then(|g| g.library.read(p));
-        let of_game = game.as_ref().map(|g| Game {
-            catalog: &g.catalog,
-            cars: &g.cars,
-            colours: &g.colours,
-            read: &read,
-        });
+        // New materials get the colours of the place where the original stands.
+        let how = Opening {
+            slot: race.track_slot,
+            leaves_colours,
+        };
+        let usual = Opening::default();
+        let opened = if (how.slot, leaves_colours) == (usual.slot, usual.leaves_colours) {
+            Rc::clone(first)
+        } else {
+            Rc::new(first.again(bytes, &how).map_err(words)?)
+        };
         let original = match (&subject, &of_game) {
-            (Some(s), Some(g)) => Some(s.original(g)?),
+            (Some(s), Some(g)) => match s.original(g) {
+                Ok(t) => Some(t),
+                Err(e) => {
+                    // A note can say anything.
+                    let e = clean_text(&e);
+                    hints.push(format!("There is nothing to compare it with: {e}."));
+                    None
+                }
+            },
+            (Some(_), None) => {
+                hints.push("Add your game, and its original stands beside it.".into());
+                None
+            }
             _ => None,
         };
         let car = match &of_game {
             Some(g) => car_for_size(environment, g)?,
             None => box_for_size(),
         };
-        let hint = match (&original, opened.origin) {
-            (None, Origin::Ours | Origin::Changed) if game.is_none() && subject.is_some() => {
-                Some("Add your game, and its original stands beside it.")
-            }
-            (Some(_), Origin::Elsewhere) => Some(
-                "Our notes are gone from this file, so its light stays as it was when it was saved. Tick Custom Properties in \
-                 Blender's export, under Include, and save it once more.",
-            ),
-            _ => None,
-        };
         let told = original.as_ref().map(|t| compare(t, &opened));
+        let maybe_painted = told.as_ref().is_some_and(|t| t.maybe_painted);
+        if original.is_some() && !is_noted {
+            hints.push(format!(
+                "Our notes are gone from this file, so its light stays as it was when it was saved, and nobody can tell whether its \
+                 corners are painted. {TICK}"
+            ));
+        } else if opened.has_light_in_it && !leaves_colours && (original.is_none() || maybe_painted)
+        {
+            hints.push(
+                "It can't be told whether its corners are painted. If you have painted them, tick \"Leave its colours as they are\"."
+                    .into(),
+            );
+        }
         let mine = Parts::of_file(&opened);
         let original = original.map(|t| Parts::of_thing(&t));
         let mut bounds = mine.bounds();
@@ -320,11 +363,12 @@ impl Loaded {
         let half = car.bounds().map_or(1.0, |(lo, _)| -lo[0]);
         let car = car.moved([hi[0] + ASIDE + half, ground, (lo[2] + hi[2]) / 2.0]);
         // A car needs none beside it.
-        let is_car = matches!(subject, Some(tmds_models::open::Subject::Car { .. }));
+        let is_car = matches!(subject, Some(Subject::Car { .. }));
         let mine_is = if original.is_some() { "Yours" } else { "" };
         Ok(Self {
             told,
-            hint: hint.map(str::to_owned),
+            hints,
+            size: opened.size(Layer::Seen),
             race,
             original: original.map(|p| Pane::new("The game's", p, setup)),
             mine: Pane::new(mine_is, mine, setup),
@@ -356,11 +400,21 @@ impl GlbViewer {
             game: cx.game.clone(),
             render_state: cx.render_state.clone(),
         };
-        let file = Loaded::new(cx.bytes, false, &setup).map(Box::new);
+        // The loader has opened it already.
+        let known = cx.source.as_ref().and_then(|s| s.model());
+        let first = match known {
+            Some(o) => Ok(o),
+            None => open(cx.bytes, &Opening::default()).map(Rc::new),
+        };
+        let first = first.map_err(words);
+        let file = first.as_ref().map_err(String::clone);
+        let file = file.and_then(|o| Loaded::new(cx.bytes, o, false, &setup));
+        let file = file.map(Box::new);
         let shows_car = true;
         let framed = file.as_ref().ok().and_then(|f| f.framed(shows_car));
         Self {
             setup,
+            first: first.ok(),
             file,
             leaves_colours: false,
             shows_car,
@@ -402,8 +456,10 @@ impl GlbViewer {
                          the view. If you have painted the corners in Blender, tick this to see your paint.",
                     )
                     .changed()
+                && let Some(first) = &self.first
             {
-                self.file = Loaded::new(bytes, self.leaves_colours, &self.setup).map(Box::new);
+                let file = Loaded::new(bytes, first, self.leaves_colours, &self.setup);
+                self.file = file.map(Box::new);
                 self.render_needed = true;
             }
         });
@@ -479,7 +535,7 @@ fn halves(rect: egui::Rect) -> [egui::Rect; 2] {
 impl Loaded {
     fn details(&self, ui: &mut egui::Ui) {
         let o = &self.opened;
-        let size = o.size(Layer::Seen);
+        let size = &self.size;
         ui.heading(match o.origin {
             Origin::Ours => "Saved from the game",
             Origin::Changed => "Yours, made from the game",
@@ -508,18 +564,18 @@ impl Loaded {
                 ui.label(clean_text(t));
             }
         };
-        match &self.told {
-            Some(all) if all.is_empty() => {
-                list(
-                    ui,
-                    "Compared with the game's",
-                    &["Nothing is different.".into()],
-                );
+        if let Some(told) = &self.told {
+            let none = match told.maybe_painted {
+                true => "Nothing is different, as far as can be told.",
+                false => "Nothing is different.",
+            };
+            let title = "Compared with the game's";
+            match told.different.is_empty() {
+                true => list(ui, title, &[none.to_owned()]),
+                false => list(ui, title, &told.different),
             }
-            Some(all) => list(ui, "Compared with the game's", all),
-            None => {}
         }
-        if let Some(hint) = &self.hint {
+        for hint in &self.hints {
             ui.add_space(8.0);
             ui.label(hint);
         }
@@ -531,20 +587,6 @@ impl Loaded {
         ui.label(on_a_ds(size.triangles));
         ui.add_space(8.0);
         ui.weak("It is only open now, and can't be kept or put on a track yet.");
-    }
-}
-
-/// How much of a picture it takes.
-fn on_a_ds(triangles: usize) -> String {
-    let share = (triangles * 100).div_ceil(DS_TRIANGLES);
-    if triangles > DS_TRIANGLES {
-        format!(
-            "Too much: one picture there holds {DS_TRIANGLES} triangles for everything in it, and this alone has {triangles}. Here it is shown all the same."
-        )
-    } else {
-        format!(
-            "{share} % of the {DS_TRIANGLES} triangles that one picture there holds for everything in it."
-        )
     }
 }
 

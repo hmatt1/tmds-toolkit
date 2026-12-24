@@ -1,5 +1,7 @@
 //! The thing of the game that a file was made from, to stand beside it.
 
+use std::collections::BTreeSet;
+
 use tmds_core::cars::{CarLibrary, Look, SKINS};
 use tmds_core::pieces::{Catalog, Environment};
 use tmds_render::presets::{Preset, RaceConfig};
@@ -7,6 +9,7 @@ use tmds_render::{
     Material, Mesh, ModelTransform, Primitive, PrimitiveKind, RenderModel, Rgb5, Vertex,
 };
 
+use super::objects::without_number;
 use super::{Opened, Subject};
 use crate::place::{fx3, turned};
 use crate::things::{self, BlockLook, CarLook, Read, Thing};
@@ -21,9 +24,23 @@ pub struct Game<'a> {
     pub read: Read<'a>,
 }
 
+/// What a file without our notes is, by what it is called.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ByName {
+    /// Nothing of the game.
+    No,
+    One(Subject),
+    /// So many blocks have this name and these materials.
+    Several(usize),
+}
+
+/// More things of one name are not looked at one by one.
+const MOST: usize = 16;
+
 impl Opened {
-    /// Which thing of the game it is by what it is called, where the notes are gone. `None` also if several have such a name.
-    pub fn subject_by_name(&self, catalog: &Catalog) -> Option<Subject> {
+    /// Which thing of the game it is by its names, where the notes are gone: one of its objects or shapes, and with it a material or a picture. A single word
+    /// is not enough, since a stranger's town has a `Road`, too.
+    pub fn subject_by_name(&self, game: &Game<'_>) -> ByName {
         let names = self.names();
         let is = |name: &str| names.iter().any(|n| n.eq_ignore_ascii_case(name));
         let nodes = self.document.nodes.iter();
@@ -32,7 +49,7 @@ impl Opened {
         let turn = degrees.map_or(0, |d| ((d + 45) / 90 % 4) as u8);
         let mut found = Vec::new();
         for environment in Environment::ALL {
-            for (id, piece) in &catalog.env(environment).pieces {
+            for (id, piece) in &game.catalog.env(environment).pieces {
                 let ground = piece.ground_model(environment).map(|m| (None, m));
                 let raised = piece.raised_models(environment).into_iter().enumerate();
                 let all = ground.into_iter().chain(raised.map(|(i, m)| (Some(i), m)));
@@ -56,10 +73,27 @@ impl Opened {
                 }
             }
         }
+        found.truncate(MOST);
+        found.retain(|s| s.original(game).is_ok_and(|t| self.shares_with(&t)));
         match found.len() {
-            1 => found.pop(),
-            _ => None,
+            0 => ByName::No,
+            1 => found.pop().map_or(ByName::No, ByName::One),
+            n => ByName::Several(n),
         }
+    }
+
+    /// Whether a material or a picture in it is called like one of the original's.
+    fn shares_with(&self, original: &Thing) -> bool {
+        let own = |m: &RenderModel| -> Vec<String> {
+            let materials = m.materials.iter().map(|m| &m.name);
+            let all = materials.chain(m.textures.iter().map(|t| &t.name));
+            let all = all.map(|n| without_number(n).to_ascii_lowercase());
+            all.filter(|n| !n.is_empty()).collect()
+        };
+        let theirs = original.shapes.iter().flat_map(|s| own(&s.model));
+        let theirs: BTreeSet<String> = theirs.collect();
+        let mut all = self.document.models.iter().flat_map(own);
+        all.any(|n| theirs.contains(&n))
     }
 }
 

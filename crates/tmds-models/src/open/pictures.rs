@@ -2,7 +2,7 @@
 
 use std::io::Cursor;
 
-use jpeg_decoder::PixelFormat;
+use jpeg_decoder::{CodingProcess, PixelFormat};
 
 use super::{Result, bad};
 
@@ -12,8 +12,9 @@ pub const MAX_PIXELS: usize = 1 << 27;
 /// The longest side here: that of the game's own largest picture. The shortest one that the DS has.
 const LONGEST: u32 = 512;
 const SHORTEST: u32 = 8;
-/// How often a JPEG may go over the picture.
+/// How often a JPEG may go over its picture, and how many pixels that may be in all: sixteen times for the largest one. Ten times are usual.
 const MAX_STEPS: usize = 100;
+const MAX_WORK: usize = 1 << 28;
 
 /// 4 bytes a pixel.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,6 +75,9 @@ fn png(bytes: &[u8], room: &mut usize) -> Result<Picture> {
         return bad("a picture in it is damaged");
     }
     let channels = info.color_type.samples();
+    if channels == 4 {
+        return whole(width, height, raw);
+    }
     let pixels = raw.chunks_exact(channels).map(|p| match *p {
         [v] => [v, v, v, 255],
         [v, a] => [v, v, v, a],
@@ -86,11 +90,8 @@ fn png(bytes: &[u8], room: &mut usize) -> Result<Picture> {
 
 fn jpeg(bytes: &[u8], room: &mut usize) -> Result<Picture> {
     let damaged = |_| super::error("a picture in it is damaged");
-    // One can be sent in many steps, each over the whole picture. Ten are usual, and a small file could have thousands.
-    let steps = bytes.windows(2).filter(|b| *b == [0xFF, 0xDA]);
-    if steps.count() > MAX_STEPS {
-        return bad("a picture in it is damaged");
-    }
+    // One can be sent in many steps, each over the whole picture, and a small file could have thousands.
+    let steps = bytes.windows(2).filter(|b| *b == [0xFF, 0xDA]).count();
     let mut d = jpeg_decoder::Decoder::new(bytes);
     d.read_info().map_err(damaged)?;
     let Some(info) = d.info() else {
@@ -98,7 +99,17 @@ fn jpeg(bytes: &[u8], room: &mut usize) -> Result<Picture> {
     };
     let (width, height) = (info.width, info.height);
     take(room, width.into(), height.into())?;
+    let work = usize::from(width) * usize::from(height) * steps;
+    if steps > MAX_STEPS || work > MAX_WORK {
+        return bad("a picture in it is a JPEG in too many steps. Save it as PNG");
+    }
     let is_grey = match info.pixel_format {
+        // Of a kind for scanners, which takes several times its size to unpack.
+        _ if info.coding_process == CodingProcess::Lossless => {
+            return bad(
+                "a picture in it is a lossless JPEG, which hardly any program reads. Save it as PNG",
+            );
+        }
         PixelFormat::L8 => true,
         PixelFormat::RGB24 => false,
         PixelFormat::L16 | PixelFormat::CMYK32 => {
@@ -140,27 +151,37 @@ pub fn size_here(width: u32, height: u32) -> [u32; 2] {
 }
 
 impl Picture {
-    /// The same in another size: each pixel is the mean of what lies under it. Colours that cannot be seen do not count.
+    /// The same in another size: each pixel is the mean of what lies under it. Colours that cannot be seen do not count. Row by row, or a large one would
+    /// take four times its room.
     pub fn resized(&self, [width, height]: [u32; 2]) -> Self {
-        // First as shares of light with the transparency worked in, one way after the other.
-        let wide = self.width as usize;
-        let from: Vec<[f32; 4]> = self.rgba.as_chunks::<4>().0.iter().map(weighed).collect();
         let columns = shares(self.width, width);
-        let mut middle = Vec::with_capacity(width as usize * self.height as usize);
-        for row in from.chunks_exact(wide.max(1)) {
-            middle.extend(columns.iter().map(|s| mean(s, |i| row[i])));
-        }
-        let rows = shares(self.height, height);
-        let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
-        for s in &rows {
-            for x in 0..width as usize {
-                let p = mean(s, |y| middle[y * width as usize + x]);
-                let alpha = p[3];
-                let of = |v: f32| if alpha > 0.0 { v / alpha } else { 0.0 };
-                let colour = [of(p[0]), of(p[1]), of(p[2])].map(|v| v.round() as u8);
-                rgba.extend(colour);
-                rgba.push((alpha * 255.0).round() as u8);
+        // For each old row the new ones that have a part of it.
+        let mut parts = vec![Vec::new(); self.height as usize];
+        for (new, all) in shares(self.height, height).iter().enumerate() {
+            for &(old, share) in all {
+                parts[old].push((new, share));
             }
+        }
+        // As shares of light, with the transparency worked in.
+        let (wide, new_wide) = (self.width as usize, width as usize);
+        let mut sums = vec![[0.0f32; 4]; new_wide * height as usize];
+        let rows = self.rgba.as_chunks::<4>().0.chunks_exact(wide.max(1));
+        for (row, parts) in rows.zip(&parts) {
+            let narrow = columns.iter().map(|s| mean(s, |i| weighed(&row[i])));
+            let narrow: Vec<[f32; 4]> = narrow.collect();
+            for &(new, share) in parts {
+                let to = &mut sums[new * new_wide..][..new_wide];
+                for (to, p) in to.iter_mut().zip(&narrow) {
+                    (0..4).for_each(|k| to[k] += p[k] * share);
+                }
+            }
+        }
+        let mut rgba = Vec::with_capacity(sums.len() * 4);
+        for p in sums {
+            let alpha = p[3];
+            let of = |v: f32| if alpha > 0.0 { v / alpha } else { 0.0 };
+            rgba.extend([of(p[0]), of(p[1]), of(p[2])].map(|v| v.round() as u8));
+            rgba.push((alpha * 255.0).round() as u8);
         }
         Self {
             width,
@@ -310,7 +331,30 @@ mod tests {
         let last = many.windows(2).rposition(|b| b == [0xFF, 0xDA]);
         let step = many[last.expect("a step")..many.len() - 2].to_vec();
         (0..MAX_STEPS).for_each(|_| many.extend(&step));
-        assert!(read(&many, &mut 256).is_err());
+        let e = read(&many, &mut 256).expect_err("too many").to_string();
+        assert!(e.contains("too many steps"), "{e}");
+        // Fewer, on a picture that says it is large: nothing is unpacked for that.
+        let [_, mut large] = jpegs();
+        let frame = large.windows(2).position(|b| b == [0xFF, 0xC2]);
+        large[frame.expect("a frame") + 5..][..4].copy_from_slice(&[0x10, 0, 0x10, 0]);
+        (0..8).for_each(|_| large.extend(&step));
+        let begun = std::time::Instant::now();
+        let e = read(&large, &mut MAX_PIXELS.clone()).expect_err("too many");
+        assert!(e.to_string().contains("too many steps"), "{e}");
+        assert!(begun.elapsed().as_millis() < 100);
+    }
+
+    /// Scanners make lossless ones. The numbers of one are looked at, and then no memory is taken.
+    #[test]
+    fn a_lossless_jpeg_is_refused() {
+        let [mut one, _] = jpegs();
+        let frame = one.windows(2).position(|b| b == [0xFF, 0xC0]);
+        let frame = frame.expect("a frame");
+        one[frame + 1] = 0xC3;
+        // Those have no tables for their three colours.
+        (0..3).for_each(|k| one[frame + 12 + 3 * k] = 0);
+        let e = read(&one, &mut 256).expect_err("lossless").to_string();
+        assert!(e.contains("lossless") && e.contains("PNG"), "{e}");
     }
 
     /// On the web a panic would end the whole app.

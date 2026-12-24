@@ -122,6 +122,9 @@ pub enum WriteError {
     TooLarge,
 }
 
+/// Which program has written a file.
+pub(crate) const GENERATOR: &str = "TrackMania DS toolkit";
+
 /// Whose models they are, in every file.
 // Also a model out of another DS game can be opened and saved.
 const COPYRIGHT: &str = "The models and pictures belong to the makers of the game they are from.";
@@ -187,7 +190,7 @@ pub fn write(e: &Export<'_>) -> Result<Written, WriteError> {
     let mut d = json!({
         "asset": {
             "version": "2.0",
-            "generator": "TrackMania DS toolkit",
+            "generator": GENERATOR,
             "copyright": COPYRIGHT,
             "extras": {"tmds": {"version": VERSION, "lost": lost}},
         },
@@ -631,6 +634,13 @@ impl<'a> Writer<'a> {
             // Blender keeps the notes at materials, but none at shapes.
             "colour": colour.name(),
         });
+        if unlit && colour == Colour::Light {
+            // Which light it is goes by that. So a reader can tell it from what somebody has painted.
+            let c = &self.e.scene.camera;
+            // Rounded, so that the same view gives the same file on every computer.
+            let from = normalize(sub(c.target, c.eye)).map(|v| (f64::from(v) * 1e4).round() / 1e4);
+            notes["seen_from"] = from.to_vec().into();
+        }
         let mut base = json!({"metallicFactor": 0.0, "roughnessFactor": 1.0});
         if m.alpha < 31 {
             let alpha = f32::from(m.alpha) / 31.0;

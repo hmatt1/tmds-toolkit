@@ -68,7 +68,7 @@ fn wall(x: f32, kind: PrimitiveKind, change: impl Fn(&mut Vertex)) -> Primitive 
 }
 
 /// One wall for each thing that a file has to carry.
-fn model() -> RenderModel {
+pub fn model() -> RenderModel {
     let plain = Material {
         light_mask: 0xF,
         shininess_table: false,
