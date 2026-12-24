@@ -729,11 +729,13 @@ commands! {
         open: bool,
     }
 
-    /// Makes a copy of a track that is built here, without its earlier states and times. A track of the person's takes no edits from a program: this is
-    /// the way to go on from one.
+    /// Makes a copy of a track that is built here, without its earlier states and times, or with `of` of another one. A track of the person's takes no edits
+    /// from a program: this is the way to go on from one.
     Run BuildCopy = "build.copy" {} optional {
         /// Which one. The one in the builder, if it is left out.
         track: Option<TrackRef>,
+        /// Instead of `track`: a track of the game, like `sta/easy/0`, or the one that is open, wherever it is from.
+        of: Option<TrackName>,
         /// What the copy is called, in 1 to 64 letters.
         name: Option<String>,
         /// Whether the copy goes into the builder.

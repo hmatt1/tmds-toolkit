@@ -183,3 +183,47 @@ fn a_copy_of_a_game_track_keeps_its_own_drives() {
     b.rest();
     b.says("It was driven on Stadium A1.");
 }
+
+/// A track from a save is built on in a copy that says which save it is from, and not what somebody has called it there. The save stays as it is.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_track_from_a_save_is_built_on() {
+    let dir = Folder::new("own-build");
+    let mut mine = like("sta/easy/1", 1);
+    // One without a start can't be driven on, but be built on.
+    let other = {
+        let mut p = like("des/easy/1", 0);
+        p.pieces.remove(0);
+        p
+    };
+    mine.platform = false;
+    let bytes = save(&[(3, &mine), (5, &other)]);
+    let file = dir.file("mine.sav", &bytes);
+    let mut a = with_game(&Memory::default());
+    a.open(&file);
+    a.rest();
+    for (n, track) in [(1, &mine), (2, &other), (3, &other)] {
+        let views = a.app.source_views.iter_mut();
+        views.for_each(|v| v.open_track(known_as(track)));
+        a.rest();
+        a.press("Build on this track");
+        a.rest();
+        let session = a.app.host.shell().session();
+        let s = session.state();
+        assert_eq!(s.building.open(), Some(n));
+        let built = s.doc.built(n).expect("a copy");
+        assert_eq!(built.layout.len(), track.pieces.len());
+
+        let file = session.track_file(n).expect("a file");
+        let file = String::from_utf8(file).expect("text");
+        assert!(file.contains("Copy of a track from mine") && !file.contains(NAME));
+    }
+    let names: Vec<String> = {
+        let session = a.app.host.shell().session();
+        let s = session.state();
+        s.doc.all_built().map(|(_, t)| t.name.to_string()).collect()
+    };
+    let one = "Copy of a track from mine";
+    assert_eq!(names, [one, &format!("{one} 2"), &format!("{one} 3")]);
+    assert_eq!(std::fs::read(&file).expect("reads"), bytes);
+}

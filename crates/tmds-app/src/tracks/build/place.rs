@@ -13,8 +13,8 @@ use tmds_core::tracks::{
     vfs_model_exists,
 };
 use tmds_render::{Camera, LineOverlay};
-use tmds_session::BuildPlace;
-use tmds_session::build::{BlockKit, NewBlock};
+use tmds_session::build::{BlockAt, BlockKit, NewBlock};
+use tmds_session::{BuildMove, BuildPlace};
 
 use super::super::camera::{keep_above_ground, overview};
 use super::super::held_lines::{LineDraw, LineId};
@@ -229,7 +229,7 @@ fn cells_of(kit: &BlockKit, env: Environment, b: Block) -> Vec<[u8; 3]> {
 /// The track with the block in the hand as its last one, placed for the picture. Which models are in the game doesn't matter for that.
 fn placed(w: &Work, hand: Option<Block>, time: TimeOfDay) -> Result<Track, String> {
     let laps = w.track.laps_driven(&w.kit);
-    let packed = w.track.layout.to_track(laps, false);
+    let packed = w.without_the_moved().to_track(laps, false);
     let mut packed = packed.map_err(|e| e.to_string())?;
     packed.pieces.extend(hand.map(|b| PackedPiece {
         id: b.id,
@@ -416,6 +416,10 @@ impl Work {
 
     /// The end that somebody points at, if it is another one than the chosen one.
     fn end_at(&self, rect: egui::Rect, c: &Camera, p: egui::Pos2) -> Option<End> {
+        // Whoever moves a block may well want it right there.
+        if self.hand.is_some_and(|h| h.from.is_some()) {
+            return None;
+        }
         let away = |e: &End| {
             let (at, on) = (e.at(), e.onwards());
             let ahead = |by: f32| {
@@ -451,7 +455,9 @@ impl Work {
                 Err(_) => RED,
             };
         }
-        m.chosen = self.chosen.map(cells).unwrap_or_default();
+        // Also where the one stood that is being moved.
+        let moved = self.hand.and_then(|h| h.from);
+        m.chosen = self.chosen.or(moved).map(cells).unwrap_or_default();
         let snaps = self.seen.as_ref().is_some_and(|s| s.snaps);
         let all = self.ends.iter().map(|e| (*e, Some(*e) == self.end));
         // Where the block in the hand goes on, it is in the arrow's place.
@@ -553,7 +559,12 @@ impl TracksView {
             // Raised or turned by a key: it stays where it is.
             (Some(_), _) if w.rests_at.is_some() && is_free && w.over.is_some() => {}
             (Some(_), _) if w.rests_at.is_some() && !is_free => w.over = None,
-            (Some(p), _) => w.over = eye.column(in_view(rect, p), w.row).or(w.over),
+            (Some(p), by_touch) => {
+                let is_held = !by_touch && hand.is_some_and(|h| h.from.is_some());
+                let [x, z] = if is_held { w.held_at } else { [0, 0] };
+                let column = eye.column(in_view(rect, p), w.row);
+                w.over = column.map(|c| [c[0] + x, c[1] + z]).or(w.over);
+            }
             (None, false) if hand.is_some_and(|h| !h.is_free && !is_lost(w, h.id)) => {
                 w.over = None;
             }
@@ -606,7 +617,14 @@ impl TracksView {
                     .as_ref()
                     .and_then(|c| eye.block(in_view(rect, p), c));
                 let found = place.and_then(|i| w.track.layout.get(i));
-                w.chosen = found.filter(|b| w.chosen != Some(*b));
+                match found {
+                    // Once more on the same one: it comes along.
+                    Some(b) if w.chosen == Some(b) => {
+                        let column = eye.column(in_view(rect, p), b.cell[1]);
+                        w.pick_up(b, column.filter(|_| !over.by_touch));
+                    }
+                    _ => w.chosen = found,
+                }
                 self.screen.render_needed = true;
                 return;
             }
@@ -632,6 +650,9 @@ impl TracksView {
         let Some(w) = &mut self.builder.work else {
             return;
         };
+        if let (None, Some(b)) = (w.hand, w.chosen) {
+            return w.pick_up(b, None);
+        }
         let Some(Seen {
             block,
             snaps,
@@ -643,6 +664,22 @@ impl TracksView {
             }
             return;
         };
+        if let Some(old) = w.hand.and_then(|h| h.from) {
+            if block != old {
+                self.playback.studio.send(BuildMove {
+                    cell: Some(block.cell.map(i32::from)),
+                    rotation: Some(block.turn.into()),
+                    replace: true,
+                    ..BuildMove::of(BlockAt::of(w.env(), old))
+                });
+                w.does = Some(Cue::Place);
+            }
+            // The next click picks it up again.
+            (w.hand, w.seen, w.chosen, w.put_at) = (None, None, Some(block), now);
+            self.builder.learnt.put = true;
+            self.screen.render_needed = true;
+            return;
+        }
         let new = NewBlock::of(w.env(), block);
         self.playback.studio.send(BuildPlace {
             replace: true,
@@ -706,7 +743,7 @@ impl TracksView {
         };
         let hand = w.seen.as_ref().filter(|s| s.result.is_ok());
         let new = Staged {
-            layout: w.track.layout.clone(),
+            layout: w.without_the_moved(),
             hand: hand.map(|s| s.block),
             time,
         };
@@ -862,6 +899,10 @@ impl TracksView {
         let mut w = Widgets::new(ui, studio);
         if work.hand.is_none() {
             let can = is_first && work.chosen.is_some();
+            let move_it = egui::Button::new("Move");
+            if can && w.button_here(move_it, "Or click on it once more") {
+                acts.push(Act::PickUp);
+            }
             if can && w.button_here(egui::Button::new("Remove"), "Del") {
                 acts.push(Act::TakeAway);
             }
@@ -916,9 +957,17 @@ impl TracksView {
         let mut hints = self.builder.learnt.hints();
         if w.hand.is_none() {
             hints = match has_buttons {
-                true => vec!["Tap a block that stands there to remove it"],
-                false => vec!["Click on a block, then Del: take it away"],
+                true => vec!["Tap a block that stands there to move it or take it away"],
+                false => vec!["Click on a block: move it, or take it away"],
             };
+        }
+        if w.hand.is_some_and(|h| h.from.is_some()) {
+            // Every time: it is not clear that nothing is lost.
+            hints = vec![
+                "Click: put it here",
+                "R: turn",
+                "Esc: leave it where it was",
+            ];
         }
         let is_helped = has_buttons && (w.hand.is_some() || w.chosen.is_some());
         if !is_helped && !hints.is_empty() {

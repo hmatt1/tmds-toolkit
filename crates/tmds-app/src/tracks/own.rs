@@ -273,6 +273,11 @@ impl Own {
         self.saves.iter().find(|l| l.open.id == id)
     }
 
+    /// What the save is called that the open track is from.
+    pub fn shown_save(&self) -> Option<&str> {
+        self.save(self.current).map(|l| l.open.name.as_str())
+    }
+
     /// The rows of the save that the open track is from.
     fn rows_beside(&self) -> impl Iterator<Item = &Row> {
         let save = self.save(self.current);
@@ -508,31 +513,33 @@ impl TracksView {
             clicked: &mut clicked,
         };
         ui.scope(|ui| {
-                ui.weak("From your save file. You can look at them and drive on them; build on the ones above.");
-                ui.add_space(6.0);
-                if let [only] = &self.own.saves[..] {
-                    list.show(ui, only);
-                } else {
-                    for l in &self.own.saves {
-                        // The name is one's own: it is cut off where it is too long, not broken.
-                        let title = egui::RichText::new(&l.open.name).strong();
-                        let open = list.reveal && self.own.current == l.open.id;
-                        egui::CollapsingHeader::new(title)
-                            .id_salt(("tracks_own_save", l.open.id))
-                            .default_open(true)
-                            .open(open.then_some(true))
-                            .show_unindented(ui, |ui| list.show(ui, l));
-                    }
+            ui.weak(
+                "From your save file. You can look at them, drive on them, and build on a copy.",
+            );
+            ui.add_space(6.0);
+            if let [only] = &self.own.saves[..] {
+                list.show(ui, only);
+            } else {
+                for l in &self.own.saves {
+                    // The name is one's own: it is cut off where it is too long, not broken.
+                    let title = egui::RichText::new(&l.open.name).strong();
+                    let open = list.reveal && self.own.current == l.open.id;
+                    egui::CollapsingHeader::new(title)
+                        .id_salt(("tracks_own_save", l.open.id))
+                        .default_open(true)
+                        .open(open.then_some(true))
+                        .show_unindented(ui, |ui| list.show(ui, l));
                 }
-                ui.add_space(8.0);
-                let add = ui.button("Add a save…");
-                if add
-                    .on_hover_text("Its tracks are listed here, too")
-                    .clicked()
-                {
-                    self.own.request = Some(SaveRequest::Open);
-                }
-            });
+            }
+            ui.add_space(8.0);
+            let add = ui.button("Add a save…");
+            if add
+                .on_hover_text("Its tracks are listed here, too")
+                .clicked()
+            {
+                self.own.request = Some(SaveRequest::Open);
+            }
+        });
         // Once is enough. If it has not been in a list yet, it will be in the next frame.
         self.reveal &= list.reveal;
         if let Some((id, source)) = clicked {
@@ -582,6 +589,9 @@ impl TracksView {
             ui.weak(format!("in {}", l.open.name));
         }
         ui.label(scene::kind_hint(kind));
+        if own.built.is_none() {
+            self.copy_button(ui, o);
+        }
         ui.add_space(4.0);
         if own.missing.is_empty() {
             ui.label("It has everything that a race to the end needs.");

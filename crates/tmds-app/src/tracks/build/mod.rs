@@ -3,7 +3,7 @@
 //!
 //! [`hand`] works out where a block would stand, [`names`] what it is called, [`words`] what is said. [`bars`] has the buttons above and the line below,
 //! [`list`] the blocks, and [`place`] the picture. [`trial`] is the test drive, and
-//! [`shown`] a track that is only looked at, with its ghosts.
+//! [`shown`] a track that is only looked at, with its ghosts, and what leads from there into the builder and back.
 
 #![forbid(clippy::disallowed_methods)]
 
@@ -80,6 +80,10 @@ pub struct Builder {
     picked_at: f64,
     /// Somebody wants to drive on it, as soon as this frame is over.
     wants_trial: bool,
+    /// Or to race on it.
+    wants_race: bool,
+    /// The track that was opened as a race last: of two that are laid out alike it is this one.
+    raced: Option<u32>,
     trial: Option<Trial>,
     /// Somebody has steered in one: the line with the keys is not needed any more.
     has_steered: bool,
@@ -122,6 +126,8 @@ struct Work {
     row: u8,
     /// The column under the pointer, or the one that was tapped.
     over: Option<[i32; 2]>,
+    /// How far the middle of a block that is being moved is from there.
+    held_at: [i32; 2],
     /// What is shown of the hand, and for what that was worked out.
     seen: Option<Seen>,
     seen_for: Option<SeenFor>,
@@ -169,6 +175,8 @@ enum Act {
     },
     Height(i32),
     TakeAway,
+    /// Takes the chosen block into the hand.
+    PickUp,
     Nothing,
     NextEnd,
     FromAbove,
@@ -220,6 +228,7 @@ impl Work {
             used: Vec::new(),
             row: 0,
             over: None,
+            held_at: [0, 0],
             seen: None,
             seen_for: None,
             changes: 0,
@@ -242,8 +251,8 @@ impl Work {
             left_at: None,
         };
         w.take_track(track);
-        // The first block that fits is in the hand at once.
-        w.hand = w.next_hand(None);
+        // The first block that fits is in the hand at once. Whoever opens a track that has all it needs wants to look at it, and perhaps to change something.
+        w.hand = w.next_hand(None).filter(|_| !w.missing.is_empty());
         w.orbit = w.first_view();
         w
     }
@@ -314,7 +323,8 @@ impl Work {
         while put.is_none() && self.hands.last().is_some_and(|(b, _)| !is_there(*b)) {
             given_back = self.hands.pop().map(|(_, h)| h);
         }
-        let mut hand = self.hand;
+        // Somebody else has taken away what is being moved.
+        let mut hand = self.hand.filter(|h| h.from.is_none_or(is_there));
         if given_back.is_some()
             && !hand.is_some_and(|h| h.is_picked)
             && (hand.is_some() || self.was_emptied)
@@ -332,7 +342,7 @@ impl Work {
             put.is_some_and(|(p, snaps)| !snaps && !has_own_end(&self.ends, &self.track, p));
         let next = self.next_hand(hand);
         self.hand = match hand {
-            Some(h) if again && h.is_picked => Some(h),
+            Some(h) if h.from.is_some() || again && h.is_picked => Some(h),
             // Only what is put down brings another block into the hand.
             // What somebody has picked stays, also where no road is open.
             Some(h) if put.is_none() && (h.is_picked || next.is_none() && end.is_some()) => {
@@ -371,8 +381,37 @@ impl Work {
     }
 
     fn next_hand(&self, now: Option<Hand>) -> Option<Hand> {
+        // One that is being moved is no choice for the end of the road.
+        if now.is_some_and(|h| h.from.is_some()) {
+            return now;
+        }
         let cat = self.catalog();
         next_hand(now, &self.offers, cat, |id| is_plain(cat, id))
+    }
+
+    /// Takes a block that stands there into the hand, as it stands.
+    ///
+    /// `column`: the one under the pointer, if that is what has picked it up. It is held there from then on, however tall or wide it is.
+    fn pick_up(&mut self, b: Block, column: Option<[i32; 2]>) {
+        let over = middle(&self.kit, self.env(), b);
+        self.held_at = column.map_or([0, 0], |c| [over[0] - c[0], over[1] - c[1]]);
+        self.hand = Some(Hand::picked_up(b));
+        self.over = Some(over);
+        self.row = b.cell[1];
+        // It stays where it is until the mouse moves.
+        self.rests_at = self.pointer;
+        (self.chosen, self.said) = (None, None);
+        (self.goes_round, self.was_emptied) = (false, false);
+    }
+
+    /// The track as it is seen: without the block that is being moved.
+    fn without_the_moved(&self) -> Layout {
+        let mut l = self.track.layout.clone();
+        let from = self.hand.and_then(|h| h.from);
+        if let Some(place) = from.and_then(|b| hand::place_of(&l, b)) {
+            l.take(place);
+        }
+        l
     }
 
     /// The end after the chosen one.
@@ -706,7 +745,20 @@ impl TracksView {
             self.builder.opens_last = false;
             self.builder.typed = None;
             self.builder.shows = Shows::default();
-            self.builder.work = Some(Work::new(number, kit, track));
+            let mut work = Work::new(number, kit, track);
+            if work.missing.is_empty() {
+                work.show_all(self.aspect);
+            }
+            let is_untouched = {
+                let s = self.playback.state();
+                let record = s.building.record(number);
+                record.is_some_and(|r| r.is_like_the_games())
+            };
+            if is_untouched {
+                // Those of the game are as they are.
+                work.crowd_seen = work.crowd.as_ref().map(|c| c.cell);
+            }
+            self.builder.work = Some(work);
             self.screen.render_needed = true;
             return true;
         }
@@ -831,6 +883,9 @@ impl TracksView {
         if std::mem::take(&mut self.builder.wants_trial) {
             self.begin_test_drive(ui.ctx());
         }
+        if std::mem::take(&mut self.builder.wants_race) {
+            self.race_it();
+        }
         true
     }
 
@@ -860,8 +915,17 @@ impl TracksView {
                     self.cue(Cue::NotPossible);
                 }
             }
+            Act::PickUp => {
+                if let Some(b) = w.chosen {
+                    w.pick_up(b, None);
+                }
+            }
             Act::TakeAway => {
-                if let Some(b) = w.chosen.take() {
+                let moved = w.hand.and_then(|h| h.from);
+                if moved.is_some() {
+                    w.hand = None;
+                }
+                if let Some(b) = w.chosen.take().or(moved) {
                     let at = BlockAt::of(w.env(), b);
                     w.does = Some(Cue::Delete);
                     self.playback.studio.send(BuildRemove::of(vec![at]));
@@ -869,7 +933,9 @@ impl TracksView {
             }
             Act::Nothing => {
                 learnt.nothing |= w.hand.is_some();
-                (w.hand, w.chosen, w.said) = (None, None, None);
+                // One that was picked up is where it was.
+                let back = w.hand.and_then(|h| h.from);
+                (w.hand, w.chosen, w.said) = (None, back, None);
                 w.was_emptied = false;
             }
             Act::NextEnd => w.next_end(),

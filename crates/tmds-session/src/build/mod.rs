@@ -22,7 +22,7 @@ use tmds_core::build::{Block, End, Fits, Layout, Offer, Rules};
 use tmds_core::custom::{Missing, PackedTrack, missing};
 use tmds_core::ghosts::TrackLayout;
 use tmds_core::pieces::{Environment, Role};
-use tmds_core::tracks::{TimeOfDay, TrackLibrary, env_short};
+use tmds_core::tracks::{TimeOfDay, Track, TrackLibrary, TrackSource, env_short};
 
 use crate::document::{Document, Part, Value};
 use crate::error::{Error, Kind};
@@ -173,6 +173,12 @@ impl Record {
         self.version
     }
 
+    /// Whether it was begun with a track of the game, and nobody has changed it in an earlier visit.
+    pub fn is_like_the_games(&self) -> bool {
+        let from = self.rest.get("begun_from").and_then(|f| f.get("track"));
+        self.before.is_empty() && from.is_some_and(Json::is_string)
+    }
+
     /// The best time on a layout.
     pub fn best(&self, layout: [u8; 20]) -> Option<&BestTime> {
         let kind = self.is_platform();
@@ -269,10 +275,15 @@ pub struct BlockKit {
     fits: [OnceLock<Fits>; 3],
     /// Works out what goes with what when that is asked for the first time.
     work_out: Option<WorkOut>,
+    /// Reads a track of the game.
+    read_track: Option<ReadTrack>,
 }
 
 /// [`Fits::from_game`] of an environment, for whoever has the game's files.
 pub type WorkOut = Box<dyn Fn(Environment) -> Option<Fits> + Send + Sync>;
+
+/// A track of the game by its name, for whoever has the game's files. `None`: there is none of that name.
+pub type ReadTrack = Box<dyn Fn(TrackSource) -> Option<Track> + Send + Sync>;
 
 impl BlockKit {
     pub fn new(library: Arc<TrackLibrary>) -> Self {
@@ -280,6 +291,7 @@ impl BlockKit {
             library,
             fits: Default::default(),
             work_out: None,
+            read_track: None,
         }
     }
 
@@ -289,6 +301,18 @@ impl BlockKit {
             work_out: Some(work_out),
             ..Self::new(library)
         }
+    }
+
+    /// With the game's own tracks, to begin with one of them.
+    pub fn with_tracks(self, read: ReadTrack) -> Self {
+        Self {
+            read_track: Some(read),
+            ..self
+        }
+    }
+
+    fn game_track(&self, of: TrackSource) -> Option<Track> {
+        self.read_track.as_ref()?(of)
     }
 
     pub fn library(&self) -> &Arc<TrackLibrary> {
@@ -448,6 +472,8 @@ pub struct Building {
     pub(crate) records: BTreeMap<u32, Record>,
     /// The one in the builder.
     pub(crate) open: Option<u32>,
+    /// The track that is looked at, wherever it is from. Unlike a race it need not have a start.
+    pub(crate) shown: Option<Arc<Track>>,
     /// Seconds since 1970, as the host tells them.
     pub(crate) now: u64,
     /// The last [`Record::version`].
@@ -513,6 +539,7 @@ impl Building {
     /// The game is closed: its blocks go, and the tracks with the document.
     pub(crate) fn close(&mut self) {
         (self.kit, self.open, self.also_undone) = (None, None, None);
+        self.shown = None;
         self.records.clear();
     }
 

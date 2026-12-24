@@ -251,6 +251,11 @@ impl Studio {
         self.0.session.borrow_mut().set_blocks(kit);
     }
 
+    /// The track that is looked at now, whether or not anybody can drive on it: to build on a copy of it.
+    pub fn bring_shown(&self, track: Option<std::sync::Arc<tmds_core::tracks::Track>>) {
+        self.0.session.borrow_mut().set_shown(track);
+    }
+
     /// Another track is open. Until tracks are opened by a command, the view that opens them says so here, and nobody else.
     pub fn bring_race(&self, race: Option<Race>, reader: Option<Reader>) {
         *self.0.reader.borrow_mut() = reader;

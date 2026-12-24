@@ -699,6 +699,39 @@ fn write_builder_review_renders() {
             a.click("Details");
             a.save("c7_shown_info");
         }
+        // A track of the game, a copy of it, and a block of that which is being moved.
+        let race = tmds_core::tracks::TrackSource::parse("des/practice/2").expect("a race");
+        for v in &mut a.app.source_views {
+            v.open_track(race);
+        }
+        a.settle();
+        if a.w.find("Build on this track").is_none() {
+            a.click("Details");
+        }
+        a.save("g0_of_the_game");
+        a.click("Build on this track");
+        a.settle();
+        a.save("g1_copy");
+        let middle = eframe::egui::pos2(size[0] as f32 * 0.5, size[1] as f32 * 0.45);
+        a.click_at(middle);
+        a.settle();
+        a.save("g2_chosen");
+        if a.w.find("Move").is_some() {
+            a.click("Move");
+            let app = &mut a.app;
+            let to = middle + eframe::egui::vec2(60.0, 50.0);
+            for _ in 0..3 {
+                let there = eframe::egui::Event::PointerMoved(to);
+                a.w.frame(vec![there], |ui| {
+                    eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+                });
+            }
+            a.settle();
+            a.save("g3_moved");
+        }
+        a.click("More");
+        a.save("g4_more");
+        a.click("More");
         if size != DESKTOP {
             continue;
         }

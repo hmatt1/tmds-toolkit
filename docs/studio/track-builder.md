@@ -116,6 +116,7 @@ Pictures of a first sketch were made with the real renderer and the real block p
 | Turn, around its middle | R, back with Shift+R | **Turn** |
 | Higher, lower | Page up, Page down | **Higher**, **Lower** |
 | Choose a block that stands there | click, with nothing in the hand | tap |
+| Move it | click on it once more, or **Move**, then click where | **Move**, tap where, **Put it here** |
 | Take the chosen one away | Del | **Remove** |
 | Undo, redo | Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z | the buttons |
 | Nothing in the hand | Esc, or click on its picture | **Put back**, or tap its picture |
@@ -125,6 +126,8 @@ Pictures of a first sketch were made with the real renderer and the real block p
 - **R** leaves out what looks the same: a straight that is turned half round is the same straight. After a full round the block is back on the road. A boost has a direction, so it has all its turns.
 - **A block held over another one** takes its place the way the road goes: so a checkpoint comes into a finished road.
 - **What the road still needs** (*Show finish blocks*) goes to the end of the road, wherever somebody clicks.
+- **What is being moved stays in the track until it is put somewhere else** (**built**, step 2): the picture shows it in the hand and a white frame where it was. Esc leaves it there, putting it back in its place is no step, and moving it is one. It is held where the pointer has taken it, however tall it is; it does not snap to the road, and arrows are not in its way. Undone or taken away by a program meanwhile, it is out of the hand.
+- **Whoever opens a track that has all it needs** has nothing in the hand and sees all of it: the first click chooses a block. *(First it had the block that fits at some open end, and the first click built that on.)*
 - **At the edge** the road can't go on: *The building area ends here. Undo, and turn earlier.* The edge has a line of its own, and a new track begins far back, with 17 cells before it.
 - **Undo gives back what was in the hand,** unless somebody has taken another block since. What somebody has picked stays also where no road is open, and another name or other laps are nothing to the hand.
 - **A click on the picture of the block in the hand** puts it back, if somebody has picked it there. If it came by itself, or by *Show finish blocks*, the first click picks it, and it stays.
@@ -152,6 +155,7 @@ Pictures of a first sketch were made with the real renderer and the real block p
 - **Esc** leads back into building at any moment: same place, same block in the hand, same undo steps. (A pause is P there.) The builder is not put away meanwhile, so nothing has to be put back (`tracks/build/trial.rs`). The mouse is where the button was, so the hand stays with the road until the mouse moves, and a key that is still down does nothing before it is up.
 - **After the finish:** the time, *Back to building* and *Drive again* (R), and one sentence: *Only your best time stays, with the track.*
 - **On a phone** it has the fields for the thumbs, as every drive ([touch.md](touch.md)). *Back to building* is one more small button there, always, not only in a pause. It is in the upper row, where a thumb that slips from a field doesn't get.
+- **Race it** (**built**, beside *Make a copy*) opens the track as a race like any other: there drives are held, kept and stored with their ghosts, and *Build on it* leads back. A platform track counts retries in both.
 - *You left the road here* marks where the car last touched a block, if it fell, until the next change; *Too many blocks are close together here* where it could not go on.
 - **Whoever has never driven here** sees the keys in one line at the lower edge until they have steered once, or for five seconds after the start. A card would hold up the drive; it comes with the first race, whatever was tested before.
 - **Nothing is asked, and nothing is left behind but the best time.** Somebody may drive twenty times in ten minutes. So a drive of the person on the track that is open in the builder is no drive like others (`tmds_session::build::TestDrive`): it is not held, not offered, not named before closing, and whoever stores finished drives does not get it, since all of that asks `Session::finished`. At the finish the best time on this layout stays in the track (4.5), with the buttons it was driven with. A program's drive there is one like any other.
@@ -234,8 +238,8 @@ Those that are missing are the loop of the platforms and the sides of parking sl
 | **New track** | pick Stadium, Desert or Rally. It has a start block and its open end, so the first thing one sees is what fits |
 | **Make a copy** | of a track that was built here: *My first track (copy)* |
 | **The game's small example** (step 2) | the 11 blocks the game itself begins with |
-| **A copy of a game track** (step 2) | *Build on this track* beside each race and platform track |
-| **A copy of one of your own from a save** (step 2) | the same. The save is never touched. It is called *Copy of a track from My save*: the name somebody has typed in the game is not taken over |
+| **A copy of a game track** (**built**) | *Build on this track* beside each race, platform track and puzzle. It is called *Copy of Stadium A1*, has the time of day, the laps and the kind of that track, and a hint `begun_from`. The layout is the very same: a drive on one is a drive on the other, until something is changed. Only Rally D2 has 2 laps instead of 1, since the game's editor knows no multilap start with one |
+| **A copy of one of your own from a save** (**built**) | the same, also of one without a start, which can't be driven. The save is never touched. It is called *Copy of a track from My save*: the name somebody has typed in the game is not taken over |
 
 In the list of tracks, *Built here* is a part of **Your tracks**, above *Built in the game*, which has those from saves and says what one can do with them.
 
@@ -294,7 +298,14 @@ In the list of tracks, *Built here* is a part of **Your tracks**, above *Built i
 
 **The layout of a race is the game's.** A shared file must not carry it, whatever the track says of itself. So `begun_from` is only a hint for the person, and never decides anything.
 
-**What is the game's is found by comparing,** when a file is made: with each of its 123 tracks, the small examples among them. For each of the four rotations, blocks of the same kind vote for how far the track was moved; the most votes win. The blocks that then are the same, in kind, cell and rotation, are the game's, if they are **8 or more and at least a quarter of that track**. Fewer are chance: everybody has a start and some straights. A copy of a copy, a copy that was moved or turned, and a file that has lost its `begun_from` come out the same.
+**What is the game's is found by comparing,** when a file is made: with each of its 123 tracks, the small examples among them. For each of the four rotations, blocks of the same kind and turn vote for how far the track was moved; the most votes win. A block's place for that is the middle of what it fills, not its cell, which lies in another corner after a turn. The blocks that then are the same, in kind, place and turn, are the game's, if they are **16 or more, or 8 or more and at least a quarter of that track**. A copy of a copy, a copy that was moved or turned, and a file that has lost its `begun_from` come out the same.
+
+**Measured** (2026-12-24, all 123 tracks, 2460 pairs of one environment, in a program that is not kept):
+
+- **Two different tracks of the game share 13 blocks at most** after the best move and turn, nearly all of them 0 to 6. The only exception are Rally C2 and D2, with 52: one was evidently made from the other. So 16 is no chance, and nobody's own track is taken for the game's.
+- **Nothing that is missed has more than 15 blocks of the game.** Of copies in which every block was kept with a chance of one in two, 111 of 123 are found, and the others have 7 or fewer blocks of the game's. With a quarter alone (first planned) copies of large tracks slipped through with 25 to 30 blocks.
+- Six of the game's tracks have fewer than 12 blocks: what is kept of them is a start and a little road, and is not found.
+- It takes 0.5 ms.
 
 **The form has only what was changed:**
 
@@ -305,7 +316,10 @@ In the list of tracks, *Built here* is a part of **Your tracks**, above *Built i
 ```
 
 - In `blocks`, three numbers are a run of a game track: which one of `from`, the first block in the game's order (Rally: every 57 first), how many. Five values are a block of one's own. **One after the other they are the list,** so the order is in it, too, and with it the numbers of checkpoints and the fingerprint.
-- Whoever opens it puts it together from their own game and compares the result with `layout`. Another result is refused.
+- Whoever opens it puts it together from their own game and compares the result with `layout`. Another result is refused. (Another edition of the game may have other tracks.)
+- **It says so:** *This track goes on from Stadium A1. Whoever opens the file needs their own game, which has that part.*
+- **A track from a save** that was not built by the person is somebody else's. The app can't know that; it asks nothing, and the form has no name of an author unless somebody types one.
+- A copy that keeps three quarters has about 10 runs and 430 bytes of `blocks` instead of 1260.
 - **What nobody has changed can't be shared:** if fewer than 5 blocks are one's own or taken away, the app says which race it is instead.
 - Left out: `id`, `before`, `times`, `begun_from`, and the names unless they are ticked.
 - Comparing takes a table of the game's tracks, which the count of 3 makes anyway.
@@ -353,7 +367,7 @@ Everything a hand can do, as [commands.md](commands.md) 1 wants it. `build` is w
 | Command | Kind | Parameters | Result, notes |
 |---|---|---|---|
 | `build.new` | R | `environment`, `name`?, `open`? | the id, `t4`. No step (5.2) |
-| `build.copy` | R | `track`?, `name`?, `open`? | the same, with the blocks of a track. Later also of a race or a save |
+| `build.copy` | R | `track`? or `of`?, `name`?, `open`? | the same, with the blocks of a track. `of`: a track of the game, `sta/easy/0`, or the one that is open, wherever it is from |
 | `build.open`, `build.close` | V | `track` | which one is in the builder |
 | `build.list` | Q | | the tracks of the project; names only with `names: true` |
 | `build.get` | Q | `track`? | blocks, laps, what is missing, how many of 126 |

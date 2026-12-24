@@ -58,6 +58,8 @@ pub fn needs(missing: &[Missing]) -> (String, &'static str, Help) {
 
 /// From a track that is only looked at into the builder.
 pub const BUILD_ON: &str = "Build on it";
+/// From a track that is not one's own.
+pub const BUILD_ON_A_COPY: &str = "Build on this track";
 
 /// Beside a place where many blocks are close together.
 pub const CROWDED: &str = "Many blocks are close together at one place. If 6 of them are near the car at once, the game goes wrong, and a test drive stops there.";
@@ -96,6 +98,16 @@ pub fn best_time(time: &str, is_one_go: bool) -> String {
     match is_one_go {
         true => format!("Your best time: {time}."),
         false => format!("Your best time: {time}, with going back."),
+    }
+}
+
+/// The same on a platform track, where the retries count.
+pub fn fewest_retries(retries: u32, time: &str, is_one_go: bool) -> String {
+    let how = if is_one_go { "" } else { ", with going back" };
+    match retries {
+        0 => format!("Your best drive: no retry, in {time}{how}."),
+        1 => format!("Your best drive: 1 retry, in {time}{how}."),
+        n => format!("Your best drive: {n} retries, in {time}{how}."),
     }
 }
 

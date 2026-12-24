@@ -199,7 +199,7 @@ Designed in [track-builder.md](track-builder.md) 5.3, which has the rules. **All
 
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
-| `build.new`, `build.copy` | R | `environment` / `track`?, `name`?, `open`? | the track's name. No step: undo never makes a track vanish |
+| `build.new`, `build.copy` | R | `environment` / `track`? or `of`?, `name`?, `open`? | the track's name. No step: undo never makes a track vanish |
 | `build.open`, `build.close` | V | `track` | |
 | `build.list`, `build.get` | Q | `track`?, `names`? | the name only with `names: true`: it can be personal |
 | `build.place` | E | `blocks`, `replace`? | all or none. `occupied` without `replace` |

@@ -1296,6 +1296,7 @@ impl TracksView {
             .map_or("Track", String::as_str);
         ui.heading(name);
         ui.label(scene::kind_hint(kind));
+        self.copy_button(ui, o);
         ui.add_space(4.0);
         egui::Grid::new("tracks_about")
             .num_columns(2)

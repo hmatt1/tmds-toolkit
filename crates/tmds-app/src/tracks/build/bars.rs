@@ -69,9 +69,13 @@ impl TracksView {
                 w.enabled = can_undo;
                 w.button(egui::Button::new("Undo"), "Ctrl+Z", || EditUndo {});
                 w.enabled = true;
-                w.menu("More", "Copy it, go back to an earlier state, laps", |w| {
-                    self.more_of_the_track(w, is_narrow);
-                });
+                w.menu(
+                    "More",
+                    "Copy it, race on it, go back to an earlier state, laps",
+                    |w| {
+                        self.more_of_the_track(w, is_narrow);
+                    },
+                );
                 // On a phone it is in that menu.
                 if !is_narrow {
                     self.sound_button(&mut w);
@@ -143,6 +147,7 @@ impl TracksView {
             let all = record.into_iter().flat_map(|r| r.before.iter().rev());
             all.map(|b| (b.when, b.layout.len())).collect()
         };
+        let has_start = work.has_start();
         let details = details(work);
         let name = work.track.name.to_string();
         if is_narrow {
@@ -155,6 +160,15 @@ impl TracksView {
             open: true,
             ..BuildCopy::of()
         });
+        w.enabled = has_start;
+        let hover = match has_start {
+            true => "As on every track: what you drive there can be kept, with its ghost",
+            false => super::trial::NO_START,
+        };
+        if w.button_here(egui::Button::new("Race it"), hover) {
+            self.builder.wants_race = true;
+        }
+        w.enabled = true;
         if is_multilap {
             let scale = Scale {
                 limits: (LAPS.0.into(), LAPS.1.into()),
@@ -197,12 +211,13 @@ impl TracksView {
     pub(super) fn builder_line(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
         let studio: Studio = self.playback.studio.clone();
         let Some(w) = &self.builder.work else { return };
-        let (best, kept, can_undo) = {
+        let (best, retries, kept, can_undo) = {
             let s = self.playback.state();
             let record = s.building.record(w.number);
             let best = record.and_then(|r| r.best(w.kit.fingerprint(&w.track)));
             (
                 best.map(|b| (b.time_raw, b.is_one_go())),
+                best.filter(|b| b.is_platform).map(|b| b.retries),
                 record.map(|r| r.kept()),
                 s.building.can_undo(),
             )
@@ -211,7 +226,10 @@ impl TracksView {
         let mut color = if help == Help::Drive { READY } else { NEEDS };
         if let (Help::Drive, Some((raw, is_one_go))) = (help, best) {
             let time = super::super::ghost_ui::raw_time(raw).to_string();
-            text = words::best_time(&time, is_one_go);
+            text = match retries {
+                Some(n) => words::fewest_retries(n, &time, is_one_go),
+                None => words::best_time(&time, is_one_go),
+            };
         }
         let is_dead_end = w.dead_end.is_some();
         let dead_end = is_dead_end.then(|| words::DEAD_END.to_owned());

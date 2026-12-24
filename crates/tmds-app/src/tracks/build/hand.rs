@@ -35,6 +35,8 @@ pub struct Hand {
     pub is_turned: bool,
     /// It was asked for as what the road still needs: it goes to the end of the road, wherever the pointer is.
     pub is_wanted: bool,
+    /// It is no new one: it was picked up here. The track has it until it is put somewhere else, so nothing is lost on the way.
+    pub from: Option<Block>,
 }
 
 impl Hand {
@@ -49,8 +51,25 @@ impl Hand {
             is_loose: false,
             is_turned: false,
             is_wanted: false,
+            from: None,
         }
     }
+
+    /// One that stands there, picked up as it stands.
+    pub fn picked_up(b: Block) -> Self {
+        Self {
+            turn: b.turn,
+            is_free: true,
+            is_turned: true,
+            from: Some(b),
+            ..Self::new(b.id, true)
+        }
+    }
+}
+
+/// The place of a block in the track's list.
+pub fn place_of(layout: &Layout, b: Block) -> Option<usize> {
+    layout.blocks().find(|(_, x)| *x == b).map(|(p, _)| p)
 }
 
 /// Where the block in the hand would stand, and what comes of it.
@@ -163,7 +182,12 @@ pub fn see(
     Some(Seen {
         block,
         snaps,
-        result: kit.put(layout, block, None, true),
+        result: kit.put(
+            layout,
+            block,
+            hand.from.and_then(|b| place_of(layout, b)),
+            true,
+        ),
     })
 }
 

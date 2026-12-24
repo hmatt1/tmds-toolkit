@@ -80,7 +80,7 @@ pub(super) fn time_word(t: TimeOfDay) -> &'static str {
     }
 }
 
-fn kind_word(is_platform: bool) -> &'static str {
+pub(super) fn kind_word(is_platform: bool) -> &'static str {
     if is_platform { "platform" } else { "race" }
 }
 

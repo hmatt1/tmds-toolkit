@@ -218,7 +218,8 @@ impl Tracks for &'static Game {
         let game: &'static Game = self;
         let work_out = move |env| Fits::from_game(&game.library, &game.vfs, env).ok();
         let kit = BlockKit::with_game(Arc::clone(&game.library), Box::new(work_out));
-        Some(Arc::new(kit))
+        let read = |of: TrackSource| of.has_track_table().then(|| game.load(of, 0).ok())?;
+        Some(Arc::new(kit.with_tracks(Box::new(read))))
     }
 
     fn file(&self) -> Option<&Path> {

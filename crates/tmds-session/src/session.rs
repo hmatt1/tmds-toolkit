@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde_json::Value as Json;
 use tmds_core::ghosts::{Medal, MedalGhost};
-use tmds_core::tracks::fx;
+use tmds_core::tracks::{Track, fx};
 
 use crate::build::{BlockKit, Building, BuiltTrack, Finished};
 use crate::cameras::{CameraChoice, Following};
@@ -760,6 +760,11 @@ impl Session {
     pub fn set_blocks(&mut self, kit: Option<Arc<BlockKit>>) {
         self.state.building.kit = kit;
         self.state.revision += 1;
+    }
+
+    /// The track that is looked at, to build on a copy of it.
+    pub fn set_shown(&mut self, track: Option<Arc<Track>>) {
+        self.state.building.shown = track;
     }
 
     /// What time it is, in seconds since 1970: for the states of a track that one can go back to.

@@ -7,9 +7,10 @@ use std::time::Instant;
 use serde_json::{Value as Json, json};
 use tmds_core::build::Fits;
 use tmds_core::custom::CustomTrack;
+use tmds_core::ghosts::TrackLayout;
 use tmds_core::pieces::Environment;
 use tmds_core::rom::Rom;
-use tmds_core::tracks::{CustomSource, PlaceOptions, TrackLibrary};
+use tmds_core::tracks::{CustomSource, PlaceOptions, TrackKind, TrackLibrary, TrackSource};
 use tmds_core::vfs::Vfs;
 use tmds_session::build::BlockKit;
 use tmds_session::{Caller, Session};
@@ -43,6 +44,12 @@ fn session() -> Session {
         Some(fits)
     };
     let kit = BlockKit::with_game(Arc::clone(&g.library), Box::new(work_out));
+    let read = |of: TrackSource| {
+        let g = game();
+        let track = g.library.load(&g.vfs, &of, PlaceOptions::default());
+        track.ok()
+    };
+    let kit = kit.with_tracks(Box::new(read));
     let mut s = Session::default();
     s.set_blocks(Some(Arc::new(kit)));
     s
@@ -256,4 +263,80 @@ fn a_track_made_in_the_game_is_built_again() {
         .map(|p| (p.id, p.cell.map(i32::from), p.rotation))
         .collect();
     assert_eq!(theirs, MADE_IN_DS);
+}
+
+/// Every track of the game can be built on: the copy is laid out exactly like it, so that a drive on one is a drive on the other, and is a track of one's own from then
+/// on. It has a hint where it is from, and nothing else of the game's.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn every_track_of_the_game_can_be_built_on() {
+    let g = game();
+    let began = Instant::now();
+    for of in TrackSource::with_track_table() {
+        let mut s = session();
+        let name = of.name();
+        let made = call(&mut s, "build.copy", json!({ "of": name, "open": true }));
+        assert_eq!(made["track"], "t1", "{name}");
+        let theirs = g.library.load(&g.vfs, &of, PlaceOptions::default());
+        let theirs = theirs.expect("a track");
+        let state = s.state();
+        let kit = state.building.kit().expect("a game");
+        let (copy, record) = (state.doc.built(1), state.building.record(1));
+        let (copy, record) = (copy.expect("a track"), record.expect("its record"));
+        assert_eq!(copy.layout.len(), theirs.table.pieces.len(), "{name}");
+        let print = TrackLayout::of(&theirs).fingerprint();
+        let ours = kit.fingerprint(copy);
+        if name == "ral/hard/1" {
+            // It begins with a multilap start and has one lap. The game's editor knows 2 to 50.
+            assert_eq!((theirs.table.lap_count, copy.laps_driven(kit)), (1, 2));
+            let mut one_lap = TrackLayout::of(&theirs).bytes().to_vec();
+            let laps = one_lap.len() - 5 * theirs.table.pieces.len() - 3;
+            assert_eq!(std::mem::replace(&mut one_lap[laps], 2), 1);
+            assert_eq!(
+                tmds_core::rom::sha1(&one_lap),
+                ours,
+                "but for that the same"
+            );
+        } else {
+            assert_eq!(ours, print, "{name}: another track");
+        }
+        assert_eq!(record.time_of_day(), theirs.table.time_of_day, "{name}");
+        assert_eq!(record.is_platform(), of.kind == TrackKind::Platform);
+        assert_eq!(
+            &*copy.name,
+            format!("Copy of {}", tmds_session::track_title(&of))
+        );
+        let file = String::from_utf8(s.track_file(1).expect("a file").to_vec()).expect("text");
+        let file: Json = serde_json::from_str(&file).expect("json");
+        assert_eq!(file["begun_from"], json!({ "track": name }));
+        // Undo ends here. The first block that goes makes it another one, and the first undo the same again.
+        assert!(!s.state().building.can_undo(), "{name}");
+        let first = call(&mut s, "build.get", json!({}))["list"][0].clone();
+        let first = json!({ "block": first["block"], "cell": first["cell"] });
+        call(&mut s, "build.remove", json!({ "blocks": [first] }));
+        call(&mut s, "edit.undo", json!({}));
+        let state = s.state();
+        let kit = state.building.kit().expect("a game");
+        assert_eq!(kit.fingerprint(state.doc.built(1).expect("a track")), ours);
+        // A copy of the copy is as it is.
+        call(&mut s, "build.copy", json!({ "track": "t1" }));
+        let (a, b) = (s.state().building.record(1), s.state().building.record(2));
+        let (a, b) = (a.expect("one"), b.expect("two"));
+        assert_eq!(
+            (a.is_platform(), a.time_of_day()),
+            (b.is_platform(), b.time_of_day())
+        );
+    }
+    println!("all of them in {:?}", began.elapsed());
+    let mut s = session();
+    for bad in [
+        json!({ "of": "sta/easy/0", "track": "t1" }),
+        json!({ "of": "puz/hard/2-Layout" }),
+        json!({ "of": "own/race/stadium/00000000000000000000000000000000000000ff" }),
+    ] {
+        assert!(
+            s.call(Caller::Person, "build.copy", bad.clone()).is_err(),
+            "{bad}"
+        );
+    }
 }

@@ -3,11 +3,13 @@
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value as Json, json};
-use tmds_core::build::{Block, Cannot, End, Layout};
+use serde_json::{Map, Value as Json, json};
+use tmds_core::build::{Block, Cannot, End, Layout, MAX_BLOCKS};
 use tmds_core::custom::Missing;
 use tmds_core::pieces::Environment;
-use tmds_core::tracks::{DupOutcome, GRID_SIZE, PlaceOptions, place};
+use tmds_core::tracks::{
+    DupOutcome, GRID_SIZE, PlaceOptions, Track, TrackKind, TrackSource, place,
+};
 
 use super::{
     BlockKit, Building, BuiltTrack, LAPS, MAX_TRACKS, Record, block_name, parse_block_name,
@@ -21,9 +23,9 @@ use crate::commands::{
 use crate::document::{Document, EditCx, Part, Value};
 use crate::error::{Error, Kind};
 use crate::history::{By, Caller};
-use crate::names::seconds;
+use crate::names::{TrackName, seconds};
 use crate::own::clean_name;
-use crate::session::Session;
+use crate::session::{Session, State};
 use crate::shape::Shape;
 
 /// A track as a command names it.
@@ -510,7 +512,14 @@ impl Session {
         Ok(number)
     }
 
-    fn made_track(&mut self, track: BuiltTrack, by: By, open: bool) -> Result<Made, Error> {
+    /// `rest`: what its file says besides.
+    fn made_track(
+        &mut self,
+        track: BuiltTrack,
+        rest: Map<String, Json>,
+        by: By,
+        open: bool,
+    ) -> Result<Made, Error> {
         // Only for new ones: what is stored, or what two windows have made of one, is never turned away.
         if self.state().doc.all_built().count() >= MAX_TRACKS {
             return Err(Error::too_large("tracks in a project", MAX_TRACKS));
@@ -522,6 +531,7 @@ impl Session {
             // There was nothing before it that somebody could want back.
             is_state_kept: true,
             made_by: Some(by.who),
+            rest,
             ..Record::default()
         };
         let number = self.add_track(track, record)?;
@@ -553,7 +563,7 @@ impl BuildNew {
             layout = kit.put(&layout, start, None, false)?.0;
         }
         let laps = LAPS.0 + 1;
-        s.made_track(BuiltTrack { name, layout, laps }, by, self.open)
+        s.made_track(BuiltTrack { name, layout, laps }, Map::new(), by, self.open)
     }
 }
 
@@ -572,23 +582,96 @@ fn free_name(doc: &Document, wanted: &str) -> Arc<str> {
 impl BuildCopy {
     pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Made, Error> {
         let state = s.state();
-        let number = state.building.number(&state.doc, self.track, by.who)?;
-        let Some(old) = state.doc.built(number) else {
-            return Err(Error::new(Kind::Internal, "a track that was there is not"));
+        let doc = &state.doc;
+        let (copy, wanted, rest) = match self.of {
+            Some(_) if self.track.is_some() => {
+                return Err(Error::invalid("say `track` or `of`, not both").with("field", "of"));
+            }
+            Some(TrackName(of)) => begin_with(state, of)?,
+            None => {
+                let number = state.building.number(doc, self.track, by.who)?;
+                let Some(old) = doc.built(number) else {
+                    return Err(Error::new(Kind::Internal, "a track that was there is not"));
+                };
+                let short: String = old.name.chars().take(crate::own::MAX_NAME - 12).collect();
+                let record = state.building.record(number);
+                // What it is stays; whose it is, and its goals, are the other one's.
+                let rest = record.into_iter().flat_map(|r| &r.rest);
+                let rest = rest.filter(|(k, _)| STAYS.contains(&k.as_str()));
+                (
+                    (**old).clone(),
+                    format!("{} (copy)", short.trim_end()),
+                    rest.map(|(k, v)| (k.clone(), v.clone())).collect(),
+                )
+            }
         };
         let name = match &self.name {
             Some(n) => clean_name(n).map_err(|e| e.with("field", "name"))?,
-            None => {
-                let short: String = old.name.chars().take(crate::own::MAX_NAME - 12).collect();
-                free_name(&state.doc, &format!("{} (copy)", short.trim_end()))
-            }
+            None => free_name(doc, &wanted),
         };
-        let copy = BuiltTrack {
-            name,
-            ..(**old).clone()
-        };
-        s.made_track(copy, by, self.open)
+        s.made_track(BuiltTrack { name, ..copy }, rest, by, self.open)
     }
+}
+
+/// What a copy has of the file of the other track, besides its blocks and laps.
+const STAYS: [&str; 4] = ["kind", "time_of_day", "difficulty", "begun_from"];
+
+/// The blocks of a track that was not built here: one of the game, or whatever is open. What it could be called, and what its file says besides.
+fn begin_with(
+    state: &State,
+    of: TrackSource,
+) -> Result<(BuiltTrack, String, Map<String, Json>), Error> {
+    let kit = kit(&state.building)?;
+    let open = state.race.as_ref().and_then(|r| r.track.as_ref());
+    let mut open = state.building.shown.iter().chain(open);
+    let is_it = |t: &&Arc<Track>| t.source == of || t.identity() == of;
+    let read;
+    let track = match open.find(is_it) {
+        Some(t) => &**t,
+        None => {
+            read = kit.game_track(of).ok_or_else(|| {
+                let text = "that track is not open here: open it, then build on it";
+                Error::new(Kind::NotFound, text).with("field", "of")
+            })?;
+            &read
+        }
+    };
+    let blocks = track.table.pieces.iter().map(|p| Block {
+        id: p.id,
+        cell: p.cell,
+        turn: p.rotation,
+    });
+    let blocks: Vec<Block> = blocks.collect();
+    let layout = Layout::from_blocks(track.table.environment, &blocks);
+    let layout = layout.ok_or_else(|| Error::too_large("blocks in a track", MAX_BLOCKS))?;
+    kit.check(&layout)?;
+    let is_games = track.source.as_custom().is_none();
+    let from = is_games.then(|| track.source.name());
+    let wanted = match is_games {
+        true => format!("Copy of {}", crate::names::track_title(&track.source)),
+        false => "Copy of a track".to_owned(),
+    };
+    let is_platform = track.source.kind == TrackKind::Platform;
+    let rest = [
+        ("kind", Json::from(super::file::kind_word(is_platform))),
+        (
+            "time_of_day",
+            super::file::time_word(track.table.time_of_day).into(),
+        ),
+        // Only a hint for the person: what is the game's is found by comparing (track-builder.md 4.6).
+        ("begun_from", json!({ "track": from })),
+    ];
+    let rest = rest.map(|(k, v)| (k.to_owned(), v)).into_iter().collect();
+    let copy = BuiltTrack {
+        name: "".into(),
+        // The game's editor knows 2 to 50. What a track without a multilap start has is for later, should it get one.
+        laps: match track.table.lap_count {
+            0 | 1 if !kit.starts_multilap(&layout) => LAPS.0 + 1,
+            n => n.clamp(LAPS.0, LAPS.1),
+        },
+        layout,
+    };
+    Ok((copy, wanted, rest))
 }
 
 impl View for BuildOpen {

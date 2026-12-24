@@ -538,7 +538,7 @@ fn with_a_finger() {
     s.wait();
     s.tap_on("Put back");
     assert!(s.work().hand.is_none());
-    assert!(s.says("Tap a block that stands there to remove it"));
+    assert!(s.says("Tap a block that stands there to move it or take it away"));
     let last = s.blocks()[6].1.map(f32::from);
     let on_it = s.place([last[0] * 32.0, 1.0, last[2] * 32.0]);
     s.tap(on_it);
@@ -1746,4 +1746,228 @@ fn a_track_that_is_too_much_for_the_games_editor() {
     s.call("edit.undo", json!({}));
     s.frames(2);
     assert!(!s.says(SAID), "{}", s.w.text);
+}
+
+/// What stands there is picked up by a second click, or by a button, goes along with the pointer, and is put down somewhere else in one step. Until then the
+/// track has it.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_block_is_picked_up_and_moved() {
+    let mut s = whole(DESKTOP);
+    let before = s.blocks();
+    let last = *before.last().expect("a finish");
+    let on = |s: &Site, x: u8, z: u8| s.place([f32::from(x) * 32.0, 0.5, f32::from(z) * 32.0]);
+    // By its upper edge: what is before it hides the rest.
+    let grip = |s: &Site| {
+        s.place([
+            f32::from(last.1[0]) * 32.0,
+            7.9,
+            f32::from(last.1[2]) * 32.0,
+        ])
+    };
+    let at = grip(&s);
+    s.click(at);
+    s.frames(2);
+    assert!(s.says("Move") && s.says("Remove"), "{}", s.w.text);
+    s.wait();
+    s.click(at);
+    s.frames(2);
+    let moved = |s: &Site| s.work().hand.and_then(|h| h.from).map(|b| b.id);
+    assert_eq!(moved(&s), Some(last.0));
+    assert!(s.says("Esc: leave it where it was"), "{}", s.w.text);
+    // It is seen where it was, once, and nothing would go for it.
+    let seen = |s: &Site| {
+        let seen = s.work().seen.as_ref().expect("somewhere");
+        let gone = seen.result.as_ref().map(|r| r.1.len()).ok();
+        ((seen.block.id, seen.block.cell, seen.block.turn), gone)
+    };
+    assert_eq!(seen(&s), (last, Some(0)));
+    assert_eq!(s.work().without_the_moved().len(), before.len() - 1);
+    // Along with the pointer.
+    let (x, z) = (last.1[0] + 3, last.1[2] - 1);
+    let there = on(&s, x, z);
+    let by = there - on(&s, last.1[0], last.1[2]);
+    s.frame(vec![Event::PointerMoved(at + by)]);
+    s.frames(2);
+    let ((id, cell, turn), gone) = seen(&s);
+    assert_eq!((id, turn, gone), (last.0, last.2, Some(0)));
+    assert_eq!(cell, [x, 0, z], "held where it was taken");
+    assert_eq!(s.blocks(), before, "the track has it still");
+    // Esc: it is where it was, and is chosen.
+    s.key(Key::Escape, Modifiers::NONE);
+    assert!(moved(&s).is_none() && s.blocks() == before);
+    assert_eq!(s.work().chosen.map(|b| b.id), Some(last.0));
+    // By the button, turned, and put there.
+    s.press("Move");
+    s.frames(1);
+    s.key(Key::R, Modifiers::NONE);
+    s.frame(vec![Event::PointerMoved(there)]);
+    s.wait();
+    let turned = seen(&s).0;
+    assert_ne!(turned.2, last.2);
+    s.click(there);
+    s.frames(3);
+    assert_eq!(s.blocks().len(), before.len());
+    assert!(s.blocks().contains(&turned) && !s.blocks().contains(&last));
+    // The hand is empty, and what was moved can be moved again.
+    assert!(s.work().hand.is_none());
+    assert_eq!(s.work().chosen.map(|b| b.cell), Some(turned.1));
+    // One step.
+    s.key(Key::Z, Modifiers::COMMAND);
+    s.frames(2);
+    assert_eq!(s.blocks(), before);
+
+    // Put back where it was: nothing has happened, and there is no step.
+    let can_undo = |s: &Site| s.w.host.shell().session().history().len();
+    let steps = can_undo(&s);
+    let at = grip(&s);
+    s.wait();
+    s.click(at);
+    s.wait();
+    s.click(at);
+    s.wait();
+    assert!(moved(&s).is_some());
+    s.click(at);
+    s.frames(3);
+    assert!(moved(&s).is_none() && s.blocks() == before && can_undo(&s) == steps);
+    // Over another block: that one goes, and it says so before. A checkpoint comes from there with undo.
+    s.press("Move");
+    s.frames(1);
+    let second = before[2];
+    let onto = on(&s, second.1[0], second.1[2]);
+    s.frame(vec![Event::PointerMoved(onto)]);
+    s.frames(2);
+    assert_eq!(seen(&s).1, Some(1), "{}", s.w.text);
+    // Del takes away what is moved.
+    s.key(Key::Delete, Modifiers::NONE);
+    s.frames(2);
+    assert_eq!(s.blocks(), before[..before.len() - 1]);
+    // Undone while something is in the hand that is not there then.
+    s.call("edit.undo", json!({}));
+    s.frames(2);
+    s.click(at);
+    s.wait();
+    s.click(at);
+    s.frames(1);
+    assert!(moved(&s).is_some());
+    s.call(
+        "build.remove",
+        json!({ "blocks": [{ "block": format!("sta/0x{:02x}", last.0), "cell": last.1 }] }),
+    );
+    s.frames(2);
+    assert!(s.work().hand.is_none_or(|h| h.from.is_none()));
+    assert_eq!(s.w.problems, Vec::<String>::new());
+}
+
+/// The same with a finger: tap, *Move*, tap where, *Put it here*.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_block_is_moved_with_a_finger() {
+    let mut s = whole(PHONE);
+    let before = s.blocks();
+    let last = *before.last().expect("a finish");
+    let on = |s: &Site, x: u8, z: u8| s.place([f32::from(x) * 32.0, 0.5, f32::from(z) * 32.0]);
+    let at = s.place([
+        f32::from(last.1[0]) * 32.0,
+        7.9,
+        f32::from(last.1[2]) * 32.0,
+    ]);
+    s.tap(at);
+    s.frames(2);
+    s.tap_on("Move");
+    s.frames(2);
+    for text in ["Put it here", "Turn", "Higher", "Put back"] {
+        assert!(s.says(text), "{text}:\n{}", s.w.text);
+    }
+    let there = on(&s, last.1[0] + 1, last.1[2]);
+    s.tap(there);
+    s.wait();
+    assert_eq!(s.blocks(), before, "a tap only says where");
+    s.tap_on("Put it here");
+    s.frames(3);
+    let now = [last.1[0] + 1, 0, last.1[2]];
+    assert!(
+        s.blocks().contains(&(last.0, now, last.2)),
+        "{:?}",
+        s.blocks()
+    );
+    assert_eq!(s.blocks().len(), before.len());
+}
+
+/// From the builder onto the track as onto any other, where drives are kept; and back.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn race_it_and_back() {
+    let mut s = whole(DESKTOP);
+    // Another one that is laid out just like it.
+    s.press("More");
+    s.press("Make a copy");
+    s.frames(3);
+    let number = s.work().number;
+    assert_eq!(number, 2);
+    if !s.says("Race it") {
+        s.press("More");
+    }
+    s.press("Race it");
+    s.frames(3);
+    assert!(s.v.builder.work.is_none() && s.v.playback.has_race());
+    assert_eq!(s.v.shown_built(), Some(2), "this one, and not its twin");
+    for text in ["Drive", "My track (copy)", "Built here", "Build on it"] {
+        assert!(s.says(text), "{text}:\n{}", s.w.text);
+    }
+    s.press("Build on it");
+    s.frames(3);
+    assert_eq!(s.work().number, 2);
+    // Without a start there is no race.
+    let start = start(&s);
+    let block = json!({ "block": format!("sta/0x{:02x}", start.0), "cell": start.1 });
+    s.call("build.remove", json!({ "blocks": [block] }));
+    s.frames(2);
+    s.press("More");
+    s.press("Race it");
+    s.frames(3);
+    assert!(s.v.builder.work.is_some() && !s.v.playback.has_race());
+}
+
+/// Beside a track of the game is the button that makes a copy of it, and the way back from there leads to that track.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_track_of_the_game_is_built_on() {
+    for (name, title) in [
+        ("ral/practice/1", "Copy of Rally A2"),
+        ("des/practice/2", "Copy of Desert A3"),
+        ("pla/easy/0", "Copy of Platform B1"),
+        ("puz/easy/0", "Copy of Puzzle B1"),
+    ] {
+        let w = Window::new(None, DESKTOP);
+        let mut s = Site { v: rom_view(&w), w };
+        s.v.select(name).expect("a track");
+        s.frames(3);
+        let there =
+            s.v.opened
+                .as_ref()
+                .expect("a track")
+                .track
+                .table
+                .pieces
+                .len();
+        s.press("Build on this track");
+        s.frames(3);
+        assert!(s.says(title), "{}", s.w.text);
+        assert_eq!(s.blocks().len(), there, "{name}");
+        // A click chooses a block and builds none, and nothing is said against what the game has built.
+        assert_eq!(
+            s.work().hand.is_none(),
+            s.work().missing.is_empty(),
+            "{name}"
+        );
+        assert!(!s.says("Many blocks are close together"), "{name}");
+        let steps = s.w.host.shell().session().history().len();
+        assert_eq!(steps, 0);
+        s.press("< Tracks");
+        s.frames(3);
+        let open = s.v.selected.map(|t| t.name());
+        assert_eq!(open.as_deref(), Some(name));
+        assert_eq!(s.w.problems, Vec::<String>::new());
+    }
 }
