@@ -1,0 +1,115 @@
+# Builds the ready-made programs for Windows and Linux, and puts them into a DRAFT of a release, which only the owners of the repository see
+# (docs/studio/downloads.md). Only by hand: Actions > Downloads > Run workflow. Nothing here publishes anything: a person does that, on the draft's page.
+# What does become public at once is a line in a public log, which says that these files were built here (the step "Vouch for them").
+name: Downloads
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The version, as in Cargo.toml, such as 0.1.0"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: downloads
+  cancel-in-progress: false
+
+jobs:
+  # First, as it takes a moment and the rest half an hour.
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: It is the one in Cargo.toml, and new
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::A version is three numbers, such as 0.1.0"; exit 1; }
+          grep -qx "version = \"$VERSION\"" Cargo.toml || { echo "::error::Cargo.toml has another version. Change it there first"; exit 1; }
+          if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION"; then echo "::error::v$VERSION is published already"; exit 1; fi
+
+  # The same as for every push.
+  tests:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  # No caches here: what is in the downloads comes from the source and from crates.io, and from nothing that another run has left.
+  windows:
+    needs: tests
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install && rustup show
+      - run: python tools/downloads/pack.py --out out --version "$env:VERSION"
+        env:
+          VERSION: ${{ inputs.version }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: out
+          if-no-files-found: error
+
+  linux:
+    needs: tests
+    runs-on: ubuntu-latest
+    # An old system, so that the programs run on old ones as well: glibc 2.28. It gets security updates until 2029, longer than GitHub keeps its own images.
+    container: almalinux:8
+    timeout-minutes: 60
+    steps:
+      - run: dnf -y install gcc git binutils python3.12
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          rustup toolchain install && rustup show
+      - run: python3.12 tools/downloads/pack.py --out out --version "$VERSION"
+        env:
+          VERSION: ${{ inputs.version }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: out
+          if-no-files-found: error
+
+  draft:
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    # Only this job may write, and it runs nothing that was built.
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          path: out
+          merge-multiple: true
+      - name: Checksums
+        run: cd out && test "$(ls | wc -l)" = 2 && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Vouch for them
+        uses: actions/attest@v4
+        with:
+          subject-path: out/tmds-toolkit-*
+      - name: A draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          sed -e "s/{VERSION}/$VERSION/g" -e "s/{COMMIT}/${GITHUB_SHA::7}/g" tools/downloads/notes.md > notes.md
+          gh release create "v$VERSION" --draft --target "$GITHUB_SHA" --title "TrackMania DS toolkit $VERSION" --notes-file notes.md out/*

@@ -40,7 +40,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 #[derive(Parser)]
 #[command(
     name = "tmds",
-    version,
+    version = tmds_core::version(),
     about = "Inspect and extract TrackMania DS (USA) data from your own ROM"
 )]
 struct Cli {

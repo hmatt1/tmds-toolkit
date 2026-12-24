@@ -24,6 +24,9 @@ jobs:
       worker: ${{ steps.worker.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # All of the history, for the next step but one.
+          fetch-depth: 0
       # rust-toolchain.toml pins the toolchain and the wasm32 target.
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
@@ -32,6 +35,9 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: trunk
+      # The page says which version it is (docs/studio/downloads.md). Not simply the last commit: one that only changes a text about the toolkit would then be a new
+      # version of the site, and everybody would fetch 4 MB for it.
+      - run: echo "TMDS_COMMIT=$(git log -1 --format=%h --abbrev=7 -- crates tools/site Cargo.toml Cargo.lock rust-toolchain.toml)" >> "$GITHUB_ENV"
       - name: Build the web app
         working-directory: crates/tmds-app
         # The site is served from https://<user>.github.io/<repo>/, so asset URLs need that prefix.

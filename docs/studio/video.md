@@ -120,7 +120,7 @@ There is no day or name in the file. Numbers are written in their short form whe
   counts what is there with all of its bytes, and not what the system says.
 - **A file that is there** is replaced only if somebody has said so: the dialog has asked about it, or the command has `overwrite`. If it has appeared since then, or the dialog could not ask, the film gets the next free name (`IfThere`). A command can only write files that end in `.mp4`.
 - **Cancel** works at any moment. After that, or after an error, nothing is left behind, also none of the numbered pictures that were finished. Once the film is getting its name it is there: whoever cancels then is told that it is saved, and not that it is gone.
-- **Errors** are in our own words. What Windows, the browser or the graphics card says is only in the log.
+- **Errors** are in our own words. What Windows, the browser or the graphics card says is only in the log. If Windows' encoder fails, a thread looks whether its file is still there: a stick that was pulled out is told as that.
 - **After a crash** working files stay, perhaps of many GB. `working::leftovers` finds them in a folder, to offer to remove them: only files with our own long ending (`film.mp4.tmds-video-encoding1`) that look like ours and that
   nobody has open. One that turns out to be a whole film is told as such and not removed.
 - **Progress** goes on after the last picture: the encoder's rest, then the bytes that are saved. If nothing has moved for 30 seconds, that is said, and for what the film waits: the encoder, the next picture or its sound, or the disk. The person decides. With `--film` nobody is there to decide, so that gives up after

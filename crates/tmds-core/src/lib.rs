@@ -29,6 +29,7 @@ mod bytes;
 pub mod lua;
 pub mod nsbmd;
 pub mod rom;
+mod version;
 pub mod vfs;
 // W-data (M3): collision meshes (`.hzc`) and the game's texts (`tokens.dat`, `.str`).
 pub mod hzc;
@@ -49,3 +50,5 @@ pub mod sound;
 // S-core (M8): custom tracks and the save files that hold them.
 pub mod custom;
 pub mod save;
+
+pub use version::version;

@@ -1,8 +1,8 @@
-"""Draws the icons of the web version (docs/studio/offline.md): a road with a bend, on green, with a start line. Nothing in it is from the game.
+"""Draws the icons of the web version (docs/studio/offline.md) and of the app: a road with a bend, on green, with a start line. Nothing in it is from the game.
 
     python tools/site/icons.py
 
-Writes crates/tmds-app/web/icon-*.png, which are in the repository. Needs Pillow.
+Writes crates/tmds-app/web/icon-*.png and crates/tmds-app/icon.ico, which are in the repository. Needs Pillow.
 """
 
 import math
@@ -84,3 +84,8 @@ if __name__ == "__main__":
         path = os.path.join(WEB, name + ".png")
         im.save(path, optimize=True)
         print(name, os.path.getsize(path), "bytes")
+    # Each size drawn for itself: a small one made out of a large one is a blur.
+    first, *others = [rounded(draw(n)) for n in (256, 64, 48, 32, 24, 20, 16)]
+    path = os.path.join(WEB, "..", "icon.ico")
+    first.save(path, sizes=[i.size for i in (first, *others)], append_images=others)
+    print("icon.ico", os.path.getsize(path), "bytes")

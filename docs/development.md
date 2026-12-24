@@ -94,6 +94,11 @@ cargo run -p tmds-cli -- models export "C:\path\to\TrackMania DS (U).nds" sta/ea
 VFS paths are matched as the game matches them: case-insensitive, `/` or `\` separators. Note that PowerShell 5's
 `>` re-encodes binary output; use `cmd /c "... > file"` or `vfs extract` for binary files there.
 
+## Ready-made downloads
+
+`python tools/downloads/pack.py` builds the archive for the system it runs on, with everybody's licences; `.github/workflows/downloads.yml` does the same for a draft of a release, only by hand. A new dependency with a
+licence or a font that nobody has looked at stops it. See [studio/downloads.md](studio/downloads.md).
+
 ## Rules
 
 - Never commit game content: no ROM bytes, extracted files, ROM-derived fixtures, or decompilation source.

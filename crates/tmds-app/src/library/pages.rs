@@ -440,6 +440,8 @@ pub fn start(ui: &mut egui::Ui, s: &mut Start<'_>) -> Option<Act> {
                 }
             }
             ui.add_space(12.0);
+            ui.weak(format!("Version {}", tmds_core::version()));
+            ui.add_space(12.0);
         });
     });
     act
@@ -1009,7 +1011,21 @@ fn contents(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
         act = act.or(storage(ui, s));
     }
     ui.add_space(12.0);
+    about(ui, s.place);
+    ui.add_space(12.0);
     act
+}
+
+/// So that whoever reports a mistake can say where.
+fn about(ui: &mut egui::Ui, place: Place) {
+    let version = tmds_core::version();
+    ui.weak(match place {
+        // The page is always the newest one, or says that there is one.
+        Place::Browser => format!("Version {version}"),
+        Place::Computer => {
+            format!("Version {version}. It never looks for a newer one: that is yours to do.")
+        }
+    });
 }
 
 /// An icon of its own, where that can be.

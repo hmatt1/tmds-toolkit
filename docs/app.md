@@ -143,6 +143,7 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `library/on_track_tests.rs` | Drives and ghosts in the whole app: kept, back the next time, undone, renamed and moved to the bin in both places (needs a ROM). |
 | `library/{bin,bin_folder}_tests.rs`, `live/` | The recycle bin in the whole app and on the disk, stopped after each write; `live/` is the store of the last version without a bin, frozen for these tests. |
 | `library/browser_tests.rs`, `browser_eyes.rs`, `../tests/browser/` | The browser's store, and a visitor's way through the whole app, in real browsers ([below](#the-library-in-real-browsers)). |
+| `../build.rs`, `../icon.ico`, `../../../tools/downloads/` | The icon and the version of the `.exe`, and the ready-made downloads ([downloads.md](studio/downloads.md)). |
 | `site.rs`, `../web/`, `../../../tools/site/` | A new version of the site and installing it, as the page tells the app; the service worker, its switch, `repair.html`, manifest and icons; what writes them into a build ([offline.md](studio/offline.md)). |
 | `intake.rs`      | What an opened file is: the ROM, a save, a single file of the game, or something we don't open, and why. |
 | `app_save_tests.rs` | The whole app with made-up saves: any order, wrong files, a phone's width, the marker tests. |

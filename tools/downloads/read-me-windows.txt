@@ -1,0 +1,40 @@
+TrackMania DS toolkit {VERSION}
+
+Drive on the tracks in your own copy of TrackMania DS, edit your drives, and look at everything that is in the game.
+
+
+How to start
+
+1. Unpack the whole archive: right-click it, then "Extract All...".
+2. Open the folder and double-click "TMDS toolkit".
+3. Click "Add your game..." and choose your own copy of TrackMania DS (USA). It is not in this download.
+
+There is nothing to install. To be rid of it, delete this folder. What you have kept (your game, saves, drives and settings) is somewhere else:
+in the toolkit, "Library" shows where, and "Forget everything" there removes it.
+
+
+Windows says "Windows protected your PC"
+
+It says that of every program that few people have downloaded and that has no paid signature. This one has none. It does not mean that something was found.
+Click "More info", and then "Run anyway". It asks once for each version.
+
+If there is no "Run anyway", or Windows says that Smart App Control has blocked it: this computer only starts signed programs, and we cannot change that.
+Please don't switch that protection off for us. The toolkit works in the browser as well, without any download: https://hmatt1.github.io/tmds-toolkit/
+
+Only start it if you have downloaded it from https://github.com/hmatt1/tmds-toolkit/releases. There it also says how you can check that.
+
+
+The command line (tmds)
+
+"tmds" is the toolkit without a window: you type a line, and it lists, checks or extracts something, or drives. Double-click "Command line" in this folder:
+a black window opens and shows what it can do. It never changes your game or your saves, and you never need it for driving.
+
+
+New versions
+
+The toolkit never asks a server for anything, so it does not know of new versions either. Look at the page above now and then. A new version goes into a folder
+of its own, and finds what the old one has kept.
+
+
+This is an unofficial fan project, free, and under the MIT licence. It is not affiliated with or endorsed by those who made the game. There is no game in it.
+If something goes wrong, please say so at https://github.com/hmatt1/tmds-toolkit/issues, with the version from the top of this file.

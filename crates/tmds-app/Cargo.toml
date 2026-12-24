@@ -15,6 +15,9 @@ workspace = true
 review-renders = []
 # Web only: exports the library's store, so that `tests/browser/run.py` can try it in real browsers. Never in the published site.
 browser-tests = []
+# As in the downloads (tools/downloads/pack.py). Windows opens no black console window beside the app, so it says in a window of its own why it cannot start.
+# Not for those who start it in a terminal: nothing would be seen there.
+no-console = []
 
 [dependencies]
 tmds-core = { path = "../tmds-core" }
@@ -57,6 +60,10 @@ crc32fast = "1.5"
 # `Instant` that works in browsers (std's panics on wasm32). Already in the tree via eframe.
 web-time = "1.1"
 
+
+# The icon and the version of the .exe (build.rs; MIT). Does nothing for other systems.
+[build-dependencies]
+winresource = { version = "0.1.34", default-features = false }
 
 # wgpu, same major as eframe 0.38's egui-wgpu. Native: the platform backends wgpu enables by
 # default. Web: WebGPU only, no WebGL2 fallback (see docs/app.md).

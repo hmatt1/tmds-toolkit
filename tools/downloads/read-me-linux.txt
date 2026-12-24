@@ -1,0 +1,35 @@
+TrackMania DS toolkit {VERSION}
+
+Drive on the tracks in your own copy of TrackMania DS, edit your drives, and look at everything that is in the game.
+
+
+How to start
+
+1. Unpack the archive, and open the folder.
+2. Double-click "tmds-toolkit", or start it in a terminal: ./tmds-toolkit
+3. Click "Add your game..." and choose your own copy of TrackMania DS (USA). It is not in this download.
+
+There is nothing to install. To be rid of it, delete this folder. What you have kept (your game, saves, drives and settings) is somewhere else:
+in the toolkit, "Library" shows where, and "Forget everything" there removes it.
+
+It needs a 64-bit PC (x86_64) with glibc 2.28 or newer, which every larger system since 2019 has, a graphics card with a driver for Vulkan or OpenGL, and for
+choosing files a desktop with xdg-desktop-portal, which GNOME, KDE and most others have.
+
+Not in the Linux version yet: sound, gamepads, and videos as .mp4 (it saves numbered pictures instead). The version in the browser has sound and gamepads:
+https://hmatt1.github.io/tmds-toolkit/
+
+
+The command line (tmds)
+
+"tmds" is the toolkit without a window: you type a line, and it lists, checks or extracts something, or drives. Open a terminal in this folder and type
+./tmds --help to see what it can do. It never changes your game or your saves, and you never need it for driving.
+
+
+New versions
+
+The toolkit never asks a server for anything, so it does not know of new versions either. Look at https://github.com/hmatt1/tmds-toolkit/releases now and then.
+A new version goes into a folder of its own, and finds what the old one has kept.
+
+
+This is an unofficial fan project, free, and under the MIT licence. It is not affiliated with or endorsed by those who made the game. There is no game in it.
+If something goes wrong, please say so at https://github.com/hmatt1/tmds-toolkit/issues, with the version from the top of this file.

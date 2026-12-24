@@ -5,6 +5,8 @@ name: CI
 on:
   push:
   pull_request:
+  # downloads.yml runs the same before it builds anything.
+  workflow_call:
 
 permissions:
   contents: read
