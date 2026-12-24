@@ -156,6 +156,8 @@ pub struct State {
     pub keys_last: bool,
     /// See [`Session::set_today`].
     pub(crate) today: Option<u32>,
+    /// What programs have done to what is the person's.
+    pub(crate) guests: crate::guests::Guests,
     /// Grows with every change but the running clock.
     pub revision: u64,
     /// What could be seen in the last turn.
@@ -300,7 +302,8 @@ impl Session {
     /// # Errors
     /// Why it does not work. Nothing has changed then.
     pub fn run(&mut self, by: impl Into<By>, command: Command) -> Result<(), Error> {
-        command.run(self, by.into())
+        let by = by.into();
+        self.noting(by.who, CommandKind::View, |s| command.run(s, by))
     }
 
     /// Runs a command or answers a query from outside, by its name and with JSON.
@@ -364,6 +367,9 @@ impl Session {
             let answer = call_query(self, name, params);
             return answer.unwrap_or_else(not_connected);
         }
+        if !options.dry_run {
+            self.may_change(by.who, spec)?;
+        }
         if options.dry_run {
             if spec.kind != CommandKind::Edit {
                 let text = "only edits and what writes a file can say what they would do";
@@ -378,7 +384,8 @@ impl Session {
             return Ok(answer);
         }
         let before = self.ghosts;
-        let answer = call_command(self, by, name, params).unwrap_or_else(not_connected)?;
+        let answer = self.noting(by.who, spec.kind, |s| call_command(s, by, name, params));
+        let answer = answer.unwrap_or_else(not_connected)?;
         if let Some(n) = self.has_made(name, before, &answer) {
             self.made_last.insert(by.who, n);
         }
@@ -465,6 +472,10 @@ impl Session {
         !self.has_no_window
     }
 
+    pub(crate) fn is_without_window(&self) -> bool {
+        self.has_no_window
+    }
+
     /// About what the project's ghosts, its runs and the undo steps take in memory, in bytes.
     pub fn memory(&self) -> usize {
         let doc = &self.state.doc;
@@ -476,6 +487,11 @@ impl Session {
     /// Grows with every change of the project, whoever makes it, undo as well. What is only looked at does not count.
     pub fn revision(&self) -> u64 {
         self.history.revision
+    }
+
+    /// Who has changed the project last.
+    pub fn changed_by(&self) -> Option<Caller> {
+        self.history.changed_by
     }
 
     /// A job of the host's own, for whatever it opens. It ends with [`Session::end_job`].
@@ -625,6 +641,24 @@ impl Session {
         undone
     }
 
+    /// See [`crate::guests::check_driver`].
+    pub(crate) fn guard_drive(&mut self, with: Option<Vec<GhostKey>>) {
+        self.history.driven_with = with;
+    }
+
+    pub(crate) fn is_still_theirs(&mut self, number: u32, of: crate::history::ProgramsPart) {
+        self.history.is_still_theirs(number, of);
+    }
+
+    pub(crate) fn take_on_looks(&mut self, number: u32) {
+        self.history.is_the_persons_now(number);
+    }
+
+    /// It never calls again: its number is not given to another.
+    pub(crate) fn forget_caller(&mut self, who: Caller) {
+        self.made_last.remove(&who);
+    }
+
     /// What a view may know of the steps.
     fn tell_history(&mut self) {
         self.state.can_redo = self.history.can_redo(Caller::Person);
@@ -645,6 +679,8 @@ impl Session {
         let undone = self.history.undo(&mut self.state.doc, by.who)?;
         if undone.is_some() {
             self.look_for_undone(&was);
+            // Or something has come back that was taken away.
+            self.are_back();
             self.settle();
         }
         Ok(Undone { undone })
@@ -701,6 +737,7 @@ impl Session {
         self.jobs.give_up(Over::Game);
         self.state.coming.clear();
         self.state.checks.clear();
+        self.state.guests.taken.clear();
         self.state.stored.clear();
         self.state.brought.clear();
         self.state.older = 0;
@@ -1061,6 +1098,9 @@ impl Session {
     /// A drive has become the ghost with this number.
     pub(crate) fn has_ghost(&mut self, number: u32) {
         self.took_number(number);
+        if self.moved_by_a_program(number) {
+            self.state.guests.made.insert(number);
+        }
         self.fresh.push(number);
     }
 
@@ -1157,6 +1197,11 @@ impl Session {
     /// Whether keys that are chosen now are there the next time ([`Session::choices`]).
     pub fn keys_last(&mut self, yes: bool) {
         self.state.keys_last = yes;
+    }
+
+    /// Something has gone wrong that the person has asked for.
+    pub(crate) fn trouble(&mut self, e: Error) {
+        self.troubles.push(e);
     }
 
     pub(crate) fn take_troubles(&mut self) -> Vec<Error> {
@@ -1325,7 +1370,8 @@ impl Session {
             .name
             .unwrap_or_else(|| GhostKey::Number(i.number).to_string().into());
         let words = import_words(i.number);
-        self.add_ghost(
+        let who = i.by.who;
+        let key = self.add_ghost(
             i.by,
             &words,
             i.number,
@@ -1335,7 +1381,12 @@ impl Session {
             driver,
             None,
             &[],
-        )
+        )?;
+        if matches!(who, Caller::Connection(_)) && self.has_window() {
+            // The host is told, so that the person can keep it.
+            self.has_ghost(i.number);
+        }
+        Ok(key)
     }
 
     /// A ghost of the project, as one edit. `words` name it by its number: a name can be somebody else's text, and words of steps end up in

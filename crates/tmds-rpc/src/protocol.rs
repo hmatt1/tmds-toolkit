@@ -13,8 +13,10 @@ use serde::de::IgnoredAny;
 use serde_json::{Value as Json, json};
 use tmds_session::{CallsCancel, Error, Kind, MAX_CALL, Options, read};
 
-use crate::desk::Desk;
+use crate::desk::Calls;
+use crate::join::Events;
 use crate::mcp::Mcp;
+use crate::seat::Event;
 
 /// Calls in one batch.
 pub const MAX_BATCH: usize = 1000;
@@ -252,6 +254,16 @@ impl Shared {
         self.room.notify_all();
     }
 
+    /// Whoever has sent them is gone.
+    fn cancel_all(&self) {
+        let mut q = self.lock();
+        let gone: usize = q.waiting.drain(..).map(|w| w.size()).sum();
+        q.size -= gone;
+        for (_, off) in &q.now {
+            off.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// Asks calls to stop that have not been answered yet. How many.
     fn cancel(&self, id: &Json, whole_batch: bool) -> usize {
         let q = self.lock();
@@ -317,6 +329,11 @@ impl<W: Write> Out<W> {
         } else {
             self.line(&message);
         }
+    }
+
+    fn event(&mut self, e: Event, shared: &Shared) {
+        let message = json!({ "jsonrpc": "2.0", "method": e.method, "params": e.params });
+        self.beside(message, shared);
     }
 
     fn begin_batch(&mut self) {
@@ -430,8 +447,13 @@ enum Way {
     Mcp,
 }
 
-/// Reads until nothing more comes.
-fn read_lines<W: Write>(input: impl Read, way: Way, shared: &Shared, out: &Mutex<Out<W>>) {
+/// Reads until nothing more comes. `is_guest`: then nobody is there any more, and nobody waits for anything.
+fn read_lines<W: Write>(
+    input: impl Read,
+    (way, is_guest): (Way, bool),
+    shared: &Shared,
+    out: &Mutex<Out<W>>,
+) {
     for line in Lines::new(input, MAX_CALL) {
         let mut calls = Vec::new();
         if let Line::Text(text) = &line {
@@ -468,6 +490,9 @@ fn read_lines<W: Write>(input: impl Read, way: Way, shared: &Shared, out: &Mutex
         drop(q);
         shared.more.notify_one();
     }
+    if is_guest {
+        shared.cancel_all();
+    }
     shared.lock().ended = true;
     shared.more.notify_one();
 }
@@ -493,13 +518,48 @@ fn cancel_now<W: Write>(text: &[u8], shared: &Shared, out: &Mutex<Out<W>>) -> bo
 
 /// Answers calls until the input ends.
 pub fn serve(
-    desk: &mut Desk,
+    desk: &mut dyn Calls,
     input: impl Read + Send + 'static,
     output: impl Write + Send + 'static,
 ) -> End {
-    each_line(Way::Rpc, input, output, |line, shared, out| {
+    each_line(Way::Rpc, None, input, output, |line, shared, out| {
         one_line(desk, line, shared, out)
     })
+}
+
+/// The same in a studio where others do something, too: that is told as it happens, and not only after a call.
+pub fn serve_beside(
+    desk: &mut dyn Calls,
+    input: impl Read + Send + 'static,
+    output: impl Write + Send + 'static,
+    events: &Arc<Events>,
+) -> End {
+    others(desk, input, output, events, false)
+}
+
+/// The app's side of that. When the input ends, whoever has sent the calls is gone, so what has not begun does not begin, and nobody waits for a job.
+pub fn serve_guest(
+    desk: &mut dyn Calls,
+    input: impl Read + Send + 'static,
+    output: impl Write + Send + 'static,
+    events: &Arc<Events>,
+) -> End {
+    others(desk, input, output, events, true)
+}
+
+fn others(
+    desk: &mut dyn Calls,
+    input: impl Read + Send + 'static,
+    output: impl Write + Send + 'static,
+    events: &Arc<Events>,
+    is_guest: bool,
+) -> End {
+    let more = Some((Arc::clone(events), is_guest));
+    let end = each_line(Way::Rpc, more, input, output, |line, shared, out| {
+        one_line(desk, line, shared, out)
+    });
+    events.close();
+    end
 }
 
 /// Answers an assistant until the input ends. A mistake of ours is the end of one studio, not of the others.
@@ -508,7 +568,7 @@ pub fn serve_mcp(
     input: impl Read + Send + 'static,
     output: impl Write + Send + 'static,
 ) -> End {
-    each_line(Way::Mcp, input, output, |line, shared, out| {
+    each_line(Way::Mcp, None, input, output, |line, shared, out| {
         let read = match &line {
             Line::Text(t) => serde_json::from_slice(trimmed(t)).ok(),
             Line::TooLong => None,
@@ -537,10 +597,12 @@ pub fn serve_mcp(
 
 fn each_line<W: Write + Send + 'static>(
     way: Way,
+    others: Option<(Arc<Events>, bool)>,
     input: impl Read + Send + 'static,
     output: W,
     mut run: impl FnMut(Line, &Shared, &Mutex<Out<W>>) -> Option<End>,
 ) -> End {
+    let is_guest = others.as_ref().is_some_and(|o| o.1);
     let shared = Arc::new(Shared::default());
     let out = Out {
         to: BufWriter::new(output),
@@ -555,9 +617,25 @@ fn each_line<W: Write + Send + 'static>(
         // It may wait for a line when all else has ended, and goes with the program then.
         let reader = std::thread::Builder::new().name("lines".into());
         if reader
-            .spawn(move || read_lines(input, way, &shared, &out))
+            .spawn(move || read_lines(input, (way, is_guest), &shared, &out))
             .is_err()
         {
+            return End::Broken;
+        }
+    }
+    if let Some((events, _)) = others {
+        let (shared, out) = (Arc::clone(&shared), Arc::clone(&out));
+        let tell = move || {
+            while let Some(all) = events.wait() {
+                let mut out = lock(&out);
+                all.into_iter().for_each(|e| out.event(e, &shared));
+                if out.gone {
+                    break;
+                }
+            }
+        };
+        let teller = std::thread::Builder::new().name("events".into());
+        if teller.spawn(tell).is_err() {
             return End::Broken;
         }
     }
@@ -588,7 +666,7 @@ fn each_line<W: Write + Send + 'static>(
 }
 
 fn one_line<W: Write>(
-    desk: &mut Desk,
+    desk: &mut dyn Calls,
     line: Line,
     shared: &Shared,
     out: &Mutex<Out<W>>,
@@ -632,7 +710,7 @@ fn one_line<W: Write>(
 
 /// Runs one call and writes its answer. Whether something of ours broke.
 fn one_call<W: Write>(
-    desk: &mut Desk,
+    desk: &mut dyn Calls,
     message: Json,
     shared: &Shared,
     out: &Mutex<Out<W>>,
@@ -684,10 +762,9 @@ fn one_call<W: Write>(
             Err(e) => error_message(id, &as_json(&e)),
         });
     }
-    for e in events {
-        let message = json!({ "jsonrpc": "2.0", "method": e.method, "params": e.params });
-        out.beside(message, shared);
-    }
+    events.into_iter().for_each(|e| out.event(e, shared));
+    drop(out);
+    desk.is_answered();
     broke
 }
 

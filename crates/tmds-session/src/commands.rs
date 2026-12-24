@@ -851,7 +851,8 @@ queries! {
         /// than that one did.
         along: Option<GhostRef>,
         /// After how many steps the call stops, at most 100000. If it is left out, 10000: the window stands still for as long
-        /// as a call takes, and that is about a hundredth of a second. Without a window it is 100000.
+        /// as a call takes, and that is about a hundredth of a second. So with a window it stops after 20000 at the latest, and `tried` says how
+        /// many variants that were. Without a window it is 100000.
         most_steps: Option<u32>,
     }
 
@@ -884,6 +885,8 @@ of_the_host! {
     Query AppHello = "app.hello" {} optional {
         /// The version of this interface that you are written for, like `0.1`. Another one is refused. Below 1.0 the second number counts, too.
         api: Option<String>,
+        /// What you are called where a person can see who works with them, in 1 to 40 letters.
+        name: Option<String>,
     }
 
     /// Lists the commands, with a sentence each.
@@ -935,6 +938,18 @@ of_the_host! {
     Query TracksGet = "tracks.get" {} optional {
         /// Which one, like `sta/easy/0` or `Stadium B1`. The open one, if it is left out.
         track: Option<TrackName>,
+    }
+
+    /// Draws the open track from above, with the lines of the shown ghosts and where they are at a moment. There is no name in the picture.
+    Query TracksLook = "tracks.look" {} optional {
+        /// The moment. Where the clock is, if it is left out.
+        at: Option<Moment>,
+        /// Only what is around this place: `[x, z]`, the first and the third number of a `position_m`.
+        centre_m: Option<[f64; 2]>,
+        /// How far around `centre_m`. 50, if it is left out.
+        radius_m: Option<f64>,
+        /// How wide and high the picture is. 800, if it is left out.
+        size_px: Option<u32>,
     }
 
     /// Opens a track, with its medal ghosts and the project's own. Whoever drives on the one before does not any more; the ghosts stay in the project.

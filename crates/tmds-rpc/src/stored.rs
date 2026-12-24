@@ -39,9 +39,21 @@ fn system_place() -> Option<PathBuf> {
     base.map(|b| b.join("tmds-toolkit"))
 }
 
+/// Where an app that can be joined says so ([`crate::join`]).
+pub fn join_place() -> Option<PathBuf> {
+    if let Some(chosen) = std::env::var_os("TMDS_LIBRARY_DIR").filter(|v| !v.is_empty()) {
+        let dir = std::path::absolute(Path::new(&chosen)).ok()?;
+        return Some(dir.join("tmds-toolkit-join"));
+    }
+    system_place().map(|b| b.join("join"))
+}
+
 /// Folders that nobody is let into by a path.
 pub fn places() -> impl Iterator<Item = PathBuf> {
-    place().into_iter().chain(system_place())
+    place()
+        .into_iter()
+        .chain(join_place())
+        .chain(system_place())
 }
 
 #[derive(Deserialize)]

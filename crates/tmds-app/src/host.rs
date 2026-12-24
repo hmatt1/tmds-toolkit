@@ -9,6 +9,8 @@ use web_time::{Duration, Instant};
 
 use crate::keys::Hands;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod door;
 #[cfg(target_arch = "wasm32")]
 mod leave;
 mod pace;
@@ -56,8 +58,9 @@ pub struct Host {
     /// Asks before the page is left.
     #[cfg(target_arch = "wasm32")]
     leave: leave::Leave,
+    /// Programs that work beside the person.
     #[cfg(not(target_arch = "wasm32"))]
-    door: door::Door,
+    pub door: door::Door,
 }
 
 impl Host {
@@ -100,7 +103,7 @@ impl Host {
             #[cfg(target_arch = "wasm32")]
             leave: leave::Leave::default(),
             #[cfg(not(target_arch = "wasm32"))]
-            door: door::Door::new(ctx.clone(), door::WAITING),
+            door: door::Door::new(ctx.clone()),
         }
     }
 
@@ -161,9 +164,6 @@ impl Host {
                     || session.has_unsaved(),
             );
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        self.door
-            .serve(&self.shell, crate::widgets::window_is_hidden(ctx));
         // The track comes first, unless nobody looks.
         let waits = seen.picture == Some(Picture::Loading);
         if !waits {
@@ -226,10 +226,30 @@ impl Host {
         problems.into_iter().map(told).collect()
     }
 
-    /// A way in for other threads.
+    /// The programs' turn. It comes after [`Host::turn`]: whoever waits for something that is done by now hears of it in this turn, and not in the next one, which
+    /// can be long in coming while the window is hidden. Whether a program has opened another track.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn serve(&mut self, ctx: &egui::Context, around: door::Around<'_>) -> bool {
+        let hidden = crate::widgets::window_is_hidden(ctx);
+        let has_opened = self.door.serve(&self.shell, around, hidden);
+        let session = self.shell.session();
+        if session.has_work() || session.is_running(self.shell.report()) {
+            // What they have begun.
+            ctx.request_repaint();
+        }
+        has_opened
+    }
+
+    /// See [`door::Door::stop`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn stop_programs(&mut self) {
+        self.door.stop(&self.shell);
+    }
+
+    /// A program without a pipe.
     #[cfg(all(test, not(target_arch = "wasm32")))]
-    pub fn caller(&self) -> door::Outside {
-        self.door.outside()
+    pub fn caller(&self) -> door::Remote {
+        self.door.entrance().caller()
     }
 
     pub fn shell(&self) -> &Shell {
@@ -338,137 +358,13 @@ mod worker {
     }
 }
 
-/// Commands from other threads, answered between two frames, and when their job is done, if they start one. There is no server yet: only tests use it.
-#[cfg(not(target_arch = "wasm32"))]
-pub mod door {
-    use std::cell::RefCell;
-    use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, sync_channel};
-    #[cfg(test)]
-    use std::sync::mpsc::{TrySendError, channel};
-    use std::time::{Duration, Instant};
-
-    use eframe::egui;
-    use tmds_session::{Caller, Error, Options, Shell, Waiting};
-
-    /// How long calls may take of a turn: little while somebody looks. A hidden window has only about ten turns per second, and
-    /// nothing else to do: there it also waits that long for the next call of a program that thinks between two.
-    const SEEN: Duration = Duration::from_millis(4);
-    const HIDDEN: Duration = Duration::from_millis(50);
-
-    /// Calls that may wait, of all programs together. Whoever comes then is told `busy`: a program that does not wait for its answers
-    /// must not fill the memory.
-    pub const WAITING: usize = 100;
-
-    type Json = serde_json::Value;
-    pub type Answer = Result<Json, Error>;
-
-    pub struct Call {
-        who: Caller,
-        name: String,
-        params: Json,
-        answer: Sender<Answer>,
-    }
-
-    pub struct Door {
-        calls: Receiver<Call>,
-        /// Calls that wait for their job. Only whoever sent them waits, and calls of others go on.
-        waiting: RefCell<Vec<(Waiting, Sender<Answer>)>>,
-        #[cfg_attr(not(test), expect(dead_code))]
-        way_in: SyncSender<Call>,
-        #[cfg_attr(not(test), expect(dead_code))]
-        ctx: egui::Context,
-    }
-
-    impl Door {
-        pub fn new(ctx: egui::Context, waiting: usize) -> Self {
-            let (way_in, calls) = sync_channel(waiting);
-            Self {
-                calls,
-                waiting: RefCell::default(),
-                way_in,
-                ctx,
-            }
-        }
-
-        pub fn serve(&self, shell: &Shell, hidden: bool) {
-            let start = Instant::now();
-            let budget = if hidden { HIDDEN } else { SEEN };
-            let mut any = false;
-            self.waiting.borrow_mut().retain(|(w, asks)| {
-                let answer = shell.session().answer_of(w);
-                // Whoever asked may be gone.
-                answer.map(|a| drop(asks.send(a))).is_none()
-            });
-            while let Some(left) = budget.checked_sub(start.elapsed()) {
-                // Nobody waits before the first call.
-                let patience = if any && hidden { left } else { Duration::ZERO };
-                let c = match self.calls.recv_timeout(patience) {
-                    Ok(c) => c,
-                    Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return,
-                };
-                any = true;
-                let options = Options::default();
-                let mut session = shell.session();
-                match session.call_from_outside(c.who, &c.name, c.params, &options) {
-                    tmds_session::Answer::Now(answer) => drop(c.answer.send(answer)),
-                    tmds_session::Answer::Later(w) => {
-                        self.waiting.borrow_mut().push((w, c.answer));
-                    }
-                }
-            }
-        }
-
-        #[cfg(test)]
-        pub fn outside(&self) -> Outside {
-            Outside {
-                way_in: self.way_in.clone(),
-                ctx: self.ctx.clone(),
-            }
-        }
-    }
-
-    /// What another thread has.
-    #[cfg(test)]
-    #[derive(Clone)]
-    pub struct Outside {
-        way_in: SyncSender<Call>,
-        ctx: egui::Context,
-    }
-
-    #[cfg(test)]
-    impl Outside {
-        /// Sends a command and waits for its answer, unless too many wait already. `None` when the app is gone.
-        pub fn call(&self, who: Caller, name: &str, params: Json) -> Option<Answer> {
-            let (answer, wait) = channel();
-            let name = name.to_owned();
-            let call = Call {
-                who,
-                name,
-                params,
-                answer,
-            };
-            match self.way_in.try_send(call) {
-                Ok(()) => {}
-                Err(TrySendError::Full(_)) => {
-                    let busy = "too many calls are waiting for an answer";
-                    return Some(Err(Error::new(tmds_session::Kind::Busy, busy)));
-                }
-                Err(TrySendError::Disconnected(_)) => return None,
-            }
-            // Also wakes a hidden window.
-            self.ctx.request_repaint();
-            wait.recv().ok()
-        }
-    }
-}
-
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::channel;
 
     use tmds_session::made_up::{Drive, file, finish_of, race};
-    use tmds_session::{Caller, Kind, Recording};
+    use tmds_session::{Caller, Recording};
 
     use super::worker::Worker;
     use super::*;
@@ -575,81 +471,51 @@ mod tests {
         assert!(hidden(Some(false), Some(true)));
     }
 
-    /// A call that starts a job is answered when that is done, and holds up nobody else: in the app's own turns, which answer calls before they work.
+    /// A call that starts a job is answered when that is done, in that very turn, and holds up nobody else.
     #[test]
     fn a_job_is_waited_for() {
         let ctx = egui::Context::default();
         let mut host = Host::here(&ctx);
         host.shell.session().open_race(Some(race()));
         let (to, answers) = channel();
+        let entrance = host.door.entrance();
         std::thread::scope(|threads| {
-            let ask = |who: u32, name: &'static str, params: serde_json::Value| {
-                let (outside, to) = (host.caller(), to.clone());
-                threads.spawn(move || {
-                    let answer = outside.call(Caller::Connection(who), name, params);
-                    to.send((who, answer.expect("the app is there")))
-                        .expect("sends");
-                });
+            let ask = |name: &'static str, params: serde_json::Value| {
+                let (mut remote, to) = (entrance.caller(), to.clone());
+                threads.spawn(move || to.send((name, remote.ask(name, params))).expect("sends"));
             };
             let bytes = tmds_session::to_base64(&file(Drive::Straight, 200));
-            ask(
-                1,
-                "ghosts.import",
-                serde_json::json!({ "from": { "bytes": bytes } }),
-            );
+            let import = serde_json::json!({ "from": { "bytes": bytes } });
+            ask("ghosts.import", import);
             let patience = crate::test_ui::Patience::new();
             // Taken, and not worked on yet.
             while !host.shell.session().is_busy() {
-                host.door.serve(&host.shell, false);
+                host.serve(&ctx, door::Around::default());
                 patience.check("the import");
             }
-            ask(2, "ghosts.list", serde_json::json!({}));
-            let mut all = Vec::new();
-            while all.len() < 2 {
-                // The other one is answered while the job still waits.
-                if all.is_empty() {
-                    host.door.serve(&host.shell, false);
-                } else {
-                    host.turn_by(&ctx, 0.0);
+            ask("ghosts.list", serde_json::json!({}));
+            // The other one is answered while the job still waits.
+            let first = loop {
+                host.serve(&ctx, door::Around::default());
+                if let Ok(a) = answers.try_recv() {
+                    break a;
                 }
-                all.extend(answers.try_iter());
-                patience.check("both answers");
+                patience.check("the list");
+            };
+            assert!(first.0 == "ghosts.list" && first.1.is_ok(), "{first:?}");
+            while host.shell.session().is_busy() {
+                host.turn_by(&ctx, 0.0);
+                patience.check("the end of the job");
             }
-            let (first, second) = (&all[0], &all[1]);
-            assert!(first.0 == 2 && first.1.is_ok(), "{first:?}");
-            let answer = second.1.as_ref().expect("it is a ghost");
+            // One look is enough: it is done.
+            host.serve(&ctx, door::Around::default());
+            let wait = std::time::Duration::from_secs(5);
+            let (_, second) = answers.recv_timeout(wait).expect("in the same turn");
+            let answer = second.expect("it is a ghost");
             assert_eq!(
-                (second.0, &answer["state"]),
-                (1, &serde_json::json!("done"))
+                (&answer["state"], &answer["ghost"]),
+                (&"done".into(), &"g1".into())
             );
-            assert_eq!(answer["ghost"], "g1");
-        });
-    }
-
-    /// With more calls than may wait, the last one is told so at once; the others are answered.
-    #[test]
-    fn a_full_queue_says_so() {
-        let ctx = egui::Context::default();
-        let shell = Shell::default();
-        shell.session().open_race(Some(race()));
-        let door = door::Door::new(ctx, 2);
-        let (to, answers) = channel();
-        std::thread::scope(|threads| {
-            for n in 0..3 {
-                let (outside, to) = (door.outside(), to.clone());
-                threads.spawn(move || {
-                    let params = serde_json::json!({ "ghost": "gold" });
-                    let answer = outside.call(Caller::Connection(n), "ghosts.get", params);
-                    to.send(answer.expect("the app is there")).expect("sends");
-                });
-            }
-            // Nobody serves yet, so this can only be the one that found no room.
-            let refused = answers.recv().expect("an answer");
-            assert_eq!(refused.map_err(|e| e.kind), Err(Kind::Busy));
-            for _ in 0..2 {
-                door.serve(&shell, false);
-                assert!(answers.recv().expect("an answer").is_ok());
-            }
         });
     }
 }

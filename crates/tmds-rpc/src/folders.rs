@@ -89,7 +89,7 @@ fn wrong_part(part: &str) -> Option<&'static str> {
 /// (`TMDS_LIBRARY_DIR`), or not be there yet.
 fn is_the_toolkits(part: &str) -> bool {
     let part = part.to_lowercase();
-    part == "tmds-toolkit" || part == "tmds-toolkit-library"
+    ["tmds-toolkit", "tmds-toolkit-library", "tmds-toolkit-join"].contains(&part.as_str())
 }
 
 /// The real place of something that need not be there: that of the nearest folder above it that is, and the rest of the way.

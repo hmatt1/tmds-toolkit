@@ -116,9 +116,9 @@ impl Default for Remembered {
 }
 
 impl Remembered {
-    /// Everything that is not as usual.
+    /// Everything that is not as usual, as the person has chosen it. What a program has chosen is not remembered.
     fn all(&self, shell: &Shell) -> Choices {
-        let mut all = shell.session().choices();
+        let mut all = shell.session().persons_choices();
         all.extend(self.views.clone());
         all
     }
@@ -461,8 +461,17 @@ impl TmdsApp {
         let shell = self.host.shell();
         let mut before = r.all(shell);
         before.retain(|name, _| !is_place(name));
-        let news = choices::changes(&before, to);
+        // Also what a program has changed is as the person wants it now.
+        let mut now = shell.session().choices();
+        now.extend(
+            before
+                .iter()
+                .filter(|c| !is_sessions(c.0))
+                .map(|(n, v)| (n.clone(), v.clone())),
+        );
+        let news = choices::changes(&now, to);
         r.take(&news, shell, &mut self.source_views);
+        shell.session().choices_are_mine();
         before
     }
 
@@ -475,6 +484,15 @@ impl TmdsApp {
         r.views.retain(|name, _| name.starts_with("window."));
         let window = r.views.iter().map(|(n, v)| (n.clone(), Some(v.clone())));
         r.given = window.collect();
+    }
+
+    /// Where a program has gone is not where the person was.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn a_program_opened_a_track(&mut self) {
+        let r = &mut self.desk.remembered;
+        r.ask_all(&mut self.source_views);
+        let now = r.views.get(TRACK).cloned();
+        r.given.insert(TRACK.into(), now);
     }
 
     /// What `start` does is not to be there the next time: it was asked for on the command line.

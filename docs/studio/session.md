@@ -533,8 +533,8 @@ Checked **before** memory is taken, in the session, for every source. All *propo
 | Name of anything / tag / tags per ghost | 64 characters / 32 / 16 |
 | CSV | 2 MiB, 2000 rows, 64 columns |
 | Script | none: it is read line by line as it runs |
-| One call / calls in a batch / what waits | 5.4 MiB (`MAX_CALL`: a ghost of 4 MiB in base64 fits) / 1000 / 32 MiB on standard input, 100 calls in the app, then `busy` |
-| Events waiting per connection | 1024, then `events.missed` |
+| One call / calls in a batch / what waits | 5.4 MiB (`MAX_CALL`: a ghost of 4 MiB in base64 fits) / 1000 / 32 MiB for each line of calls. In the app 8 programs, each with one call at a time |
+| Events waiting per connection | one of each kind, the last, and up to 200 finished jobs |
 
 - **500 ghosts shown** is as many as were measured to be drawn in time (§17). The renderer's own limits (8192 models, 32 768 meshes in a picture) hold them beside the largest valid track,
   every car in detail: at most 5671 and 18 442, checked against the ROM. More is the error `too_large`. An import that finds the 500 full comes in hidden.
@@ -636,7 +636,7 @@ author names of a **save** are personal: a result leaves them out, and says so, 
   would be finer; it comes if somebody needs it.) `app.hello` names the session.
 - **Only the person discards the person's unsaved work.** `project.open` and `project.new` from a program fail with `unsaved_changes`; it cannot insist.
 - The app shows who is connected, what they did last, and **Stop**. What a program did is in the history, and can be taken back as a whole (§5).
-- Events say *that* something changed, with revision and ids. They do not carry the state. A slow reader gets `events.missed` and asks again.
+- Events say *that* something changed, with revision and ids. They do not carry the state. A slow reader gets the last one of each kind.
 
 **Security** (R6.3)
 
@@ -654,8 +654,8 @@ author names of a **save** are personal: a result leaves them out, and says so, 
 - **Folders.** The person allows folders for reading and for writing. The host resolves the real path, links included, before it compares. On
   Windows it refuses network paths (`\\server\...`), device names and `name:stream` **before touching them**: merely asking for a network path can
   send the user's credentials there. Files named on the command line itself are allowed.
-- A caller has rights: read files, write files, replace files, use the library's ghosts. **None to delete a stored ghost for good**: that is the person's (R1.11). The person has all, a connection what was
-  allowed when it was switched on, and at first nothing. Dialogs belong to the person: a program that asks for one gets `not_allowed`.
+- A caller has rights: read files, write files, replace files, use the library's ghosts. **None to delete a stored ghost for good**: that is the person's (R1.11). The person has all. A program has what it was
+  started with (`--allow-read`), and reads and writes itself: in the app nobody has any. Dialogs belong to the person: a program that asks for one gets `not_allowed`.
 
 ## 16. The first trial: playback as commands
 

@@ -216,3 +216,96 @@ fn write_app_review_renders() {
         a.save("10_library");
     }
 }
+
+/// The switch for programs, and how it looks while one works here: joined, at the wheel, and after it has gone.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
+fn write_programs_review_renders() {
+    let dir = folder();
+    let Some(shared) = gpu("write_programs_review_renders") else {
+        return;
+    };
+    for size in [DESKTOP, LAPTOP] {
+        let w = Window::new(Some(&shared), size);
+        let mut cc = eframe::CreationContext::_new_kittest(w.ctx.clone());
+        cc.wgpu_render_state.clone_from(&w.render_state);
+        let mut a = App {
+            app: TmdsApp::new(&cc, Library::new(Box::new(Memory::default()))),
+            w,
+            gpu: &shared,
+            dir: dir.clone(),
+        };
+        let places = dir.join(format!("join-{}", size[0]));
+        a.app.host.door.folder = Some(places.clone());
+        let rom = std::env::var_os("TMDS_ROM").expect("TMDS_ROM");
+        a.app.loader.load_path(&a.w.ctx, rom.into());
+        let patience = Patience::new();
+        while a.app.source_views.is_empty() || a.app.loader.is_busy() {
+            a.frame();
+            patience.check("the game");
+        }
+        a.settle();
+        a.click_if_there("OK");
+        a.save("programs_1_as_ever");
+        a.click("Programs");
+        a.save("programs_2_off");
+        a.click("Let programs join");
+        a.save("programs_3_on");
+        let joins = std::thread::spawn(move || {
+            tmds_rpc::join::Joined::new(&places, None, "tmds mcp").expect("joins")
+        });
+        let patience = Patience::new();
+        while !joins.is_finished() {
+            a.frame();
+            let ctx = a.w.ctx.clone();
+            a.app.serve_programs(&ctx);
+            patience.check("the program");
+        }
+        let mut program = joins.join().expect("no panic");
+        let mut ask = |a: &mut App, name: &str, params: serde_json::Value| {
+            use tmds_rpc::Calls;
+            std::thread::scope(|threads| {
+                let program = &mut program;
+                let options = tmds_session::Options::default();
+                let call = move || program.call(name, params, &options, &tmds_rpc::never);
+                let answer = threads.spawn(call);
+                let patience = Patience::new();
+                while !answer.is_finished() {
+                    a.frame();
+                    let ctx = a.w.ctx.clone();
+                    a.app.serve_programs(&ctx);
+                    patience.check(name);
+                }
+                let answer = answer.join().expect("no panic");
+                answer.unwrap_or_else(|e| panic!("{name}: {e}"));
+            });
+        };
+        ask(&mut a, "tracks.open", json!({ "track": "sta/easy/0" }));
+        ask(
+            &mut a,
+            "ghosts.set",
+            json!({ "ghosts": "silver", "shown": true }),
+        );
+        ask(&mut a, "playback.set", json!({ "speed": 0.5 }));
+        ask(&mut a, "lines.set", json!({ "shown": true }));
+        a.settle();
+        a.save("programs_4_joined");
+        a.click("Programs");
+        a.save("programs_5_line");
+        ask(&mut a, "drive.start", json!({}));
+        ask(&mut a, "drive.hold", json!({ "accelerate": true }));
+        ask(&mut a, "drive.step", json!({ "steps": 420 }));
+        a.settle();
+        a.save("programs_6_drives");
+        ask(
+            &mut a,
+            "drive.stop",
+            json!({ "keep": true, "name": "By an assistant" }),
+        );
+        a.settle();
+        a.save("programs_7_kept");
+        a.click("Stop");
+        a.save("programs_8_stopped");
+        a.tell("programs_8_stopped");
+    }
+}

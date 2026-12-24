@@ -1528,6 +1528,7 @@ impl DriveStop {
 
 impl DriveKeepLast {
     pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Kept, Error> {
+        s.only_for_the_person(by.who)?;
         let name = self.name.map(|n| clean_name(&n)).transpose()?;
         let ghost = Some(s.keep_last(by, name, self.fastest)?.to_string());
         s.turned();
@@ -1537,6 +1538,7 @@ impl DriveKeepLast {
 
 impl DriveBringBack {
     pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Kept, Error> {
+        s.only_for_the_person(by.who)?;
         let ghost = Some(s.bring_back(by)?.to_string());
         s.turned();
         Ok(Kept { ghost })

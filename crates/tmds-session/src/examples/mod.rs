@@ -69,7 +69,8 @@ fn run(area: Area, left: &mut Vec<&Spec>) {
             continue;
         }
         // Theirs alone.
-        let who = if name == "drive.set_keys" {
+        let persons = ["drive.set_keys", "drive.keep_last", "drive.bring_back"];
+        let who = if persons.contains(&name) {
             Caller::Person
         } else {
             who

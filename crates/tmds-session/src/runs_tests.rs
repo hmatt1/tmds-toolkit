@@ -1091,6 +1091,13 @@ fn variants_come_to_what_the_edit_does() {
     let tried = r["tried"].as_u64().expect("a number");
     assert!((10..100).contains(&tried), "{tried}");
     let more = json!({ "run": "g2", "variants": many, "most_steps": 100_000 });
+    let at_most = call(&mut s, SCRIPT, "runs.try", more.clone())["tried"].as_u64();
+    // A window that somebody looks at stands still for so long.
+    assert!(
+        (Some(tried)..=Some(2 * tried + 2)).contains(&at_most),
+        "{at_most:?}"
+    );
+    s.without_window();
     let more = call(&mut s, SCRIPT, "runs.try", more)["tried"].as_u64();
     assert!(more >= Some(9 * tried), "{more:?}");
     for most in [0, 100_001] {

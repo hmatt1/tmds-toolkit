@@ -409,6 +409,7 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | The window's place (desktop) | `window.place` | yes, if it was on the main screen. Of another one the app cannot tell whether it is still there, and a window that nobody can see is worse than one in the usual place |
 | List and Details | `tracks.list`, `tracks.details`, `blocks.list`, `blocks.details`, `cars.list`, `cars.details`, `pictures.list`, `pictures.details`, `sounds.list`, `sounds.details`, `texts.details` | yes, as they are where both fit beside the picture. On a phone one is opened for a moment |
 | How wide a panel is, which sections are unfolded ("More options"), how far a list is scrolled | | no: it goes with what is shown just now |
+| Let programs join (desktop) | | no: it is off at each start, so that nobody is let in by a choice of long ago. Nor does anything stay that a program has chosen, until the person chooses it ([scripting.md](scripting.md) 8.1) |
 | **Tracks and ghosts** | | |
 | The open track | `tracks.track` | yes, a built-in one. One of your own depends on a save that may be gone |
 | The language of the names | `tracks.language` | yes |

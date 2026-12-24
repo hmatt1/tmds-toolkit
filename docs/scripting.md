@@ -1,7 +1,7 @@
 # Scripts, programs and assistants
 
-Everything here works without a window, with the command `tmds` and your own game file. Nothing goes over the network, your game file is only read, and no
-file is read or written outside of the folders that you name.
+Sections 1 to 3 work without a window, with the command `tmds` and your own game file. With section 4 a script or an assistant works in the app that you have open, while you watch.
+Nothing goes over the network, your game file is only read, and no file is read or written outside of the folders that you name.
 
 ## Before you begin
 
@@ -225,7 +225,7 @@ Where that file is and what it is called, your program's own help says. If it do
 
 > Drive Stadium A1 for ten seconds, look at where you are, and try to do better.
 
-It has a studio of its own: it does not see what you do in the app, and changes nothing there. That comes later.
+It has a studio of its own: it does not see what you do in the app, and changes nothing there. How it works in the app beside you is in the next section.
 
 **What it can do, and what not**
 
@@ -237,6 +237,100 @@ It has a studio of its own: it does not see what you do in the app, and changes 
 - Your program probably asks you before it uses a tool. `query`, `look` and `find_commands` only read, so you can allow them for good. `run` changes only the
   assistant's own studio. Look at each `write_file`. If your program never asks, only the folders and the rights above protect you.
 
+## 4. In the app, beside you
+
+A script or an assistant can join the app that you have open. You see everything it does, and you can stop it at any time. This is for the app on your computer, not for the page in a browser.
+
+**1. Switch it on.** In the app press **Programs**, at the bottom left, and tick **Let programs join**. It is off each time the app starts, and nobody can join before you have done this. While
+it is on, a line at the top of the window says so, and who has joined.
+
+**2. Add `--join`** to `tmds call`, `run`, `rpc` or `mcp`. It takes the place of `--game`, since the app has the game already:
+
+```sh
+tmds call app.hello --join
+tmds call tracks.open track=sta/practice/0 --join
+tmds call ghosts.follow ghost=silver --join
+tmds call playback.play --join
+```
+
+The app opens the track, goes behind the silver medal and plays. `tmds run first.jsonl --join --allow-write ghosts` drives the race of section 1 before your eyes.
+
+**3. Or let a program do it.** This one looks up where the silver medal loses the most time to gold, goes there, and plays from two seconds before it. Save it as `show.py`, and run
+`python show.py`:
+
+```python
+import json, subprocess, sys
+
+try:
+    app = subprocess.Popen(["tmds", "rpc", "--join"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+except FileNotFoundError:
+    sys.exit("There is no tmds here: see the beginning of the page.")
+
+def call(method, **params):
+    message = {"jsonrpc": "2.0", "id": method, "method": method, "params": params}
+    try:
+        app.stdin.write(json.dumps(message).encode() + b"\n")
+        app.stdin.flush()
+    except OSError:
+        pass  # It has ended. The next line says so.
+    line = app.stdout.readline()
+    if not line:
+        sys.exit("The app could not be joined. It says why above.")
+    answer = json.loads(line)
+    if "error" in answer:
+        sys.exit(f"{method}: {answer['error']['message']}")
+    return answer["result"]
+
+call("app.hello", api="0.1", name="Where silver loses")  # The name is what you see in the app.
+call("tracks.open", track="sta/practice/0")
+gaps = call("ghosts.get_gaps", ghost="silver", against="gold")["gaps"]
+worst = max(gaps, key=lambda gap: gap["section_gap_s"])
+splits = call("ghosts.get", ghost="silver")["splits"]
+there = next(split for split in splits if split["place"] == worst["place"])
+call("ghosts.set", ghosts=["gold", "silver"], shown=True)
+call("ghosts.follow", ghost="silver")
+call("playback.seek", at={"race_s": max(0, there["time_s"] - 2)})
+call("playback.play")
+print(f"Silver loses {worst['section_gap_s']:.2f} s on the way to {there['time_s']:.2f} s.")
+```
+
+**4. Or an assistant.** Where your program lists its servers, `--join` is all it needs:
+
+```json
+{
+  "mcpServers": {
+    "tmds": {
+      "command": "tmds",
+      "args": ["mcp", "--join"]
+    }
+  }
+}
+```
+
+It looks for the app when it opens its studio, so the order in which you start the two does not matter. Then ask, for example:
+
+> Look at my last drive in the app. Where do I lose the most to gold? Show me the place, slowly.
+
+**What stays yours**
+
+- **Stop**, in the line at the top, sends everybody away at once and lets nobody in any more. A program that drives lets go of the wheel.
+- **Your library.** Whatever a program renames, repaints or takes off the track, your stored ghosts stay as they are. Nobody but you can delete one or empty the bin.
+- **Your ghosts on the track.** One that a program takes off is held for you. **Put back** in the line at the top brings it back with its colours and tags.
+- **Your settings.** The speed, the camera, the lines or the sounds that a program chooses are not remembered. **Put back** sets them as you had them, **Leave it so** makes them yours.
+- **Your drive.** While you drive, a program can look, but it cannot touch the clock, the camera, the track or the ghost that you race against. It is told `busy` and tries again later.
+- **What a program makes** is on the track and only open. Choose **Keep it on this device** if you want to have it the next time.
+- **Your files.** The app reads and writes none for a program. `--allow-read`, `--allow-write` and `--library` count for `tmds` itself, as in the other sections.
+
+**Worth knowing**
+
+- In the app time goes by. `playback.play` really plays, and somebody at the wheel drives in real time; `drive.step` still lets as much time go by as it says.
+- Others change things, too. Read `app.hello` first and send `if_revision` along, or use `events.subscribe`: then a line without an `id` tells you when something has changed, and `by` whom (`person`, or the
+  `you` of a program).
+- `edit.undo` takes back your own last change, and never one of the person's.
+- `runs.try` stops after 20000 steps with a window, so that the picture does not stand still. Without `--join` it goes on for 100000.
+- The first call opens the line and the last one ends it. A script with many calls is faster with `tmds run` or `tmds rpc`.
+- If two apps are open and both let programs join, `--join=1234` says which one, by the number of its process.
+
 ## When something does not work
 
 | It says | Then |
@@ -246,7 +340,10 @@ It has a studio of its own: it does not see what you do in the app, and changes 
 | `no track with ghosts is open` | `--track sta/easy/0`, or `tracks.open` first |
 | `... begins like JSON and is none` | Your shell has taken the quotation marks away. Write the fields one by one, `at.step=60`, or use `--params @file` |
 | `no folder was allowed for writing` | `--allow-write` and a folder |
-| `... has the name of the toolkit's own data` | Your ghosts are safe from scripts by the names `tmds-toolkit` and `tmds-toolkit-library`: no folder with such a name, or inside one, can be allowed. Take one outside of it |
+| `... has the name of the toolkit's own data` | Your ghosts are safe from scripts by the names `tmds-toolkit`, `tmds-toolkit-library` and `tmds-toolkit-join`: no folder with such a name, or inside one, can be allowed. Take one outside of it |
+| `no app can be joined` | Open the app, press **Programs**, and tick **Let programs join**. It is off after each start |
+| `the app has let go` | It was closed, or you have pressed **Stop**. Switch it on again, and start the script again |
+| `The toolkit runs as administrator` | Start the app as usual, without *Run as administrator* |
 | `this path does not work` | A path begins with the folder's own name and has only `/`: `ghosts/first.ghost` |
 
 **Exit codes** of `tmds call` and `tmds run`: 0 it worked, 1 the system said no, 2 wrong parameters or no such command, 3 not found, 4 not now, 5 the ghost has no buttons, 6 a refused or too large file, 7 conflict,

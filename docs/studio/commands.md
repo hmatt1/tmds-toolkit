@@ -51,7 +51,7 @@ The last column says where it is now: a button of the app, or a command of `tmds
 
 | Command | Kind | Parameters | Result, notes | Today |
 |---|---|---|---|---|
-| `app.hello` | Q | `api`? | **Built.** versions, what this host can do, what this caller may do | |
+| `app.hello` | Q | `api`?, `name`? | **Built.** versions, what this host can do, what this caller may do. `name` is what the person at the app sees | |
 | `app.state` | Q | | open files, view, track, playback, jobs, revisions, graphics in use | status bar |
 | `commands.list` | Q | `group`?, `find`? | **Built.** names, what each `changes` (`nothing`, `view`, `project`), whether `edit.undo` takes it back, one sentence each | |
 | `commands.get` | Q | `method` | **Built.** documentation, schemas, example | |
@@ -103,8 +103,9 @@ The last column says where it is now: a button of the app, or a command of `tmds
 |---|---|---|---|---|
 | `tracks.list` | Q | `environment`?, `with_ghosts`?; later `save`? | **Built** without a window. Each with its `name` in the app, `Stadium A1`, which works wherever a track is named. Names of a save's tracks only with `names: true` | list; `tracks list`, `saves show` |
 | `tracks.browse` | V | `environment` or `save`, `language`? | what the list shows | Stadium, Desert, Rally, **Your tracks**, **Names in** |
-| `tracks.open` | J | `track`, `balloon`?; later `time_of_day`? | **Built** without a window, for the 90 races. Done when it is placed and its ghosts are read; the picture may still be loading | click, `--select` |
-| `tracks.get` | Q | `track`? | **Built** without a window. Medals, laps, checkpoints, blocks, oddities, what it still needs | details; `tracks show`, `saves track` |
+| `tracks.open` | J | `track`, `balloon`?; later `time_of_day`? | **Built**, for the 90 races. Done when it is placed and its ghosts are read; the picture may still be loading. In the app the balloons are the person's choice | click, `--select` |
+| `tracks.look` | Q | `at`?, `centre_m`?, `radius_m`?, `size_px`? | **Built.** The open track from above as a PNG, with the lines of the shown ghosts, and in numbers what is where. No name is ever in it | the tool `look` for assistants |
+| `tracks.get` | Q | `track`? | **Built.** Medals, laps, checkpoints, blocks, oddities, what it still needs | details; `tracks show`, `saves track` |
 | `tracks.set_options` | V | `time_of_day`?, `haze`?, `moving_sky`?, `markers`?, `grid`?, `collision`?, `lines_in_front`?, `outlines`?, `balloon`? | `haze` is for the camera in use, as today | **Time of day**, **More options** |
 | `tracks.get_packed` | Q | `from` | a track that was cut out of a save | `saves packed` |
 | `saves.get` | Q | `save` | kind, damage, notes; no names | **About this save** |
@@ -244,8 +245,8 @@ Designed in M12's `library.md` §9. It and this page agree on names and kinds.
 | `drive.from_here` | V | | the same to the step that the physics lab looks at (`physics.step`); then it waits. `not_now` if the end is shown |
 | `drive.restart` | V | `keep`? | from the countdown, also after the finish. The clock runs on if it was running, else it stands |
 | `drive.stop` | V | `keep`?, `name`? | keeps the run as a ghost, finished or not; that part is an edit of its own. What cannot be kept is an error, and driving goes on |
-| `drive.keep_last` | V | `name`?, `fastest`? | **The person's**: `not_allowed` for programs once they join the app ([scripting.md](scripting.md) 8). Makes a ghost of the person's last finished drive that they have not kept, whatever took it away: a restart, going back, another track. Or of their fastest one: of each track the last and the fastest are held, also one that was left on purpose; the last is always the newest. `drive.get` has them as `last` and `fastest` |
-| `drive.bring_back` | V | | **The person's**: `not_allowed` for programs once they join the app ([scripting.md](scripting.md) 8). Brings back the kept drive that was undone last, with its number and name |
+| `drive.keep_last` | V | `name`?, `fastest`? | **The person's**: `not_allowed` for programs in the app ([scripting.md](scripting.md) 8). Makes a ghost of the person's last finished drive that they have not kept, whatever took it away: a restart, going back, another track. Or of their fastest one: of each track the last and the fastest are held, also one that was left on purpose; the last is always the newest. `drive.get` has them as `last` and `fastest` |
+| `drive.bring_back` | V | | **The person's**: `not_allowed` for programs in the app ([scripting.md](scripting.md) 8). Brings back the kept drive that was undone last, with its number and name |
 | `drive.take_over` | V | `ghost`, `at` | everything before that moment is the ghost's; it has to be before the finish. It waits paused. `needs_buttons` unless they are `same`; `not_ready` while they are tried |
 | `drive.set_keys` | V | `does`, `keys` | the person's keys for `left`, `right`, `accelerate`, `brake`, `air_brake`, `respawn`, `horn`, `restart`, `back`, `pause`. `null`: the usual ones. Keys are named by their place, as on an American keyboard. **Only the person can:** `not_allowed` for everybody else. Kept with their other choices ([library.md](library.md) 7.6) |
 | `drive.get` | Q | | `state` (`nobody`, `preparing`, `waiting`, `driving`, `paused`, `refused`, `over`, `full`), who, against, step, `waits_at_step` while the lab looks back, `position_m`, race time, km/h, lap, respawns, last split with gaps, finish, `won`, `refused_piece`, `late_steps`, and `events` of this attempt: `started`, `split`, `put_back`. Afterwards `kept`; `last` and `fastest` that are held |
@@ -289,7 +290,7 @@ built.** Steps are the run's own, with the countdown from -181 on.
 | `runs.keep` | R | `run`, `name`? | an ordinary ghost with the same number, with the buttons up to where the drive ends. Undo makes it a run again |
 | `runs.discard` | R | `run` | undo brings it back |
 | `runs.get` | Q | `run`, `at_step`? | `state` (`driving`, `finished`, `no_more_buttons`, `too_many_pieces`, `back_to_start`, `waiting`), `changed_from_step` (the buttons), `differs_from_step` (the car), finish and splits with gaps to the original, `missed`, `driven_to_step`; with `at_step` also `car`: `position_m`, `velocity_m_per_s`, `kmh` and `direction` before that step |
-| `runs.try` | Q | `run`, `variants`, `until_step`?, `at_step`?, `along`?, `most_steps`? | drives variants without touching the document: `tried` and, for each, state, finish, splits, `progress_m` along the way of another ghost, and the car at `at_step`. 10 000 steps in a call beside a window, 100 000 without one, or `most_steps`, at most 100 000 (editor.md 6) |
+| `runs.try` | Q | `run`, `variants`, `until_step`?, `at_step`?, `along`?, `most_steps`? | drives variants without touching the document: `tried` and, for each, state, finish, splits, `progress_m` along the way of another ghost, and the car at `at_step`. 10 000 steps in a call beside a window, 100 000 without one, or `most_steps`: at most 100 000, and 20 000 beside a window (editor.md 6) |
 
 `R`: a step that is undone like an edit, but needs more than the document to be made. `drive.stop { keep }` after taking over a run puts the drive into that run.
 
@@ -297,9 +298,9 @@ built.** Steps are the run's own, with the countdown from -181 on.
 
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
-| `connections.list` | Q | | Part 2. Who is connected, what each may do |
-| `connections.set` | V | `on`?, `read_folders`?, `write_folders`?, `may_overwrite`? | **only the person** |
-| `connections.stop` | V | `connection` | |
+| `connections.list` | Q | | Not built, and perhaps never: who has joined is shown in the app, to the person |
+| `connections.set` | V | `on`? | **only the person**: the switch in the card **Programs** |
+| `connections.stop` | V | `connection` | **only the person**: the button **Stop** |
 
 ### R7 Video (M19)
 

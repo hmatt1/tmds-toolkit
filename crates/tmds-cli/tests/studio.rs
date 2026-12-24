@@ -11,6 +11,9 @@ fn tmds() -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_tmds"));
     // Whoever runs the tests may have set it.
     c.env_remove("TMDS_GAME");
+    // Nor may a test look at their library, or join an app that they have open.
+    let nowhere = std::env::temp_dir().join("tmds-cli-no-library");
+    c.env("TMDS_LIBRARY_DIR", nowhere);
     c
 }
 
@@ -91,6 +94,31 @@ fn exit_codes_and_where_errors_go() {
         (&e["error"]["data"]["kind"], err.as_str(), got),
         (&"not_now".into(), "", Some(4))
     );
+}
+
+/// Without an app it says so, for people and for programs, and an app has its game already. An assistant's program starts all the same: the app may come later.
+#[test]
+fn joining_needs_an_app() {
+    for args in [
+        &["call", "app.hello", "--join"][..],
+        &["call", "app.hello", "--join=1234"],
+        &["rpc", "--join"],
+    ] {
+        let (out, err, code) = said(&tmds().args(args).output().expect("runs"));
+        assert_eq!((code, out.as_str()), (Some(9), ""), "{args:?}: {err}");
+        assert!(err.contains("press Programs"), "{args:?}: {err}");
+    }
+    for args in [
+        &["rpc", "--join", "--game", "x.nds"][..],
+        &["rpc", "--join=x"],
+    ] {
+        let (_, _, code) = said(&tmds().args(args).output().expect("runs"));
+        assert_eq!(code, Some(2), "{args:?}");
+    }
+    let mut c = tmds();
+    c.args(["mcp", "--join"]).stdin(Stdio::null());
+    let (_, err, code) = said(&c.output().expect("runs"));
+    assert_eq!((code, err.as_str()), (Some(0), ""));
 }
 
 /// Neither the variable for the game nor anything else in the surroundings gives a right.
@@ -315,7 +343,9 @@ fn the_examples_work_when_copied() {
     ]));
     assert_eq!(made.2, Some(0), "{made:?}");
     std::fs::rename(room.0.join("tables/mine.ghost"), room.0.join("mine.ghost")).expect("moves");
-    for line in PAGE.lines().filter(|l| l.starts_with("tmds ")) {
+    // Those that join the app are tried in `tmds-app`, which has one.
+    let is_here = |l: &&str| l.starts_with("tmds ") && !l.contains(" --join");
+    for line in PAGE.lines().filter(is_here) {
         let args: Vec<&str> = line.split_whitespace().skip(1).collect();
         let (out, err, code) = in_room(tmds().args(&args));
         assert_eq!((code, err.as_str()), (Some(0), ""), "{line}: {out}");

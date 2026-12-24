@@ -113,14 +113,15 @@ Only the person, for now: a program can look at the stored ghosts (`library.list
 | `texts.set` | search, **Clear**, language buttons |
 | `texts.copy` | **Copy** buttons |
 
-## Only without a window
+## Otherwise in the app
 
-`tracks.list`, `tracks.get`, `tracks.open` and `library.list` work in `tmds`, and are `unavailable` in the app until its views follow the session ([scripting.md](../scripting.md) 8).
+`library.list`, and everything that names a file or a stored ghost, is done by the program `tmds` with the rights that it was started with, also when it has joined the app ([scripting.md](../scripting.md) 8.2). `playback.advance` and `drive.step` work in
+both; without a window they are the only way in which time goes by.
 
 ## Never commands
 
 **Window layout** (R6.2): **List** and **Details**, the width of panels, scrolling, opening *More options*, *Technical details* and other headers, menus, focus, tooltips, and typing before Enter. The same for *Find and sort* and *More* in the list of
 ghosts, which only choose what of it is seen.
 
-**Only the person** (R1.11): emptying the recycle bin, and everything else that deletes a stored ghost for good. Also what is remembered from visit to visit ([library.md](../library.md) 7.6): the box **Keep my game, saves, drives and settings**, and **Usual settings**. The choices
+**Only the person:** letting programs join, **Stop**, **Put back** and **Leave it so**. And (R1.11): emptying the recycle bin, and everything else that deletes a stored ghost for good. Also what is remembered from visit to visit ([library.md](../library.md) 7.6): the box **Keep my game, saves, drives and settings**, and **Usual settings**. The choices
 themselves have commands where they are the session's (`sound.set`, `effects.set`, `lines.set`, `playback.set`, `camera.set`, `physics.set_overlays`, medals by `ghosts.set`; the keys are the person's).

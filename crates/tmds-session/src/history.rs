@@ -8,6 +8,8 @@ use std::fmt;
 
 use crate::document::{Document, EditCx, Kept, Part, StepId, Value, bytes_of};
 use crate::error::{Error, Kind};
+use crate::guests::{IN_A_BROWSER, check_driver};
+use crate::names::GhostKey;
 
 /// Who sends a command: the person at the app, or a connection by the number we gave it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -74,6 +76,49 @@ impl Step {
     }
 }
 
+/// Who was the last to do something with a ghost of the project, whatever way: a command, undo, or doing again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Hands {
+    /// Made it, or its recording, come or go: a run gets one when it is kept, and another one when it is kept again.
+    pub moved: Option<Caller>,
+    /// Gave it another name.
+    pub named: Option<Caller>,
+}
+
+/// What of a ghost is as a program has left it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ProgramsPart {
+    parts: Vec<Part>,
+    named: Option<Caller>,
+}
+
+/// Which way the changes go does not matter.
+fn note(hands: &mut BTreeMap<u32, Hands>, who: Caller, changes: &BTreeMap<Part, (Kept, Kept)>) {
+    for (part, (a, b)) in changes {
+        let (Part::Name(n) | Part::File(n)) = part else {
+            continue;
+        };
+        let of = hands.entry(*n).or_default();
+        let is_there = value(a).is_some() && value(b).is_some();
+        if is_there && matches!(part, Part::Name(_)) {
+            of.named = Some(who);
+        } else {
+            of.moved = Some(who);
+        }
+    }
+}
+
+/// Which parts are now as a program has left them, and not as the person has.
+fn note_programs(parts: &mut BTreeSet<Part>, who: Caller, changes: &BTreeMap<Part, (Kept, Kept)>) {
+    if IN_A_BROWSER {
+        // Nobody but the person changes anything.
+    } else if matches!(who, Caller::Connection(_)) {
+        parts.extend(changes.keys());
+    } else {
+        parts.retain(|p| !changes.contains_key(p));
+    }
+}
+
 /// Parts, and things with all their parts.
 #[derive(Default)]
 struct Reach {
@@ -108,8 +153,16 @@ pub struct History {
     /// In bytes, about, with what was undone.
     size: usize,
     limit: usize,
+    /// Who has made the last change.
+    pub(crate) changed_by: Option<Caller>,
+    /// By the ghosts' numbers. Steps can be forgotten, this is not.
+    hands: BTreeMap<u32, Hands>,
+    /// See [`History::is_a_programs`].
+    programs: BTreeSet<Part>,
     /// See [`crate::Session::past_locks`].
     pub(crate) past_locks: bool,
+    /// The person drives, and these ghosts are part of that ([`crate::guests::check_driver`]).
+    pub(crate) driven_with: Option<Vec<GhostKey>>,
     /// See [`crate::Session::revision`].
     pub(crate) revision: u64,
     /// An edit is only tried: nothing comes of it, and this says whether anything would have.
@@ -124,7 +177,11 @@ impl History {
             next: 1,
             size: 0,
             limit,
+            changed_by: None,
+            hands: BTreeMap::new(),
+            programs: BTreeSet::new(),
             past_locks: false,
+            driven_with: None,
             revision: 0,
             only_tried: None,
         }
@@ -197,6 +254,7 @@ impl History {
             return Ok((out, false));
         }
         after.check()?;
+        check_driver(self.driven_with.as_deref(), who, changes.keys().copied())?;
         if who != Caller::Start && !self.past_locks {
             crate::ghost_looks::check_locks(doc, &after, changes.keys().copied(), None)?;
         }
@@ -206,6 +264,9 @@ impl History {
         }
         *doc = after;
         self.revision += 1;
+        self.changed_by = Some(who);
+        note(&mut self.hands, who, &changes);
+        note_programs(&mut self.programs, who, &changes);
         if who == Caller::Start {
             let of_no_thing = changes.keys().filter(|p| p.thing().is_none());
             self.take_out(&of_no_thing.copied().collect());
@@ -323,6 +384,36 @@ impl History {
             .for_each(|all| all.retain(|s| !is_empty(s)));
     }
 
+    pub(crate) fn hands(&self, thing: u32) -> Hands {
+        self.hands.get(&thing).copied().unwrap_or_default()
+    }
+
+    /// Whether a program was the last to change this.
+    pub(crate) fn is_a_programs(&self, part: Part) -> bool {
+        self.programs.contains(&part)
+    }
+
+    pub(crate) fn programs_part(&self, thing: u32) -> ProgramsPart {
+        let is_of = |p: &&Part| p.ghost() == Some(GhostKey::Number(thing));
+        ProgramsPart {
+            parts: self.programs.iter().filter(is_of).copied().collect(),
+            named: self.hands(thing).named,
+        }
+    }
+
+    /// It has come back as it was, and this of it is not the person's.
+    pub(crate) fn is_still_theirs(&mut self, thing: u32, of: ProgramsPart) {
+        self.programs.extend(of.parts);
+        self.hands.entry(thing).or_default().named = of.named;
+    }
+
+    /// The person wants it as it is, name and looks.
+    pub(crate) fn is_the_persons_now(&mut self, thing: u32) {
+        self.hands.entry(thing).or_default().named = Some(Caller::Person);
+        let is_of = |p: &Part| p.ghost() == Some(GhostKey::Number(thing));
+        self.programs.retain(|p| !is_of(p));
+    }
+
     fn forget_undone(&mut self, who: Caller) {
         for s in self.undone.remove(&who).into_iter().flatten() {
             self.size -= s.size();
@@ -379,6 +470,8 @@ impl History {
         back.check()?;
         *doc = back;
         self.revision += 1;
+        self.changed_by = Some(who);
+        self.hands.entry(thing).or_default().moved = Some(who);
         let step = &mut self.steps[at];
         let before = step.size();
         step.changes.retain(|p, _| !its(p));
@@ -418,10 +511,14 @@ impl History {
         }
         back.check()?;
         let changed = step.changes.keys().copied();
+        check_driver(self.driven_with.as_deref(), who, changed.clone())?;
         crate::ghost_looks::check_locks(doc, &back, changed, Some(step.at))?;
         let words = step.words.clone();
         *doc = back;
         self.revision += 1;
+        self.changed_by = Some(who);
+        note(&mut self.hands, who, &step.changes);
+        note_programs(&mut self.programs, who, &step.changes);
         if let Some(step) = self.take(at) {
             self.size += step.size();
             self.undone.entry(who).or_default().push(step);
@@ -465,9 +562,13 @@ impl History {
         }
         again.check()?;
         let changed = step.changes.keys().copied();
+        check_driver(self.driven_with.as_deref(), who, changed.clone())?;
         crate::ghost_looks::check_locks(doc, &again, changed, Some(step.at))?;
         *doc = again;
         self.revision += 1;
+        self.changed_by = Some(who);
+        note(&mut self.hands, who, &step.changes);
+        note_programs(&mut self.programs, who, &step.changes);
         let at = self.number();
         let step = self.undone.get_mut(&who).and_then(Vec::pop);
         Ok(step.map(|s| {
@@ -505,8 +606,13 @@ impl History {
     /// Another project: nothing of the old one can come back.
     pub fn clear(&mut self) {
         self.revision += 1;
+        self.changed_by = None;
         self.steps.clear();
         self.undone.clear();
+        self.hands.clear();
+        if !IN_A_BROWSER {
+            self.programs.clear();
+        }
         self.size = 0;
     }
 }
@@ -717,6 +823,63 @@ mod tests {
         assert_eq!(b.name(1), Some("Anna"));
         b.undo(ME).expect("undoes");
         assert_eq!(b.doc, Document::default());
+    }
+
+    /// Whoever it was, by a command, by undo and by doing again; also when the step itself is forgotten.
+    #[test]
+    fn who_did_it_is_known() {
+        let mut b = Both::new();
+        let is = |b: &Both, moved, named| {
+            assert_eq!(b.h.hands(1), Hands { moved, named });
+        };
+        is(&b, None, None);
+        b.edit(ME, name(1, "Anna"));
+        is(&b, Some(ME), None);
+        b.edit(SCRIPT, name(1, "Berta"));
+        is(&b, Some(ME), Some(SCRIPT));
+        b.edit(ME, name(1, "Clara"));
+        is(&b, Some(ME), Some(ME));
+        b.undo(ME).expect("undoes");
+        b.undo(SCRIPT).expect("undoes");
+        is(&b, Some(ME), Some(SCRIPT));
+        // Its looks are nobody's coming or going.
+        b.edit(ME, show(1, false));
+        is(&b, Some(ME), Some(SCRIPT));
+        b.edit(SCRIPT, |cx| cx.remove(1));
+        is(&b, Some(SCRIPT), Some(SCRIPT));
+        b.undo(SCRIPT).expect("undoes");
+        b.edit(ME, |cx| cx.remove(1));
+        is(&b, Some(ME), Some(SCRIPT));
+        b.undo(ME).expect("undoes");
+        // A program does the same meanwhile, and takes it back.
+        b.edit(SCRIPT, |cx| cx.remove(1));
+        b.undo(SCRIPT).expect("undoes");
+        is(&b, Some(SCRIPT), Some(SCRIPT));
+        b.h.redo(&mut b.doc, ME).expect("again");
+        assert_eq!(b.name(1), None);
+        is(&b, Some(ME), Some(SCRIPT));
+        b.edit(SCRIPT, medal(Medal::Silver, true));
+        is(&b, Some(ME), Some(SCRIPT));
+        b.h.bring_back(&mut b.doc, ME, 1).expect("fits");
+        assert_eq!(b.name(1), Some("Anna"));
+        b.h.clear();
+        is(&b, None, None);
+    }
+
+    /// Part by part, for whatever only follows the person.
+    #[test]
+    fn what_a_program_has_left_is_known() {
+        let mut b = Both::new();
+        b.edit(ME, name(1, "Anna"));
+        b.edit(ME, show(1, false));
+        b.edit(SCRIPT, show(1, true));
+        let is = |b: &Both| [Part::Name(1), Part::Shown(1)].map(|p| b.h.is_a_programs(p));
+        assert_eq!(is(&b), [false, true]);
+        b.edit(ME, show(1, false));
+        assert_eq!(is(&b), [false, false]);
+        b.edit(SCRIPT, name(1, "Berta"));
+        b.edit(Caller::Start, name(1, "Anna"));
+        assert_eq!(is(&b), [false, false]);
     }
 
     /// The step that came between can be forgotten before the drag goes on. What it has set is still theirs.

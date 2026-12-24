@@ -139,6 +139,12 @@ impl Shape for f64 {
     }
 }
 
+impl Shape for [f64; 2] {
+    fn schema() -> Json {
+        json!({ "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 })
+    }
+}
+
 impl Shape for i32 {
     fn schema() -> Json {
         json!({ "type": "integer" })
@@ -398,6 +404,8 @@ pub(crate) const LIMITS: &[(&str, &str, f64, f64)] = &[
     ("runs.try", "most_steps", 1.0, 100_000.0),
     ("physics.step_stages", "stages", -100_000.0, 100_000.0),
     ("tracks.open", "balloon", 0.0, 2.0),
+    ("tracks.look", "radius_m", 1.0, 5000.0),
+    ("tracks.look", "size_px", 200.0, 1200.0),
 ];
 
 /// Writes the limits of a field into its schema.
@@ -470,7 +478,7 @@ words! {
     StageName: "input" "surface" "engine" "push" "grip" "move" "air" "contacts" "springs" "result";
     RunButton: "left" "right" "accelerate" "brake" "down" "up" "respawn" "horn";
     Does: "left" "right" "accelerate" "brake" "air_brake" "respawn" "horn" "restart" "back" "pause" "camera";
-    EventName: "document.changed" "track.opened" "playback.changed";
+    EventName: "document.changed" "track.opened" "playback.changed" "jobs.finished";
     EnvironmentName: "stadium" "desert" "rally";
 }
 
@@ -502,6 +510,8 @@ pub enum EventName {
     Track,
     #[serde(rename = "playback.changed")]
     Playback,
+    #[serde(rename = "jobs.finished")]
+    Jobs,
 }
 
 impl EventName {
@@ -510,6 +520,7 @@ impl EventName {
             Self::Document => "document.changed",
             Self::Track => "track.opened",
             Self::Playback => "playback.changed",
+            Self::Jobs => "jobs.finished",
         }
     }
 }

@@ -88,6 +88,14 @@ impl Part {
         }
     }
 
+    /// The ghost that it is something of.
+    pub(crate) fn ghost(self) -> Option<GhostKey> {
+        match self.whose() {
+            Some(Whose::Medal(_, m)) => Some(GhostKey::Medal(m)),
+            _ => self.thing().map(GhostKey::Number),
+        }
+    }
+
     /// Whose looks it is one of.
     fn whose(self) -> Option<Whose> {
         match self {

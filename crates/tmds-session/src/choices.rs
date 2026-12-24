@@ -320,6 +320,11 @@ impl Session {
     /// These were chosen another time, or in another window. That is how things are, and no step of anybody. What nobody could choose here is as
     /// usual; names that are not known are left alone.
     pub fn set_choices(&mut self, new: &Changes) {
+        // Whatever programs have made of them.
+        if !crate::guests::IN_A_BROWSER {
+            let before = &mut self.state_mut().guests.before;
+            before.retain(|name, _| !new.contains_key(name));
+        }
         self.set_chosen_keys(new);
         for name in ["smooth", "countdown"] {
             if let Some(on) = new.get(name) {

@@ -1573,7 +1573,10 @@ pub struct AllTried {
 impl RunsTry {
     pub(crate) fn get(self, s: &Session) -> Result<AllTried, Error> {
         // Nobody's picture stands still where nobody looks.
-        let usual = if s.has_window() { TRIED } else { TRIED_AT_MOST };
+        let (usual, most_at_once) = match s.has_window() {
+            true => (TRIED, 2 * TRIED),
+            false => (TRIED_AT_MOST, TRIED_AT_MOST),
+        };
         let s = s.state();
         let (n, _) = run_of(&s.doc, self.run)?;
         let d = s.driven(n).filter(|d| d.is_done());
@@ -1592,7 +1595,10 @@ impl RunsTry {
             Some(n) => {
                 let n = usize::try_from(n).ok();
                 let n = n.filter(|n| (1..=TRIED_AT_MOST).contains(n));
-                n.ok_or_else(|| Error::out_of_range("most_steps", 1.0, TRIED_AT_MOST as f64))?
+                let n =
+                    n.ok_or_else(|| Error::out_of_range("most_steps", 1.0, TRIED_AT_MOST as f64))?;
+                // However much somebody asks for, a person's picture does not stand still for that long.
+                n.min(most_at_once)
             }
         };
         let until = update("until_step", self.until_step)?;

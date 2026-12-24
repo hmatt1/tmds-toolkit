@@ -1905,7 +1905,7 @@ impl TmdsApp {
             Some(Do::Undo(back)) => self.undo(back),
             Some(Do::Keep(things)) => {
                 for thing in &things {
-                    self.keep(thing);
+                    self.keep_as_it_is(thing);
                 }
             }
             Some(Do::DontKeep(ids)) => self.dont_keep(&ids),
@@ -2556,7 +2556,7 @@ impl TmdsApp {
                     self.watch(&file);
                 }
             }
-            Act::Keep(thing) => self.keep(thing),
+            Act::Keep(thing) => self.keep_as_it_is(thing),
             Act::Forget(thing) => self.forget(thing),
             Act::Close(Thing::Game) => self.close_game(),
             Act::Close(Thing::Save(id)) => self.close_save(*id),

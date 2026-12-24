@@ -760,17 +760,23 @@ impl TracksView {
             && !self.has_lab()
             && w.refused().is_none()
         {
+            // A program lets the time go by itself, and no key of the person's does anything for it.
+            let (title, more) = if w.who == tmds_session::Caller::Person {
+                ("Paused", GOES_ON)
+            } else {
+                ("A program is at the wheel", "It drives step by step.")
+            };
             let center = rect.center();
             say(
                 &p,
                 center,
                 Align2::CENTER_CENTER,
-                "Paused",
+                title,
                 big,
                 Color32::WHITE,
             );
             let at = center + egui::vec2(0.0, big);
-            say(&p, at, Align2::CENTER_CENTER, GOES_ON, mid, Color32::WHITE);
+            say(&p, at, Align2::CENTER_CENTER, more, mid, Color32::WHITE);
         }
         // With the lab open its panel says so. At the top, under the game's own display: below it covers the names of places.
         if w.looks_back().is_some() && !self.has_lab() {

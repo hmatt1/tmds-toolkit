@@ -1,7 +1,8 @@
 //! Why a command did not work.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::{Mutex, PoisonError};
 
 use serde::ser::{Serialize, SerializeStruct, Serializer};
 use serde_json::Value as Json;
@@ -43,6 +44,25 @@ pub enum Kind {
 }
 
 impl Kind {
+    const ALL: [Self; 16] = [
+        Self::Invalid,
+        Self::NoSuchCommand,
+        Self::NotFound,
+        Self::NotNow,
+        Self::NotReady,
+        Self::Conflict,
+        Self::Exists,
+        Self::Unavailable,
+        Self::Busy,
+        Self::NeedsButtons,
+        Self::NotAllowed,
+        Self::Cancelled,
+        Self::RefusedFile,
+        Self::TooLarge,
+        Self::Failed,
+        Self::Internal,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Invalid => "invalid",
@@ -171,9 +191,40 @@ impl Error {
         Self::new(Kind::Unavailable, message).with("why", why)
     }
 
+    /// An error as [`Error::serialize`] has written it, in another program of ours.
+    pub fn read(written: &Json) -> Self {
+        let data = &written["data"];
+        let kind = Kind::ALL.into_iter().find(|k| data["kind"] == k.name());
+        // One of the standard's own, for what is no call.
+        let kind = kind.unwrap_or(Kind::Internal);
+        let mut e = Self::new(kind, written["message"].as_str().unwrap_or_default());
+        for (key, value) in data.as_object().into_iter().flatten() {
+            if key != "kind" {
+                e.data.push((known(key), value.clone()));
+            }
+        }
+        e
+    }
+
     pub fn why(&self) -> Option<&str> {
         let found = self.data.iter().find(|(k, _)| *k == "why");
         found.and_then(|(_, v)| v.as_str())
+    }
+}
+
+/// The names of data are few, and stay for as long as the program runs: each is held once.
+fn known(key: &str) -> &'static str {
+    static ALL: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+    let mut all = ALL.lock().unwrap_or_else(PoisonError::into_inner);
+    match all.get(key) {
+        Some(k) => k,
+        // Whoever sends more than there are is not one of ours.
+        None if all.len() >= 200 => "more",
+        None => {
+            let key: &'static str = Box::leak(key.to_owned().into_boxed_str());
+            all.insert(key);
+            key
+        }
     }
 }
 
@@ -197,3 +248,20 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_is_the_same_on_the_other_side() {
+        for kind in Kind::ALL {
+            let e = Error::new(kind, "No.").with("why", "held").with("limit", 3);
+            let there = Error::read(&serde_json::to_value(&e).expect("JSON"));
+            assert_eq!((there.kind, there.why()), (kind, Some("held")));
+            assert_eq!(serde_json::json!(there), serde_json::json!(e));
+        }
+        let none = Error::read(&serde_json::json!({ "code": -32700, "message": "x" }));
+        assert_eq!(none.kind, Kind::Internal);
+    }
+}

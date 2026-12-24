@@ -208,7 +208,9 @@ fn the_tools_name_every_command() {
     let both = words("query") + &words("run");
     for s in tmds_session::specs() {
         let (_, verb) = s.name.split_once('.').expect("two parts");
-        let is_there = both.contains(s.name) || both.contains(&format!(".{verb}"));
+        // Its picture comes with the tool `look`.
+        let is_there =
+            both.contains(s.name) || both.contains(&format!(".{verb}")) || s.name == "tracks.look";
         assert!(
             is_there
                 || ["calls", "events", "app", "commands"]

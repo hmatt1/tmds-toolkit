@@ -57,6 +57,8 @@ web-time = "1.1"
 # wgpu, same major as eframe 0.38's egui-wgpu. Native: the platform backends wgpu enables by
 # default. Web: WebGPU only, no WebGL2 fallback (see docs/app.md).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Programs that join the app: who may do what, their lines, and the pipe. Never in a browser.
+tmds-rpc = { path = "../tmds-rpc" }
 wgpu = { version = "30.0", default-features = false, features = ["std", "wgsl", "parking_lot", "dx12", "metal", "vulkan", "gles"] }
 
 # Blocks on the GPU in the model viewer's ROM tests (headless renders). Already in the tree.

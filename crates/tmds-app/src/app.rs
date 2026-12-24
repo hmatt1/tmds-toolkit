@@ -23,6 +23,10 @@ mod drives;
 /// What happens with files: opening, keeping, closing, forgetting.
 #[path = "library/flow.rs"]
 mod flow;
+/// Programs that join.
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "programs.rs"]
+mod programs;
 
 /// With what a start tries to draw.
 #[cfg(not(target_arch = "wasm32"))]
@@ -290,6 +294,8 @@ pub struct TmdsApp {
     mode: Option<usize>,
     /// What is open, what is kept, and which page is shown.
     desk: Desk,
+    #[cfg(not(target_arch = "wasm32"))]
+    programs: programs::Programs,
 }
 
 /// For the log (in a browser its console) and natively the terminal. Never a file's name or folder, nor anything out of a
@@ -369,6 +375,8 @@ impl TmdsApp {
             source_views: Vec::new(),
             mode: None,
             desk: Desk::new(library, &cc.egui_ctx),
+            #[cfg(not(target_arch = "wasm32"))]
+            programs: programs::Programs::default(),
         }
     }
 
@@ -492,6 +500,11 @@ impl TmdsApp {
                 }
                 ui.separator();
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.programs_button(ui);
+                ui.separator();
+            }
             ui.label(format!("Renderer: wgpu / {}", self.backend))
                 .on_hover_text(&self.adapter);
             if busy {
@@ -580,11 +593,15 @@ impl eframe::App for TmdsApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.host.turn(ctx);
         #[cfg(not(target_arch = "wasm32"))]
-        self.asks_before_closing(ctx);
+        {
+            self.serve_programs(ctx);
+            self.asks_before_closing(ctx);
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn on_exit(&mut self) {
+        self.host.stop_programs();
         self.store_the_last();
     }
 
@@ -595,10 +612,14 @@ impl eframe::App for TmdsApp {
         self.handle_input(&ctx);
         self.poll_gpu_health();
 
+        #[cfg(not(target_arch = "wasm32"))]
+        self.programs_line(ui);
         self.bars(ui);
         self.hide_others();
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         self.page(ui);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.programs_card(&ctx);
         for problem in self.host.after_ui(&ctx) {
             self.notice(problem, true, None);
         }

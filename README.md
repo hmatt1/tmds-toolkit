@@ -121,7 +121,8 @@ With the command-line tool `tmds`, a script, a program or an AI assistant can dr
 - **`tmds rpc`** talks with a program in any language.
 - **`tmds mcp`** is for AI assistants that can use tools by the Model Context Protocol.
 
-They work on their own, without a window, and reach only the folders you allow. They can't join the app while it runs yet: that comes later.
+They work on their own, without a window, and reach only the folders you allow. Or they work in the app that you have open: press **Programs** at the bottom, let programs join, and start them with
+`--join`. You see everything they do, **Stop** sends them away, and your library, your settings and your own drives stay yours. That is for the app on your computer, not for the page in a browser.
 
 ## What is exact, and what is not
 

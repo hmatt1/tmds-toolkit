@@ -142,6 +142,7 @@ impl State {
         };
         let mut all: Vec<String> = kept.into_iter().map(name).collect();
         all.extend(self.undone_only_here().map(str::to_owned));
+        all.extend(self.taken_only_here().map(|t| t.name.clone()));
         let finishes = self.finishes();
         let newest_open = finishes.iter().rposition(|f| f.open);
         for i in (0..finishes.len()).filter(|i| finishes[*i].open).rev() {
@@ -165,6 +166,7 @@ impl State {
             || self.unsaved_runs().next().is_some()
             || self.finishes().iter().any(|f| f.open)
             || self.undone_only_here().next().is_some()
+            || self.taken_only_here().next().is_some()
             || self.lone_copies().next().is_some()
     }
 
@@ -564,6 +566,18 @@ impl Session {
         // A run as it is, with buttons that are not driven, too: it may end early now, and that is just what somebody is about to change.
         all.extend(s.changed_runs().map(|n| parked(&n)));
         all.extend(s.lone_copies().map(|n| parked(&n)));
+        // And what a program has taken off the track, if nobody else has it.
+        if !crate::guests::IN_A_BROWSER {
+            let taken = s.taken_only_here().map(|t| Parked {
+                number: t.number,
+                parts: t.parts.clone(),
+            });
+            let taken: Vec<Parked> = taken.collect();
+            self.state_mut()
+                .unsaved
+                .extend(taken.iter().map(|t| t.number));
+            all.extend(taken);
+        }
         self.drives.parked.append(&mut all);
     }
 
@@ -610,6 +624,7 @@ impl Session {
         s.brought = BTreeSet::new();
         s.copies = BTreeMap::new();
         s.named = 0;
+        s.guests.taken.clear();
     }
 
     /// The kept drives that wait for a game, and those of the open one.
@@ -675,5 +690,6 @@ impl Session {
             self.leave_the_wheel(true);
             self.turned();
         }
+        self.forget_caller(who);
     }
 }

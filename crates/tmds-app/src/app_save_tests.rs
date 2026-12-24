@@ -21,6 +21,9 @@ use crate::test_ui::{Files, Window};
 /// Opening, keeping, forgetting: the library in the whole app.
 #[path = "library/flow_tests.rs"]
 mod flow_tests;
+/// Programs that join it.
+#[path = "joined_tests.rs"]
+mod joined_tests;
 /// One ghost in the library and on its track.
 #[path = "library/on_track_tests.rs"]
 mod on_track_tests;

@@ -489,7 +489,7 @@ fn removing_is_not_the_end() {
 fn limits_are_as_the_schemas_say() {
     use crate::shape::LIMITS;
     let mut s = with_a_run();
-    for (method, field, min, max) in LIMITS.iter().filter(|l| l.0 != "tracks.open") {
+    for (method, field, min, max) in LIMITS.iter().filter(|l| !l.0.starts_with("tracks.")) {
         let base = match *method {
             "camera.set" => json!({ "of": "behind" }),
             "ghosts.set" => json!({ "ghosts": "g1" }),

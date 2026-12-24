@@ -1,4 +1,4 @@
-//! `tmds call`, `run`, `commands` and `rpc`: the studio's commands without its window (`docs/studio/scripting.md`). What a command does is not here but in
+//! `tmds call`, `run`, `commands`, `rpc` and `mcp`: the studio's commands without its window, or with `--join` in the app that is open (`docs/studio/scripting.md`). What a command does is not here but in
 //! `tmds-session`, and what a caller may do is in `tmds-rpc`.
 
 use std::fmt::Write as _;
@@ -11,8 +11,9 @@ use clap::Args;
 use serde_json::{Value as Json, json};
 use tmds_rpc::desk::first_sentence;
 use tmds_rpc::help::help;
+use tmds_rpc::join::Joined;
 use tmds_rpc::protocol::{
-    End, Line, Lines, Message, as_json, guarded, quiet_panics, serve, serve_mcp,
+    End, Line, Lines, Message, as_json, guarded, quiet_panics, serve, serve_beside, serve_mcp,
 };
 use tmds_rpc::typed::{for_people, params_of};
 use tmds_rpc::{Desk, Folder, Game, Headless, Mcp, Rights, library_place, never};
@@ -20,12 +21,21 @@ use tmds_session::{
     Error, FieldSpec, Kind, MAX_CALL, MAX_NAME, Options, Spec, clean_text, spec, specs, to_base64,
 };
 
-/// The game, and what may be read and written.
-#[derive(Args)]
+/// The game, or the app that is open, and what may be read and written.
+#[derive(Args, Clone, Default)]
 pub struct McpArgs {
     /// Your game file. `TMDS_GAME` can name it instead. It is only read.
-    #[arg(long, value_name = "FILE")]
+    #[arg(long, value_name = "FILE", conflicts_with = "join")]
     game: Option<PathBuf>,
+    /// Work in the app that is open, beside the person: there, press Programs and let programs join. If several are open, --join=PROCESS says which one.
+    #[arg(
+        long,
+        value_name = "PROCESS",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "0"
+    )]
+    join: Option<u32>,
     /// A folder whose ghosts and tables may be read. In calls they are called `folder/file.ghost`. For another name: NAME=DIR.
     #[arg(long, value_name = "DIR")]
     allow_read: Vec<String>,
@@ -40,7 +50,7 @@ pub struct McpArgs {
     library: bool,
 }
 
-/// The studio that a command runs in: a new, empty one each time.
+/// The studio that a command runs in: a new, empty one each time, or with `--join` the app.
 #[derive(Args)]
 pub struct StudioArgs {
     #[command(flatten)]
@@ -158,6 +168,14 @@ impl McpArgs {
         })
     }
 
+    /// The app that is open. `name`: how the person sees who has come.
+    fn app(&self, name: &str) -> Result<Joined, Error> {
+        let none = || Error::unavailable("no_app", "there is no place for the toolkit's data");
+        let folder = tmds_rpc::join::folder().ok_or_else(none)?;
+        // No process has the number 0 that anybody could join.
+        Joined::new(&folder, self.join.filter(|p| *p != 0), name)
+    }
+
     fn tracks(&self) -> Result<Option<Arc<dyn tmds_rpc::Tracks>>, Error> {
         let named = std::env::var_os("TMDS_GAME").filter(|v| !v.is_empty());
         let named = named.map(PathBuf::from);
@@ -172,10 +190,14 @@ impl McpArgs {
 }
 
 impl StudioArgs {
-    /// Makes the studio that these name.
-    fn open(&self) -> Result<Desk, Error> {
+    /// Makes the studio that these name. `name`: what the person sees in the app, if it is that one.
+    fn open(&self, name: &str) -> Result<Desk, Error> {
         let rights = self.host.rights()?;
-        let mut desk = Desk::new(Headless::new(self.host.tracks()?), rights);
+        let mut desk = if self.host.join.is_some() {
+            Desk::joined(self.host.app(name)?, rights)
+        } else {
+            Desk::new(Headless::new(self.host.tracks()?), rights)
+        };
         let mut first =
             |method: &str, params: Json| desk.call(method, params, &Options::default(), &never);
         if let Some(track) = &self.track {
@@ -249,7 +271,7 @@ pub fn call(a: &CallArgs) -> ExitCode {
         let spec = spec(&a.method).ok_or_else(none)?;
         let params = params_of(spec, &a.args, given(a.params.as_deref())?).map_err(usage)?;
         // What cannot work without a second call is a script.
-        a.studio.open()?.call(
+        a.studio.open("tmds call")?.call(
             spec.name,
             params,
             &a.options.over(Options::default()),
@@ -290,7 +312,7 @@ pub fn run(a: &RunArgs) -> ExitCode {
             .map(|f| Box::new(f) as Box<dyn Read>)
             .map_err(|e| usage(format!("opening {file}: {e}"))),
     };
-    let ready = input.and_then(|i| Ok((i, a.studio.open()?)));
+    let ready = input.and_then(|i| Ok((i, a.studio.open("tmds run")?)));
     let (input, mut desk) = match ready {
         Ok(r) => r,
         Err(e) => return fail(&e, a.json),
@@ -384,11 +406,16 @@ fn read_line(text: &[u8]) -> Result<Message, Error> {
 
 pub fn rpc(studio: &StudioArgs) -> ExitCode {
     quiet_panics();
-    let mut desk = match studio.open() {
+    let mut desk = match studio.open("tmds rpc") {
         Ok(d) => d,
         Err(e) => return fail(&e, false),
     };
-    match serve(&mut desk, stdin(), stdout()) {
+    // In the app others do something, too, and that is told as it happens.
+    let end = match desk.events() {
+        Some(events) => serve_beside(&mut desk, stdin(), stdout(), &events),
+        None => serve(&mut desk, stdin(), stdout()),
+    };
+    match end {
         End::Done | End::Gone => ExitCode::SUCCESS,
         End::Broken => ExitCode::from(Kind::Internal.exit_code()),
     }
@@ -397,6 +424,23 @@ pub fn rpc(studio: &StudioArgs) -> ExitCode {
 /// The studio for an assistant.
 pub fn mcp(a: &McpArgs) -> ExitCode {
     quiet_panics();
+    if a.join.is_some() {
+        let rights = match a.rights() {
+            Ok(r) => r,
+            Err(e) => return fail(&e, false),
+        };
+        // Its client starts it long before anybody asks for anything: the app is looked for when a studio is opened.
+        let (join, which) = (a.join, McpArgs::default());
+        let join = Box::new(move || {
+            McpArgs {
+                join,
+                ..which.clone()
+            }
+            .app("tmds mcp")
+        });
+        serve_mcp(&mut Mcp::joined(join, rights), stdin(), stdout());
+        return ExitCode::SUCCESS;
+    }
     let ready = a.rights().and_then(|r| Ok((r, a.tracks()?)));
     let (rights, tracks) = match ready {
         Ok(r) => r,

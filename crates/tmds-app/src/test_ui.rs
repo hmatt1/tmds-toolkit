@@ -152,6 +152,7 @@ impl Window {
         let mut out = self.ctx.run_ui(input, |ui| {
             let ctx = ui.ctx().clone();
             host.turn_by(&ctx, seconds);
+            host.serve(&ctx, Default::default());
             egui::CentralPanel::default().show(ui, |ui| add(ui));
             problems.extend(host.after_ui(&ctx));
         });

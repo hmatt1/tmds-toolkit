@@ -1,0 +1,589 @@
+//! Programs that have joined the app (`docs/studio/scripting.md` 8). Each has a thread that reads and writes its lines ([`tmds_rpc::join`]), and a
+//! [`Seat`] here, on the app's thread, where its calls run between two frames. A seat has no files: no path that a program sends is ever looked at in the app.
+//!
+//! Nobody comes in before the person has switched it on ([`Door::let_in`]), and [`Door::stop`] ends all of it at once.
+
+use std::cell::{Cell, OnceCell, RefCell, RefMut};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+use serde_json::Value as Json;
+use tmds_core::cars::CarLibrary;
+use tmds_core::tracks::{PlaceOptions, TrackKind, TrackLibrary, TrackSource};
+use tmds_rpc::join::{Events, Guest, Server};
+use tmds_rpc::{Begun, Calls, Event, Seat, Tracks, Waits};
+use tmds_session::{
+    Caller, CommandKind, Error, JobId, JobState, Kind, Options, Session, Shell, Spec, spec,
+};
+
+use crate::rom_source::RomSource;
+use crate::viewers::SourceView;
+
+/// How long calls may take of a turn: little while somebody looks. A hidden window has only about ten turns per second, and nothing else to do.
+const SEEN: Duration = Duration::from_millis(4);
+const HIDDEN: Duration = Duration::from_millis(50);
+/// After a call its program is given so long to send the next one in the same turn, while somebody looks: it needs a tenth of that, and one call for each
+/// frame would be sixty in a second. In a hidden window it is all that is left of the turn.
+const NEXT: Duration = Duration::from_micros(500);
+/// How often somebody who waits looks whether the call was called off.
+const LOOK: Duration = Duration::from_millis(10);
+
+/// How far a call has got. Its program may call it off at any time.
+#[derive(Default)]
+enum Stage {
+    #[default]
+    Waiting,
+    /// It was called off before it had begun: it does not run.
+    Off,
+    Running,
+    /// It has run, and waits for its job: what to say if nobody wants to wait any more.
+    ForJob(Error),
+}
+
+type Shared = Arc<Mutex<Stage>>;
+
+fn lock(s: &Shared) -> MutexGuard<'_, Stage> {
+    s.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+struct Call {
+    who: u32,
+    method: String,
+    params: Json,
+    options: Options,
+    stage: Shared,
+    answer: Sender<Reply>,
+}
+
+struct Reply {
+    result: Result<Json, Error>,
+    /// What this call has changed is told after its answer.
+    events: Vec<Event>,
+}
+
+enum Message {
+    Came {
+        who: u32,
+        process: Option<u32>,
+        events: Arc<Events>,
+        /// Which time it was that programs were let in.
+        round: u32,
+    },
+    Call(Call),
+    Left(u32),
+}
+
+// --- on a program's thread ----------------------------------------------------------------------------------
+
+/// Where programs come in. It can be asked on any thread.
+#[derive(Clone)]
+pub struct Entrance {
+    to: Sender<Message>,
+    ctx: egui::Context,
+    next: Arc<AtomicU32>,
+    round: u32,
+}
+
+impl Entrance {
+    /// Makes somebody of whoever has come. `None`: the app is gone.
+    pub fn welcome(&self, process: Option<u32>) -> Option<Guest> {
+        let events = Arc::new(Events::default());
+        let calls = self.come(process, &events)?;
+        Some(Guest {
+            calls: Box::new(calls),
+            events,
+        })
+    }
+
+    fn come(&self, process: Option<u32>, events: &Arc<Events>) -> Option<Remote> {
+        // A number is never given again, so that nobody is taken for another.
+        let who = 1 + self.next.fetch_add(1, Ordering::Relaxed);
+        let came = Message::Came {
+            who,
+            process,
+            events: Arc::clone(events),
+            round: self.round,
+        };
+        self.to.send(came).ok()?;
+        self.ctx.request_repaint();
+        Some(Remote {
+            line: Arc::new(LineOf {
+                who,
+                to: self.to.clone(),
+                ctx: self.ctx.clone(),
+            }),
+            told: Vec::new(),
+        })
+    }
+
+    /// For tests that need no pipe.
+    #[cfg(test)]
+    pub fn caller(&self) -> Remote {
+        self.come(None, &Arc::default()).expect("the app is there")
+    }
+}
+
+struct LineOf {
+    who: u32,
+    to: Sender<Message>,
+    ctx: egui::Context,
+}
+
+impl Drop for LineOf {
+    fn drop(&mut self) {
+        if self.to.send(Message::Left(self.who)).is_ok() {
+            self.ctx.request_repaint();
+        }
+    }
+}
+
+/// What a program's thread has of the app.
+#[derive(Clone)]
+pub struct Remote {
+    line: Arc<LineOf>,
+    told: Vec<Event>,
+}
+
+fn over() -> Error {
+    let text = "the person has stopped programs from joining, or the app is closed";
+    Error::unavailable("app_gone", text)
+}
+
+impl Calls for Remote {
+    fn call(
+        &mut self,
+        method: &str,
+        params: Json,
+        options: &Options,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Json, Error> {
+        let (answer, wait) = channel();
+        let stage = Shared::default();
+        let call = Call {
+            who: self.line.who,
+            method: method.to_owned(),
+            params,
+            options: *options,
+            stage: Arc::clone(&stage),
+            answer,
+        };
+        self.line.to.send(Message::Call(call)).map_err(|_| over())?;
+        // Also wakes a hidden window.
+        self.line.ctx.request_repaint();
+        loop {
+            match wait.recv_timeout(LOOK) {
+                Ok(reply) => {
+                    self.told = reply.events;
+                    return reply.result;
+                }
+                Err(RecvTimeoutError::Disconnected) => return Err(over()),
+                Err(RecvTimeoutError::Timeout) if cancelled() => {
+                    let mut stage = lock(&stage);
+                    match &*stage {
+                        Stage::Waiting => {
+                            *stage = Stage::Off;
+                            let text = "this call was called off";
+                            return Err(Error::new(Kind::Cancelled, text));
+                        }
+                        // What it has begun goes on.
+                        Stage::ForJob(e) => return Err(e.clone()),
+                        // It is done in a moment, and says itself what has become of it.
+                        Stage::Running | Stage::Off => {}
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
+
+    fn take_events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.told)
+    }
+}
+
+// --- the game's tracks --------------------------------------------------------------------------------------
+
+/// The game that is open in the app, read once more only as far as that takes no copy of it.
+struct Game {
+    rom: Rc<RomSource>,
+    read: OnceCell<Result<(TrackLibrary, CarLibrary), String>>,
+}
+
+impl Game {
+    fn with<T>(
+        &self,
+        track: TrackSource,
+        balloon_variant: u8,
+        run: impl FnOnce(
+            &tmds_core::vfs::Vfs<'_>,
+            &(TrackLibrary, CarLibrary),
+            &tmds_core::tracks::Track,
+        ) -> Result<T, String>,
+    ) -> Result<T, Error> {
+        let done = self.rom.with_views(|rom, vfs| {
+            let read = self.read.get_or_init(|| {
+                let tracks = TrackLibrary::from_rom(rom, vfs).map_err(|e| e.to_string())?;
+                let cars = CarLibrary::from_vfs(vfs).map_err(|e| e.to_string())?;
+                Ok((tracks, cars))
+            });
+            let read = read.as_ref().map_err(Clone::clone)?;
+            let options = PlaceOptions { balloon_variant };
+            let placed = read.0.load(vfs, &track, options);
+            run(vfs, read, &placed.map_err(|e| e.to_string())?)
+        });
+        done.and_then(|d| d).map_err(tmds_rpc::failed)
+    }
+}
+
+impl Tracks for Game {
+    fn world(&self, track: TrackSource, balloon: u8) -> Result<tmds_sim::World, Error> {
+        self.with(track, balloon, |vfs, (tracks, cars), t| {
+            tmds_sim::World::load(vfs, tracks, cars, t).map_err(|e| e.to_string())
+        })
+    }
+
+    fn about(&self, track: TrackSource) -> Result<Json, Error> {
+        self.with(track, 0, |_, _, t| Ok(tmds_rpc::about(&track, t)))
+    }
+}
+
+// --- on the app's thread ------------------------------------------------------------------------------------
+
+/// What of the app a turn of the programs needs besides the session.
+#[derive(Default)]
+pub struct Around<'a> {
+    /// The views of the game that is open: one of them opens tracks.
+    pub views: &'a mut [Box<dyn SourceView>],
+    pub game: Option<&'a Rc<RomSource>>,
+}
+
+/// The session as a seat needs it.
+struct Here<'a> {
+    shell: &'a Shell,
+    game: Option<&'a Game>,
+    views: RefCell<&'a mut [Box<dyn SourceView>]>,
+    /// Tracks that are being opened, with their jobs.
+    opening: &'a RefCell<Vec<(JobId, TrackSource)>>,
+    opened: Cell<bool>,
+}
+
+impl tmds_rpc::Host for Here<'_> {
+    fn session(&self) -> RefMut<'_, Session> {
+        self.shell.session()
+    }
+
+    fn tracks(&self) -> Result<&dyn Tracks, Error> {
+        let game = self.game.map(|g| g as &dyn Tracks);
+        game.ok_or_else(|| Error::needs("game", "no game is open in the app"))
+    }
+
+    fn open(&self, track: TrackSource, balloon: Option<u8>) -> Result<JobId, Error> {
+        self.tracks()?;
+        if track.kind != TrackKind::Race {
+            let text =
+                "only the 90 races can be opened here; tracks.list has them with with_ghosts";
+            return Err(Error::unavailable("no_race", text));
+        }
+        let race = |s: &Session| {
+            let race = s.state().race.as_ref();
+            race.map(|r| (r.source, r.balloon))
+        };
+        let is_open = race(&self.session()).is_some_and(|r| r.0 == track);
+        if !is_open {
+            let mut views = self.views.borrow_mut();
+            views.iter_mut().for_each(|v| v.open_track(track));
+            self.opened.set(true);
+        }
+        let now = race(&self.session()).filter(|r| r.0 == track);
+        let Some((_, shown)) = now else {
+            return Err(tmds_rpc::failed("this track cannot be opened".into()));
+        };
+        if balloon.is_some_and(|b| b != shown) {
+            let text = "which balloons a track has is chosen in the app: leave balloon out";
+            return Err(Error::unavailable("the_persons", text).with("balloon", shown));
+        }
+        let job = self.session().begin_job();
+        self.opening.borrow_mut().push((job, track));
+        Ok(job)
+    }
+}
+
+/// A program that has joined.
+struct Joined {
+    who: u32,
+    process: Option<u32>,
+    seat: Seat,
+    events: Arc<Events>,
+    waiting: Vec<(Waits, Sender<Reply>)>,
+    /// The last of its calls that has changed something.
+    did: Option<&'static Spec>,
+}
+
+/// What the person is told of a program.
+pub struct Shown {
+    pub name: String,
+    pub process: Option<u32>,
+    pub did: Option<&'static Spec>,
+    pub drives: bool,
+}
+
+pub struct Door {
+    messages: Receiver<Message>,
+    entrance: Entrance,
+    server: Option<Server>,
+    all: Vec<Joined>,
+    opening: RefCell<Vec<(JobId, TrackSource)>>,
+    game: Option<Game>,
+    /// Where an app that can be joined says so. `None`: nowhere, and nobody can.
+    pub folder: Option<PathBuf>,
+}
+
+impl Door {
+    pub fn new(ctx: egui::Context) -> Self {
+        let (to, messages) = channel();
+        Self {
+            messages,
+            entrance: Entrance {
+                to,
+                ctx,
+                next: Arc::default(),
+                round: 0,
+            },
+            server: None,
+            all: Vec::new(),
+            opening: RefCell::default(),
+            game: None,
+            // No test may let anybody into the person's own.
+            folder: if cfg!(test) {
+                None
+            } else {
+                tmds_rpc::join::folder()
+            },
+        }
+    }
+
+    #[cfg(test)]
+    pub fn entrance(&self) -> Entrance {
+        self.entrance.clone()
+    }
+
+    /// Whether programs can join.
+    pub fn is_open(&self) -> bool {
+        self.server.is_some()
+    }
+
+    /// The person lets programs join, until they stop it or the app ends.
+    ///
+    /// # Errors
+    /// Why that cannot be, in words.
+    pub fn let_in(&mut self) -> Result<(), String> {
+        if self.is_open() {
+            return Ok(());
+        }
+        if tmds_rpc::join::has_too_many_rights() {
+            return Err("The toolkit runs as administrator. A program that joins would get more rights than it has, so nobody can: start the toolkit as usual.".into());
+        }
+        let folder = self.folder.as_deref();
+        let folder = folder.ok_or("There is no place on this computer for the toolkit's data.")?;
+        self.entrance.round += 1;
+        let entrance = self.entrance.clone();
+        let server = Server::new(folder, move |process| entrance.welcome(process));
+        self.server = Some(server.map_err(|e| {
+            log::warn!("nobody can join: {:?}", e.kind());
+            "The system does not let programs join just now. Try it again.".to_owned()
+        })?);
+        Ok(())
+    }
+
+    /// **Stop.** Everybody is gone, what they have asked for and has not begun does not begin, and whoever of them was at the wheel has let go. Nobody
+    /// comes back before the person lets them.
+    pub fn stop(&mut self, shell: &Shell) {
+        self.server = None;
+        self.entrance.round += 1;
+        while self.messages.try_recv().is_ok() {}
+        for gone in std::mem::take(&mut self.all) {
+            shell.session().caller_left(Caller::Connection(gone.who));
+        }
+    }
+
+    pub fn guests(&self, session: &Session) -> Vec<Shown> {
+        let driver = session.state().drive.who();
+        let one = |g: &Joined| Shown {
+            name: g.seat.name().unwrap_or("A program").to_owned(),
+            process: g.process,
+            did: g.did,
+            drives: driver == Some(g.seat.who()),
+        };
+        self.all.iter().map(one).collect()
+    }
+
+    /// Runs what programs have asked for, between two frames, and tells them what has changed. Whether a program has opened another track.
+    pub fn serve(&mut self, shell: &Shell, around: Around<'_>, hidden: bool) -> bool {
+        let start = Instant::now();
+        let is_same = |g: &Game| around.game.is_some_and(|rom| Rc::ptr_eq(rom, &g.rom));
+        if !self.game.as_ref().is_some_and(is_same) {
+            // Of a game that is closed nothing stays in memory.
+            self.game = around.game.map(|rom| Game {
+                rom: Rc::clone(rom),
+                read: OnceCell::new(),
+            });
+        }
+        end_openings(&self.opening, shell);
+        let here = Here {
+            shell,
+            game: self.game.as_ref(),
+            views: RefCell::new(around.views),
+            opening: &self.opening,
+            opened: Cell::new(false),
+        };
+        // What was done since the last turn is answered first.
+        for g in &mut self.all {
+            g.answer_waiting(&here);
+        }
+        let budget = if hidden { HIDDEN } else { SEEN };
+        let mut any = false;
+        while let Some(left) = budget.checked_sub(start.elapsed()) {
+            // Nobody waits before the first call.
+            let patience = match (any, hidden) {
+                (false, _) => Duration::ZERO,
+                (true, true) => left,
+                (true, false) => left.min(NEXT),
+            };
+            let Ok(message) = self.messages.recv_timeout(patience) else {
+                break;
+            };
+            match message {
+                Message::Came {
+                    who,
+                    process,
+                    events,
+                    round,
+                } if round == self.entrance.round => {
+                    let seat = Seat::new(&shell.session(), Caller::Connection(who));
+                    self.all.push(Joined {
+                        who,
+                        process,
+                        seat,
+                        events,
+                        waiting: Vec::new(),
+                        did: None,
+                    });
+                }
+                Message::Came { .. } => {}
+                Message::Left(who) => {
+                    if self.all.iter().any(|g| g.who == who) {
+                        self.all.retain(|g| g.who != who);
+                        shell.session().caller_left(Caller::Connection(who));
+                    }
+                }
+                Message::Call(call) => {
+                    any = true;
+                    // Of somebody who was sent away nothing is run: the answer is dropped, and that is one, too.
+                    if let Some(g) = self.all.iter_mut().find(|g| g.who == call.who) {
+                        g.run(&here, call);
+                    }
+                }
+            }
+        }
+        // What others have done, and the person.
+        for g in &mut self.all {
+            g.seat.notice(&shell.session());
+            g.seat
+                .take_events()
+                .into_iter()
+                .for_each(|e| g.events.put(e));
+        }
+        if self.all.iter().any(|g| !g.waiting.is_empty()) {
+            // What they wait for may end without anything to be seen.
+            self.entrance
+                .ctx
+                .request_repaint_after(Duration::from_millis(50));
+        }
+        here.opened.get()
+    }
+}
+
+/// A track is open when its ghosts have been read. That another one was opened meanwhile has ended the job already.
+fn end_openings(opening: &RefCell<Vec<(JobId, TrackSource)>>, shell: &Shell) {
+    let mut session = shell.session();
+    opening.borrow_mut().retain(|(job, track)| {
+        if !matches!(session.job(*job), Some(JobState::Running)) {
+            return false;
+        }
+        let race = session.state().race.as_ref();
+        let is_it = race.is_some_and(|r| r.source == *track);
+        if is_it && !session.state().is_ready() {
+            return true;
+        }
+        let gone = || Error::new(Kind::Cancelled, "another track was opened meanwhile");
+        session.end_job(*job, if is_it { Ok(()) } else { Err(gone()) });
+        false
+    });
+}
+
+impl Joined {
+    fn answer_waiting(&mut self, here: &Here<'_>) {
+        for (waits, answer) in std::mem::take(&mut self.waiting) {
+            match self.seat.poll(here, &waits) {
+                Some(result) => self.reply(here, &answer, result),
+                None => self.waiting.push((waits, answer)),
+            }
+        }
+    }
+
+    fn reply(&mut self, here: &Here<'_>, to: &Sender<Reply>, result: Result<Json, Error>) {
+        self.seat.notice(&here.shell.session());
+        let events = self.seat.take_events();
+        // Whoever asked may not want to know any more.
+        let _ = to.send(Reply { result, events });
+    }
+
+    fn run(&mut self, here: &Here<'_>, call: Call) {
+        {
+            let mut stage = lock(&call.stage);
+            if matches!(*stage, Stage::Off) {
+                return;
+            }
+            *stage = Stage::Running;
+        }
+        // A mistake of ours in here is the end of this program's visit, and not of the person's work.
+        let begun = catch_unwind(AssertUnwindSafe(|| {
+            self.seat
+                .begin(here, &call.method, call.params, &call.options)
+        }));
+        let begun = begun.unwrap_or_else(|_| {
+            let text =
+                "the toolkit has made a mistake; the app goes on, and you have to join again";
+            Begun::Done(Err(Error::new(Kind::Internal, text)))
+        });
+        let is_done = !matches!(begun, Begun::Done(Err(_)));
+        let changes = spec(&call.method).filter(|s| s.kind != CommandKind::Query);
+        if is_done && let Some(s) = changes {
+            self.did = Some(s);
+        }
+        match begun {
+            Begun::Done(result) => self.reply(here, &call.answer, result),
+            Begun::Waits(w) => {
+                *lock(&call.stage) = Stage::ForJob(w.called_off());
+                match self.seat.poll(here, &w) {
+                    Some(result) => self.reply(here, &call.answer, result),
+                    None => self.waiting.push((w, call.answer)),
+                }
+            }
+        }
+    }
+}
+
+/// For tests, as a program would call.
+#[cfg(test)]
+impl Remote {
+    pub fn ask(&mut self, method: &str, params: Json) -> Result<Json, Error> {
+        self.call(method, params, &Options::default(), &tmds_rpc::never)
+    }
+}

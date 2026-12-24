@@ -1,22 +1,28 @@
-//! Where calls arrive, whichever way they came: what this caller may do, files, names, and the commands that need more than a session. **All fronts go
-//! through [`Desk::call`]**, so there is one place that says no.
+//! Where calls arrive in a program that the person has started: what it may do, files, and names in them. **All fronts go through [`Desk::call`]**, so
+//! there is one place that says no.
+//!
+//! Behind it is a studio of its own ([`Own`]), or the app that is open ([`crate::join::Joined`]). Files are read and written here in both cases, with the
+//! rights of this program: the app gives none.
 
-use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::cell::RefMut;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::{Value as Json, json};
 use tmds_core::tracks::TrackSource;
 use tmds_session::{
-    Answer, AppHello, Caller, CommandKind, CommandsGet, CommandsList, Error, EventName,
-    EventsSubscribe, JobState, JobsWait, Kind, MAX_NAME, Needs, Options, Spec, TracksGet,
-    TracksList, TracksOpen, from_base64, read, spec, specs, to_base64, track_title,
+    Caller, CommandKind, Error, JobId, Kind, MAX_NAME, Needs, Options, Session, from_base64,
+    to_base64,
 };
 
 use crate::folders::{self, Folder};
-use crate::headless::{Headless, environment, kind};
-use crate::help::{help, leave_out_names};
-use crate::picture::Look;
+use crate::headless::{Headless, Tracks};
+use crate::help::leave_out_names;
+use crate::join::{Events, Joined};
+use crate::seat::{Begun, Event, Host, Seat, called_off, known};
 use crate::stored;
+
+pub use crate::seat::first_sentence;
 
 /// The version of the interface: names, parameters, results and errors. Below 1.0 the second number changes with whatever a script could notice.
 pub const API: &str = "0.1";
@@ -71,31 +77,87 @@ impl Rights {
     }
 }
 
-/// Something that has changed, for whoever wants to know.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Event {
-    pub method: &'static str,
-    pub params: Json,
+/// Who runs commands, whatever way.
+pub trait Calls {
+    /// Runs a command, and answers when all of it is done. `cancelled` is asked while it takes time.
+    ///
+    /// # Errors
+    /// The command's.
+    fn call(
+        &mut self,
+        method: &str,
+        params: Json,
+        options: &Options,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Json, Error>;
+
+    /// What has changed since the last call, for whoever has asked to be told.
+    fn take_events(&mut self) -> Vec<Event>;
+
+    /// The answer to the last call is written: what it has changed can be told from here on by whoever tells of others' doings.
+    fn is_answered(&mut self) {}
 }
 
-/// What is compared to notice that something has changed.
-#[derive(Clone, PartialEq)]
-struct Seen {
-    revision: u64,
-    track: Option<String>,
-    playback: (bool, u64),
+/// The studio behind a desk.
+enum Behind {
+    Own(Box<Own>),
+    Joined(Joined),
 }
 
-/// A studio with one caller.
+/// A studio without a window, for one caller.
+struct Own {
+    host: Headless,
+    seat: Seat,
+}
+
+impl Host for Headless {
+    fn session(&self) -> RefMut<'_, Session> {
+        Self::session(self)
+    }
+
+    fn tracks(&self) -> Result<&dyn Tracks, Error> {
+        Self::tracks(self)
+    }
+
+    fn open(&self, track: TrackSource, balloon: Option<u8>) -> Result<JobId, Error> {
+        Self::open(self, track, balloon.unwrap_or(0))
+    }
+}
+
+impl Calls for Own {
+    fn call(
+        &mut self,
+        method: &str,
+        params: Json,
+        options: &Options,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Json, Error> {
+        // What the last call has left to be done, such as trying the buttons of a new ghost: so nobody meets half a job.
+        if !self.host.finish(cancelled) {
+            return Err(called_off());
+        }
+        let answer = match self.seat.begin(&self.host, method, params, options) {
+            Begun::Done(a) => a,
+            Begun::Waits(w) => {
+                // What is called off here goes on with the next call.
+                let is_done = self.host.finish(cancelled);
+                let answer = self.seat.poll(&self.host, &w).filter(|_| is_done);
+                answer.unwrap_or_else(|| Err(w.called_off()))
+            }
+        };
+        self.seat.notice(&self.host.session());
+        answer
+    }
+
+    fn take_events(&mut self) -> Vec<Event> {
+        self.seat.take_events()
+    }
+}
+
+/// A studio with one caller, and what that caller may do.
 pub struct Desk {
-    pub host: Headless,
+    behind: Behind,
     pub rights: Rights,
-    who: Caller,
-    /// Tells this studio from every other one.
-    id: String,
-    wanted: BTreeSet<EventName>,
-    seen: Seen,
-    events: Vec<Event>,
 }
 
 /// Nobody calls anything off.
@@ -105,21 +167,48 @@ pub fn never() -> bool {
 
 impl Desk {
     pub fn new(host: Headless, rights: Rights) -> Self {
-        let mut desk = Self {
-            host,
+        let seat = Seat::new(&host.session(), Caller::Connection(1));
+        let own = Box::new(Own { host, seat });
+        Self {
+            behind: Behind::Own(own),
             rights,
-            who: Caller::Connection(1),
-            id: folders::random()[..12].to_owned(),
-            wanted: BTreeSet::new(),
-            seen: Seen {
-                revision: 0,
-                track: None,
-                playback: (false, 0),
-            },
-            events: Vec::new(),
-        };
-        desk.seen = desk.look();
-        desk
+        }
+    }
+
+    /// In front of the app that is open.
+    pub fn joined(app: Joined, rights: Rights) -> Self {
+        Self {
+            behind: Behind::Joined(app),
+            rights,
+        }
+    }
+
+    fn behind(&mut self) -> &mut dyn Calls {
+        match &mut self.behind {
+            Behind::Own(own) => &mut **own,
+            Behind::Joined(app) => app,
+        }
+    }
+
+    /// Whether a person works in this studio.
+    pub fn is_joined(&self) -> bool {
+        matches!(self.behind, Behind::Joined(_))
+    }
+
+    /// What the app tells of by itself, whoever has done it. `None`: here nobody else does anything.
+    pub fn events(&self) -> Option<Arc<Events>> {
+        match &self.behind {
+            Behind::Own(_) => None,
+            Behind::Joined(app) => Some(app.events()),
+        }
+    }
+
+    /// The game's file, which is never a target, whatever it is called. Of the app's nobody here knows it: only the endings protect that one.
+    fn game(&self) -> Option<&Path> {
+        match &self.behind {
+            Behind::Own(own) => own.host.tracks.as_deref().and_then(|t| t.file()),
+            Behind::Joined(_) => None,
+        }
     }
 
     /// Runs a command, and answers when all of it is done.
@@ -131,51 +220,24 @@ impl Desk {
     pub fn call(
         &mut self,
         method: &str,
-        params: Json,
-        options: &Options,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<Json, Error> {
-        let answer = self.answer(method, params, options, cancelled);
-        self.notice();
-        answer
-    }
-
-    fn answer(
-        &mut self,
-        method: &str,
         mut params: Json,
         options: &Options,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Json, Error> {
-        let spec = spec(method);
-        let spec = spec.ok_or_else(|| {
-            Error::new(
-                Kind::NoSuchCommand,
-                "there is no such command; commands.list has them all",
-            )
-        })?;
+        let spec = known(method)?;
         if params.is_null() {
             params = json!({});
         }
         let needs = spec.needs(&mut params);
         self.rights.check(&needs)?;
-        // What the last call has left to be done, such as trying the buttons of a new ghost: so nobody meets half a job.
-        if !self.host.finish(cancelled) {
-            return Err(called_off());
-        }
-        if spec.of_the_host {
-            return self.of_the_host(spec, params, options, cancelled);
+        if method == "library.list" {
+            return self.library_list(params, options, cancelled);
         }
         if let Some(path) = &needs.reads_file {
             params["from"] = bytes_of(&folders::read(&self.rights.read, path, ending(method))?);
         }
         if let Some(id) = &needs.reads_stored {
-            let place = self
-                .rights
-                .library
-                .as_deref()
-                .unwrap_or_else(|| "".as_ref());
-            let (item, bytes) = stored::read(place, id)?;
+            let (item, bytes) = stored::read(self.library(), id)?;
             params["from"] = bytes_of(&bytes);
             // It keeps the name that the person knows it by. Whether anybody is told it is another question.
             if method == "ghosts.import" && params["name"].is_null() {
@@ -187,46 +249,39 @@ impl Desk {
             }
         }
         // Everything is known before anything is worked out for it.
-        let place = match &needs.writes_file {
-            Some(path) => {
-                let game = self.host.tracks.as_deref().and_then(|t| t.file());
-                params["to"] = "return".into();
-                Some((
-                    path.clone(),
-                    folders::place(
-                        &self.rights.write,
-                        (path, ending(method)),
-                        needs.overwrites,
-                        game,
-                    )?,
-                ))
+        let Some(path) = &needs.writes_file else {
+            let mut answer = self.behind().call(method, params, options, cancelled)?;
+            if method == "app.hello" {
+                answer["rights"] = self.rights_in_words();
             }
-            None => None,
+            return Ok(answer);
         };
-        let began = self
-            .host
-            .session()
-            .call_from_outside(self.who, method, params, options);
-        let mut answer = match began {
-            Answer::Now(a) => a?,
-            Answer::Later(w) => {
-                self.host.finish(cancelled);
-                let done = self.host.session().answer_of(&w);
-                done.unwrap_or_else(|| Err(called_off().with("job", w.job.to_string())))?
-            }
+        let place = folders::place(
+            &self.rights.write,
+            (path, ending(method)),
+            needs.overwrites,
+            self.game(),
+        )?;
+        params["to"] = "return".into();
+        if let Some(p) = params.as_object_mut() {
+            p.remove("overwrite");
+        }
+        // A file is for the person: it has the names, and the answer has none.
+        let named = Options {
+            names: true,
+            ..*options
         };
-        if let Some((path, place)) = place {
-            let bytes = file_of(&mut answer)?;
-            answer["path"] = path.into();
-            answer["size"] = bytes.len().into();
-            if options.dry_run {
-                answer["dry_run"] = true.into();
-                answer["would_replace"] = place.replaces.into();
-            } else {
-                answer["replaced"] = place.replaces.into();
-                place.write(&bytes)?;
-                self.is_saved(&answer);
-            }
+        let mut answer = self.behind().call(method, params, &named, cancelled)?;
+        let bytes = file_of(&mut answer)?;
+        answer["path"] = path.as_str().into();
+        answer["size"] = bytes.len().into();
+        if options.dry_run {
+            answer["dry_run"] = true.into();
+            answer["would_replace"] = place.replaces.into();
+        } else {
+            answer["replaced"] = place.replaces.into();
+            place.write(&bytes)?;
+            self.is_saved(&answer);
         }
         if !options.names {
             leave_out_names(method, &mut answer);
@@ -247,7 +302,7 @@ impl Desk {
         options: &Options,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Json, Error> {
-        let spec = spec(method).filter(|s| s.kind == CommandKind::Query);
+        let spec = tmds_session::spec(method).filter(|s| s.kind == CommandKind::Query);
         let spec = spec.ok_or_else(|| Error::invalid("only a query has a result to write"))?;
         if params.is_null() {
             params = json!({});
@@ -263,8 +318,7 @@ impl Desk {
             ..Needs::default()
         };
         self.rights.check(&needs)?;
-        let game = self.host.tracks.as_deref().and_then(|t| t.file());
-        let place = folders::place(&self.rights.write, (path, "json"), overwrite, game)?;
+        let place = folders::place(&self.rights.write, (path, "json"), overwrite, self.game())?;
         // A file is for the person: it has the names, and the answer has none.
         let named = Options {
             names: true,
@@ -282,13 +336,16 @@ impl Desk {
         Ok(json!({ "path": path, "size": bytes.len(), "replaced": replaces }))
     }
 
-    /// The person has this ghost as a file now.
+    /// The person has this ghost as a file now. The app is not told: what a program has written into a folder of its own is no copy that the person knows of.
     fn is_saved(&self, answer: &Json) {
+        let Behind::Own(own) = &self.behind else {
+            return;
+        };
         let number = answer["ghost"]
             .as_str()
             .and_then(|g| g.strip_prefix('g')?.parse().ok());
         let Some(n) = number else { return };
-        let mut session = self.host.session();
+        let mut session = own.host.session();
         let run = session.state().doc.run(n).cloned();
         match run {
             Some(run) => session.mark_run_saved(n, &run),
@@ -296,9 +353,13 @@ impl Desk {
         }
     }
 
-    /// How many drives and changed runs are nowhere but here, with one that has finished and that nobody has kept yet.
+    /// How many drives and changed runs are nowhere but here, with one that has finished and that nobody has kept yet. In the app that is the person's
+    /// business.
     pub fn unsaved(&self) -> usize {
-        let session = self.host.session();
+        let Behind::Own(own) = &self.behind else {
+            return 0;
+        };
+        let session = own.host.session();
         let wheel = session.state().drive.wheel();
         let is_over = wheel.is_some_and(|w| {
             let persons = w.who == Caller::Person;
@@ -307,231 +368,61 @@ impl Desk {
         session.unsaved().len() + usize::from(is_over)
     }
 
-    pub fn revision(&self) -> u64 {
-        self.host.session().revision()
-    }
-
-    /// About what the ghosts and the undo steps take, in bytes.
-    pub fn memory(&self) -> usize {
-        self.host.session().memory()
-    }
-
-    /// The open track from above, as a PNG, and in numbers what is where on it.
-    ///
     /// # Errors
-    /// `not_now` without a track, `invalid`.
-    pub fn picture(&mut self, look: &Look) -> Result<(Vec<u8>, Json), Error> {
-        self.host.finish(&never);
-        let session = self.host.session();
-        let race = session.state().race.as_ref();
-        let race = race.ok_or_else(|| Error::needs("track", "no track is open"))?;
-        let world = match race.world() {
-            Some(w) => w.clone(),
-            None => self.host.tracks()?.world(race.source, race.balloon)?,
-        };
-        crate::picture::draw(session.state(), &world, look)
+    /// The app is gone.
+    pub fn revision(&mut self) -> Result<u64, Error> {
+        if let Behind::Own(own) = &self.behind {
+            return Ok(own.host.session().revision());
+        }
+        let hello = self.call("app.hello", json!({}), &Options::default(), &never)?;
+        Ok(hello["revision"].as_u64().unwrap_or(0))
     }
 
-    /// What has changed since the last call, for whoever has asked to be told.
-    pub fn take_events(&mut self) -> Vec<Event> {
-        std::mem::take(&mut self.events)
-    }
-
-    fn look(&self) -> Seen {
-        let session = self.host.session();
-        let s = session.state();
-        Seen {
-            revision: session.revision(),
-            track: s.race.as_ref().map(|r| r.source.name()),
-            playback: (
-                s.stage.transport.playing,
-                s.stage.transport.ticks().to_bits(),
-            ),
+    /// About what the ghosts and the undo steps take here, in bytes.
+    pub fn memory(&self) -> usize {
+        match &self.behind {
+            Behind::Own(own) => own.host.session().memory(),
+            Behind::Joined(_) => 0,
         }
     }
 
-    fn notice(&mut self) {
-        let now = self.look();
-        let was = std::mem::replace(&mut self.seen, now.clone());
-        let by = self.who.to_string();
-        let mut tell = |e: EventName, changed: bool, params: Json| {
-            if changed && self.wanted.contains(&e) {
-                self.events.push(Event {
-                    method: e.name(),
-                    params,
-                });
-            }
-        };
-        tell(
-            EventName::Track,
-            now.track != was.track,
-            json!({ "track": now.track }),
-        );
-        tell(
-            EventName::Document,
-            now.revision != was.revision,
-            json!({ "revision": now.revision, "by": by }),
-        );
-        tell(
-            EventName::Playback,
-            now.playback != was.playback,
-            json!({ "step": f64::from_bits(now.playback.1), "playing": now.playback.0 }),
-        );
+    fn library(&self) -> &Path {
+        let place = self.rights.library.as_deref();
+        place.unwrap_or_else(|| "".as_ref())
     }
 
-    // --- what needs more than a session ---------------------------------------------------------------------
+    fn rights_in_words(&self) -> Json {
+        let names = |all: &[Folder]| all.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+        json!({
+            "read": names(&self.rights.read),
+            "write": names(&self.rights.write),
+            "overwrite": self.rights.overwrite,
+            "library": self.rights.library.is_some(),
+        })
+    }
 
-    fn of_the_host(
+    fn library_list(
         &mut self,
-        spec: &Spec,
         params: Json,
         options: &Options,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Json, Error> {
-        if options.dry_run && spec.kind != CommandKind::Query {
-            let text = "only edits and what writes a file can say what they would do";
-            return Err(Error::unavailable("no_dry_run", text));
-        }
-        let now = self.host.session().revision();
-        if options.if_revision.is_some_and(|r| r != now) {
-            let e = Error::new(Kind::Conflict, "the project has been changed since then");
-            return Err(e.with("why", "revision").with("revision", now));
-        }
-        match spec.name {
-            "app.hello" => self.hello(&read(params)?),
-            "commands.list" => Ok(list(&read(params)?)),
-            "commands.get" => get(&read(params)?),
-            "jobs.wait" => self.wait(&read(params)?, cancelled),
-            "events.subscribe" => {
-                let EventsSubscribe { events } = read(params)?;
-                self.wanted = events.into_iter().collect();
-                let names: Vec<&str> = self.wanted.iter().map(|e| e.name()).collect();
-                Ok(json!({ "events": names }))
-            }
-            // One that comes in a batch, or alone in a script: whatever it could mean is done already.
-            "calls.cancel" => {
-                read::<tmds_session::CallsCancel>(params)?;
-                Ok(json!({ "asked_to_stop": 0 }))
-            }
-            "tracks.list" => self.tracks_list(&read(params)?),
-            "tracks.get" => self.tracks_get(&read(params)?),
-            "tracks.open" => self.tracks_open(&read(params)?, options, cancelled),
-            "library.list" => self.library_list(options),
-            _ => Err(Error::new(Kind::Internal, "the command is not connected")),
-        }
-    }
-
-    fn hello(&self, p: &AppHello) -> Result<Json, Error> {
-        if let Some(theirs) = &p.api {
-            // Below 1.0 the second number counts like the first one does later.
-            let of = |v: &str| {
-                let mut n = v.split('.').map(|n| n.parse::<u32>().ok());
-                let (first, second) = (n.next().flatten()?, n.next().unwrap_or(Some(0))?);
-                Some(if first == 0 { (0, second) } else { (first, 0) })
-            };
-            if of(theirs).is_none() || of(theirs) != of(API) {
-                let text = format!("this toolkit speaks version {API} of the interface");
-                return Err(Error::unavailable("other_version", text).with("api", API));
-            }
-        }
-        let session = self.host.session();
-        let names = |all: &[Folder]| all.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
-        Ok(json!({
-            "api": API,
-            "version": env!("CARGO_PKG_VERSION"),
-            "studio": "own",
-            "session": self.id,
-            "you": self.who.to_string(),
-            "window": false,
-            "game": self.host.tracks.is_some(),
-            "track": session.state().race.as_ref().map(|r| r.source.name()),
-            "revision": session.revision(),
-            "rights": {
-                "read": names(&self.rights.read),
-                "write": names(&self.rights.write),
-                "overwrite": self.rights.overwrite,
-                "library": self.rights.library.is_some(),
-            },
-        }))
-    }
-
-    fn wait(&self, p: &JobsWait, cancelled: &dyn Fn() -> bool) -> Result<Json, Error> {
-        if !self.host.finish(cancelled) {
-            return Err(called_off());
-        }
-        let Some(id) = p.job else {
-            return Ok(json!({ "state": "done" }));
-        };
-        let session = self.host.session();
-        let made = session.made(id).map(|g| g.to_string());
-        match session.job(id) {
-            None => Err(Error::new(Kind::NotFound, "there is no such job")),
-            Some(JobState::Failed(e)) => Err(e.clone().with("job", id.to_string())),
-            Some(state) => {
-                Ok(json!({ "job": id.to_string(), "state": word(state), "ghost": made }))
-            }
-        }
-    }
-
-    fn tracks_list(&self, p: &TracksList) -> Result<Json, Error> {
-        let all = self.host.tracks()?.list().into_iter().filter_map(|t| {
-            // Of platform and puzzle tracks only the file says it: tracks.get.
-            let env = t.folder_environment;
-            let has_ghosts = is_race(&t);
-            let there = p.environment.is_none_or(|w| env.is_some_and(|e| w.is(e)));
-            let fits = there && (has_ghosts || !p.with_ghosts);
-            let env = env.map(environment);
-            fits.then(|| json!({ "track": t.name(), "name": track_title(&t), "environment": env, "kind": kind(t.kind), "has_ghosts": has_ghosts }))
-        });
-        Ok(json!({ "tracks": all.collect::<Vec<_>>() }))
-    }
-
-    fn tracks_get(&self, p: &TracksGet) -> Result<Json, Error> {
-        let open = self.host.session().state().race.as_ref().map(|r| r.source);
-        let track = p.track.map(|t| t.0).or(open);
-        let track =
-            track.ok_or_else(|| Error::needs("track", "no track is open: say which one"))?;
-        let mut about = self.host.tracks()?.about(track)?;
-        about["open"] = (open == Some(track)).into();
-        Ok(about)
-    }
-
-    fn tracks_open(
-        &mut self,
-        p: &TracksOpen,
-        options: &Options,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<Json, Error> {
-        let balloon = p.balloon.unwrap_or(0);
-        let balloon = u8::try_from(balloon).ok().filter(|b| *b <= 2);
-        let balloon = balloon.ok_or_else(|| Error::out_of_range("balloon", 0.0, 2.0))?;
-        let job = self.host.open(p.track.0, balloon)?;
-        // What is called off here goes on with the next call.
-        if options.waits() && !self.host.finish(cancelled) {
-            return Err(called_off().with("job", job.to_string()));
-        }
-        let session = self.host.session();
-        let ghosts = session.state().race.iter().flat_map(|r| &r.ghosts);
-        let ghosts: Vec<String> = ghosts.map(|g| g.key.to_string()).collect();
-        let state = session.job(job).map_or("done", word);
-        Ok(
-            json!({ "job": job.to_string(), "state": state, "track": p.track.0.name(), "name": track_title(&p.track.0), "ghosts": ghosts }),
-        )
-    }
-
-    fn library_list(&self, options: &Options) -> Result<Json, Error> {
+        tmds_session::read::<tmds_session::LibraryList>(params)?;
         let needs = Needs {
             reads_stored: Some(String::new()),
             ..Needs::default()
         };
         self.rights.check(&needs)?;
-        let place = self
-            .rights
-            .library
-            .as_deref()
-            .unwrap_or_else(|| "".as_ref());
+        if options.if_revision.is_some() {
+            // It is said there whether it still is that one.
+            self.behind()
+                .call("app.hello", json!({}), options, cancelled)?;
+        }
         let item = |i: stored::Item| json!({ "stored": i.id, "name": i.name, "track": i.on, "added_utc_s": i.added });
-        let all: Vec<Json> = stored::list(place)?.into_iter().map(item).collect();
+        let all: Vec<Json> = stored::list(self.library())?
+            .into_iter()
+            .map(item)
+            .collect();
         let mut out = json!({ "ghosts": all });
         if !options.names {
             leave_out_names("library.list", &mut out);
@@ -540,11 +431,23 @@ impl Desk {
     }
 }
 
-fn word(s: &JobState) -> &'static str {
-    match s {
-        JobState::Running => "running",
-        JobState::Done => "done",
-        JobState::Failed(_) => "failed",
+impl Calls for Desk {
+    fn call(
+        &mut self,
+        method: &str,
+        params: Json,
+        options: &Options,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Json, Error> {
+        Self::call(self, method, params, options, cancelled)
+    }
+
+    fn take_events(&mut self) -> Vec<Event> {
+        self.behind().take_events()
+    }
+
+    fn is_answered(&mut self) {
+        self.behind().is_answered();
     }
 }
 
@@ -554,14 +457,6 @@ fn ending(method: &str) -> &'static str {
         "ghosts.import" | "ghosts.export" => "ghost",
         _ => "csv",
     }
-}
-
-fn is_race(t: &TrackSource) -> bool {
-    t.kind == tmds_core::tracks::TrackKind::Race
-}
-
-fn called_off() -> Error {
-    Error::new(Kind::Cancelled, "this call was called off")
 }
 
 fn bytes_of(file: &[u8]) -> Json {
@@ -577,55 +472,4 @@ fn file_of(answer: &mut Json) -> Result<Vec<u8>, Error> {
         _ => None,
     });
     found.ok_or_else(|| Error::new(Kind::Internal, "the answer has no file"))
-}
-
-/// The commands that fit, with a sentence each.
-fn list(p: &CommandsList) -> Json {
-    let words: Vec<String> = p
-        .find
-        .iter()
-        .flat_map(|f| f.split_whitespace())
-        .map(str::to_lowercase)
-        .collect();
-    let fits = |s: &&Spec| {
-        let in_group = p
-            .group
-            .as_ref()
-            .is_none_or(|g| s.name.split('.').next() == Some(g));
-        let text = format!("{} {}", s.name, s.words()).to_lowercase();
-        in_group && words.iter().all(|w| text.contains(w.as_str()))
-    };
-    let one = |s: &Spec| json!({ "method": s.name, "changes": s.changes(), "undo": s.can_be_undone(), "words": first_sentence(&s.words()) });
-    let all: Vec<Json> = specs().filter(fits).map(one).collect();
-    json!({ "commands": all })
-}
-
-/// Up to the first full stop that ends a sentence.
-pub fn first_sentence(text: &str) -> &str {
-    text.find(". ").map_or(text, |at| &text[..=at])
-}
-
-/// Everything about a command.
-fn get(p: &CommandsGet) -> Result<Json, Error> {
-    let found = spec(&p.method).and_then(|s| Some((s, help(s.name)?)));
-    let (s, h) = found.ok_or_else(|| {
-        Error::new(
-            Kind::NotFound,
-            "there is no such command; commands.list has them all",
-        )
-    })?;
-    let example: Json = serde_json::from_str(h.example).unwrap_or_default();
-    Ok(json!({
-        "method": s.name,
-        "changes": s.changes(),
-        "undo": s.can_be_undone(),
-        "words": s.words(),
-        "params": s.schema(),
-        "options": Options::schema(),
-        "returns": h.returns,
-        "example": { "method": s.name, "params": example },
-        "dry_run": s.has_dry_run(),
-        "needs": h.place.words(),
-        "strangers": h.strangers,
-    }))
 }

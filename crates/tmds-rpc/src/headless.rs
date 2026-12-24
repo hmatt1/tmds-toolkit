@@ -20,11 +20,17 @@ pub struct Opened {
 }
 
 /// Where tracks come from: the game, or for tests something that is made up.
-pub trait Tracks: Send + Sync {
-    fn list(&self) -> Vec<TrackSource>;
+pub trait Tracks {
+    fn list(&self) -> Vec<TrackSource> {
+        TrackSource::with_track_table()
+    }
+    /// For a studio without a window. The app opens tracks its own way ([`crate::Host::open`]).
+    ///
     /// # Errors
     /// It cannot be read, or nobody can drive on it here.
-    fn open(&self, track: TrackSource, balloon: u8) -> Result<Opened, Error>;
+    fn open(&self, _track: TrackSource, _balloon: u8) -> Result<Opened, Error> {
+        Err(Error::new(Kind::Internal, "tracks are opened by the app"))
+    }
     /// What cars drive on.
     ///
     /// # Errors
@@ -75,7 +81,8 @@ impl Game {
     }
 }
 
-fn failed(why: String) -> Error {
+/// It cannot be read.
+pub fn failed(why: String) -> Error {
     Error::new(Kind::Failed, why).with("why", "cannot_read")
 }
 
@@ -103,10 +110,6 @@ pub fn kind(k: TrackKind) -> &'static str {
 }
 
 impl Tracks for &'static Game {
-    fn list(&self) -> Vec<TrackSource> {
-        TrackSource::with_track_table()
-    }
-
     fn open(&self, source: TrackSource, balloon: u8) -> Result<Opened, Error> {
         let game: &'static Game = self;
         let track = Arc::new(game.load(source, balloon).map_err(failed)?);
@@ -151,39 +154,43 @@ impl Tracks for &'static Game {
     }
 
     fn about(&self, source: TrackSource) -> Result<Json, Error> {
-        let t = self.load(source, 0).map_err(failed)?;
-        let time = |raw: Option<u32>| json!({ "time_raw": raw, "time_s": raw.map(seconds) });
-        let medals = match t.medals {
-            Medals::Race {
-                author,
-                gold,
-                silver,
-                bronze,
-            } => json!({
-                "author": time(u32::try_from(author).ok().filter(|t| *t > 0)),
-                "gold": time(gold), "silver": time(silver), "bronze": time(bronze),
-            }),
-            _ => Json::Null,
-        };
-        // With laps the line itself is counted as one by the game.
-        let line = u8::from(t.table.lap_count > 1);
-        let checkpoints = t.placement.checkpoint_count.saturating_sub(line);
-        Ok(json!({
-            "track": source.name(),
-            "name": tmds_session::track_title(&source),
-            "environment": environment(t.table.environment),
-            "kind": kind(source.kind),
-            "laps": t.table.lap_count,
-            "checkpoints": checkpoints,
-            "blocks": t.table.pieces.len(),
-            "medals": medals,
-            "start_m": t.start.as_ref().map(|s| s.matrix.m[3].map(fx::to_f64)),
-        }))
+        Ok(about(&source, &self.load(source, 0).map_err(failed)?))
     }
 
     fn file(&self) -> Option<&Path> {
         Some(&self.file)
     }
+}
+
+/// What `tracks.get` tells of a track that has been read.
+pub fn about(source: &TrackSource, t: &Track) -> Json {
+    let time = |raw: Option<u32>| json!({ "time_raw": raw, "time_s": raw.map(seconds) });
+    let medals = match t.medals {
+        Medals::Race {
+            author,
+            gold,
+            silver,
+            bronze,
+        } => json!({
+            "author": time(u32::try_from(author).ok().filter(|t| *t > 0)),
+            "gold": time(gold), "silver": time(silver), "bronze": time(bronze),
+        }),
+        _ => Json::Null,
+    };
+    // With laps the line itself is counted as one by the game.
+    let line = u8::from(t.table.lap_count > 1);
+    let checkpoints = t.placement.checkpoint_count.saturating_sub(line);
+    json!({
+        "track": source.name(),
+        "name": tmds_session::track_title(source),
+        "environment": environment(t.table.environment),
+        "kind": kind(source.kind),
+        "laps": t.table.lap_count,
+        "checkpoints": checkpoints,
+        "blocks": t.table.pieces.len(),
+        "medals": medals,
+        "start_m": t.start.as_ref().map(|s| s.matrix.m[3].map(fx::to_f64)),
+    })
 }
 
 /// The session, and who works for it.
@@ -245,13 +252,12 @@ impl Headless {
     ///
     /// # Errors
     /// No game, or the track's.
-    pub fn open(&mut self, track: TrackSource, balloon: u8) -> Result<JobId, Error> {
+    pub fn open(&self, track: TrackSource, balloon: u8) -> Result<JobId, Error> {
         let opened = self.tracks()?.open(track, balloon)?;
         let studio = self.shell.studio();
         studio.bring_race(Some(opened.race), opened.reader);
         studio.bring_grounds(balloon, opened.grounds);
-        let mut s = self.session();
-        let job = s.begin_job();
+        let job = self.session().begin_job();
         self.opening.set(Some(job));
         Ok(job)
     }

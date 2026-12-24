@@ -1,31 +1,42 @@
 # Scripting (M18, R6 and R11)
 
-Designed 2026-12-23, revised after two reviews on the same day, and part 1 is built and was reviewed twice again. Everything a script, a command line or an AI assistant does goes through the commands of
+Designed 2026-12-23, revised after two reviews on the same day. Part 1 is built and was reviewed twice again; part 2 is built, and what it does otherwise than it was designed is in 8.6. Everything a script, a command line or an AI assistant does goes through the commands of
 [commands.md](commands.md): `tmds-session` runs them, and nothing here adds a second way to do a thing. [session.md](session.md) §14 and 15 have the promises; this page has what was settled and why.
 **How to use it is in [`docs/scripting.md`](../scripting.md)**, without any of this.
 
 | Part | | State |
 |---|---|---|
 | 1 | Everything without a port: `tmds call`, `run`, `commands`, `rpc`, `mcp` | **built** |
-| 2 | The desktop connection: joining the running app (8) | **designed only, the very next part** |
+| 2 | The desktop connection: joining the running app (8), with `--join` | **built** for Windows; for macOS and Linux written, and not tried yet (8.5) |
 | 3 | The page's own JavaScript; video; training (9) | their own milestones |
 
 ```text
- tmds call, tmds run     tmds rpc            tmds mcp           later: the app's pipe
-        |                    |                   |                       |
-        |        protocol.rs: lines, queue       mcp.rs: tools           |
-        +--------------------+---- Desk ---------+-----------------------+
-              rights, files, names, waiting, what needs a host
-                             |                                           |
-                     Headless (a host without a window)            the app's host
-                             +--------------- tmds-session --------------+
+ tmds call, tmds run     tmds rpc            tmds mcp
+        |                    |                   |
+        |        protocol.rs: lines, queue       mcp.rs: tools
+        +--------------------+-------------------+
+                             |
+                       Desk: rights, files, names                       | the program tmds
+                 +-----------+-----------+                              |
+                 |                       |                              |
+        Seat, Headless            join::Joined ---- pipe ----+          |
+      (a studio of its own)                                  |          |
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -|- - - - - -
+                                  join::Server, a thread for each       | the app
+                                  protocol.rs: the same lines, queue    |
+                                             |                          |
+                                  host/door.rs: a Seat for each, on the app's thread
+                                             |                          |
+                                       tmds-session                     |
 ```
 
 | Where | What |
 |---|---|
 | `tmds-session`: `registry.rs`, `shape.rs` | Each type of a parameter gives its own JSON Schema, and says what a value of it would read, write or overwrite. So no command can forget it |
 | `tmds-session`: `session.rs` | `call_from_outside`: waiting for jobs, `dry_run`, `if_revision`, `last`; the same for both hosts |
-| `tmds-rpc` | `desk.rs` (the one place that says no), `folders.rs`, `stored.rs`, `help.rs`, `protocol.rs`, `mcp.rs`, `picture.rs`, `typed.rs` (`name=value`) |
+| `tmds-session`: `guests.rs` | What is the person's when programs are in the same project: their choices, their ghosts, their drive (8.1, 8.3) |
+| `tmds-rpc` | `desk.rs` (rights and files: the one place that says no), `seat.rs` (a caller's place at a session; it never waits), `join/` (the pipe, both ends), `folders.rs`, `stored.rs`, `help.rs`, `protocol.rs`, `mcp.rs`, `picture.rs`, `typed.rs` (`name=value`) |
+| `tmds-app`: `host/door.rs`, `programs.rs` | Calls between two frames; the switch, the line at the top, **Stop**, **Put back** |
 | `tmds-cli`: `studio_cmd.rs` | The five commands |
 
 ## 1. The protocol
@@ -42,7 +53,8 @@ Designed 2026-12-23, revised after two reviews on the same day, and part 1 is bu
 - **Batches** run in their order, up to 1000 calls, and do not stop at an error. Answers are written while they are made. A batch is no undo step.
 - **Calls without an `id`** run, and nobody hears of them, **not even of their errors**. That is the standard's rule. Whoever wants to know gives an `id`.
 - **Events** (`events.subscribe`) come after the answer of the call that made the change; of a batch, after its line. They say *that* something changed. There are `document.changed`, `track.opened`,
-  `playback.changed`. `jobs.finished` comes with part 2: without a window everything is done before the answer.
+  `playback.changed` and `jobs.finished`, the last for a job of the caller's own that nobody has waited for. `document.changed` says `by` whom. In the app they come as soon as something happens, whoever does it; while the clock
+  runs, `playback.changed` comes four times a second. A slow reader never makes them pile up: of several about the same thing only the last is held.
 - **Version.** `app.hello { "api": "0.1" }`. Below 1.0 the second number counts like the first one later: `0.2` is refused by `0.1`.
 - **Errors** are those of commands.md §5. Every `not_now` has a `why`, which a test holds.
 
@@ -157,88 +169,99 @@ What is to be protected: the person's files, the game file, what is personal in 
 
 | Who | What they could try | What stops them |
 |---|---|---|
-| **A website** in the person's browser | Talk to the studio through `localhost`, also by a name that is pointed there later | There is no port, now or in part 2: a page cannot open a pipe or a program's standard input. If a port ever comes: exact `Host`, any `Origin` refused, token, no CORS (session.md §15) |
-| **Another user** of this computer, or another computer | Open the pipe, or sit at its name before us | Part 1: nothing to open. Part 2: access list, no remote clients, first instance, and the client checks whose the server is (8) |
+| **A website** in the person's browser | Talk to the studio through `localhost`, also by a name that is pointed there later | There is no port: a page cannot open a pipe or a program's standard input. If a port ever comes: exact `Host`, any `Origin` refused, token, no CORS (session.md §15) |
+| **Another user** of this computer, or another computer | Open the pipe, or sit at its name before us | Access list, no remote clients, first instance, and the client checks whose the server is (8.4) |
 | **Another program of the same user** | All of it | **Nothing, and that is no aim:** it can read the person's files without us. It must not get more through us than it has: no rights of an administrator, nothing kept for later |
 | **A stranger's ghost or track name** that an assistant reads | Lead the assistant to do something | 3. **An assistant can still fall for it**, so what it can do is limited by the rights and the tools, not by its good sense |
 | **A script or an assistant that is wrong** | Overwrite or delete files | No access to files until folders are named. Nothing is replaced without the right **and** the word. There is no command that deletes a file |
 | | **Delete the person's ghosts** | Not possible for good, by any command and with any right (2). The library is only read, and in the app it follows only what the person does to a ghost, never what a program does (8) |
-| | Lose unsaved work | A studio with unsaved work is never closed by itself. In the app (part 2): what a program takes off the track is held, with **Put back**, and counts as unsaved (8) |
+| | Lose unsaved work | A studio with unsaved work is never closed by itself. In the app what a program takes off the track is held, with **Put back**, and counts as unsaved if it is stored nowhere (8.1) |
 | | Get out of a folder | 6 |
 | | Damage the game | It is read once, and refused as a target |
 | | Fill the memory or the time | Limits on lines, what waits, ghosts, studios, steps per call, pictures |
 | **A damaged or hostile file** | Break the reader | The same checks as in the app; size first |
+| | Take the wheel, the clock or the picture from the person | `busy` while they drive (8.3). **Stop** ends everything at once |
 | **The network** | | The program has no code for it |
 | **What stays behind** | | **We** keep nothing: no log, no settings. But clients of an assistant keep conversations, a terminal keeps what was typed, and Windows may keep a memory dump of a program that has crashed. A panic says only in which file and line of ours it was, without the path of that file and without its words, which could have a name in them |
 
 **Between the check and the use** of a path another program of the same user could exchange a folder for a link. It could as well write there itself.
 
-## 8. The desktop connection (not built)
+## 8. The desktop connection
 
-A script or an assistant joins the app that is open, and both work on the same project. It is what the owner wants most, and comes next. `tmds rpc --join`, `tmds call --join` and `tmds mcp --join` lead to
-it: the same lines, the same rights, the same help.
+A script or an assistant joins the app that is open, and both work on the same project. `--join` in `tmds call`, `run`, `rpc` and `mcp` leads to it: the same lines, the same rights, the same help.
 
-**8.1 What a program does to a ghost stays on the track.** The library follows the track today by its *state*: a drive that is no longer there is forgotten, one with another name is renamed
-(`compare_ghost` and `compare_names` in `library/on_track.rs`, `kept.rs`), whoever did it. With programs in the app, one's `edit.undo`, `ghosts.remove`, rename or imported table would change the person's stored ghosts. So first of all:
+**8.1 What a program does to a ghost stays on the track.** The library follows the track by its *state* (`library/on_track.rs`): a drive that is no longer there is forgotten, one with another name is renamed. So:
 
-1. The session records with each ghost that goes, comes back or gets another name **who** did it: the person or a connection. `edit.undo` counts as whoever calls it.
-2. The library follows only what the person did. For a program there may later be a right of its own, given in the app; and then too a ghost goes to the bin (2).
-3. What a program has taken off is held like undone drives are, with **Put back** in the app, and counts as unsaved: closing the window asks.
-4. A drive that a program keeps is on the track, and **not stored by itself**. The person can store it.
-5. **The same for what is remembered of the person's choices** ([library.md](library.md) 7.6): the app stores the session's sound, speed, camera, lines, effects, shown medals and the physics lab whenever they differ from what is stored, whoever
-   changed them. A program's `sound.set` or `lines.set` would be the person's choice the next time. What a program has changed is not stored until the person changes the same thing.
-6. `do_it` stays the one way from the track into the library, and what **Remove** means for the person does not change.
+1. The session knows of each ghost **who** was the last to make it come or go, and who has named it (`History::hands`), and of each look and each name whether a program has set it last (`History::is_a_programs`).
+   Whichever way: a command, a table, undo, doing again. `edit.undo` counts as whoever calls it.
+2. **The library follows only what the person did.** `compare_ghost` lets go of a ghost that a program has taken off the track and leaves the library alone, `compare_names` does not rename, and
+   `keep_looks` and `hold_looks` take each look that a program has set from the library (`Session::persons_look_of`), field by field.
+3. **What a program has taken off** is held with all it had (`guests.rs`), if the program has not made it itself. It counts as unsaved if it is stored nowhere and in no file, and closing the game parks it with the kept
+   drives. **Put back** brings it back as it was.
+4. **What a program makes or brings** is on the track and only open. The person has **Keep it on this device**, and it is stored with the name and the looks that it has then: from there on it is theirs.
+5. **Choices** ([library.md](library.md) 7.6): of each choice that a program changes, the session holds what it was before. `Session::persons_choices` is what the app remembers. Whoever changes the same thing in the app has
+   chosen it. The open track is one of these: where a program goes is not where the person was.
+6. `do_it` is still the one way from the library onto the track, and what **Remove** means for the person has not changed.
 
-Tests: each of undo, remove, rename, table and keep, by a program, leaves the library's list and files byte for byte, and each command that changes a choice leaves the stored settings; by the person, as today.
+**Put back** is about the person's choices and the ghosts that were taken off. It takes back no edit of a ghost that is there, and does not open the track from before.
 
-**8.2 One way in.** `Desk` is what says no, so nothing from outside may reach the session past it. Today `Desk` has a `Headless` for a host, and the app's door calls `call_from_outside` itself (`host.rs`). The host becomes a
-**trait**: session, tracks, finishing work, whether there is a window. `Headless` and the app both are one; each connection has a `Desk`; the door hands calls to that and knows no other way.
-**`drive.keep_last` and `drive.bring_back` are the person's:** they are about the person's own drives, and `not_allowed` for everybody else.
+**8.2 One way in.** `Desk` has the rights and the files, and sits in the program `tmds`, also in front of the app. In the app each connection has a `Seat`, which has neither: a call that names a file is `not_allowed` there, whoever has sent it. So **the app gives no right to any file**,
+and nothing in it has to be chosen or shown about that. `tmds` reads the file that a call names and sends its bytes, and writes what comes back. `library.list` is read by `tmds` as well.
+
+- A `Seat` never waits. A call is *begun*, and *looked at again* once in a turn if it has started a job. A studio without a window works in between until it is done, the app goes on with its frames.
+- `drive.keep_last`, `drive.bring_back` and `drive.set_keys` are the person's: `not_allowed`.
+- A mistake of ours in a call is answered with `internal` and ends that connection. The app goes on.
 
 **8.3 Turns.**
 
-- `turn_by` answers calls first and takes back finished work after that, so whoever waits for a job in a hidden window hears of it one turn late, and there turns are far apart. The order is turned round: work,
-  then calls; or a turn that has finished a job asks for another one at once.
-- Calls run between two frames, for at most 4 ms, 50 ms in a hidden window. That is looked at between calls, so **no single call may take long**: `runs.try` goes to the worker thread, like the exact path of a drive, or has a lower limit
-  there. Every command is measured with the largest project there can be.
-- Calls that wait for a job count towards the limit of calls, or a program could pile up any number of them.
-- A drag of the person wins. `busy` while **somebody drives**, for everything that would move them, end their drive, or change, hide or remove the ghost that they race against.
+- **Work first, then calls** (`Host::turn`, then `Host::serve`): whoever waits for something that is done by now hears of it in the same turn. In a hidden window the next one can be far away.
+- Calls run between two frames, for at most 4 ms, 50 ms in a hidden window. After an answer its program is given half a millisecond to send the next one: so a program that asks and waits gets a few dozen calls into a frame, not one.
+- **No single call may take long.** `runs.try` stops after 20 000 steps with a window, whatever `most_steps` says, and `tried` says how far it got. `tracks.open` takes as long as a click on the track does, and `tracks.look` 10 ms.
+- **While the person drives, or is about to,** a program can ask anything, and changes nothing that belongs to the drive: `busy`, `why: driving`, for the clock, the camera, sounds, lines, opening a track, and for the ghost that
+  they race against and the one they have taken over. This holds for undo and doing again as well. Other ghosts can still be edited. While they hold the timeline, nobody else moves it (`why: held`).
+- The person can take the wheel from a program at any time, and pause or stop its drive.
+- Whoever goes calls off what they have not waited for, and lets go of the wheel.
 
-**8.4 The pipe.** A named pipe on Windows, a socket file elsewhere. No port.
+**8.4 The pipe** (`tmds-rpc/src/join/`). A named pipe on Windows, a socket file elsewhere. No port.
 
-- **What protects it, in this order:** the **access list** (Windows: this user alone; elsewhere mode 0600 in a folder of mode 0700), **no remote clients**, **first instance** (if the name is taken already, we do not start), and **the client's check of
-  the server**: that the process at the other end belongs to the same user. The random name only keeps others from guessing where to try; it is no protection by itself, and no token either: whoever can open the pipe can read the
-  file with the name.
-- **The name** comes from the system's random source and is new at each start. It is in a file that only the user can read. A file left behind by an app that was killed is replaced at the start; at the end ours is deleted.
-- **Off until switched on**, for this run of the app only. The app shows who is connected and what they did last. **Stop** ends the connections, **drops the calls that wait**, **lets go of the wheel** if a program has it, and switches
-  joining off, or the program would be back at once.
-- **Not offered when the app runs as administrator**: a program of the same user would get more through us than it has.
-- **Rights** are given in the app, beside the switch, at first none; and shown there. Dialogs, keys and the person's unsaved work stay the person's.
-- **Tracks out of a save** are called by the app's address, `s2/5` or `s1x/5`. Their names, which the person has given, come only with the right to see personal ones **and** `names: true`.
-- **The crate for the pipe:** [`interprocess`](https://docs.rs/interprocess) is the candidate, since the standard library has none for Windows and `unsafe` is forbidden here. To be checked before it is taken: access lists on the pipe,
-  refusing remote clients, first instance, whose the server is, what it pulls in, its licence.
+- **What protects it, in this order:** the **access list** (Windows: `D:P(A;;GA;;;OW)`, the owner of the pipe and nobody else, with nothing inherited; elsewhere mode 0600 in a folder of mode 0700), **no remote clients**, **first instance** (if the name is
+  taken already, we do not start), and **the client's check of the server**: that the process at the other end is the one that the file names. The random name only keeps others from guessing where to try.
+- **The file** (`join/PROCESS.json` among the toolkit's own data) has the name, which is new each time, and the number of the process. Only the user can write there. It is written when joining is switched on and deleted when it ends. What a killed
+  app has left is taken away by the next one, and a client that cannot get in anywhere passes it over.
+- **Several apps:** each has its file. With more than one, `--join` says so and wants `--join=PROCESS`.
+- **Off until switched on**, for this run of the app only. A line at the top of every page says that it is on, who has joined and what they did last. **Stop** ends the connections, drops the calls that wait, lets go of the wheel, and switches joining off, or
+  the program would be back at once. The line stays after that for as long as there is something to put back.
+- **Both ends can be ended from outside**, also while they read or write: a client that has stopped reading holds up its own thread, and that ends with **Stop**, too. On Windows the pipe is one that never makes anybody wait, and the waiting is done by us.
+- **Not offered when the app runs as administrator**, or a program of the same user would get more through us than it has. It is told by whether the folder `System32\config` can be listed: only an administrator can.
+- **At most 8 programs.** Each of them runs one call after the other, so no more than 8 calls ever wait, and the queue needs no limit of its own.
+- **An app that does not answer** within 10 seconds of somebody joining is reported as that (`busy`, `why: no_answer`).
+- **The crate:** [`interprocess`](https://docs.rs/interprocess) 2.4 (0BSD or Apache-2.0), for Windows only and without its async part, since the standard library has no named pipes and `unsafe` is forbidden here. It is used for making the pipe and for whose the
+  ends are. Reading and writing is the standard library's: `interprocess` calls an empty pipe a closed one. Elsewhere the standard library has all of it.
+- **Tracks out of a save** are not offered: `tracks.open` opens the 90 races.
 
-**8.5 What has to be tried on each system** before it is published:
+**8.5 What has been tried on each system:**
 
-| | Windows | macOS | Linux |
-|---|---|---|---|
-| Another user of this computer is refused | yes | yes | yes |
-| Another computer is refused | `\\name\pipe\...` | no such way | no such way |
-| The name is taken before us: we do not start, and a client does not trust it | yes | yes | yes |
-| A second app at the same time | yes | yes | yes |
-| The app is killed and started again: the old file is replaced, the old socket is gone | yes | yes | yes |
-| A client that stops reading holds up neither the app nor the others | yes | yes | yes |
-| The app as administrator, or root: not offered | yes | yes | yes |
-| Where the socket is | | a path has at most about 104 bytes, and there is no `XDG_RUNTIME_DIR` | with `XDG_RUNTIME_DIR` and without it |
+| | Windows | macOS, Linux |
+|---|---|---|
+| Nothing is there before it is switched on: no pipe, no file | a test | not yet |
+| Another program joins, drives, plays, seeks, edits, compares | a test with a second process, and the guide's own examples with the real `tmds` | not yet |
+| Another user of this computer is refused | **by the access list; not tried with a second user** | not yet |
+| Another computer is refused | **by the pipe's own flag; not tried with a second computer.** Our client takes only names of this computer | no such way |
+| The name is taken before us: we do not start, and a client does not trust it | a test | not yet |
+| A second app at the same time | a test | not yet |
+| The app was killed: its file goes | a test | not yet |
+| A client that stops reading holds up neither the app nor the others, and **Stop** ends it | a test | not yet |
+| The app as administrator, or root: not offered | **not tried as administrator** | not yet |
+| Where the socket is | | `XDG_RUNTIME_DIR`, else the system's folder for temporary files: a path has at most about 104 bytes |
 
-**How `tracks.open` leaves the views.** Today a view opens a track and tells the session (`bring_race`). A command has to work with any view shown, or none. In steps:
+**8.6 Otherwise than it was designed,** and why:
 
-1. `Tracks::open` in `tmds-rpc/headless.rs` already makes a race, its reader and its ground from the game alone, 40 lines without a view. The app's host gets the same trait, on its own copy of the game.
-2. `tracks.open` in the app is a job: it reads the track on the worker thread and hands race, reader, ground **and the read `Track`** to the session. The session's state then says which track is open.
-3. The tracks view follows that, as it follows the selected ghost: if it shows another track than the session's, it builds the picture of that one. A click in its list only sends `tracks.open`.
-4. Then `bring_race` is called by nobody but the host. Until step 3 `tracks.open` is `unavailable` in the app.
-
-Somebody who drives is not moved to another track by a program: `busy`.
+- **The app gives no rights to files**, where the design had them given beside the switch. The program that was started with `--allow-write` has them already, given by the same person, and with files on one side only there is one place that says no.
+- **`tracks.open` asks the Tracks view**, which opens the track at once, also when another page is shown or none is drawn; the job ends when the ghosts have been read. The design had moved the reading of tracks out of the view first. That would have been a larger
+  change of the app for the same result, and can still come. The balloons of a track are chosen in the app: naming others is `unavailable`.
+- **While the person drives,** a program can still edit ghosts that do not belong to the drive. A list of all that belongs to it (8.3) is what keeps them apart, and a test goes through every command that changes the view.
+- **`tracks.look` is new:** the picture of the tool `look` had to come through the pipe. So everybody has it.
+- **`connections.*` are no commands.** Who is there, and **Stop**, are the person's and the app's.
 
 ## 9. Training
 
@@ -250,7 +273,7 @@ What it finds comes into the studio as ghost files: importing many of them is to
 
 | Command | Kind | Parameters | Result |
 |---|---|---|---|
-| `app.hello` | Q | `api`? | `api`, `version`, `studio` (`own`, `joined`), `session`, `you`, `window`, `game`, `track`, `revision`, `rights` |
+| `app.hello` | Q | `api`?, `name`? | `api`, `version`, `studio` (`own`, `joined`), `session`, `you`, `window`, `game`, `track`, `revision`, `rights` |
 | `commands.list` | Q | `group`?, `find`? | `commands`: `method`, `changes` (`nothing`, `view`, `project`), `undo`, `words` |
 | `commands.get` | Q | `method` | `params` and `options` as JSON Schema, `returns`, `example`, `dry_run`, `needs`, `strangers` |
 | `jobs.wait` | Q | `job`? | `state`, and with `job` what it has made; or the job's error |
@@ -260,6 +283,7 @@ What it finds comes into the studio as ghost files: importing many of them is to
 | `tracks.get` | Q | `track`? | `laps`, `checkpoints`, `blocks`, `medals`, `start_m`, `open` |
 | `tracks.open` | J | `track`, `balloon`? | `job`, `state` (`running` with `wait: false`), `track`, `name`, `ghosts` |
 | `ghosts.get_path` | Q | `ghost`, `from_step`?, `to_step`?, `every_steps`?, `along`? | `points`: `step`, `position_m`, `distance_m`, `kmh`, `steering`, `lean_rad`, and with `along` `progress_m` |
+| `tracks.look` | Q | `at`?, `centre_m`?, `radius_m`?, `size_px`? | `png` in base64, and in numbers what is where |
 | `library.list` | Q | | `ghosts`: `stored`, `name`, `track`, `added_utc_s` |
 | `playback.advance` | V | `steps` | `step` |
 | `drive.step` | V | `steps` | `step`, `driven`, `state` |

@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton};
 use serde_json::json;
+use tmds_session::Reader;
 use tmds_session::made_up::{Drive, file, finish_of, race, unread_race};
-use tmds_session::{Caller, Reader};
 
 use super::TracksView;
 use super::camera::Mode;
@@ -16,8 +16,6 @@ use crate::host::Host;
 use crate::test_gpu::gpu;
 use crate::test_ui::Window;
 use crate::widgets::check::strangers;
-
-const SCRIPT: Caller = Caller::Connection(1);
 
 /// Nothing in the bar reacts to the pointer without sending a command. Run after every frame of the recorded walk.
 pub fn walk_check(w: &Window, v: &TracksView) {
@@ -100,7 +98,10 @@ fn hidden_turns(host: &mut Host, ctx: &egui::Context, done: impl Fn(&Host) -> bo
     let info = input.viewports.entry(egui::ViewportId::ROOT).or_default();
     info.minimized = Some(true);
     while !done(host) {
-        let _ = ctx.run_logic(&input, |ctx| host.turn(ctx));
+        let _ = ctx.run_logic(&input, |ctx| {
+            host.turn(ctx);
+            host.serve(ctx, Default::default());
+        });
         std::thread::sleep(Duration::from_millis(100));
         assert!(start.elapsed() < Duration::from_secs(20), "never ends");
     }
@@ -113,12 +114,10 @@ fn a_hidden_window_serves_calls_and_plays() {
     let ctx = egui::Context::default();
     let mut host = Host::here(&ctx);
     host.studio().bring_race(Some(race()), None);
-    let outside = host.caller();
+    let mut outside = host.caller();
     let program = std::thread::spawn(move || {
-        let call = |name: &str, params| {
-            let answer = outside
-                .call(SCRIPT, name, params)
-                .expect("the app is there");
+        let mut call = |name: &str, params| {
+            let answer = outside.ask(name, params);
             answer.unwrap_or_else(|e| panic!("{name}: {e}"))
         };
         call("playback.play", json!({}));
@@ -311,16 +310,12 @@ fn ctrl_z_undoes_the_persons_own() {
     let mut v = view(&w);
     let outside = w.host.caller();
     let program = |w: &mut Window, v: &mut TracksView, params: serde_json::Value| {
-        let outside = outside.clone();
-        let calls = std::thread::spawn(move || outside.call(SCRIPT, "ghosts.set", params));
+        let mut outside = outside.clone();
+        let calls = std::thread::spawn(move || outside.ask("ghosts.set", params));
         while !calls.is_finished() {
             frame(w, v, Vec::new());
         }
-        calls
-            .join()
-            .expect("no panic")
-            .expect("there")
-            .expect("works");
+        calls.join().expect("no panic").expect("works");
     };
     let ctrl_z = |w: &mut Window, v: &mut TracksView| tap(w, v, Key::Z, Modifiers::COMMAND);
     let ui = |v: &mut TracksView, ui: &mut egui::Ui| {

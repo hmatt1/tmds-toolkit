@@ -14,6 +14,9 @@ use crate::library::store::Trouble;
 use crate::stays::Stays;
 use crate::test_ui::Patience;
 
+#[path = "programs_tests.rs"]
+mod programs;
+
 const DRIVEN: &str = "is kept on this device.";
 
 impl App {

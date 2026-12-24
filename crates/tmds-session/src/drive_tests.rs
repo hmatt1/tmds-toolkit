@@ -1218,7 +1218,10 @@ fn not_everything_can_be_taken_over() {
     call(&mut s, ME, "drive.stop", json!({}));
     // Removed while it is being prepared.
     let is = call(&mut s, ME, "drive.take_over", at(100.0));
-    call(&mut s, SCRIPT, "ghosts.remove", json!({ "ghosts": "g1" }));
+    // Not by somebody else.
+    let e = refused(&mut s, SCRIPT, "ghosts.remove", json!({ "ghosts": "g1" }));
+    assert_eq!(e.kind, Kind::Busy);
+    call(&mut s, ME, "ghosts.remove", json!({ "ghosts": "g1" }));
     wait(&mut s);
     let job = call(&mut s, ME, "jobs.get", json!({ "job": is["job"] }));
     assert_eq!(

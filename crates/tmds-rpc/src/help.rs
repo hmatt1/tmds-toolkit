@@ -63,7 +63,7 @@ const KEPT: &str = "`ghost`: the ghost that the drive was kept as, or `null`.";
 pub const HELP: &[Help] = &[
     row(
         "app.hello",
-        r#"{ "api": "0.1" }"#,
+        r#"{ "api": "0.1", "name": "my script" }"#,
         "`api`, `version`, `studio` (`own`, or `joined` for one that a person works in), `session`, `you`, `window`, `game`, `track`, `revision`, `rights` (the names of the folders for `read` and `write`, `overwrite`, `library`).",
     ),
     row(
@@ -90,6 +90,11 @@ pub const HELP: &[Help] = &[
         "tracks.open",
         r#"{ "track": "sta/practice/0" }"#,
         "`job`, `state`, `track`, `name`, and `ghosts`: the names of those that are on it.",
+    ),
+    row(
+        "tracks.look",
+        r#"{ "size_px": 400 }"#,
+        "`png`: the picture, in base64; and in numbers what is where on it: `track`, `step`, `size_px`, `map` (which part of the world it is), `heights_m`, `ghosts` with their `colour`, `position_m`, `kmh` and `at_px`, `ghosts_left_out`, `places` (checkpoints and the finish), `colours`.",
     ),
     row(
         "events.subscribe",

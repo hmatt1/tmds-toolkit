@@ -183,6 +183,8 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `tracks/draw_log.rs` | Tests: every frame that is handed to the renderer, as text.                            |
 | `tracks/picture_tests.rs` | The picture without a view or a window: any size, a hundred cars, and what it must not know. |
 | `tracks/trial_tests.rs` | What the session's trial had to show: the same frame, hidden windows, two callers, no widget without a command. |
+| `host/door.rs`, `programs.rs` | Programs that have joined: their calls between two frames; the switch, the line at the top, **Stop**, **Put back** ([scripting.md](studio/scripting.md) 8). Not on the web. |
+| `joined_tests.rs` | A second process joins the app through the real pipe; with a ROM the examples of [scripting.md](scripting.md) as written, with the real `tmds`. |
 | `tracks/rom_tests.rs` | ROM tests: every track built and validated, the UI in two languages and on the GPU, renders, PNGs. |
 | `tracks/view_tests.rs` | The view's loading, drawing and input on a made-up scene, without a ROM.              |
 | `tracks/own.rs`  | "Your tracks": the lists of the open saves, what is said about one of its tracks, damage in plain words. |
@@ -208,8 +210,7 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 
 The playback of the ghosts, whom to follow, the camera behind the car and undo are in `crates/tmds-session`, which knows no UI, GPU or files
 ([studio/session.md](studio/session.md)). `TmdsApp` owns a `Host`. It runs in `App::logic`, before every pass of the UI and, in a hidden or minimised
-window, without one: there it moves the clock by real time (egui's stands still), answers calls from other threads and runs the jobs that read
-ghosts. A view has a `Studio`: `read()` gives the state, `send(command)` queues a command. The Tracks view's picture applies them just before it
+window, without one: there it moves the clock by real time (egui's stands still), runs the jobs that read ghosts, and then answers the calls of programs that have joined (`Host::serve`). A view has a `Studio`: `read()` gives the state, `send(command)` queues a command. The Tracks view's picture applies them just before it
 draws, everything else happens at the end of the pass.
 
 Views that have moved use only `widgets.rs` and `keys.rs`. `clippy.toml` forbids egui's own widgets and input there; the views that have not moved
@@ -220,7 +221,10 @@ update of egui, Clippy may warn that something "does not refer to a reachable fu
 the settings of the last. The jobs run on one thread (on the web between frames). A panic there ends its job, not the app.
 
 **The project's own ghosts** appear in the bar, the details and the picture like the medals: kept drives, and what comes out of the library (`Session::bring_ghost`, which is no step of
-anybody, so Ctrl+Z does not take it away). A program can bring in others with `ghosts.import` in a studio of its own (`tmds`, [scripting.md](scripting.md)); there is no way into the running app yet.
+anybody, so Ctrl+Z does not take it away). A program that has joined can bring in others with `ghosts.import` ([scripting.md](scripting.md)).
+
+**What a program does is not what the person does** (`tmds-session`, `guests.rs`). Whoever stores something for the person asks the session whose it is: `Session::moved_by_a_program`, `named_by_a_program`, `persons_look_of`, `persons_choices`. A new choice in
+`choices.rs` is covered by that; a new choice of a view is not, if a command can change it.
 
 **Storing is the app's matter.** The session only says what was kept (`take_kept`), and is told where each ghost is (`set_stored`: being written, kept, only open). A view asks for more with
 a `Wish`. `State::unsaved` names what is stored nowhere and is in no file that we know of.
