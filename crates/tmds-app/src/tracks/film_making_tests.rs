@@ -564,6 +564,7 @@ fn a_film_by_hand() {
         w.frame(Vec::new(), |ui| show(ui, &mut v));
     }
     assert!(!w.text.contains("will be silent"), "{}", w.text);
+    assert!(w.text.contains("With music"), "{}", w.text);
     let speeds = w.places.iter().filter(|(t, _)| t == "1x");
     let at = speeds.map(|(_, r)| r.center()).next_back();
     w.click_at(at.expect("the speed"), |ui| show(ui, &mut v));
@@ -677,6 +678,7 @@ fn a_real_race_as_mp4() {
         rate: tmds_video::Ratio { num: 60, den: 1 },
         countdown: true,
         shown: super::film::Shown::default(),
+        music: true,
     };
     let again = v.race_film(&w.ctx, &order).expect("a race");
     let start = std::time::Instant::now();
@@ -836,6 +838,7 @@ fn a_platform_track_as_mp4() {
         rate,
         countdown: false,
         shown: super::film::Shown::default(),
+        music: true,
     };
     let again = v.race_film(&w.ctx, &order).expect("a race");
     let patience = Patience::new();

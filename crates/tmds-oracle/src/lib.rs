@@ -16,9 +16,9 @@
 //!   texts out, shows screens and cells, and looks sounds up as the game does. The [`saves`] module writes and loads save
 //!   chips; custom tracks are packed, unpacked and loaded in [`tracks`]. The [`sim`] module runs whole race updates, the [`cameras`] module the cameras of a race. Without the checkout nothing is compiled and every call returns [`OracleError::NotBuilt`]; [`game_code_built`] tells which case applies.
 //! - **ROM code in an emulator** (cargo feature `unicorn`, off by default, GPL-2.0 dependency, test-only): the
-//!   ROM's own ARM code for small leaf functions, see the `rom_arm` module.
+//!   ROM's own ARM code for small leaf functions, see the `rom_arm` module, and the sound driver of its ARM7 program, see `rom_sound`.
 //!
-//! All `unsafe` lives in the private modules `ffi`, `ffi_sim` and `ffi_cameras` (and `rom_arm` has none: the emulator crate's API is safe).
+//! All `unsafe` lives in the private modules `ffi`, `ffi_sim` and `ffi_cameras` (and `rom_arm` and `rom_sound` have none: the emulator crate's API is safe).
 
 pub mod cameras;
 pub mod cars;
@@ -43,6 +43,8 @@ mod vfs_index;
 
 #[cfg(feature = "unicorn")]
 pub mod rom_arm;
+#[cfg(feature = "unicorn")]
+pub mod rom_sound;
 
 pub use error::OracleError;
 pub use vfs_index::{

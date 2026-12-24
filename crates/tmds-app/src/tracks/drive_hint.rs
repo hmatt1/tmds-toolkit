@@ -103,6 +103,11 @@ impl Hint {
         } else if self.there.is_some_and(|s| step - s >= STAYS) && kmh > DRIVES {
             self.there = None;
         }
+        self.is_there()
+    }
+
+    /// Whether it is to be seen, as it was found last.
+    pub fn is_there(&self) -> bool {
         self.there.is_some() && !self.off
     }
 }

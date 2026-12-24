@@ -1,12 +1,28 @@
 //! A recording as a WAV file, the same file `tmds sounds export` writes.
 
-use tmds_core::sound::Pcm;
+use std::sync::Arc;
+
+use tmds_core::sound::{MIXER_HZ, Pcm, Song, listening_copy};
 
 /// 16-bit, one channel, at the recording's rate rounded to whole Hz, with the loop in a `smpl` chunk, which samplers read
 /// and players ignore. `None` if it does not fit such a file.
 pub fn wav(pcm: &Pcm) -> Option<Vec<u8>> {
-    let samples = pcm.samples();
-    let rate = pcm.rate_hz().round() as u32;
+    riff(pcm.samples(), 1, pcm.rate_hz(), pcm.loop_start())
+}
+
+/// A piece of music, 16-bit, two channels, at the rate at which the DS mixes: all of it, then it goes back once and fades out.
+pub fn music_wav(song: &Arc<Song>) -> Option<Vec<u8>> {
+    riff(&listening_copy(song), 2, MIXER_HZ, None)
+}
+
+fn riff(
+    samples: &[i16],
+    channels: u16,
+    rate_hz: f64,
+    loop_start: Option<usize>,
+) -> Option<Vec<u8>> {
+    let rate = rate_hz.round() as u32;
+    let frame = 2 * u32::from(channels);
     let data_bytes = u32::try_from(samples.len().checked_mul(2)?).ok()?;
     let mut chunks = Vec::with_capacity(samples.len() * 2 + 128);
     let mut chunk = |name: &[u8; 4], words: &[u32]| {
@@ -14,11 +30,16 @@ pub fn wav(pcm: &Pcm) -> Option<Vec<u8>> {
         chunks.extend((4 * words.len() as u32).to_le_bytes());
         chunks.extend(words.iter().flat_map(|w| w.to_le_bytes()));
     };
-    // PCM and one channel; bytes per second; 2 bytes per sample of 16 bits.
-    let format = [1 | 1 << 16, rate, rate.checked_mul(2)?, 2 | 16 << 16];
+    // PCM; bytes per second; bytes for all channels, and 16 bits for each.
+    let format = [
+        1 | u32::from(channels) << 16,
+        rate,
+        rate.checked_mul(frame)?,
+        frame | 16 << 16,
+    ];
     chunk(b"fmt ", &format);
-    if let (Some(start), Some(last)) = (pcm.loop_start(), samples.len().checked_sub(1)) {
-        let period_ns = (1e9 / pcm.rate_hz()).round() as u32;
+    if let (Some(start), Some(last)) = (loop_start, samples.len().checked_sub(1)) {
+        let period_ns = (1e9 / rate_hz).round() as u32;
         let (start, last) = (u32::try_from(start).ok()?, u32::try_from(last).ok()?);
         // Maker, product, period, note 60, fine tuning, two of time code, one loop, no extra data; then the loop: number,
         // forward, first and last sample, fraction, for ever.
@@ -42,6 +63,16 @@ pub fn wav(pcm: &Pcm) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use tmds_core::sound::Wave;
+
+    #[test]
+    fn music_has_two_channels() {
+        let song = Arc::new(Song::made_up());
+        let file = music_wav(&song).expect("a file");
+        assert_eq!(file[20..24], [1, 0, 2, 0], "PCM, two channels");
+        assert_eq!(file[32..36], [4, 0, 16, 0]);
+        let seconds = (file.len() - 44) as f64 / 4.0 / 32_728.0;
+        assert!((seconds - song.duration_s() - 10.0).abs() < 0.01);
+    }
 
     #[test]
     fn the_file_says_what_is_in_it() {

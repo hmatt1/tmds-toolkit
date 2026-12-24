@@ -1785,6 +1785,37 @@ fn forgetting_everything_takes_the_choices() {
     );
 }
 
+/// Who had chosen "Signals only" before there was music hears none now, not even when an engine is switched on again. Everybody else hears it.
+#[test]
+fn signals_only_from_another_time_has_no_music() {
+    let off = json!({ "on": false });
+    let old = json!({
+        "engine": off, "nearest_engine": off, "skid": off, "crash": off, "horn": off, "boost_sound": off
+    });
+    let music = |a: &App| {
+        let session = a.app.host.shell().session();
+        session.state().doc.effect(tmds_session::Effect::Music).on
+    };
+    for (effects, is_heard) in [(old, false), (json!({ "engine": off }), true)] {
+        let memory = Memory::default();
+        put(
+            &memory,
+            &json!({ "format": "tmds-settings", "version": 1, "sound": { "on": true }, "effects": effects }),
+        );
+        let mut a = App::with(SMALL, Box::new(memory.clone()));
+        a.rest();
+        assert_eq!(music(&a), is_heard);
+        let now = stored(&memory).expect("settings");
+        let told = (!is_heard).then_some(json!({ "on": false }));
+        assert_eq!(now["effects"].get("music"), told.as_ref(), "kept for later");
+        a.call("effects.set", json!({ "engine": { "on": true } }));
+        a.rest();
+        let mut b = App::with(SMALL, Box::new(memory));
+        b.rest();
+        assert_eq!((music(&a), music(&b)), (is_heard, is_heard));
+    }
+}
+
 /// What is damaged or not known is left out without a word, and stays where it is, until somebody chooses just that.
 #[test]
 fn choices_of_a_newer_version_stay() {
@@ -1973,7 +2004,7 @@ fn the_views_are_as_they_were() {
     let mut other = Choices::new();
     let words = [
         "sunset", "above", "de", "desert", "folders", "neutral", "texture", "only", "shop",
-        "black", "right",
+        "black", "right", "without",
     ];
     let words = words
         .into_iter()

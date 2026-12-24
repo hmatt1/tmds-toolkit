@@ -3,7 +3,7 @@
 use std::cell::Cell;
 
 use eframe::egui;
-use tmds_session::{COUNTDOWN, PlaybackPause, track_title};
+use tmds_session::{COUNTDOWN, Effect, PlaybackPause, track_title};
 use tmds_video::{Quality, Ratio};
 
 use super::TracksView;
@@ -72,6 +72,8 @@ pub struct FilmCard {
     quality: Quality,
     speed: Ratio,
     sound: bool,
+    /// `None`: as somebody hears the race.
+    music: Option<bool>,
     countdown: bool,
     shown: Shown,
     as_pictures: bool,
@@ -90,6 +92,7 @@ impl Default for FilmCard {
             quality: Quality::Good,
             speed: Ratio::ONE,
             sound: true,
+            music: None,
             countdown: false,
             shown: Shown::default(),
             as_pictures: false,
@@ -136,6 +139,8 @@ impl FilmCard {
         let quality = &mut self.quality;
         s.one_of("tracks.video_quality", quality, usual.quality, &WORDS);
         s.flag("tracks.video_sound", &mut self.sound, true);
+        let music = [("with", Some(true)), ("without", Some(false))];
+        s.one_of("tracks.video_music", &mut self.music, None, &music);
         let shown = &mut self.shown;
         s.flag("tracks.video_display", &mut shown.race_display, true);
         s.flag("tracks.video_names", &mut shown.names, true);
@@ -143,8 +148,8 @@ impl FilmCard {
         s.flag("tracks.video_markers", &mut shown.markers, true);
     }
 
-    /// `counts_down`: whether the race on the screen begins with the countdown.
-    fn order(&self, ends: Ends, here: i64, counts_down: bool) -> Order {
+    /// `counts_down`: whether the race on the screen begins with the countdown. `has_music`: whether somebody hears it there.
+    fn order(&self, ends: Ends, here: i64, counts_down: bool, has_music: bool) -> Order {
         let place = |p: Place| match p {
             Place::Start => ends.start,
             Place::Finish => ends.finish,
@@ -170,6 +175,7 @@ impl FilmCard {
             quality: self.quality,
             speed: self.speed,
             sound: self.sound && self.speed == Ratio::ONE,
+            music: self.music.unwrap_or(has_music),
             shown: self.shown,
             as_pictures: self.as_pictures,
         }
@@ -198,7 +204,7 @@ impl FilmCard {
             });
     }
 
-    fn more(&mut self, ui: &mut egui::Ui) {
+    fn more(&mut self, ui: &mut egui::Ui, has_music: bool) {
         egui::Grid::new("film_more").num_columns(2).show(ui, |ui| {
             ui.label("Pictures a second");
             choose(ui, "film_rate", &mut self.rate, RATES);
@@ -213,6 +219,14 @@ impl FilmCard {
         if self.from == Place::Start {
             ui.checkbox(&mut self.countdown, "With the countdown");
         }
+        ui.add_enabled_ui(self.sound && self.speed == Ratio::ONE, |ui| {
+            let mut music = self.music.unwrap_or(has_music);
+            let hover = "The game's own music. It belongs to those who made the game, and some video sites object to that.";
+            let r = ui.checkbox(&mut music, "With music").on_hover_text(hover);
+            if r.changed() {
+                self.music = (music != has_music).then_some(music);
+            }
+        });
         ui.checkbox(&mut self.shown.race_display, "The game's race display");
         ui.checkbox(&mut self.shown.names, "Names over the ghosts");
         ui.checkbox(&mut self.shown.lines, "Driven lines and trails");
@@ -297,7 +311,13 @@ impl TracksView {
     fn film_order(&self, c: &FilmCard) -> Order {
         let s = self.playback.state();
         let t = &s.stage.transport;
-        c.order(Ends::of(&s), t.ticks().floor() as i64, t.countdown)
+        let has_music = s.doc.effect(Effect::Music).on;
+        c.order(
+            Ends::of(&s),
+            t.ticks().floor() as i64,
+            t.countdown,
+            has_music,
+        )
     }
 
     /// All of the card but its buttons. Whether it can be saved so.
@@ -384,9 +404,10 @@ impl TracksView {
         if let Some(t) = &c.trouble {
             ui.colored_label(ui.visuals().error_fg_color, t);
         }
+        let has_music = self.playback.state().doc.effect(Effect::Music).on;
         egui::CollapsingHeader::new("More")
             .id_salt("film_more_open")
-            .show(ui, |ui| c.more(ui));
+            .show(ui, |ui| c.more(ui, has_music));
         can
     }
 
@@ -436,7 +457,7 @@ mod tests {
     fn places_become_steps() {
         let mut c = FilmCard::default();
         let steps = |c: &FilmCard, here| {
-            let o = c.order(ENDS, here, false);
+            let o = c.order(ENDS, here, false, true);
             (o.from, o.to)
         };
         assert_eq!(steps(&c, 33), (0, 500));
@@ -447,11 +468,11 @@ mod tests {
         c.to = Place::Here;
         assert_eq!(steps(&c, 33), (33, 34), "one step at least");
         assert_eq!(steps(&c, 620), (620, 620));
-        assert!(c.order(ENDS, 620, false).check().is_err());
+        assert!(c.order(ENDS, 620, false, true).check().is_err());
         // In slow motion it is silent without anybody asking for that.
         c.speed = SPEEDS[0].1;
-        assert!(!c.order(ENDS, 33, false).sound);
-        c.order(ENDS, 33, false).check().expect("possible");
+        assert!(!c.order(ENDS, 33, false, true).sound);
+        c.order(ENDS, 33, false, true).check().expect("possible");
     }
 
     /// A ghost with a head start is on its way before step 0. That is no countdown.
@@ -460,7 +481,7 @@ mod tests {
         let ends = Ends { start: -50, ..ENDS };
         let mut c = FilmCard::default();
         let of = |c: &FilmCard, counts_down| {
-            let o = c.order(ends, -20, counts_down);
+            let o = c.order(ends, -20, counts_down, true);
             (o.from, o.countdown)
         };
         for on_the_screen in [false, true] {
@@ -472,6 +493,18 @@ mod tests {
         c.from = Place::Here;
         for on_the_screen in [false, true] {
             assert_eq!(of(&c, on_the_screen), (-20, on_the_screen));
+        }
+    }
+
+    /// Music is as on the screen until somebody says otherwise here.
+    #[test]
+    fn music_is_a_choice_of_its_own() {
+        let mut c = FilmCard::default();
+        let of = |c: &FilmCard| [false, true].map(|on| c.order(ENDS, 0, false, on).music);
+        assert_eq!(of(&c), [false, true]);
+        for on in [false, true] {
+            c.music = Some(on);
+            assert_eq!(of(&c), [on, on]);
         }
     }
 
