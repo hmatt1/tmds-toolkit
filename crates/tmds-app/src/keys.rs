@@ -193,8 +193,6 @@ pub struct Touch {
     pub finger: Finger,
     pub phase: egui::TouchPhase,
     pub pos: egui::Pos2,
-    /// It has come down, and no other is there.
-    pub is_only_one: bool,
 }
 
 /// What fingers have done since the last turn, in order.
@@ -217,12 +215,19 @@ fn touches(ctx: &egui::Context) -> Vec<Touch> {
                 finger: (*device_id, *id),
                 phase: *phase,
                 pos: *pos,
-                is_only_one: false,
             }),
             _ => None,
         });
         all.collect()
     })
+}
+
+/// Whether the page was hidden since the last turn. In a browser nothing runs meanwhile, and afterwards everything looks as before.
+fn was_hidden() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return crate::touch_web::was_hidden();
+    #[cfg(not(target_arch = "wasm32"))]
+    false
 }
 
 /// Where the mouse was pressed in this turn, and when it is.
@@ -281,10 +286,15 @@ impl Hands {
         seen: Report,
     ) -> bool {
         let touches = touches(ctx);
+        let was_hidden = was_hidden();
         touch::notice(ctx, &touches);
         if s.state().drive.who() != Some(Caller::Person) {
+            self.fingers.forget(ctx);
             *self = Self::default();
             return false;
+        }
+        if was_hidden {
+            self.fingers.forget(ctx);
         }
         let touched = self.fingers.turn(ctx, &touches, is_in_front(ctx));
         let pad = pads.read();
@@ -295,7 +305,8 @@ impl Hands {
         }
         let pad_before = self.pad_holds;
         self.pad_holds = pad.unwrap_or_default().buttons(pad_before);
-        let is_here = (ctx.input(|i| i.focused) || touched.is_here) && seen.picture.is_some();
+        let is_here =
+            (ctx.input(|i| i.focused) || touched.is_here) && seen.picture.is_some() && !was_hidden;
         if !is_here || ctx.text_edit_focused() || is_choosing(ctx) {
             self.down.clear();
             self.ignored.clear();

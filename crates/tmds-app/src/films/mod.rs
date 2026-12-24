@@ -354,6 +354,12 @@ impl Films {
         }
     }
 
+    /// Whether there is one ([`Films::line`]).
+    pub fn has_a_line(&self) -> bool {
+        let s = self.0.borrow();
+        s.making.is_some() || s.waiting.is_some() || !s.told.is_empty()
+    }
+
     /// The lines about films at the bottom of every page. Nothing without one. The buttons come first: the words are too long for a phone.
     pub fn line(&self, ui: &mut egui::Ui) {
         let mut cancels = false;

@@ -50,7 +50,7 @@ mod test_ui;
 #[allow(clippy::disallowed_methods)]
 mod texts;
 mod touch;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 mod touch_web;
 #[allow(clippy::disallowed_methods)]
 mod tracks;

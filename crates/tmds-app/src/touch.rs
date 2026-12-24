@@ -43,9 +43,16 @@ pub struct Layout {
     pub parts: Vec<(Part, Rect)>,
 }
 
-/// On the side of the steering, whose field is high, and on that of the pedals. The horn is next to the brake: it does no harm if a thumb lands too high.
-const LEFT: [Does; 3] = [Does::Restart, Does::Back, Does::Respawn];
-const RIGHT: [Does; 3] = [Does::Pause, Does::Camera, Does::Horn];
+/// The row above, and the one next to the fields. What costs time, or on a platform track a medal, is above: a thumb lands too high now and then.
+const ROWS: [[Does; 3]; 2] = [
+    [Does::Restart, Does::Back, Does::Respawn],
+    [Does::Pause, Does::Camera, Does::Horn],
+];
+/// The same on its side, at the left and at the right of the picture. A row there has two small ones, or a wide one.
+const SIDES: [[&[Does]; 2]; 2] = [
+    [&[Does::Restart, Does::Back], &[Does::Camera]],
+    [&[Does::Respawn], &[Does::Pause, Does::Horn]],
+];
 
 impl Layout {
     pub fn of(all: Rect) -> Self {
@@ -63,7 +70,7 @@ impl Layout {
         let half = (side - GAP - GAP) / 2.0;
         let mut parts = Vec::new();
         let mut field = [Rect::NOTHING; 2];
-        for (i, does) in [LEFT, RIGHT].into_iter().enumerate() {
+        for (i, does) in SIDES.into_iter().enumerate() {
             let left = if i == 0 {
                 all.left()
             } else {
@@ -72,23 +79,16 @@ impl Layout {
             // A tablet is higher than a thumb is long: the fields end below, and the buttons are above them.
             let rows = 2.0 * (SMALL + GAP);
             let top = (all.top() + rows).max(all.bottom() - BELOW - 300.0);
-            let at = |column: f32, row: f32| {
-                egui::pos2(
-                    left + column * (half + GAP),
-                    top - rows + row * (SMALL + GAP),
-                )
-            };
-            let [a, b, wide] = does;
-            parts.push((
-                Part::Button(a),
-                Rect::from_min_size(at(0.0, 0.0), vec2(half, SMALL)),
-            ));
-            parts.push((
-                Part::Button(b),
-                Rect::from_min_size(at(1.0, 0.0), vec2(half, SMALL)),
-            ));
-            let size = vec2(side - GAP, SMALL);
-            parts.push((Part::Button(wide), Rect::from_min_size(at(0.0, 1.0), size)));
+            for (row, does) in does.into_iter().enumerate() {
+                let wide = if does.len() == 1 { side - GAP } else { half };
+                for (column, d) in does.iter().enumerate() {
+                    let at = egui::pos2(
+                        left + column as f32 * (half + GAP),
+                        top - rows + row as f32 * (SMALL + GAP),
+                    );
+                    parts.push((Part::Button(*d), Rect::from_min_size(at, vec2(wide, SMALL))));
+                }
+            }
             field[i] = Rect::from_min_max(
                 egui::pos2(left, top),
                 egui::pos2(left + side - GAP, all.bottom() - BELOW),
@@ -108,7 +108,7 @@ impl Layout {
         let buttons = field.top() - 2.0 * (SMALL + GAP);
         let wide = (all.width() - 2.0 * GAP) / 3.0;
         let mut parts = Vec::new();
-        for (row, does) in [LEFT, RIGHT].into_iter().enumerate() {
+        for (row, does) in ROWS.into_iter().enumerate() {
             for (column, d) in does.into_iter().enumerate() {
                 let at = egui::pos2(
                     all.left() + column as f32 * (wide + GAP),
@@ -232,6 +232,8 @@ pub struct Fingers {
     had_focus: bool,
     /// When the last one has done something.
     last: Option<f64>,
+    /// The window in the last turn.
+    window: Option<Rect>,
 }
 
 /// So long after a finger a press of the mouse is no mouse's: browsers and systems tell of fingers as if they were one, too.
@@ -247,17 +249,16 @@ impl Fingers {
         let placed = placed(ctx);
         let mut touched = Touched::default();
         // Whoever has gone to another app has no finger here any more, whether somebody has told of its end or not.
-        if self.had_focus && !has_focus || !is_seen {
-            self.forget();
-        }
+        let has_left = self.had_focus && !has_focus || !is_seen;
         self.had_focus = has_focus;
+        // Nor is it where it was once the phone has been turned: a thumb on the gas could be on the brake then.
+        let window = Some(ctx.content_rect());
+        let is_turned = std::mem::replace(&mut self.window, window) != window;
+        if has_left || is_turned {
+            self.forget(ctx);
+        }
         for t in touches {
-            let Touch {
-                finger, phase, pos, ..
-            } = *t;
-            if t.is_only_one {
-                self.forget();
-            }
+            let Touch { finger, phase, pos } = *t;
             self.all.retain(|f| *f != finger);
             if matches!(phase, TouchPhase::Start | TouchPhase::Move) {
                 self.all.push(finger);
@@ -299,18 +300,24 @@ impl Fingers {
             let pass = ctx.cumulative_pass_nr();
             ctx.data_mut(|d| d.insert_temp(stops_id(), pass));
         }
-        let is_down = !self.all.is_empty();
-        if is_down != any_down(ctx) {
-            ctx.data_mut(|d| d.insert_temp(down_id(), is_down));
-        }
+        self.tell(ctx);
         touched.holds = self.holds();
         touched.is_here |= !self.down.is_empty();
         touched
     }
 
-    fn forget(&mut self) {
+    /// None is there any more, as far as anybody knows.
+    pub fn forget(&mut self, ctx: &egui::Context) {
         self.down.clear();
         self.all.clear();
+        self.tell(ctx);
+    }
+
+    fn tell(&self, ctx: &egui::Context) {
+        let is_down = !self.all.is_empty();
+        if is_down != any_down(ctx) {
+            ctx.data_mut(|d| d.insert_temp(down_id(), is_down));
+        }
     }
 
     fn holds(&self) -> Buttons {
@@ -416,24 +423,35 @@ pub fn has_the_window(ctx: &egui::Context) -> Option<bool> {
 
 // --- what is seen -----------------------------------------------------------------------------------------------
 
+/// How a small button is now.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Now {
+    Usual,
+    /// It does nothing.
+    Pale,
+    /// It is what helps now.
+    Lit,
+}
+
 /// Paints the parts, and remembers where they are. `held`: what is pressed now. Whether the race `stands`, and where *Stop* is then. `word`: what a small
-/// button says, and whether it does something now.
+/// button says, and how it is.
 pub fn show(
     ui: &egui::Ui,
     layout: Layout,
     held: Buttons,
     (stands, stop): (bool, Option<Rect>),
-    word: impl Fn(Does) -> (&'static str, bool),
+    word: impl Fn(Does) -> (&'static str, Now),
 ) {
     let p = ui.painter();
     let mut there: Vec<_> = stop.map(|r| (Part::Stop, r)).into_iter().collect();
     for (part, rect) in layout.parts {
-        let (word, is_on) = match part {
+        let (word, now) = match part {
             Part::Button(d) => word(d),
-            Part::Gas => ("Gas", true),
-            Part::Brake => ("Brake", true),
-            Part::Steer | Part::Stop | Part::Off => ("", true),
+            Part::Gas => ("Gas", Now::Usual),
+            Part::Brake => ("Brake", Now::Usual),
+            Part::Steer | Part::Stop | Part::Off => ("", Now::Usual),
         };
+        let is_on = now != Now::Pale;
         there.push((if is_on { part } else { Part::Off }, rect));
         let ground = |on: bool| Color32::from_gray(if on { 90 } else { 45 });
         let text = Color32::from_gray(if is_on { 230 } else { 100 });
@@ -458,7 +476,11 @@ pub fn show(
             Part::Gas => rect.with_min_y(rect.top() + 1.0),
             _ => rect,
         };
-        p.rect_filled(seen, 10.0, ground(is_held));
+        let ground = match now {
+            Now::Lit => ui.visuals().selection.bg_fill,
+            _ => ground(is_held),
+        };
+        p.rect_filled(seen, 10.0, ground);
         let font = FontId::proportional(size);
         p.text(seen.center(), Align2::CENTER_CENTER, word, font, text);
     }
@@ -538,9 +560,13 @@ mod tests {
         for [w, h] in SIZES {
             let l = Layout::of(Rect::from_min_size(Pos2::ZERO, vec2(w, h)));
             let of = |part| l.parts.iter().find(|(p, _)| *p == part).expect("there").1;
-            let lowest = LEFT.map(|d| of(Part::Button(d)).bottom());
-            let lowest = lowest.into_iter().fold(0.0, f32::max);
+            let lowest = of(Part::Button(Does::Camera)).bottom();
             assert!(of(Part::Steer).top() - lowest < 60.0, "{w} x {h}");
+            // What costs something is not next to a field.
+            for d in [Does::Restart, Does::Back, Does::Respawn] {
+                let far = of(Part::Steer).top() - of(Part::Button(d)).bottom();
+                assert!(far > SMALL, "{w} x {h}: {d:?}");
+            }
         }
         // On its side the picture has the shape of the game's screen.
         let l = Layout::of(Rect::from_min_size(Pos2::ZERO, vec2(844.0, 390.0)));
@@ -555,7 +581,7 @@ mod tests {
         /// Whether the window has the keyboard, and can be seen.
         front: [bool; 2],
         stands: bool,
-        next_is_only_one: bool,
+        size: egui::Vec2,
         mouse: Vec<egui::Event>,
         time: f64,
     }
@@ -571,7 +597,7 @@ mod tests {
                 layout: Layout::of(all),
                 front: [true; 2],
                 stands: false,
-                next_is_only_one: false,
+                size: vec2(844.0, 390.0),
                 mouse: Vec::new(),
                 time: 0.0,
             };
@@ -587,12 +613,12 @@ mod tests {
                 finger: (TouchDeviceId(0), TouchId(*id)),
                 phase: *phase,
                 pos: *pos,
-                is_only_one: std::mem::take(&mut self.next_is_only_one),
             });
             let touches: Vec<Touch> = touches.collect();
             self.time += 1.0 / 60.0;
             let input = egui::RawInput {
                 events: std::mem::take(&mut self.mouse),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
                 time: Some(self.time),
                 ..Default::default()
             };
@@ -600,7 +626,10 @@ mod tests {
             let mut out = self.ctx.run_ui(input, |ui| {
                 notice(ui.ctx(), &touches);
                 touched = self.fingers.turn(ui.ctx(), &touches, self.front);
-                let word = |d| ("a word", d != Does::Respawn || !self.stands);
+                let word = |d| match d {
+                    Does::Respawn if self.stands => ("a word", Now::Pale),
+                    _ => ("a word", Now::Usual),
+                };
                 show(
                     ui,
                     self.layout.clone(),
@@ -773,14 +802,17 @@ mod tests {
             "another app"
         );
         assert_eq!(holds(&|p| p.front = [true, false]), forgotten, "hidden");
-        // The browser says of another one that it is the only one.
-        let another = |p: &mut Phone| {
-            p.next_is_only_one = true;
-            let brake = p.at(Part::Brake);
-            assert_eq!(p.turn(&[(2, Start, brake)]).holds, Buttons::BRAKE);
-            p.turn(&[(2, End, brake)]);
+        // The phone is turned. The same place is on another field now, and the thumb still moves a little.
+        let turned = |p: &mut Phone| {
+            p.size = vec2(390.0, 844.0);
+            p.layout = Layout::of(Rect::from_min_size(Pos2::ZERO, p.size));
+            for _ in 0..3 {
+                let t = p.turn(&[(1, Move, gas + vec2(0.0, -150.0))]);
+                assert_eq!(t.holds, Buttons::NONE);
+            }
+            p.turn(&[(1, End, gas)]);
         };
-        assert_eq!(holds(&another), forgotten);
+        assert_eq!(holds(&turned), forgotten, "turned");
         // A page that never had the focus keeps its fingers.
         let mut p = Phone::new();
         p.fingers = Fingers::default();

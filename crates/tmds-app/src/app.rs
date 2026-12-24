@@ -533,6 +533,7 @@ impl TmdsApp {
         let of_files = self.files.as_ref().and_then(|f| f.error.as_ref());
         self.error.is_some()
             || of_files.is_some()
+            || self.films.has_a_line()
             || self.loader.progress().is_some()
             || !self.gpu_errors.is_empty()
     }

@@ -8,7 +8,7 @@ use tmds_session::{Does, DrivePause, Status, Wheel};
 
 use super::drive::TO_THE;
 use super::{TracksView, drive_hint};
-use crate::touch::{Layout, SMALL};
+use crate::touch::{Layout, Now, SMALL};
 use crate::widgets::Widgets;
 
 impl TracksView {
@@ -40,15 +40,24 @@ impl TracksView {
             self.drive_picture(ui);
         });
         let paused = stands && status == Some(Status::Paused);
+        // Whoever has keys is told which one helps. Here it is the button itself.
+        let helps = self.driving.hint.is_there();
+        let if_it_can = |can| if can { Now::Usual } else { Now::Pale };
         // Each stays where it is. What does nothing now is only paler.
         crate::touch::show(ui, layout, held, (stands, stop), |d| match d {
-            Does::Pause if paused => ("Resume", !refused),
-            Does::Pause => ("Pause", !stands),
-            Does::Restart => ("Restart", true),
-            Does::Back => ("Back 2 s", true),
-            Does::Respawn => (TO_THE[usize::from(!to_start)], !stands && !finished),
-            Does::Camera => ("Camera", true),
-            _ => ("Horn", !stands),
+            Does::Pause if paused => ("Resume", if_it_can(!refused)),
+            Does::Pause => ("Pause", if_it_can(!stands)),
+            Does::Restart => ("Restart", Now::Usual),
+            Does::Back => ("Back 2 s", Now::Usual),
+            Does::Respawn => {
+                let now = match !stands && !finished {
+                    true if helps => Now::Lit,
+                    can => if_it_can(can),
+                };
+                (TO_THE[usize::from(!to_start)], now)
+            }
+            Does::Camera => ("Camera", Now::Usual),
+            _ => ("Horn", if_it_can(!stands)),
         });
     }
 
