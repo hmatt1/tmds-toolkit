@@ -429,6 +429,7 @@ impl Ending {
 }
 
 /// What the buttons of a run come to.
+#[derive(Clone)]
 pub struct Driven {
     run: Arc<Run>,
     drive: Drive,

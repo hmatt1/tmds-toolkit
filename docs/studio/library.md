@@ -447,6 +447,8 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | Sound, how loud, which sounds, signs and lamps, what is seen (the race display, fades, sky, smoke, lights), and whose | `sound.*`, `effects.*` | yes. Nothing is heard before the first click |
 | Which side of the card Sound is open: Hear or See | | no: it goes with an open card |
 | How the lines and trails of all ghosts look | `lines.*` | yes. A line and a trail each have their own thickness and strength (`lines.width`, `lines.trail_width` and so on), and `next_s` and `trail_s` their own length, whichever is shown: `lines.get` tells only those in use |
+| Save as video: size, pictures a second, quality, sound, and what over the picture is in it | `tracks.video_*` | yes |
+| Which part of the race the video has, its speed, the countdown in it, numbered pictures instead | | no: that is about one video |
 | The physics lab: whether it is open, and what it draws into the picture | `physics.*` | yes. On a phone there is no room for it, and it stays as it was chosen elsewhere |
 | Whether its parts and formulas are unfolded | `tracks.physics_*` | yes: whoever wants them wants them for every step |
 | How the line of one ghost looks | | no: it is the project's |

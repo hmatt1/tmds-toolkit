@@ -7,12 +7,12 @@
 // In a browser only the length of its fades is used, and without a device nothing at all.
 #[cfg_attr(not(any(test, windows, target_os = "macos")), allow(dead_code))]
 mod feed;
-// Without a device there is nothing to mix for, until there is video.
+// Without a device there are only films to mix for.
 #[cfg_attr(
     not(any(windows, target_os = "macos", target_arch = "wasm32")),
     allow(dead_code)
 )]
-mod mixer;
+pub mod mixer;
 pub mod output;
 pub mod panel;
 mod player;

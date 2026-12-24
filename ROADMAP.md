@@ -72,10 +72,11 @@ What is still open:
 - The race as in the game: its sound, countdown, display, smoke, lights and cameras, each with a switch (M14).
 - The input editor: change a button press and see at once how the rest of the drive changes (M16).
 - The physics lab: one step of the race, in arrows, sentences and numbers (M17).
+- Save a race as a video, with its sound, on Windows and in the browser (M19).
 - Scripts, programs and AI assistants can drive, compare and edit ghosts with the command-line tool (the first part of M18).
 
 **Still plans:** storing every finished drive by itself, driving on puzzles and your own tracks, buttons for the finger,
-scripts that join the app while it runs, videos, and AI drivers. What each step contains and in which order: [docs/studio/requirements.md](docs/studio/requirements.md).
+scripts that join the app while it runs, and AI drivers. What each step contains and in which order: [docs/studio/requirements.md](docs/studio/requirements.md).
 
 ## M21 to M25: build your own tracks and blocks
 A track builder, 3D models out and in, a block editor, a converter for tracks from other TrackMania games, and all of it on a real DS.

@@ -609,6 +609,7 @@ impl TmdsApp {
             source: Rc::clone(&source),
             render_state: self.render_state.clone(),
             studio: self.host.studio(),
+            films: self.films.clone(),
         });
         self.files = Some(Files::new(source, self.render_state.clone()));
         self.host.bring_drives_back();
@@ -2486,8 +2487,12 @@ impl TmdsApp {
         // Nor what is still being read.
         desk.asked_from = self.loader.next_number();
         self.last_load = None;
-        let text = "Everything is forgotten. Your own files are still where they were.";
-        self.tell(text.into(), None);
+        let mut text =
+            "Everything is forgotten. Your own files are still where they were.".to_owned();
+        if self.films.is_busy() {
+            text += " The video that is being saved goes on: you can cancel it at the bottom.";
+        }
+        self.tell(text, None);
     }
 
     /// Takes the name that has been typed.

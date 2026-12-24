@@ -1,6 +1,8 @@
 // A visitor from the first visit to a ghost in somebody else's browser, with clicks and keys, in the real app. Put into its page by run.py before
 // anything else. `window.tmdsSeen` (src/browser_eyes.rs, only in the build for tests) tells what is painted and where.
 const run = new URLSearchParams(location.search).get('run');
+// As a browser that has no AAC, like Firefox.
+if (new URLSearchParams(location.search).has('silent')) delete window.AudioEncoder;
 const said = [], steps = {}, start = performance.now();
 for (const kind of ['info', 'log', 'warn', 'error', 'debug']) {
   const before = console[kind].bind(console);
@@ -100,7 +102,8 @@ const drop = (file) => {
 // What the browser would download goes to run.py.
 const make = URL.createObjectURL.bind(URL);
 let blob = null;
-URL.createObjectURL = (b) => { blob = b; return make(b); };
+const blobs = [];
+URL.createObjectURL = (b) => { blob = b; blobs.push(b); return make(b); };
 const click_link = HTMLAnchorElement.prototype.click;
 HTMLAnchorElement.prototype.click = function () { if (!this.download) return click_link.call(this); };
 
@@ -527,6 +530,55 @@ const walks = {
     await until(() => localStorage.getItem(OPENING) === null, 14);
     never('This page stopped the last time');
     step('all is well after ten seconds');
+  },
+  // Saves the race as a video, calls one off, and looks at the card in between. The film goes to films.py.
+  async film() {
+    await until('Add your game');
+    drop(new File([await (await fetch('/rom')).blob()], 'PERSONAL NAME.nds'));
+    await until('It is kept in this browser');
+    await click('OK');
+    await click('Play');
+    await until('Pause');
+    // Longer than the tyres need to come out of the loading.
+    await wait(1500);
+    const open = async () => {
+      if (!texts().includes('Save video')) await click('Save as video\u2026');
+      await until(' long, ');
+    };
+    await open();
+    await click('1920 x 1080');
+    await click('1280 x 720');
+    await until(' long, ');
+    const silent = texts().includes('cannot put sound into');
+    if (silent !== texts().includes('With the sound beside it')) throw new Error(`the sound: ${texts()}`);
+    step('the card');
+    await click('Save video');
+    await until('Saving a video');
+    await safe(false, 'a video is being made');
+    await until(() => / [1-9]\d* of \d+ pictures/.test(texts()));
+    await click('Cancel');
+    await until('The video was cancelled.');
+    await safe(true, 'it was called off');
+    if (blobs.length) throw new Error('a cancelled film was handed over');
+    step('cancelled');
+    await click('OK');
+    await open();
+    const from = performance.now();
+    await click('Save video');
+    await until('Saving a video');
+    // The app goes on: the race plays, on another track.
+    await click('Stadium A2');
+    await click('Play');
+    await until('Your browser is downloading', 100);
+    step(`the film after ${Math.round(performance.now() - from)} ms`);
+    if (blobs[0].type !== 'video/mp4') throw new Error(`it is ${blobs[0].type}`);
+    await fetch('/ghost', { method: 'POST', body: blobs[0] });
+    if (silent) {
+      await until('The sound is ready.');
+      await click('Download the sound');
+      await fetch('/ghost', { method: 'POST', body: blobs[1] });
+      step('its sound');
+    } else if (blobs.length !== 1) throw new Error(`${blobs.length} files`);
   },
   async after() {
     for (const n of [1, 2, 3]) await until(`Drive ${n}`);

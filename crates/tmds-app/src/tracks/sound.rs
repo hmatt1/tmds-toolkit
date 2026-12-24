@@ -27,10 +27,10 @@ pub(super) fn words_in(ui: &egui::Ui, rect: egui::Rect, words: String) {
 }
 
 impl TracksView {
-    /// Once in every pass that shows the race, after the picture.
-    pub(super) fn sound_turn(&mut self, ctx: &egui::Context, camera: &Camera) {
+    /// Where the race is heard with this camera; `None`: where the chosen camera of the game is.
+    pub(super) fn ears(&self, camera: &Camera) -> Option<Eyes> {
         let turned = self.playback.state().stage.behind != Behind::default();
-        let eyes = match self.mode {
+        match self.mode {
             // From up there nothing would be heard. So the ears are where the chosen camera of the game is, as they are if nobody has turned it.
             Mode::Overview => None,
             Mode::Follow if !turned => None,
@@ -42,7 +42,12 @@ impl TracksView {
                 }),
                 follows: self.mode.needs_ghost(),
             }),
-        };
+        }
+    }
+
+    /// Once in every pass that shows the race, after the picture.
+    pub(super) fn sound_turn(&mut self, ctx: &egui::Context, camera: &Camera) {
+        let eyes = self.ears(camera);
         let studio = self.playback.studio.clone();
         if !crate::sounds::has_clicked(ctx) {
             return self.sound.wait_for_a_click(&studio);

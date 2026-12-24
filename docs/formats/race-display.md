@@ -179,7 +179,8 @@ Measured with `StadiumA1-fades`, 226 pictures of both screens from the finish to
   last picture, and we take 17 updates for that, too. The card is there from the start of that, and every button works at once.
 - **For whoever watches** a race comes from white where its timeline begins, over the first 16 steps, as the game's replay does; in the game that is quicker. With the countdown it is ours altogether.
 - It depends on the step alone (`State::white`), but for that after a drive, where no steps go by any more. **For a person** (`Audience::Person`) it is only there where the race plays from its start at the game's speed: whoever
-  goes into its first steps by a step or a jump, or looks at them slowly, wants to see them. A pause changes nothing, so going on does not flash. A film has it always.
+  goes into its first steps by a step or a jump, or looks at them slowly, wants to see them. A pause changes nothing, so going on does not flash. A video never has it: it
+  could only be at the beginning, and chats and folders would show a white picture of the video.
 
 ## 8. The turning sky (`trackSceneUpdateSky`, `src/overlay2/ov002_track_scene.cpp:375`)
 

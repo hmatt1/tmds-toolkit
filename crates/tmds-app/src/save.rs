@@ -247,6 +247,9 @@ fn replace(
 }
 
 #[cfg(all(not(test), target_arch = "wasm32"))]
+pub use web::{Download, blob};
+
+#[cfg(all(not(test), target_arch = "wasm32"))]
 mod web {
     use std::cell::RefCell;
 
@@ -269,19 +272,58 @@ mod web {
 
     /// Has the browser download `bytes` as a file: a link to them is made and clicked.
     pub fn download(file: &str, mime: &str, bytes: &[u8]) -> Result<(), JsValue> {
+        let url = Url::create_object_url_with_blob(&blob_of(bytes, mime)?)?;
+        if let Some(old) = LAST.with(|l| l.borrow_mut().replace(url.clone())) {
+            let _ = Url::revoke_object_url(&old);
+        }
+        click(file, &url)
+    }
+
+    fn blob_of(bytes: &[u8], mime: &str) -> Result<Blob, JsValue> {
         let parts = Array::new();
         parts.push(&Uint8Array::from(bytes));
         let options = BlobPropertyBag::new();
         options.set_type(mime);
-        let blob = Blob::new_with_u8_array_sequence_and_options(&parts, &options)?;
-        let url = Url::create_object_url_with_blob(&blob)?;
-        if let Some(old) = LAST.with(|l| l.borrow_mut().replace(url.clone())) {
-            let _ = Url::revoke_object_url(&old);
+        Blob::new_with_u8_array_sequence_and_options(&parts, &options)
+    }
+
+    /// Bytes in the browser's hands.
+    pub fn blob(bytes: &[u8], mime: &str) -> Result<Blob, String> {
+        blob_of(bytes, mime).map_err(|e| format!("{e:?}"))
+    }
+
+    /// A file that the browser holds already, such as a film. It can be read for as long as this lives, however often it is downloaded.
+    pub struct Download {
+        name: String,
+        url: String,
+    }
+
+    impl Download {
+        pub fn new(name: &str, blob: &Blob) -> Result<Self, String> {
+            let url = Url::create_object_url_with_blob(blob).map_err(|e| format!("{e:?}"))?;
+            Ok(Self {
+                name: name.to_owned(),
+                url,
+            })
         }
+
+        pub fn begin(&self) -> Result<(), String> {
+            click(&self.name, &self.url).map_err(|e| format!("{e:?}"))
+        }
+    }
+
+    impl Drop for Download {
+        fn drop(&mut self) {
+            let _ = Url::revoke_object_url(&self.url);
+        }
+    }
+
+    /// Clicks on a link to it.
+    fn click(file: &str, url: &str) -> Result<(), JsValue> {
         let document = web_sys::window().and_then(|w| w.document());
         let link = document.ok_or("no document")?.create_element("a")?;
         let link: HtmlAnchorElement = link.dyn_into().map_err(JsValue::from)?;
-        link.set_href(&url);
+        link.set_href(url);
         link.set_download(file);
         link.click();
         Ok(())

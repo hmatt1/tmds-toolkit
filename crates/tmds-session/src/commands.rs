@@ -10,6 +10,7 @@ use crate::clock::{Sight, WhenHidden};
 use crate::document::{Document, EditCx, StepId, Whose};
 use crate::drive::{COUNTDOWN, Driving, why_no_buttons};
 use crate::error::{Error, Kind};
+use crate::film::{VideoKind, VideoOver, VideoQuality, VideoSize};
 use crate::ghost_looks::{GapsBy, GhostKind, SelectHow};
 use crate::history::{By, Caller};
 use crate::jobs::{Import, JobId, JobState, Jobs};
@@ -945,6 +946,62 @@ of_the_host! {
     } optional {
         /// Which balloons it has, from 0 to 2: the game picks them at random, and on eight tracks cars can hit them. 0, if it is left out.
         balloon: Option<u32>,
+    }
+
+    /// Tells about a video of the race as it is on the screen now, without making it: how long and about how big it gets, and whether this computer can make it.
+    Query VideoGetPlan = "video.get_plan" {} optional {
+        /// The first step in it. If it is left out, the start of the first ghost, or of the countdown if that is wanted, which is from -181 on.
+        from_step: Option<i32>,
+        /// The step after the last one. If it is left out, the video ends a moment after the followed ghost has finished.
+        to_step: Option<i32>,
+        /// Whether the game's countdown is shown and heard before step 0. If it is left out, only if `from_step` lies before the start of the first ghost. With `true`
+        /// and without `from_step` the video begins with it: at step -181, or where a ghost starts even earlier.
+        countdown: Option<bool>,
+        /// Width and height in pixels, both even. `[1920, 1080]`, if it is left out.
+        size_px: Option<VideoSize>,
+        /// Pictures a second. 60, if it is left out.
+        rate: Option<u32>,
+        /// How much room it may take for how good it looks. `good`, if it is left out.
+        quality: Option<VideoQuality>,
+        /// How fast the race goes by: 0.25 is slow motion. At any other speed than 1 a video is silent for now.
+        speed: Option<f64>,
+        /// Whether it has the sound of the race. If it is left out, it has.
+        sound: Option<bool>,
+        /// What of the things over the picture is left out, even if it is on the screen.
+        without: Vec<VideoOver>,
+        /// `pictures`: numbered PNG files and a WAV file in a new folder, where no .mp4 can be made. `mp4`, if it is left out.
+        kind: Option<VideoKind>,
+    }
+
+    /// Saves the race as it is on the screen now as a video: the same track, ghosts, looks, lines, effects and camera, with its sound. Whatever changes meanwhile
+    /// is not in it. It is done when the file is there; `jobs.wait` waits for it.
+    Job VideoExport = "video.export" {
+        /// The file, ending in `.mp4`; for `pictures` a folder that is not there yet.
+        to: Target,
+    } optional {
+        /// The first step in it. If it is left out, the start of the first ghost, or of the countdown if that is wanted, which is from -181 on.
+        from_step: Option<i32>,
+        /// The step after the last one. If it is left out, the video ends a moment after the followed ghost has finished.
+        to_step: Option<i32>,
+        /// Whether the game's countdown is shown and heard before step 0. If it is left out, only if `from_step` lies before the start of the first ghost. With `true`
+        /// and without `from_step` the video begins with it: at step -181, or where a ghost starts even earlier.
+        countdown: Option<bool>,
+        /// Width and height in pixels, both even. `[1920, 1080]`, if it is left out.
+        size_px: Option<VideoSize>,
+        /// Pictures a second. 60, if it is left out.
+        rate: Option<u32>,
+        /// How much room it may take for how good it looks. `good`, if it is left out.
+        quality: Option<VideoQuality>,
+        /// How fast the race goes by: 0.25 is slow motion. At any other speed than 1 a video is silent for now.
+        speed: Option<f64>,
+        /// Whether it has the sound of the race. If it is left out, it has.
+        sound: Option<bool>,
+        /// What of the things over the picture is left out, even if it is on the screen.
+        without: Vec<VideoOver>,
+        /// `pictures`: numbered PNG files and a WAV file in a new folder, where no .mp4 can be made. `mp4`, if it is left out.
+        kind: Option<VideoKind>,
+        /// Whether a file that is there already is replaced.
+        overwrite: Overwrite,
     }
 
     /// Lists the ghosts that the person keeps in their library, for `{ "stored": "gf7" }` in `ghosts.import`. Nothing can be changed there.
@@ -2072,7 +2129,14 @@ pub struct JobIs {
     pub state: &'static str,
     /// What it has made, once it is done.
     pub ghost: Option<String>,
+    /// The name of the video's file, or of the folder with its pictures. It is in the folder that was asked for, but can have another name there.
+    pub file: Option<String>,
     pub error: Option<Error>,
+}
+
+/// A path without its folders.
+pub fn last_part(path: &std::path::Path) -> Option<String> {
+    Some(path.file_name()?.to_string_lossy().into_owned())
 }
 
 impl JobsGet {
@@ -2088,6 +2152,7 @@ impl JobsGet {
             job: self.job.to_string(),
             state,
             ghost: s.made(self.job).map(|k| k.to_string()),
+            file: s.made_file(self.job).and_then(last_part),
             error,
         })
     }

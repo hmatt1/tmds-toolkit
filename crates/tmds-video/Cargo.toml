@@ -1,0 +1,64 @@
+[package]
+name = "tmds-video"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Films as .mp4: the film's clock, reading pictures back from the GPU, the system's or browser's own encoder, and the file."
+
+[lints]
+workspace = true
+
+[dependencies]
+# Typed errors. Already in the tree (tmds-core).
+thiserror = "2.0"
+# Packs the numbered PNG pictures, where there is no encoder. Already in the tree (tmds-core).
+miniz_oxide = "0.9"
+# The check values in PNG and zip files. Already in the tree (tmds-core).
+crc32fast = "1.5"
+# `Instant` that works in browsers, to notice an encoder that has stopped moving. Already in the tree (tmds-app).
+web-time = "1.1"
+
+# wgpu, the same version and backend set as tmds-render.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wgpu = { version = "30.0", default-features = false, features = ["std", "wgsl", "parking_lot", "dx12", "metal", "vulkan", "gles"] }
+
+# Windows' own encoder (MIT or Apache-2.0). In the tree for wgpu anyway; this adds the features it does not use. Everything used here is
+# from the Windows Runtime, whose functions the crate declares as safe.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Media_Core",
+    "Media_MediaProperties",
+    "Media_Transcoding",
+    "Security_Cryptography",
+    "Storage",
+    "Storage_FileProperties",
+    "Storage_Search",
+    "Storage_Streams",
+] }
+# The types of what Windows does in the background. In the tree with `windows`, which does not pass them on.
+windows-future = "0.3.2"
+# Its lists, to ask for the free room on a disk. In the tree the same way.
+windows-collections = "0.3.2"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "30.0", default-features = false, features = ["std", "wgsl", "webgpu"] }
+# All four are in the tree via eframe. WebCodecs itself is declared in `src/web.rs`: in web-sys it is still marked as unstable.
+js-sys = "0.3.103"
+wasm-bindgen = "0.2.100"
+wasm-bindgen-futures = "0.4.50"
+web-sys = { version = "0.3.103", features = ["Blob", "BlobPropertyBag"] }
+
+[dev-dependencies]
+# A device without a window, for the tests and the test film. It is not needed to make films.
+tmds-render = { path = "../tmds-render" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+# Blocks on wgpu's futures. Already in the tree.
+pollster = "1.0"
+# Parses and checks the shader in a test, so that mistakes in it show without a GPU (CI). The version wgpu 30 uses; already in the tree.
+naga = { version = "30.0", features = ["wgsl-in"] }
+# Reads our zip files, independent of what writes them. Already in the tree (tmds-core's tests).
+zip = { version = "9.10", default-features = false }

@@ -43,6 +43,25 @@ impl Playback {
         }
     }
 
+    /// Shows the race as another one does.
+    pub fn like(&mut self, other: &Self) {
+        // A new field does not compile until somebody has decided about it.
+        let Self {
+            studio: _,
+            versus,
+            hide_overlaps,
+            detailed,
+            names,
+            on_the_timeline,
+            chase: _,
+        } = other;
+        self.versus = *versus;
+        self.hide_overlaps = *hide_overlaps;
+        self.detailed = *detailed;
+        self.names = *names;
+        self.on_the_timeline = *on_the_timeline;
+    }
+
     pub fn state(&self) -> Ref<'_, State> {
         self.studio.read()
     }

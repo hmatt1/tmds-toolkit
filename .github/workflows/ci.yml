@@ -38,6 +38,9 @@ jobs:
         shell: bash
         run: cargo clippy -p tmds-app --target wasm32-unknown-unknown --locked -- -D warnings 2>&1 | tee -a clippy.txt
 
+      - name: Clippy (video, WebAssembly)
+        run: cargo clippy -p tmds-video --target wasm32-unknown-unknown --locked -- -D warnings
+
       # A function in crates/tmds-app/clippy.toml that egui no longer has is only a warning, even with `-D warnings`, and forbids
       # nothing any more (docs/studio/session.md §4).
       - name: Every function that clippy.toml forbids exists
@@ -72,3 +75,28 @@ jobs:
 
       - name: Check the app
         run: cargo check -p tmds-app --locked
+
+      - name: Tests of the video encoder
+        run: cargo test -p tmds-video --locked
+
+      # Not every computer of GitHub's has Windows' encoder or something to draw with. What cannot be tried is said, as a warning.
+      - name: Tests with Windows' encoder and with a GPU
+        shell: pwsh
+        run: |
+          $here = cargo run -p tmds-video --example made_up_film --locked -- look
+          if ($LASTEXITCODE) { exit 1 }
+          $here
+          $failed = 0
+          if ($here -match '^encoder: true') {
+            cargo test -p tmds-video --test encoder --locked -- --ignored
+            $failed += $LASTEXITCODE
+          } else {
+            Write-Output "::warning::This computer has no encoder for H.264 and AAC. The tests that need it did not run."
+          }
+          if ($here -match '^gpu: true') {
+            cargo test -p tmds-video --test gpu --test lost --locked -- --ignored
+            $failed += $LASTEXITCODE
+          } else {
+            Write-Output "::warning::This computer has nothing to draw with. The tests that need a GPU did not run."
+          }
+          exit $failed

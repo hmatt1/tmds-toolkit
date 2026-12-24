@@ -268,7 +268,7 @@ What it finds comes into the studio as ghost files: importing many of them is to
 **What came in from other milestones has the same names and rules:** `physics.*`, `drive.from_here`, `effects.set` with `seen` and seven more effects, `drive.keep_last` with `fastest`, `lines.*` with `trail_s`. They need no right: none of them reads or writes a file. `physics.explain`
 without a `stage` is long (an assistant is told to ask for one). All that `drive.get` says of finished drives (`last`, `fastest`) is about the person's own.
 
-`from` takes `{ "path" }` and `{ "stored" }` besides `{ "bytes" }`, `to` takes `{ "path" }` besides `"return"`; what writes has `overwrite`. Without a window `playback.play` and `drive.resume` are `unavailable` (`no_window`) and name
+`from` takes `{ "path" }` and `{ "stored" }` besides `{ "bytes" }`, `to` takes `{ "path" }` besides `"return"`; what writes has `overwrite`. Without a window `video.*` are `unavailable` (`needs_app`), and so are `playback.play` and `drive.resume` (`no_window`) and name
 `playback.advance` and `drive.step`.
 
 **Renamed before the names are public:**

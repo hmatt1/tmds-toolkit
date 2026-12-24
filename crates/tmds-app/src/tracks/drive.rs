@@ -1437,7 +1437,7 @@ impl TracksView {
     }
 
     /// The balloons decide a collision shape on some tracks.
-    fn grounds(&self) -> Option<tmds_session::Grounds> {
+    pub(super) fn grounds(&self) -> Option<tmds_session::Grounds> {
         let (Some(rom), super::DataState::Ready(data), Some(Opened { track, .. })) =
             (self.rom.clone(), &self.state, &self.opened)
         else {

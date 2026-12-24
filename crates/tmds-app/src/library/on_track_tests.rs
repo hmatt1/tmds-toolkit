@@ -1971,7 +1971,8 @@ fn the_views_are_as_they_were() {
     let words = words
         .into_iter()
         .chain(["message", "bronze", "us fr", "fr", "none", "sta/easy/3"])
-        .chain(["ghosts", "name", "kind"]);
+        .chain(["ghosts", "name", "kind"])
+        .chain(["720p", "30", "small"]);
     let values = [
         json!(true),
         json!(false),
