@@ -10,9 +10,25 @@ use eframe::egui::{self, epaint, mutex::RwLock};
 use eframe::egui_wgpu::{self, RenderState};
 
 use crate::data_source::{DataSource, DataSourceError, Entry};
+use crate::host::Host;
 use crate::model_view::{NO_ROOM, SharedGpu};
 use crate::test_gpu::Gpu;
 use crate::viewers::{Panels, SourceView};
+
+/// For waiting until something is there that a job or a thread makes. How many frames that takes depends on what else the computer does, so
+/// the bound is a time, and one that is only reached when it never comes.
+pub struct Patience(std::time::Instant);
+
+impl Patience {
+    pub fn new() -> Self {
+        Self(std::time::Instant::now())
+    }
+
+    /// To be called in every round.
+    pub fn check(&self, what: &str) {
+        assert!(self.0.elapsed().as_secs() < 120, "never comes: {what}");
+    }
+}
 
 /// The window. Declare it before the views it shows: they free their textures in its renderer.
 pub struct Window {
@@ -23,6 +39,8 @@ pub struct Window {
     pub text: String,
     /// The same with where they are, for those that can be seen whole.
     pub places: Vec<(String, egui::Rect)>,
+    /// Where all texts of the last frame are, also those that cannot be seen.
+    pub painted: Vec<egui::Rect>,
     /// How many filled polygons were painted in the last frame (the triangles of play buttons).
     pub polygons: usize,
     /// What was copied last.
@@ -31,9 +49,25 @@ pub struct Window {
     pub spoken: String,
     /// Files that are dropped on the window in the next frame.
     pub dropped: Vec<egui::DroppedFileHandle>,
+    /// Another window has the keyboard.
+    pub unfocused: bool,
+    /// What the system says of the window.
+    pub viewport: Option<egui::ViewportInfo>,
+    /// Somebody closes the window in the next frame.
+    pub closes: bool,
+    /// What the last frame has asked of the window.
+    pub asked: Vec<egui::ViewportCommand>,
     /// What the device takes; egui assumes 2048 if nobody says.
     pub max_texture_side: Option<usize>,
     pub render_state: Option<RenderState>,
+    /// What the last frame looked like, all of it.
+    pub shot: Option<wgpu::Texture>,
+    /// The session of the views in it. Its turn comes before every pass, as in the app.
+    pub host: Host,
+    /// Commands of the person that did not work, in words.
+    pub problems: Vec<String>,
+    /// How long a frame takes.
+    pub seconds: f64,
     time: f64,
 }
 
@@ -49,15 +83,23 @@ impl Window {
     pub fn new(gpu: Option<&Gpu>, size: [u32; 2]) -> Self {
         crate::model_view::forget_shared_gpu();
         let format = wgpu::TextureFormat::Rgba8Unorm;
+        let ctx = egui::Context::default();
         Self {
-            ctx: egui::Context::default(),
+            host: Host::here(&ctx),
+            problems: Vec::new(),
+            ctx,
             size,
             text: String::new(),
             places: Vec::new(),
+            painted: Vec::new(),
             polygons: 0,
             copied: None,
             spoken: String::new(),
             dropped: Vec::new(),
+            unfocused: false,
+            viewport: None,
+            closes: false,
+            asked: Vec::new(),
             max_texture_side: None,
             render_state: gpu.map(|g| RenderState {
                 adapter: g.adapter.clone(),
@@ -72,19 +114,22 @@ impl Window {
                     egui_wgpu::RendererOptions::default(),
                 ))),
             }),
+            shot: None,
+            seconds: 1.0 / 60.0,
             time: 0.0,
         }
     }
 
-    /// One frame at 60 per second; returns when egui wants the next one ([`Duration::MAX`]: not before new input).
+    /// One frame, at 60 per second unless `seconds` says otherwise; returns when egui wants the next one ([`Duration::MAX`]: not before new input).
     pub fn frame(
         &mut self,
         events: Vec<egui::Event>,
         mut add: impl FnMut(&mut egui::Ui),
     ) -> Duration {
-        self.time += 1.0 / 60.0;
+        self.time += self.seconds;
+        let seconds = self.seconds;
         let [w, h] = self.size;
-        let input = egui::RawInput {
+        let mut input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(w as f32, h as f32),
@@ -93,10 +138,25 @@ impl Window {
             max_texture_side: self.max_texture_side,
             events,
             dropped_files: std::mem::take(&mut self.dropped),
+            focused: !self.unfocused,
             ..Default::default()
         };
+        if let Some(window) = &self.viewport {
+            input
+                .viewports
+                .insert(egui::ViewportId::ROOT, window.clone());
+        }
+        if std::mem::take(&mut self.closes) {
+            let window = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+            window.events.push(egui::ViewportEvent::Close);
+        }
+        crate::widgets::check::forget();
+        let (host, problems) = (&mut self.host, &mut self.problems);
         let mut out = self.ctx.run_ui(input, |ui| {
+            let ctx = ui.ctx().clone();
+            host.turn_by(&ctx, seconds);
             egui::CentralPanel::default().show(ui, |ui| add(ui));
+            problems.extend(host.after_ui(&ctx));
         });
         for command in &out.platform_output.commands {
             if let egui::OutputCommand::CopyText(text) = command {
@@ -107,6 +167,7 @@ impl Window {
         self.spoken = spoken.map_or_else(String::new, |s| format!("{s:?}"));
         self.text.clear();
         self.places.clear();
+        self.painted.clear();
         let filled =
             |s: &&epaint::ClippedShape| matches!(&s.shape, epaint::Shape::Path(p) if p.closed);
         self.polygons = out.shapes.iter().filter(filled).count();
@@ -116,6 +177,7 @@ impl Window {
             collect_text(&s.shape, &mut |text, at| {
                 self.text.push_str(text);
                 self.text.push('\n');
+                self.painted.push(at);
                 if seen.contains_rect(at) {
                     self.places.push((text.to_owned(), at));
                 }
@@ -124,9 +186,11 @@ impl Window {
         let shapes = std::mem::take(&mut out.shapes);
         if let Some(rs) = &self.render_state {
             let jobs = self.ctx.tessellate(shapes, out.pixels_per_point);
-            paint(rs, self.size, &out.textures_delta, &jobs);
+            self.shot = Some(paint(rs, self.size, &out.textures_delta, &jobs));
         }
         out.textures_delta.clear();
+        let asked = out.viewport_output.values();
+        self.asked = asked.flat_map(|v| v.commands.clone()).collect();
         out.viewport_output
             .values()
             .map(|v| v.repaint_delay)
@@ -191,7 +255,18 @@ impl Window {
         all.find(|(t, _)| t.contains(text)).map(|(_, r)| *r)
     }
 
-    /// Clicks on that text and runs another frame.
+    /// The box in the bar that shows a medal's ghost.
+    pub fn box_of(&self, medal: tmds_core::ghosts::Medal) -> egui::Pos2 {
+        let id = crate::tracks::box_id(medal.into());
+        self.ctx.read_response(id).expect("a box").rect.center()
+    }
+
+    /// The small arrow beside **Sound**, which opens the card.
+    pub fn sound_arrow(&self) -> Option<egui::Pos2> {
+        let sound = self.middle_of("Sound")?;
+        Some(sound + egui::vec2(crate::sounds::panel::TO_THE_ARROW, 0.0))
+    }
+
     pub fn click(&mut self, text: &str, mut ui: impl FnMut(&mut egui::Ui)) {
         let at = self.find(text);
         let at = at.unwrap_or_else(|| panic!("no {text} to click in:\n{}", self.text));
@@ -263,9 +338,17 @@ impl Window {
         for _ in 0..2 {
             self.frame(Vec::new(), |ui| v.ui(ui));
         }
-        for button in ["List", "Details"] {
-            self.click(button, |ui| v.ui(ui));
+        assert_eq!(there(self), [true; 3], "{}", self.text);
+        // One that is closed there is closed again after the window was small for a while.
+        self.click("List", |ui| v.ui(ui));
+        for size in [[390, 700], [1280, 800]] {
+            self.size = size;
+            for _ in 0..2 {
+                self.frame(Vec::new(), |ui| v.ui(ui));
+            }
         }
+        assert_eq!(there(self), [false, true, true], "{}", self.text);
+        self.click("List", |ui| v.ui(ui));
         self.frame(Vec::new(), |ui| v.ui(ui));
         assert_eq!(there(self), [true; 3], "{}", self.text);
     }
@@ -285,7 +368,7 @@ fn paint(
     [width, height]: [u32; 2],
     textures: &epaint::textures::TexturesDelta,
     jobs: &[epaint::ClippedPrimitive],
-) {
+) -> wgpu::Texture {
     let screen = egui_wgpu::ScreenDescriptor {
         size_in_pixels: [width, height],
         pixels_per_point: 1.0,
@@ -301,7 +384,7 @@ fn paint(
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: rs.target_format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
     let view = output.create_view(&wgpu::TextureViewDescriptor::default());
@@ -337,6 +420,7 @@ fn paint(
     for id in &textures.free {
         renderer.free_texture(id);
     }
+    output
 }
 
 /// Files by path, made up by a test.

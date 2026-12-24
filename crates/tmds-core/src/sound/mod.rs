@@ -5,9 +5,12 @@
 //! - [`SoundEffect::decode`]: an effect as 16-bit samples at its own rate, with its loop point ([`Pcm`]).
 //! - [`SoundArchive`], [`Wave`]: the archive below it: names, files, every wave, and which bytes belong to what.
 //! - [`horn_for_skin`], [`engine_sounds`]: the effects that belong to a car.
+//! - [`EngineSounds`], [`SideTables`]: what the game mixes them with in a race (`docs/formats/race-sound.md`).
+//!
+//! - [`Song`], [`Synth`]: the music, which is stored as notes for the game's own instruments, and what plays them as the DS does (5).
 //!
 //! Every effect is one stored recording with nothing else to apply; an effect that would need a synthesiser is an error
-//! (4.2). The music does need one, so it is only listed.
+//! (4.2).
 //!
 //! The library holds names and offsets, not sound. Decoding takes the archive's bytes again
 //! (`rom.file(SOUND_DATA_PATH)`, no copy) and makes one effect at a time, at most 12 s of samples.
@@ -25,16 +28,29 @@
 //! ```
 
 mod archive;
+mod driver;
 mod effects;
+mod music;
+mod race;
+mod sequence;
+mod synth;
 mod wave;
 
 pub use archive::{
     Bank, EffectArchive, EffectRecord, Instrument, MAX_LIST, MAX_NAME, SequenceRecord,
     SoundArchive, WaveArchive,
 };
+#[doc(hidden)]
+pub use driver::{DriverTables, driver_tables};
 pub use effects::{
     Music, Playback, SoundEffect, SoundGroup, SoundLibrary, engine_sounds, horn_for_skin,
+    race_music,
 };
+pub use music::{Note, OUTPUT_EFFECT, Song};
+pub use race::{CAR_AUDIO_PATH, ENGINE_GEARS, EngineRange, EngineSounds, SideTables};
+pub use synth::{FADE_S, MIXER_HZ, Registers, Synth, listening_copy};
+#[doc(hidden)]
+pub use synth::{Hardware, LOOKS_LATER};
 pub use wave::{BASE_CLOCK_HZ, MAX_SAMPLES, Pcm, Wave, WaveFormat};
 
 /// The game's sounds, in the ROM's NitroFS.
@@ -79,4 +95,18 @@ pub enum SoundError {
         effect: String,
         reason: &'static str,
     },
+    #[error("the notes at {offset:#x}: {reason}")]
+    Notes { offset: usize, reason: &'static str },
+    #[error(
+        "the notes at {offset:#x} have the command {command:#04x} ({meaning}), which none of the game's music has and this tool can't play"
+    )]
+    Command {
+        offset: usize,
+        command: u8,
+        meaning: &'static str,
+    },
+    #[error("{name} can't be played: {reason}")]
+    NeedsMore { name: String, reason: &'static str },
+    #[error("{path}: {reason}")]
+    Config { path: &'static str, reason: String },
 }

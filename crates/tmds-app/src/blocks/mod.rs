@@ -31,6 +31,7 @@ use crate::model_view::adapter::AdaptCache;
 use crate::model_view::camera::Orbit;
 use crate::model_view::{GpuView, Library, repaint_waker, scene_for, target_size};
 use crate::rom_source::RomSource;
+use crate::stays::{ENVIRONMENTS, LANGUAGES, Stays};
 use crate::tracks::scene::readable;
 use crate::viewers::{Panels, SourceContext, SourceView, swatch};
 use scene::{NameSource, PieceRow, PieceView, Placement, Texts, Variant};
@@ -190,6 +191,56 @@ impl BlocksView {
 
     fn read(&self) -> impl Fn(&str) -> Option<Vec<u8>> + '_ {
         |p| self.library.read(p)
+    }
+
+    fn go_through(&mut self, s: &mut Stays<'_>) {
+        const VIEWS: [(&str, ViewMode); 5] = [
+            ("picture", ViewMode::Shaded),
+            ("texture", ViewMode::Texture),
+            ("colours", ViewMode::VertexColors),
+            ("normals", ViewMode::Normals),
+            ("coordinates", ViewMode::Uvs),
+        ];
+        const OUTLINES: [(&str, Wireframe); 3] = [
+            ("off", Wireframe::Off),
+            ("over", Wireframe::Overlay),
+            ("only", Wireframe::Only),
+        ];
+        const LIGHTS: [(&str, PresetChoice); 2] = [
+            ("race", PresetChoice::Race),
+            ("neutral", PresetChoice::Neutral),
+        ];
+        let browse = [("all", Browse::All), ("folders", Browse::Folders)];
+        s.one_of("blocks.browse", &mut self.browse, Browse::All, &browse);
+        let stadium = Environment::Stadium;
+        s.one_of("blocks.environment", &mut self.env, stadium, &ENVIRONMENTS);
+        let usual = scene::default_language();
+        s.one_of("blocks.language", &mut self.language, usual, &LANGUAGES);
+        s.flag("blocks.space", &mut self.show[FOOTPRINT], true);
+        s.flag("blocks.collision", &mut self.show[COLLISION], true);
+        s.flag("blocks.triggers", &mut self.show[TRIGGERS], true);
+        s.flag("blocks.lines_on_top", &mut self.on_top, true);
+        s.one_of(
+            "blocks.light",
+            &mut self.preset,
+            PresetChoice::Race,
+            &LIGHTS,
+        );
+        s.one_of(
+            "blocks.picture",
+            &mut self.view_mode,
+            ViewMode::Shaded,
+            &VIEWS,
+        );
+        s.one_of(
+            "blocks.outlines",
+            &mut self.wireframe,
+            Wireframe::Off,
+            &OUTLINES,
+        );
+        let panels = [Some("blocks.list"), Some("blocks.details")];
+        s.panels(panels, &mut self.panels, &mut self.width);
+        self.render_needed |= s.takes_any();
     }
 
     /// Reads the catalog and the texts (once).
@@ -1338,6 +1389,10 @@ fn len(v: [f64; 3]) -> f64 {
 }
 
 impl SourceView for BlocksView {
+    fn choices(&mut self, s: &mut Stays<'_>) {
+        self.go_through(s);
+    }
+
     fn title(&self) -> &str {
         "Blocks"
     }

@@ -1,0 +1,342 @@
+//! The two ends of a session: [`Studio`] for the views, [`Shell`] for the app around them.
+
+use std::cell::{Cell, Ref, RefCell, RefMut};
+use std::rc::Rc;
+
+use crate::cameras::Cameras;
+use crate::commands::Command;
+use crate::error::Error;
+use crate::history::{By, Caller};
+use crate::race::Race;
+use crate::session::{Session, State};
+
+/// How a view got on with the picture of the race.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Picture {
+    Shown,
+    /// The track is still being made, which comes before its ghosts.
+    Loading,
+    /// It cannot be shown.
+    Unable,
+}
+
+/// What the views have told in one pass of the UI.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    /// `None`: no view has shown the race.
+    pub picture: Option<Picture>,
+    /// The timeline is held.
+    pub held: bool,
+    /// All there is for somebody to drive: the car, its paint, and nobody reading what the keys are.
+    pub ready_to_drive: bool,
+    /// The physics lab cannot be shown, however open it is: on a phone.
+    pub no_room_for_the_lab: bool,
+}
+
+/// Makes what a car drives on, with one of the three balloons.
+pub type Grounds = Box<dyn Fn(u8) -> Result<Build, String>>;
+
+/// Makes the world of what [`Grounds`] has read. That is a job, on a thread where there are any.
+pub type Build = Box<dyn FnOnce() -> Result<tmds_sim::World, String> + Send>;
+
+/// Reads a medal's file.
+pub type Reader = Box<dyn Fn(&tmds_core::ghosts::MedalGhost) -> Result<Vec<u8>, String>>;
+
+/// What a view asks the app to do with a ghost of the project, by its number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wish {
+    /// Keep it on this device.
+    Keep(u32),
+    /// Do not, or not any more. It stays on its track.
+    DontKeep(u32),
+    /// Bring all ghosts of the open track that the host has in its storage.
+    Older,
+}
+
+#[derive(Default)]
+struct Inner {
+    session: RefCell<Session>,
+    sent: RefCell<Vec<(By, Command)>>,
+    /// Drags of the person so far. The last one's number is its own.
+    drags: Cell<u64>,
+    problems: RefCell<Vec<Error>>,
+    wishes: RefCell<Vec<Wish>>,
+    report: Cell<Report>,
+    reader: RefCell<Option<Reader>>,
+    grounds: RefCell<Option<Grounds>>,
+}
+
+impl Inner {
+    /// Runs what was sent. Whether there was anything, so that another frame is needed.
+    fn apply(&self) -> bool {
+        let sent = std::mem::take(&mut *self.sent.borrow_mut());
+        if sent.is_empty() {
+            return false;
+        }
+        let Ok(mut s) = self.session.try_borrow_mut() else {
+            // A bug, but not worth a crash for a visitor: they run the next time, which must come.
+            debug_assert!(false, "commands are applied while somebody reads the state");
+            self.sent.borrow_mut().splice(0..0, sent);
+            return true;
+        };
+        for (by, c) in sent {
+            if let Err(e) = s.run(by, c) {
+                self.problems.borrow_mut().push(e);
+            }
+        }
+        true
+    }
+
+    fn send(&self, by: impl Into<By>, command: Command) {
+        self.sent.borrow_mut().push((by.into(), command));
+    }
+}
+
+/// What a view has: it can read the state and send commands. Everything else here only tells the clock what can be seen.
+#[derive(Clone)]
+pub struct Studio(Rc<Inner>);
+
+impl Studio {
+    pub fn read(&self) -> Ref<'_, State> {
+        Ref::map(self.0.session.borrow(), Session::state)
+    }
+
+    /// The race as it is now, for a film ([`Session::for_film`]).
+    ///
+    /// # Errors
+    /// There is nothing to film.
+    pub fn for_film(&self, countdown: bool) -> Result<Shell, Error> {
+        let film = self.0.session.borrow().for_film(countdown)?;
+        Ok(Shell::around(film))
+    }
+
+    /// Runs a command for the person at the app, before the picture is drawn or at the end of this pass of the UI.
+    pub fn send(&self, command: impl Into<Command>) {
+        self.0.send(Caller::Person, command.into());
+    }
+
+    /// The person has pressed something that can be dragged: what [`Studio::send_drag`] sends from now on belongs together.
+    pub fn begin_drag(&self) {
+        self.0.drags.set(self.0.drags.get() + 1);
+    }
+
+    /// The same as [`Studio::send`] for what a drag sends in every frame. All of it is one undo step.
+    pub fn send_drag(&self, command: impl Into<Command>) {
+        let by = By {
+            who: Caller::Person,
+            drag: Some(self.0.drags.get()),
+        };
+        self.0.send(by, command.into());
+    }
+
+    /// For tests: a command by its name, at once.
+    ///
+    /// # Panics
+    /// If it does not work.
+    #[cfg(any(test, feature = "made-up"))]
+    pub fn call_for_tests(&self, name: &str, params: serde_json::Value) {
+        let r = self
+            .0
+            .session
+            .borrow_mut()
+            .call(Caller::Person, name, params);
+        r.unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+
+    /// For the options the app was started with: Ctrl+Z does not take them back.
+    pub fn send_at_start(&self, command: impl Into<Command>) {
+        self.0.send(Caller::Start, command.into());
+    }
+
+    /// Runs what was sent now. **Only the picture may do this**, between its gestures and its drawing, so that a drag is seen in the
+    /// same frame; Clippy keeps everything else from it. Whether anything was sent, so that another frame is needed.
+    pub fn apply_before_the_picture(&self) -> bool {
+        self.0.apply()
+    }
+
+    /// The race was shown in this pass, or could not be.
+    pub fn tell_picture(&self, p: Picture) {
+        let mut r = self.0.report.get();
+        r.picture = Some(p);
+        self.0.report.set(r);
+    }
+
+    /// The timeline is held in this pass: the clock waits.
+    pub fn tell_held(&self) {
+        let mut r = self.0.report.get();
+        r.held = true;
+        self.0.report.set(r);
+    }
+
+    /// Everything is there for somebody to drive.
+    pub fn tell_ready_to_drive(&self) {
+        let mut r = self.0.report.get();
+        r.ready_to_drive = true;
+        self.0.report.set(r);
+    }
+
+    /// The window is too small for the physics lab.
+    pub fn tell_no_room_for_the_lab(&self) {
+        let mut r = self.0.report.get();
+        r.no_room_for_the_lab = true;
+        self.0.report.set(r);
+    }
+
+    /// For the app, which has the storage.
+    pub fn wish(&self, w: Wish) {
+        self.0.wishes.borrow_mut().push(w);
+    }
+
+    /// The person has this kept drive as a file now.
+    pub fn tell_saved(&self, number: u32) {
+        self.0.session.borrow_mut().mark_saved(number);
+    }
+
+    /// The person has this run as a file now, as it was when that began.
+    pub fn tell_run_saved(&self, number: u32, run: &std::sync::Arc<crate::Run>) {
+        self.0.session.borrow_mut().mark_run_saved(number, run);
+    }
+
+    /// Somebody listens to these ghosts: see [`Session::want_sounds`].
+    pub fn want_sounds(&self, keys: &[crate::names::GhostKey]) {
+        self.0.session.borrow_mut().want_sounds(keys);
+    }
+
+    /// The person does not want the undone drives back.
+    pub fn let_undone_go(&self) {
+        self.0.session.borrow_mut().let_undone_go();
+    }
+
+    /// The open track can be driven on. `balloon`: the ones it is shown with. To be called again when that changes.
+    pub fn bring_grounds(&self, balloon: u8, grounds: Option<Grounds>) {
+        if let Some(race) = self.0.session.borrow_mut().race_to_change() {
+            race.balloon = balloon.min(2);
+        }
+        if grounds.is_some() {
+            *self.0.grounds.borrow_mut() = grounds;
+        }
+    }
+
+    /// What `config/cameras` says about the car of the open race.
+    pub fn bring_cameras(&self, cameras: Cameras) {
+        if let Some(race) = self.0.session.borrow_mut().race_to_change() {
+            race.cameras = cameras;
+        }
+    }
+
+    /// Another track is open. Until tracks are opened by a command, the view that opens them says so here, and nobody else.
+    pub fn bring_race(&self, race: Option<Race>, reader: Option<Reader>) {
+        *self.0.reader.borrow_mut() = reader;
+        *self.0.grounds.borrow_mut() = None;
+        self.0.session.borrow_mut().open_race(race);
+        // The track comes first.
+        self.tell_picture(Picture::Loading);
+    }
+}
+
+/// What the app's shell has.
+pub struct Shell(Rc<Inner>);
+
+impl Default for Shell {
+    fn default() -> Self {
+        Self(Rc::new(Inner::default()))
+    }
+}
+
+impl Shell {
+    /// Around a session that is there already, such as a film's ([`Session::for_film`]).
+    pub fn around(session: Session) -> Self {
+        Self(Rc::new(Inner {
+            session: RefCell::new(session),
+            ..Inner::default()
+        }))
+    }
+
+    /// The end for the views.
+    pub fn studio(&self) -> Studio {
+        Studio(Rc::clone(&self.0))
+    }
+
+    pub fn session(&self) -> RefMut<'_, Session> {
+        self.0.session.borrow_mut()
+    }
+
+    /// Runs what the views have sent. Whether there was anything, so that another frame is needed.
+    pub fn apply(&self) -> bool {
+        self.0.apply()
+    }
+
+    /// The game is closed or replaced: see [`Session::close_game`]. With it goes whoever reads its files, and what was still to be done
+    /// for its views.
+    pub fn close_game(&self) {
+        *self.0.reader.borrow_mut() = None;
+        *self.0.grounds.borrow_mut() = None;
+        self.0.sent.borrow_mut().clear();
+        self.0.report.take();
+        self.session().close_game();
+    }
+
+    /// What the last pass of the UI has told, once.
+    pub fn take_report(&self) -> Report {
+        self.0.report.take()
+    }
+
+    /// The same without taking it.
+    pub fn report(&self) -> Report {
+        self.0.report.get()
+    }
+
+    /// What the views have asked for since the last call.
+    pub fn take_wishes(&self) -> Vec<Wish> {
+        std::mem::take(&mut *self.0.wishes.borrow_mut())
+    }
+
+    /// Commands of the person that did not work.
+    pub fn take_problems(&self) -> Vec<Error> {
+        let mut all = std::mem::take(&mut *self.0.problems.borrow_mut());
+        all.append(&mut self.session().take_troubles());
+        all
+    }
+
+    /// What is driven on where the open track lies, at once and for whoever only looks: the session gets it by [`Shell::answer_asks`].
+    ///
+    /// # Errors
+    /// No track that can be driven on is open, or its files cannot be read.
+    pub fn world(&self, balloon: u8) -> Result<tmds_sim::World, String> {
+        match &*self.0.grounds.borrow() {
+            Some(make) => make(balloon)?(),
+            None => Err("this track cannot be driven here".into()),
+        }
+    }
+
+    /// Reads the files the jobs have asked for, for as long as `more` says yes, at least one.
+    pub fn answer_asks(&self, mut more: impl FnMut() -> bool) {
+        // Somebody waits for this one.
+        loop {
+            let ask = self.session().next_ground();
+            let Some(balloon) = ask else { break };
+            let ground = match &*self.0.grounds.borrow() {
+                Some(make) => make(balloon),
+                None => Err("this track cannot be driven here".into()),
+            };
+            match ground {
+                Ok(build) => self.session().build_ground(balloon, build),
+                Err(e) => self.session().answer_ground(balloon, Err(e)),
+            }
+        }
+        let reader = self.0.reader.borrow();
+        loop {
+            // In a line of its own: the reader must not run while the session is borrowed.
+            let ask = self.session().next_ask();
+            let Some(ask) = ask else { return };
+            let file = match &*reader {
+                Some(read) => read(&ask.ghost),
+                None => Err("no ROM is open".into()),
+            };
+            self.session().answer(ask, file);
+            if !more() {
+                return;
+            }
+        }
+    }
+}

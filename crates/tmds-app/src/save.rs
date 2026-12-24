@@ -12,31 +12,45 @@ use eframe::egui;
 /// What kind of file it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
+    /// The game's own format, with our block behind it.
+    Ghost,
     Png,
     Wav,
+    Zip,
+    /// A table for a spreadsheet.
+    Csv,
 }
 
 impl Kind {
     pub fn extension(self) -> &'static str {
         match self {
+            Self::Ghost => "ghost",
             Self::Png => "png",
             Self::Wav => "wav",
+            Self::Zip => "zip",
+            Self::Csv => "csv",
         }
     }
 
     #[cfg(all(not(test), not(target_arch = "wasm32")))]
     fn label(self) -> &'static str {
         match self {
+            Self::Ghost => "Ghost of TrackMania DS",
             Self::Png => "PNG picture",
             Self::Wav => "WAV sound",
+            Self::Zip => "Library of the toolkit",
+            Self::Csv => "Table (CSV)",
         }
     }
 
     #[cfg(all(not(test), target_arch = "wasm32"))]
     fn mime(self) -> &'static str {
         match self {
+            Self::Ghost => "application/octet-stream",
             Self::Png => "image/png",
             Self::Wav => "audio/wav",
+            Self::Zip => "application/zip",
+            Self::Csv => "text/csv",
         }
     }
 }
@@ -71,7 +85,12 @@ pub struct Saver {
 impl Saver {
     /// Saves `bytes`, asking the user where (in a browser: into its downloads). `name` is without the extension.
     pub fn start(&mut self, ctx: &egui::Context, name: &str, kind: Kind, bytes: Vec<u8>) {
-        let file = format!("{}.{}", safe_name(name), kind.extension());
+        let name = match kind {
+            // No name of the game's or of a person: we have made it, with spaces.
+            Kind::Zip => name.to_owned(),
+            Kind::Ghost | Kind::Png | Kind::Wav | Kind::Csv => safe_name(name),
+        };
+        let file = format!("{name}.{}", kind.extension());
         self.message = None;
         self.deliver(ctx, file, kind, bytes);
     }
@@ -101,6 +120,10 @@ impl Saver {
     #[cfg(all(not(test), target_arch = "wasm32"))]
     fn deliver(&mut self, _ctx: &egui::Context, file: String, kind: Kind, bytes: Vec<u8>) {
         self.message = Some(match web::download(&file, kind.mime(), &bytes) {
+            // What has no original elsewhere. The download can still be called off, and nobody tells us.
+            Ok(()) if matches!(kind, Kind::Ghost | Kind::Zip) => Ok(format!(
+                "Your browser is downloading {file}. Check that it arrived."
+            )),
             Ok(()) => Ok(format!("Your browser is downloading {file}.")),
             Err(e) => Err(format!("The browser did not take the file: {e:?}")),
         });
@@ -116,8 +139,31 @@ impl Saver {
         self.message = None;
     }
 
-    /// The button. Returns whether it was clicked.
-    pub fn button(&mut self, ui: &mut egui::Ui, text: &str, enabled: bool) -> bool {
+    /// Forgets the last file as well: a browser holds it for its download.
+    pub fn forget(&mut self) {
+        self.message = None;
+        #[cfg(all(not(test), target_arch = "wasm32"))]
+        web::forget();
+    }
+
+    /// Whether a dialog is open or a file is being written.
+    pub fn is_busy(&self) -> bool {
+        self.busy
+    }
+
+    /// What became of the last file, once. The text can have the name in it that somebody has typed.
+    pub fn take_message(&mut self) -> Option<Result<String, String>> {
+        self.poll();
+        self.message.take()
+    }
+
+    /// Whether the last file has arrived where it was to go, for certain: a browser only says that a download has begun.
+    pub fn is_saved(&self) -> bool {
+        !cfg!(target_arch = "wasm32") && matches!(self.message, Some(Ok(_)))
+    }
+
+    /// Takes notice of what the worker thread reports. The button does it as well.
+    pub fn poll(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         while let Ok(outcome) = self.channel.1.try_recv() {
             self.busy = false;
@@ -125,6 +171,11 @@ impl Saver {
                 .map(|p| p.map(|p| format!("Saved as {p}.")))
                 .transpose();
         }
+    }
+
+    /// The button. Returns whether it was clicked.
+    pub fn button(&mut self, ui: &mut egui::Ui, text: &str, enabled: bool) -> bool {
+        self.poll();
         ui.add_enabled(enabled && !self.busy, egui::Button::new(text))
             .clicked()
     }
@@ -196,6 +247,9 @@ fn replace(
 }
 
 #[cfg(all(not(test), target_arch = "wasm32"))]
+pub use web::{Download, blob};
+
+#[cfg(all(not(test), target_arch = "wasm32"))]
 mod web {
     use std::cell::RefCell;
 
@@ -209,21 +263,67 @@ mod web {
         static LAST: RefCell<Option<String>> = const { RefCell::new(None) };
     }
 
+    /// Lets go of the last file.
+    pub fn forget() {
+        if let Some(old) = LAST.with(|l| l.borrow_mut().take()) {
+            let _ = Url::revoke_object_url(&old);
+        }
+    }
+
     /// Has the browser download `bytes` as a file: a link to them is made and clicked.
     pub fn download(file: &str, mime: &str, bytes: &[u8]) -> Result<(), JsValue> {
+        let url = Url::create_object_url_with_blob(&blob_of(bytes, mime)?)?;
+        if let Some(old) = LAST.with(|l| l.borrow_mut().replace(url.clone())) {
+            let _ = Url::revoke_object_url(&old);
+        }
+        click(file, &url)
+    }
+
+    fn blob_of(bytes: &[u8], mime: &str) -> Result<Blob, JsValue> {
         let parts = Array::new();
         parts.push(&Uint8Array::from(bytes));
         let options = BlobPropertyBag::new();
         options.set_type(mime);
-        let blob = Blob::new_with_u8_array_sequence_and_options(&parts, &options)?;
-        let url = Url::create_object_url_with_blob(&blob)?;
-        if let Some(old) = LAST.with(|l| l.borrow_mut().replace(url.clone())) {
-            let _ = Url::revoke_object_url(&old);
+        Blob::new_with_u8_array_sequence_and_options(&parts, &options)
+    }
+
+    /// Bytes in the browser's hands.
+    pub fn blob(bytes: &[u8], mime: &str) -> Result<Blob, String> {
+        blob_of(bytes, mime).map_err(|e| format!("{e:?}"))
+    }
+
+    /// A file that the browser holds already, such as a film. It can be read for as long as this lives, however often it is downloaded.
+    pub struct Download {
+        name: String,
+        url: String,
+    }
+
+    impl Download {
+        pub fn new(name: &str, blob: &Blob) -> Result<Self, String> {
+            let url = Url::create_object_url_with_blob(blob).map_err(|e| format!("{e:?}"))?;
+            Ok(Self {
+                name: name.to_owned(),
+                url,
+            })
         }
+
+        pub fn begin(&self) -> Result<(), String> {
+            click(&self.name, &self.url).map_err(|e| format!("{e:?}"))
+        }
+    }
+
+    impl Drop for Download {
+        fn drop(&mut self) {
+            let _ = Url::revoke_object_url(&self.url);
+        }
+    }
+
+    /// Clicks on a link to it.
+    fn click(file: &str, url: &str) -> Result<(), JsValue> {
         let document = web_sys::window().and_then(|w| w.document());
         let link = document.ok_or("no document")?.create_element("a")?;
         let link: HtmlAnchorElement = link.dyn_into().map_err(JsValue::from)?;
-        link.set_href(&url);
+        link.set_href(url);
         link.set_download(file);
         link.click();
         Ok(())

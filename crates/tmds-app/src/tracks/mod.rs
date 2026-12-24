@@ -9,59 +9,124 @@
 //! converts and uploads its models a few per frame ([`LOAD_BUDGET`]), each distinct model once; the picture fills in
 //! as they arrive. Models the previous track already uploaded with the same colours are kept, everything else of it is
 //! freed first. Another time of day loads next to the shown one, which is replaced when the new one is complete. A
-//! frame is rendered only when something changed. The view model (no GPU) is in [`scene`], the cameras in [`camera`].
+//! frame is rendered only when something changed. The view model (no GPU) is in [`scene`], the cameras in [`camera`], what is drawn and
+//! how in [`picture`], and its place in the window in [`screen`].
 
-pub mod camera;
-mod chase;
+pub mod by_touch;
+mod camera;
+mod camera_menu;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod camera_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod car_effects_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod draw_log;
+mod drive;
+mod drive_hint;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) mod drive_tests;
+mod editor;
+mod fade;
+pub mod film;
+mod film_card;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod film_making_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod film_tests;
+mod fit;
+mod foreground;
 mod garage;
+mod ghost_bar;
+pub mod ghost_lines;
+mod ghost_list;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod ghost_list_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod ghost_tests;
 mod ghost_ui;
 mod ghosts;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod glass_tests;
+mod held_lines;
+mod held_over;
+mod looks;
 pub mod order;
+mod over;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod over_rom_tests;
 mod own;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub use own::tests::saved;
+mod physics;
+mod picture;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod picture_tests;
+mod race_display;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod race_display_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod rom_tests;
 pub mod scene;
+mod screen;
+mod smoke;
+mod sound;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod sound_tests;
+mod stage;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod touch_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod trial_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod view_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod walk_tests;
 
-use std::collections::HashMap;
+use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use eframe::egui;
 use tmds_core::cars::CarRig;
+use tmds_core::ghosts::Medal;
 use tmds_core::pieces::Environment;
-use tmds_core::save::SaveFile;
 use tmds_core::strings::Language;
 use tmds_core::tracks::{
     self as core, DropSurface, PlaceOptions, TimeOfDay, Track, TrackKind, TrackLibrary, TrackSource,
 };
-use tmds_render::presets::Preset;
-use tmds_render::{self as tr, Camera, DrawInstance, ModelTransform, OverlayDraw, Wireframe, math};
-use web_time::{Duration, Instant};
+use tmds_render::Camera;
+use tmds_session::{Audience, Behind, CarCamera, GhostKey, Picture, Placed, Studio, When};
+use web_time::Duration;
 
 use crate::blocks::scene::{self as blocks, Texts};
 use crate::data_source::DataSource;
+use crate::films::Films;
 use crate::model_view::camera::{Orbit, Pointer, focus_ring};
-use crate::model_view::{GpuView, Library, repaint_waker, target_size};
+use crate::model_view::{GpuView, Library};
 use crate::rom_source::RomSource;
-use crate::viewers::{Panels, SaveRequest, SourceContext, SourceView};
+use crate::sounds::race::RaceSound;
+use crate::stays::{LANGUAGES, Stays};
+use crate::viewers::{OpenSave, Panels, SaveRequest, SourceContext, SourceView};
+use crate::widgets::{self, Widgets};
 use camera::{Fly, Mode};
-use garage::{Garage, Placed};
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub use ghost_bar::box_id;
+use ghost_lines::GhostLines;
 use ghosts::Playback;
-use order::{DrawOrder, NoCull, Order};
+use order::NoCull;
+use over::draw_labels;
 use own::{Own, OwnTrack};
-use scene::{Bounds, Converter, Header, Label, Motion, Plan, Words};
+use picture::{COLLISION, Cars, Frame, GRID, MARKERS};
+use scene::{Bounds, Header, Label, Words};
+use screen::Screen;
+use stage::Stage;
 
 /// Time converting and uploading models may take per frame (at least one model per frame).
 const LOAD_BUDGET: Duration = Duration::from_millis(12);
-/// Largest offscreen target side, in pixels (as the model viewer).
-const MAX_VIEW_SIDE: u32 = 4096;
-/// The game's frame rate: the sky turns once per frame.
-const FRAMES_PER_SECOND: f32 = 60.0;
 /// The track shown first: the first race of the campaign.
 const FIRST_TRACK: &str = "sta/practice/0";
+/// In which cameras there is the game's haze, if nobody says otherwise.
+const HAZE: [bool; 5] = [false, true, true, true, false];
 /// Problems listed at most.
 const MAX_SHOWN_PROBLEMS: usize = 12;
 
@@ -77,7 +142,8 @@ struct Entry {
 
 /// What is read once per ROM.
 struct Data {
-    library: TrackLibrary,
+    /// Shared with what makes the ground that somebody drives on.
+    library: Arc<TrackLibrary>,
     no_cull: NoCull,
     texts: Result<Texts, String>,
     /// Every source with a track, in the game's order.
@@ -94,261 +160,16 @@ enum DataState {
 
 /// The open track (whatever the time of day).
 struct Opened {
-    track: Track,
+    /// Shared with the job that checks its ghosts.
+    track: Arc<Track>,
     bounds: Bounds,
     /// The corners of the cells the blocks fill, for framing.
     points: Vec<[f32; 3]>,
     labels: Vec<Label>,
-    markers: tr::LineOverlay,
     /// A puzzle's blocks for the player.
     stock: Option<Result<Vec<scene::Stock>, String>>,
     /// A track of the visitor's own.
     own: Option<OwnTrack>,
-}
-
-/// A converted and (with a GPU) uploaded model.
-struct Loaded {
-    /// Not shown at all: it could not be read, converted or uploaded (`problems` says why).
-    failed: bool,
-    gpu: Option<tr::GpuModel>,
-    /// The start piece's materials once the race has started ([`scene::Converted::started`]).
-    started: Option<Vec<tr::Material>>,
-    bounds: Option<Bounds>,
-    problems: Vec<String>,
-    stats: tr::ModelStats,
-}
-
-/// A track's models and draws at one time of day.
-struct Stage {
-    time_of_day: TimeOfDay,
-    plan: Plan,
-    /// The order of the plan's draws for the last camera ([`Stage::set_order`]).
-    order: DrawOrder,
-    /// One per spec; `None` until loaded.
-    models: Vec<Option<Rc<Loaded>>>,
-    /// The next spec to load.
-    next: usize,
-    /// The box around everything but the sky, and the sky's horizontal radius, of what has loaded.
-    world: Option<Bounds>,
-    sky_radius: f32,
-    sky_angle: i32,
-    /// Fraction of a game frame not yet applied to the sky.
-    sky_clock: f32,
-    /// The race has started: the start's lamp is green.
-    started: bool,
-}
-
-impl Stage {
-    fn new(plan: Plan, time_of_day: TimeOfDay) -> Self {
-        Self {
-            time_of_day,
-            models: vec![None; plan.specs.len()],
-            next: 0,
-            world: None,
-            sky_radius: 0.0,
-            sky_angle: plan.sky_angle,
-            sky_clock: 0.0,
-            started: false,
-            order: DrawOrder::default(),
-            plan,
-        }
-    }
-
-    /// Takes over the models another stage has already loaded with the same colours, where this one has none yet. Failed
-    /// ones are left out, so they are tried again.
-    fn reuse(&mut self, old: &Stage) {
-        // A model's materials depend on the colours only, so equal colours and an equal spec mean an equal model.
-        if (self.plan.config, self.plan.ground_color) != (old.plan.config, old.plan.ground_color) {
-            return;
-        }
-        let have: HashMap<&scene::Spec, &Rc<Loaded>> = old
-            .plan
-            .specs
-            .iter()
-            .zip(&old.models)
-            .filter_map(|(s, m)| m.as_ref().filter(|m| !m.failed).map(|m| (s, m)))
-            .collect();
-        for (s, slot) in self.plan.specs.iter().zip(&mut self.models) {
-            if slot.is_none() {
-                *slot = have.get(s).map(|m| Rc::clone(m));
-            }
-        }
-        self.measure();
-    }
-
-    /// Leaves out the models whose upload turned out to have failed (on the web that is known later, when another track may
-    /// already use the model). Whether there were any.
-    fn drop_failed(&mut self) -> bool {
-        let mut any = false;
-        for (spec, slot) in self.plan.specs.iter().zip(&mut self.models) {
-            let Some(m) = slot else { continue };
-            let Some(e) = m.gpu.as_ref().and_then(|g| g.work().error()) else {
-                continue;
-            };
-            let mut problems = m.problems.clone();
-            problems.push(format!("{}: {e}", spec.path));
-            *slot = Some(Rc::new(Loaded {
-                failed: true,
-                gpu: None,
-                started: None,
-                bounds: m.bounds,
-                problems,
-                stats: m.stats,
-            }));
-            any = true;
-        }
-        any
-    }
-
-    /// How many different models could not be loaded.
-    fn failed(&self) -> usize {
-        self.models.iter().flatten().filter(|m| m.failed).count()
-    }
-
-    fn is_loaded(&self) -> bool {
-        self.next >= self.plan.specs.len()
-    }
-
-    /// Recomputes the scene's box and the sky's radius from the loaded models.
-    fn measure(&mut self) {
-        self.world = None;
-        self.sky_radius = 0.0;
-        for d in &self.plan.draws {
-            let Some(b) = self.models[d.spec].as_ref().and_then(|m| m.bounds) else {
-                continue;
-            };
-            match &d.motion {
-                Motion::Fixed(t) => scene::extend_box(&mut self.world, b, t),
-                Motion::Ground => {
-                    scene::extend_box(&mut self.world, b, &ModelTransform::default());
-                }
-                Motion::Sky => {
-                    let s = tr::track::sky_scale();
-                    let x = b.0[0].abs().max(b.1[0].abs()) * s[0];
-                    let z = b.0[2].abs().max(b.1[2].abs()) * s[2];
-                    self.sky_radius = x.max(z);
-                }
-            }
-        }
-    }
-
-    /// The transform of a draw for a camera.
-    fn transform(&self, m: &Motion, camera: &Camera, sky_scale: f32) -> ModelTransform {
-        match m {
-            Motion::Fixed(t) => *t,
-            Motion::Ground => tr::track::ground_transform(camera.eye[1]),
-            Motion::Sky => {
-                let (s, c) = core::fx::sin_cos_folded(self.sky_angle).unwrap_or((0, 4096));
-                let mut t = tr::track::sky_transform(camera.eye, s, c);
-                t.scale = t.scale.map(|v| v * sky_scale);
-                t
-            }
-        }
-    }
-
-    /// Puts the draws in the game's order for a car (or a camera) at `from`; `game`: as the game's camera sees them.
-    /// Nothing to do when neither has changed.
-    fn set_order(&mut self, from: [f32; 3], game: bool) {
-        let draws = &self.plan.draws;
-        self.order.update(
-            draws.len(),
-            |i| draws[i].order,
-            &self.plan.pieces,
-            from,
-            game,
-        );
-    }
-
-    /// The instances of the models loaded so far, in the order last set, with `cars` (their `drawOrder` first, in that order)
-    /// where the game draws them: after the backdrop of the same value, before every piece (cars.md §2.7).
-    fn instances<'a>(
-        &'a self,
-        camera: &Camera,
-        sky_scale: f32,
-        cars: Vec<(u8, DrawInstance<'a>)>,
-    ) -> Vec<DrawInstance<'a>> {
-        let mut out = Vec::with_capacity(self.plan.draws.len() + cars.len());
-        let mut cars = cars.into_iter().peekable();
-        for &i in self.order.draws() {
-            let Some(d) = self.plan.draws.get(i) else {
-                continue;
-            };
-            let until = match d.order {
-                Order::Backdrop(v) => v,
-                Order::Piece(_) => u8::MAX,
-            };
-            while let Some((_, car)) = cars.next_if(|(order, _)| *order < until) {
-                out.push(car);
-            }
-            if let Some(m) = &self.models[d.spec]
-                && let Some(gpu) = &m.gpu
-            {
-                let place = self.transform(&d.motion, camera, sky_scale);
-                out.push(DrawInstance {
-                    materials: m.started.as_deref().filter(|_| self.started),
-                    ..DrawInstance::new(gpu, place)
-                });
-            }
-        }
-        out.extend(cars.map(|(_, car)| car));
-        out
-    }
-
-    /// Turns the sky for `dt` seconds of the game's 60 frames per second. Whether it moved.
-    fn turn_sky(&mut self, dt: f32) -> bool {
-        if self.plan.sky_spin == 0 {
-            return false;
-        }
-        self.sky_clock += dt.clamp(0.0, 0.25) * FRAMES_PER_SECOND;
-        let frames = self.sky_clock.floor();
-        self.sky_clock -= frames;
-        for _ in 0..frames as u32 {
-            self.sky_angle = tr::track::advance_sky_angle(self.sky_angle, self.plan.sky_spin);
-        }
-        frames >= 1.0
-    }
-}
-
-/// The scene of a frame: the race's lights and fog for the stage's colours and the camera, with the clip planes of
-/// `fit`. `game`: the start camera, which also clears as the game does.
-fn frame_scene(
-    stage: &Stage,
-    mut camera: Camera,
-    fit: camera::Fit,
-    game: bool,
-    haze: bool,
-    wire: bool,
-) -> tr::Scene {
-    camera.near = fit.near;
-    camera.far = fit.far;
-    let preset = Preset::Race(stage.plan.config);
-    let mut s = preset.scene(camera);
-    preset.update(&mut s);
-    s.fog.enabled = haze;
-    // The game clears to transparent black (the preset's), which its cameras never see behind the sky and the ground.
-    // From high up a sliver between the ground's edge and the sky's lower rim can show: let it look like haze.
-    if !game {
-        s.clear_color = stage.plan.config.fog_color;
-        s.clear_alpha = 31;
-    }
-    if wire {
-        s.wireframe = Wireframe::Overlay;
-    }
-    s
-}
-
-/// Overlay slots.
-const MARKERS: usize = 0;
-const GRID: usize = 1;
-const COLLISION: usize = 2;
-
-/// What went wrong besides the picture itself ([`GpuView::errors`]).
-#[derive(Default)]
-struct Errors {
-    overlay: Option<String>,
-    /// The ghosts' driven lines.
-    lines: Option<String>,
-    render: Option<String>,
 }
 
 /// What the buttons of the side panels say when pointed at.
@@ -381,12 +202,20 @@ struct TracksView {
     reveal: bool,
     opened: Option<Opened>,
     open_error: Option<String>,
+    /// Why nobody can drive on the open track.
+    no_drive: Option<String>,
     options: PlaceOptions,
     time_of_day: TimeOfDay,
-    converter: Converter,
-    /// The complete picture, and the one being loaded (drawn itself while there is no complete one).
-    shown: Option<Stage>,
-    loading: Option<Stage>,
+    /// Another one than the track's own, for every track, until somebody chooses the own one of a track again.
+    time_chosen: Option<TimeOfDay>,
+    /// The built-in track that was opened last: the one to begin with the next time.
+    last_track: String,
+    /// The camera that somebody has picked last, also where it cannot be: another track may have it.
+    picked: Option<Mode>,
+    /// It is from another time, and still to be taken, by the first track that is open.
+    takes_picked: bool,
+    /// The picture, with all that is on the GPU.
+    screen: Screen,
     mode: Mode,
     orbit: Orbit,
     /// Whether the overview is still as opened (it then follows the window's shape).
@@ -406,24 +235,38 @@ struct TracksView {
     show: [bool; 3],
     on_top: bool,
     wireframe: bool,
-    gpu: Option<GpuView>,
-    overlays: [Option<tr::GpuOverlay>; 3],
-    render_needed: bool,
-    errors: Errors,
     /// Which side panels are open; unset until the first frame shows how much room there is.
     panels: Option<Panels>,
     /// The view's width in the last frame.
     width: f32,
     playback: Playback,
+    driving: drive::DriveView,
+    sound: RaceSound,
+    /// The card with the volume and the switches is open.
+    sound_open: Cell<bool>,
+    lines: GhostLines,
+    list: ghost_list::GhostList,
+    editor: editor::Editor,
+    lab: physics::LabView,
+    /// What the game draws over the picture.
+    foreground: foreground::Foreground,
     /// The cars' measures by environment, read with the first ghost.
     rigs: Option<Result<[CarRig; 3], String>>,
-    garage: Garage,
-    ghost_lines: [Option<tr::GpuOverlay>; 3],
-    /// How the cameras of [`Mode::Follow`] and [`Mode::Above`] have been turned by hand.
-    behind: Orbit,
+    /// How the camera of [`Mode::Above`] has been turned by hand. That of [`Mode::Follow`] is in the session.
     above: Orbit,
+    /// What of the session the last picture showed, and how often playing had begun by then.
+    drawn: (u64, u64, u8),
+    went_behind: u64,
+    /// The camera is on the bumper of its car, which is not drawn then.
+    on_board: bool,
+    /// Somebody has dragged in the picture ([`TracksView::mouse_help`]).
+    has_dragged: bool,
     /// The picture's id, to know whether it has the keyboard.
     view_id: Option<egui::Id>,
+    /// Who looks at it: a film has a view of its own ([`film`]).
+    audience: Audience,
+    films: Films,
+    film_card: film_card::FilmCard,
 }
 
 impl TracksView {
@@ -432,17 +275,38 @@ impl TracksView {
             Some(Rc::clone(&cx.rom)),
             Rc::clone(&cx.source),
             cx.render_state.as_ref().map(GpuView::new),
+            cx.studio.clone(),
         )
+        .with_films(cx.films.clone())
+    }
+
+    fn with_films(mut self, films: Films) -> Self {
+        self.films = films;
+        self
     }
 
     fn with_source(
         rom: Option<Rc<RomSource>>,
         source: Rc<dyn DataSource>,
         gpu: Option<GpuView>,
+        studio: Studio,
     ) -> Self {
+        Self::with_library(rom, Library::new(Some(source)), gpu, studio)
+    }
+
+    fn with_library(
+        rom: Option<Rc<RomSource>>,
+        library: Library,
+        gpu: Option<GpuView>,
+        studio: Studio,
+    ) -> Self {
+        // Playing may have begun before this view was there.
+        let went_behind = studio.read().stage.transport.went_behind;
+        let foreground = foreground::Foreground::new(rom.as_deref());
         Self {
             rom,
-            library: Library::new(Some(source)),
+            screen: Screen::new(gpu, library.clone()),
+            library,
             state: DataState::NotRead,
             language: blocks::default_language(),
             names_for: None,
@@ -456,11 +320,13 @@ impl TracksView {
             reveal: false,
             opened: None,
             open_error: None,
+            no_drive: None,
             options: PlaceOptions::default(),
             time_of_day: TimeOfDay::Day,
-            converter: Converter::default(),
-            shown: None,
-            loading: None,
+            time_chosen: None,
+            last_track: FIRST_TRACK.to_owned(),
+            picked: None,
+            takes_picked: false,
             mode: Mode::Overview,
             orbit: Orbit::default(),
             orbit_untouched: true,
@@ -468,32 +334,33 @@ impl TracksView {
             aspect: 1.4,
             fly: Fly::from_camera(&Camera::default(), camera::DEFAULT_FLY_SPEED),
             take_keyboard: false,
-            haze: [false, true, true, true, false],
+            haze: HAZE,
             moving_sky: false,
             show: [true, false, false],
             on_top: true,
             wireframe: false,
-            gpu,
-            overlays: [None, None, None],
-            render_needed: true,
-            errors: Errors::default(),
             panels: None,
             width: 0.0,
-            playback: Playback::default(),
+            playback: Playback::new(studio),
+            driving: drive::DriveView::default(),
+            sound: RaceSound::default(),
+            sound_open: Cell::new(false),
+            lines: GhostLines::default(),
+            list: ghost_list::GhostList::default(),
+            editor: editor::Editor::default(),
+            lab: physics::LabView::default(),
+            foreground,
             rigs: None,
-            garage: Garage::default(),
-            ghost_lines: [None, None, None],
-            behind: camera::behind(),
             above: camera::above(),
+            drawn: (0, 0, 0),
+            went_behind,
+            on_board: false,
+            has_dragged: false,
             view_id: None,
+            audience: Audience::Person,
+            films: Films::default(),
+            film_card: film_card::FilmCard::default(),
         }
-    }
-
-    /// Whether there is a device and it is lost: nothing can be uploaded or drawn any more.
-    fn device_lost(&self) -> bool {
-        self.gpu
-            .as_ref()
-            .is_some_and(|g| g.shared.health.device_lost().is_some())
     }
 
     /// Reads the library, the texts and every track's header (once).
@@ -528,7 +395,7 @@ impl TracksView {
             .and_then(|r| r);
         self.state = match data {
             Ok((library, no_cull, entries)) => DataState::Ready(Box::new(Data {
-                library,
+                library: Arc::new(library),
                 no_cull,
                 texts: Texts::load(&|p: &str| self.library.read(p)),
                 entries,
@@ -625,55 +492,56 @@ impl TracksView {
             }
             None => built_in(),
         };
-        self.overlays = [None, None, None];
-        self.errors.overlay = None;
         self.names_for = None;
         match loaded {
             Ok((track, stock, own)) => {
                 self.env = track.table.environment;
-                self.time_of_day = keep.unwrap_or(track.table.time_of_day);
+                let chosen = keep.or(self.time_chosen);
+                self.time_of_day = chosen.unwrap_or(track.table.time_of_day);
                 let bounds = scene::track_bounds(&track);
                 let points = scene::track_points(&track);
                 let (markers, labels) = scene::markers(&track);
                 if keep.is_none() {
                     self.orbit = camera::overview(bounds, &points, self.aspect);
                     self.orbit_untouched = true;
-                    let stays = match self.mode {
-                        Mode::Overview | Mode::Fly => false,
-                        Mode::Start => track.start.is_some(),
-                        Mode::Follow | Mode::Above => {
-                            source.kind == TrackKind::Race && source.as_custom().is_none()
-                        }
-                    };
-                    if !stays {
+                    if !Self::can_open_with(self.mode, source, track.start.is_some()) {
                         self.mode = Mode::Overview;
                     }
                 }
+                if source.as_custom().is_none() {
+                    self.last_track = source.name();
+                }
+                let track = Arc::new(track);
+                let marked = (Arc::clone(&track), markers);
+                self.screen.picture.set_track(Some(marked));
                 self.opened = Some(Opened {
                     track,
                     bounds,
                     points,
                     labels,
-                    markers,
                     stock,
                     own,
                 });
                 self.open_error = None;
                 if keep.is_none() {
                     self.open_ghosts();
+                    self.bring_cameras();
+                } else {
+                    // Perhaps with another balloon.
+                    self.bring_grounds();
                 }
                 self.load_stage(keep.is_some());
             }
             Err(e) => {
                 self.own.refuse(source, &e);
                 self.opened = None;
-                self.shown = None;
-                self.loading = None;
+                self.screen.picture.set_track(None);
+                self.screen.picture.close();
                 self.open_error = Some(e);
                 self.open_ghosts();
             }
         }
-        self.render_needed = true;
+        self.screen.render_needed = true;
     }
 
     /// Chooses another time of day for the open track. The shown picture stays until the new one is complete, or for
@@ -694,14 +562,15 @@ impl TracksView {
             Ok(s) => s,
             Err(e) => {
                 self.open_error = Some(e.to_string());
-                self.loading = None;
+                let picture = &mut self.screen.picture;
+                picture.loading = None;
                 if !beside {
-                    self.shown = None;
-                } else if let Some(s) = &self.shown {
+                    picture.shown = None;
+                } else if let Some(s) = &picture.shown {
                     // The buttons keep saying what is shown.
                     self.time_of_day = s.time_of_day;
                 }
-                self.render_needed = true;
+                self.screen.render_needed = true;
                 return;
             }
         };
@@ -710,100 +579,11 @@ impl TracksView {
             self.time_of_day,
         );
         self.open_error = None;
-        self.start(stage, beside);
-    }
-
-    /// Starts loading a stage, with the models the current ones share with it.
-    fn start(&mut self, mut stage: Stage, beside: bool) {
-        self.errors.render = None;
-        if let Some(gpu) = &mut self.gpu {
-            gpu.retry_target();
-        }
-        for old in self.shown.iter().chain(&self.loading) {
-            stage.reuse(old);
-        }
-        if !beside {
-            self.shown = None;
-        }
-        self.loading = Some(stage);
-        self.render_needed = true;
-    }
-
-    /// Converts and uploads the next models, for at most `budget` (at least one). Not at all on a lost device.
-    fn step_loading(&mut self, budget: Duration) {
-        if self.device_lost() {
-            return;
-        }
-        let Some(stage) = &mut self.loading else {
-            return;
-        };
-        let start = Instant::now();
-        let library = &self.library;
-        let read = |p: &str| library.read(p);
-        let mut renderer = self.gpu.as_ref().map(|g| g.shared.renderer.borrow_mut());
-        while let Some(spec) = stage.plan.specs.get(stage.next) {
-            let slot = &mut stage.models[stage.next];
-            stage.next += 1;
-            if slot.is_some() {
-                continue;
-            }
-            let mut loaded = Loaded {
-                failed: false,
-                gpu: None,
-                started: None,
-                bounds: None,
-                problems: Vec::new(),
-                stats: tr::ModelStats::default(),
-            };
-            match self.converter.convert(&stage.plan, spec, &read) {
-                Ok(c) => {
-                    loaded.bounds = c.bounds;
-                    loaded.started = c.started;
-                    loaded.problems = c.problems;
-                    // Natively the GPU's own errors are known at once: a model whose buffers could not be made is left
-                    // out, or it would spoil every frame. On the web `late_errors` does that when they arrive.
-                    let up = tr::validate_model(&c.model)
-                        .map_err(|e| e.to_string())
-                        .and_then(|s| {
-                            loaded.stats = s;
-                            let Some(r) = &mut renderer else {
-                                return Ok(None);
-                            };
-                            let m = r.upload(&c.model).map_err(|e| e.to_string())?;
-                            m.work().error().map_or(Ok(Some(m)), Err)
-                        });
-                    match up {
-                        Ok(m) => loaded.gpu = m,
-                        Err(e) => {
-                            loaded.failed = true;
-                            loaded.problems.push(format!("{}: {e}", spec.path));
-                        }
-                    }
-                }
-                Err(e) => {
-                    loaded.failed = true;
-                    loaded.problems.push(e);
-                }
-            }
-            *slot = Some(Rc::new(loaded));
-            if start.elapsed() >= budget {
-                break;
-            }
-        }
-        drop(renderer);
-        stage.measure();
-        if stage.is_loaded() {
-            self.shown = self.loading.take();
-        }
-        self.render_needed = true;
-    }
-
-    /// The picture to draw: the complete one, or the one being loaded when there is none.
-    fn visible(&self) -> Option<&Stage> {
-        self.shown.as_ref().or(self.loading.as_ref())
+        self.screen.start(stage, beside);
     }
 
     fn camera(&mut self) -> Camera {
+        self.on_board = false;
         let car = self.playback.focus_position();
         if let (Mode::Above, Some(car)) = (self.mode, car) {
             return Orbit {
@@ -812,10 +592,15 @@ impl TracksView {
             }
             .camera_for(self.aspect);
         }
-        if let (Mode::Follow, Some(car), Some((view, fov))) =
-            (self.mode, car, self.playback.chase())
-        {
-            return camera::follow(&view, fov, car, &self.behind, self.aspect);
+        if let (Mode::Follow, Some(seen)) = (self.mode, self.playback.chase()) {
+            self.on_board = seen.on_board;
+            // While driving it is the game's camera, however somebody has turned it to look at a ghost.
+            let turned = if self.is_driving() && !self.can_turn_beside_the_drive() {
+                camera::behind()
+            } else {
+                self.playback.behind()
+            };
+            return camera::follow(&seen, &turned, self.aspect);
         }
         let start = || {
             let s = self.opened.as_ref()?.track.start.as_ref()?;
@@ -846,6 +631,37 @@ impl TracksView {
         }
     }
 
+    /// Whether a track that is opened can be looked at so.
+    fn can_open_with(mode: Mode, source: TrackSource, has_start: bool) -> bool {
+        match mode {
+            Mode::Overview => true,
+            Mode::Fly => false,
+            Mode::Start => has_start,
+            Mode::Follow | Mode::Above => has_start && tmds_session::can_drive(&source),
+        }
+    }
+
+    /// The camera that somebody has picked another time, as soon as there is a track to look at.
+    fn take_camera(&mut self) {
+        let Some(track) = self.opened.as_ref().map(|o| &o.track) else {
+            return;
+        };
+        if !self.takes_picked || self.is_driving() {
+            return;
+        }
+        let has_start = track.start.is_some();
+        let source = self.selected;
+        self.takes_picked = false;
+        self.camera_chosen = self.picked.is_some();
+        let can = |m: &Mode| {
+            *m == Mode::Fly || source.is_some_and(|s| Self::can_open_with(*m, s, has_start))
+        };
+        let mode = self.picked.filter(can).unwrap_or(Mode::Overview);
+        self.set_mode(mode);
+        // The keyboard is for whoever has just begun to fly.
+        self.take_keyboard = false;
+    }
+
     /// Switches camera; flying starts from where the last camera was.
     fn set_mode(&mut self, mode: Mode) {
         if mode == Mode::Fly && self.mode != Mode::Fly {
@@ -853,7 +669,7 @@ impl TracksView {
             self.take_keyboard = true;
         }
         self.mode = mode;
-        self.render_needed = true;
+        self.screen.render_needed = true;
     }
 
     // --- panels ---------------------------------------------------------------------------------------------
@@ -961,7 +777,7 @@ impl TracksView {
             .as_ref()
             .and_then(|o| o.track.start.as_ref())
             .is_some_and(|s| s.camera.is_some());
-        let (mut mode, mut tod) = (self.mode, self.time_of_day);
+        let mut mode = self.mode;
         ui.horizontal_wrapped(|ui| {
             if let Some(p) = &mut self.panels
                 && Panels::toggles_beside(self.width)
@@ -971,27 +787,21 @@ impl TracksView {
                 ui.separator();
             }
             ui.label("Camera");
-            let ghosts = self.playback.focus().is_some();
-            let with_ghost = Mode::GHOST
-                .into_iter()
-                .filter(|_| self.playback.race.is_some());
-            for m in Mode::FREE.into_iter().chain(with_ghost) {
-                let possible = match m {
-                    Mode::Overview | Mode::Fly => true,
-                    Mode::Start => has_start,
-                    Mode::Follow | Mode::Above => ghosts || self.mode == m,
-                };
-                let button = egui::Button::selectable(mode == m, m.label());
-                let r = ui.add_enabled(possible, button).on_hover_text(m.hover());
-                if r.clicked() {
-                    mode = m;
-                    self.camera_chosen = true;
-                }
-            }
-            if matches!(self.mode, Mode::Overview | Mode::Follow | Mode::Above)
-                && ui.button("Reset view").clicked()
-            {
-                self.reset_view();
+            let picked = if self.has_room_for_cameras(ui) {
+                self.cameras(ui, has_start, false)
+            } else {
+                let studio = self.playback.studio.clone();
+                let now = self.camera_label(self.mode);
+                let mut picked = None;
+                Widgets::new(ui, &studio).chosen_list(now, "Choose another camera", |w| {
+                    picked = self.cameras(w.ui, has_start, true);
+                });
+                picked
+            };
+            if let Some(m) = picked {
+                mode = m;
+                self.camera_chosen = true;
+                (self.picked, self.takes_picked) = (Some(m), false);
             }
             if self.mode == Mode::Fly {
                 ui.separator();
@@ -1002,36 +812,139 @@ impl TracksView {
                         .show_value(false),
                 );
             }
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Time of day");
-            for t in TimeOfDay::ALL {
-                ui.selectable_value(&mut tod, t, self.words.time_of_day(t));
+            // At the end, and with its room kept: nothing moves when it comes.
+            if matches!(self.mode, Mode::Overview | Mode::Follow | Mode::Above) {
+                let reset = egui::Button::new("Reset view");
+                if ui.add_visible(self.is_turned(), reset).clicked() {
+                    self.reset_view();
+                }
             }
-            ui.separator();
-            let before = self.show[MARKERS];
-            ui.checkbox(&mut self.show[MARKERS], "Start, checkpoints, finish")
-                .on_hover_text(MARKERS_HOVER);
-            self.render_needed |= before != self.show[MARKERS];
         });
         if mode != self.mode {
             self.set_mode(mode);
         }
-        if tod != self.time_of_day {
-            self.set_time_of_day(tod);
+    }
+
+    fn camera_label(&self, m: Mode) -> &'static str {
+        match m {
+            Mode::Follow => camera_menu::words(self.playback.state().stage.cameras.camera).0,
+            _ => m.label(),
         }
-        ui.weak(self.mode.help());
+    }
+
+    /// The cameras beside each other, or below each other in a list. The one that somebody clicks on.
+    fn cameras(&self, ui: &mut egui::Ui, has_start: bool, in_a_list: bool) -> Option<Mode> {
+        let studio = &self.playback.studio;
+        let ghosts = self.playback.focus().is_some();
+        let with_ghost = Mode::GHOST.into_iter().filter(|_| self.playback.has_race());
+        let mut picked = None;
+        for m in Mode::FREE.into_iter().chain(with_ghost) {
+            let possible = match m {
+                Mode::Overview | Mode::Fly => true,
+                Mode::Start => has_start,
+                Mode::Follow | Mode::Above => ghosts || self.mode == m,
+            };
+            if m == Mode::Follow && self.mode == m {
+                // In the list they come last, with what belongs to them.
+                if !in_a_list {
+                    camera_menu::camera_menu(ui, studio, When::Watching);
+                }
+                continue;
+            }
+            let button = egui::Button::selectable(self.mode == m, self.camera_label(m));
+            let r = ui.add_enabled(possible, button).on_hover_text(m.hover());
+            if r.clicked() {
+                picked = Some(m);
+            }
+        }
+        if in_a_list && self.mode == Mode::Follow {
+            ui.separator();
+            camera_menu::games_cameras(&mut Widgets::new(ui, studio), When::Watching);
+        }
+        picked
+    }
+
+    /// Whether the row has room for a button for each camera. With both panels open in a small window it has not, and there is one list instead: a second
+    /// row would take from the picture. Without the panels a second row is all right, as on a phone. Whichever camera is chosen, it is the same.
+    fn has_room_for_cameras(&self, ui: &egui::Ui) -> bool {
+        let beside = Panels::toggles_beside(self.width);
+        let has_lab = self.has_lab();
+        let both = |p: Panels| p.list && (p.info || has_lab) && beside;
+        if !self.panels.is_some_and(both) {
+            return true;
+        }
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let space = ui.spacing();
+        let between = 2.0 * space.button_padding.x + space.item_spacing.x;
+        let wide = |text: &str| {
+            let text = text.to_owned();
+            let text = ui
+                .painter()
+                .layout_no_wrap(text, font.clone(), egui::Color32::WHITE);
+            text.size().x + between
+        };
+        let all = Mode::FREE.into_iter().chain(Mode::GHOST);
+        let all: f32 = all.map(|m| wide(m.label())).sum::<f32>() + wide("Reset view");
+        ui.available_size_before_wrap().x + space.item_spacing.x >= all
+    }
+
+    /// Whether somebody has turned or moved the current camera, so that there is something to go back to.
+    fn is_turned(&self) -> bool {
+        match self.mode {
+            Mode::Overview => !self.orbit_untouched,
+            // From the bumper there is nothing to be seen of that.
+            Mode::Follow => {
+                let s = self.playback.state();
+                s.stage.behind != Behind::default() && s.cameras().camera != CarCamera::Bumper
+            }
+            Mode::Above => self.above != camera::above(),
+            Mode::Fly | Mode::Start => false,
+        }
+    }
+
+    /// What the mouse and the keys do to the current camera, in the picture until somebody has dragged there: whoever has knows it. Not on a phone,
+    /// which has neither.
+    fn mouse_help(&mut self, ui: &egui::Ui, rect: egui::Rect) {
+        let (is_playing, chosen, now) = {
+            let s = self.playback.state();
+            let playing = s.stage.transport.playing;
+            (playing, s.stage.cameras.camera, s.cameras().camera)
+        };
+        // Why a camera is not as somebody expects is said also to whoever has dragged: they may just have tried it.
+        let (words, is_new) = match self.mode {
+            Mode::Follow if now == CarCamera::Bumper => (camera_menu::ON_BOARD, true),
+            Mode::Follow if chosen != now => (camera_menu::IN_THE_LAB, true),
+            // The lab's own panel says that one can drag.
+            mode => (mode.help(), !self.has_dragged && !self.has_lab()),
+        };
+        let is_busy = self.is_driving() || self.is_editing() || is_playing;
+        let has_trouble = self.sound.trouble().is_some();
+        if !is_new || is_busy || has_trouble || crate::viewers::on_a_phone(ui) {
+            return;
+        }
+        // At the top, where the sky is: further down are the car and the game's display. Under the scale of the lines, if there is one.
+        let under = if self.has_lines_scale() { 44.0 } else { 0.0 };
+        let mut below = rect.with_min_y(rect.top() + under);
+        if self.has_lab() {
+            // That corner has the key to the lab's arrows. Over the game's display, then, which has the lower ones.
+            let display = 26.0 * (rect.width() / 256.0).min(rect.height() / 192.0);
+            below = rect.with_min_y((rect.bottom() - display - 60.0).max(rect.top()));
+        }
+        sound::words_in(ui, below, words.to_owned());
     }
 
     /// Puts the current camera back to how it began, as the user asked.
     fn reset_view(&mut self) {
         self.camera_chosen = true;
         match self.mode {
-            Mode::Follow => self.behind = camera::behind(),
+            Mode::Follow => self
+                .playback
+                .studio
+                .send(ghosts::set_behind(camera::behind())),
             Mode::Above => self.above = camera::above(),
             Mode::Overview | Mode::Fly | Mode::Start => self.reset_overview(),
         }
-        self.render_needed = true;
+        self.screen.render_needed = true;
     }
 
     fn reset_overview(&mut self) {
@@ -1039,68 +952,11 @@ impl TracksView {
             self.orbit = camera::overview(o.bounds, &o.points, self.aspect);
             self.orbit_untouched = true;
         }
-        self.render_needed = true;
-    }
-
-    /// Leaves out the models and lines that turned out not to fit, wherever they are used by now (on the web that is known a
-    /// frame or so after their upload).
-    fn late_errors(&mut self, ctx: &egui::Context) {
-        let mut any = false;
-        for stage in self.shown.iter_mut().chain(&mut self.loading) {
-            any |= stage.drop_failed();
-        }
-        for (g, show) in self.overlays.iter_mut().zip(&mut self.show) {
-            if let Some(e) = g.as_ref().and_then(|g| g.work().error()) {
-                *g = None;
-                *show = false;
-                self.errors.overlay = Some(format!("These lines cannot be shown: {e}"));
-                any = true;
-            }
-        }
-        let lines = self.ghost_lines.iter().flatten();
-        if let Some(e) = lines.into_iter().find_map(|g| g.work().error()) {
-            self.fail_lines(&e);
-            any = true;
-        }
-        any |= self.garage.drop_failed();
-        if any {
-            self.render_needed = true;
-            // The number of missing models is above the picture.
-            ctx.request_repaint();
-        }
-    }
-
-    /// Uploads the overlays that are switched on and not uploaded yet.
-    fn upload_overlays(&mut self) {
-        let Some(o) = &self.opened else { return };
-        let Some(gpu) = &self.gpu else { return };
-        for slot in [MARKERS, GRID, COLLISION] {
-            if !self.show[slot] || self.overlays[slot].is_some() {
-                continue;
-            }
-            let built = match slot {
-                MARKERS => Ok(o.markers.clone()),
-                GRID => Ok(scene::grid_overlay(&o.track)),
-                _ => scene::collision_overlay(&o.track, &|p| self.library.read(p)),
-            };
-            let uploaded = built.and_then(|lines| {
-                let mut r = gpu.shared.renderer.borrow_mut();
-                r.upload_overlay(&lines).map_err(|e| e.to_string())
-            });
-            match uploaded {
-                Ok(g) => self.overlays[slot] = Some(g),
-                Err(e) => {
-                    // Switched off, so it is not tried again every frame.
-                    self.show[slot] = false;
-                    self.errors.overlay = Some(format!("These lines cannot be shown: {e}"));
-                }
-            }
-            self.render_needed = true;
-        }
+        self.screen.render_needed = true;
     }
 
     /// Mouse and keyboard for the current camera.
-    fn handle_input(&mut self, ui: &egui::Ui, response: &egui::Response) {
+    fn handle_input(&mut self, ui: &mut egui::Ui, response: &egui::Response) {
         let pointer = Pointer::read(ui, response);
         let Pointer {
             drag,
@@ -1108,6 +964,7 @@ impl TracksView {
             panning,
             scroll,
         } = pointer;
+        self.has_dragged |= turning || panning;
         if self.mode == Mode::Start && turning {
             self.set_mode(Mode::Fly);
         }
@@ -1119,7 +976,7 @@ impl TracksView {
                 if moved || keys.turned || keys.zoomed {
                     camera::keep_above_ground(&mut self.orbit);
                     self.orbit_untouched = false;
-                    self.render_needed = true;
+                    self.screen.render_needed = true;
                 }
                 if response.double_clicked() {
                     self.reset_view();
@@ -1139,7 +996,7 @@ impl TracksView {
                 let focused = response.has_focus();
                 if turning || panning {
                     self.fly.look(drag.x, drag.y);
-                    self.render_needed = true;
+                    self.screen.render_needed = true;
                 }
                 if scroll != 0.0 {
                     self.fly.change_speed(scroll);
@@ -1171,17 +1028,22 @@ impl TracksView {
                 });
                 if dir != [0.0; 3] {
                     self.fly.step(dir, fast, dt);
-                    self.render_needed = true;
+                    self.screen.render_needed = true;
                     ui.ctx().request_repaint();
                 }
             }
+            // On board there is nothing to turn, and nobody would see how far away it is.
+            Mode::Start | Mode::Follow if self.on_board => {}
             Mode::Start => {}
-            Mode::Follow | Mode::Above => {
-                let o = if self.mode == Mode::Follow {
-                    &mut self.behind
-                } else {
-                    &mut self.above
-                };
+            Mode::Follow => {
+                let now = self.playback.behind();
+                Widgets::new(ui, &self.playback.studio).turn(response, now, ghosts::set_behind);
+                if response.double_clicked() {
+                    self.reset_view();
+                }
+            }
+            Mode::Above => {
+                let o = &mut self.above;
                 let keys = o.apply_keys(ui, response);
                 // Any button turns: the camera stays with its car.
                 let round = Pointer {
@@ -1190,9 +1052,9 @@ impl TracksView {
                     ..pointer
                 };
                 if o.apply(&round, 0.7, 1.0) || keys.turned || keys.zoomed {
-                    self.render_needed = true;
+                    self.screen.render_needed = true;
                 }
-                camera::limit_ghost_orbits(&mut self.behind, &mut self.above);
+                camera::limit_above(&mut self.above);
                 if response.double_clicked() {
                     self.reset_view();
                 }
@@ -1223,31 +1085,43 @@ impl TracksView {
                 self.reset_overview();
             }
         }
-        self.handle_input(ui, &response);
-        if self.moving_sky && !self.gpu.as_ref().is_some_and(GpuView::is_stuck) {
-            let dt = ui.input(|i| i.stable_dt);
-            let stage = self.shown.as_mut().or(self.loading.as_mut());
-            if let Some(s) = stage.filter(|s| s.plan.sky_spin != 0) {
-                self.render_needed |= s.turn_sky(dt);
-                ui.ctx().request_repaint();
-            }
+        if self.is_driving() {
+            crate::widgets::keep_the_keyboard(ui, &response);
+            self.turn_beside_the_drive(ui, &response);
+        } else {
+            self.handle_input(ui, &response);
+        }
+        widgets::before_the_picture(ui, &self.playback.studio);
+        self.follow_the_session();
+        self.renew_lines();
+        if self.moving_sky {
+            self.screen.turn_sky(ui);
         }
         // A drag may have turned the start camera into a flying one: its picture fills the view.
         let rect = if self.mode == Mode::Start { rect } else { view };
         let camera = self.camera();
-        let cars = self.ghost_cars();
-        self.draw(ui, rect, &camera, &cars);
+        self.look_into_the_step();
+        let mut cars = self.cars_in_view();
+        self.stage_the_ghosts(&mut cars);
+        self.draw_the_step(&camera);
+        self.draw(ui, rect, camera, &cars);
+        self.tell_picture();
+        self.sound_turn(ui.ctx(), &camera);
         let mut taken = Vec::new();
         if self.show[MARKERS]
+            && !self.is_driving()
             && let Some(o) = &self.opened
         {
             taken = draw_labels(ui, rect, &camera, &o.labels);
         }
+        self.lab_over(ui, rect, &camera, &mut taken);
         self.ghost_names(ui, rect, &camera, &cars, &mut taken);
-        if self.mode == Mode::Overview || self.mode.needs_ghost() {
+        self.lines_legend(ui, rect.shrink(8.0), self.playback.names);
+        self.editor_marks(ui, rect, &camera);
+        if (self.mode == Mode::Overview || self.mode.needs_ghost()) && !self.is_driving() {
             focus_ring(ui, rect, &response);
         }
-        if let Some(l) = &self.loading {
+        if let Some(l) = &self.screen.picture.loading {
             ui.painter().text(
                 rect.left_bottom() + egui::vec2(10.0, -10.0),
                 egui::Align2::LEFT_BOTTOM,
@@ -1255,120 +1129,111 @@ impl TracksView {
                 egui::TextStyle::Body.resolve(ui.style()),
                 egui::Color32::WHITE,
             );
+        } else {
+            self.mouse_help(ui, rect);
         }
     }
 
-    /// Renders when needed and shows the picture.
-    fn draw(
-        &mut self,
-        ui: &egui::Ui,
-        rect: egui::Rect,
-        camera: &Camera,
-        cars: &[Option<Placed>; 3],
-    ) {
-        ui.painter()
-            .rect_filled(rect, 0.0, egui::Color32::from_rgb(16, 16, 20));
-        if self.gpu.is_none() {
-            ui.painter().text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "No graphics device: the track cannot be drawn.",
-                egui::TextStyle::Body.resolve(ui.style()),
-                ui.visuals().error_fg_color,
-            );
-            return;
-        }
-        if self.device_lost() {
-            // The status bar says what happened.
-            return;
-        }
-        self.upload_overlays();
-        let Some(gpu) = &mut self.gpu else { return };
-        let ppp = ui.ctx().pixels_per_point();
-        let max_side = MAX_VIEW_SIDE.min(gpu.shared.rs.device.limits().max_texture_dimension_2d);
-        self.render_needed |= gpu.prepare(target_size(rect.size(), ppp, max_side), ui.ctx());
-        self.late_errors(ui.ctx());
-        let origin = self.order_origin(camera);
-        let Some(gpu) = &self.gpu else { return };
-        let Some(stage) = self.shown.as_mut().or(self.loading.as_mut()) else {
-            // No track: not the last one's picture either.
-            return;
+    /// What the session has come to since the last picture. The first Play from the view of the whole track, in which a track opens,
+    /// goes behind the car: from up there it is a dot. Not once the user has chosen a camera or turned this one.
+    fn follow_the_session(&mut self) {
+        let (key, went_behind) = {
+            let s = self.playback.state();
+            (s.picture_key(), s.stage.transport.went_behind)
         };
-        let mut renderer = gpu.shared.renderer.borrow_mut();
-        if self.render_needed
-            && let Some(target) = &gpu.target
-        {
-            // Close to the road, as the game's cameras; only the start camera also clears as the game does.
-            let game = matches!(self.mode, Mode::Start | Mode::Follow);
-            stage.set_order(origin, game);
-            stage.started = self.playback.has_started();
-            let fit = camera::fit(camera.eye, stage.world, stage.sky_radius, game);
-            let s = frame_scene(
-                stage,
-                *camera,
-                fit,
-                self.mode == Mode::Start,
-                self.haze[self.mode as usize],
-                self.wireframe,
-            );
-            let draws: Vec<OverlayDraw<'_>> = self
-                .overlays
-                .iter()
-                .zip(self.show)
-                .filter_map(|(g, on)| g.as_ref().filter(|_| on))
-                .map(|g| OverlayDraw {
-                    depth_test: !self.on_top,
-                    ..OverlayDraw::new(g)
-                })
-                .chain(
-                    self.playback
-                        .shown()
-                        .filter(|_| self.playback.lines)
-                        .filter_map(|(m, _)| self.ghost_lines[m.index()].as_ref())
-                        // Close by, a line that shows through everything would only confuse.
-                        .map(|g| OverlayDraw {
-                            depth_test: !self.on_top || self.mode == Mode::Follow,
-                            ..OverlayDraw::new(g)
-                        }),
-                )
-                .collect();
-            let ghosts = self.garage.draws(
-                self.playback.race.as_ref().map(|r| r.env),
-                stage.plan.config,
-                self.playback.detailed,
-                cars.iter().flatten(),
-            );
-            let instances = stage.instances(camera, fit.sky, ghosts);
-            let drawn = renderer.render_scene(target, &instances, &s, &draws);
-            self.errors.render = drawn
-                .err()
-                .map(|e| format!("The track cannot be drawn: {e}"));
-            self.render_needed = false;
+        let chosen = self.camera_chosen || !self.orbit_untouched;
+        if went_behind != self.went_behind && self.mode == Mode::Overview && !chosen {
+            self.set_mode(Mode::Follow);
         }
-        renderer.poll_errors(&repaint_waker(ui.ctx()));
-        drop(renderer);
-        gpu.paint(
-            ui,
-            rect,
-            &[
-                &self.errors.overlay,
-                &self.errors.lines,
-                &self.errors.render,
-                &self.ghost_problem(),
-            ],
-        );
+        self.went_behind = went_behind;
+        self.screen.render_needed |= key != self.drawn;
+        self.drawn = key;
+    }
+
+    /// How far the sky has turned: with the race, or by itself for whoever wants that.
+    fn sky_angle(&self) -> Option<i32> {
+        if self.moving_sky {
+            return self.screen.sky_angle();
+        }
+        let (start, spin) = self.screen.picture.sky()?;
+        let updates = self.playback.state().sky_turned()?;
+        Some(tmds_render::track::sky_angle_after(start, spin, updates))
+    }
+
+    /// Whether the race can be seen, for its clock.
+    fn tell_picture(&self) {
+        // First what does not get better by waiting: nothing is loaded on a lost device.
+        let picture = if self.screen.is_stuck() || self.screen.device_lost() {
+            Picture::Unable
+        } else if self.screen.picture.loading.is_some() {
+            Picture::Loading
+        } else {
+            Picture::Shown
+        };
+        self.playback.studio.tell_picture(picture);
+    }
+
+    /// Draws the picture, with the cars of this frame.
+    fn draw(&mut self, ui: &egui::Ui, rect: egui::Rect, camera: Camera, cars: &[Placed]) {
+        // Of cars with the same rank the last of the list comes first, so that the best medal lies over the others.
+        let (mut cars, smoke) = self.cars_and_smoke(cars);
+        cars.extend(self.stage_the_driver(self.drivers_car_in_view()));
+        let lines = self.ghost_lines();
+        let over = self.over();
+        // Whoever drives sees what the game shows.
+        let mut overlays = self.show;
+        overlays[MARKERS] &= !self.is_driving();
+        // Whoever adds a field to the frame need not come here, unless the view is to show it.
+        #[allow(clippy::needless_update)]
+        let frame = Frame {
+            camera,
+            origin: self.order_origin(&camera),
+            close: matches!(self.mode, Mode::Start | Mode::Follow),
+            clears_black: self.mode == Mode::Start,
+            lamp: self.start_lamp(),
+            haze: self.haze[self.mode as usize],
+            sky_angle: self.sky_angle(),
+            wireframe: self.wireframe,
+            overlays,
+            overlays_through: self.on_top,
+            lines: &lines,
+            cars: Cars {
+                env: self.playback.env(),
+                detailed: self.playback.detailed,
+                cars: &cars,
+            },
+            smoke: &smoke,
+            over: &over,
+            ..Frame::default()
+        };
+        let (rigs, playback) = (&self.rigs, &self.playback);
+        self.screen.show(ui, rect, &frame, |p| {
+            ghost_ui::car_problem(p, rigs, playback.focus().is_some())
+        });
+        self.stop_what_failed();
+    }
+
+    /// Switches off what could not be shown, so that it is not tried again in every frame.
+    fn stop_what_failed(&mut self) {
+        let failed = self.screen.picture.take_failed();
+        for (show, failed) in self.show.iter_mut().zip(failed.overlays) {
+            *show &= !failed;
+        }
+        self.lines.on &= !failed.lines;
     }
 
     fn info(&mut self, ui: &mut egui::Ui) {
+        if self.ghost_page(ui) {
+            return;
+        }
         egui::ScrollArea::vertical()
             .id_salt("tracks_info")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 self.about(ui);
-                self.ghost_info(ui);
                 ui.add_space(8.0);
                 self.more_options(ui);
-                if let (Some(o), Some(stage)) = (&self.opened, self.visible()) {
+                if let (Some(o), Some(stage)) = (&self.opened, self.screen.picture.stage()) {
                     egui::CollapsingHeader::new("Technical details")
                         .id_salt("tracks_technical")
                         .show(ui, |ui| {
@@ -1473,16 +1338,30 @@ impl TracksView {
     fn more_options(&mut self, ui: &mut egui::Ui) {
         let before = (self.haze, self.show, self.on_top, self.wireframe);
         let mut options = self.options;
+        let mut tod = self.time_of_day;
         let has_balloon = self.opened.as_ref().is_some_and(|o| {
             o.track.placement.pieces.iter().any(|p| {
                 let m = p.model.to_ascii_lowercase();
                 p.raised && (m.contains("/balloon") || m.contains("/zeppelin"))
             })
         });
-        let turns = self.visible().is_some_and(|s| s.plan.sky_spin != 0);
+        let turns = self
+            .screen
+            .picture
+            .stage()
+            .is_some_and(|s| s.plan.sky_spin != 0);
         egui::CollapsingHeader::new("More options")
             .id_salt("tracks_options")
             .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Time of day");
+                    for t in TimeOfDay::ALL {
+                        ui.selectable_value(&mut tod, t, self.words.time_of_day(t));
+                    }
+                });
+                self.lab_button(&mut Widgets::new(ui, &self.playback.studio), 0.0);
+                ui.checkbox(&mut self.show[MARKERS], "Start, checkpoints, finish")
+                    .on_hover_text(MARKERS_HOVER);
                 ui.checkbox(&mut self.haze[self.mode as usize], "Distance haze")
                     .on_hover_text(
                         "The game fades things that are far away. It is off in the overview, where everything is \
@@ -1490,6 +1369,10 @@ impl TracksView {
                     );
                 ui.add_enabled_ui(turns, |ui| {
                     ui.checkbox(&mut self.moving_sky, "Moving clouds")
+                        .on_hover_text(
+                            "The sky turns all the time, also while no race goes on. With the race it turns as in the game; the switch for \
+                             that is on the card beside \"Sound\".",
+                        )
                         .on_disabled_hover_text("The sky only moves during the day.");
                 });
                 ui.checkbox(&mut self.show[GRID], "Building grid")
@@ -1523,9 +1406,14 @@ impl TracksView {
                     );
                 }
             });
+        if tod != self.time_of_day {
+            let own = self.opened.as_ref().map(|o| o.track.table.time_of_day);
+            self.time_chosen = Some(tod).filter(|t| Some(*t) != own);
+            self.set_time_of_day(tod);
+        }
         if before != (self.haze, self.show, self.on_top, self.wireframe) {
-            self.errors.overlay = None;
-            self.render_needed = true;
+            self.screen.picture.errors.overlay = None;
+            self.screen.render_needed = true;
         }
         if options != self.options {
             self.options = options;
@@ -1585,83 +1473,6 @@ fn list_row(
         ui.add(egui::Button::selectable(selected, job))
     })
     .inner
-}
-
-/// Where a world point is in the view, `None` behind the camera or outside the view.
-fn project(rect: egui::Rect, c: &Camera, p: [f32; 3]) -> Option<egui::Pos2> {
-    let view = math::look_at(c.eye, c.target, c.up);
-    let aspect = rect.width() / rect.height().max(1.0);
-    // Only x, y and w are used, so any clip planes do.
-    let proj = math::perspective(c.fov_y, aspect, 1.0, 2.0);
-    let q = math::transform_point(p, &math::mul4(&view, &proj));
-    if q[3] <= 0.1 || !q.iter().all(|v| v.is_finite()) {
-        return None;
-    }
-    let at = egui::pos2(
-        rect.left() + (q[0] / q[3] + 1.0) * 0.5 * rect.width(),
-        rect.top() + (1.0 - q[1] / q[3]) * 0.5 * rect.height(),
-    );
-    rect.contains(at).then_some(at)
-}
-
-/// Where a label that belongs at `want` covers none of `taken`: there, else just above what is in its way, else just below.
-/// `None` when that is outside the view.
-fn free_place(want: egui::Rect, taken: &[egui::Rect], view: egui::Rect) -> Option<egui::Rect> {
-    const GAP: f32 = 2.0;
-    let in_the_way = |r: egui::Rect| taken.iter().find(|t| t.shrink(0.01).intersects(r)).copied();
-    if in_the_way(want).is_none() {
-        return Some(want);
-    }
-    [true, false].into_iter().find_map(|up| {
-        let mut r = want;
-        // Every step passes one of them for good.
-        while let Some(t) = in_the_way(r) {
-            let by = if up {
-                t.top() - GAP - r.bottom()
-            } else {
-                t.bottom() + GAP - r.top()
-            };
-            r = r.translate(egui::vec2(0.0, by));
-        }
-        view.contains_rect(r).then_some(r)
-    })
-}
-
-/// A text on a dark ground at a place in the view, or beside it where `taken` leaves room. The place it takes; `None` when
-/// there is no room for it.
-fn draw_label(
-    ui: &egui::Ui,
-    rect: egui::Rect,
-    at: egui::Pos2,
-    text: &str,
-    [r, g, b]: [u8; 3],
-    taken: &[egui::Rect],
-) -> Option<egui::Rect> {
-    let painter = ui.painter().with_clip_rect(rect);
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    let color = egui::Color32::from_rgb(r, g, b);
-    let text = painter.layout_no_wrap(text.to_owned(), font, color);
-    let bg = egui::Rect::from_center_size(at, text.size() + egui::vec2(10.0, 4.0));
-    let bg = free_place(bg, taken, rect)?;
-    painter.rect_filled(bg, 5.0, egui::Color32::from_black_alpha(190));
-    let place = egui::Align2::CENTER_CENTER.anchor_size(bg.center(), text.size());
-    painter.galley(place.min, text, color);
-    Some(bg)
-}
-
-/// The track's own labels, each where it belongs. The places they take.
-fn draw_labels(
-    ui: &egui::Ui,
-    rect: egui::Rect,
-    camera: &Camera,
-    labels: &[Label],
-) -> Vec<egui::Rect> {
-    let place = |l: &Label| {
-        let at = project(rect, camera, l.at)?;
-        let [r, g, b, _] = l.color;
-        draw_label(ui, rect, at, &l.text, [r, g, b], &[])
-    };
-    labels.iter().filter_map(place).collect()
 }
 
 fn point(p: [i32; 3]) -> String {
@@ -1784,7 +1595,8 @@ impl SourceView for TracksView {
             return Err(e.clone());
         }
         if let Some(slot) = own::selected_slot(name) {
-            return self.select_slot(slot?);
+            let (save, slot) = slot?;
+            return self.select_slot(save.as_deref(), slot);
         }
         let source = TrackSource::parse(name).ok_or_else(|| {
             format!("no such track (e.g. {FIRST_TRACK}, or save/3 for one of your own)")
@@ -1808,8 +1620,108 @@ impl SourceView for TracksView {
         self.show_ghosts(medals, seconds)
     }
 
-    fn set_save(&mut self, save: Option<&Rc<SaveFile>>) -> bool {
-        self.replace_save(save.cloned());
+    fn choices(&mut self, s: &mut Stays<'_>) {
+        const TIMES: [(&str, Option<TimeOfDay>); 4] = [
+            ("the_tracks", None),
+            ("sunrise", Some(TimeOfDay::Rise)),
+            ("day", Some(TimeOfDay::Day)),
+            ("sunset", Some(TimeOfDay::Set)),
+        ];
+        const CAMERAS: [(&str, Mode); 5] = [
+            ("overview", Mode::Overview),
+            ("fly", Mode::Fly),
+            ("start", Mode::Start),
+            ("behind", Mode::Follow),
+            ("above", Mode::Above),
+        ];
+        const MEDALS: [(&str, GhostKey); 3] = [
+            ("gold", GhostKey::Medal(Medal::Gold)),
+            ("silver", GhostKey::Medal(Medal::Silver)),
+            ("bronze", GhostKey::Medal(Medal::Bronze)),
+        ];
+        let usual = blocks::default_language();
+        s.one_of("tracks.language", &mut self.language, usual, &LANGUAGES);
+        let is_track = |w: &str| {
+            let all = TrackSource::with_track_table();
+            TrackSource::parse(w).is_some_and(|t| all.contains(&t))
+        };
+        s.word("tracks.track", &mut self.last_track, FIRST_TRACK, is_track);
+        s.one_of("tracks.time_of_day", &mut self.time_chosen, None, &TIMES);
+        let cameras = CAMERAS.map(|(w, m)| (w, Some(m)));
+        s.one_of("tracks.camera", &mut self.picked, None, &cameras);
+        self.takes_picked |= s.takes("tracks.camera");
+        let above = camera::above();
+        let turn = (-1000.0, 1000.0);
+        s.number("tracks.above_yaw", &mut self.above.yaw, above.yaw, turn);
+        s.number(
+            "tracks.above_pitch",
+            &mut self.above.pitch,
+            above.pitch,
+            (0.1, 1.6),
+        );
+        let far = &mut self.above.distance;
+        s.number("tracks.above_distance", far, above.distance, (15.0, 700.0));
+        let speeds = (*camera::FLY_SPEEDS.start(), *camera::FLY_SPEEDS.end());
+        let speed = &mut self.fly.speed;
+        s.number("tracks.fly_speed", speed, camera::DEFAULT_FLY_SPEED, speeds);
+        for ((word, _), (on, usual)) in CAMERAS.iter().zip(self.haze.iter_mut().zip(HAZE)) {
+            s.flag(&format!("tracks.haze_{word}"), on, usual);
+        }
+        s.flag("tracks.moving_clouds", &mut self.moving_sky, false);
+        s.flag("tracks.markers", &mut self.show[MARKERS], true);
+        s.flag("tracks.grid", &mut self.show[GRID], false);
+        s.flag("tracks.collision", &mut self.show[COLLISION], false);
+        s.flag("tracks.lines_on_top", &mut self.on_top, true);
+        s.flag("tracks.outlines", &mut self.wireframe, false);
+        let p = &mut self.playback;
+        s.flag("tracks.detailed_cars", &mut p.detailed, true);
+        s.flag("tracks.hide_overlaps", &mut p.hide_overlaps, true);
+        s.flag("tracks.names", &mut p.names, true);
+        s.flag("tracks.gaps_on_timeline", &mut p.on_the_timeline, false);
+        let mut hints = !self.driving.hint.off;
+        s.flag("tracks.drive_hints", &mut hints, true);
+        self.driving.hint.off = !hints;
+        if matches!(p.versus, GhostKey::Medal(_)) {
+            s.one_of("tracks.against", &mut p.versus, MEDALS[1].1, &MEDALS);
+        } else {
+            s.cannot_say("tracks.against");
+        }
+        self.list.choices(s);
+        self.lab.choices(s);
+        self.film_card.choices(s);
+        let panels = [Some("tracks.list"), Some("tracks.details")];
+        s.panels(panels, &mut self.panels, &mut self.width);
+        if s.takes("tracks.time_of_day")
+            && let Some(own) = self.opened.as_ref().map(|o| o.track.table.time_of_day)
+        {
+            self.set_time_of_day(self.time_chosen.unwrap_or(own));
+        }
+        self.screen.render_needed |= s.takes_any();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn film(
+        &self,
+        ctx: &egui::Context,
+        order: &film::FilmOrder,
+    ) -> Result<film::RaceFilm, tmds_session::Error> {
+        self.race_film(ctx, order)
+    }
+
+    fn open_track(&mut self, track: TrackSource) {
+        if matches!(self.state, DataState::NotRead | DataState::Reading) {
+            self.read_data();
+        }
+        if track.layout.is_some() {
+            return self.open_layout(track);
+        }
+        self.own.leave();
+        self.open(track);
+        self.reveal = true;
+    }
+
+    fn set_saves(&mut self, saves: &[OpenSave], arrived: Option<u32>) -> bool {
+        self.replace_saves(saves, arrived);
         true
     }
 
@@ -1818,9 +1730,8 @@ impl SourceView for TracksView {
     }
 
     fn hide(&mut self) {
-        if let Some(g) = &mut self.gpu {
-            g.release();
-        }
+        self.sound.hide();
+        self.screen.hide();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {
@@ -1843,12 +1754,21 @@ impl SourceView for TracksView {
             ui.colored_label(ui.visuals().error_fg_color, e);
             return;
         }
+        self.begin_lab(ui);
+        // First: what else has come, like a save that was dropped here, waits until nobody drives.
+        if self.drive_ui(ui) {
+            return;
+        }
+        self.leave_the_film_card(ui.ctx());
         self.prepare_own(ui.available_width());
         if self.selected.is_none()
-            && let Some(first) = TrackSource::parse(FIRST_TRACK)
+            && let Some(first) = TrackSource::parse(&self.last_track)
         {
             self.open(first);
+            self.reveal = true;
         }
+        self.take_camera();
+        self.open_list_if_asked();
         let panels = Panels::begin(&mut self.panels, &mut self.width, ui, PANELS);
         let covers = panels.covers(self.width);
         if panels.list && covers {
@@ -1866,12 +1786,13 @@ impl SourceView for TracksView {
         // For the other panels: the list may be closed, or have opened another track.
         self.refresh_names();
         // The list may have opened another track: load after it, so its first models show in this frame.
-        self.step_loading(LOAD_BUDGET);
-        if self.loading.is_some() && !self.device_lost() {
+        self.screen.load(LOAD_BUDGET);
+        if self.screen.picture.loading.is_some() && !self.screen.device_lost() {
             ui.ctx().request_repaint();
         }
         if covers {
             // The race waits meanwhile, as it does behind another view.
+            self.sound.hide();
             self.step_ghosts(ui.ctx());
             if panels.info {
                 self.info(ui);
@@ -1879,170 +1800,38 @@ impl SourceView for TracksView {
             return;
         }
         self.ghost_frame(ui);
-        if panels.info {
+        if self.has_lab() {
+            self.lab_side(ui);
+        } else if panels.info {
             egui::Panel::right("tracks_info")
                 .resizable(true)
                 .default_size(300.0)
                 .show(ui, |ui| self.info(ui));
         }
-        egui::Panel::top("tracks_controls").show(ui, |ui| self.controls(ui));
+        // On a phone the editor and the picture need all the room there is.
+        if !(self.is_editing() && crate::viewers::on_a_phone(ui)) {
+            egui::Panel::top("tracks_controls").show(ui, |ui| self.controls(ui));
+        }
         if let Some(e) = &self.open_error {
             ui.colored_label(
                 ui.visuals().error_fg_color,
                 format!("This track cannot be shown: {e}"),
             );
         }
-        let failed = self.visible().map_or(0, Stage::failed);
+        let failed = self.screen.picture.stage().map_or(0, Stage::failed);
         if failed > 0 {
             ui.colored_label(ui.visuals().warn_fg_color, missing_models(failed));
         }
+        let rect = ui.available_rect_before_wrap();
         self.viewport(ui);
+        self.sound_over(ui, rect);
+        self.film_over(ui, rect);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::scene::Use;
     use super::*;
-
-    #[test]
-    fn labels_project_where_the_camera_looks() {
-        let rect = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(400.0, 200.0));
-        let c = Camera {
-            eye: [0.0, 0.0, 10.0],
-            target: [0.0; 3],
-            ..Camera::default()
-        };
-        let mid = project(rect, &c, [0.0; 3]).expect("in view");
-        assert!((mid - rect.center()).length() < 0.01, "{mid:?}");
-        // Up in the world is up on the screen, +x is right.
-        let p = project(rect, &c, [1.0, 1.0, 0.0]).expect("in view");
-        assert!(p.x > mid.x && p.y < mid.y);
-        assert_eq!(project(rect, &c, [0.0, 0.0, 20.0]), None, "behind");
-        assert_eq!(project(rect, &c, [100.0, 0.0, 0.0]), None, "outside");
-    }
-
-    #[test]
-    fn labels_make_room_for_each_other() {
-        let view = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
-        let label =
-            |x: f32, y: f32| egui::Rect::from_center_size(egui::pos2(x, y), egui::vec2(60.0, 20.0));
-        let want = label(100.0, 100.0);
-        assert_eq!(free_place(want, &[], view), Some(want));
-        assert_eq!(free_place(want, &[label(200.0, 100.0)], view), Some(want));
-        // One in the way, then another one above that: over both, still in the same column.
-        let mut taken = vec![label(110.0, 105.0)];
-        let first = free_place(want, &taken, view).expect("room");
-        assert_eq!((first.center().x, first.bottom()), (100.0, 93.0));
-        taken.push(first);
-        let second = free_place(want, &taken, view).expect("room");
-        assert_eq!(second.bottom(), first.top() - 2.0);
-        assert!(taken.iter().all(|t| !t.intersects(second)));
-        // At the upper edge it goes below; with no room at all it is left out.
-        let top = free_place(label(100.0, 12.0), &[label(100.0, 14.0)], view).expect("room");
-        assert_eq!(top.top(), 26.0);
-        assert_eq!(free_place(want, &[view], view), None);
-    }
-
-    #[test]
-    fn the_sky_steps_as_in_tmds_core() {
-        let preset = core::ScenePreset {
-            sky_spin_speed: 3,
-            ..Default::default()
-        };
-        let sky = core::Scene::new(Environment::Stadium, TimeOfDay::Day, preset)
-            .expect("a scene")
-            .sky;
-        let full = tr::track::SKY_FULL_TURN;
-        for a in [0, 1, full - 4, full - 3, full - 1, full, -5] {
-            assert_eq!(
-                tr::track::advance_sky_angle(a, sky.spin_per_frame),
-                sky.next_angle(a),
-                "{a}"
-            );
-        }
-    }
-
-    #[test]
-    fn the_sky_turns_at_sixty_frames_per_second() {
-        let plan = Plan {
-            specs: Vec::new(),
-            draws: Vec::new(),
-            pieces: Vec::new(),
-            config: Default::default(),
-            ground_color: tr::Rgb5::WHITE,
-            sky_angle: 100,
-            sky_spin: 2,
-        };
-        let mut s = Stage::new(plan.clone(), TimeOfDay::Day);
-        // 120 pictures a second: the sky moves on every second one.
-        assert!(!s.turn_sky(1.0 / 120.0));
-        assert!(s.turn_sky(1.0 / 120.0));
-        assert_eq!(s.sky_angle, 102);
-        let mut still = Stage::new(
-            Plan {
-                sky_spin: 0,
-                ..plan
-            },
-            TimeOfDay::Set,
-        );
-        assert!(!still.turn_sky(1.0));
-    }
-
-    #[test]
-    fn stages_share_models_only_with_equal_colours() {
-        let spec = |p: &str| scene::Spec {
-            path: p.into(),
-            usage: Use::Model,
-        };
-        let plan = |names: &[&str], fog: u8| Plan {
-            specs: names.iter().map(|n| spec(n)).collect(),
-            draws: Vec::new(),
-            pieces: Vec::new(),
-            config: tr::presets::RaceConfig {
-                fog_color: tr::Rgb5::gray(fog),
-                ..Default::default()
-            },
-            ground_color: tr::Rgb5::WHITE,
-            sky_angle: 0,
-            sky_spin: 0,
-        };
-        let mut old = Stage::new(plan(&["a", "b"], 20), TimeOfDay::Day);
-        let loaded = |failed| {
-            Some(Rc::new(Loaded {
-                failed,
-                gpu: None,
-                started: None,
-                bounds: None,
-                problems: Vec::new(),
-                stats: tr::ModelStats::default(),
-            }))
-        };
-        old.models[1] = loaded(false);
-        let mut same = Stage::new(plan(&["b", "a", "c"], 20), TimeOfDay::Day);
-        same.reuse(&old);
-        let have: Vec<bool> = same.models.iter().map(Option::is_some).collect();
-        assert_eq!(have, [true, false, false], "only b was loaded");
-        let mut other = Stage::new(plan(&["b"], 21), TimeOfDay::Set);
-        other.reuse(&old);
-        assert!(other.models[0].is_none(), "other colours, other materials");
-
-        // From two stages, as when a track is changed while it loads: the second, which has nothing, takes nothing
-        // away.
-        let empty = Stage::new(plan(&["a", "b"], 20), TimeOfDay::Day);
-        let mut both = Stage::new(plan(&["b"], 20), TimeOfDay::Day);
-        both.reuse(&old);
-        both.reuse(&empty);
-        assert!(both.models[0].is_some());
-        // A failed model is tried again, not kept.
-        let mut broken = Stage::new(plan(&["a", "b"], 20), TimeOfDay::Day);
-        broken.models = vec![loaded(true), loaded(false)];
-        assert_eq!(broken.failed(), 1);
-        let mut again = Stage::new(plan(&["a", "b"], 20), TimeOfDay::Day);
-        again.reuse(&broken);
-        let have: Vec<bool> = again.models.iter().map(Option::is_some).collect();
-        assert_eq!(have, [false, true]);
-    }
 
     #[test]
     fn missing_models_are_counted_in_words() {

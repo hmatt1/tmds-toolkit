@@ -84,7 +84,8 @@ file, knowledge store and API token there, and the folder is deleted afterwards.
 
 ## The six cases
 
-`cases/*.txt`; the first line names the race. Each was run twice, in two emulators, from two states made separately. The hash is
+`cases/*.txt`; the first line names the race, the second the update of the countdown in which the saved state is and the list begins (17 or 19).
+`tmds ghosts drive ROM ral/easy/1 rally-finish.txt -o ghost.bin` reads it and gives the drive of the real game. Each case was run twice, in two emulators, from two states made separately. The hash is
 over the step lines only (`run` prints it), so it does not depend on the state file.
 
 | File | Race | What happens (step) | Steps | SHA-1 of the steps |
@@ -214,7 +215,8 @@ with two drives that part in one step: brake lights switched on in step 250 are 
 the lower screen is that of step N - 2 in every picture looked at.
 
 Tyre smoke is easily missed. Each wheel lets go one small, half transparent puff every tenth step, while the car slides sideways faster
-than 20 m/s (Stadium), 12 (Desert) or 10 (Rally) at the rear, or brakes above 38, 44 or 36 m/s at the front (`playerCarUpdate`).
+than 10 m/s (Stadium), 12 (Desert) or 20 (Rally) at the rear, or brakes above 36, 44 or 38 m/s at the front (`playerCarUpdate`;
+[car-effects.md](../formats/car-effects.md) 2).
 
 ## The balloon
 
@@ -263,6 +265,9 @@ ones with blocks in each other, first attempt and after Y. Later five more: thre
 the game has, one without a finish and one with 0 laps (the laps left go to -4). All 19 agree from the defined start on, 44 941 steps. The game shows **no menu of ghosts** before a race on an own
 track, so nothing beside the start can be left on by it.
 
+**Buttons for one update.** Where much is to be drawn the game makes two updates in one picture, and reads the buttons once for each picture. So `-:1 x:1` can lose its empty update, and X is then not pressed anew, or `x:1` can count for two. In
+`pla-easy-0` that was so at update 7370; without the empty update before it the drive is the same in the simulation and in the game. X and Y belong right behind other buttons.
+
 The drives were found with `tmds-sim` itself, by trying many short continuations from a state and keeping the best, and then played in the
 real game. That finds places quickly, but says nothing about the simulation being right: the comparison does, and it takes only
 the buttons the game read.
@@ -273,5 +278,5 @@ buttons planned per step arrive at other steps than planned. The trace shows it 
 
 ## Not checked
 
-- Quick races and hot seat: `state` doesn't know their menus, nor that of own tracks.
+- Puzzles with blocks placed, quick races and hot seat: `state` does not know the menus of the last two, nor that of own tracks.
 - Whether a real DS computes the same as the emulator: no console was compared.

@@ -24,7 +24,7 @@ const SCRATCH: u64 = 0x0230_0000;
 const STACK_TOP: u64 = 0x023f_f000;
 /// The return address handed to every call: emulation stops when execution reaches it. A page outside main RAM
 /// that holds no code of the game.
-const RETURN_ADDR: u64 = 0x0100_0000;
+pub(crate) const RETURN_ADDR: u64 = 0x0100_0000;
 /// Upper bound on executed instructions per call, so a wrong address cannot hang a test.
 const MAX_INSTRUCTIONS: usize = 100_000;
 
@@ -48,8 +48,44 @@ impl fmt::Display for RomArmError {
 
 impl std::error::Error for RomArmError {}
 
-fn emu_err(e: unicorn_engine::uc_error) -> RomArmError {
+pub(crate) fn emu_err(e: unicorn_engine::uc_error) -> RomArmError {
     RomArmError::Emulator(format!("{e:?}"))
+}
+
+/// The register arguments of a call.
+const ARG_REGS: [RegisterARM; 4] = [
+    RegisterARM::R0,
+    RegisterARM::R1,
+    RegisterARM::R2,
+    RegisterARM::R3,
+];
+
+/// Calls the ARM-mode function at `addr` with up to four word arguments (r0-r3) and returns r0. `stack`: where the stack ends.
+pub(crate) fn call<D>(
+    emu: &mut Unicorn<'static, D>,
+    stack: u64,
+    addr: u32,
+    args: &[u32],
+) -> Result<u32, RomArmError> {
+    if args.len() > ARG_REGS.len() {
+        return Err(RomArmError::Emulator("more than four arguments".into()));
+    }
+    for (reg, &value) in ARG_REGS.iter().zip(args) {
+        emu.reg_write(*reg, u64::from(value)).map_err(emu_err)?;
+    }
+    emu.reg_write(RegisterARM::SP, stack).map_err(emu_err)?;
+    emu.reg_write(RegisterARM::LR, RETURN_ADDR)
+        .map_err(emu_err)?;
+    emu.emu_start(u64::from(addr), RETURN_ADDR, 0, MAX_INSTRUCTIONS)
+        .map_err(emu_err)?;
+    let pc = emu.reg_read(RegisterARM::PC).map_err(emu_err)?;
+    if pc != RETURN_ADDR {
+        return Err(RomArmError::Emulator(format!(
+            "stopped at {pc:#x} after {MAX_INSTRUCTIONS} instructions, not at the return address"
+        )));
+    }
+    let r0 = emu.reg_read(RegisterARM::R0).map_err(emu_err)?;
+    Ok(r0 as u32)
 }
 
 /// An ARM946E-S with the ROM's ARM9 binary in main RAM.
@@ -96,37 +132,7 @@ impl RomArm9 {
 
     /// Calls the ARM-mode function at `addr` with up to four word arguments (r0-r3) and returns r0.
     pub fn call(&mut self, addr: u32, args: &[u32]) -> Result<u32, RomArmError> {
-        const ARG_REGS: [RegisterARM; 4] = [
-            RegisterARM::R0,
-            RegisterARM::R1,
-            RegisterARM::R2,
-            RegisterARM::R3,
-        ];
-        if args.len() > ARG_REGS.len() {
-            return Err(RomArmError::Emulator("more than four arguments".into()));
-        }
-        for (reg, &value) in ARG_REGS.iter().zip(args) {
-            self.emu
-                .reg_write(*reg, u64::from(value))
-                .map_err(emu_err)?;
-        }
-        self.emu
-            .reg_write(RegisterARM::SP, STACK_TOP)
-            .map_err(emu_err)?;
-        self.emu
-            .reg_write(RegisterARM::LR, RETURN_ADDR)
-            .map_err(emu_err)?;
-        self.emu
-            .emu_start(u64::from(addr), RETURN_ADDR, 0, MAX_INSTRUCTIONS)
-            .map_err(emu_err)?;
-        let pc = self.emu.reg_read(RegisterARM::PC).map_err(emu_err)?;
-        if pc != RETURN_ADDR {
-            return Err(RomArmError::Emulator(format!(
-                "stopped at {pc:#x} after {MAX_INSTRUCTIONS} instructions, not at the return address"
-            )));
-        }
-        let r0 = self.emu.reg_read(RegisterARM::R0).map_err(emu_err)?;
-        Ok(r0 as u32)
+        call(&mut self.emu, STACK_TOP, addr, args)
     }
 
     fn write_words(&mut self, addr: u64, words: &[i32]) -> Result<(), RomArmError> {

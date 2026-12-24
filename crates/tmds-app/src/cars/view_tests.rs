@@ -557,6 +557,7 @@ fn several_cars_are_drawn_in_the_games_order() {
         parts: &parts,
         materials: None,
         shadow,
+        glass: None,
     };
     let order = |cars: &[CarDraw<'_, '_>]| -> Vec<(u8, bool)> {
         let draws = draw::draws(cars.iter().copied());
@@ -604,7 +605,7 @@ fn several_cars_are_drawn_in_the_games_order() {
             .collect()
     };
     assert_eq!(alphas(braking), [16]);
-    assert_eq!(alphas(car(near, false)), [], "the model's own");
+    assert_eq!(alphas(car(near, false)), [0u8; 0], "the model's own");
     let rest = near.materials().find(|m| m.name == "blight");
     assert_eq!(rest.map(|m| m.alpha), Some(0));
     // Another model's materials are not used.
@@ -612,7 +613,7 @@ fn several_cars_are_drawn_in_the_games_order() {
         model: far,
         ..braking
     };
-    assert_eq!(alphas(wrong), []);
+    assert_eq!(alphas(wrong), [0u8; 0]);
 }
 
 /// Without a GPU the view still says all it knows.

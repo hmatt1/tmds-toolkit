@@ -1,0 +1,548 @@
+# start
++Ghosts
++Driven lines
++Off
++Lines
++Trails
++Detailed cars
++Gold against
++silver
++bronze
++Checkpoint 1
++0:01.24
++-0:00.24
++End of lap 1
++0:02.49
++-0:00.49
++Checkpoint 1
++0:03.73
++-0:00.74
++Finish
++0:04.98
++-0:00.99
++A ghost holds where the car was, how it leaned and how it was steered. It doesn't hold which buttons were pressed.
++Glide between the recorded moments
++Hide ghosts that overlap
++Names over the ghosts
++Play
++Drive
++Sound
++Save as video…
++Restart
++1x
++‹
++›
++Gold
++Silver
++Bronze
++0:00.00
++0 km/h
++Lap 1 of 2
++Camera
++Overview
++Fly around
++Start line
++Behind the car
++Above the car
++No graphics device: the track cannot be drawn.
++Gold
++Drag to turn, right-drag to move, wheel or pinch to zoom, double-click to see the whole track again. After a click, the arrow keys and + and - do the same. The sky is drawn larger than in the game so it doesn't hide the scenery.
+# click Lines 0
++Thickness
++3.0
++pt
++One colour
++By speed
++More
+# click Silver 0
+-Gold against
+-silver
+-0:01.24
+--0:00.24
+-0:02.49
+--0:00.49
+-0:03.73
+--0:00.74
+-0:04.98
+--0:00.99
+-Gold
++Silver against
++gold
++0:01.49
+++0:00.24
++0:02.98
+++0:00.49
++0:04.48
+++0:00.74
++0:05.97
+++0:00.99
++Silver
+# click Bronze 0
+-Silver against
+-bronze
+-0:01.49
+-+0:00.24
+-0:02.98
+-0:04.48
+-+0:00.74
+-0:05.97
+-+0:00.99
+-Silver
++Bronze against
++silver
++0:01.66
+++0:00.16
++0:03.32
+++0:00.33
++0:04.98
++0:06.64
+++0:00.66
++Bronze
+# click Gold 0
+-Bronze against
+-gold
+-0:01.66
+-+0:00.16
+-0:03.32
+-+0:00.33
+-+0:00.49
+-0:06.64
+-+0:00.66
++Gold against
++bronze
++0:01.24
++-0:00.24
++0:02.49
++-0:00.49
++0:03.73
++-0:00.74
++-0:00.99
+# click Gold 0
+# click Behind the car 0
+-Bronze
+-Drag to turn, right-drag to move, wheel or pinch to zoom, double-click to see the whole track again. After a click, the arrow keys and + and - do the same. The sky is drawn larger than in the game so it doesn't hide the scenery.
++Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back behind it. After a click, the arrow keys and + and - do the same.
+# timeline: press
+-0:00.00
+-0 km/h
++0:02.24
++107 km/h
++Checkpoint 1
++-0:00.24
++to silver
+# timeline: 1
+-0:02.24
+-Lap 1 of 2
+--0:00.24
++0:04.46
++Lap 2 of 2
++-0:00.74
+# timeline: let go
+# click Above the car 0
+-Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back behind it. After a click, the arrow keys and + and - do the same.
++Gold
++Drag to turn, wheel or pinch to zoom, double-click to look straight down again. After a click, the arrow keys and + and - do the same.
+# timeline: press
+-0:04.46
+-Lap 2 of 2
+--0:00.74
++0:02.24
++Lap 1 of 2
++-0:00.24
+# timeline: 1
+-0:02.24
+-Lap 1 of 2
+--0:00.24
++0:04.46
++Lap 2 of 2
++-0:00.74
+# timeline: let go
+# click Overview 0
+-Gold
+-Drag to turn, wheel or pinch to zoom, double-click to look straight down again. After a click, the arrow keys and + and - do the same.
++Bronze
++Drag to turn, right-drag to move, wheel or pinch to zoom, double-click to see the whole track again. After a click, the arrow keys and + and - do the same. The sky is drawn larger than in the game so it doesn't hide the scenery.
+# timeline: press
+-0:04.46
+-Lap 2 of 2
+--0:00.74
++0:02.24
++Lap 1 of 2
++-0:00.24
+# timeline: 1
+-0:02.24
+-Lap 1 of 2
+--0:00.24
++0:04.46
++Lap 2 of 2
++-0:00.74
+# timeline: let go
+# click Off 0
+-Thickness
+-3.0
+-pt
+-One colour
+-By speed
+-More
+# click the box of Silver
+# click Lines 0
++Thickness
++3.0
++pt
++One colour
++By speed
++More
+# click Play 0
+-Play
+-‹
+-›
+-0:04.46
+-Drag to turn, right-drag to move, wheel or pinch to zoom, double-click to see the whole track again. After a click, the arrow keys and + and - do the same. The sky is drawn larger than in the game so it doesn't hide the scenery.
++Pause
++0:04.51
+# 10 frames
+-0:04.51
++0:04.68
+# click Pause 0
+-Pause
+-0:04.68
++Play
++‹
++›
++0:04.73
++Drag to turn, right-drag to move, wheel or pinch to zoom, double-click to see the whole track again. After a click, the arrow keys and + and - do the same. The sky is drawn larger than in the game so it doesn't hide the scenery.
+# click Trails 0
+-3.0
+-pt
++0.70
++m
++Length
++2.5
++s
+# click Lines 0
+-0.70
+-m
+-Length
+-2.5
+-s
++3.0
++pt
+# click By speed 0
++Green to red
++Blue to yellow
++Purple to yellow
++Dark to bright
++Low
++High
++≤ 100
++Speed, km/h
++≥ 110
++≤ 100
++Speed, km/h
++≥ 110
+# click Purple to yellow 0
+# click More 0
+-More
+-0:01.24
+--0:00.24
+-End of lap 1
+-0:02.49
+--0:00.49
+-Checkpoint 1
+-0:03.73
+-Finish
+-0:04.98
+--0:00.99
+-A ghost holds where the car was, how it leaned and how it was steered. It doesn't hold which buttons were pressed.
+-Glide between the recorded moments
+-Hide ghosts that overlap
+-Names over the ghosts
+-Checkpoint 1
+--0:00.74
++Less
++Change
++All
++Strength
++100
++%
++Behind things
++Hidden
++Faint
++Full
++Show
++All
++So far
++Ahead
++Trail
++Kind
++Line
++Ribbon on the road
++Colour by
++Speed
++Speed-up
++Slide
++Height
++Numbers from
++All ghosts
++Each one
++My own
++Colour 2
++105
++km/h
++Add a colour
++Take one away
++Show the scale
++Gold
++Silver
++Bronze
+# click Ribbon on the road 0
+-3.0
+-pt
++0.50
++m
+# click Full 0
+# click Ahead 0
++Seconds
++3.0
++s
+# click Slide 0
+-By speed
+-≤ 100
+-Speed, km/h
+-≥ 110
+-105
+-km/h
+-≤ 100
+-Speed, km/h
+-≥ 110
++By slide
++≤ 0
++Slide, °
++≥ 5
++3
++°
++≤ 0
++Slide, °
++≥ 5
+# click Each one 0
+# click My own 0
+-Detailed cars
+-Gold against
+-silver
+-bronze
++Lowest
++0
++Highest
++5
++°
++°
+# click Add a colour 0
+-Add a colour
+-Take one away
+-Show the scale
++4
++°
+# click Silver 0
+-≤ 0
+-Slide, °
+-≥ 5
+-4
+-°
+-≤ 0
+-Slide, °
+-≥ 5
++The line of silver
++Show this line
++Same as all
+# click One colour 0
+-Green to red
+-Blue to yellow
+-Purple to yellow
+-Dark to bright
+-Low
+-High
+-Colour by
+-Speed
+-Speed-up
+-Slide
+-Height
+-Numbers from
+-All ghosts
+-Each one
+-My own
+-Lowest
+-0
+-°
+-Highest
+-5
+-°
+-Colour 2
+-3
+-°
++Colour
++Each ghost has its own.
++Detailed cars
++Gold against
++silver
++bronze
++0:01.24
++-0:00.24
++End of lap 1
++0:02.49
++-0:00.49
++Checkpoint 1
++0:03.73
++Finish
++0:04.98
++-0:00.99
++A ghost holds where the car was, how it leaned and how it was steered. It doesn't hold which buttons were pressed.
++Glide between the recorded moments
++Hide ghosts that overlap
++Names over the ghosts
++Checkpoint 1
++-0:00.74
+# click Show this line 0
+# click Same as all 0
+-Colour
+-Each ghost has its own.
+-Detailed cars
+-Gold against
+-silver
+-bronze
+-0:01.24
+--0:00.24
+-End of lap 1
+-0:02.49
+--0:00.49
+-Checkpoint 1
+-0:03.73
+-Finish
+-0:04.98
+--0:00.99
+-A ghost holds where the car was, how it leaned and how it was steered. It doesn't hold which buttons were pressed.
+-Glide between the recorded moments
+-Hide ghosts that overlap
+-Names over the ghosts
+-Checkpoint 1
+--0:00.74
++Green to red
++Blue to yellow
++Purple to yellow
++Dark to bright
++Low
++High
++Colour by
++Speed
++Speed-up
++Slide
++Height
++Numbers from
++All ghosts
++Each one
++My own
++Lowest
++0
++°
++Highest
++5
++°
++Colour 2
++3
++°
+# click All 0
+-The line of silver
+-Show this line
+-Same as all
++≤ 0
++Slide, °
++≥ 5
++4
++°
++≤ 0
++Slide, °
++≥ 5
+# click Less 0
+-Less
+-Change
+-All
+-Strength
+-100
+-%
+-Behind things
+-Hidden
+-Faint
+-Full
+-Show
+-All
+-So far
+-Ahead
+-Trail
+-Seconds
+-3.0
+-s
+-Kind
+-Line
+-Ribbon on the road
+-Colour by
+-Speed
+-Speed-up
+-Slide
+-Height
+-Numbers from
+-All ghosts
+-Each one
+-My own
+-Lowest
+-0
+-°
+-Highest
+-5
+-°
+-Colour 2
+-3
+-°
+-4
+-°
+-Gold
+-Silver
+-Bronze
++More
++Detailed cars
++Gold against
++silver
++bronze
++0:01.24
++-0:00.24
++End of lap 1
++0:02.49
++-0:00.49
++Checkpoint 1
++0:03.73
++Finish
++0:04.98
++-0:00.99
++A ghost holds where the car was, how it leaned and how it was steered. It doesn't hold which buttons were pressed.
++Glide between the recorded moments
++Hide ghosts that overlap
++Names over the ghosts
++Checkpoint 1
++-0:00.74
+# click Off 0
+-Thickness
+-0.50
+-m
+-One colour
+-By slide
+-Green to red
+-Blue to yellow
+-Purple to yellow
+-Dark to bright
+-Low
+-High
+-≤ 0
+-Slide, °
+-≥ 5
+-More
+-≤ 0
+-Slide, °
+-≥ 5

@@ -157,6 +157,70 @@ fn overlay_lines_draw_hide_and_move() {
     assert!(near(&img, [0.5, 1.0, 0.0], green) > 0);
 }
 
+/// Filled triangles are seen from both sides, hide behind the model or lie over it as lines do, blend, and are drawn in their order below the lines.
+#[test]
+fn overlay_triangles_are_filled() {
+    let Some(shared) = gpu("overlay_triangles_are_filled") else {
+        return;
+    };
+    let mut r = Renderer::new(&shared.device, &shared.queue);
+    let target = r.create_target(SIZE, SIZE).expect("target");
+    let mut scene = presets::neutral(camera());
+    scene.clear_color = Rgb5::BLACK;
+    let empty = r.upload(&RenderModel::default()).expect("empty model");
+    let quad = r.upload(&occluder()).expect("quad");
+    let corners = |z: f32| [[-0.4, -0.4, z], [0.4, -0.4, z], [0.0, 0.4, z]];
+    let mut draw = |o: &LineOverlay, hides: bool, depth_test: bool| {
+        let gpu = r.upload_overlay(o).expect("upload");
+        let one = OverlayDraw {
+            depth_test,
+            ..OverlayDraw::new(&gpu)
+        };
+        let model = if hides { &quad } else { &empty };
+        r.render_with_overlays(&target, model, &scene, &[one])
+            .expect("render");
+        let img = pollster::block_on(r.read_rgba(&target)).expect("readback");
+        assert_eq!(r.take_error(), None, "GPU error during the frame");
+        let (x, y) = project([0.0; 3]);
+        let [r, g, b, _] = img.pixel(x, y).expect("in the picture");
+        [r, g, b]
+    };
+    let (red, blue) = ([255, 0, 0], [0, 0, 255]);
+    let of = |all: &[([[f32; 3]; 3], [u8; 4])]| {
+        let mut o = LineOverlay::new();
+        for (corners, color) in all {
+            o.fill(*corners, *color);
+        }
+        o
+    };
+    let one = of(&[(corners(0.0), [255, 0, 0, 255])]);
+    assert_eq!(draw(&one, false, true), red);
+    let [a, b, c] = corners(0.0);
+    let turned = of(&[([a, c, b], [255, 0, 0, 255])]);
+    assert_eq!(draw(&turned, false, true), red, "from behind");
+    assert_eq!(draw(&one, true, true), [255; 3], "behind the model");
+    assert_eq!(draw(&one, true, false), red, "over the model");
+    // The later one is on top, wherever it is.
+    let two = of(&[
+        (corners(0.2), [255, 0, 0, 255]),
+        (corners(0.0), [0, 0, 255, 255]),
+    ]);
+    assert_eq!(draw(&two, false, true), blue);
+    let half = of(&[
+        (corners(0.2), [255, 0, 0, 255]),
+        (corners(0.0), [0, 0, 255, 128]),
+    ]);
+    let [r1, _, b1] = draw(&half, false, true);
+    assert!(r1.abs_diff(127) < 3 && b1.abs_diff(128) < 3, "{r1} {b1}");
+    // Lines are over them.
+    let mut lined = one.clone();
+    for i in -4..=4 {
+        let y = i as f32 * 0.005;
+        lined.push([-0.3, y, 0.0], [0.3, y, 0.0], [0, 0, 255, 255]);
+    }
+    assert_eq!(draw(&lined, false, true), blue);
+}
+
 #[test]
 fn overlay_errors_are_typed() {
     let Some(shared) = gpu("overlay_errors_are_typed") else {
@@ -174,9 +238,64 @@ fn overlay_errors_are_typed() {
     let gpu = r
         .upload_overlay(&LineOverlay::new())
         .expect("empty overlay");
-    let many = vec![OverlayDraw::new(&gpu); limits::MAX_OVERLAY_DRAWS + 1];
+    // Each in a place of its own; as many as one likes in the same place are no problem.
+    let places = |n: usize| -> Vec<OverlayDraw<'_>> {
+        let place = |i| OverlayDraw {
+            matrix: translate4([i as f32, 0.0, 0.0]),
+            ..OverlayDraw::new(&gpu)
+        };
+        (0..n).chain(0..n).map(place).collect()
+    };
+    let scene = presets::neutral(camera());
+    let most = limits::MAX_OVERLAY_MATRICES;
+    r.render_with_overlays(&target, &empty, &scene, &places(most))
+        .expect("at the limit");
     assert!(matches!(
-        r.render_with_overlays(&target, &empty, &presets::neutral(camera()), &many),
-        Err(RenderError::TooLarge { .. })
+        r.render_with_overlays(&target, &empty, &scene, &places(most + 1)),
+        Err(RenderError::TooLarge {
+            what: "overlay matrices",
+            ..
+        })
     ));
+}
+
+/// The driven lines of hundreds of ghosts: more overlays than there are matrices, all of them seen, in and out of the model.
+#[test]
+fn many_overlays_in_one_space_are_all_drawn() {
+    let Some(shared) = gpu("many_overlays_in_one_space_are_all_drawn") else {
+        return;
+    };
+    let mut r = Renderer::new(&shared.device, &shared.queue);
+    let target = r.create_target(SIZE, SIZE).expect("target");
+    let scene = presets::neutral(camera());
+    let empty = r.upload(&RenderModel::default()).expect("empty model");
+    const N: usize = 2 * limits::MAX_OVERLAY_MATRICES + 1;
+    // Points on a grid, each in a colour of its own: only the first and the last would be seen if they shared more than the matrix.
+    let at = |i: usize| {
+        let (x, y) = (i % 27, i / 27);
+        [x as f32 * 0.1 - 1.3, y as f32 * 0.1 - 0.95, 0.0]
+    };
+    let color = |i: usize| [255, (i % 256) as u8, (i / 256 * 100) as u8, 255];
+    let lines: Vec<_> = (0..N)
+        .map(|i| {
+            let mut l = LineOverlay::new();
+            let [x, y, z] = at(i);
+            l.push([x - 0.03, y, z], [x + 0.03, y, z], color(i));
+            r.upload_overlay(&l).expect("upload")
+        })
+        .collect();
+    let draws: Vec<_> = lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| OverlayDraw {
+            depth_test: i % 2 == 0,
+            ..OverlayDraw::new(l)
+        })
+        .collect();
+    r.render_with_overlays(&target, &empty, &scene, &draws)
+        .expect("render");
+    let img = pollster::block_on(r.read_rgba(&target)).expect("readback");
+    assert_eq!(r.take_error(), None);
+    let seen = |i: &usize| near(&img, at(*i), color(*i)[..3].try_into().expect("three")) > 0;
+    assert_eq!((0..N).filter(seen).count(), N);
 }

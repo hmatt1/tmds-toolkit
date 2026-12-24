@@ -1,0 +1,173 @@
+//! Kept drives when a game is closed or forgotten, or the window: they are named before, and come back when the game is open again. The session has them
+//! (`tmds-session`, `kept.rs`); here is what is said and asked.
+
+use eframe::egui;
+use tmds_session::DriveBringBack;
+
+use super::flow::{Do, FIRST_VIEW, Page};
+use super::{TmdsApp, view_named};
+use crate::library::ghost;
+use crate::library::pages::{Act, Thing};
+
+/// "Drive 1, Mine and your last drive".
+fn list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [some @ .., last] => format!("{} and {last}", some.join(", ")),
+    }
+}
+
+/// Where they end for good.
+const END: &str = if cfg!(target_arch = "wasm32") {
+    "before you close this page"
+} else {
+    "before you close the program"
+};
+
+/// What is asked before drives go that are nowhere else.
+fn question(names: &[String], for_good: bool) -> String {
+    let (are, they) = if names.len() == 1 {
+        ("is", "It goes")
+    } else {
+        ("are", "They go")
+    };
+    let all = list(names);
+    // A name can begin with any letter.
+    let mut letters = all.chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    let all: String = first.chain(letters).collect();
+    if for_good {
+        return format!("{all} {are} not kept on this device. {they} for good.");
+    }
+    let come = if names.len() == 1 { "comes" } else { "come" };
+    format!(
+        "{all} {are} not kept on this device. {they} with the game, and {come} back if you open it again {END}."
+    )
+}
+
+/// The same before the window closes. `film`: one is being made. A game can go without that.
+#[cfg(not(target_arch = "wasm32"))]
+fn question_of_the_window(unsaved: &[String], film: bool) -> Option<String> {
+    let video = "A video is still being saved. Close anyway and lose it?";
+    match (unsaved, film) {
+        ([], false) => None,
+        ([], true) => Some(video.into()),
+        (all, false) => Some(question(all, true)),
+        (all, true) => Some(format!("{} {video}", question(all, true))),
+    }
+}
+
+impl TmdsApp {
+    /// Whether something else has to be answered before this is done.
+    pub(super) fn asks_about_drives(&mut self, act: &Act) -> bool {
+        let closes = *act == Act::Close(Thing::Game);
+        let for_good = *act == Act::ForgetEverything;
+        if !closes && !for_good && *act != Act::Remove(Thing::Game) {
+            return false;
+        }
+        let (unsaved, any) = {
+            let shell = self.host.shell();
+            let session = shell.session();
+            (session.unsaved(), !session.drive_names().is_empty())
+        };
+        // Those that are only open stay so when the game is closed.
+        let unsaved = if for_good {
+            self.host.unsaved()
+        } else {
+            unsaved
+        };
+        if !unsaved.is_empty() && !std::mem::take(&mut self.host.drives_may_go) {
+            let text = question(&unsaved, for_good);
+            self.notice(text, true, Some(Do::Anyway(act.clone())));
+            return true;
+        }
+        self.host.drives_may_go = false;
+        // Forgetting has its own way back.
+        if closes
+            && any
+            && let Some(rom) = self.desk.game.clone()
+        {
+            let text = "The game is closed. Your drives come back with it.";
+            self.notice(text.into(), false, Some(Do::Reopen(rom)));
+        }
+        false
+    }
+
+    /// Undone drives, wherever the Tracks view does not speak of them itself: without a race, in other views, and without a game. The window or
+    /// page asks about them before it is left.
+    pub(super) fn undone_bar(&mut self, ui: &mut egui::Ui) {
+        let studio = self.host.studio();
+        let (undone, count, has_race) = {
+            let s = studio.read();
+            (ghost::undone(&s), s.undone.len(), s.race.is_some())
+        };
+        let Some((text, [back, go, hover])) = undone else {
+            return;
+        };
+        let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
+        let tracks = view_named(&titles, FIRST_VIEW);
+        let in_tracks = tracks.is_some() && self.mode == tracks && self.desk.page == Page::Views;
+        if in_tracks && has_race {
+            return;
+        }
+        egui::Panel::top("undone").show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(text);
+                if self.desk.game.is_none() {
+                    ui.label(format!("{back}: add your game first."));
+                } else if ui.button(back).clicked() {
+                    (0..count).for_each(|_| studio.send(DriveBringBack {}));
+                }
+                if ui.button(go).on_hover_text(hover).clicked() {
+                    studio.let_undone_go();
+                }
+            });
+        });
+    }
+
+    /// The window is to be closed. With drives that are nowhere else, it stays until somebody has said that they may go. In a browser the page
+    /// asks (`host/leave.rs`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn asks_before_closing(&mut self, ctx: &egui::Context) {
+        if self.host.window_may_close || !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        let question = question_of_the_window(&self.host.unsaved(), self.host.films);
+        let Some(question) = question else { return };
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        // It can be closed from the taskbar as well, where nobody would see the question.
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        self.notice(question, true, Some(Do::CloseWindow));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drives_are_named() {
+        let names = |all: &[&str]| all.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        let one = question(&names(&["your last drive"]), true);
+        assert_eq!(
+            one,
+            "Your last drive is not kept on this device. It goes for good."
+        );
+        let some = question(&names(&["Drive 1", "Mine", "your last drive"]), false);
+        assert!(
+            some.starts_with(
+                "Drive 1, Mine and your last drive are not kept on this device. They go with the game"
+            ),
+            "{some}"
+        );
+        assert!(question(&names(&["\u{e4}h"]), true).starts_with("\u{c4}h is"));
+        let window = |all: &[&str], film| question_of_the_window(&names(all), film);
+        assert_eq!(window(&[], false), None);
+        let video = "A video is still being saved. Close anyway and lose it?";
+        assert_eq!(window(&[], true).as_deref(), Some(video));
+        let both = window(&["Drive 1"], true).expect("a question");
+        assert!(both.starts_with("Drive 1 is not kept") && both.ends_with(video));
+    }
+}

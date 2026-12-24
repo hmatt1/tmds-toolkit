@@ -28,18 +28,38 @@ jobs:
       - name: Format
         run: cargo fmt --all --check
 
+      # `shell: bash` also makes a pipe fail with its first command.
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        shell: bash
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings 2>&1 | tee clippy.txt
 
       # The app's web-only code (`cfg(target_arch = "wasm32")`) is not seen by the native Clippy run above.
       - name: Clippy (app, WebAssembly)
-        run: cargo clippy -p tmds-app --target wasm32-unknown-unknown --locked -- -D warnings
+        shell: bash
+        run: cargo clippy -p tmds-app --target wasm32-unknown-unknown --locked -- -D warnings 2>&1 | tee -a clippy.txt
+
+      - name: Clippy (video, WebAssembly)
+        run: cargo clippy -p tmds-video --target wasm32-unknown-unknown --locked -- -D warnings
+
+      # A function in crates/tmds-app/clippy.toml that egui no longer has is only a warning, even with `-D warnings`, and forbids
+      # nothing any more (docs/studio/session.md §4).
+      - name: Every function that clippy.toml forbids exists
+        shell: bash
+        run: |
+          test -s clippy.txt
+          if grep -F "does not refer to a reachable function" clippy.txt; then exit 1; fi
 
       - name: Tests (non-ignored)
         run: cargo test --workspace --locked
 
       - name: WebAssembly build of tmds-core
         run: cargo build -p tmds-core --target wasm32-unknown-unknown --locked
+
+      # The simulation in WebAssembly: builds, and gives the pinned drives on a made-up track.
+      - name: WebAssembly check of tmds-sim
+        run: |
+          cargo build -p tmds-sim --example made_up_drive --target wasm32-unknown-unknown --release --locked
+          node crates/tmds-sim/tests/run_wasm.mjs target/wasm32-unknown-unknown/release/examples/made_up_drive.wasm
 
   # Code only Windows compiles, such as the desktop app's sound player. macOS has its own workflow (macos.yml).
   windows:
@@ -55,3 +75,28 @@ jobs:
 
       - name: Check the app
         run: cargo check -p tmds-app --locked
+
+      - name: Tests of the video encoder
+        run: cargo test -p tmds-video --locked
+
+      # Not every computer of GitHub's has Windows' encoder or something to draw with. What cannot be tried is said, as a warning.
+      - name: Tests with Windows' encoder and with a GPU
+        shell: pwsh
+        run: |
+          $here = cargo run -p tmds-video --example made_up_film --locked -- look
+          if ($LASTEXITCODE) { exit 1 }
+          $here
+          $failed = 0
+          if ($here -match '^encoder: true') {
+            cargo test -p tmds-video --test encoder --locked -- --ignored
+            $failed += $LASTEXITCODE
+          } else {
+            Write-Output "::warning::This computer has no encoder for H.264 and AAC. The tests that need it did not run."
+          }
+          if ($here -match '^gpu: true') {
+            cargo test -p tmds-video --test gpu --test lost --locked -- --ignored
+            $failed += $LASTEXITCODE
+          } else {
+            Write-Output "::warning::This computer has nothing to draw with. The tests that need a GPU did not run."
+          }
+          exit $failed

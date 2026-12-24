@@ -15,6 +15,7 @@ use eframe::egui_wgpu;
 use tmds_core::save::SaveFile;
 
 use crate::data_source::DataSource;
+use crate::stays::Stays;
 
 /// One tab of the centre panel for the selected file.
 pub trait Viewer {
@@ -73,7 +74,7 @@ pub const REGISTRY: &[Registration] = &[
 ];
 
 /// A view over the whole loaded ROM rather than one file (the block catalog, ...). The app shows each as a
-/// top-level mode next to "Files" once the supported ROM is loaded; it is built when the ROM loads (cheaply: heavy
+/// top-level mode next to "Game files" once the supported ROM is loaded; it is built when the ROM loads (cheaply: heavy
 /// work waits until it is first shown) and dropped with the ROM.
 pub trait SourceView {
     /// The mode's label in the menu bar.
@@ -93,18 +94,53 @@ pub trait SourceView {
     fn ghosts(&mut self, _medals: Option<&str>, _seconds: Option<f64>) -> Result<(), String> {
         Err("only the Tracks view has ghosts".to_owned())
     }
-    /// A save has been opened, or closed (`None`). Whether this view shows the tracks in it.
-    fn set_save(&mut self, _save: Option<&Rc<SaveFile>>) -> bool {
+    /// Opens this track, if it is a view of tracks, reading what it needs at once.
+    fn open_track(&mut self, _track: tmds_core::tracks::TrackSource) {}
+    /// These saves are open now. `arrived`: one that is to be shown. Whether this view shows the tracks in them.
+    fn set_saves(&mut self, _saves: &[OpenSave], _arrived: Option<u32>) -> bool {
         false
     }
     /// What the visitor has asked for in this view since the last call.
     fn save_request(&mut self) -> Option<SaveRequest> {
         None
     }
+    /// The race that this view shows, for a film that a command asks for. `ctx`: the window's.
+    ///
+    /// # Errors
+    /// There is none, or not yet.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn film(
+        &self,
+        _ctx: &egui::Context,
+        _order: &crate::tracks::film::FilmOrder,
+    ) -> Result<crate::tracks::film::RaceFilm, tmds_session::Error> {
+        let text = "no race is on the screen";
+        Err(tmds_session::Error::needs("track", text))
+    }
+    /// Goes through what somebody can choose here, one line for each choice ([`Stays`]): it is as it was the next time.
+    fn choices(&mut self, s: &mut Stays<'_>);
     /// Another view is shown (called in every frame while it is): let go of what only the shown picture needs.
     fn hide(&mut self);
     /// Draw the whole view (it fills the window below the menu bar, above the status bar).
     fn ui(&mut self, ui: &mut egui::Ui);
+}
+
+/// A save that is open. No `Debug`: names are personal.
+#[derive(Clone)]
+pub struct OpenSave {
+    /// Never used again in this run, and the same as long as the save is open.
+    pub id: u32,
+    /// What commands call it (`docs/studio/session.md` §2): `s2`, as the library does, or `s1x` for one that is only open now.
+    pub call: String,
+    pub name: String,
+    pub save: Rc<SaveFile>,
+    /// The whole file, for the library, and to take back a change; with its hash.
+    pub bytes: Rc<Vec<u8>>,
+    pub sha1: String,
+    /// By what the file is known again when it comes once more ([`crate::library::rules::source`]).
+    pub source: Option<String>,
+    /// Its place in the library, if it is kept: the id, and since when, as ids begin anew after "Forget everything".
+    pub kept: Option<(String, u64)>,
 }
 
 /// What a view asks the app to do about saves.
@@ -112,8 +148,12 @@ pub trait SourceView {
 pub enum SaveRequest {
     /// Let the visitor pick one.
     Open,
-    /// Forget the open one.
-    Close,
+}
+
+/// All but the one that is shown.
+pub fn others<T>(all: &mut [T], shown: Option<usize>) -> impl Iterator<Item = &mut T> {
+    let all = all.iter_mut().enumerate();
+    all.filter(move |(i, _)| Some(*i) != shown).map(|(_, v)| v)
 }
 
 /// What a source view gets when it opens.
@@ -124,6 +164,10 @@ pub struct SourceContext {
     pub source: Rc<dyn DataSource>,
     /// The app's wgpu state, if it runs on wgpu.
     pub render_state: Option<egui_wgpu::RenderState>,
+    /// The session, for the views that have moved to it.
+    pub studio: tmds_session::Studio,
+    /// Where films are made.
+    pub films: crate::films::Films,
 }
 
 /// A whole-ROM view and how to build it.
@@ -202,6 +246,8 @@ impl Panels {
     pub const NO_LIST: &str = "";
     /// The same for the details. Its list is always beside the picture where it fits, so that only a phone has the bar.
     pub const NO_DETAILS: &str = "";
+    /// The view's width before its first frame, if the panels are as somebody has left them another time.
+    pub const LEFT_SO: f32 = -1.0;
 
     /// What fits a window `width` points wide, leaving most of it to the picture.
     pub fn for_width(width: f32) -> Self {
@@ -230,6 +276,20 @@ impl Panels {
         let now = ui.available_width();
         let p = open.get_or_insert_with(|| Self::for_width(now));
         p.shrink(*width, now);
+        let beside = egui::Id::unique(("panels beside the picture", list, info));
+        if *width == Self::LEFT_SO {
+            // As far as there is room, and all of it once there is.
+            ui.data_mut(|d| d.insert_temp(beside, [p.list, p.info]));
+            let fits = Self::for_width(now);
+            (p.list, p.info) = (p.list && fits.list, p.info && fits.info);
+        } else if *width > 0.0 && !Self::toggles_beside(*width) && Self::toggles_beside(now) {
+            // There is room again: as they were when there was before.
+            let was = ui.data(|d| d.get_temp(beside)).unwrap_or([true, true]);
+            [p.list, p.info] = was;
+        }
+        if Self::toggles_beside(now) {
+            ui.data_mut(|d| d.insert_temp(beside, [p.list, p.info]));
+        }
         *width = now;
         p.list &= list != Self::NO_LIST;
         p.info &= info != Self::NO_DETAILS;

@@ -1,19 +1,40 @@
-//! TrackMania DS toolkit viewer. Native: `cargo run -p tmds-app [rom [save]] [--view V] [--select NAME] [--ghosts MEDALS] [--time SECONDS] [--open PATH]
-//! [--tab N]`.
+//! TrackMania DS toolkit viewer. Native: `cargo run -p tmds-app [rom [save]] [--view V] [--select NAME] [--ghosts MEDALS] [--time SECONDS]
+//! [--film FILE [--film-with JSON]] [--open PATH] [--tab N]`.
 //! Web: `trunk serve` in this crate's directory. See `docs/app.md`.
 
+// The views that have not moved to the session yet may use egui's own widgets and input (clippy.toml). A test keeps this list.
+#[allow(clippy::disallowed_methods)]
 mod app;
+#[allow(clippy::disallowed_methods)]
 mod blocks;
+#[cfg(all(feature = "browser-tests", target_arch = "wasm32"))]
+mod browser_eyes;
+#[allow(clippy::disallowed_methods)]
 mod cars;
 mod data_source;
+#[allow(clippy::disallowed_methods)]
+mod files;
+mod films;
+#[allow(clippy::disallowed_methods)]
 mod hex_view;
+mod host;
 mod intake;
+mod keys;
+#[allow(clippy::disallowed_methods)]
+mod library;
 mod loader;
+#[allow(clippy::disallowed_methods)]
 mod model_view;
+#[allow(clippy::disallowed_methods)]
 mod pictures;
 mod rom_source;
+#[allow(clippy::disallowed_methods)]
 mod save;
+#[allow(clippy::disallowed_methods)]
 mod sounds;
+mod stays;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod stays_tests;
 /// The one GPU device the ROM tests share (see there for why).
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "../../tmds-render/tests/common/mod.rs"]
@@ -25,12 +46,22 @@ mod test_saves;
 /// Runs the views' real UI and painting on the shared test device.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod test_ui;
+#[allow(clippy::disallowed_methods)]
 mod texts;
+mod touch;
+#[cfg(any(target_arch = "wasm32", test))]
+mod touch_web;
+#[allow(clippy::disallowed_methods)]
 mod tracks;
+#[allow(clippy::disallowed_methods)]
 mod viewers;
+mod widgets;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
     use eframe::egui;
 
     // Optional file to open at start (handy for testing large files), then what to show once it has loaded.
@@ -42,23 +73,46 @@ fn main() -> eframe::Result {
         }
     };
 
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("TrackMania DS toolkit")
-            .with_inner_size([1280.0, 800.0])
-            .with_drag_and_drop(true),
-        renderer: eframe::Renderer::Wgpu,
-        wgpu_options: app::wgpu_options(),
-        ..Default::default()
-    };
-    eframe::run_native(
-        "tmds-app",
-        options,
-        Box::new(move |cc| {
-            let app = app::TmdsApp::new(cc).with_initial_file(&cc.egui_ctx, initial, startup);
-            Ok(Box::new(app))
-        }),
-    )
+    // At once, beside the making of the window: the game may be there before it.
+    let library = library::Library::of_this_user();
+
+    let window = library::folder::window();
+    let graphics = app::say_if_slow(app::SLOW_START);
+    // Taken by the app when it begins. A start that does not get so far leaves them for the next try.
+    let waiting = Rc::new(RefCell::new(Some((library, initial, startup, graphics))));
+    let has_begun = || waiting.borrow().is_none();
+    let ended = app::start_with(app::graphics_are_chosen(), has_begun, |with| {
+        let options = eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default()
+                .with_title("TrackMania DS toolkit")
+                .with_inner_size(window.0)
+                .with_maximized(window.1)
+                .with_drag_and_drop(true),
+            renderer: eframe::Renderer::Wgpu,
+            wgpu_options: app::wgpu_options(with),
+            ..Default::default()
+        };
+        let waiting = Rc::clone(&waiting);
+        eframe::run_native(
+            "tmds-app",
+            options,
+            Box::new(move |cc| {
+                let taken = waiting.borrow_mut().take();
+                let (library, initial, startup, graphics) = taken.ok_or("the app begins once")?;
+                drop(graphics);
+                let app = app::TmdsApp::new(cc, library);
+                let app = app.with_initial_file(&cc.egui_ctx, initial, startup);
+                Ok(Box::new(app))
+            }),
+        )
+    });
+    // What was cancelled with the window is gone when the program is, unless a drive does not answer.
+    tmds_video::beside::wait_for_all(std::time::Duration::from_secs(60));
+    match app::film_exit_code() {
+        0 => {}
+        code => std::process::exit(code),
+    }
+    ended
 }
 
 /// Web: nothing happens on module load. `index.html` first checks that the browser has WebGPU,
@@ -78,6 +132,9 @@ mod web {
         /// error in a details element.
         #[wasm_bindgen(js_name = tmdsShowFailure)]
         fn show_failure(message: &str);
+        /// The same for a graphics card that is gone, with a way back.
+        #[wasm_bindgen(js_name = tmdsGraphicsLost)]
+        pub fn graphics_lost(message: &str);
     }
 
     /// Start the app on `<canvas id=canvas_id>`. Rejects if eframe/wgpu cannot start; the page
@@ -105,7 +162,13 @@ mod web {
             .start(
                 canvas,
                 web_options,
-                Box::new(|cc| Ok(Box::new(crate::app::TmdsApp::new(cc)))),
+                Box::new(|cc| {
+                    crate::touch_web::listen(&cc.egui_ctx);
+                    #[cfg(feature = "browser-tests")]
+                    crate::browser_eyes::open(&cc.egui_ctx);
+                    let library = crate::library::Library::of_this_user();
+                    Ok(Box::new(crate::app::TmdsApp::new(cc, library)))
+                }),
             )
             .await
     }

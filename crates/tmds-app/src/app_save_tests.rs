@@ -3,15 +3,30 @@
 //! pass, without `TMDS_ROM`. Names are compared with `assert!`, which does not print them.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::*;
+use crate::data_source::LoadedFile;
+use crate::library::pages;
+use crate::library::store::{Memory, Store};
 use crate::model_view::synth;
+use crate::rom_source::RomSource;
 use crate::test_saves::{
     AFTERWARDS, AUTHOR, HIDDEN, Image, Packed, Search, TRACK, desmume_footer, flip, marked, name,
 };
 use crate::test_ui::{Files, Window};
+
+/// Opening, keeping, forgetting: the library in the whole app.
+#[path = "library/flow_tests.rs"]
+mod flow_tests;
+/// One ghost in the library and on its track.
+#[path = "library/on_track_tests.rs"]
+mod on_track_tests;
+/// Exporting and importing it, and ghosts in it.
+#[path = "library/share_tests.rs"]
+mod share_tests;
 
 // --- what is logged -----------------------------------------------------------------------------------------
 
@@ -57,13 +72,45 @@ struct App {
 }
 
 impl App {
+    /// Removes a save from the library and the window, as its button does.
+    fn bin_save(&mut self, id: u32) {
+        self.app.remove(&pages::Thing::Save(id));
+        self.load();
+    }
+
+    /// With an empty library of its own.
     fn new(size: [u32; 2]) -> Self {
+        Self::with(size, Box::new(Memory::default()))
+    }
+
+    fn with(size: [u32; 2], store: Box<dyn Store>) -> Self {
         let w = Window::new(None, size);
         let cc = eframe::CreationContext::_new_kittest(w.ctx.clone());
         Self {
-            app: TmdsApp::new(&cc),
+            app: TmdsApp::new(&cc, Library::new(store)),
             w,
         }
+    }
+
+    fn game(&mut self) {
+        self.app.show_game(Rc::new(rom()));
+        self.app.desk.page = Page::Views;
+    }
+
+    /// The browser of the single file, or of the game.
+    fn files(&mut self) -> &mut crate::files::Files {
+        match &mut self.app.desk.single {
+            Some(s) => &mut s.files,
+            None => self.app.files.as_mut().expect("files"),
+        }
+    }
+
+    fn save(&self) -> Option<Rc<tmds_core::save::SaveFile>> {
+        self.app.desk.saves.last().map(|s| Rc::clone(&s.save))
+    }
+
+    fn is_idle(&self) -> bool {
+        !self.app.loader.is_busy() && self.app.desk.waiting.is_empty() && self.app.is_settled()
     }
 
     fn frames(&mut self, n: usize) {
@@ -75,7 +122,20 @@ impl App {
         }
     }
 
+    /// Nobody can say yes to a question about what is deleted for good before half a second has gone by.
+    fn until_it_can_be(&mut self, clicked: &str) {
+        let yes = [
+            "Delete it for good",
+            "Delete them for good",
+            "Yes, forget everything",
+        ];
+        if yes.contains(&clicked) {
+            self.frames(35);
+        }
+    }
+
     fn click(&mut self, text: &str) {
+        self.until_it_can_be(text);
         let app = &mut self.app;
         self.w.click(text, |ui| {
             eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
@@ -86,7 +146,7 @@ impl App {
     fn load(&mut self) {
         for i in 0.. {
             self.frames(1);
-            if !self.app.loader.is_busy() {
+            if self.is_idle() {
                 break;
             }
             assert!(i < 60_000, "never loads");
@@ -128,8 +188,9 @@ impl App {
     }
 
     fn view(&self) -> &str {
+        assert_eq!(self.app.desk.page, Page::Views);
         let v = self.app.mode.and_then(|i| self.app.source_views.get(i));
-        v.map_or("Files", |v| v.title())
+        v.map_or(flow::FILES_VIEW, |v| v.title())
     }
 }
 
@@ -151,7 +212,10 @@ struct Folder(PathBuf);
 
 impl Folder {
     fn new(label: &str) -> Self {
-        let name = format!("{FOLDER}_{label}_{}", std::process::id());
+        // Never another test's, which would remove it.
+        static ALL: AtomicUsize = AtomicUsize::new(0);
+        let n = ALL.fetch_add(1, Ordering::Relaxed);
+        let name = format!("{FOLDER}_{label}_{}_{n}", std::process::id());
         let path = std::env::temp_dir().join(name);
         std::fs::create_dir_all(&path).expect("a folder");
         Self(path)
@@ -207,44 +271,57 @@ fn a_save_without_a_rom_asks_for_the_rom() {
     for size in [[1280, 800], [390, 700]] {
         let mut a = App::new(size);
         a.open(&save);
-        assert!(a.app.save.is_some());
-        for said in [
-            "Your save is open",
-            "Now open your TrackMania DS (USA) ROM",
-            "never changed",
-        ] {
+        assert!(a.save().is_some());
+        let page = [
+            "Now add your game",
+            "Your tracks are built from the blocks",
+            "Add your game…",
+        ];
+        for said in page {
             assert!(a.w.find(said).is_some(), "{size:?}: {said}\n{}", a.w.text);
         }
         // The names wait for the place where the game's own tracks are.
         assert!(!a.w.text.contains("FIRST"));
         // No file that is refused takes its page away, least of all a wrong ROM.
         for (name, bytes, why) in [
-            ("notes.txt", &b"some notes"[..], "the toolkit opens the"),
-            ("other.nds", &[7; 4000], "it is not the supported ROM"),
-            ("fake.nsbmd", b"some notes", "the toolkit opens the"),
+            ("notes.txt", &b"some notes"[..], "can't open this file"),
+            ("other.nds", &[7; 4000], "isn't the right game file"),
+            ("fake.nsbmd", b"some notes", "can't open this file"),
         ] {
             a.open(&dir.file(name, bytes));
             a.says(why);
-            for said in ["Your save is open", "Open the ROM"] {
+            for said in page {
                 assert!(
                     a.w.find(said).is_some(),
                     "{size:?} {name}: {said}\n{}",
                     a.w.text
                 );
             }
-            assert!(a.app.source.is_none());
-            a.app.notices.clear();
+            assert!(a.app.desk.single.is_none() && a.app.desk.game.is_none());
+            a.app.desk.notices.clear();
         }
-        // A single file of the game is shown in its place, with a way back.
+        // A single file of the game is shown on top of it, with a way back.
         a.open(&dir.file("one.nsbmd", &synth::Spec::new(1).build()));
-        assert!(a.app.source.is_some() && a.w.find("Your save is open").is_none());
+        assert!(a.app.desk.single.is_some() && a.w.find("Now add your game").is_none());
         a.click("Back to your save");
         a.frames(1);
-        assert!(a.app.source.is_none() && a.w.find("Your save is open").is_some());
-        a.click("Close the save");
+        assert!(a.w.find("Now add your game").is_some());
+        // Both are in the library. The save is kept, the file is only open.
+        a.app.desk.notices.clear();
+        a.click("Library");
+        for button in ["Close", "Move to the bin"] {
+            a.click(button);
+            a.load();
+        }
+        assert!(a.save().is_none() && a.app.desk.single.is_none());
+        // What is in the bin is still there to be put back, or deleted.
+        assert!(a.w.find("Open the bin").is_some());
+        a.click("Delete for good…");
         a.frames(2);
-        assert!(a.app.save.is_none());
-        a.says("Open a file");
+        a.click("Delete it for good");
+        a.load();
+        a.says("TrackMania DS toolkit");
+        assert!(a.w.find("Library").is_none(), "as for a new visitor");
     }
 }
 
@@ -254,17 +331,17 @@ fn files_of_no_use_are_refused_with_nothing_open() {
     let dir = Folder::new("wrong");
     for size in [[1280, 800], [390, 700]] {
         for (name, bytes, why) in [
-            ("other.nds", &[7; 4000][..], "it is not the supported ROM"),
+            ("other.nds", &[7; 4000][..], "isn't the right game file"),
             ("a.zip", b"PK\x03\x04 somebody/a.sav", "Unpack it first"),
             (
                 "letter.txt",
                 b"Dear diary",
-                "the toolkit opens the TrackMania DS (USA) ROM",
+                "It takes your game, saves and ghosts of it,",
             ),
         ] {
             let mut a = App::new(size);
             a.open(&dir.file(name, bytes));
-            assert!(a.app.source.is_none(), "{name}: it is shown");
+            assert!(a.app.desk.single.is_none(), "{name}: it is shown");
             assert!(a.w.find(why).is_some(), "{size:?} {name}\n{}", a.w.text);
             for hidden in ["somebody", "diary", name] {
                 assert!(!a.w.text.contains(hidden), "{size:?}: {hidden}");
@@ -289,41 +366,78 @@ fn a_file_that_cannot_be_read_is_said_and_printed() {
     a.app = a.app.with_initial_file(&a.w.ctx, first, startup);
     a.load();
     a.says("The file cannot be read: ");
-    a.says("Your save is open");
+    a.says("Your save is here");
     a.says("--view: no ROM is open");
     assert!(!a.w.text.contains("typo"));
     assert!(logged().contains("The file cannot be read: ") && !logged().contains("typo"));
 }
 
-/// The save that was asked for last is the one that is open, and none comes back after it was closed.
+/// Several saves are open side by side. One that was closed does not come back by a read that had begun before, and nothing does after
+/// everything has been forgotten.
 #[test]
 fn outdated_saves_are_left_out() {
     let dir = Folder::new("outdated");
-    let saves = [("a.sav", 1), ("b.sav", 2)].map(|(name, tracks)| {
+    let saves = [("a.sav", 1), ("b.sav", 2)].map(|(file, tracks)| {
         let mut i = Image::default();
         for slot in 0..tracks {
-            i.save(slot, &Packed::race().pack());
+            let p = Packed {
+                track_name: name(&format!("{tracks} {slot}")),
+                ..Packed::race()
+            };
+            i.save(slot, &p.pack());
         }
-        dir.file(name, &i.build())
+        dir.file(file, &i.build())
     });
-    let tracks = |a: &App| a.app.save.as_ref().map(|s| s.used_slots().count());
+    let open = |a: &App| -> Vec<String> {
+        let saves = a.app.desk.saves.iter();
+        saves
+            .map(|s| format!("{} {}", s.name, s.save.used_slots().count()))
+            .collect()
+    };
     let mut a = App::new([1280, 800]);
     a.drop_files(&saves);
-    assert_eq!(tracks(&a), Some(2), "the last one");
-    // Closed while two more are on their way.
+    assert_eq!(open(&a), ["a 1", "b 2"]);
+    // The same file again is not another save.
+    a.open(&saves[0]);
+    a.says("You already have this file.");
+    assert_eq!(open(&a), ["a 1", "b 2"]);
+    // One is closed while both are on their way.
     for s in &saves {
         a.app.loader.load_path(&a.w.ctx, s.clone());
     }
-    a.app.close_save();
-    a.load();
-    assert_eq!(tracks(&a), None);
-    // Asked for after that, it opens.
+    a.bin_save(1);
+    assert_eq!(open(&a), ["b 2"]);
+    // Asked for after that, it opens; and as it comes out of the recycle bin, it is where it was.
     a.open(&saves[0]);
-    assert_eq!(tracks(&a), Some(1));
-    // One with an older number does not replace it.
-    a.app.saves_from += 5;
+    assert_eq!(open(&a), ["a 1", "b 2"]);
+    // Everything is forgotten while they are on their way once more.
+    a.app.desk.library.clear();
+    for s in &saves {
+        a.app.loader.load_path(&a.w.ctx, s.clone());
+    }
+    a.load();
+    assert_eq!(open(&a), [""; 0]);
+    a.says("Everything is forgotten.");
     a.open(&saves[1]);
-    assert_eq!(tracks(&a), Some(1));
+    assert_eq!(open(&a), ["b 2"]);
+}
+
+#[test]
+fn there_is_a_limit_to_open_saves() {
+    let dir = Folder::new("limit");
+    let mut a = App::new([1280, 800]);
+    for n in 0..21 {
+        let mut i = Image::default();
+        i.save(n, &Packed::race().pack());
+        a.open(&dir.file(&format!("TrackMania {n}.sav"), &i.build()));
+        assert_eq!(a.app.desk.saves.len(), (n + 1).min(20));
+    }
+    a.says("20 saves are open, and there can't be more.");
+    let last = a.app.desk.saves.last().map(|s| s.name.as_str());
+    assert_eq!(last, Some("My save 20"));
+    a.click("Open the library");
+    a.frames(1);
+    assert!(a.w.find("Your saves").is_some());
 }
 
 /// A read that never ends can be given up at any width; the files behind it open, and it does not come back.
@@ -339,19 +453,22 @@ fn a_read_that_never_ends_can_be_cancelled() {
         a.app.loader.load_path(&a.w.ctx, save.clone());
         a.frames(3);
         a.says("Reading the file…");
-        assert!(a.app.save.is_none() && a.app.loader.is_busy());
+        assert!(a.save().is_none() && a.app.loader.is_busy());
         a.click("Cancel");
         a.load();
-        assert!(a.app.save.is_some(), "{width}: the next file");
+        assert!(a.save().is_some(), "{width}: the next file");
         assert!(a.w.find("Cancel").is_none() && !a.w.text.contains("Reading the file"));
         // It comes after all: a file that would take the place of the page.
         let late = synth::Spec::new(1).build();
         a.app.loader.reply(&a.w.ctx, stuck, Ok(late));
         a.frames(3);
-        assert!(a.app.source.is_none(), "{width}: the one given up opens");
-        a.app.close_save();
+        assert!(
+            a.app.desk.single.is_none(),
+            "{width}: the one given up opens"
+        );
+        a.bin_save(1);
         a.pick(&save);
-        assert!(a.app.save.is_some(), "{width}: opened again");
+        assert!(a.save().is_some(), "{width}: opened again");
     }
 }
 
@@ -367,7 +484,7 @@ fn startup_options_are_applied_after_a_cancel() {
     a.frames(3);
     assert!(a.app.startup.is_some());
     a.click("Cancel");
-    a.frames(1);
+    a.load();
     assert!(a.app.startup.is_none());
     a.says("--view: no ROM is open");
 }
@@ -382,10 +499,14 @@ fn files_beyond_the_fourth_are_counted() {
     let mut a = App::new([1280, 800]);
     a.drop_files(&files);
     a.says("Only the first 4 of the 6 files were looked at.");
-    assert_eq!(a.app.notices.len(), 5, "and why the four were not");
-    assert!(a.app.save.is_none());
+    assert_eq!(
+        a.app.desk.notices.len(),
+        2,
+        "and why the four were not, once"
+    );
+    assert!(a.save().is_none());
     a.drop_files(&files[3..]);
-    assert!(a.app.save.is_some() && !a.w.text.contains("Only the first"));
+    assert!(a.save().is_some() && !a.w.text.contains("Only the first"));
 }
 
 #[test]
@@ -393,11 +514,11 @@ fn a_refused_file_says_why_until_it_is_dismissed() {
     let dir = Folder::new("refused");
     let mut a = App::new([390, 700]);
     a.open(&dir.file("a.sav", &vec![0xFF; 0x10000]));
-    a.says("This file was not opened: this save is empty");
-    assert!(a.app.source.is_none(), "its bytes are shown");
+    a.says("This save can't be opened: this save is empty");
+    assert!(a.app.desk.single.is_none(), "its bytes are shown");
     a.click("OK");
     a.frames(1);
-    assert!(!a.w.text.contains("This file was not opened"));
+    assert!(!a.w.text.contains("can't be opened"));
 }
 
 // --- the file browser on a phone -----------------------------------------------------------------------------
@@ -406,12 +527,12 @@ const LONG: &str =
     "vfs/a_script_whose_name_is_much_too_long_for_the_width_of_a_phone_and_goes_on.luac";
 
 /// A model, a script and a file of more than one page, as from a ROM.
-fn some_files() -> Box<Files> {
+fn some_files() -> Rc<Files> {
     let script = [
         &tmds_core::lua::HEADER[..],
         &synth::foreign_script("x")[22..],
     ];
-    Box::new(Files::new(vec![
+    Rc::new(Files::new(vec![
         ("vfs/car.nsbmd", synth::Spec::new(1).with_tex0().build()),
         ("vfs/menu.luac", script.concat()),
         (LONG, script.concat()),
@@ -450,7 +571,7 @@ fn files_on_a_phone() {
     for size in [[390, 700], [320, 568]] {
         let width = size[0];
         let mut a = App::new(size);
-        a.app.set_source(some_files());
+        a.app.show_single(some_files());
         a.frames(3);
         let list = |a: &App| [a.sees("Filter paths"), a.sees("Hex")];
         assert_eq!(
@@ -493,17 +614,17 @@ fn files_on_a_phone() {
 
         // Found by its name, and too long: it is in one line and scrolls.
         a.click("List");
-        a.app.filter = "much_too".into();
+        a.files().filter = "much_too".into();
         a.frames(2);
         assert!(a.w.text.contains(LONG) && a.w.find(LONG).is_none());
-        a.app.filter = "menu".into();
+        a.files().filter = "menu".into();
         a.frames(2);
         a.click("vfs/menu.luac");
         a.frames(2);
         assert!(a.sees("Lua values"));
 
         // The model's details take the picture's place.
-        a.app.select(0);
+        a.files().select(0);
         a.frames(2);
         let there = |a: &App| [a.sees("Materials"), a.sees("Reset view")];
         assert_eq!(there(&a), [false, true], "{width}:\n{}", a.w.text);
@@ -527,7 +648,7 @@ fn files_on_a_phone() {
 fn the_roms_files_on_a_phone() {
     for size in [[390, 700], [320, 568]] {
         let mut a = App::new(size);
-        a.app.set_rom(rom());
+        a.game();
         a.app.mode = None;
         let mut seen = 0;
         for (path, tabs) in [
@@ -541,11 +662,8 @@ fn the_roms_files_on_a_phone() {
             ),
             ("rom/vfs.zip", &["Go", "Next >"]),
         ] {
-            let entries = a.app.source.as_ref().expect("the ROM").entries();
-            let index = entries
-                .iter()
-                .position(|e| e.path.eq_ignore_ascii_case(path));
-            a.app.select(index.expect(path));
+            let index = a.files().find(path);
+            a.files().select(index.expect(path));
             a.frames(4);
             for said in tabs.iter().chain(&["List", "Hex", "Path"]) {
                 assert!(a.sees(said), "{size:?} {path}: {said}\n{}", a.w.text);
@@ -569,7 +687,7 @@ fn the_roms_files_on_a_phone() {
 #[test]
 fn files_in_a_wide_window() {
     let mut a = App::new([390, 700]);
-    a.app.set_source(some_files());
+    a.app.show_single(some_files());
     a.frames(3);
     a.click("List");
     // In this test's window the app has 16 points less.
@@ -590,7 +708,7 @@ fn files_in_a_wide_window() {
     assert!(a.sees("Materials") && !a.sees("Details"));
 }
 
-/// A single file is one entry of its own; the save that waits behind it stays within reach.
+/// A single file has the page to itself, without a list of one; what waits behind it stays within reach.
 #[test]
 fn a_single_file_on_a_phone() {
     let dir = Folder::new("single");
@@ -601,7 +719,16 @@ fn a_single_file_on_a_phone() {
         a.open(&save);
         for again in [false, true] {
             a.open(&model);
-            assert!(a.sees("Reset view") && !a.sees("Filter paths"), "the file");
+            for said in [
+                "Reset view",
+                "Hex",
+                "a single model",
+                "Back to your save",
+                "Library",
+            ] {
+                assert!(a.sees(said), "{size:?}: {said}\n{}", a.w.text);
+            }
+            assert!(!a.sees("List") && !a.sees("Filter paths"));
             // Its lines scroll by themselves: the hash is wider than the smallest phone, and the rest stays where it is.
             let (hash, tab) = (a.w.find("SHA-1"), a.w.middle_of("Hex"));
             assert!(hash.is_some() && tab.is_some());
@@ -610,22 +737,20 @@ fn a_single_file_on_a_phone() {
                 assert_ne!(a.w.find("SHA-1"), hash, "scrolls");
                 assert_eq!(a.w.middle_of("Hex"), tab);
             }
-            a.click("List");
-            assert!(a.sees("Filter paths") && a.sees("Back to your save"));
-            // Opened again with the list open, it is shown again.
+            a.click("Back to your save");
+            a.frames(2);
+            assert!(a.w.find("Now add your game").is_some() && !a.sees("Hex"));
         }
-        // Below the list's heading, which says the same.
-        let mut rows = a.w.places.iter().filter(|(t, _)| t == "car.nsbmd");
-        let row = rows.next_back().expect("its row").1.center();
-        let app = &mut a.app;
-        a.w.click_at(row, |ui| {
-            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
-        });
+        // It is still open, and can be looked at again.
+        a.click("Library");
+        a.frames(1);
+        assert!(a.sees("car.nsbmd") && a.w.find("only open now").is_some());
+        a.click("Open");
         a.frames(2);
         assert!(a.sees("Reset view"));
-        a.click("Back to your save");
-        a.frames(2);
-        assert!(a.w.find("Your save is open").is_some() && !a.sees("List"));
+        a.click("Back to the library");
+        a.frames(1);
+        assert!(a.sees("Single files"));
     }
 }
 
@@ -661,6 +786,7 @@ impl Leaks {
         }
     }
 
+    /// `names`: the two names may be there.
     fn check_text(&self, text: &str, what: &str, names: bool) {
         for k in self.search.find(text) {
             let place = match k.checked_sub(HIDDEN.len()) {
@@ -716,7 +842,7 @@ impl Leaks {
             modifiers: egui::Modifiers::NONE,
         };
         // From a text of the details, or of the page, to the lower edge.
-        let from = ["Type", "Your save is open", "This file was not"];
+        let from = ["Type", "Now add your game", "TrackMania DS toolkit"];
         let Some(from) = from.iter().find_map(|t| a.w.find(t)) else {
             return;
         };
@@ -829,7 +955,7 @@ fn mixed_up_arguments(path: &Path) -> Vec<String> {
             "rom.nds", "--time", path, "--view", "Tracks", "--select", "x",
         ],
         &["rom.nds", "--select", path],
-        &["--view", path],
+        &["--tab", path],
         &["rom.nds", &joined],
     ] {
         let parsed = Startup::from_args(args.iter().map(std::ffi::OsString::from));
@@ -852,8 +978,8 @@ fn nothing_personal_is_shown_or_logged_without_a_rom() {
         a.open_somehow(n, &path);
         assert!(!a.w.spoken.is_empty(), "nothing for screen readers");
         leaks.check(&a, file, false);
-        assert!(a.app.source.is_none(), "{file}: its bytes are shown");
-        refused += usize::from(a.app.save.is_none());
+        assert!(a.app.desk.single.is_none(), "{file}: its bytes are shown");
+        refused += usize::from(a.save().is_none());
         leaks.hover_everywhere(&mut a, file, false);
     }
     assert_eq!(refused, 14);
@@ -887,7 +1013,7 @@ fn nothing_personal_is_shown_or_logged_with_the_rom() {
     let mut leaks = Leaks::new();
     let dir = Folder::new("rom");
     let mut a = App::new([1280, 1600]);
-    a.app.set_rom(rom());
+    a.game();
     a.frames(3);
     // Blocks of the ROM, so that the tracks are drawn: every Stadium race has them.
     let base = Packed {
@@ -898,15 +1024,21 @@ fn nothing_personal_is_shown_or_logged_with_the_rom() {
     a.w.ctx.enable_accesskit();
     for (n, (file, bytes)) in conditions(&base).into_iter().enumerate() {
         let path = dir.file(&format!("{FILE} {file}"), &bytes);
-        let before = a.app.save.clone();
-        a.app.save = None;
-        a.app.notices.clear();
+        for id in 1..=a.app.desk.saves.last().map_or(0, |s| s.id) {
+            a.bin_save(id);
+        }
+        a.app.desk.notices.clear();
         a.open_somehow(n, &path);
         leaks.check(&a, file, true);
         assert!(!a.app.source_views.is_empty(), "{file}: the ROM is gone");
-        let Some(save) = a.app.save.clone() else {
-            a.says("This file was not opened");
-            a.app.save = before;
+        let Some(save) = a.save() else {
+            let whys = [
+                "can't open this file",
+                "can't be opened",
+                "right game file",
+                "packed",
+            ];
+            assert!(whys.iter().any(|w| a.w.text.contains(w)), "{file}");
             continue;
         };
         opened += 1;
@@ -1017,33 +1149,47 @@ fn a_rom_and_a_save_open_together_in_any_order() {
             (
                 "notes.txt",
                 &b"some notes"[..],
-                "the toolkit opens the TrackMania DS (USA) ROM, a save",
+                "It takes your game, saves and ghosts of it,",
             ),
             ("other.sav", b"another game", "not a save of TrackMania DS"),
-            (
-                "other.nds",
-                &[7; 4000],
-                "Other versions of the game can't be opened yet",
-            ),
+            ("other.nds", &[7; 4000], "isn't the right game file"),
         ] {
             a.open(&dir.file(name, bytes));
             a.says(why);
             a.says("FIRST");
             assert_eq!(a.view(), "Tracks");
         }
-        // Another save replaces it, also from another view.
+        // Another save is listed beside it, also from another view.
         a.click("Cars");
         a.open(&dir.file("new.sav", &one_track("SECOND")));
         assert_eq!(a.view(), "Tracks");
+        for said in ["my", "FIRST", "new", "SECOND"] {
+            assert!(a.sees(said) || a.w.find(said).is_some(), "{said}");
+        }
+        // The game again, now by hand: it was open already, and from now on it is kept. Once more changes nothing.
+        a.open(&rom_path());
+        a.says("It is kept on this computer");
+        a.open(&rom_path());
+        a.says("You already have this file.");
         a.says("SECOND");
-        assert!(!a.w.text.contains("FIRST"));
-        // Another ROM keeps the save.
-        a.app.set_rom(rom());
-        a.frames(4);
-        a.says("SECOND");
-        a.click("Close it");
-        a.frames(2);
-        assert!(a.app.save.is_none() && !a.w.text.contains("SECOND"));
+        // The one from the command line is not kept, the other one is.
+        for (name, button) in [("SECOND", "Move to the bin"), ("FIRST", "Close")] {
+            a.says(name);
+            a.app.desk.notices.clear();
+            a.click("Library");
+            a.frames(1);
+            let last = a.w.places.iter().rfind(|(t, _)| t == button);
+            let at = last.expect("a button").1.center();
+            let app = &mut a.app;
+            a.w.click_at(at, |ui| {
+                eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+            });
+            a.load();
+            a.click("Tracks");
+            a.frames(2);
+            assert!(!a.w.text.contains(name));
+        }
+        assert!(a.app.desk.saves.is_empty());
         a.says("Tracks you built in the game");
         // A built-in track is shown again.
         a.says("Finish faster than a time to win its medal.");
@@ -1086,15 +1232,9 @@ fn your_tracks_work_on_a_phone() {
     let dir = Folder::new("phone");
     let mut a = App::new([390, 700]);
     a.open(&dir.file("my.sav", &one_track("FIRST")));
-    a.app.set_rom(rom());
+    a.game();
     a.frames(4);
-    for said in [
-        "Your tracks",
-        "FIRST",
-        "not finished yet",
-        "Open another save",
-        "Close it",
-    ] {
+    for said in ["Your tracks", "FIRST", "not finished yet", "Add a save…"] {
         assert!(a.w.find(said).is_some(), "{said}\n{}", a.w.text);
     }
     // The only track is open behind the list already. A tap on it shows it all the same.
@@ -1113,4 +1253,115 @@ fn your_tracks_work_on_a_phone() {
         a.frames(1);
         assert!(a.w.find("Overview").is_some(), "{}", a.w.text);
     }
+}
+
+/// The same game opened twice: the first one is let go whole, its race with it, and the second starts as the first did.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_game_opened_twice_is_there_once() {
+    use tmds_core::ghosts::Medal;
+    use tmds_session::{GhostsFollow, PlaybackSet};
+
+    let mut a = App::new([1280, 800]);
+    let mut old: Option<std::rc::Weak<RomSource>> = None;
+    for speed in [1.0, 0.5] {
+        a.app.show_game(Rc::new(rom()));
+        if let Some(old) = old.take() {
+            assert!(old.upgrade().is_none(), "the old game is still in memory");
+        }
+        old = a.app.desk.game.as_ref().map(Rc::downgrade);
+        let studio = a.app.host.studio();
+        assert!(studio.read().race.is_none(), "the old race");
+        for i in 0.. {
+            a.frames(1);
+            a.app.host.turn_by(&a.w.ctx, 0.0);
+            let s = studio.read();
+            if s.race.is_some() && s.is_ready() {
+                break;
+            }
+            assert!(i < 20_000, "never reads the ghosts");
+        }
+        {
+            let s = studio.read();
+            let t = &s.stage.transport;
+            // How fast it plays and whose ghosts are shown is the person's choice, not the game's.
+            assert_eq!((t.speed, t.playing, t.ticks()), (speed, false, 0.0));
+            assert_eq!(s.focus().map(|f| f.0.to_string()).as_deref(), Some("gold"));
+            assert_eq!(s.doc.medal_shown(Medal::Bronze), speed < 1.0);
+        }
+        studio.send(PlaybackSet {
+            speed: Some(0.5),
+            ..PlaybackSet::of()
+        });
+        studio.send(GhostsFollow::of(Medal::Bronze));
+        studio.send(crate::keys::play());
+        a.frames(2);
+        assert!(studio.read().doc.medal_shown(Medal::Bronze));
+        assert!(studio.read().stage.transport.playing);
+    }
+    assert!(a.app.desk.notices.is_empty());
+}
+
+/// Kept drives are named before the game goes, and come back with it: closed, forgotten, or by Undo.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn drives_do_not_go_with_the_game_unasked() {
+    use serde_json::json;
+    let mut a = App::new([1280, 800]);
+    a.app.show_game(Rc::new(rom()));
+    // Else they are in the library, and nobody has to ask.
+    a.load();
+    a.app.desk.library.choose(false);
+    a.load();
+    let has_drive = |a: &App| a.app.host.studio().read().doc.has(1);
+    let ready = |a: &mut App| {
+        let patience = crate::test_ui::Patience::new();
+        while !a.app.host.studio().read().is_ready() {
+            a.frames(1);
+            // The window of these tests has a host of its own.
+            a.app.host.turn_by(&a.w.ctx, 0.0);
+            patience.check("the ghosts");
+        }
+    };
+    ready(&mut a);
+    let call = |a: &App, name: &str, params| {
+        let who = tmds_session::Caller::Connection(1);
+        let r = a.app.host.shell().session().call(who, name, params);
+        r.unwrap_or_else(|e| panic!("{name}: {e}"))
+    };
+    call(&a, "drive.start", json!({}));
+    a.app.host.turn_by(&a.w.ctx, 0.0);
+    call(&a, "drive.step", json!({ "steps": 300 }));
+    call(&a, "drive.stop", json!({ "keep": true, "name": "My best" }));
+    a.frames(3);
+    a.click("Library");
+    a.frames(2);
+    a.click("Close");
+    a.frames(2);
+    a.says("My best is not kept on this device. It goes with the game, and comes back if you open it again");
+    assert!(
+        a.app.desk.game.is_some() && has_drive(&a),
+        "nothing has happened yet"
+    );
+    a.click("Close it anyway");
+    a.frames(2);
+    assert!(a.app.desk.game.is_none() && !has_drive(&a));
+    a.says("The game is closed. Your drives come back with it.");
+    a.click("Undo");
+    a.frames(2);
+    assert!(a.app.desk.game.is_some() && has_drive(&a));
+    ready(&mut a);
+    a.frames(3);
+    a.says("My best");
+    // Saved, nobody is asked.
+    a.app.host.studio().tell_saved(1);
+    a.click("Library");
+    a.frames(2);
+    a.click("Close");
+    a.frames(2);
+    assert!(a.app.desk.game.is_none());
+    // Everything forgotten is forgotten.
+    a.app.host.forget_drives();
+    a.app.show_game(Rc::new(rom()));
+    assert!(!has_drive(&a));
 }

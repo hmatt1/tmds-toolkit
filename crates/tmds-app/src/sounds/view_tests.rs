@@ -3,13 +3,14 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui;
-use tmds_core::sound::{Playback, SoundEffect, SoundGroup, SoundLibrary, Wave};
+use tmds_core::sound::{Music, Playback, Song, SoundEffect, SoundGroup, SoundLibrary, Wave};
 
 use super::player::tests::{Fake, Heard};
-use super::{SoundsView, State, archive_path, not_as_heard, used_for};
+use super::{Piece, SoundsView, State, archive_path, not_as_heard, used_for};
 use crate::data_source::DataSource;
 use crate::test_ui::{Files, Window};
 use crate::viewers::SourceView;
@@ -110,7 +111,6 @@ fn a_sound_plays_after_a_click_only() {
     assert_eq!(heard.borrow().plays, 0, "nothing by itself");
     assert_eq!(frame(&mut w, &mut v, Vec::new()), Duration::MAX, "idle");
     assert!(w.text.contains("When you go to another item of a menu."));
-    assert!(w.text.contains("four pieces of music are not here yet"));
 
     click(&mut w, &mut v, "Play");
     assert_eq!(heard.borrow().plays, 1);
@@ -178,6 +178,132 @@ fn repeating() {
     click(&mut w, &mut v, "Repeat");
     click(&mut w, &mut v, "Play");
     assert_eq!(repeats(), Some(true));
+}
+
+/// The same with a made-up piece of music, which has been read already.
+fn view_with_music() -> (Rc<RefCell<Heard>>, SoundsView) {
+    let (heard, mut v) = view(false);
+    if let State::Ready(l) = &mut v.state {
+        l.music = vec![Music {
+            id: "stadiummusic".to_owned(),
+            name: "SEQARC_StadiumMusic".to_owned(),
+            title: "Stadium race music".to_owned(),
+        }];
+    }
+    let song = Song::made_up();
+    let notes = song.notes();
+    assert_eq!((notes.len(), notes[0].start_s, notes[0].key), (1, 0.0, 60));
+    assert!((notes[0].length_s - song.duration_s()).abs() < 0.01);
+    let song = Arc::new(song);
+    v.opened = Some((3, Ok(Piece { song, notes })));
+    (heard, v)
+}
+
+/// A piece plays, is held where it is, goes on, goes back at its end, and is stopped.
+#[test]
+fn music_plays_and_pauses() {
+    let mut w = Window::new(None, [1280, 800]);
+    let (heard, mut v) = view_with_music();
+    settle(&mut w, &mut v);
+    let list = [w.find("Music"), w.find("Menus")].map(|r| r.expect("a group").top());
+    assert!(list[0] < list[1], "nobody has to look for it");
+    click(&mut w, &mut v, "Stadium race music");
+    assert_eq!((heard.borrow().plays, v.selected), (0, 3));
+    assert!(w.text.contains("On every Stadium track that you drive"));
+    assert!(w.text.contains("Played from the game's notes"));
+    assert!(
+        w.text
+            .contains("goes back to the beginning, as in the game")
+    );
+    assert!(w.middle_of("Repeat").is_none(), "it always does");
+    let whole = v.song().expect("a piece").duration_s();
+    assert_eq!(whole.round(), 21.0);
+
+    click(&mut w, &mut v, "Play");
+    assert!(heard.borrow().music.is_some() && heard.borrow().plays == 1);
+    heard.borrow_mut().at = 12.4;
+    let delay = frame(&mut w, &mut v, Vec::new());
+    assert!(delay < Duration::from_millis(50));
+    assert!(w.text.contains("0:12 of 0:20"), "{}", w.text);
+    click(&mut w, &mut v, "Pause");
+    assert!(heard.borrow().paused && v.playing == Some(3));
+    settle(&mut w, &mut v);
+    assert_eq!(frame(&mut w, &mut v, Vec::new()), Duration::MAX, "idle");
+    assert!(w.text.contains("0:12 of 0:20"), "it stands there");
+    // A real one lets go of the device after a while. For that it has to be asked, though nothing moves.
+    heard.borrow_mut().lets_go = Some(Duration::from_secs(9));
+    assert_eq!(frame(&mut w, &mut v, Vec::new()), Duration::from_secs(9));
+    click(&mut w, &mut v, "Play");
+    assert!(!heard.borrow().paused);
+    assert_eq!(
+        heard.borrow().plays,
+        1,
+        "it goes on, and does not begin anew"
+    );
+    heard.borrow_mut().at = whole * 3.0 + 5.1;
+    frame(&mut w, &mut v, Vec::new());
+    assert!(w.text.contains("0:05 of 0:20"), "{}", w.text);
+
+    // The list's button holds it, too.
+    let name = w.find("Stadium race music").expect("in the list");
+    let button = egui::pos2(name.left() - 26.0, name.center().y);
+    w.click_at(button, |ui| v.ui(ui));
+    assert!(heard.borrow().paused);
+    w.click_at(button, |ui| v.ui(ui));
+    assert!(!heard.borrow().paused && heard.borrow().plays == 1);
+
+    click(&mut w, &mut v, "Stop");
+    assert!(heard.borrow().music.is_none() && v.playing.is_none());
+    click(&mut w, &mut v, "Play");
+    assert_eq!(heard.borrow().plays, 2);
+    // Another sound, and another view.
+    click(&mut w, &mut v, "Horn 3");
+    assert!(heard.borrow().music.is_none());
+    v.select("stadiummusic").expect("by its name in the files");
+    assert_eq!(v.selected, 3);
+    v.hide();
+    assert!(v.opened.is_none());
+    assert_eq!(heard.borrow().released, 1);
+}
+
+#[test]
+fn music_is_saved_and_faults_are_said() {
+    let mut w = Window::new(None, [1280, 800]);
+    let (heard, mut v) = view_with_music();
+    settle(&mut w, &mut v);
+    click(&mut w, &mut v, "Stadium race music");
+    assert!(
+        w.text
+            .contains("plays once, goes back as in the game, and fades out over 10 seconds")
+    );
+    click(&mut w, &mut v, "Save as WAV…");
+    assert_eq!(heard.borrow().busy, 1, "what plays gets no gap");
+    let (name, bytes) = v.saver.saved.last().expect("a file");
+    assert_eq!(
+        (name.as_str(), &bytes[..4]),
+        ("stadiummusic.wav", &b"RIFF"[..])
+    );
+    heard.borrow_mut().fault = Some("No sound device was found.".into());
+    click(&mut w, &mut v, "Play");
+    assert!(w.text.contains("No sound device was found."));
+    heard.borrow_mut().fault = None;
+    click(&mut w, &mut v, "Play");
+    heard.borrow_mut().error = Some("The sound stopped: unplugged".into());
+    settle(&mut w, &mut v);
+    assert!(w.text.contains("unplugged") && v.playing.is_none());
+
+    // The file under it is no archive, so the piece cannot be read.
+    v.opened = None;
+    settle(&mut w, &mut v);
+    assert!(
+        w.text.contains("This piece could not be read."),
+        "{}",
+        w.text
+    );
+    let plays = heard.borrow().plays;
+    click(&mut w, &mut v, "Play");
+    assert_eq!(heard.borrow().plays, plays);
+    assert!(v.select("Stadium race music").is_err());
 }
 
 /// Without a sound device everything but the sound works.

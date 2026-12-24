@@ -1,0 +1,22 @@
+[package]
+name = "tmds-session"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The open project of TMDS Studio: state, commands, undo, clock and jobs. No UI, no GPU, no I/O."
+
+[lints]
+workspace = true
+
+[features]
+# Made-up ghosts and races for tests, here and in tmds-app. Never on in a normal build.
+made-up = []
+
+[dependencies]
+tmds-core = { path = "../tmds-core" }
+# Driving, and the buttons in ghost files.
+tmds-sim = { path = "../tmds-sim" }
+# Commands and results as JSON, for everything outside the app's own views.
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

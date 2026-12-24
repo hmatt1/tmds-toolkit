@@ -9,16 +9,42 @@ use tmds_core::nsbmd::Nsbmd;
 use tmds_core::save::{IMAGE_LEN, SaveError, SaveFile};
 
 use crate::data_source::{DataSource, LoadedFile};
+use crate::library::bundle::{self, Bad, Bundle};
+use crate::library::ghost::{self, Facts, Look};
 use crate::rom_source::RomSource;
 use crate::viewers::extension;
 
 pub enum Intake {
     Rom(Box<RomSource>),
-    Save(SaveFile),
+    Save(Box<Save>),
     /// A single file of the game that has a viewer.
     Single(LoadedFile),
+    /// A recorded drive.
+    Ghost(Box<WholeGhost>),
+    /// A library that was exported.
+    Library(Box<Bundle>),
     /// Nothing is opened, and what was open stays. The reason holds neither the file's name nor anything from it.
     Refused(String),
+    /// The same for a DS game that is not the supported one.
+    WrongGame(String),
+}
+
+/// A save, and what its file is called, which is where its first name comes from.
+pub struct Save {
+    pub save: SaveFile,
+    pub name: String,
+    pub bytes: Vec<u8>,
+    pub sha1: String,
+}
+
+/// A ghost as a file, with all of its bytes: behind the game's part there can be more. The session has its own ghosts, which are decoded and
+/// belong to a track (`tmds_session::GhostFile`).
+#[derive(Clone)]
+pub struct WholeGhost {
+    pub facts: Facts,
+    pub name: String,
+    pub bytes: Vec<u8>,
+    pub sha1: String,
 }
 
 /// How packed files begin: zip (also an empty or a split one), 7z, RAR, gzip.
@@ -50,6 +76,18 @@ fn was_meant_as_a_save(name: &str, bytes: &[u8], why: &SaveError) -> bool {
         || SAVE_LENS.contains(&bytes.len())
 }
 
+fn no_library(why: Bad) -> &'static str {
+    match why {
+        Bad::Layout => {
+            "This library can't be read. It is damaged, or another program has packed it anew: take the file as the toolkit made it."
+        }
+        Bad::Newer => {
+            "This library was made by a newer version of the toolkit. Use that version to add it."
+        }
+        Bad::TooMany => "This library has more things in it than the toolkit takes.",
+    }
+}
+
 /// Tells by the contents what a file is; its name decides at most what is said about a file that is refused.
 pub fn sort(file: LoadedFile) -> Intake {
     // Why tmds-core did not take the file for the ROM is not repeated: that text has the header's title and the hash in it.
@@ -57,30 +95,60 @@ pub fn sort(file: LoadedFile) -> Intake {
         Ok(rom) => return Intake::Rom(Box::new(rom)),
         Err((file, _)) => file,
     };
-    let (name, bytes) = (file.label(), file.bytes());
-    let no_save = match SaveFile::parse(bytes) {
-        Ok(save) => return Intake::Save(save),
+    if bundle::is_one(file.bytes()) {
+        let (_, bytes, _) = file.into_parts();
+        return match Bundle::read(bytes) {
+            Ok(library) => Intake::Library(Box::new(library)),
+            Err(why) => Intake::Refused(no_library(why).to_owned()),
+        };
+    }
+    let no_save = match SaveFile::parse(file.bytes()) {
+        Ok(save) => {
+            let (name, bytes, sha1) = file.into_parts();
+            return Intake::Save(Box::new(Save {
+                save,
+                name,
+                bytes,
+                sha1,
+            }));
+        }
         Err(e) => e,
     };
+    let (name, bytes) = (file.label(), file.bytes());
     // Neither an ending nor the first few bytes prove anything: other programs' Lua scripts begin like the game's, and hold the
     // path of their source. The game's have a header of their own (numbers are 4-byte integers), which `Chunk` insists on.
     if Nsbmd::parse(bytes).is_ok() || Chunk::parse(bytes).is_ok() {
         return Intake::Single(file);
     }
-    let why = if PACKED.iter().any(|p| bytes.starts_with(p)) {
-        "it is packed, as a zip file is. Unpack it first, then open the ROM or the save that is in it".to_owned()
+    match ghost::look(bytes) {
+        Look::Ghost(facts) => {
+            let (name, bytes, sha1) = file.into_parts();
+            return Intake::Ghost(Box::new(WholeGhost {
+                facts,
+                name,
+                bytes,
+                sha1,
+            }));
+        }
+        Look::Damaged => {
+            let why = "This ghost is damaged: its drive breaks off in the middle.";
+            return Intake::Refused(why.to_owned());
+        }
+        Look::No => {}
+    }
+    if PACKED.iter().any(|p| bytes.starts_with(p)) {
+        let why = "This file is packed, as a zip file is. Unpack it first, then add the file that is inside.";
+        Intake::Refused(why.to_owned())
     } else if was_meant_as_a_save(name, bytes, &no_save) {
-        no_save.to_string()
+        Intake::Refused(format!("This save can't be opened: {no_save}."))
     } else if is_a_rom(name, bytes) {
-        "it is not the supported ROM. Other versions of the game can't be opened yet, nor can a trimmed or changed copy of \
-         TrackMania DS (USA). The README has the SHA-1 of the right file, to compare"
-            .to_owned()
+        let why = "This isn't the right game file. The toolkit works with TrackMania DS (USA) only, not with other versions or \
+                   changed copies.";
+        Intake::WrongGame(why.to_owned())
     } else {
-        "the toolkit opens the TrackMania DS (USA) ROM, a save of that game, and single models (.nsbmd) and scripts (.luac, \
-         .dcsc) from it"
-            .to_owned()
-    };
-    Intake::Refused(format!("This file was not opened: {why}."))
+        let why = "The toolkit can't open this file. It takes your game, saves and ghosts of it, and single models and scripts from it.";
+        Intake::Refused(why.to_owned())
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -115,7 +183,7 @@ mod tests {
 
     fn refusal(name: &str, bytes: &[u8]) -> String {
         match sorted(name, bytes) {
-            Intake::Refused(why) => why,
+            Intake::Refused(why) | Intake::WrongGame(why) => why,
             _ => panic!("{name}: not refused"),
         }
     }
@@ -155,7 +223,7 @@ mod tests {
             ("x.luac", synth::foreign_script("diary")),
         ] {
             let why = refusal(name, &bytes);
-            assert!(why.contains("the toolkit opens the") && !why.contains("diary"));
+            assert!(why.contains("The toolkit can't open this file") && !why.contains("diary"));
         }
         for name in [
             "x.nsbmd",
@@ -166,7 +234,7 @@ mod tests {
             "x.bin",
         ] {
             let why = refusal(name, b"Dear diary");
-            assert!(why.contains("the toolkit opens the TrackMania DS (USA) ROM, a save"));
+            assert!(why.contains("It takes your game, saves and ghosts of it, and single models"));
             assert!(!why.contains("diary") && !why.contains(name), "{why}");
         }
     }
@@ -219,12 +287,13 @@ mod tests {
         rom.resize(5000, 1);
         let why = refusal("other.nds", &rom);
         for said in [
-            "Other versions of the game can't",
-            "trimmed or changed copy",
-            "README",
+            "isn't the right game file",
+            "(USA) only",
+            "other versions or changed copies",
         ] {
             assert!(why.contains(said), "{why}");
         }
+        assert!(matches!(sorted("other.nds", &rom), Intake::WrongGame(_)));
         // The same without that title, and without the ending but with the logo's check value.
         assert_eq!(refusal("other.nds", &[1; 5000]), why);
         rom[0x15C..0x15E].copy_from_slice(&LOGO_CHECK.1);

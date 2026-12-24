@@ -17,6 +17,7 @@ use tmds_core::strings::{Language, Part, latin1};
 use crate::blocks::scene::Texts;
 use crate::data_source::DataSource;
 use crate::model_view::Library;
+use crate::stays::Stays;
 use crate::viewers::{Panels, SourceContext, SourceView};
 
 /// The languages in the order of the columns: the one this version of the game starts in, the other ones it offers, then
@@ -78,6 +79,8 @@ struct TextsView {
     found_for: Option<String>,
     /// Columns that are shown; unset until the table's first frame shows how much room there is.
     columns: Option<[bool; 6]>,
+    /// Somebody has shown or hidden one.
+    columns_chosen: bool,
     /// The one or two languages of a narrow window.
     pair: (usize, Option<usize>),
     selected: Option<usize>,
@@ -198,6 +201,7 @@ impl TextsView {
             found: Vec::new(),
             found_for: None,
             columns: None,
+            columns_chosen: false,
             pair: (0, Some(1)),
             selected: None,
             copied: None,
@@ -309,7 +313,7 @@ impl TextsView {
                 }
                 ui.label("Show");
                 for (shown, l) in columns.iter_mut().zip(LANGUAGES) {
-                    ui.toggle_value(shown, l.label());
+                    self.columns_chosen |= ui.toggle_value(shown, l.label()).changed();
                 }
             });
         }
@@ -566,6 +570,42 @@ fn one_line(ui: &mut egui::Ui, cell: egui::Rect, text: egui::RichText) {
 }
 
 impl SourceView for TextsView {
+    fn choices(&mut self, s: &mut Stays<'_>) {
+        // As many as fit are shown until somebody chooses.
+        if s.is_told() && !self.columns_chosen {
+            s.cannot_say("texts.languages");
+        } else {
+            let word = |c: usize| crate::stays::LANGUAGES.iter().find(|l| l.1 == LANGUAGES[c]);
+            let word = |c: usize| word(c).map_or("", |l| l.0);
+            let shown = self.columns.unwrap_or_default();
+            let all = (0..LANGUAGES.len()).filter(|c| shown[*c]).map(word);
+            let mut all = all.collect::<Vec<_>>().join(" ");
+            let is_word = |w: &str| (0..LANGUAGES.len()).any(|c| word(c) == w);
+            let fits = |w: &str| !w.is_empty() && w.split(' ').all(is_word);
+            s.word("texts.languages", &mut all, "", fits);
+            if s.takes("texts.languages") {
+                self.columns_chosen = !all.is_empty();
+                let has = |c: usize| all.split(' ').any(|w| w == word(c));
+                self.columns = self.columns_chosen.then(|| std::array::from_fn(has));
+            }
+        }
+        let one = |c: usize| {
+            let l = crate::stays::LANGUAGES.iter().find(|l| l.1 == LANGUAGES[c]);
+            (l.map_or("", |l| l.0), c)
+        };
+        let all: [(&str, usize); 6] = std::array::from_fn(one);
+        s.one_of("texts.first", &mut self.pair.0, 0, &all);
+        let second = all.map(|(w, c)| (w, Some(c)));
+        let none = [("none", None)];
+        let second: Vec<_> = second.into_iter().chain(none).collect();
+        s.one_of("texts.second", &mut self.pair.1, Some(1), &second);
+        s.panels(
+            [None, Some("texts.details")],
+            &mut self.panels,
+            &mut self.width,
+        );
+    }
+
     fn title(&self) -> &str {
         "Texts"
     }

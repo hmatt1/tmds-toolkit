@@ -150,13 +150,16 @@ impl TrackKind {
     }
 }
 
-/// Where a custom track comes from.
+/// Where a custom track comes from, or which one it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CustomSource {
     /// A slot of a save file, 0..59 (`docs/formats/save.md` §3).
     Slot(u8),
     /// A bare packed track.
     PackedFile,
+    /// Wherever it comes from: the one with this fingerprint ([`crate::ghosts::TrackLayout::fingerprint`]). A slot is no name, since another save has another
+    /// track there. Ghosts belong to this.
+    Layout([u8; 20]),
 }
 
 impl CustomSource {
@@ -165,11 +168,12 @@ impl CustomSource {
         match self {
             CustomSource::Slot(n) => format!("slot {n}"),
             CustomSource::PackedFile => "packed track".to_owned(),
+            CustomSource::Layout(_) => "a track of your own".to_owned(),
         }
     }
 }
 
-/// [`TrackSource::number`] of [`CustomSource::PackedFile`]; no slot has it.
+/// [`TrackSource::number`] of a custom track that is not named by its slot; no slot has it.
 const PACKED_FILE_NUMBER: u8 = 0xFF;
 
 /// One source: built-in, or a custom track ([`TrackSource::custom`]), which is a race or platform track without a
@@ -185,7 +189,12 @@ pub struct TrackSource {
     /// The track number n (races 0..4, platform and puzzle 0..2, prebuilds the environment index, saved tracks the
     /// slot).
     pub number: u8,
+    /// Only [`CustomSource::Layout`].
+    pub layout: Option<[u8; 20]>,
 }
+
+/// What the names of layouts begin with.
+const OWN: &str = "own";
 
 /// Races per environment and difficulty.
 pub const RACES_PER_DIFFICULTY: u8 = 5;
@@ -207,7 +216,11 @@ impl TrackSource {
             difficulty: None,
             number: match from {
                 CustomSource::Slot(n) => n,
-                CustomSource::PackedFile => PACKED_FILE_NUMBER,
+                CustomSource::PackedFile | CustomSource::Layout(_) => PACKED_FILE_NUMBER,
+            },
+            layout: match from {
+                CustomSource::Layout(print) => Some(print),
+                CustomSource::Slot(_) | CustomSource::PackedFile => None,
             },
         }
     }
@@ -216,9 +229,10 @@ impl TrackSource {
     pub fn as_custom(&self) -> Option<CustomSource> {
         let custom =
             matches!(self.kind, TrackKind::Race | TrackKind::Platform) && self.difficulty.is_none();
-        custom.then_some(match self.number {
-            PACKED_FILE_NUMBER => CustomSource::PackedFile,
-            n => CustomSource::Slot(n),
+        custom.then_some(match (self.layout, self.number) {
+            (Some(print), _) => CustomSource::Layout(print),
+            (None, PACKED_FILE_NUMBER) => CustomSource::PackedFile,
+            (None, n) => CustomSource::Slot(n),
         })
     }
 
@@ -234,6 +248,7 @@ impl TrackSource {
                         folder_environment: Some(e),
                         difficulty: Some(d),
                         number: n,
+                        layout: None,
                     });
                 }
             }
@@ -250,6 +265,7 @@ impl TrackSource {
                         folder_environment: None,
                         difficulty: Some(*d),
                         number: n,
+                        layout: None,
                     });
                 }
             }
@@ -260,6 +276,7 @@ impl TrackSource {
                 folder_environment: Some(e),
                 difficulty: None,
                 number: e.index() as u8,
+                layout: None,
             });
         }
         v.sort_by_key(|s| s.order());
@@ -281,8 +298,13 @@ impl TrackSource {
 
     /// The script name the game loads (`raceTrackLoad`, `TrackEditor::enter`): `sta/practice/0`,
     /// `pla/easy/1`, `puz/hard/2`, `puz/hard/2-Layout`, `tracks/prebuild0`. For a custom track, which has no script, its
-    /// [`CustomSource::name`].
+    /// [`CustomSource::name`], and for a layout `own/race/stadium/` with the fingerprint in hex, which [`TrackSource::parse_own`] reads.
     pub fn name(&self) -> String {
+        if let (Some(print), Some(e)) = (self.layout, self.folder_environment) {
+            let print: String = print.iter().map(|b| format!("{b:02x}")).collect();
+            let e = e.name().to_ascii_lowercase();
+            return format!("{OWN}/{}/{e}/{print}", self.kind.name());
+        }
         if let Some(c) = self.as_custom() {
             return c.name();
         }
@@ -306,6 +328,28 @@ impl TrackSource {
         Self::all()
             .into_iter()
             .find(|s| s.name().to_ascii_lowercase() == lower)
+    }
+
+    /// Parses the [`TrackSource::name`] of a layout (any case).
+    pub fn parse_own(name: &str) -> Option<TrackSource> {
+        let lower = name.trim().to_ascii_lowercase();
+        let [OWN, kind, env, print] = lower.split('/').collect::<Vec<_>>()[..] else {
+            return None;
+        };
+        let is_platform = [TrackKind::Race, TrackKind::Platform]
+            .into_iter()
+            .find(|k| k.name() == kind)?
+            == TrackKind::Platform;
+        let env = Environment::ALL
+            .into_iter()
+            .find(|e| e.name().eq_ignore_ascii_case(env))?;
+        let is_hex = print.len() == 40 && print.bytes().all(|b| b.is_ascii_hexdigit());
+        let mut bytes = [0; 20];
+        for (i, b) in bytes.iter_mut().enumerate().filter(|_| is_hex) {
+            *b = u8::from_str_radix(&print[2 * i..2 * i + 2], 16).ok()?;
+        }
+        let layout = CustomSource::Layout(bytes);
+        is_hex.then(|| TrackSource::custom(layout, env, is_platform))
     }
 
     /// The VFS paths `ScriptFile::load` tries, in order (§1.1): `scripts/N.lua`, `scripts/N.luac`,
@@ -478,5 +522,48 @@ mod tests {
             }
         }
         assert!(TrackSource::all().iter().all(|s| s.as_custom().is_none()));
+    }
+
+    #[test]
+    fn a_layout_has_a_name_that_can_be_read() {
+        let print: [u8; 20] = std::array::from_fn(|i| 7 * i as u8 + 3);
+        for e in Environment::ALL {
+            for platform in [false, true] {
+                let s = TrackSource::custom(CustomSource::Layout(print), e, platform);
+                assert_eq!(s.as_custom(), Some(CustomSource::Layout(print)));
+                assert_eq!(TrackSource::parse_own(&s.name()), Some(s));
+                let loud = s.name().to_uppercase();
+                assert_eq!(TrackSource::parse_own(&loud), Some(s));
+                assert_eq!(TrackSource::parse(&s.name()), None);
+                assert!(!s.has_track_table() && s.ghost_paths().is_none());
+                // No slot, and no layout of another kind.
+                let others = [CustomSource::PackedFile, CustomSource::Slot(3)];
+                assert!(
+                    others
+                        .iter()
+                        .all(|o| TrackSource::custom(*o, e, platform) != s)
+                );
+                assert_ne!(
+                    TrackSource::custom(CustomSource::Layout(print), e, !platform),
+                    s
+                );
+            }
+        }
+        let hex = "0a".repeat(20);
+        assert!(TrackSource::parse_own(&format!("own/race/desert/{hex}")).is_some());
+        for bad in [
+            format!("own/race/desert/{hex}0"),
+            format!("own/race/desert/{}", &hex[1..]),
+            format!("own/puzzle/desert/{hex}"),
+            format!("own/race/moon/{hex}"),
+            format!("own/race/desert/{}", "+a".repeat(20)),
+            format!("own/race/desert/{}", "\u{e4}".repeat(20)),
+            format!("own/race/{hex}"),
+            "sta/easy/0".into(),
+            "own".into(),
+            String::new(),
+        ] {
+            assert_eq!(TrackSource::parse_own(&bad), None, "{bad}");
+        }
     }
 }

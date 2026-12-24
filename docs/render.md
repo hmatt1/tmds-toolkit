@@ -70,7 +70,7 @@ uses) and runs natively (Vulkan, DX12, Metal, GL) and in the browser (WebGPU onl
   caller decides the order; nothing is sorted**: opaque pixels are drawn first and translucent ones after them, both in
   list order. Where two translucent pixels with the same polygon ID overlap, the first in the list shows (deviation 21),
   so pass the instances in the game's draw order. Before any GPU work `validate_instances` checks the counts
-  (`limits::MAX_INSTANCES` = 4096, `limits::MAX_SCENE_MESHES` = 2¹⁵ over all instances; a track has at most 641
+  (`limits::MAX_INSTANCES` = 8192, `limits::MAX_SCENE_MESHES` = 2¹⁵ over all instances; a track has at most 641
   instances, ≤ 10 897 meshes: 127 pieces with up to four pillar parts each, and 6 for sky, ground and
   surroundings, all with the ROM's largest model's 17 meshes; a unit test derives it, and tmds-app's ROM tests measure
   2 196 meshes for the worst track the catalog allows and 200 instances, 597 meshes for the largest built-in one), each material override's length and that every transform is finite
@@ -79,7 +79,7 @@ uses) and runs natively (Vulkan, DX12, Metal, GL) and in the browser (WebGPU onl
   range of a dynamic offset) before the buffer grows, to the next power of two or, when only that fits, to exactly
   the slots needed. Their bytes are assembled in one buffer the renderer keeps, not a new one per frame. Repeated pipeline, texture, stencil and vertex-buffer state is not re-sent between draws.
   `render`/`render_with_overlays` are the one-instance case (`Scene::model` as its transform). A viewer whose camera
-  leaves the track must enlarge the sky itself (tmds-app's `tracks::camera::fit`): as in the game, the sky is depth
+  leaves the track must enlarge the sky itself (tmds-app's `tracks::fit`): as in the game, the sky is depth
   tested and would hide what is farther away than it.
 - **Track scenes** (`track.rs`, [formats/tracks.md](formats/tracks.md) §4): the game's draw orders (ground 4, sky
   11, surroundings 21; `Layer::sortVisuals` is ascending and stable), the race clip planes (1.0, 1400.0) and aspect;
@@ -112,6 +112,7 @@ uses) and runs natively (Vulkan, DX12, Metal, GL) and in the browser (WebGPU onl
   raw registers.
 - **Views**: `ViewMode::{Shaded, Normals, VertexColors, Uvs, Texture}`; `Wireframe::{Off, Overlay, Only}` draws the
   outlines of the DS polygons (quads as quads, not the split triangles).
+- **Lines with a thickness** (`ribbon.rs`, M13): an overlay whose pieces know their way up and their steps is drawn as a ribbon, with a width on the screen or in the world and colours by a value ([studio/lines.md](studio/lines.md)).
 - **Line overlays** (`overlay.rs`, M3): `LineOverlay { lines: Vec<Line { a, b, color } > }` with helpers `add_box`
   (axis-aligned box: footprint grid cells), `add_box_corners` (any 8 corners: a rotated trigger box) and
   `add_triangle`; `surface_color(value)` colours a collision triangle's surface value (the car's `SurfaceType`
@@ -125,8 +126,14 @@ uses) and runs natively (Vulkan, DX12, Metal, GL) and in the browser (WebGPU onl
   `validate_overlay` checks the count (`overlay::limits::MAX_OVERLAY_LINES` = 2²⁰ lines, 32 MiB; the block viewer's
   largest is a 10 080-cell collision grid, 120 960 lines) and that every coordinate is finite before anything is
   allocated (`RenderError::{TooLarge, BadOverlay}`), the buffer is checked against `max_buffer_size`, at most
-  `MAX_OVERLAY_DRAWS` (256) per frame, and the GPU calls run inside the renderer's error scopes. An empty model
+  `MAX_OVERLAY_MATRICES` (256) different matrices per frame (overlays with the same one share its uniform slot, so any number of lines in world space fits), and the GPU calls run inside the renderer's error scopes. An empty model
   (`upload(&RenderModel::default())`) draws overlays alone.
+  `LineOverlay::fill(corners, color)` adds **filled triangles** (M17): seen from both sides, drawn before the overlay's lines in the order they were added, with
+  the same depth test and blending, and no depth of their own. At most as many as lines. A ribbon has none.
+
+- **Pictures over the frame** (`over.rs`, M14): `draw_over(&target, &[OverDraw { image, part, at, room }])` draws uploaded pictures (`upload_texture`), or parts of them, over a finished frame, at places given in pixels of a
+  DS screen. `OverFit` lays that screen into a frame of any size; `room` says where, if the shape differs. A text is one draw for each letter, out of one picture. A DS pixel keeps sharp sides at any scale
+  ([formats/race-display.md](formats/race-display.md) 4). At most `over::limits::MAX_OVER_DRAWS` (4096) a call. What the GPU says about it belongs to the target's frame, like the frame itself.
 
 ## Frame structure
 
@@ -136,16 +143,22 @@ uses) and runs natively (Vulkan, DX12, Metal, GL) and in the browser (WebGPU onl
 2. Copy the W target to a sampled texture.
 3. Pass B: depth-equal opaque meshes; then translucent pixels (final alpha 1-30) of meshes that can produce them,
    in the same order as pass A, alpha-blended; then the wireframe.
-4. Pass C (only with overlays): the line overlays in the order given, colour and depth loaded, depth tested or not
+4. Pass C (only with overlays): the line overlays in the order given, of each first its filled triangles, colour and depth loaded, depth tested or not
    per overlay, never written. Overlay lines are not DS geometry: no lighting, fog, polygon ID or W.
+5. Pass D (only with ribbons): the ribbons ([studio/lines.md](studio/lines.md)), which test and write depth among themselves. Before them the translucent pixels of every instance with `DrawInstance::hides_ribbons` write
+   their depth, and nothing else: see-through cars. Translucent pixels have no depth before that, so all else is seen through them, and a ribbon behind them would be painted over them. Smoke does not do that: its
+   square pictures would cut into the ribbons, and a ribbon behind smoke lies over it.
+6. Pictures (`draw_over`, a call of its own): the pictures over the frame, in the order given, without depth.
 
 Not drawn: meshes whose material alpha is 0 (NitroSystem never draws them, §6), shadow polygons (mode 3) of a file, meshes
 with both face bits clear, pixels whose final alpha is 0 (texel alpha 0 included).
 
 **Shadow volumes** (`DrawInstance::shadow`; `drawShadowVolume`, §11; formats/cars.md §2.5) take their place among the
 translucent draws, in list order. The stencil's 8 bits are: 0-5 the polygon ID + 1 of the last translucent pixel, 6 "the
-pixel has polygon ID 2" (written by every opaque pixel, 1 for cars and 0 for all else, so whatever covers a car clears it), 7
-the shadow mask. Each volume is drawn three times, never writing depth: back faces set bit 7 where the depth test fails;
+pixel has polygon ID 2" (written by every opaque pixel, 1 for cars and 0 for all else, so whatever covers a car clears it, and by
+every translucent one that comes before the last shadow, by its own ID: a lamp on a car is darkened), 7 the shadow mask. After the
+last shadow translucent pixels leave bit 6 alone, because the ribbons take it for what is a car, also behind smoke; and a car's lamps
+are drawn once more, without colours, to set it again where no shadow has. Each volume is drawn three times, never writing depth: back faces set bit 7 where the depth test fails;
 both faces darken (17/32 of the pixel stays) where the test passes, bit 7 is set and bit 6 is not, and flip both bits, so a
 pixel is darkened once, however many faces or other cars' shadows cover it; the last pass clears what is left of bit 7. Over
 fogged ground the fog colour × its density is blended instead of black, since the DS fogs the darkened pixel.
@@ -176,6 +189,8 @@ drop, the sky transform and angle wrap. `tests/scene.rs` also checks that the gr
 camera (a tile at y = −1 is hidden by the plane at its low-camera height and shows above the sunk one) and that a
 scene's overlays are in world space whatever `Scene::model` holds. They skip with a loud `SKIPPED` message when no GPU adapter exists (e.g. CI
 without a GPU); with `TMDS_REQUIRE_GPU=1` a missing adapter fails them instead.
+
+`tests/over.rs` draws a made-up picture over an empty frame in five sizes: every DS pixel has its colour, nothing is seen of what is transparent, and at whole numbers there is no colour in between.
 
 `tests/shadow.rs` renders shadow volumes over a floor: 17/32 inside, nothing outside or for a volume wholly above or below,
 once for two that overlap, never on polygon ID 2 whatever the list order, but on what covers it, and on fogged ground at three
@@ -273,9 +288,8 @@ items marked (hw) are the L3 checks against melonDS.
     them).
 25. **Shadow polygons** (mode 3) in a file are not drawn (none in the ROM). The game's shadow volumes, drawn by
     `drawShadowVolume` outside the model data, are (see Frame structure). A shadow never falls on polygon ID 2 only: the DS
-    compares with whatever ID the pixel has, which is the same here, because all shadows have ID 2. A translucent pixel with ID
-    2 drawn before the shadow does not keep it away, as it may on the DS: only the cars' faint sheen is such, and it is on
-    opaque car pixels.
+    compares with whatever ID the pixel has, which is the same here, because all shadows have ID 2. That is the ID of the last
+    polygon drawn there, translucent ones included, as pictures of the running game show (`formats/car-effects.md` 5).
 
 ### Fog and global effects
 26. **Fog depth**: the fog depth (0-0x7FFF) is W · `Fog::depth_per_unit`, by default 0x7FFF/far (far plane at the

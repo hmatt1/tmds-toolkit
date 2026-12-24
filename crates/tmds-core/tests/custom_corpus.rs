@@ -277,3 +277,121 @@ fn every_id_in_every_environment() {
     assert!(good > 500 && bad > 1500, "{good} placed, {bad} refused");
     println!("ids: {good} pieces placed, {bad} refused by name");
 }
+
+/// One that somebody has built can be placed with other balloons out of itself alone, without the save it is from. It stays the same track.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn other_balloons_need_nothing_but_the_track() {
+    let vfs = vfs();
+    let mut others = 0;
+    for t in tracks() {
+        let name = t.source.name();
+        assert_eq!(t.identity(), t.source);
+        let packed = PackedTrack::decode(&saved(t).pack()).expect("decodes");
+        let load = |balloon_variant| {
+            let options = PlaceOptions { balloon_variant };
+            let from = CustomSource::Slot(7);
+            let own = CustomTrack::load(library(), &vfs, from, &packed, None, options);
+            own.unwrap_or_else(|e| panic!("{name}: {e}")).track
+        };
+        let shown = load(1);
+        let is = shown.identity();
+        assert_eq!(packed.identity(), Some(is), "{name}");
+        assert!(matches!(is.as_custom(), Some(CustomSource::Layout(_))));
+        for balloon in 0..3 {
+            let (own, want) = (shown.with_balloons(library(), &vfs, balloon), load(balloon));
+            let own = own.unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(
+                without_rows(&own.placement) == without_rows(&want.placement),
+                "{name}"
+            );
+            assert!(own.start == want.start && own.table == want.table, "{name}");
+            assert_eq!(
+                (own.source, own.medals),
+                (want.source, want.medals),
+                "{name}"
+            );
+            assert_eq!(own.identity(), is, "{name}");
+            others += usize::from(own.placement != shown.placement);
+            let built_in = t
+                .with_balloons(library(), &vfs, balloon)
+                .expect("the game's");
+            assert!(
+                without_rows(&built_in.placement) == without_rows(&want.placement),
+                "{name}"
+            );
+        }
+    }
+    assert!(others > 0, "no track has balloons");
+}
+
+/// The game's own tracks are far from what it may not load any more.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_games_tracks_are_loaded_easily() {
+    let vfs = vfs();
+    let size = |path: &str| {
+        let file = vfs.read_path(path);
+        file.unwrap_or_else(|e| panic!("{path}: {e}")).len()
+    };
+    let all = tracks().iter().map(|t| t.placement.bytes_to_load(&size));
+    let (least, most) = (all.clone().min().unwrap(), all.max().unwrap());
+    println!("{} to {} KB", least / 1024, most / 1024);
+    assert!(least > 20 * 1024 && most < 600 * 1024);
+    assert!(
+        tracks()
+            .iter()
+            .all(|t| !t.placement.has_block_without_shape())
+    );
+}
+
+/// Whether a block can be left without a shape because its neighbours of the same kind have all nine variants. Not in 24,000 heaps of one kind, in each other and
+/// as dense as there is room: the ninth variant was needed once.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn heaps_of_one_kind_have_shapes_enough() {
+    let vfs = vfs();
+    let mut seed = 5u64;
+    let mut chance = move |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    let (mut found, mut made) = (0, 0);
+    let mut most = std::collections::BTreeMap::new();
+    for (e, env) in library().catalog.envs.iter().enumerate() {
+        for id in env.pieces.keys().copied() {
+            for _ in 0..60 {
+                let count = 20 + chance(105);
+                let side = 5 + chance(8);
+                let pieces = (0..count)
+                    .map(|_| {
+                        [
+                            id,
+                            chance(4) as u8,
+                            (4 + chance(side)) as u8,
+                            0,
+                            (4 + chance(side)) as u8,
+                        ]
+                    })
+                    .collect();
+                let p = Packed {
+                    pieces,
+                    environment: e as u8,
+                    ..Packed::race()
+                };
+                let packed = PackedTrack::decode(&p.pack()).expect("decodes");
+                let (from, options) = (CustomSource::PackedFile, PlaceOptions::default());
+                let own = CustomTrack::load(library(), &vfs, from, &packed, None, options);
+                let Ok(own) = own else { continue };
+                made += 1;
+                let pl = &own.track.placement;
+                *most.entry(pl.max_dup_index()).or_insert(0) += 1;
+                found += usize::from(pl.has_block_without_shape());
+            }
+        }
+    }
+    println!("{found} found of {made}, highest {most:?}");
+    assert!(made > 20_000 && found == 0 && most.contains_key(&8));
+}

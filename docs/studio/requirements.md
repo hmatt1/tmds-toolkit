@@ -63,9 +63,12 @@ Two decisions carry everything else:
 - R1.6 The page says plainly what is stored and where, how much room it takes, and has **Forget this** for each item and **Forget
   everything**. If the browser refuses or clears its storage, the app still works and says so.
 - R1.7 Files are checked again when loaded from storage. A damaged one is explained and can be removed.
-- R1.8 Saves hold names and leftovers of deleted tracks, so remembering a save is a choice of its own, separate from the game.
+- R1.8 Saves are remembered like the game, without a question. Because they hold player names and leftovers of deleted tracks, a message says at once that
+  the save is kept on this device, with **Don't keep it** beside it, and **Forget** later removes all of it.
 - R1.9 **Export my library** and import it again, because a browser may clear its storage.
 - R1.10 Measured: a new user has the game open after two actions; a returning user sees Tracks without any.
+- R1.11 **Deleting ghosts can always be undone.** Deleted ghosts go to a **recycle bin**; only emptying the bin deletes. That is the person's alone, in the app: no command, script or
+  assistant deletes a stored ghost for good or empties the bin, whatever rights it has.
 
 ### R2 Replay effects
 Each effect is a separate switch, with a master switch for sound and one for effects. *Whose* means the
@@ -86,12 +89,13 @@ choice between **the followed ghost** and **all ghosts**.
 | R2.11 | Cameras: bumper, near and far chase, finish pull-back, on-board in loops, behaviour in jumps | as in the game | |
 | R2.12 | The game's race display: digits, panels, splits, blinking final time | as in the game | |
 | R2.13 | Slowly turning day sky (on by default); fades from and to white | as in the game | |
+| R2.18 | The environment's music, from the game's notes | as in the game; stands while the race does | |
 
 - R2.14 Sound starts off, with one visible button and a volume. Silent when paused, while jumping on the timeline, and at speeds other than 1x.
 - R2.16 Rows with several effects have a switch for each: the pictures, beeps and lights of the countdown; boost sound and widening view; each camera
   behaviour; sky and fades.
 - R2.17 One software mixer makes all sound, for listening and for video.
-- R2.15 Presets: **As in the game**, **Everything**, **Quiet**. Your choice is remembered.
+- R2.15 Presets: **As in the game**, **Everything**, **Signals only**. Your choice is remembered.
 
 ### R3 Driving and recording
 - R3.1 Drive any track, with keyboard or gamepad. First the 90 races, then platform, puzzle and your own tracks as each is proven, then touch
@@ -136,11 +140,11 @@ choice between **the followed ghost** and **all ghosts**.
   playback, effects, editing, physics, export, screenshots.
 - R6.2 **Parity is tested:** each command has a method, a schema, documentation and a test. Views get read-only state and a way to send commands, so the compiler catches a button
   without one. Only window layout and focus are exempt, in a written list.
-- R6.3 Desktop: off until switched on, on this computer only, with a secret token; requests from websites are refused. Also over standard input and output without
-  a port. Access to files is limited to folders the user allows.
+- R6.3 Desktop: off until switched on, on this computer and for this user only, over a pipe and not a port, so that no website reaches it. Also over standard input and output.
+  Access to files is limited to folders the user allows, and replacing a file needs a right of its own.
 - R6.4 Web: the same methods from the page's own JavaScript.
 - R6.6 Works while the window is hidden or minimised.
-- R6.7 Names of ghosts and tracks are passed on as data, never as instructions.
+- R6.7 Names of ghosts and tracks are passed on as data, never as instructions, and only to whoever asks for them.
 - R6.5 Batches, subscriptions to changes, progress and cancelling for long work, stable error codes, version negotiation.
 
 ### R7 Video export
@@ -178,6 +182,7 @@ choice between **the followed ghost** and **all ghosts**.
 - R10.2 Fast: thousands of cars in parallel on the processor, each in its own world, no graphics. Python is called once per batch and step, never per car.
   The target per processor core is set when the simulation's speed is measured. Published benchmarks, with the
   command to repeat them.
+- R10.12 Physics runs on all processor cores first. Whether a GPU version is worth it is decided by a measurement: [gpu-training.md](gpu-training.md).
 - R10.10 A plain `Sim` below the environments, for research beyond them: step, read and set the whole state, copy, run a batch.
 - R10.11 The supported Gymnasium versions are named and tested. A made-up track lets tests and first steps run without the game.
 - R10.3 Reproducible: seeds, exact states, saved and restored; the environment has a version in its name.
@@ -194,7 +199,7 @@ choice between **the followed ghost** and **all ghosts**.
 - R11.1 `tmds` runs every command without a window: simulate, edit, manage ghosts, render pictures and video, train and evaluate.
 - R11.2 `--json` everywhere, stable exit codes, script files, and help good enough to work from alone.
 - R11.3 `tmds rpc` (standard input and output) and `tmds mcp`, an [MCP](https://modelcontextprotocol.io/) server, so that an AI assistant
-  can operate the studio. It can start or join the desktop app.
+  can operate the studio. Joining the desktop app that is open is its next part.
 - R11.4 The optional assistant is **your** choice of program. The studio contains no AI service, no key and no network access.
 - R11.5 Anything that deletes or overwrites says so in its description and can be tried with `--dry-run`.
 
@@ -209,7 +214,7 @@ First what is quickly useful, while the physics is being built; then driving, an
 | 1 | M12 Library (R1) | Game, several saves, single files, remembered | Working offline |
 | 1 | M13 Lines and ghosts (R4, R8) | Medals and imported ghosts, looks, offsets, bulk changes, CSV, speed gradient | Other gradients |
 | 1 | M14 Sound and effects (R2) | Countdown, checkpoint sound, cameras, engine, race display, sky, fades, horn | Exact skids, smoke, crashes, lights and engine from inputs |
-| 1 | M10 Physics (R9.1, R9.8) | The 90 races, with the hook that explains each stage | Platform, puzzle and own tracks |
+| 1 | M10 Physics (R9.1, R9.8) | The 90 races, with the hook that explains each stage | Platform tracks (*done*, [more-tracks.md](more-tracks.md)), puzzle and own tracks |
 | 2 | M15 Driving and recording (R3) | Keyboard and gamepad, race your own ghost | Touch |
 | 3 | M16 Input editor (R5) | Edit with an instant line, compare | Branches |
 | 3 | M17 Physics lab (R9) | Stepping, forces, collisions, explained equations | Graphs, try-it, lessons |
@@ -241,7 +246,7 @@ Ghosts, projects, CSV files and scripts may come from anybody:
 
 Say so if you want one of them otherwise; each can still be changed cheaply before its milestone starts.
 
-1. The game file is **copied into the app's own storage** by default, with a visible note and a **Forget** button. For a save the app asks.
+1. The game file is **copied into the app's own storage** by default, with a visible note and a **Forget** button. **Settled by the owner:** saves are kept, too.
 2. Sound is off until you switch it on.
 3. Ghosts use the game's own ghost format, with our additions behind the recording. The studio does not write into game saves
    or game files.

@@ -19,6 +19,7 @@ use tmds_core::rom::{Rom, RomLayout, SUPPORTED_SHA1_HEX, SUPPORTED_SIZE, unsuppo
 use tmds_core::vfs::{NodeId, VFS_ZIP, Vfs, VfsIndex, ZipArchive, ZipLayout};
 
 use crate::data_source::{DataSource, DataSourceError, Entry, LoadedFile, human_size};
+use crate::library::rules::GAME_NAME;
 
 const ROM_PREFIX: &str = "rom/";
 const VFS_PREFIX: &str = "vfs/";
@@ -46,7 +47,6 @@ enum Target {
 }
 
 pub struct RomSource {
-    name: String,
     sha1_hex: String,
     bytes: Vec<u8>,
     entries: Vec<Entry>,
@@ -69,9 +69,9 @@ impl RomSource {
         let built = Self::parse(file.bytes(), file.sha1_hex());
         match built {
             Ok(p) => {
-                let (name, bytes, sha1_hex) = file.into_parts();
+                // Its file can be called anything, also something personal. The game has a name.
+                let (_, bytes, sha1_hex) = file.into_parts();
                 Ok(Self {
-                    name,
                     sha1_hex,
                     bytes,
                     entries: p.entries,
@@ -147,6 +147,11 @@ impl RomSource {
         })
     }
 
+    /// The whole file.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
     pub fn summary(&self) -> String {
         format!(
             "{} — {} ROM files, {} game files",
@@ -189,7 +194,7 @@ impl RomSource {
 
 impl DataSource for RomSource {
     fn label(&self) -> &str {
-        &self.name
+        GAME_NAME
     }
 
     fn entries(&self) -> &[Entry] {

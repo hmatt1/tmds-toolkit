@@ -31,7 +31,7 @@ use tmds_render::overlay::{LineOverlay, surface_color};
 use tmds_render::presets::Preset;
 
 use crate::model_view::adapter::{self, AdaptCache, Adapted};
-use crate::model_view::{LoadedSet, load_set};
+use crate::model_view::library::{LoadedSet, load_set};
 use crate::tracks::scene::readable;
 
 /// Cell size in world units (§2.3).

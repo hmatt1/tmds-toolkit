@@ -123,11 +123,18 @@ impl<'a> Part<'a, '_> {
     }
 }
 
-/// A piece of music's record. Its notes are not read.
+/// A piece of music's record. Its notes are read by [`super::Song`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SequenceRecord {
     pub name: String,
     pub bank: u16,
+    pub volume: u8,
+    /// Of its notes, when channels are short.
+    pub priority: u8,
+    /// The channels that its player may use, a bit each.
+    pub channels: u16,
+    /// Where its notes are in the archive, and how many bytes.
+    pub notes: (usize, usize),
 }
 
 /// One effect of an [`EffectArchive`].
@@ -288,15 +295,35 @@ impl SoundArchive {
                 .collect()
         };
 
+        let mut players = Vec::new();
+        let mut channels = Vec::new();
+        for (name, r) in records(PLAYER, 8)? {
+            players.push(symbols.name(name)?);
+            // None at all stands for all of them.
+            let mask = bytes::u16_at(r.rest, 2).filter(|m| *m != 0);
+            channels.push(mask.unwrap_or(u16::MAX));
+        }
+
         let mut sequences = Vec::new();
         for (name, r) in records(SEQUENCE, 12)? {
             let f = file("SSEQ", r.file)?;
             // The notes are not decoded: noted as music data.
             let start = f.size(0x18)?;
-            f.slice(start, f.size.saturating_sub(start))?;
+            let len = f.size.saturating_sub(start);
+            f.slice(start, len)?;
+            let field = |at: usize| r.rest.get(at).copied().unwrap_or(0);
+            let player = usize::from(field(9));
             sequences.push(SequenceRecord {
                 name: symbols.name(name)?,
                 bank: bytes::u16_at(r.rest, 4).unwrap_or(0),
+                volume: field(6),
+                priority: field(7),
+                channels: *channels.get(player).ok_or(SoundError::Missing {
+                    what: "player",
+                    number: player,
+                    count: channels.len(),
+                })?,
+                notes: (f.start + start, len),
             });
         }
 
@@ -356,10 +383,6 @@ impl SoundArchive {
             });
         }
 
-        let players = records(PLAYER, 8)?
-            .into_iter()
-            .map(|(name, _)| symbols.name(name))
-            .collect::<Result<_, _>>()?;
         for kind in PLAYER + 1..KINDS {
             for b in [&symbols, &info] {
                 let count = b.list(b.size(8 + 4 * kind)?, 1)?.len();

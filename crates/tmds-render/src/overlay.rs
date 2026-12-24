@@ -8,10 +8,12 @@
 //! ([`validate_overlay`], [`limits::MAX_OVERLAY_LINES`]): everything is checked before anything is allocated, buffers
 //! are checked against the device's limit, and GPU errors go to the renderer's error scopes.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use crate::RenderError;
 use crate::math::{IDENTITY4, Mat4};
+use crate::ribbon::{Along, GpuRibbon, RibbonDraw, RibbonLook};
 
 /// Limits for overlays, checked before anything is allocated.
 pub mod limits {
@@ -20,8 +22,9 @@ pub mod limits {
     /// 10 080 cells (12 edges each, 120 960 lines). At 32 bytes per line this is 32 MiB, far inside WebGPU's default
     /// 256 MiB `maxBufferSize`.
     pub const MAX_OVERLAY_LINES: usize = 1 << 20;
-    /// Most overlay draws in one frame (one 256-byte uniform slot each).
-    pub const MAX_OVERLAY_DRAWS: usize = 256;
+    /// Most different matrices among the overlays of one frame (one 256-byte uniform slot each). Overlays with the same matrix share a
+    /// slot, so there can be any number of those: the driven lines of hundreds of ghosts are all in world space.
+    pub const MAX_OVERLAY_MATRICES: usize = 256;
 }
 
 /// A line segment with an RGBA8 colour (alpha blends over what is drawn).
@@ -35,11 +38,24 @@ pub struct Line {
     pub color: [u8; 4],
 }
 
-/// A set of line segments.
+/// A filled triangle, seen from both sides, with an RGBA8 colour (alpha blends over what is drawn).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Filled {
+    /// The corners.
+    pub corners: [[f32; 3]; 3],
+    /// Colour, RGBA8, not premultiplied.
+    pub color: [u8; 4],
+}
+
+/// A set of line segments, and of filled triangles below them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LineOverlay {
     /// The segments.
     pub lines: Vec<Line>,
+    /// What makes a ribbon of them ([`crate::ribbon`]): as many as there are lines. Empty for hair lines.
+    pub along: Vec<Along>,
+    /// Drawn before the lines, one over the other in this order: they write no depth. A ribbon has none.
+    pub filled: Vec<Filled>,
 }
 
 /// The 12 edges of an axis-aligned box, as corner index pairs (corner bit 0 = x max, bit 1 = y max, bit 2 = z max).
@@ -70,6 +86,13 @@ impl LineOverlay {
         self.lines.push(Line { a, b, color });
     }
 
+    /// Adds one segment of a ribbon. All of them have to be added like this. The colour is for as long as nobody says another one
+    /// ([`GpuOverlay::set_look`]).
+    pub fn push_along(&mut self, a: [f32; 3], b: [f32; 3], color: [u8; 4], along: Along) {
+        self.push(a, b, color);
+        self.along.push(along);
+    }
+
     /// Adds the 12 edges of the axis-aligned box `min`..`max`.
     pub fn add_box(&mut self, min: [f32; 3], max: [f32; 3], color: [u8; 4]) {
         let corner = |i: usize| {
@@ -89,6 +112,11 @@ impl LineOverlay {
         for (i, j) in BOX_EDGES {
             self.push(corners[i], corners[j], color);
         }
+    }
+
+    /// Adds a filled triangle.
+    pub fn fill(&mut self, corners: [[f32; 3]; 3], color: [u8; 4]) {
+        self.filled.push(Filled { corners, color });
     }
 
     /// Adds the three edges of a triangle.
@@ -132,7 +160,7 @@ pub fn surface_color(value: i16) -> [u8; 4] {
 }
 
 /// Checks an overlay as [`crate::Renderer::upload_overlay`] does, without a GPU: at most
-/// [`limits::MAX_OVERLAY_LINES`] lines, every coordinate finite. Returns the line count.
+/// [`limits::MAX_OVERLAY_LINES`] lines, every coordinate finite, and of a ribbon everything about every line. Returns the line count.
 ///
 /// # Errors
 /// [`RenderError::TooLarge`] or [`RenderError::BadOverlay`].
@@ -144,6 +172,42 @@ pub fn validate_overlay(overlay: &LineOverlay) -> Result<usize, RenderError> {
             count: n,
             max: limits::MAX_OVERLAY_LINES,
         });
+    }
+    if !overlay.along.is_empty() && overlay.along.len() != n {
+        return Err(RenderError::BadOverlay {
+            line: overlay.along.len().min(n),
+            reason: "a ribbon needs to know as much about every line",
+        });
+    }
+    let triangles = overlay.filled.len();
+    if triangles > limits::MAX_OVERLAY_LINES {
+        return Err(RenderError::TooLarge {
+            what: "overlay triangles",
+            count: triangles,
+            max: limits::MAX_OVERLAY_LINES,
+        });
+    }
+    if triangles > 0 && !overlay.along.is_empty() {
+        return Err(RenderError::BadOverlay {
+            line: 0,
+            reason: "a ribbon has no filled triangles",
+        });
+    }
+    let finite = |f: &Filled| f.corners.iter().flatten().all(|v| v.is_finite());
+    if let Some(line) = overlay.filled.iter().position(|f| !finite(f)) {
+        return Err(RenderError::BadOverlay {
+            line,
+            reason: "a corner of a triangle is not finite",
+        });
+    }
+    for (i, a) in overlay.along.iter().enumerate() {
+        let numbers = a.up.iter().flatten().chain(&a.step).chain(&a.value);
+        if !numbers.copied().all(f32::is_finite) {
+            return Err(RenderError::BadOverlay {
+                line: i,
+                reason: "a number of a ribbon is not finite",
+            });
+        }
     }
     for (i, l) in overlay.lines.iter().enumerate() {
         if !l.a.iter().chain(&l.b).all(|v| v.is_finite()) {
@@ -166,7 +230,8 @@ pub struct OverlayDraw<'a> {
     /// [`crate::Renderer::render_scene`] nothing does, so the result is in world space
     /// ([`crate::Scene::model`] is not used there).
     pub matrix: Mat4,
-    /// Hidden behind the model (depth-tested, no depth write) or drawn on top.
+    /// Hidden behind the model (depth-tested, no depth write) or drawn on top. A ribbon has it finer in [`RibbonLook::hidden`], which counts
+    /// if it is tested.
     pub depth_test: bool,
 }
 
@@ -182,6 +247,41 @@ impl<'a> OverlayDraw<'a> {
     }
 }
 
+/// The different matrices of a frame's overlays, and which of them each overlay has. Ribbons do not count: each has its own beside its look.
+///
+/// # Errors
+/// [`RenderError::TooLarge`] for more than [`limits::MAX_OVERLAY_MATRICES`].
+pub(crate) fn overlay_slots(
+    overlays: &[OverlayDraw<'_>],
+) -> Result<(Vec<Mat4>, Vec<usize>), RenderError> {
+    let mut matrices: Vec<Mat4> = Vec::new();
+    let mut slots = Vec::new();
+    if overlays.iter().all(|d| d.overlay.ribbon.is_some()) {
+        return Ok((matrices, slots));
+    }
+    slots.reserve(overlays.len());
+    for d in overlays {
+        if d.overlay.ribbon.is_some() {
+            slots.push(usize::MAX);
+            continue;
+        }
+        // Mostly the one before has the same.
+        let known = matrices.iter().rposition(|m| *m == d.matrix);
+        slots.push(known.unwrap_or(matrices.len()));
+        if known.is_none() {
+            matrices.push(d.matrix);
+        }
+        if matrices.len() > limits::MAX_OVERLAY_MATRICES {
+            return Err(RenderError::TooLarge {
+                what: "overlay matrices",
+                count: matrices.len(),
+                max: limits::MAX_OVERLAY_MATRICES,
+            });
+        }
+    }
+    Ok((matrices, slots))
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct LineVertex {
@@ -191,15 +291,22 @@ pub(crate) struct LineVertex {
 
 /// An overlay uploaded to the GPU.
 pub struct GpuOverlay {
+    /// The hair lines; `None` for a ribbon.
     pub(crate) buffer: Option<wgpu::Buffer>,
     pub(crate) vertices: u32,
+    /// The filled triangles, if there are any, and how many corners they have.
+    pub(crate) filled: Option<(wgpu::Buffer, u32)>,
+    pub(crate) ribbon: Option<GpuRibbon>,
+    /// How a ribbon is drawn from now on.
+    pub(crate) draw: Cell<RibbonDraw>,
     pub(crate) work: crate::GpuWork,
 }
 
 /// Frees the lines now instead of at the web's next garbage collection (see [`crate::GpuModel`]'s).
 impl Drop for GpuOverlay {
     fn drop(&mut self) {
-        if let Some(b) = &self.buffer {
+        let filled = self.filled.as_ref().map(|(b, _)| b);
+        for b in self.buffer.iter().chain(filled) {
             b.destroy();
         }
     }
@@ -212,11 +319,50 @@ impl GpuOverlay {
         &self.work
     }
 
+    /// How a ribbon looks from now on, until it is said anew: a few numbers, nothing is uploaded again. Until the first time it is a hair line
+    /// in the colour of its first line. For hair lines it means nothing.
+    pub fn set_look(&self, look: RibbonLook) {
+        let clock = self.draw.get().clock;
+        self.draw.set(RibbonDraw { look, clock });
+    }
+
+    /// The step that the next picture shows, for a ribbon of which only a part is seen ([`RibbonLook::part`]).
+    pub fn set_clock(&self, clock: f32) {
+        let look = self.draw.get().look;
+        self.draw.set(RibbonDraw { look, clock });
+    }
+
     /// Number of lines.
     #[must_use]
     pub fn line_count(&self) -> u32 {
         self.vertices / 2
     }
+}
+
+/// Over what is there, by the colour's alpha; the picture keeps the larger alpha.
+pub(crate) const BLEND: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::SrcAlpha,
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    },
+    alpha: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Max,
+    },
+};
+
+/// See [`GpuOverlay::set_look`].
+pub(crate) fn plain(overlay: &LineOverlay) -> RibbonDraw {
+    let color = overlay.lines.first().map_or([255; 4], |l| l.color);
+    let [r, g, b, a] = color;
+    let look = RibbonLook {
+        opacity: f32::from(a) / 255.0,
+        colors: [[r, g, b]; crate::ribbon::RAMP],
+        ..RibbonLook::default()
+    };
+    RibbonDraw { look, clock: 0.0 }
 }
 
 pub(crate) const LINE_VERTEX_SIZE: u64 = size_of::<LineVertex>() as u64;
@@ -234,6 +380,16 @@ pub(crate) fn line_vertices(overlay: &LineOverlay) -> Vec<LineVertex> {
         });
     }
     v
+}
+
+pub(crate) fn filled_vertices(overlay: &LineOverlay) -> Vec<LineVertex> {
+    let corners = |f: &Filled| {
+        f.corners.map(|pos| LineVertex {
+            pos,
+            color: f.color,
+        })
+    };
+    overlay.filled.iter().flat_map(corners).collect()
 }
 
 pub(crate) fn upload_vertices(
@@ -258,12 +414,13 @@ pub(crate) struct OverlayUniform {
     pub mvp: [[f32; 4]; 4],
 }
 
-/// Pipelines and the per-draw uniform buffer for overlays, created on first use.
+/// Pipelines and the uniform buffer with the overlays' matrices, created on first use.
 pub(crate) struct OverlayGpu {
     shader: wgpu::ShaderModule,
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
-    pipelines: HashMap<bool, wgpu::RenderPipeline>,
+    /// By whether they are depth-tested, and whether they draw triangles and not lines.
+    pipelines: HashMap<(bool, bool), wgpu::RenderPipeline>,
     pub buffer: wgpu::Buffer,
     pub bind_group: wgpu::BindGroup,
     pub stride: u64,
@@ -314,7 +471,7 @@ impl OverlayGpu {
         }
     }
 
-    /// Grows the uniform buffer to hold `slots` draws (`slots` ≤ [`limits::MAX_OVERLAY_DRAWS`], checked by the
+    /// Grows the uniform buffer to hold `slots` matrices (`slots` ≤ [`limits::MAX_OVERLAY_MATRICES`], checked by the
     /// caller).
     pub fn ensure_capacity(&mut self, device: &wgpu::Device, slots: u64) {
         if slots <= self.capacity {
@@ -329,19 +486,20 @@ impl OverlayGpu {
     }
 
     /// A pipeline created by [`OverlayGpu::pipeline`].
-    pub fn get(&self, depth_test: bool) -> Option<&wgpu::RenderPipeline> {
-        self.pipelines.get(&depth_test)
+    pub fn get(&self, kind: (bool, bool)) -> Option<&wgpu::RenderPipeline> {
+        self.pipelines.get(&kind)
     }
 
     pub fn pipeline(
         &mut self,
         device: &wgpu::Device,
-        depth_test: bool,
+        (depth_test, fills): (bool, bool),
         depth_format: wgpu::TextureFormat,
         color_format: wgpu::TextureFormat,
     ) -> &wgpu::RenderPipeline {
         let (shader, layout) = (&self.shader, &self.pipeline_layout);
-        self.pipelines.entry(depth_test).or_insert_with(|| {
+        let kind = (depth_test, fills);
+        self.pipelines.entry(kind).or_insert_with(|| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("tmds-render overlay pipeline"),
                 layout: Some(layout),
@@ -356,7 +514,11 @@ impl OverlayGpu {
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                 },
                 primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::LineList,
+                    topology: if fills {
+                        wgpu::PrimitiveTopology::TriangleList
+                    } else {
+                        wgpu::PrimitiveTopology::LineList
+                    },
                     ..Default::default()
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
@@ -376,18 +538,7 @@ impl OverlayGpu {
                     entry_point: Some("fs_line"),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: color_format,
-                        blend: Some(wgpu::BlendState {
-                            color: wgpu::BlendComponent {
-                                src_factor: wgpu::BlendFactor::SrcAlpha,
-                                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                                operation: wgpu::BlendOperation::Add,
-                            },
-                            alpha: wgpu::BlendComponent {
-                                src_factor: wgpu::BlendFactor::One,
-                                dst_factor: wgpu::BlendFactor::One,
-                                operation: wgpu::BlendOperation::Max,
-                            },
-                        }),
+                        blend: Some(BLEND),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
@@ -487,11 +638,41 @@ mod tests {
                 };
                 limits::MAX_OVERLAY_LINES + 1
             ],
+            ..LineOverlay::default()
         };
         assert!(matches!(
             validate_overlay(&big),
             Err(RenderError::TooLarge { .. })
         ));
+        let mut o = LineOverlay::new();
+        o.fill([[0.0; 3], [1.0; 3], [2.0; 3]], [255; 4]);
+        assert_eq!(validate_overlay(&o).ok(), Some(0));
+        o.fill([[0.0; 3], [1.0, f32::NAN, 0.0], [2.0; 3]], [255; 4]);
+        assert!(matches!(
+            validate_overlay(&o),
+            Err(RenderError::BadOverlay { line: 1, .. })
+        ));
+        // A ribbon knows the same about every line, all of it numbers.
+        let along = |v: f32| Along {
+            up: [[0.0, 1.0, 0.0]; 2],
+            step: [0.0, v],
+            value: [0.0; 2],
+        };
+        let mut o = LineOverlay::new();
+        o.push_along([0.0; 3], [1.0; 3], [255; 4], along(1.0));
+        assert_eq!(validate_overlay(&o).ok(), Some(1));
+        o.push_along([1.0; 3], [2.0; 3], [255; 4], along(f32::INFINITY));
+        assert!(matches!(
+            validate_overlay(&o),
+            Err(RenderError::BadOverlay { line: 1, .. })
+        ));
+        o.along.pop();
+        assert!(matches!(
+            validate_overlay(&o),
+            Err(RenderError::BadOverlay { line: 1, .. })
+        ));
+        let bytes = limits::MAX_OVERLAY_LINES as u64 * crate::ribbon::MOST_BYTES_PER_LINE;
+        assert!(bytes + 1024 <= wgpu::Limits::default().max_buffer_size);
         // The largest overlay fits WebGPU's default buffer limit.
         let bytes = limits::MAX_OVERLAY_LINES as u64 * 2 * LINE_VERTEX_SIZE;
         assert!(bytes <= wgpu::Limits::default().max_buffer_size);

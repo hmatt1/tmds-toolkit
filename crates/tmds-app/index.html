@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>TrackMania DS toolkit</title>
+  <title>TrackMania DS toolkit: drive the tracks in your browser</title>
 
   <!-- The Rust app. Trunk replaces this tag with `pattern_script` from Trunk.toml, which only
        defines window.tmdsStart(); nothing is downloaded until the WebGPU check below passes. -->
@@ -28,6 +28,14 @@
     /* While the app runs, eframe owns the whole window. */
     body.app-running { overflow: hidden; height: 100%; }
     body.app-running, html:has(body.app-running) { height: 100%; }
+    /* On a phone the browser's own gestures would take fingers away from whoever drives. */
+    body.app-running, html:has(body.app-running) {
+      touch-action: none; overscroll-behavior: none;
+      -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+    }
+    /* Safari lets nobody type where nothing can be selected. */
+    input, textarea { -webkit-user-select: text; user-select: text; }
+    canvas#tmds_canvas { touch-action: none; }
     canvas#tmds_canvas {
       position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: block;
     }
@@ -48,6 +56,7 @@
     .notice { background: var(--warn-bg); color: var(--warn-fg); border-color: transparent; }
     .notice h2 { margin: 0 0 .35rem; font-size: 1.2rem; }
     .notice p { margin: 0; }
+    .notice button { margin-top: .9rem; min-height: 48px; padding: 0 1.2rem; font: inherit; font-weight: 600; }
     .card h3 { margin: 0 0 .5rem; font-size: 1rem; }
     .card ul { margin: 0; padding-left: 1.2rem; }
     .card li { margin: .2rem 0; }
@@ -67,12 +76,13 @@
 
   <main id="home" hidden>
     <h1>TrackMania DS toolkit</h1>
-    <p class="tagline" data-not-crash>A viewer for the files inside your own copy of TrackMania DS, running
-      entirely in your browser.</p>
+    <p class="tagline" data-not-crash>Drive on the tracks in your own copy of TrackMania DS, edit your drives, and look
+      at everything that is in the game, entirely in your browser.</p>
 
     <section class="card notice" role="alert">
       <h2 id="home_title">Your browser doesn't support WebGPU</h2>
       <p id="home_reason">This app draws everything with WebGPU, and this browser doesn't offer it.</p>
+      <button id="home_reload" hidden onclick="location.reload()">Reload the page</button>
       <details id="home_details" hidden>
         <summary>Technical details</summary>
         <pre id="home_detail_text"></pre>
@@ -94,7 +104,8 @@
     <section class="card" data-not-crash>
       <h3>Your files stay with you</h3>
       <p class="small">You bring your own ROM: the app has no game data of its own. Files you open
-        are read on your device and are never uploaded anywhere.</p>
+        are read on your device and are never uploaded anywhere. Your browser keeps the game, your saves, your drives and your
+        settings for next time, unless you untick the box for that.</p>
     </section>
   </main>
 
@@ -121,10 +132,34 @@
     // Called by the app's panic hook (src/main.rs) if it crashes, also during start-up. The panic message is the
     // useful one, so it wins over the generic error the failed start then rejects with.
     let panicked = false;
+    // That the app is opening what somebody has looked at last (src/library/web.rs, `Opening`). If that is what stops it, the next visit begins
+    // with something else. Whoever leaves the page has not seen it stop.
+    const opening = (failed) => {
+      const name = 'tmds-toolkit.opening';
+      try {
+        const is = localStorage.getItem(name);
+        if (failed && is !== null) localStorage.setItem(name, 'failed');
+        if (!failed && is !== 'failed') localStorage.removeItem(name);
+      } catch { /* no storage, no note */ }
+    };
+    const leaves = () => { if (!panicked) opening(false); };
+    window.addEventListener('pagehide', leaves);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) leaves(); });
     window.tmdsShowFailure = (message) => {
       panicked = true;
+      opening(true);
       showHome('The app stopped because of an error',
                'Something went wrong while running. Reloading the page may help.', message, true);
+    };
+
+    // Called when the graphics card is gone (src/app.rs): the canvas is empty then, so the app cannot say it itself. It is nobody's fault, least of all
+    // that of what was open: no note for the next visit.
+    window.tmdsGraphicsLost = (message) => {
+      showHome('The graphics card has stopped',
+               'Phones and computers sometimes take it away from a page, for example while it is in the background. Reload the page to go on. What you ' +
+               'have kept on this device is still there; a drive that was not kept is lost.', message, true);
+      el('home_details').open = false;
+      el('home_reload').hidden = false;
     };
 
     async function webGpuProblem() {

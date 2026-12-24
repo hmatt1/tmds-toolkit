@@ -208,7 +208,8 @@ A shadow **volume**, not a decal (`playerCarUpdate`, `ov002_player_car.cpp:755-7
 - It is drawn by `drawShadowVolume` ([nds-3d.md](nds-3d.md) §11): the shape twice in shadow mode with alpha 14. Lights are
   off and emission is 0, so its colour is black: ground in shadow keeps about 17/32 of its colour (hw blend).
 - The shadow pass has polygon ID 2, the ID every car material gets at load ([nds-3d.md](nds-3d.md) §10.2), and the DS does
-  not draw a shadow on pixels of the same ID (hw). **So a car's shadow never falls on any car.** Lamp quads have other IDs.
+  not draw a shadow on pixels of the same ID (hw). **So a car's shadow never falls on any car's
+  body.** Lamps have other IDs (47 to 49), and it does darken them where they are inside of it ([car-effects.md](car-effects.md) 1).
 - Shown at levels 0-2, hidden when the car is hidden or on-board (§2.8, §2.9).
 
 **Drawing it with a stencil buffer.** Stencil bit A marks "a car's opaque pixel is in front", bit B is the shadow mask.

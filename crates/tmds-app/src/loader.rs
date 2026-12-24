@@ -24,6 +24,15 @@ use crate::data_source::LoadedFile;
 pub const MAX_FILE_LEN: u64 = tmds_core::save::MAX_FILE_LEN as u64;
 const _: () = assert!(tmds_core::rom::SUPPORTED_SIZE as u64 <= MAX_FILE_LEN);
 
+/// How long a file that begins like this may be: a library that was exported can hold more than a game.
+fn limit_for(head: &[u8]) -> u64 {
+    if crate::library::bundle::is_one(head) {
+        crate::library::bundle::MAX_LEN
+    } else {
+        MAX_FILE_LEN
+    }
+}
+
 /// Hash work done per frame before yielding back to the UI.
 const HASH_BUDGET: Duration = Duration::from_millis(8);
 /// Bytes hashed between budget checks.
@@ -156,13 +165,17 @@ impl Loader {
         self.picking = true;
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
 
-        #[cfg(not(target_arch = "wasm32"))]
+        // A test must not open a window of the system: it goes on with [`Loader::picked`].
+        #[cfg(test)]
+        drop((tx, ctx));
+
+        #[cfg(all(not(test), not(target_arch = "wasm32")))]
         std::thread::spawn(move || {
             send(&tx, &ctx, Msg::Picked(rfd::FileDialog::new().pick_file()));
         });
 
         // Not rfd's own reading: it waits for ever when the browser cannot read the file.
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(not(test), target_arch = "wasm32"))]
         wasm_bindgen_futures::spawn_local(async move {
             let file = rfd::AsyncFileDialog::new().pick_file().await;
             send(&tx, &ctx, Msg::Picked(file.map(|f| f.inner().clone())));
@@ -200,7 +213,7 @@ impl Loader {
         #[cfg(not(target_arch = "wasm32"))]
         std::thread::spawn(move || {
             let start = Instant::now();
-            let read = read_path(&source, MAX_FILE_LEN);
+            let read = read_path(&source, limit_for);
             let read_time = start.elapsed();
             let msg = Msg::Read {
                 number,
@@ -312,14 +325,23 @@ fn too_large(max: u64) -> String {
 
 /// The file's own name and its bytes. The errors are the system's, which name no file.
 #[cfg(not(target_arch = "wasm32"))]
-fn read_path(path: &std::path::Path, max: u64) -> Result<(String, Vec<u8>), String> {
+fn read_path(
+    path: &std::path::Path,
+    limit_for: impl Fn(&[u8]) -> u64,
+) -> Result<(String, Vec<u8>), String> {
+    use std::io::Read as _;
     let name = path
         .file_name()
         .map_or_else(|| "file".to_owned(), |n| n.to_string_lossy().into_owned());
     let said = |e: std::io::Error| e.to_string();
-    let file = std::fs::File::open(path).map_err(said)?;
+    let mut file = std::fs::File::open(path).map_err(said)?;
     let len = file.metadata().map_err(said)?.len();
-    Ok((name, read_capped(file, len, max)?))
+    let mut head = Vec::new();
+    let mut begins = file.by_ref().take(crate::library::bundle::HEAD as u64);
+    begins.read_to_end(&mut head).map_err(said)?;
+    let max = limit_for(&head);
+    let whole = std::io::Cursor::new(head).chain(file);
+    Ok((name, read_capped(whole, len, max)?))
 }
 
 /// Everything in `file`, which is `len` bytes long, as its folder says. Nothing is read when that is more than `max`.
@@ -342,13 +364,20 @@ fn read_capped(file: impl std::io::Read, len: u64, max: u64) -> Result<Vec<u8>, 
 /// The same for the browser's file.
 #[cfg(target_arch = "wasm32")]
 async fn read_file(file: &web_sys::File) -> Result<(String, Vec<u8>), String> {
+    const LOST: &str =
+        "the browser cannot read it. It may have been moved or changed; choose it again.";
     if file.size() > MAX_FILE_LEN as f64 {
-        return Err(too_large(MAX_FILE_LEN));
+        let head = file.slice_with_i32_and_i32(0, crate::library::bundle::HEAD as i32);
+        let head = head.map_err(|_| LOST.to_owned())?.array_buffer();
+        let head = wasm_bindgen_futures::JsFuture::from(head).await;
+        let head = web_sys::js_sys::Uint8Array::new(&head.map_err(|_| LOST.to_owned())?);
+        let max = limit_for(&head.to_vec());
+        if file.size() > max as f64 {
+            return Err(too_large(max));
+        }
     }
     let buffer = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await;
-    let buffer = buffer.map_err(|_| {
-        "the browser cannot read it. It may have been moved or changed; choose it again.".to_owned()
-    })?;
+    let buffer = buffer.map_err(|_| LOST.to_owned())?;
     let bytes = web_sys::js_sys::Uint8Array::new(&buffer).to_vec();
     Ok((file.name(), bytes))
 }
@@ -560,8 +589,8 @@ mod tests {
         }
         let dir = Folder::new("large");
         let small = dir.file("small", 1000);
-        assert!(read_path(&small, 1000).is_ok());
-        let reason = read_path(&small, 999).expect_err("too large");
+        assert!(read_path(&small, |_| 1000).is_ok());
+        let reason = read_path(&small, |_| 999).expect_err("too large");
         assert!(reason.contains("larger than"), "{reason}");
         // One byte over the real limit. It takes no room on the disk, and no time, as nothing of it is read.
         let huge = dir.0.join("huge");

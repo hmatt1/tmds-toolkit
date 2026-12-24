@@ -1,0 +1,436 @@
+# start
++Ghosts
++Driven lines
++Off
++Lines
++Trails
++Detailed cars
++Gold against
++silver
++bronze
++Checkpoint 1
++0:01.24
++-0:00.24
++End of lap 1
++0:02.49
++-0:00.49
++Checkpoint 1
++0:03.73
++-0:00.74
++Finish
++0:04.98
++-0:00.99
++A ghost holds where the car was, how it leaned and how it was steered. It doesn't hold which buttons were pressed.
++Glide between the recorded moments
++Hide ghosts that overlap
++Names over the ghosts
++Play
++Drive
++Sound
++Save as video…
++Restart
++1x
++‹
++›
++Gold
++Silver
++Bronze
++0:00.00
++0 km/h
++Lap 1 of 2
++Camera
++Overview
++Fly around
++Start line
++Behind the car
++Above the car
++No graphics device: the track cannot be drawn.
++Gold
++Drag to turn, right-drag to move, wheel or pinch to zoom, double-click to see the whole track again. After a click, the arrow keys and + and - do the same. The sky is drawn larger than in the game so it doesn't hide the scenery.
+# click Play 0
+-Play
+-‹
+-›
+-0:00.00
+-Gold
+-Drag to turn, right-drag to move, wheel or pinch to zoom, double-click to see the whole track again. After a click, the arrow keys and + and - do the same. The sky is drawn larger than in the game so it doesn't hide the scenery.
++Pause
++0:00.04
+# 20 frames
+-0:00.04
+-0 km/h
++0:00.38
++107 km/h
+# 20 frames
+-0:00.38
++0:00.71
+# 20 frames
+-0:00.71
++0:01.04
+# 20 frames
+-0:01.04
++0:01.37
++Checkpoint 1
++-0:00.24
++to silver
+# click Pause 0
+-Pause
+-0:01.37
++Play
++‹
++›
++0:01.42
++Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back behind it. After a click, the arrow keys and + and - do the same.
+# click Restart 0
+-0:01.42
+-107 km/h
+-Checkpoint 1
+--0:00.24
+-to silver
++0:00.00
++0 km/h
+# click › 0
+-0:00.00
++0:00.01
+# click › 0
+-0:00.01
++0:00.03
+# click › 0
+-0:00.03
++0:00.04
+# click ‹ 0
+-0:00.04
++0:00.03
+# key Period Modifiers::NONE
+-0:00.03
++0:00.04
+# key Comma Modifiers::NONE
+-0:00.04
++0:00.03
+# key ArrowRight Modifiers::NONE
+-0:00.03
++0:00.04
+# key ArrowLeft Modifiers::NONE
+-0:00.04
++0:00.03
+# key ArrowRight Modifiers { shift: true }
+-0:00.03
+-0 km/h
++0:01.02
++107 km/h
+# key ArrowRight Modifiers { shift: true }
+-0:01.02
++0:02.02
++Checkpoint 1
++-0:00.24
++to silver
+# key ArrowLeft Modifiers { shift: true }
+-0:02.02
+-Checkpoint 1
+--0:00.24
+-to silver
++0:01.02
+# timeline: press
+-0:01.02
++0:01.16
+# timeline: 1
+-0:01.16
++0:01.74
++Checkpoint 1
++-0:00.24
++to silver
+# timeline: 2
+-0:01.74
+-Lap 1 of 2
+-Checkpoint 1
+--0:00.24
++0:02.90
++Lap 2 of 2
++End of lap 1
++-0:00.49
+# timeline: 3
+-0:02.90
+-End of lap 1
+--0:00.49
++0:04.98
++Finished
++-0:00.99
+# timeline: 4
+-107 km/h
++0 km/h
+# timeline: 5
+-0:04.98
+-0 km/h
+-Lap 2 of 2
+-Finished
+--0:00.99
++0:02.32
++107 km/h
++Lap 1 of 2
++Checkpoint 1
++-0:00.24
+# timeline: let go
+# key ArrowRight Modifiers::NONE
+-0:02.32
++0:02.34
+# click Play 0
+-Play
+-‹
+-›
+-0:02.34
+-Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back behind it. After a click, the arrow keys and + and - do the same.
++Pause
++0:02.39
+# 10 frames
+-0:02.39
+-Lap 1 of 2
+-Checkpoint 1
+--0:00.24
++0:02.55
++Lap 2 of 2
++End of lap 1
++-0:00.49
+# timeline while it plays: press
+-0:02.55
+-End of lap 1
+--0:00.49
++0:04.05
++Checkpoint 1
++-0:00.74
+# timeline while it plays: 1
+-0:04.05
+-Lap 2 of 2
+-Checkpoint 1
+--0:00.74
+-to silver
++0:00.58
++Lap 1 of 2
+# timeline while it plays: let go
+-0:00.58
++0:00.63
+# click Pause 0
+-Pause
+-0:00.63
++Play
++‹
++›
++0:00.68
++Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back behind it. After a click, the arrow keys and + and - do the same.
+# click 1x
++1/4x
++1/2x
++1x
++2x
++4x
+# click 1/4x
+-1x
++1/4x
+# click Play 0
+-Play
+-‹
+-›
+-0:00.68
+-Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back behind it. After a click, the arrow keys and + and - do the same.
+-1/4x
+-1/2x
+-1x
+-2x
+-4x
++Pause
++0:00.69
+# 15 frames
+-0:00.69
++0:00.76
+# click Pause 0
+-Pause
+-0:00.76
++Play
++‹
++›
++0:00.78
++Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back behind it. After a click, the arrow keys and + and - do the same.
+# click 1/4x
++1/4x
++1/2x
++1x
++2x
++4x
+# click 1/2x
+-1/4x
++1/2x
+# click Play 0
+-Play
+-‹
+-›
+-0:00.78
+-Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back behind it. After a click, the arrow keys and + and - do the same.
+-1/4x
+-1/2x
+-1x
+-2x
+-4x
++Pause
++0:00.81
+# 15 frames
+-0:00.81
++0:00.92
+# click Pause 0
+-Pause
+-0:00.92
++Play
++‹
++›
++0:00.96
++Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back behind it. After a click, the arrow keys and + and - do the same.
+# click 1/2x
++1/4x
++1/2x
++1x
++2x
++4x
+# click 2x
+-1/2x
++2x
+# click Play 0
+-Play
+-‹
+-›
+-0:00.96
+-Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back behind it. After a click, the arrow keys and + and - do the same.
+-1/4x
+-1/2x
+-1x
+-2x
+-4x
++Pause
++0:01.09
+# 15 frames
+-0:01.09
++0:01.59
++Checkpoint 1
++-0:00.24
++to silver
+# click Pause 0
+-Pause
+-0:01.59
++Play
++‹
++›
++0:01.69
++Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back behind it. After a click, the arrow keys and + and - do the same.
+# click 2x
++1/4x
++1/2x
++1x
++2x
++4x
+# click 4x
+-2x
++4x
+# click Play 0
+-Play
+-‹
+-›
+-0:01.69
+-Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back behind it. After a click, the arrow keys and + and - do the same.
+-1/4x
+-1/2x
+-1x
+-2x
+-4x
++Pause
++0:01.95
+# 15 frames
+-0:01.95
+-Lap 1 of 2
+-Checkpoint 1
+--0:00.24
++0:02.95
++Lap 2 of 2
++End of lap 1
++-0:00.49
+# click Pause 0
+-Pause
+-0:02.95
++Play
++‹
++›
++0:03.15
++Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back behind it. After a click, the arrow keys and + and - do the same.
+# click 4x
++1/4x
++1/2x
++1x
++2x
++4x
+# click 1x
+-4x
++1x
+# click Play 0
+-Play
+-‹
+-›
+-0:03.15
+-Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back behind it. After a click, the arrow keys and + and - do the same.
+-1/4x
+-1/2x
+-1x
+-2x
+-4x
++Pause
++0:03.22
+# 15 frames
+-0:03.22
++0:03.45
+# click Pause 0
+-Pause
+-0:03.45
++Play
++‹
++›
++0:03.50
++Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back behind it. After a click, the arrow keys and + and - do the same.
+# near the end: press
+-0:03.50
+-End of lap 1
+--0:00.49
++0:04.98
++Finished
++-0:00.99
+# near the end: 1
+# near the end: let go
+# click Play 0
+-Play
+-‹
+-›
+-Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back behind it. After a click, the arrow keys and + and - do the same.
++Pause
+# 60 frames
+-Pause
+-107 km/h
++Play
++‹
++›
++0 km/h
++Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back behind it. After a click, the arrow keys and + and - do the same.
+# click Play 0
+-Play
+-‹
+-›
+-0:04.98
+-Lap 2 of 2
+-Finished
+--0:00.99
+-to silver
+-Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back behind it. After a click, the arrow keys and + and - do the same.
++Pause
++0:00.04
++Lap 1 of 2
+# 10 frames
+-0:00.04
+-0 km/h
++0:00.21
++107 km/h
+# Space: pauses
+# Space: plays
+# Space: pauses

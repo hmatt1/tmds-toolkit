@@ -1,0 +1,1450 @@
+//! The state, and the one place where it changes.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde_json::Value as Json;
+use tmds_core::ghosts::{Medal, MedalGhost};
+use tmds_core::tracks::fx;
+
+use crate::cameras::{CameraChoice, Following};
+use crate::clock::{Sight, Transport};
+use crate::commands::{
+    Around, Command, Edit, JobCx, Redone, Start, Undone, View, ViewCx, call_command, call_query,
+};
+use crate::document::{Document, EditCx, Part, Value, Whose};
+use crate::drive::{Check, Driving, Ended, Preparing, UpTo, Wheel};
+use crate::error::{Error, Kind};
+use crate::history::{By, Caller, Hands, History};
+use crate::jobs::{Ask, Import, JobId, JobState, Jobs, Outcome, Over, Slice, Target, What, gone};
+use crate::kept::{Drives, LastDrive, Stored};
+use crate::keys::Keys;
+use crate::names::GhostKey;
+use crate::own::{GhostFile, MAX_SHOWN};
+use crate::physics::{KeptDrive, KeptNear, Lab};
+use crate::race::{Driver, Ground, Origin, Race, Recording};
+use crate::registry::CommandKind;
+use crate::runs::{Driven, Run};
+use crate::shape::{Options, Visit};
+use crate::sounds::{Loudness, Motions, Working};
+use crate::studio::{Build, Report};
+
+/// What the undo steps may take, in bytes; less on the web, where all memory is that of one page.
+const HISTORY_LIMIT: usize = if cfg!(target_arch = "wasm32") {
+    32 << 20
+} else {
+    128 << 20
+};
+
+/// How the view behind the followed car has been turned by hand, on top of the game's camera. `camera.set` has the limits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Behind {
+    /// Radians.
+    pub yaw: f32,
+    pub pitch: f32,
+    /// Times the game's distance.
+    pub distance: f32,
+}
+
+impl Behind {
+    /// The nearest and the farthest.
+    pub const DISTANCES: (f32, f32) = (0.5, 8.0);
+}
+
+impl Default for Behind {
+    fn default() -> Self {
+        Self {
+            yaw: 0.0,
+            pitch: 0.0,
+            distance: 1.0,
+        }
+    }
+}
+
+/// What view commands change. It is not undone.
+#[derive(Clone, Debug)]
+pub struct Stage {
+    pub transport: Transport,
+    /// The ghost the clock, the details and the camera are about; see [`State::focus`].
+    pub followed: GhostKey,
+    pub behind: Behind,
+    /// The ghosts that `ghosts.select` has chosen, for whatever is to be done with all of them.
+    pub selected: BTreeSet<GhostKey>,
+    /// Which camera goes with the car, and what it does by itself. The person's own, whatever is open.
+    pub cameras: CameraChoice,
+    /// The ghost whose timeline is open, with its buttons or its steering.
+    pub timeline: Option<GhostKey>,
+    /// The person's own, whatever is open.
+    pub sound: Loudness,
+    /// The physics lab. The person's own, too.
+    pub lab: Lab,
+    /// How often the horn's button has been pressed: whoever listens sounds it when this has grown.
+    pub(crate) horns: u64,
+}
+
+impl Default for Stage {
+    fn default() -> Self {
+        Self {
+            transport: Transport::default(),
+            followed: GhostKey::Medal(Medal::Gold),
+            behind: Behind::default(),
+            selected: BTreeSet::new(),
+            cameras: CameraChoice::default(),
+            timeline: None,
+            sound: Loudness::default(),
+            lab: Lab::default(),
+            horns: 0,
+        }
+    }
+}
+
+/// Everything a view can read.
+#[derive(Default)]
+pub struct State {
+    pub doc: Document,
+    /// The ghosts of the open track, if it has any.
+    pub race: Option<Race>,
+    pub stage: Stage,
+    /// The numbers of ghosts that are being imported, each with its job. They are in no list yet.
+    pub coming: BTreeMap<u32, JobId>,
+    /// What is known of the buttons of the project's ghosts, by their numbers. A ghost's file never changes, so neither does this.
+    pub checks: BTreeMap<u32, Check>,
+    /// Whether the person has undone something that can be done again.
+    pub can_redo: bool,
+    /// Runs as they were when the person saved them as a file.
+    pub(crate) saved_runs: BTreeMap<u32, Arc<Run>>,
+    /// What the runs of the document come to, by their numbers.
+    pub(crate) runs: BTreeMap<u32, Driven>,
+    /// What can be heard of the ghosts.
+    pub(crate) motions: Motions,
+    /// The ghost whose steps are looked at in the physics lab.
+    pub(crate) kept_drive: KeptDrive,
+    /// The same of one without buttons.
+    pub(crate) kept_near: KeptNear,
+    /// Who drives, if somebody does.
+    pub drive: Driving,
+    /// What the last drive has come to, until the next one or until somebody has seen it.
+    pub ended: Option<Ended>,
+    /// The keys for driving. They are the person's, whatever game is open.
+    pub keys: Keys,
+    /// The person's last finished drive that they have not kept.
+    pub last: Option<LastDrive>,
+    /// Those before it that are held, too ([`State::held`]).
+    pub(crate) earlier: Vec<LastDrive>,
+    /// How many have been held in this window ([`LastDrive::id`]).
+    pub(crate) held_so_far: u64,
+    /// The kept drives that undo has taken away, the last one at the end. They are nowhere else.
+    pub undone: Vec<LastDrive>,
+    /// The numbers of kept drives, and which of them are nowhere but here.
+    pub(crate) drives: BTreeSet<u32>,
+    /// See [`State::kept_last`].
+    pub(crate) kept_last: Option<(u64, u32)>,
+    pub(crate) unsaved: BTreeSet<u32>,
+    /// Those that the person has as a file.
+    pub(crate) saved: BTreeSet<u32>,
+    /// See [`State::stored`].
+    pub(crate) stored: BTreeMap<u32, Stored>,
+    /// See [`State::is_binned`].
+    pub(crate) binned: BTreeSet<u32>,
+    /// See [`State::is_still_kept`].
+    pub(crate) still_kept: BTreeSet<u32>,
+    /// The numbers of ghosts that the host has brought out of its storage ([`Session::bring_ghost`]).
+    pub(crate) brought: BTreeSet<u32>,
+    /// The numbers of copies of ghosts, and whether anybody outside this session has the file ([`Session::set_copy_known`]).
+    pub(crate) copies: BTreeMap<u32, bool>,
+    /// See [`Session::drives_are_named`].
+    pub(crate) named: u32,
+    /// Ghosts of the open track that are only in the host's storage: there are too many to show them all.
+    pub older: usize,
+    /// Chosen keys are there the next time, too.
+    pub keys_last: bool,
+    /// See [`Session::set_today`].
+    pub(crate) today: Option<u32>,
+    /// Grows with every change but the running clock.
+    pub revision: u64,
+    /// What could be seen in the last turn.
+    pub(crate) seen: Report,
+}
+
+impl State {
+    pub(crate) fn sight(&self) -> Sight<'_> {
+        Sight {
+            race: self.race.as_ref(),
+            doc: &self.doc,
+            followed: self.stage.followed,
+            selected: &self.stage.selected,
+            coming: &self.coming,
+        }
+    }
+
+    /// The ghost that is followed: the chosen one, or the best one shown.
+    pub fn focus(&self) -> Option<(GhostKey, &Arc<Driver>)> {
+        self.race.as_ref()?.focus(&self.doc, self.stage.followed)
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.sight().is_ready()
+    }
+
+    /// Why the clock stands although it is playing: `loading`, `held`, `hidden`, `no_picture`. Right after a command, too, not only
+    /// after the next turn.
+    pub fn waiting(&self) -> Option<&'static str> {
+        let t = &self.stage.transport;
+        t.playing
+            .then(|| t.hindrance(self.sight(), self.seen))
+            .flatten()
+    }
+
+    /// Where the timeline begins: at 0, or before it with a ghost that starts earlier.
+    pub fn start(&self) -> f64 {
+        self.sight().start()
+    }
+
+    /// The step a ghost is at itself, with its offset.
+    pub fn own_ticks(&self, key: GhostKey) -> f64 {
+        let ticks = self.stage.transport.ticks();
+        let entry = self.race.as_ref().and_then(|r| r.entry(key));
+        entry.map_or(ticks, |e| e.own_ticks(ticks))
+    }
+
+    /// Where the last recording shown ends.
+    pub fn end(&self) -> f64 {
+        self.sight().end()
+    }
+
+    /// Where the followed car is, in u, or the one that is driven.
+    pub fn focus_position(&self) -> Option<[f32; 3]> {
+        if let Some(w) = self.drive.wheel() {
+            return Some(w.position());
+        }
+        let t = &self.stage.transport;
+        let (key, d) = self.focus()?;
+        let pose = d.ghost.pose_at(self.own_ticks(key), t.interpolation())?;
+        Some(pose.matrix.m[3].map(|v| fx::to_f64(v) as f32))
+    }
+
+    /// What a picture of it depends on: equal means the same picture.
+    pub fn picture_key(&self) -> (u64, u64, u8) {
+        let moment = self.stage.transport.moment().to_bits();
+        // Whoever stops the race sees what blinks and what is white otherwise.
+        let stands = u8::from(self.stands()) << 7;
+        (self.revision, moment, self.white_for_a_person() | stands)
+    }
+}
+
+/// What an import is called in the list of steps.
+fn import_words(number: u32) -> String {
+    format!("Import {}", GhostKey::Number(number))
+}
+
+/// What comes of a call from outside.
+pub enum Answer {
+    Now(Result<Json, Error>),
+    /// When its job is done.
+    Later(Waiting),
+}
+
+/// A call that waits for its job: [`Session::answer_of`].
+pub struct Waiting {
+    pub job: JobId,
+    answer: Json,
+}
+
+fn not_connected<T>() -> Result<T, Error> {
+    Err(Error::new(Kind::Internal, "the command is not connected"))
+}
+
+pub struct Session {
+    state: State,
+    history: History,
+    jobs: Jobs,
+    /// Races opened so far.
+    races: u64,
+    /// The number of the project's last ghost. It only grows: undoing an import does not free it.
+    ghosts: u32,
+    /// Drives that were kept and that the host has not been told of.
+    fresh: Vec<u32>,
+    /// What went wrong with a job of the person's, for the app to say.
+    troubles: Vec<Error>,
+    /// The ghost or run that each caller has made last.
+    made_last: BTreeMap<Caller, u32>,
+    /// Nobody looks and no real time goes by ([`Session::without_window`]).
+    has_no_window: bool,
+    pub(crate) drives: Drives,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self {
+            state: State::default(),
+            history: History::new(HISTORY_LIMIT),
+            jobs: Jobs::default(),
+            races: 0,
+            ghosts: 0,
+            fresh: Vec::new(),
+            troubles: Vec::new(),
+            made_last: BTreeMap::new(),
+            has_no_window: false,
+            drives: Drives::default(),
+        }
+    }
+}
+
+impl Session {
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+
+    pub fn history(&self) -> &History {
+        &self.history
+    }
+
+    /// Runs a command that a view has sent.
+    ///
+    /// # Errors
+    /// Why it does not work. Nothing has changed then.
+    pub fn run(&mut self, by: impl Into<By>, command: Command) -> Result<(), Error> {
+        command.run(self, by.into())
+    }
+
+    /// Runs a command or answers a query from outside, by its name and with JSON.
+    ///
+    /// # Errors
+    /// No such command, wrong parameters, or the command's own error.
+    pub fn call(&mut self, by: impl Into<By>, name: &str, params: Json) -> Result<Json, Error> {
+        self.call_with(by.into(), name, params, &Options::default())
+    }
+
+    /// The same with what any call can have besides. Whether it waits, and whether names are told, is for whoever passes the answer on.
+    fn call_with(
+        &mut self,
+        by: By,
+        name: &str,
+        mut params: Json,
+        options: &Options,
+    ) -> Result<Json, Error> {
+        let spec = crate::commands::spec(name);
+        let spec =
+            spec.ok_or_else(|| Error::new(Kind::NoSuchCommand, "there is no such command"))?;
+        if spec.of_the_host {
+            let text = "this command does not work here";
+            return Err(Error::unavailable("not_here", text));
+        }
+        let last = self.made_last.get(&by.who);
+        let mut seen = Visit {
+            last: last.map(|n| GhostKey::Number(*n).to_string()),
+            ..Visit::default()
+        };
+        spec.visit(&mut params, &mut seen);
+        if seen.no_last {
+            let text = "you have not made a ghost or a run yet, so there is no last one";
+            return Err(Error::needs("ghost", text).with("why", "no_last"));
+        }
+        if seen.needs.reads_file.is_some()
+            || seen.needs.reads_stored.is_some()
+            || seen.needs.writes_file.is_some()
+        {
+            let text = "there are no files here: send the bytes, or take them out of the answer";
+            return Err(Error::unavailable("no_files", text));
+        }
+        let now = self.revision();
+        if options.if_revision.is_some_and(|r| r != now) {
+            let text = "the project has been changed since then";
+            let e = Error::new(Kind::Conflict, text).with("why", "revision");
+            return Err(e.with("revision", now));
+        }
+        if self.has_no_window && matches!(name, "playback.play" | "drive.resume") {
+            let instead = match name {
+                "drive.resume" => "drive.step",
+                _ => "playback.advance",
+            };
+            let text = format!(
+                "no time goes by without a window: {instead} lets as much go by as you say"
+            );
+            let e = Error::unavailable("no_window", text);
+            return Err(e.with("instead", instead));
+        }
+        if spec.kind == CommandKind::Query {
+            let answer = call_query(self, name, params);
+            return answer.unwrap_or_else(not_connected);
+        }
+        if options.dry_run {
+            if spec.kind != CommandKind::Edit {
+                let text = "only edits and what writes a file can say what they would do";
+                return Err(Error::unavailable("no_dry_run", text));
+            }
+            self.history.only_tried = Some(false);
+            let answer = call_command(self, by, name, params);
+            let would = self.history.only_tried.take().unwrap_or(false);
+            let mut answer = answer.unwrap_or_else(not_connected)?;
+            answer["dry_run"] = true.into();
+            answer["would_change"] = would.into();
+            return Ok(answer);
+        }
+        let before = self.ghosts;
+        let answer = call_command(self, by, name, params).unwrap_or_else(not_connected)?;
+        if let Some(n) = self.has_made(name, before, &answer) {
+            self.made_last.insert(by.who, n);
+        }
+        Ok(answer)
+    }
+
+    /// The ghost or run that a call has made, the last one of several.
+    fn has_made(&self, name: &str, before: u32, answer: &Json) -> Option<u32> {
+        if self.ghosts > before {
+            return Some(self.ghosts);
+        }
+        // Without a new number: a drive that was kept in the run it came from, and one that is back.
+        let keeps = matches!(
+            name,
+            "drive.stop" | "drive.restart" | "drive.bring_back" | "runs.keep"
+        );
+        let ghost = keeps.then(|| answer.get("ghost")?.as_str()).flatten()?;
+        ghost.strip_prefix('g')?.parse().ok()
+    }
+
+    /// A call from another program. A command that starts a job is answered when that is done, unless the options say otherwise: until then whoever asked
+    /// waits, and nobody else. Its answer has `job` and `state` then, `done` or `running`, whatever the command.
+    pub fn call_from_outside(
+        &mut self,
+        who: Caller,
+        name: &str,
+        params: Json,
+        options: &Options,
+    ) -> Answer {
+        let before = self.revision();
+        let mut answer = match self.call_with(who.into(), name, params, options) {
+            Ok(a) => a,
+            Err(e) => return Answer::Now(Err(e)),
+        };
+        let is_query = crate::commands::spec(name).is_some_and(|s| s.kind == CommandKind::Query);
+        if is_query {
+            return Answer::Now(Ok(answer));
+        }
+        let now = self.revision();
+        if now != before {
+            answer["revision"] = now.into();
+        }
+        let job = answer.get("job").and_then(Json::as_str);
+        let Some(job) = job.and_then(|j| j.strip_prefix('j')?.parse().ok()) else {
+            return Answer::Now(Ok(answer));
+        };
+        let waiting = Waiting {
+            job: JobId(job),
+            answer,
+        };
+        if !options.waits() {
+            let running = matches!(self.job(waiting.job), Some(JobState::Running));
+            let mut answer = waiting.answer;
+            answer["state"] = if running { "running" } else { "done" }.into();
+            return Answer::Now(Ok(answer));
+        }
+        match self.answer_of(&waiting) {
+            Some(answer) => Answer::Now(answer),
+            None => Answer::Later(waiting),
+        }
+    }
+
+    /// The answer to a call that waits for its job, once that is done.
+    pub fn answer_of(&self, w: &Waiting) -> Option<Result<Json, Error>> {
+        Some(match self.job(w.job) {
+            Some(JobState::Running) => return None,
+            Some(JobState::Failed(e)) => Err(e.clone().with("job", w.job.to_string())),
+            // Whoever waits asks every turn, and more jobs than are remembered never end in one.
+            Some(JobState::Done) | None => {
+                let mut answer = w.answer.clone();
+                answer["state"] = "done".into();
+                answer["revision"] = self.revision().into();
+                Ok(answer)
+            }
+        })
+    }
+
+    /// Nobody looks, and time goes by only when somebody says so. What would wait for time is refused.
+    pub fn without_window(&mut self) {
+        self.has_no_window = true;
+    }
+
+    pub fn has_window(&self) -> bool {
+        !self.has_no_window
+    }
+
+    /// About what the project's ghosts, its runs and the undo steps take in memory, in bytes.
+    pub fn memory(&self) -> usize {
+        let doc = &self.state.doc;
+        let ghosts: usize = doc.own_ghosts().map(|(_, f)| f.memory()).sum();
+        let runs: usize = doc.runs().map(|(_, r)| r.memory()).sum();
+        ghosts + runs + self.history.size()
+    }
+
+    /// Grows with every change of the project, whoever makes it, undo as well. What is only looked at does not count.
+    pub fn revision(&self) -> u64 {
+        self.history.revision
+    }
+
+    /// A job of the host's own, for whatever it opens. It ends with [`Session::end_job`].
+    pub fn begin_job(&mut self) -> JobId {
+        self.jobs.drive()
+    }
+
+    pub(crate) fn film_job(&mut self) -> JobId {
+        self.jobs.film()
+    }
+
+    pub fn end_job(&mut self, job: JobId, result: Result<(), Error>) {
+        self.jobs.end(
+            job,
+            result.map_or_else(JobState::Failed, |()| JobState::Done),
+        );
+    }
+
+    /// The film of this job is there. `file`: where it really is, which can be another name than the one that was asked for.
+    pub fn end_film(&mut self, job: JobId, file: PathBuf) {
+        self.jobs.film_is_in(job, file);
+    }
+
+    /// Something has changed: the list of ghosts follows the document, and the clock stays within what is left of the race.
+    fn settle(&mut self) {
+        self.tell_history();
+        if let Some(race) = &mut self.state.race {
+            let (doc, clock) = (&self.state.doc, &mut self.state.stage.transport);
+            race.sync(doc);
+            let was = race.start(doc);
+            race.countdown = clock.countdown;
+            clock.begins_at(was, race.start(doc));
+        }
+        if !self.state.stage.selected.is_empty() {
+            // Whoever is gone, or of another track, is not selected.
+            let race = self.state.race.as_ref();
+            let there: BTreeSet<GhostKey> =
+                race.map_or_else(BTreeSet::new, |r| r.ghosts.iter().map(|e| e.key).collect());
+            self.state.stage.selected.retain(|k| there.contains(k));
+        }
+        self.state.sync_runs();
+        self.state.sync_timeline();
+        let State {
+            doc,
+            race,
+            stage,
+            coming,
+            drive,
+            ..
+        } = &mut self.state;
+        if let Driving::At(w) = drive {
+            w.following.habits = stage.cameras.driving;
+            stage.transport.follow(w.step_shown(), w.to_go());
+            self.state.revision += 1;
+            return;
+        }
+        let sight = Sight {
+            race: race.as_ref(),
+            doc,
+            followed: stage.followed,
+            selected: &stage.selected,
+            coming,
+        };
+        stage.transport.settle(sight);
+        self.state.revision += 1;
+    }
+
+    pub(crate) fn run_edit<E: Edit>(&mut self, e: E, by: By) -> Result<E::Out, Error> {
+        let State {
+            doc,
+            race,
+            stage,
+            coming,
+            ..
+        } = &mut self.state;
+        let was = doc.clone();
+        let around = Around(Sight {
+            race: race.as_ref(),
+            doc: &was,
+            followed: stage.followed,
+            selected: &stage.selected,
+            coming,
+        });
+        let words = e.words();
+        let run = |cx: &mut EditCx| e.run(cx, &around);
+        let (out, changed) = self.history.edit(doc, by, &words, run)?;
+        if changed {
+            self.settle();
+        }
+        if self.history.only_tried.is_some() {
+            return Ok(out);
+        }
+        Ok(E::after(out, self))
+    }
+
+    pub(crate) fn run_view<V: View>(&mut self, v: V, by: By) -> Result<V::Out, Error> {
+        let in_the_lab = self.state.is_in_the_lab();
+        let State {
+            doc,
+            race,
+            stage,
+            coming,
+            drive,
+            ..
+        } = &mut self.state;
+        let was = stage.clone();
+        let mut cx = ViewCx {
+            sight: Sight {
+                race: race.as_ref(),
+                doc,
+                followed: stage.followed,
+                selected: &was.selected,
+                coming,
+            },
+            stage,
+            drive,
+            by: by.who,
+            in_the_lab,
+            then: None,
+        };
+        let out = v.run(&mut cx)?;
+        let then = cx.then.take();
+        self.settle();
+        if let Some(e) = then
+            && let Err(e) = self.run_edit(e, by)
+        {
+            // Both or neither.
+            self.state.stage = was;
+            self.settle();
+            return Err(e);
+        }
+        Ok(out)
+    }
+
+    /// Does again what the caller has undone last.
+    pub(crate) fn run_redo(&mut self, by: By) -> Result<Redone, Error> {
+        let redone = self.history.redo(&mut self.state.doc, by.who)?;
+        if redone.is_some() {
+            self.are_back();
+            self.settle();
+        }
+        Ok(Redone { redone })
+    }
+
+    /// Takes back the making of a thing for good, if that is the last thing its maker did. Whatever else they do, such as an import that is going
+    /// on, stays.
+    pub(crate) fn take_back_making(&mut self, by: By, number: u32) -> bool {
+        let just_made = self.history.has_just_made(by.who, number);
+        let undone = just_made && {
+            let undone = self.history.undo_for_good(&mut self.state.doc, by.who);
+            undone.is_ok()
+        };
+        if undone {
+            self.settle();
+        }
+        undone
+    }
+
+    /// What a view may know of the steps.
+    fn tell_history(&mut self) {
+        self.state.can_redo = self.history.can_redo(Caller::Person);
+    }
+
+    pub(crate) fn run_undo(&mut self, by: By) -> Result<Undone, Error> {
+        // An import that is still going on is what the caller did last: it is called off, and never becomes a step.
+        if let Some((job, number, begun)) = self.jobs.last_import(by.who)
+            && self.history.last_of(by.who).is_none_or(|step| step < begun)
+        {
+            let why = "This import was called off before it was done.";
+            self.jobs.cancel(job, Error::new(Kind::Cancelled, why));
+            self.state.coming = self.jobs.coming();
+            let undone = Some(import_words(number));
+            return Ok(Undone { undone });
+        }
+        let was = self.state.doc.clone();
+        let undone = self.history.undo(&mut self.state.doc, by.who)?;
+        if undone.is_some() {
+            self.look_for_undone(&was);
+            self.settle();
+        }
+        Ok(Undone { undone })
+    }
+
+    pub(crate) fn run_start<S: Start>(&mut self, c: S, by: By) -> Result<S::Out, Error> {
+        let out = c.run(&mut JobCx {
+            sight: self.state.sight(),
+            jobs: &mut self.jobs,
+            ghosts: &mut self.ghosts,
+            by,
+            begun: self.history.number(),
+        });
+        self.state.coming = self.jobs.coming();
+        out
+    }
+
+    // --- the host's part ------------------------------------------------------------------------------------
+
+    /// Another track is open, with these ghosts or without any. They wait at the start.
+    pub fn open_race(&mut self, race: Option<Race>) {
+        self.races += 1;
+        self.jobs.give_up(Over::Track);
+        self.leave_the_wheel(false);
+        // Those jobs are gone. Another day.
+        let checks = &mut self.state.checks;
+        checks.retain(|_, c| !matches!(c, Check::Checking(_)));
+        self.state.race = race.map(|r| Race {
+            serial: self.races,
+            ..r
+        });
+        self.state.motions.clear();
+        self.state.kept_drive = KeptDrive::default();
+        self.state.kept_near = KeptNear::default();
+        if let Some(race) = &mut self.state.race {
+            race.sync(&self.state.doc);
+            race.countdown = self.state.stage.transport.countdown;
+        }
+        self.state.stage.timeline = None;
+        self.state.stage.selected.clear();
+        self.state.sync_runs();
+        let start = self.state.start();
+        self.state.stage.transport.rewind(start);
+        self.state.revision += 1;
+    }
+
+    /// The game is closed, or another one takes its place, be it the same file again: nothing of the old one stays, and everything is
+    /// as at the start, but for the drives that the person has kept ([`Session::bring_drives_back`]). Its undo steps were about ghosts that are
+    /// gone.
+    pub fn close_game(&mut self) {
+        // The race is still there for a drive that is going on.
+        self.leave_the_wheel(false);
+        self.park();
+        self.jobs.give_up(Over::Game);
+        self.state.coming.clear();
+        self.state.checks.clear();
+        self.state.stored.clear();
+        self.state.brought.clear();
+        self.state.older = 0;
+        self.fresh.clear();
+        self.open_race(None);
+        // A view tells a new wish by this number, so it never goes back.
+        let old = std::mem::take(&mut self.state.stage);
+        self.state.stage.sound = old.sound;
+        self.state.stage.lab = old.lab;
+        self.state.stage.cameras = old.cameras;
+        let (behind, old) = (old.behind, old.transport);
+        self.state.stage.behind = behind;
+        self.state.stage.transport.speed = old.speed;
+        self.state.stage.transport.went_behind = old.went_behind;
+        // How somebody likes to look at things is not the game's.
+        self.state.stage.transport.smooth = old.smooth;
+        self.state.runs.clear();
+        self.state.stage.transport.countdown = old.countdown;
+        self.state.doc = self.state.doc.choices_only();
+        self.history.clear();
+    }
+
+    /// Lets real time go by. Whether the picture has changed.
+    pub fn advance(&mut self, seconds: f64, seen: Report) -> bool {
+        self.state.seen = seen;
+        if let Driving::Preparing(p) = &mut self.state.drive {
+            // One pass has shown that something is being prepared: the work can begin.
+            p.turns = p.turns.saturating_add(1);
+        }
+        if let Driving::At(w) = &mut self.state.drive {
+            let moved = w.advance(seconds, seen);
+            w.smooth = self.state.stage.transport.smooth;
+            let (step, to_go) = (w.step_shown(), w.to_go());
+            self.state.stage.transport.follow(step, to_go);
+            return moved || w.smooth && w.is_running();
+        }
+        let State {
+            doc,
+            race,
+            stage,
+            coming,
+            ..
+        } = &mut self.state;
+        let sight = Sight {
+            race: race.as_ref(),
+            doc,
+            followed: stage.followed,
+            selected: &stage.selected,
+            coming,
+        };
+        stage.transport.advance(sight, seen, seconds)
+    }
+
+    /// Whether the clock runs, if the next turn finds things as `seen`.
+    pub fn is_running(&self, seen: Report) -> bool {
+        if let Some(w) = self.state.drive.wheel() {
+            return w.is_running() || w.fades();
+        }
+        let t = &self.state.stage.transport;
+        t.playing && t.hindrance(self.state.sight(), seen).is_none()
+    }
+
+    /// Starts what has to be read, in the order it is wanted.
+    pub fn start_jobs(&mut self) {
+        let Some(race) = &mut self.state.race else {
+            return;
+        };
+        for key in race.waiting(&self.state.doc) {
+            let target = Target {
+                race: race.serial,
+                ghost: key,
+            };
+            let id = match key {
+                GhostKey::Medal(medal) => {
+                    let source = race.source;
+                    self.jobs.read_medal(target, MedalGhost { source, medal })
+                }
+                GhostKey::Number(n) => match (self.state.doc.file(n), self.state.doc.copy_of(n)) {
+                    (Some(file), _) => self.jobs.read_own(target, file, race.track.clone()),
+                    (None, Some((source, medal))) => {
+                        self.jobs.read_medal(target, MedalGhost { source, medal })
+                    }
+                    (None, None) => continue,
+                },
+            };
+            if let Some(e) = race.entry_mut(key) {
+                e.recording = Recording::Reading(id);
+            }
+        }
+        self.get_to_the_wheel();
+        self.start_checks();
+        self.drive_runs();
+        if self.lab_wants_ground() {
+            let balloon = self.state.race.as_ref().map_or(0, |r| r.balloon);
+            let _ = self.ground(balloon);
+        }
+    }
+
+    /// What a car drives on with these balloons, if it is known. Else it is asked for.
+    pub(crate) fn ground(&mut self, balloon: u8) -> Option<Result<tmds_sim::World, String>> {
+        let race = self.state.race.as_mut()?;
+        let ground = race.grounds.get_mut(usize::from(balloon))?;
+        match ground {
+            Ground::Ready(w) => return Some(Ok(w.clone())),
+            Ground::Failed(e) => return Some(Err(e.clone())),
+            Ground::Unknown => *ground = Ground::Wanted,
+            Ground::Wanted | Ground::Asked => {}
+        }
+        None
+    }
+
+    /// The balloons for which the host has to make a world.
+    pub fn next_ground(&mut self) -> Option<u8> {
+        let race = self.state.race.as_mut()?;
+        let wanted = |g: &Ground| matches!(g, Ground::Wanted);
+        let at = race.grounds.iter().position(wanted)?;
+        race.grounds[at] = Ground::Asked;
+        u8::try_from(at).ok()
+    }
+
+    /// The files are read: a job makes the world of them, and [`Session::answer_ground`] gets it.
+    pub fn build_ground(&mut self, balloon: u8, build: Build) {
+        if self.state.race.is_some() {
+            self.jobs.ground(balloon, build);
+        }
+    }
+
+    pub fn answer_ground(&mut self, balloon: u8, world: Result<tmds_sim::World, String>) {
+        if let Some(race) = &mut self.state.race
+            && let Some(ground) = race.grounds.get_mut(usize::from(balloon))
+        {
+            *ground = match world {
+                Ok(w) => Ground::Ready(w),
+                Err(e) => Ground::Failed(e),
+            };
+            if self.state.doc.runs().next().is_some() {
+                self.settle();
+            }
+        }
+        self.get_to_the_wheel();
+    }
+
+    /// Somebody wants to drive: as soon as there is something to drive on, they do.
+    fn get_to_the_wheel(&mut self) {
+        let Driving::Preparing(p) = self.state.drive else {
+            return;
+        };
+        // The person is told first: making the ground can take longer than a frame.
+        if p.begun || p.who == Caller::Person && p.turns < 2 {
+            return;
+        }
+        let file = p.over.and_then(|(n, _)| self.state.doc.file(n).cloned());
+        let shown = self.state.race.as_ref().map_or(0, |r| r.balloon);
+        let block = file.as_ref().and_then(|f| f.block());
+        let run = p.over.and_then(|(n, _)| self.state.doc.run(n));
+        let balloon = run.map(|r| r.balloon).or(block.map(|b| b.balloon));
+        let balloon = balloon.unwrap_or(shown);
+        let Some(ground) = self.ground(balloon) else {
+            return;
+        };
+        let Some(cameras) = self.state.race.as_ref().map(|r| r.cameras) else {
+            return;
+        };
+        let following = Following {
+            cameras,
+            habits: self.state.stage.cameras.driving,
+        };
+        let start = ground
+            .map_err(|e| Error::new(Kind::Failed, format!("This track cannot be driven: {e}.")));
+        let driven = p.over.and_then(|(n, _)| self.state.driven(n));
+        let start = start.and_then(|world| match (p.over, block) {
+            (None, _) => Ok(Ok(world)),
+            (Some((_, until)), _) if driven.is_some() => {
+                let drive = driven.map(Driven::again);
+                let drive = drive.ok_or_else(|| gone("the run has been removed"))?;
+                Ok(Err(UpTo::of(drive, until, following)))
+            }
+            (Some((_, until)), Some(b)) => UpTo::new(b, world, until, following).map(Err),
+            (Some(_), None) => Err(crate::jobs::gone("the ghost has been removed")),
+        });
+        match start {
+            Ok(Ok(world)) => {
+                self.jobs.end(p.job, JobState::Done);
+                let wheel = Wheel::new(&p, tmds_sim::Driver::new(world), following);
+                self.sit_down(wheel);
+            }
+            Ok(Err(up_to)) => {
+                self.jobs.up_to(p.job, up_to);
+                self.state.drive = Driving::Preparing(Preparing { begun: true, ..p });
+            }
+            Err(e) => self.did_not_get_there(&p, e),
+        }
+    }
+
+    fn sit_down(&mut self, mut wheel: Wheel) {
+        let run = match self.state.drive {
+            Driving::Preparing(p) => p.over.map(|(n, _)| n),
+            _ => None,
+        };
+        let run = run.filter(|n| self.state.doc.run(*n).is_some());
+        wheel.run = run;
+        self.state.ended = None;
+        self.state.drive = Driving::At(Box::new(wheel));
+        self.settle();
+    }
+
+    fn did_not_get_there(&mut self, p: &Preparing, e: Error) {
+        self.jobs.end(p.job, JobState::Failed(e.clone()));
+        self.state.drive = Driving::No;
+        if p.who == Caller::Person {
+            self.troubles.push(e);
+        }
+        self.settle();
+    }
+
+    /// Nobody drives any more, and nothing is kept; but a finished drive is held. `declined`: its driver did not want it.
+    pub(crate) fn leave_the_wheel(&mut self, declined: bool) {
+        self.hold_finished(declined);
+        if let Driving::Preparing(p) = self.state.drive {
+            let why = "This drive was called off before it began.";
+            self.jobs.cancel(p.job, Error::new(Kind::Cancelled, why));
+        }
+        self.state.drive = Driving::No;
+        self.state.ended = None;
+    }
+
+    /// The project's ghosts of this track whose buttons nobody has tried yet.
+    fn unchecked(&self) -> Vec<u32> {
+        // Not while somebody drives: that needs the computer.
+        let race = self.state.race.as_ref();
+        let race = race.filter(|_| !self.state.drive.is_on());
+        let ghosts = race.into_iter().flat_map(|r| &r.ghosts);
+        let numbers = ghosts.filter_map(|e| match (e.key, &e.recording) {
+            (GhostKey::Number(n), Recording::Ready(_)) => Some(n),
+            _ => None,
+        });
+        let has_buttons = |n: &u32| {
+            let file = self.state.doc.file(*n);
+            !self.state.checks.contains_key(n) && file.is_some_and(|f| f.block().is_some())
+        };
+        numbers.filter(has_buttons).collect()
+    }
+
+    /// Drives the buttons of every ghost that has some again, once.
+    fn start_checks(&mut self) {
+        for n in self.unchecked() {
+            let Some(file) = self.state.doc.file(n).cloned() else {
+                continue;
+            };
+            let Some(block) = file.block() else { continue };
+            let Some(ground) = self.ground(block.balloon) else {
+                continue;
+            };
+            let race = self.state.race.as_ref();
+            let Some(ghost) = race.and_then(|r| r.driver(GhostKey::Number(n))) else {
+                continue;
+            };
+            let check = match ground.map(|w| (block.fits(&w), w)) {
+                Err(e) => Check::NotChecked(format!("this track cannot be driven: {e}")),
+                Ok((Err(misfit), _)) => Check::NotChecked(crate::drive::misfit(misfit).into()),
+                Ok((Ok(()), world)) => match self.jobs.check(n, &file, ghost, world) {
+                    Some(job) => Check::Checking(job),
+                    None => Check::NotChecked("its start is not on this track".into()),
+                },
+            };
+            self.state.checks.insert(n, check);
+        }
+    }
+
+    /// The person's keys and pad: these went down. Only for a drive of theirs.
+    pub fn press(&mut self, buttons: tmds_sim::Buttons) {
+        if let Some(w) = self.persons_wheel() {
+            w.press(buttons);
+        }
+    }
+
+    pub fn release(&mut self, buttons: tmds_sim::Buttons) {
+        if let Some(w) = self.persons_wheel() {
+            w.release(buttons);
+        }
+    }
+
+    /// The keyboard goes elsewhere: nothing is held any more. `wait`: nobody can drive, so the race waits.
+    pub fn let_go(&mut self, wait: bool) {
+        if let Some(w) = self.persons_wheel() {
+            w.let_go();
+            if wait {
+                w.pause();
+            }
+        }
+    }
+
+    fn persons_wheel(&mut self) -> Option<&mut Wheel> {
+        match &mut self.state.drive {
+            Driving::At(w) if w.who == Caller::Person => Some(w),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn state_mut(&mut self) -> &mut State {
+        &mut self.state
+    }
+
+    /// Something about the wheel has changed.
+    pub(crate) fn turned(&mut self) {
+        self.settle();
+    }
+
+    pub(crate) fn wants_to_drive(
+        &mut self,
+        by: By,
+        over: Option<(u32, usize)>,
+        skin: u8,
+        against: Option<GhostKey>,
+    ) -> JobId {
+        self.leave_the_wheel(false);
+        let job = self.jobs.drive();
+        self.state.drive = Driving::Preparing(Preparing {
+            job,
+            who: by.who,
+            skin,
+            against,
+            over,
+            begun: false,
+            turns: 0,
+        });
+        self.settle();
+        self.get_to_the_wheel();
+        job
+    }
+
+    /// See [`Session::want_sounds`].
+    pub(crate) fn start_sounds(&mut self, key: GhostKey, of: Arc<Driver>, work: Working) -> JobId {
+        self.jobs.sounds(key, of, work)
+    }
+
+    /// The run is another one by now.
+    pub(crate) fn drop_sounds(&mut self, job: JobId) {
+        if self.jobs.state(job) == Some(&JobState::Running) {
+            self.jobs.cancel(job, gone("the run has other buttons now"));
+        }
+    }
+
+    pub(crate) fn is_at_sounds_of(&self, key: GhostKey) -> bool {
+        self.jobs.is_at_sounds_of(key)
+    }
+
+    /// The number of the next ghost. It is only taken when there is one: see [`Session::has_ghost`].
+    pub(crate) fn next_ghost(&self) -> u32 {
+        self.ghosts + 1
+    }
+
+    /// Something else than a ghost has this number now.
+    pub(crate) fn took_number(&mut self, number: u32) {
+        self.ghosts = self.ghosts.max(number);
+    }
+
+    /// A drive has become the ghost with this number.
+    pub(crate) fn has_ghost(&mut self, number: u32) {
+        self.took_number(number);
+        self.fresh.push(number);
+    }
+
+    /// An edit that needed more than the document to be made.
+    pub(crate) fn edit_as(
+        &mut self,
+        by: By,
+        words: &str,
+        run: impl FnOnce(&mut EditCx) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.history.edit(&mut self.state.doc, by, words, run)?;
+        self.settle();
+        Ok(())
+    }
+
+    /// An edit that belongs to how things begin.
+    pub(crate) fn edit_at_start(
+        &mut self,
+        words: &str,
+        run: impl FnOnce(&mut EditCx) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.history
+            .edit(&mut self.state.doc, Caller::Start, words, run)?;
+        self.settle();
+        Ok(())
+    }
+
+    /// Drives that were kept since the last call, for a host that can store them for longer than the project lives. [`State::unsaved`] names
+    /// them until it has done so ([`Session::set_stored`]).
+    pub fn take_kept(&mut self) -> Vec<(GhostKey, Arc<GhostFile>)> {
+        let all = std::mem::take(&mut self.fresh);
+        let there = all
+            .into_iter()
+            .filter_map(|n| Some((GhostKey::Number(n), self.state.doc.file(n)?.clone())));
+        there.collect()
+    }
+
+    /// Puts a ghost on the open track that the host has in its storage, or that somebody has brought as a file. That is how things are, and no
+    /// step of anybody: Ctrl+Z does not take it away. Its number.
+    ///
+    /// # Errors
+    /// No race is open, it is no ghost, it does not belong to this track, or there are too many.
+    pub fn bring_ghost(&mut self, name: &str, file: &[u8]) -> Result<u32, Error> {
+        let race = self.state.race.as_ref();
+        let race = race.ok_or_else(|| Error::needs("track", "no track with ghosts is open"))?;
+        let ghost = crate::own::decode(file)?;
+        let driver = match &race.track {
+            Some(t) => Driver::on_track(ghost, t, Origin::Brought).map_err(|_| {
+                let text =
+                    "This ghost was not driven on this track: its laps or checkpoints are others.";
+                Error::new(Kind::RefusedFile, text).with("why", "another_track")
+            })?,
+            None => Driver::from(ghost, None, Origin::Brought),
+        };
+        let track = race.source;
+        let number = self.next_ghost();
+        let name = crate::own::clean_name(name)?;
+        let by = Caller::Start.into();
+        self.add_ghost(by, "Ghosts", number, name, file, track, driver, None, &[])?;
+        self.ghosts = number;
+        self.state.brought.insert(number);
+        self.came_back(file);
+        Ok(number)
+    }
+
+    /// Runs something whoever has locked a ghost: a lock is against mistakes on the track, and not against what is done in the host's storage. It stays as it
+    /// is, also in what undo brings back.
+    pub fn past_locks<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        self.history.past_locks = true;
+        let out = run(self);
+        self.history.past_locks = false;
+        out
+    }
+
+    /// A ghost of the project that `who` has removed is wanted back, whatever they have done since: it is the same one, with its number and its looks. That is no
+    /// step; the one that has removed it has no part in it any more. Whether it was one of theirs, and has come.
+    pub fn bring_removed_back(&mut self, who: Caller, number: u32) -> bool {
+        let back = self.history.bring_back(&mut self.state.doc, who, number);
+        let is_back = back.is_ok_and(|b| b);
+        if is_back {
+            self.are_back();
+            self.settle();
+        }
+        is_back
+    }
+
+    /// Who has done something with a ghost of the project last. A host follows the person in its storage, and nobody else.
+    pub fn hands(&self, number: u32) -> Hands {
+        self.history.hands(number)
+    }
+
+    pub(crate) fn forget_steps_of(&mut self, number: u32) {
+        self.history.forget_thing(number);
+        self.tell_history();
+    }
+
+    /// Undone drives that are there again need not be brought back.
+    fn are_back(&mut self) {
+        let doc = &self.state.doc;
+        let is_back = |u: &LastDrive| u.was.as_ref().is_some_and(|(n, _)| doc.has(*n));
+        self.state.undone.retain(|u| !is_back(u));
+    }
+
+    /// Whether keys that are chosen now are there the next time ([`Session::choices`]).
+    pub fn keys_last(&mut self, yes: bool) {
+        self.state.keys_last = yes;
+    }
+
+    pub(crate) fn take_troubles(&mut self) -> Vec<Error> {
+        std::mem::take(&mut self.troubles)
+    }
+
+    /// For what the view knows of the open track.
+    pub(crate) fn race_to_change(&mut self) -> Option<&mut Race> {
+        self.state.race.as_mut()
+    }
+
+    pub fn job(&self, id: JobId) -> Option<&JobState> {
+        self.jobs.state(id)
+    }
+
+    /// The ghost a finished job has made.
+    pub fn made(&self, id: JobId) -> Option<GhostKey> {
+        self.jobs.made(id)
+    }
+
+    /// The file or folder that a job has made, for the host. The folders in it can have the person's name: other programs are told only the last part, as they know the
+    /// folder themselves.
+    pub fn made_file(&self, id: JobId) -> Option<&Path> {
+        self.jobs.file(id)
+    }
+
+    /// Whether anything is still being worked on, or waits for that.
+    pub fn is_busy(&self) -> bool {
+        self.jobs.is_busy() || self.has_waiting()
+    }
+
+    /// Whether the host should come again soon to go on with the jobs. Not while a thread works on them, which tells when it is done.
+    pub fn has_work(&self) -> bool {
+        self.jobs.wants_host(self.state.drive.is_on()) || self.has_waiting()
+    }
+
+    fn has_waiting(&self) -> bool {
+        let race = self.state.race.as_ref();
+        let to_drive = matches!(self.state.drive, Driving::Preparing(p) if !p.begun);
+        race.is_some_and(|r| !r.waiting(&self.state.doc).is_empty())
+            || to_drive
+            || self.state.has_undriven()
+            || !self.unchecked().is_empty()
+            || self.lab_wants_ground()
+    }
+
+    /// The physics lab feels what is under a ghost without buttons, and nobody has asked for the track's shapes yet.
+    fn lab_wants_ground(&self) -> bool {
+        let race = self.state.race.as_ref();
+        let race = race.filter(|_| self.state.stage.lab.is_open);
+        let ground = race.and_then(|r| r.grounds.get(usize::from(r.balloon)));
+        matches!(ground, Some(Ground::Unknown))
+    }
+
+    pub fn next_ask(&mut self) -> Option<Ask> {
+        self.jobs.next_ask()
+    }
+
+    pub fn answer(&mut self, ask: Ask, file: Result<Vec<u8>, String>) {
+        let track = self.state.race.as_ref().and_then(|r| r.track.clone());
+        self.jobs.answer(ask, track, file);
+        self.take_results();
+    }
+
+    pub fn next_slice(&mut self) -> Option<Slice> {
+        self.jobs.next_slice(self.state.drive.is_on())
+    }
+
+    pub fn give_back(&mut self, slice: Slice) {
+        self.jobs.give_back(slice);
+        self.take_results();
+    }
+
+    /// Whoever worked on this job has failed, by a mistake of ours, and nothing will come of it any more.
+    pub fn job_broke(&mut self, id: JobId) {
+        let e = Error::new(
+            Kind::Internal,
+            "The toolkit has made a mistake while it read this.",
+        );
+        self.jobs.finish(id, Err(e));
+        self.take_results();
+    }
+
+    fn take_results(&mut self) {
+        let mut any = false;
+        while let Some((id, what, result)) = self.jobs.next_result() {
+            let (state, made) = match (what, result) {
+                (What::Read(target), Ok(Outcome::Ghost(d))) => {
+                    (self.take_recording(target, Ok(d)), None)
+                }
+                (What::Read(target), Err(e)) => (self.take_recording(target, Err(e)), None),
+                (What::Import(import), Ok(Outcome::Ghost(d))) => {
+                    match self.take_import(import, d) {
+                        Ok(key) => (JobState::Done, Some(key)),
+                        Err(e) => (JobState::Failed(e), None),
+                    }
+                }
+                (What::Check(n), Ok(Outcome::Check(check))) => {
+                    self.state.checks.insert(n, check);
+                    (JobState::Done, None)
+                }
+                (What::Check(n), Err(e)) => {
+                    let why = Check::NotChecked(e.message.clone());
+                    self.state.checks.insert(n, why);
+                    (JobState::Failed(e), None)
+                }
+                (What::Sounds(key, of), Ok(Outcome::Sounds(m))) => {
+                    self.state.motions.take(key, &of, m);
+                    (JobState::Done, None)
+                }
+                (What::Ground(balloon), Ok(Outcome::Ground(world))) => {
+                    let failed = world
+                        .as_ref()
+                        .err()
+                        .map(|e| Error::new(Kind::Failed, e.clone()));
+                    self.answer_ground(balloon, world);
+                    (failed.map_or(JobState::Done, JobState::Failed), None)
+                }
+                (What::Ground(balloon), Err(e)) => {
+                    self.answer_ground(balloon, Err(e.message.clone()));
+                    (JobState::Failed(e), None)
+                }
+                (What::Drive, Ok(Outcome::Wheel(rest))) => {
+                    if let Driving::Preparing(p) = self.state.drive {
+                        self.sit_down(rest.wheel(&p));
+                    }
+                    (JobState::Done, None)
+                }
+                (What::Drive, Err(e)) => {
+                    if let Driving::Preparing(p) = self.state.drive {
+                        self.did_not_get_there(&p, e.clone());
+                    }
+                    (JobState::Failed(e), None)
+                }
+                (_, Err(e)) => (JobState::Failed(e), None),
+                (_, Ok(_)) => {
+                    let e = Error::new(Kind::Internal, "a job has made something else");
+                    (JobState::Failed(e), None)
+                }
+            };
+            self.jobs.set_state(id, state, made);
+            any = true;
+        }
+        if any {
+            self.state.coming = self.jobs.coming();
+            // A moment that was asked for before may be past the end.
+            self.settle();
+        }
+    }
+
+    fn take_recording(&mut self, target: Target, result: Result<Driver, Error>) -> JobState {
+        let race = self.state.race.as_mut();
+        let race = race.filter(|r| r.serial == target.race);
+        match race.and_then(|r| r.entry_mut(target.ghost)) {
+            None => JobState::Failed(gone("the ghost has been removed")),
+            Some(entry) => match result {
+                Ok(d) => {
+                    entry.recording = Recording::Ready(Arc::new(d));
+                    JobState::Done
+                }
+                Err(e) => {
+                    entry.recording = Recording::Failed(e.message.clone());
+                    JobState::Failed(e)
+                }
+            },
+        }
+    }
+
+    /// An import has been read: it becomes a ghost of the project, as one edit of whoever asked for it. It wears the paint that its file names.
+    fn take_import(&mut self, i: Import, driver: Driver) -> Result<GhostKey, Error> {
+        let name = i
+            .name
+            .unwrap_or_else(|| GhostKey::Number(i.number).to_string().into());
+        let words = import_words(i.number);
+        self.add_ghost(
+            i.by,
+            &words,
+            i.number,
+            name,
+            &i.file.0,
+            i.track,
+            driver,
+            None,
+            &[],
+        )
+    }
+
+    /// A ghost of the project, as one edit. `words` name it by its number: a name can be somebody else's text, and words of steps end up in
+    /// sentences of ours. `hide`: others that are switched off with it.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn add_ghost(
+        &mut self,
+        by: By,
+        words: &str,
+        number: u32,
+        name: Arc<str>,
+        file: &[u8],
+        track: tmds_core::tracks::TrackSource,
+        driver: Driver,
+        skin: Option<u8>,
+        hide: &[u32],
+    ) -> Result<GhostKey, Error> {
+        let key = GhostKey::Number(number);
+        let file = GhostFile::new(track, file, &driver.ghost);
+        let skin = skin.or(file.block().and_then(|b| b.about.skin));
+        let is_full = self.state.doc.shown_on(track) >= MAX_SHOWN + hide.len();
+        // Whether there is room is checked with the edit: others may have come in since it began.
+        let add = |cx: &mut EditCx| {
+            cx.set(Part::Name(number), Some(Value::Text(name)));
+            cx.set(Part::File(number), Some(Value::Ghost(file.into())));
+            if let Some(s) = skin.filter(|s| *s != 0) {
+                cx.set(
+                    Part::Skin(Whose::Own(number)),
+                    Some(Value::Number(s.into())),
+                );
+            }
+            for n in is_full.then_some(&number).into_iter().chain(hide) {
+                cx.set(Part::Shown(*n), Some(Value::Flag(false)));
+            }
+            Ok(())
+        };
+        self.history.edit(&mut self.state.doc, by.who, words, add)?;
+        self.settle();
+        // It need not be read again.
+        let race = self.state.race.as_mut();
+        if let Some(e) = race.and_then(|r| r.entry_mut(key)) {
+            e.recording = Recording::Ready(Arc::new(driver));
+        }
+        Ok(key)
+    }
+
+    /// For tests: puts ghosts into the project as if they had been imported long ago, and shows as many as can be.
+    #[cfg(any(test, feature = "made-up"))]
+    pub fn put_ghosts(&mut self, files: Vec<GhostFile>) {
+        let mut number = self.ghosts;
+        let put = |cx: &mut EditCx| {
+            for f in files {
+                number += 1;
+                if cx.doc().shown_on(f.track) >= MAX_SHOWN {
+                    cx.set(Part::Shown(number), Some(Value::Flag(false)));
+                }
+                let name = GhostKey::Number(number).to_string();
+                cx.set(Part::Name(number), Some(Value::Text(name.into())));
+                cx.set(Part::File(number), Some(Value::Ghost(f.into())));
+            }
+            Ok(())
+        };
+        let by = crate::history::Caller::Start;
+        let done = self.history.edit(&mut self.state.doc, by, "ghosts", put);
+        debug_assert!(done.is_ok(), "they are sound");
+        self.ghosts = number;
+        self.settle();
+    }
+
+    /// For tests: whether the host has been asked for files that nobody has brought.
+    #[cfg(any(test, feature = "made-up"))]
+    pub fn is_waiting_for_files(&self) -> bool {
+        self.jobs.has_asks()
+    }
+
+    /// For tests that make up what a file would hold.
+    #[cfg(any(test, feature = "made-up"))]
+    pub fn race_mut(&mut self) -> Option<&mut Race> {
+        self.state.revision += 1;
+        self.state.race.as_mut()
+    }
+}

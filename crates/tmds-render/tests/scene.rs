@@ -161,6 +161,7 @@ fn many_instances_share_one_depth_buffer() {
             materials: Some(&materials[k]),
             texture: None,
             shadow: false,
+            hides_ribbons: false,
         })
         .collect();
     // ±1.75 at 6 units: behind the whole grid, the image corners still clear.
@@ -218,6 +219,7 @@ fn translucent_pair<'a>(
             materials: Some(green),
             texture: None,
             shadow: false,
+            hides_ribbons: false,
         },
         DrawInstance {
             model: quad,
@@ -225,6 +227,7 @@ fn translucent_pair<'a>(
             materials: Some(red),
             texture: None,
             shadow: false,
+            hides_ribbons: false,
         },
     ]
 }
@@ -328,6 +331,7 @@ fn scene_render_is_deterministic() {
                 materials: Some(&materials[k]),
                 texture: None,
                 shadow: false,
+                hides_ribbons: false,
             })
             .collect();
         list.extend(translucent_pair(&quad, &green, &red));
@@ -407,6 +411,7 @@ fn scene_limits_are_checked_before_drawing() {
             materials: Some(&two),
             texture: None,
             shadow: false,
+            hides_ribbons: false,
             ..one
         },
     ];
@@ -435,11 +440,16 @@ fn scene_limits_are_checked_before_drawing() {
     let lines = renderer
         .upload_overlay(&LineOverlay::new())
         .expect("empty overlay");
-    let draws = vec![OverlayDraw::new(&lines); tmds_render::overlay::limits::MAX_OVERLAY_DRAWS + 1];
+    let place = |i: usize| OverlayDraw {
+        matrix: tmds_render::math::translate4([i as f32, 0.0, 0.0]),
+        ..OverlayDraw::new(&lines)
+    };
+    let most = tmds_render::overlay::limits::MAX_OVERLAY_MATRICES;
+    let draws: Vec<_> = (0..=most).map(place).collect();
     assert!(matches!(
         renderer.render_scene(&target, &[one], &scene, &draws),
         Err(RenderError::TooLarge {
-            what: "overlay draws",
+            what: "overlay matrices",
             ..
         })
     ));
