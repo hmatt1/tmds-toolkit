@@ -383,7 +383,7 @@ impl<'a> Widgets<'a> {
         };
         egui::Popup::menu(&r).close_behavior(closes).show(|ui| {
             crate::phone::dress_list(ui);
-            add(&mut Widgets::new(ui, studio));
+            crate::phone::scrolls(ui, |ui| add(&mut Widgets::new(ui, studio)));
         });
     }
 

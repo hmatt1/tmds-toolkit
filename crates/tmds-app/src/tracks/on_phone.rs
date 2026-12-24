@@ -2,7 +2,7 @@
 //! and below it, on its side beside it. A list never covers all of the picture.
 
 use eframe::egui;
-use tmds_session::{Moment, PlaybackSeek, PlaybackSet, PlaybackStep, SPEEDS};
+use tmds_session::{Moment, PlaybackSeek, PlaybackSet, PlaybackStep, SPEEDS, TimelineClose};
 
 use super::camera::Mode;
 use super::ghost_bar::LinePart;
@@ -15,7 +15,7 @@ use crate::widgets::{Choice, Widgets};
 const BELOW: f32 = 0.62;
 /// How wide it is on its side, at most this share of the width.
 const BESIDE: f32 = 320.0;
-const MOST_BESIDE: f32 = 0.55;
+const MOST_BESIDE: f32 = 0.62;
 /// How wide the buttons beside the picture are.
 const COLUMN: f32 = 124.0;
 
@@ -56,7 +56,13 @@ impl TracksView {
         }
         self.ghost_keys(ui);
         if panels.info {
-            sheet(ui, held, "tracks_info_sheet", |ui| self.info(ui));
+            sheet(ui, held, "tracks_info_sheet", |ui| {
+                // With a race that is in the row of the two pages.
+                if !self.playback.has_race() && ui.button("Close").clicked() {
+                    self.panels = Some(Panels::CLOSED);
+                }
+                self.info(ui);
+            });
         } else if !panels.list && self.playback.has_race() {
             if held == Held::Lying {
                 egui::Panel::right("tracks_ghosts_beside")
@@ -64,9 +70,26 @@ impl TracksView {
                     .resizable(false)
                     .show(ui, |ui| self.beside_the_picture(ui));
             }
-            egui::Panel::bottom("tracks_ghosts").show(ui, |ui| self.below_the_picture(ui, held));
+            let gives_way = held == Held::Lying && self.gives_way(ui);
+            if !gives_way {
+                let below = egui::Panel::bottom("tracks_ghosts");
+                below.show(ui, |ui| self.below_the_picture(ui, held));
+            }
             self.kept_line(ui);
         }
+        self.picture_and_cards(ui);
+    }
+
+    /// The phone was turned while somebody edits. What they have done waits in the session, as it is.
+    pub(super) fn turn_to_edit(&mut self, ui: &mut egui::Ui) {
+        self.ghost_keys(ui);
+        egui::Panel::bottom("tracks_turn_to_edit").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.strong("Turn the phone upright to edit.");
+                let w = &mut Widgets::new(ui, &self.playback.studio);
+                w.button(egui::Button::new("Close"), "", || TimelineClose {});
+            });
+        });
         self.picture_and_cards(ui);
     }
 
@@ -121,11 +144,26 @@ impl TracksView {
             self.drive_button(w, false);
             self.less_often(w);
             self.to_the_ghosts(w);
+            // On a small tablet, which has the height for it.
+            if let Some((key, _)) = self.playback.focus()
+                && self.has_buttons(key)
+            {
+                self.edit_button(w, key);
+            }
         });
         ui.horizontal(|ui| {
             let w = &mut Widgets::new(ui, &self.playback.studio);
             self.sound_buttons(w, FINGER);
         });
+    }
+
+    /// In a low window the line that says what became of a drive needs the room of the clock and what is beside it. It goes with *OK*.
+    fn gives_way(&self, ui: &egui::Ui) -> bool {
+        let is_here = self.driving.kept.is_some_and(|k| {
+            let s = self.playback.state();
+            s.race.as_ref().is_some_and(|r| r.entry(k).is_some())
+        });
+        is_here && ui.ctx().content_rect().height() < 700.0
     }
 
     fn below_the_picture(&self, ui: &mut egui::Ui, held: Held) {
@@ -145,6 +183,9 @@ impl TracksView {
             self.less_often(w);
         });
         self.timeline(ui);
+        if self.gives_way(ui) {
+            return;
+        }
         self.live_line(ui, &[LinePart::Now]);
         self.live_line(ui, &[LinePart::Last]);
         self.whom(ui);
@@ -207,6 +248,14 @@ impl TracksView {
                     w.button(button, "", || PlaybackStep { steps });
                 }
             });
+            if !crate::phone::has_mouse(w.ui.ctx()) {
+                let mut here = "On a computer there is more: flying around the track, and what the physics does.".to_owned();
+                if crate::phone::is_too_low_to_edit(w.ui.ctx()) {
+                    here += " Buttons are edited with the phone upright.";
+                }
+                w.ui.set_max_width(260.0);
+                w.ui.vertical(|ui| ui.weak(here));
+            }
         });
     }
 }

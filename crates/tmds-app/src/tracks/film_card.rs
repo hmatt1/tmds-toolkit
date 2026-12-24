@@ -64,7 +64,7 @@ const SPEEDS: [(&str, Ratio); 4] = [
 
 /// What is chosen in the card. It stays for the next film.
 pub struct FilmCard {
-    is_open: Cell<bool>,
+    pub(super) is_open: Cell<bool>,
     from: Place,
     to: Place,
     size: (u32, u32),
@@ -285,6 +285,7 @@ impl TracksView {
             ui.label(egui::RichText::new("Save as video").size(20.0).strong());
             egui::ScrollArea::vertical()
                 .max_height((rect.height() - 110.0).max(60.0))
+                .auto_shrink([!is_low, true])
                 .show(ui, |ui| {
                     save = self.film_choices(ui, &mut c);
                 });

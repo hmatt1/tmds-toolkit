@@ -694,7 +694,11 @@ fn on_a_phone_the_list_is_below_the_picture() {
     for text in ["Ghosts (5)", "Gold, copy", "Show all", "Follow"] {
         assert!(d.w.find(text).is_some(), "no {text}:\n{}", d.w.text);
     }
-    assert!(!d.w.text.contains("Play"), "only the picture is above it");
+    let mut all = d.w.places.iter();
+    assert!(
+        !all.any(|(t, _)| t.trim() == "Drive"),
+        "only the picture is above it"
+    );
     click(&mut d, "Gold, copy");
     click(&mut d, "Looks");
     click(&mut d, "More");

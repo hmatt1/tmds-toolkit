@@ -5,7 +5,7 @@ use eframe::egui::{self, Rect, vec2};
 
 use super::TracksView;
 use super::ghost_tests::rom_view;
-use crate::phone::{FINGER, Held, held};
+use crate::phone::{Held, held};
 use crate::test_ui::Window;
 use crate::viewers::SourceView as _;
 
@@ -36,6 +36,9 @@ fn draw(v: &mut TracksView, ui: &mut egui::Ui) {
 impl Phone {
     fn new(size: [u32; 2]) -> Self {
         let w = Window::new(None, size);
+        if size[0] < 1000 {
+            crate::phone::has_no_mouse(&w.ctx);
+        }
         let mut v = rom_view(&w);
         v.select("sta/practice/0").expect("a race");
         let mut p = Self { w, v };
@@ -68,31 +71,8 @@ impl Phone {
         })
     }
 
-    /// Everything that can be pressed and is seen whole is as large as a finger. `scrolls`: the rest is cut off at the edge of a list.
     fn is_for_fingers(&self, when: &str) {
-        let [w, h] = self.w.size.map(|v| v as f32);
-        let window = Rect::from_min_size(egui::Pos2::ZERO, vec2(w, h));
-        self.w.ctx.viewport(|v| {
-            for (_, all) in v.prev_pass.widgets.layers() {
-                for one in all {
-                    let is_pressed = one.enabled && one.sense.senses_click();
-                    let is_whole = (one.interact_rect.size() - one.rect.size()).length() < 1.0;
-                    if !is_pressed || !one.sense.is_focusable() || !is_whole {
-                        continue;
-                    }
-                    let size = one.rect.size();
-                    if size.x < 7.0 && size.y > 300.0 {
-                        // The edge of a panel, which only a mouse can pull.
-                        continue;
-                    }
-                    let is_large = size.min_elem() > FINGER - 0.5;
-                    assert!(is_large, "{w} x {h}, {when}: {:?}", one.rect);
-                    assert!(window.contains_rect(one.rect), "{when}: {:?}", one.rect);
-                }
-            }
-        });
-        let outside = self.w.painted.iter().filter(|r| r.right() > w + 1.0);
-        assert_eq!(outside.count(), 0, "{w} x {h}, {when}: beyond the edge");
+        self.w.is_for_fingers(when);
     }
 }
 
@@ -213,6 +193,8 @@ fn a_phone_is_turned() {
         texts.collect::<Vec<_>>()
     };
     let mut other = Phone::new([1280, 800]);
+    // As the first one: no window makes a mouse.
+    crate::phone::has_no_mouse(&other.w.ctx);
     other.settle();
     for (a, b) in usual(&p).iter().zip(&usual(&other)) {
         assert_eq!(a, b);

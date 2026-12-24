@@ -368,6 +368,7 @@ const MAX_SHOWN_GPU_ERRORS: usize = 4;
 
 impl TmdsApp {
     pub fn new(cc: &eframe::CreationContext<'_>, library: Library) -> Self {
+        crate::phone::is_patient(&cc.egui_ctx);
         let (backend, adapter) = match &cc.wgpu_render_state {
             Some(rs) => {
                 let info = rs.adapter.get_info();
@@ -526,6 +527,34 @@ impl TmdsApp {
         }
     }
 
+    /// What a phone's "back" does: it closes what is open, the last first, or pauses the race. Whether there is something. `does`: do it.
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn back(&mut self, ctx: &egui::Context, does: bool) -> bool {
+        if crate::phone::has_mouse(ctx) {
+            return false;
+        }
+        if egui::Popup::is_any_open(ctx) {
+            if does {
+                egui::Popup::close_all(ctx);
+            }
+            return true;
+        }
+        if self.leaves_page(does) {
+            return true;
+        }
+        let shown = self.mode.and_then(|i| self.source_views.get_mut(i));
+        shown.is_some_and(|v| v.back(does))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn goes_back(&mut self, ctx: &egui::Context) {
+        if crate::back_web::was_pressed() {
+            self.back(ctx, true);
+        }
+        let is_open = self.back(ctx, false);
+        crate::back_web::is_open(is_open);
+    }
+
     /// Whether the line at the bottom says more than how things are.
     fn has_something_to_say(&self) -> bool {
         let of_files = self.files.as_ref().and_then(|f| f.error.as_ref());
@@ -647,6 +676,8 @@ impl eframe::App for TmdsApp {
     /// Before every pass of the UI, and without one while the window is hidden.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         crate::phone::dress(ctx);
+        #[cfg(target_arch = "wasm32")]
+        self.goes_back(ctx);
         self.host.turn(ctx);
         self.films.turn(ctx, &self.host);
         self.host.films = self.films.would_be_lost();

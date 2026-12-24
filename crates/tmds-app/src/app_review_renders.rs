@@ -19,6 +19,9 @@ const PHONE: [u32; 2] = [390, 844];
 const LYING: [u32; 2] = [844, 390];
 const SMALL_PHONE: [u32; 2] = [360, 640];
 const TABLET: [u32; 2] = [820, 1180];
+const SMALL_TABLET: [u32; 2] = [960, 520];
+/// The lowest one, with all bars of the browser.
+const LOWEST: [u32; 2] = [640, 300];
 
 struct App<'g> {
     app: TmdsApp,
@@ -239,7 +242,7 @@ fn write_phone_review_renders() {
         return;
     };
     let only = std::env::var("TMDS_RENDER_ONLY").unwrap_or_default();
-    for size in [SMALL_PHONE, PHONE, LYING, TABLET] {
+    for size in [SMALL_PHONE, PHONE, LYING, TABLET, SMALL_TABLET, LOWEST] {
         if !only.is_empty() && only != size[0].to_string() {
             continue;
         }

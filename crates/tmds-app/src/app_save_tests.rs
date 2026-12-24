@@ -24,6 +24,9 @@ mod flow_tests;
 /// One ghost in the library and on its track.
 #[path = "library/on_track_tests.rs"]
 mod on_track_tests;
+/// Phones and small tablets.
+#[path = "app_phone_tests.rs"]
+mod phone_tests;
 /// Exporting and importing it, and ghosts in it.
 #[path = "library/share_tests.rs"]
 mod share_tests;

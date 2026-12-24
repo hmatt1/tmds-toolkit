@@ -42,7 +42,7 @@ pub struct DriveView {
     /// A driving key or a pad has been used. Until then the keys are shown with every drive: a phone has none.
     knows_keys: bool,
     /// They are shown now.
-    keys_open: bool,
+    pub(super) keys_open: bool,
     /// Waits for a key to be pressed for this.
     changing: Option<Does>,
     /// Stop was pressed: what is to become of the drive?
@@ -51,7 +51,7 @@ pub struct DriveView {
     before: Option<Mode>,
     was_on: bool,
     /// The drive that was kept last, until somebody has read that.
-    kept: Option<GhostKey>,
+    pub(super) kept: Option<GhostKey>,
     /// What [`tmds_session::State::kept_last`] has said before.
     last: Option<(u64, u32)>,
     /// Those of the held drives that the person does not want to be told of any more.

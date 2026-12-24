@@ -199,6 +199,36 @@ impl Window {
             .unwrap_or(Duration::MAX)
     }
 
+    /// Scrolls what is on top until this is seen whole. It is somewhere in it.
+    pub fn scroll_until(&mut self, text: &str, mut ui: impl FnMut(&mut egui::Ui)) {
+        let is_it = |t: &str| t.lines().next().is_some_and(|t| t.trim() == text);
+        let top = |w: &Self| {
+            let texts = w.places.iter().rev();
+            texts.map(|(_, r)| r.center()).next()
+        };
+        for _ in 0..60 {
+            if self.places.iter().any(|(t, _)| is_it(t)) {
+                return;
+            }
+            let down = egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -30.0),
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+            };
+            let at = top(self).expect("a text");
+            self.frame(vec![egui::Event::PointerMoved(at), down], &mut ui);
+            for _ in 0..4 {
+                self.frame(Vec::new(), &mut ui);
+            }
+        }
+        panic!(
+            "{text} cannot be reached at {:?}:\n{}",
+            self.size, self.text
+        );
+    }
+
     /// The middle of the first text painted in the last frame that is exactly `text`.
     pub fn middle_of(&self, text: &str) -> Option<egui::Pos2> {
         let found = self.places.iter().find(|(t, _)| t == text);

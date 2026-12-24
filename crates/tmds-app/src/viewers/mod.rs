@@ -121,6 +121,11 @@ pub trait SourceView {
     fn choices(&mut self, s: &mut Stays<'_>);
     /// Another view is shown (called in every frame while it is): let go of what only the shown picture needs.
     fn hide(&mut self);
+    /// Whether something is open that a phone's "back" closes. `does`: close it.
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn back(&mut self, _does: bool) -> bool {
+        false
+    }
     /// On a phone that lies on its side the app's menu is beside the view, with room below it for the view's own ways.
     fn beside(&mut self, _ui: &mut egui::Ui) {}
     /// Draw the whole view (it fills the window below the menu bar, above the status bar).

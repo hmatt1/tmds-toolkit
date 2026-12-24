@@ -14,6 +14,7 @@ and the tests of `tmds-video`. `macos.yml` does the same check on macOS, weekly 
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy -p tmds-app --target wasm32-unknown-unknown -- -D warnings   # the app's web-only code
+PKG_CONFIG_ALLOW_CROSS=1 cargo clippy --workspace --target x86_64-unknown-linux-gnu --all-targets --locked -- -D warnings   # Linux, from any system
 cargo clippy -p tmds-video --target wasm32-unknown-unknown -- -D warnings # the browser's video encoder
 cargo test --workspace
 cargo build -p tmds-core --target wasm32-unknown-unknown

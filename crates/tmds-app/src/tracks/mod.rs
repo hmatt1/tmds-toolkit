@@ -12,6 +12,8 @@
 //! frame is rendered only when something changed. The view model (no GPU) is in [`scene`], the cameras in [`camera`], what is drawn and
 //! how in [`picture`], and its place in the window in [`screen`].
 
+#[cfg(any(target_arch = "wasm32", test))]
+mod back;
 pub mod by_touch;
 mod camera;
 mod camera_menu;
@@ -675,24 +677,37 @@ impl TracksView {
 
     /// The list; whether a track was clicked, be it the open one.
     fn list(&mut self, ui: &mut egui::Ui) -> bool {
+        let is_phone = crate::phone::held(ui.ctx()) != Held::No;
+        let mut closes = false;
         ui.horizontal_wrapped(|ui| {
+            if is_phone {
+                ui.spacing_mut().button_padding.x = 5.0;
+            }
             for e in Environment::ALL {
                 let on = !self.own.listed && self.env == e;
                 let name = egui::RichText::new(e.name()).strong();
-                if ui.selectable_label(on, name).clicked() {
+                let least = egui::vec2(crate::phone::at_least(ui, 0.0), 0.0);
+                let button = egui::Button::selectable(on, name).min_size(least);
+                if ui.add(button).clicked() {
                     (self.env, self.own.listed) = (e, false);
                 }
             }
             let name = egui::RichText::new("Your tracks").strong();
             ui.selectable_value(&mut self.own.listed, true, name)
                 .on_hover_text("The tracks you built in the game, from your save file");
+            if is_phone {
+                let least = egui::vec2(crate::phone::FINGER, 0.0);
+                closes = ui.add(egui::Button::new("Close").min_size(least)).clicked();
+            }
         });
+        if closes {
+            self.panels = Some(Panels::CLOSED);
+        }
         if self.own.listed {
             ui.separator();
             return self.own_list(ui);
         }
         // On a phone it is below the names: few want it, and there is no room to spare.
-        let is_phone = crate::phone::held(ui.ctx()) != Held::No;
         let mut language = self.language;
         if !is_phone {
             names_in(ui, &mut language);
@@ -859,9 +874,9 @@ impl TracksView {
         let with_ghost = Mode::GHOST.into_iter().filter(|_| self.playback.has_race());
         let mut picked = None;
         // Whoever has no keys can only look around there, which the overview does as well.
-        let is_phone = crate::phone::held(ui.ctx()) != Held::No;
+        let has_keys = crate::phone::has_mouse(ui.ctx());
         for m in Mode::FREE.into_iter().chain(with_ghost) {
-            if m == Mode::Fly && is_phone && self.mode != m {
+            if m == Mode::Fly && !has_keys && self.mode != m {
                 continue;
             }
             let possible = match m {
@@ -927,8 +942,8 @@ impl TracksView {
         }
     }
 
-    /// What the mouse and the keys do to the current camera, in the picture until somebody has dragged there: whoever has knows it. Not on a phone,
-    /// which has neither.
+    /// What the mouse and the keys do to the current camera, in the picture until somebody has dragged there: whoever has knows it. On a phone,
+    /// which has neither, what fingers do.
     fn mouse_help(&mut self, ui: &egui::Ui, rect: egui::Rect) {
         let (is_playing, chosen, now) = {
             let s = self.playback.state();
@@ -950,7 +965,11 @@ impl TracksView {
         };
         let is_busy = self.is_driving() || self.is_editing() || is_playing;
         let has_trouble = self.sound.trouble().is_some();
-        if !is_new || is_busy || has_trouble || crate::phone::held(ui.ctx()) != Held::No {
+        // In a narrow window with a mouse there is no room for so many words, nor in what a list leaves of the picture.
+        let is_phone = crate::phone::held(ui.ctx()) != Held::No;
+        let has_list = self.panels.is_some_and(|p| p.list || p.info);
+        let has_no_room = is_phone && (has_list || crate::phone::has_mouse(ui.ctx()));
+        if !is_new || is_busy || has_trouble || has_no_room {
             return;
         }
         // At the top, where the sky is: further down are the car and the game's display. Under the scale of the lines, if there is one.
@@ -1778,6 +1797,11 @@ impl SourceView for TracksView {
         self.screen.hide();
     }
 
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn back(&mut self, does: bool) -> bool {
+        self.closes_the_last(does)
+    }
+
     fn beside(&mut self, ui: &mut egui::Ui) {
         let is_shown = matches!(self.state, DataState::Ready(_));
         if is_shown && !self.is_driving() && !self.is_editing() {
@@ -1823,6 +1847,9 @@ impl SourceView for TracksView {
         let held = crate::phone::held(ui.ctx());
         if held != Held::No && !self.is_editing() {
             return self.on_phone(ui, held);
+        }
+        if self.is_editing() && crate::phone::is_too_low_to_edit(ui.ctx()) {
+            return self.turn_to_edit(ui);
         }
         let panels = Panels::begin(&mut self.panels, &mut self.width, ui, PANELS);
         let covers = panels.covers(self.width);

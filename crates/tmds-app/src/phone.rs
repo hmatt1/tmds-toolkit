@@ -10,26 +10,28 @@ pub const FINGER: f32 = 44.0;
 /// How high a row is that has only text, and nothing to press: as egui has it.
 pub const TEXT_ROW: f32 = 20.0;
 
-/// How a phone is held, by the shape of the window.
+/// How a phone is held: by the shape of the window, and by whether there is a mouse.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Held {
-    /// There is room for everything: no phone.
+    /// There is room for everything, or there is a mouse, with which small things can be hit: no phone.
     No,
     Upright,
-    /// On its side: there is hardly any height, so nothing may lie above the picture or below it that can be beside it.
+    /// On its side, as also a small tablet: there is hardly any height for rows that fingers can hit, so nothing may lie above the picture or below it that
+    /// can be beside it.
     Lying,
 }
 
-/// Lower than this there is no room for rows of buttons. A large phone on its side has 440 points, a small tablet 740.
-const LOW: f32 = 460.0;
-/// A window as wide as this is somebody's own choice, however low it is.
-const WIDE: f32 = 1000.0;
+/// Lower than this, rows of buttons for fingers leave too little for the picture: at 1024 x 560 it had 488 x 312 with them, and has 773 x 467 without. A
+/// large phone on its side has 440 points, a small tablet 500 to 700.
+const LOW: f32 = 700.0;
+/// The editor of buttons needs this much, or it leaves only a strip of the picture: at 520 it was 40 points high, at 640 it is 150.
+const FOR_THE_EDITOR: f32 = 640.0;
 
 pub fn held(ctx: &egui::Context) -> Held {
     let size = ctx.content_rect().size();
     if size.x < Panels::ONE {
         Held::Upright
-    } else if size.y < LOW && size.x < WIDE {
+    } else if !has_mouse(ctx) && size.y < LOW && size.y < size.x {
         Held::Lying
     } else {
         Held::No
@@ -46,9 +48,43 @@ pub fn has_no_mouse(ctx: &egui::Context) {
     ctx.data_mut(|d| d.insert_temp(fingers_id(), true));
 }
 
+/// Whether somebody may have one, and keys: as long as nobody has said that there is none.
+pub fn has_mouse(ctx: &egui::Context) -> bool {
+    !ctx.data(|d| d.get_temp(fingers_id())).unwrap_or(false)
+}
+
 /// Whether fingers do it: things are larger then.
 pub fn is_for_fingers(ctx: &egui::Context) -> bool {
-    held(ctx) != Held::No || ctx.data(|d| d.get_temp(fingers_id())).unwrap_or(false)
+    held(ctx) == Held::Upright || !has_mouse(ctx)
+}
+
+/// Whether there is no room for the editor of buttons, which a phone has that is turned upright.
+pub fn is_too_low_to_edit(ctx: &egui::Context) -> bool {
+    held(ctx) == Held::Lying && ctx.content_rect().height() < FOR_THE_EDITOR
+}
+
+/// What opens over the rest, as high as the window lets it be: the rest of it scrolls. With a mouse nothing is so high.
+pub fn scrolls<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    if !is_for_fingers(ui.ctx()) {
+        return add(ui);
+    }
+    let most = ui.ctx().content_rect().height() - 32.0;
+    let mut area = egui::ScrollArea::vertical().max_height(most);
+    // It begins at the top each time it opens.
+    let id = ui.scope_id().with("open since");
+    let pass = ui.ctx().cumulative_pass_nr();
+    let last: u64 = ui.data(|d| d.get_temp(id)).unwrap_or(0);
+    ui.data_mut(|d| d.insert_temp(id, pass));
+    if last + 1 < pass {
+        area = area.vertical_scroll_offset(0.0);
+    }
+    area.show(ui, add).inner
+}
+
+/// Clicks count however long they take. egui forgets those of more than 0.8 seconds, by the pictures and not by the finger: a tap while a slow device was
+/// loading something was lost. Nothing here means anything else by a long press.
+pub fn is_patient(ctx: &egui::Context) {
+    ctx.options_mut(|o| o.input_options.max_click_duration = f64::INFINITY);
 }
 
 /// This, or as large as a finger needs it.
@@ -140,8 +176,9 @@ mod tests {
         for (w, h) in [(360.0, 640.0), (390.0, 664.0), (430.0, 932.0)] {
             assert_eq!(of(w, h), (Held::Upright, FINGER), "{w} x {h}");
         }
-        for (w, h) in [(844.0, 390.0), (667.0, 320.0), (932.0, 430.0)] {
-            assert_eq!(of(w, h), (Held::Lying, FINGER), "{w} x {h}");
+        // A laptop with large letters has such a window, and a mouse: all is as usual.
+        for (w, h) in [(844.0, 390.0), (910.0, 430.0)] {
+            assert_eq!(of(w, h), (Held::No, usual), "{w} x {h}");
         }
         // And back: nothing of it stays.
         for (w, h) in [

@@ -481,7 +481,13 @@ impl TracksView {
             return false;
         }
         let count = self.playback.list().len();
-        ui.horizontal(|ui| {
+        let is_phone = crate::phone::held(ui.ctx()) != crate::phone::Held::No;
+        let mut closes = false;
+        ui.horizontal_wrapped(|ui| {
+            if is_phone {
+                // Four of them in the narrowest sheet.
+                ui.spacing_mut().button_padding.x = 7.0;
+            }
             let studio = self.playback.studio.clone();
             let w = &mut Widgets::new(ui, &studio);
             for (page, text, hover) in [
@@ -493,11 +499,20 @@ impl TracksView {
                 ),
             ] {
                 let button = egui::Button::selectable(self.list.page == page, text);
-                if w.button_here(button.min_size(egui::vec2(70.0, 24.0)), hover) {
+                let least = if is_phone { 48.0 } else { 70.0 };
+                if w.button_here(button.min_size(egui::vec2(least, 24.0)), hover) {
                     self.list.page = page;
                 }
             }
+            if is_phone {
+                // The bar with it is gone, and the race may be playing.
+                self.play_button(w, false);
+                closes = w.button_here(egui::Button::new("Close"), "");
+            }
         });
+        if closes {
+            self.panels = Some(crate::viewers::Panels::CLOSED);
+        }
         ui.add_space(4.0);
         if self.list.page == Page::Track {
             return false;

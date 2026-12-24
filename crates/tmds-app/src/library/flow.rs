@@ -57,9 +57,9 @@ const MAX_OFFERED: usize = 3;
 const SAY_AGAIN_AFTER: Duration = Duration::from_secs(4);
 /// From then on the empty window says that something is being done.
 const SAY_AFTER: Duration = Duration::from_millis(700);
-/// How often the empty window looks at the clock.
 /// How wide the menu is beside a view, on a phone that lies on its side.
 const BESIDE: f32 = 112.0;
+/// How often the empty window looks at the clock.
 const LOOK_EVERY: Duration = Duration::from_millis(250);
 /// A save that comes is compared with those that are kept. It waits for them, but not for ever.
 const WAIT_FOR_LIBRARY: Duration = Duration::from_secs(2);
@@ -2693,6 +2693,21 @@ impl TmdsApp {
         self.undone_bar(ui);
     }
 
+    /// From the library, or from a single file, to where one came from. Whether there is such a page. `does`: do it.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(super) fn leaves_page(&mut self, does: bool) -> bool {
+        let to = match self.desk.page {
+            Page::Views => return false,
+            Page::Library => Page::Views,
+            Page::Bin => Page::Library,
+            Page::Single => self.desk.back,
+        };
+        if does {
+            self.desk.page = to;
+        }
+        true
+    }
+
     /// For a phone: the views are in a list, so that all of it is one row.
     fn small_menu(&mut self, ui: &mut egui::Ui) {
         self.library_buttons(ui);
@@ -2711,7 +2726,7 @@ impl TmdsApp {
         let button = crate::widgets::opens(ui, now, shown.is_some(), wide);
         let list = egui::Popup::menu(&button).show(|ui| {
             phone::dress_list(ui);
-            mode_buttons(ui, &mut chosen, titles)
+            phone::scrolls(ui, |ui| mode_buttons(ui, &mut chosen, titles))
         });
         if list.is_some_and(|l| l.inner)
             && let Some(mode) = chosen

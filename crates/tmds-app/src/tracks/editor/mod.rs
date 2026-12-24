@@ -335,7 +335,7 @@ impl TracksView {
     /// Opens the editor for a ghost: with its buttons, or with its steering. It keeps its width whatever it says.
     pub(super) fn edit_button(&self, w: &mut Widgets<'_>, key: GhostKey) {
         // It needs the height.
-        if crate::phone::held(w.ui.ctx()) == crate::phone::Held::Lying {
+        if crate::phone::is_too_low_to_edit(w.ui.ctx()) {
             return;
         }
         let (can_edit, has_buttons) = {
