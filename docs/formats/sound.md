@@ -1,5 +1,7 @@
 # Sound: `sound_data.sdat`
 
+How the race's sounds are mixed, number by number: [race-sound.md](race-sound.md). This page is about the recordings.
+
 Status: spec for M7, written 2026-12-22 from the decompilation and checked on the supported ROM with a scratch decoder;
 spec gate passed with fixes (applied 2026-12-22). **Decision: M7 includes the sound effects, not the music.** The
 effects are implemented in `tmds-core` (`sound`) and `tmds sounds`.
@@ -119,7 +121,7 @@ game".
 | Effects | Played through | What the game changes |
 |---|---|---|
 | `MENU_*`, `EDITOR_STAMP`, `EDITOR_DELETE`, `EDITOR_ROTATE`, `COUNTDOWN_*`, `CHECKPOINT`, `SPEEDBOOST`, `AMBIENT`; `COLLISION_WOOD_1` in the editor (`src/editor/track_editor.cpp:1497`) | `SoundSystem::play`, `sound_system.cpp:477` | nothing |
-| Player's engine: `CAR_IDLE`, `CAR_LOW`, `CAR_MED` | the world | every frame: volume by rpm, and pitch raised with that volume by up to about 6 semitones, plus Doppler (`carAudioUpdateEngine`, `ov002_car_audio.cpp:677-712`) |
+| Player's engine: `CAR_IDLE`, `CAR_LOW`, `CAR_MED` | the world | every frame: volume by rpm, and pitch raised with that volume by up to about 6 semitones, without Doppler (`carAudioUpdateEngine`, `ov002_car_audio.cpp:677-712`) |
 | Nearest other car: `CAR_IDLE`, `CAR_MED` | the world | every frame: volume by driving or idling, pitch by speed and Doppler (`carAudioUpdateCar`, `:728-789`) |
 | `SKID_TARMAC`, `SKID_DIRT` | the world | volume fades in and out in steps of 18; dirt reaches only a quarter of the volume setting (`carAudioUpdateSkids`, `:556-606`) |
 | `COLLISION_*` | the world | volume by speed and angle, at least 32 of 127 (`carAudioPlayCollision`, `:820-856`). A pitch is requested too, but before the sound has started, so by the code it has no effect (`WorldSounds::setPitch`, `src/sound/world_sounds.cpp:548-557`; `startAudible`, `:322-337`) |

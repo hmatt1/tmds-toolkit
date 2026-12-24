@@ -7,6 +7,8 @@ use tmds_render::Renderer;
 use web_time::Duration;
 
 use super::held_lines::LineId;
+use super::held_over::PictureId;
+use super::physics::held::Layer;
 use super::picture::{Frame, TrackPicture};
 use super::stage::Stage;
 use crate::model_view::{GpuView, Library, repaint_waker, target_size};
@@ -122,6 +124,13 @@ impl Screen {
         true
     }
 
+    /// See [`super::physics::held::HeldLab::put`].
+    pub fn put_lab(&mut self, layer: Layer, o: &tmds_render::LineOverlay) {
+        if let Some(mut renderer) = Self::renderer(&self.gpu) {
+            self.picture.lab.put(&mut renderer, layer, o);
+        }
+    }
+
     /// The clouds move on while there is a picture of them.
     pub fn turn_sky(&mut self, ui: &egui::Ui) {
         if self.is_stuck() {
@@ -202,8 +211,32 @@ impl Screen {
         gpu.paint(
             ui,
             rect,
-            &[&e.overlay, &self.picture.lines.error, &e.render, &more],
+            &[
+                &e.overlay,
+                &self.picture.lines.error,
+                &self.picture.lab.error,
+                &e.render,
+                &more,
+            ],
         );
+    }
+}
+
+impl super::foreground::Holder for Screen {
+    fn read(&self, path: &str) -> Option<Vec<u8>> {
+        self.picture.read(path)
+    }
+
+    fn hold(&mut self, id: PictureId, image: &tmds_render::RgbaTexture) -> bool {
+        let Some(mut renderer) = Self::renderer(&self.gpu) else {
+            return false;
+        };
+        self.picture.over.put(&mut renderer, id, image);
+        self.picture.over.error.is_none()
+    }
+
+    fn has_failed(&self) -> bool {
+        self.picture.over.error.is_some()
     }
 }
 

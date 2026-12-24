@@ -14,6 +14,7 @@
 //! - [`cars`]: cars and skins: models, vehicle parameters, assembly, rest pose, skin shop, viewer screens.
 //! - [`ghosts`]: recorded drives (`Ghosts/**/*.bin`): decoding with a validity check, poses, splits, speed, skins.
 //! - [`graphics2d`]: menu backgrounds, sprites, icons and fonts: decoding, composing, a catalogue, text layout.
+//! - [`hud`]: a table of the race display that is in the game's program.
 //! - [`sound`]: the sound effects of `sound_data.sdat` as PCM, with names and what the game does with them.
 //!
 //! ```no_run
@@ -43,6 +44,7 @@ pub mod cars;
 pub mod ghosts;
 // A-core (M7): 2D graphics and sound effects.
 pub mod graphics2d;
+pub mod hud;
 pub mod sound;
 // S-core (M8): custom tracks and the save files that hold them.
 pub mod custom;

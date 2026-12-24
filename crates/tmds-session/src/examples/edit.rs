@@ -13,6 +13,9 @@ pub fn area() -> Area {
             ("edit.undo", json!({}), |r, s| {
                 r["undone"] == "Show silver, bronze" && !s.doc.medal_shown(Medal::Silver)
             }),
+            ("edit.redo", json!({}), |r, s| {
+                r["redone"] == "Show silver, bronze" && s.doc.medal_shown(Medal::Silver)
+            }),
             ("jobs.get", json!({ "job": "j1" }), |r, _| {
                 r["state"] == "done"
             }),

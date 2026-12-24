@@ -489,11 +489,13 @@ fn a_picture_holds_all_ghosts_that_can_be_shown() {
             let light = race[env.index()];
             while g.step(env, light, detailed, [0], &read, Some(&mut r)) {}
             let car = Car {
+                lamps: None,
                 skin: 0,
                 parts: CarParts::default(),
                 shadow: true,
+                solid: 100,
             };
-            let draws = g.draws(Some(env), light, detailed, [&car]);
+            let draws = g.draws(Some(env), light, detailed, ([&car], [0.0; 3]));
             let draws: Vec<_> = draws.into_iter().map(|(_, d)| d).collect();
             let one = tmds_render::validate_instances(&draws).expect("valid");
             println!("{}, detailed {detailed}: {one:?}", env.name());
@@ -827,7 +829,7 @@ fn the_whole_view_works_on_the_gpu() {
         s.models[0] = Some(Rc::new(Loaded {
             failed: true,
             gpu: None,
-            started: None,
+            lit: None,
             bounds: None,
             problems: vec!["made up".into()],
             stats: Default::default(),
@@ -1022,7 +1024,7 @@ fn shoot(
         *slot = Some(Rc::new(Loaded {
             failed: false,
             gpu: Some(r.upload(&c.model).expect("upload")),
-            started: None,
+            lit: None,
             bounds: old.bounds,
             problems: Vec::new(),
             stats: old.stats,

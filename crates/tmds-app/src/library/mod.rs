@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use eframe::egui;
 use web_time::{Duration, Instant};
 
-use index::{Driving, Edit, Index, Item, Setting};
+use index::{Edit, Index, Item, Setting, Settings};
 use store::{Answer, Before, Found, Trouble};
 
 /// Bytes on their way into the store. In a browser they are out of our memory at once.
@@ -70,8 +70,8 @@ pub enum Done {
     /// The bytes of an item, whole, and how long that took.
     Read(Item, Answer<Vec<u8>>, Duration),
     Changed(Edit, Answer<()>),
-    /// Whether games and saves are to be kept has been remembered. If not, it counts until the window is closed.
-    Chosen(Answer<()>),
+    /// Something has been remembered. If not, it counts until the window is closed.
+    Chosen(Setting, Answer<()>),
     Cleared(Answer<()>),
     Exported(Box<Exported>),
     /// The storage has not answered for so long that it is not waited for any more. If it does answer after all, that counts.
@@ -82,10 +82,17 @@ pub enum Done {
 struct Reply {
     done: Done,
     index: Option<Index>,
-    /// Whether games and saves are to be kept, where that has been read or stored.
-    keep: Option<bool>,
-    /// How somebody drives, where that has been read.
-    driving: Option<Driving>,
+    /// Whether games and saves are to be kept, and the rest of the settings, where they have been read.
+    settings: Option<(bool, Settings)>,
+}
+
+/// The settings, as [`Library::settings`] tells them.
+pub struct Stored<'a> {
+    pub all: &'a Settings,
+    /// Grows whenever they are read: another window may have changed them.
+    pub read: u64,
+    /// Grows whenever they may be others, by whomever.
+    pub version: u64,
 }
 
 /// How long the app stops for a file that is still being written when it is closed.
@@ -102,6 +109,8 @@ pub struct Library {
     open: usize,
     /// How many of them change something.
     changing: usize,
+    /// How many store a choice: nobody has to wait for that.
+    remembering: usize,
     /// Since when the next answer is waited for.
     since: Instant,
     /// It has not come in time.
@@ -113,7 +122,13 @@ pub struct Library {
     /// The same as it has been chosen in this window, until it is stored.
     chosen: Option<bool>,
     trouble: Option<Trouble>,
-    driving: Option<Driving>,
+    /// As they are stored, as far as this window knows. `None`: they have not been read.
+    settings: Option<Settings>,
+    /// That something is being opened as it was another time.
+    pub note: Box<dyn store::Note>,
+    /// How often they have been read, as another window may have changed them; and how often they have become others, by whomever.
+    read: u64,
+    version: u64,
     /// Whom to wake when an answer comes. Not known yet while the window is being made.
     ctx: Arc<Mutex<Option<egui::Context>>>,
 }
@@ -123,7 +138,11 @@ impl Library {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn of_this_user() -> Self {
         match folder::place() {
-            Some(place) => Self::new(Box::new(folder::Folder::new(place))),
+            Some(place) => {
+                let mut library = Self::new(Box::new(folder::Folder::new(place.clone())));
+                library.note = Box::new(folder::Opening::new(place));
+                library
+            }
             None => Self::new(Box::new(store::Nowhere)),
         }
     }
@@ -144,9 +163,11 @@ impl Library {
     #[cfg(target_arch = "wasm32")]
     pub fn of_this_user() -> Self {
         let (jobs, todo) = channel();
-        Self::start(jobs, move |reply, ctx| {
+        let mut library = Self::start(jobs, move |reply, ctx| {
             web::work_on(todo, move |done| send(&reply, &ctx, done));
-        })
+        });
+        library.note = Box::new(web::Opening);
+        library
     }
 
     fn start(
@@ -161,6 +182,7 @@ impl Library {
             rx,
             open: 0,
             changing: 0,
+            remembering: 0,
             since: Instant::now(),
             silent: false,
             patience: PATIENCE,
@@ -168,7 +190,10 @@ impl Library {
             keep: true,
             chosen: None,
             trouble: None,
-            driving: None,
+            settings: None,
+            note: Box::new(store::NoNote),
+            read: 0,
+            version: 0,
             ctx,
         };
         library.ask(Job::Load);
@@ -182,13 +207,15 @@ impl Library {
     }
 
     fn ask(&mut self, job: Job) {
-        let changes = matches!(job, Job::Change(..) | Job::Choose(_) | Job::Clear);
+        let remembers = matches!(job, Job::Choose(Setting::Choices(_)));
+        let changes = !remembers && matches!(job, Job::Change(..) | Job::Choose(_) | Job::Clear);
         if self.jobs.as_ref().is_some_and(|j| j.send(job).is_ok()) {
             if self.open == 0 {
                 self.since = Instant::now();
             }
             self.open += 1;
             self.changing += usize::from(changes);
+            self.remembering += usize::from(remembers);
             #[cfg(target_arch = "wasm32")]
             web::wake();
         }
@@ -226,15 +253,21 @@ impl Library {
         self.ask(Job::Choose(Setting::Keep(keep)));
     }
 
-    /// How somebody drives, as it is stored. `None`: that has not been read.
-    pub fn driving(&self) -> Option<&Driving> {
-        self.driving.as_ref()
+    /// The settings as they are stored, but for what is on its way there. `None`: they have not been read.
+    pub fn settings(&self) -> Option<Stored<'_>> {
+        let all = self.settings.as_ref()?;
+        let (read, version) = (self.read, self.version);
+        Some(Stored { all, read, version })
     }
 
-    /// Remembers it.
-    pub fn choose_driving(&mut self, driving: Driving) {
-        self.driving = Some(driving.clone());
-        self.ask(Job::Choose(Setting::Driving(driving)));
+    /// Whether something that somebody has chosen for themselves is stored.
+    pub fn has_choices(&self) -> bool {
+        self.settings.as_ref().is_some_and(index::has_choices)
+    }
+
+    /// Remembers what somebody has chosen for themselves.
+    pub fn remember(&mut self, changes: tmds_session::choices::Changes) {
+        self.ask(Job::Choose(Setting::Choices(changes)));
     }
 
     pub fn keeps(&self) -> bool {
@@ -254,6 +287,11 @@ impl Library {
     /// Whether something is being changed: until that is done, nothing else is to be.
     pub fn is_changing(&self) -> bool {
         self.changing > 0 && !self.silent
+    }
+
+    /// Whether the settings are on their way into the storage: until they are there, what is known of them is old.
+    pub fn is_storing_settings(&self) -> bool {
+        (self.remembering > 0 || self.changing > 0) && !self.silent
     }
 
     /// The list could not be read, though there is one: another window is holding it.
@@ -280,8 +318,7 @@ impl Library {
         let Ok(Reply {
             done,
             index,
-            keep,
-            driving,
+            settings,
         }) = self.rx.try_recv()
         else {
             return self.is_out_of_patience().then_some(Done::Silent);
@@ -289,19 +326,39 @@ impl Library {
         self.open = self.open.saturating_sub(1);
         self.since = Instant::now();
         self.silent = false;
-        if driving.is_some() {
-            self.driving = driving;
-        }
-        if let Some(keep) = keep {
+        if let Some((keep, settings)) = settings {
             self.keep = keep;
-            // Stored now; or the window has not chosen anything.
-            if matches!(done, Done::Chosen(_)) && self.chosen == Some(keep) {
-                self.chosen = None;
+            // What is still on its way into the storage comes behind it.
+            self.settings = Some(settings);
+            self.read += 1;
+            self.version += 1;
+        }
+        if let Done::Chosen(..) | Done::Cleared(_) = &done {
+            self.version += 1;
+            let all = self.settings.get_or_insert_default();
+            match &done {
+                Done::Chosen(choice, Ok(())) => {
+                    choice.put_into(all);
+                    if let Setting::Keep(keep) = *choice {
+                        self.keep = keep;
+                        self.chosen = self.chosen.filter(|c| *c != keep);
+                    }
+                }
+                Done::Cleared(Ok(())) => index::forgotten(all),
+                _ => {}
             }
         }
         let failed = match &done {
             Done::Loaded(a) => a.as_ref().err(),
-            Done::Changed(_, a) | Done::Chosen(a) | Done::Cleared(a) => {
+            Done::Chosen(Setting::Choices(_), a) => {
+                self.remembering = self.remembering.saturating_sub(1);
+                // A choice that cannot be stored just now is no reason not to keep a drive.
+                if !matches!(a, Err(Trouble::Newer)) {
+                    return Some(done);
+                }
+                a.as_ref().err()
+            }
+            Done::Changed(_, a) | Done::Chosen(_, a) | Done::Cleared(a) => {
                 self.changing = self.changing.saturating_sub(1);
                 a.as_ref().err()
             }
@@ -374,15 +431,17 @@ fn work(store: &mut dyn store::Store, job: Job) -> Reply {
             Reply {
                 done: Done::Read(item, bytes, start.elapsed()),
                 index: None,
-                keep: None,
-                driving: None,
+                settings: None,
             }
         }
         Job::Change(edit, bytes) => {
             let answer = store.change(&edit, bytes.as_deref().unwrap_or(&[]));
             changed(answer, |a| Done::Changed(edit, a))
         }
-        Job::Choose(choice) => chosen(&choice, store.choose(&choice)),
+        Job::Choose(choice) => {
+            let answer = store.choose(&choice);
+            chosen(choice, answer)
+        }
         Job::Export(index) => {
             let read = |i: &Item| store.read(&i.file, i.len);
             let files = index.items.iter().map(read).collect();
@@ -394,13 +453,14 @@ fn work(store: &mut dyn store::Store, job: Job) -> Reply {
 
 fn loaded(found: Answer<Found>) -> Reply {
     let what = found.as_ref().map(|f| (f.remade, f.before)).map_err(|e| *e);
-    let keep = found.as_ref().ok().map(|f| f.keep);
-    let driving = found.as_ref().ok().map(|f| f.driving.clone());
+    let (index, settings) = match found {
+        Ok(f) => (Some(f.index), Some((f.keep, f.settings))),
+        Err(_) => (None, None),
+    };
     Reply {
         done: Done::Loaded(what),
-        index: found.ok().map(|f| f.index),
-        keep,
-        driving,
+        index,
+        settings,
     }
 }
 
@@ -419,21 +479,15 @@ fn exported(index: Index, files: Vec<Answer<Vec<u8>>>) -> Reply {
     Reply {
         done: Done::Exported(Box::new(done)),
         index: None,
-        keep: None,
-        driving: None,
+        settings: None,
     }
 }
 
-fn chosen(choice: &Setting, answer: Answer<()>) -> Reply {
-    let keep = match choice {
-        Setting::Keep(keep) => Some(*keep),
-        Setting::Driving(_) => None,
-    };
+fn chosen(choice: Setting, answer: Answer<()>) -> Reply {
     Reply {
-        keep: keep.filter(|_| answer.is_ok()),
-        driving: None,
-        done: Done::Chosen(answer),
+        done: Done::Chosen(choice, answer),
         index: None,
+        settings: None,
     }
 }
 
@@ -441,7 +495,6 @@ fn changed(index: Answer<Index>, done: impl FnOnce(Answer<()>) -> Done) -> Reply
     Reply {
         done: done(index.as_ref().map(|_| ()).map_err(|e| *e)),
         index: index.ok(),
-        keep: None,
-        driving: None,
+        settings: None,
     }
 }

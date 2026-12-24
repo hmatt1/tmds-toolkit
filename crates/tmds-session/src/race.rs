@@ -7,10 +7,12 @@ use tmds_core::ghosts::{
     Ghost, Medal, Split, SplitPoint, StreamEnd, TICK, TrackRun, ghost_skins, split_difference,
 };
 use tmds_core::pieces::Environment;
-use tmds_core::tracks::{Chase1Params, HudTime, Track, TrackSource};
+use tmds_core::tracks::{Chase1Params, HudTime, Track, TrackSource, fx};
 use tmds_sim::World;
 
+use crate::cameras::Cameras;
 use crate::document::{Document, Whose};
+use crate::drive::COUNTDOWN;
 use crate::jobs::JobId;
 use crate::names::GhostKey;
 
@@ -98,6 +100,60 @@ impl Driver {
         let here = all[i];
         let next = all.get(i + 1).copied().unwrap_or(here);
         here + (next - here) * (ticks - i as f64).clamp(0.0, 1.0)
+    }
+
+    /// How many places where its time is taken are behind it at a clock time, and whether the finish is.
+    pub(crate) fn passed_at(&self, ticks: f64) -> (usize, bool) {
+        let passed = self.splits.iter().filter(|s| self.tick_of(s) <= ticks);
+        let count = passed.clone().count();
+        (
+            count,
+            passed.into_iter().any(|s| s.point == SplitPoint::Finish),
+        )
+    }
+
+    /// How far along this one's way somebody has got who has passed so many places where the time is taken, or the finish, and is at `at`. It is looked for
+    /// behind the last of them and before the next, so a shortcut past a checkpoint gains nothing.
+    pub(crate) fn progress_of(&self, (passed, finished): (usize, bool), at: [i32; 3]) -> f64 {
+        let place = |n: usize| self.splits.get(n).map(|s| self.tick_of(s));
+        let next = place(passed).unwrap_or_else(|| self.ghost.last_tick());
+        if finished {
+            return self.distance(self.splits.last().map_or(next, |s| self.tick_of(s)));
+        }
+        let behind = passed.checked_sub(1).and_then(place).unwrap_or(0.0);
+        self.nearest_distance(at, behind, next)
+    }
+
+    /// How far along its way the nearest place to `at` is, in u, among what it drives between two clock times.
+    pub(crate) fn nearest_distance(&self, at: [i32; 3], from: f64, to: f64) -> f64 {
+        let (all, records) = (self.distances(), self.ghost.records());
+        let Some(last) = records.len().checked_sub(1) else {
+            return 0.0;
+        };
+        let index = |ticks: f64| (ticks.max(0.0) as usize).min(last);
+        let place = |i: usize| records[i].position().map(fx::to_f64);
+        let at = at.map(fx::to_f64);
+        let (from, to) = (index(from), index(to));
+        let mut best = (f64::MAX, all[from]);
+        for i in from..=to.max(from) {
+            // On the way from this record to the next one.
+            let next = (i + 1).min(to.max(from));
+            let (a, b) = (place(i), place(next));
+            let way = [0, 1, 2].map(|k| b[k] - a[k]);
+            let long: f64 = way.iter().map(|v| v * v).sum();
+            let along: f64 = (0..3).map(|k| way[k] * (at[k] - a[k])).sum();
+            let share = if long > 0.0 {
+                (along / long).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let apart = |k: usize| (a[k] + way[k] * share - at[k]).powi(2);
+            let apart = apart(0) + apart(1) + apart(2);
+            if apart < best.0 {
+                best = (apart, all[i] + (all[next] - all[i]) * share);
+            }
+        }
+        best.1
     }
 
     /// What the player's HUD would show for it at a clock time.
@@ -285,6 +341,7 @@ pub enum Ground {
     #[default]
     Unknown,
     Wanted,
+    /// The host reads its files, or a job makes it of them.
     Asked,
     Ready(World),
     Failed(String),
@@ -296,13 +353,19 @@ pub struct Race {
     pub env: Environment,
     pub ghosts: Vec<Entry>,
     pub chase: Chase1Params,
+    /// All cameras of its car. Whoever has the game's files sets them; without that only the close one is the game's.
+    pub cameras: Cameras,
     /// Tells this race from every other one that was open, also from the same track opened again.
     pub serial: u64,
     pub(crate) track: Option<Arc<Track>>,
     /// Which of the three balloons the picture shows. On eight tracks they decide a collision shape.
     pub balloon: u8,
+    /// The timeline begins with the countdown.
+    pub(crate) countdown: bool,
     /// By balloon.
     pub(crate) grounds: [Ground; 3],
+    /// The ghost whose timeline is open, if it has buttons: they begin with the countdown, and so does the race then.
+    pub(crate) countdown_of: Option<GhostKey>,
 }
 
 impl Race {
@@ -320,10 +383,13 @@ impl Race {
             env,
             ghosts: Medal::ALL.into_iter().rev().map(entry).collect(),
             chase,
+            cameras: chase.into(),
             serial: 0,
             track,
             balloon: 0,
+            countdown: false,
             grounds: Default::default(),
+            countdown_of: None,
         })
     }
 
@@ -338,8 +404,8 @@ impl Race {
                 false
             }
         });
-        for (n, file) in doc.own_ghosts() {
-            if file.track == self.source {
+        for (n, track) in doc.numbers() {
+            if track == self.source {
                 let known = own.remove(&n);
                 let e = known.unwrap_or_else(|| Entry::new(GhostKey::Number(n), 0));
                 self.ghosts.push(e);
@@ -350,6 +416,8 @@ impl Race {
             e.skin = doc.skin(whose).unwrap_or(e.usual_skin);
             e.offset = doc.offset(whose);
         }
+        let place = |e: &Entry| doc.place(Whose::of(self.source, e.key));
+        self.ghosts.sort_by_cached_key(place);
     }
 
     pub fn entry(&self, key: GhostKey) -> Option<&Entry> {
@@ -372,6 +440,14 @@ impl Race {
         match key {
             GhostKey::Medal(m) => doc.medal_shown(m),
             GhostKey::Number(n) => doc.shown(n),
+        }
+    }
+
+    /// What the picture's track is driven on, if somebody has asked for it already.
+    pub fn world(&self) -> Option<&World> {
+        match self.grounds.get(usize::from(self.balloon))? {
+            Ground::Ready(w) => Some(w),
+            _ => None,
         }
     }
 
@@ -405,7 +481,7 @@ impl Race {
     }
 
     /// The ghosts that are on and can be shown, with where each stands in time.
-    fn shown_entries<'a>(
+    pub(crate) fn shown_entries<'a>(
         &'a self,
         doc: &'a Document,
     ) -> impl Iterator<Item = (&'a Entry, &'a Arc<Driver>)> {
@@ -415,11 +491,19 @@ impl Race {
         })
     }
 
-    /// Where the timeline begins: with the first ghost that starts, or at 0 if none starts before that. So step 0, where the race clock
-    /// starts, is always on it.
+    /// Where the timeline begins: with the first ghost that starts, or with the countdown if it is wanted, or at 0 if none of that is before
+    /// it. So step 0, where the race clock starts, is always on it.
     pub fn start(&self, doc: &Document) -> f64 {
-        let offsets = self.on(doc).map(|e| f64::from(e.offset));
-        offsets.fold(0.0, f64::min)
+        let start = |e: &Entry| {
+            let counted = self.countdown_of == Some(e.key);
+            f64::from(e.offset) - if counted { COUNTDOWN as f64 } else { 0.0 }
+        };
+        let first = if self.countdown {
+            -(COUNTDOWN as f64)
+        } else {
+            0.0
+        };
+        self.on(doc).map(start).fold(first, f64::min)
     }
 
     /// Where the last recording shown ends.

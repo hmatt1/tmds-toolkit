@@ -5,6 +5,7 @@ use tmds_core::ghosts::{Medal, roll_wheels};
 use tmds_core::tracks::fx;
 
 use crate::names::GhostKey;
+use crate::physics::Who;
 use crate::race::{Driver, Entry, Recording};
 use crate::session::State;
 
@@ -15,6 +16,10 @@ pub struct Placed {
     pub skin: u8,
     pub parts: CarParts,
     pub shadow: bool,
+    /// How solid it is, in percent.
+    pub solid: u8,
+    /// Its name is to be over it, if names are.
+    pub name_tag: bool,
 }
 
 /// How the cars are shown. These options are still the view's own.
@@ -35,6 +40,19 @@ fn pose(s: &State, e: &Entry, d: &Driver, rig: &CarRig, detailed: bool) -> Optio
         pose.spin = roll_wheels(d.distance(e.own_ticks(t.moment())), rig.radius);
     }
     Some(pose)
+}
+
+/// How the wheels of a car have rolled in the picture that is shown, for whoever draws a pose of their own there.
+pub fn rolled(s: &State, who: Who, rig: &CarRig) -> [i32; 4] {
+    let distance = match who {
+        Who::Driver => s.drive.wheel().map(crate::Wheel::distance),
+        Who::Ghost(key) => {
+            let race = s.race.as_ref();
+            let of = race.and_then(|r| r.entry(key).zip(r.driver(key)));
+            of.map(|(e, d)| d.distance(e.own_ticks(s.stage.transport.moment())))
+        }
+    };
+    roll_wheels(distance.unwrap_or(0.0), rig.radius)
 }
 
 /// The cars to draw. `painted`: whether a skin is there; a car without its skin waits, and hides no other one.
@@ -69,12 +87,17 @@ pub fn cars(s: &State, rig: &CarRig, o: CarOptions, painted: impl Fn(u8) -> bool
     let place = |(key, skin, pose): (GhostKey, u8, CarPose)| {
         let seen = seen(key);
         (seen != Seen::Hidden).then_some(())?;
+        let whose = crate::document::Whose::of(race.source, key);
+        let solid = s.doc.solid(whose);
         Some(Placed {
             key,
             skin,
             // The only error is an angle that no recording holds.
             parts: rig.assemble(&pose, PoseSource::Recording).ok()?,
-            shadow: seen == Seen::Whole,
+            // Nothing that can be seen through darkens the road.
+            shadow: seen == Seen::Whole && solid == 100,
+            solid,
+            name_tag: s.doc.name_tag(whose),
         })
     };
     posed.into_iter().filter_map(place).collect()

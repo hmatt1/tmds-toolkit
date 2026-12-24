@@ -49,6 +49,10 @@ pub struct Host {
     pub window_may_close: bool,
     /// Something is being written into the library, and would be lost with the page.
     pub keeping: bool,
+    /// The names of drives that are only open, and on no track, so that the session does not know of them.
+    pub only_open: Vec<String>,
+    /// How ghosts look could not be stored yet, and would be lost with the window.
+    pub looks_wait: bool,
     /// Asks before the page is left.
     #[cfg(target_arch = "wasm32")]
     leave: leave::Leave,
@@ -91,6 +95,8 @@ impl Host {
             #[cfg(not(target_arch = "wasm32"))]
             window_may_close: false,
             keeping: false,
+            only_open: Vec::new(),
+            looks_wait: false,
             #[cfg(target_arch = "wasm32")]
             leave: leave::Leave::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -111,6 +117,14 @@ impl Host {
     /// A game is open: the drives that were kept in it before are back.
     pub fn bring_drives_back(&self) {
         self.shell.session().bring_drives_back();
+    }
+
+    /// What is gone with this window: the names of drives, and how ghosts look.
+    pub fn unsaved(&self) -> Vec<String> {
+        let mut all = self.shell.session().unsaved();
+        all.extend(self.only_open.iter().cloned());
+        all.extend(self.looks_wait.then(|| "how your ghosts look".to_owned()));
+        all
     }
 
     /// Everything is forgotten.
@@ -140,7 +154,12 @@ impl Host {
             session.advance(seconds, seen);
             session.set_today(today());
             #[cfg(target_arch = "wasm32")]
-            self.leave.asks(self.keeping || session.has_unsaved());
+            self.leave.asks(
+                self.keeping
+                    || self.looks_wait
+                    || !self.only_open.is_empty()
+                    || session.has_unsaved(),
+            );
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.door
@@ -202,7 +221,9 @@ impl Host {
         }
         drop(session);
         let problems = self.shell.take_problems();
-        problems.into_iter().map(|e| e.message).collect()
+        let session = self.shell.session();
+        let told = |e: tmds_session::Error| session.state().for_people(&e.message);
+        problems.into_iter().map(told).collect()
     }
 
     /// A way in for other threads.
@@ -317,16 +338,17 @@ mod worker {
     }
 }
 
-/// Commands from other threads, answered between two frames. There is no server yet: only tests use it.
+/// Commands from other threads, answered between two frames, and when their job is done, if they start one. There is no server yet: only tests use it.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod door {
+    use std::cell::RefCell;
     use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, sync_channel};
     #[cfg(test)]
     use std::sync::mpsc::{TrySendError, channel};
     use std::time::{Duration, Instant};
 
     use eframe::egui;
-    use tmds_session::{Caller, Error, Shell};
+    use tmds_session::{Caller, Error, Options, Shell, Waiting};
 
     /// How long calls may take of a turn: little while somebody looks. A hidden window has only about ten turns per second, and
     /// nothing else to do: there it also waits that long for the next call of a program that thinks between two.
@@ -349,6 +371,8 @@ pub mod door {
 
     pub struct Door {
         calls: Receiver<Call>,
+        /// Calls that wait for their job. Only whoever sent them waits, and calls of others go on.
+        waiting: RefCell<Vec<(Waiting, Sender<Answer>)>>,
         #[cfg_attr(not(test), expect(dead_code))]
         way_in: SyncSender<Call>,
         #[cfg_attr(not(test), expect(dead_code))]
@@ -358,13 +382,23 @@ pub mod door {
     impl Door {
         pub fn new(ctx: egui::Context, waiting: usize) -> Self {
             let (way_in, calls) = sync_channel(waiting);
-            Self { calls, way_in, ctx }
+            Self {
+                calls,
+                waiting: RefCell::default(),
+                way_in,
+                ctx,
+            }
         }
 
         pub fn serve(&self, shell: &Shell, hidden: bool) {
             let start = Instant::now();
             let budget = if hidden { HIDDEN } else { SEEN };
             let mut any = false;
+            self.waiting.borrow_mut().retain(|(w, asks)| {
+                let answer = shell.session().answer_of(w);
+                // Whoever asked may be gone.
+                answer.map(|a| drop(asks.send(a))).is_none()
+            });
             while let Some(left) = budget.checked_sub(start.elapsed()) {
                 // Nobody waits before the first call.
                 let patience = if any && hidden { left } else { Duration::ZERO };
@@ -373,9 +407,14 @@ pub mod door {
                     Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return,
                 };
                 any = true;
-                let answer = shell.session().call(c.who, &c.name, c.params);
-                // Whoever asked may be gone.
-                let _ = c.answer.send(answer);
+                let options = Options::default();
+                let mut session = shell.session();
+                match session.call_from_outside(c.who, &c.name, c.params, &options) {
+                    tmds_session::Answer::Now(answer) => drop(c.answer.send(answer)),
+                    tmds_session::Answer::Later(w) => {
+                        self.waiting.borrow_mut().push((w, c.answer));
+                    }
+                }
             }
         }
 
@@ -494,7 +533,7 @@ mod tests {
         };
         host.shell.session().open_race(Some(race()));
         call(&host, "drive.start", serde_json::json!({}));
-        call(&host, "playback.step", serde_json::json!({ "steps": 400 }));
+        call(&host, "drive.step", serde_json::json!({ "steps": 400 }));
         call(&host, "drive.stop", serde_json::json!({ "keep": true }));
         call(&host, "drive.start", serde_json::json!({}));
         for _ in 0..50 {
@@ -534,6 +573,57 @@ mod tests {
         assert!(!hidden(Some(false), Some(false)));
         assert!(hidden(Some(true), None));
         assert!(hidden(Some(false), Some(true)));
+    }
+
+    /// A call that starts a job is answered when that is done, and holds up nobody else: in the app's own turns, which answer calls before they work.
+    #[test]
+    fn a_job_is_waited_for() {
+        let ctx = egui::Context::default();
+        let mut host = Host::here(&ctx);
+        host.shell.session().open_race(Some(race()));
+        let (to, answers) = channel();
+        std::thread::scope(|threads| {
+            let ask = |who: u32, name: &'static str, params: serde_json::Value| {
+                let (outside, to) = (host.caller(), to.clone());
+                threads.spawn(move || {
+                    let answer = outside.call(Caller::Connection(who), name, params);
+                    to.send((who, answer.expect("the app is there")))
+                        .expect("sends");
+                });
+            };
+            let bytes = tmds_session::to_base64(&file(Drive::Straight, 200));
+            ask(
+                1,
+                "ghosts.import",
+                serde_json::json!({ "from": { "bytes": bytes } }),
+            );
+            let patience = crate::test_ui::Patience::new();
+            // Taken, and not worked on yet.
+            while !host.shell.session().is_busy() {
+                host.door.serve(&host.shell, false);
+                patience.check("the import");
+            }
+            ask(2, "ghosts.list", serde_json::json!({}));
+            let mut all = Vec::new();
+            while all.len() < 2 {
+                // The other one is answered while the job still waits.
+                if all.is_empty() {
+                    host.door.serve(&host.shell, false);
+                } else {
+                    host.turn_by(&ctx, 0.0);
+                }
+                all.extend(answers.try_iter());
+                patience.check("both answers");
+            }
+            let (first, second) = (&all[0], &all[1]);
+            assert!(first.0 == 2 && first.1.is_ok(), "{first:?}");
+            let answer = second.1.as_ref().expect("it is a ghost");
+            assert_eq!(
+                (second.0, &answer["state"]),
+                (1, &serde_json::json!("done"))
+            );
+            assert_eq!(answer["ghost"], "g1");
+        });
     }
 
     /// With more calls than may wait, the last one is told so at once; the others are answered.

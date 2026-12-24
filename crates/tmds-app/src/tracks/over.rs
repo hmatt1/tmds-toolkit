@@ -1,20 +1,111 @@
-//! What is written over the picture: the track's labels and the ghosts' names. It is egui's text on top of the drawn picture, so it is not
-//! in a picture without a window.
+//! What lies over the picture. The game's own signs of the start are drawn into it (`docs/formats/race-display.md`). The track's labels and the
+//! ghosts' names are still egui's text on top of it, so they are not in a picture without a window.
 
 use eframe::egui;
-use tmds_render::{Camera, math};
-use tmds_session::Placed;
+use tmds_core::graphics2d::{CellBank, Characters, Palette, compose_cell};
+use tmds_render::{Camera, RgbaTexture, math};
+use tmds_session::{Placed, StartLamp, StartSign};
 
 use super::TracksView;
 use super::camera::Mode;
-use super::ghost_ui::color;
-use super::scene::Label;
+use super::foreground::Holder;
+use super::held_over::{PictureDraw, PictureId};
+use super::scene::{Label, Lamp};
+
+/// The countdown's cells and their colours (`CountdownDisplay::create`).
+const SIGNS: &str = "graphics/2dsprites/common/hud/cell/hud_small";
+const SIGNS_PALETTE: &str = "graphics/2dsprites/common/hud/cell/hud_ui_palette.nclr";
+/// Where the game puts them on its screen.
+const SIGN_AT: [i32; 2] = [128, 75];
+/// In a frame of another shape they stay in the middle, and as high above it as on the DS.
+const SIGN_ROOM: [f32; 2] = [0.5, 75.0 / 192.0];
+
+/// The game's signs for the countdown.
+#[derive(Default)]
+pub enum Signs {
+    /// Nobody has needed them yet.
+    #[default]
+    NotRead,
+    /// Where the upper left corner of each lies, by [`StartSign::ALL`].
+    Ready([[i32; 2]; 4]),
+    /// They cannot be shown: plain numbers do it as well.
+    Failed,
+}
+
+impl Signs {
+    /// One of them. They are read when the first one is needed.
+    pub fn draw(&mut self, sign: StartSign, held: &mut dyn Holder) -> Option<PictureDraw> {
+        if matches!(self, Self::NotRead) {
+            *self = Self::load(held).map_or(Self::Failed, Self::Ready);
+        }
+        if held.has_failed() {
+            *self = Self::Failed;
+        }
+        let Self::Ready(places) = self else {
+            return None;
+        };
+        Some(PictureDraw {
+            id: PictureId(sign as u32),
+            part: None,
+            at: places[sign as usize],
+            room: SIGN_ROOM,
+            fills: false,
+        })
+    }
+
+    fn load(held: &mut dyn Holder) -> Option<[[i32; 2]; 4]> {
+        let signs = read_signs(&|path| held.read(path)).ok()?;
+        let mut places = [[0; 2]; 4];
+        for ((i, (image, at)), place) in (0u32..).zip(signs).zip(&mut places) {
+            if !held.hold(PictureId(i), &image) {
+                return None;
+            }
+            *place = at;
+        }
+        Some(places)
+    }
+}
+
+/// The number of a sign's cell (`CountdownDisplay::update`).
+fn cell(sign: StartSign) -> usize {
+    match sign {
+        StartSign::One => 10,
+        StartSign::Two => 11,
+        StartSign::Three => 12,
+        StartSign::Go => 13,
+    }
+}
+
+/// The four signs, each with the place of its upper left corner.
+///
+/// # Errors
+/// A file is missing or damaged.
+pub fn read_signs(
+    read: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> Result<Vec<(RgbaTexture, [i32; 2])>, String> {
+    let file = |path: &str| read(path).ok_or_else(|| format!("{path} is not there"));
+    let say = |e: tmds_core::graphics2d::Graphics2dError| e.to_string();
+    let chars = Characters::parse(&file(&format!("{SIGNS}.ncgr"))?).map_err(say)?;
+    let bank = CellBank::parse(&file(&format!("{SIGNS}.ncer"))?).map_err(say)?;
+    let palette = Palette::parse(&file(SIGNS_PALETTE)?).map_err(say)?;
+    let one = |sign: StartSign| {
+        let c = compose_cell(&bank, cell(sign), &chars, &palette, 0).map_err(say)?;
+        let texture = RgbaTexture {
+            name: sign.text().into(),
+            width: c.image.width(),
+            height: c.image.height(),
+            rgba: c.image.into_rgba(),
+        };
+        Ok((texture, [SIGN_AT[0] + c.left, SIGN_AT[1] + c.top]))
+    };
+    StartSign::ALL.into_iter().map(one).collect()
+}
 
 /// How high above a car its name is (u).
 const NAME_HEIGHT: f32 = 2.4;
 
 /// Where a world point is in the view, `None` behind the camera or outside the view.
-fn project(rect: egui::Rect, c: &Camera, p: [f32; 3]) -> Option<egui::Pos2> {
+pub(super) fn project(rect: egui::Rect, c: &Camera, p: [f32; 3]) -> Option<egui::Pos2> {
     let view = math::look_at(c.eye, c.target, c.up);
     let aspect = rect.width() / rect.height().max(1.0);
     // Only x, y and w are used, so any clip planes do.
@@ -55,7 +146,7 @@ fn free_place(want: egui::Rect, taken: &[egui::Rect], view: egui::Rect) -> Optio
 
 /// A text on a dark ground at a place in the view, or beside it where `taken` leaves room. The place it takes; `None` when
 /// there is no room for it.
-fn draw_label(
+pub(super) fn draw_label(
     ui: &egui::Ui,
     rect: egui::Rect,
     at: egui::Pos2,
@@ -91,6 +182,15 @@ pub fn draw_labels(
 }
 
 impl TracksView {
+    /// The lamp at the start, for the frame.
+    pub(super) fn start_lamp(&self) -> Lamp {
+        match self.playback.state().start_lamp() {
+            StartLamp::Red => Lamp::Red,
+            StartLamp::Amber => Lamp::Amber,
+            StartLamp::Green => Lamp::Green,
+        }
+    }
+
     /// The names over the cars, but for the one the camera is behind. They make room for the labels at `taken` and for each
     /// other, the first of the list first; one that finds no room is left out.
     pub(super) fn ghost_names(
@@ -108,14 +208,21 @@ impl TracksView {
         let followed = self.playback.focus().filter(|_| !self.is_driving());
         let followed = followed.map(|(m, _)| m);
         for c in cars {
-            if self.mode == Mode::Follow && followed == Some(c.key) {
+            if !c.name_tag || self.mode == Mode::Follow && followed == Some(c.key) {
                 continue;
             }
             let mut at = c.parts.body.m[3].map(|v| v as f32 / 4096.0);
             at[1] += NAME_HEIGHT;
             if let Some(p) = project(rect, camera, at) {
                 let name = self.playback.name(c.key);
-                taken.extend(draw_label(ui, rect, p, &name, color(c.key), taken));
+                taken.extend(draw_label(
+                    ui,
+                    rect,
+                    p,
+                    &name,
+                    self.playback.color(c.key),
+                    taken,
+                ));
             }
         }
     }

@@ -48,6 +48,8 @@ pub enum Act {
     /// Of the library, as one file.
     Export(Export),
     ForgetEverything,
+    /// Everything that somebody has chosen for themselves is as in the beginning.
+    UsualSettings,
     /// Of the browser: that it does not clear our storage.
     AskToKeep,
     OpenFolder,
@@ -180,6 +182,18 @@ impl Place {
         )
     }
 
+    /// It has stopped while it opened what somebody had looked at last.
+    pub fn stopped(self) -> &'static str {
+        match self {
+            Self::Browser => {
+                "This page stopped the last time, soon after it had opened what you were looking at. So it begins with the first track now."
+            }
+            Self::Computer => {
+                "The toolkit stopped the last time, soon after it had opened what you were looking at. So it begins with the first track now."
+            }
+        }
+    }
+
     pub fn silent(self) -> &'static str {
         match self {
             Self::Browser => {
@@ -261,7 +275,7 @@ impl Place {
 const NO_ORIGINAL: &str = "A drive that you have made here has no original elsewhere: save the drives that you care about as files.";
 
 /// The box, on both pages. A new visitor has not chosen yet.
-const KEEP: &str = "Keep my game, saves and drives for next time";
+const KEEP: &str = "Keep my game, saves, drives and settings for next time";
 const SHARED: &str = "Untick this on a shared computer.";
 
 /// Another window holds the library.
@@ -312,7 +326,7 @@ pub fn start(ui: &mut egui::Ui, s: &mut Start<'_>) -> Option<Act> {
             let below = if s.save_waits {
                 "Your save is here. Your tracks are built from the blocks in the game."
             } else {
-                "Drive on the tracks in your own copy of the game, and look at everything that is in it."
+                "Drive on the tracks in your own copy of the game, edit your drives, and look at everything that is in it."
             };
             ui.label(egui::RichText::new(below).size(15.0));
             ui.add_space(24.0);
@@ -417,6 +431,10 @@ pub struct Shown<'a> {
     pub kept: Option<u64>,
     /// Something that is forgotten is still in the storage.
     pub left: bool,
+    /// So are settings: keys, sound, lines.
+    pub choices: bool,
+    /// Something is chosen that is not as in the beginning.
+    pub own_settings: bool,
     /// Things there that this version does not know.
     pub others: usize,
     pub trouble: Option<Trouble>,
@@ -691,7 +709,12 @@ fn question(s: &Shown<'_>) -> String {
             all.push(count(n, one, many));
         }
     }
-    let last = all.pop().unwrap_or_else(|| "what is left".into());
+    let nothing = if s.choices && !s.left {
+        "your settings"
+    } else {
+        "what is left"
+    };
+    let last = all.pop().unwrap_or_else(|| nothing.into());
     let list = if all.is_empty() {
         last
     } else {
@@ -703,7 +726,12 @@ fn question(s: &Shown<'_>) -> String {
     } else {
         " Drives that you have not saved as files are gone for good then."
     };
-    format!("Forget {list}, and close everything?{gone}")
+    let settings = if s.choices {
+        " Your settings are as in the beginning then."
+    } else {
+        ""
+    };
+    format!("Forget {list}, and close everything?{gone}{settings}")
 }
 
 /// First what is to be in the file, then the button that makes it.
@@ -713,7 +741,7 @@ fn export(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
     let rest = kept(&s.ghosts) || kept(&s.singles);
     let Some(what) = s.export else {
         let button = egui::Button::new("Export my library…");
-        let hover = "One file with everything in it, to put away or to use elsewhere";
+        let hover = "One file with your files in it, to put away or to use elsewhere";
         let clicked = ui.add_enabled(!s.exporting, button).on_hover_text(hover);
         if clicked.clicked() {
             *s.export = Some(Export {
@@ -746,7 +774,7 @@ fn export(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
                  of its driver.",
             );
         }
-        ui.weak("The names that you have given things are in it, too.");
+        ui.weak("The names that you have given things are in it, too. Your settings are not.");
         let any = rest || saves && what.saves || game && what.game;
         ui.horizontal_wrapped(|ui| {
             let make = egui::Button::new("Save the file…");
@@ -791,12 +819,16 @@ fn storage(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
         .chain(&s.singles);
     let is_empty = !rows.into_iter().any(|r| r.state.is_kept()) && s.others == 0 && !s.left;
     ui.horizontal_wrapped(|ui| {
-        if is_empty {
+        if is_empty && !s.choices {
             ui.label(format!("Nothing is kept {here}."));
             *s.confirm = false;
             return;
         }
-        ui.label(format!("{} kept {here}.", size(kept)));
+        if is_empty {
+            ui.label(format!("Only your settings are kept {here}."));
+        } else {
+            ui.label(format!("{} kept {here}.", size(kept)));
+        }
         if !*s.confirm {
             let button = egui::Button::new("Forget everything…");
             if ui.add_enabled(!s.changing, button).clicked() {
@@ -819,8 +851,13 @@ fn storage(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
     }
     ui.add_enabled(!s.changing, egui::Checkbox::new(s.keep, KEEP));
     ui.weak(format!(
-        "{SHARED} What is kept already stays until you forget it."
+        "{SHARED} What you have set (the camera, the speed, sound, keys and so on) is forgotten at once then. Files that are kept already stay until you forget them."
     ));
+    let usual = ui.add_enabled(s.own_settings, egui::Button::new("Usual settings"));
+    let hover = "Everything looks, sounds and drives as in the beginning. Your files, drives and saves stay.";
+    if usual.on_hover_text(hover).clicked() {
+        act = Some(Act::UsualSettings);
+    }
     if s.left {
         ui.weak(
             "A copy of something you have forgotten is still there, because another program is using it. The toolkit removes it as \

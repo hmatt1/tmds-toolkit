@@ -20,6 +20,10 @@ pub enum Kind {
     NotReady,
     /// Somebody else has changed it since, or it is gone.
     Conflict,
+    /// The file is there already, and nobody has said that it may be replaced.
+    Exists,
+    /// There is no such thing here: no window, no files, no library.
+    Unavailable,
     /// Too much is waiting already, or somebody drives.
     Busy,
     /// The ghost has no buttons, or none that can be used.
@@ -47,6 +51,8 @@ impl Kind {
             Self::NotNow => "not_now",
             Self::NotReady => "not_ready",
             Self::Conflict => "conflict",
+            Self::Exists => "exists",
+            Self::Unavailable => "unavailable",
             Self::Busy => "busy",
             Self::NeedsButtons => "needs_buttons",
             Self::NotAllowed => "not_allowed",
@@ -70,11 +76,31 @@ impl Kind {
             Self::RefusedFile => 1005,
             Self::TooLarge => 1006,
             Self::Conflict => 1008,
+            Self::Exists => 1010,
+            Self::Unavailable => 1012,
             Self::NotAllowed => 1011,
             Self::Cancelled => 1013,
             Self::Busy => 1014,
             Self::Failed => 1015,
             Self::NotReady => 1016,
+        }
+    }
+
+    /// The exit code of the command line. 0 is success.
+    pub fn exit_code(self) -> u8 {
+        match self {
+            Self::Failed => 1,
+            Self::Invalid | Self::NoSuchCommand => 2,
+            Self::NotFound => 3,
+            Self::NotNow | Self::NotReady => 4,
+            Self::NeedsButtons => 5,
+            Self::RefusedFile | Self::TooLarge => 6,
+            Self::Conflict | Self::Exists => 7,
+            Self::NotAllowed => 8,
+            Self::Unavailable => 9,
+            Self::Cancelled => 10,
+            Self::Busy => 11,
+            Self::Internal => 12,
         }
     }
 }
@@ -97,6 +123,7 @@ impl Error {
     }
 
     pub fn with(mut self, key: &'static str, value: impl Into<Json>) -> Self {
+        self.data.retain(|(k, _)| *k != key);
         self.data.push((key, value.into()));
         self
     }
@@ -120,9 +147,33 @@ impl Error {
         e.with("what", what).with("limit", limit)
     }
 
+    /// Not in this moment, and always why.
+    pub fn not_now(why: &'static str, message: impl Into<String>) -> Self {
+        Self::new(Kind::NotNow, message).with("why", why)
+    }
+
     /// Something has to be there first: `game`, `track`, `ghost`.
     pub fn needs(what: &'static str, message: impl Into<String>) -> Self {
-        Self::new(Kind::NotNow, message).with("needs", what)
+        let why = match what {
+            "game" => "no_game",
+            "track" => "no_track",
+            "run" => "no_run",
+            "drive" => "nobody_drives",
+            "unlocked" => "locked",
+            _ => "no_ghost",
+        };
+        let e = Self::new(Kind::NotNow, message);
+        e.with("needs", what).with("why", why)
+    }
+
+    /// This host cannot do it.
+    pub fn unavailable(why: &'static str, message: impl Into<String>) -> Self {
+        Self::new(Kind::Unavailable, message).with("why", why)
+    }
+
+    pub fn why(&self) -> Option<&str> {
+        let found = self.data.iter().find(|(k, _)| *k == "why");
+        found.and_then(|(_, v)| v.as_str())
     }
 }
 

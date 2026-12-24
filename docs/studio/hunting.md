@@ -1,0 +1,187 @@
+# Hunting a track
+
+Design, reviewed. **Built so far: the keys on the buttons, Checkpoint, and the hint after a crash** (5). For somebody who drives the same track fifty times to be a tenth of a second faster. The recycle bin
+([library.md](library.md#15-the-recycle-bin-design-reviewed-not-built)) has to be live before the rest: nothing here deletes, it only moves things there.
+
+## 1. In short
+
+- **Every finished drive is stored by itself.** No card, no question. One line says the time, what it is worth, and that it is stored.
+- **R drives again, from anywhere,** also after the finish and while watching.
+- **You race your own best,** see how many tries it has been, and a new best is celebrated in one line.
+- **No finished drive is ever lost silently,** also when nothing can be stored.
+- **Hundreds of drives stay out of the way:** the best and the newest five are on the track, the rest is in the library, by track, and can be tidied up in one step.
+
+## 2. How quickly one is driving again
+
+Measured with `4ef4352` in Chrome without a window, four times each, on a computer that was busy with other things:
+
+| | The new start is on the screen | The clock runs |
+|---|---|---|
+| R just behind the finish line | with the next picture | after 3.05 s |
+| R with the card open | with the next picture | after 3.05 s |
+| R underway | with the next picture | after 3.05 s |
+| **Leave**, then the button **Drive** | with the next picture | after 3.06 s |
+| R while watching | nothing happens | |
+
+So the app costs nothing. **All of it is the game's countdown,** 181 steps. What costs time today is what comes before R: reading the card, deciding whether to keep the drive, finding the way back from watching.
+
+**Aim:** with the next picture from everywhere, and **one second** to the start instead of three.
+
+**A short countdown after R.** The first two seconds are worked out at once (121 steps, 0.2 ms), and one sees only the last one: *1*, *Go*. The drive has these steps in it like any other, so the ghost is as long as every other and starts at the same moment.
+
+**Does a car start as well?** Tried on all 90 races, with the car compared to the last bit at every step of the first four seconds:
+
+| Held before the "go" | Against the same held for all three seconds |
+|---|---|
+| Gas or brake for one second, for 0.2 s, or only from the "go" on | **the same in all 90** |
+| Steering for one second | not the same: what the car feels of the steering follows slowly. After 1.7 s it is all there in 60 races, in the other 30 only at the end |
+
+So the gas needs no time, and whoever steers straight away loses nothing if the two seconds are worked out **with the pedals and the steering that are held when R is pressed**: who holds a direction then has all of it. Only who begins to steer in the last second has less of it than with three. The switch says so:
+*A short countdown after a restart. If you like to turn the wheels before the start, switch it off or hold the key while you press R.* It is in **Keys**, on, and stays. The first drive on a track, and **Drive**, keep the whole countdown.
+
+## 3. Storing by itself
+
+- **Stored is** what the person has driven to the finish.
+- **When: wherever the session asks for a finished drive** (`Session::finished`), so that no way out is forgotten: the car has rolled out; R; **Back 2 s** from behind the line; **Leave**; another track; a closed game; *Drive from here*; a program that takes the wheel; a page that is hidden or closed.
+  It is one function, and it takes the drive as it is. It never goes through `keep`: with a run open that would put the drive into the run. What somebody drives for a run is the run's, as today, and stored by itself besides.
+- **Every finished drive is held in the window until it is written.** A drive of 30 seconds has 36 KB; a thousand of them are no burden. Not one or two of each track (`State::held`), but all.
+  - *Stored as Drive 42* is only said once it **is** written. Until then: *Drive 42 is being stored.*
+  - If it cannot be written, it is tried again after each finish, when the bin was emptied or something deleted, and when somebody comes back to the window.
+  - **One line stays until that is done,** also after R and on other tracks: *28 drives are only here.* **Save them as a file** · **Empty the bin (38 MB)**. The file is a library with these drives in it. The warning before the page is left has the same number.
+- **The switch** *Store finished drives* is in the bar while one drives. It is on, and stays as somebody leaves it. With it off, or with the library's box unticked, everything is as today: the card with **Keep it**. Then, too, all finished drives are held until somebody decides or closes the window.
+- **Unfinished drives are not stored.** There is no switch for that at first.
+- **Drives of programs** are not stored by themselves. If a program keeps one, lists say *driven by a program* (`Block::driven_by_program()`), and it is **never** a best time, a try, or raced as *my best*.
+- **Names** go on as today: Drive 42.
+
+**What it says**, under *Finish!*, until R or for eight seconds; nothing has to be clicked:
+
+| | Line |
+|---|---|
+| A new best | **New best, 0:00.42 faster** · stored as Drive 42 |
+| As fast as the best | As fast as your best · stored as Drive 43. *The earlier one stays the best.* |
+| The first finish | **Your first time here: 0:17.58** · stored as Drive 1 |
+| Not faster | 0:00.18 slower than your best · stored as Drive 43 |
+| A medal is near | …· 0:00.05 to gold *(only if less than half a second is missing)* |
+| A new medal | **First gold here** · 0:00.42 faster · stored as Drive 42 |
+| Not driven in one go (6) | 0:17.02 with going back · stored as Drive 44 |
+| No room | 0:17.40 · **not stored: there is no room** *(and the line above, which stays)* |
+| Storage refused, box unticked | the card of today |
+
+**Watch it** is in the row of buttons then, and **Pause** is grey. After the first drive that is stored in a browser, the line has **Ask my browser to keep them** once (library.md 7.2): it is the moment at which somebody has something to lose.
+
+## 4. R from anywhere
+
+- While driving, paused, stopped, refused, at the finish: as today, but without a card.
+- **While watching a race: R begins a drive.** It is a free key there. **Not with a run open in the editor,** and not while a text is being typed.
+- **What was driven is safe before R:** a finished drive is stored already, or held.
+- **F is the cameras'**, and on the pad *View (Select)* changes the camera, and the right shoulder button restarts. No new key is needed here.
+
+## 5. Buttons, keys, the hint (built)
+
+On branch `bin`; how it works is in [app.md](../app.md) and `tracks/drive_hint.rs`. What came out:
+
+- **Each button has its key beside the word,** the first one that somebody has chosen, as it is printed on their keyboard; after a pad was used, the pad's. As many as fit without another row: all at 1,000 points and more, *Restart* and what else is short in a window as narrow as a phone.
+- **Checkpoint** is the game's X. Until there is one to go back to, the button is called *To the start*. In a pause and behind the finish it is grey: the game does nothing with it there.
+- **The hint** *Backspace: last checkpoint · R: restart* comes when the car gets nowhere for 1.5 s, lies on its roof for 1 s, or is in the air or off the track for 4 s; the limits come from 90 good drives. Once in a try, three times in a window, and not any more once somebody has used the checkpoint's key. The checkpoint, a restart and going back in time take it away, and driving on after three seconds.
+- Still to come with this design: *Try 37 · best 0:17.58* beside the clock, *Store finished drives* and *Against* in the bar.
+
+## 6. Tries, best times, whom one races
+
+- **A try** begins when the clock does. **Back 2 s** and the checkpoint go on with the same one. *Drive from here* and programs are no tries.
+- **Beside the clock:** *Try 37 · best 0:17.58*. The tries are counted for each track, over all visits.
+- **My best** is the fastest finished drive of one's own on this track **that was driven in one go**. Of two as fast as each other it is the earlier one. Checkpoints count, as in the game.
+- **Not driven in one go** is what somebody has gone back in (**Back 2 s**), what goes on from another drive (*Drive from here*), and what was changed in the editor. Such ghosts are stored and named, *with going back*, but are no best: nobody can drive them like that.
+  - It is written into the ghost's own block, so that it goes along with the file: **part 3, "not in one go"**, a u32 of bits: 1 went back, 2 goes on from another drive, 4 changed by hand; others are kept as they are. Bit 15 is not set: whoever does not know the part can still drive the buttons.
+    Part 1 is the track's layout, part 2 *driven by a program* (branch `training`). Without the part it is **unknown**, and nothing is said about it: that is every drive from before.
+- **Whose it is** is in the list: `from`: `drive`, `file` or `program`. Without it (every ghost from before this version) it is not known: a drive that was kept looks like a friend's file. Such a ghost is raced and shown like any other, but is not *my best* until somebody says so:
+  **Mine** and **Not mine** are in its row, and once, on a track that has some, *5 older ghosts are here. Are they yours?* **All mine** · **Let me choose**.
+- **Against:** *My best*, *Gold* or *Nobody*, in the bar; a choice that stays (`tracks.race`). Without a best it is gold. A new best is raced from the next R on.
+- Best times are never written down apart from the ghosts. If the best one is in the bin, the next one counts, and the bin's row says *your fastest there*.
+- **The tries** are in the library's list, as `tries: { "sta/practice/0": 137 }`: an old version keeps what it does not know there, and *Forget everything*, also an old one, takes them along. They are written with the next stored drive, when somebody leaves, and at the latest
+  after a minute. With the box unticked they are only counted until the window is closed.
+
+## 7. Hundreds of ghosts
+
+Measured in a release build without a GPU, on the same busy computer:
+
+| Things in the library | The list | A picture of the track, all but drawing | The page Library | One more ghost, on the disk | …in Chrome |
+|---|---|---|---|---|---|
+| 5 | 2 KB | 0.2 ms | 0.1 ms | 7 ms | 4 ms |
+| 300 | 135 KB | 0.4 ms | 2.5 ms | 11 ms | |
+| 1,000 | 443 KB | 0.9 ms | 9 ms | 16 ms | 5 ms |
+| 3,000 | 1.3 MB | 2.5 ms | **33 ms** | 34 ms | 6 ms |
+| 8,000 | 3.5 MB | 8.2 ms | **92 ms** | 109 ms | 11 ms |
+
+- **An hour** on a track of 20 seconds gives at most about 160 finished drives, 4 MB. The limit of 5,000 things (library.md 15.5) is some 30 hours of nothing but finishing.
+- **On the track:** the best and the newest five, at most. Only the one that is raced drives along; the others are there, unticked.
+- **Sending one back to the library must not look like forgetting it.** `on_track.rs` takes a ghost that is missing on its track for one that somebody has removed. So the host sends it back itself, and lets go of the link first. Only a ghost goes back
+  - that is surely written in the library, under this name and these looks,
+  - that has no run open or unsaved,
+  - that is in no step of anybody, so that Ctrl+Z never misses it,
+  - and that nobody has ticked, followed, named or races.
+
+  If none can go, there is one more on the track for now.
+- **The library goes by track:** a row for each, with the number, the best time and the tries; behind it its ghosts, the fastest or the newest first. Only the rows in sight are worked out. The comparison in every picture (`on_track.rs`) looks at the open track's ghosts only,
+  not at all of them.
+- At 4,000 things a line on the page Library offers tidying up. **Nothing is tidied up by itself.**
+
+**Tidy up…** for one track or all: *Keep the 10 fastest* or *Keep only the fastest*. **The list of what goes is shown before the click,** each with a tick that can be taken out. It moves them to the bin as one change, with **Undo**. What always stays:
+
+| Stays | Why |
+|---|---|
+| The 10 fastest (or the one), and whatever is as fast as the last of them | |
+| The first finish on the track, and the first drive of each medal | One does not get them again |
+| A name of its own, a tag, other looks, a lock | Somebody has cared for it |
+| What is shown, followed or raced just now | It would go before one's eyes |
+| What came as a file, or was saved as one | It is not from hunting |
+| What was put back from the bin | Somebody wanted it back |
+| Every ghost without `from`: all that was kept by a click before this version | Nobody knows |
+| What fits more than one track, or none | Not certain where it belongs |
+
+So only drives go that were stored by themselves and that nobody has touched since.
+
+## 8. Ctrl+Z, two windows, a full browser
+
+- **Ctrl+Z never touches a drive that was stored by itself.** Nobody has done anything that could be undone, just as with ghosts that come out of the library. It takes back the last thing that somebody did. To be rid of a drive there is **Move to the bin**.
+- **Keep it** by hand stays a step where it is still there (box unticked, switch off).
+- **Two windows on one track:** both store, nothing is lost. Tries are added up, not overwritten. Both may call a drive *Drive 42*; two ghosts may have one name. A best from the other window is raced after the next look at the list.
+- **Full, or storage that does not answer:** 3. If it fails at the twentieth drive and somebody drives until the forty-eighth, all of them are there: twenty stored, twenty-eight in the window, and the line has said so all the time.
+- **The browser clears its storage:** as in library.md 7.2.
+- **A crash** loses what is only in the window, which the line has named, and a minute of counting.
+
+## 9. What it touches in other branches
+
+| Branch | What | Which first |
+|---|---|---|
+| `joined`: the ghost list | **Remove** on a stored ghost is **Move to the bin**. `do_to` for several has to be one change with one **Undo**, not one for each. **Bring all here** needs a limit, or a question from 20 on. `State::held` becomes a list of all finished drives that are not written | before the bin |
+| scripting | Who removed or renamed a ghost, from the session; `library.forget`, `put_back`, `delete`; *driven by a program* in the lists | who it was: before the bin. The commands after it |
+| `training` | Part 2 of the block. **Part 3 is taken here** | any time |
+| `cameras` | **F**, *View (Select)* and the right shoulder button (`Pad::name` and `Pad::commands` are beside each other, with a test); its button in the same row (`Fit` counts it in) | any time |
+| lines and trails | They are drawn for the ghosts on the track: at most six more than the medals | any time |
+| session | A restart with a short countdown; finished drives that are told of once; a ghost that comes and goes without a step; tries | with storing by itself |
+
+Not read for this: the branches themselves. The table goes by what was said of them.
+
+## 10. Steps and tests
+
+1. **The keys** (5). Built.
+2. Who removed a ghost; the bin (library.md 15.9), and that live.
+3. **Storing by itself:** every way out, all held until written, the line, part 3, *Mine*, ghosts that go back to the library, tries, *Against*, the short countdown.
+4. **The library by track,** and tidying up last.
+
+Tests: whole-app ones for each line of 3; **each way out of a finished drive stores it once, with a run open and without**; storage that fails at drive 20 and works again at 48, with R all the time: forty-eight are stored, in order, and none twice; R in every state; a ghost with the short countdown is, step by step, the same as
+one for which nobody touched anything for two seconds, and one with a direction held at R the same as with three seconds of it; Ctrl+Z after five stored drives takes away none; 300 drives in one visit leave six on the track, and no list says that any was forgotten; each row of the table in 7 stays; no program's drive, none that
+was not driven in one go and none that is not known to be one's own becomes a best; ties; two windows; the times of 2 and 7 again, in the browser script.
+
+## 11. Decided, until the owner says otherwise
+
+| Question | Answer |
+|---|---|
+| A short countdown after R: one second instead of three? | Yes, with a switch, which says what is different with steering (2) |
+| Does a drive in which somebody went back count as a best time? | No. It is stored and says so |
+| Are unfinished drives stored? | No, and there is no switch at first |
+| Does R begin a drive while one is only watching? | Yes, but not with a run open |
+| Are tries counted over all visits? | Yes; the box and *Forget everything* rule them like the rest |
+| Tidying up: how many stay? | The 10 fastest, and everything in the table of 7 |
+
+**Where this differs from the review:** a drive that was changed in the editor is not a best either, so part 3 has bits and not only *went back*. And older ghosts count as one's own only after somebody has said so, instead of by default: a friend's file has our block, too.

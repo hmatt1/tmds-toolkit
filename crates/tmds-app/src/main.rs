@@ -31,6 +31,9 @@ mod rom_source;
 mod save;
 #[allow(clippy::disallowed_methods)]
 mod sounds;
+mod stays;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod stays_tests;
 /// The one GPU device the ROM tests share (see there for why).
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "../../tmds-render/tests/common/mod.rs"]
@@ -69,6 +72,7 @@ fn main() -> eframe::Result {
     // At once, beside the making of the window: the game may be there before it.
     let library = library::Library::of_this_user();
 
+    let window = library::folder::window();
     let graphics = app::say_if_slow(app::SLOW_START);
     // Taken by the app when it begins. A start that does not get so far leaves them for the next try.
     let waiting = Rc::new(RefCell::new(Some((library, initial, startup, graphics))));
@@ -77,7 +81,8 @@ fn main() -> eframe::Result {
         let options = eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
                 .with_title("TrackMania DS toolkit")
-                .with_inner_size([1280.0, 800.0])
+                .with_inner_size(window.0)
+                .with_maximized(window.1)
                 .with_drag_and_drop(true),
             renderer: eframe::Renderer::Wgpu,
             wgpu_options: app::wgpu_options(with),

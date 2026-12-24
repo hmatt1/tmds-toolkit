@@ -67,6 +67,8 @@ Two decisions carry everything else:
   the save is kept on this device, with **Don't keep it** beside it, and **Forget** later removes all of it.
 - R1.9 **Export my library** and import it again, because a browser may clear its storage.
 - R1.10 Measured: a new user has the game open after two actions; a returning user sees Tracks without any.
+- R1.11 **Deleting ghosts can always be undone.** Deleted ghosts go to a **recycle bin**; only emptying the bin deletes. That is the person's alone, in the app: no command, script or
+  assistant deletes a stored ghost for good or empties the bin, whatever rights it has.
 
 ### R2 Replay effects
 Each effect is a separate switch, with a master switch for sound and one for effects. *Whose* means the
@@ -92,7 +94,7 @@ choice between **the followed ghost** and **all ghosts**.
 - R2.16 Rows with several effects have a switch for each: the pictures, beeps and lights of the countdown; boost sound and widening view; each camera
   behaviour; sky and fades.
 - R2.17 One software mixer makes all sound, for listening and for video.
-- R2.15 Presets: **As in the game**, **Everything**, **Quiet**. Your choice is remembered.
+- R2.15 Presets: **As in the game**, **Everything**, **Signals only**. Your choice is remembered.
 
 ### R3 Driving and recording
 - R3.1 Drive any track, with keyboard or gamepad. First the 90 races, then platform, puzzle and your own tracks as each is proven, then touch
@@ -137,11 +139,11 @@ choice between **the followed ghost** and **all ghosts**.
   playback, effects, editing, physics, export, screenshots.
 - R6.2 **Parity is tested:** each command has a method, a schema, documentation and a test. Views get read-only state and a way to send commands, so the compiler catches a button
   without one. Only window layout and focus are exempt, in a written list.
-- R6.3 Desktop: off until switched on, on this computer only, with a secret token; requests from websites are refused. Also over standard input and output without
-  a port. Access to files is limited to folders the user allows.
+- R6.3 Desktop: off until switched on, on this computer and for this user only, over a pipe and not a port, so that no website reaches it. Also over standard input and output.
+  Access to files is limited to folders the user allows, and replacing a file needs a right of its own.
 - R6.4 Web: the same methods from the page's own JavaScript.
 - R6.6 Works while the window is hidden or minimised.
-- R6.7 Names of ghosts and tracks are passed on as data, never as instructions.
+- R6.7 Names of ghosts and tracks are passed on as data, never as instructions, and only to whoever asks for them.
 - R6.5 Batches, subscriptions to changes, progress and cancelling for long work, stable error codes, version negotiation.
 
 ### R7 Video export
@@ -196,7 +198,7 @@ choice between **the followed ghost** and **all ghosts**.
 - R11.1 `tmds` runs every command without a window: simulate, edit, manage ghosts, render pictures and video, train and evaluate.
 - R11.2 `--json` everywhere, stable exit codes, script files, and help good enough to work from alone.
 - R11.3 `tmds rpc` (standard input and output) and `tmds mcp`, an [MCP](https://modelcontextprotocol.io/) server, so that an AI assistant
-  can operate the studio. It can start or join the desktop app.
+  can operate the studio. Joining the desktop app that is open is its next part.
 - R11.4 The optional assistant is **your** choice of program. The studio contains no AI service, no key and no network access.
 - R11.5 Anything that deletes or overwrites says so in its description and can be tried with `--dry-run`.
 

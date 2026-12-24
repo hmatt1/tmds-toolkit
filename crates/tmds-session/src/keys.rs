@@ -22,10 +22,12 @@ pub enum Does {
     Restart,
     Back,
     Pause,
+    /// The next camera: the console's SELECT.
+    Camera,
 }
 
 impl Does {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Left,
         Self::Right,
         Self::Accelerate,
@@ -36,6 +38,7 @@ impl Does {
         Self::Restart,
         Self::Back,
         Self::Pause,
+        Self::Camera,
     ];
 
     /// The console's button that it holds, or none if it is a command.
@@ -48,7 +51,7 @@ impl Does {
             Self::AirBrake => Buttons::DOWN,
             Self::Respawn => Buttons::RESPAWN,
             Self::Horn => Buttons::HORN,
-            Self::Restart | Self::Back | Self::Pause => return None,
+            Self::Restart | Self::Back | Self::Pause | Self::Camera => return None,
         })
     }
 
@@ -64,6 +67,7 @@ impl Does {
             Self::Restart => &["R"],
             Self::Back => &["B"],
             Self::Pause => &["Escape", "P"],
+            Self::Camera => &["F"],
         }
     }
 
@@ -83,7 +87,7 @@ pub fn is_modifier(key: &str) -> bool {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Keys([Vec<String>; 10]);
+pub struct Keys([Vec<String>; 11]);
 
 impl Default for Keys {
     fn default() -> Self {

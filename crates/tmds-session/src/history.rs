@@ -43,7 +43,10 @@ impl From<Caller> for By {
 
 #[derive(Clone, Debug)]
 struct Step {
+    /// Kept with every value it has put into the document, also when it is done again.
     id: StepId,
+    /// Its place among everybody's steps, which is another one once it has been done again.
+    at: StepId,
     who: Caller,
     /// The drag it is part of.
     drag: Option<u64>,
@@ -99,19 +102,31 @@ impl Reach {
 /// their steps out.
 pub struct History {
     steps: VecDeque<Step>,
+    /// What each caller has undone and can do again, the last one last. Their next edit forgets it.
+    undone: BTreeMap<Caller, Vec<Step>>,
     next: u64,
-    /// In bytes, about.
+    /// In bytes, about, with what was undone.
     size: usize,
     limit: usize,
+    /// See [`crate::Session::past_locks`].
+    pub(crate) past_locks: bool,
+    /// See [`crate::Session::revision`].
+    pub(crate) revision: u64,
+    /// An edit is only tried: nothing comes of it, and this says whether anything would have.
+    pub(crate) only_tried: Option<bool>,
 }
 
 impl History {
     pub fn new(limit: usize) -> Self {
         Self {
             steps: VecDeque::new(),
+            undone: BTreeMap::new(),
             next: 1,
             size: 0,
             limit,
+            past_locks: false,
+            revision: 0,
+            only_tried: None,
         }
     }
 
@@ -182,12 +197,24 @@ impl History {
             return Ok((out, false));
         }
         after.check()?;
+        if who != Caller::Start && !self.past_locks {
+            crate::ghost_looks::check_locks(doc, &after, changes.keys().copied(), None)?;
+        }
+        if let Some(would) = &mut self.only_tried {
+            *would = true;
+            return Ok((out, false));
+        }
         *doc = after;
+        self.revision += 1;
         if who == Caller::Start {
+            let of_no_thing = changes.keys().filter(|p| p.thing().is_none());
+            self.take_out(&of_no_thing.copied().collect());
             return Ok((out, true));
         }
+        self.forget_undone(who);
         let step = Step {
             id,
+            at: id,
             who,
             drag,
             words: words.to_owned(),
@@ -244,7 +271,7 @@ impl History {
         let nothing_left = old.changes.is_empty();
         self.size = self.size - size + old.size();
         if nothing_left {
-            self.take(at);
+            drop(self.take(at));
         }
         self.trim();
     }
@@ -265,19 +292,102 @@ impl History {
             let all_but_newest = self.steps.len() - 1;
             let mut old = self.steps.iter().take(all_but_newest);
             let at = old.position(|s| (s.who == Caller::Person) == is_persons);
-            self.take(at.unwrap_or(0));
+            drop(self.take(at.unwrap_or(0)));
         }
     }
 
-    fn take(&mut self, at: usize) {
-        if let Some(s) = self.steps.remove(at) {
+    fn take(&mut self, at: usize) -> Option<Step> {
+        let step = self.steps.remove(at)?;
+        self.size -= step.size();
+        Some(step)
+    }
+
+    /// These are now as somebody likes them (`crate::choices`), whatever steps have made of them before. No step is about them any more, or none
+    /// before it could ever be taken back: it would not find them as it has left them.
+    fn take_out(&mut self, parts: &BTreeSet<Part>) {
+        let all = self.steps.iter_mut();
+        for s in all.chain(self.undone.values_mut().flatten()) {
+            if s.changes.keys().any(|p| parts.contains(p)) {
+                self.size -= s.size();
+                s.changes.retain(|p, _| !parts.contains(p));
+                self.size += s.size();
+            }
+        }
+        let is_empty = |s: &Step| s.changes.is_empty();
+        let steps = self.steps.iter().filter(|s| is_empty(s));
+        let undone = self.undone.values().flatten().filter(|s| is_empty(s));
+        self.size -= steps.chain(undone).map(Step::size).sum::<usize>();
+        self.steps.retain(|s| !is_empty(s));
+        self.undone
+            .values_mut()
+            .for_each(|all| all.retain(|s| !is_empty(s)));
+    }
+
+    fn forget_undone(&mut self, who: Caller) {
+        for s in self.undone.remove(&who).into_iter().flatten() {
             self.size -= s.size();
         }
     }
 
+    /// Whether there is something to do again.
+    pub fn can_redo(&self, who: Caller) -> bool {
+        self.undone.get(&who).is_some_and(|all| !all.is_empty())
+    }
+
+    /// Whether anybody has undone something about this thing that they can do again.
+    pub(crate) fn has_undone(&self, thing: u32) -> bool {
+        let mut steps = self.undone.values().flatten();
+        steps.any(|s| s.changes.keys().any(|p| p.thing() == Some(thing)))
+    }
+
     /// The number of somebody's newest step.
     pub(crate) fn last_of(&self, who: Caller) -> Option<StepId> {
-        Some(self.steps[self.newest_of(who)?].id)
+        Some(self.steps[self.newest_of(who)?].at)
+    }
+
+    /// Whether the newest step of `who` has made this thing.
+    pub(crate) fn has_just_made(&self, who: Caller, thing: u32) -> bool {
+        let step = self.newest_of(who).map(|at| &self.steps[at]);
+        step.is_some_and(|s| s.comings_and_goings().any(|n| n == thing))
+    }
+
+    /// Brings back a thing that a step of `who` has taken away, with all it had, whatever they have done since. The step has nothing to do with it any
+    /// more, so undoing that does not bring it a second time; a step in which nothing else is left goes. Whether there was one.
+    ///
+    /// # Errors
+    /// `too_large` if it does not fit any more. Nothing has changed then.
+    pub(crate) fn bring_back(
+        &mut self,
+        doc: &mut Document,
+        who: Caller,
+        thing: u32,
+    ) -> Result<bool, Error> {
+        let took = |s: &Step| {
+            let name = s.changes.get(&Part::Name(thing));
+            s.who == who
+                && name.is_some_and(|(was, now)| value(was).is_some() && value(now).is_none())
+        };
+        let at = self.steps.iter().rposition(took);
+        let Some(at) = at.filter(|_| doc.get(Part::Name(thing)).is_none()) else {
+            return Ok(false);
+        };
+        let mut back = doc.clone();
+        let its = |p: &Part| p.thing() == Some(thing);
+        for (part, (was, _)) in self.steps[at].changes.iter().filter(|(p, _)| its(p)) {
+            back.put(*part, was.clone());
+        }
+        back.check()?;
+        *doc = back;
+        self.revision += 1;
+        let step = &mut self.steps[at];
+        let before = step.size();
+        step.changes.retain(|p, _| !its(p));
+        let nothing_left = step.changes.is_empty();
+        self.size = self.size - before + step.size();
+        if nothing_left {
+            drop(self.take(at));
+        }
+        Ok(true)
     }
 
     fn newest_of(&self, who: Caller) -> Option<usize> {
@@ -288,7 +398,7 @@ impl History {
     ///
     /// # Errors
     /// `conflict` if somebody has changed any of it since, or a thing that would go away with it; `too_large` if what comes back does not
-    /// fit any more beside what others have added. Nothing has changed then.
+    /// fit any more beside what others have added; `not_now` if a ghost of it has been locked since. Nothing has changed then.
     pub fn undo(&mut self, doc: &mut Document, who: Caller) -> Result<Option<String>, Error> {
         let Some(at) = self.newest_of(who) else {
             return Ok(None);
@@ -307,22 +417,82 @@ impl History {
             back.put(*part, was.clone());
         }
         back.check()?;
+        let changed = step.changes.keys().copied();
+        crate::ghost_looks::check_locks(doc, &back, changed, Some(step.at))?;
         let words = step.words.clone();
         *doc = back;
-        self.take(at);
+        self.revision += 1;
+        if let Some(step) = self.take(at) {
+            self.size += step.size();
+            self.undone.entry(who).or_default().push(step);
+        }
         Ok(Some(words))
     }
 
+    /// The same for a step that is not to be done again: it leaves no trace.
+    pub(crate) fn undo_for_good(&mut self, doc: &mut Document, who: Caller) -> Result<(), Error> {
+        self.undo(doc, who)?;
+        if let Some(step) = self.undone.get_mut(&who).and_then(Vec::pop) {
+            self.size -= step.size();
+        }
+        Ok(())
+    }
+
+    /// Does again what `who` has undone last. Its words, or `None` when there is nothing.
+    ///
+    /// # Errors
+    /// `conflict` if somebody has changed any of it since; `too_large` if it does not fit any more. Nothing has changed then.
+    pub fn redo(&mut self, doc: &mut Document, who: Caller) -> Result<Option<String>, Error> {
+        let Some(step) = self.undone.get(&who).and_then(|all| all.last()) else {
+            return Ok(None);
+        };
+        // Everything has to be as undoing it has left it.
+        let left = |p: Part| {
+            step.changes
+                .get(&p)
+                .is_some_and(|(was, _)| doc.slot(p) == *was)
+        };
+        let changed = step.changes.keys().copied().find(|p| !left(*p));
+        // A thing that would go away has got more since.
+        let gone = step.comings_and_goings();
+        let more = gone.flat_map(|n| doc.parts_of(n)).find(|p| !left(*p));
+        if let Some(part) = changed.or(more) {
+            return Err(self.cannot(doc, part, step, 0, "done again"));
+        }
+        let mut again = doc.clone();
+        for (part, (_, now)) in &step.changes {
+            again.put(*part, now.clone());
+        }
+        again.check()?;
+        let changed = step.changes.keys().copied();
+        crate::ghost_looks::check_locks(doc, &again, changed, Some(step.at))?;
+        *doc = again;
+        self.revision += 1;
+        let at = self.number();
+        let step = self.undone.get_mut(&who).and_then(Vec::pop);
+        Ok(step.map(|s| {
+            let words = s.words.clone();
+            self.steps.push_back(Step { at, ..s });
+            self.trim();
+            words
+        }))
+    }
+
     fn conflict(&self, doc: &Document, part: Part, at: usize) -> Error {
+        self.cannot(doc, part, &self.steps[at], at + 1, "undone")
+    }
+
+    /// `from`: the first of the steps that can be to blame.
+    fn cannot(&self, doc: &Document, part: Part, step: &Step, from: usize, be: &str) -> Error {
         let by = doc.slot(part).map(|s| s.by);
-        let later = self.steps.range(at + 1..);
+        let later = self.steps.range(from..);
         // The one who left the value that is there now, or took the whole thing away.
         let by = later.rev().find(|s| Some(s.id) == by).map(|s| s.who);
         let e = Error::new(
             Kind::Conflict,
             format!(
-                "\"{}\" cannot be undone: {} has been changed since.",
-                self.steps[at].words,
+                "\"{}\" cannot be {be}: {} has been changed since.",
+                step.words,
                 part.words()
             ),
         );
@@ -334,7 +504,9 @@ impl History {
 
     /// Another project: nothing of the old one can come back.
     pub fn clear(&mut self) {
+        self.revision += 1;
         self.steps.clear();
+        self.undone.clear();
         self.size = 0;
     }
 }
@@ -416,7 +588,8 @@ mod tests {
         assert_eq!(b.undo(ME), Ok(None), "nothing left of mine");
         assert!(b.undo(SCRIPT).expect("undoes").is_some());
         assert_eq!(b.doc, Document::default());
-        assert_eq!((b.h.len(), b.h.size()), (0, 0));
+        assert_eq!(b.h.len(), 0);
+        assert!(b.h.size() > 0, "they can be done again");
     }
 
     #[test]
@@ -598,6 +771,44 @@ mod tests {
         assert!(b.doc.medal_shown(Medal::Silver));
     }
 
+    /// What is set for everybody in between is in nobody's way: only that is out of reach, not what was done before it, nor the rest of its step.
+    #[test]
+    fn what_the_start_sets_later_blocks_no_step() {
+        let mut b = Both::new();
+        b.edit(ME, name(1, "mine"));
+        b.edit(ME, |cx| {
+            medal(Medal::Silver, true)(cx);
+            name(1, "mine, too")(cx);
+        });
+        b.edit(ME, medal(Medal::Silver, false));
+        b.edit(SCRIPT, medal(Medal::Bronze, true));
+        b.edit(Caller::Start, medal(Medal::Silver, true));
+        let size: usize = b.h.steps.iter().map(Step::size).sum();
+        assert_eq!((b.h.len(), b.h.size()), (3, size));
+        b.undo(ME).expect("undoes").expect("the name");
+        assert_eq!(b.name(1), Some("mine"));
+        assert!(
+            b.doc.medal_shown(Medal::Silver),
+            "it stays as it was chosen"
+        );
+        // Doing again: the same.
+        b.undo(SCRIPT).expect("undoes").expect("bronze");
+        b.edit(Caller::Start, |cx| {
+            medal(Medal::Silver, false)(cx);
+            medal(Medal::Bronze, true)(cx);
+        });
+        assert!(!b.h.can_redo(SCRIPT) && b.h.can_redo(ME));
+        b.h.redo(&mut b.doc, ME).expect("again").expect("the name");
+        assert_eq!(b.name(1), Some("mine, too"));
+        assert!(!b.doc.medal_shown(Medal::Silver));
+        let size: usize = b.h.steps.iter().map(Step::size).sum();
+        assert_eq!(b.h.size(), size);
+        b.undo(ME).expect("undoes");
+        b.undo(ME).expect("undoes").expect("the first");
+        assert_eq!(b.name(1), None);
+        assert_eq!(b.undo(ME), Ok(None));
+    }
+
     #[test]
     fn what_is_not_sound_never_becomes_the_document() {
         let mut b = Both::new();
@@ -637,7 +848,8 @@ mod tests {
         for _ in 0..steps {
             assert!(b.undo(ME).expect("undoes").is_some());
         }
-        assert_eq!((b.undo(ME), b.h.size()), (Ok(None), 0));
+        assert_eq!(b.undo(ME), Ok(None));
+        assert!((1..=4000).contains(&b.h.size()), "to be done again");
         assert!(
             b.name(1).is_some_and(|n| n.len() > 100),
             "as far as it goes"
@@ -672,7 +884,7 @@ mod tests {
             seed ^= seed << 5;
             seed % n
         };
-        let (mut undone, mut conflicts, mut drained) = (0, 0, 0);
+        let (mut undone, mut conflicts, mut drained, mut redone) = (0, 0, 0, 0);
         for _ in 0..400 {
             let mut b = Both::new();
             // By step: what each part was before it.
@@ -703,17 +915,27 @@ mod tests {
                     7 => b.edit(who, |cx| cx.set(Part::MedalShown(Medal::Silver), None)),
                     8 => b.edit(who, medal(Medal::Silver, random(2) == 0)),
                     _ => {
+                        let whole = b.doc.clone();
                         let mine = b.h.newest_of(who).map(|at| b.h.steps[at].id);
                         match b.undo(who) {
                             Ok(None) => assert_eq!(mine, None),
                             Ok(Some(_)) => {
                                 let step = mine.expect("a step");
                                 let mut want = before.clone();
-                                for (k, v) in was.remove(&step).expect("known") {
-                                    want[k] = v;
+                                let before_it = was.remove(&step).expect("known");
+                                for (k, v) in &before_it {
+                                    want[*k] = v.clone();
                                 }
                                 assert_eq!(values(&b.doc), want);
                                 undone += 1;
+                                // Done again at once it is as if nothing had been.
+                                if random(2) == 0 {
+                                    let r = b.h.redo(&mut b.doc, who);
+                                    assert!(r.expect("nobody was between").is_some());
+                                    assert_eq!(b.doc, whole);
+                                    was.insert(step, before_it);
+                                    redone += 1;
+                                }
                             }
                             Err(e) => {
                                 assert_eq!(e.kind, Kind::Conflict, "{e}");
@@ -739,7 +961,8 @@ mod tests {
                     }
                 }
                 assert_eq!(b.doc.check(), Ok(()));
-                let size: usize = b.h.steps.iter().map(Step::size).sum();
+                let all = b.h.steps.iter().chain(b.h.undone.values().flatten());
+                let size: usize = all.map(Step::size).sum();
                 assert_eq!(size, b.h.size());
             }
             while let Some(newest) = b.h.steps.back().map(|s| s.who) {
@@ -750,8 +973,64 @@ mod tests {
             assert_eq!(b.doc, Document::default());
         }
         assert!(
-            undone > 1000 && conflicts > 200 && drained > 5000,
-            "{undone} {conflicts} {drained}"
+            undone > 1000 && conflicts > 200 && drained > 5000 && redone > 500,
+            "{undone} {conflicts} {drained} {redone}"
         );
+    }
+
+    /// The caller's own steps, one after the other, until their next edit; somebody else's edit elsewhere does not matter.
+    #[test]
+    fn undone_steps_can_be_done_again() {
+        let mut b = Both::new();
+        b.edit(ME, name(1, "one"));
+        b.edit(ME, name(1, "two"));
+        b.edit(ME, show(1, false));
+        let last = b.doc.clone();
+        let size = b.h.size();
+        for _ in 0..3 {
+            b.undo(ME).expect("undoes");
+        }
+        assert_eq!(b.name(1), None);
+        b.edit(SCRIPT, name(2, "theirs"));
+        assert!(!b.h.can_redo(SCRIPT) && b.h.can_redo(ME));
+        for _ in 0..3 {
+            let done = b.h.redo(&mut b.doc, ME).expect("does it again");
+            assert_eq!(done.as_deref(), Some("an edit"));
+        }
+        assert_eq!(b.h.redo(&mut b.doc, ME), Ok(None));
+        b.undo(SCRIPT).expect("theirs");
+        assert_eq!(b.doc, last, "to the last number of a step");
+        b.h.redo(&mut b.doc, SCRIPT).expect("theirs again");
+        // Back and forth again, and then another edit: what was undone is forgotten.
+        b.undo(ME).expect("undoes");
+        b.edit(ME, name(1, "three"));
+        assert_eq!(b.h.redo(&mut b.doc, ME), Ok(None));
+        assert_eq!(b.name(1), Some("three"));
+        assert!(b.h.size() > size);
+        b.h.clear();
+        assert_eq!(b.h.size(), 0);
+    }
+
+    /// Whoever has changed the same thing meanwhile keeps that.
+    #[test]
+    fn doing_again_overwrites_nobody() {
+        let mut b = Both::new();
+        b.edit(ME, name(1, "one"));
+        b.edit(ME, name(1, "mine"));
+        b.undo(ME).expect("undoes");
+        b.edit(SCRIPT, name(1, "theirs"));
+        let before = (b.doc.clone(), b.h.len());
+        let e = b.h.redo(&mut b.doc, ME).expect_err("a conflict");
+        assert_eq!(e.kind, Kind::Conflict, "{e}");
+        assert!(e.message.contains("cannot be done again"), "{e}");
+        assert_eq!((b.doc.clone(), b.h.len()), before);
+        // One that takes a thing away, which has got more since.
+        let mut b = Both::new();
+        b.edit(ME, name(1, "one"));
+        b.edit(ME, |cx| cx.remove(1));
+        b.undo(ME).expect("undoes");
+        b.edit(SCRIPT, show(1, false));
+        let e = b.h.redo(&mut b.doc, ME).expect_err("a conflict");
+        assert_eq!(e.kind, Kind::Conflict, "{e}");
     }
 }

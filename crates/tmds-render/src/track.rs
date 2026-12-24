@@ -65,6 +65,26 @@ pub fn advance_sky_angle(angle: i32, speed: i32) -> i32 {
     if a >= SKY_FULL_TURN { 0 } else { a }
 }
 
+/// The angle after so many frames of [`advance_sky_angle`], from `start`. A speed below 1 leaves it there.
+#[must_use]
+pub fn sky_angle_after(start: i32, speed: i32, frames: u32) -> i32 {
+    if speed < 1 {
+        return start;
+    }
+    let (speed, frames) = (i64::from(speed), i64::from(frames));
+    // Frames until it is back to 0, from an angle below a full turn.
+    let turn =
+        |from: i32| (i64::from(SKY_FULL_TURN.saturating_sub(from)).max(1) + speed - 1) / speed;
+    let first = turn(start);
+    let angle = if frames < first {
+        i64::from(start) + frames * speed
+    } else {
+        (frames - first) % turn(0) * speed
+    };
+    // Below a full turn, or `start` itself.
+    angle as i32
+}
+
 /// The sky's transform for a frame (`trackSceneUpdateSky`, `ov002_track_scene.cpp:381-383`; `tracks.md` §4.3):
 /// scale [`SKY_SCALE_FX`], rotation about Y by the sky angle's table sine and cosine (`sin`, `cos` in fx32, from
 /// the NitroSDK table at the angle's index, `tracks.md` §3.2), translation (eye x, 0, eye z): centred under the
@@ -256,6 +276,27 @@ mod tests {
             i32::MIN,
             "no overflow panic"
         );
+    }
+
+    #[test]
+    fn many_frames_at_once_turn_the_sky_as_far() {
+        for (start, speed) in [
+            (0, 1),
+            (0, 2),
+            (25_000, 7),
+            (SKY_FULL_TURN - 1, 3),
+            (100, 0),
+        ] {
+            let mut angle = start;
+            for frames in 0..60_000 {
+                assert_eq!(
+                    sky_angle_after(start, speed, frames),
+                    angle,
+                    "{start} {speed} {frames}"
+                );
+                angle = advance_sky_angle(angle, speed);
+            }
+        }
     }
 
     #[test]

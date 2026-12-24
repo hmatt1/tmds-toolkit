@@ -55,13 +55,15 @@ It happens about once in 600 hours of ordinary driving ([collision.md](../format
 | `drive.hold { left: true, ... }` | `press` for each true, `release` for each false |
 | `drive.pause`, `.resume`, `.restart`, `.back { steps }` | The calls of the same name |
 | `drive.stop { keep, name }` | with `keep` a ghost from `write_ghost`, an edit of its own. Later `include_track`: only for an own track, only when the person said yes, never for a layout that is one of the game's |
-| `playback.step { steps }` | While driving: `update()` so many times with the buttons held, or `back` |
+| `drive.step { steps }` | While driving: `update()` so many times with the buttons held, or `back`; a finished drive that goes with it is held |
+| `physics.step`, `physics.step_stages` | Nothing: `Drive::state_at` for the picture, and the drive waits at its end |
+| `drive.from_here` | `back` to the step that is looked at |
 | `drive.get` | `status`, and what happened in this attempt, from `Drive::marks` |
 
 **Every frame:** the keys, then `turn`, in pieces of at most 16 ms, so that each update can be looked at by itself: the camera behind the car depends on every one of them. `turn` adds
 the pieces up exactly, so the drive is the same. The app's keys go straight to `press` and `release` through the session, not as commands: 60 a second would drown the log.
 
-**Not there yet:** events to listen to (`drive.checkpoint`, `drive.finished`, `drive.refused`, `drive.put_back`; M18), sounds from `Events::horn` and `Events::step`.
+**Not there yet:** events to listen to (`drive.checkpoint`, `drive.finished`, `drive.refused`, `drive.put_back`; M18). Sounds are there: [sound.md](sound.md).
 
 **Wishes for `Driver`:** a way to look at the state after each update within one `turn`, and room for some minutes in the lists of a new `Drive`, which now grow while somebody drives.
 

@@ -29,7 +29,7 @@ BUTTONS = ("a", "b", "x", "y", "l", "r", "start", "select", "up", "down", "left"
 
 # ---------------------------------------------------------------- where things are in the game's memory (USA ROM)
 
-ADDRESSES_VERSION = 1
+ADDRESSES_VERSION = 2
 ADDRESSES = {
     "step": 0x01fff43c,             # start of LocalPlayer::update: once per race step, right after the physics; r0 player, r1 frames
     "local_player_vtable": 0x0212d370,
@@ -37,12 +37,14 @@ ADDRESSES = {
     "pad_input": 0x027e0ba4,
     "race_track": 0x0212e598,
     "race_hud": 0x0212e5c0,
+    "track_scene": 0x027e0bb8,
     "progression": 0x020ffd2c,
     "race_setup": 0x020ffc58,
 }
 PLAYER_SIZE, CAR_SIZE, GEARBOX_SIZE, WHEEL_SIZE, WHEELS = 0xF8, 0x3FC, 0x78, 0x48, 4
 PLAYER_CAR = 0xB4
-CAR_WHEELS, CAR_GEARBOX = 0x244, 0x308
+CAR_WHEELS, CAR_GEARBOX, CAR_ROOF_REST = 0x244, 0x308, 0x3F9
+SCENE_BALLOON = 0xFC           # 0 to 2, drawn at random when a race is loaded: which balloon (or zeppelin) carries its raised pieces
 TRACK_PIECE_COUNT, TRACK_PIECES, TRACK_CURRENT, TRACK_NEAR = 0x5C, 0x60, 0x21A0, 0x23A0
 
 # name: (offset, struct format). fx32 values stay raw: 0x1000 is 1.0
@@ -86,8 +88,24 @@ def parse_inputs(text):
     return out
 
 
+def load_inputs(text):
+    """parse_inputs for the text itself or for a file that holds it."""
+    if os.path.isfile(text):
+        with open(text, encoding="utf-8") as f:
+            text = f.read()
+    return parse_inputs(text)
+
+
 def format_inputs(inputs):
     return " ".join("%s:%d" % ("+".join(b) or "-", n) for b, n in inputs)
+
+
+def boot(bench):
+    """Boots the ROM and makes sure that it is the game we know, run by the interpreter."""
+    bench.call("game.boot", path=bench.rom)
+    status = bench.wait_paused()
+    if status["rom_sha1"] != IMAGE_SHA1 or status["jit_enabled"]:
+        raise WorkbenchError("unexpected image %s or JIT %s" % (status["rom_sha1"], status["jit_enabled"]))
 
 
 # ---------------------------------------------------------------- one trace
@@ -99,7 +117,7 @@ class Tracer:
         self.where = None       # the addresses found at the last step, read again at every step
         self.base_frame = 0
         self.steps = []
-        self.pieces = None
+        self.pieces = self.balloon = None
 
     def _find(self, player):
         """Follows the pointers from the player and the game's globals."""
@@ -133,6 +151,7 @@ class Tracer:
 
     def _read_pieces(self):
         b, track = self.bench, self.where["race_track"]
+        self.balloon = b.word(b.word(ADDRESSES["track_scene"]) + SCENE_BALLOON)
         count = b.word(track + TRACK_PIECE_COUNT)
         addresses = struct.unpack("<%dI" % count, b.read(track + TRACK_PIECES, 4 * count))
         self.piece_index = {a: i for i, a in enumerate(addresses)}
@@ -174,7 +193,7 @@ class Tracer:
         step["car"], step["gearbox"], step["wheels"] = car.hex(), gearbox.hex(), [w.hex() for w in wheels]
         self.steps.append(step)
 
-    def run(self, state, inputs):
+    def run(self, state, inputs, pictures=None, picture_frames=()):
         b, c = self.bench, self.connection
         b.wait_paused()
         b.call("state.load", path=os.path.abspath(state))
@@ -184,7 +203,7 @@ class Tracer:
         b.call("breakpoint.set", kind="exec", addr=ADDRESSES["step"])
         try:
             sent = 0
-            for buttons, frames in inputs:
+            for buttons, frames in split_inputs(inputs, picture_frames):
                 # one call per stretch, always from pause to pause: then a stretch is exactly its number of frames
                 call = c.send([("input.send", {"buttons": buttons, "frames": frames, "capture": False})])[0]
                 while c.wait(call, "breakpoint_hit") is not None:
@@ -198,6 +217,8 @@ class Tracer:
                 frame = b.wait_paused()["frame"] - self.base_frame
                 if frame != sent:
                     raise WorkbenchError("%d frames were sent, the emulator is at %d" % (sent, frame))
+                if sent in picture_frames:
+                    shots(b, pictures, "step%05d" % self.steps[-1]["step"])
         finally:
             if b.process.running():
                 b.call("breakpoint.clear", id=-1)
@@ -217,6 +238,44 @@ class Tracer:
                 raise WorkbenchError("the frame counter went back after step %d" % a["step"])
 
 
+def refuse_existing(*paths):
+    """Before the work starts, so that it isn't lost to a name that is taken."""
+    for path in paths:
+        if path and os.path.lexists(path):
+            raise WorkbenchError("%s exists already: give another name" % path)
+
+
+def create(path, mode):
+    """Opens a new file; one that appeared since refuse_existing is left alone too."""
+    try:
+        return open(path, mode.replace("w", "x"), **({} if "b" in mode else {"encoding": "ascii", "newline": "\n"}))
+    except FileExistsError:
+        raise WorkbenchError("%s exists already: give another name" % path) from None
+
+
+def split_inputs(inputs, at):
+    """The same inputs, with a stretch ending at each of these frames: a picture can only be taken between two."""
+    done, out = 0, []
+    for buttons, frames in inputs:
+        for cut in sorted(f for f in at if done < f < done + frames):
+            out.append((buttons, cut - done))
+            frames, done = frames - (cut - done), cut
+        out.append((buttons, frames))
+        done += frames
+    return out
+
+
+def parse_frames(text):
+    """'60,200-260/10' to a set of frames."""
+    out = set()
+    for item in filter(None, text.replace(" ", "").split(",")):
+        m = re.fullmatch(r"(\d+)(?:-(\d+)/(\d+))?", item)
+        if not m or m[3] == "0":
+            raise ValueError("'%s' is not a frame such as 60, or a stretch such as 200-260/10" % item)
+        out.update(range(int(m[1]), int(m[2]) + 1, int(m[3])) if m[2] else [int(m[1])])
+    return out
+
+
 def sha1_file(path):
     with open(path, "rb") as f:
         return hashlib.file_digest(f, "sha1").hexdigest()
@@ -229,9 +288,9 @@ def write_trace(path, tracer, state, inputs):
         "inputs": format_inputs(inputs), "addresses_version": ADDRESSES_VERSION,
         "addresses": {k: "%08x" % v for k, v in ADDRESSES.items()},
         "found": {k: ["%08x" % x for x in v] if isinstance(v, tuple) else "%08x" % v for k, v in tracer.where.items()},
-        "pieces": tracer.pieces, "steps": len(tracer.steps),
+        "balloon_variant": tracer.balloon, "pieces": tracer.pieces, "steps": len(tracer.steps),
     }
-    with open(path, "w", encoding="ascii", newline="\n") as f:
+    with create(path, "w") as f:
         for line in [header] + tracer.steps:
             f.write(json.dumps(line, separators=(",", ":")) + "\n")
 
@@ -242,19 +301,6 @@ def read_trace(path):
     if not lines or lines[0].get("format") != "tmds-emulator-trace" or lines[0].get("version") != 1:
         raise ValueError("%s is not a trace of version 1" % path)
     return lines[0], lines[1:]
-
-
-def refuse_existing(*paths):
-    """A trace or a state takes minutes to make, and other files may depend on it: none is ever written over."""
-    for path in paths:
-        if path and os.path.exists(path):
-            raise WorkbenchError("%s exists already" % path)
-
-
-def check_image(status):
-    """The emulator runs the image we think it does, and without the JIT."""
-    if status["rom_sha1"] != IMAGE_SHA1 or status["jit_enabled"]:
-        raise WorkbenchError("unexpected image %s or JIT %s" % (status["rom_sha1"], status["jit_enabled"]))
 
 
 def steps_sha1(steps):
@@ -292,6 +338,8 @@ def summary(steps):
         "crash": ranges(driving, lambda s: s["collided"]), "boost": ranges(driving, lambda s: s["on_speed_boost"]),
         "loop": ranges(driving, lambda s: s["on_loop"]), "half loop": ranges(driving, lambda s: s["on_half_loop"]),
         "bounds": ranges(driving, lambda s: s["at_bounds"]), "landing": landings,
+        "speed trap": ranges(driving, lambda s: s["on_speed_trap"]),
+        "resting on the roof": ranges(driving, lambda s: s["car"][2 * CAR_ROOF_REST:][:2] != "00"),
         "respawn": [str(s["step"]) for s in placed if s["started"]], "restart": [str(s["step"]) for s in placed if not s["started"]],
         "finish": next(("step %d, %.3f s" % (s["step"], s["finish_time"] / 4096) for s in steps if s["finish_time"]), None),
         "replay from": replay,
@@ -321,8 +369,8 @@ def shots(bench, folder, name):
                 f.write(base64.b64decode(r[side + "_png"]))
 
 
-def make_state(bench, track, out, pictures=None):
-    """From a fresh save through the menus to the countdown of a race, against all opponents."""
+def make_state(bench, track, out, pictures=None, wait=0, alone=False):
+    """From a fresh save through the menus to the countdown of a race, against all three medal ghosts or none."""
     environment, group, number = parse_track(track)
     b = bench
 
@@ -342,24 +390,32 @@ def make_state(bench, track, out, pictures=None):
     press("down", 20, environment), press("a")
     press("down", 20, number)
     shots(b, pictures, track + "_menu")
+    if wait:
+        # the balloon is drawn at random, seeded with the time since boot as the race begins to load. Without waiting, that is the
+        # same time in every run
+        b.hold([], wait)
     press("a", 500)                         # loads the race and shows the opponents
+    if alone:
+        press("down", 20, 4)                # all, gold, silver, bronze, none
     shots(b, pictures, track + "_opponents")
-    press("a", 20)                          # all of them: the countdown begins
+    press("a", 20)                          # the countdown begins
     shots(b, pictures, track + "_countdown")
     setup = b.word(ADDRESSES["race_setup"])
     found = b.word(setup + 0x10), b.word(setup + 0x20), b.word(setup + 0x28), b.word(setup + 0x2C)
     if found != (1, environment, group, number):
         raise WorkbenchError("the menus led to mode %d, environment %d, group %d, track %d, not to %s" % (*found, track))
     b.wait_paused()
-    b.call("state.save", path=os.path.abspath(out))
-    # the proof that it is in the countdown: the race starts from it
+    # it gets its name only once it is proven to be in the countdown: the race starts from it
+    unproven = os.path.join(b.folder, "unproven.state")
+    b.call("state.save", path=unproven)
     tracer = Tracer(b)
-    tracer.run(out, [([], 200)])
+    tracer.run(unproven, [([], 200)])
     first = next((s["step"] for s in tracer.steps if s["started"]), None)
     if first is None or first < 100:
-        os.remove(out)
         raise WorkbenchError("the state is not in the countdown (the race starts at step %s)" % first)
-    return first
+    with open(unproven, "rb") as source, create(out, "wb") as target:
+        shutil.copyfileobj(source, target)
+    return first, tracer.balloon
 
 
 # ---------------------------------------------------------------- command line
@@ -395,10 +451,13 @@ def main():
     state = commands.add_parser("state", help="go through the menus to a race and save a state in its countdown")
     state.add_argument("--track", required=True, help="a race, such as StadiumA1 or RallyC4")
     state.add_argument("--pictures", help="save pictures of the menus to this folder")
+    state.add_argument("--alone", action="store_true", help="without the medal ghosts, for pictures; their engines are still heard")
+    state.add_argument("--wait", type=int, default=0, help="frames to wait before the race is loaded: another moment can draw another balloon")
     run = commands.add_parser("run", help="play buttons from a state and write what the car did in every step")
     run.add_argument("--state", required=True)
     run.add_argument("--inputs", required=True, help="BUTTONS:FRAMES ..., such as 'a:300 a+left:40 -:10', or a file with that")
-    run.add_argument("--pictures", help="save a picture of the end to this folder")
+    run.add_argument("--pictures", help="save pictures to this folder: of the end, or of --picture-frames")
+    run.add_argument("--picture-frames", default="", help="take them after these frames, such as '60,120,200-260/10' (every 10th of a stretch)")
     for p in (state, run):
         p.add_argument("--out", required=True)
         p.add_argument("--melonds", default=os.environ.get("TMDS_MELONDS"), help="melonDS.exe, a portable build of the workbench (TMDS_MELONDS)")
@@ -418,25 +477,24 @@ def main():
     if a.command == "state":
         parse_track(a.track)
     else:
-        text = a.inputs
-        if os.path.isfile(text):
-            with open(text, encoding="utf-8") as f:
-                text = f.read()
-        inputs = parse_inputs(text)
+        inputs = load_inputs(a.inputs)
+        picture_frames = parse_frames(a.picture_frames)
+        if picture_frames and not a.pictures:
+            parser.error("--picture-frames needs --pictures")
     folder = tempfile.mkdtemp(prefix="tmds-trace-")
     try:
         with Workbench(a.melonds, a.rom, os.path.join(folder, "emulator"), a.port, a.command == "state") as bench:
-            bench.call("game.boot", path=bench.rom)
-            check_image(bench.wait_paused())
+            boot(bench)
             if a.command == "state":
-                first = make_state(bench, a.track, a.out, a.pictures)
-                print("%s: the race starts at step %d of this state" % (a.out, first))
+                first, balloon = make_state(bench, a.track, a.out, a.pictures, a.wait, a.alone)
+                print("%s: the race starts at step %d of this state, balloon variant %d" % (a.out, first, balloon))
             else:
                 tracer = Tracer(bench)
                 begin = time.perf_counter()
-                tracer.run(a.state, inputs)
+                tracer.run(a.state, inputs, a.pictures, picture_frames)
                 seconds = time.perf_counter() - begin
-                shots(bench, a.pictures, os.path.splitext(os.path.basename(a.out))[0])
+                if not picture_frames:
+                    shots(bench, a.pictures, os.path.splitext(os.path.basename(a.out))[0])
                 write_trace(a.out, tracer, a.state, inputs)
                 print("%s: %d steps in %.1f s (%.0f a second)" % (a.out, len(tracer.steps), seconds, len(tracer.steps) / seconds))
                 print("  sha1 of the steps: " + steps_sha1(tracer.steps))

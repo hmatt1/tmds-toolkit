@@ -4,7 +4,7 @@
 //! drives, of clocks, panels or egui, and must not learn it: a picture for a file, a video or a hundred cars is drawn by the same code.
 //!
 //! In this order: [`TrackPicture::set_track`] and [`TrackPicture::start`], [`TrackPicture::load`] until nothing is loading any more,
-//! [`TrackPicture::load_car`] until it has nothing to do, [`HeldLines::put`] for each line, and for every frame
+//! [`TrackPicture::load_car`] until it has nothing to do, [`HeldLines::put`] for each line, [`HeldOver::put`] for each sign, and for every frame
 //! [`TrackPicture::upload_overlays`] and [`TrackPicture::render`]. [`super::screen::Screen`] does the frame's part for a window.
 //!
 //! **Nothing here fails aloud.** Whoever draws without a [`super::screen::Screen`] has to do what that does:
@@ -25,9 +25,12 @@ use tmds_render::{
 use web_time::Duration;
 
 use super::fit::{Fit, fit};
-use super::garage::{Car, Garage};
+use super::garage::{Car, Garage, far_first};
 use super::held_lines::{HeldLines, LineDraw};
-use super::scene::{self, Converter};
+use super::held_over::{HeldOver, PictureDraw};
+use super::physics::held::HeldLab;
+use super::scene::{self, Converter, Lamp};
+use super::smoke::{PuffDraw, Smoke};
 use super::stage::Stage;
 use crate::model_view::library::Library;
 
@@ -57,8 +60,8 @@ pub struct Frame<'a> {
     pub close: bool,
     /// Cleared to transparent black, as the game does. Its cameras never see that, but others can: then the haze's colour is better.
     pub clears_black: bool,
-    /// The race runs: the start's lamp is green.
-    pub started: bool,
+    /// Which lamp of the start is lit.
+    pub lamp: Lamp,
     pub haze: bool,
     /// How far the sky has turned; `None` for how the track's time of day has it at the start.
     pub sky_angle: Option<i32>,
@@ -68,6 +71,10 @@ pub struct Frame<'a> {
     pub overlays_through: bool,
     pub lines: &'a [LineDraw],
     pub cars: Cars<'a>,
+    /// What the cars' tyres let go.
+    pub smoke: &'a [PuffDraw],
+    /// Over all of it, the last one on top. [`HeldOver`] has them.
+    pub over: &'a [PictureDraw],
 }
 
 /// What went wrong with the overlays and the frame. The lines have their own ([`HeldLines::error`]).
@@ -95,7 +102,11 @@ pub struct TrackPicture {
     pub loading: Option<Stage>,
     pub overlays: [Option<GpuOverlay>; 3],
     pub garage: Garage,
+    smoke: Smoke,
     pub lines: HeldLines,
+    pub over: HeldOver,
+    /// What the physics lab shows of a step. Empty while it is closed.
+    pub lab: HeldLab,
     pub errors: Errors,
     failed: [bool; 3],
 }
@@ -111,10 +122,18 @@ impl TrackPicture {
             loading: None,
             overlays: [None, None, None],
             garage: Garage::default(),
+            smoke: Smoke::default(),
             lines: HeldLines::default(),
+            over: HeldOver::default(),
+            lab: HeldLab::default(),
             errors: Errors::default(),
             failed: [false; 3],
         }
+    }
+
+    /// A file of the game.
+    pub fn read(&self, path: &str) -> Option<Vec<u8>> {
+        self.library.read(path)
     }
 
     // --- the track ------------------------------------------------------------------------------------------
@@ -197,8 +216,12 @@ impl TrackPicture {
         };
         let library = &self.library;
         let read = |p: &str| library.read(p);
-        self.garage
-            .step(env, light, detailed, skins, &read, renderer)
+        let mut renderer = renderer;
+        let any = self
+            .garage
+            .step(env, light, detailed, skins, &read, renderer.as_deref_mut());
+        self.smoke.step(light, &read, renderer);
+        any
     }
 
     // --- a frame --------------------------------------------------------------------------------------------
@@ -247,7 +270,11 @@ impl TrackPicture {
                 any = true;
             }
         }
-        any | self.lines.drop_failed() | self.garage.drop_failed()
+        any | self.lines.drop_failed()
+            | self.over.drop_failed()
+            | self.lab.drop_failed()
+            | self.garage.drop_failed()
+            | self.smoke.drop_failed()
     }
 
     /// What has failed since the last call.
@@ -265,7 +292,7 @@ impl TrackPicture {
             return;
         };
         stage.set_order(f.origin, f.close);
-        stage.started = f.started;
+        stage.lamp = f.lamp;
         let fit = fit(f.camera.eye, stage.world, stage.sky_radius, f.close);
         let s = frame_scene(stage, f.camera, fit, f.clears_black, f.haze, f.wireframe);
         let overlays = self.overlays.iter().zip(f.overlays);
@@ -274,15 +301,22 @@ impl TrackPicture {
             depth_test: !f.overlays_through,
             ..OverlayDraw::new(g)
         });
+        let overlays = overlays.chain(self.lab.draws());
         let draws: Vec<_> = overlays.chain(self.lines.draws(f.lines)).collect();
         let c = f.cars;
-        let cars = self
-            .garage
-            .draws(c.env, stage.plan.config, c.detailed, c.cars);
+        let light = stage.plan.config;
+        let sorted = far_first(c.cars, f.camera.eye);
+        self.garage.prepare(light, c.detailed, &sorted);
+        let seen = (&sorted, f.camera.eye);
+        let mut cars = self.garage.draws(c.env, light, c.detailed, seen);
+        cars.extend(self.smoke.draws(&f.camera, f.smoke));
+        // By their `drawOrder`: the smoke comes after the cars, but before those that can be seen through.
+        cars.sort_by_key(|(order, _)| *order);
         let instances = stage.instances(&f.camera, f.sky_angle, fit.sky, cars);
         #[cfg(all(test, not(target_arch = "wasm32")))]
-        super::draw_log::note(target, &instances, &s, &draws);
+        super::draw_log::note(target, &instances, &s, &draws, f.over);
         let drawn = renderer.render_scene(target, &instances, &s, &draws);
+        let drawn = drawn.and_then(|_| renderer.draw_over(target, &self.over.draws(f.over)));
         self.errors.render = drawn
             .err()
             .map(|e| format!("The track cannot be drawn: {e}"));

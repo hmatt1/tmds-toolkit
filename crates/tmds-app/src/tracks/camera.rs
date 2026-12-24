@@ -5,7 +5,7 @@ use eframe::egui;
 use tmds_core::tracks::CameraPose;
 use tmds_render::track::{RACE_ASPECT, RACE_FAR_CLIP, RACE_NEAR_CLIP};
 use tmds_render::{Camera, math};
-use tmds_session::{View, turn};
+use tmds_session::{SeenView, View, turn};
 
 use super::scene::Bounds;
 use crate::model_view::camera::Orbit;
@@ -34,7 +34,7 @@ pub enum Mode {
     Fly,
     /// The game's default camera, waiting at the start line.
     Start,
-    /// The camera of the game's replay of the last race behind a ghost ([`tmds_session::Chase`]), which can be turned round it.
+    /// The game's camera that was chosen, with a ghost ([`tmds_session::Chase`]) or whoever drives. It can be turned round the ghost.
     Follow,
     /// Above a ghost.
     Above,
@@ -68,7 +68,7 @@ impl Mode {
                 "What you see in the game just before the race starts, in the shape of the DS screen, with a ghost in \
                  place of your car"
             }
-            Mode::Follow => "Follow a ghost with the camera of the game's replay of your last race",
+            Mode::Follow => "Follow a ghost with one of the game's own cameras",
             Mode::Above => "Follow a ghost from above",
         }
     }
@@ -276,9 +276,8 @@ pub fn limit_above(above: &mut Orbit) {
     above.pitch = above.pitch.max(0.1);
 }
 
-/// The game's camera behind the car at `car`, turned round it by hand as `o` says ([`behind`]). `fov_y` is that of the DS
-/// screen; in a view that is narrower than the screen, what the screen shows at the sides stays in view.
-pub fn follow(v: &View, fov_y: f32, car: [f32; 3], o: &Orbit, aspect: f32) -> Camera {
+/// A view from behind the car at `car`, turned round it.
+fn turned(v: &View, car: [f32; 3], o: &Orbit) -> View {
     let pivot = [car[0], car[1] + 0.8, car[2]];
     let world_up = [0.0, 1.0, 0.0];
     let turned = |v: [f32; 3]| turn(v, world_up, o.yaw);
@@ -296,14 +295,41 @@ pub fn follow(v: &View, fov_y: f32, car: [f32; 3], o: &Orbit, aspect: f32) -> Ca
         }
     }
     let place = |v: [f32; 3]| std::array::from_fn(|k| pivot[k] + v[k] * o.distance);
-    let (mut eye, target): ([f32; 3], [f32; 3]) = (place(eye), place(look));
+    let (mut eye, look): ([f32; 3], [f32; 3]) = (place(eye), place(look));
     eye[1] = eye[1].max(0.4);
+    View { eye, look, up }
+}
+
+/// The game's camera, turned round its car by hand as `o` says ([`behind`]). On board nothing is turned, and on the way there less and less.
+/// The field of view is that of the DS screen; in a view that is narrower than the screen, what the screen shows at the sides stays in view.
+pub fn follow(seen: &SeenView, o: &Orbit, aspect: f32) -> Camera {
+    let own = 1.0 - seen.share;
+    let mut v = seen.view;
+    if own > 0.0 && (o.yaw, o.pitch, o.distance) != (0.0, 0.0, 1.0) {
+        // The shorter way round, so that it is untwisted on the way on board.
+        let round = std::f32::consts::TAU;
+        let less = Orbit {
+            yaw: (o.yaw - (o.yaw / round).round() * round) * own,
+            pitch: o.pitch * own,
+            distance: 1.0 + (o.distance - 1.0) * own,
+            ..*o
+        };
+        let turned = turned(&seen.behind, seen.car, &less);
+        let more = |v: [f32; 3], from: [f32; 3], to: [f32; 3]| {
+            std::array::from_fn(|k| v[k] + (to[k] - from[k]) * own)
+        };
+        v = View {
+            eye: more(v.eye, seen.behind.eye, turned.eye),
+            look: more(v.look, seen.behind.look, turned.look),
+            up: more(v.up, seen.behind.up, turned.up),
+        };
+    }
     let narrow = (RACE_ASPECT / aspect.max(0.05)).max(1.0);
     Camera {
-        eye,
-        target,
-        up,
-        fov_y: 2.0 * ((fov_y * 0.5).tan() * narrow).atan(),
+        eye: v.eye,
+        target: v.look,
+        up: v.up,
+        fov_y: 2.0 * ((seen.fov_y * 0.5).tan() * narrow).atan(),
         near: RACE_NEAR_CLIP,
         far: RACE_FAR_CLIP,
     }
@@ -419,28 +445,36 @@ mod tests {
 
     #[test]
     fn the_view_behind_a_car_turns_round_it() {
+        let car = [100.0, 5.0, 100.0];
         let v = View {
             eye: [100.0, 7.5, 95.0],
             look: [100.0, 7.5, 98.5],
             up: [0.0, 1.0, 0.0],
         };
-        let car = [100.0, 5.0, 100.0];
+        let mut seen = SeenView {
+            view: v,
+            behind: v,
+            car,
+            share: 0.0,
+            fov_y: 1.2,
+            on_board: false,
+        };
         let far = |c: &Camera| math::length(math::sub(c.eye, [car[0], car[1] + 0.8, car[2]]));
         // Untouched it is the game's.
         let mut o = behind();
-        let c = follow(&v, 1.2, car, &o, 1.5);
+        let c = follow(&seen, &o, 1.5);
         assert!(close(c.eye, v.eye) && close(c.target, v.look), "{c:?}");
         assert!((c.fov_y - 1.2).abs() < 1e-5);
         // Half round it looks at the front, from as far away.
         o.yaw = std::f32::consts::PI;
-        let front = follow(&v, 1.2, car, &o, 1.5);
+        let front = follow(&seen, &o, 1.5);
         assert!((front.eye[2] - 105.0).abs() < 0.01 && (far(&front) - far(&c)).abs() < 1e-3);
         assert!(front.target[2] < front.eye[2]);
         // Up, but not over the top; down, but not under the road; closer.
         for (pitch, height) in [(9.0, 1.5f32), (-9.0, 0.03)] {
             let mut o = behind();
             o.pitch = pitch;
-            let c = follow(&v, 1.2, car, &o, 1.5);
+            let c = follow(&seen, &o, 1.5);
             assert!(
                 (c.eye[1] - 5.8 - far(&c) * height.sin()).abs() < 0.02,
                 "{pitch}: {c:?}"
@@ -448,11 +482,45 @@ mod tests {
         }
         let mut o = behind();
         o.distance = 0.5;
-        assert!((far(&follow(&v, 1.2, car, &o, 1.5)) * 2.0 - far(&c)).abs() < 1e-3);
+        assert!((far(&follow(&seen, &o, 1.5)) * 2.0 - far(&c)).abs() < 1e-3);
         // A narrow view shows what the DS screen does at the sides.
-        let narrow = follow(&v, 1.2, car, &behind(), 0.5);
+        let narrow = follow(&seen, &behind(), 0.5);
         let side = |c: &Camera, aspect: f32| (c.fov_y * 0.5).tan() * aspect;
         assert!((side(&narrow, 0.5) - side(&c, RACE_ASPECT)).abs() < 1e-4);
+        // On board it is the game's, however it is turned.
+        let own = |c: &Camera| (c.eye, c.target, c.up);
+        seen.view = View {
+            eye: [100.0, 0.3, 102.0],
+            look: [100.0, 0.3, 106.0],
+            up: [0.0, 1.0, 0.0],
+        };
+        let board = seen.view;
+        for yaw in [0.0, 1.0, 3.1, -3.1, 6.0] {
+            let mut o = behind();
+            (o.yaw, o.pitch, o.distance) = (yaw, 0.5, 4.0);
+            (seen.view, seen.share) = (board, 1.0);
+            let c = follow(&seen, &o, 1.5);
+            assert_eq!(own(&c), (board.eye, board.look, board.up));
+            // And on the way there it never jumps, nor looks at nothing.
+            let mut before = None;
+            for i in 0..=400 {
+                let t = i as f32 / 400.0;
+                let mix =
+                    |a: [f32; 3], b: [f32; 3]| std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t);
+                seen.share = t;
+                seen.view.eye = mix(v.eye, board.eye);
+                seen.view.look = mix(v.look, board.look);
+                let c = follow(&seen, &o, 1.5);
+                let ahead = math::sub(c.target, c.eye);
+                assert!(math::length(ahead) > 0.4, "{yaw} {t}: {c:?}");
+                let ahead = math::normalize(ahead);
+                if let Some((eye, was)) = before.replace((c.eye, ahead)) {
+                    let (far, turned) = (math::sub(c.eye, eye), math::sub(ahead, was));
+                    assert!(math::length(far) < 0.35, "{yaw} {t}: {far:?}");
+                    assert!(math::length(turned) < 0.12, "{yaw} {t}: {turned:?}");
+                }
+            }
+        }
     }
 
     #[test]

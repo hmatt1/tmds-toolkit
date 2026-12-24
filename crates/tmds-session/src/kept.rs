@@ -1,7 +1,7 @@
 //! What becomes of a drive: how it is made a ghost of the project, and that none is lost by mistake.
 //!
-//! - The person's **last finished drive** that they have not kept is held ([`State::last`]), whatever took it away: a restart, going back over
-//!   the finish, another track, a closed game.
+//! - The person's **last and fastest finished drive** of each track that they have not kept are held ([`hold`]), whatever took them away: a restart,
+//!   going back over the finish, another track, a closed game. Those that they have left on purpose, too: they are offered, but nobody is asked about them.
 //! - Kept drives that Ctrl+Z has taken away can come back ([`State::undone`]), until the person lets them go.
 //! - Kept drives that are nowhere but here have to be named before they go ([`State::unsaved`]). When a game is closed they are set aside, and they are
 //!   back as soon as a game is open again.
@@ -13,11 +13,12 @@ use tmds_core::ghosts::Ghost;
 use tmds_core::tracks::TrackSource;
 
 use crate::document::{Document, EditCx, Part, Value, Whose};
-use crate::drive::{Driving, Grade, file_of};
+use crate::drive::{Driving, Grade, Wheel, file_of};
 use crate::error::{Error, Kind};
 use crate::history::{By, Caller};
 use crate::names::GhostKey;
-use crate::race::{Driver, Origin};
+use crate::race::{Driver, Origin, Race};
+use crate::runs::Run;
 use crate::session::{Session, State};
 
 /// Kept drives of one track that stay shown. Of more, the oldest are switched off: they would fill the track, and the list still has them.
@@ -53,6 +54,8 @@ pub struct LastDrive {
     pub skin: u8,
     /// Its driver has seen its end and left it without keeping it.
     pub declined: bool,
+    /// See [`LastDrive::id`].
+    id: u64,
     file: Arc<[u8]>,
 }
 
@@ -68,6 +71,7 @@ impl LastDrive {
             was: None,
             skin: 0,
             declined: false,
+            id: 0,
             file: Arc::clone(&file.bytes),
         })
     }
@@ -78,10 +82,34 @@ impl LastDrive {
     }
 }
 
+/// What people call it: `Stadium A1`.
+fn called(track: TrackSource) -> String {
+    match (track.folder_environment, track.difficulty) {
+        (Some(e), Some(d)) => format!("{} {}{}", e.name(), d.letter(), track.number + 1),
+        _ => track.name(),
+    }
+}
+
+/// Where and how fast, and whether nobody has decided about it.
+#[derive(Clone, Copy)]
+struct Finish {
+    track: TrackSource,
+    time: i32,
+    open: bool,
+}
+
 impl LastDrive {
-    /// Tells one from another.
-    pub fn id(&self) -> usize {
-        self.file.as_ptr() as usize
+    fn finish(&self) -> Finish {
+        Finish {
+            track: self.track,
+            time: self.time_raw.unwrap_or(i32::MAX),
+            open: !self.declined,
+        }
+    }
+
+    /// Tells one that is held from all others in this window, also from those that are gone: a running number.
+    pub fn id(&self) -> u64 {
+        self.id
     }
 }
 
@@ -95,35 +123,49 @@ pub(crate) struct Parked {
 #[derive(Default)]
 pub(crate) struct Drives {
     pub parked: Vec<Parked>,
+    /// Those of them that do not come back with a game ([`Session::set_waiting`]).
+    pub dropped: BTreeSet<u32>,
 }
 
 impl State {
-    /// What would be gone with this window, in words: kept drives that are in no file and in no library, undone ones, and a finished one that
-    /// nobody has decided about.
+    /// What would be gone with this window, in words: kept drives that are in no file and in no library, copies that are all that is left of one, runs
+    /// that were changed, undone drives, and a finished one that nobody has decided about.
     pub fn unsaved(&self) -> Vec<String> {
-        let kept = self.unsaved.iter().filter(|n| self.doc.has(**n));
-        let name = |n: &u32| {
-            let key = GhostKey::Number(*n);
+        let kept = self.unsaved.iter().filter(|n| self.doc.file(**n).is_some());
+        let changed = self.unsaved_runs();
+        let kept = kept.copied().chain(changed).chain(self.lone_copies());
+        let kept: BTreeSet<u32> = kept.collect();
+        let name = |n: u32| {
+            let key = GhostKey::Number(n);
             let name = self.doc.name(key).map(str::to_owned);
             name.unwrap_or_else(|| key.to_string())
         };
-        let mut all: Vec<String> = kept.map(name).collect();
+        let mut all: Vec<String> = kept.into_iter().map(name).collect();
         all.extend(self.undone_only_here().map(str::to_owned));
-        let waits = self.last.as_ref().is_some_and(|l| !l.declined);
-        let is_over = self.persons_finish().is_some();
-        if waits || is_over {
-            all.push("your last drive".into());
+        let finishes = self.finishes();
+        let newest_open = finishes.iter().rposition(|f| f.open);
+        for i in (0..finishes.len()).filter(|i| finishes[*i].open).rev() {
+            let track = finishes[i].track;
+            let (last, fastest) = offered(&finishes, track);
+            if last == Some(i) {
+                all.push(match newest_open == Some(i) {
+                    true => "your last drive".into(),
+                    false => format!("your last drive on {}", called(track)),
+                });
+            } else if fastest == Some(i) {
+                all.push(format!("your fastest drive on {}", called(track)));
+            }
         }
         all
     }
 
     /// Whether [`State::unsaved`] has anything.
     pub fn has_unsaved(&self) -> bool {
-        let last = self.last.as_ref();
-        self.unsaved.iter().any(|n| self.doc.has(*n))
-            || last.is_some_and(|l| !l.declined)
-            || self.persons_finish().is_some()
+        self.unsaved.iter().any(|n| self.doc.file(*n).is_some())
+            || self.unsaved_runs().next().is_some()
+            || self.finishes().iter().any(|f| f.open)
             || self.undone_only_here().next().is_some()
+            || self.lone_copies().next().is_some()
     }
 
     /// The names of undone drives that the person does not have as files.
@@ -133,23 +175,115 @@ impl State {
             .map(|(_, name)| &**name)
     }
 
+    /// Copies of ghosts whose file is nowhere else: neither on a track, nor in the host's storage, nor on the person's disk.
+    fn lone_copies(&self) -> impl Iterator<Item = u32> + '_ {
+        let is_lone = |n: &u32| {
+            let Some(file) = self.doc.file(*n) else {
+                return false;
+            };
+            let same = |bytes: &Arc<[u8]>| Arc::ptr_eq(bytes, &file.bytes) || *bytes == file.bytes;
+            let mut others = self.doc.own_ghosts();
+            !others.any(|(o, f)| !self.copies.contains_key(&o) && same(&f.bytes))
+        };
+        let copies = self.copies.keys().copied();
+        copies
+            .filter(|n| self.is_copy_only_here(*n))
+            .filter(is_lone)
+    }
+
+    /// Whether this is a copy of whose file nobody outside this session knows.
+    fn is_copy_only_here(&self, number: u32) -> bool {
+        self.copies.get(&number) == Some(&false) && !self.saved.contains(&number)
+    }
+
+    /// The finished drives that are not kept, the one at the wheel last.
+    fn finishes(&self) -> Vec<Finish> {
+        let held = self.earlier.iter().chain(&self.last);
+        let race = self.race.as_ref();
+        let now = race.zip(self.persons_finish()).map(|(r, time)| Finish {
+            track: r.source,
+            time,
+            open: true,
+        });
+        held.map(LastDrive::finish).chain(now).collect()
+    }
+
+    /// The person's last finished drive that is held, and the fastest one there, if that is another ([`offered`]). Of the open track, or else of the
+    /// track of the last one.
+    pub fn held(&self) -> (Option<&LastDrive>, Option<&LastDrive>) {
+        let all: Vec<&LastDrive> = self.earlier.iter().chain(&self.last).collect();
+        let here = self.race.as_ref().map(|r| r.source);
+        let of_here = all.iter().rfind(|d| Some(d.track) == here);
+        let Some(there) = of_here.or(all.last()).map(|d| d.track) else {
+            return (None, None);
+        };
+        let finishes: Vec<Finish> = all.iter().map(|d| d.finish()).collect();
+        let (last, fastest) = offered(&finishes, there);
+        (last.map(|i| all[i]), fastest.map(|i| all[i]))
+    }
+
     /// Where the host has this ghost, if it looks after it.
     pub fn stored(&self, number: u32) -> Option<Stored> {
         self.stored.get(&number).copied()
     }
 
-    /// The newest kept drive that is there.
-    pub fn newest_drive(&self) -> Option<u32> {
-        let mut all = self.drives.iter().rev();
-        all.find(|n| self.doc.has(**n)).copied()
+    /// The drive or run that was kept last, if it is there, and how many had been kept by then: the same one can be kept again.
+    pub fn kept_last(&self) -> Option<(u64, u32)> {
+        let there = |k: &(u64, u32)| self.doc.file(k.1).is_some();
+        self.kept_last.filter(there)
     }
 
     /// The person is at the wheel, has finished, and has not kept it.
     fn persons_finish(&self) -> Option<i32> {
-        let w = self.drive.wheel()?;
-        let open = w.who == Caller::Person && !w.is_kept;
-        open.then(|| w.finish_raw()).flatten()
+        persons_finish(self.drive.wheel()?)
     }
+}
+
+/// Which finished drives of a track can still be kept, of all there are, the newest last: the last one, also if it was left on purpose, and the fastest if
+/// that is another.
+fn offered(all: &[Finish], track: TrackSource) -> (Option<usize>, Option<usize>) {
+    let there = || (0..all.len()).filter(|i| all[*i].track == track);
+    // Of the same time twice, the later one.
+    let fastest = there().rev().min_by_key(|i| all[*i].time);
+    let last = there().next_back();
+    (last, fastest.filter(|i| Some(*i) != last))
+}
+
+/// Holds one more finished drive. Of each track those stay that can be offered.
+fn hold(last: &mut Option<LastDrive>, earlier: &mut Vec<LastDrive>, new: LastDrive) {
+    let track = new.track;
+    earlier.extend(last.take());
+    earlier.push(new);
+    let all: Vec<Finish> = earlier.iter().map(LastDrive::finish).collect();
+    let (one, other) = offered(&all, track);
+    let mut i = 0;
+    earlier.retain(|d| {
+        i += 1;
+        d.track != track || [one, other].contains(&Some(i - 1))
+    });
+    *last = earlier.pop();
+}
+
+fn persons_finish(w: &Wheel) -> Option<i32> {
+    let open = w.who == Caller::Person && !w.is_kept;
+    open.then(|| w.finish_raw()).flatten()
+}
+
+/// The person's finished drive, if it is not kept.
+fn finished(race: &Race, w: &Wheel, today: Option<u32>, declined: bool) -> Option<LastDrive> {
+    let time = persons_finish(w)?;
+    // A finished drive can always be written.
+    let file = file_of(w, today).ok()?;
+    Some(LastDrive {
+        track: race.source,
+        time_raw: Some(time),
+        won: race.grade(time),
+        was: None,
+        skin: w.skin,
+        declined,
+        id: 0,
+        file: file.into(),
+    })
 }
 
 impl Session {
@@ -161,27 +295,21 @@ impl Session {
 
     /// Before the drive goes: a finished one that is not kept is held.
     pub(crate) fn hold_finished(&mut self, declined: bool) {
-        if let Some(last) = self.finished(declined) {
-            self.state_mut().last = Some(last);
+        if let Some(new) = self.finished(declined) {
+            self.hold(new);
         }
+    }
+
+    pub(crate) fn hold(&mut self, mut new: LastDrive) {
+        let s = self.state_mut();
+        s.held_so_far += 1;
+        new.id = s.held_so_far;
+        hold(&mut s.last, &mut s.earlier, new);
     }
 
     pub(crate) fn finished(&self, declined: bool) -> Option<LastDrive> {
         let s = self.state();
-        let time = s.persons_finish()?;
-        let race = s.race.as_ref()?;
-        let w = s.drive.wheel()?;
-        // A finished drive can always be written.
-        let file = file_of(w, s.today).ok()?;
-        Some(LastDrive {
-            track: race.source,
-            time_raw: Some(time),
-            won: race.grade(time),
-            was: None,
-            skin: w.skin,
-            declined,
-            file: file.into(),
-        })
+        finished(s.race.as_ref()?, s.drive.wheel()?, s.today, declined)
     }
 
     /// Makes a ghost of the project out of what is driven, as an edit of its own.
@@ -189,6 +317,13 @@ impl Session {
         let Driving::At(w) = &self.state().drive else {
             return Err(Error::needs("drive", "nobody is driving"));
         };
+        if let Some(n) = w.run.filter(|n| self.state().doc.run(*n).is_some()) {
+            let key = self.keep_in_run(by, n, name)?;
+            if let Driving::At(w) = &mut self.state_mut().drive {
+                w.is_kept = true;
+            }
+            return Ok(key);
+        }
         let race = self.state().race.as_ref();
         let race = race.ok_or_else(|| Error::needs("track", "no track with ghosts is open"))?;
         let drive = LastDrive {
@@ -198,6 +333,7 @@ impl Session {
             was: None,
             skin: w.skin,
             declined: false,
+            id: 0,
             file: file_of(w, self.state().today)?.into(),
         };
         let key = self.keep_file(by, &drive, name)?;
@@ -207,11 +343,20 @@ impl Session {
         Ok(key)
     }
 
-    pub(crate) fn keep_last(&mut self, by: By, name: Option<Arc<str>>) -> Result<GhostKey, Error> {
-        let last = self.state().last.clone();
-        let last = last.ok_or_else(|| Error::needs("drive", "there is no last drive"))?;
-        let key = self.keep_file(by, &last, name)?;
-        self.state_mut().last = None;
+    /// `fastest`: that one, if it is not the last anyway.
+    pub(crate) fn keep_last(
+        &mut self,
+        by: By,
+        name: Option<Arc<str>>,
+        fastest: bool,
+    ) -> Result<GhostKey, Error> {
+        let (last, best) = self.state().held();
+        let held = best.filter(|_| fastest).or(last).cloned();
+        let held = held.ok_or_else(|| Error::needs("drive", "there is no last drive"))?;
+        let key = self.keep_file(by, &held, name)?;
+        let s = self.state_mut();
+        s.last.take_if(|d| d.id() == held.id());
+        s.earlier.retain(|d| d.id() != held.id());
         Ok(key)
     }
 
@@ -221,6 +366,11 @@ impl Session {
         let key = self.keep_file(by, &last, None)?;
         self.state_mut().undone.pop();
         Ok(key)
+    }
+
+    /// This file is there again in another way: nobody has to bring it back.
+    pub fn came_back(&mut self, file: &[u8]) {
+        self.state_mut().undone.retain(|u| *u.file != *file);
     }
 
     /// The person does not want them back.
@@ -263,13 +413,19 @@ impl Session {
             Some(drive.skin),
             &hide,
         )?;
+        self.has_drive(number);
+        Ok(key)
+    }
+
+    /// A drive or a run has become the ghost with this number.
+    pub(crate) fn has_drive(&mut self, number: u32) {
         self.has_ghost(number);
         let s = self.state_mut();
+        s.kept_last = Some((s.kept_last.map_or(1, |k| k.0 + 1), number));
         s.drives.insert(number);
         if !s.saved.contains(&number) {
             s.unsaved.insert(number);
         }
-        Ok(key)
     }
 
     /// One more than the highest number that a drive has in its name, here or in the host's storage.
@@ -288,7 +444,7 @@ impl Session {
     }
 
     /// The kept drives of this track that are switched off when one more comes: the oldest.
-    fn too_many(&self, track: TrackSource) -> Vec<u32> {
+    pub(crate) fn too_many(&self, track: TrackSource) -> Vec<u32> {
         let s = self.state();
         let shown = |n: &&u32| {
             let here = s.doc.file(**n).is_some_and(|f| f.track == track);
@@ -313,6 +469,7 @@ impl Session {
                 was: Some((n, name.into())),
                 skin: was.skin(Whose::Own(n)).unwrap_or(0),
                 declined: true,
+                id: 0,
                 file: Arc::clone(&file.bytes),
             })
         });
@@ -327,6 +484,15 @@ impl Session {
         s.unsaved.remove(&number);
     }
 
+    /// The person has a run as a file now, as it was when they asked for that. What the file does not hold, the buttons behind an early end, is still
+    /// nowhere but here.
+    pub fn mark_run_saved(&mut self, number: u32, run: &Arc<Run>) {
+        let s = self.state_mut();
+        if s.driven(number).is_some_and(|d| d.is_whole()) {
+            s.saved_runs.insert(number, Arc::clone(run));
+        }
+    }
+
     /// The host tells where it has a ghost. `is_only_one`: if it is not kept, there is no other copy of it that anybody knows of.
     pub fn set_stored(&mut self, number: u32, stored: Stored, is_only_one: bool) {
         let s = self.state_mut();
@@ -335,6 +501,44 @@ impl Session {
             s.unsaved.insert(number);
         } else {
             s.unsaved.remove(&number);
+        }
+    }
+
+    /// The same for a drive that waits for a game. `None`: the host has it no more, as somebody has closed or forgotten it. Then it does not come
+    /// back with the game, unless the host has it again before.
+    pub fn set_waiting(&mut self, number: u32, stored: Option<Stored>, is_only_one: bool) {
+        let Some(stored) = stored else {
+            self.drives.dropped.insert(number);
+            self.state_mut().unsaved.remove(&number);
+            return;
+        };
+        self.drives.dropped.remove(&number);
+        self.set_stored(number, stored, is_only_one);
+    }
+
+    /// The copies of ghosts that are here, also while no game is open, with their files. The host says of each whether it knows of that file
+    /// ([`Session::set_copy_known`]).
+    pub fn copies(&self) -> Vec<(u32, Arc<[u8]>)> {
+        let s = self.state();
+        let there = s.doc.own_ghosts();
+        let parts = self.drives.parked.iter();
+        let waiting = parts.filter_map(|p| {
+            let mut files = p.parts.iter().filter_map(|(_, v)| match v {
+                Value::Ghost(f) => Some((p.number, f)),
+                _ => None,
+            });
+            files.next()
+        });
+        let all = there.chain(waiting);
+        all.filter(|(n, _)| s.copies.contains_key(n))
+            .map(|(n, f)| (n, Arc::clone(&f.bytes)))
+            .collect()
+    }
+
+    /// The host has the file of this copy, or the person has it.
+    pub fn set_copy_known(&mut self, number: u32, known: bool) {
+        if let Some(k) = self.state_mut().copies.get_mut(&number) {
+            *k = known;
         }
     }
 
@@ -354,15 +558,20 @@ impl Session {
                 parts: parts.collect(),
             }
         };
-        let there = s.drives.iter().filter(|n| s.doc.has(**n));
+        let there = s.drives.iter().filter(|n| s.doc.file(**n).is_some());
         let there = there.filter(|n| s.stored(**n) != Some(Stored::Kept));
         let mut all: Vec<Parked> = there.map(parked).collect();
+        // A run as it is, with buttons that are not driven, too: it may end early now, and that is just what somebody is about to change.
+        all.extend(s.changed_runs().map(|n| parked(&n)));
+        all.extend(s.lone_copies().map(|n| parked(&n)));
         self.drives.parked.append(&mut all);
     }
 
     /// A game is open again: the drives that were set aside are back. No step of anybody: Ctrl+Z does not take them away.
     pub fn bring_drives_back(&mut self) {
-        let parked = std::mem::take(&mut self.drives.parked);
+        let mut parked = std::mem::take(&mut self.drives.parked);
+        let dropped = std::mem::take(&mut self.drives.dropped);
+        parked.retain(|p| !dropped.contains(&p.number));
         if parked.is_empty() {
             return;
         }
@@ -377,9 +586,13 @@ impl Session {
         if let Err(e) = self.edit_at_start("Drives", back) {
             debug_assert!(false, "they were sound: {e}");
         }
-        // The host looks after them again.
+        // The host looks after them again, but for copies.
         for p in &parked {
-            self.has_ghost(p.number);
+            if self.state().copies.contains_key(&p.number) {
+                self.took_number(p.number);
+            } else {
+                self.has_ghost(p.number);
+            }
         }
     }
 
@@ -388,12 +601,14 @@ impl Session {
         self.drives = Drives::default();
         let s = self.state_mut();
         s.last = None;
+        s.earlier.clear();
         s.undone = Vec::new();
         s.drives = BTreeSet::new();
         s.unsaved = BTreeSet::new();
         s.saved = BTreeSet::new();
         s.stored = BTreeMap::new();
         s.brought = BTreeSet::new();
+        s.copies = BTreeMap::new();
         s.named = 0;
     }
 
@@ -408,9 +623,11 @@ impl Session {
         });
         let mut all: Vec<String> = parked.collect();
         let s = self.state();
-        let there = s.drives.iter().filter(|n| s.doc.has(**n));
-        let names = there.map(|n| {
-            let key = GhostKey::Number(*n);
+        let there = s.drives.iter().filter(|n| s.doc.has(**n)).copied();
+        let there = there.chain(s.changed_runs()).chain(s.lone_copies());
+        let there: BTreeSet<u32> = there.collect();
+        let names = there.into_iter().map(|n| {
+            let key = GhostKey::Number(n);
             s.doc
                 .name(key)
                 .map_or_else(|| key.to_string(), str::to_owned)
@@ -441,7 +658,15 @@ impl Session {
     }
 
     fn is_only_here(&self, p: &Parked) -> bool {
-        self.state().unsaved.contains(&p.number)
+        let s = self.state();
+        let run = p.parts.iter().find_map(|(_, value)| match value {
+            Value::Run(run) => Some(run),
+            _ => None,
+        });
+        match run {
+            Some(run) => !s.is_run_saved(p.number, run),
+            None => s.unsaved.contains(&p.number) || s.is_copy_only_here(p.number),
+        }
     }
 
     /// A program is gone: whatever it was driving is, too, and the wheel is free.

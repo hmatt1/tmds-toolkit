@@ -51,6 +51,8 @@ pub struct Window {
     pub dropped: Vec<egui::DroppedFileHandle>,
     /// Another window has the keyboard.
     pub unfocused: bool,
+    /// What the system says of the window.
+    pub viewport: Option<egui::ViewportInfo>,
     /// Somebody closes the window in the next frame.
     pub closes: bool,
     /// What the last frame has asked of the window.
@@ -93,6 +95,7 @@ impl Window {
             spoken: String::new(),
             dropped: Vec::new(),
             unfocused: false,
+            viewport: None,
             closes: false,
             asked: Vec::new(),
             max_texture_side: None,
@@ -135,6 +138,11 @@ impl Window {
             focused: !self.unfocused,
             ..Default::default()
         };
+        if let Some(window) = &self.viewport {
+            input
+                .viewports
+                .insert(egui::ViewportId::ROOT, window.clone());
+        }
         if std::mem::take(&mut self.closes) {
             let window = input.viewports.entry(egui::ViewportId::ROOT).or_default();
             window.events.push(egui::ViewportEvent::Close);
@@ -244,7 +252,18 @@ impl Window {
         all.find(|(t, _)| t.contains(text)).map(|(_, r)| *r)
     }
 
-    /// Clicks on that text and runs another frame.
+    /// The box in the bar that shows a medal's ghost.
+    pub fn box_of(&self, medal: tmds_core::ghosts::Medal) -> egui::Pos2 {
+        let id = crate::tracks::box_id(medal.into());
+        self.ctx.read_response(id).expect("a box").rect.center()
+    }
+
+    /// The small arrow beside **Sound**, which opens the card.
+    pub fn sound_arrow(&self) -> Option<egui::Pos2> {
+        let sound = self.middle_of("Sound")?;
+        Some(sound + egui::vec2(crate::sounds::panel::TO_THE_ARROW, 0.0))
+    }
+
     pub fn click(&mut self, text: &str, mut ui: impl FnMut(&mut egui::Ui)) {
         let at = self.find(text);
         let at = at.unwrap_or_else(|| panic!("no {text} to click in:\n{}", self.text));
@@ -316,9 +335,17 @@ impl Window {
         for _ in 0..2 {
             self.frame(Vec::new(), |ui| v.ui(ui));
         }
-        for button in ["List", "Details"] {
-            self.click(button, |ui| v.ui(ui));
+        assert_eq!(there(self), [true; 3], "{}", self.text);
+        // One that is closed there is closed again after the window was small for a while.
+        self.click("List", |ui| v.ui(ui));
+        for size in [[390, 700], [1280, 800]] {
+            self.size = size;
+            for _ in 0..2 {
+                self.frame(Vec::new(), |ui| v.ui(ui));
+            }
         }
+        assert_eq!(there(self), [false, true, true], "{}", self.text);
+        self.click("List", |ui| v.ui(ui));
         self.frame(Vec::new(), |ui| v.ui(ui));
         assert_eq!(there(self), [true; 3], "{}", self.text);
     }

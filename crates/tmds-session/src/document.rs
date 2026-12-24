@@ -7,8 +7,11 @@ use tmds_core::ghosts::Medal;
 use tmds_core::tracks::TrackSource;
 
 use crate::error::{Error, Kind};
+use crate::lines::{LineField, LineValue, Rgb};
 use crate::names::GhostKey;
 use crate::own::{GhostFile, MAX_GHOSTS, MAX_MEMORY, MAX_SHOWN};
+use crate::runs::{MAX_RUNS, Run};
+use crate::sounds::Effect;
 
 /// The number of an undo step. It is kept with every value the step has put into the document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -48,21 +51,60 @@ pub enum Part {
     Name(u32),
     /// Its recording, which never changes.
     File(u32),
+    /// Its buttons, if it is a run. It has these or a recording.
+    Run(u32),
+    /// Or it is a copy of a medal, whose recording is the game's.
+    Copy(u32),
     Shown(u32),
     Skin(Whose),
     /// How many steps after the race clock it starts; below 0 before it.
     Offset(Whose),
+    /// The colour that tells it from the others.
+    Colour(Whose),
+    /// How solid its car is, in percent.
+    Opacity(Whose),
+    NameTag(Whose),
+    Tags(Whose),
+    Locked(Whose),
+    /// Where it is in the list.
+    Place(Whose),
+    /// How the line of a ghost looks where it differs, or without one that of all others, on every track.
+    Line(Option<Whose>, LineField),
+    EffectOn(Effect),
+    /// Whether it is heard of all ghosts, and not only of the followed one.
+    EffectOfAll(Effect),
 }
 
 impl Part {
     /// The thing it belongs to, if that can come and go.
     pub fn thing(self) -> Option<u32> {
         match self {
-            Self::Name(n) | Self::File(n) | Self::Shown(n) => Some(n),
-            Self::Skin(Whose::Own(n)) | Self::Offset(Whose::Own(n)) => Some(n),
-            Self::MedalShown(_) | Self::Skin(Whose::Medal(..)) | Self::Offset(Whose::Medal(..)) => {
-                None
-            }
+            Self::Shown(n) => Some(n),
+            Self::Name(n) | Self::File(n) | Self::Run(n) | Self::Copy(n) => Some(n),
+            _ => match self.whose() {
+                Some(Whose::Own(n)) => Some(n),
+                _ => None,
+            },
+        }
+    }
+
+    /// Whose looks it is one of.
+    fn whose(self) -> Option<Whose> {
+        match self {
+            Self::Skin(w) | Self::Offset(w) | Self::Colour(w) | Self::Opacity(w) => Some(w),
+            Self::NameTag(w) | Self::Tags(w) | Self::Locked(w) | Self::Place(w) => Some(w),
+            Self::Line(w, _) => w,
+            Self::MedalShown(_) | Self::EffectOn(_) | Self::EffectOfAll(_) => None,
+            Self::Name(_) | Self::File(_) | Self::Run(_) | Self::Copy(_) | Self::Shown(_) => None,
+        }
+    }
+
+    /// The ghost whose lock keeps this from being changed. Whether it is shown and where it is in the list are no part of the ghost itself.
+    pub(crate) fn locked_with(self) -> Option<Whose> {
+        match self {
+            Self::Name(n) | Self::File(n) | Self::Run(n) | Self::Copy(n) => Some(Whose::Own(n)),
+            Self::Locked(_) | Self::Place(_) => None,
+            _ => self.whose(),
         }
     }
 
@@ -72,9 +114,27 @@ impl Part {
             Self::MedalShown(m) => format!("whether the {} ghost is shown", m.name()),
             Self::Name(n) => format!("the name of ghost g{n}"),
             Self::File(n) => format!("the recording of ghost g{n}"),
+            Self::Run(n) => format!("the buttons of g{n}"),
+            Self::Copy(n) => format!("what g{n} is a copy of"),
             Self::Shown(n) => format!("whether ghost g{n} is shown"),
+            Self::Colour(w) => format!("the colour of {}", w.words()),
+            Self::Opacity(w) => format!("how solid the car of {} is", w.words()),
+            Self::NameTag(w) => format!("the name tag of {}", w.words()),
+            Self::Tags(w) => format!("the tags of {}", w.words()),
+            Self::Locked(w) => format!("whether {} is locked", w.words()),
+            Self::Place(w) => format!("the place of {} in the list", w.words()),
             Self::Skin(w) => format!("the skin of {}", w.words()),
             Self::Offset(w) => format!("the start of {}", w.words()),
+            Self::Line(w, f) => {
+                let line = if f.is_of_a_trail() { "trail" } else { "line" };
+                match w {
+                    Some(w) => format!("{} of the {line} of {}", f.words(), w.words()),
+                    None => format!("{} of the {line}s", f.words()),
+                }
+            }
+            Self::EffectOn(e) if !e.is_sound() => format!("\"{}\"", e.title()),
+            Self::EffectOn(e) => format!("the sound \"{}\"", e.title()),
+            Self::EffectOfAll(e) => format!("whose sound \"{}\" is", e.title()),
         }
     }
 }
@@ -85,6 +145,13 @@ pub enum Value {
     Text(Arc<str>),
     Number(i32),
     Ghost(Arc<GhostFile>),
+    Run(Arc<Run>),
+    Line(LineValue),
+    Colour(Rgb),
+    Tags(Arc<[Arc<str>]>),
+    /// See [`Document::place`].
+    Place(i64),
+    Medal(TrackSource, Medal),
 }
 
 impl Value {
@@ -93,6 +160,11 @@ impl Value {
             Self::Flag(_) | Self::Number(_) => 0,
             Self::Text(t) => t.len(),
             Self::Ghost(g) => g.size(),
+            // The original is somebody else's.
+            Self::Run(r) => size_of_val(&*r.buttons),
+            Self::Line(l) => l.size(),
+            Self::Tags(t) => t.iter().map(|t| t.len() + size_of::<Arc<str>>()).sum(),
+            Self::Colour(_) | Self::Place(_) | Self::Medal(..) => 0,
         }
     }
 }
@@ -121,6 +193,15 @@ pub struct Document {
 impl Document {
     pub fn get(&self, part: Part) -> Option<&Value> {
         self.slots.get(&part)?.value.as_ref()
+    }
+
+    /// The parts between two that have a value.
+    pub(crate) fn range(
+        &self,
+        parts: std::ops::RangeInclusive<Part>,
+    ) -> impl Iterator<Item = (Part, &Value)> {
+        let all = self.slots.range(parts);
+        all.filter_map(|(p, s)| Some((*p, s.value.as_ref()?)))
     }
 
     fn flag(&self, part: Part) -> Option<bool> {
@@ -161,6 +242,24 @@ impl Document {
             (Part::File(n), Some(Value::Ghost(g))) => Some((*n, g)),
             _ => None,
         })
+    }
+
+    /// The project's runs, by their numbers.
+    pub fn runs(&self) -> impl Iterator<Item = (u32, &Arc<Run>)> {
+        let runs = self.slots.range(Part::Run(0)..=Part::Run(u32::MAX));
+        runs.filter_map(|(p, s)| match (p, &s.value) {
+            (Part::Run(n), Some(Value::Run(r))) => Some((*n, r)),
+            _ => None,
+        })
+    }
+
+    /// The numbers of all recordings and runs, each with its track, in order.
+    pub(crate) fn numbers(&self) -> BTreeMap<u32, TrackSource> {
+        let files = self.own_ghosts().map(|(n, f)| (n, f.track));
+        files
+            .chain(self.runs().map(|(n, r)| (n, r.track)))
+            .chain(self.copies())
+            .collect()
     }
 
     /// Whether one of the project's own ghosts is there, on whatever track.
@@ -207,8 +306,8 @@ impl Document {
 
     /// How many of the project's own ghosts are switched on, on one track.
     pub(crate) fn shown_on(&self, track: TrackSource) -> usize {
-        let on = |(n, file): &(u32, &Arc<GhostFile>)| file.track == track && self.shown(*n);
-        self.own_ghosts().filter(on).count()
+        let on = |(n, on): &(u32, TrackSource)| *on == track && self.shown(*n);
+        self.numbers().into_iter().filter(on).count()
     }
 
     /// The limits, and that nothing is left of a thing that is not there. Checked before every change, an undo too, takes effect.
@@ -227,11 +326,18 @@ impl Document {
         }
         let (mut count, mut memory) = (0, 0);
         let mut shown: BTreeMap<TrackSource, usize> = BTreeMap::new();
-        for (n, file) in self.own_ghosts() {
+        for (_, file) in self.own_ghosts() {
             count += 1;
             memory += file.memory();
-            *shown.entry(file.track).or_default() += usize::from(self.shown(n));
         }
+        for (n, track) in self.numbers() {
+            *shown.entry(track).or_default() += usize::from(self.shown(n));
+        }
+        memory += self.runs().map(|(_, r)| r.memory()).sum::<usize>();
+        if self.runs().count() > MAX_RUNS {
+            return Err(Error::too_large("runs in a project", MAX_RUNS));
+        }
+        count += self.copies().count();
         if count > MAX_GHOSTS {
             return Err(Error::too_large("ghosts in a project", MAX_GHOSTS));
         }

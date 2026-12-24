@@ -19,6 +19,7 @@ struct Case {
     /// The list has been read.
     known: bool,
     left: bool,
+    choices: bool,
     trouble: Option<Trouble>,
     changing: bool,
     promise: Option<Promise>,
@@ -37,6 +38,7 @@ fn full(place: Place) -> Case {
         others: 0,
         known: true,
         left: false,
+        choices: false,
         trouble: None,
         changing: false,
         promise: None,
@@ -118,6 +120,8 @@ fn draw(c: &mut Case, clicked: &mut Option<Act>) -> impl FnMut(&mut egui::Ui) {
                 .collect(),
             kept: c.known.then_some(GAME_LEN),
             left: c.left,
+            choices: c.choices,
+            own_settings: c.choices,
             others: c.others,
             trouble: c.trouble,
             busy: false,
@@ -365,6 +369,21 @@ fn what_is_not_known_is_not_claimed() {
     c.known = true;
     frames(&mut w, &mut c);
     assert!(w.text.contains("Nothing is kept") && !w.text.contains("Forget everything"));
+    // Settings are ours, too.
+    c.choices = true;
+    frames(&mut w, &mut c);
+    assert!(
+        w.text
+            .contains("Only your settings are kept on this computer only.")
+    );
+    click(&mut w, &mut c, "Forget everything…");
+    frames(&mut w, &mut c);
+    assert!(
+        w.find("Forget your settings, and close everything?")
+            .is_some()
+    );
+    click(&mut w, &mut c, "No");
+    c.choices = false;
     // A copy that could not be removed is there, whatever the list says.
     c.left = true;
     frames(&mut w, &mut c);
@@ -663,7 +682,7 @@ fn the_start_page_has_one_thing_to_do() {
                 "TrackMania DS toolkit",
                 "Add your game…",
                 "or drop the file anywhere",
-                "Keep my game, saves and drives for next time",
+                "Keep my game, saves, drives and settings for next time",
                 "Untick this on a shared computer.",
                 "It usually ends in .nds",
             ] {
@@ -681,7 +700,11 @@ fn the_start_page_has_one_thing_to_do() {
                 Some(Act::Add)
             );
             // The box can be unticked.
-            first(&mut w, &mut f, Some("Keep my game, saves and drives"));
+            first(
+                &mut w,
+                &mut f,
+                Some("Keep my game, saves, drives and settings"),
+            );
             assert!(!f.keep);
             // Only a browser clears anything by itself.
             let link = "Been here before, and your files are gone?";

@@ -5,11 +5,11 @@ use std::cell::{Ref, RefCell};
 use std::sync::Arc;
 
 use tmds_core::cars::CarRig;
-use tmds_core::ghosts::{Interpolation, Medal};
+use tmds_core::ghosts::{Interpolation, Medal, Split};
 use tmds_core::pieces::Environment;
 use tmds_session::{
-    Behind, CameraSet, CarOptions, Chase, Driver, GhostKey, Placed, Race, Recording, State, Studio,
-    View, WhichCamera,
+    Behind, CameraSet, CarOptions, Chase, Driver, GhostKey, Placed, Race, Recording, SeenView,
+    State, Studio, WhichCamera,
 };
 
 use crate::model_view::camera::Orbit;
@@ -24,6 +24,8 @@ pub struct Playback {
     /// The near model with its wheels, as in the game's replay of the last race; else the one it draws for other cars.
     pub detailed: bool,
     pub names: bool,
+    /// Whether two ghosts that do not start together are compared as they are seen, and not each from its own start.
+    pub on_the_timeline: bool,
     /// The camera behind the car of the race with this serial number.
     chase: RefCell<Option<(u64, Chase)>>,
 }
@@ -36,6 +38,7 @@ impl Playback {
             hide_overlaps: true,
             detailed: true,
             names: true,
+            on_the_timeline: false,
             chase: RefCell::new(None),
         }
     }
@@ -103,6 +106,20 @@ impl Playback {
         skins
     }
 
+    /// The colour that tells a ghost from the others.
+    pub fn color(&self, key: GhostKey) -> [u8; 3] {
+        color_in(&self.studio.read(), key)
+    }
+
+    /// How far a ghost is behind another one at a place, as the race display writes it.
+    pub fn gap(&self, at: &Split, key: GhostKey, other: GhostKey) -> Option<String> {
+        let gap = self
+            .studio
+            .read()
+            .gap(at, (key, other), self.on_the_timeline)?;
+        Some(gap.to_string())
+    }
+
     /// What a ghost is called, at the start of a line.
     pub fn name(&self, key: GhostKey) -> String {
         match key {
@@ -159,11 +176,6 @@ impl Playback {
         (s.start(), s.end())
     }
 
-    /// Whether the picture shows a moment after the start.
-    pub fn has_started(&self) -> bool {
-        self.studio.read().has_started()
-    }
-
     /// Where the followed car is, in u.
     pub fn focus_position(&self) -> Option<[f32; 3]> {
         self.studio.read().focus_position()
@@ -179,27 +191,26 @@ impl Playback {
         tmds_session::cars(&self.studio.read(), rig, options, painted)
     }
 
-    /// The game's camera behind the car that is driven, or else behind [`Playback::focus`], and its vertical field of view on the DS
-    /// screen.
-    pub fn chase(&self) -> Option<(View, f32)> {
+    /// What the chosen camera of the game sees with the car that is driven, or else with [`Playback::focus`].
+    pub fn chase(&self) -> Option<SeenView> {
         let s = self.studio.read();
         let (race, t) = (s.race.as_ref()?, &s.stage.transport);
-        if let Some(w) = s.drive.wheel() {
-            return Some((w.view(), Chase::new(race.chase).fov_y()));
+        if s.drive.wheel().is_some() {
+            return s.driver_sees();
         }
-        let (key, d) = s.focus()?;
+        let choice = s.cameras();
+        let (key, _) = s.focus()?;
+        let watched = s.watched(key)?;
         let mut chase = self.chase.borrow_mut();
-        if chase
-            .as_ref()
-            .is_none_or(|(serial, _)| *serial != race.serial)
-        {
-            *chase = Some((race.serial, Chase::new(race.chase)));
+        let is_its =
+            |(serial, c): &(u64, Chase)| *serial == race.serial && *c.cameras() == race.cameras;
+        if !chase.as_ref().is_some_and(is_its) {
+            *chase = Some((race.serial, Chase::new(race.cameras)));
         }
         let (_, chase) = chase.as_mut()?;
         // The camera goes as the cars do, or they would tremble in front of it.
         let smooth = t.interpolation() == Interpolation::Linear;
-        let view = chase.view(key, &d.ghost, s.own_ticks(key), smooth)?;
-        Some((view, chase.fov_y()))
+        chase.view(&watched, &choice, s.own_ticks(key), smooth)
     }
 
     /// How the view behind the car has been turned by hand.
@@ -212,6 +223,12 @@ impl Playback {
             ..super::camera::behind()
         }
     }
+}
+
+/// [`Playback::color`] for whoever reads the state already.
+pub fn color_in(s: &State, key: GhostKey) -> [u8; 3] {
+    let chosen = s.whose(key).and_then(|w| s.doc.colour(w));
+    chosen.map_or_else(|| super::ghost_ui::usual_color(key), |c| c.0)
 }
 
 /// Tests set the scene with the same commands, applied at once.
@@ -276,7 +293,8 @@ mod hands {
         pub fn seek(&self, step: f64) {
             let is_known = self.studio.read().is_ready() && self.focus().is_some();
             let end = if is_known { self.end() } else { f64::MAX };
-            self.run(PlaybackSeek::of(Moment::Step(step.clamp(0.0, end))));
+            let start = self.studio.read().start();
+            self.run(PlaybackSeek::of(Moment::Step(step.clamp(start, end))));
         }
 
         pub fn step(&self, steps: i32) {
@@ -394,7 +412,7 @@ mod tests {
             let at = |ticks: f64| {
                 p.seek(ticks);
                 let car = p.focus_position().expect("a car");
-                (car, p.chase().expect("a view").0.eye)
+                (car, p.chase().expect("a view").view.eye)
             };
             let (from, half, to) = (at(200.0), at(200.5), at(201.0));
             let share = |a: [f32; 3], b: [f32; 3], c: [f32; 3]| {

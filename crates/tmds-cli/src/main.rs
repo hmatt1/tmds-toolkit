@@ -24,6 +24,8 @@ mod images_cmd;
 mod sounds_cmd;
 // S-core (M8).
 mod saves_cmd;
+// M18.
+mod studio_cmd;
 
 use clap::error::ErrorKind;
 use clap::{Parser, Subcommand};
@@ -107,6 +109,26 @@ enum Command {
         #[command(subcommand)]
         command: SoundsCommand,
     },
+    /// One command of the studio: its name, and its parameters as `name=value`. `tmds commands` lists them.
+    ///
+    /// Each time it is a new, empty studio. For a question about a track: `tmds call ghosts.list --game GAME --track sta/easy/0`. What needs more than one step is a
+    /// script for `tmds run`.
+    ///
+    /// Exit codes: 0 it worked, 1 the system said no, 2 wrong parameters, 3 not found, 4 not now, 5 the ghost has no buttons, 6 a refused or too large file,
+    /// 7 conflict or the file exists, 8 not allowed, 9 not available here, 10 called off, 11 busy, 12 a mistake of the toolkit.
+    Call(studio_cmd::CallArgs),
+    /// Several commands of the studio, one after the other, out of a file. It stops at the first error.
+    Run(studio_cmd::RunArgs),
+    /// What commands the studio has, and all about one of them.
+    Commands(studio_cmd::CommandsArgs),
+    /// The studio for a program: JSON-RPC 2.0 on standard input and output, one message on each line, until the input ends.
+    ///
+    /// It has no access to any file but those in folders that are allowed here, and none to the network.
+    Rpc(studio_cmd::StudioArgs),
+    /// The studio for an AI assistant: a server of the Model Context Protocol on standard input and output, for a client that starts it.
+    ///
+    /// The assistant gets at no file but those in folders that are allowed here. It can read names of ghosts, which strangers may have written, if it asks for them.
+    Mcp(studio_cmd::McpArgs),
     /// Custom tracks: what a save file holds, and one of its tracks placed on the grid. Files are only read, and
     /// nothing leaves this computer.
     Saves {
@@ -519,6 +541,11 @@ fn main() -> ExitCode {
         e.exit()
     });
     let result = match cli.command {
+        Command::Call(a) => return studio_cmd::call(&a),
+        Command::Run(a) => return studio_cmd::run(&a),
+        Command::Commands(a) => return studio_cmd::commands(&a),
+        Command::Rpc(a) => return studio_cmd::rpc(&a),
+        Command::Mcp(a) => return studio_cmd::mcp(&a),
         Command::Rom {
             command: RomCommand::Info { rom },
         } => rom_info(&rom),

@@ -1,39 +1,21 @@
-//! The camera behind a ghost: what the game shows in the replay of your last race, with its default camera (`Chase1Camera`)
-//! and the parameters of `config/cameras`, in `f32`.
+//! The camera that goes with a ghost: the game's own ones ([`Rig`]), led along a recording.
 //!
-//! In that replay the car is only a recording, for the game as for this view. Nothing is known of its wheels, so the camera
-//! takes it to be on the road all the time (`Player::isInAir`). While you drive yourself, more happens: in the air the camera
-//! hardly turns any more and rises on long jumps (`LocalPlayer::isInAir`), loops are seen from on board
-//! (`LocalPlayer::update`), and boost pads widen the view (`CarPhysics::updateSurface`).
-//!
-//! The camera lags behind its car, so where it is depends on what the car did before. It is therefore led along the
-//! recording. After a jump on the timeline it starts [`RUN_UP`] records early, long enough to forget how it started: a moment
-//! looks the same however it was reached.
+//! The cameras lag behind their car, so where they are depends on what the car did before. They are led from the first record on, and how they were
+//! is noted every [`APART`] records: a moment looks the same however it was reached, to the last bit.
 
-use tmds_core::ghosts::{Ghost, RECORDS_PER_SECOND};
-use tmds_core::tracks::{Chase1Params, Mtx43};
+use std::sync::Arc;
 
+use tmds_core::ghosts::{Ghost, SplitPoint};
+
+use crate::cameras::{CameraChoice, Cameras, Habits, Rig, Seen, Shot};
+use crate::heard::{Moment, Motion, Worth};
 use crate::names::GhostKey;
-use crate::vec3::{V, cross, dot, length, normalize, sub};
+use crate::race::Driver;
+use crate::session::State;
+use crate::vec3::{V, cross, dot};
 
-/// Records the camera is led along before a moment that was jumped to. Nothing takes longer than the swing round a car that
-/// reverses, about 145.
-const RUN_UP: usize = 300;
-
-/// Distance added per u/s, up to the longest the parameters allow, and the share of a change that one record brings.
-const DISTANCE_PER_SPEED: f32 = 0.05;
-const DISTANCE_SHARE: f32 = 1.0 / 16.0;
-
-/// A car reverses from this speed backwards (u/s), until it goes forwards at the other one.
-const REVERSE_FROM: f32 = 2.55;
-const REVERSE_UNTIL: f32 = 0.15;
-/// The records it has to reverse for before the camera swings to its front, and the angle it swings by per record.
-const REVERSE_PATIENCE: u32 = 60;
-const SWING: f32 = 0.0371;
-
-/// Neither the camera nor what it looks at goes lower (u).
-const LOWEST_EYE: f32 = 0.85;
-const LOWEST_LOOK: f32 = 0.35;
+/// Records between two notes.
+const APART: usize = 128;
 
 /// A camera's place, what it looks at, and its up direction.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -54,10 +36,6 @@ impl View {
     }
 }
 
-fn fx(v: i32) -> f32 {
-    v as f32 / 4096.0
-}
-
 /// `a + b · s`.
 fn along(a: V, b: V, s: f32) -> V {
     std::array::from_fn(|k| a[k] + b[k] * s)
@@ -75,243 +53,272 @@ pub fn turn(v: V, axis: V, angle: f32) -> V {
     along(sideways, axis, dot(axis, v) * (1.0 - cos))
 }
 
-/// The share of the way to its goal that a damped direction goes per record.
-fn share(damp: i32) -> f32 {
-    if damp == 0 { 0.0 } else { 1.0 / fx(damp) }
+/// A ghost that a camera goes with: [`State::watched`].
+#[derive(Clone)]
+pub struct Watched {
+    pub driver: Arc<Driver>,
+    /// What its wheels stood on, as far as that is known: without it the car is taken to be on the road all the time, as the game takes it.
+    pub motion: Option<Arc<Motion>>,
 }
 
-/// Where a car is and how it stands.
-#[derive(Clone, Copy)]
-struct Car {
-    side: V,
-    up: V,
-    ahead: V,
-    at: V,
-}
-
-impl Car {
-    fn at(g: &Ghost, record: usize) -> Option<Self> {
-        Some(Self::placed(&g.records().get(record)?.matrix()))
+impl Watched {
+    fn ghost(&self) -> &Ghost {
+        &self.driver.ghost
     }
 
-    fn placed(m: &Mtx43) -> Self {
-        let [side, up, ahead, at] = m.m.map(|r| r.map(fx));
-        Self {
-            side,
-            up,
-            ahead,
-            at,
-        }
+    /// The record of the step in which it finished. That step's time is the one before it moved, so it is the record after the one at that time.
+    fn finish(&self) -> Option<usize> {
+        let split = self.driver.splits.iter();
+        let mut finish = split.filter(|s| s.point == SplitPoint::Finish);
+        let after = self.driver.tick_of(finish.next()?) as usize + 1;
+        Some(after.min(self.ghost().records().len().checked_sub(1)?))
     }
-}
 
-/// The camera at one record: it hangs on a pole behind the car, and pole and car are joined softly.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Pole {
-    foot: V,
-    /// The way it points, from the camera to the car.
-    heading: V,
-    up: V,
-    length: f32,
-    /// For how many records the car has been reversing.
-    reversing: Option<u32>,
-    /// How far it has swung round to the car's front (radians).
-    swung: f32,
-}
-
-impl Pole {
-    /// Right behind a car that stands still.
-    fn behind(p: &Chase1Params, car: &Car) -> Self {
-        Self {
-            foot: car.at,
-            heading: car.ahead,
-            up: car.up,
-            length: fx(p.distance),
-            reversing: None,
-            swung: 0.0,
+    fn is_same_motion(&self, other: &Self) -> bool {
+        match (&self.motion, &other.motion) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
         }
     }
 
-    /// One record later, with the car at `car` and going at `velocity` (u/s).
-    fn led(self, p: &Chase1Params, car: &Car, velocity: V) -> Self {
-        let reversing = self.still_reversing(dot(velocity, car.ahead));
-        let patient = reversing.is_none_or(|records| records <= REVERSE_PATIENCE);
-        let swing = if patient { -SWING } else { SWING };
-        let longest = fx(p.distance) * fx(p.distance_multiplier);
-        let wanted = fx(p.distance) + length(velocity) * DISTANCE_PER_SPEED;
-        Self {
-            foot: car.at,
-            heading: self.heading_after(p, car),
-            up: self.up_after(p, car),
-            length: self.length + (wanted.min(longest) - self.length) * DISTANCE_SHARE,
-            reversing,
-            swung: (self.swung + swing).clamp(0.0, std::f32::consts::PI),
+    /// How many records from the first on both have in common.
+    fn in_common(&self, other: &Self) -> usize {
+        if Arc::ptr_eq(&self.driver, &other.driver) {
+            return usize::MAX;
         }
+        let both = self.ghost().records().iter().zip(other.ghost().records());
+        both.take_while(|(a, b)| a == b).count()
+    }
+}
+
+impl State {
+    /// This ghost for its camera; `None` if it is not there.
+    pub fn watched(&self, key: GhostKey) -> Option<Watched> {
+        let driver = self.race.as_ref()?.driver(key)?;
+        Some(Watched {
+            driver: Arc::clone(driver),
+            motion: self.motions.get(key, driver).cloned(),
+        })
     }
 
-    /// Follows the way the car faces. When the car has turned by more than a right angle, the pole is at its side at once.
-    fn heading_after(&self, p: &Chase1Params, car: &Car) -> V {
-        let heading = normalize(lerp(self.heading, car.ahead, share(p.direction_damp)));
-        if dot(heading, car.ahead) >= 0.0 {
-            heading
-        } else if dot(heading, car.side) < 0.0 {
-            car.side.map(|x| -x)
+    /// Whether the physics lab is open and there is room for it.
+    pub fn is_in_the_lab(&self) -> bool {
+        self.stage.lab.is_open && !self.seen.no_room_for_the_lab
+    }
+
+    /// The cameras as they count now: the person's choice, but for the physics lab, which always has the car in its picture.
+    pub fn cameras(&self) -> CameraChoice {
+        let chosen = self.stage.cameras;
+        if self.is_in_the_lab() {
+            chosen.in_the_lab()
         } else {
-            car.side
+            chosen
         }
     }
 
-    /// Follows half of the car's tilt, less what the parameters take off to keep the picture level.
-    fn up_after(&self, p: &Chase1Params, car: &Car) -> V {
-        let [x, y, z] = car.up;
-        let half = normalize([x / 2.0, y, z / 2.0]);
-        let up = normalize(lerp(self.up, half, share(p.up_damp)));
-        lerp(up, [0.0, 1.0, 0.0], fx(p.roll_damp))
+    /// What the chosen camera of the game sees with the car that is driven, in the step that the picture shows.
+    pub fn driver_sees(&self) -> Option<Seen> {
+        let w = self.drive.wheel()?;
+        Some(w.seen(self.cameras().camera, self.is_in_the_lab()))
     }
 
-    fn still_reversing(&self, forwards: f32) -> Option<u32> {
-        match self.reversing {
-            Some(records) if forwards <= REVERSE_UNTIL => Some(records + 1),
-            None if forwards < -REVERSE_FROM => Some(1),
-            _ => None,
-        }
-    }
-
-    /// What the camera at its end sees.
-    fn view(&self, p: &Chase1Params) -> View {
-        let heading = turn(self.heading, self.up, self.swung);
-        let top = along(self.foot, self.up, fx(p.height));
-        let eye = along(top, heading, -self.length);
-        let mut look = along(eye, heading, fx(p.look_at_offset));
-        look[1] = look[1].max(LOWEST_LOOK);
-        let eye = if eye[1] < LOWEST_EYE {
-            // Lifted, and as far from what it looks at as before.
-            let down = normalize(sub(look, [eye[0], LOWEST_EYE, eye[2]]));
-            along(look, down, -length(sub(look, eye)))
-        } else {
-            eye
-        };
-        View {
-            eye,
-            look,
-            up: self.up,
-        }
+    /// Whether the game's SELECT would change the camera of whoever drives now ([`Rig::can_change`]).
+    pub fn can_change_camera(&self) -> bool {
+        let wheel = self.drive.wheel();
+        wheel.is_some_and(|w| w.rig(self.is_in_the_lab()).can_change())
     }
 }
 
-/// How far the camera has been led.
+/// How far the cameras have been led.
 #[derive(Clone, Copy, Debug)]
 struct Led {
-    ghost: GhostKey,
     record: usize,
-    here: Pole,
+    here: Rig,
     /// At the record after it.
-    next: Pole,
+    next: Rig,
 }
 
-/// The camera behind a ghost of a race. It depends on where it was before, so whoever draws has one of its own.
-#[derive(Clone, Debug)]
+/// The camera with a ghost of a race. It depends on where it was before, so whoever draws has one of its own.
+#[derive(Clone)]
 pub struct Chase {
-    params: Chase1Params,
+    cameras: Cameras,
+    of: Option<(Watched, Habits)>,
+    /// How the cameras were at the records 0, [`APART`], twice that and so on.
+    notes: Vec<Rig>,
     led: Option<Led>,
 }
 
 impl Chase {
-    pub fn new(params: Chase1Params) -> Self {
-        Self { params, led: None }
-    }
-
-    /// Vertical field of view of the DS screen, in radians.
-    pub fn fov_y(&self) -> f32 {
-        fx(self.params.fov).to_radians()
-    }
-
-    /// The pole at `record`, which `pole` has just been led to the one before of.
-    fn lead(&self, g: &Ghost, pole: Pole, record: usize) -> Pole {
-        let Some(car) = Car::at(g, record) else {
-            return pole;
-        };
-        if g.is_jump(record) {
-            // Put back at a checkpoint: from there the camera starts anew.
-            return Pole::behind(&self.params, &car);
+    pub fn new(cameras: impl Into<Cameras>) -> Self {
+        Self {
+            cameras: cameras.into(),
+            of: None,
+            notes: Vec::new(),
+            led: None,
         }
-        let before = record.checked_sub(1).and_then(|i| Car::at(g, i));
-        let step = before.map_or([0.0; 3], |b| sub(car.at, b.at));
-        let velocity = step.map(|x| x * RECORDS_PER_SECOND as f32);
-        pole.led(&self.params, &car, velocity)
     }
 
-    /// The camera at `record` of the ghost `m`, from where it is now if that is not far behind.
-    fn lead_to(&self, m: GhostKey, g: &Ghost, record: usize) -> Option<Led> {
-        let near = |l: &Led| l.ghost == m && (l.record..=l.record + RUN_UP).contains(&record);
-        let mut led = match self.led.filter(near) {
-            Some(led) => led,
-            None => {
-                let from = record.saturating_sub(RUN_UP);
-                let here = self.lead(g, Pole::behind(&self.params, &Car::at(g, from)?), from);
+    pub fn cameras(&self) -> &Cameras {
+        &self.cameras
+    }
+
+    /// Goes with this ghost from now on. What was worked out stays as far as it is still so: somebody who changes a run changes only its end.
+    fn go_with(&mut self, w: &Watched, habits: Habits) {
+        let common = match &self.of {
+            Some((before, h))
+                if *h == habits && (before.is_same_motion(w) || !h.need_the_ground()) =>
+            {
+                let common = before.in_common(w);
+                if common == usize::MAX {
+                    return;
+                }
+                let is_same_finish = before.finish() == w.finish() || !habits.finish;
+                if is_same_finish { common } else { 0 }
+            }
+            _ => 0,
+        };
+        self.notes.truncate(common.div_ceil(APART));
+        self.led = self.led.filter(|l| l.record + 1 < common);
+        self.of = Some((w.clone(), habits));
+    }
+
+    /// The cameras at `record`, which `before` is the record before of.
+    fn lead(&self, w: &Watched, h: &Habits, before: &Rig, record: usize) -> Rig {
+        let ghost = w.ghost();
+        if record >= ghost.records().len() {
+            return *before;
+        }
+        let known = w.motion.as_ref().filter(|_| h.need_the_ground());
+        let is_exact = known.is_some_and(|all| all.worth == Worth::Exact);
+        let known = known.and_then(|all| all.at(record as i64));
+        if let Some(m) = known.filter(|_| is_exact) {
+            // A recording has the car's directions only roughly.
+            return before.after(&self.cameras, h, m);
+        }
+        let mut m = Moment::of_record(ghost, record as i64, None);
+        if let Some(k) = known.filter(|_| m.put_back.is_none()) {
+            (m.in_air, m.on_loop, m.boost) = (k.in_air, k.on_loop, k.boost);
+        }
+        m.finish = w.finish() == Some(record);
+        // Put back at a checkpoint they start anew from there.
+        before.after(&self.cameras, h, &m)
+    }
+
+    /// The cameras before record 0. In the game's replay they begin with it. As for a driver they have watched the car since the countdown, if that is
+    /// known: they keep traces of it for the whole race.
+    fn before(&self, w: &Watched, h: &Habits) -> Rig {
+        let Some(m) = w
+            .motion
+            .as_ref()
+            .filter(|m| m.first < 0 && h.need_the_ground())
+        else {
+            return Rig::new(&self.cameras);
+        };
+        let countdown = m.moments.iter().take(m.first.unsigned_abs() as usize);
+        let start = Rig::behind(&self.cameras, h, m.start);
+        countdown.fold(start, |rig, m| rig.after(&self.cameras, h, m))
+    }
+
+    fn lead_to(&mut self, w: &Watched, h: &Habits, record: usize) -> Led {
+        let begun = self.led.filter(|l| l.record <= record);
+        let note = (record / APART).min(self.notes.len().saturating_sub(1));
+        let mut led = match (begun, self.notes.get(note)) {
+            (Some(led), _) if led.record >= note * APART => led,
+            (_, Some(here)) => Led {
+                record: note * APART,
+                here: *here,
+                next: self.lead(w, h, here, note * APART + 1),
+            },
+            (_, None) => {
+                let here = self.lead(w, h, &self.before(w, h), 0);
+                self.notes.push(here);
                 Led {
-                    ghost: m,
-                    record: from,
+                    record: 0,
                     here,
-                    next: self.lead(g, here, from + 1),
+                    next: self.lead(w, h, &here, 1),
                 }
             }
         };
         while led.record < record {
             led.record += 1;
             led.here = led.next;
-            led.next = self.lead(g, led.here, led.record + 1);
+            if led.record == self.notes.len() * APART {
+                self.notes.push(led.here);
+            }
+            led.next = self.lead(w, h, &led.here, led.record + 1);
         }
-        Some(led)
+        led
     }
 
-    /// The view behind the ghost `m`, which is `g`, at a clock time; `smooth`: between two records, too. `None` for a ghost
-    /// without records.
-    pub fn view(&mut self, m: GhostKey, g: &Ghost, ticks: f64, smooth: bool) -> Option<View> {
-        let led = self.lead_to(m, g, g.shown_record(ticks)?)?;
+    /// Where the chosen camera is at a record, in the game's numbers. Before the first one it waits there, and after the last one, too.
+    pub(crate) fn shot(&mut self, w: &Watched, choice: &CameraChoice, record: i64) -> Option<Shot> {
+        let rig = self.rig(w, choice.watching, record)?;
+        Some(rig.shot(&self.cameras, choice.camera))
+    }
+
+    pub(crate) fn rig(&mut self, w: &Watched, habits: Habits, record: i64) -> Option<Rig> {
+        let last = w.ghost().records().len().checked_sub(1)?;
+        let record = usize::try_from(record).unwrap_or(0).min(last);
+        self.go_with(w, habits);
+        let led = self.lead_to(w, &habits, record);
         self.led = Some(led);
-        let a = led.here.view(&self.params);
+        Some(led.here)
+    }
+
+    /// What is seen with the ghost at a clock time of its own; `smooth`: between two records, too. `None` for a ghost without records.
+    pub fn view(
+        &mut self,
+        w: &Watched,
+        choice: &CameraChoice,
+        ticks: f64,
+        smooth: bool,
+    ) -> Option<Seen> {
+        let record = w.ghost().shown_record(ticks)?;
+        let habits = choice.watching;
+        self.go_with(w, habits);
+        let led = self.lead_to(w, &habits, record);
+        self.led = Some(led);
+        let a = led.here.seen(&self.cameras, choice.camera);
         let t = (ticks - led.record as f64) as f32;
-        if !smooth || t <= 0.0 || t >= 1.0 || g.is_jump(led.record + 1) {
+        if !smooth || t <= 0.0 || t >= 1.0 || w.ghost().is_jump(led.record + 1) {
             return Some(a);
         }
-        let b = led.next.view(&self.params);
+        let b = led.next.seen(&self.cameras, choice.camera);
         Some(a.towards(&b, t))
-    }
-}
-
-/// The same camera behind a car that is being driven: led by one update at a time, and copied to go back.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct LiveChase(Pole);
-
-impl LiveChase {
-    /// Right behind a car that stands still.
-    pub fn behind(p: &Chase1Params, car: Mtx43) -> Self {
-        Self(Pole::behind(p, &Car::placed(&car)))
-    }
-
-    /// One update later, with the car there.
-    pub fn led(self, p: &Chase1Params, car: Mtx43) -> Self {
-        let car = Car::placed(&car);
-        let step = sub(car.at, self.0.foot);
-        let velocity = step.map(|x| x * RECORDS_PER_SECOND as f32);
-        Self(self.0.led(p, &car, velocity))
-    }
-
-    pub fn view(&self, p: &Chase1Params) -> View {
-        self.0.view(p)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use tmds_core::ghosts::Medal;
+    use tmds_core::tracks::{Chase1Params, chase1_at_rest};
+    use tmds_sim::math::{dot as whole_dot, sub as whole_sub};
+
+    use tmds_sim::Frame;
 
     use super::*;
+    use crate::CarCamera;
     use crate::made_up::{Drive, ghost as made_up};
-    use tmds_core::tracks::chase1_at_rest;
+    use crate::vec3::{length, sub};
 
-    const M: GhostKey = GhostKey::Medal(Medal::Gold);
+    fn watched(drive: Drive, finish: u32) -> Watched {
+        Watched {
+            driver: Arc::new(Driver::new(made_up(drive, finish), None)),
+            motion: None,
+        }
+    }
+
+    fn chase() -> Chase {
+        Chase::new(Chase1Params::default())
+    }
+
+    fn with(camera: CarCamera) -> CameraChoice {
+        CameraChoice {
+            camera,
+            ..CameraChoice::default()
+        }
+    }
 
     fn near(a: V, b: V, by: f32) -> bool {
         length(sub(a, b)) < by
@@ -320,64 +327,196 @@ mod tests {
     #[test]
     fn at_rest_it_is_the_games_start_camera() {
         let p = Chase1Params::default();
-        let g = made_up(Drive::Straight, 50);
-        let core = chase1_at_rest(&p, &g.records()[0].matrix()).expect("a camera");
-        let v = Chase::new(p).view(M, &g, 0.0, false).expect("records");
-        let f = |v: [i32; 3]| v.map(fx);
-        assert!(near(v.eye, f(core.eye), 0.01), "{v:?} {:?}", f(core.eye));
-        assert!(near(v.look, f(core.target), 0.01), "{v:?}");
-        assert!(near(v.up, f(core.up), 0.01), "{v:?}");
+        let w = watched(Drive::Straight, 50);
+        let car = w.ghost().records()[0].matrix();
+        let core = chase1_at_rest(&p, &car).expect("a camera");
+        let seen = chase().view(&w, &CameraChoice::default(), 0.0, false);
+        let seen = seen.expect("records");
+        let f = |v: [i32; 3]| v.map(|x| x as f32 / 4096.0);
+        assert_eq!(seen.view.eye, f(core.eye));
+        assert_eq!(seen.view.look, f(core.target));
+        assert_eq!(seen.view.up, f(core.up));
+        assert_eq!(seen.fov_y, f([p.fov; 3])[0].to_radians());
     }
 
+    /// To the last bit, whichever camera it is.
     #[test]
     fn a_moment_looks_the_same_however_it_is_reached() {
-        let p = Chase1Params::default();
-        let g = made_up(Drive::Circle, 1200);
-        let mut played = Chase::new(p);
-        for i in 0..=900 {
-            played.view(M, &g, f64::from(i), false);
+        let w = watched(Drive::Circle, 1200);
+        for camera in CarCamera::ALL {
+            let choice = &with(camera);
+            let mut played = chase();
+            let all: Vec<Seen> = (0..1100)
+                .map(|i| {
+                    played
+                        .view(&w, choice, f64::from(i), false)
+                        .expect("records")
+                })
+                .collect();
+            let mut jumped = chase();
+            for i in [900, 899, 100, 128, 127, 1099, 0, 700, 701] {
+                let there = jumped.view(&w, choice, i as f64, false);
+                assert_eq!(there, Some(all[i]), "{camera:?} {i}");
+            }
         }
-        let there = played.view(M, &g, 900.0, false).expect("records");
-        let mut jumped = Chase::new(p);
-        jumped.view(M, &g, 1190.0, false);
-        let back = jumped.view(M, &g, 900.0, false).expect("records");
-        assert!(near(there.eye, back.eye, 1e-3), "{there:?} {back:?}");
-        assert!(near(there.look, back.look, 1e-3));
-        // Behind the car, and looking at it.
-        let car = Car::at(&g, 900).expect("a record");
-        let to = sub(car.at, there.eye);
-        assert!(dot(to, car.ahead) > 3.0 && dot(to, sub(there.look, there.eye)) > 0.0);
+    }
 
-        // In slow motion it glides from one record's view to the next one's.
-        let a = jumped.view(M, &g, 900.0, true).expect("records");
-        let b = jumped.view(M, &g, 901.0, true).expect("records");
-        let half = jumped.view(M, &g, 900.5, true).expect("records");
-        assert!(near(half.eye, lerp(a.eye, b.eye, 0.5), 1e-3));
-        assert_eq!(jumped.view(M, &g, 900.5, false), Some(a), "else it holds");
+    /// Whenever the car glides between two records, every camera goes with it: seen from the car it does not tremble.
+    #[test]
+    fn every_camera_glides_with_the_car() {
+        for drive in [Drive::Straight, Drive::Circle, Drive::Backwards] {
+            let w = watched(drive, 400);
+            for camera in CarCamera::ALL {
+                let choice = &with(camera);
+                let mut c = chase();
+                let mut seen = |t: f64, smooth: bool| {
+                    let s = c.view(&w, choice, t, smooth).expect("records");
+                    let i = t.floor() as usize;
+                    let at =
+                        |i: usize| w.ghost().records()[i].position().map(|x| x as f32 / 4096.0);
+                    let share = if smooth { t.fract() as f32 } else { 0.0 };
+                    let car = lerp(at(i), at(i + 1), share);
+                    (sub(s.view.eye, car), sub(s.view.look, car), s.view.up)
+                };
+                for i in 60..390 {
+                    let t = f64::from(i);
+                    let (a, b) = (seen(t, true), seen(t + 1.0, true));
+                    for share in [0.25, 0.5, 0.75] {
+                        let now = seen(t + share, true);
+                        let s = share as f32;
+                        for (now, a, b) in [(now.0, a.0, b.0), (now.1, a.1, b.1), (now.2, a.2, b.2)]
+                        {
+                            assert!(near(now, lerp(a, b, s), 2e-4), "{camera:?} {t} {share}");
+                        }
+                        // Without gliding both wait.
+                        assert_eq!(seen(t + share, false), seen(t, false));
+                    }
+                }
+            }
+        }
     }
 
     #[test]
     fn another_ghost_is_another_camera() {
-        let (gold, silver) = (made_up(Drive::Circle, 400), made_up(Drive::Straight, 400));
-        let p = Chase1Params::default();
-        let mut c = Chase::new(p);
-        c.view(M, &gold, 200.0, false);
-        let other = GhostKey::Medal(Medal::Silver);
-        let after = c.view(other, &silver, 200.0, false);
-        let alone = Chase::new(p).view(other, &silver, 200.0, false);
-        assert_eq!(after, alone);
+        let (gold, silver) = (watched(Drive::Circle, 400), watched(Drive::Straight, 400));
+        let choice = &CameraChoice::default();
+        let mut c = chase();
+        c.view(&gold, choice, 200.0, false);
+        let after = c.view(&silver, choice, 200.0, false);
+        assert_eq!(after, chase().view(&silver, choice, 200.0, false));
+    }
+
+    /// A run that was changed behind this place costs nothing; one that was changed before it is followed anew.
+    #[test]
+    fn a_changed_run_is_followed_from_where_it_changed() {
+        let choice = &CameraChoice::default();
+        let (long, short) = (watched(Drive::Circle, 900), watched(Drive::Circle, 700));
+        assert_eq!(long.in_common(&short), 750, "with the 50 behind the finish");
+        let mut c = chase();
+        c.view(&long, choice, 800.0, false);
+        assert_eq!(c.notes.len(), 7);
+        let there = c.view(&short, choice, 740.0, false);
+        assert_eq!(c.notes.len(), 6, "what is the same is kept");
+        assert_eq!(there, chase().view(&short, choice, 740.0, false));
     }
 
     #[test]
-    fn it_swings_round_a_car_that_reverses() {
-        let g = made_up(Drive::Backwards, 400);
-        let mut c = Chase::new(Chase1Params::default());
-        let ahead = |c: &mut Chase, t| {
-            let v = c.view(M, &g, t, false).expect("records");
-            let car = Car::at(&g, t as usize).expect("a record");
-            dot(sub(car.at, v.eye), car.ahead) > 0.0
+    fn it_swings_round_a_car_that_reverses_unless_it_is_told_not_to() {
+        let w = watched(Drive::Backwards, 400);
+        let mut choice = CameraChoice::default();
+        let mut c = chase();
+        let mut is_behind = |choice: &CameraChoice, t: f64| {
+            let v = c.view(&w, choice, t, false).expect("records").view;
+            let car: Frame = w.ghost().records()[t as usize].matrix().into();
+            let eye = v.eye.map(|x| (x * 4096.0) as i32);
+            whole_dot(whole_sub(car.position, eye), car.forward) > 0
         };
-        assert!(ahead(&mut c, 30.0));
-        assert!(!ahead(&mut c, 300.0), "it looks at the front");
+        assert!(is_behind(&choice, 30.0));
+        assert!(!is_behind(&choice, 300.0), "it looks at the front");
+        choice.watching.reversing = false;
+        assert!(is_behind(&choice, 300.0));
+    }
+
+    /// What the game does only while somebody drives can be had for a ghost, too, as far as its wheels are known.
+    #[test]
+    fn a_ghost_can_have_what_a_driver_has() {
+        let mut w = watched(Drive::Straight, 400);
+        let ghost = w.ghost();
+        let moments = (0..ghost.records().len()).map(|i| {
+            let mut m = Moment::of_record(ghost, i as i64, None);
+            m.on_loop = (100..160).contains(&i);
+            m.boost = i == 200;
+            m
+        });
+        let moments: Vec<Moment> = moments.collect();
+        let car = tmds_core::pieces::Environment::Stadium;
+        let motion = Motion {
+            car,
+            worth: crate::heard::Worth::WorkedOut,
+            start: Frame::LEVEL,
+            first: 0,
+            looks: crate::Looks::of(car, &moments),
+            moments,
+        };
+        w.motion = Some(Arc::new(motion));
+        let game = CameraChoice::default();
+        let mut all = game;
+        all.watching = Habits::DRIVING;
+        let at =
+            |choice: &CameraChoice, t: f64| chase().view(&w, choice, t, false).expect("records");
+        // The game's replay knows nothing of it.
+        for t in [90.0, 150.0, 210.0, 440.0] {
+            assert!(!at(&game, t).on_board);
+            assert_eq!(at(&game, t).fov_y, at(&game, 0.0).fov_y, "{t}");
+        }
+        assert_eq!(at(&all, 90.0), at(&game, 90.0));
+        // On the way on board it is still known what the camera behind the car sees, for whoever has turned that one.
+        let half = at(&all, 115.0);
+        assert!(half.share > 0.2 && half.share < 0.8 && half.behind != half.view);
+        assert_eq!(half.behind, at(&game, 115.0).view);
+        assert!(at(&all, 150.0).on_board && !at(&all, 260.0).on_board);
+        assert!(at(&all, 210.0).fov_y > at(&game, 0.0).fov_y + 0.05);
+        // It stays at the finish, and then draws back while the car drives on.
+        let (end, later) = (at(&all, 401.0), at(&all, 440.0));
+        let ahead = sub(end.view.look, end.view.eye);
+        assert!(length(sub(later.view.eye, end.view.eye)) < 4.3);
+        assert!(dot(sub(later.view.eye, end.view.eye), ahead) < -1.0);
+        assert!((later.fov_y - 55f32.to_radians()).abs() < 0.05, "{later:?}");
+        // The physics lab goes on with the car, and is on board of nothing.
+        let lab = all.in_the_lab();
+        assert!(!at(&lab, 150.0).on_board && at(&lab, 150.0).share == 0.0);
+        let with_it = at(&lab, 440.0).view.eye;
+        assert!(length(sub(with_it, later.view.eye)) > 10.0);
+        let followed = at(&game, 440.0).view.eye;
+        assert!(length(sub(followed, later.view.eye)) > 10.0);
+    }
+
+    #[test]
+    #[ignore = "prints times, checks nothing"]
+    fn times() {
+        let w = watched(Drive::Circle, 18_000);
+        let choice = &CameraChoice::default();
+        let mut c = chase();
+        for (what, t) in [
+            ("to the end of five minutes", 17_999.0),
+            ("back to the middle", 9_050.0),
+            ("the same", 9_050.0),
+            ("the next", 9_051.0),
+        ] {
+            let start = std::time::Instant::now();
+            c.view(&w, choice, t, true);
+            println!(">> {what}: {:?}", start.elapsed());
+        }
+        println!(">> all cameras of a step: {} bytes", size_of::<Rig>());
+    }
+
+    /// The medals are of the same track, so the followed one is told apart by itself and not by its name.
+    #[test]
+    fn the_session_knows_who_is_watched() {
+        let mut s = crate::Session::default();
+        s.open_race(Some(crate::made_up::race()));
+        let gold = s.state().watched(Medal::Gold.into()).expect("there");
+        assert!(gold.motion.is_none() && gold.finish() == Some(301));
+        assert!(s.state().watched(GhostKey::Number(9)).is_none());
     }
 }

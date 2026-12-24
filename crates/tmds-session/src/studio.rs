@@ -3,6 +3,7 @@
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::rc::Rc;
 
+use crate::cameras::Cameras;
 use crate::commands::Command;
 use crate::error::Error;
 use crate::history::{By, Caller};
@@ -28,10 +29,15 @@ pub struct Report {
     pub held: bool,
     /// All there is for somebody to drive: the car, its paint, and nobody reading what the keys are.
     pub ready_to_drive: bool,
+    /// The physics lab cannot be shown, however open it is: on a phone.
+    pub no_room_for_the_lab: bool,
 }
 
 /// Makes what a car drives on, with one of the three balloons.
-pub type Grounds = Box<dyn Fn(u8) -> Result<tmds_sim::World, String>>;
+pub type Grounds = Box<dyn Fn(u8) -> Result<Build, String>>;
+
+/// Makes the world of what [`Grounds`] has read. That is a job, on a thread where there are any.
+pub type Build = Box<dyn FnOnce() -> Result<tmds_sim::World, String> + Send>;
 
 /// Reads a medal's file.
 pub type Reader = Box<dyn Fn(&tmds_core::ghosts::MedalGhost) -> Result<Vec<u8>, String>>;
@@ -43,6 +49,8 @@ pub enum Wish {
     Keep(u32),
     /// Do not, or not any more. It stays on its track.
     DontKeep(u32),
+    /// Bring all ghosts of the open track that the host has in its storage.
+    Older,
 }
 
 #[derive(Default)]
@@ -112,6 +120,20 @@ impl Studio {
         self.0.send(by, command.into());
     }
 
+    /// For tests: a command by its name, at once.
+    ///
+    /// # Panics
+    /// If it does not work.
+    #[cfg(any(test, feature = "made-up"))]
+    pub fn call_for_tests(&self, name: &str, params: serde_json::Value) {
+        let r = self
+            .0
+            .session
+            .borrow_mut()
+            .call(Caller::Person, name, params);
+        r.unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+
     /// For the options the app was started with: Ctrl+Z does not take them back.
     pub fn send_at_start(&self, command: impl Into<Command>) {
         self.0.send(Caller::Start, command.into());
@@ -144,6 +166,13 @@ impl Studio {
         self.0.report.set(r);
     }
 
+    /// The window is too small for the physics lab.
+    pub fn tell_no_room_for_the_lab(&self) {
+        let mut r = self.0.report.get();
+        r.no_room_for_the_lab = true;
+        self.0.report.set(r);
+    }
+
     /// For the app, which has the storage.
     pub fn wish(&self, w: Wish) {
         self.0.wishes.borrow_mut().push(w);
@@ -152,6 +181,16 @@ impl Studio {
     /// The person has this kept drive as a file now.
     pub fn tell_saved(&self, number: u32) {
         self.0.session.borrow_mut().mark_saved(number);
+    }
+
+    /// The person has this run as a file now, as it was when that began.
+    pub fn tell_run_saved(&self, number: u32, run: &std::sync::Arc<crate::Run>) {
+        self.0.session.borrow_mut().mark_run_saved(number, run);
+    }
+
+    /// Somebody listens to these ghosts: see [`Session::want_sounds`].
+    pub fn want_sounds(&self, keys: &[crate::names::GhostKey]) {
+        self.0.session.borrow_mut().want_sounds(keys);
     }
 
     /// The person does not want the undone drives back.
@@ -166,6 +205,13 @@ impl Studio {
         }
         if grounds.is_some() {
             *self.0.grounds.borrow_mut() = grounds;
+        }
+    }
+
+    /// What `config/cameras` says about the car of the open race.
+    pub fn bring_cameras(&self, cameras: Cameras) {
+        if let Some(race) = self.0.session.borrow_mut().race_to_change() {
+            race.cameras = cameras;
         }
     }
 
@@ -245,7 +291,10 @@ impl Shell {
                 Some(make) => make(balloon),
                 None => Err("this track cannot be driven here".into()),
             };
-            self.session().answer_ground(balloon, ground);
+            match ground {
+                Ok(build) => self.session().build_ground(balloon, build),
+                Err(e) => self.session().answer_ground(balloon, Err(e)),
+            }
         }
         let reader = self.0.reader.borrow();
         loop {

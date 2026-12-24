@@ -10,7 +10,7 @@ use tmds_core::ghosts::{Medal, SplitPoint, TICK};
 use tmds_core::pieces::Environment;
 use tmds_core::tracks::{TimeOfDay, TrackSource, fx};
 use tmds_render::RgbaImage;
-use tmds_session::{Driver, GhostKey, Race, Recording, SPEEDS, made_up};
+use tmds_session::{Driver, GhostKey, PlaybackSet, Race, Recording, SPEEDS, made_up};
 
 use super::camera::{self, Mode};
 use super::garage::Car;
@@ -259,11 +259,12 @@ fn cars_come_after_the_backdrop() {
     let count = |v: &TracksView| {
         let s = v.screen.picture.shown.as_ref().expect("complete");
         let cars = drawn_cars(v);
-        let draws =
-            v.screen
-                .picture
-                .garage
-                .draws(Some(Environment::Stadium), s.plan.config, false, &cars);
+        let draws = v.screen.picture.garage.draws(
+            Some(Environment::Stadium),
+            s.plan.config,
+            false,
+            (&cars, [0.0; 3]),
+        );
         let orders: Vec<u8> = draws.iter().map(|d| d.0).collect();
         let c = v.orbit.camera();
         let all = s.instances(&c, None, 1.0, draws);
@@ -322,7 +323,11 @@ fn cars_come_after_the_backdrop() {
         .expect("complete")
         .plan
         .config;
-    let draws = v.screen.picture.garage.draws(env, config, false, &cars);
+    let draws = v
+        .screen
+        .picture
+        .garage
+        .draws(env, config, false, (&cars, [0.0; 3]));
     assert!(draws.is_empty());
 }
 
@@ -541,7 +546,7 @@ fn the_first_play_goes_behind_the_car() {
         ("nothing", |_, _| {}, Mode::Follow),
         (
             "a ghost switched on",
-            |w, v| w.click("Silver", |ui| step(v, ui)),
+            |w, v| w.click_at(w.box_of(Medal::Silver), |ui| step(v, ui)),
             Mode::Follow,
         ),
         (
@@ -581,7 +586,16 @@ fn the_first_play_goes_behind_the_car() {
         ),
         (
             "Reset view",
-            |w, v| w.click("Reset view", |ui| step(v, ui)),
+            |w, v| {
+                let at = |x| egui::pos2(x, 150.0);
+                assert!(w.find("Reset view").is_none(), "nothing to go back to");
+                w.frame(vec![egui::Event::PointerMoved(at(300.0))], |ui| step(v, ui));
+                w.frame(vec![press(at(300.0), true)], |ui| step(v, ui));
+                w.frame(vec![egui::Event::PointerMoved(at(400.0))], |ui| step(v, ui));
+                w.frame(vec![press(at(400.0), false)], |ui| step(v, ui));
+                w.frame(Vec::new(), |ui| step(v, ui));
+                w.click("Reset view", |ui| step(v, ui));
+            },
             Mode::Overview,
         ),
     ];
@@ -605,7 +619,68 @@ fn the_first_play_goes_behind_the_car() {
     }
 }
 
-/// The game is opened a second time: the new view begins like the first one, whatever was done in the old one.
+/// The camera that somebody has picked is not lost on a track that cannot have it, nor by opening another one.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_picked_camera_outlasts_the_tracks() {
+    let mut w = Window::new(None, [1500, 1000]);
+    let mut v = rom_view(&w);
+    let told = |v: &mut TracksView| {
+        let mut s = crate::stays::Stays::default();
+        v.choices(&mut s);
+        s.told.get("tracks.camera").cloned()
+    };
+    let go = |w: &mut Window, v: &mut TracksView| {
+        for _ in 0..3 {
+            w.frame(Vec::new(), |ui| v.ui(ui));
+        }
+    };
+    let new = [("tracks.camera".to_owned(), Some("above".into()))].into();
+    v.choices(&mut crate::stays::Stays::take(&new));
+    // A puzzle has no car to look down on.
+    let all = TrackSource::with_track_table();
+    let puzzle = all
+        .into_iter()
+        .find(|t| t.kind == tmds_core::tracks::TrackKind::Puzzle);
+    v.open(puzzle.expect("a puzzle"));
+    go(&mut w, &mut v);
+    assert_eq!(
+        (v.mode, told(&mut v)),
+        (Mode::Overview, Some("above".into()))
+    );
+    v.choices(&mut crate::stays::Stays::take(&new));
+    v.open(TrackSource::parse("sta/easy/1").expect("a race"));
+    go(&mut w, &mut v);
+    assert_eq!((v.mode, told(&mut v)), (Mode::Above, Some("above".into())));
+    // As usual again: from above the whole track, and Play goes behind the car.
+    v.choices(&mut crate::stays::Stays::take(
+        &[("tracks.camera".to_owned(), None)].into(),
+    ));
+    go(&mut w, &mut v);
+    assert_eq!((v.mode, v.camera_chosen), (Mode::Overview, false));
+    // A time of day is for every track, until every track is to have its own again.
+    let time = |v: &mut TracksView, to: Option<&str>| {
+        let new = [("tracks.time_of_day".to_owned(), to.map(Into::into))].into();
+        v.choices(&mut crate::stays::Stays::take(&new));
+    };
+    let own = v.time_of_day;
+    assert_ne!(own, TimeOfDay::Rise);
+    time(&mut v, Some("sunrise"));
+    assert_eq!(v.time_of_day, TimeOfDay::Rise);
+    v.open(TrackSource::parse("sta/easy/3").expect("a race"));
+    assert_eq!(v.time_of_day, TimeOfDay::Rise);
+    time(&mut v, None);
+    v.open(TrackSource::parse("sta/easy/1").expect("a race"));
+    assert_eq!(v.time_of_day, own);
+    // Picked by hand.
+    w.click("Fly around", |ui| v.ui(ui));
+    assert_eq!(told(&mut v), Some("fly".into()));
+    v.open(TrackSource::parse("sta/easy/2").expect("a race"));
+    go(&mut w, &mut v);
+    assert_eq!((v.mode, told(&mut v)), (Mode::Overview, Some("fly".into())));
+}
+
+/// The game is opened a second time: the new view begins like the first one, but for what somebody has chosen for themselves.
 #[test]
 fn a_game_that_is_opened_again_starts_afresh() {
     let mut w = Window::new(None, [900, 600]);
@@ -613,15 +688,18 @@ fn a_game_that_is_opened_again_starts_afresh() {
         v.ghost_frame(ui);
         v.viewport(ui);
     };
-    for time in ["first", "second"] {
+    for (time, speed_then, shown) in [
+        ("first", 1.0, [false, false, true]),
+        ("second", 0.5, [true, false, true]),
+    ] {
         let mut v = view(&w);
         for _ in 0..10 {
             frame(&mut w, &mut v, Vec::new());
         }
         assert_eq!(v.mode, Mode::Overview, "{time}");
         let speed = v.playback.state().stage.transport.speed;
-        assert_eq!((v.playback.ticks(), speed), (0.0, 1.0), "{time}");
-        assert_eq!(v.playback.on(), [false, false, true], "{time}");
+        assert_eq!((v.playback.ticks(), speed), (0.0, speed_then), "{time}");
+        assert_eq!(v.playback.on(), shown, "{time}");
         let followed = v.playback.focus().map(|f| f.0);
         assert_eq!(followed, Some(Medal::Gold.into()), "{time}");
         w.click("Play", |u| ui(&mut v, u));
@@ -684,7 +762,7 @@ fn the_race_waits_while_no_ghost_is_on() {
         v.ghost_frame(ui);
         v.viewport(ui);
     };
-    w.click("Gold", |u| ui(&mut v, u));
+    w.click_at(w.box_of(Medal::Gold), |u| ui(&mut v, u));
     assert_eq!((v.playback.on(), v.playback.playing()), ([false; 3], false));
     let at = v.playback.ticks();
     assert!(at >= 120.0 && w.text.contains("No ghost is shown."));
@@ -692,8 +770,34 @@ fn the_race_waits_while_no_ghost_is_on() {
         frame(&mut w, &mut v, Vec::new());
     }
     assert_eq!(frame(&mut w, &mut v, Vec::new()), Duration::MAX);
-    w.click("Bronze", |u| ui(&mut v, u));
+    w.click_at(w.box_of(Medal::Bronze), |u| ui(&mut v, u));
     assert_eq!(v.playback.ticks(), at);
+}
+
+/// A click on a name follows that ghost, and shows it if it was hidden. The box only shows and hides.
+#[test]
+fn a_click_on_a_name_follows() {
+    let mut w = Window::new(None, [900, 600]);
+    let mut v = view(&w);
+    for _ in 0..10 {
+        frame(&mut w, &mut v, Vec::new());
+    }
+    let ui = |v: &mut TracksView, ui: &mut egui::Ui| {
+        v.ghost_frame(ui);
+        v.viewport(ui);
+    };
+    v.playback.names = false;
+    let is = |v: &TracksView| (v.playback.on(), v.playback.focus().map(|(k, _)| k));
+    let (gold, silver) = (Medal::Gold.into(), Medal::Silver.into());
+    assert_eq!(is(&v), ([false, false, true], Some(gold)));
+    w.click_at(w.box_of(Medal::Bronze), |u| ui(&mut v, u));
+    assert_eq!(is(&v), ([true, false, true], Some(gold)));
+    w.click("Silver", |u| ui(&mut v, u));
+    assert_eq!(is(&v), ([true, true, true], Some(silver)));
+    w.click("Gold", |u| ui(&mut v, u));
+    assert_eq!(is(&v), ([true; 3], Some(gold)));
+    w.click("Gold", |u| ui(&mut v, u));
+    assert_eq!(is(&v), ([true; 3], Some(gold)), "it stays");
 }
 
 /// Whatever is ticked, playing or broken: the bar has one height, and its buttons stay where they are.
@@ -705,7 +809,7 @@ fn the_bar_never_moves() {
         for _ in 0..10 {
             frame(&mut w, &mut v, Vec::new());
         }
-        let mut first = None;
+        let (mut first, mut steps) = (None, [None; 2]);
         for i in 0..32 {
             v.playback.show([0, 1, 2].map(|k| i >> k & 1 != 0));
             if i & 8 != 0 && v.playback.focus().is_some() {
@@ -723,16 +827,27 @@ fn the_bar_never_moves() {
             let picture = v.view_id.and_then(|id| w.ctx.read_response(id));
             let picture = picture.expect("shown").rect;
             let mut buttons: Vec<egui::Rect> = Vec::new();
-            for text in ["Restart", "\u{2039}", "\u{203a}", "1/4x", "4x", "Follow"] {
+            for text in ["Drive", "Sound", "Restart", "1x"] {
                 let at = w.find(text);
                 buttons.push(at.unwrap_or_else(|| panic!("{width}: no {text}:\n{}", w.text)));
             }
             for name in ["Gold", "Silver", "Bronze"] {
                 let all = w.places.iter().filter(|(t, _)| t.trim() == name);
-                // The checkbox and the choice; which one comes first does not matter here.
                 buttons.extend(all.map(|(_, r)| *r));
             }
-            assert_eq!(buttons.len(), 12, "{width}: all of it is in the window");
+            for medal in Medal::ALL {
+                buttons.push(egui::Rect::from_pos(w.box_of(medal)));
+            }
+            assert_eq!(buttons.len(), 10, "{width}: all of it is in the window");
+            // Single moments only while it stands, always in one place.
+            let playing = v.playback.playing();
+            for (text, at) in ["\u{2039}", "\u{203a}"].iter().zip(&mut steps) {
+                let is = w.find(text);
+                assert_eq!(is.is_none(), playing, "{width}, {i}: {text}");
+                if let Some(is) = is {
+                    assert_eq!(*at.get_or_insert(is), is, "{width}, {i}: {text}");
+                }
+            }
             let now = (timeline, picture, buttons);
             let first = first.get_or_insert_with(|| now.clone());
             assert_eq!(*first, now, "{width}, {i}");
@@ -740,7 +855,91 @@ fn the_bar_never_moves() {
     }
 }
 
-/// The view is not made for three: whoever is in the session's list is in the bar, the details, the names, the cars and the lines, each
+/// Whichever speed there is, the single moments beside it stay where they are.
+#[test]
+fn a_speed_moves_nothing() {
+    for width in [390, 788, 1400] {
+        let mut w = Window::new(None, [width, 800]);
+        let mut v = view(&w);
+        settle(&mut w, &mut v);
+        let mut first = None;
+        for (speed, text) in tmds_session::SPEEDS {
+            let set = serde_json::json!({ "speed": speed });
+            let mut session = w.host.shell().session();
+            let done = session.call(tmds_session::Caller::Person, "playback.set", set);
+            done.expect("a speed");
+            drop(session);
+            for _ in 0..3 {
+                frame(&mut w, &mut v, Vec::new());
+            }
+            assert!(w.find(text).is_some(), "{width}: {text}");
+            let at = ["\u{2039}", "\u{203a}"].map(|t| w.find(t).expect("shown"));
+            assert_eq!(*first.get_or_insert(at), at, "{width}: {text}");
+        }
+    }
+}
+
+/// However wide the window is, and whoever is on the track: all of the bar can be seen whole, and there is a picture left.
+#[test]
+fn nothing_of_the_bar_is_out_of_reach() {
+    let names = [
+        "Mine",
+        "Drive 2",
+        "Drive 3 with a later brake",
+        "A name of just about forty letters, really",
+        "Drive 5",
+    ];
+    for width in [340, 390, 560, 640, 788, 1000, 1280, 1579, 1600, 1920] {
+        for own in [0, 1, 5] {
+            let mut w = Window::new(None, [width, 800]);
+            let mut v = view(&w);
+            if own > 0 {
+                made_up::open_crowd(&mut w.host.shell().session(), own);
+            }
+            for (i, name) in names.iter().take(own as usize).enumerate() {
+                let set = serde_json::json!({ "ghosts": [format!("g{}", i + 1)], "name": name });
+                let mut session = w.host.shell().session();
+                let done = session.call(tmds_session::Caller::Person, "ghosts.set", set);
+                done.expect("a name");
+            }
+            settle(&mut w, &mut v);
+            let what = format!("{width}, {own} of one's own");
+            let count = |w: &Window, text: &str| {
+                let all = w.places.iter().filter(|(t, _)| t.trim() == text);
+                all.count()
+            };
+            for text in [
+                "Play", "Drive", "Sound", "Restart", "\u{2039}", "\u{203a}", "1x",
+            ] {
+                assert_eq!(count(&w, text), 1, "{what}: {text} in\n{}", w.text);
+            }
+            // In one row, from a phone on.
+            let y = |text: &str| w.places.iter().find(|(t, _)| t.trim() == text);
+            let y = |text: &str| y(text).expect("there").1.center().y;
+            let apart = (y("Play") - y("\u{203a}")).abs();
+            assert!(width < 390 || apart < 4.0, "{what}: {apart}");
+            for gone in ["Volume", "Horn", "Follow", "1/4x", "Edit"] {
+                assert_eq!(count(&w, gone), 0, "{what}: {gone}");
+            }
+            if own == 0 {
+                for name in ["Gold", "Silver", "Bronze"] {
+                    let said = w.places.iter().filter(|(t, _)| t.trim().starts_with(name));
+                    assert!(said.count() >= 1, "{what}: {name} in\n{}", w.text);
+                }
+            } else {
+                // One row, however many there are, and the way to all of them.
+                let text = format!("Ghosts: {} of {} shown", own + 1, own + 3);
+                assert_eq!(count(&w, &text), 1, "{what}: {text} in\n{}", w.text);
+                assert_eq!((count(&w, "Following"), count(&w, "Silver")), (1, 0));
+            }
+            let id = v.view_id.expect("shown");
+            let picture = w.ctx.read_response(id).expect("shown").rect;
+            assert!(picture.height() > 480.0, "{what}: {picture:?}");
+        }
+    }
+}
+
+/// The view is not made for three: whoever is in the session's list is in the list, the details, the names, the cars and the lines, each
 /// under its own name.
 #[test]
 fn every_ghost_of_the_list_is_there() {
@@ -752,7 +951,7 @@ fn every_ghost_of_the_list_is_there() {
     v.lines.on = true;
     settle(&mut w, &mut v);
     let ui = |v: &mut TracksView, ui: &mut egui::Ui| {
-        egui::Panel::right("details").show(ui, |ui| v.ghost_info(ui));
+        egui::Panel::right("details").show(ui, |ui| v.ghosts_page(ui));
         v.ghost_frame(ui);
         v.viewport(ui);
     };
@@ -761,7 +960,7 @@ fn every_ghost_of_the_list_is_there() {
         w.frame(Vec::new(), |u| ui(&mut v, u));
     }
     for n in ["g1", "g2", "g3"] {
-        // Its box with its time, the choice to follow it, the one to compare with it, and its name in the picture.
+        // In the list, the choice to compare with it, and its name in the picture.
         let found = w.places.iter().filter(|(t, _)| t.trim().starts_with(n));
         assert!(found.count() >= 3, "{n}:\n{}", w.text);
     }
@@ -774,16 +973,16 @@ fn every_ghost_of_the_list_is_there() {
         assert_eq!(own.count(), 3);
     }
     // Followed by a click, and compared with a medal.
-    let named = w.places.iter().filter(|(t, _)| t.trim() == "g2");
-    // The lowest in the window: the others are in the details and in the picture.
-    let choice = named.max_by(|a, b| a.1.top().total_cmp(&b.1.top()));
-    let at = choice.expect("the choice").1.center();
+    let place = |w: &Window, what: &str, n: u32| {
+        let id = super::ghost_list::id(what, GhostKey::Number(n));
+        w.ctx.read_response(id).expect("in the list").rect.center()
+    };
+    let at = place(&w, "followed", 2);
     w.click_at(at, |u| ui(&mut v, u));
     assert_eq!(v.playback.focus().map(|f| f.0), Some(GhostKey::Number(2)));
     assert!(w.text.contains("g2 against"), "{}", w.text);
     // Switched off by its box.
-    let time = w.places.iter().find(|(t, _)| t.trim().starts_with("g3 0:"));
-    let time = time.expect("its box").1.center();
+    let time = place(&w, "shown", 3);
     w.click_at(time, |u| ui(&mut v, u));
     assert!(!v.playback.is_on(GhostKey::Number(3)));
     assert_eq!(v.playback.on(), [true; 3]);
@@ -832,11 +1031,11 @@ fn nothing_flashes_while_it_loads() {
             let placed = drawn_cars(v);
             let env = Some(Environment::Stadium);
             let detailed = v.playback.detailed;
-            let draws = v
-                .screen
-                .picture
-                .garage
-                .draws(env, s.plan.config, detailed, &placed);
+            let draws =
+                v.screen
+                    .picture
+                    .garage
+                    .draws(env, s.plan.config, detailed, (&placed, [0.0; 3]));
             let shadows = draws.iter().filter(|d| d.1.shadow).count();
             let painted = draws.iter().filter(|d| d.1.texture.is_some()).count();
             assert_eq!(shadows, cars, "frame {i}: cars");
@@ -923,6 +1122,17 @@ fn the_start_light_turns_green() {
     assert_eq!(lit, [0, 0, 13]);
     assert!(red > 20_000 && green < -20_000, "{red} {green}");
     assert_eq!(look(&mut w, &mut v, 0.0), ([13, 0, 0], red), "red again");
+    // With the countdown the amber one is lit in its last second, and the green one at the start itself.
+    v.playback.run(PlaybackSet {
+        countdown: Some(true),
+        ..PlaybackSet::of()
+    });
+    assert_eq!(look(&mut w, &mut v, -61.0).0, [13, 0, 0]);
+    let (lit, between) = look(&mut w, &mut v, -60.0);
+    assert_eq!(lit, [0, 13, 0]);
+    assert!(green < between && between < red, "{green} {between} {red}");
+    assert_eq!(look(&mut w, &mut v, -1.0).0, [0, 13, 0]);
+    assert_eq!(look(&mut w, &mut v, 0.0).0, [0, 0, 13]);
     assert_eq!(gpu.renderer.borrow().uploads_made(), uploads);
     assert_no_gpu_errors(&v);
 }
@@ -1078,6 +1288,7 @@ fn a_file_of_the_game_can_be_imported() {
     use serde_json::json;
     let mut w = Window::new(None, [1500, 1200]);
     let mut v = rom_view(&w);
+    v.turn_to_ghosts();
     let who = tmds_session::Caller::Connection(1);
     let rom = rom_source();
     let bytes = |name: &str, m| {
@@ -1230,6 +1441,7 @@ fn ghosts_drive_in_the_whole_view() {
     };
     let mut w = Window::new(Some(&shared), [1280, 800]);
     let mut v = rom_view(&w);
+    v.turn_to_ghosts();
     let mut pictures = 0;
     for name in [
         "sta/easy/0",
@@ -1360,7 +1572,11 @@ fn ghosts_drive_in_the_whole_view() {
     v.playback.show([false, false, true]);
     full_settle(&mut w, &mut v);
     put(&w, Medal::Gold, Err("gold.bin: made up".into()));
+    full_frame(&mut w, &mut v);
+    full_frame(&mut w, &mut v);
+    assert!(w.text.contains("medal \u{b7} cannot be read"), "{}", w.text);
     // High enough for all of the details.
+    v.turn_to_track();
     w.size[1] = 3000;
     w.ctx.memory_mut(|m| m.set_everything_is_visible(true));
     full_frame(&mut w, &mut v);
@@ -1441,9 +1657,10 @@ fn every_start_with_lamps_turns_green() {
             continue;
         }
         with += 1;
-        let after = lit(m.started.as_ref().expect("lamps"));
+        let [amber, green] = m.lit.as_ref().expect("lamps");
         let on = |k| [0, 1, 2].map(|i| Some(if i == k { 13 } else { 0 }));
-        assert_eq!((before, after), (on(0), on(2)), "{path}");
+        let all = [before, lit(amber), lit(green)];
+        assert_eq!(all, [on(0), on(1), on(2)], "{path}");
         v.set_mode(Mode::Start);
         let look = |w: &mut Window, v: &mut TracksView, started: bool| {
             v.playback.open(started.then(made_up::race));
@@ -1516,6 +1733,129 @@ fn full_settle_without_gpu(w: &mut Window, v: &mut TracksView) {
             break;
         }
         patience.check("rest");
+    }
+}
+
+/// What is seldom needed is under **More options**. The view can be reset once it is turned, and what the mouse does is said until then; neither moves
+/// anything.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn what_comes_and_goes_moves_nothing() {
+    for size in [[1280, 800], [1000, 700]] {
+        let mut w = Window::new(None, size);
+        let mut v = rom_view(&w);
+        v.select("sta/easy/0").expect("selects");
+        full_settle_without_gpu(&mut w, &mut v);
+        let picture = |w: &Window, v: &TracksView| {
+            let r = w.ctx.read_response(v.view_id.expect("shown"));
+            r.expect("shown").rect
+        };
+        let help = "Drag to turn, right-drag to move";
+        assert!(w.find(help).is_some() && w.find("Reset view").is_none());
+        let is_there =
+            |w: &Window| ["Physics", "Start, checkpoints, finish"].map(|t| w.find(t).is_some());
+        assert_eq!(is_there(&w), [false; 2]);
+        let before = picture(&w, &v);
+        let at = before.center();
+        let events = [
+            egui::Event::PointerMoved(at),
+            press(at, true),
+            egui::Event::PointerMoved(at + egui::vec2(80.0, 10.0)),
+            press(at + egui::vec2(80.0, 10.0), false),
+        ];
+        for e in events {
+            w.frame(vec![e], |ui| v.ui(ui));
+        }
+        full_settle_without_gpu(&mut w, &mut v);
+        assert!(w.find(help).is_none() && picture(&w, &v) == before);
+        w.click("Reset view", |ui| v.ui(ui));
+        full_settle_without_gpu(&mut w, &mut v);
+        assert!(v.orbit_untouched && w.find("Reset view").is_none());
+        assert_eq!(picture(&w, &v), before);
+        w.click("More options", |ui| v.ui(ui));
+        for _ in 0..30 {
+            full_frame(&mut w, &mut v);
+        }
+        assert_eq!(is_there(&w), [true; 2], "{}", w.text);
+        w.click("Physics", |ui| v.ui(ui));
+        full_frame(&mut w, &mut v);
+        assert!(w.find("This step").is_some(), "{}", w.text);
+    }
+}
+
+/// The cameras take one row, also in a small window with both panels: there they are one list. Without the panels, or with more room, each has its button.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_cameras_have_one_row() {
+    let mut w = Window::new(None, [1000, 700]);
+    let mut v = rom_view(&w);
+    v.select("sta/easy/0").expect("selects");
+    full_settle_without_gpu(&mut w, &mut v);
+    let turn = |v: &mut TracksView| {
+        v.playback.turn_behind(|o| o.rotate(120.0, 40.0));
+        v.above.rotate(120.0, 40.0);
+        v.orbit_untouched = false;
+    };
+    let free = [Mode::Overview, Mode::Fly, Mode::Start];
+    let names = ["Overview", "Fly around", "Start line", "Above the car"];
+    // The first text, which is the button: a list lies over the rest.
+    let row = |w: &Window, text: &str| w.middle_of(text).map(|p| p.y);
+    for mode in free.into_iter().chain([Mode::Follow, Mode::Above]) {
+        v.set_mode(mode);
+        turn(&mut v);
+        for _ in 0..4 {
+            full_frame(&mut w, &mut v);
+        }
+        let first = row(&w, "List").expect("the panels");
+        let there = w.places.iter().filter(|(t, _)| names.contains(&t.trim()));
+        let others = usize::from(mode != Mode::Follow);
+        assert_eq!(there.count(), others, "{mode:?}: {}", w.text);
+        if mode != Mode::Start {
+            // That one has the shape of the DS screen, in the middle.
+            let picture = w.ctx.read_response(v.view_id.expect("shown"));
+            let below = picture.expect("shown").rect.top() - first;
+            assert!(below < 20.0, "{mode:?}: {below}");
+        }
+        if free[1..].contains(&mode) {
+            continue;
+        }
+        let end = row(&w, "Reset view").expect("it is turned");
+        assert!((end - first).abs() < 4.0, "{mode:?}");
+    }
+    // By a click on what is chosen now, and one in the list.
+    v.set_mode(Mode::Overview);
+    full_frame(&mut w, &mut v);
+    let click = |w: &mut Window, v: &mut TracksView, text: &str| {
+        let all = w.places.iter().rev();
+        let at = { all }.find(|(t, _)| t.trim() == text);
+        let at = at
+            .unwrap_or_else(|| panic!("no {text}:\n{}", w.text))
+            .1
+            .center();
+        w.click_at(at, |ui| v.ui(ui));
+        full_frame(w, v);
+    };
+    click(&mut w, &mut v, "Overview");
+    click(&mut w, &mut v, "Behind the car");
+    assert_eq!((v.mode, v.picked), (Mode::Follow, Some(Mode::Follow)));
+    // Now the game's own are there, too.
+    click(&mut w, &mut v, "Far behind");
+    let chosen = v.playback.state().stage.cameras.camera;
+    assert_eq!(chosen, tmds_session::CarCamera::Far);
+    click(&mut w, &mut v, "Above the car");
+    assert_eq!(v.mode, Mode::Above);
+    // More room.
+    for (size, panel) in [([1280, 800], true), ([1000, 700], false)] {
+        w.size = size;
+        if let Some(p) = &mut v.panels {
+            p.info = panel;
+        }
+        full_settle_without_gpu(&mut w, &mut v);
+        let first = row(&w, "List").expect("the panels");
+        for name in names {
+            let at = row(&w, name).unwrap_or_else(|| panic!("{size:?}: {name}"));
+            assert!((at - first).abs() < 4.0, "{size:?}: {name}");
+        }
     }
 }
 

@@ -425,6 +425,8 @@ and both are set every frame there; lights 2 and 3 are irrelevant to them.
   - **Start gates** (`trackSceneSetStartModel`, `src/overlay2/ov002_track_scene.cpp:517-532`): a shader with lamps
     (13, 0, 0) unless replaying (`:527-529`); the countdown then lights exactly one lamp at 13: red, red, amber, green
     (`src/race/race_state.cpp:439-478`).
+- **A car's own shadow darkens its lamps** to 17/32, since their polygon IDs are not 2 like the body's. Proven with the running game
+  ([car-effects.md](car-effects.md) 1, 5).
 - **Paint material** `matt`: no effect in the ROM, drawn as an ordinary material ([nsbmd.md](nsbmd.md) §13).
 - **Shadow volume** (`drawShadowVolume`, `visual3d_context.cpp:994-1010`): for visuals flagged as shadow volumes, the
   first material's first shape is drawn twice in shadow mode with alpha 14: back faces with ID 0, then both faces with

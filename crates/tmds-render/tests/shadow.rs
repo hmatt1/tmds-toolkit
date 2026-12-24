@@ -211,7 +211,7 @@ fn shadows_and_translucent_surfaces_keep_to_their_order() {
     let car = up(&floor(0.4, 0.3, 2));
     let low = up(&volume([-1.0, -0.5, -1.0], [1.0, 0.5, 1.0]));
     let [pane, same, other] = [(0.8, 5), (0.9, 5), (0.9, 6)].map(|(y, id)| up(&glass(y, id)));
-    let sheen = up(&glass(0.35, 2));
+    let [sheen, lamp] = [2, 49].map(|id| up(&glass(0.35, id)));
     let at = |m| DrawInstance::new(m, ModelTransform::default());
     let shadow = DrawInstance {
         shadow: true,
@@ -255,6 +255,17 @@ fn shadows_and_translucent_surfaces_keep_to_their_order() {
             vec![at(&ground), at(&car), shadow, at(&sheen)],
             through(1, false),
             "sheen last",
+        ),
+        // A lamp has an ID of its own, so what counts is that and not the body behind it.
+        (
+            vec![at(&ground), at(&car), at(&lamp), shadow],
+            through(1, true),
+            "a car's lamp",
+        ),
+        (
+            vec![at(&ground), at(&car), shadow, at(&lamp)],
+            through(1, false),
+            "lamp last",
         ),
     ] {
         let img = draw(&mut r, &list, &s);
