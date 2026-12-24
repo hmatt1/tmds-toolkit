@@ -52,6 +52,12 @@ const unfold = async (text) => {
   canvas().dispatchEvent(new WheelEvent('wheel', { clientX: x, clientY: y, deltaY: 300, bubbles: true, cancelable: true }));
   await wait(400);
 };
+// Chooses a camera: by its button, or out of the list that stands there when the buttons don't fit (Edge's window is a little narrower).
+const camera = async (name, now) => {
+  await until('Camera');
+  if (!seen().some(([t]) => t === name)) await click(now, 0);
+  await click(name);
+};
 const place = (text) => seen().filter(([t]) => t === text).at(-1)[1];
 // How many devices for sound the page has asked for.
 let devices = 0;
@@ -352,7 +358,7 @@ const walks = {
     await safe(true, 'both are kept');
     if (devices !== 1) throw new Error(`${devices} devices for sound`);
     step('the edit is kept');
-    await click('Above the car');
+    await camera('Above the car', 'Behind the car');
     // Read, and out of the way.
     await click('OK');
     await click('Track');
