@@ -20,6 +20,7 @@ use tmds_rpc::join::{Events, Guest, Server};
 use tmds_rpc::{Begun, Calls, Event, Seat, Tracks, Waits};
 use tmds_session::{
     Caller, CommandKind, Error, JobId, JobState, Kind, Options, Session, Shell, Spec, spec,
+    track_title,
 };
 
 use crate::rom_source::RomSource;
@@ -28,6 +29,8 @@ use crate::viewers::SourceView;
 /// How long calls may take of a turn: little while somebody looks. A hidden window has only about ten turns per second, and nothing else to do.
 const SEEN: Duration = Duration::from_millis(4);
 const HIDDEN: Duration = Duration::from_millis(50);
+/// While the person drives, every picture counts.
+const DRIVEN: Duration = Duration::from_millis(1);
 /// After a call its program is given so long to send the next one in the same turn, while somebody looks: it needs a tenth of that, and one call for each
 /// frame would be sixty in a second. In a hidden window it is all that is left of the turn.
 const NEXT: Duration = Duration::from_micros(500);
@@ -321,16 +324,68 @@ struct Joined {
     seat: Seat,
     events: Arc<Events>,
     waiting: Vec<(Waits, Sender<Reply>)>,
-    /// The last of its calls that has changed something.
-    did: Option<&'static Spec>,
+    /// What it has changed, in words, the last thing last.
+    did: Vec<String>,
 }
 
 /// What the person is told of a program.
 pub struct Shown {
     pub name: String,
     pub process: Option<u32>,
-    pub did: Option<&'static Spec>,
+    pub did: Vec<String>,
     pub drives: bool,
+}
+
+/// How long calls may take of this turn.
+fn budget(hidden: bool, is_driven: bool) -> Duration {
+    match (hidden, is_driven) {
+        (true, _) => HIDDEN,
+        (false, true) => DRIVEN,
+        (false, false) => SEEN,
+    }
+}
+
+/// How many different things are remembered of what a program did.
+const DEEDS: usize = 4;
+
+/// One more. What was done before moves to the end.
+fn note(did: &mut Vec<String>, new: String) {
+    // It is on one track at a time.
+    let is_same = |d: &String| *d == new || d.starts_with(OPENED) && new.starts_with(OPENED);
+    did.retain(|d| !is_same(d));
+    did.push(new);
+    if did.len() > DEEDS {
+        did.remove(0);
+    }
+}
+
+const OPENED: &str = "opened ";
+
+/// What a call has done, for the person: "changed ghosts". `None`: nothing that they could see.
+fn deed(s: &Spec) -> Option<&'static str> {
+    if s.kind == CommandKind::Query {
+        return None;
+    }
+    Some(match s.name {
+        "calls.cancel" | "events.subscribe" => return None,
+        "edit.undo" => "took something back",
+        "edit.redo" => "did something again",
+        "ghosts.follow" => "chose what to watch",
+        "tracks.open" => "opened a track",
+        name => match name.split('.').next()? {
+            "camera" => "moved the camera",
+            "drive" => "drove",
+            "effects" => "changed effects",
+            "ghosts" => "changed ghosts",
+            "lines" => "changed lines",
+            "physics" => "used the physics lab",
+            "playback" => "played",
+            "runs" => "changed runs",
+            "sound" => "changed the sound",
+            "timeline" => "used the timeline",
+            _ => return None,
+        },
+    })
 }
 
 pub struct Door {
@@ -339,7 +394,12 @@ pub struct Door {
     server: Option<Server>,
     all: Vec<Joined>,
     opening: RefCell<Vec<(JobId, TrackSource)>>,
+    /// Who was here last and said their name, and what they did.
+    last: Option<(String, Vec<String>)>,
     game: Option<Game>,
+    /// For tests: the next turn breaks, outside of every call.
+    #[cfg(test)]
+    pub breaks: bool,
     /// Where an app that can be joined says so. `None`: nowhere, and nobody can.
     pub folder: Option<PathBuf>,
 }
@@ -358,7 +418,10 @@ impl Door {
             server: None,
             all: Vec::new(),
             opening: RefCell::default(),
+            last: None,
             game: None,
+            #[cfg(test)]
+            breaks: false,
             // No test may let anybody into the person's own.
             folder: if cfg!(test) {
                 None
@@ -391,6 +454,7 @@ impl Door {
         }
         let folder = self.folder.as_deref();
         let folder = folder.ok_or("There is no place on this computer for the toolkit's data.")?;
+        self.last = None;
         self.entrance.round += 1;
         let entrance = self.entrance.clone();
         let server = Server::new(folder, move |process| entrance.welcome(process));
@@ -417,14 +481,57 @@ impl Door {
         let one = |g: &Joined| Shown {
             name: g.seat.name().unwrap_or("A program").to_owned(),
             process: g.process,
-            did: g.did,
+            did: g.did.clone(),
             drives: driver == Some(g.seat.who()),
         };
         self.all.iter().map(one).collect()
     }
 
+    /// Who was here last, and what they did. Not whoever never said a name: that may have been anybody who has knocked.
+    pub fn last(&self) -> Option<&(String, Vec<String>)> {
+        self.last.as_ref()
+    }
+
+    /// Somebody has gone.
+    fn part(&mut self, shell: &Shell, who: u32) {
+        let Some(at) = self.all.iter().position(|g| g.who == who) else {
+            return;
+        };
+        let gone = self.all.remove(at);
+        shell.session().caller_left(Caller::Connection(who));
+        let Some(name) = gone.seat.name() else { return };
+        // `tmds call` is somebody new with each call.
+        let mut did = match self.last.take() {
+            Some((n, did)) if n == name => did,
+            _ => Vec::new(),
+        };
+        gone.did.into_iter().for_each(|d| note(&mut did, d));
+        self.last = Some((name.to_owned(), did));
+    }
+
     /// Runs what programs have asked for, between two frames, and tells them what has changed. Whether a program has opened another track.
-    pub fn serve(&mut self, shell: &Shell, around: Around<'_>, hidden: bool) -> bool {
+    ///
+    /// # Errors
+    /// We have made a mistake, outside of any one call: everybody was sent away. The person's work goes on.
+    pub fn serve(
+        &mut self,
+        shell: &Shell,
+        around: Around<'_>,
+        hidden: bool,
+    ) -> Result<bool, String> {
+        let done = catch_unwind(AssertUnwindSafe(|| self.turn(shell, around, hidden)));
+        done.map_err(|_| {
+            // It may be somebody of them that breaks it again.
+            if catch_unwind(AssertUnwindSafe(|| self.stop(shell))).is_err() {
+                self.all.clear();
+            }
+            "The toolkit has made a mistake while programs were working here, and has sent them away. Your own work goes on.".to_owned()
+        })
+    }
+
+    fn turn(&mut self, shell: &Shell, around: Around<'_>, hidden: bool) -> bool {
+        #[cfg(test)]
+        assert!(!std::mem::take(&mut self.breaks), "as if by a mistake");
         let start = Instant::now();
         let is_same = |g: &Game| around.game.is_some_and(|rom| Rc::ptr_eq(rom, &g.rom));
         if !self.game.as_ref().is_some_and(is_same) {
@@ -446,12 +553,16 @@ impl Door {
         for g in &mut self.all {
             g.answer_waiting(&here);
         }
-        let budget = if hidden { HIDDEN } else { SEEN };
+        let is_driven = shell.session().state().drive.who() == Some(Caller::Person);
+        let budget = budget(hidden, is_driven);
+        let mut left_now = Vec::new();
         let mut any = false;
         while let Some(left) = budget.checked_sub(start.elapsed()) {
             // Nobody waits before the first call.
             let patience = match (any, hidden) {
                 (false, _) => Duration::ZERO,
+                // Nor is anything of a picture given away while they drive.
+                (true, false) if is_driven => Duration::ZERO,
                 (true, true) => left,
                 (true, false) => left.min(NEXT),
             };
@@ -472,16 +583,11 @@ impl Door {
                         seat,
                         events,
                         waiting: Vec::new(),
-                        did: None,
+                        did: Vec::new(),
                     });
                 }
                 Message::Came { .. } => {}
-                Message::Left(who) => {
-                    if self.all.iter().any(|g| g.who == who) {
-                        self.all.retain(|g| g.who != who);
-                        shell.session().caller_left(Caller::Connection(who));
-                    }
-                }
+                Message::Left(who) => left_now.push(who),
                 Message::Call(call) => {
                     any = true;
                     // Of somebody who was sent away nothing is run: the answer is dropped, and that is one, too.
@@ -505,7 +611,9 @@ impl Door {
                 .ctx
                 .request_repaint_after(Duration::from_millis(50));
         }
-        here.opened.get()
+        let has_opened = here.opened.get();
+        left_now.into_iter().for_each(|who| self.part(shell, who));
+        has_opened
     }
 }
 
@@ -563,9 +671,14 @@ impl Joined {
             Begun::Done(Err(Error::new(Kind::Internal, text)))
         });
         let is_done = !matches!(begun, Begun::Done(Err(_)));
-        let changes = spec(&call.method).filter(|s| s.kind != CommandKind::Query);
-        if is_done && let Some(s) = changes {
-            self.did = Some(s);
+        if is_done && let Some(d) = spec(&call.method).and_then(deed) {
+            let opened = here.opening.borrow().last().map(|(_, track)| *track);
+            let opened = opened.filter(|_| call.method == "tracks.open");
+            let words = match opened {
+                Some(track) => format!("{OPENED}{}", track_title(&track)),
+                None => d.to_owned(),
+            };
+            note(&mut self.did, words);
         }
         match begun {
             Begun::Done(result) => self.reply(here, &call.answer, result),
@@ -585,5 +698,49 @@ impl Joined {
 impl Remote {
     pub fn ask(&mut self, method: &str, params: Json) -> Result<Json, Error> {
         self.call(method, params, &Options::default(), &tmds_rpc::never)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whatever a program can change is said in words of its own, and never by the name of a command.
+    #[test]
+    fn every_change_has_words() {
+        for s in tmds_session::specs() {
+            let said = deed(s);
+            let is_about_calls = matches!(s.name, "calls.cancel" | "events.subscribe");
+            let changes = s.kind != CommandKind::Query && !is_about_calls;
+            assert_eq!(said.is_some(), changes, "{}", s.name);
+            assert!(said.is_none_or(|w| !w.contains('.')), "{}", s.name);
+        }
+    }
+
+    /// A picture has 16 ms, and most of it is needed for the picture.
+    #[test]
+    fn the_picture_comes_before_the_calls() {
+        assert!(budget(false, true) <= Duration::from_millis(1));
+        assert!(budget(false, false) <= Duration::from_millis(4));
+        assert_eq!(budget(true, true), HIDDEN, "nobody sees a picture");
+    }
+
+    #[test]
+    fn the_last_things_are_remembered() {
+        let mut did = Vec::new();
+        for d in [
+            "opened Stadium A1",
+            "played",
+            "opened Stadium B1",
+            "drove",
+            "played",
+        ] {
+            note(&mut did, d.into());
+        }
+        assert_eq!(did, ["opened Stadium B1", "drove", "played"]);
+        for d in ["changed ghosts", "changed runs"] {
+            note(&mut did, d.into());
+        }
+        assert_eq!(did, ["drove", "played", "changed ghosts", "changed runs"]);
     }
 }

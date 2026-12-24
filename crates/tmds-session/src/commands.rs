@@ -50,6 +50,8 @@ pub struct ViewCx<'a> {
     pub(crate) stage: &'a mut Stage,
     pub(crate) drive: &'a mut Driving,
     pub(crate) by: Caller,
+    /// What could be seen in the last turn.
+    pub(crate) seen: crate::Report,
     /// See [`crate::State::is_in_the_lab`].
     pub(crate) in_the_lab: bool,
     /// An edit to run right after it, as a step of its own.
@@ -187,7 +189,7 @@ pub enum WhichCamera {
 }
 
 commands! {
-    /// Plays from where the clock is, or from the start if it is at the end.
+    /// Plays from where the clock is, or from the start if it is at the end. The answer says whether anybody sees it: in the app another page can be open.
     View PlaybackPlay = "playback.play" {}
     optional {
         /// Whether the race goes on (`run`, the default) or waits (`wait`) while nobody can see it.
@@ -353,6 +355,8 @@ commands! {
         name: Option<String>,
         /// Where it was driven, like `sta/easy/0`. So far only the open track.
         track: Option<TrackName>,
+        /// In the app: it leaves the track when you do, unless the person has done something with it, or a run was made of it.
+        while_you_are_here: bool,
     }
 
     /// Takes ghosts off their track and out of this project, with everything they have here. `edit.undo` brings them back. No file is deleted, and nothing in
@@ -704,7 +708,8 @@ commands! {
         stages: i32,
     } optional {}
 
-    /// Takes back the caller's own last edit. If somebody else has changed the same thing since, nothing happens.
+    /// Takes back the caller's own last edit. If somebody else has changed the same thing since, nothing happens. Whoever joins the app is somebody new each time:
+    /// what a program has done that is gone, the person takes back there.
     Undo EditUndo = "edit.undo" {} optional {}
 
     /// Does again what the caller has undone last, step by step, until their next edit. If somebody else has changed the same thing since, nothing
@@ -903,8 +908,8 @@ of_the_host! {
         method: String,
     } optional {}
 
-    /// Waits until a job is done, and tells what became of it. Without one it waits for everything that is still being worked on, also for the ghosts whose
-    /// buttons are tried. Nobody else waits meanwhile.
+    /// Waits until a job is done, and tells what became of it. Without one it waits for everything of yours that is still being worked on, also for your ghosts
+    /// whose buttons are tried. Nobody else waits meanwhile.
     Query JobsWait = "jobs.wait" {} optional {
         /// Which one, like `j7`.
         job: Option<JobId>,
@@ -1023,16 +1028,28 @@ impl ViewCx<'_> {
     }
 }
 
+/// Whether anybody sees it play.
+#[derive(Serialize)]
+pub struct Plays {
+    /// Why the clock does not run yet, as in `playback.get`.
+    pub waiting: Option<&'static str>,
+    /// Whether the race is on the screen now.
+    pub shown: bool,
+}
+
 impl View for PlaybackPlay {
-    type Out = Done;
-    fn run(self, cx: &mut ViewCx<'_>) -> Result<Done, Error> {
+    type Out = Plays;
+    fn run(self, cx: &mut ViewCx<'_>) -> Result<Plays, Error> {
         cx.nobody_drives()?;
         cx.needs_ghosts()?;
         let t = &mut cx.stage.transport;
         t.when_hidden = self.when_hidden;
         t.play(cx.sight);
         t.went_behind += u64::from(self.go_behind);
-        Ok(Done {})
+        Ok(Plays {
+            waiting: t.hindrance(cx.sight, cx.seen),
+            shown: cx.seen.picture.is_some(),
+        })
     }
 }
 
@@ -1435,6 +1452,7 @@ impl Start for GhostsImport {
             number: *cx.ghosts,
             name,
             file: self.from,
+            visits: self.while_you_are_here,
         };
         let job = cx.jobs.import(import, race.track.clone());
         Ok(Importing {
@@ -1463,6 +1481,9 @@ impl View for GhostsFollow {
 pub struct Undone {
     /// In words; `null` when there was nothing to undo.
     pub undone: Option<String>,
+    /// Why there was nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<&'static str>,
 }
 
 /// What was done again.

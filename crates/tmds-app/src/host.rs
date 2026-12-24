@@ -222,14 +222,27 @@ impl Host {
         drop(session);
         let problems = self.shell.take_problems();
         let session = self.shell.session();
-        let told = |e: tmds_session::Error| session.state().for_people(&e.message);
+        let told = |e: tmds_session::Error| {
+            let mut text = session.state().for_people(&e.message);
+            let by = e.data.iter().find(|(k, _)| *k == "by");
+            let is_programs = by
+                .and_then(|(_, v)| v.as_str())
+                .is_some_and(|w| w != "person");
+            if e.kind == tmds_session::Kind::Conflict && is_programs {
+                text += " A program did that: Put back, at the top, takes it back.";
+            }
+            text
+        };
         problems.into_iter().map(told).collect()
     }
 
     /// The programs' turn. It comes after [`Host::turn`]: whoever waits for something that is done by now hears of it in this turn, and not in the next one, which
     /// can be long in coming while the window is hidden. Whether a program has opened another track.
+    ///
+    /// # Errors
+    /// See [`door::Door::serve`].
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn serve(&mut self, ctx: &egui::Context, around: door::Around<'_>) -> bool {
+    pub fn serve(&mut self, ctx: &egui::Context, around: door::Around<'_>) -> Result<bool, String> {
         let hidden = crate::widgets::window_is_hidden(ctx);
         let has_opened = self.door.serve(&self.shell, around, hidden);
         let session = self.shell.session();
@@ -490,13 +503,15 @@ mod tests {
             let patience = crate::test_ui::Patience::new();
             // Taken, and not worked on yet.
             while !host.shell.session().is_busy() {
-                host.serve(&ctx, door::Around::default());
+                host.serve(&ctx, door::Around::default())
+                    .expect("no mistake of ours");
                 patience.check("the import");
             }
             ask("ghosts.list", serde_json::json!({}));
             // The other one is answered while the job still waits.
             let first = loop {
-                host.serve(&ctx, door::Around::default());
+                host.serve(&ctx, door::Around::default())
+                    .expect("no mistake of ours");
                 if let Ok(a) = answers.try_recv() {
                     break a;
                 }
@@ -508,7 +523,8 @@ mod tests {
                 patience.check("the end of the job");
             }
             // One look is enough: it is done.
-            host.serve(&ctx, door::Around::default());
+            host.serve(&ctx, door::Around::default())
+                .expect("no mistake of ours");
             let wait = std::time::Duration::from_secs(5);
             let (_, second) = answers.recv_timeout(wait).expect("in the same turn");
             let answer = second.expect("it is a ghost");

@@ -202,7 +202,14 @@ fn put(
 /// # Errors
 /// What is wrong, in words for whoever typed it.
 pub fn params_of(spec: &Spec, args: &[String], before: Json) -> Result<Json, String> {
-    let schema = spec.schema();
+    params_by(&spec.schema(), args, before)
+}
+
+/// The same for a command that only the app knows, by what it says about it.
+///
+/// # Errors
+/// As [`params_of`].
+pub fn params_by(schema: &Json, args: &[String], before: Json) -> Result<Json, String> {
     let mut out = match before {
         Json::Null => Json::Object(Map::new()),
         o @ Json::Object(_) => o,
@@ -229,7 +236,7 @@ pub fn params_of(spec: &Spec, args: &[String], before: Json) -> Result<Json, Str
                 value_of(name, schema, text)
             }
         };
-        put(&mut out, &schema, name, &path, &value)?;
+        put(&mut out, schema, name, &path, &value)?;
     }
     Ok(out)
 }

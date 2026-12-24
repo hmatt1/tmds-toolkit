@@ -196,7 +196,29 @@ fn older_clients_are_served() {
 
 #[test]
 fn the_tools_name_every_command() {
-    let tools = crate::mcp::tools();
+    for joined in [false, true] {
+        names_every_command(joined);
+    }
+    // In the app nothing is promised that is not so there.
+    let joined = crate::mcp::tools(true).to_string();
+    for wrong in [
+        "empty studio",
+        "for yourself",
+        "time stands still",
+        "drop_unsaved",
+        "unsaved work",
+        "takes back the last change",
+    ] {
+        assert!(!joined.contains(wrong), "{wrong}");
+        assert!(
+            crate::mcp::tools(false).to_string().contains(wrong),
+            "{wrong}"
+        );
+    }
+}
+
+fn names_every_command(joined: bool) {
+    let tools = crate::mcp::tools(joined);
     let all = tools.as_array().expect("a list");
     assert_eq!(all.len(), 8);
     let words = |name: &str| {
@@ -226,7 +248,7 @@ fn the_tools_name_every_command() {
     }
     // All of it is in every conversation: about 3000 tokens.
     assert!(
-        tools.to_string().len() < 14_000,
+        tools.to_string().len() < 15_000,
         "{}",
         tools.to_string().len()
     );

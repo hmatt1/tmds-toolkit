@@ -525,7 +525,8 @@ enum VfsCommand {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::try_parse().unwrap_or_else(|e| {
+    let args = studio_cmd::with_joined_number(std::env::args_os());
+    let cli = Cli::try_parse_from(args).unwrap_or_else(|e| {
         // Help and version go their usual way.
         let mistake =
             e.use_stderr() && e.kind() != ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand;

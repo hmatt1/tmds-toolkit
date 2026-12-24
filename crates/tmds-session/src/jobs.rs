@@ -75,6 +75,8 @@ pub(crate) struct Import {
     pub number: u32,
     pub name: Option<Arc<str>>,
     pub file: FileFrom,
+    /// It goes when whoever has brought it goes ([`crate::guests::Guests::visiting`]).
+    pub visits: bool,
 }
 
 #[derive(Clone)]

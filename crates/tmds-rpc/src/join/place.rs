@@ -15,6 +15,8 @@ const MAX: u64 = 4096;
 pub struct App {
     pub name: String,
     pub process: u32,
+    /// What the app shows before anything is said to it. Only who can read this file knows it. Empty: another version wrote the file.
+    pub proof: String,
 }
 
 /// The folder of these files.
@@ -44,17 +46,20 @@ fn files(folder: &Path) -> Vec<(PathBuf, Option<std::time::SystemTime>, Option<A
 
 fn read(at: &Path) -> Option<App> {
     let all: Json = serde_json::from_slice(&fs::read(at).ok()?).ok()?;
-    if all["format"] != FORMAT || all["version"] != 1 {
+    // Of another version, too: these three fields stay as they are. Who does not know them would take the app away from its own programs.
+    if all["format"] != FORMAT {
         return None;
     }
     Some(App {
         name: all["name"].as_str()?.to_owned(),
         process: u32::try_from(all["process"].as_u64()?).ok()?,
+        proof: all["proof"].as_str().unwrap_or_default().to_owned(),
     })
 }
 
-/// Says that this app can be joined. The files of those that cannot any more are taken away: one that was killed could not do so itself.
-pub fn write(folder: &Path, app: &App, is_there: impl Fn(&App) -> bool) -> io::Result<PathBuf> {
+/// Says that this app can be joined. The files of those that are certainly gone are taken away: one that was killed could not do so itself. What cannot be read is
+/// left alone, whoever has written it.
+pub fn write(folder: &Path, app: &App, is_gone: impl Fn(&App) -> bool) -> io::Result<PathBuf> {
     fs::create_dir_all(folder)?;
     #[cfg(unix)]
     {
@@ -62,14 +67,14 @@ pub fn write(folder: &Path, app: &App, is_there: impl Fn(&App) -> bool) -> io::R
         fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
     }
     for (at, _, old) in files(folder) {
-        if !old.is_some_and(|o| o.process != app.process && is_there(&o)) {
+        if old.is_some_and(|o| o.process == app.process || is_gone(&o)) {
             let _ = fs::remove_file(at);
         }
     }
     let at = folder.join(format!("{}.json", app.process));
     // Whole or not at all: somebody may be reading.
     let part = folder.join(format!("{}.part", crate::folders::random()));
-    let all = json!({ "format": FORMAT, "version": 1, "name": app.name, "process": app.process });
+    let all = json!({ "format": FORMAT, "version": 1, "name": app.name, "process": app.process, "proof": app.proof });
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]

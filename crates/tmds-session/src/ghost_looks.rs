@@ -864,27 +864,31 @@ impl State {
 
     /// What is chosen for one of the project's ghosts.
     pub fn look_of(&self, number: u32) -> GhostLook {
-        let (doc, whose) = (&self.doc, Whose::Own(number));
-        // The paint that its file names needs no other place.
-        let file = doc.file(number).and_then(|f| f.block()?.about.skin);
-        let line = |field| doc.get(Part::Line(Some(whose), field));
-        GhostLook {
-            skin: doc.skin(whose).filter(|s| *s != file.unwrap_or(0)),
-            colour: doc.colour(whose),
-            opacity: Some(doc.solid(whose)).filter(|o| *o != 100),
-            name_tag: Some(doc.name_tag(whose)).filter(|on| !on),
-            offset_steps: Some(doc.offset(whose)).filter(|o| *o != 0),
-            tags: doc.tags(whose).iter().map(|t| t.to_string()).collect(),
-            locked: doc.locked(whose),
-            line_shown: match line(LineField::Shown) {
-                Some(Value::Flag(on)) => Some(*on),
-                _ => None,
-            },
-            line_colour: match line(LineField::Colour) {
-                Some(Value::Line(LineValue::Colour(LineColour::One(c)))) => Some(*c),
-                _ => None,
-            },
-        }
+        look_in(&self.doc, number)
+    }
+}
+
+pub(crate) fn look_in(doc: &Document, number: u32) -> GhostLook {
+    let whose = Whose::Own(number);
+    // The paint that its file names needs no other place.
+    let file = doc.file(number).and_then(|f| f.block()?.about.skin);
+    let line = |field| doc.get(Part::Line(Some(whose), field));
+    GhostLook {
+        skin: doc.skin(whose).filter(|s| *s != file.unwrap_or(0)),
+        colour: doc.colour(whose),
+        opacity: Some(doc.solid(whose)).filter(|o| *o != 100),
+        name_tag: Some(doc.name_tag(whose)).filter(|on| !on),
+        offset_steps: Some(doc.offset(whose)).filter(|o| *o != 0),
+        tags: doc.tags(whose).iter().map(|t| t.to_string()).collect(),
+        locked: doc.locked(whose),
+        line_shown: match line(LineField::Shown) {
+            Some(Value::Flag(on)) => Some(*on),
+            _ => None,
+        },
+        line_colour: match line(LineField::Colour) {
+            Some(Value::Line(LineValue::Colour(LineColour::One(c)))) => Some(*c),
+            _ => None,
+        },
     }
 }
 

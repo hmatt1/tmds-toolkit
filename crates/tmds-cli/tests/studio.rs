@@ -13,7 +13,9 @@ fn tmds() -> Command {
     c.env_remove("TMDS_GAME");
     // Nor may a test look at their library, or join an app that they have open.
     let nowhere = std::env::temp_dir().join("tmds-cli-no-library");
-    c.env("TMDS_LIBRARY_DIR", nowhere);
+    for name in ["TMDS_LIBRARY_DIR", "LOCALAPPDATA", "HOME", "XDG_DATA_HOME"] {
+        c.env(name, &nowhere);
+    }
     c
 }
 

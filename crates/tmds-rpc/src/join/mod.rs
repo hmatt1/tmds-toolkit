@@ -4,7 +4,8 @@
 //!   ([`Guest`]). No file is read or written for anybody on that side.
 //! - **A program** finds the app by a file that only this user can read ([`place`]), and is [`Joined`] then.
 //!
-//! There is no port. What keeps others out is the access list of the pipe, or the folder of the socket.
+//! There is no port. What keeps others out is the access list of the pipe, or the folder of the socket. And nobody can play the app: it shows a secret first that
+//! stands in its file ([`GREETING`]), before anything is said to it.
 
 mod client;
 mod pipe;
@@ -23,6 +24,10 @@ use crate::seat::Event;
 
 /// Programs that can be joined at once.
 pub const MOST: usize = 8;
+
+/// The first line of an app to whoever comes, a notification: its `proof`, the version of the interface, `api`, and that of the toolkit, `version`. It is the same in
+/// every version, so that two that do not fit can say so.
+const GREETING: &str = "app.here";
 
 /// Whether this program has more rights than its user's others: then nobody is let in, or they would get more through us than they have.
 pub fn has_too_many_rights() -> bool {

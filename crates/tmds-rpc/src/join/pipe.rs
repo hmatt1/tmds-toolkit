@@ -6,6 +6,13 @@ use std::sync::Arc;
 
 pub use system::{Listener, connect, has_too_many_rights};
 
+/// Whether this says that nobody listens there any more, and not only that it did not work now.
+pub fn is_gone(e: &io::Error) -> bool {
+    use io::ErrorKind::{ConnectionRefused, NotFound, PermissionDenied};
+    // Not permitted: somebody else has the name by now.
+    matches!(e.kind(), NotFound | ConnectionRefused | PermissionDenied)
+}
+
 /// Ends a line.
 #[derive(Clone)]
 pub struct Stopper(Arc<system::Line>);
@@ -52,13 +59,12 @@ fn ends(line: system::Line) -> Ends {
 mod system {
     use std::fs::File;
     use std::io::{self, ErrorKind, Write};
-    use std::os::windows::fs::FileExt;
+    use std::os::windows::fs::{FileExt, OpenOptionsExt};
     use std::os::windows::io::OwnedHandle;
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
-    use interprocess::ConnectWaitMode;
     use interprocess::os::windows::named_pipe::pipe_mode::Bytes;
     use interprocess::os::windows::named_pipe::{
         DuplexPipeStream, PipeListener, PipeListenerOptions,
@@ -68,9 +74,16 @@ mod system {
 
     use super::Ends;
 
-    /// Nobody but the owner of the pipe: the user whose program has made it. `P`: nothing is inherited.
-    const ONLY_THE_OWNER: &widestring::U16CStr = u16cstr!("D:P(A;;GA;;;OW)");
+    /// Nobody but the owner of the pipe: the user whose program has made it. `P`: nothing is inherited. `ML`: nor a program of the same user that runs with fewer
+    /// rights than usual, as a page of a browser does.
+    const ONLY_THE_OWNER: &widestring::U16CStr = u16cstr!("D:P(A;;GA;;;OW)S:(ML;;NWNRNX;;;ME)");
+    /// `SECURITY_IDENTIFICATION`: whoever is at the other end may ask who we are, and do nothing in our name.
+    const ONLY_WHO: u32 = 1 << 16;
+    /// `ERROR_PIPE_BUSY`: all places are taken just now. It takes the app a moment to make another.
+    const BUSY: Option<i32> = Some(231);
     const BUFFER: u32 = 64 << 10;
+    /// How long somebody waits for a place.
+    const PATIENCE: Duration = Duration::from_secs(2);
 
     pub struct Line {
         pipe: File,
@@ -100,6 +113,8 @@ mod system {
 
     impl Line {
         fn new(pipe: DuplexPipeStream<Bytes>) -> io::Result<Self> {
+            // Never without this: the system has no way to end a `read` that waits, so **Stop** would wait for whatever the other side does next, and so would every
+            // thread that reads. (`stopping_ends_a_reader_that_waits`)
             pipe.set_nonblocking(true)?;
             let handle = OwnedHandle::try_from(pipe).map_err(|_| ErrorKind::Other)?;
             Ok(Self {
@@ -190,9 +205,20 @@ mod system {
         if !name.starts_with(r"\\.\pipe\") {
             return Err(ErrorKind::InvalidInput.into());
         }
-        let wait = ConnectWaitMode::Timeout(Duration::from_secs(2));
-        let pipe =
-            DuplexPipeStream::<Bytes>::connect_by_path_with_wait_mode(Path::new(name), wait)?;
+        // Opened here and not by `interprocess`, which would let the other end act as this user.
+        let mut options = File::options();
+        options.read(true).write(true).security_qos_flags(ONLY_WHO);
+        let since = Instant::now();
+        let file = loop {
+            match options.open(name) {
+                Err(e) if e.raw_os_error() == BUSY && since.elapsed() < PATIENCE => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                r => break r?,
+            }
+        };
+        let pipe = DuplexPipeStream::<Bytes>::try_from(OwnedHandle::from(file));
+        let pipe = pipe.map_err(|_| ErrorKind::Other)?;
         if pipe.server_process_id()? != process {
             return Err(ErrorKind::PermissionDenied.into());
         }

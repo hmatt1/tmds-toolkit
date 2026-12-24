@@ -100,7 +100,8 @@ fn hidden_turns(host: &mut Host, ctx: &egui::Context, done: impl Fn(&Host) -> bo
     while !done(host) {
         let _ = ctx.run_logic(&input, |ctx| {
             host.turn(ctx);
-            host.serve(ctx, Default::default());
+            host.serve(ctx, Default::default())
+                .expect("no mistake of ours");
         });
         std::thread::sleep(Duration::from_millis(100));
         assert!(start.elapsed() < Duration::from_secs(20), "never ends");

@@ -190,6 +190,11 @@ impl Desk {
         }
     }
 
+    /// And whether it is there still.
+    pub fn is_joined_still(&self) -> bool {
+        matches!(&self.behind, Behind::Joined(app) if !app.is_gone())
+    }
+
     /// Whether a person works in this studio.
     pub fn is_joined(&self) -> bool {
         matches!(self.behind, Behind::Joined(_))
@@ -224,10 +229,17 @@ impl Desk {
         options: &Options,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Json, Error> {
-        let spec = known(method)?;
         if params.is_null() {
             params = json!({});
         }
+        let spec = match (known(method), &self.behind) {
+            (Ok(s), _) => s,
+            // The app may be a newer one, which knows it. A file it never touches, whatever the call says.
+            (Err(_), Behind::Joined(_)) => {
+                return self.behind().call(method, params, options, cancelled);
+            }
+            (Err(e), Behind::Own(_)) => return Err(e),
+        };
         let needs = spec.needs(&mut params);
         self.rights.check(&needs)?;
         if method == "library.list" {
@@ -353,11 +365,11 @@ impl Desk {
         }
     }
 
-    /// How many drives and changed runs are nowhere but here, with one that has finished and that nobody has kept yet. In the app that is the person's
-    /// business.
-    pub fn unsaved(&self) -> usize {
+    /// How many drives and changed runs are nowhere but here, with one that has finished and that nobody has kept yet. `None`: that is the app, where it is the
+    /// person's business, and nothing is known of it here.
+    pub fn unsaved(&self) -> Option<usize> {
         let Behind::Own(own) = &self.behind else {
-            return 0;
+            return None;
         };
         let session = own.host.session();
         let wheel = session.state().drive.wheel();
@@ -365,17 +377,15 @@ impl Desk {
             let persons = w.who == Caller::Person;
             !persons && w.finish_raw().is_some() && !w.is_kept
         });
-        session.unsaved().len() + usize::from(is_over)
+        Some(session.unsaved().len() + usize::from(is_over))
     }
 
+    /// What is so now: the revision, the track, who drives.
+    ///
     /// # Errors
     /// The app is gone.
-    pub fn revision(&mut self) -> Result<u64, Error> {
-        if let Behind::Own(own) = &self.behind {
-            return Ok(own.host.session().revision());
-        }
-        let hello = self.call("app.hello", json!({}), &Options::default(), &never)?;
-        Ok(hello["revision"].as_u64().unwrap_or(0))
+    pub fn hello(&mut self) -> Result<Json, Error> {
+        self.call("app.hello", json!({}), &Options::default(), &never)
     }
 
     /// About what the ghosts and the undo steps take here, in bytes.

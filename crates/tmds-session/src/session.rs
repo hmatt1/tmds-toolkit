@@ -303,7 +303,7 @@ impl Session {
     /// Why it does not work. Nothing has changed then.
     pub fn run(&mut self, by: impl Into<By>, command: Command) -> Result<(), Error> {
         let by = by.into();
-        self.noting(by.who, CommandKind::View, |s| command.run(s, by))
+        self.noting(by.who, |s| command.run(s, by))
     }
 
     /// Runs a command or answers a query from outside, by its name and with JSON.
@@ -363,6 +363,7 @@ impl Session {
             let e = Error::unavailable("no_window", text);
             return Err(e.with("instead", instead));
         }
+        self.may_take_long(by.who, name)?;
         if spec.kind == CommandKind::Query {
             let answer = call_query(self, name, params);
             return answer.unwrap_or_else(not_connected);
@@ -384,7 +385,7 @@ impl Session {
             return Ok(answer);
         }
         let before = self.ghosts;
-        let answer = self.noting(by.who, spec.kind, |s| call_command(s, by, name, params));
+        let answer = self.noting(by.who, |s| call_command(s, by, name, params));
         let answer = answer.unwrap_or_else(not_connected)?;
         if let Some(n) = self.has_made(name, before, &answer) {
             self.made_last.insert(by.who, n);
@@ -489,6 +490,11 @@ impl Session {
         self.history.revision
     }
 
+    /// How many of these changes were anybody's but this caller's.
+    pub fn changes_by_others(&self, who: Caller) -> u64 {
+        self.history.changes_by_others(who)
+    }
+
     /// Who has changed the project last.
     pub fn changed_by(&self) -> Option<Caller> {
         self.history.changed_by
@@ -586,6 +592,7 @@ impl Session {
             stage,
             coming,
             drive,
+            seen,
             ..
         } = &mut self.state;
         let was = stage.clone();
@@ -600,6 +607,7 @@ impl Session {
             stage,
             drive,
             by: by.who,
+            seen: *seen,
             in_the_lab,
             then: None,
         };
@@ -646,17 +654,101 @@ impl Session {
         self.history.driven_with = with;
     }
 
-    pub(crate) fn is_still_theirs(&mut self, number: u32, of: crate::history::ProgramsPart) {
-        self.history.is_still_theirs(number, of);
+    pub(crate) fn history_mut(&mut self) -> &mut History {
+        &mut self.history
     }
 
-    pub(crate) fn take_on_looks(&mut self, number: u32) {
-        self.history.is_the_persons_now(number);
+    /// The numbers of the ghosts and runs that are not there and can still come back: by undo, by doing again, or by **Put back**.
+    pub fn in_reach(&self) -> BTreeSet<u32> {
+        self.history.in_reach()
+    }
+
+    /// See [`Session::put_back`].
+    pub(crate) fn take_programs_back(&mut self) -> Result<(), Error> {
+        let doc = &self.state.doc;
+        // Runs that a program has kept again: they are the recording that they were, and the host has to know which.
+        let others = self.history.before.now(doc).filter_map(|(p, had)| {
+            let Part::File(n) = p else { return None };
+            let is_there = had.as_ref().is_some_and(|s| s.value.is_some());
+            (is_there && doc.file(n).is_some()).then_some(n)
+        });
+        let others: Vec<u32> = others.collect();
+        if self.history.put_back(&mut self.state.doc)? {
+            self.fresh.extend(others);
+            self.are_back();
+            self.settle();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn adopt_parts(&mut self, which: impl Fn(Part) -> bool) {
+        self.history.adopt(&self.state.doc, which);
+    }
+
+    pub(crate) fn is_kept(&mut self, number: u32) {
+        self.history.before.is_kept(number);
     }
 
     /// It never calls again: its number is not given to another.
     pub(crate) fn forget_caller(&mut self, who: Caller) {
         self.made_last.remove(&who);
+        self.history.forget_caller(who);
+    }
+
+    /// Imports of whoever is gone never become ghosts.
+    pub(crate) fn call_off_imports(&mut self, who: Caller) {
+        while let Some((job, ..)) = self.jobs.last_import(who) {
+            let why = "Whoever wanted this import is gone.";
+            self.jobs.cancel(job, Error::new(Kind::Cancelled, why));
+        }
+        self.state.coming = self.jobs.coming();
+    }
+
+    /// Takes a ghost away that nobody has any use for, as if it had never been there.
+    pub(crate) fn take_away_for_good(&mut self, number: u32) {
+        let away = |cx: &mut EditCx| {
+            cx.remove(number);
+            Ok(())
+        };
+        if self
+            .past_locks(|s| s.edit_at_start("A visit is over", away))
+            .is_ok()
+        {
+            self.history.forget_thing(&self.state.doc, number);
+            self.is_kept(number);
+        }
+    }
+
+    /// Everything is forgotten, also who has made what.
+    pub(crate) fn forget_programs(&mut self) {
+        self.history.before = crate::before::Before::default();
+    }
+
+    /// Something is there again that was set aside, and this of it is a program's.
+    pub(crate) fn hold_before(&mut self, part: Part, had: Option<Value>) {
+        self.history.before.hold(&self.state.doc, part, had);
+    }
+
+    /// Who has given a run the buttons that it has, if that is a step still.
+    fn has_buttons_of(&self, run: u32) -> Option<Caller> {
+        self.history
+            .who_did(self.state.doc.slot(Part::Run(run))?.by)
+    }
+
+    /// Whether something is still being worked on that this caller has begun.
+    pub fn works_for(&self, who: Caller) -> bool {
+        let is_theirs = |n: &u32| self.hands(*n).moved == Some(who);
+        let checking = self.state.checks.iter();
+        let checking = checking.filter(|(_, c)| matches!(c, Check::Checking(_)));
+        // They wait until nobody drives, and that can be long.
+        let mut checking = checking.filter(|_| !self.state.drive.is_on());
+        self.jobs.last_import(who).is_some()
+            || matches!(self.state.drive, Driving::Preparing(p) if p.who == who)
+            || self
+                .state
+                .undriven()
+                .any(|n| self.has_buttons_of(n) == Some(who))
+            || checking.any(|(n, _)| is_theirs(n))
     }
 
     /// What a view may know of the steps.
@@ -673,7 +765,7 @@ impl Session {
             self.jobs.cancel(job, Error::new(Kind::Cancelled, why));
             self.state.coming = self.jobs.coming();
             let undone = Some(import_words(number));
-            return Ok(Undone { undone });
+            return Ok(Undone { undone, why: None });
         }
         let was = self.state.doc.clone();
         let undone = self.history.undo(&mut self.state.doc, by.who)?;
@@ -683,7 +775,9 @@ impl Session {
             self.are_back();
             self.settle();
         }
-        Ok(Undone { undone })
+        let nothing = "you have changed nothing, or taken it back already: only your own changes are taken back, and each program that joins the app is somebody new";
+        let why = undone.is_none().then_some(nothing);
+        Ok(Undone { undone, why })
     }
 
     pub(crate) fn run_start<S: Start>(&mut self, c: S, by: By) -> Result<S::Out, Error> {
@@ -738,6 +832,7 @@ impl Session {
         self.state.coming.clear();
         self.state.checks.clear();
         self.state.guests.taken.clear();
+        self.state.guests.runs.clear();
         self.state.stored.clear();
         self.state.brought.clear();
         self.state.older = 0;
@@ -1098,9 +1193,6 @@ impl Session {
     /// A drive has become the ghost with this number.
     pub(crate) fn has_ghost(&mut self, number: u32) {
         self.took_number(number);
-        if self.moved_by_a_program(number) {
-            self.state.guests.made.insert(number);
-        }
         self.fresh.push(number);
     }
 
@@ -1237,7 +1329,7 @@ impl Session {
         let to_drive = matches!(self.state.drive, Driving::Preparing(p) if !p.begun);
         race.is_some_and(|r| !r.waiting(&self.state.doc).is_empty())
             || to_drive
-            || self.state.has_undriven()
+            || self.state.undriven().next().is_some()
             || !self.unchecked().is_empty()
             || self.lab_wants_ground()
     }
@@ -1385,6 +1477,9 @@ impl Session {
         if matches!(who, Caller::Connection(_)) && self.has_window() {
             // The host is told, so that the person can keep it.
             self.has_ghost(i.number);
+            if i.visits && !crate::guests::IN_A_BROWSER {
+                self.state.guests.visiting.insert(i.number, who);
+            }
         }
         Ok(key)
     }

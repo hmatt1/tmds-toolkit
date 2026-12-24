@@ -905,9 +905,10 @@ impl State {
         }
     }
 
-    /// Whether a run is still being driven.
-    pub(crate) fn has_undriven(&self) -> bool {
-        self.runs.values().any(|d| !d.is_done())
+    /// The runs that are still being driven.
+    pub(crate) fn undriven(&self) -> impl Iterator<Item = u32> + '_ {
+        let undriven = self.runs.iter().filter(|(_, d)| !d.is_done());
+        undriven.map(|(n, _)| *n)
     }
 
     /// The timeline is about a ghost that is there, and with its buttons it begins with the countdown.
@@ -925,7 +926,7 @@ impl State {
 impl Session {
     /// One more portion of every run that is not driven to its end.
     pub(crate) fn drive_runs(&mut self) {
-        if !self.state().has_undriven() {
+        if self.state().undriven().next().is_none() {
             return;
         }
         for d in self.state_mut().runs.values_mut() {

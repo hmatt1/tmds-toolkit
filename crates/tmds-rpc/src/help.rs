@@ -64,7 +64,7 @@ pub const HELP: &[Help] = &[
     row(
         "app.hello",
         r#"{ "api": "0.1", "name": "my script" }"#,
-        "`api`, `version`, `studio` (`own`, or `joined` for one that a person works in), `session`, `you`, `window`, `game`, `track`, `revision`, `rights` (the names of the folders for `read` and `write`, `overwrite`, `library`).",
+        "`api`, `version`, `studio` (`own`, or `joined` for one that a person works in), `session`, `you`, `window`, `game`, `track`, `driver` (who is at the wheel: `person`, or the `you` of a program), `revision`, `changes_by_others` (how many of those were not yours), `rights` (the names of the folders for `read` and `write`, `overwrite`, `library`).",
     ),
     row(
         "commands.list",
@@ -122,7 +122,7 @@ pub const HELP: &[Help] = &[
     row(
         "jobs.wait",
         "{}",
-        "`state`: `done`. With a `job` also that, and the `ghost` that it has made. If the job has failed, its error.",
+        "`state`: `done`, when nothing of yours is being worked on. With a `job` also that, and the `ghost` that it has made. If the job has failed, its error.",
     ),
     row(
         "calls.cancel",
@@ -243,7 +243,14 @@ pub const HELP: &[Help] = &[
         r#"{ "camera": "bumper", "when": "watching", "boosts": true }"#,
         "`camera`, and for `driving` and for `watching` whether it does each by itself: `loops`, `jumps`, `boosts`, `finish`, `reversing`. How all of it stands now.",
     ),
-    only(Place::Window, row("playback.play", "{}", NOTHING)),
+    only(
+        Place::Window,
+        row(
+            "playback.play",
+            "{}",
+            "`shown`: whether the race is on the screen now; `waiting`: why the clock does not run yet, or `null`.",
+        ),
+    ),
     row("playback.pause", "{}", NOTHING),
     row(
         "playback.seek",
@@ -387,7 +394,7 @@ pub const HELP: &[Help] = &[
     row(
         "edit.undo",
         "{}",
-        "`undone`: what it was, in words; `null` if there was nothing.",
+        "`undone`: what it was, in words; `null` if there was nothing, and then `why`.",
     ),
     row(
         "edit.redo",

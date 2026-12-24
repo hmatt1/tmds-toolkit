@@ -41,6 +41,8 @@ pub enum Kind {
     Failed,
     /// Our own mistake.
     Internal,
+    /// One of another version of the toolkit, by its name and its number for JSON-RPC.
+    Unknown(&'static str, i32),
 }
 
 impl Kind {
@@ -81,6 +83,7 @@ impl Kind {
             Self::TooLarge => "too_large",
             Self::Failed => "failed",
             Self::Internal => "internal",
+            Self::Unknown(name, _) => name,
         }
     }
 
@@ -103,13 +106,14 @@ impl Kind {
             Self::Busy => 1014,
             Self::Failed => 1015,
             Self::NotReady => 1016,
+            Self::Unknown(_, code) => code,
         }
     }
 
     /// The exit code of the command line. 0 is success.
     pub fn exit_code(self) -> u8 {
         match self {
-            Self::Failed => 1,
+            Self::Failed | Self::Unknown(..) => 1,
             Self::Invalid | Self::NoSuchCommand => 2,
             Self::NotFound => 3,
             Self::NotNow | Self::NotReady => 4,
@@ -195,8 +199,14 @@ impl Error {
     pub fn read(written: &Json) -> Self {
         let data = &written["data"];
         let kind = Kind::ALL.into_iter().find(|k| data["kind"] == k.name());
-        // One of the standard's own, for what is no call.
-        let kind = kind.unwrap_or(Kind::Internal);
+        let kind = kind.unwrap_or_else(|| {
+            let code = written["code"].as_i64().and_then(|c| i32::try_from(c).ok());
+            match (data["kind"].as_str(), code) {
+                (Some(name), Some(code)) => Kind::Unknown(known(name), code),
+                // One of the standard's own, for what is no call.
+                _ => Kind::Internal,
+            }
+        });
         let mut e = Self::new(kind, written["message"].as_str().unwrap_or_default());
         for (key, value) in data.as_object().into_iter().flatten() {
             if key != "kind" {
@@ -263,5 +273,13 @@ mod tests {
         }
         let none = Error::read(&serde_json::json!({ "code": -32700, "message": "x" }));
         assert_eq!(none.kind, Kind::Internal);
+        // One that this version does not know is not taken for a mistake of ours, and goes on as it came.
+        let later = serde_json::json!({ "code": 1099, "message": "Not today.", "data": { "kind": "too_late", "why": "x" } });
+        let e = Error::read(&later);
+        assert_eq!(
+            (e.kind.name(), e.kind.code(), e.why()),
+            ("too_late", 1099, Some("x"))
+        );
+        assert_eq!(serde_json::json!(e), later);
     }
 }

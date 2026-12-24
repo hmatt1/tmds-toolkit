@@ -39,12 +39,9 @@ fn system_place() -> Option<PathBuf> {
     base.map(|b| b.join("tmds-toolkit"))
 }
 
-/// Where an app that can be joined says so ([`crate::join`]).
+/// Where an app that can be joined says so ([`crate::join`]). Always among the toolkit's own data of this user, wherever the library is: a program goes there to
+/// find the app, and nobody else may write there.
 pub fn join_place() -> Option<PathBuf> {
-    if let Some(chosen) = std::env::var_os("TMDS_LIBRARY_DIR").filter(|v| !v.is_empty()) {
-        let dir = std::path::absolute(Path::new(&chosen)).ok()?;
-        return Some(dir.join("tmds-toolkit-join"));
-    }
     system_place().map(|b| b.join("join"))
 }
 

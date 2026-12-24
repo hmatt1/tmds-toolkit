@@ -15,6 +15,19 @@ use crate::test_ui::Patience;
 /// Tells the child process what it is to do.
 const PART: &str = "TMDS_TEST_JOINS_AS";
 
+/// What says where a user's own data are, on each system. A program that joins finds the app there and nowhere else, whatever `TMDS_LIBRARY_DIR` says.
+const HOMES: [&str; 3] = ["LOCALAPPDATA", "HOME", "XDG_DATA_HOME"];
+
+/// The folder for that, with this one as the user's own.
+fn join_folder(home: &Path) -> PathBuf {
+    let base = if cfg!(target_os = "macos") {
+        home.join("Library").join("Application Support")
+    } else {
+        home.to_path_buf()
+    };
+    base.join("tmds-toolkit").join("join")
+}
+
 /// The app, a folder of its own, and a race in it that needs no game.
 struct Shared {
     a: App,
@@ -29,7 +42,7 @@ impl Shared {
     fn with(label: &str, size: [u32; 2]) -> Self {
         let dir = Folder::new(label);
         let mut a = App::new(size);
-        a.app.host.door.folder = Some(dir.0.join("tmds-toolkit-join"));
+        a.app.host.door.folder = Some(join_folder(&dir.0));
         a.load();
         Self { a, dir }
     }
@@ -62,6 +75,16 @@ impl Shared {
         }
     }
 
+    /// The last one of this name on the screen: what lies over it comes last.
+    fn click_last(&mut self, text: &str) {
+        let mut all = self.a.w.places.iter();
+        let at = all.rfind(|(t, _)| t == text).expect(text).1.center();
+        let App { app, w, .. } = &mut self.a;
+        w.click_at(at, |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+    }
+
     /// With the mouse, as a person does it.
     fn switch_on(&mut self) {
         self.a.click("Programs");
@@ -81,7 +104,8 @@ impl Shared {
         let mut c = Command::new(me);
         c.args(["--exact", name, "--ignored", "--nocapture"])
             .env(PART, part)
-            .env("TMDS_LIBRARY_DIR", &self.dir.0)
+            .envs(HOMES.map(|h| (h, &self.dir.0)))
+            .env("TMDS_LIBRARY_DIR", self.dir.0.join("elsewhere"))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -207,7 +231,7 @@ fn until(mut is_so: impl FnMut() -> bool) {
 #[test]
 fn nobody_can_join_before_the_person_says_so() {
     let mut s = Shared::with_race("join-off");
-    let folder = s.dir.0.join("tmds-toolkit-join");
+    let folder = join_folder(&s.dir.0);
     for _ in 0..20 {
         s.turn();
     }
@@ -241,7 +265,7 @@ fn another_program_works_in_the_app() {
                 .map(str::to_owned),
         );
         seen.iter()
-            .any(|l| l.contains("is driving") || l.contains("last: "))
+            .any(|l| l.contains("is driving") || l.contains("is here, and drove"))
     });
     s.see_out(child);
     {
@@ -251,11 +275,14 @@ fn another_program_works_in_the_app() {
         let clock = &state.stage.transport;
         assert_eq!((clock.speed, clock.ticks()), (2.0, 100.0));
         // The person's own choice is still the usual one.
-        assert_eq!(state.changed_by_programs().collect::<Vec<_>>(), ["speed"]);
         assert_eq!(state.unsaved(), ["By a program"]);
     }
     assert!(s.session().persons_choices().is_empty());
-    s.until("it is gone", |s| s.a.w.text.contains("Nobody has yet."));
+    assert_eq!(s.session().doings().settings, ["speed"]);
+    s.until("it is gone", |s| {
+        s.a.w.text.contains("the test was here and")
+    });
+    s.a.says("changed ghosts and played.");
     // With the mouse again.
     s.a.says("Changed: the speed.");
     s.a.click("Put back");
@@ -308,7 +335,10 @@ fn the_person_at_the_wheel_is_left_alone() {
         let seeks = program.ask("playback.seek", json!({ "at": { "step": 9 } }));
         let opens = program.ask("tracks.open", json!({ "track": "sta/easy/0" }));
         let hides = program.ask("ghosts.set", json!({ "ghosts": "gold", "shown": false }));
-        (looks, [seeks, opens, hides])
+        // What would hold up the picture, though it changes nothing.
+        let draws = program.ask("tracks.look", json!({}));
+        let tries = program.ask("runs.try", json!({ "run": "g1", "variants": [] }));
+        (looks, [seeks, opens, hides, draws, tries])
     });
     s.until("the answers", |_| answers.is_finished());
     let (looks, others) = answers.join().expect("no panic");
@@ -368,6 +398,331 @@ fn names_stay_out_here_too() {
     assert!(answer["names_left_out"].as_u64() > Some(0));
 }
 
+/// Where the buttons of the line are.
+fn buttons(s: &Shared) -> Vec<egui::Rect> {
+    let all = ["Stop", "Put back", "Leave it so", "Show", "More\u{2026}"];
+    all.map(|t| s.a.w.find(t).expect(t)).to_vec()
+}
+
+/// Whatever the line says, and whoever comes and goes: no button of it is ever where another one was, and it does not go away under the pointer.
+#[test]
+fn no_button_moves_under_a_hand() {
+    let mut s = Shared::with_race("join-line");
+    s.switch_on();
+    s.click_last("Programs");
+    s.a.frames(3);
+    let there = buttons(&s);
+    let mut programs = Vec::new();
+    for name in ["one", "another with a very long name indeed", "a third"] {
+        let mut p = s.a.app.host.caller();
+        let hello = std::thread::spawn(move || {
+            p.ask("app.hello", json!({ "name": name })).expect("hello");
+            p
+        });
+        s.until("hello", |_| hello.is_finished());
+        programs.push(hello.join().expect("no panic"));
+        s.a.frames(2);
+        assert_eq!(buttons(&s), there, "{name}");
+    }
+    let mut p = programs.remove(0);
+    let works = std::thread::spawn(move || {
+        p.ask("playback.set", json!({ "speed": 2 })).expect("sets");
+        p.ask(
+            "ghosts.set",
+            json!({ "ghosts": ["gold", "silver"], "skin": 3 }),
+        )
+        .expect("sets");
+        p.ask("drive.start", json!({})).expect("starts");
+        p
+    });
+    s.until("its work", |_| works.is_finished());
+    s.a.frames(2);
+    s.a.says("Changed: the speed.");
+    s.a.says("2 of your ghosts are not as you had them.");
+    assert_eq!(buttons(&s), there);
+    // Nor when there is nothing to be shown.
+    s.session().open_race(None);
+    s.a.frames(2);
+    assert_eq!(buttons(&s), there, "without a race");
+    s.session().open_race(Some(made_up::race()));
+    s.a.frames(2);
+    drop((programs, works.join().expect("no panic")));
+    s.until("they are gone", |s| s.a.w.text.contains("was here"));
+    assert_eq!(buttons(&s), there);
+    // The click that ends all of it leaves the line where it is for as long as the pointer is there.
+    s.a.click("Put back");
+    s.a.frames(3);
+    assert!(s.session().doings().is_empty());
+    s.a.click("Stop");
+    s.a.frames(5);
+    assert!(!s.a.app.host.door.is_open());
+    assert_eq!(buttons(&s), there);
+    // Its card speaks of these buttons: open and shut.
+    for _ in 0..2 {
+        s.click_last("Programs");
+        s.a.frames(3);
+    }
+    assert!(
+        s.a.w.find("Put back").is_none(),
+        "nothing is left to be said"
+    );
+}
+
+/// What a program has taken away and nobody else has: **Leave it so** asks, by its name, and until the person says so there is a way back.
+#[test]
+fn nothing_goes_for_good_without_a_question() {
+    for answer in ["Not now", "Put back", "Let it go for good"] {
+        let mut s = Shared::with_race("join-gone");
+        s.switch_on();
+        s.session()
+            .call(Caller::Person, "drive.start", json!({}))
+            .expect("begins");
+        s.until("the wheel", |s| s.session().state().drive.wheel().is_some());
+        for (name, params) in [
+            ("drive.step", json!({ "steps": 300 })),
+            ("drive.stop", json!({ "keep": true, "name": "Only here" })),
+        ] {
+            s.session().call(Caller::Person, name, params).expect(name);
+        }
+        let mut p = s.a.app.host.caller();
+        let works = std::thread::spawn(move || {
+            p.ask("playback.set", json!({ "speed": 2 })).expect("sets");
+            p.ask("ghosts.remove", json!({ "ghosts": "g1" }))
+                .expect("removes");
+            p
+        });
+        s.until("its work", |_| works.is_finished());
+        s.a.frames(2);
+        s.a.says("Only here was taken off the track.");
+        let button = s.a.w.find("Leave it so").expect("a button");
+        s.a.click("Leave it so");
+        s.a.frames(3);
+        s.a.says("Let Only here go for good?");
+        for other in ["Not now", "Let it go for good"] {
+            let other = s.a.w.find(other).expect(other);
+            assert!(!other.intersects(button), "not under the same click");
+        }
+        assert_eq!(s.session().doings().taken, ["Only here"], "nothing yet");
+        s.click_last(answer);
+        s.a.frames(3);
+        let is_there = s.session().state().doc.has(1);
+        let left = s.session().doings().taken.len();
+        let want = match answer {
+            "Not now" => (false, 1),
+            "Put back" => (true, 0),
+            _ => (false, 0),
+        };
+        assert_eq!((is_there, left), want, "{answer}");
+        assert!(!s.a.w.text.contains("Let it go for good"), "{answer}");
+        // The settings were settled at once.
+        assert_eq!(s.session().persons_choices()["speed"], json!(2.0));
+    }
+}
+
+/// A mistake of ours outside of any call is the end of the visit of all programs, and not of the app.
+#[test]
+fn a_mistake_of_ours_ends_only_the_visit() {
+    let mut s = Shared::with_race("join-breaks");
+    s.switch_on();
+    let mut p = s.a.app.host.caller();
+    let hello = std::thread::spawn(move || {
+        p.ask("app.hello", json!({ "name": "one" })).expect("hello");
+        p.ask("drive.start", json!({})).expect("starts");
+        p
+    });
+    s.until("somebody", |_| hello.is_finished());
+    let mut p = hello.join().expect("no panic");
+    s.a.app.host.door.breaks = true;
+    s.turn();
+    s.a.frames(2);
+    assert!(!s.a.app.host.door.is_open());
+    assert!(!s.session().state().drive.is_on(), "nobody is at the wheel");
+    s.a.says("The toolkit has made a mistake while programs were working here");
+    // And everything goes on.
+    s.session()
+        .call(
+            Caller::Person,
+            "ghosts.set",
+            json!({ "ghosts": "gold", "skin": 3 }),
+        )
+        .expect("works");
+    s.a.app.host.door.let_in().expect("again");
+    let again = std::thread::spawn(move || p.ask("ghosts.list", json!({})));
+    s.until("an answer", |_| again.is_finished());
+    assert!(
+        again.join().expect("no panic").is_err(),
+        "that one was sent away"
+    );
+}
+
+/// The person's Ctrl+Z meets something of a program's: it says so, and what to do.
+#[test]
+fn an_undo_that_a_program_blocks_says_what_helps() {
+    let mut s = Shared::with_race("join-undo");
+    let set = json!({ "ghosts": "gold", "skin": 3 });
+    s.session()
+        .call(Caller::Person, "ghosts.set", set)
+        .expect("works");
+    let program = Caller::Connection(9);
+    s.session()
+        .call(
+            program,
+            "ghosts.set",
+            json!({ "ghosts": "gold", "skin": 5 }),
+        )
+        .expect("works");
+    let ctx = s.a.w.ctx.clone();
+    s.a.app.host.studio().send(tmds_session::EditUndo {});
+    let told = s.a.app.host.after_ui(&ctx);
+    assert!(told[0].contains("Put back, at the top"), "{told:?}");
+    s.a.frames(2);
+    s.a.click("Put back");
+    s.a.frames(2);
+    s.a.app.host.studio().send(tmds_session::EditUndo {});
+    assert_eq!(s.a.app.host.after_ui(&ctx), Vec::<String>::new());
+}
+
+/// **Show** goes to the race that plays behind another page.
+#[test]
+fn what_plays_unseen_can_be_shown() {
+    let mut s = Shared::with_race("join-show");
+    s.switch_on();
+    let mut p = s.a.app.host.caller();
+    let plays = std::thread::spawn(move || (p.ask("playback.play", json!({})), p));
+    s.until("an answer", |_| plays.is_finished());
+    let (plays, _p) = plays.join().expect("no panic");
+    let plays = plays.expect("plays");
+    assert_eq!(plays["shown"], false, "there is no view here: {plays}");
+    s.a.frames(2);
+    s.a.says("It plays where you cannot see it now.");
+    s.a.app.desk.page = Page::Library;
+    s.a.frames(2);
+    s.a.click("Show");
+    s.a.frames(2);
+    assert!(s.a.app.desk.page == Page::Views);
+}
+
+/// A tool of an assistant, in the app: what comes back as JSON, and whether it is an error.
+fn tool(m: &mut tmds_rpc::Mcp, name: &str, arguments: Json) -> (Json, bool) {
+    let params = json!({ "name": name, "arguments": arguments, "_meta": {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientInfo": { "name": "Helper" } } });
+    let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params });
+    let r = m.message(call, &never).expect("an answer")["result"].take();
+    let texts = r["content"].as_array().expect("a list");
+    let text = texts.last().expect("one")["text"].as_str().expect("a text");
+    (
+        serde_json::from_str(text).expect(text),
+        r["isError"] == true,
+    )
+}
+
+/// An assistant beside a person, through the real pipe: it comes in while they drive and is told so, hears when they have changed something, and its `if_revision`
+/// goes with its first command.
+#[test]
+fn an_assistant_minds_the_person() {
+    let mut s = Shared::with_race("join-minds");
+    s.switch_on();
+    s.session()
+        .call(Caller::Person, "drive.start", json!({}))
+        .expect("begins");
+    s.until("the wheel", |s| s.session().state().drive.wheel().is_some());
+    let folder = join_folder(&s.dir.0);
+    // It is a program of its own: here a thread that takes one question after the other.
+    let (questions, asked) = std::sync::mpsc::channel::<(&'static str, Json)>();
+    let (put, answers) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let join = Box::new(move |name: &str| Joined::new(&folder, None, name));
+        let mut m = tmds_rpc::Mcp::joined(join, tmds_rpc::Rights::default());
+        for (name, arguments) in asked {
+            let _ = put.send(tool(&mut m, name, arguments));
+        }
+    });
+    let ask = |s: &mut Shared, name: &'static str, arguments: Json| {
+        questions.send((name, arguments)).expect("it is there");
+        let mut got = None;
+        s.until("an answer", |_| {
+            got = answers.try_recv().ok();
+            got.is_some()
+        });
+        got.expect("there")
+    };
+    let track = json!({ "track": "sta/practice/0" });
+    let (open, is_error) = ask(&mut s, "open_studio", track);
+    assert!(!is_error && open["studio"].is_string(), "{open}");
+    assert_eq!(
+        (&open["driver"], &open["refused"]["data"]["why"]),
+        (&json!("the person"), &json!("driving"))
+    );
+    s.a.says("Helper is here, and only looks so far.");
+    s.session()
+        .call(Caller::Person, "drive.stop", json!({}))
+        .expect("stops");
+    let commands = |all: Json| json!({ "studio": open["studio"], "commands": all });
+    let skin =
+        |n: i32| json!([{ "method": "ghosts.set", "params": { "ghosts": "gold", "skin": n } }]);
+    let (first, is_error) = ask(&mut s, "run", commands(skin(3)));
+    assert!(!is_error, "{first}");
+    assert_eq!(first["others_changed"], false, "{first}");
+    assert!(first.get("unsaved").is_none(), "nobody knows that here");
+    let set = json!({ "ghosts": "silver", "skin": 4 });
+    s.session()
+        .call(Caller::Person, "ghosts.set", set)
+        .expect("works");
+    // It goes by what it saw before.
+    let mut late = commands(skin(5));
+    late["if_revision"] = first["revision"].clone();
+    let (e, is_error) = ask(&mut s, "run", late.clone());
+    assert!(is_error && e["error"]["data"]["why"] == "revision", "{e}");
+    let (seen, _) = ask(
+        &mut s,
+        "query",
+        commands(json!([{ "method": "ghosts.list" }])),
+    );
+    assert_eq!(seen["others_changed"], true, "{seen}");
+    late["if_revision"] = seen["revision"].clone();
+    // Its own changes in between are its own: only the first command asks.
+    let two = json!([skin(6)[0], skin(7)[0]]);
+    late["commands"] = two;
+    let (done, is_error) = ask(&mut s, "run", late);
+    assert!(!is_error, "{done}");
+    assert_eq!(done["others_changed"], false, "{done}");
+    let (e, is_error) = ask(
+        &mut s,
+        "write_file",
+        json!({ "studio": open["studio"], "path": "x/a.json", "query": { "method": "ghosts.list" } }),
+    );
+    assert!(
+        is_error && e["error"]["data"]["kind"] == "not_allowed",
+        "{e}"
+    );
+    let (closed, _) = ask(&mut s, "close_studio", json!({ "studio": open["studio"] }));
+    assert_eq!(closed, json!({ "closed": true }));
+}
+
+/// Nobody is waited for: `jobs.wait` without a job is about the caller's own.
+#[test]
+fn others_work_is_not_waited_for() {
+    let mut s = Shared::with_race("join-wait");
+    s.session()
+        .call(Caller::Person, "drive.start", json!({}))
+        .expect("begins");
+    let mut p = s.a.app.host.caller();
+    let waits = std::thread::spawn(move || p.ask("jobs.wait", json!({})));
+    // Only the programs' turn: the person's job goes on, and on.
+    let ctx = s.a.w.ctx.clone();
+    let patience = Patience::new();
+    while !waits.is_finished() {
+        s.a.app.serve_programs(&ctx);
+        patience.check("the answer");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(
+        waits.join().expect("no panic").expect("done")["state"],
+        "done"
+    );
+}
+
 // --- as in the guide ----------------------------------------------------------------------------------------
 
 const PAGE: &str = include_str!("../../../docs/scripting.md");
@@ -422,7 +777,8 @@ impl Shared {
         c.args(args)
             .current_dir(&self.dir.0)
             .env("PATH", std::env::join_paths(path).expect("a path"))
-            .env("TMDS_LIBRARY_DIR", &self.dir.0)
+            .envs(HOMES.map(|h| (h, &self.dir.0)))
+            .env("TMDS_LIBRARY_DIR", self.dir.0.join("elsewhere"))
             .env_remove("TMDS_GAME")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -458,8 +814,11 @@ fn the_guide_works_as_written() {
     s.switch_on();
     let tmds = tmds().to_string_lossy().into_owned();
     let lines: Vec<&str> = blocks("sh").concat().leak().lines().collect();
-    assert_eq!(lines.len(), 4, "{lines:?}");
-    for l in lines {
+    let [shows @ .., brings] = &lines[..] else {
+        panic!("{lines:?}");
+    };
+    assert_eq!(shows.len(), 4, "{lines:?}");
+    for l in shows {
         let args: Vec<&str> = l.split(' ').skip(1).collect();
         s.runs(&tmds, &args, None);
     }
@@ -490,6 +849,19 @@ fn the_guide_works_as_written() {
         studio.read().doc.name(GhostKey::Number(1)),
         Some("My first")
     );
+    // Somebody's own file comes along, is the last one, and goes with the call that has brought it.
+    let there = |s: &mut Shared| s.session().state().doc.own_ghosts().count();
+    let before = there(&mut s);
+    let copied = s.dir.0.join("mine.ghost");
+    std::fs::copy(s.dir.0.join("ghosts/first.ghost"), copied).expect("copies");
+    let args: Vec<&str> = brings.split(' ').skip(1).collect();
+    let said = s.runs(&tmds, &args, None);
+    assert!(said.contains("gaps"), "{said}");
+    s.until("it is gone again", |s| there(s) == before);
+    // The number of the process without a sign between.
+    let me = std::process::id().to_string();
+    let undone = s.runs(&tmds, &["call", "--join", &me, "edit.undo"], None);
+    assert!(undone.contains("somebody new"), "it says why: {undone}");
     // The program.
     std::fs::write(s.dir.0.join("show.py"), blocks("python")[0]).expect("writes");
     let python = if cfg!(windows) { "python" } else { "python3" };
@@ -500,7 +872,25 @@ fn the_guide_works_as_written() {
     );
     assert!(s.is_open("sta/practice/0"));
     assert!(studio.read().stage.transport.playing);
-    s.until("they are gone", |s| s.a.w.text.contains("Nobody has yet."));
+    // And the drive, with the beginning of the first.
+    let begin = blocks("python")[0]
+        .split_once("call(\"app.hello\"")
+        .expect("the beginning")
+        .0;
+    let drive = begin.to_owned() + blocks("python")[1];
+    std::fs::write(s.dir.0.join("drive.py"), drive).expect("writes");
+    s.runs(python, &["drive.py"], None);
+    {
+        let studio = s.a.app.host.studio();
+        let state = studio.read();
+        let mut own = state.doc.own_ghosts().map(|(n, _)| GhostKey::Number(n));
+        assert!(own.any(|k| state.doc.name(k) == Some("Before your eyes")));
+    }
+    s.until("they are gone", |s| {
+        s.a.w
+            .text
+            .contains("A short drive was here and opened Stadium B1")
+    });
 }
 
 /// An assistant's client: it starts before the app lets anybody in, and joins when the studio is opened. It sees what the person has open, a picture of it, and
@@ -518,7 +908,7 @@ fn an_assistant_works_in_the_app() {
     let tool = |id: i32, name: &str, arguments: Json| {
         json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": arguments } }).to_string() + "\n"
     };
-    let begin = json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": { "protocolVersion": "2025-11-25" } }).to_string() + "\n";
+    let begin = json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": { "protocolVersion": "2025-11-25", "clientInfo": { "name": "test", "title": "A test\u{202e} client", "version": "1" } } }).to_string() + "\n";
     let said = s.runs(
         &tmds().to_string_lossy(),
         &["mcp", "--join"],
@@ -539,7 +929,8 @@ fn an_assistant_works_in_the_app() {
     s.switch_on();
     let mut child = Command::new(tmds())
         .args(["mcp", "--join"])
-        .env("TMDS_LIBRARY_DIR", &s.dir.0)
+        .envs(HOMES.map(|h| (h, &s.dir.0)))
+        .env("TMDS_LIBRARY_DIR", s.dir.0.join("elsewhere"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -573,14 +964,14 @@ fn an_assistant_works_in_the_app() {
         (&json!("sta/practice/0"), &json!(true))
     );
     let studio = studio["studio"].clone();
-    s.a.says("tmds mcp has joined");
+    s.a.says("A test client is here, and only looks so far.");
     let commands = json!([{ "method": "ghosts.set", "params": { "ghosts": "gold", "skin": 7 } }]);
     let run = talk(
         &mut s,
         tool(2, "run", json!({ "studio": studio, "commands": commands })),
     );
     assert_eq!(run["isError"], false, "{run}");
-    s.a.says("tmds mcp has joined, last: ghosts.set");
+    s.a.says("A test client is here, and changed ghosts.");
     let look = talk(
         &mut s,
         tool(3, "look", json!({ "studio": studio, "size_px": 300 })),

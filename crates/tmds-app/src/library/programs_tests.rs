@@ -11,6 +11,25 @@ impl App {
         let r = session.session().call(SCRIPT, name, params);
         r.unwrap_or_else(|e| panic!("{name}: {e}"))
     }
+
+    /// The game is closed, whatever goes with it, and opened again on the same track.
+    fn close_and_open(&mut self) {
+        let track = |a: &Self| a.app.host.studio().read().race.as_ref().map(|r| r.source);
+        let before = track(self);
+        self.app.host.drives_may_go = true;
+        let ctx = self.w.ctx.clone();
+        self.app.act(&pages::Act::Close(pages::Thing::Game), &ctx);
+        assert!(self.app.desk.game.is_none(), "it is closed");
+        assert!(track(self).is_none());
+        // One that is kept can open by itself.
+        self.rest();
+        if self.app.desk.game.is_none() {
+            self.app.show_game(Rc::new(rom()));
+        }
+        self.app.desk.page = Page::Views;
+        self.rest();
+        assert!(before.is_some() && track(self) == before);
+    }
 }
 
 /// Everything that is stored: the list, the settings and the files, byte for byte.
@@ -109,13 +128,9 @@ fn nothing_a_program_does_reaches_the_library() {
     a.turns(20);
     assert!(a.on_track().is_empty());
     {
+        let held = a.app.host.shell().session().doings().taken;
+        assert_eq!(held, ["Drive 1", "Drive 2"], "as the person calls them");
         let studio = a.app.host.studio();
-        let held: Vec<String> = studio
-            .read()
-            .taken_by_programs()
-            .map(str::to_owned)
-            .collect();
-        assert_eq!(held, ["X", "Drive 2"]);
         assert_eq!(
             studio.read().unsaved(),
             Vec::<String>::new(),
@@ -190,11 +205,7 @@ fn what_a_program_makes_is_kept_by_the_person() {
     a.program("ghosts.remove", json!({ "ghosts": ["g3", "g4"] }));
     a.rest();
     assert!(everything(&place) == before);
-    let studio = a.app.host.studio();
-    assert_eq!(
-        studio.read().taken_by_programs().collect::<Vec<_>>(),
-        ["Fast"]
-    );
+    assert_eq!(a.app.host.shell().session().doings().taken, ["Fast"]);
 }
 
 /// A run that is kept again takes the place of what it was kept as. The library loses nothing by that, if a program does it.
@@ -281,5 +292,153 @@ fn a_programs_choices_are_not_stored() {
     a.app.act(&pages::Act::UsualSettings, &a.w.ctx);
     a.rest();
     assert_eq!(chosen(&a), Choices::new());
-    assert!(!a.app.host.studio().read().has_guests_changes());
+    assert!(a.app.host.shell().session().doings().is_empty());
+}
+
+/// What a program has kept is not stored by itself, also when the game was closed and opened since. Nor what it has made of the person's run.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn what_a_program_makes_is_not_stored_after_a_closed_game() {
+    let (place, mut a) = with_two("programs-reopen");
+    let before = everything(&place);
+    a.program("drive.start", json!({}));
+    a.turn_until("the wheel", |a| {
+        a.app.host.studio().read().drive.wheel().is_some()
+    });
+    a.program("drive.step", json!({ "steps": 300 }));
+    a.program("drive.stop", json!({ "keep": true, "name": "Its own" }));
+    a.program(
+        "ghosts.import",
+        json!({ "from": gold(), "name": "Brought" }),
+    );
+    a.rest();
+    assert!(everything(&place) == before);
+    for _ in 0..2 {
+        a.close_and_open();
+        a.turns(20);
+        assert!(everything(&place) == before, "nothing is kept by itself");
+        assert_eq!(a.on_track().len(), 4, "and all of it is there");
+    }
+    let number = {
+        let studio = a.app.host.studio();
+        let s = studio.read();
+        let mut own = s.doc.own_ghosts();
+        let is_it = |n: &u32| s.doc.name(GhostKey::Number(*n)) == Some("Its own");
+        own.find_map(|(n, _)| is_it(&n).then_some(n))
+            .expect("there")
+    };
+    a.app.host.studio().wish(tmds_session::Wish::Keep(number));
+    a.rest();
+    assert_eq!(a.names_kept(), ["Drive 1", "Drive 2", "Its own"]);
+    // From here on it is the person's.
+    let before = everything(&place);
+    a.close_and_open();
+    assert!(everything(&place) == before);
+}
+
+/// Programs can make ghosts and take them away again for days: nothing of them stays, beyond what undo needs for as long as they are here.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn ghosts_that_come_and_go_leave_nothing_behind() {
+    let (place, mut a) = with_two("programs-memory");
+    let before = everything(&place);
+    let mut most = (0, 0);
+    let (rounds, each) = (4, 80);
+    for round in 0..rounds {
+        let who = Caller::Connection(10 + round);
+        let call = |a: &App, name: &str, params: Json| {
+            let r = a.app.host.shell().session().call(who, name, params);
+            r.unwrap_or_else(|e| panic!("{name}: {e}"))
+        };
+        for i in 0..each {
+            // Each is another recording, and so another file: the left button for as long as nobody else has held it.
+            let long = 2 + i + each * round;
+            call(&a, "runs.add", json!({ "of": "g1" }));
+            let press = json!([{ "button": "left", "from_step": 1, "to_step": 1 + long }]);
+            call(
+                &a,
+                "runs.set_presses",
+                json!({ "run": "last", "from_step": 0, "to_step": 400, "buttons": ["left"], "presses": press }),
+            );
+            a.rest();
+            call(&a, "runs.keep", json!({ "run": "last" }));
+            a.turns(2);
+            if i % 2 == 0 {
+                // Kept again with other buttons.
+                call(&a, "edit.undo", json!({}));
+                a.turns(1);
+            }
+            call(&a, "ghosts.remove", json!({ "ghosts": "last" }));
+            a.turns(1);
+            let now = (a.app.desk.ghosts.len(), a.app.desk.links.count());
+            most = (most.0.max(now.0), most.1.max(now.1));
+        }
+        if round + 1 < rounds {
+            a.app.host.shell().session().caller_left(who);
+            continue;
+        }
+        // Whoever is still here can bring back what they have taken away, with its file.
+        let there = a.on_track().len();
+        call(&a, "edit.undo", json!({}));
+        a.rest();
+        assert_eq!(a.on_track().len(), there + 1);
+    }
+    assert!(everything(&place) == before);
+    assert!(most.0 <= 4, "{} ghosts are held open", most.0);
+    let all = rounds * each;
+    assert!(most.1 < all as usize / 2, "{} links of {all}", most.1);
+}
+
+/// The person's run that a program has kept again, with other buttons: put back, it is the recording that it was, and the library has never lost it.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_run_that_was_kept_again_can_be_put_back() {
+    let (place, mut a) = with_two("programs-kept-again");
+    let press = |from: i32| {
+        json!({ "run": "g3", "from_step": 0, "to_step": 100, "buttons": ["left"],
+            "presses": [{ "button": "left", "from_step": from, "to_step": from + 20 }] })
+    };
+    a.call("runs.add", json!({ "of": "g1" }));
+    a.call("runs.set_presses", press(20));
+    a.rest();
+    a.call("runs.keep", json!({ "run": "g3" }));
+    a.rest();
+    assert_eq!(a.items().len(), 3);
+    let before = everything(&place);
+    let file = |a: &App| a.app.host.studio().read().file_of(3);
+    let mine = file(&a);
+    a.program("edit.undo", json!({}));
+    a.program("runs.add", json!({ "of": "g3" }));
+    a.program("ghosts.set", json!({ "ghosts": "g3", "name": "X" }));
+    a.program("ghosts.remove", json!({ "ghosts": "g3" }));
+    a.rest();
+    assert!(everything(&place) == before);
+    a.app.host.shell().session().put_back();
+    a.rest();
+    assert_eq!(file(&a), mine);
+    assert!(everything(&place) == before, "it was never away");
+    a.turns(20);
+    assert!(everything(&place) == before);
+}
+
+/// A ghost that a program has taken off the track, and that the person forgets in the library, or keeps there, before they have answered: what would be lost
+/// goes by how it is then.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn what_would_be_lost_goes_by_the_library() {
+    let (_place, mut a) = with_two("programs-lost");
+    let gone = |a: &App| a.app.host.shell().session().would_be_gone();
+    a.program("ghosts.remove", json!({ "ghosts": "g1" }));
+    a.rest();
+    assert_eq!(gone(&a), Vec::<String>::new(), "the library has it");
+    let id = a.items()[0].id.clone();
+    a.app
+        .act(&pages::Act::Forget(pages::Thing::Stored(id)), &a.w.ctx);
+    a.rest();
+    a.turns(5);
+    assert_eq!(a.names_kept(), ["Drive 2"]);
+    assert_eq!(gone(&a), ["Drive 1"], "nobody has it now but this window");
+    a.app.host.shell().session().put_back();
+    a.rest();
+    assert_eq!(a.on_track().len(), 2);
 }

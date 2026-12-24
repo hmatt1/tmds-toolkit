@@ -252,7 +252,7 @@ fn write_programs_review_renders() {
         a.click("Let programs join");
         a.save("programs_3_on");
         let joins = std::thread::spawn(move || {
-            tmds_rpc::join::Joined::new(&places, None, "tmds mcp").expect("joins")
+            tmds_rpc::join::Joined::new(&places, None, "Claude Code").expect("joins")
         });
         let patience = Patience::new();
         while !joins.is_finished() {
@@ -304,8 +304,33 @@ fn write_programs_review_renders() {
         );
         a.settle();
         a.save("programs_7_kept");
+        // The person's own, which nobody else has, and a program takes it away.
+        for (name, params) in [
+            ("ghosts.set", json!({ "ghosts": "g1", "name": "My best" })),
+            ("runs.add", json!({ "of": "g1" })),
+        ] {
+            let shell = a.app.host.shell();
+            let done = shell
+                .session()
+                .call(tmds_session::Caller::Person, name, params);
+            done.expect(name);
+        }
+        a.app.host.shell().session().take_on(1);
+        ask(&mut a, "ghosts.remove", json!({ "ghosts": "g1" }));
+        a.settle();
+        a.save("programs_8_taken");
+        a.click("Leave it so");
+        a.save("programs_9_asked");
+        a.click("Not now");
+        ask(&mut a, "playback.play", json!({}));
+        a.app.desk.page = Page::Library;
+        // Not until everything is calm: it plays, and that would be its end.
+        for _ in 0..4 {
+            a.frame();
+        }
+        a.save("programs_10_unseen");
         a.click("Stop");
-        a.save("programs_8_stopped");
-        a.tell("programs_8_stopped");
+        a.save("programs_11_stopped");
+        a.tell("programs_11_stopped");
     }
 }

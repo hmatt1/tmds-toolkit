@@ -1,6 +1,7 @@
 //! `tmds call`, `run`, `commands`, `rpc` and `mcp`: the studio's commands without its window, or with `--join` in the app that is open (`docs/studio/scripting.md`). What a command does is not here but in
 //! `tmds-session`, and what a caller may do is in `tmds-rpc`.
 
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::{BufReader, Read, Write, stdin, stdout};
 use std::path::PathBuf;
@@ -15,7 +16,7 @@ use tmds_rpc::join::Joined;
 use tmds_rpc::protocol::{
     End, Line, Lines, Message, as_json, guarded, quiet_panics, serve, serve_beside, serve_mcp,
 };
-use tmds_rpc::typed::{for_people, params_of};
+use tmds_rpc::typed::{for_people, params_by, params_of};
 use tmds_rpc::{Desk, Folder, Game, Headless, Mcp, Rights, library_place, never};
 use tmds_session::{
     Error, FieldSpec, Kind, MAX_CALL, MAX_NAME, Options, Spec, clean_text, spec, specs, to_base64,
@@ -58,7 +59,9 @@ pub struct StudioArgs {
     /// Open this track first, like `sta/easy/0` or "Stadium B1".
     #[arg(long)]
     track: Option<String>,
-    /// Put this ghost file on the track first. Can be given several times: they are g1, g2 and so on, with the names of their files.
+    /// Put this ghost file on the track first. Can be given several times. In a studio of its own they are g1, g2 and so on, with the names of their files. In the
+    /// app (--join) others may be there already: ghost=last means the one given last, and they go again when this program ends, unless a run was made of them or the
+    /// person has kept or changed them.
     #[arg(long, value_name = "FILE", requires = "track")]
     ghost: Vec<PathBuf>,
 }
@@ -215,6 +218,9 @@ impl StudioArgs {
             if !name.is_empty() {
                 params["name"] = name.into();
             }
+            if self.host.join.is_some() {
+                params["while_you_are_here"] = true.into();
+            }
             first("ghosts.import", params)?;
         }
         Ok(desk)
@@ -230,6 +236,29 @@ impl CallOptions {
             ..own
         }
     }
+}
+
+/// `--join 1234` is `--join=1234`: no command and no file is called by a number alone, and clap would take it for one.
+pub fn with_joined_number(args: impl Iterator<Item = OsString>) -> Vec<OsString> {
+    let mut out: Vec<OsString> = Vec::new();
+    let mut is_open = true;
+    for a in args {
+        let is_number = a
+            .to_str()
+            .is_some_and(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()));
+        match out.last_mut() {
+            Some(last) if is_open && is_number && last == "--join" => {
+                last.push("=");
+                last.push(a);
+            }
+            _ => {
+                // Behind this everything is what it is.
+                is_open &= a != "--";
+                out.push(a);
+            }
+        }
+    }
+    out
 }
 
 // --- call ---------------------------------------------------------------------------------------------------
@@ -268,15 +297,35 @@ pub fn call(a: &CallArgs) -> ExitCode {
                 ),
             )
         };
-        let spec = spec(&a.method).ok_or_else(none)?;
-        let params = params_of(spec, &a.args, given(a.params.as_deref())?).map_err(usage)?;
+        let own = spec(&a.method);
+        if own.is_none() && a.studio.host.join.is_none() {
+            return Err(none());
+        }
+        let given = given(a.params.as_deref())?;
+        let typed = |schema: &Json| params_by(schema, &a.args, given.clone()).map_err(usage);
+        let options = a.options.over(Options::default());
+        // What is typed wrongly is said before anything is opened.
+        let params = own.map(|s| params_of(s, &a.args, given.clone()).map_err(usage));
+        let params = params.transpose()?;
+        let mut desk = a.studio.open("tmds call")?;
+        let params = match params {
+            Some(p) => p,
+            // The app may be a newer one, which has it, and says what it takes.
+            None => {
+                let about = json!({ "method": a.method });
+                let about = desk.call("commands.get", about, &Options::default(), &never);
+                match about {
+                    Ok(about) => typed(&about["params"])?,
+                    Err(e) if e.kind == Kind::NotFound => {
+                        // Its own words say which of the two is old, if one is.
+                        return desk.call(&a.method, Json::Null, &options, &never);
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+        };
         // What cannot work without a second call is a script.
-        a.studio.open("tmds call")?.call(
-            spec.name,
-            params,
-            &a.options.over(Options::default()),
-            &never,
-        )
+        desk.call(&a.method, params, &options, &never)
     };
     match guarded(run).0 {
         Ok(answer) => {
@@ -431,12 +480,12 @@ pub fn mcp(a: &McpArgs) -> ExitCode {
         };
         // Its client starts it long before anybody asks for anything: the app is looked for when a studio is opened.
         let (join, which) = (a.join, McpArgs::default());
-        let join = Box::new(move || {
+        let join = Box::new(move |name: &str| {
             McpArgs {
                 join,
                 ..which.clone()
             }
-            .app("tmds mcp")
+            .app(name)
         });
         serve_mcp(&mut Mcp::joined(join, rights), stdin(), stdout());
         return ExitCode::SUCCESS;
@@ -660,6 +709,33 @@ mod tests {
                 read_line(bad.as_bytes()).expect_err(bad).kind,
                 Kind::Invalid
             );
+        }
+    }
+
+    #[test]
+    fn a_number_behind_join_is_its_process() {
+        let joined = |line: &str| {
+            let all = with_joined_number(line.split(' ').map(OsString::from));
+            let all: Vec<String> = all
+                .into_iter()
+                .map(|a| a.into_string().expect("text"))
+                .collect();
+            all.join(" ")
+        };
+        for (typed, is) in [
+            (
+                "tmds call --join 1234 app.hello",
+                "tmds call --join=1234 app.hello",
+            ),
+            (
+                "tmds call app.hello --join 1234",
+                "tmds call app.hello --join=1234",
+            ),
+            ("tmds call --join app.hello", "tmds call --join app.hello"),
+            ("tmds call --join=1 2", "tmds call --join=1 2"),
+            ("tmds x -- --join 5", "tmds x -- --join 5"),
+        ] {
+            assert_eq!(joined(typed), is);
         }
     }
 

@@ -117,6 +117,8 @@ impl LastDrive {
 pub(crate) struct Parked {
     number: u32,
     parts: Vec<(Part, Value)>,
+    /// What of it a program has changed, and how the person had that.
+    before: Vec<(Part, Option<Value>)>,
 }
 
 /// The drives of this session.
@@ -142,7 +144,7 @@ impl State {
         };
         let mut all: Vec<String> = kept.into_iter().map(name).collect();
         all.extend(self.undone_only_here().map(str::to_owned));
-        all.extend(self.taken_only_here().map(|t| t.name.clone()));
+        all.extend(self.only_here_by_programs());
         let finishes = self.finishes();
         let newest_open = finishes.iter().rposition(|f| f.open);
         for i in (0..finishes.len()).filter(|i| finishes[*i].open).rev() {
@@ -166,7 +168,7 @@ impl State {
             || self.unsaved_runs().next().is_some()
             || self.finishes().iter().any(|f| f.open)
             || self.undone_only_here().next().is_some()
-            || self.taken_only_here().next().is_some()
+            || self.only_here_by_programs().next().is_some()
             || self.lone_copies().next().is_some()
     }
 
@@ -484,6 +486,7 @@ impl Session {
         let s = self.state_mut();
         s.saved.insert(number);
         s.unsaved.remove(&number);
+        self.look_at_guests();
     }
 
     /// The person has a run as a file now, as it was when they asked for that. What the file does not hold, the buttons behind an early end, is still
@@ -493,16 +496,21 @@ impl Session {
         if s.driven(number).is_some_and(|d| d.is_whole()) {
             s.saved_runs.insert(number, Arc::clone(run));
         }
+        self.look_at_guests();
     }
 
     /// The host tells where it has a ghost. `is_only_one`: if it is not kept, there is no other copy of it that anybody knows of.
     pub fn set_stored(&mut self, number: u32, stored: Stored, is_only_one: bool) {
         let s = self.state_mut();
-        s.stored.insert(number, stored);
+        let is_new = s.stored.insert(number, stored) != Some(stored);
         if stored != Stored::Kept && is_only_one && !s.saved.contains(&number) {
             s.unsaved.insert(number);
         } else {
             s.unsaved.remove(&number);
+        }
+        // The host says it again in every frame.
+        if is_new {
+            self.look_at_guests();
         }
     }
 
@@ -558,6 +566,7 @@ impl Session {
             Parked {
                 number: *n,
                 parts: parts.collect(),
+                before: self.history().before.changed_of(&s.doc, *n),
             }
         };
         let there = s.drives.iter().filter(|n| s.doc.file(**n).is_some());
@@ -566,13 +575,21 @@ impl Session {
         // A run as it is, with buttons that are not driven, too: it may end early now, and that is just what somebody is about to change.
         all.extend(s.changed_runs().map(|n| parked(&n)));
         all.extend(s.lone_copies().map(|n| parked(&n)));
-        // And what a program has taken off the track, if nobody else has it.
         if !crate::guests::IN_A_BROWSER {
-            let taken = s.taken_only_here().map(|t| Parked {
+            let held = &self.history().before;
+            // What a program has taken off the track, as the person had it, if nobody else has it.
+            let taken = s.guests.taken.iter().filter(|t| t.is_only_here);
+            let taken = taken.map(|t| Parked {
                 number: t.number,
-                parts: t.parts.clone(),
+                parts: held.parts_of(&s.doc, t.number, false),
+                before: Vec::new(),
             });
             let taken: Vec<Parked> = taken.collect();
+            // And runs to which it has given the buttons of what they were copied from.
+            let runs = held.runs(&s.doc).into_iter().map(|(n, _)| n);
+            let there = |n: &u32| s.doc.has(*n) && all.iter().all(|p| p.number != *n);
+            let runs: Vec<Parked> = runs.filter(there).map(|n| parked(&n)).collect();
+            all.extend(runs);
             self.state_mut()
                 .unsaved
                 .extend(taken.iter().map(|t| t.number));
@@ -600,6 +617,14 @@ impl Session {
         if let Err(e) = self.edit_at_start("Drives", back) {
             debug_assert!(false, "they were sound: {e}");
         }
+        if !crate::guests::IN_A_BROWSER {
+            for p in &mut parked {
+                for (part, had) in std::mem::take(&mut p.before) {
+                    self.hold_before(part, had);
+                }
+            }
+            self.look_at_guests();
+        }
         // The host looks after them again, but for copies.
         for p in &parked {
             if self.state().copies.contains_key(&p.number) {
@@ -624,7 +649,8 @@ impl Session {
         s.brought = BTreeSet::new();
         s.copies = BTreeMap::new();
         s.named = 0;
-        s.guests.taken.clear();
+        s.guests = crate::guests::Guests::default();
+        self.forget_programs();
     }
 
     /// The kept drives that wait for a game, and those of the open one.
@@ -690,6 +716,8 @@ impl Session {
             self.leave_the_wheel(true);
             self.turned();
         }
-        self.forget_caller(who);
+        if who != Caller::Person {
+            self.guest_left(who);
+        }
     }
 }

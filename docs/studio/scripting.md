@@ -192,18 +192,23 @@ A script or an assistant joins the app that is open, and both work on the same p
 
 **8.1 What a program does to a ghost stays on the track.** The library follows the track by its *state* (`library/on_track.rs`): a drive that is no longer there is forgotten, one with another name is renamed. So:
 
-1. The session knows of each ghost **who** was the last to make it come or go, and who has named it (`History::hands`), and of each look and each name whether a program has set it last (`History::is_a_programs`).
-   Whichever way: a command, a table, undo, doing again. `edit.undo` counts as whoever calls it.
-2. **The library follows only what the person did.** `compare_ghost` lets go of a ghost that a program has taken off the track and leaves the library alone, `compare_names` does not rename, and
-   `keep_looks` and `hold_looks` take each look that a program has set from the library (`Session::persons_look_of`), field by field.
-3. **What a program has taken off** is held with all it had (`guests.rs`), if the program has not made it itself. It counts as unsaved if it is stored nowhere and in no file, and closing the game parks it with the kept
-   drives. **Put back** brings it back as it was.
-4. **What a program makes or brings** is on the track and only open. The person has **Keep it on this device**, and it is stored with the name and the looks that it has then: from there on it is theirs.
+1. The session knows of each ghost **who** was the last to make it come or go, and who has named it (`History::hands`). Whichever way: a command, a table, undo, doing again. `edit.undo` counts as whoever calls it.
+2. **How the person had it** is held part by part (`before.rs`). A step leaves its number with every value it puts into the document; for each value that a program's step has left, the session holds what the person had there before any
+   program came. So it does not matter how often a thing was changed, or whether the steps are still known. It holds for names, looks, locks, lines, the buttons of runs, their recordings, and ghosts that were taken off.
+3. **The library follows only what the person did.** `compare_ghost` lets go of a ghost that a program has taken off the track and leaves the library alone; names and looks go into the library as the person has them (`persons_name_of`,
+   `persons_look_of`).
+4. **What a program makes or brings** is on the track and only open: `waits_for_the_person`, also when it was made long ago and the game was closed since. The person has **Keep it on this device**, and it is stored with the name and the looks
+   that it has then: from there on it is theirs. A ghost that a program has made and taken off again leaves nothing behind but the step that can bring it back.
 5. **Choices** ([library.md](library.md) 7.6): of each choice that a program changes, the session holds what it was before. `Session::persons_choices` is what the app remembers. Whoever changes the same thing in the app has
    chosen it. The open track is one of these: where a program goes is not where the person was.
 6. `do_it` is still the one way from the library onto the track, and what **Remove** means for the person has not changed.
 
-**Put back** is about the person's choices and the ghosts that were taken off. It takes back no edit of a ghost that is there, and does not open the track from before.
+**Put back** takes back everything that programs have done to what is the person's: choices, looks, names, locks, buttons, and ghosts that were taken off. It is no step. The programs' steps about these things are gone with it, and the person's
+own steps find everything as they have left it, so Ctrl+Z goes on from where they were. What a program has made itself stays. What the person has done
+since stays as well, also on the same ghost. The track from before is not opened again.
+
+**Leave it so** settles the choices. Ghosts and runs follow if nothing is lost by it. If something would be gone for good, since no storage and no file has it, the person is asked by its name, and until they have answered it is held, and named
+as unsaved.
 
 **8.2 One way in.** `Desk` has the rights and the files, and sits in the program `tmds`, also in front of the app. In the app each connection has a `Seat`, which has neither: a call that names a file is `not_allowed` there, whoever has sent it. So **the app gives no right to any file**,
 and nothing in it has to be chosen or shown about that. `tmds` reads the file that a call names and sends its bytes, and writes what comes back. `library.list` is read by `tmds` as well.
@@ -215,25 +220,33 @@ and nothing in it has to be chosen or shown about that. `tmds` reads the file th
 **8.3 Turns.**
 
 - **Work first, then calls** (`Host::turn`, then `Host::serve`): whoever waits for something that is done by now hears of it in the same turn. In a hidden window the next one can be far away.
-- Calls run between two frames, for at most 4 ms, 50 ms in a hidden window. After an answer its program is given half a millisecond to send the next one: so a program that asks and waits gets a few dozen calls into a frame, not one.
+- Calls run between two frames, for at most 4 ms, 1 ms while the person drives, 50 ms in a hidden window. After an answer its program is given half a millisecond to send the next one: so a program that asks and waits gets a few dozen calls into a frame, not one.
 - **No single call may take long.** `runs.try` stops after 20 000 steps with a window, whatever `most_steps` says, and `tried` says how far it got. `tracks.open` takes as long as a click on the track does, and `tracks.look` 10 ms.
 - **While the person drives, or is about to,** a program can ask anything, and changes nothing that belongs to the drive: `busy`, `why: driving`, for the clock, the camera, sounds, lines, opening a track, and for the ghost that
-  they race against and the one they have taken over. This holds for undo and doing again as well. Other ghosts can still be edited. While they hold the timeline, nobody else moves it (`why: held`).
+  they race against and the one they have taken over. This holds for undo and doing again as well. Other ghosts can still be edited. What takes long is `busy` as well, also if it only looks: `runs.try`, everything that has a run driven, tables, files, `tracks.look`, `physics.explain`. While they hold the timeline, nobody else moves it (`why: held`).
 - The person can take the wheel from a program at any time, and pause or stop its drive.
-- Whoever goes calls off what they have not waited for, and lets go of the wheel.
+- Whoever goes calls off what they have not waited for, imports that have begun as well, and lets go of the wheel.
+- **A mistake of ours outside of a call** sends all programs away and is said in the card. The person's work goes on.
+- `jobs.wait` without a job is about the caller's own work: the person's never ends.
 
 **8.4 The pipe** (`tmds-rpc/src/join/`). A named pipe on Windows, a socket file elsewhere. No port.
 
-- **What protects it, in this order:** the **access list** (Windows: `D:P(A;;GA;;;OW)`, the owner of the pipe and nobody else, with nothing inherited; elsewhere mode 0600 in a folder of mode 0700), **no remote clients**, **first instance** (if the name is
+- **What protects it, in this order:** the **access list** (Windows: `D:P(A;;GA;;;OW)S:(ML;;NWNRNX;;;ME)`, the owner of the pipe and nobody else, with nothing inherited, and no program of theirs that runs with fewer rights than usual; elsewhere mode 0600 in a folder of mode 0700), **no remote clients**, **first instance** (if the name is
   taken already, we do not start), and **the client's check of the server**: that the process at the other end is the one that the file names. The random name only keeps others from guessing where to try.
-- **The file** (`join/PROCESS.json` among the toolkit's own data) has the name, which is new each time, and the number of the process. Only the user can write there. It is written when joining is switched on and deleted when it ends. What a killed
-  app has left is taken away by the next one, and a client that cannot get in anywhere passes it over.
+  Our client opens the pipe for identification only: whoever is at the other end cannot act in its name.
+- **No token is asked of a program, but the app shows one:** a secret that stands in its file and is its first line to whoever comes (`app.here`). Before that has come, and is the right one, a client says nothing at all.
+- **The file** (`join/PROCESS.json` among the toolkit's own data) has the name, which is new each time, the number of the process, and the secret. It is always in the user's own folder for such data, whatever `TMDS_LIBRARY_DIR` says: a library
+  can be anywhere, also where others may write. It is written when joining is switched on and deleted when it ends. What a killed app has left is taken away by the next one, and a client that cannot get in anywhere passes it over. A file
+  goes only if its app is certainly gone. One that cannot be read, or is of another version, stays.
+- **Versions.** The first line has the version of the interface and of the toolkit, and it looks the same in every version, as do `format`, `name` and `process` in the file. If the two do not fit, the error says which is the older one and what to
+  do. If they fit and one knows more commands, `tmds` passes on what it does not know, and an unknown kind of error keeps its name and its number.
 - **Several apps:** each has its file. With more than one, `--join` says so and wants `--join=PROCESS`.
-- **Off until switched on**, for this run of the app only. A line at the top of every page says that it is on, who has joined and what they did last. **Stop** ends the connections, drops the calls that wait, lets go of the wheel, and switches joining off, or
+- **Off until switched on**, for this run of the app only. A line at the top of every page says that it is on, who has joined and what they did, in words, also when they are gone again. Its buttons are always the same in the same places, before the text, and it does not go away under the pointer. **Stop** ends the connections, drops the calls that wait, lets go of the wheel, and switches joining off, or
   the program would be back at once. The line stays after that for as long as there is something to put back.
 - **Both ends can be ended from outside**, also while they read or write: a client that has stopped reading holds up its own thread, and that ends with **Stop**, too. On Windows the pipe is one that never makes anybody wait, and the waiting is done by us.
 - **Not offered when the app runs as administrator**, or a program of the same user would get more through us than it has. It is told by whether the folder `System32\config` can be listed: only an administrator can.
-- **At most 8 programs.** Each of them runs one call after the other, so no more than 8 calls ever wait, and the queue needs no limit of its own.
+- **At most 8 programs.** Each of them runs one call after the other, so no more than 8 calls ever wait, and the queue needs no limit of its own. Whoever says nothing for 10 seconds after coming is sent away, so that they do not keep a place from others. When a connection ends, its two threads and all they hold
+  end with it, however much was still on the way.
 - **An app that does not answer** within 10 seconds of somebody joining is reported as that (`busy`, `why: no_answer`).
 - **The crate:** [`interprocess`](https://docs.rs/interprocess) 2.4 (0BSD or Apache-2.0), for Windows only and without its async part, since the standard library has no named pipes and `unsafe` is forbidden here. It is used for making the pipe and for whose the
   ends are. Reading and writing is the standard library's: `interprocess` calls an empty pipe a closed one. Elsewhere the standard library has all of it.
@@ -248,6 +261,9 @@ and nothing in it has to be chosen or shown about that. `tmds` reads the file th
 | Another user of this computer is refused | **by the access list; not tried with a second user** | not yet |
 | Another computer is refused | **by the pipe's own flag; not tried with a second computer.** Our client takes only names of this computer | no such way |
 | The name is taken before us: we do not start, and a client does not trust it | a test | not yet |
+| Somebody else answers in place of the app: is told nothing | a test | not yet |
+| Another version, older or newer | a test, with something that answers as one would | not yet |
+| A program with fewer rights than usual (a browser's page) is refused | **by the pipe's label; not tried with one** | no such thing |
 | A second app at the same time | a test | not yet |
 | The app was killed: its file goes | a test | not yet |
 | A client that stops reading holds up neither the app nor the others, and **Stop** ends it | a test | not yet |
@@ -261,7 +277,18 @@ and nothing in it has to be chosen or shown about that. `tmds` reads the file th
   change of the app for the same result, and can still come. The balloons of a track are chosen in the app: naming others is `unavailable`.
 - **While the person drives,** a program can still edit ghosts that do not belong to the drive. A list of all that belongs to it (8.3) is what keeps them apart, and a test goes through every command that changes the view.
 - **`tracks.look` is new:** the picture of the tool `look` had to come through the pipe. So everybody has it.
+- **`edit.undo` of a program that has gone** is nobody's. **Put back** is the way, and the answer to an `edit.undo` with nothing to undo says so.
 - **`connections.*` are no commands.** Who is there, and **Stop**, are the person's and the app's.
+
+**8.7 What comes later, and what must stay possible for it.** Nothing of this is built. It is written down as these three could not be added later without breaking what programs do by then.
+
+- **A right that is given in the app** has to reach the program that has joined. So far a `Seat` has no rights (`Rights::default()`), and `Desk` fills in `rights` of `app.hello` with those of its own program. The app's come beside them, as
+  `rights.app`, and are never mixed with them: a program can have a folder of its own and still nothing in the app. A right given or taken while a program is there is told by an event, `rights.changed`. Whoever does not know the field has what they
+  have today.
+- **Large results stay where they are made.** A film does not go through the pipe: a line is at most 5 MB towards the app and 80 MB back. The target of such a command is `{ "app": "NAME" }` beside `{ "path" }` and `"return"`: the app writes the file
+  itself, into the one folder that the person has chosen there, or refuses (`not_allowed`, `why: no_right`, `right: app.write`). A program never says a path of the app's, and is told the name and the size.
+- **Progress and calling off.** Such a command is a job like others. With `wait: false` it answers at once with its `job`; `jobs.changed` is the event for `done` and `of`, told at most four times a second and only the last one, like the clock; and
+  `jobs.cancel` with the job's number stops it and takes away the half-written file. Whoever goes calls off their jobs, as today.
 
 ## 9. Training
 
@@ -273,10 +300,10 @@ What it finds comes into the studio as ghost files: importing many of them is to
 
 | Command | Kind | Parameters | Result |
 |---|---|---|---|
-| `app.hello` | Q | `api`?, `name`? | `api`, `version`, `studio` (`own`, `joined`), `session`, `you`, `window`, `game`, `track`, `revision`, `rights` |
+| `app.hello` | Q | `api`?, `name`? | `api`, `version`, `studio` (`own`, `joined`), `session`, `you`, `window`, `game`, `track`, `driver`, `revision`, `changes_by_others`, `rights` |
 | `commands.list` | Q | `group`?, `find`? | `commands`: `method`, `changes` (`nothing`, `view`, `project`), `undo`, `words` |
 | `commands.get` | Q | `method` | `params` and `options` as JSON Schema, `returns`, `example`, `dry_run`, `needs`, `strangers` |
-| `jobs.wait` | Q | `job`? | `state`, and with `job` what it has made; or the job's error |
+| `jobs.wait` | Q | `job`? | `state`, and with `job` what it has made; or the job's error. Without `job`: the caller's own work |
 | `calls.cancel` | V | `id`, `batch`? | `asked_to_stop`: how many |
 | `events.subscribe` | V | `events` | `events`: in place of those chosen before; an empty list ends it |
 | `tracks.list` | Q | `environment`?, `with_ghosts`? | `tracks`: `track`, `name` (`Stadium A1`, as in the app), `environment`, `kind`, `has_ghosts` |

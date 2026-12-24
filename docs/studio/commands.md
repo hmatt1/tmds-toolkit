@@ -51,7 +51,7 @@ The last column says where it is now: a button of the app, or a command of `tmds
 
 | Command | Kind | Parameters | Result, notes | Today |
 |---|---|---|---|---|
-| `app.hello` | Q | `api`?, `name`? | **Built.** versions, what this host can do, what this caller may do. `name` is what the person at the app sees | |
+| `app.hello` | Q | `api`?, `name`? | **Built.** versions, what this host can do, what this caller may do, who drives, and `changes_by_others`: how many changes of the project were not the caller's. `name` is what the person at the app sees | |
 | `app.state` | Q | | open files, view, track, playback, jobs, revisions, graphics in use | status bar |
 | `commands.list` | Q | `group`?, `find`? | **Built.** names, what each `changes` (`nothing`, `view`, `project`), whether `edit.undo` takes it back, one sentence each | |
 | `commands.get` | Q | `method` | **Built.** documentation, schemas, example | |
@@ -60,7 +60,7 @@ The last column says where it is now: a button of the app, or a command of `tmds
 | `notices.list` | Q | | what the app has to say: refused files, GPU errors | lines under the bar |
 | `notices.dismiss` | V | `notice`? | one, or all | **OK**, **Dismiss** |
 | `jobs.list`, `jobs.get` | Q | `job` | state, progress, result or error | |
-| `jobs.wait` | Q | `job`? | **Built.** its result; without `job` waits for everything. Holds up only the caller | |
+| `jobs.wait` | Q | `job`? | **Built.** its result; without `job` waits for everything that the caller has begun. Holds up only the caller | |
 | `jobs.cancel` | V | `job` | | **Cancel** |
 
 ### Files
@@ -126,7 +126,7 @@ The last column says where it is now: a button of the app, or a command of `tmds
 
 | Command | Kind | Parameters | Result, notes | Today |
 |---|---|---|---|---|
-| `playback.play` | V | `when_hidden`? (`run`, `wait`), `go_behind`? | from the start if it was at the end. `go_behind`: from an untouched overview the camera goes behind the car. `false` if left out; the button sends `true` | **Play**, Space |
+| `playback.play` | V | `when_hidden`? (`run`, `wait`), `go_behind`? | from the start if it was at the end. `go_behind`: from an untouched overview the camera goes behind the car. `false` if left out; the button sends `true`. Answers with `shown`, whether the race is on the screen, and `waiting`, as `playback.get` has it | **Play**, Space |
 | `playback.pause` | V | | | **Pause**, Space |
 | `playback.seek` | V | `at`: a moment | **Restart** is `step: 0`. Outside the race: `invalid`. While its ghosts are being read, a moment after the end becomes the end | timeline, **Restart**, `--time` |
 | `playback.step` | V | `steps` | then pauses. Whoever drives has `drive.step`; to look only: `physics.step` | **‹ ›**, comma, full stop, arrow keys |
@@ -185,7 +185,7 @@ Parameters here are the plan, not yet the promise. Each milestone's own design s
 
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
-| `edit.undo`, `edit.redo` | V | with M18: `with_later`?, `skip`? | the caller's own. Not steps themselves. **Both are built**; `edit.redo` does again what was undone last, until the caller's next edit. Return what was undone; `conflict` if somebody built on it. `with_later` takes that back, too; `skip` leaves the step out of the caller's list. |
+| `edit.undo`, `edit.redo` | V | with M18: `with_later`?, `skip`? | the caller's own. Not steps themselves. **Both are built**; `edit.redo` does again what was undone last, until the caller's next edit. Return what was undone, or `why` there was nothing; `conflict` if somebody built on it. `with_later` takes that back, too; `skip` leaves the step out of the caller's list. |
 | `edit.history` | Q | `last`? | steps with words, who, and track |
 | `edit.apply` | E | `edits`: list of `{ name, params }`, `label`? | all or none, one step. Edits only |
 | `project.new` | V ⚠ | | `unsaved_changes` if there are any. Only the person can discard them |
@@ -261,7 +261,7 @@ Designed in M12's `library.md` §9. It and this page agree on names and kinds.
 | `ghosts.select` | V | `ghosts`?, `how`? (`set`, `add`, `remove`) | **Built.** What `"selected"` means; without `ghosts` nobody |
 | `ghosts.duplicate`, `ghosts.remove` | E | `ghosts` | **Built.** A medal cannot be removed, only hidden: a list with one in it fails as a whole, `"own"` does not. Its duplicate is a reference |
 | `ghosts.move` | E | `ghosts`, `before` or `after` | **Built.** The order in the list. Several come in the order in which they are named |
-| `ghosts.import` | J | `from`, `name`?, `track`?, `tags`? | one edit. Answers at once with `job` and `ghost`, the number it will have; until it is there, asking for that is `not_ready`. `edit.undo` right after it calls it off. Built for `from: { "bytes" }` in base64, up to 4 MiB, and the open track; with our block it has its buttons and its paint, and is refused on another track by the track's layout (`another_track`, with `track` if it is one of the game's). Later `needs_track` with fitting tracks if the file does not say |
+| `ghosts.import` | J | `from`, `name`?, `track`?, `while_you_are_here`?, `tags`? | one edit. `while_you_are_here`: in the app it leaves the track with whoever has brought it, unless the person has worked on it or kept it, or a run was made of it (`--ghost` with `--join`). Answers at once with `job` and `ghost`, the number it will have; until it is there, asking for that is `not_ready`. `edit.undo` right after it calls it off. Built for `from: { "bytes" }` in base64, up to 4 MiB, and the open track; with our block it has its buttons and its paint, and is refused on another track by the track's layout (`another_track`, with `track` if it is one of the game's). Later `needs_track` with fitting tracks if the file does not say |
 | `ghosts.export` | Q | `ghost`, `to`, `overwrite`? | the game's format. `not_the_games_physics` for changed physics. **Built** for one `ghost`: the file in base64 or at a path, with its buttons and the paint it wears now |
 | `ghosts.export_csv` | Q | `to`, `ghosts`?, `all_tracks`?, `overwrite`? | **Built**: the text of the table ([ghost-list.md](ghost-list.md) 4), or a file |
 | `ghosts.preview_csv` | Q | `from` | **Built**: per row the ghost, its `name`, and `changes` with `column`, `from` and `to`, or a `problem`; `unsure`: how many are named by nothing but their number; `elsewhere`: rows of other tracks. Changes nothing |

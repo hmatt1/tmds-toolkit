@@ -87,7 +87,7 @@ enum On {
     Call(Waiting),
     Track(JobId, TrackSource),
     Job(JobId),
-    /// Everything that is being worked on.
+    /// Everything of this caller's that is being worked on.
     All,
 }
 
@@ -109,6 +109,9 @@ impl Waits {
         }
     }
 }
+
+/// The longest name of a caller, in letters.
+pub(crate) const MAX_CALLER: usize = 40;
 
 pub struct Seat {
     who: Caller,
@@ -213,7 +216,9 @@ impl Seat {
         let session = host.session();
         let mut answer = match &w.on {
             On::Call(waiting) => session.answer_of(waiting)?,
-            On::All if session.is_busy() => return None,
+            // In the app others have work going on, too, and that is not waited for.
+            On::All if session.has_window() && session.works_for(self.who) => return None,
+            On::All if !session.has_window() && session.is_busy() => return None,
             On::All => Ok(json!({ "state": "done" })),
             On::Job(id) | On::Track(id, _) => match session.job(*id) {
                 Some(JobState::Running) => return None,
@@ -310,6 +315,7 @@ impl Seat {
             let e = Error::new(Kind::Conflict, "the project has been changed since then");
             return Err(e.with("why", "revision").with("revision", now));
         }
+        host.session().may_take_long(self.who, spec.name)?;
         let waits = |on: On| {
             Ok(Begun::Waits(Waits {
                 method: spec.name,
@@ -371,27 +377,20 @@ impl Seat {
     }
 
     fn hello(&mut self, host: &dyn Host, p: AppHello) -> Result<Json, Error> {
-        if let Some(theirs) = &p.api {
-            // Below 1.0 the second number counts like the first one does later.
-            let of = |v: &str| {
-                let mut n = v.split('.').map(|n| n.parse::<u32>().ok());
-                let (first, second) = (n.next().flatten()?, n.next().unwrap_or(Some(0))?);
-                Some(if first == 0 { (0, second) } else { (first, 0) })
-            };
-            if of(theirs).is_none() || of(theirs) != of(API) {
-                let text = format!("this toolkit speaks version {API} of the interface");
-                return Err(Error::unavailable("other_version", text).with("api", API));
-            }
+        if p.api.as_ref().is_some_and(|theirs| !fits(theirs)) {
+            let text = format!("this toolkit speaks version {API} of the interface");
+            return Err(Error::unavailable("other_version", text).with("api", API));
         }
         if let Some(name) = p.name {
             let name = clean_text(&name);
-            if !(1..=40).contains(&name.chars().count()) {
+            if !(1..=MAX_CALLER).contains(&name.chars().count()) {
                 return Err(Error::invalid("a name has 1 to 40 letters").with("field", "name"));
             }
             self.name = Some(name);
         }
         let session = host.session();
         let window = session.has_window();
+        let driver = session.state().drive.who().map(|w| w.to_string());
         Ok(json!({
             "api": API,
             "version": env!("CARGO_PKG_VERSION"),
@@ -402,8 +401,45 @@ impl Seat {
             "game": host.tracks().is_ok(),
             "track": session.state().race.as_ref().map(|r| r.source.name()),
             "revision": session.revision(),
+            "changes_by_others": session.changes_by_others(self.who),
+            "driver": driver,
             "rights": { "read": [], "write": [], "overwrite": false, "library": false },
         }))
+    }
+}
+
+/// What counts of a version of the interface. Below 1.0 the second number counts like the first one does later.
+fn counts(api: &str) -> Option<(u32, u32)> {
+    let mut n = api.split('.').map(|n| n.parse::<u32>().ok());
+    let (first, second) = (n.next().flatten()?, n.next().unwrap_or(Some(0))?);
+    Some(if first == 0 { (0, second) } else { (first, 0) })
+}
+
+/// Whether somebody with this version of the interface understands us.
+pub(crate) fn fits(api: &str) -> bool {
+    counts(api).is_some() && counts(api) == counts(API)
+}
+
+/// Says which of the two is the old one, and what to do. `api`, `version`: the app's.
+pub(crate) fn which_is_older(api: &str, version: &str) -> String {
+    let numbers = |v: &str| -> Vec<u32> { v.split('.').map(|n| n.parse().unwrap_or(0)).collect() };
+    let ours = env!("CARGO_PKG_VERSION");
+    let (theirs, own) = (
+        (counts(api), numbers(version)),
+        (counts(API), numbers(ours)),
+    );
+    let both = format!(
+        "the app is version {}, this tmds {ours}",
+        clean_text(version)
+    );
+    match theirs.cmp(&own) {
+        std::cmp::Ordering::Greater => {
+            format!("this tmds is the older one ({both}). Get the tmds that belongs to the app")
+        }
+        std::cmp::Ordering::Less => format!("the app is the older one ({both}). Update the app"),
+        std::cmp::Ordering::Equal => {
+            format!("they were built differently ({both}). Take both from the same release")
+        }
     }
 }
 

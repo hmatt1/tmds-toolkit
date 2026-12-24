@@ -7,13 +7,18 @@ use eframe::egui;
 
 use super::TmdsApp;
 use crate::host::door::{Around, Shown};
+use tmds_session::Doings;
 
 /// The card with the switch, and what it says.
 #[derive(Default)]
 pub(super) struct Programs {
     is_open: bool,
-    /// Why nobody can join.
+    /// Why nobody can join, or was sent away.
     trouble: Option<String>,
+    /// Where the line was, while it is there.
+    line: Option<egui::Rect>,
+    /// Whether something may go for good is being asked.
+    asks: bool,
 }
 
 /// "speed, camera, lines": what the names of choices are about, each once.
@@ -39,28 +44,62 @@ fn about<'a>(choices: impl Iterator<Item = &'a str>) -> String {
     all.join(", ")
 }
 
-/// Who has joined, on one line.
-fn who(all: &[Shown]) -> String {
+/// What was done, one after the other.
+fn list(all: &[String]) -> String {
     match all {
-        [] => "Programs can join. Nobody has yet.".into(),
-        [one] => {
-            let what = match one.did {
-                _ if one.drives => "is driving".to_owned(),
-                Some(s) => format!("has joined, last: {}", s.name),
-                None => "has joined, and only looks so far".into(),
-            };
-            format!("{} {what}", one.name)
-        }
+        [] => String::new(),
+        [one] => one.clone(),
+        [more @ .., last] => format!("{} and {last}", more.join(", ")),
+    }
+}
+
+/// The last things of what was done: a line has no room for more, and beside it stands what concerns the person. The card has them all.
+fn lately(did: &[String]) -> String {
+    list(&did[did.len().saturating_sub(2)..])
+}
+
+/// Who has joined, on one line. `last`: who was here before, if nobody is.
+fn who(all: &[Shown], last: Option<&(String, Vec<String>)>) -> String {
+    let names = |some: &[Shown]| -> Vec<String> { some.iter().map(|s| s.name.clone()).collect() };
+    match all {
+        [] => match last {
+            None => "Programs can join. Nobody has yet.".into(),
+            Some((name, did)) if did.is_empty() => format!("{name} was here and only looked."),
+            Some((name, did)) => format!("{name} was here and {}.", lately(did)),
+        },
+        [one] if one.drives => format!("{} is driving.", one.name),
+        [one] if one.did.is_empty() => format!("{} is here, and only looks so far.", one.name),
+        [one] => format!("{} is here, and {}.", one.name, lately(&one.did)),
         more => {
+            let mut here = names(&more[..more.len().min(2)]);
+            if more.len() > 2 {
+                here.push(format!("{} more", more.len() - 2));
+            }
             let driver = more.iter().find(|s| s.drives);
-            let driver = driver.map(|s| format!(", {} is driving", s.name));
-            format!(
-                "{} programs have joined{}",
-                more.len(),
-                driver.unwrap_or_default()
-            )
+            let driver = driver.map(|s| format!(", and {} is driving", s.name));
+            format!("{} are here{}.", list(&here), driver.unwrap_or_default())
         }
     }
+}
+
+/// What programs have changed that was the person's. What is not there any more comes first, in case there is no room for all of it.
+fn changed(d: &Doings) -> String {
+    let mut out: Vec<String> = Vec::new();
+    match &d.taken[..] {
+        [] => {}
+        [one] => out.push(format!("{one} was taken off the track.")),
+        more => out.push(format!("{} were taken off the track.", list(more))),
+    }
+    match d.edited {
+        0 => {}
+        1 => out.push("One of your ghosts is not as you had it.".into()),
+        n => out.push(format!("{n} of your ghosts are not as you had them.")),
+    }
+    if !d.settings.is_empty() {
+        let about = about(d.settings.iter().map(String::as_str));
+        out.push(format!("Changed: {about}."));
+    }
+    out.join(" ")
 }
 
 impl TmdsApp {
@@ -70,9 +109,14 @@ impl TmdsApp {
             views: &mut self.source_views,
             game: self.desk.game.as_ref(),
         };
-        if self.host.serve(ctx, around) {
+        match self.host.serve(ctx, around) {
             // Where the person was is still where they are the next time.
-            self.a_program_opened_a_track();
+            Ok(true) => self.a_program_opened_a_track(),
+            Ok(false) => {}
+            Err(why) => {
+                self.programs.trouble = Some(why);
+                self.programs.is_open = true;
+            }
         }
     }
 
@@ -86,36 +130,104 @@ impl TmdsApp {
         }
     }
 
-    /// The line at the top. It stays after **Stop** for as long as there is something to put back.
+    /// The line at the top. It stays after **Stop** for as long as there is something to put back, and for as long as the pointer is in it: nothing else is to come
+    /// under a hand that is about to click. The buttons are always the same ones in the same places, before the text, whatever that says.
     pub(super) fn programs_line(&mut self, ui: &mut egui::Ui) {
         let is_on = self.host.door.is_open();
-        let has_changes = self.host.studio().read().has_guests_changes();
-        if !is_on && !has_changes {
+        let doings = self.host.shell().session().doings();
+        let pointer = ui.input(|i| i.pointer.hover_pos());
+        let is_in_it = |line: egui::Rect| pointer.is_some_and(|p| line.contains(p));
+        if !is_on && doings.is_empty() && !self.programs.line.is_some_and(is_in_it) {
+            self.programs.line = None;
             return;
         }
-        let all = self.guests();
+        let (is_unseen, plays_unseen) = {
+            let studio = self.host.studio();
+            let s = studio.read();
+            (s.is_race_unseen(), s.plays_unseen())
+        };
+        let mut said = if is_on {
+            who(&self.guests(), self.host.door.last())
+        } else {
+            "Programs have been here.".to_owned()
+        };
+        if is_on && plays_unseen {
+            said += " It plays where you cannot see it now.";
+        }
+        let changed = changed(&doings);
         let fill = ui.visuals().selection.bg_fill.gamma_multiply(0.35);
         let frame = egui::Frame::side_top_panel(ui.style()).fill(fill);
-        egui::Panel::top("programs").frame(frame).show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if is_on {
-                    if ui
-                        .button("Stop")
-                        .on_hover_text("Sends all programs away, and lets nobody join any more")
-                        .clicked()
-                    {
-                        self.stop_programs();
-                    }
-                    ui.strong(who(&all));
-                } else {
-                    ui.strong("Programs have been here.");
+        let line = egui::Panel::top("programs").frame(frame).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let mut press = |on: bool, text: &str, hover: &str| {
+                    let button = ui.add_enabled(on, egui::Button::new(text));
+                    button.on_hover_text(hover).clicked()
+                };
+                let hover = "Sends all programs away, and lets nobody join any more";
+                if press(is_on, "Stop", hover) {
+                    self.stop_programs();
                 }
-                self.changes(ui, false);
-                if is_on && !self.programs.is_open && ui.button("More\u{2026}").clicked() {
-                    self.programs.is_open = true;
+                let hover = "Your settings, your ghosts and your runs are as you had them. What programs have made themselves stays.";
+                if press(!doings.is_empty(), "Put back", hover) {
+                    self.host.shell().session().put_back();
                 }
+                let hover = "What programs have changed is as you want it. If anything would be gone for good by that, you are asked first.";
+                if press(!doings.is_empty(), "Leave it so", hover) {
+                    let gone = self.host.shell().session().leave_it_so();
+                    self.programs.asks = !gone.is_empty();
+                }
+                if press(is_unseen, "Show", "Goes to the track") {
+                    self.show_the_race();
+                }
+                let more = "Who is here, and what they can do";
+                if press(true, "More\u{2026}", more) {
+                    self.programs.is_open = !self.programs.is_open;
+                }
+                let mut text = egui::text::LayoutJob::default();
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                let format = |c| egui::TextFormat::simple(font.clone(), c);
+                text.append(&said, 0.0, format(ui.visuals().strong_text_color()));
+                text.append(&changed, 8.0, format(ui.visuals().text_color()));
+                ui.add(egui::Label::new(text).truncate());
             });
         });
+        self.programs.line = Some(line.response.rect);
+    }
+
+    fn show_the_race(&mut self) {
+        let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
+        self.mode = super::view_named(&titles, super::flow::FIRST_VIEW);
+        self.desk.page = super::Page::Views;
+    }
+
+    /// Asks before something is gone that is nowhere else. In the middle of the window, away from the button that has asked for it.
+    fn asks_about_gone(&mut self, ctx: &egui::Context) {
+        if !self.programs.asks {
+            return;
+        }
+        let gone = self.host.shell().session().would_be_gone();
+        let modal = egui::Modal::new(egui::Id::unique("programs_gone"));
+        let shown = modal.show(ctx, |ui| {
+            ui.set_max_width(380.0);
+            ui.strong(format!("Let {} go for good?", list(&gone)));
+            ui.label("A program has taken it away or changed it, and it is kept nowhere else.");
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let keep = ui.button("Not now").clicked();
+                let back = ui.button("Put back").clicked();
+                let go = ui.button("Let it go for good").clicked();
+                (keep, back, go)
+            })
+            .inner
+        });
+        let (keep, back, go) = shown.inner;
+        if back {
+            self.host.shell().session().put_back();
+        }
+        if go {
+            self.host.shell().session().leave_all_of_it_so();
+        }
+        self.programs.asks = !(keep || back || go || gone.is_empty() || shown.should_close());
     }
 
     fn guests(&self) -> Vec<Shown> {
@@ -127,49 +239,9 @@ impl TmdsApp {
         super::say("programs were sent away");
     }
 
-    /// What programs have changed that is the person's, and the two answers to that.
-    fn changes(&mut self, ui: &mut egui::Ui, at_length: bool) {
-        let (choices, taken) = {
-            let studio = self.host.studio();
-            let s = studio.read();
-            let taken: Vec<String> = s.taken_by_programs().map(str::to_owned).collect();
-            (about(s.changed_by_programs()), taken)
-        };
-        if choices.is_empty() && taken.is_empty() {
-            return;
-        }
-        let taken = match &taken[..] {
-            [] => String::new(),
-            [one] => format!("{one} was taken off the track"),
-            more => format!("{} ghosts were taken off the track", more.len()),
-        };
-        let mut said = String::new();
-        if !choices.is_empty() {
-            said = format!("Changed: {choices}.");
-        }
-        if !taken.is_empty() {
-            said += if said.is_empty() { "" } else { " " };
-            said += &taken;
-            said += ".";
-        }
-        if at_length {
-            ui.label(said);
-        } else {
-            ui.add(egui::Label::new(said).truncate());
-        }
-        let hover =
-            "The settings are as you had chosen them, and your ghosts are on the track again";
-        if ui.button("Put back").on_hover_text(hover).clicked() {
-            self.host.shell().session().put_back();
-        }
-        let hover = "These are your settings from now on. Ghosts in your library stay there.";
-        if ui.button("Leave it so").on_hover_text(hover).clicked() {
-            self.host.shell().session().leave_it_so();
-        }
-    }
-
     /// The card.
     pub(super) fn programs_card(&mut self, ctx: &egui::Context) {
+        self.asks_about_gone(ctx);
         if !self.programs.is_open {
             return;
         }
@@ -206,8 +278,16 @@ impl TmdsApp {
         );
         ui.add_space(4.0);
         ui.label(
-            "They cannot delete your ghosts, change your library or your settings, or read a file through the toolkit. While you drive, they can only look at your race. \
-             What they make is on the track, and you can keep it.",
+            "They cannot delete a ghost from your library or change anything there, nor read a file through the toolkit. While you drive, they can only look at your race.",
+        );
+        ui.add_space(4.0);
+        ui.label(
+            "What they change here is held as you had it. Put back, in the line at the top, brings all of it back: your settings, your ghosts and the buttons of your runs. \
+             What they make themselves is on the track, and stored only if you keep it.",
+        );
+        ui.add_space(4.0);
+        ui.label(
+            "With a track that they open come your stored ghosts of it, as with one that you open. Programs can read their names and tags, too.",
         );
         ui.separator();
         if !is_on {
@@ -216,7 +296,10 @@ impl TmdsApp {
         }
         let all = self.guests();
         if all.is_empty() {
-            ui.strong("Nobody has joined yet.");
+            ui.strong(match self.host.door.last() {
+                None => "Nobody has joined yet.".to_owned(),
+                last => who(&all, last),
+            });
             ui.label("In a terminal:");
             code(ui, "tmds call ghosts.list --join");
             ui.label("An AI assistant's program starts this, as one of its servers:");
@@ -230,21 +313,12 @@ impl TmdsApp {
                     ui.weak(format!("process {p}"));
                 }
             });
-            let did = match s.did {
+            let did = match &s.did[..] {
                 _ if s.drives => "Is driving now.".to_owned(),
-                Some(spec) => {
-                    let words = spec.words();
-                    let words = tmds_rpc::desk::first_sentence(&words);
-                    format!("Last: {}. {words}", spec.name)
-                }
-                None => "Has only looked so far.".into(),
+                [] => "Has only looked so far.".into(),
+                did => format!("Has {}.", list(did)),
             };
             ui.indent(("program", s.name.as_str(), s.process), |ui| ui.label(did));
-        }
-        ui.separator();
-        ui.horizontal_wrapped(|ui| self.changes(ui, true));
-        if ui.button("Stop").clicked() {
-            self.stop_programs();
         }
     }
 }
@@ -279,19 +353,48 @@ mod tests {
 
     #[test]
     fn who_is_there_is_said_on_one_line() {
-        let one = |name: &str, drives| Shown {
+        let one = |name: &str, drives, did: &[&str]| Shown {
             name: name.into(),
             process: Some(7),
-            did: tmds_session::spec("ghosts.set"),
+            did: did.iter().map(|d| (*d).to_owned()).collect(),
             drives,
         };
-        assert!(who(&[]).contains("Nobody"));
+        assert_eq!(who(&[], None), "Programs can join. Nobody has yet.");
+        let was = |did: &[&str]| {
+            let did = did.iter().map(|d| (*d).to_owned()).collect();
+            who(&[], Some(&("tmds call".into(), did)))
+        };
+        assert_eq!(was(&[]), "tmds call was here and only looked.");
         assert_eq!(
-            who(&[one("tmds mcp", false)]),
-            "tmds mcp has joined, last: ghosts.set"
+            was(&["opened Stadium A1"]),
+            "tmds call was here and opened Stadium A1."
         );
-        assert_eq!(who(&[one("tmds mcp", true)]), "tmds mcp is driving");
-        let two = who(&[one("a", false), one("b", true)]);
-        assert_eq!(two, "2 programs have joined, b is driving");
+        let mcp = |drives, did| who(&[one("tmds mcp", drives, did)], None);
+        assert_eq!(
+            mcp(false, &["opened Stadium A1", "changed ghosts", "drove"]),
+            "tmds mcp is here, and changed ghosts and drove."
+        );
+        assert_eq!(mcp(false, &[]), "tmds mcp is here, and only looks so far.");
+        assert_eq!(mcp(true, &["drove"]), "tmds mcp is driving.");
+        let all = ["a", "b", "c", "d"].map(|n| one(n, n == "b", &[]));
+        assert_eq!(who(&all[..2], None), "a and b are here, and b is driving.");
+        assert_eq!(
+            who(&all, None),
+            "a, b and 2 more are here, and b is driving."
+        );
+    }
+
+    #[test]
+    fn what_was_changed_is_said_by_name() {
+        let d = Doings {
+            settings: vec!["speed".into(), "camera.which".into()],
+            taken: vec!["Anna".into(), "Berta".into()],
+            edited: 1,
+        };
+        assert_eq!(
+            changed(&d),
+            "Anna and Berta were taken off the track. One of your ghosts is not as you had it. Changed: the speed, the camera."
+        );
+        assert_eq!(changed(&Doings::default()), "");
     }
 }

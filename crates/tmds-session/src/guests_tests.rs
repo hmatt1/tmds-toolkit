@@ -86,10 +86,10 @@ fn what_a_program_chooses_is_not_the_persons_choice() {
     call(&mut s, OTHER, "playback.set", json!({ "speed": 4 }));
     call(&mut s, SCRIPT, "edit.undo", json!({}));
     assert_eq!(s.persons_choices(), mine);
-    assert!(s.state().has_guests_changes());
+    assert!(!s.doings().is_empty());
     s.put_back();
     assert_eq!((s.choices(), s.persons_choices()), (mine.clone(), mine));
-    assert!(!s.state().has_guests_changes());
+    assert!(s.doings().is_empty());
 }
 
 /// Whoever changes the same thing again has chosen it. And so has whoever says that it may stay so.
@@ -116,7 +116,7 @@ fn a_choice_is_the_persons_again_when_they_change_it() {
     // What comes from another window, or out of the storage, too.
     let new = Changes::from([("smooth".to_owned(), Some(json!(true)))]);
     s.set_choices(&new);
-    assert!(!s.state().has_guests_changes());
+    assert!(s.doings().is_empty());
     assert_eq!(s.persons_choices(), s.choices());
     call(&mut s, SCRIPT, "sound.set", json!({ "volume": 0.1 }));
     s.leave_it_so();
@@ -124,7 +124,7 @@ fn a_choice_is_the_persons_again_when_they_change_it() {
     // One that puts it back itself has changed nothing.
     call(&mut s, SCRIPT, "playback.set", json!({ "speed": 4 }));
     call(&mut s, SCRIPT, "playback.set", json!({ "speed": 0.25 }));
-    assert!(!s.state().has_guests_changes());
+    assert!(s.doings().is_empty());
 }
 
 /// What a program takes off the track is held with all it had, whatever way it was taken, and counts as unsaved.
@@ -143,11 +143,11 @@ fn what_a_program_takes_away_can_be_put_back() {
         call(&mut s, SCRIPT, "ghosts.remove", json!({ "ghosts": "g1" }));
         if way == "again" {
             call(&mut s, SCRIPT, "edit.undo", json!({}));
-            assert!(!s.state().has_guests_changes(), "it is there again");
+            assert!(s.doings().is_empty(), "it is there again");
             call(&mut s, SCRIPT, "edit.redo", json!({}));
         }
         assert!(!s.state().doc.has(1) && s.moved_by_a_program(1), "{way}");
-        assert_eq!(s.state().taken_by_programs().collect::<Vec<_>>(), ["Anna"]);
+        assert_eq!(s.doings().taken, ["Anna"]);
         assert!(s.has_unsaved() && s.unsaved().contains(&"Anna".to_owned()));
         s.put_back();
         assert_eq!(
@@ -161,7 +161,7 @@ fn what_a_program_takes_away_can_be_put_back() {
     call(&mut s, SCRIPT, "ghosts.import", import("Clara"));
     made_up::finish_jobs(&mut s);
     call(&mut s, SCRIPT, "ghosts.remove", json!({ "ghosts": "last" }));
-    assert!(!s.state().has_guests_changes());
+    assert!(s.doings().is_empty());
     // One that is stored is safe. A closed game has the others when it is open again.
     call(
         &mut s,
@@ -186,7 +186,7 @@ fn a_look_is_the_persons_field_by_field() {
         "ghosts.set",
         json!({ "ghosts": "g1", "skin": 3 }),
     );
-    let kept = s.persons_look_of(1, &GhostLook::default());
+    let kept = s.persons_look_of(1);
     let all = json!({ "ghosts": "g1", "colour": "#102030", "opacity": 0.5, "name_tag": false, "offset_steps": 9, "tags": ["x"], "locked": true, "skin": 5 });
     call(&mut s, SCRIPT, "ghosts.set", all);
     call(
@@ -202,7 +202,7 @@ fn a_look_is_the_persons_field_by_field() {
         json!({ "ghosts": "g1", "shown": true, "colour": "#ffffff" }),
     );
     assert_ne!(s.state().look_of(1), kept);
-    assert_eq!(s.persons_look_of(1, &kept), kept, "none of it");
+    assert_eq!(s.persons_look_of(1), kept, "none of it");
     // The person changes one of them: that one, and no other.
     call(
         &mut s,
@@ -210,7 +210,7 @@ fn a_look_is_the_persons_field_by_field() {
         "ghosts.set",
         json!({ "ghosts": "g1", "opacity": 0.7 }),
     );
-    let now = s.persons_look_of(1, &kept);
+    let now = s.persons_look_of(1);
     assert_eq!(
         now,
         GhostLook {
@@ -225,14 +225,14 @@ fn a_look_is_the_persons_field_by_field() {
         "ghosts.set",
         json!({ "ghosts": "g1", "name": "X" }),
     );
-    assert!(s.named_by_a_program(1));
+    assert_eq!(s.persons_name_of(1).as_deref(), Some("Anna"));
     call(
         &mut s,
         ME,
         "ghosts.set",
         json!({ "ghosts": "g1", "name": "Mine" }),
     );
-    assert!(!s.named_by_a_program(1));
+    assert_eq!(s.persons_name_of(1).as_deref(), Some("Mine"));
 }
 
 fn at_the_wheel(s: &mut Session, who: Caller) {
@@ -370,4 +370,300 @@ fn what_a_program_makes_is_told_as_a_programs() {
     let told: Vec<GhostKey> = s.take_kept().into_iter().map(|(k, _)| k).collect();
     assert_eq!(told, [3, 4].map(GhostKey::Number));
     assert!(s.moved_by_a_program(3) && s.moved_by_a_program(4) && !s.moved_by_a_program(1));
+}
+
+/// The person's own steps are in reach again, whatever a program has done to the same ghost since, and also if it has removed it.
+#[test]
+fn after_put_back_the_person_can_undo_their_own() {
+    let mut s = shared();
+    let set = |s: &mut Session, who, what: Json| call(s, who, "ghosts.set", what);
+    set(&mut s, ME, json!({ "ghosts": "g1", "opacity": 0.4 }));
+    set(
+        &mut s,
+        SCRIPT,
+        json!({ "ghosts": "g1", "opacity": 0.9, "name": "X", "locked": true }),
+    );
+    let e = s
+        .call(ME, "edit.undo", json!({}))
+        .expect_err("a program's is on it");
+    assert_eq!(e.kind, Kind::Conflict);
+    assert!(e.data.iter().any(|(k, v)| *k == "by" && *v == json!("c1")));
+    set(&mut s, SCRIPT, json!({ "ghosts": "g1", "locked": false }));
+    call(&mut s, SCRIPT, "ghosts.remove", json!({ "ghosts": "g1" }));
+    assert_eq!(s.doings().taken, ["Anna"]);
+    s.put_back();
+    assert_eq!(
+        (
+            s.state().doc.name(GhostKey::Number(1)),
+            s.state().look_of(1).opacity
+        ),
+        (Some("Anna"), Some(40))
+    );
+    assert!(s.doings().is_empty());
+    for what in ["the opacity", "Berta", "Anna"] {
+        assert!(
+            call(&mut s, ME, "edit.undo", json!({}))["undone"].is_string(),
+            "{what}"
+        );
+    }
+    assert!(s.state().doc.numbers().is_empty());
+    // The program is told that there is nothing of its own any more, and why.
+    let none = call(&mut s, SCRIPT, "edit.undo", json!({}));
+    assert!(
+        none["undone"].is_null() && none["why"].is_string(),
+        "{none}"
+    );
+}
+
+/// A lock of the person's that a program has opened is closed again, and one that it has set is open.
+#[test]
+fn put_back_is_about_locks_too() {
+    let mut s = shared();
+    let lock = |s: &mut Session, who, ghost: &str, on: bool| {
+        call(
+            s,
+            who,
+            "ghosts.set",
+            json!({ "ghosts": ghost, "locked": on }),
+        )
+    };
+    lock(&mut s, ME, "g1", true);
+    lock(&mut s, SCRIPT, "g1", false);
+    lock(&mut s, SCRIPT, "g2", true);
+    call(
+        &mut s,
+        SCRIPT,
+        "ghosts.set",
+        json!({ "ghosts": "g1", "name": "X", "opacity": 0.1 }),
+    );
+    s.put_back();
+    let locked = |s: &Session, n| s.state().look_of(n).locked;
+    assert_eq!((locked(&s, 1), locked(&s, 2)), (true, false));
+    assert_eq!(s.state().doc.name(GhostKey::Number(1)), Some("Anna"));
+}
+
+/// "Leave it so" is about the settings. What would be gone for good by it is named, and is there until the person says so.
+#[test]
+fn leaving_it_so_deletes_nothing_by_itself() {
+    let mut s = shared();
+    call(&mut s, SCRIPT, "playback.set", json!({ "speed": 2 }));
+    call(&mut s, SCRIPT, "ghosts.remove", json!({ "ghosts": "g1" }));
+    assert_eq!(s.leave_it_so(), ["Anna"]);
+    assert_eq!(s.persons_choices()["speed"], json!(2.0), "that is settled");
+    assert!(s.unsaved().contains(&"Anna".to_owned()));
+    assert_eq!(
+        (s.doings().taken, s.doings().settings.len()),
+        (vec!["Anna".to_owned()], 0)
+    );
+    s.put_back();
+    assert!(s.state().doc.has(1));
+    assert_eq!(s.choices()["speed"], json!(2.0));
+    // One that is stored: nothing to ask.
+    call(&mut s, SCRIPT, "ghosts.remove", json!({ "ghosts": "g1" }));
+    s.set_stored(1, Stored::Kept, true);
+    assert_eq!(s.leave_it_so(), Vec::<String>::new());
+    assert!(s.doings().is_empty() && !s.state().doc.has(1));
+    // And if they say so, it is gone; their own steps before it are not in the way.
+    call(&mut s, SCRIPT, "ghosts.remove", json!({ "ghosts": "g2" }));
+    assert_eq!(s.leave_it_so(), ["Berta"]);
+    s.leave_all_of_it_so();
+    assert!(s.doings().is_empty() && s.unsaved().is_empty());
+    assert_eq!(
+        s.call(ME, "edit.undo", json!({}))
+            .expect("nothing in the way")["undone"],
+        Json::Null
+    );
+}
+
+/// What a program has made waits for the person, however long: also when the game was closed and opened, and whoever made it has gone.
+#[test]
+fn what_a_program_has_made_waits_for_the_person() {
+    let mut s = shared();
+    at_the_wheel(&mut s, SCRIPT);
+    call(&mut s, SCRIPT, "drive.step", json!({ "steps": 300 }));
+    call(&mut s, SCRIPT, "drive.stop", json!({ "keep": true }));
+    assert!(s.waits_for_the_person(3) && !s.waits_for_the_person(1));
+    s.caller_left(SCRIPT);
+    s.close_game();
+    s.open_race(Some(made_up::race()));
+    s.bring_drives_back();
+    assert!(
+        s.state().doc.has(3) && !s.moved_by_a_program(3),
+        "nobody's step"
+    );
+    assert!(s.waits_for_the_person(3));
+    // Working on it is no keeping.
+    call(
+        &mut s,
+        ME,
+        "ghosts.set",
+        json!({ "ghosts": "g3", "name": "Good" }),
+    );
+    assert!(s.waits_for_the_person(3));
+    s.take_on(3);
+    assert!(!s.waits_for_the_person(3));
+}
+
+/// What a closed game sets aside still knows what is the person's in it.
+#[test]
+fn put_back_works_after_a_closed_game() {
+    let mut s = shared();
+    at_the_wheel(&mut s, ME);
+    call(&mut s, ME, "drive.step", json!({ "steps": 300 }));
+    call(
+        &mut s,
+        ME,
+        "drive.stop",
+        json!({ "keep": true, "name": "Mine" }),
+    );
+    call(
+        &mut s,
+        SCRIPT,
+        "ghosts.set",
+        json!({ "ghosts": "g3", "name": "X", "skin": 5 }),
+    );
+    s.close_game();
+    s.open_race(Some(made_up::race()));
+    s.bring_drives_back();
+    assert_eq!(s.persons_name_of(3).as_deref(), Some("Mine"));
+    assert_eq!(s.doings().edited, 1);
+    s.put_back();
+    assert_eq!(s.state().doc.name(GhostKey::Number(3)), Some("Mine"));
+}
+
+/// A ghost that somebody has brought only for as long as they are here goes with them, unless there is any use for it.
+#[test]
+fn a_visiting_ghost_goes_with_whoever_brought_it() {
+    let bring = |s: &mut Session| {
+        let mut params = import("Visit");
+        params["while_you_are_here"] = json!(true);
+        call(s, SCRIPT, "ghosts.import", params);
+        made_up::finish_jobs(s);
+        assert!(s.state().doc.has(3));
+    };
+    for (case, stays) in [
+        ("nothing", false),
+        ("another leaves", true),
+        ("its own changes", false),
+        ("the person's", true),
+        ("kept", true),
+        ("stored", true),
+    ] {
+        let mut s = shared();
+        bring(&mut s);
+        let mut leaves = SCRIPT;
+        match case {
+            "another leaves" => leaves = OTHER,
+            "its own changes" => drop(call(
+                &mut s,
+                SCRIPT,
+                "ghosts.set",
+                json!({ "ghosts": "g3", "skin": 5 }),
+            )),
+            "the person's" => drop(call(
+                &mut s,
+                ME,
+                "ghosts.set",
+                json!({ "ghosts": "g3", "skin": 5 }),
+            )),
+            "kept" => s.take_on(3),
+            "stored" => s.set_stored(3, Stored::Kept, true),
+            _ => {}
+        }
+        s.caller_left(leaves);
+        assert_eq!(s.state().doc.has(3), stays, "{case}");
+        assert!(s.state().doc.has(1) && s.state().doc.has(2));
+        // It is in nobody's way.
+        call(&mut s, ME, "edit.undo", json!({}));
+    }
+    // Without the word, everything stays.
+    let mut s = shared();
+    call(&mut s, SCRIPT, "ghosts.import", import("Clara"));
+    made_up::finish_jobs(&mut s);
+    s.caller_left(SCRIPT);
+    assert!(s.state().doc.has(3));
+}
+
+/// An import that has begun and is not done is called off when its caller is stopped.
+#[test]
+fn an_import_ends_with_its_caller() {
+    let mut s = shared();
+    call(&mut s, SCRIPT, "ghosts.import", import("Clara"));
+    call(&mut s, ME, "ghosts.import", import("Dora"));
+    assert!(s.works_for(SCRIPT) && s.works_for(ME) && !s.works_for(OTHER));
+    s.caller_left(SCRIPT);
+    assert!(!s.works_for(SCRIPT));
+    made_up::finish_jobs(&mut s);
+    let names = s.state().doc.numbers();
+    let names: Vec<_> = names
+        .keys()
+        .map(|n| s.state().doc.name(GhostKey::Number(*n)))
+        .collect();
+    assert_eq!(names, [Some("Anna"), Some("Berta"), Some("Dora")]);
+}
+
+/// What takes long is not asked for while the person drives. Everybody else, and everything short, goes on.
+#[test]
+fn nothing_heavy_runs_beside_the_person_who_drives() {
+    let mut s = shared();
+    let heavy = [
+        ("runs.try", json!({})),
+        ("ghosts.get_path", json!({})),
+        ("ghosts.export_csv", json!({})),
+        ("runs.set_presses", json!({})),
+        ("physics.explain", json!({})),
+    ];
+    at_the_wheel(&mut s, ME);
+    for (name, params) in &heavy {
+        let e = refused(&mut s, name, params.clone());
+        assert_eq!((e.kind, e.why()), (Kind::Busy, Some("driving")), "{name}");
+        let mine = s.call(ME, name, params.clone());
+        assert!(
+            mine.is_ok() || mine.is_err_and(|e| e.kind != Kind::Busy),
+            "{name}"
+        );
+    }
+    for name in ["ghosts.list", "drive.get", "playback.get"] {
+        call(&mut s, SCRIPT, name, json!({}));
+    }
+    call(&mut s, ME, "drive.stop", json!({}));
+    for (name, params) in heavy {
+        let r = s.call(SCRIPT, name, params);
+        assert!(
+            r.is_ok() || r.is_err_and(|e| e.kind != Kind::Busy),
+            "{name}"
+        );
+    }
+}
+
+/// Whoever lets it play hears whether it does.
+#[test]
+fn playing_says_whether_anybody_sees_it() {
+    let mut s = shared();
+    s.advance(0.01, SEEN);
+    let plays = call(&mut s, SCRIPT, "playback.play", json!({}));
+    assert_eq!(
+        (&plays["waiting"], &plays["shown"]),
+        (&Json::Null, &json!(true))
+    );
+    call(&mut s, SCRIPT, "playback.pause", json!({}));
+    s.advance(
+        0.01,
+        Report {
+            picture: None,
+            ..SEEN
+        },
+    );
+    for (when, waiting) in [("run", Json::Null), ("wait", json!("hidden"))] {
+        let plays = call(
+            &mut s,
+            SCRIPT,
+            "playback.play",
+            json!({ "when_hidden": when }),
+        );
+        assert_eq!(
+            (&plays["waiting"], &plays["shown"]),
+            (&waiting, &json!(false))
+        );
+    }
 }

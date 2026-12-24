@@ -244,7 +244,8 @@ A script or an assistant can join the app that you have open. You see everything
 **1. Switch it on.** In the app press **Programs**, at the bottom left, and tick **Let programs join**. It is off each time the app starts, and nobody can join before you have done this. While
 it is on, a line at the top of the window says so, and who has joined.
 
-**2. Add `--join`** to `tmds call`, `run`, `rpc` or `mcp`. It takes the place of `--game`, since the app has the game already:
+**2. Add `--join`** to `tmds call`, `run`, `rpc` or `mcp`. It takes the place of `--game`, since the app has the game already. This works on Windows. On macOS and Linux it is built the same way, but nobody has
+tried it yet:
 
 ```sh
 tmds call app.hello --join
@@ -253,7 +254,16 @@ tmds call ghosts.follow ghost=silver --join
 tmds call playback.play --join
 ```
 
-The app opens the track, goes behind the silver medal and plays. `tmds run first.jsonl --join --allow-write ghosts` drives the race of section 1 before your eyes.
+The app opens the track, goes behind the silver medal and plays. If another page is open in the app, press **Show** in the line at the top.
+
+A ghost file of yours can come along. In the app there may be ghosts already, so it is not `g1` there: `ghost=last` means the one you have just brought. It leaves the track again when `tmds` is done, unless you keep it or do
+something with it:
+
+```sh
+tmds call ghosts.get_gaps ghost=last against=gold --join --track sta/easy/0 --ghost mine.ghost
+```
+
+`tmds run first.jsonl --join --allow-write ghosts` drives the race of section 1 in the app. It gets there in jumps, since `drive.step` lets all of its time go by at once. To watch a drive as it happens, see the second program below.
 
 **3. Or let a program do it.** This one looks up where the silver medal loses the most time to gold, goes there, and plays from two seconds before it. Save it as `show.py`, and run
 `python show.py`:
@@ -294,6 +304,22 @@ call("playback.play")
 print(f"Silver loses {worst['section_gap_s']:.2f} s on the way to {there['time_s']:.2f} s.")
 ```
 
+**A drive before your eyes.** Copy `show.py`, and put this in place of everything from `call("app.hello"` on. `drive.resume` lets time go by as you see it, and the program waits meanwhile:
+
+```python
+import time
+
+call("app.hello", api="0.1", name="A short drive")
+call("tracks.open", track="sta/easy/0")
+call("drive.start")
+call("drive.hold", accelerate=True)
+call("drive.resume")
+time.sleep(5)  # The countdown takes three of them.
+call("drive.hold", left=True)
+time.sleep(0.5)
+call("drive.stop", keep=True, name="Before your eyes")
+```
+
 **4. Or an assistant.** Where your program lists its servers, `--join` is all it needs:
 
 ```json
@@ -307,18 +333,21 @@ print(f"Silver loses {worst['section_gap_s']:.2f} s on the way to {there['time_s
 }
 ```
 
-It looks for the app when it opens its studio, so the order in which you start the two does not matter. Then ask, for example:
+It looks for the app when it opens its studio, so the order in which you start the two does not matter. In the line at the top it has the name that its program gives itself. Then ask, for example:
 
 > Look at my last drive in the app. Where do I lose the most to gold? Show me the place, slowly.
 
 **What stays yours**
 
 - **Stop**, in the line at the top, sends everybody away at once and lets nobody in any more. A program that drives lets go of the wheel.
-- **Your library.** Whatever a program renames, repaints or takes off the track, your stored ghosts stay as they are. Nobody but you can delete one or empty the bin.
-- **Your ghosts on the track.** One that a program takes off is held for you. **Put back** in the line at the top brings it back with its colours and tags.
-- **Your settings.** The speed, the camera, the lines or the sounds that a program chooses are not remembered. **Put back** sets them as you had them, **Leave it so** makes them yours.
+- **Put back**, beside it, brings back all that programs have changed of yours: your settings, your ghosts on the track with their names, colours, tags and locks, and the buttons of your runs. Your own changes stay,
+  also those that you have made since, and Ctrl+Z goes on where you were.
+- **Leave it so** makes the settings yours as they are now. If a ghost or a run would be gone for good by that, you are asked first, by its name.
+- **Your library.** Whatever a program renames, repaints or takes off the track, your stored ghosts stay as they are. Nobody but you can delete one.
+- **Your settings.** The speed, the camera, the lines or the sounds that a program chooses are not remembered for the next time.
 - **Your drive.** While you drive, a program can look, but it cannot touch the clock, the camera, the track or the ghost that you race against. It is told `busy` and tries again later.
-- **What a program makes** is on the track and only open. Choose **Keep it on this device** if you want to have it the next time.
+- **What a program makes** is on the track and only open, also after the game was closed and opened again. Choose **Keep it on this device** if you want to have it the next time.
+- **What it can see.** With a track that it opens come your stored ghosts of it, as when you open it yourself, and it can ask for their names and tags.
 - **Your files.** The app reads and writes none for a program. `--allow-read`, `--allow-write` and `--library` count for `tmds` itself, as in the other sections.
 
 **Worth knowing**
@@ -326,10 +355,13 @@ It looks for the app when it opens its studio, so the order in which you start t
 - In the app time goes by. `playback.play` really plays, and somebody at the wheel drives in real time; `drive.step` still lets as much time go by as it says.
 - Others change things, too. Read `app.hello` first and send `if_revision` along, or use `events.subscribe`: then a line without an `id` tells you when something has changed, and `by` whom (`person`, or the
   `you` of a program).
-- `edit.undo` takes back your own last change, and never one of the person's.
+- `edit.undo` takes back your own last change, and never one of the person's. Each `tmds call` is somebody new, so with `tmds call edit.undo --join` there is nothing to take back, and the answer says so. Undo in the same
+  `tmds run` or `tmds rpc`, or let the person press **Put back**.
 - `runs.try` stops after 20000 steps with a window, so that the picture does not stand still. Without `--join` it goes on for 100000.
 - The first call opens the line and the last one ends it. A script with many calls is faster with `tmds run` or `tmds rpc`.
-- If two apps are open and both let programs join, `--join=1234` says which one, by the number of its process.
+- If two apps are open and both let programs join, `--join 1234` says which one, by the number of its process.
+- `jobs.wait` without a job waits for what you have begun, not for what others are doing. While the person drives, what takes long, like `runs.try` or `tracks.look`, is `busy` as well.
+- `playback.play` answers with `shown`: whether the race is on the screen.
 
 ## When something does not work
 
@@ -342,6 +374,8 @@ It looks for the app when it opens its studio, so the order in which you start t
 | `no folder was allowed for writing` | `--allow-write` and a folder |
 | `... has the name of the toolkit's own data` | Your ghosts are safe from scripts by the names `tmds-toolkit`, `tmds-toolkit-library` and `tmds-toolkit-join`: no folder with such a name, or inside one, can be allowed. Take one outside of it |
 | `no app can be joined` | Open the app, press **Programs**, and tick **Let programs join**. It is off after each start |
+| `the app and this tmds do not fit together` | One of the two is older, and it says which. Take both from the same version of the toolkit |
+| `what answers there is not the app` | Press **Stop** in the app and switch it on again. If it stays so, another program pretends to be the app: `tmds` has told it nothing |
 | `the app has let go` | It was closed, or you have pressed **Stop**. Switch it on again, and start the script again |
 | `The toolkit runs as administrator` | Start the app as usual, without *Run as administrator* |
 | `this path does not work` | A path begins with the folder's own name and has only `/`: `ghosts/first.ghost` |

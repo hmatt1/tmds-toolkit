@@ -1315,3 +1315,79 @@ fn it_is_known_what_a_drive_replaces() {
     call(&mut s, SCRIPT, "drive.restart", json!({}));
     assert_eq!(from(&s), None);
 }
+
+/// A program changes the buttons of the person's run, however often, or removes it. It is as it was with **Put back**, and until then what would be gone is
+/// named; also when the game was closed meanwhile.
+#[test]
+fn a_program_destroys_no_run_of_the_person() {
+    for case in ["buttons", "as it was copied", "removed", "a closed game"] {
+        let mut s = editing();
+        hold(&mut s, "left", 30, 60);
+        finish_jobs(&mut s);
+        let mine = s.state().doc.run(2).expect("a run").buttons.to_vec();
+        for to in [90, 120] {
+            let press = json!([{ "button": "right", "from_step": 10, "to_step": to }]);
+            let set = json!({ "run": "g2", "from_step": 0, "to_step": to, "buttons": ["right", "left"], "presses": press });
+            call(&mut s, SCRIPT, "runs.set_presses", set);
+            finish_jobs(&mut s);
+        }
+        assert_ne!(mine, s.state().doc.run(2).expect("a run").buttons.to_vec());
+        match case {
+            "as it was copied" => {
+                let clean = json!({ "run": "g2", "from_step": 0, "to_step": 120, "buttons": ["right", "left"], "presses": [] });
+                call(&mut s, SCRIPT, "runs.set_presses", clean);
+                finish_jobs(&mut s);
+            }
+            "removed" => drop(call(
+                &mut s,
+                SCRIPT,
+                "ghosts.remove",
+                json!({ "ghosts": "g2" }),
+            )),
+            "a closed game" => {
+                s.close_game();
+                s.open_race(Some(made_up::race()));
+                s.bring_drives_back();
+                finish_jobs(&mut s);
+            }
+            _ => {}
+        }
+        assert!(
+            !s.leave_it_so().is_empty(),
+            "{case}: it has to be asked about"
+        );
+        assert!(s.has_unsaved(), "{case}");
+        s.put_back();
+        finish_jobs(&mut s);
+        let now = s.state().doc.run(2).expect("a run").buttons.to_vec();
+        assert_eq!(now, mine, "{case}");
+        is_as_from_the_start(&s);
+        if case != "a closed game" {
+            // And the person can go on taking back their own.
+            call(&mut s, ME, "edit.undo", json!({}));
+            finish_jobs(&mut s);
+            assert_ne!(s.state().doc.run(2).expect("a run").buttons.to_vec(), mine);
+        }
+    }
+}
+
+/// A ghost that was only brought for as long as its caller is here stays if a run was made of it: that is about it.
+#[test]
+fn a_visiting_ghost_with_a_run_stays() {
+    for has_run in [false, true] {
+        let mut s = editing();
+        let bytes = made_up::to_base64(&s.state().doc.file(1).expect("a file").bytes);
+        let visit = json!({ "from": { "bytes": bytes }, "while_you_are_here": true });
+        call(&mut s, SCRIPT, "ghosts.import", visit);
+        finish_jobs(&mut s);
+        if has_run {
+            call(&mut s, SCRIPT, "runs.add", json!({ "of": "g3" }));
+            finish_jobs(&mut s);
+        }
+        s.caller_left(SCRIPT);
+        assert_eq!(
+            (s.state().doc.has(3), s.state().doc.has(4)),
+            (has_run, has_run)
+        );
+    }
+}
