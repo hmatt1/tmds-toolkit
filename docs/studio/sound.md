@@ -16,7 +16,7 @@ State --> Listening::turn --> steps of Heard --> Output --> Mixer --> samples
 | `sounds/music.rs` | `Stream`: the environment's music at the device's rate, made from its notes ([sound.md](../formats/sound.md) 5) |
 | `sounds/feed.rs` | `Feed`: the delay and the fades, for a device that asks for samples itself |
 | `sounds/output.rs` | the devices |
-| `sounds/race.rs` | `RaceSound`: reads the game's files, and leads all of it once per pass of the UI |
+| `sounds/race.rs` | `RaceSound`: reads the game's files, and leads all of it once per pass of the UI, for a race and for whoever builds a track |
 | `sounds/panel.rs` | the button, the horn, and the switches |
 | `tracks/sound.rs` | where the ears are, and the card with the switches |
 
@@ -70,6 +70,29 @@ The switches also have effects that are not heard: `countdown_pictures`, `start_
 **While somebody drives,** their car is the followed one. Every update of the drive is worked out a second time with a trace, which takes 2 µs and changes nothing in the drive, and gives what the kept ghost will give. Pause,
 **Back 2 s** and **Restart** are new beginnings for everything but the music. The card with the volume stops the car, so whoever moves the slider there hears a short beep as loud as everything will be.
 
+## While somebody builds
+
+In the game's track editor there is no music, but a background sound: one for each environment, 12 seconds long, which goes round from its first sample (`amb_stadium/ambient` and so on). It goes on through a test drive there. What
+somebody does has short sounds. The game plays all of them at its full volume, and so do we; the person's volume counts for them as for everything.
+
+There is no race then, so nothing gives steps. `RaceSound::builds` makes them by the clock: about 30 times a second as many as are due, with the background sound in each, and what was asked for until that is over. They go the same way into the same
+mixer. So nothing is opened anew for a test drive, and the background sound does not stop for a moment between the two, nor in the drive's pause. A test drive is heard as any race; only where its steps say *music*, the background sound is put.
+
+**Its switch is the one for the music.** In the game it has one of its own (`ambient` in the profile), but nobody hears both at once, and whoever wants no music while they drive will hardly want this. So it is off with **Signals only**, too, and for whoever had no
+music before. The short sounds have no switch: they are heard as long as the sound is on.
+
+**What the builder calls,** all on `TracksView`:
+
+| When | Call |
+|---|---|
+| In every pass in which it is shown and no test drive is on | `self.builder_sound_turn(ui.ctx(), env)`, instead of `sound_turn`. It asks for the next picture itself |
+| Somebody puts a block down, takes one away, turns one, or it cannot be | `self.sound.play(BuildSound::Place)`, `Delete`, `Rotate`, `NotPossible`: once each, before that pass's turn if possible |
+| A test drive begins | `self.sound.test_drive()`, once, before its race is shown. From then on `sound_turn` as for every race; not `builder_sound_turn`, which ends it |
+| Somebody goes back to building | nothing: the next `builder_sound_turn` does it |
+| Nobody builds any more, or the builder is left out of a test drive | `self.sound.over()`, instead of `hide` |
+
+`hide` in between, as when a panel covers the picture, makes it silent and forgets nothing but what was asked for. The game plays *Place* for undo and redo as well, and when a block has no room to turn not *Not possible*, but a crash (`driving/collision_wood_1`).
+
 ## The devices
 
 | | Windows, macOS | Web |
@@ -107,7 +130,7 @@ mixer it would need all of that again.
 
 - `tmds-session/tests/heard_vs_game.rs`: against the real game's logs, and the guesses without buttons against 90 drives ([oracle.md](../oracle.md), M14).
 - `tmds-session/src/sound_tests.rs`: watching, jumping, the countdown, driving, the jobs.
-- `tracks/sound_tests.rs`: the real UI, also in a phone's window: when the device is told what, and when it is let go.
+- `tracks/sound_tests.rs`: the real UI, also in a phone's window: when the device is told what, and when it is let go. And building, a test drive and back, without the builder.
 - `sounds/race_tests.rs`: whole races from the session to the samples, and that a drive sounds the same live and kept. With `TMDS_LISTEN`, a folder, it writes the mixes as WAV files.
 - `sounds/mixer.rs`, `feed.rs`, `output.rs`: pitch, volume, side, loops without a seam, no click at any change, the delay, a crash across a gap. The made-up device takes only sounds that are among its recordings, and
   mixes them, so `tracks/sound_tests.rs` can look for clicks after a restart, a jump, a pause and another speed.
