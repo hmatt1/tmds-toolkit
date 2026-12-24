@@ -137,12 +137,12 @@ impl TimeGoals {
         [self.author, self.gold, self.silver, self.bronze]
     }
 
-    fn any_negative(&self) -> bool {
+    pub(super) fn any_negative(&self) -> bool {
         self.all().iter().any(|&t| t < 0)
     }
 
     /// Author, gold, silver, bronze from short to long, or no time at all.
-    fn in_order(&self) -> bool {
+    pub(super) fn in_order(&self) -> bool {
         self.all() == [0; 4] || (self.all().is_sorted() && !self.all().contains(&0))
     }
 }
@@ -167,7 +167,7 @@ impl RetryGoals {
         [self.author, self.gold, self.silver, self.bronze]
     }
 
-    fn in_order(&self) -> bool {
+    pub(super) fn in_order(&self) -> bool {
         self.all() == [NO_RETRIES; 4]
             || (self.all().is_sorted() && !self.all().contains(&NO_RETRIES))
     }

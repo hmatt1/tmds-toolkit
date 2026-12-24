@@ -2,7 +2,7 @@
 
 Status: spec for M8, written 2026-12-22 from the decompilation; spec gate passed; read by `tmds_core::custom`; the
 oracle has run: the game's own code packed, read, placed and checked the same tracks ([../oracle.md](../oracle.md), M8). Read-only:
-this document describes how to read and show a track, not how to write one.
+this document describes how to read and show a track. How one is written: [into-the-game.md](../studio/into-the-game.md).
 
 Citations are `function` + `src/...:line` in the TrackMania DS (USA) decompilation (not public). Function names are the anchor;
 line numbers are as of 2026-12-22 and will drift. **(ROM)** marks a fact observed on the supported ROM (SHA-1
