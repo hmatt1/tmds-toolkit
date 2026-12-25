@@ -1092,6 +1092,11 @@ impl Index {
                         facts.going = facts.going.or(known.going);
                         facts.kind = facts.kind.or(known.kind);
                         facts.own = facts.own.take().or_else(|| known.own.clone());
+                        if let Some(hash) = &known.given_away
+                            && super::laid_out::given_away(facts).is_none()
+                        {
+                            super::laid_out::know(facts, hash);
+                        }
                     }
                 }
                 self.changed(now);

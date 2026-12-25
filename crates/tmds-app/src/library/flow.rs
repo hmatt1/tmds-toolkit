@@ -504,8 +504,8 @@ pub struct Desk {
     /// Drives that would go into the bin, while somebody looks at them.
     room: Option<Vec<Meant>>,
     pub remembered: Remembered,
-    /// What is said of the blocks when that is done.
-    about_blocks: String,
+    /// Whether what is being exported may have something of the game in it.
+    is_for_oneself: bool,
     /// What is to be exported, while that is being chosen.
     export: Option<Export>,
     /// The library is being made into a file.
@@ -581,7 +581,7 @@ impl Desk {
             tries: Tries::default(),
             room: None,
             remembered: Remembered::default(),
-            about_blocks: String::new(),
+            is_for_oneself: false,
             export: None,
             is_exporting: false,
             exported: None,
@@ -1676,9 +1676,9 @@ impl TmdsApp {
             GHOST | MODEL | SCRIPT | OTHER | TRACK => true,
             _ => false,
         });
-        self.desk.about_blocks = self.blocks_to_export().after(is_for_oneself);
+        self.desk.is_for_oneself = is_for_oneself;
         self.desk.is_exporting = true;
-        self.desk.library.export(index);
+        self.desk.library.export(index, is_for_oneself);
     }
 
     fn has_exported(&mut self, done: Exported) {
@@ -1687,7 +1687,8 @@ impl TmdsApp {
             let text = "Your library has more than 256 MB or 1,000 things, more than one file can hold. Leave the game out, or move something to the recycle bin.";
             return self.warn(text.into(), None);
         };
-        let mut remark = std::mem::take(&mut self.desk.about_blocks);
+        let blocks = self.blocks_to_export(&done.blocks_left_out);
+        let mut remark = blocks.after(self.desk.is_for_oneself);
         if done.kinds.iter().any(|k| k == SAVE) {
             remark.push_str(" It has your saves in it, with the player names: give it only to people who may see them.");
         }
@@ -2744,8 +2745,12 @@ impl TmdsApp {
                     .links
                     .are_known_better(all.iter().map(|k| k.0.as_str()));
             }
-            // The next time.
-            (Edit::Know(_), Err(_)) => {}
+            // Not at once: the list is read again after it, and that would begin anew without end.
+            (Edit::Know(_), Err(_)) => {
+                let index = self.desk.library.index();
+                let generation = index.map(|i| i.generation);
+                self.desk.links.is_not_known(generation);
+            }
             (Edit::Tries(new), answer) => self.has_written_tries(&new, answer),
             (Edit::Look(_), Err(_)) => self.has_not_kept_looks(),
             (Edit::Place { .. }, Err(_)) => {
@@ -3639,7 +3644,7 @@ impl TmdsApp {
             kept: index.map(|i| Index::len_of(i.items.iter())),
             bin: desk.library.bin().filter(|b| !b.all.is_empty()),
             left: index.is_some_and(|i| !i.gone.is_empty()),
-            blocks: self.blocks_to_export(),
+            blocks: self.blocks_to_export(&[]),
             choices: desk.library.has_choices(),
             own_settings: self.has_own_settings(),
             others: items()

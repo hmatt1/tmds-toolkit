@@ -177,7 +177,7 @@ async fn work(job: Job) -> Reply {
             let answer = change(&edit, bytes.as_ref()).await;
             changed(answer, |a| Done::Changed(edit, a))
         }
-        Job::Export(index) => {
+        Job::Export(index, is_for_oneself) => {
             let mut files = Vec::new();
             for i in &index.items {
                 let is_silent = matches!(files.last(), Some(Err(Trouble::Busy)));
@@ -187,7 +187,7 @@ async fn work(job: Job) -> Reply {
                     false => read(&i.file, i.len).await,
                 });
             }
-            exported(index, files)
+            exported(index, files, is_for_oneself)
         }
         Job::Choose(choice) => {
             let answer = choose(&choice).await;

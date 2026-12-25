@@ -151,6 +151,8 @@ pub struct Links {
     /// The name of the stored file that is being read for that, and the list in which all are known or were asked for.
     reads: Option<String>,
     known_in: Option<u64>,
+    /// The list that could not take what was learnt, by its generation: as long as nobody has changed it, that is not tried again.
+    not_known_in: Option<u64>,
     /// Looks that were not stored yet when the game was closed, by the ghosts' files.
     late_looks: BTreeMap<String, Option<serde_json::Value>>,
     /// The hashes of the files of copies, by their numbers.
@@ -253,6 +255,11 @@ impl Links {
             self.places.remove(file);
         }
         self.places_in = None;
+    }
+
+    /// What was learnt could not be stored. It would be the same the next time, until some change works again, of this window or of another one.
+    pub fn is_not_known(&mut self, generation: Option<u64>) {
+        self.not_known_in = generation;
     }
 
     /// The numbers and files of those that are on the track.
@@ -763,8 +770,10 @@ impl TmdsApp {
             let places = lacks_retries.then(|| self.places(i.own_file(), i.on.as_deref()));
             let is_platform =
                 places.is_some_and(|p| p.iter().any(|t| t.kind == TrackKind::Platform));
-            let is_unclear =
-                is_platform || facts.lacks_kind() || i.by_itself && facts.going.is_none();
+            let is_unclear = is_platform
+                || facts.lacks_kind()
+                || self.may_lack_its_blocks(i, facts)
+                || i.by_itself && facts.going.is_none();
             (is_unclear || self.may_have_a_layout(i, facts)) && !desk.unread.contains_key(&i.id)
         };
         let items = library.index().into_iter().flat_map(|i| &i.items);
@@ -787,7 +796,8 @@ impl TmdsApp {
             return;
         }
         desk.links.known_in = Some(lists);
-        if !known.is_empty() {
+        let now = desk.library.index().map(|i| i.generation);
+        if !known.is_empty() && (now.is_none() || desk.links.not_known_in != now) {
             desk.library.change(Edit::Know(known), None);
         }
     }
@@ -801,7 +811,10 @@ impl TmdsApp {
         desk.links.reads = None;
         let known = match bytes {
             Ok(bytes) => match ghost::look(bytes) {
-                Look::Ghost(f) => Some(f.known()),
+                Look::Ghost(mut f) => {
+                    laid_out::note(&mut f, bytes);
+                    Some(f.known())
+                }
                 _ => Some(Learnt::default()),
             },
             Err(Trouble::Damaged) => Some(Learnt::default()),
@@ -1897,6 +1910,17 @@ impl TmdsApp {
                 || desk.ghosts.iter().any(|g| g.held.file.sha1 == **f)
         };
         files.find(is_there).map(String::as_str)
+    }
+
+    /// Whether this may be a drive on a block of one's own, although the list does not say so: a version that knows the rules of a drive and not the blocks has added it. It says on which track it
+    /// was, and that is none that is here. Its file is read once in each visit.
+    pub(super) fn may_lack_its_blocks(&self, i: &Item, facts: &Facts) -> bool {
+        facts.own.is_none()
+            && facts.track.is_some()
+            && matches!(facts.kind, Some(RaceKind::Race | RaceKind::Platform))
+            && self.desk.game.is_some()
+            && !self.desk.links.known.contains_key(i.own_file())
+            && self.places(i.own_file(), i.on.as_deref()).is_empty()
     }
 
     /// Whether a drive on a solution that is not here may have its layout, although the list does not say so: a version that does not know of it has written the
