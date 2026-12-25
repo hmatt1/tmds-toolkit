@@ -1,24 +1,194 @@
 //! The looks of blocks as the real game needs them, and what is said about that.
 
-use tmds_core::blocks::BlockFile;
+use tmds_core::blocks::seen::other_ground;
+use tmds_core::blocks::{BlockFile, Finding, Footprint, games_shapes};
 use tmds_core::cars::CarLibrary;
 use tmds_core::pieces::Catalog;
 use tmds_core::vfs::Vfs;
-use tmds_models::open::{BlockLook, Game, NoLook, block_looks};
+use tmds_models::open::{BlockLook, FromGame, Game, GamesLooks, NoLook, block_looks, not_as_seen};
 use tmds_models::race_colours;
 
 /// All looks of a block, or why one of them cannot be made.
 pub type Looks = Result<Vec<BlockLook>, NoLook>;
 
-/// Of each of these blocks. The game's cars and colours are read only if there is a look.
+/// Of each of these blocks.
 pub fn looks_of(
     files: &[&BlockFile],
     vfs: &Vfs<'_>,
     catalog: &Catalog,
 ) -> Result<Vec<Looks>, Box<dyn std::error::Error>> {
+    // The game's cars and colours are read only if there is a look.
     if files.iter().all(|f| f.looks().next().is_none()) {
         return Ok(files.iter().map(|_| Ok(Vec::new())).collect());
     }
+    with_game(vfs, catalog, |game| {
+        files.iter().map(|f| block_looks(f, game)).collect()
+    })
+}
+
+/// What is seen of a block against what is driven on, for each height: as [`not_as_seen`], in words that can be shown.
+pub type Seen = [Option<Result<Vec<Finding>, String>>; 2];
+
+fn seen(file: &BlockFile, game: &Game<'_>) -> Seen {
+    not_as_seen(file, game).map(|s| s.map(|s| s.map_err(|why| shown_long(&why))))
+}
+
+pub fn seen_of(
+    file: &BlockFile,
+    vfs: &Vfs<'_>,
+    catalog: &Catalog,
+) -> Result<Seen, Box<dyn std::error::Error>> {
+    if file.looks().next().is_none() && file.recipe().is_none() {
+        return Ok([None, None]);
+    }
+    with_game(vfs, catalog, |game| seen(file, game))
+}
+
+/// Where one drives on another ground than one sees in the real game, for each height with a shape and without a look.
+pub fn other_ground_of(file: &BlockFile, vfs: &Vfs<'_>, catalog: &Catalog) -> [Option<Finding>; 2] {
+    let name = file.stands_for();
+    let piece = catalog.env(name.environment).pieces.get(&name.id);
+    let on = piece.and_then(|p| Some((p, Footprint::of(catalog, p)?)));
+    let Some((piece, on)) = on else {
+        return [None, None];
+    };
+    let games = games_shapes(vfs, piece, name.environment);
+    [false, true].map(|raised| {
+        let part = file.block.part(raised);
+        let shape = part.shape.as_ref().filter(|_| part.look.is_none())?;
+        let there = games.iter().find(|g| g.0 == raised).or(games.first())?;
+        other_ground(shape.mesh(), &there.1, &on)
+    })
+}
+
+/// Why a block that somebody has painted may not go into the real game as it is, with the way out. `None`: it may.
+pub fn unseen_paint(file: &BlockFile, other: &[Option<Finding>; 2]) -> Option<String> {
+    let recipe = file.recipe().and_then(Result::ok);
+    recipe.filter(|r| r.is_painted())?;
+    let raised = other[0].is_none();
+    let found = other.iter().flatten().next()?;
+    let (height, look) = match raised {
+        false => ("On the ground", "ground-look"),
+        true => ("Raised", "raised-look"),
+    };
+    Some(format!(
+        "its painted ground would not be seen. {height}: {found}. Give it a look that shows it, with `tmds blocks make --new-version-of` and `--{look}`, or take the paint away"
+    ))
+}
+
+/// All that there is to say of the looks of a block.
+pub struct AboutLooks {
+    pub looks: Looks,
+    pub seen: Seen,
+    /// What of the game is in each of them: raised or not, for the distance or not.
+    pub from_game: Vec<(bool, bool, FromGame)>,
+}
+
+pub fn about_looks(
+    file: &BlockFile,
+    vfs: &Vfs<'_>,
+    catalog: &Catalog,
+) -> Result<AboutLooks, Box<dyn std::error::Error>> {
+    if file.looks().next().is_none() {
+        return Ok(AboutLooks {
+            looks: Ok(Vec::new()),
+            seen: seen_of(file, vfs, catalog)?,
+            from_game: Vec::new(),
+        });
+    }
+    with_game(vfs, catalog, |game| {
+        let looks = block_looks(file, game);
+        let paths = vfs.files().map(|n| vfs.index().path(n));
+        let games = GamesLooks::read(paths, catalog, game.read);
+        let made = looks.as_ref().map_or(&[][..], Vec::as_slice);
+        let mut from_game = Vec::new();
+        for raised in [false, true] {
+            let part = file.block.part(raised);
+            for (far, look) in [(false, &part.look), (true, &part.far)] {
+                let Some(look) = look else { continue };
+                // Without one of its own for the distance the near one is there as well.
+                let is_of_it = |l: &&BlockLook| {
+                    l.raised == raised && (l.far == far || !far && part.far.is_none())
+                };
+                let made: Vec<&BlockLook> = made.iter().filter(is_of_it).collect();
+                from_game.push((raised, far, games.compare(look.bytes(), &made, game)));
+            }
+        }
+        AboutLooks {
+            seen: seen(file, game),
+            looks,
+            from_game,
+        }
+    })
+}
+
+/// What of the game is in the looks of a block, in sentences for its first lines.
+pub fn from_the_game(all: &[(bool, bool, FromGame)]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (raised, far, f) in all {
+        let at = place(*raised, *far);
+        for p in &f.pictures {
+            let name = match shown_long(&p.name) {
+                n if n.is_empty() => "without a name".to_owned(),
+                n => format!("\"{n}\""),
+            };
+            let of = format!("the picture \"{}\" of {}", p.games_name, p.of);
+            out.push(match p.is_exact {
+                true => format!("The picture {name} in its look {at} is {of}."),
+                false => format!(
+                    "The picture {name} in its look {at} looks like {of}. If it was made from that, the block is not for giving away."
+                ),
+            });
+        }
+        if let Some(s) = &f.shape {
+            out.push(match s.same {
+                0 => format!(
+                    "Its look {at} has corners at {} of {} places where {} has them.",
+                    s.corners, s.of_corners, s.of
+                ),
+                n => format!(
+                    "{n} of {} triangles of its look {at} are exactly those of {}.",
+                    s.triangles, s.of
+                ),
+            });
+        }
+        if f.unread > 0 {
+            out.push(format!(
+                "Of the pictures in its look {at} {} could not be read, and nobody has compared {}.",
+                f.unread,
+                if f.unread == 1 { "it" } else { "them" }
+            ));
+        }
+    }
+    out
+}
+
+/// How much of the looks was compared, and what that cannot find: goes on after a colon.
+pub fn compared(all: &[(bool, bool, FromGame)]) -> String {
+    let n: usize = all.iter().map(|f| f.2.count).sum();
+    let pictures = match n {
+        1 => "its picture".to_owned(),
+        n => format!("its {n} pictures"),
+    };
+    let how = match (all.iter().all(|f| f.2.are_shapes_compared), n) {
+        (true, 0) => "its look was compared with the game's, and has no pictures".to_owned(),
+        (true, _) => format!("its look was compared with the game's, with {pictures}"),
+        (false, 0) => "its look could not be compared with the game's".into(),
+        (false, _) => format!("of its look only {pictures} could be compared with the game's"),
+    };
+    let found = match all.iter().any(|f| !f.2.pictures.is_empty()) {
+        true => "Nothing else was found",
+        false => "Nothing was found",
+    };
+    format!("{how}. {found}, but {}", FromGame::LIMITS)
+}
+
+/// What the reader of looks needs of the game.
+fn with_game<T>(
+    vfs: &Vfs<'_>,
+    catalog: &Catalog,
+    does: impl FnOnce(&Game<'_>) -> T,
+) -> Result<T, Box<dyn std::error::Error>> {
     let read = |path: &str| vfs.read_path(path).ok().map(|b| b.into_owned());
     let game = Game {
         catalog,
@@ -26,7 +196,7 @@ pub fn looks_of(
         colours: &race_colours(&read)?,
         read: &read,
     };
-    Ok(files.iter().map(|f| block_looks(f, &game)).collect())
+    Ok(does(&game))
 }
 
 fn place(raised: bool, far: bool) -> String {

@@ -99,6 +99,12 @@ impl Recipe {
         self.more.is_empty()
     }
 
+    /// Whether somebody has given some of its fields another ground.
+    pub fn is_painted(&self) -> bool {
+        let mut fields = self.grounds.iter().flat_map(|g| &g.1);
+        fields.any(Option::is_some)
+    }
+
     /// # Errors
     /// [`RecipeError::NotARecipe`], [`RecipeError::Field`], and [`RecipeError::Newer`] for a version or a ground that is not known here.
     pub fn read(bytes: &[u8]) -> Result<Self, RecipeError> {

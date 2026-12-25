@@ -1620,3 +1620,271 @@ fn saved_by_another(file: &[u8]) -> Vec<u8> {
         }
     })
 }
+
+/// How far the game's own looks are from its own shapes: what is said about a block of one's own is worth something only if few of these have it.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_games_blocks_beside_themselves() {
+    use tmds_core::blocks::seen::beside;
+    use tmds_core::blocks::{Footprint, triangles_of};
+    use tmds_core::hzc::Hzc;
+    use tmds_core::pieces::{PieceList, collision_file, model_file};
+    let g = game();
+    let read = |p: &str| read_file(g, p);
+    let catalog = &g.library.catalog;
+    let colours = tmds_models::race_colours(&read).expect("colours");
+    let mut forms = Vec::new();
+    for e in Environment::ALL {
+        let mut converter = tmds_models::Converter::default();
+        for piece in catalog.env(e).pieces.values() {
+            if piece.list != PieceList::TopFolder {
+                continue;
+            }
+            let on = Footprint::of(catalog, piece).expect("its cells");
+            let ground = piece.ground_model(e);
+            let raised = piece.raised_models(e).into_iter().next();
+            let raised = raised.filter(|m| Some(m) != ground.as_ref());
+            for (is_raised, model) in [(false, ground), (true, raised)] {
+                let Some(model) = model else { continue };
+                let Some(bytes) = read(&collision_file(&model)) else {
+                    continue;
+                };
+                let shape = Hzc::parse(&bytes).expect("a shape");
+                let spec = tmds_models::Spec {
+                    path: model_file(&model).to_ascii_lowercase(),
+                    usage: tmds_models::Use::Model,
+                };
+                let light = (colours[e.index()], Rgb5::default());
+                let look = converter
+                    .convert(light, &spec, &read)
+                    .expect("a look")
+                    .model;
+                let name = format!(
+                    "{}/0x{:02x} {}",
+                    e.short_name(),
+                    piece.id,
+                    model.rsplit('/').next().unwrap_or("")
+                );
+                let has_floor = !is_raised && piece.name1.is_some();
+                forms.push((
+                    name,
+                    triangles_of(&shape),
+                    tmds_models::open::drawn(&[look]),
+                    on.clone(),
+                    has_floor,
+                ));
+            }
+        }
+    }
+    let mut names: BTreeMap<&str, usize> = BTreeMap::new();
+    let (mut quiet, mut slowest) = (0, Duration::ZERO);
+    for (name, driven, seen, on, has_floor) in &forms {
+        let begun = Instant::now();
+        let b = beside(driven, seen, on, *has_floor).expect("little work");
+        slowest = slowest.max(begun.elapsed());
+        let all = b.findings(None);
+        quiet += usize::from(all.is_empty());
+        for f in &all {
+            *names.entry(f.code()).or_default() += 1;
+            println!("ALL {name}: {f}");
+        }
+        assert!(b.findings(Some(&b)).is_empty(), "{name}: beside itself");
+    }
+    println!(
+        "SAY {quiet} of {} have nothing, slowest {slowest:?}: {names:?}",
+        forms.len()
+    );
+    assert_eq!((quiet, forms.len()), (363, 470));
+}
+
+/// Every block of the game, saved as a look of one's own over the game's shape: nothing is said that the game's block does not have as well. Raised by a metre, it is said of nearly all.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_repainted_block_is_seen_where_it_is_driven_on() {
+    use tmds_core::blocks::{BlockFile, BlockId, Finding, Look, OwnBlock, Part};
+    use tmds_core::pieces::PieceList;
+    use tmds_models::open::not_as_seen;
+    let g = game();
+    let read = |p: &str| read_file(g, p);
+    let all = whole_game(g, &read);
+    let (mut count, mut wrong, mut high) = (0, Vec::new(), 0);
+    for e in Environment::ALL {
+        for piece in g.library.catalog.env(e).pieces.values() {
+            if piece.list != PieceList::TopFolder {
+                continue;
+            }
+            for raised in [false, true] {
+                if raised && piece.has_one_shape() {
+                    continue;
+                }
+                let s = Subject::Block {
+                    environment: e,
+                    id: piece.id,
+                    turn: 0,
+                    raised: raised.then_some(0),
+                };
+                let saved = save(&s.as_saved(&all, "race").expect("a block"), Light::Game).bytes;
+                let lifted = with_description(&saved, |d| {
+                    let nodes = d["nodes"].as_array_mut().expect("nodes");
+                    let children = |n: &serde_json::Value| -> Vec<u64> {
+                        let all = n["children"].as_array().into_iter().flatten();
+                        all.filter_map(serde_json::Value::as_u64).collect()
+                    };
+                    let below: Vec<u64> = nodes.iter().flat_map(children).collect();
+                    for (i, n) in nodes.iter_mut().enumerate() {
+                        if below.contains(&(i as u64)) {
+                            continue;
+                        }
+                        match n["translation"].as_array_mut() {
+                            Some(t) => t[1] = (t[1].as_f64().expect("a number") + 1.0).into(),
+                            None => n["translation"] = serde_json::json!([0.0, 1.0, 0.0]),
+                        }
+                    }
+                });
+                let says = |glb: &[u8]| -> Vec<Finding> {
+                    let look = Part {
+                        look: Some(Look::new(glb)),
+                        ..Part::default()
+                    };
+                    let mut block = OwnBlock {
+                        environment: e,
+                        stands_for: piece.id,
+                        ground: Part::default(),
+                        raised: Part::default(),
+                    };
+                    *(if raised {
+                        &mut block.raised
+                    } else {
+                        &mut block.ground
+                    }) = look;
+                    let file = BlockFile::new(block, BlockId([1; 8]), "Mine", [1; 3]);
+                    let all = not_as_seen(&file, &all);
+                    assert!(all[usize::from(!raised)].is_none());
+                    let here = all[usize::from(raised)].clone().expect("a look");
+                    here.unwrap_or_else(|e| panic!("{e}"))
+                };
+                count += 1;
+                for f in says(&saved) {
+                    wrong.push(format!(
+                        "{}/0x{:02x} {raised}: {f}",
+                        e.short_name(),
+                        piece.id
+                    ));
+                }
+                high += usize::from(says(&lifted).iter().any(|f| f.code() == "sinks_in"));
+            }
+        }
+    }
+    println!(
+        "SAY {count} looks, {high} sink in a metre higher; said of what is as it was: {wrong:#?}"
+    );
+    assert!(wrong.is_empty() && count > 460 && high * 10 > count * 8);
+}
+
+/// What of the game is in a look is found by comparing, without any note: its models by their corners, its pictures by their pixels. Made-up ones are not taken for the game's.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn what_is_the_games_in_a_look_is_found() {
+    use tmds_core::blocks::{BlockFile, BlockId, Corners, Look, OwnBlock, Part};
+    use tmds_models::open::{BlockLook, FromGame, GamesLooks, Whose, drawn};
+    let g = game();
+    let read = |p: &str| read_file(g, p);
+    let all = whole_game(g, &read);
+    let paths = g.vfs.files().map(|n| g.vfs.index().path(n));
+    let begun = Instant::now();
+    let games = GamesLooks::read(paths, &g.library.catalog, &read);
+    println!("SAY all of the game's: {:?}", begun.elapsed());
+
+    // The models themselves: as they are, with every triangle cut in two, and a quarter of each.
+    let mut found = [0; 4];
+    for (_, t) in every_model() {
+        let models: Vec<RenderModel> = t.shapes.iter().map(|s| s.model.clone()).collect();
+        let whole = drawn(&models);
+        let cut = whole.iter().flat_map(|[a, b, c]| {
+            let m = std::array::from_fn(|k| (a[k] + b[k]) / 2);
+            [[*a, m, *c], [m, *b, *c]]
+        });
+        let cut: Vec<Corners> = cut.collect();
+        let part = &whole[..whole.len() / 4];
+        found[0] += 1;
+        for (n, of) in found[1..].iter_mut().zip([&whole[..], &cut, part]) {
+            *n += usize::from(games.copied_from(of).is_some());
+        }
+    }
+    println!("SAY of all models: whole, cut, a quarter: {found:?}");
+    assert_eq!(found, [1747, 1720, 1700, 1590]);
+
+    // Made-up ones, on whole and quarter metres as somebody builds them.
+    let field = |step: i32, height: &dyn Fn(i32, i32) -> i32| -> Vec<Corners> {
+        let p = |i: i32, j: i32| {
+            [
+                (i * step - 16) * 4096,
+                height(i, j) * 1024,
+                (j * step - 16) * 4096,
+            ]
+        };
+        let n = 32 / step;
+        let one = |i, j| {
+            let [a, b, c, d] = [p(i, j), p(i, j + 1), p(i + 1, j + 1), p(i + 1, j)];
+            [[a, b, c], [a, c, d]]
+        };
+        (0..n)
+            .flat_map(|i| (0..n).flat_map(move |j| one(i, j)))
+            .collect()
+    };
+    for step in [1, 2, 4, 8, 16, 32] {
+        for high in 0..24 {
+            let flat = field(step, &|_, _| high);
+            let hills = field(step, &|i, j| (i * 7 + j * 13 + i * j * 5 + high) % 12);
+            assert_eq!(games.copied_from(&flat), None, "{step} {high}");
+            assert_eq!(games.copied_from(&hills), None, "{step} {high}");
+        }
+    }
+
+    // Whole files, without our notes.
+    let compared = |glb: &[u8]| -> FromGame {
+        let part = Part {
+            look: Some(Look::new(glb)),
+            ..Part::default()
+        };
+        let block = OwnBlock {
+            environment: Environment::Stadium,
+            stands_for: 0x07,
+            ground: part,
+            raised: Part::default(),
+        };
+        let file = BlockFile::new(block, BlockId([1; 8]), "Mine", [1; 3]);
+        let made = block_looks(&file, &all).unwrap_or_default();
+        let made: Vec<&BlockLook> = made.iter().collect();
+        games.compare(glb, &made, &all)
+    };
+    let s = Subject::Block {
+        environment: Environment::Stadium,
+        id: 0x07,
+        turn: 0,
+        raised: None,
+    };
+    let finish = save(&s.as_saved(&all, "race").expect("a block"), Light::Game).bytes;
+    let from = compared(&without_notes(&finish));
+    println!("SAY the finish: {from:?}");
+    assert!(from.is_certain() && from.are_shapes_compared && from.unread == 0);
+    assert!(from.pictures.len() > 1 && from.pictures.iter().all(|p| p.is_exact));
+    assert!(matches!(&from.shape, Some(s) if matches!(s.of, Whose::Block(_))));
+
+    // Its pictures alone, in a file that shows none of them.
+    let hidden = with_description(&without_notes(&finish), |d| {
+        d["nodes"] = serde_json::json!([{ "name": "Nothing" }]);
+        d["scenes"] = serde_json::json!([{ "nodes": [0] }]);
+    });
+    let from = compared(&hidden);
+    assert!(from.shape.is_none() && !from.are_shapes_compared && from.is_certain());
+    // Pictures that cannot be read are counted.
+    let broken = with_description(&finish, |d| {
+        for i in d["images"].as_array_mut().expect("pictures") {
+            i["bufferView"] = 99_999.into();
+        }
+    });
+    let from = compared(&broken);
+    assert!(from.count == 0 && from.unread > 1, "{from:?}");
+    assert_eq!(compared(b"no file").unread, 1);
+}

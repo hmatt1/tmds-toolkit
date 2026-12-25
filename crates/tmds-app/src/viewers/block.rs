@@ -5,9 +5,13 @@ use std::rc::Rc;
 
 use eframe::egui;
 use tmds_core::blocks::{
-    BlockFile, Footprint, FromTheGame, GamesShapes, Licence, Part, Thing, findings,
+    BlockFile, Finding, Footprint, FromTheGame, GamesShapes, Licence, Part, Thing, findings,
 };
+use tmds_core::cars::CarLibrary;
 use tmds_core::pieces::Catalog;
+use tmds_core::vfs::Vfs;
+use tmds_models::open::{Game, not_as_seen};
+use tmds_models::race_colours;
 
 use super::{OpenContext, Tabs, Viewer, extension};
 
@@ -104,6 +108,23 @@ fn names_inside(file: &BlockFile) -> Vec<String> {
     said
 }
 
+/// What is seen of its looks against what is driven on, for each height. Nothing where that cannot be compared.
+fn seen_and_driven(file: &BlockFile, vfs: &Vfs<'_>, catalog: &Catalog) -> [Vec<Finding>; 2] {
+    let read = |p: &str| vfs.read_path(p).ok().map(|b| b.into_owned());
+    let seen = || {
+        // Without a look there is nothing new to be seen, and the rest is not read for that.
+        file.looks().next()?;
+        let game = Game {
+            catalog,
+            cars: &CarLibrary::from_vfs(vfs).ok()?,
+            colours: &race_colours(&read).ok()?,
+            read: &read,
+        };
+        Some(not_as_seen(file, &game).map(|s| s.and_then(Result::ok).unwrap_or_default()))
+    };
+    seen().unwrap_or_default()
+}
+
 impl BlockPage {
     fn new(cx: &OpenContext<'_>) -> Self {
         let mut page = Self {
@@ -120,7 +141,9 @@ impl BlockPage {
             let both = rom.with_views(|rom, vfs| {
                 let catalog = Catalog::from_rom(rom, vfs).ok()?;
                 let games = GamesShapes::read(vfs, &catalog);
-                Some((catalog, games))
+                let is_one = BlockFile::fits(file, &catalog).is_ok();
+                let seen = is_one.then(|| seen_and_driven(file, vfs, &catalog));
+                Some((catalog, games, seen.unwrap_or_default()))
             });
             both.ok()?
         });
@@ -130,7 +153,7 @@ impl BlockPage {
             None => page
                 .said
                 .push("Add your game, and you can use this block on its tracks.".into()),
-            Some((catalog, _)) => match file.fits(catalog) {
+            Some((catalog, ..)) => match file.fits(catalog) {
                 Ok(()) => {
                     page.can_use = true;
                     let piece = catalog.env(name.environment).pieces.get(&name.id);
@@ -167,11 +190,10 @@ impl BlockPage {
             };
             let is_lifted = recipe.as_ref().is_some_and(made);
             page.rows.push((height, part(p, is_lifted)));
-            for f in p
-                .shape
-                .iter()
-                .flat_map(|s| findings(s, &on, name.environment))
-            {
+            let of_shape = p.shape.iter();
+            let of_shape = of_shape.flat_map(|s| findings(s, &on, name.environment));
+            let seen = from_game.iter().flat_map(|g| &g.2[usize::from(is_raised)]);
+            for f in of_shape.chain(seen.cloned()) {
                 page.said.push(format!("{height}: {f}."));
             }
         }
