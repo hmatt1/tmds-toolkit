@@ -311,7 +311,12 @@ In the list of tracks, *Built here* is a part of **Your tracks**, above *Built i
 
 **What is the game's is found by comparing,** when a file is made: with each of its 123 tracks, the small examples among them. For each of the four rotations, blocks of the same kind and turn vote for how far the track was moved; the most votes win. A block's place for that is the middle of what it fills, not its cell, which lies in another corner after a turn. The blocks that then are the same, in kind, place and turn, are the game's, if they are **16 or more, or 8 or more and at least a quarter of that track**. A copy of a copy, a copy that was moved or turned, and a file that has lost its `begun_from` come out the same.
 
-**And again with the rest,** until nothing reaches the limit: a track cut in two, with the halves moved apart by different amounts, has two answers, and one comparison finds only the larger half. What was found is taken out, and what is left is compared with all 123 tracks anew, each of them whole, so that the same half put down twice is found twice. The quarter is always one of the whole game track. Each round takes out 8 blocks at least, so there are 15 rounds at most. No round finds what is not there: blocks that match in the rest match in the whole track too, so the limits below hold for every round.
+**And again with the rest,** until nothing reaches the limit: a track cut in two, with the halves moved apart by different amounts, has two answers, and one comparison finds only the larger half. What was found is taken out, and what is left is compared with all 123 tracks anew, each of them whole, so that the same half put down twice is found twice. The quarter is always one of the whole game track. Each round takes out 8 blocks at least, so there are 15 rounds at most, and one for a small puzzle. No round finds what is not there: blocks that match in the rest match in the whole track too, so the limits below hold for every round.
+
+**Three puzzles are smaller than any limit:** A1, A2 and B1 give 2, 4 and 6 blocks. So:
+
+- **In a solution the blocks that the puzzle gives are always a run of that puzzle,** however few they are. Without its puzzle among the game's tracks no solution is written.
+- **Elsewhere a track of the game with fewer than 8 blocks counts if all of it is there,** wherever it was moved to. The price: a track of one's own whose start and finish happen to stand to each other as in Puzzle A1 is said to go on from that, and is refused with fewer than 5 blocks besides.
 
 **Measured** (2026-12-24, all 123 tracks, 2460 pairs of one environment, in a program that is not kept):
 
@@ -322,9 +327,10 @@ In the list of tracks, *Built here* is a part of **Your tracks**, above *Built i
 **Measured again as built** (`tests/shared_corpus.rs`, which stays):
 
 - Reading all 123 takes 4.5 ms, and finding, packing and putting together again at most 1.7 ms for a track.
-- The 120 tracks with 8 blocks or more are found whole.
+- **All 123 tracks are found whole,** and none of their blocks goes out as one's own. The same with four blocks more, for the 121 that have room for them.
+- In a solution of each of the 15 puzzles all given blocks are a run of it.
 - **Of the 101 with 32 blocks or more, cut in two** with one half raised by a row, all 101 are found in both halves, with fewer than 8 blocks left.
-- **Every block raised by 0, 1 or 2 rows by chance,** which cuts a track into three that lie in each other: 0 blocks are left of most tracks, and 18 at the very most, in three lots that are each below the limit.
+- **Every block raised by 0, 1 or 2 rows by chance,** which cuts a track into three that lie in each other: 0 blocks are left of most tracks, and 15 at the very most, in three lots that are each below the limit.
 
 **The form has only what was changed:**
 
@@ -340,9 +346,9 @@ In the list of tracks, *Built here* is a part of **Your tracks**, above *Built i
 - **`needs` is 3 for this form.** It was to be 2, but solutions of puzzles took that number first ([more-tracks.md](more-tracks.md)). With 1 or 2, a version from before would take the runs for broken blocks and say *this track is damaged*, instead of *made with a newer version*. The next number that is free is 4: way 2 of [own-blocks.md](own-blocks.md) 3 still says 2.
 - **A track with nothing of the game in it, and without ghosts, is written in the plain form** with `needs` 1, or 2 for a solution, which older versions read.
 - **It is never stored.** Whoever opens it gets a plain track, with a new id. A track of the library in this form is refused with `why`: `shared`.
-- **What goes along is a list of what may,** not the stored file less something. Never: `id`, `before`, `times`, `changed`, `begun_from`, `source`, goals, and fields that this version doesn't know. **Only if ticked, and nothing is ticked to begin with:** `name`, `author`, each ghost, each block of one's own. Without the track's name the file is called `Track_for_a_friend.tmdstrack`, since its own name would tell it.
-- **`ghosts`** (10 at most) are whole ghost files that were driven on exactly this layout. The driver's name, the day, the track's layout and every part that this version doesn't know are taken out first (`tmds_sim::ghost::write_to_share`); the layout would bring back what is the game's. The page offers the person's own drives alone, not those that somebody has given them or a program has made.
-- **`own_blocks`** (4 at most) are `.tmdsblock` files, whole. The builder has only the game's blocks so far, so a track never needs one; **a ghost does** if it was driven with one in place of the game's. The rule for sharing a block holds ([own-blocks.md](own-blocks.md) 1.1): nothing of the game found, all of it compared, and nobody wants to be asked first. As long as pictures can't be compared, no block with a look goes along. **A ghost whose block is not in the file says so on both sides,** with the game's block it stands for: the ghost itself holds the checksums.
+- **What goes along is a list of what may,** not the stored file less something. Never: `id`, `before`, `times`, `changed`, `begun_from`, `source`, goals, and fields that this version doesn't know. `kind`, `time_of_day` and `difficulty` go out and come in with the words that this version knows, and no others: anything else could be somebody's own text. **Only if ticked, and nothing is ticked to begin with:** `name`, `author`, each ghost, each block of one's own. Without the track's name the file is called `Track_for_a_friend.tmdstrack`, since its own name would tell it.
+- **`ghosts`** (10 at most) are whole ghost files that were driven on exactly this layout. The driver's name, the day, the track's layout and every part that this version doesn't know are taken out first (`tmds_sim::ghost::write_to_share`); the layout would bring back what is the game's. **Whose they are:** the page calls only those the person's that are known to be. Those of which nobody has said it stand apart, under *Nobody has said whose these are*; those out of a file or by a program are not offered. `build.export` refuses what is not known to be driven here or by the person (`not_yours`), unless `ghosts_of_others` says so, and its answer names them.
+- **`own_blocks`** (4 at most) are `.tmdsblock` files, whole. The builder has only the game's blocks so far, so a track never needs one; **a ghost does** if it was driven with one in place of the game's. The rule for sharing a block holds ([own-blocks.md](own-blocks.md) 1.1): nothing of the game found, all of it compared, and nobody wants to be asked first. **That holds for every block it is based on, too:** a change of somebody's block has no licence of its own, so what counts is what all makers before have said, and one who has said nothing has not said yes. The page says what goes along with it: its name, its maker, its licence, the day it was changed, and names and makers of the blocks it is based on. As long as pictures can't be compared, no block with a look goes along. **A ghost whose block is not in the file says so on both sides,** with the game's block it stands for: the ghost itself holds the checksums.
 - **How large:** a copy of Stadium A1 with six blocks more has 407 bytes with its name. A drive of 4 s straight on adds 4.3 KB, so about 65 KB for each minute; curves take more. 3 MB at most.
 
 **Whoever opens it** puts it together from their own game and compares the result with `layout`. Another result is refused. (Another edition of the game may have other tracks.) **`layout` is compulsory in this form:** without it nobody would notice that it became another track.
@@ -351,6 +357,8 @@ In the list of tracks, *Built here* is a part of **Your tracks**, above *Built i
 - **A bad ghost or block is no reason to refuse the track.** It is left out, and the page says how many were.
 - **First a page, then the track:** what it is called, who built it, what it goes on from, how many drives are in it. Nothing is stored before somebody presses *Open this track*. Without a game the page says to add one, and goes on by itself when it is there.
 - **Then it is a track like any other:** shown as a race with the ghosts of the file, or in the builder if it lacks a start or a finish; stored in the library if the box says so. A ghost out of it counts as one from a file, so it is never *my best*. **If a track is laid out and driven like it already, that one is opened,** and nothing is there twice. Nothing is ever replaced.
+- **One's own drive that comes back** in one's own file has lost its name and its day, so it is another file. It is known by its recording, which is compared with those in the library that could be the same.
+- **What has become of it is said when the storage has answered,** not before: in the library, or open and not stored. **A storage that doesn't answer** is not waited for longer than anywhere else: after two seconds the app says what it waits for, and then opens the track without it.
 - **It says so:** *This track goes on from Stadium A1. That part is not in the file: whoever opens it needs their own game, which has it.*
 
 **The rest:**
@@ -415,7 +423,7 @@ Everything a hand can do, as [commands.md](commands.md) 1 wants it. `build` is w
 | `build.set` | E | `name`?, `laps`?, `track`? | later `kind`, `time_of_day`, `difficulty`, `goals` |
 | `build.go_back` | E | `when`, `track`? | one of the states of 4.4 |
 | `build.ends` | Q | `track`? | the open ends |
-| `build.export` | Q | `to`, `track`?, `name`?, `author`?, `ghosts`?, `overwrite`? | the file for others (4.6), as `.tmdstrack` or in base64; `goes_on_from`, `missing_blocks`. `why`: `the_games`, `empty`, `nothing_placed`, `other_layout` |
+| `build.export` | Q | `to`, `track`?, `name`?, `author`?, `ghosts`?, `ghosts_of_others`?, `overwrite`? | the file for others (4.6), as `.tmdstrack` or in base64; `goes_on_from`, `not_yours`, `missing_blocks`. `why`: `the_games`, `empty`, `nothing_placed`, `other_layout`, `not_yours` |
 | `build.import` | R | `from`, `name`?, `open`?, `with_ghosts`? | a track out of such a file: `track`, `is_new`, `goes_on_from`, `ghosts`, `left_out`. No step |
 | `build.fits` | Q | `end`, `limit`?, `track`? | the blocks that go on there, with cell and rotation, the most likely first |
 

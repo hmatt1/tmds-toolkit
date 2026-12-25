@@ -17,7 +17,7 @@ use tmds_core::build::shared::{find, pack, unpack};
 use tmds_core::build::{Block, MAX_BLOCKS};
 use tmds_core::ghosts::Ghost;
 use tmds_core::pieces::Environment;
-use tmds_core::tracks::{KindSums, TrackKind, TrackSource};
+use tmds_core::tracks::{Difficulty, KindSums, TimeOfDay, TrackKind, TrackSource};
 use tmds_sim::ghost::{Extra, Kind as Driven, read_extra, write_to_share};
 
 use super::commands::{free_name, kit};
@@ -28,6 +28,7 @@ use crate::error::{Error, Kind};
 use crate::history::{By, Caller};
 use crate::names::{GhostKey, track_title};
 use crate::own::{MAX_NAME, clean_name, clean_text, from_base64, to_base64};
+use crate::rival::Whence;
 use crate::session::Session;
 
 /// What the shared form needs. A version that knows only solutions would take the runs for broken blocks.
@@ -40,8 +41,8 @@ pub const MAX_SHARED_GHOSTS: usize = 10;
 const MAX_SHARED_BLOCKS: usize = 4;
 /// With fewer blocks of one's own, or fewer taken away, it is still the game's track.
 const LEAST_CHANGED: usize = 5;
-/// Each round takes out 8 blocks at least.
-const MAX_PARTS: usize = MAX_BLOCKS / 8;
+/// Each round takes out 8 blocks at least, and one more finds a small puzzle.
+const MAX_PARTS: usize = MAX_BLOCKS / 8 + 1;
 /// What a track is called that has come without a name.
 const NO_NAME: &str = "Track from a friend";
 
@@ -287,7 +288,8 @@ impl BlockKit {
         if of.layout.is_empty() {
             return no("empty", "there is no block on this track yet".into());
         }
-        let found = find(&self.rules(), &of.layout, self.games_tracks()?);
+        let games = self.games_tracks()?;
+        let found = find(&self.rules(), &of.layout, games, record.solves());
         let tracks = each_once(found.parts.iter().map(|(p, _)| p.track));
         if let Some(puzzle) = self.puzzle_of(record)? {
             // What the game has there anybody has, and one's own blocks are the solution, however few they are.
@@ -295,6 +297,18 @@ impl BlockKit {
                 let title = track_title(&puzzle.source);
                 let text = format!("nothing of yours is on {title} yet, so there is no solution");
                 return no("nothing_placed", text);
+            }
+            // Its given blocks are the game's, whatever else is found.
+            let given = found
+                .parts
+                .first()
+                .filter(|(p, _)| p.track == puzzle.source);
+            if given.map(|(_, same)| same.len()) != Some(puzzle.given.len()) {
+                let text = format!(
+                    "{} is not among the tracks of this game",
+                    track_title(&puzzle.source)
+                );
+                return Err(Error::new(Kind::Internal, text));
             }
             return Ok(GamesPart { found, tracks });
         }
@@ -494,7 +508,7 @@ impl BlockKit {
             ("time_of_day", time),
         ];
         rest.extend(fields.into_iter().filter_map(|(k, v)| {
-            let v = v.filter(|v| v.len() <= MAX_NAME)?;
+            let v = v.filter(|v| is_known(k, v))?;
             Some((k.to_owned(), Json::from(v)))
         }));
         let mut out = self.checked(track, rest, named.is_some(), w.author.as_deref())?;
@@ -522,7 +536,7 @@ impl BlockKit {
             ..track
         };
         let mut rest = record.rest;
-        rest.retain(|k, v| GOES[..].contains(&k.as_str()) && v.is_string());
+        rest.retain(|k, v| v.as_str().is_some_and(|v| is_known(k, v)));
         self.checked(
             track,
             rest,
@@ -599,13 +613,25 @@ impl BlockKit {
     }
 }
 
-/// What a shared track says of itself besides its blocks and laps.
-const GOES: [&str; 4] = ["kind", "solves", "time_of_day", "difficulty"];
+/// What a shared track says of itself besides its blocks and laps: these fields, with these words and no others. Anything else could be somebody's own text.
+fn is_known(field: &str, word: &str) -> bool {
+    match field {
+        "kind" => KINDS.iter().any(|k| file::kind_name(*k) == word),
+        "solves" => {
+            TrackSource::parse(word).is_some_and(|t| t.puzzle() == Some(t) && t.name() == word)
+        }
+        "time_of_day" => TimeOfDay::ALL.iter().any(|t| file::time_word(*t) == word),
+        "difficulty" => Difficulty::ALL
+            .iter()
+            .any(|d| d.name().to_lowercase() == word),
+        _ => false,
+    }
+}
 
 /// A track with nothing of the game in it, in the form that every version reads.
 fn plain(of: &BuiltTrack, record: &Record, name: bool, author: Option<String>) -> Vec<u8> {
     let rest = record.rest.iter();
-    let rest = rest.filter(|(k, v)| GOES.contains(&k.as_str()) && v.is_string());
+    let rest = rest.filter(|(k, v)| v.as_str().is_some_and(|v| is_known(k, v)));
     let author = author.map(|a| ("author".to_owned(), a.into()));
     let less = Record {
         rest: rest
@@ -742,6 +768,8 @@ pub struct TrackExported {
     pub goes_on_from: Vec<String>,
     /// So many ghosts are in it.
     pub ghosts: usize,
+    /// Those of them that somebody else has driven, or of which nobody has said whose they are.
+    pub not_yours: Vec<String>,
     /// The game's blocks in whose place a ghost has driven on one of somebody's own, which is not in the file.
     pub missing_blocks: Vec<String>,
 }
@@ -751,7 +779,7 @@ impl BuildExport {
         let Target::Return = self.to;
         let state = s.state();
         let number = state.building.number(&state.doc, self.track, s.asker())?;
-        let mut ghosts = Vec::new();
+        let (mut ghosts, mut not_yours) = (Vec::new(), Vec::new());
         for g in &self.ghosts {
             let GhostKey::Number(n) = g.key else {
                 let text = "a medal ghost belongs to the game, and is on none of these tracks";
@@ -760,6 +788,16 @@ impl BuildExport {
             let file = state.file_of(n).filter(|_| state.doc.copy_of(n).is_none());
             let text = "there is no such ghost, or it has no file yet";
             ghosts.push(file.ok_or_else(|| Error::new(Kind::NotFound, text))?);
+            // Driven here, by the person or a program, or the host knows that the person has driven it.
+            let is_driven_here = state.drives.contains(&n) || state.is_by_program(n);
+            if !is_driven_here && !matches!(state.whence(n), Whence::Mine | Whence::Program) {
+                not_yours.push(g.key.to_string());
+            }
+        }
+        if !not_yours.is_empty() && !self.ghosts_of_others {
+            let text = "somebody else has driven these ghosts, or nobody has said whose they are. Ask whoever it was; with `ghosts_of_others` they go along";
+            let e = Error::invalid(text).with("why", "not_yours");
+            return Err(e.with("ghosts", not_yours));
         }
         let author = self.author.map(|a| clean_name(&a)).transpose();
         let author = author.map_err(|e| e.with("field", "author"))?;
@@ -775,6 +813,7 @@ impl BuildExport {
             bytes: to_base64(&shared.bytes),
             goes_on_from: names(&shared.goes_on_from),
             ghosts: with.ghosts.len(),
+            not_yours,
             missing_blocks: shared.missing_blocks,
         })
     }

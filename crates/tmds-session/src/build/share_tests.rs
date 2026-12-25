@@ -313,6 +313,11 @@ fn a_solution_stays_one() {
     let mut friend = session();
     let one = read_in(&friend, &bytes).expect("reads");
     assert_eq!(one.solves(), TrackSource::parse("puz/easy/0"));
+    // The blocks of the puzzle are the game's, though there are only 3: not one of them is in the file.
+    let j = json_of(&bytes);
+    assert_eq!(j["from"][0]["track"], "puz/easy/0");
+    let own = json!(["sta/0x01", 8, 0, 16, 0]);
+    assert_eq!(j["blocks"], json!([[0, 0, 3], own]));
     let (n, _) = friend.bring_shared(&one, None, PERSON).expect("comes");
     let record = friend.state().building.record(n).expect("a record");
     assert_eq!(
@@ -449,7 +454,7 @@ fn a_file_from_a_stranger_is_whole_or_refused() {
         (of("../../x", 1, 0), "damaged"),
         (json!([]), "damaged"),
         (
-            json!(vec![of("sta/easy/0", 1, 0)[0].clone(); 16]),
+            json!(vec![of("sta/easy/0", 1, 0)[0].clone(); 17]),
             "damaged",
         ),
     ] {
@@ -560,4 +565,94 @@ fn a_program_gives_and_takes_tracks() {
         .call(PERSON, "build.export", bad)
         .expect_err("no such ghost");
     assert_eq!(e.kind, Kind::NotFound);
+}
+
+/// The blocks that the made-up puzzle gives: 3, fewer than are looked for anywhere else.
+fn the_puzzle() -> Layout {
+    let kit = super::super::made_up::kit();
+    let of = TrackSource::parse("puz/easy/0").expect("a puzzle");
+    kit.puzzle(of).expect("there").begin()
+}
+
+/// A small track of the game that is all there, wherever it was moved to: a free copy of a puzzle, which is a race.
+#[test]
+fn a_small_puzzle_is_the_games_as_well() {
+    let mut s = session();
+    let of = |more: u8, by: u8| {
+        let mut blocks: Vec<Block> = the_puzzle().blocks().map(|(_, b)| b).collect();
+        blocks.iter_mut().for_each(|b| b.cell[0] += by);
+        blocks.extend((0..more).map(|n| at(1, 0, n, 0)));
+        Layout::from_blocks(STA, &blocks).expect("few")
+    };
+    for (more, by) in [(0, 0), (4, 0), (4, 3)] {
+        let n = bring(&mut s, &of(more, by));
+        let e = s.share_track(n, &GoesAlong::default()).err();
+        assert_eq!(why(&e.expect("refused")), "the_games", "{more}");
+    }
+    let n = bring(&mut s, &of(5, 3));
+    let bytes = s
+        .share_track(n, &GoesAlong::default())
+        .expect("a file")
+        .bytes;
+    let j = json_of(&bytes);
+    let from = json!([{ "track": "puz/easy/0", "moved": [3, 0, 0], "rotation": 0 }]);
+    assert_eq!(j["from"], from);
+    assert_eq!(j["blocks"][0], json!([0, 0, 3]));
+    assert_eq!(j["blocks"].as_array().map(Vec::len), Some(6));
+}
+
+/// These fields have a handful of words. Somebody's own text there goes neither out nor in.
+#[test]
+fn only_known_words_go_along() {
+    let mut s = session();
+    let own: Vec<Block> = (0..5).map(|n| at(1, n * 3, 0, n)).collect();
+    let own = Layout::from_blocks(STA, &own).expect("few");
+    for layout in [own, copy(6)] {
+        let n = bring(&mut s, &layout);
+        let mut stored = json_of(&s.track_file(n).expect("a file"));
+        stored["difficulty"] = "ask Anna".into();
+        stored["time_of_day"] = "when Anna sleeps".into();
+        let n = s.bring_track(stored.to_string().as_bytes());
+        let with = GoesAlong::default();
+        let bytes = s.share_track(n.expect("a track"), &with).expect("a file");
+        let mut theirs = json_of(&bytes.bytes);
+        assert!(!theirs.to_string().contains("Anna"), "{theirs}");
+        // And from a stranger.
+        theirs["difficulty"] = "ask Anna".into();
+        theirs["time_of_day"] = "when Anna sleeps".into();
+        let one = read_in(&s, theirs.to_string().as_bytes()).expect("reads");
+        let rest = format!("{:?}", one.record.rest);
+        assert!(!rest.contains("Anna"), "{rest}");
+        theirs["time_of_day"] = "sunset".into();
+        let one = read_in(&s, theirs.to_string().as_bytes()).expect("reads");
+        assert_eq!(file::time_word(one.record.time_of_day()), "sunset");
+    }
+}
+
+/// A ghost that came out of a file goes along only with a word more, and the answer says which ones those were.
+#[test]
+fn ghosts_of_others_need_a_word_more() {
+    let mut s = session();
+    s.open_race(Some(crate::made_up::race()));
+    let layout = copy(6);
+    let n = bring(&mut s, &layout);
+    let from = json!({ "bytes": to_base64(&ghost_on(plain_layout(&layout))) });
+    let ghost = ok(&mut s, "ghosts.import", json!({ "from": from }))["ghost"].clone();
+    crate::made_up::finish_jobs(&mut s);
+    let mut ask = json!({ "track": track_key(n), "to": "return", "ghosts": [ghost] });
+    let e = s.call(PERSON, "build.export", ask.clone());
+    let e = e.expect_err("somebody else's");
+    assert_eq!(why(&e), "not_yours");
+    assert!(e.data.contains(&("ghosts", json!([ghost]))));
+    ask["ghosts_of_others"] = true.into();
+    let out = ok(&mut s, "build.export", ask.clone());
+    assert_eq!(
+        (&out["ghosts"], &out["not_yours"]),
+        (&json!(1), &json!([ghost]))
+    );
+    // As soon as the host knows that the person has driven it, nobody is asked.
+    let number = ghost.as_str().and_then(|g| g[1..].parse().ok());
+    s.tell_whence([(number.expect("a number"), Whence::Mine)].into(), 0);
+    ask["ghosts_of_others"] = false.into();
+    assert_eq!(ok(&mut s, "build.export", ask)["not_yours"], json!([]));
 }

@@ -1264,6 +1264,13 @@ fn write_sharing_review_renders() {
         a.click("not finished, \"Drive 1\"");
         a.click("Save the file");
         a.save("s4_saved");
+        a.click("Library");
+        let export = "Export my library\u{2026}";
+        if a.w.find(export).is_none() {
+            a.reach_in_list(export);
+        }
+        a.click(export);
+        a.save("s5_export");
         file = a.app.desk.saver.saved.pop().or(file);
     }
     let (name, bytes) = file.expect("a file");

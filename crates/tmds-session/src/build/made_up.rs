@@ -140,7 +140,10 @@ pub fn kit() -> BlockKit {
         progression: Default::default(),
     });
     let kit = BlockKit::new(Arc::clone(&library)).with_puzzles(vec![puzzle()]);
-    kit.set_games_tracks(vec![games_track()]);
+    let given = puzzle();
+    let layout = Layout::from_blocks(given.environment, &given.given).expect("few");
+    let source = given.source;
+    kit.set_games_tracks(vec![games_track(), GameTrack { source, layout }]);
     let road = Arc::new(road());
     for env in Environment::ALL {
         let mesh = |_: &str| Ok(Arc::clone(&road));

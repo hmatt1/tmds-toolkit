@@ -3,7 +3,8 @@
 
 use super::super::own_block_tests::hill;
 use super::*;
-use crate::library::index::FILE;
+use crate::library::index::{ASKED, FILE, PROGRAM, how};
+use crate::library::store::Trouble;
 use crate::viewers::track::ENDING;
 
 impl App {
@@ -127,7 +128,7 @@ fn a_track_goes_to_a_friend() {
     assert!(b.names_of_tracks().is_empty(), "only looked at");
     b.press("Open this track");
     b.rest();
-    b.says("\"Annas Hof\" is in your library now, among the tracks you have built. The drive that came with it is there, too.");
+    b.says("\"Annas Hof\" is in your library now, among the tracks you have built. The drive that came with it is in your library, too.");
     assert!(!b.sees("Your ghost is stored"), "one message for all of it");
     assert_eq!(b.open_race(), track.name(), "the same one to drive on");
     assert_eq!(b.names_there(), ["From a friend"]);
@@ -237,4 +238,248 @@ fn a_drive_on_a_block_of_ones_own_says_that_it_is_missing() {
     b.press("Open this track");
     b.rest();
     assert_eq!((b.names_of_tracks().len(), b.items().len()), (1, 1));
+}
+
+/// A file with this track and this drive in it, and the library it was made in.
+fn shared_with_a_drive() -> (Memory, Vec<u8>) {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    let track = a.annas_track();
+    a.on_built(track);
+    a.drive(420);
+    a.share();
+    a.press("not finished, \"Drive 1\"");
+    let (_, file) = a.save_it();
+    a.app.store_the_last();
+    (memory, file)
+}
+
+/// The puzzles with 2, 4 and 6 blocks: neither a copy nor a solution lets one of them out as somebody's own.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_smallest_puzzles_stay_with_the_game() {
+    for (puzzle, given) in [
+        ("puz/practice/0", 2),
+        ("puz/practice/1", 4),
+        ("puz/easy/0", 6),
+    ] {
+        let mut a = with_game(&Memory::default());
+        a.track(puzzle);
+        a.call("build.copy", json!({ "of": puzzle }));
+        a.call("build.solve", json!({ "puzzle": puzzle }));
+        let get = a.call("build.get", json!({ "track": "t2" }));
+        assert_eq!(get["blocks"], given, "{puzzle}");
+        let ask = |track: &str| json!({ "track": track, "to": "return" });
+        let refused = |a: &App, track: &str| {
+            let mut session = a.app.host.shell().session();
+            let e = session.call(Caller::Person, "build.export", ask(track));
+            e.expect_err("refused").why().map(str::to_owned)
+        };
+        assert_eq!(refused(&a, "t1").as_deref(), Some("the_games"));
+        assert_eq!(refused(&a, "t2").as_deref(), Some("nothing_placed"));
+        // The first block that the puzzle gives, wherever it can stand.
+        let stock = get["puzzle"]["to_build_with"]
+            .as_array()
+            .expect("a stock")
+            .clone();
+        let mut places = stock.iter().flat_map(|s| {
+            let block = s["block"].clone();
+            (0..8000)
+                .map(move |i| json!({ "block": block, "cell": [i % 20, i / 400, i / 20 % 20] }))
+        });
+        let is_put = places.any(|b| {
+            let mut session = a.app.host.shell().session();
+            let place = json!({ "track": "t2", "blocks": [b] });
+            session.call(Caller::Person, "build.place", place).is_ok()
+        });
+        assert!(is_put, "{puzzle}");
+        let file = a.call("build.export", ask("t2"))["bytes"].clone();
+        let file = tmds_session::from_base64(file.as_str().expect("a file")).expect("bytes");
+        let j: Json = serde_json::from_slice(&file).expect("JSON");
+        assert_eq!(j["from"][0]["track"], puzzle);
+        assert_eq!(j["blocks"][0], json!([0, 0, given]));
+        assert_eq!(
+            j["blocks"].as_array().map(Vec::len),
+            Some(2),
+            "and one of one's own"
+        );
+    }
+}
+
+/// Only what is known to be the person's is called that. A friend's is not offered at all.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn drives_of_others_are_not_called_ones_own() {
+    let (memory, _) = shared_with_a_drive();
+    let set = |from: Option<&str>| {
+        let mut kept = memory.0.lock().expect("the memory");
+        let items = &mut kept.index.as_mut().expect("a list").items;
+        let drive = items.iter_mut().find(|i| i.name == "Drive 1");
+        drive.expect("there").from = from.map(str::to_owned);
+    };
+    let whose = "Nobody has said whose these are";
+    for (from, is_offered, is_apart) in [
+        (Some(DRIVE), true, false),
+        (Some(ASKED), true, true),
+        (None, true, true),
+        (Some(FILE), false, false),
+        (Some(PROGRAM), false, false),
+    ] {
+        set(from);
+        let mut a = with_game(&memory);
+        a.share();
+        a.says("Your drives on it");
+        assert_eq!(a.sees("not finished, \"Drive 1\""), is_offered, "{from:?}");
+        assert_eq!(a.sees(whose), is_apart, "{from:?}");
+        assert_eq!(
+            a.w.text.contains("There is none of yours"),
+            from != Some(DRIVE),
+            "{from:?}"
+        );
+    }
+}
+
+/// Nothing is said to be in the library that the storage has not taken.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn it_is_stored_when_the_storage_says_so() {
+    let (_, file) = shared_with_a_drive();
+    let memory = Memory::default();
+    let mut b = with_game(&memory);
+    b.add_file("Hof.tmdstrack", &file);
+    memory.0.lock().expect("the memory").on_keep = Some(Trouble::Full);
+    b.press("Open this track");
+    b.turn_until("what has become of it", |b| {
+        b.w.text.contains("\"Hof\" is open")
+    });
+    b.says("\"Hof\" is open, but not stored: it goes with this window.");
+    let texts = |b: &App| {
+        let all = b.app.desk.notices.iter().map(|n| n.text.clone());
+        all.collect::<Vec<_>>().join("\n")
+    };
+    assert!(!texts(&b).contains("is in your library"), "{}", texts(&b));
+    assert_eq!(b.names_of_tracks(), ["Hof"], "it is open all the same");
+    // While the storage takes its time, nothing is claimed either.
+    let memory = Memory::default();
+    let mut b = with_game(&memory);
+    b.add_file("Hof.tmdstrack", &file);
+    let shut = memory.shut();
+    b.press("Open this track");
+    b.turn_until("the track", |b| !b.names_of_tracks().is_empty());
+    b.turns(5);
+    assert!(!texts(&b).contains("\"Hof\" is "), "{}", texts(&b));
+    drop(shut);
+    b.turn_until("the answer", |b| {
+        b.w.text.contains("\"Hof\" is in your library now")
+    });
+    b.rest();
+    assert!(texts(&b).contains("The drive that came with it is in your library, too."));
+}
+
+/// Whoever opens their own file has their own drives there already, under their names.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn ones_own_drive_does_not_come_back_as_a_friends() {
+    let (memory, file) = shared_with_a_drive();
+    let mut a = with_game(&memory);
+    a.add_file("a.tmdstrack", &file);
+    a.press("Open this track");
+    a.rest();
+    a.turn_until("the word about it", |a| {
+        a.w.text.contains("You have this track already")
+    });
+    a.rest();
+    let names: Vec<String> = a.items().into_iter().map(|i| i.name).collect();
+    assert_eq!(names, ["Drive 1"]);
+    // Another drive of the same length that is not finished either is another one.
+    a.drive(420);
+    a.rest();
+    let mut b = with_game(&Memory::default());
+    b.add_file("a.tmdstrack", &file);
+    b.press("Open this track");
+    b.rest();
+    b.turn_until("the drive", |b| b.items().len() == 1);
+    assert_eq!(b.items()[0].name, "From a friend");
+}
+
+/// What another window has deleted is nobody's to wait for.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_ticked_drive_can_be_deleted_elsewhere() {
+    let (memory, _) = shared_with_a_drive();
+    let mut a = with_game(&memory);
+    a.share();
+    a.press("not finished, \"Drive 1\"");
+    let drive = a.items()[0].clone();
+    {
+        let mut kept = memory.0.lock().expect("the memory");
+        let index = kept.index.as_mut().expect("a list");
+        let edit = Edit::Move {
+            items: vec![drive.meant()],
+            how: how::MOVED,
+            by: crate::library::index::by::PERSON,
+        };
+        index.make_with(&edit, 5, &[]).expect("goes");
+        index.generation += 1;
+    }
+    a.press("Save the file");
+    a.comes_back();
+    a.rest();
+    a.says("A drive that you had ticked was deleted in another window. It does not go along.");
+    assert!(!a.sees("not finished, \"Drive 1\""));
+    a.app.desk.saver.saved.clear();
+    let (_, file) = a.save_it();
+    assert!(!text_of(&file).contains("ghosts"));
+}
+
+/// A storage that has stopped answering keeps nobody from their track, and is not waited for without a word.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_silent_storage_is_no_reason_to_do_nothing() {
+    let (memory, file) = shared_with_a_drive();
+    // Somebody else's library, with a track in it that nobody gets to read.
+    let mut b = with_game(&memory);
+    b.add_file("Hof.tmdstrack", &file);
+    b.app.desk.library.patience = std::time::Duration::from_secs(4);
+    let shut = memory.shut();
+    b.app.desk.library.load();
+    b.press("Open this track");
+    b.turn_until("a word about it", |b| {
+        let mut all = b.app.desk.notices.iter();
+        all.any(|n| {
+            n.text
+                .starts_with("The track is not open yet: your library hasn't answered.")
+        })
+    });
+    // It is given up, and the track opens without it.
+    b.turn_until("the track", |b| b.app.desk.give.is_done());
+    let all: Vec<&str> = b.app.desk.notices.iter().map(|n| n.text.as_str()).collect();
+    assert!(!all.iter().any(|t| t.contains("not open yet")), "{all:?}");
+    assert!(
+        all.iter()
+            .any(|t| t.contains("You have this track already")),
+        "{all:?}"
+    );
+    drop(shut);
+
+    // It had been silent for long before somebody pressed the button, with a track in its list that nobody will read any more.
+    let mut b = with_game(&memory);
+    b.add_file("Hof.tmdstrack", &file);
+    b.app.desk.library.patience = std::time::Duration::ZERO;
+    let shut = memory.shut();
+    b.app.desk.library.load();
+    b.turn_until("its silence", |b| b.app.desk.library.trouble().is_some());
+    b.app.desk.built.forget();
+    b.app.desk.notices.clear();
+    b.turns(1);
+    b.press("Open this track");
+    b.turns(1);
+    b.turn_until("the track", |b| b.app.desk.give.is_done());
+    let all: Vec<&str> = b.app.desk.notices.iter().map(|n| n.text.as_str()).collect();
+    assert!(
+        all.iter()
+            .any(|t| t.contains("You have this track already")),
+        "{all:?}"
+    );
+    drop(shut);
 }

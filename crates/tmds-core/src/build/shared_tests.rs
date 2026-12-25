@@ -35,7 +35,7 @@ fn game() -> Vec<GameTrack> {
 fn there_and_back(l: &Layout, games: &[GameTrack]) -> (Found, Shared) {
     let c = catalog();
     let rules = Rules::new(&c);
-    let found = find(&rules, l, games);
+    let found = find(&rules, l, games, None);
     let packed = pack(l, &found);
     let again = unpack(&rules, &packed, games).expect("whole");
     assert!(again.has_same_blocks(l));

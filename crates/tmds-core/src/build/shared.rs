@@ -210,38 +210,78 @@ fn is_the_games(in_common: usize, of: usize) -> bool {
     in_common >= SURELY || in_common >= OF_A_SMALL_ONE && 4 * in_common >= of
 }
 
-/// What of this track is the game's.
-pub fn find(rules: &Rules<'_>, layout: &Layout, games: &[GameTrack]) -> Found {
+/// The blocks in common that lie just where the game has them.
+fn as_the_game_has_it(left: &[(usize, Block)], game: &[Block]) -> Same {
+    let mut free: Vec<(usize, Block)> = left.to_vec();
+    let mut same = Vec::new();
+    for (n, b) in game.iter().enumerate() {
+        if let Some(at) = free.iter().position(|(_, l)| l == b) {
+            same.push((free.swap_remove(at).0, n));
+        }
+    }
+    same.sort_unstable();
+    same
+}
+
+/// What of this track is the game's. `solves`: the puzzle that it is a solution of. Its blocks are the game's then, however few they are.
+///
+/// A track of the game with fewer than [`OF_A_SMALL_ONE`] blocks is found if all of it is there: there are three, and each is a puzzle.
+pub fn find(
+    rules: &Rules<'_>,
+    layout: &Layout,
+    games: &[GameTrack],
+    solves: Option<TrackSource>,
+) -> Found {
     let env = layout.environment();
     let of_env = games.iter().filter(|g| g.layout.environment() == env);
     let games: Vec<(&GameTrack, Vec<Block>)> = of_env
         .map(|g| (g, g.layout.blocks().map(|(_, b)| b).collect()))
         .collect();
     let mut left: Vec<(usize, Block)> = layout.blocks().collect();
-    let mut parts = Vec::new();
+    let mut parts: Vec<(Part, Same)> = Vec::new();
     let mut changed = None;
+    if let Some((g, blocks)) = games.iter().find(|(g, _)| Some(g.source) == solves) {
+        let same = as_the_game_has_it(&left, blocks);
+        left.retain(|(place, _)| !same.iter().any(|(p, _)| p == place));
+        changed = Some(layout.len() - same.len() + blocks.len() - same.len());
+        let shift = Shift {
+            rotation: 0,
+            moved: [0; 3],
+        };
+        let track = g.source;
+        parts.extend((!same.is_empty()).then_some((Part { track, shift }, same)));
+    }
+    let mut are_small = false;
     loop {
         let mut best: Option<(&GameTrack, usize, Shift, Same)> = None;
+        let is_it = |common: usize, of: usize| match are_small {
+            false => is_the_games(common, of),
+            true => of < OF_A_SMALL_ONE && common == of,
+        };
         for (g, blocks) in &games {
             let Some((shift, same)) = in_common(rules, env, &left, blocks) else {
                 continue;
             };
             let is_better = best.as_ref().is_none_or(|b| same.len() > b.3.len());
-            if is_better && is_the_games(same.len(), blocks.len()) {
+            if is_better && is_it(same.len(), blocks.len()) {
                 best = Some((g, blocks.len(), shift, same));
             }
         }
-        let Some((g, of, shift, same)) = best else {
-            break;
-        };
-        left.retain(|(place, _)| !same.iter().any(|(p, _)| p == place));
-        changed.get_or_insert(layout.len() - same.len() + of - same.len());
-        let track = g.source;
-        parts.push((Part { track, shift }, same));
+        if let Some((g, of, shift, same)) = best {
+            left.retain(|(place, _)| !same.iter().any(|(p, _)| p == place));
+            changed.get_or_insert(layout.len() - same.len() + of - same.len());
+            let track = g.source;
+            parts.push((Part { track, shift }, same));
+        } else if !are_small {
+            are_small = true;
+            continue;
+        }
+        // Of the small ones one is enough: a track has one start.
+        if are_small || left.is_empty() {
+            return Found { parts, changed };
+        }
     }
-    Found { parts, changed }
 }
-
 /// The track without what is the game's.
 pub fn pack(layout: &Layout, found: &Found) -> Shared {
     let mut of: HashMap<usize, (usize, usize)> = HashMap::new();

@@ -2,10 +2,11 @@
 
 use std::time::Instant;
 
-use tmds_core::build::shared::{GameTrack, find, pack, unpack};
-use tmds_core::build::{Block, Layout, Rules};
+use tmds_core::build::shared::{Found, GameTrack, find, pack, unpack};
+use tmds_core::build::{Block, Layout, MAX_BLOCKS, Rules};
 use tmds_core::pieces::Catalog;
 use tmds_core::rom::Rom;
+use tmds_core::tracks::TrackKind;
 use tmds_core::vfs::Vfs;
 
 /// The same numbers each time.
@@ -32,6 +33,33 @@ fn moved(rules: &Rules<'_>, layout: &Layout, b: Block, by: [i32; 3]) -> Option<B
     Some(there)
 }
 
+/// So many blocks go out as one's own.
+fn owned(layout: &Layout, found: &Found) -> usize {
+    layout.len()
+        - found
+            .parts
+            .iter()
+            .map(|(_, same)| same.len())
+            .sum::<usize>()
+}
+
+/// With so many blocks more, high above all others: the first of its own kinds that can stand there.
+fn with_more(rules: &Rules<'_>, layout: &Layout, more: usize) -> Layout {
+    let env = layout.environment();
+    let mut all: Vec<Block> = layout.blocks().map(|(_, b)| b).collect();
+    let of = |id| {
+        move |n: usize| Block {
+            id,
+            cell: [(n * 3 % 19) as u8, 19, (n / 6 * 3) as u8],
+            turn: 0,
+        }
+    };
+    let fits = |id: &u8| (0..more).all(|n| rules.footprint(env, of(*id)(n)).is_ok());
+    let id = (0..=u8::MAX).find(fits).expect("a small block");
+    all.extend((0..more).map(of(id)));
+    Layout::from_blocks(env, &all).expect("few")
+}
+
 #[test]
 #[ignore = "needs TMDS_ROM"]
 fn every_track_of_the_game_is_told() {
@@ -46,13 +74,14 @@ fn every_track_of_the_game_is_told() {
     println!("reading {} tracks: {:?}", games.len(), begun.elapsed());
     assert_eq!(games.len(), 123);
     let back = |l: &Layout| {
-        let found = find(&rules, l, &games);
+        let found = find(&rules, l, &games, None);
         let again = unpack(&rules, &pack(l, &found), &games).expect("whole");
         assert!(again.has_same_blocks(l));
         found
     };
 
     let (mut unchanged, mut halves, mut second) = (0, 0, 0);
+    let (mut small, mut puzzles, mut roomy) = (0, 0, 0);
     let mut left_of_three = Vec::new();
     let mut chance = Chance(7);
     let mut slowest = std::time::Duration::ZERO;
@@ -63,9 +92,34 @@ fn every_track_of_the_game_is_told() {
         let begun = Instant::now();
         let found = back(&g.layout);
         slowest = slowest.max(begun.elapsed());
-        if all.len() >= 8 {
-            assert_eq!(found.changed, Some(0), "{}", g.source.name());
-            unchanged += 1;
+        // Every one, also the three puzzles with 2, 4 and 6 blocks: all of it is the game's.
+        let name = g.source.name();
+        assert_eq!(found.changed, Some(0), "{name}");
+        assert_eq!(owned(&g.layout, &found), 0, "{name}");
+        unchanged += 1;
+        small += usize::from(all.len() < 8);
+        // With four blocks more it still is, where there is room for them.
+        if all.len() + 4 <= MAX_BLOCKS {
+            let more = with_more(&rules, &g.layout, 4);
+            let found = back(&more);
+            let of = (found.changed, owned(&more, &found));
+            assert_eq!(of, (Some(4), 4), "{name}");
+            roomy += 1;
+        }
+        // In a solution the given blocks are the game's, whatever is built around them.
+        if g.source.kind == TrackKind::Puzzle {
+            puzzles += 1;
+            let solved = with_more(&rules, &g.layout, 20);
+            let found = find(&rules, &solved, &games, Some(g.source));
+            let (part, same) = &found.parts[0];
+            assert_eq!((part.track, same.len()), (g.source, all.len()), "{name}");
+            assert_eq!((part.shift.rotation, part.shift.moved), (0, [0; 3]));
+            let packed = pack(&solved, &found);
+            assert!(
+                unpack(&rules, &packed, &games)
+                    .expect("whole")
+                    .has_same_blocks(&solved)
+            );
         }
         // Cut in two, with the second half one row higher.
         if all.len() < 32 {
@@ -92,10 +146,11 @@ fn every_track_of_the_game_is_told() {
     }
     left_of_three.sort_unstable();
     println!(
-        "{unchanged} found whole; of {halves} cut in two {second} found with fewer than 8 left"
+        "{unchanged} found whole; of {halves} cut in two {second} found with fewer than 8 left; {roomy} with four blocks more"
     );
     println!("every block raised by 0, 1 or 2 by chance, blocks not found: {left_of_three:?}");
     println!("the slowest: {slowest:?}");
-    assert_eq!((unchanged, halves, second), (120, 101, 101));
-    assert!(left_of_three.iter().all(|n| *n <= 18));
+    assert_eq!((unchanged, small, puzzles), (123, 3, 15));
+    assert_eq!((roomy, halves, second), (121, 101, 101));
+    assert!(left_of_three.iter().all(|n| *n <= 15));
 }

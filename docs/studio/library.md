@@ -176,7 +176,7 @@ Single files   car.nsbmd                    Model · 38 KB · kept         [Open
 ### 5.1 Export and import (R1.9)
 
 - **Export my library…** opens two boxes in place: *Saves*, ticked, with the note that they hold names and leftovers of deleted tracks; and *The
-  game, too (32 MB)*, not ticked, with the note that it must not be passed on. Ghosts and single files are always included, and it is said that a ghost holds
+  game, too (32 MB)*, not ticked, with the note that it must not be passed on. Ghosts and single files are always included, and it is said that tracks one has built are in it whole, also copies of the game's, so that the file is meant for oneself, and that a ghost holds
   its buttons and the day of the drive, can hold its driver's name, and that the names given to things are in the file. **Save the file…** makes it. What is only open is not in it, nor what is in the recycle bin, nor what a newer version has added (both are said).
 - The result is an ordinary **zip** file, `TMDS library 2026-12-22.zip`, uncompressed: `library.json` (the index of §7.4) and a folder
   `files`. So people can get at their files without us. The list in it has no dates and no fields that we don't know: a file that is passed on says no more than it has to.

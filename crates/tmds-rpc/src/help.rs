@@ -498,7 +498,7 @@ pub const HELP: &[Help] = &[
     row(
         "build.export",
         r#"{ "track": "last", "to": { "path": "ghosts/hills.tmdstrack" } }"#,
-        "`track`; `path` and `size` of the file, and whether one was `replaced`, or with `return` its `bytes` in base64; `goes_on_from`: the tracks of the game that it goes on from, whose part is not in the file; how many `ghosts` are in it; `missing_blocks`: the game's blocks in whose place a ghost has driven on one of somebody's own that is not in the file.",
+        "`track`; `path` and `size` of the file, and whether one was `replaced`, or with `return` its `bytes` in base64; `goes_on_from`: the tracks of the game that it goes on from, whose part is not in the file; how many `ghosts` are in it, and in `not_yours` those that somebody else has driven or of which nobody has said whose they are; `missing_blocks`: the game's blocks in whose place a ghost has driven on one of somebody's own that is not in the file.",
     ),
     row(
         "build.import",

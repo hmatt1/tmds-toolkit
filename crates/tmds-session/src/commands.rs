@@ -976,6 +976,8 @@ queries! {
         author: Option<String>,
         /// The ghosts that go along, like `["g12"]`, at most 10: driven on the track as it is now. Their names and the day stay here.
         ghosts: Vec<GhostRef>,
+        /// Whether ghosts may go along that somebody else has driven, or of which nobody has said whose they are. Without it they are refused with `why`: `not_yours`.
+        ghosts_of_others: bool,
         /// Whether a file that is there already is replaced.
         overwrite: Overwrite,
     }

@@ -9,16 +9,18 @@ use std::rc::Rc;
 
 use eframe::egui;
 use tmds_core::blocks::{BlockFile, FromTheGame, GamesShapes, Licence};
+use tmds_core::ghosts::Ghost;
 use tmds_core::pieces::Catalog;
 use tmds_core::tracks::TrackKind;
 use tmds_session::Caller;
 use tmds_session::build::{GoesAlong, MAX_SHARED_GHOSTS, TrackFromFile};
 use tmds_session::{MAX_NAME, clean_text, track_title};
+use web_time::{Duration, Instant};
 
-use super::{Do, Page, TmdsApp, Want, say};
+use super::{Do, Page, TmdsApp, Want, WholeGhost, say};
 use crate::library::block_facts::{BlockFacts, DrivenOn};
 use crate::library::ghost::{Facts, Print, RaceKind};
-use crate::library::index::{BLOCK, FILE, GHOST, Index, PROGRAM};
+use crate::library::index::{BLOCK, DRIVE, FILE, GHOST, Index, PROGRAM};
 use crate::save::Kind;
 use crate::viewers::track::sentence;
 
@@ -26,6 +28,15 @@ use crate::viewers::track::sentence;
 const NO_NAME: &str = "Track_for_a_friend";
 /// The button, here and in the builder.
 pub const SAVE: &str = "Save the file";
+/// After this it is said that a track is not open yet, and why.
+const SAY_AFTER: Duration = Duration::from_secs(2);
+/// So long it is waited for the storage, to say what has become of a track.
+const TELL_AFTER: Duration = Duration::from_secs(12);
+/// So often it is looked whether something has come, where nothing else wakes the window.
+const LOOK_EVERY: Duration = Duration::from_millis(250);
+const NO_ANSWER: &str = "The track is not open yet: your library hasn't answered. It opens as soon as that does, or in a moment without it.";
+const NO_BLOCKS: &str =
+    "The track is not open yet: the blocks of your game are still being read. It opens by itself.";
 
 /// A drive of the person's on the track as it is now.
 struct Drive {
@@ -36,6 +47,8 @@ struct Drive {
     text: String,
     /// The blocks of one's own that it was driven on.
     on: Vec<DrivenOn>,
+    /// Nobody has said whose it is.
+    is_unsaid: bool,
     is_ticked: bool,
     bytes: Option<Vec<u8>>,
 }
@@ -51,6 +64,8 @@ struct OwnBlock {
     is_ticked: bool,
     /// Nobody has said yet whether others may have it.
     is_unsaid: bool,
+    /// What of its maker and of others goes along with it.
+    tells: String,
 }
 
 /// What is being given away.
@@ -72,11 +87,50 @@ struct Share {
     trouble: Option<String>,
 }
 
+/// A track out of a file that is to come into the project, as soon as that knows what is there.
+struct Takes {
+    track: Rc<TrackFromFile>,
+    /// What the file is called.
+    name: Option<String>,
+    since: Instant,
+    is_said: bool,
+}
+
+/// A ghost out of such a file, until it is known whether one in the library is the same drive.
+struct Compared {
+    ghost: WholeGhost,
+    /// Those that could be, by their ids and files. They have to be read for it.
+    with: Vec<(String, String)>,
+}
+
+/// A track that was taken, until it is known what the storage has said to it.
+struct Told {
+    number: u32,
+    is_new: bool,
+    name: String,
+    /// The hashes of its drives.
+    drives: Vec<String>,
+    /// The hashes and names of its blocks.
+    blocks: Vec<(String, String)>,
+    /// What could not even be tried.
+    trouble: String,
+    since: Instant,
+}
+
 #[derive(Default)]
 pub struct Give {
     share: Option<Share>,
-    /// A track out of a file that is to come into the project as soon as that knows what is there, and what the file is called.
-    takes: Option<(Rc<TrackFromFile>, Option<String>)>,
+    takes: Option<Takes>,
+    compared: Vec<Compared>,
+    told: Option<Told>,
+}
+
+#[cfg(test)]
+impl Give {
+    /// Nothing is waited for any more.
+    pub fn is_done(&self) -> bool {
+        self.takes.is_none() && self.compared.is_empty() && self.told.is_none()
+    }
 }
 
 fn is_of(kind: Option<RaceKind>, track: TrackKind) -> bool {
@@ -90,10 +144,34 @@ fn is_on(facts: &Facts, print: Print) -> bool {
     }
 }
 
-/// Whether this block may go along, by the rule for sharing one (`docs/studio/own-blocks.md` 1.1).
+/// What the game's recorder has written: the drive itself, without whatever stands behind it, such as a day or a name.
+fn recording(file: &[u8]) -> Option<&[u8]> {
+    let ghost = Ghost::decode(file).ok()?;
+    file.get(..ghost.stream_offset() + ghost.stream_len())
+}
+
+fn is_same_recording(a: &[u8], b: &[u8]) -> bool {
+    recording(a).is_some_and(|r| Some(r) == recording(b))
+}
+
+/// Whether two files can hold the same drive, by all that the list says of them.
+fn could_be_the_same(a: &Facts, b: &Facts) -> bool {
+    (a.time, a.laps, a.checkpoints, a.start) == (b.time, b.laps, b.checkpoints, b.start)
+        && (a.track, a.kind) == (b.track, b.kind)
+}
+
+/// Whether this block may go along, by the rule for sharing one (`docs/studio/own-blocks.md` 1.1). **A change of somebody's block has no licence of its own at first:** what counts
+/// then is what the makers of all those before it have said, and one who has said nothing has not said yes.
 fn may_go(file: &BlockFile, games: Option<&GamesShapes>) -> Result<(), &'static str> {
-    if matches!(file.licence, Some(Licence::Ask | Licence::Other(_))) {
+    let asks = |l: &Licence| matches!(l, Licence::Ask | Licence::Other(_));
+    if file.licence.as_ref().is_some_and(asks) {
         return Err("whoever made it wants to be asked first");
+    }
+    let mut before = file.based_on.iter().map(|b| b.licence.as_ref());
+    if before.any(|l| l.is_none_or(asks)) {
+        return Err(
+            "it is based on a block whose maker wants to be asked first, or has said nothing",
+        );
     }
     match file.origin(games).answer() {
         FromTheGame::NothingFound => Ok(()),
@@ -101,6 +179,33 @@ fn may_go(file: &BlockFile, games: Option<&GamesShapes>) -> Result<(), &'static 
         FromTheGame::NobodyCanSay => {
             Err("nobody can tell whether something of the game is in its look")
         }
+    }
+}
+
+/// What of its maker and of others is in a block's file.
+fn tells(file: &BlockFile) -> String {
+    let mut all = vec!["its name".to_owned()];
+    all.extend(file.author.as_ref().map(|a| format!("who made it ({a})")));
+    let licence = file.licence.as_ref();
+    all.extend(licence.map(|l| format!("its licence ({})", l.name())));
+    let changed = file.changed.as_ref();
+    all.extend(changed.map(|d| format!("the day it was changed ({d})")));
+    let based_on = file.based_on.iter().map(|b| {
+        let name = b.name.as_deref().unwrap_or("one without a name");
+        let by = b.author.as_ref().map(|a| format!(" by {a}"));
+        format!("\"{name}\"{}", by.unwrap_or_default())
+    });
+    let based_on: Vec<String> = based_on.collect();
+    if !based_on.is_empty() {
+        all.push(format!(
+            "the blocks it is based on ({})",
+            based_on.join(", ")
+        ));
+    }
+    let last = all.pop().unwrap_or_default();
+    match all.is_empty() {
+        true => format!("It goes along whole, with {last}."),
+        false => format!("It goes along whole, with {} and {last}.", all.join(", ")),
     }
 }
 
@@ -131,7 +236,6 @@ impl TmdsApp {
         self.desk.give.share = self.look_at_track(number);
         if self.desk.give.share.is_some() {
             self.desk.page = Page::Share;
-            self.read_blocks_to_share();
         }
     }
 
@@ -161,20 +265,25 @@ impl TmdsApp {
         let fits = |f: &Facts| is_on(f, print) && is_of(f.kind, kind);
         let index = self.desk.library.index();
         let kept = || index.into_iter().flat_map(Index::kept);
-        // Those that somebody has given to the person, or a program has made, are not theirs to give away.
+        // Those that somebody has given to the person, or a program has made, are not theirs to give away. Of some nobody has said whose they are.
         let is_theirs = |from: Option<&str>| !matches!(from, Some(FILE | PROGRAM));
-        let drive = |file: &str, id: Option<&String>, name: &str, f: &Facts| Drive {
-            file: file.to_owned(),
-            id: id.cloned(),
-            text: format!("{}, \"{name}\"", f.time_text()),
-            on: f.own.as_ref().map_or_else(Vec::new, |o| o.blocks.clone()),
-            is_ticked: false,
-            bytes: None,
-        };
+        let drive =
+            |file: &str, id: Option<&String>, name: &str, f: &Facts, from: Option<&str>| Drive {
+                is_unsaid: from != Some(DRIVE),
+                file: file.to_owned(),
+                id: id.cloned(),
+                text: format!("{}, \"{name}\"", f.time_text()),
+                on: f.own.as_ref().map_or_else(Vec::new, |o| o.blocks.clone()),
+                is_ticked: false,
+                bytes: None,
+            };
         let stored = kept().filter(|i| i.kind == GHOST && is_theirs(i.from.as_deref()));
         let stored = stored.filter_map(|i| {
             let f = i.ghost.as_ref().filter(|f| fits(f))?;
-            Some((f, drive(&i.file, Some(&i.id), &i.name, f)))
+            Some((
+                f,
+                drive(&i.file, Some(&i.id), &i.name, f, i.from.as_deref()),
+            ))
         });
         let open = self.desk.ghosts.iter().map(|g| &g.held);
         let open = open.filter(|h| {
@@ -182,7 +291,8 @@ impl TmdsApp {
             !is_stored && is_theirs(self.desk.links.whence(&h.file.sha1)) && fits(&h.file.facts)
         });
         let open = open.map(|h| {
-            let mut d = drive(&h.file.sha1, None, &h.name, &h.file.facts);
+            let from = self.desk.links.whence(&h.file.sha1);
+            let mut d = drive(&h.file.sha1, None, &h.name, &h.file.facts, from);
             d.bytes = Some(h.file.bytes.clone());
             (&h.file.facts, d)
         });
@@ -202,6 +312,7 @@ impl TmdsApp {
                 read: None,
                 is_ticked: false,
                 is_unsaid: false,
+                tells: String::new(),
             })
         });
         Some(Share {
@@ -220,13 +331,6 @@ impl TmdsApp {
         })
     }
 
-    /// Whether a block may go along only its file tells.
-    fn read_blocks_to_share(&mut self) {
-        let blocks = self.desk.give.share.iter().flat_map(|s| &s.blocks);
-        let ids: Vec<String> = blocks.map(|b| b.id.clone()).collect();
-        ids.into_iter().for_each(|id| self.want(id, Want::Share));
-    }
-
     /// Something that was to go along has come out of the library, or can't be read.
     pub(super) fn read_to_share(&mut self, file: &str, bytes: Option<Vec<u8>>) {
         let games = || {
@@ -242,19 +346,21 @@ impl TmdsApp {
         let block = is_block.then(|| {
             let read = bytes.as_deref().and_then(|b| BlockFile::read(b).ok());
             let Some(read) = read else {
-                return (Err("it can't be read just now"), false);
+                return (Err("it can't be read just now"), false, String::new());
             };
             let is_unsaid = read.licence.is_none();
             let may = may_go(&read, games().as_ref());
-            (may.map(|()| bytes.clone().unwrap_or_default()), is_unsaid)
+            let may = may.map(|()| bytes.clone().unwrap_or_default());
+            (may, is_unsaid, tells(&read))
         });
+        self.compare_with(file, bytes.as_deref());
         let Some(share) = &mut self.desk.give.share else {
             return;
         };
-        if let Some((read, is_unsaid)) = block
+        if let Some((read, is_unsaid, tells)) = block
             && let Some(b) = share.blocks.iter_mut().find(|b| b.file == file)
         {
-            (b.read, b.is_unsaid) = (Some(read), is_unsaid);
+            (b.read, b.is_unsaid, b.tells) = (Some(read), is_unsaid, tells);
         }
         if let Some(d) = share.drives.iter_mut().find(|d| d.file == file) {
             if bytes.is_none() {
@@ -268,7 +374,10 @@ impl TmdsApp {
 
     /// In every frame: what waits for something else.
     pub(super) fn follow_giving(&mut self, ctx: &egui::Context) {
-        self.take_the_track();
+        self.forget_what_is_gone();
+        self.read_what_waits();
+        self.take_the_track(ctx);
+        self.tell_of_taken(ctx);
         let Some(share) = &self.desk.give.share else {
             return;
         };
@@ -288,6 +397,49 @@ impl TmdsApp {
         if share.is_wanted && !share.drives.iter().any(waits) && !self.desk.saver.is_busy() {
             self.save_shared(ctx);
         }
+    }
+
+    /// Another window may have deleted something that is on the page, or that a ghost is to be compared with: nobody ever reads that.
+    fn forget_what_is_gone(&mut self) {
+        let library = &self.desk.library;
+        if library.index().is_none() {
+            return;
+        }
+        let is_there = |id: &str, file: &str| {
+            let item = library.with_file(file);
+            item.is_some_and(|i| i.id == id && !i.is_in_bin())
+        };
+        for c in &mut self.desk.give.compared {
+            c.with.retain(|(id, file)| is_there(id, file));
+        }
+        let Some(share) = &mut self.desk.give.share else {
+            return;
+        };
+        share.blocks.retain(|b| is_there(&b.id, &b.file));
+        let is_gone = |d: &Drive| d.id.as_ref().is_some_and(|id| !is_there(id, &d.file));
+        if share.drives.iter().any(|d| d.is_ticked && is_gone(d)) {
+            share.is_wanted = false;
+            let text =
+                "A drive that you had ticked was deleted in another window. It does not go along.";
+            share.trouble = Some(text.into());
+        }
+        share.drives.retain(|d| !is_gone(d));
+    }
+
+    /// Has everything read that is still waited for here. What somebody else has wanted of the same thing meanwhile has come first.
+    fn read_what_waits(&mut self) {
+        let give = &self.desk.give;
+        let share = give.share.iter();
+        let blocks = share.clone().flat_map(|s| &s.blocks);
+        let blocks = blocks.filter(|b| b.read.is_none()).map(|b| &b.id);
+        let drives = share.filter(|s| s.is_wanted).flat_map(|s| &s.drives);
+        let drives = drives.filter(|d| d.is_ticked && d.bytes.is_none());
+        let drives = drives.filter_map(|d| d.id.as_ref());
+        let compared = give.compared.iter().flat_map(|c| &c.with).map(|(id, _)| id);
+        let all = blocks.chain(drives).chain(compared);
+        let is_asked = |id: &&String| self.desk.wanted.iter().any(|(w, _)| w == *id);
+        let new: Vec<String> = all.filter(|id| !is_asked(id)).cloned().collect();
+        new.into_iter().for_each(|id| self.want(id, Want::Share));
     }
 
     fn save_shared(&mut self, ctx: &egui::Context) {
@@ -364,16 +516,25 @@ impl TmdsApp {
             }
             ui.add_space(8.0);
             ui.strong("Your drives on it");
-            if share.drives.is_empty() {
-                wrapped(ui, "There is none on the track as it is now. In the builder, \"Race it\" under \"More\" makes one.");
+            if share.drives.iter().all(|d| d.is_unsaid) {
+                wrapped(ui, "There is none of yours on the track as it is now. In the builder, \"Race it\" under \"More\" makes one.");
             } else {
                 wrapped(ui, "Your friend can watch the ones you tick, and race against them. The names you have given them and the day stay here.");
             }
             let is_full = share.ticked() >= MAX_SHARED_GHOSTS;
-            for d in &mut share.drives {
-                let is_free = d.is_ticked || !is_full;
-                let tick = egui::Checkbox::new(&mut d.is_ticked, &d.text);
-                ui.add_enabled(is_free, tick);
+            let list = |ui: &mut egui::Ui, drives: &mut [Drive], is_unsaid: bool| {
+                for d in drives.iter_mut().filter(|d| d.is_unsaid == is_unsaid) {
+                    let is_free = d.is_ticked || !is_full;
+                    let tick = egui::Checkbox::new(&mut d.is_ticked, &d.text);
+                    ui.add_enabled(is_free, tick);
+                }
+            };
+            list(ui, &mut share.drives, false);
+            if share.drives.iter().any(|d| d.is_unsaid) {
+                ui.add_space(8.0);
+                ui.strong("Nobody has said whose these are");
+                wrapped(ui, "Tick one only if you have driven it yourself, or if whoever has agrees.");
+                list(ui, &mut share.drives, true);
             }
             if is_full {
                 ui.weak(format!("{MAX_SHARED_GHOSTS} drives is the most."));
@@ -396,7 +557,7 @@ impl TmdsApp {
                     }
                     Some(Ok(_)) => {
                         ui.checkbox(&mut b.is_ticked, format!("The block \"{}\"", b.name));
-                        wrapped(ui, "It goes along whole, with its name and who made it.");
+                        wrapped(ui, &b.tells);
                         if b.is_unsaid {
                             wrapped(ui, "Nobody has said yet whether others may have it: tick it only if it is yours.");
                         }
@@ -426,10 +587,6 @@ impl TmdsApp {
         });
         if saves {
             share.is_wanted = true;
-            let waits = share.drives.iter();
-            let waits = waits.filter(|d| d.is_ticked && d.bytes.is_none());
-            let ids: Vec<String> = waits.filter_map(|d| d.id.clone()).collect();
-            ids.into_iter().for_each(|id| self.want(id, Want::Share));
             ui.ctx().request_repaint();
         }
         if leaves {
@@ -446,26 +603,41 @@ impl TmdsApp {
         // What we call one that is to have no name says nothing.
         let stem = stem.filter(|s| !s.starts_with(NO_NAME));
         let name = stem.map(|s| clean_text(&s.replace('_', " ")));
-        self.desk.give.takes = Some((one, name));
+        self.desk.give.takes = Some(Takes {
+            track: one,
+            name,
+            since: Instant::now(),
+            is_said: false,
+        });
         // The blocks come with that view, and only then the track can come into the project.
         self.show_first_view();
     }
 
-    /// As soon as everything of the library is there: it may have this track already.
-    fn take_the_track(&mut self) {
-        if self.desk.give.takes.is_none() || self.desk.library.is_busy() {
-            return;
-        }
+    /// As soon as everything of the library is there: it may have this track already. One that doesn't answer is not waited for longer than anywhere else.
+    fn take_the_track(&mut self, ctx: &egui::Context) {
         let has_blocks = {
             let session = self.host.shell().session();
             session.state().building.kit().is_some()
         };
-        if !has_blocks || self.next_track().is_some() {
-            return;
-        }
-        let Some((one, name)) = self.desk.give.takes.take() else {
+        let library = &self.desk.library;
+        let waits = library.is_busy() || self.desk.can_keep() && self.next_track().is_some();
+        let Some(takes) = &mut self.desk.give.takes else {
             return;
         };
+        if waits || !has_blocks {
+            if !takes.is_said && takes.since.elapsed() > SAY_AFTER {
+                takes.is_said = true;
+                let why = if has_blocks { NO_ANSWER } else { NO_BLOCKS };
+                self.warn(why.into(), None);
+            }
+            return ctx.request_repaint_after(LOOK_EVERY);
+        }
+        let Some(Takes { track, name, .. }) = self.desk.give.takes.take() else {
+            return;
+        };
+        let one = track;
+        let is_over = |t: &str| t == NO_ANSWER || t == NO_BLOCKS;
+        self.desk.notices.retain(|n| !is_over(&n.text));
         let brought = {
             let mut session = self.host.shell().session();
             let brought = session.bring_shared(&one, name.as_deref(), Caller::Person);
@@ -485,41 +657,26 @@ impl TmdsApp {
             Err(e) => return self.warn(sentence(&e.message), None),
         };
         say("took a track out of a file");
-        let keeps = self.desk.library.keeps_new();
-        let mut text = match (is_new, keeps) {
-            (false, _) => format!("You have this track already: \"{name}\"."),
-            (true, true) => {
-                format!("\"{name}\" is in your library now, among the tracks you have built.")
-            }
-            (true, false) => format!(
-                "\"{name}\" is open. It is not stored, and goes with this window. On the page Library you can have your tracks stored."
-            ),
-        };
-        text.push_str(&self.keep_its_blocks(&one));
-        // As if somebody had added each of these files: what is there already is not there twice.
-        let mut stored = 0;
+        let (blocks, trouble) = self.keep_its_blocks(&one);
+        // As if somebody had added each of these files: a drive that is there already is not there twice.
+        let mut drives = Vec::new();
         for bytes in &one.ghosts {
             let Some(g) = super::on_track::whole_ghost("From a friend.ghost", bytes.clone()) else {
                 continue;
             };
-            if self.desk.library.with_file(&g.sha1).is_some() {
-                continue;
-            }
-            if self.keeps_ghosts() {
-                self.desk.links.say_it_elsewhere(&g.sha1);
-                stored += 1;
-            }
-            let number = self.desk.by_hand_from;
-            self.desk.ghosts_waiting.push_back((g, number));
+            drives.push(g.sha1.clone());
+            self.compare_and_add(g);
         }
-        match stored {
-            0 => {}
-            1 => text.push_str(" The drive that came with it is there, too."),
-            n => text.push_str(&format!(
-                " The {n} drives that came with it are there, too."
-            )),
-        }
-        self.name_it(text, false, vec![Do::OpenLibrary]);
+        // What has become of it only the storage can say.
+        self.desk.give.told = Some(Told {
+            number,
+            is_new,
+            name,
+            drives,
+            blocks,
+            trouble,
+            since: Instant::now(),
+        });
         match race {
             Some(on) => {
                 self.show_first_view();
@@ -532,9 +689,109 @@ impl TmdsApp {
         }
     }
 
-    /// The blocks that its drives were made on. What is to be said about them.
-    fn keep_its_blocks(&mut self, one: &TrackFromFile) -> String {
-        let mut text = String::new();
+    /// Adds a ghost, unless the same drive is here already. One's own that comes back out of a file has lost its day and its name, so it is another file: what is compared is the
+    /// recording. Those in the library have to be read for that.
+    fn compare_and_add(&mut self, ghost: WholeGhost) {
+        let open = self.desk.ghosts.iter().map(|g| &g.held.file);
+        let mut open = open.filter(|f| f.sha1 != ghost.sha1);
+        if open.any(|f| is_same_recording(&f.bytes, &ghost.bytes)) {
+            return;
+        }
+        let kept = self.desk.library.index().into_iter().flat_map(Index::kept);
+        let kept = kept.filter(|i| i.kind == GHOST && self.desk.can_keep());
+        let could = kept.filter(|i| {
+            let facts = i.ghost.as_ref();
+            facts.is_some_and(|f| could_be_the_same(f, &ghost.facts))
+        });
+        let with = could.map(|i| (i.id.clone(), i.file.clone())).collect();
+        self.desk.give.compared.push(Compared { ghost, with });
+    }
+
+    /// One of the library has been read, or can't be. `None`: then nobody knows, and the ghost comes in.
+    fn compare_with(&mut self, file: &str, bytes: Option<&[u8]>) {
+        self.desk.give.compared.retain_mut(|c| {
+            let before = c.with.len();
+            c.with.retain(|(_, f)| f != file);
+            let is_it = c.with.len() < before;
+            !(is_it && bytes.is_some_and(|b| is_same_recording(b, &c.ghost.bytes)))
+        });
+    }
+
+    /// Those that are like none in the library go the way of every file that is added.
+    fn add_compared(&mut self) {
+        let has_answers = self.desk.can_keep();
+        let all = std::mem::take(&mut self.desk.give.compared);
+        let (new, wait) = all
+            .into_iter()
+            .partition::<Vec<_>, _>(|c| c.with.is_empty() || !has_answers);
+        self.desk.give.compared = wait;
+        for c in new {
+            if self.keeps_ghosts() {
+                self.desk.links.say_it_elsewhere(&c.ghost.sha1);
+            }
+            let number = self.desk.by_hand_from;
+            self.desk.ghosts_waiting.push_back((c.ghost, number));
+        }
+    }
+
+    /// Says what has become of a track that was taken, once the storage has answered to all of it: not before.
+    fn tell_of_taken(&mut self, ctx: &egui::Context) {
+        self.add_compared();
+        let desk = &self.desk;
+        let Some(told) = &desk.give.told else {
+            return;
+        };
+        let library = &desk.library;
+        let track = match (told.is_new, library.keeps_new()) {
+            (false, _) => Some(true),
+            (true, false) => Some(false),
+            (true, true) => desk.built.is_track_stored(told.number),
+        };
+        let waits = track.is_none()
+            || library.is_changing()
+            || !desk.ghosts_waiting.is_empty()
+            || !desk.give.compared.is_empty();
+        if waits && told.since.elapsed() < TELL_AFTER {
+            return ctx.request_repaint_after(LOOK_EVERY);
+        }
+        let name = &told.name;
+        let mut text = match (told.is_new, track) {
+            (false, _) => format!("You have this track already: \"{name}\"."),
+            (true, Some(true)) => {
+                format!("\"{name}\" is in your library now, among the tracks you have built.")
+            }
+            (true, None) => format!("\"{name}\" is open. It is not stored yet."),
+            (true, Some(false)) => {
+                let how = match library.keeps() {
+                    true => "",
+                    false => " On the page Library you can have your tracks stored.",
+                };
+                format!("\"{name}\" is open, but not stored: it goes with this window.{how}")
+            }
+        };
+        let is_kept = |file: &String| library.with_file(file).is_some_and(|i| !i.is_in_bin());
+        match told.drives.iter().filter(|f| is_kept(f)).count() {
+            0 => {}
+            1 => text.push_str(" The drive that came with it is in your library, too."),
+            n => text.push_str(&format!(
+                " {n} drives that came with it are in your library, too."
+            )),
+        }
+        for (file, name) in &told.blocks {
+            text.push_str(&match is_kept(file) {
+                true => format!(" Its block \"{name}\" is in your library as well."),
+                false => format!(" Its block \"{name}\" is not stored."),
+            });
+        }
+        text.push_str(&told.trouble);
+        let is_bad = track != Some(true);
+        self.desk.give.told = None;
+        self.name_it(text, is_bad, vec![Do::OpenLibrary]);
+    }
+
+    /// The blocks that its drives were made on: the hashes and names of those that are on their way into the library, and what is to be said about the others.
+    fn keep_its_blocks(&mut self, one: &TrackFromFile) -> (Vec<(String, String)>, String) {
+        let (mut all, mut trouble) = (Vec::new(), String::new());
         for bytes in &one.blocks {
             let Ok(file) = BlockFile::read(bytes) else {
                 continue;
@@ -551,21 +808,24 @@ impl TmdsApp {
             if is_there {
                 continue;
             }
+            let written = file.write().map(|b| sha1_smol::Sha1::from(b).digest());
             let kept = match self.desk.library.keeps_new() {
                 true => self.keep_block(&file, None),
                 false => Err("Blocks are only used out of your library, and that stores nothing at the moment.".into()),
             };
-            match kept {
-                Ok(()) => text.push_str(&format!(
-                    " Its block \"{}\" is in your library as well.",
-                    file.name
-                )),
-                Err(why) => text.push_str(&format!(
+            match (kept, written) {
+                (Ok(()), Ok(hash)) => all.push((hash.to_string(), file.name.clone())),
+                (Err(why), _) => trouble.push_str(&format!(
                     " Its block \"{}\" could not be stored: {why}",
                     file.name
                 )),
+                (Ok(()), Err(_)) => {}
             }
         }
-        text
+        (all, trouble)
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "give_rules_tests.rs"]
+mod tests;
