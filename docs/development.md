@@ -60,6 +60,25 @@ Also only by hand: the tests in real browsers (`tests/browser`), the pictures fo
 
 **When a test gets slow** (half a minute or more), its name goes into `tools/check_slow.txt`, and something of the same kind stays in `quick`. How long each test took is in `check/times.json` in the build folder.
 
+## The pictures in README and guide
+
+15 pictures in `docs/images/`, 1280 x 800, but for the block with 640 x 480. **To be taken again when the page has its new layout,** all at once, so that no two show different buttons. `pictures.png` is used nowhere and can go; `training-curve.svg` shows no window and stays.
+
+| Picture | What it shows | How |
+|---|---|---|
+| `tracks`, `tracks-desert` | Stadium B1 and Desert D3 from above | options at the start |
+| `ghosts` | Stadium B1 behind gold, at 0:03.58, with the ghosts' list | options at the start |
+| `cars`, `sounds`, `block-finish` | Desert car, skin 1; Stadium race music; the Stadium finish with its box | options at the start; the block is a review picture |
+| `line-speed` | Stadium C2 from above, gold's line by speed | commands |
+| `your-tracks`, `library` | a **made-up** save with five tracks; a library with three drives | made-up files, then commands |
+| `drive`, `physics` | a drive in the Desert at sunset beside gold, 0:06.88; the physics lab, step 1200 of a drive | a drive with its buttons, then commands |
+| `drive-finish`, `editor` | Stadium A1: the finish at 0:16.70; one press of Left changed, 0.34 s earlier | the same |
+| `many-ghosts` | 28 of 30 ghosts before a loop, with trails | made out of one drive, then commands |
+| `build` | the builder with *My first track* | there: `e0_readme` of `write_builder_review_renders` |
+
+"Options at the start" are those of [app.md](app.md); the others are painted without a window, as `app_review_renders.rs` does it. **There is no command for all of them yet.** Planned with the new layout: `write_guide_pictures`, a review render in a file of its own, that leaves all 15 under these names in `TMDS_RENDER_DIR`. It sets its scenes by commands and not by clicks, so that a button that moves breaks nothing.
+**Never in a picture:** a page of *Pictures*, *Texts* or *Game files*, a real save, the path of a folder. The words for people who don't see them (`alt`) are to be read again with each picture.
+
 ## Tests are built with optimisation
 
 The `dev` profile in `Cargo.toml` optimises: the libraries, `tmds-core`, `tmds-sim`, `tmds-models` and `tmds-render` fully, the rest a little. A build from nothing takes about a minute and a half longer, one after a

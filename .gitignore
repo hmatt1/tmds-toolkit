@@ -18,5 +18,8 @@ firmware*.bin
 # What training leaves behind (docs/training.md)
 /runs/
 
+# Python's, beside every script that another one uses. Else a download would say that something was changed (tools/downloads/pack.py)
+__pycache__/
+
 # Local tool state
 .opencode/work/
