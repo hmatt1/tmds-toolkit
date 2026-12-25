@@ -10,6 +10,8 @@
 //!
 //! - [`Puzzle`]: a puzzle of the game, what is left to build with, and whether a layout is a solution of it.
 //!
+//! - [shared]: what of a track is the game's, and how a track is written down for others without that.
+//!
 //! Nothing here places models: a layout becomes a track as every custom track does, by [`Layout::to_track`] and
 //! [`crate::custom::CustomTrack::load`].
 
@@ -18,6 +20,7 @@ mod layout;
 mod near;
 mod puzzle;
 mod rules;
+pub mod shared;
 
 pub use fit::{End, Fits, Meshes, Offer};
 pub use layout::{Block, Layout, MAX_BLOCKS};

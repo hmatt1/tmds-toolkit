@@ -338,6 +338,26 @@ pub fn write_again(file: &[u8], about: &About) -> Option<Result<Vec<u8>, WriteEr
     Some(block.behind(plain))
 }
 
+/// The same drive for giving away: without the driver's name, the day, the layout of the track and every part that this version does not know, since nobody could
+/// say what is in it. The skin stays, how it was driven, and the checksums of the blocks of one's own that it was driven on. `None` when the file has no block that can
+/// be used.
+pub fn write_to_share(file: &[u8]) -> Option<Vec<u8>> {
+    let ghost = Ghost::decode(file).ok()?;
+    let Extra::Good(mut block) = read_extra(file, &ghost) else {
+        return None;
+    };
+    block.about = About {
+        skin: block.about.skin,
+        ..About::default()
+    };
+    block.name_refused = false;
+    block.track.layout = None;
+    let is_known = |p: &Part| p.number == GOING_PART && p.data.len() == 4;
+    block.other_parts.retain(is_known);
+    let plain = file[..ghost.stream_offset() + ghost.stream_len()].to_vec();
+    block.behind(plain).ok()
+}
+
 /// A drive on the solution of a puzzle as it can be given to somebody else: without the layout, since the blocks that a puzzle gives are the game's. `None`: the
 /// file is not of that kind, or has no layout, and is as it can be given away.
 pub fn to_give_away(file: &[u8]) -> Option<Vec<u8>> {

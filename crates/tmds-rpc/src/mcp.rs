@@ -352,7 +352,7 @@ pub fn tools(joined: bool) -> Json {
         tool(
             "write_file",
             "Write a file",
-            "Runs one command of query and writes its result into a file: a ghost (ghosts.export, .ghost), a table (ghosts.export_csv, .csv), a 3D model (models.export, .glb), or any other \
+            "Runs one command of query and writes its result into a file: a ghost (ghosts.export, .ghost), a table (ghosts.export_csv, .csv), a 3D model (models.export, .glb), a track for others (build.export, .tmdstrack), or any other \
             result as .json. Only in folders that the person has allowed; the path begins with the folder's name. The file has the ghosts' names; the answer has none.",
             object(
                 json!({ "studio": studio,

@@ -290,7 +290,12 @@ impl Session {
 
 impl Building {
     /// Which track is meant, and that it is there.
-    fn number(&self, doc: &Document, track: Option<TrackRef>, who: Caller) -> Result<u32, Error> {
+    pub(super) fn number(
+        &self,
+        doc: &Document,
+        track: Option<TrackRef>,
+        who: Caller,
+    ) -> Result<u32, Error> {
         let number = match track {
             Some(TrackRef::Number(n)) => Some(n),
             Some(TrackRef::Last) => {

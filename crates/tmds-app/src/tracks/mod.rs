@@ -110,6 +110,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use eframe::egui;
+use tmds_core::build::shared::GameTrack;
 use tmds_core::cars::CarRig;
 use tmds_core::ghosts::Medal;
 use tmds_core::pieces::Environment;
@@ -133,6 +134,7 @@ use crate::sounds::race::RaceSound;
 use crate::stays::{LANGUAGES, Stays};
 use crate::viewers::{OpenSave, Panels, SaveRequest, SourceContext, SourceView};
 use crate::widgets::{self, Widgets};
+pub use build::DRIVE;
 use camera::{Fly, Mode};
 pub use drive::{free_place, over_the_race};
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -417,6 +419,7 @@ impl TracksView {
             .with_views(|rom, vfs| {
                 let library = TrackLibrary::from_rom(rom, vfs).map_err(|e| e.to_string())?;
                 let no_cull = NoCull::from_rom(rom)?;
+                let mut games = Vec::new();
                 let entries = TrackSource::with_track_table()
                     .into_iter()
                     .map(|source| {
@@ -429,19 +432,21 @@ impl TracksView {
                                     .map_err(|e| e.to_string())?;
                                 let t = core::read_track_table(&ev, &path)
                                     .map_err(|e| e.to_string())?;
+                                games.extend(GameTrack::new(source, &t));
                                 Ok(Header::new(&t))
                             });
                         Entry { source, header }
                     })
                     .collect();
                 let puzzles = library.puzzles(vfs);
-                Ok::<_, String>((library, no_cull, entries, puzzles))
+                Ok::<_, String>((library, no_cull, entries, puzzles, games))
             })
             .and_then(|r| r);
         self.state = match data {
-            Ok((library, no_cull, entries, puzzles)) => {
+            Ok((library, no_cull, entries, puzzles, games)) => {
                 let library = Arc::new(library);
                 let kit = BlockKit::new(Arc::clone(&library)).with_puzzles(puzzles);
+                kit.set_games_tracks(games);
                 self.playback.studio.bring_blocks(Some(Arc::new(kit)));
                 DataState::Ready(Box::new(Data {
                     library,
@@ -931,7 +936,10 @@ impl TracksView {
     fn open_name(&self) -> Option<String> {
         let o = self.opened.as_ref()?;
         if let Some(own) = &o.own {
-            return Some(own.title());
+            // What is placed of a track that is built here has no name.
+            let s = self.playback.state();
+            let built = own.built.and_then(|n| s.doc.built(n));
+            return Some(built.map_or_else(|| own.title(), |t| t.name.to_string()));
         }
         let DataState::Ready(data) = &self.state else {
             return None;

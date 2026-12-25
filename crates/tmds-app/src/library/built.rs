@@ -117,6 +117,13 @@ impl Built {
         self.links.iter().find(is_it).map(|l| l.number)
     }
 
+    /// Whether this track is stored as it is now: `Some(false)` if that did not work, `None` while nobody knows.
+    pub fn is_track_stored(&self, number: u32) -> Option<bool> {
+        let link = self.links.iter().find(|l| l.number == number)?;
+        let has_failed = link.trouble.is_some() && link.again.is_none();
+        (link.is_stored() || has_failed).then(|| link.is_stored())
+    }
+
     /// Whether nothing of a track is only in this window: neither one that could not be stored, nor one that waits to be opened.
     #[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
     pub fn is_all_stored(&self) -> bool {
@@ -598,6 +605,10 @@ impl TmdsApp {
         }
     }
 
+    pub(super) fn show_track_here(&mut self, number: u32) {
+        self.show_builder(number);
+    }
+
     fn show_builder(&mut self, number: u32) {
         self.host
             .studio()
@@ -609,8 +620,13 @@ impl TmdsApp {
 
     /// Whether this was a wish about a track.
     pub(super) fn grant_track(&mut self, w: Wish) -> bool {
-        let Wish::BinTrack(number) = w else {
-            return false;
+        let number = match w {
+            Wish::BinTrack(number) => number,
+            Wish::ShareTrack(number) => {
+                self.share_track(number);
+                return true;
+            }
+            _ => return false,
         };
         self.desk.built.none_in.set(None);
         self.see_changes();

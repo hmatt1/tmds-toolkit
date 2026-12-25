@@ -204,6 +204,8 @@ Designed in [track-builder.md](track-builder.md) 5.3, which has the rules. **All
 | `build.new`, `build.copy` | R | `environment` / `track`? or `of`?, `name`?, `open`? | the track's name. No step: undo never makes a track vanish |
 | `build.solve` | R | `puzzle`, `name`?, `open`? | begins a solution of a puzzle, or gives the one that is there: `track`, `is_new` ([more-tracks.md](more-tracks.md) 3) |
 | `build.open`, `build.close` | V | `track` | |
+| `build.export` | Q | `to`, `track`?, `name`?, `author`?, `ghosts`?, `ghosts_of_others`?, `overwrite`? | a track for others, without what is the game's ([track-builder.md](track-builder.md) 4.6). A copy with fewer than 5 changes is refused: `the_games` |
+| `build.import` | R | `from`, `name`?, `open`?, `with_ghosts`? | takes such a file: `track`, `is_new`. No step |
 | `build.list`, `build.get` | Q | `track`?, `names`? | the name only with `names: true`: it can be personal |
 | `build.place` | E | `blocks`, `replace`? | all or none. `occupied` without `replace` |
 | `build.move` | E | `block`, `cell`?, `rotation`?, `replace`? | |

@@ -3,7 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use tmds_core::build::{Block, Fits, Puzzle};
+use tmds_core::build::shared::GameTrack;
+use tmds_core::build::{Block, Fits, Layout, Puzzle};
 use tmds_core::hzc::Hzc;
 use tmds_core::pieces::{
     Catalog, CodeTables, EnvCatalog, Environment, Piece, PieceList, RoleSets, Shape, Trigger,
@@ -48,6 +49,24 @@ fn puzzle() -> Puzzle {
             silver: 20 << 12,
             bronze: 30 << 12,
         },
+    }
+}
+
+/// `sta/easy/0` as the made-up game has it: a start, a road of 18 blocks that is turned in the middle, and a finish.
+pub fn games_track() -> GameTrack {
+    let block = |id, x, z, turn| Block {
+        id,
+        cell: [x, 0, z],
+        turn,
+    };
+    let along = (0..9).map(|n| block(1 + n % 2, 3, 15 - n, 0));
+    let across = (0..9).map(|n| block(2 - n % 2, 3 + n, 6, 1));
+    let start = std::iter::once(block(4, 3, 16, 0));
+    let all = start.chain(along).chain(across).chain([block(7, 12, 6, 1)]);
+    let all: Vec<Block> = all.collect();
+    GameTrack {
+        source: TrackSource::parse("sta/easy/0").expect("a track"),
+        layout: Layout::from_blocks(Environment::Stadium, &all).expect("few"),
     }
 }
 
@@ -121,6 +140,10 @@ pub fn kit() -> BlockKit {
         progression: Default::default(),
     });
     let kit = BlockKit::new(Arc::clone(&library)).with_puzzles(vec![puzzle()]);
+    let given = puzzle();
+    let layout = Layout::from_blocks(given.environment, &given.given).expect("few");
+    let source = given.source;
+    kit.set_games_tracks(vec![games_track(), GameTrack { source, layout }]);
     let road = Arc::new(road());
     for env in Environment::ALL {
         let mesh = |_: &str| Ok(Arc::clone(&road));

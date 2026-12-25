@@ -7,6 +7,7 @@ use std::rc::Rc;
 use eframe::egui;
 use eframe::egui_wgpu;
 use tmds_core::blocks::BlockFile;
+use tmds_session::build::TrackFromFile;
 
 use crate::data_source::DataSource;
 use crate::hex_view::HexView;
@@ -180,6 +181,12 @@ impl Files {
     pub fn wants_use(&mut self) -> Option<Rc<BlockFile>> {
         let viewers = self.selected.iter_mut().flat_map(|s| &mut s.viewers);
         viewers.filter_map(|v| v.wants_use()).next()
+    }
+
+    /// See [`Viewer::wants_track`].
+    pub fn wants_track(&mut self) -> Option<Rc<TrackFromFile>> {
+        let viewers = self.selected.iter_mut().flat_map(|s| &mut s.viewers);
+        viewers.filter_map(|v| v.wants_track()).next()
     }
 
     /// See [`Viewer::wants_on_track`].

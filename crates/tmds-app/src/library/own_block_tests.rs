@@ -538,7 +538,7 @@ fn a_friends_drive_finds_the_block_too() {
 }
 
 /// A flat square with a hole, made up: nothing of the game is in it.
-fn made_up(name: &str, id: u8) -> BlockFile {
+pub fn made_up(name: &str, id: u8) -> BlockFile {
     let corners: Vec<[i32; 3]> = (0..9)
         .map(|n| [n / 3 * 40_000 - 40_000, 100 * n, n % 3 * 40_000 - 40_000])
         .collect();

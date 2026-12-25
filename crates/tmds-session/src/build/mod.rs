@@ -8,6 +8,7 @@ mod commands;
 mod file;
 #[cfg(any(test, feature = "made-up"))]
 pub mod made_up;
+mod share;
 mod solve;
 #[cfg(test)]
 mod solve_tests;
@@ -21,6 +22,7 @@ use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value as Json};
+use tmds_core::build::shared::GameTrack;
 use tmds_core::build::{Block, End, Fits, Layout, Offer, Puzzle, Rules};
 use tmds_core::custom::{Missing, PackedTrack, missing};
 use tmds_core::ghosts::TrackLayout;
@@ -35,6 +37,10 @@ use crate::score::{Retries, Score};
 pub use commands::{BlockAt, EndAt, NewBlock, PlaceAt, SideName, TrackRef};
 pub use file::{MAX_TRACK_FILE, is_ours, name_of};
 pub(crate) use file::{read, write, write_to_store};
+pub use share::{
+    GamesPart, GoesAlong, MAX_SHARED_FILE, MAX_SHARED_GHOSTS, SharedTrack, TrackFromFile,
+    can_be_read, is_a_track, missing_in_words,
+};
 pub use solve::medal_of;
 pub(crate) use tested::Tested;
 pub use tested::{Finished, TestDrive};
@@ -181,6 +187,12 @@ impl Record {
         self.version
     }
 
+    /// The track of the game that it says it was begun from. Only a hint: what is the game's is found by comparing.
+    pub(crate) fn begun_from(&self) -> Option<TrackSource> {
+        let from = self.rest.get("begun_from")?.get("track")?;
+        TrackSource::parse(from.as_str()?)
+    }
+
     /// Whether it is a copy of a track of the game that is still laid out as it was made.
     pub fn is_like_the_games(&self, kit: &BlockKit, of: &BuiltTrack) -> bool {
         let from = self.rest.get("begun_from");
@@ -299,6 +311,8 @@ pub struct BlockKit {
     /// Reads a track of the game.
     read_track: Option<ReadTrack>,
     puzzles: BTreeMap<TrackSource, Arc<Puzzle>>,
+    /// The game's own tracks, to tell what of another one is theirs.
+    games: OnceLock<Vec<GameTrack>>,
 }
 
 /// [`Fits::from_game`] of an environment, for whoever has the game's files.
@@ -315,6 +329,7 @@ impl BlockKit {
             work_out: None,
             read_track: None,
             puzzles: BTreeMap::new(),
+            games: OnceLock::new(),
         }
     }
 

@@ -21,6 +21,8 @@ pub enum Kind {
     Csv,
     /// A 3D model.
     Model,
+    /// A track that somebody has built, for others.
+    Track,
 }
 
 impl Kind {
@@ -32,6 +34,7 @@ impl Kind {
             Self::Zip => "zip",
             Self::Csv => "csv",
             Self::Model => "glb",
+            Self::Track => "tmdstrack",
         }
     }
 
@@ -44,6 +47,7 @@ impl Kind {
             Self::Zip => "Library of the toolkit",
             Self::Csv => "Table (CSV)",
             Self::Model => "3D model (glTF)",
+            Self::Track => "Track of TMDS Studio",
         }
     }
 
@@ -56,6 +60,8 @@ impl Kind {
             Self::Zip => "application/zip",
             Self::Csv => "text/csv",
             Self::Model => "model/gltf-binary",
+            // As JSON some phones would show it instead of storing it.
+            Self::Track => "application/octet-stream",
         }
     }
 }
@@ -96,7 +102,9 @@ impl Saver {
         let name = match kind {
             // No name of the game's or of a person: we have made it, with spaces.
             Kind::Zip => name.to_owned(),
-            Kind::Ghost | Kind::Png | Kind::Wav | Kind::Csv | Kind::Model => safe_name(name),
+            Kind::Ghost | Kind::Png | Kind::Wav | Kind::Csv | Kind::Model | Kind::Track => {
+                safe_name(name)
+            }
         };
         let file = format!("{name}.{}", kind.extension());
         self.message = None;

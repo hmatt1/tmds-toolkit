@@ -1374,3 +1374,83 @@ fn write_builder_review_renders() {
         a.save("e1_sound");
     }
 }
+
+/// Giving a track away, and what a friend sees of it: the page with what goes along, and the page of the file.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
+fn write_sharing_review_renders() {
+    let dir = folder();
+    let Some(shared) = gpu("write_sharing_review_renders") else {
+        return;
+    };
+    let mut file = None;
+    for size in [DESKTOP, PHONE] {
+        let mut a = App::with_the_game(&shared, size, &dir);
+        a.click_if_there("OK");
+        let of = json!({ "of": "sta/practice/0", "name": "Evening round", "open": true });
+        a.call("build.copy", of);
+        a.settle();
+        a.click("More");
+        a.save("s0_more");
+        a.click("Share it");
+        a.save("s1_still_the_games");
+        a.click("Back");
+        for z in 0..6 {
+            let block = json!({ "block": "sta/0x02", "cell": [19, 0, z] });
+            a.call("build.place", json!({ "blocks": [block], "replace": true }));
+        }
+        a.settle();
+        a.click("More");
+        a.click("Race it");
+        a.settle();
+        a.at_the_wheel();
+        a.hold(eframe::egui::Key::ArrowUp, true);
+        a.until(|a| a.step() >= Some(240));
+        a.hold(eframe::egui::Key::ArrowUp, false);
+        a.call("drive.stop", json!({ "keep": true }));
+        a.settle();
+        a.call("build.open", json!({ "track": "t1" }));
+        a.settle();
+        a.click("More");
+        a.click("Share it");
+        a.save("s2_share");
+        a.tell("s2_share");
+        a.click("Its name");
+        a.click("Who has built it");
+        a.save("s3_ticked");
+        a.click("Who has built it");
+        a.click("not finished, \"Drive 1\"");
+        a.click("Save the file");
+        a.save("s4_saved");
+        a.click("Library");
+        let export = "Export my library\u{2026}";
+        if a.w.find(export).is_none() {
+            a.reach_in_list(export);
+        }
+        a.click(export);
+        a.save("s5_export");
+        file = a.app.desk.saver.saved.pop().or(file);
+    }
+    let (name, bytes) = file.expect("a file");
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).expect("writes");
+    for size in [DESKTOP, PHONE] {
+        for has_game in [false, true] {
+            let mut a = App::new(&shared, size, &dir);
+            if has_game {
+                a.add_the_game();
+            }
+            a.app.loader.load_path(&a.w.ctx, path.clone());
+            a.until(|a| a.app.desk.page == Page::Single);
+            a.settle();
+            let name = if has_game { "t1_a_track" } else { "t0_no_game" };
+            a.save(name);
+            a.tell(name);
+            if has_game {
+                a.click("Open this track");
+                a.settle();
+                a.save("t2_open");
+            }
+        }
+    }
+}

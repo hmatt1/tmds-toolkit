@@ -85,6 +85,14 @@ impl<'a> Rules<'a> {
         shape.rotate(block.turn).ok_or(Cannot::Turn(block.turn))
     }
 
+    /// How many cells a block reaches along x, y and z as it is turned.
+    ///
+    /// # Errors
+    /// [`Cannot::Unknown`], [`Cannot::Turn`].
+    pub fn size(&self, env: Environment, block: Block) -> Result<[u8; 3], Cannot> {
+        Ok(self.turned(env, block)?.size)
+    }
+
     /// The lowest and the highest row a block can stand in.
     ///
     /// # Errors

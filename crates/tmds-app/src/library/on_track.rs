@@ -279,6 +279,11 @@ impl Links {
         self.from.get(file).copied()
     }
 
+    /// That this file is stored is said elsewhere. If it can't be, that is still said.
+    pub fn say_it_elsewhere(&mut self, file: &str) {
+        self.quiet.insert(file.to_owned());
+    }
+
     /// Whether what has happened to this file has been said elsewhere.
     pub fn was_quiet(&mut self, file: &str) -> bool {
         self.quiet.remove(file)
@@ -1164,7 +1169,7 @@ impl TmdsApp {
             Wish::Keep(n) => (n, true),
             Wish::DontKeep(n) => (n, false),
             // Granted before.
-            Wish::BinTrack(_) => return,
+            Wish::BinTrack(_) | Wish::ShareTrack(_) => return,
             Wish::Older => {
                 self.desk.links.all_of = self.open_race();
                 return;

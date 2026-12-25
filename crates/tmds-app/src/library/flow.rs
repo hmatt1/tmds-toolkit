@@ -12,6 +12,7 @@ use eframe::egui;
 use tmds_core::rom::SUPPORTED_SHA1_HEX;
 use tmds_core::save::SaveFile;
 use tmds_core::tracks::TrackSource;
+use tmds_session::build;
 use web_time::{Duration, Instant};
 
 use super::{TmdsApp, mode_buttons, say, view_named};
@@ -57,6 +58,9 @@ mod remembered;
 /// Tracks that are built here.
 #[path = "built.rs"]
 mod built;
+/// Tracks for others, and from them.
+#[path = "give.rs"]
+mod give;
 /// Blocks of one's own, and the drives on them.
 #[path = "own_blocks.rs"]
 mod own_blocks;
@@ -115,6 +119,8 @@ pub enum Page {
     Bin,
     /// The single file that is open beside the game.
     Single,
+    /// What goes along with a track that somebody gives away.
+    Share,
 }
 
 /// What a single file is.
@@ -127,6 +133,8 @@ enum SingleKind {
     Glb,
     /// A `.tmdsblock`.
     Block,
+    /// A `.tmdstrack`. It is not kept as a file: it becomes a track.
+    Track,
 }
 
 impl SingleKind {
@@ -136,6 +144,7 @@ impl SingleKind {
             Self::Script => "Script",
             Self::Glb => "3D model",
             Self::Block => "Block",
+            Self::Track => "Track from a file",
         }
     }
 }
@@ -461,6 +470,8 @@ pub enum Want {
     Track,
     /// A block, for the track of a drive that was made on it.
     Use,
+    /// To go along with a track.
+    Share,
     /// A ghost, for the layout in it: a drive on the same solution is to be watched.
     LayOut,
 }
@@ -493,6 +504,7 @@ pub struct Desk {
     pub links: Links,
     /// Which of the tracks are in the project.
     pub built: built::Built,
+    pub give: give::Give,
     pub bin: Bin,
     pub hunt: Hunt,
     pub tries: Tries,
@@ -571,6 +583,7 @@ impl Desk {
             races: None,
             links: Links::default(),
             built: built::Built::default(),
+            give: give::Give::default(),
             bin: Bin::default(),
             hunt: Hunt::default(),
             tries: Tries::default(),
@@ -757,8 +770,13 @@ impl TmdsApp {
             }
             self.show_game(Rc::new(rom));
         }
-        // Whoever looks at a 3D model has added the game for it: now its original stands beside it. The same for a block, which can be used now.
-        let is_glb = |s: &Single| matches!(s.kind, SingleKind::Glb | SingleKind::Block);
+        // Whoever looks at a 3D model has added the game for it: now its original stands beside it. The same for a block, which can be used now, and a track, which can be opened.
+        let is_glb = |s: &Single| {
+            matches!(
+                s.kind,
+                SingleKind::Glb | SingleKind::Block | SingleKind::Track
+            )
+        };
         if self.desk.page != Page::Single || !self.desk.single.as_ref().is_some_and(is_glb) {
             self.desk.page = Page::Views;
         }
@@ -826,7 +844,7 @@ impl TmdsApp {
                     kind: match single.kind {
                         SingleKind::Model => MODEL,
                         SingleKind::Script => SCRIPT,
-                        SingleKind::Glb | SingleKind::Block => return,
+                        SingleKind::Glb | SingleKind::Block | SingleKind::Track => return,
                     },
                     name: rules::accepted(&single.name, &taken).unwrap_or_else(|| "A file".into()),
                     file: file.sha1_hex().to_owned(),
@@ -2051,6 +2069,8 @@ impl TmdsApp {
             SingleKind::Glb
         } else if begins(b"PK") {
             SingleKind::Block
+        } else if bytes.as_ref().is_some_and(|b| build::is_a_track(b)) {
+            SingleKind::Track
         } else if begins(b"BMD0") || extension(&name) == "nsbmd" {
             SingleKind::Model
         } else {
@@ -2075,7 +2095,10 @@ impl TmdsApp {
     fn compare_again(&mut self) {
         let game = self.desk.game.clone();
         if let Some(single) = &mut self.desk.single
-            && matches!(single.kind, SingleKind::Glb | SingleKind::Block)
+            && matches!(
+                single.kind,
+                SingleKind::Glb | SingleKind::Block | SingleKind::Track
+            )
             && let Some(file) = &single.file
         {
             let source: Rc<dyn DataSource> = file.clone();
@@ -2416,6 +2439,7 @@ impl TmdsApp {
         self.follow_tries(ctx);
         self.follow_ghosts(ctx);
         self.follow_tracks(ctx);
+        self.follow_giving(ctx);
         if !ctx.input(|i| i.pointer.any_down()) {
             self.keep_looks();
         }
@@ -2776,7 +2800,12 @@ impl TmdsApp {
         }
         let bytes = match bytes {
             Ok(bytes) => bytes,
-            Err(why) => return self.has_not_read(item, why),
+            Err(why) => {
+                if want == Some(Want::Share) {
+                    self.read_to_share(&item.file, None);
+                }
+                return self.has_not_read(item, why);
+            }
         };
         self.desk.unread.remove(&item.id);
         match (item.kind.as_str(), want) {
@@ -2784,6 +2813,7 @@ impl TmdsApp {
             (SAVE, _) => self.save_out_of_library(item, bytes),
             (TRACK, _) | (OTHER | BLOCK, None) => self.track_out_of_library(item, &bytes),
             (_, None) => {}
+            (_, Some(Want::Share)) => self.read_to_share(&item.file, Some(bytes)),
             (GHOST, Some(want)) => self.ghost_out_of_library(item, bytes, want),
             (BLOCK, Some(Want::Use)) => self.block_out_of_library(item, &bytes),
             (_, Some(_)) => {
@@ -2822,7 +2852,7 @@ impl TmdsApp {
             }
             Want::Track => self.put_on_track(&held),
             Want::LayOut => self.lay_out(&held.file.bytes),
-            Want::Show | Want::Use => {}
+            Want::Show | Want::Use | Want::Share => {}
         }
     }
 
@@ -2923,6 +2953,7 @@ impl TmdsApp {
         desk.ghosts.clear();
         desk.links = Links::default();
         desk.built.forget();
+        desk.give = give::Give::default();
         desk.bin = Bin::default();
         desk.hunt = Hunt::default();
         desk.tries = Tries::default();
@@ -3104,7 +3135,8 @@ impl TmdsApp {
     pub fn bars(&mut self, ui: &mut egui::Ui) {
         self.desk.since.get_or_insert_with(Instant::now);
         if self.desk.page == Page::Single && self.desk.single.is_none()
-            || matches!(self.desk.page, Page::Library | Page::Bin) && self.desk.is_bare()
+            || matches!(self.desk.page, Page::Library | Page::Bin | Page::Share)
+                && self.desk.is_bare()
         {
             self.desk.page = Page::Views;
         }
@@ -3168,7 +3200,7 @@ impl TmdsApp {
     pub(super) fn pages_deep(&self) -> usize {
         let of = |page| match page {
             Page::Views => 0,
-            Page::Library | Page::Single => 1,
+            Page::Library | Page::Single | Page::Share => 1,
             Page::Bin => 2,
         };
         let card = usize::from(self.desk.page == Page::Library && self.desk.room.is_some());
@@ -3190,7 +3222,7 @@ impl TmdsApp {
         }
         let to = match self.desk.page {
             Page::Views => return false,
-            Page::Library => Page::Views,
+            Page::Library | Page::Share => Page::Views,
             Page::Bin => Page::Library,
             Page::Single => self.desk.back,
         };
@@ -3341,7 +3373,7 @@ impl TmdsApp {
         let least = egui::vec2(phone::at_least(ui, 0.0), 0.0);
         let add = ui.add_enabled(enabled, egui::Button::new(text).min_size(least));
         add.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Add a file"));
-        let hover = "Add a file: your game, a save or a ghost of it, a single model or script, an exported library. Or drop it anywhere.";
+        let hover = "Add a file: your game, a save or a ghost of it, a single model or script, a track from a friend, an exported library. Or drop it anywhere.";
         if add.on_hover_text(hover).clicked() {
             self.pick_file(ui.ctx());
         }
@@ -3354,7 +3386,7 @@ impl TmdsApp {
         };
         let is_kept = self.desk.kept_single().is_some();
         let can_keep = single.file.is_some() && !is_kept && self.desk.can_keep();
-        let can_keep = can_keep && single.kind != SingleKind::Glb;
+        let can_keep = can_keep && !matches!(single.kind, SingleKind::Glb | SingleKind::Track);
         let changing = self.desk.library.is_changing();
         let (leave, keep) = ui
             .horizontal_wrapped(|ui| {
@@ -3365,6 +3397,7 @@ impl TmdsApp {
                     SingleKind::Script => "script",
                     SingleKind::Glb => "3D model",
                     SingleKind::Block => "block",
+                    SingleKind::Track => "track",
                 };
                 let kept = if is_kept { " · stored" } else { "" };
                 ui.weak(format!("a single {what}{kept}"));
@@ -3413,6 +3446,10 @@ impl TmdsApp {
             Page::Library => {
                 let page = egui::CentralPanel::default();
                 act = page.show(ui, |ui| self.library_page(ui)).inner;
+            }
+            Page::Share => {
+                let page = egui::CentralPanel::default();
+                page.show(ui, |ui| self.share_page(ui));
             }
             Page::Bin => {
                 let page = egui::CentralPanel::default();
@@ -3520,7 +3557,7 @@ impl TmdsApp {
                 name: &s.name,
                 what: format!("{} · {}", s.kind.word(), rules::size(s.len)),
                 state: match s.kind {
-                    SingleKind::Glb => State::Loose,
+                    SingleKind::Glb | SingleKind::Track => State::Loose,
                     _ => state(kept),
                 },
                 can_show: true,

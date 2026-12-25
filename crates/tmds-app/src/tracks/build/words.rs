@@ -80,6 +80,9 @@ pub const BUILD_ON_A_COPY: &str = "Build on this track";
 /// The same beside a puzzle, whose blocks and goals the copy does not go by.
 pub const COPY_OF_A_PUZZLE: &str = "Copy as a track of your own";
 
+/// To give it to somebody else.
+pub const SHARE: &str = "Share it";
+
 /// Beside a puzzle, into the builder with it, and back to what is there already.
 pub const SOLVE: &str = "Build the missing blocks";
 pub const GO_ON_SOLVING: &str = "Go on building";

@@ -93,7 +93,7 @@ impl TracksView {
                 w.enabled = true;
                 w.menu(
                     "More",
-                    "Copy it, race on it, go back to an earlier state, laps",
+                    "Copy it, share it, race on it, go back to an earlier state, laps",
                     |w| {
                         self.more_of_the_track(w, is_narrow);
                     },
@@ -194,6 +194,10 @@ impl TracksView {
             open: true,
             ..BuildCopy::of()
         });
+        let share = egui::Button::new(words::SHARE);
+        if w.button_here(share, "As one small file, which you send yourself") {
+            w.studio().wish(Wish::ShareTrack(number));
+        }
         w.enabled = has_start;
         let hover = match has_start {
             true => words::RACE_IT,

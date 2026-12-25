@@ -270,7 +270,7 @@ fn its_file_says_what_it_solves() {
     assert_eq!((&race["needs"], &race["version"]), (&json!(1), &json!(1)));
     // A newer one is not read by guessing.
     let mut newer = f.clone();
-    newer["needs"] = 3.into();
+    newer["needs"] = 4.into();
     let e = bring(&mut other, &newer).unwrap_err();
     assert_eq!(e.data, [("why", json!("newer"))]);
     // Laps that somebody has written there mean nothing.

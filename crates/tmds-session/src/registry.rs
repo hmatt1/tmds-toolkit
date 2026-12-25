@@ -106,7 +106,7 @@ impl Spec {
             && self.kind != CommandKind::Undo
             && !matches!(
                 self.name,
-                "timeline.close" | "build.new" | "build.copy" | "build.solve"
+                "timeline.close" | "build.new" | "build.copy" | "build.solve" | "build.import"
             )
     }
 

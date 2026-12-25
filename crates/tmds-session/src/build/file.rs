@@ -15,12 +15,12 @@ use super::{
 use crate::error::{Error, Kind};
 use crate::own::{MAX_NAME, clean_text};
 
-const FORMAT: &str = "tmds-track";
-/// What this version writes, but for a solution.
+pub(super) const FORMAT: &str = "tmds-track";
+/// What this version writes, but for a solution. For others there is another form ([`super::share`]).
 const VERSION: u32 = 1;
-/// What a solution of a puzzle needs, and the newest that this version can read. One that does not know them would let somebody move the puzzle's own blocks, and keep
+/// What a solution of a puzzle needs, and the newest of this form that this version can read. One that does not know them would let somebody move the puzzle's own blocks, and keep
 /// a time as a race's.
-const WITH_PUZZLES: u32 = 2;
+pub(super) const WITH_PUZZLES: u32 = 2;
 /// Of a file. With five states from before and fifty times one takes about 30 KB.
 pub const MAX_TRACK_FILE: usize = 256 << 10;
 /// What a track is called whose name nobody can read.
@@ -71,7 +71,7 @@ struct WrittenBefore {
     more: Map<String, Json>,
 }
 
-fn refused(why: &'static str, text: impl Into<String>) -> Error {
+pub(super) fn refused(why: &'static str, text: impl Into<String>) -> Error {
     Error::new(Kind::RefusedFile, text).with("why", why)
 }
 
@@ -88,7 +88,7 @@ pub(super) fn kind_word(is_platform: bool) -> &'static str {
 }
 
 /// What can be built.
-const KINDS: [TrackKind; 3] = [TrackKind::Race, TrackKind::Platform, TrackKind::Puzzle];
+pub(super) const KINDS: [TrackKind; 3] = [TrackKind::Race, TrackKind::Platform, TrackKind::Puzzle];
 
 pub(super) fn kind_name(kind: TrackKind) -> &'static str {
     match kind {
@@ -97,7 +97,7 @@ pub(super) fn kind_name(kind: TrackKind) -> &'static str {
     }
 }
 
-fn hex<const N: usize>(text: &str) -> Option<[u8; N]> {
+pub(super) fn hex<const N: usize>(text: &str) -> Option<[u8; N]> {
     let plain = text.len() == 2 * N && text.bytes().all(|b| b.is_ascii_hexdigit());
     let mut out = [0; N];
     for (i, b) in out.iter_mut().enumerate().filter(|_| plain) {
@@ -166,6 +166,12 @@ pub fn is_ours(bytes: &[u8]) -> bool {
         && serde_json::from_slice::<Head>(bytes).is_ok_and(|h| h.format == FORMAT)
 }
 
+/// For whoever has a file that only a later version understands.
+pub(super) fn is_newer() -> Error {
+    let text = "this track was made with a newer version of TMDS Studio, which this one can't read";
+    refused("newer", text)
+}
+
 pub(crate) fn read(bytes: &[u8]) -> Result<(BuiltTrack, Record), Error> {
     if bytes.len() > MAX_TRACK_FILE {
         return Err(Error::too_large("bytes in a track", MAX_TRACK_FILE));
@@ -180,10 +186,12 @@ pub(crate) fn read(bytes: &[u8]) -> Result<(BuiltTrack, Record), Error> {
         .get("needs")
         .and_then(Json::as_u64)
         .ok_or_else(damaged)?;
+    if needs == u64::from(super::share::SHARED) {
+        let text = "this is a track that was made for others: add it as a file, and it is put together with your game";
+        return Err(refused("shared", text));
+    }
     if needs > u64::from(WITH_PUZZLES) {
-        let text =
-            "this track was made with a newer version of TMDS Studio, which this one can't read";
-        return Err(refused("newer", text));
+        return Err(is_newer());
     }
     let w: Written = serde_json::from_value(json).map_err(|_| damaged())?;
     let env = Environment::ALL
@@ -292,7 +300,7 @@ pub(crate) fn write_to_store(
     }
 }
 
-fn env_word(env: Environment) -> String {
+pub(super) fn env_word(env: Environment) -> String {
     env.name().to_lowercase()
 }
 

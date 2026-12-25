@@ -1335,6 +1335,7 @@ fn export(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
         if blocks.count > 0 {
             ui.weak("Older versions of the toolkit leave your blocks out. Keep this file.");
         }
+        ui.weak("Tracks that you have built are in it whole, also copies of the game's own tracks: this file is meant for yourself. To give a track to somebody, use Share it in the builder.");
         ui.weak("The names that you have given things are in it, too. Your settings are not.");
         if s.bin.is_some() {
             ui.weak("Nor is what is in the recycle bin: put back first what you want in it.");
