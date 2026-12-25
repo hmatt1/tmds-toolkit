@@ -178,6 +178,15 @@ impl State {
             || self.finished_only_here() > 0
     }
 
+    /// Whether the person is in the middle of a drive that would be gone with this window: they have driven some of it themselves, and it is not finished.
+    /// Closing a window that everybody sees needs no question; a phone's "back" can leave a page by mistake.
+    pub fn is_on_the_way(&self) -> bool {
+        self.drive.wheel().is_some_and(|w| {
+            let is_theirs = w.who == Caller::Person && w.has_begun() && w.has_been_driven();
+            is_theirs && w.step_now() > 0 && w.finish_raw().is_none() && !w.is_kept
+        })
+    }
+
     /// The names of undone drives that the person does not have as files.
     fn undone_only_here(&self) -> impl Iterator<Item = &str> {
         let was = self.undone.iter().filter_map(|u| u.was.as_ref());

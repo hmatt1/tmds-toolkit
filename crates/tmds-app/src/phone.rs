@@ -79,6 +79,22 @@ pub fn has_said(ctx: &egui::Context) -> bool {
     held(ctx) != Held::No && last == Some(ctx.cumulative_pass_nr())
 }
 
+fn wants_id() -> egui::Id {
+    egui::Id::unique("a phone has to say that something is not stored")
+}
+
+/// The view that is shown has to say that something is not stored: before whatever only tells that something has worked.
+pub fn wants(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(wants_id(), pass));
+}
+
+/// Whether it has, as of the last turn: the app speaks before the view.
+pub fn is_wanted(ctx: &egui::Context) -> bool {
+    let last: Option<u64> = ctx.data(|d| d.get_temp(wants_id()));
+    last.is_some_and(|pass| ctx.cumulative_pass_nr() <= pass + 1)
+}
+
 /// What opens over the rest, as high as the window lets it be: the rest of it scrolls. With a mouse nothing is so high.
 pub fn scrolls<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     scrolls_above(ui, 0.0, add)

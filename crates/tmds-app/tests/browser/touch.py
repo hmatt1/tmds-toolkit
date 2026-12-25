@@ -227,6 +227,17 @@ def choose(p, size, keep, name):
         time.sleep(0.5)
         if p.run("history.state") is not None:
             raise RuntimeError("nothing is open, and somebody who wants to leave is held back")
+        # Two "backs" without a touch in between: each closes one, the list of cameras and then the sheet below it.
+        p.tap("Stadium A1")
+        p.until(there)
+        p.tap("Overview")
+        p.until("Above the car")
+        page = p.run("location.href")
+        p.run("history.back(); setTimeout(() => history.back(), 120)")
+        p.until(lambda all: not there(all) and "Above the car" not in all)
+        time.sleep(0.5)
+        if p.run("[location.href, history.state]") != [page, None]:
+            raise RuntimeError("two quick backs have left the page, or an entry is left over")
         p.tap("Stadium A1")
         p.until(there)
     p.tap("Stadium B1")
@@ -345,6 +356,9 @@ def drive(p, size, keep, name):
         raise RuntimeError("the gas is not held")
     p.up(2)
     steers((False, False))
+    # In the middle of a race nobody leaves by mistake.
+    if not p.run("(() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; })()"):
+        raise RuntimeError("the page would be left without a question, and the drive with it")
     interrupt(p, size, gas)
     # Both thumbs: left, over to right without being lifted, up; and once from the gas to the brake.
     for i in range(6):
@@ -429,7 +443,9 @@ def lose_the_card(p, keep, name):
 
 def no_answer(p):
     """A card that says nothing any more, not even that it is gone: the page has asked it for a while then."""
-    p.run("GPUQueue.prototype.onSubmittedWorkDone = () => new Promise(() => {})")
+    p.run("""window.tmdsAnswers = [];
+      window.tmdsAsked = GPUQueue.prototype.onSubmittedWorkDone;
+      GPUQueue.prototype.onSubmittedWorkDone = () => new Promise((yes) => window.tmdsAnswers.push(yes))""")
     gone = "document.getElementById('home_reload').offsetParent !== null"
     time.sleep(12)
     if p.run(gone):
@@ -439,6 +455,13 @@ def no_answer(p):
         if time.time() > end:
             raise RuntimeError("nobody says that the graphics card doesn't answer")
         time.sleep(0.5)
+    # It was only very busy: all is as it was, and can be touched.
+    p.run("GPUQueue.prototype.onSubmittedWorkDone = window.tmdsAsked; window.tmdsAnswers.forEach((yes) => yes())")
+    time.sleep(1)
+    if p.run(gone) or p.run("document.getElementById('tmds_canvas').offsetParent === null"):
+        raise RuntimeError("it has answered, and the page still says that it doesn't")
+    p.tap("Library")
+    p.until("Your game")
 
 
 # The app holds the race if no picture came for so long (`AWAY` in tmds-session's drive.rs), and lets go of everything. On a machine that is so busy

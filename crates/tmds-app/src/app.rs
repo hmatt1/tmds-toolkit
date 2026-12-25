@@ -548,11 +548,27 @@ impl TmdsApp {
 
     #[cfg(target_arch = "wasm32")]
     fn goes_back(&mut self, ctx: &egui::Context) {
-        if crate::back_web::was_pressed() {
+        for _ in 0..crate::back_web::was_pressed() {
             self.back(ctx, true);
         }
-        let is_open = self.back(ctx, false);
-        crate::back_web::is_open(is_open);
+        crate::back_web::is_open(self.back_deep(ctx));
+    }
+
+    /// How many times "back" has something to close, one after the other, as far as each needs an entry of its own in the browser's history.
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn back_deep(&mut self, ctx: &egui::Context) -> usize {
+        if crate::phone::has_mouse(ctx) {
+            return 0;
+        }
+        let over = [
+            egui::Popup::is_any_open(ctx),
+            crate::model_view::save_card::back(ctx, false),
+        ];
+        let over = over.into_iter().filter(|is| *is).count();
+        let pages = self.pages_deep();
+        let shown = self.mode.and_then(|i| self.source_views.get_mut(i));
+        let in_view = pages == 0 && shown.is_some_and(|v| v.back(false));
+        over + pages + usize::from(in_view)
     }
 
     /// Whether the line at the bottom says more than how things are.

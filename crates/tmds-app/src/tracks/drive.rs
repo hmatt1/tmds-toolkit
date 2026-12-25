@@ -1384,11 +1384,14 @@ impl TracksView {
     pub(super) fn kept_line(&mut self, ui: &mut egui::Ui) {
         self.has_been_saved();
         if crate::phone::held(ui.ctx()) != crate::phone::Held::No {
-            // One after the other: first what has just happened, and last the question that can wait.
+            if self.has_not_stored() {
+                crate::phone::wants(ui.ctx());
+            }
+            // One after the other: first what is stored nowhere, then what has just happened, and last the question that can wait.
             let _ = crate::phone::has_said(ui.ctx())
+                || self.last_line(ui)
                 || self.undone_line(ui)
                 || self.became_line(ui)
-                || self.last_line(ui)
                 || self.asks_whose(ui);
             return;
         }
@@ -1400,16 +1403,23 @@ impl TracksView {
 
     /// Whether one of these lines is there on a phone.
     pub(super) fn has_line(&self, ctx: &egui::Context) -> bool {
-        let (undone, unknown) = {
-            let s = self.playback.state();
-            (!s.undone.is_empty(), s.unknown_here() > 0)
-        };
-        let not_stored = || {
-            let mut held = self.held_here().into_iter();
-            held.any(|h| !self.driving.not_wanted.contains(&h.2))
-        };
+        let unknown = self.playback.state().unknown_here() > 0;
         let has_kept = || self.driving.kept.is_some_and(|k| self.is_kept_here(k));
-        !crate::phone::has_said(ctx) && (undone || unknown || has_kept() || not_stored())
+        !crate::phone::has_said(ctx) && (unknown || has_kept() || self.has_not_stored())
+    }
+
+    /// Whether one of them is about a drive that is stored nowhere.
+    fn has_not_stored(&self) -> bool {
+        let is_open = |k: GhostKey| {
+            let GhostKey::Number(n) = k else { return false };
+            let stored = self.playback.state().stored(n);
+            self.is_kept_here(k) && matches!(stored, None | Some(Stored::Open { .. }))
+        };
+        let undone = !self.playback.state().undone.is_empty();
+        let mut held = self.held_here().into_iter();
+        undone
+            || held.any(|h| !self.driving.not_wanted.contains(&h.2))
+            || self.driving.kept.is_some_and(is_open)
     }
 
     fn is_kept_here(&self, key: GhostKey) -> bool {

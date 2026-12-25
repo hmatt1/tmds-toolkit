@@ -104,6 +104,24 @@ impl App {
         all.filter(|(t, _)| t.trim() == text).count()
     }
 
+    fn at_the_wheel(&mut self) {
+        let patience = crate::test_ui::Patience::new();
+        loop {
+            self.run(1);
+            let shell = self.app.host.shell();
+            if shell
+                .session()
+                .state()
+                .drive
+                .wheel()
+                .is_some_and(tmds_session::Wheel::has_begun)
+            {
+                break;
+            }
+            patience.check("the car");
+        }
+    }
+
     fn close_lists(&mut self) {
         egui::Popup::close_all(&self.w.ctx);
         self.frames(3);
@@ -173,9 +191,14 @@ fn back_closes_what_is_open() {
         assert!(back(&mut a));
         assert!(!a.w.text.contains("Desert") && !back(&mut a), "{size:?}");
         a.tap("Library");
+        assert_eq!(a.app.back_deep(&ctx), 1);
+        // The recycle bin was opened from there: one more.
+        a.app.desk.page = Page::Bin;
+        assert_eq!(a.app.back_deep(&ctx), 2);
+        assert!(a.app.back(&ctx, true) && a.app.desk.page == Page::Library);
         assert!(back(&mut a));
         assert_eq!(a.view(), "Tracks");
-        assert!(!back(&mut a));
+        assert!(!back(&mut a) && a.app.back_deep(&ctx) == 0);
         // A card.
         a.tap("More");
         a.tap("Save as video\u{2026}");
@@ -328,6 +351,70 @@ fn one_line_at_a_time() {
             said += 1;
         }
         assert!(said >= 2, "{size:?}: {said}");
+    }
+}
+
+/// Which message comes first where only one has room: a question, what did not work, what is not stored, and then the newest.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn what_matters_most_comes_first() {
+    for size in [UPRIGHT[1], LYING[2]] {
+        let mut a = App::on_a_phone(size);
+        a.game();
+        a.run(8);
+        a.app.desk.notices.clear();
+        let is_first = |a: &App, text: &str| {
+            let all = [
+                "It worked.",
+                "It worked, too.",
+                "It did not.",
+                "is not stored",
+            ];
+            let shown: Vec<&str> = all.into_iter().filter(|t| a.w.text.contains(t)).collect();
+            assert_eq!(shown, [text], "{size:?}:\n{}", a.w.text);
+        };
+        a.app.notice("It did not.".into(), true, None);
+        a.app.notice("It worked.".into(), false, None);
+        a.app.notice("It worked, too.".into(), false, None);
+        a.run(3);
+        is_first(&a, "It did not.");
+        a.says("1 of 3");
+        // Somebody adds a file. Only what they have seen goes.
+        a.app.clear_notices();
+        a.run(3);
+        is_first(&a, "It worked, too.");
+        a.says("1 of 2");
+        // A finished drive that is stored nowhere, and that the view tells of.
+        a.app.host.studio().want_finished_stored(false);
+        crate::touch::set_used(&a.w.ctx, true);
+        a.tap("Drive");
+        a.at_the_wheel();
+        assert!(
+            !a.app.host.shell().session().state().is_on_the_way(),
+            "nothing is lost yet"
+        );
+        let is_there = {
+            let shell = a.app.host.shell();
+            let mut s = shell.session();
+            crate::test_drive::to_the_line(&mut s, 1, 0)
+        };
+        assert!(is_there);
+        let shell_asks = |a: &App| {
+            let shell = a.app.host.shell();
+            let s = shell.session();
+            s.has_unsaved() || s.state().is_on_the_way()
+        };
+        assert!(shell_asks(&a), "behind the line");
+        for _ in 0..400 {
+            a.run(1);
+            assert!(shell_asks(&a), "while it rolls out");
+        }
+        a.tap("Leave");
+        a.run(4);
+        is_first(&a, "is not stored");
+        a.tap("OK");
+        a.run(4);
+        is_first(&a, "It worked, too.");
     }
 }
 

@@ -475,7 +475,7 @@ fn a_damaged_game_is_explained_and_repaired() {
     a.app.desk.library.choose(false);
     a.open(&rom_path());
     assert_eq!(a.view(), "Tracks");
-    a.says("It is stored on this computer");
+    a.tells("It is stored on this computer");
     drop(a);
     let mut a = App::with([390, 700], place.open());
     a.until_the_game();
@@ -667,7 +667,7 @@ fn a_newer_version_takes_its_place() {
     assert!(!a.w.text.contains("update \"Summer\""));
     a.press("Yes, update \"My save\"");
     a.load();
-    a.says("Your save was updated: 1 new track.");
+    a.tells("Your save was updated: 1 new track.");
     assert_eq!(a.tracks("s4"), ["OTHER", "LAST"]);
     // Nothing in common at all: another save.
     a.open(&dir.file("new.sav", &with_tracks(&["", "", "", "", "FRESH"])));
@@ -988,7 +988,7 @@ fn twenty_saves_come_back() {
     let mut newer = vec!["T0"];
     newer.push("MORE");
     a.open(&dir.file("save 0.sav", &with_tracks(&newer)));
-    a.says("Your save was updated: 1 new track.");
+    a.tells("Your save was updated: 1 new track.");
     assert_eq!(a.saves(), all);
     a.w.size = [390, 2600];
     a.press("Library");
@@ -1330,7 +1330,7 @@ fn storage_that_never_answers_is_given_up() {
     a.app.desk.library.patience = SHORT;
     // This would never come back if it were waited for.
     a.open(&dir.file("Summer.sav", &with_tracks(&["ONE"])));
-    a.says("Your save is open until you close this window.");
+    a.tells("Your save is open until you close this window.");
     a.says("The toolkit can't keep files on this computer");
     let all = a.app.desk.notices.iter();
     let mut all = all.map(|n| n.text.as_str());

@@ -160,17 +160,29 @@
     window.tmdsGraphicsLost = (message) => {
       if (is_gone) return;
       is_gone = true;
+      sayGraphicsLost(message);
+    };
+    const sayGraphicsLost = (message) => {
       showHome('The graphics card has stopped',
                'Phones and computers sometimes take it away from a page, for example while it is in the background. Reload the page to go on. What you ' +
                'have stored on this device is still there; a drive that was not stored is lost.', message, true);
       el('home_details').open = false;
       el('home_reload').hidden = false;
     };
+    // It has answered after all, and nothing was lost.
+    const showAgain = () => {
+      if (is_gone || panicked) return;
+      el('home').hidden = true;
+      el('home_reload').hidden = true;
+      el('tmds_canvas').hidden = false;
+      document.body.classList.add('app-running');
+    };
     // Now and then the app never hears of it, or paints no picture any more in which it could say so. So the page listens itself. And it asks: a card that
-    // has not finished anything for 20 seconds, while somebody looks and this page runs as usual, is as good as gone.
+    // has not finished anything for 20 seconds, while somebody looks and this page runs as usual, is as good as gone. If
+    // it answers later, all is as before.
     const NO_ANSWER = 20000, ASK = 2000;
     const watch = (device) => {
-      let since = null, last = performance.now();
+      let since = null, last = performance.now(), is_said = false;
       const timer = setInterval(() => {
         const now = performance.now();
         // It was hidden, or the computer has slept or is very busy: that says nothing about the card.
@@ -178,11 +190,14 @@
         last = now;
         if (since !== null) {
           if (!is_usual) since = now;
-          else if (now - since > NO_ANSWER) { clearInterval(timer); window.tmdsGraphicsLost('The graphics card does not answer.'); }
+          else if (now - since > NO_ANSWER && !is_said && !is_gone && !panicked) { is_said = true; sayGraphicsLost('The graphics card does not answer.'); }
           return;
         }
         since = now;
-        const done = () => { since = null; };
+        const done = () => {
+          since = null;
+          if (is_said) { is_said = false; showAgain(); }
+        };
         device.queue.onSubmittedWorkDone().then(done, done);
       }, ASK);
       device.lost.then((why) => {

@@ -323,6 +323,8 @@ pub struct Notice {
     saves: Option<(Saves, Vec<u32>)>,
     /// The same for ghosts that are only open, and whether they were kept before.
     ghosts: Option<(bool, Vec<u32>)>,
+    /// It has been on the screen. On a phone they come one after the other.
+    seen: std::cell::Cell<bool>,
 }
 
 impl Notice {
@@ -335,6 +337,7 @@ impl Notice {
             what,
             saves: None,
             ghosts: None,
+            seen: Default::default(),
         }
     }
 
@@ -2021,9 +2024,9 @@ impl TmdsApp {
         });
     }
 
-    /// Something new begins. Questions stay, and so do ghosts that can come back: what they are about is open nowhere else.
-    fn clear_notices(&mut self) {
-        let stays = |n: &Notice| n.is_question() || n.holds_ghosts();
+    /// Something new begins. Questions stay, and so do ghosts that can come back: what they are about is open nowhere else. And what nobody has seen yet.
+    pub(super) fn clear_notices(&mut self) {
+        let stays = |n: &Notice| n.is_question() || n.holds_ghosts() || !n.seen.get();
         self.desk.notices.retain(stays);
     }
 
@@ -2040,14 +2043,18 @@ impl TmdsApp {
         let all = self.desk.notices.iter().enumerate();
         let all = all.filter(|(_, n)| !only_questions || n.is_waited_for());
         let mut all: Vec<_> = all.collect();
-        if phone::held(ui.ctx()) != phone::Held::No {
-            // What waits for an answer, else the newest: it is about what somebody has just done. After it the one before it comes.
+        let count = all.len();
+        let is_phone = phone::held(ui.ctx()) != phone::Held::No;
+        if is_phone {
+            // What waits for an answer, then what did not work, else the newest: it is about what somebody has just done. The others come after it.
             let waits = all.iter().rposition(|(_, n)| n.is_waited_for());
-            let first = waits.or(all.len().checked_sub(1));
+            let warns = || all.iter().rposition(|(_, n)| n.warn);
+            let first = waits.or_else(warns).or(count.checked_sub(1));
             all = first.map(|k| all.swap_remove(k)).into_iter().collect();
         }
         for (i, n) in all {
             phone::says(ui.ctx());
+            n.seen.set(true);
             ui.push_id(n.id, |ui| {
                 let says = |ui: &mut egui::Ui| {
                     if n.warn {
@@ -2084,6 +2091,9 @@ impl TmdsApp {
                     // A question is answered, not dismissed.
                     if !n.is_question() && ui.button("OK").clicked() {
                         chosen = Some((i, None));
+                    }
+                    if is_phone && count > 1 {
+                        ui.weak(format!("1 of {count}"));
                     }
                 });
             });
@@ -2916,15 +2926,47 @@ impl TmdsApp {
         if self.is_at_the_race() {
             return self.over_the_race(ui);
         }
-        if !self.desk.notices.is_empty() {
+        let (first, view_first) = self.not_stored_comes_first(ui.ctx());
+        if !self.desk.notices.is_empty() && !first {
             egui::Panel::top("notices").show(ui, |ui| self.notice_bar(ui, false));
         }
-        if self.has_only_here() && !phone::has_said(ui.ctx()) {
+        if self.has_only_here() && !view_first && !phone::has_said(ui.ctx()) {
             egui::Panel::top("only_here").show(ui, |ui| self.only_here_bar(ui, true));
             phone::says(ui.ctx());
         }
         if !phone::has_said(ui.ctx()) {
             self.undone_bar(ui);
+        }
+    }
+
+    /// On a phone, where only one message has room: whether "not stored" comes before what the app has to tell, which is so unless that is a question or did not
+    /// work; and whether it is the view that says it, below.
+    fn not_stored_comes_first(&mut self, ctx: &egui::Context) -> (bool, bool) {
+        if phone::held(ctx) == phone::Held::No {
+            return (false, false);
+        }
+        let is_new = self.only_here_is_new();
+        let mut all = self.desk.notices.iter();
+        let is_urgent = all.any(|n| n.is_waited_for() || n.warn);
+        let by_the_view = phone::is_wanted(ctx) && !is_new;
+        (
+            !is_urgent && (is_new || by_the_view),
+            !is_urgent && by_the_view,
+        )
+    }
+
+    /// How many pages somebody has opened from another one, as the recycle bin from the library: each has its own "back".
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(super) fn pages_deep(&self) -> usize {
+        let of = |page| match page {
+            Page::Views => 0,
+            Page::Library | Page::Single => 1,
+            Page::Bin => 2,
+        };
+        let card = usize::from(self.desk.page == Page::Library && self.desk.room.is_some());
+        match self.desk.page {
+            Page::Single => 1 + of(self.desk.back),
+            page => of(page) + card,
         }
     }
 
@@ -3020,12 +3062,14 @@ impl TmdsApp {
             Some(room) => (stands, room),
             None => (false, ui.available_rect_before_wrap()),
         };
+        let (first, _) = self.not_stored_comes_first(ui.ctx());
         let any = self
             .desk
             .notices
             .iter()
             .any(|n| stands || n.is_waited_for());
         let only_here = self.has_only_here() && free.is_some();
+        let any = any && !(first && only_here);
         if !any && !only_here {
             return;
         }

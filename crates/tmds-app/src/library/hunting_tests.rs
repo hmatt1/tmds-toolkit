@@ -2083,6 +2083,7 @@ fn a_phone_says_all_of_it() {
     for size in [[390, 844], [844, 390]] {
         let memory = Memory::default();
         let mut a = App::with(size, Box::new(memory.clone()));
+        crate::phone::has_no_mouse(&a.w.ctx);
         a.open(&rom_path());
         a.rest();
         a.app.desk.notices.clear();
@@ -2138,11 +2139,19 @@ fn a_phone_says_all_of_it() {
         a.app
             .notice("A message that came while driving.".into(), false, None);
         a.roll_out();
+        const NOT_STORED: &str =
+            "1 finished drive is not stored: there is no room left on this device.";
+        a.press("OK");
+        a.turns(2);
+        // It comes before what can wait.
+        a.says(NOT_STORED);
+        assert!(!a.w.text.contains("A message that came"), "{size:?}");
+        finger(&mut a, egui::TouchPhase::End);
+        a.turns(2);
         a.press("OK");
         a.turns(2);
         a.says("A message that came while driving.");
-        finger(&mut a, egui::TouchPhase::End);
-        a.turns(2);
+        assert!(!a.w.text.contains(NOT_STORED), "{size:?}: one at a time");
         a.press("OK");
         a.turns(2);
         assert!(!a.w.text.contains("A message that came"), "{size:?}");

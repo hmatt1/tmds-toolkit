@@ -2,7 +2,8 @@
 //! that away and leaves the page alone, and the app closes what is open.
 //!
 //! The entry is there only while something is open, so nobody is held back who wants to leave. It is added only after a touch: browsers jump over entries
-//! that a page has added by itself, and over the page with them.
+//! that a page has added by itself, and over the page with them. A page that was opened from another one, as the recycle bin from the library, has an entry
+//! more: whoever goes "back" twice quickly is where they began, and not away.
 
 use std::cell::Cell;
 
@@ -10,24 +11,24 @@ use eframe::egui;
 use wasm_bindgen::prelude::*;
 use web_sys::{History, PopStateEvent};
 
-/// What our entry holds, by which it is known.
-const OURS: &str = "tmds: something is open";
+/// What our entries hold, by which they are known, before how many of them there are.
+const OURS: &str = "tmds: something is open ";
 
 #[derive(Clone, Copy, Default)]
 struct Now {
-    /// Our entry is the one that is shown.
-    is_there: bool,
+    /// So many of our entries are there up to the one that is shown.
+    there: usize,
     /// We go back ourselves, since nothing is open any more. The browser tells of that later.
     leaves: bool,
     /// Somebody has touched the page since the last entry was used up.
     is_touched: bool,
-    was_pressed: bool,
+    pressed: usize,
     /// Here nobody can go back, and an entry would only make it possible: see [`listen`].
     is_off: bool,
 }
 
 thread_local! {
-    static NOW: Cell<Now> = const { Cell::new(Now { is_there: false, leaves: false, is_touched: false, was_pressed: false, is_off: false }) };
+    static NOW: Cell<Now> = const { Cell::new(Now { there: 0, leaves: false, is_touched: false, pressed: 0, is_off: false }) };
 }
 
 fn change(f: impl FnOnce(&mut Now)) {
@@ -40,8 +41,10 @@ fn history() -> Option<History> {
     web_sys::window()?.history().ok()
 }
 
-fn is_ours(state: &JsValue) -> bool {
-    state.as_string().as_deref() == Some(OURS)
+fn ours(state: &JsValue) -> usize {
+    let text = state.as_string().unwrap_or_default();
+    let count = text.strip_prefix(OURS).and_then(|n| n.parse().ok());
+    count.unwrap_or(0)
 }
 
 /// To be called once.
@@ -57,15 +60,15 @@ pub fn listen(ctx: &egui::Context) {
     change(|n| {
         n.is_off = is_apples && is_alone;
         // The page was loaded again while something was open.
-        n.is_there = history.state().is_ok_and(|s| is_ours(&s));
+        n.there = history.state().map_or(0, |s| ours(&s));
     });
     let ctx = ctx.clone();
     let went = Closure::<dyn Fn(PopStateEvent)>::new(move |e: PopStateEvent| {
         change(|n| {
-            n.is_there = is_ours(&e.state());
+            let before = std::mem::replace(&mut n.there, ours(&e.state()));
             let by_us = std::mem::take(&mut n.leaves);
-            if !n.is_there && !by_us {
-                n.was_pressed = true;
+            if n.there < before && !by_us {
+                n.pressed += before - n.there;
                 n.is_touched = false;
             }
         });
@@ -81,25 +84,32 @@ pub fn listen(ctx: &egui::Context) {
     touched.forget();
 }
 
-/// Whether "back" was pressed since the last call.
-pub fn was_pressed() -> bool {
-    let mut pressed = false;
-    change(|n| pressed = std::mem::take(&mut n.was_pressed));
+/// How often "back" was pressed since the last call.
+pub fn was_pressed() -> usize {
+    let mut pressed = 0;
+    change(|n| pressed = std::mem::take(&mut n.pressed));
     pressed
 }
 
-/// In every turn: whether there is something that "back" would close.
-pub fn is_open(open: bool) {
+/// In every turn: how many things there are that "back" would close one after the other.
+pub fn is_open(open: usize) {
     let now = NOW.get();
     if now.leaves || now.is_off {
         return;
     }
     let Some(history) = history() else { return };
-    if open && !now.is_there && now.is_touched {
-        // A browser that takes no more of them does without.
-        let added = history.push_state(&OURS.into(), "").is_ok();
-        change(|n| (n.is_there, n.is_touched) = (added, false));
-    } else if !open && now.is_there && history.back().is_ok() {
-        change(|n| (n.is_there, n.leaves) = (false, true));
+    if open > now.there && now.is_touched {
+        // One for each touch. A browser that takes no more of them does without.
+        let next = now.there + 1;
+        let added = history.push_state(&format!("{OURS}{next}").into(), "");
+        change(|n| {
+            n.is_touched = false;
+            n.there += usize::from(added.is_ok());
+        });
+    } else if open < now.there {
+        let back = i32::try_from(now.there - open).unwrap_or(1);
+        if history.go_with_delta(-back).is_ok() {
+            change(|n| (n.there, n.leaves) = (open, true));
+        }
     }
 }

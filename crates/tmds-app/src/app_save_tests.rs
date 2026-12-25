@@ -186,6 +186,17 @@ impl App {
         }
     }
 
+    /// The same, or it is said after the one that is on the screen: a phone has room for one message.
+    fn tells(&self, text: &str) {
+        let mut all = self.app.desk.notices.iter();
+        let waits = all.any(|n| n.text.contains(text));
+        assert!(
+            waits || self.w.text.contains(text),
+            "{text}\n{}",
+            self.w.text
+        );
+    }
+
     fn says(&self, text: &str) {
         assert!(self.w.text.contains(text), "{text}\n{}", self.w.text);
     }

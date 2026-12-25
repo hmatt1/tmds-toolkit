@@ -1,5 +1,5 @@
 //! The browser's own question before a page is left, for as long as something would be lost: drives that are kept nowhere, and
-//! what is just being written into the library. What it says is the
+//! what is just being written into the library, and a drive that somebody is in the middle of. What it says is the
 //! browser's; it shows it only to somebody who has clicked or pressed something on the page.
 
 use std::cell::Cell;

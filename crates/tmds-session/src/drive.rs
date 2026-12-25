@@ -635,6 +635,11 @@ impl Wheel {
         (!began_anew).then(|| self.of_the_ghost as i64 - COUNTDOWN)
     }
 
+    /// Whether anything of it was driven at this wheel, and not by the ghost that it goes on from.
+    pub fn has_been_driven(&self) -> bool {
+        self.sim.drive().progress().driven > self.of_the_ghost
+    }
+
     /// Whether the clock runs.
     pub fn is_running(&self) -> bool {
         self.began && self.sim.status() == Status::Driving
