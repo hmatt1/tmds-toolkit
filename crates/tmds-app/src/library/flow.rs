@@ -2525,7 +2525,7 @@ impl TmdsApp {
             (Edit::Know(_), Ok(())) => say("remembered what is in the files of drives"),
             // The next time.
             (Edit::Know(_), Err(_)) => {}
-            (Edit::Tries(_), answer) => self.has_written_tries(answer),
+            (Edit::Tries(new), answer) => self.has_written_tries(&new, answer),
             (Edit::Look(_), Err(_)) => self.has_not_kept_looks(),
             (Edit::Place { .. }, Err(_)) => {
                 self.stop_watching();

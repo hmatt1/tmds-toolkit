@@ -17,28 +17,34 @@ const LAST_SHOWN: i64 = 120;
 const FRAME: egui::Vec2 = egui::vec2(8.0, 3.0);
 const EDGE: f32 = 6.0;
 
-/// The lines from above. The last one stays, and is above the clock.
-fn lines(s: &State) -> Vec<String> {
+/// The lines from above. The last one stays, and is above the clock. Each is short enough to end beside the car, which is in the middle.
+fn lines(s: &State, is_narrow: bool) -> Vec<String> {
     let Some(number) = s.this_try() else {
         return Vec::new();
     };
-    let best = s
-        .my_best()
-        .map(|b| format!(" \u{b7} best {}", b.score.text()));
-    let now = format!("Try {number}{}", best.unwrap_or_default());
+    let best = s.my_best().map(|b| b.score.text());
+    // The first one needs no number.
+    let now = match (number, best) {
+        (..2, None) => None,
+        (..2, Some(best)) => Some(format!("Best {best}")),
+        (n, None) => Some(format!("Try {n}")),
+        (n, Some(best)) => Some(format!("Try {n} \u{b7} best {best}")),
+    };
     let is_new = s.drive.wheel().is_some_and(|w| w.step_now() < LAST_SHOWN);
-    let last = s.last_try().filter(|_| is_new).map(|l| l.text());
-    last.into_iter().chain([now]).collect()
+    let last = s.last_try().filter(|_| is_new);
+    let last = last.map(|l| l.lines(is_narrow)).unwrap_or_default();
+    last.into_iter().chain(now).collect()
 }
 
 impl TracksView {
     /// Broken where the picture ends, so that nothing is cut off on a phone.
     fn tries(&self, ctx: &egui::Context, rect: egui::Rect) -> Option<Arc<Galley>> {
-        let lines = lines(&self.playback.state());
+        let is_narrow = rect.width() < NARROW;
+        let lines = lines(&self.playback.state(), is_narrow);
         if lines.is_empty() {
             return None;
         }
-        let size = if rect.width() < NARROW { 13.0 } else { 15.0 };
+        let size = if is_narrow { 13.0 } else { 15.0 };
         let wide = rect.width() - 2.0 * (FRAME.x + EDGE);
         let font = FontId::proportional(size);
         let p = ctx.layer_painter(egui::LayerId::background());

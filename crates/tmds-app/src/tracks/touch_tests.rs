@@ -257,9 +257,13 @@ fn the_small_buttons() {
     p.tap_a_button(Does::Restart);
     let step = p.wheel(Wheel::step_now);
     assert!((-61..-50).contains(&step), "the last second: {step}");
-    // Both thumbs lie there, so the car has had both for all three.
-    let first = p.wheel(|w| w.drive().buttons()[0]);
-    assert_eq!(first, Buttons::ACCELERATE | Buttons::LEFT);
+    // Both thumbs lie there: the gas counts for all three, the steering from the last one on.
+    let (first, last) = p.wheel(|w| {
+        let all = w.drive().buttons();
+        (all[0], all[all.len() - 1])
+    });
+    assert_eq!(first, Buttons::ACCELERATE);
+    assert_eq!(last, Buttons::ACCELERATE | Buttons::LEFT);
     p.frame(vec![touch(3, TouchPhase::End, left)]);
     p.frames(3);
     p.tap_a_button(Does::Pause);

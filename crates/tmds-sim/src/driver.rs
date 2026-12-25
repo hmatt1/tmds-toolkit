@@ -191,6 +191,11 @@ impl Driver {
         self.held.release_all();
     }
 
+    /// The buttons that are down now, whatever the next update reads of them.
+    pub fn held(&self) -> Buttons {
+        self.held.now
+    }
+
     // ---- time ----
 
     /// Real time went by. Drives what is due, at most [`MOST_PER_TURN`] updates.

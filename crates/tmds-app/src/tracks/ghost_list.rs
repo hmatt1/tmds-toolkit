@@ -1370,6 +1370,7 @@ impl TracksView {
     fn table_card(&mut self, ui: &mut egui::Ui) {
         let studio = self.playback.studio.clone();
         let Some(t) = &self.list.table else { return };
+        crate::keys::waits_for_an_answer(ui.ctx());
         ui.label(
             egui::RichText::new("What this table changes")
                 .size(18.0)

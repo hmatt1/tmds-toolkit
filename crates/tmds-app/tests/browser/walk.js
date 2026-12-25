@@ -142,6 +142,16 @@ const take_the_wheel = async () => {
   key('keydown', 'ArrowUp'); key('keyup', 'ArrowUp');
   await until(() => !texts().includes('How to drive') && texts().includes('Restart'));
 };
+// How often the first track was tried, as it is stored.
+const tries_stored = () => new Promise((ok, no) => {
+  const r = indexedDB.open('tmds-toolkit.library');
+  r.onerror = () => no(r.error);
+  r.onsuccess = () => {
+    const get = r.result.transaction('lists').objectStore('lists').get('library');
+    get.onerror = () => no(get.error);
+    get.onsuccess = () => { r.result.close(); ok(JSON.parse(get.result ?? '{}').tries?.['sta/practice/0'] ?? 0); };
+  };
+});
 const tried_so_far = () => Number(texts().match(/Try (\d+)/)?.[1] ?? 0);
 // The time of the finish is gone. As the best one it stays beside the clock.
 const begins_anew = () => !texts().replaceAll('best 0:16.70', '').includes('0:16.70');
@@ -329,7 +339,16 @@ const walks = {
     // While somebody watches it begins a drive.
     press_r();
     await until(() => tried_so_far() >= 7);
-    await wait(1500);
+    // Another tab comes to the front underway: the try that has begun is written at once, since no picture comes any more.
+    await wait(2500);
+    const before = await tries_stored();
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    delete document.hidden;
+    let now = before;
+    for (let n = 0; n < 100 && now <= before; n++) { await wait(50); now = await tries_stored(); }
+    if (now <= before) throw new Error(`tries on the list: ${before}, and after the page was hidden ${now}`);
+    step('tries are written when the page is hidden');
     await click('Stop');
     await click('Leave');
     step('R while watching');

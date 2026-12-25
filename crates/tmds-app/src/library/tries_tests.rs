@@ -88,7 +88,54 @@ fn they_are_counted_over_all_visits() {
     assert_eq!(all, [5, 1, 0]);
 }
 
-/// Underway they go along with a finished drive that is stored, or after a minute.
+/// Whoever knows the track from another visit has the short countdown at once, also after the page was loaded again.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn another_visit_knows_the_track() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    let has_tried = |a: &App| a.app.host.studio().read().has_tried_here();
+    assert!(!has_tried(&a));
+    a.sits_down();
+    a.begins();
+    a.leaves();
+    drop(a);
+    let mut b = with_game(&memory);
+    assert!(has_tried(&b));
+    b.track("des/easy/1");
+    assert!(!has_tried(&b), "but not this one");
+}
+
+/// Never in the middle of a bend: a pause has them written, and a restart if they have waited for a minute.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn they_are_written_where_nobody_drives() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.sits_down();
+    a.begins();
+    // The minute is over, but the car drives.
+    a.app.desk.tries.at_a_restart = Duration::ZERO;
+    a.rest();
+    assert_eq!(stored(&memory, A1), 0);
+    a.call("drive.restart", json!({ "short": true }));
+    a.call("drive.resume", json!({}));
+    a.rest();
+    assert_eq!(stored(&memory, A1), 1, "at the restart");
+    // Not at every one.
+    a.app.desk.tries.at_a_restart = Duration::from_secs(60);
+    a.begins();
+    a.begins();
+    a.call("drive.restart", json!({ "short": true }));
+    a.rest();
+    assert_eq!(stored(&memory, A1), 1);
+    a.begins();
+    a.call("drive.pause", json!({}));
+    a.rest();
+    assert_eq!((stored(&memory, A1), a.this_try()), (4, Some(4)));
+}
+
+/// Underway they go along with a finished drive that is stored, and after a long time without any of that.
 #[test]
 #[ignore = "needs TMDS_ROM"]
 fn they_are_written_underway() {
@@ -111,7 +158,7 @@ fn they_are_written_underway() {
     a.rest();
     assert_eq!((stored(&memory, A1), a.this_try()), (4, Some(4)));
     // The window is closed: what is missing is written to the end.
-    a.app.desk.tries.at_the_latest = Duration::from_secs(60);
+    a.app.desk.tries.at_the_latest = Duration::from_secs(300);
     a.begins();
     a.turns(2);
     let ctx = a.w.ctx.clone();
@@ -207,6 +254,10 @@ fn the_box_and_forgetting_rule_them() {
     a.sits_down();
     assert_eq!(a.this_try(), Some(3));
     a.leaves();
+    // Ticked before the window is closed: what it has counted is written as well.
+    a.app.desk.library.choose(true);
+    a.rest();
+    assert_eq!(stored(&memory, A1), 2);
 
     let memory = Memory::default();
     let mut a = with_game(&memory);

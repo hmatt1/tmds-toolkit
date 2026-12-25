@@ -122,6 +122,15 @@ fn it_does_not_begin_where_r_means_something_else() {
     assert!(!h.is_driving());
     h.click("Save as video\u{2026}");
     assert!(!h.v.has_film_card());
+    // With a list open, whatever is in it.
+    h.click("1x");
+    h.frames(2);
+    assert!(eframe::egui::Popup::is_any_open(&h.w.ctx), "{}", h.w.text);
+    h.tap(Key::R);
+    h.frames(5);
+    assert!(!h.is_driving());
+    h.tap(Key::Escape);
+    h.frames(2);
     // A run.
     h.drive();
     h.until(60);
@@ -187,6 +196,12 @@ fn it_says_which_try_it_is() {
     h.drive();
     h.frames(2);
     assert!(h.line("Try").is_none(), "the host has not said yet");
+    // The first one needs no number, and there is no try 0, whatever another window has forgotten.
+    for before in [0, -3] {
+        h.has_tried(before);
+        h.frames(2);
+        assert!(h.line("Try").is_none(), "{}", h.w.text);
+    }
     h.has_tried(35);
     h.frames(2);
     h.says("Try 36");
@@ -209,7 +224,9 @@ fn it_says_which_try_it_is() {
     for size in [[1000, 700], [390, 844], [844, 390], [1280, 800]] {
         h.w.size = size;
         h.frames(3);
-        let at = h.line("Try 36").expect("there");
+        // In a narrow picture it is shorter.
+        let at = h.line("Try 36").or(h.line("Checkpoint 1 of 2"));
+        let at = at.expect("there");
         let clock = h.w.places.iter().find(|(t, _)| t.trim() == "0:00.00");
         let clock = clock.expect("the clock").1;
         assert!(
@@ -261,6 +278,79 @@ fn nothing_lies_over_the_tries() {
         let tries = h.line("Try 1234").expect("there");
         assert!(!hint.intersects(tries), "{size:?}: {hint:?} {tries:?}");
         assert!(size[0] != 390 || hint.bottom() <= tries.top());
+    }
+    h.no_problems();
+}
+
+/// How far the last one has got ends beside the car, at every width: whoever is about to start looks there.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_line_leaves_the_car_free() {
+    let mut h = rom_hall(None);
+    h.select("sta/practice/0");
+    h.drive();
+    h.up(Key::ArrowUp);
+    let finishes = crate::test_drive::to_the_line(&mut h.w.host.shell().session(), 1, 0);
+    assert!(finishes);
+    let score = h.wheel(|w| w.score()).expect("a finish");
+    h.call_person("drive.stop", json!({ "keep": true }));
+    h.wait("the check", Hall::is_checked);
+    let (source, ghost) = (h.source(), Some(1));
+    let best = Best { score, ghost };
+    h.w.host.shell().session().set_best(source, Some(best));
+    h.has_tried(1200);
+    h.call_person("drive.start", json!({}));
+    h.wait("the start", Hall::has_begun);
+    // Behind the first checkpoint, a little later than the best.
+    crate::test_drive::on_the_way(&mut h.w.host.shell().session(), 860);
+    for (size, by_touch) in [
+        ([1280, 800], false),
+        ([1000, 700], false),
+        ([390, 844], false),
+        ([390, 844], true),
+        ([844, 390], true),
+    ] {
+        h.w.size = size;
+        crate::touch::set_used(&h.w.ctx, by_touch);
+        h.call_person("drive.restart", json!({ "short": true }));
+        h.call_person("drive.resume", json!({}));
+        h.frames(6);
+        let what = format!("{size:?}, by touch: {by_touch}");
+        let line = h.line("Try 12").or(h.line("Checkpoint 1 of 2"));
+        let line = line.unwrap_or_else(|| panic!("{what}: {}", h.w.text));
+        assert!(
+            h.w.text.contains("your best") || h.w.text.contains(" behind"),
+            "{what}: {}",
+            h.w.text
+        );
+        let id = h.v.view_id.expect("the picture");
+        let picture = h.w.ctx.read_response(id).expect("there").rect;
+        let camera = h.v.camera();
+        // A box around the car: about 1.5 wide, 0.9 high and 2.6 long.
+        let shown = h.wheel(|w| w.drive().state().race.shown);
+        let at = |x: f32, y: f32, z: f32| -> [f32; 3] {
+            std::array::from_fn(|k| {
+                let raw = |v: [i32; 3]| v[k] as f32 / 4096.0;
+                raw(shown.position)
+                    + x * raw(shown.left)
+                    + y * raw(shown.up)
+                    + z * raw(shown.forward)
+            })
+        };
+        let mut car = eframe::egui::Rect::NOTHING;
+        for x in [-0.75, 0.75] {
+            for y in [0.0, 0.9] {
+                for z in [-1.3, 1.3] {
+                    let corner = super::super::over::project(picture, &camera, at(x, y, z));
+                    car.extend_with(
+                        corner.unwrap_or_else(|| panic!("{what}: the car is in the picture")),
+                    );
+                }
+            }
+        }
+        let ground = line.expand2(eframe::egui::vec2(8.0, 3.0));
+        assert!(!ground.intersects(car), "{what}: {ground:?} {car:?}");
+        assert!(picture.contains_rect(ground), "{what}: {ground:?}");
     }
     h.no_problems();
 }

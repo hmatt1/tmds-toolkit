@@ -863,3 +863,39 @@ fn many_older_ghosts_are_asked_about() {
     d.click("Yes, all");
     assert_eq!(wishes(&d), [tmds_session::Wish::Older]);
 }
+
+/// Whoever reads what a table would change does not mean to drive: the key for a restart does nothing until that is decided.
+#[test]
+fn nobody_drives_under_a_table() {
+    let mut d = Desk::new(3);
+    let r = |pressed| Event::Key {
+        key: Key::R,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    let is_driving = |d: &Desk| d.v.playback.state().drive.is_on();
+    let dir = std::env::temp_dir().join(format!("tmds-app-csv-r-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let path = dir.join("table.csv");
+    std::fs::write(&path, "no table").expect("writes");
+    let ctx = d.w.ctx.clone();
+    d.v.open_table(&ctx, path);
+    let patience = Patience::new();
+    while !d.w.text.contains("What this table changes") {
+        d.frame(Vec::new());
+        patience.check("the table");
+    }
+    for _ in 0..3 {
+        d.frame(vec![r(true)]);
+        d.frame(vec![r(false)]);
+    }
+    assert!(!is_driving(&d));
+    d.click("Not now");
+    assert!(!is_driving(&d));
+    d.frame(vec![r(true)]);
+    d.frame(vec![r(false)]);
+    assert!(is_driving(&d));
+    let _ = std::fs::remove_dir_all(&dir);
+}

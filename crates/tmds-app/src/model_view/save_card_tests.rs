@@ -41,9 +41,11 @@ fn a_made_up_model_is_saved_as_it_is_shown() {
         w.frame(Vec::new(), |ui| v.ui(ui, &bytes));
     }
     assert!(!w.text.contains("Blender"), "{}", w.text);
+    assert!(!crate::keys::is_asked(&w.ctx));
     w.click(BUTTON, |ui| v.ui(ui, &bytes));
     // Its first frame is only measured.
     w.frame(Vec::new(), |ui| v.ui(ui, &bytes));
+    assert!(crate::keys::is_asked(&w.ctx), "R begins no drive under it");
     for says in [
         "for programs like Blender and Godot",
         "Light and reflections stay as you see them now.",
@@ -84,6 +86,8 @@ fn a_made_up_model_is_saved_as_it_is_shown() {
         }
         w.frame(Vec::new(), |ui| v.ui(ui, &bytes));
         assert!(!w.text.contains("Blender"), "{}", w.text);
+        w.frame(Vec::new(), |ui| v.ui(ui, &bytes));
+        assert!(!crate::keys::is_asked(&w.ctx), "it is gone");
     }
 }
 

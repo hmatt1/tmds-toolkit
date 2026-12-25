@@ -538,8 +538,8 @@ commands! {
     Drive DriveRestart = "drive.restart" {} optional {
         /// Keeps what was driven until now as a ghost first.
         keep: bool,
-        /// Begins with the last second of the countdown. The two before it are driven at once, with the pedals and the steering that are held now, and the
-        /// drive has them like any other.
+        /// Begins with the last second of the countdown. The two before it are driven at once with the pedals that are held now, and the drive has them like
+        /// any other. Steering that is held counts from then on.
         short: bool,
     }
 

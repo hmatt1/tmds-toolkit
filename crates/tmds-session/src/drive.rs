@@ -338,18 +338,25 @@ impl Wheel {
         }
     }
 
-    /// All of the countdown but its last second at once, with the pedals and the steering that are held now. Nothing in the drive tells it from one for
-    /// which nobody has touched anything else meanwhile: it has the same steps, driven in the same way.
+    /// All of the countdown but its last second at once, with the pedals that are held now. Nothing in the drive tells it from one for which nobody has
+    /// touched anything else meanwhile: it has the same steps, driven in the same way.
+    ///
+    /// **Steering that is held only counts from then on,** as if somebody had begun to steer at that moment. Whoever restarts after a crash in a bend still
+    /// has the key down: two seconds of that would be in the car all at once, and what brakes it in bends would take longer to fade than there is time.
+    /// On 27 of 91 tracks that made a difference of 0.01 s or more within three seconds, at worst 0.045 s behind (`docs/studio/hunting.md` 6.2).
     fn begin_shortly(&mut self) {
         let ran = self.sim.status() == Status::Driving;
         // What is held counts as after a pause: no horn that somebody has pressed before.
         self.sim.resume();
+        let steers = Buttons(self.sim.held().0 & (Buttons::LEFT | Buttons::RIGHT).0);
+        self.sim.release(steers);
         for _ in 0..AT_ONCE {
             let was = self.pose();
             let before = *self.state();
             let Ok(e) = self.sim.update() else { break };
             self.remember(was, &before, &e);
         }
+        self.sim.press(steers);
         if !ran {
             self.sim.pause();
         }

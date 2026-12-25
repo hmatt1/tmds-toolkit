@@ -102,9 +102,26 @@ fn begun_id() -> egui::Id {
     egui::Id::unique("a drive was begun by a key")
 }
 
-/// Whether the key for a restart was pressed. Not one that a list or the browser wants for itself.
+fn asks_id() -> egui::Id {
+    egui::Id::unique("something waits for an answer")
+}
+
+/// A card or a question is there, and whoever has it open means that: the key for a restart begins no drive under it. To be called in every pass in which it
+/// is seen.
+pub fn waits_for_an_answer(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(asks_id(), pass));
+}
+
+/// Whether one is there now.
+pub fn is_asked(ctx: &egui::Context) -> bool {
+    let last = ctx.data(|d| d.get_temp::<u64>(asks_id()));
+    last.is_some_and(|last| ctx.cumulative_pass_nr() <= last + 1)
+}
+
+/// Whether the key for a restart was pressed. Not one that a card, a list or the browser wants for itself.
 fn wants_to_drive(ctx: &egui::Context, studio: &Studio, may: bool) -> bool {
-    if !may || egui::Popup::is_any_open(ctx) {
+    if !may || is_asked(ctx) || egui::Popup::is_any_open(ctx) {
         return false;
     }
     let s = studio.read();

@@ -503,8 +503,8 @@ fn rivals(p: &Playback, w: &mut Widgets<'_>) {
 fn countdown_switch(p: &Playback, w: &mut Widgets<'_>) {
     let was_short = p.state().wants_short_countdown();
     let mut is_short = was_short;
-    let hover = "One second instead of three. If you like to turn the wheels before the start, switch it off or hold the key while you restart. \
-                 The button Drive always has the whole countdown.";
+    let hover = "One second instead of three. Steering counts from that second on: if you like to turn the wheels for longer before the start, switch it \
+                 off. The button Drive always has the whole countdown.";
     w.checkbox_here(&mut is_short, "A short countdown after a restart", hover);
     if is_short != was_short {
         w.studio().want_short_countdown(is_short);

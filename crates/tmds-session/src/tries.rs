@@ -59,8 +59,9 @@ pub struct LastTry {
 }
 
 impl LastTry {
-    /// "Try 36: to checkpoint 2 of 3, 0:00.15 behind your best".
-    pub fn text(&self) -> String {
+    /// "Try 36: to checkpoint 2 of 3" and below it "0:00.15 behind your best". `is_narrow`: "Checkpoint 2 of 3" and "0:00.15 behind", which does not
+    /// reach the car on a phone.
+    pub fn lines(&self, is_narrow: bool) -> Vec<String> {
         let Self {
             number,
             lap,
@@ -69,22 +70,27 @@ impl LastTry {
             of,
             behind,
         } = *self;
-        let place = match (passed, laps) {
+        let place = match (passed, laps, is_narrow) {
             // It has only just got into that lap.
-            (0, _) => format!("to the end of lap {}", lap - 1),
-            (_, ..=1) => format!("to checkpoint {passed} of {of}"),
-            _ => format!("to checkpoint {passed} of {of} in lap {lap}"),
+            (0, _, true) => format!("End of lap {}", lap - 1),
+            (0, ..) => format!("Try {number}: to the end of lap {}", lap - 1),
+            (_, ..=1, true) => format!("Checkpoint {passed} of {of}"),
+            (_, ..=1, false) => format!("Try {number}: to checkpoint {passed} of {of}"),
+            (_, _, true) => format!("Lap {lap}, {passed} of {of}"),
+            _ => format!("Try {number}: to checkpoint {passed} of {of} in lap {lap}"),
         };
         let beside = behind.map(|raw| {
             let time = HudTime::from_raw(raw.saturating_abs());
-            match raw {
+            match (raw, is_narrow) {
                 // Less than the display shows.
-                _ if raw.unsigned_abs() < HUNDREDTH => ", as fast as your best".to_owned(),
-                1.. => format!(", {time} behind your best"),
-                _ => format!(", {time} ahead of your best"),
+                _ if raw.unsigned_abs() < HUNDREDTH => "as fast as your best".to_owned(),
+                (1.., true) => format!("{time} behind"),
+                (1.., false) => format!("{time} behind your best"),
+                (_, true) => format!("{time} ahead"),
+                (_, false) => format!("{time} ahead of your best"),
             }
         });
-        format!("Try {number}: {place}{}", beside.unwrap_or_default())
+        [Some(place), beside].into_iter().flatten().collect()
     }
 }
 
@@ -94,10 +100,21 @@ impl State {
         !self.tries.whole_countdown
     }
 
-    /// Whether the person has begun a try on the open track in this window.
+    /// Whether the person has ever begun a try on the open track, as far as anybody knows: in this window, or in those that the host has told of.
     pub fn has_tried_here(&self) -> bool {
-        let race = self.race.as_ref();
-        race.is_some_and(|r| self.tries.here.contains_key(&r.source))
+        let Some(here) = self.race.as_ref().map(|r| r.source) else {
+            return false;
+        };
+        self.tries.here.contains_key(&here) || self.tries_so_far().is_some_and(|n| n > 0)
+    }
+
+    /// All that were begun on the open track. `None`: the host has not said yet how many there were.
+    fn tries_so_far(&self) -> Option<u64> {
+        let here = self.race.as_ref()?.source;
+        let (_, before) = self.tries.before.filter(|(track, _)| *track == here)?;
+        let begun = self.tries.here.get(&here).copied().unwrap_or(0);
+        let all = before.saturating_add(begun.into()).max(0);
+        Some(all.unsigned_abs())
     }
 
     /// The tries that were begun in this window, by their tracks.
@@ -105,14 +122,12 @@ impl State {
         &self.tries.here
     }
 
-    /// Which try the person is at, or is about to begin. `None`: it is none, or the host has not said yet how many there were.
+    /// Which try the person is at, or is about to begin, from 1. `None`: it is none, or the host has not said yet how many there were.
     pub fn this_try(&self) -> Option<u64> {
-        let here = self.race.as_ref()?.source;
         let w = self.drive.wheel().filter(|w| w.is_a_try())?;
-        let (_, before) = self.tries.before.filter(|(track, _)| *track == here)?;
-        let begun = self.tries.here.get(&here).copied().unwrap_or(0);
-        let all = before.saturating_add(begun.into()).max(0);
-        Some(all.unsigned_abs() + u64::from(!w.is_counted))
+        let all = self.tries_so_far()? + u64::from(!w.is_counted);
+        // Another window may have forgotten all of them while this one is on the way.
+        Some(all.max(1))
     }
 
     /// How far the one before has got.

@@ -70,14 +70,27 @@ fn again(s: &mut Session, short: bool) {
     call(s, "drive.resume", json!({}));
 }
 
-/// One drive with the short countdown and one with the long one, with these buttons held when R is pressed and from then on: the same to the last bit.
-fn both_are_the_same(race: &Race, held: Buttons, end: i64, what: &str) {
+/// One drive with the short countdown and one with the long one, with these buttons held when R is pressed: the same to the last bit. In the long one whoever
+/// drives steers only from the last second on, which anybody can do. `lets_go`: they stop steering at this step.
+fn both_are_the_same(race: &Race, held: Buttons, lets_go: Option<i64>, end: i64, what: &str) {
+    let steers = Buttons(held.0 & (L | R).0);
     let drive = |short: bool| {
         let mut s = at_the_wheel(race.clone());
         until(&mut s, -100);
         s.press(held);
         until(&mut s, 30);
+        if !short {
+            s.release(steers);
+        }
         again(&mut s, short);
+        until(&mut s, -61);
+        if !short {
+            s.press(steers);
+        }
+        if let Some(step) = lets_go {
+            until(&mut s, step);
+            s.release(steers);
+        }
         until(&mut s, end);
         s
     };
@@ -107,7 +120,9 @@ fn both_are_the_same(race: &Race, held: Buttons, end: i64, what: &str) {
 #[test]
 fn a_short_countdown_gives_the_same_drive() {
     for held in [NONE, A, B, L, A | L, A | R, B | R, A | HORN, A | L | HORN] {
-        both_are_the_same(&made_up::race(), held, 200, "made up");
+        for lets_go in [None, Some(-48), Some(-20)] {
+            both_are_the_same(&made_up::race(), held, lets_go, 200, "made up");
+        }
     }
     // Its buttons give the ghost again, whatever the countdown was.
     let mut s = at_the_wheel(made_up::race());
@@ -144,9 +159,51 @@ fn a_short_countdown_gives_the_same_drive_on_every_track() {
         race.grounds[0] = Ground::Ready(world);
         race.cameras = cameras;
         for held in [NONE, A, A | L, A | R, B | L] {
-            both_are_the_same(&race, held, 180, &source.name());
+            both_are_the_same(&race, held, None, 180, &source.name());
+            if held.has(L | R) {
+                both_are_the_same(&race, held, Some(-48), 180, &source.name());
+            }
         }
     }
+}
+
+/// After a crash in a bend the key is still down. What is left of that at the go is what is left if somebody steers for that moment after a whole countdown
+/// has begun, and not two seconds of it.
+#[test]
+fn a_bend_is_not_taken_along() {
+    let left = |held: Buttons| {
+        let mut s = at_the_wheel(made_up::race());
+        s.press(A | held);
+        until(&mut s, 100);
+        again(&mut s, true);
+        until(&mut s, -61);
+        let buttons = wheel(&s).drive().buttons();
+        assert_eq!(buttons[..120], [A; 120], "only the pedals");
+        until(&mut s, -49);
+        assert!(
+            wheel(&s).drive().buttons()[120..]
+                .iter()
+                .all(|b| b.has(held))
+        );
+        s.release(held);
+        until(&mut s, 0);
+        wheel(&s).drive().state().car.slowed_steering.abs()
+    };
+    // Of 4096. With the two seconds in it, it was 1582 with the numbers of the game.
+    for held in [L, R] {
+        let left = left(held);
+        assert!((1..250).contains(&left), "{left}");
+    }
+    // Both at once steer nowhere, as after every start.
+    let mut s = at_the_wheel(made_up::race());
+    s.press(L | R);
+    again(&mut s, true);
+    until(&mut s, -50);
+    assert!(
+        !wheel(&s).drive().buttons()[121..]
+            .iter()
+            .any(|b| b.has(L | R))
+    );
 }
 
 /// With the first picture it says 1, and that beeps. A second later the clock runs.
@@ -384,11 +441,15 @@ fn tries_of_other_visits_are_added() {
     let other = TrackSource::parse("sta/practice/1").expect("a race");
     s.set_tries_before(other, 5);
     assert_eq!(s.state().this_try(), None);
-    // Another window has forgotten those that this one had written.
+    // Another window has forgotten those that this one had written: nobody is at try 0.
     s.set_tries_before(source, -1);
-    assert_eq!(s.state().this_try(), Some(0));
+    assert_eq!(s.state().this_try(), Some(1));
     s.forget_drives();
     assert_eq!((tries(&s), s.state().this_try()), (0, None));
+    // Of another visit, too: who knows the track does not wait three seconds.
+    assert!(!s.state().has_tried_here());
+    s.set_tries_before(source, 1);
+    assert!(s.state().has_tried_here());
     // How somebody begins is theirs, and nothing of a track.
     s.want_short_countdown(false);
     s.forget_drives();
@@ -470,47 +531,53 @@ fn how_far_and_how_close_in_words() {
         of: 3,
         behind: Some(640),
     };
-    let all = [
+    let of = |behind| LastTry { behind, ..last };
+    let laps = |passed| LastTry {
+        lap: 2,
+        laps: 3,
+        passed,
+        ..last
+    };
+    let all: [(LastTry, [&str; 2], [&str; 2]); 5] = [
         (
             last,
-            "Try 36: to checkpoint 2 of 3, 0:00.15 behind your best",
+            ["Try 36: to checkpoint 2 of 3", "0:00.15 behind your best"],
+            ["Checkpoint 2 of 3", "0:00.15 behind"],
         ),
         (
-            LastTry {
-                behind: Some(-640),
-                ..last
-            },
-            "Try 36: to checkpoint 2 of 3, 0:00.15 ahead of your best",
+            of(Some(-640)),
+            ["Try 36: to checkpoint 2 of 3", "0:00.15 ahead of your best"],
+            ["Checkpoint 2 of 3", "0:00.15 ahead"],
         ),
         (
-            LastTry {
-                behind: Some(-40),
-                ..last
-            },
-            "Try 36: to checkpoint 2 of 3, as fast as your best",
+            of(Some(-40)),
+            ["Try 36: to checkpoint 2 of 3", "as fast as your best"],
+            ["Checkpoint 2 of 3", "as fast as your best"],
         ),
         (
-            LastTry {
-                lap: 2,
-                laps: 3,
-                behind: None,
-                ..last
-            },
-            "Try 36: to checkpoint 2 of 3 in lap 2",
+            laps(2),
+            [
+                "Try 36: to checkpoint 2 of 3 in lap 2",
+                "0:00.15 behind your best",
+            ],
+            ["Lap 2, 2 of 3", "0:00.15 behind"],
         ),
         (
-            LastTry {
-                lap: 2,
-                laps: 3,
-                passed: 0,
-                ..last
-            },
-            "Try 36: to the end of lap 1, 0:00.15 behind your best",
+            laps(0),
+            ["Try 36: to the end of lap 1", "0:00.15 behind your best"],
+            ["End of lap 1", "0:00.15 behind"],
         ),
     ];
-    for (last, text) in all {
-        assert_eq!(last.text(), text);
+    for (last, wide, narrow) in all {
+        assert_eq!(
+            (last.lines(false), last.lines(true)),
+            (
+                wide.map(str::to_owned).to_vec(),
+                narrow.map(str::to_owned).to_vec()
+            )
+        );
     }
+    assert_eq!(of(None).lines(true), ["Checkpoint 2 of 3"]);
 }
 
 /// Whoever has got to the finish has read more than that already.
