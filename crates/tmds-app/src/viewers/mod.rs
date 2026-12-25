@@ -130,6 +130,14 @@ pub trait SourceView {
     fn open_track(&mut self, _track: tmds_core::tracks::TrackSource) -> bool {
         false
     }
+    /// Opens a solution of a puzzle that is not here any more by its layout, if it is a view of tracks. Whether it is shown.
+    fn open_laid_out(
+        &mut self,
+        _track: tmds_core::tracks::TrackSource,
+        _layout: &tmds_core::ghosts::TrackLayout,
+    ) -> bool {
+        false
+    }
     /// These saves are open now. `arrived`: one that is to be shown. Whether this view shows the tracks in them.
     fn set_saves(&mut self, _saves: &[OpenSave], _arrived: Option<u32>) -> bool {
         false

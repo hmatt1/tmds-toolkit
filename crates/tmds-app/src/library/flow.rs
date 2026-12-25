@@ -24,6 +24,7 @@ use crate::library::index::{
     ASKED, BLOCK, DRIVE, Edit, FILE, GAME, GHOST, Index, Item, MAX_SAVES, MODEL, Meant, NewItem,
     OTHER, SAVE, SCRIPT, Setting, TRACK, how,
 };
+use crate::library::laid_out;
 use crate::library::pages::{self, Act, Export, HERE, Place, Promise, Saves, State, Thing};
 use crate::library::store::{Answer, Before, Trouble, now};
 use crate::library::{Done, Exported, Library, bytes_to_keep, rules};
@@ -458,6 +459,8 @@ pub enum Want {
     Track,
     /// A block, for the track of a drive that was made on it.
     Use,
+    /// A ghost, for the layout in it: a drive on the same solution is to be watched.
+    LayOut,
 }
 
 /// What is open, what is kept, and which page is shown.
@@ -1146,11 +1149,13 @@ impl TmdsApp {
             self.desk.links.is_from(&hash, FILE);
             // Where it can be seen at once.
             let index = self.desk.library.index();
-            if index.is_some_and(|i| i.with_file(&hash).is_some()) {
-                let what = if places.is_empty() {
+            // Also if it was given away from here, without its layout.
+            if let Some(there) = index.and_then(|i| laid_out::same_drive(i, &hash)) {
+                let there = there.file.clone();
+                let what = if places.is_empty() && there == hash {
                     Do::OpenLibrary
                 } else {
-                    Do::Watch(hash)
+                    Do::Watch(there)
                 };
                 self.tell("You already have this file.".into(), Some(what));
                 continue;
@@ -1281,7 +1286,7 @@ impl TmdsApp {
                 ([], Some(_)) if facts.own.is_some() => {
                     self.why_no_block(facts).unwrap_or_default()
                 }
-                ([], Some(_)) => match (self.had_layout(facts), self.solution_of(facts, on)) {
+                ([], Some(_)) => match (self.had_layout(facts, on), self.solution_of(facts, on)) {
                     (Some(was), None) => format!("on an earlier state of your track \"{was}\""),
                     (Some(was), Some(_)) => {
                         format!("on an earlier state of your solution \"{was}\"")
@@ -1321,7 +1326,7 @@ impl TmdsApp {
             im.next += 1;
             let mut new = thing.new.clone();
             let index = self.desk.library.index();
-            let there = index.and_then(|i| i.with_file(&new.file));
+            let there = index.and_then(|i| laid_out::same_drive(i, &new.file));
             // One that is damaged here is repaired.
             if there.is_some_and(|i| !self.desk.unread.contains_key(&i.id)) || self.is_open(&new) {
                 im.here += 1;
@@ -2770,6 +2775,7 @@ impl TmdsApp {
                 self.move_to_bin(vec![(item.clone(), leaving)], how::NOT_KEPT);
             }
             Want::Track => self.put_on_track(&held),
+            Want::LayOut => self.lay_out(&held.file.bytes),
             Want::Show | Want::Use => {}
         }
     }
