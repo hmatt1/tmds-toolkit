@@ -147,7 +147,7 @@ fn unused_like(catalog: &Catalog, used: &BTreeSet<String>, block: &OwnBlock) -> 
 }
 
 /// **Refused, and not only warned of:** another name costs nothing, and a save that was written over does not come back.
-fn may_be_called(copy: &Path, game: &Path) -> Result<()> {
+pub fn may_be_called(copy: &Path, game: &Path) -> Result<()> {
     let then =
         "Give the copy a name of its own, and only then copy your save and call that the same";
     if tmds_files::belongs_to(copy, game) {

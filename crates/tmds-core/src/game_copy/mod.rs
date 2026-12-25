@@ -8,6 +8,7 @@
 mod beside;
 mod blocks;
 pub mod bps;
+pub mod numbers;
 
 pub use beside::{Beside, beside};
 pub use blocks::{SAVE, TRIED, changes, size_with};

@@ -1,6 +1,8 @@
 //! Copies of the real game (`docs/studio/own-blocks.md` 7): `TMDS_ROM=<rom> cargo test -p tmds-core --test game_copy_corpus -- --include-ignored`.
 //! No copy is ever written to a disk here.
 
+mod common;
+
 use std::sync::{Arc, OnceLock};
 
 use tmds_core::blocks::{BlockFile, BlockName, GamesShapes, OwnBlock, Part, Shape};
@@ -622,4 +624,233 @@ fn blocks_can_stand_beside_the_games() {
             "{error}"
         );
     }
+}
+
+/// The archive of a copy as another tool would pack it: every file in turn with its name in front, nothing between them. The contents and the names are all that such a tool goes by.
+fn repacked(
+    vfs: &Vfs<'_>,
+    without: Option<&str>,
+    other: &dyn Fn(&str, &mut Vec<u8>),
+) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let (mut zip, mut list, mut words, mut names) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for r in vfs.zip().central_records().unwrap() {
+        if without.is_some_and(|w| r.name.eq_ignore_ascii_case(w.as_bytes())) {
+            continue;
+        }
+        let mut bytes = vfs.zip().read(&r).unwrap().into_owned();
+        other(std::str::from_utf8(r.name).unwrap(), &mut bytes);
+        let sums = [
+            crc32fast::hash(&bytes),
+            bytes.len() as u32,
+            bytes.len() as u32,
+        ]
+        .map(u32::to_le_bytes)
+        .concat();
+        let len = (r.name.len() as u16).to_le_bytes();
+        let at = (zip.len() as u32).to_le_bytes();
+        words.push(list.len() as u32);
+        names.push(String::from_utf8(r.name.to_vec()).unwrap());
+        list.extend(
+            [
+                &b"PK\x01\x02\x14\0\x14\0\0\0\0\0\0\0\0\0"[..],
+                &sums,
+                &len,
+                &[0; 12],
+                &at,
+                r.name,
+            ]
+            .concat(),
+        );
+        zip.extend(
+            [
+                &b"PK\x03\x04\x14\0\0\0\0\0\0\0\0\0"[..],
+                &sums,
+                &len,
+                &[0, 0],
+                r.name,
+                &bytes,
+            ]
+            .concat(),
+        );
+    }
+    let (count, at) = (
+        (names.len() as u16).to_le_bytes(),
+        (zip.len() as u32).to_le_bytes(),
+    );
+    let size = (list.len() as u32).to_le_bytes();
+    zip.extend(&list);
+    zip.extend(
+        [
+            &b"PK\x05\x06\0\0\0\0"[..],
+            &count,
+            &count,
+            &size,
+            &at,
+            &[0, 0],
+        ]
+        .concat(),
+    );
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (dat, bin) = common::build_index(&names, &words);
+    (dat, bin, zip)
+}
+
+/// A line of copies, each made like the one before: numbers stay, also those of blocks that are gone, and the list is found again, also after another tool has packed the archive.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn numbers_stay_from_copy_to_copy() {
+    use tmds_core::blocks::BlockId;
+    use tmds_core::game_copy::numbers::{LIST, Numbers, NumbersError, add_to_game, replaced_in};
+    let rom = Rom::open(game()).unwrap();
+    let vfs = Vfs::from_rom(&rom).unwrap();
+    let catalog = Catalog::from_rom(&rom, &vfs).unwrap();
+    let file = |n: u8, e: Environment, id: u8| {
+        let part = |raised| Part {
+            shape: Some(roof(e, id.wrapping_add(n), raised)),
+            ..Part::default()
+        };
+        let piece = &catalog.env(e).pieces[&id];
+        let raised = if piece.has_one_shape() || n.is_multiple_of(2) {
+            Part::default()
+        } else {
+            part(true)
+        };
+        let own = OwnBlock {
+            environment: e,
+            stands_for: id,
+            ground: part(false),
+            raised,
+        };
+        BlockFile::new(
+            own,
+            BlockId([n; 8]),
+            &format!("Block {n}"),
+            catalog.shape(piece).unwrap().size,
+        )
+    };
+    let (s, d, r) = (
+        Environment::Stadium,
+        Environment::Desert,
+        Environment::Rally,
+    );
+    let [a, b, c, e] = [
+        file(1, s, 2),
+        file(2, s, 2),
+        file(3, d, 2),
+        file(5, r, 0x4c),
+    ];
+    let none = Numbers::default();
+    let (one, given) =
+        add_to_game(&rom, &catalog, &[a.clone(), b.clone(), e.clone()], &none).unwrap();
+    eprintln!("numbers {:?}, {} bytes left", given.numbers, one.room_left);
+    assert!(given.missing.is_empty() && given.changed.is_empty());
+    let numbers = Numbers::of_copy(one.bytes(), &rom).unwrap();
+    assert_eq!(numbers, given.next);
+
+    // Without the first, with a new one, in another order.
+    let (two, then) =
+        add_to_game(&rom, &catalog, &[c.clone(), e.clone(), b.clone()], &numbers).unwrap();
+    assert_eq!(then.numbers[1..], [given.numbers[2], given.numbers[1]]);
+    assert_eq!(
+        then.missing
+            .iter()
+            .map(|m| (m.number, m.id))
+            .collect::<Vec<_>>(),
+        [(given.numbers[0], a.id)]
+    );
+    let numbers = Numbers::of_copy(two.bytes(), &rom).unwrap();
+    assert_eq!(
+        (numbers.number_of(&a), numbers.number_of(&b)),
+        (None, Some(given.numbers[1]))
+    );
+    // It comes back, and gets its own again.
+    let (three, last) = add_to_game(&rom, &catalog, std::slice::from_ref(&a), &numbers).unwrap();
+    assert_eq!((last.numbers[0], last.missing.len()), (given.numbers[0], 3));
+    assert_eq!(
+        Numbers::of_copy(three.bytes(), &rom).unwrap().list().len(),
+        4
+    );
+
+    // Packed by another tool: the list is a file like any other. If a tool drops it, that is noticed and nothing is guessed.
+    let there = Rom::parse_unverified(two.bytes()).unwrap();
+    let copied = Vfs::from_rom(&there).unwrap();
+    let read = |without: Option<&str>, other: &dyn Fn(&str, &mut Vec<u8>)| {
+        let (dat, bin, zip) = repacked(&copied, without, other);
+        let again = Vfs::new(&dat, &bin, &zip).unwrap();
+        let new = Catalog::from_rom(&there, &again).unwrap();
+        Numbers::read(&again, &new, &vfs, &catalog)
+    };
+    let as_it_is = |_: &str, _: &mut Vec<u8>| {};
+    assert_eq!(read(None, &as_it_is).unwrap(), numbers);
+    assert!(matches!(
+        read(Some(LIST), &as_it_is),
+        Err(NumbersError::NoList(_))
+    ));
+
+    // The right numbers, but another shape under one of them: in the copy, or by the list.
+    let (this, that) = (
+        given.numbers[1],
+        format!("Own{:02X}.hzc", given.numbers[1].id),
+    );
+    let theirs = c.block.ground.shape.as_ref().unwrap().bytes();
+    let other_shape = |name: &str, bytes: &mut Vec<u8>| {
+        if name.ends_with(&that) {
+            *bytes = theirs.to_vec();
+        }
+    };
+    let sum: String = b
+        .block
+        .ground
+        .shape
+        .as_ref()
+        .unwrap()
+        .sum()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let other_sum = |name: &str, bytes: &mut Vec<u8>| {
+        if name == LIST {
+            let text = String::from_utf8(bytes.clone()).unwrap();
+            assert!(text.contains(&sum));
+            *bytes = text.replace(&sum, &"0".repeat(40)).into_bytes();
+        }
+    };
+    for tampered in [&other_shape as &dyn Fn(&str, &mut Vec<u8>), &other_sum] {
+        assert_eq!(read(None, tampered), Err(NumbersError::NotAsListed(this)));
+    }
+
+    // A copy whose blocks were added without a list; one whose list says something else; the game; no game.
+    let plain = beside(&rom, &vfs, &catalog, std::slice::from_ref(&a.block)).unwrap();
+    let copy = GameCopy::with_new(&rom, &plain.changes, &plain.added).unwrap();
+    assert!(matches!(
+        Numbers::of_copy(copy.bytes(), &rom),
+        Err(NumbersError::NoList(_))
+    ));
+    let mut added = plain.added.clone();
+    added.push(Change {
+        path: LIST.into(),
+        bytes: given.next.to_bytes(),
+    });
+    let copy = GameCopy::with_new(&rom, &plain.changes, &added).unwrap();
+    assert!(matches!(
+        Numbers::of_copy(copy.bytes(), &rom),
+        Err(NumbersError::NotAsListed(_))
+    ));
+    assert_eq!(Numbers::of_copy(game(), &rom), Err(NumbersError::TheGame));
+    assert!(matches!(
+        Numbers::of_copy(&game()[1..], &rom),
+        Err(NumbersError::Rom(_))
+    ));
+
+    // Blocks that were replaced have no list: a copy with them has none, and can be a patch as before. Which ones they are can be seen.
+    let copy = GameCopy::of(
+        &rom,
+        &changes(&[a.block.clone(), c.block.clone()], &catalog).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(Numbers::of_copy(copy.bytes(), &rom).unwrap(), none);
+    let is = replaced_in(copy.bytes(), &rom, &catalog).unwrap();
+    assert_eq!(is, [a.stands_for(), c.stands_for()]);
+    assert_eq!(replaced_in(two.bytes(), &rom, &catalog).unwrap(), []);
 }

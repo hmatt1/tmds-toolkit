@@ -20,6 +20,7 @@ pub use check::{
     At, COPIED_FROM, Copied, Finding, Footprint, FromTheGame, GamesShapes, HALF_HAVE, LIFTED_FROM,
     MOST_TRIANGLES, Origin, Place, apart, findings, findings_of, games_shapes, triangles_of,
 };
+pub(crate) use file::is_clear;
 pub use file::{
     Before, BlockFile, BlockId, BlockName, Day, FileError, Licence, MAX_FILE, MAX_LOOK, MadeFrom,
     Thing,

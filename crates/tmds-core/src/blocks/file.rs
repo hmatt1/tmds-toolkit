@@ -669,7 +669,7 @@ fn is_entry(name: &str) -> bool {
 
 /// Whether a list means the same to everybody and comes back as it was: no field is there twice, and no whole number is so large that it would be changed. `text` is JSON
 /// already.
-pub(super) fn is_clear(text: &str) -> Result<(), &'static str> {
+pub(crate) fn is_clear(text: &str) -> Result<(), &'static str> {
     let b = text.as_bytes();
     // For each open object the names in it; none for a list.
     let mut open: Vec<Option<HashSet<String>>> = Vec::new();
