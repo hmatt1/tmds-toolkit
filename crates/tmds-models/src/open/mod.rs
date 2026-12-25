@@ -19,6 +19,7 @@ mod shapes;
 mod strips;
 #[cfg(test)]
 mod tests;
+mod together;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -50,6 +51,7 @@ pub(crate) use original::block_at;
 pub use original::{ByName, Game, box_for_size, car_for_size};
 pub use room::in_the_real_game;
 use shapes::{FARTHEST, InFile, MAX_CORNERS, Maker, Pictures};
+pub use together::{NotTogether, Pictures as PicturesTogether, pictures_together};
 
 type Result<T> = std::result::Result<T, ReadError>;
 

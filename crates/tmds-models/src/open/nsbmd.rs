@@ -33,7 +33,7 @@ const LARGEST: [[usize; 2]; 3] = [[366, 132], [542, 282], [354, 181]];
 /// The same of the corners that are sent, by the numbers in their files.
 const MOST_CORNERS: [[usize; 2]; 3] = [[912, 480], [1288, 1053], [1226, 540]];
 /// About how many bytes of pictures are left in a race, for all new blocks of a track (real-ds.md 3.2).
-const ROOM: [usize; 3] = [34_800, 47_920, 17_392];
+pub(super) const ROOM: [usize; 3] = [34_800, 47_920, 17_392];
 
 /// Where a look is to go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

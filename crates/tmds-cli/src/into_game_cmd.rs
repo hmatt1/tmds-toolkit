@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tmds_core::blocks::{
-    BlockFile, BlockName, Finding, Footprint, GamesShapes, Licence, OwnBlock, Part, findings,
+    BlockFile, BlockName, Finding, Footprint, GamesShapes, Licence, OwnBlock, Part,
 };
 use tmds_core::game_copy::{
     Change, CopyError, ForTheGame, GameCopy, SAVE, TRIED, changes, size_with,
@@ -15,10 +15,11 @@ use tmds_core::pieces::{Catalog, Environment, PieceList, collision_file, low_mod
 use tmds_core::rom::{Rom, SUPPORTED_SIZE};
 use tmds_core::tracks::{GameMemory, PlaceOptions, TrackLibrary, TrackSource, WARN_BELOW_KB};
 use tmds_core::vfs::Vfs;
-use tmds_models::open::{ds_looks, is_lifted};
+use tmds_models::open::{PicturesTogether, ds_looks, is_lifted};
 
 use crate::block_looks::{
-    looks_of, on_the_ds, other_ground_of, seen_of, sentences, shown_long, unseen_paint, why_not,
+    looks_of, of_shape, on_the_ds, other_ground_of, pictures, seen_of, sentences, shown_long,
+    together, unseen_paint, why_not,
 };
 use crate::blocks_cmd::{open, read, shown};
 
@@ -54,6 +55,8 @@ pub struct OnTrack {
     pub environment: Environment,
     /// So many KB more than with the game's own blocks does the real game need there.
     pub more_kb: i32,
+    /// So many it has left at the finish, at most: without ghosts.
+    pub left_kb: i32,
 }
 
 /// The game's tracks that have one of these blocks, and every block that any track has.
@@ -82,13 +85,15 @@ pub fn on_tracks(
             is_other_ground |= part.is_some_and(|p| p.shape.is_some());
         }
         if is_there {
-            let more_kb = p.game_memory(&was).left_kb - p.game_memory(&is).left_kb;
+            let left_kb = p.game_memory(&is).left_kb;
+            let more_kb = p.game_memory(&was).left_kb - left_kb;
             tracks.push(OnTrack {
                 name: source.name(),
                 is_changed,
                 is_other_ground,
                 environment,
                 more_kb,
+                left_kb,
             });
         }
     }
@@ -149,6 +154,42 @@ pub fn room(copy: &std::result::Result<GameCopy, CopyError>, tracks: &[OnTrack])
         );
     }
     t
+}
+
+/// Why the real game would freeze on one of its own tracks with these blocks: goes on after a colon. **Only where that is beyond doubt;** what may be too much is said and not refused
+/// ([`room`]). A block alone cannot be too much: the most triangles and pictures that one can have take a fraction of what there is.
+pub fn too_full(tracks: &[OnTrack]) -> Option<String> {
+    let changed = tracks.iter().filter(|t| t.is_changed && t.more_kb > 0);
+    let worst = changed.min_by_key(|t| t.left_kb)?;
+    (worst.left_kb < 0).then(|| {
+        format!(
+            "the game's track {} would need {} KB more of its memory than before, and that is {} KB more than there is. The game does not look whether any is left, and freezes. Simpler blocks need less, or fewer of them",
+            worst.name, worst.more_kb, -worst.left_kb
+        )
+    })
+}
+
+/// How large the files of a block are, on the ground and raised: what is driven on, and what is seen, near and in the distance.
+fn bytes_at_heights(
+    name: BlockName,
+    catalog: &Catalog,
+    vfs: &Vfs<'_>,
+    changed: &[Change],
+) -> Vec<[usize; 2]> {
+    let Some(piece) = catalog.env(name.environment).pieces.get(&name.id) else {
+        return Vec::new();
+    };
+    let size = size_with(vfs, changed);
+    let raised = piece.raised_models(name.environment);
+    let heights = [
+        piece.ground_model(name.environment),
+        raised.first().cloned(),
+    ];
+    let mut models: Vec<String> = heights.into_iter().flatten().collect();
+    models.dedup();
+    let look = |m: &String| size(&model_file(m)) + size(&model_file(&low_model(m)));
+    let both = models.iter().map(|m| [size(&collision_file(m)), look(m)]);
+    both.collect()
 }
 
 /// Blocks that are as large as this one and could stand for it, and that no track of the game has.
@@ -271,28 +312,12 @@ fn seen(file: &BlockFile, has_one: bool) -> String {
 
 /// What a block takes of the real game's memory, wherever it stands, with its looks.
 fn needs(file: &BlockFile, catalog: &Catalog, vfs: &Vfs<'_>, changed: &[Change]) -> String {
-    let name = file.stands_for();
-    let Some(piece) = catalog.env(name.environment).pieces.get(&name.id) else {
-        return String::new();
-    };
-    let size = size_with(vfs, changed);
-    let raised = piece.raised_models(name.environment);
-    let heights = [
-        piece.ground_model(name.environment),
-        raised.first().cloned(),
-    ];
-    let mut models: Vec<String> = heights.into_iter().flatten().collect();
-    models.dedup();
-    let shape = |m: &String| GameMemory::kb_of(size(&collision_file(m)));
-    let all: Vec<usize> = models
-        .iter()
-        .map(|m| {
-            shape(m) + GameMemory::kb_of(size(&model_file(m)) + size(&model_file(&low_model(m))))
-        })
-        .collect();
+    let heights = bytes_at_heights(file.stands_for(), catalog, vfs, changed);
+    let kb = heights.iter().map(|two| two.map(GameMemory::kb_of));
+    let all: Vec<usize> = kb.clone().map(|[shape, look]| shape + look).collect();
     let (one, more) = (
         all.iter().max().unwrap_or(&0),
-        models.iter().map(shape).max().unwrap_or(0),
+        kb.map(|k| k[0]).max().unwrap_or(0),
     );
     let both = if all.len() > 1 {
         format!(
@@ -320,8 +345,7 @@ fn found(file: &BlockFile, vfs: &Vfs<'_>, catalog: &Catalog) -> Result<String> {
         (&file.block.ground, "On the ground", &seen[0]),
         (&file.block.raised, "Raised", &seen[1]),
     ] {
-        let shape = part.shape.as_ref();
-        let mut all = shape.map_or_else(Vec::new, |s| findings(s, &on, name.environment));
+        let mut all = of_shape(file, height == "Raised", &on);
         // The look alone: whoever only lifted a block sees the game's there, and that is said above.
         if let Some(Ok(more)) = seen.as_ref().filter(|_| part.look.is_some()) {
             all.extend(more.iter().cloned());
@@ -390,12 +414,17 @@ pub fn into_game(args: &IntoGameArgs) -> Result<String> {
             return Err(format!("{}: {why}", shown(&file.name)).into());
         }
     }
+    let all: Vec<_> = files.iter().zip(looks.iter().map(Vec::as_slice)).collect();
+    let own_pictures = together(&all, &vfs, catalog)??;
     let ready = blocks.iter().zip(&looks).map(|(block, looks)| ForTheGame {
         block: block.clone(),
         looks: ds_looks(looks),
     });
     let changed = changes(&ready.collect::<Vec<_>>(), &vfs, catalog)?;
     let (tracks, used) = on_tracks(&library, &vfs, &blocks, &changed)?;
+    if let Some(why) = too_full(&tracks) {
+        return Err(why.into());
+    }
     let mut t = String::new();
     for (file, looks) in files.iter().zip(&looks) {
         let name = file.stands_for();
@@ -477,6 +506,34 @@ pub fn into_game(args: &IntoGameArgs) -> Result<String> {
             e.name(),
             GameMemory::taken_by_the_editor(e)
         );
+        let here: Vec<_> = blocks.iter().filter(|b| b.environment == e).collect();
+        if here.len() > 1 {
+            let of = |b: &&Arc<OwnBlock>| {
+                let (environment, id) = (b.environment, b.stands_for);
+                bytes_at_heights(BlockName { environment, id }, catalog, &vfs, &changed)
+            };
+            let bytes = here.iter().flat_map(of).map(|[s, l]| s + l).sum();
+            let there = GameMemory::estimate(e, 0, 0, 0).left_in_editor_kb;
+            let left = GameMemory::estimate(e, bytes, here.len(), 0).left_in_editor_kb;
+            let _ = writeln!(
+                t,
+                "  All {} of these blocks there on one track, on the ground and raised, take {} KB. The editor has about {there} for all that is on a track.{}",
+                here.len(),
+                GameMemory::kb_of(bytes),
+                match left < WARN_BELOW_KB {
+                    true => " So they do not go together on one.",
+                    false => "",
+                }
+            );
+        }
+        if let Some((_, sum)) = own_pictures.iter().find(|p| p.0 == e) {
+            let _ = writeln!(
+                t,
+                "  They have {}. All of them fit into a race together: it has room for {}.",
+                pictures(*sum),
+                pictures(PicturesTogether::left(e))
+            );
+        }
     }
     let copy = GameCopy::of(&rom, &changed);
     t += &room(&copy, &tracks);
@@ -582,6 +639,7 @@ mod tests {
             is_other_ground: is_changed,
             environment,
             more_kb,
+            left_kb: 0,
         };
         let say = |all: &[OnTrack]| room(&Err(CopyError::NoRoom { missing: 7 }), all);
         let warns = |all: &[OnTrack]| say(all).contains("it can freeze, also at the finish");
@@ -605,6 +663,29 @@ mod tests {
         assert!(!say(&[on(Stadium, 500, false)]).contains("Its memory"));
     }
 
+    /// Beyond doubt only below 0, and only where something of the person's stands and needs more than the game's did.
+    #[test]
+    fn a_track_that_freezes_is_refused() {
+        let on = |left_kb, more_kb, is_changed| OnTrack {
+            name: format!("sta/{left_kb}"),
+            is_changed,
+            is_other_ground: is_changed,
+            environment: Environment::Stadium,
+            more_kb,
+            left_kb,
+        };
+        assert_eq!(
+            too_full(&[on(0, 500, true), on(-9, 7, false), on(-9, 0, true)]),
+            None
+        );
+        let no = too_full(&[on(-1, 500, true), on(-20, 600, true), on(5, 700, true)]);
+        let no = no.expect("too much");
+        assert!(
+            no.contains("sta/-20 would need 600 KB more") && no.contains("is 20 KB more"),
+            "{no}"
+        );
+    }
+
     /// Another look alone changes no drive.
     #[test]
     fn medals_stay_where_only_the_look_changes() {
@@ -614,6 +695,7 @@ mod tests {
             is_other_ground,
             environment: Environment::Stadium,
             more_kb: 0,
+            left_kb: 0,
         };
         let (look, shape, none) = (
             on("a", true, false),
