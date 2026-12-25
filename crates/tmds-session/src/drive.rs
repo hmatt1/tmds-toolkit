@@ -605,6 +605,12 @@ impl Wheel {
         self.sim.release_all();
     }
 
+    /// So long nothing moves while it runs. `None`: nobody can say.
+    pub(crate) fn rests(&self) -> Option<Duration> {
+        let is_known = self.is_running() && !self.just_resumed && !self.fades() && !self.smooth;
+        is_known.then(|| self.sim.until_next())
+    }
+
     /// The buttons that the person holds, as far as the drive knows.
     pub fn held(&self) -> Buttons {
         self.held

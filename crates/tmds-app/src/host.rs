@@ -22,6 +22,8 @@ pub mod pads;
 
 /// Time for the session's work in one turn between two frames.
 const JOBS_BUDGET: Duration = Duration::from_millis(4);
+/// So much before a step is due the next picture may already come: rather one too many than one too late.
+const EARLY: Duration = Duration::from_millis(1);
 /// How often a gamepad is looked at while the race waits. While it runs, that is once a frame.
 const PAD: Duration = Duration::from_millis(100);
 
@@ -288,8 +290,23 @@ impl Host {
         }
         let session = self.shell.session();
         // A thread that works on a job asks for a turn itself when it is done.
-        if session.is_running(seen) || session.has_work() && !waits {
+        if session.has_work() && !waits {
             ctx.request_repaint();
+        } else if session.is_running(seen) {
+            self.goes_on(ctx, &session);
+        }
+    }
+
+    /// The next picture of a race that runs. Phones often have 90 or 120 pictures a second, and the game has 60 steps: between two of them nothing moves, and
+    /// each picture that is not painted keeps the phone cooler. Elsewhere there is one whenever the screen has one, as clocks of computers can be late.
+    fn goes_on(&self, ctx: &egui::Context, session: &tmds_session::Session) {
+        let rest = session
+            .rests()
+            .filter(|_| !crate::phone::has_mouse(ctx))
+            .map(|r| r.saturating_sub(EARLY + self.last.map_or(Duration::ZERO, |t| t.elapsed())));
+        match rest {
+            Some(rest) if !rest.is_zero() => ctx.request_repaint_after(rest),
+            _ => ctx.request_repaint(),
         }
     }
 
@@ -325,8 +342,10 @@ impl Host {
         let seen = self.shell.report();
         let session = self.shell.session();
         let waits = seen.picture == Some(Picture::Loading);
-        if sent || session.is_running(seen) || session.has_work() && !waits {
+        if sent || session.has_work() && !waits {
             ctx.request_repaint();
+        } else if session.is_running(seen) {
+            self.goes_on(ctx, &session);
         }
         drop(session);
         let problems = self.shell.take_problems();

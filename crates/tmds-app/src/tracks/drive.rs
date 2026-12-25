@@ -522,6 +522,20 @@ fn rivals(p: &Playback, w: &mut Widgets<'_>) {
         countdown_switch(p, w);
         store_switch(p, w);
         gas_switch(p, w);
+        pixels_switch(p, w, true);
+    }
+}
+
+/// Whether a race that cannot keep up has a picture with fewer pixels. `says`: also what that is, where nobody can rest a mouse on it.
+pub(super) fn pixels_switch(p: &Playback, w: &mut Widgets<'_>, says: bool) {
+    const DOES: &str =
+        "Only while a race can't keep up. Clock, buttons and saved videos stay sharp.";
+    let mut on = p.fewer_pixels.get();
+    w.checkbox_here(&mut on, "Fewer pixels when it is slow", DOES);
+    p.fewer_pixels.set(on);
+    if says {
+        w.ui.set_max_width(260.0);
+        w.ui.vertical(|ui| ui.weak(DOES));
     }
 }
 
@@ -1071,7 +1085,8 @@ impl TracksView {
             let text = drive_hint::text(w, |d| crate::keys::shown(ui.ctx(), &s.keys, d));
             let taken = self.lower_edge(ui.ctx(), rect);
             // Above what is said of a slow computer, and above what else is said.
-            let lift = if w.late() > TOO_LATE { 26.0 } else { 0.0 };
+            let says = w.late() > TOO_LATE || self.screen.fewer.is_news();
+            let lift = if says { 26.0 } else { 0.0 };
             let lift = lift + over_the_race_height(ui.ctx());
             drive_hint::paint(&ui.painter().with_clip_rect(rect), rect, text, taken, lift);
         }
@@ -1145,6 +1160,10 @@ impl TracksView {
             let at = egui::pos2(rect.center().x, below);
             let slow = "This computer is busy: the race runs slower.";
             say(&p, at, Align2::CENTER_BOTTOM, slow, 14.0, Color32::WHITE);
+        } else if self.screen.fewer.is_news() {
+            let at = egui::pos2(rect.center().x, below);
+            let fewer = "The picture has fewer pixels now, to keep up.";
+            say(&p, at, Align2::CENTER_BOTTOM, fewer, 14.0, Color32::WHITE);
         }
     }
 

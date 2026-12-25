@@ -58,7 +58,7 @@ pub struct GhostLines {
     /// The scale that belongs to the panel's choice.
     scale: RefCell<Kept<LinesScale>>,
     /// Pixels in a point, as the panel has seen it last.
-    pixels: Cell<f32>,
+    pub pixels: Cell<f32>,
     /// All that is wanted is there, as long as this is so.
     complete: Option<(u64, u64, bool)>,
     drawn: RefCell<Drawn>,

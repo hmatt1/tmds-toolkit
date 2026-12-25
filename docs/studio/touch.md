@@ -108,8 +108,12 @@ What is only said when the mouse points at something is still never said.
 Nobody has measured it yet; that needs a phone.
 
 - **WebGPU:** iPhones and iPads from Safari 26 on; Android from version 12 on in Chrome, with graphics from Qualcomm or ARM, on others not yet everywhere. The page says so where it is missing.
-- **A phone has two or three pixels in a point.** The picture is then up to 1500 x 1120 pixels for a game made for 256 x 192. *Step 4:* if the race runs late for two seconds, the picture gets 3/4 of the pixels each way, then 1/2, and it is said once: "This phone is busy: the picture has fewer pixels now." It does not go up again in the same drive, or it would flicker. The physics always runs at the game's rate, whatever the picture does.
-- **Heat:** the picture is drawn only as often as something changes, and stands while paused. *Smoother picture* is off as usual.
+- **A phone has two or three pixels in a point.** The picture is then up to 1500 x 1120 pixels for a game made for 256 x 192. So a race that cannot keep up gets fewer (`tracks/fewer.rs`): 3/4 of the pixels each way, then 1/2. Only the track is drawn with fewer. What lies over it, the game's clock and speed as well, has all of them, and so have saved videos.
+  - **Down quickly:** after a second in which most of the time went into pictures of more than 22 ms. It goes by that and not by the steps that came too late: the race makes those good, so a phone with 25 pictures a second has none.
+  - **Up slowly:** only where a try begins, and after 20 fast seconds; if that was in vain, after 40, and so on.
+  - **Not for nothing:** a slow picture can have other reasons, as a battery that is spared or a slow processor. If a picture does not get faster by a tenth, all pixels come back, and it is left at that for a minute, then two, and so on.
+  - It is said once, and only if it has helped. *Fewer pixels when it is slow* switches it off, and that is remembered. The drive is the same to the last byte either way.
+- **Heat:** nothing is painted while nothing moves: a track that is looked at, a race that waits, the library. Phones often have 90 or 120 pictures a second, and the game has 60 steps. So on a device without a mouse the next picture waits for the next step (`goes_on` in `host.rs`), which should leave about 65 a second. Measured in Chrome with 240 pictures a second: 80 to 100, and the processor busy 12 % of the time instead of 16 to 20. A touch is answered at once all the same.
 
 ## How it is built
 
@@ -120,7 +124,7 @@ Nobody has measured it yet; that needs a phone.
 1. **Built:** both fields, the small buttons, both layouts, the browser's gestures, coming and going.
 2. **Built:** the rest of the app, from the first page to the start line.
 3. **Built:** *Gas by itself*. Still to come: full screen and holding the picture sideways on Android.
-4. Fewer pixels when it is too slow.
+4. **Built:** fewer pixels when it is too slow, and no pictures between two steps.
 
 ## Tests
 

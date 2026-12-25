@@ -285,7 +285,7 @@ impl TracksView {
 
     /// How many pixels a point has, for widths on the screen. Another number needs another picture.
     fn measure(&self, ctx: &egui::Context) {
-        let pixels = ctx.pixels_per_point();
+        let pixels = ctx.pixels_per_point() * self.screen.fewer.share();
         if self.lines.pixels.replace(pixels) != pixels {
             ctx.request_repaint();
         }
