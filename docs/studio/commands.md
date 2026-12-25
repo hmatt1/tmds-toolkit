@@ -215,6 +215,22 @@ Designed in [track-builder.md](track-builder.md) 5.3, which has the rules. **All
 | `build.go_back` | E | `when` | a state from before an earlier visit |
 | `build.ends`, `build.fits` | Q | `end`, `limit`? | open ends, and what goes on there |
 
+### The block editor (M23)
+
+Designed in [block-editor.md](block-editor.md) 9. **All of it is built;** what is there has no ground, holes or paint yet. A block is named `b2`, or `last`; without `block` the one in the editor is meant. It goes with the project: nothing stores it yet. In the app all of them are the person's, as those of the builder.
+
+| Command | Kind | Parameters | Notes |
+|---|---|---|---|
+| `own.new` | R | `of`, `name`?, `open`? | a block of the game to change: the block's name. No step, as `build.new` |
+| `own.open`, `own.close` | V | `block` | |
+| `own.shape` | E | `kind`, `height_m`?, `length_m`?, `turn`? | a ready shape in place of the one that is there. `below_the_ground` for a dip where there can be none |
+| `own.lift` | E | `points` with `by_m` or `to_m`, `width_m`?; or `heights_cm` | points and their neighbours, or all heights at once. `end_is_shut` where a road ends |
+| `own.ground` | E | `ground`, `fields`? | `grass`, `boost` or `as_it_was` for these fields of 4 x 4 m, or for all of them |
+| `own.set` | E | `name`? | |
+| `own.delete` | R | `block`? | out of the project; undo brings it back. What the app has stored of it stays |
+| `own.get` | Q | `names`? | heights, ready shape, the points that stay, the grounds if anything is painted |
+| `own.try` | Q | `raised`? | three trial cars. In the app only the editor has them: `unavailable` (`no_trial`) |
+
 ### R1 Library (M12)
 
 Designed in M12's `library.md` §9. It and this page agree on names and kinds.
@@ -258,7 +274,7 @@ Designed in M12's `library.md` §9. It and this page agree on names and kinds.
 
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
-| `drive.start` | V | `skin`?, `against`?, `short`?, `place`? (a try from any cell, in which nothing counts) | **All of this group but `ghosts.check` is built**, for the 90 races, the 15 platform tracks, the 15 puzzles as they are given and, in the app, tracks that somebody has built. The track's own car at the countdown; the shown ghosts drive along. Answers with the `job` that makes the ground. A person's drive begins when the picture is there; a program's waits, paused, for `drive.resume` or `drive.step`. Until the job is done the caller's other calls are `not_ready`. Meanwhile others' `playback.play`, `.seek`, `.step` and `drive.*` are `busy` (`why`: `driving`), the driver's own `.play` and `.seek` `not_now`. The person at the app can always take the wheel or stop. `skin`: one that no ghost here wears, if left out. `short`: as in `drive.restart` |
+| `drive.start` | V | `skin`?, `against`?, `short`?, `place`? (a try from any cell, in which nothing counts), `run_up_steps`? (a try at full speed: so many steps are driven before with the accelerator held; nothing counts, and a restart leads back there) | **All of this group but `ghosts.check` is built**, for the 90 races, the 15 platform tracks, the 15 puzzles as they are given and, in the app, tracks that somebody has built. The track's own car at the countdown; the shown ghosts drive along. Answers with the `job` that makes the ground. A person's drive begins when the picture is there; a program's waits, paused, for `drive.resume` or `drive.step`. Until the job is done the caller's other calls are `not_ready`. Meanwhile others' `playback.play`, `.seek`, `.step` and `drive.*` are `busy` (`why`: `driving`), the driver's own `.play` and `.seek` `not_now`. The person at the app can always take the wheel or stop. `skin`: one that no ghost here wears, if left out. `short`: as in `drive.restart` |
 | `drive.hold` | V | any of `left`, `right`, `accelerate`, `brake`, `down`, `up`, `respawn`, `restart`, `horn`: true or false | held until changed, for one step at least |
 | `drive.step` | V | `steps` | exactly so many updates with the buttons that are held, or back; at most 10 800. It counts from the drive's end, also while the physics lab looks back. Going back over the finish holds the person's drive, as `drive.back` does. The answer has `driven`, which can be fewer, and `state` as in `drive.get` |
 | `drive.pause`, `drive.resume` | V | | |

@@ -4,10 +4,12 @@
 
 use eframe::egui::{self, Key, Modifiers};
 use tmds_session::build::TrackRef;
+use tmds_session::own_blocks::BlockRef;
 use tmds_session::{
     BuildOpen, Buttons, Caller, CameraChoose, Command, Does, DriveBack, DriveHold, DrivePause,
-    DriveRestart, DriveResume, DriveStart, Driving, EditRedo, EditUndo, PhysicsStep, PlaybackPause,
-    PlaybackPlay, PlaybackStep, Report, Session, Status, Studio, Wheel, WhenHidden, WhichCar,
+    DriveRestart, DriveResume, DriveStart, Driving, EditRedo, EditUndo, OwnOpen, PhysicsStep,
+    PlaybackPause, PlaybackPlay, PlaybackStep, Report, Session, Status, Studio, Wheel, WhenHidden,
+    WhichCar,
 };
 
 use crate::host::pads::{Pad, Pads};
@@ -206,8 +208,13 @@ pub fn editor(
     keys
 }
 
-/// What undoes the last step. If that was in a track that is built here and nobody sees it, the track is opened first, and the next press undoes it.
+/// What undoes the last step. If that was in a track that is built here and nobody sees it, the track is opened first, and the next press undoes it. The same
+/// for a block that is changed here.
 pub fn undo(studio: &Studio) -> Command {
+    let unseen = studio.block_of_last_step();
+    if let Some(n) = unseen.filter(|n| studio.read().building.blocks.open() != Some(*n)) {
+        return OwnOpen::of(BlockRef::Number(n)).into();
+    }
     let unseen = studio.track_of_last_step();
     let unseen = unseen.filter(|n| studio.read().building.open() != Some(*n));
     match unseen {
@@ -324,6 +331,94 @@ pub fn builder(
         });
     });
     keys
+}
+
+/// What a key does where somebody changes a block, besides undo and redo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShaperKey {
+    /// Page up. `small`: with Shift.
+    Higher {
+        small: bool,
+    },
+    Lower {
+        small: bool,
+    },
+    /// No point is chosen.
+    Nothing,
+    FromAbove,
+    ShowAll,
+    /// Enter.
+    TestDrive,
+    /// 1, 2, 3: with which of the trial cars, counted from 0.
+    Speed(usize),
+}
+
+/// The keys of the block editor. Not while a text field, a button or a list has the keyboard.
+pub fn shaper(ctx: &egui::Context, studio: &Studio, picture: egui::Id) -> Vec<ShaperKey> {
+    if ctx.text_edit_focused() {
+        return Vec::new();
+    }
+    for undoes in undo_presses(ctx) {
+        let (can_undo, can_redo) = {
+            let s = studio.read();
+            let b = &s.building.blocks;
+            (b.can_undo(), b.can_redo())
+        };
+        if undoes && can_undo {
+            studio.send(EditUndo {});
+        } else if !undoes && can_redo {
+            studio.send(EditRedo {});
+        }
+    }
+    let focused = ctx.memory(|m| m.focused());
+    if focused.is_some_and(|f| f != picture) || egui::Popup::is_any_open(ctx) {
+        return Vec::new();
+    }
+    let mut keys: Vec<ShaperKey> = speed(ctx).map(ShaperKey::Speed).into_iter().collect();
+    ctx.input_mut(|i| {
+        i.events.retain(|e| {
+            let egui::Event::Key {
+                key,
+                pressed: true,
+                repeat,
+                modifiers: m,
+                ..
+            } = e
+            else {
+                return true;
+            };
+            let small = m.shift_only();
+            let does = match key {
+                Key::PageUp if small || m.is_none() => ShaperKey::Higher { small },
+                Key::PageDown if small || m.is_none() => ShaperKey::Lower { small },
+                _ if !m.is_none() => return true,
+                Key::Escape => ShaperKey::Nothing,
+                Key::T => ShaperKey::FromAbove,
+                Key::F => ShaperKey::ShowAll,
+                Key::Enter => ShaperKey::TestDrive,
+                _ => return true,
+            };
+            let goes_on = matches!(does, ShaperKey::Higher { .. } | ShaperKey::Lower { .. });
+            if !repeat || goes_on {
+                keys.push(does);
+            }
+            false
+        });
+    });
+    keys
+}
+
+/// 1, 2 or 3, counted from 0: how fast somebody comes to the block that they change.
+pub fn speed(ctx: &egui::Context) -> Option<usize> {
+    let mut found = None;
+    ctx.input_mut(|i| {
+        for (n, key) in [Key::Num1, Key::Num2, Key::Num3].into_iter().enumerate() {
+            if i.consume_key(Modifiers::NONE, key) {
+                found = Some(n);
+            }
+        }
+    });
+    found
 }
 
 /// Undo (`true`) and doing again, in the order they were pressed: Ctrl+Z, and Ctrl+Y or Ctrl+Shift+Z. AltGr is Ctrl+Alt, and writes a letter.

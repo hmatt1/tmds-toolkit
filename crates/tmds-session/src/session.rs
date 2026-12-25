@@ -898,6 +898,9 @@ impl Session {
         let open = self.state.building.open.map(Part::Track);
         let building = &mut self.state.building;
         (building.can_undo, building.can_redo) = open.map_or((false, false), about);
+        let blocks = &mut building.blocks;
+        let open = blocks.open.map(Part::Block);
+        (blocks.can_undo, blocks.can_redo) = open.map_or((false, false), about);
     }
 
     /// Who has begun this import, if it is one.
@@ -1199,6 +1202,12 @@ impl Session {
         self.settle();
     }
 
+    /// No step is about this block any longer, and it is not in the document.
+    pub(crate) fn forget_block(&mut self, number: u32) {
+        self.history.forget_part(Part::Block(number));
+        self.state.doc.put(Part::Block(number), None);
+    }
+
     /// The person has let a program into a track of theirs. The state it has now can be gone back to.
     pub fn let_into_track(&mut self, number: u32, who: Caller) {
         let State { doc, building, .. } = &mut self.state;
@@ -1268,6 +1277,13 @@ impl Session {
     pub fn track_of_last_step(&self) -> Option<u32> {
         let mut all = self.state.building.records.keys().copied();
         all.find(|n| self.history.is_last_about(Caller::Person, Part::Track(*n)))
+    }
+
+    /// The same for a block that is changed here.
+    pub fn block_of_last_step(&self) -> Option<u32> {
+        // One that was removed can't be shown, only brought back.
+        let mut all = self.state.doc.own_blocks().map(|(n, _)| n);
+        all.find(|n| self.history.is_last_about(Caller::Person, Part::Block(*n)))
     }
 
     /// What the person's last undo has taken back of others, for the app to say. Once.
@@ -1504,7 +1520,16 @@ impl Session {
             .map_err(|e| Error::new(Kind::Failed, format!("This track cannot be driven: {e}.")));
         let driven = p.over.and_then(|(n, _)| self.state.driven(n));
         let start = start.and_then(|world| match (p.over, block) {
-            (None, _) => Ok(Ok(world)),
+            (None, _) => match p.run_up {
+                None => Ok(Ok(world)),
+                Some(steps) => {
+                    let mut drive = tmds_sim::Drive::new(world, tmds_sim::RunStart::default());
+                    let gas = vec![tmds_sim::Buttons::ACCELERATE; steps];
+                    let driven = drive.extend(&gas);
+                    driven.map_err(|e| Error::new(Kind::Failed, format!("{e}.")))?;
+                    Ok(Err(UpTo::of(drive, steps, following)))
+                }
+            },
             (Some((_, until)), _) if driven.is_some() => {
                 let drive = driven.map(Driven::again);
                 let drive = drive.ok_or_else(|| gone("the run has been removed"))?;
@@ -1661,7 +1686,7 @@ impl Session {
         over: Option<(u32, usize)>,
         skin: u8,
         (against, is_fixed): (Option<GhostKey>, bool),
-        from: Option<tmds_sim::Place>,
+        (from, run_up): (Option<tmds_sim::Place>, Option<usize>),
         is_short: bool,
     ) -> JobId {
         self.leave_the_wheel(false);
@@ -1679,6 +1704,7 @@ impl Session {
             turns: 0,
             tests,
             from,
+            run_up,
         });
         self.settle();
         self.get_to_the_wheel();

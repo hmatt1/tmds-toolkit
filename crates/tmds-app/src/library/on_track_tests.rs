@@ -33,6 +33,9 @@ mod built_tests;
 #[path = "built_walk.rs"]
 mod built_walk;
 
+/// Those that are changed in the block editor.
+#[path = "made_block_tests.rs"]
+mod made_block_tests;
 /// Blocks of one's own.
 #[path = "own_block_tests.rs"]
 mod own_block_tests;

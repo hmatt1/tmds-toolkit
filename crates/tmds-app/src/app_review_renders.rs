@@ -532,6 +532,137 @@ fn write_phone_review_renders() {
     }
 }
 
+/// The block editor: from the page *Blocks* into it, a hill, one that is too steep, a point that is pulled, one level up, and the test drive.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
+fn write_block_editor_renders() {
+    let dir = folder();
+    let Some(shared) = gpu("write_block_editor_renders") else {
+        return;
+    };
+    let only = std::env::var("TMDS_RENDER_ONLY").unwrap_or_default();
+    for size in [DESKTOP, PHONE, LYING] {
+        if !only.is_empty() && only != size[0].to_string() {
+            continue;
+        }
+        let is_phone = size != DESKTOP;
+        let mut a = App::new(&shared, size, &dir);
+        if is_phone {
+            crate::phone::has_no_mouse(&a.w.ctx);
+            crate::touch::set_used(&a.w.ctx, true);
+            a.settle();
+        }
+        a.add_the_game();
+        a.click_if_there("OK");
+        let page = |a: &mut App| {
+            let titles: Vec<&str> = a.app.source_views.iter().map(|v| v.title()).collect();
+            let blocks = view_named(&titles, "Blocks").expect("the page");
+            a.app.mode = Some(blocks);
+            a.app.desk.page = Page::Views;
+            a.settle();
+            a.app.source_views[blocks]
+                .select("sta/0x02")
+                .expect("a block");
+            a.settle();
+        };
+        page(&mut a);
+        a.save("60_page");
+        a.click("Change this block");
+        a.settle();
+        a.save("61_new");
+        a.click("Hill");
+        a.save("62_hill");
+        // A second later it is stored.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        a.settle();
+        a.save("62_just_stored");
+        a.click_if_there("OK");
+        a.settle();
+        a.save("62_stored");
+        a.call("own.shape", json!({ "kind": "hill", "height_m": 3 }));
+        a.settle();
+        a.save("63_steep");
+        a.click("Make it 1 m");
+        a.call("own.lift", json!({ "points": [[5, 3]], "by_m": 2 }));
+        a.settle();
+        a.save("64_pulled");
+        a.click("Jump");
+        a.click("One level up");
+        a.save("65_raised");
+        let short = json!({ "kind": "hill", "height_m": 3, "length_m": 8 });
+        a.call("own.shape", short);
+        a.settle();
+        a.save("65_short");
+        a.call("own.shape", json!({ "kind": "dip", "height_m": 5 }));
+        a.settle();
+        a.save("65_serious");
+        a.click("Waves");
+        a.click("On the ground");
+        a.press_only("Test drive");
+        a.until(|a| a.step().is_some());
+        for _ in 0..40 {
+            a.frame();
+        }
+        a.save("66_test_drive");
+        a.hold(eframe::egui::Key::ArrowUp, true);
+        for _ in 0..75 {
+            a.frame();
+        }
+        a.hold(eframe::egui::Key::ArrowUp, false);
+        a.save("67_over_it");
+        a.call("drive.stop", json!({}));
+        a.settle();
+        a.save("68_back");
+        a.tell("68_back");
+
+        // Its ground: a strip of grass, and a boost behind it.
+        a.call("own.shape", json!({ "kind": "hill" }));
+        a.settle();
+        a.click("Ground");
+        a.settle();
+        a.save("68_ground");
+        let row = |x: i32| (0..8).map(move |z| [x, z]);
+        let grass: Vec<[i32; 2]> = row(2).chain(row(3)).collect();
+        a.call("own.ground", json!({ "ground": "grass", "fields": grass }));
+        a.settle();
+        a.save("69_grass");
+        let boost: Vec<[i32; 2]> = row(5).collect();
+        a.call("own.ground", json!({ "ground": "boost", "fields": boost }));
+        a.settle();
+        a.save("69_boost");
+        a.click("Shape");
+        a.settle();
+        // It is in the library, with a page of its own. Another day, the same block of the game: go on, or begin anew.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        a.settle();
+        a.call("own.delete", json!({}));
+        a.settle();
+        let id = {
+            let index = a.app.desk.library.index().expect("a list");
+            let block = index.kept().find(|i| i.block.is_some());
+            block.expect("the block").id.clone()
+        };
+        let ctx = a.w.ctx.clone();
+        let thing = crate::library::pages::Thing::Stored(id);
+        let show = crate::library::pages::Act::Show(thing);
+        a.app.act(&show, &ctx);
+        a.settle();
+        a.save("70_its_page");
+        page(&mut a);
+        a.click("Change this block");
+        a.settle();
+        a.save("71_question");
+        page(&mut a);
+        let titles: Vec<&str> = a.app.source_views.iter().map(|v| v.title()).collect();
+        let blocks = view_named(&titles, "Blocks").expect("the page");
+        a.app.source_views[blocks]
+            .select("sta/0x04")
+            .expect("a start");
+        a.settle();
+        a.save("72_grey");
+    }
+}
+
 /// What the builder, the puzzles and hunting have beside a race, on phones: building, a puzzle, the tries, a changed block, a new version.
 #[test]
 #[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]

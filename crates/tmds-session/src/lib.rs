@@ -49,6 +49,7 @@ mod names;
 mod outside_tests;
 mod over;
 mod own;
+pub mod own_blocks;
 mod physics;
 mod race;
 mod race_display;

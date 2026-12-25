@@ -14,6 +14,7 @@ use crate::keys::Does;
 use crate::lines::{LineColour, LinePart, Rgb, Through, WidthIn};
 use crate::names::{Change, GhostRef, Ghosts, Moment, TrackName};
 use crate::own::FileFrom;
+use crate::own_blocks::{GroundName, ShapeName};
 use crate::physics::StageName;
 use crate::runs::{Press, RunButton, Variant, VariantChange};
 use crate::sounds::{EffectChange, Preset, SeenPreset};
@@ -407,6 +408,7 @@ pub(crate) const LIMITS: &[(&str, &str, f64, f64)] = &[
     ("lines.set", "trail_s", 0.5, 60.0),
     ("sound.set", "volume", 0.0, 1.0),
     ("drive.start", "skin", 0.0, 15.0),
+    ("drive.start", "run_up_steps", 1.0, 10_800.0),
     ("drive.step", "steps", -10_800.0, 10_800.0),
     ("drive.back", "steps", 1.0, f64::INFINITY),
     ("runs.set_presses", "from_step", -181.0, LAST_STEP),
@@ -432,6 +434,12 @@ pub(crate) const LIMITS: &[(&str, &str, f64, f64)] = &[
     ("build.move", "rotation", 0.0, 3.0),
     ("build.set", "laps", 2.0, 50.0),
     ("build.fits", "limit", 1.0, 200.0),
+    ("own.shape", "height_m", 0.01, 11.0),
+    ("own.shape", "length_m", 8.0, 224.0),
+    ("own.shape", "turn", 0.0, 3.0),
+    ("own.lift", "by_m", -16.0, 16.0),
+    ("own.lift", "to_m", -5.0, 11.0),
+    ("own.lift", "width_m", 8.0, 64.0),
     ("video.get_plan", "rate", 1.0, 240.0),
     ("video.get_plan", "speed", 0.0625, 16.0),
     ("video.export", "rate", 1.0, 240.0),
@@ -510,6 +518,8 @@ words! {
     Does: "left" "right" "accelerate" "brake" "air_brake" "respawn" "horn" "restart" "back" "pause" "camera";
     EventName: "document.changed" "track.opened" "playback.changed" "jobs.changed" "jobs.finished" "rights.changed";
     EnvironmentName: "stadium" "desert" "rally";
+    ShapeName: "hill" "ramp" "jump" "waves" "table" "bank" "dip" "flat";
+    GroundName: "as_it_was" "grass" "boost";
     ModelLight: "game" "program";
     TimeOfDayName: "rise" "day" "set";
     VideoQuality: "small" "good" "best";

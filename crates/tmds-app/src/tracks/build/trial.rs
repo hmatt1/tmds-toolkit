@@ -108,6 +108,9 @@ impl Work {
 impl TracksView {
     /// Whether there is a line over the picture. `wants_keys`: they drive with keys and have never raced here. Those are shown until somebody has steered once, or for some seconds. The gas alone is no sign that they know them.
     pub(in crate::tracks) fn trial_has_line(&self, wants_keys: bool) -> bool {
+        if let Some(t) = &self.shaper.drive {
+            return !t.is_late;
+        }
         let b = &self.builder;
         let Some(t) = b.trial.as_ref().filter(|t| !t.is_late) else {
             return false;
@@ -116,9 +119,9 @@ impl TracksView {
         t.is_from_here || wants_keys && !(b.has_steered || t.has_steered)
     }
 
-    /// Whether somebody drives on the track in the builder, or is about to.
+    /// Whether somebody drives on the track in the builder or over the block in the editor, or is about to.
     pub(in crate::tracks) fn is_testing(&self) -> bool {
-        self.builder.trial.is_some()
+        self.builder.trial.is_some() || self.shaper.drive.is_some()
     }
 
     /// Behind the builder's last frame: from the next one on the drive has the view.
@@ -220,6 +223,9 @@ impl TracksView {
 
     /// In every frame of the drive, before anything is drawn: Escape leads back, unless it closes a card.
     pub(in crate::tracks) fn follow_the_trial(&mut self, ctx: &egui::Context) {
+        if self.shaper.drive.is_some() {
+            return self.follow_the_shape_drive(ctx);
+        }
         let has_card = self.has_card();
         let Some(t) = &mut self.builder.trial else {
             return;
@@ -237,6 +243,9 @@ impl TracksView {
 
     /// Which keys drive, in one line, for whoever has not driven yet: a card would be in the way.
     pub(in crate::tracks) fn trial_keys(&self, ui: &egui::Ui, knows: bool) -> String {
+        if self.shaper.drive.is_some() {
+            return self.shape_drive_keys(ui);
+        }
         // In a narrow window they are below each other.
         let between = match crate::viewers::on_a_phone(ui) {
             true => "\n",

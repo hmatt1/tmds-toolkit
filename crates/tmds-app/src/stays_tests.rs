@@ -23,7 +23,7 @@ const CHOICES: [&str; 16] = [
 ];
 
 /// How many of them there are in each file, all of them decided on: `docs/studio/library.md` 7.6 says which stay, and why the others don't.
-const DECIDED: [(&str, usize); 32] = [
+const DECIDED: [(&str, usize); 33] = [
     ("app.rs", 1),
     ("blocks/mod.rs", 23),
     ("cars/mod.rs", 10),
@@ -56,6 +56,7 @@ const DECIDED: [(&str, usize); 32] = [
     // The speed, which is `ghost_bar.rs`'s, in another place.
     ("tracks/on_phone.rs", 1),
     ("tracks/physics/panel.rs", 2),
+    ("tracks/shape/bars.rs", 3),
     ("viewers/mod.rs", 2),
 ];
 

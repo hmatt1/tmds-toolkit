@@ -25,6 +25,8 @@ pub struct LiftedBase {
     colours: (RaceConfig, Rgb5),
     /// The game's model that it is made from, as [`Spec::path`] has it.
     pub path: String,
+    /// The way the road goes, as [`tmds_core::blocks::lift::Ready::turn`]: the arrows of a boost go along it. 1, if nobody has said so.
+    pub turn: u8,
     is_on_the_ground: bool,
     model: RenderModel,
     pieces: Vec<LookPiece>,
@@ -63,6 +65,7 @@ impl LiftedBase {
             pieces: look_pieces(&look).map_err(|e| format!("{path}: {e}"))?,
             driven: driven.map_err(|e| e.to_string())?,
             painted: RefCell::default(),
+            turn: 1,
             path,
         })
     }
@@ -96,7 +99,7 @@ impl LiftedBase {
         let (base, driven) = (&self.pieces, &self.driven);
         let all = change_look(base, driven, &lift, fields, self.is_on_the_ground);
         let paint = |ground| self.paint(ground, read);
-        model_of(&self.model, &all.map_err(words)?, &paint)
+        model_of(&self.model, &all.map_err(words)?, self.turn, &paint)
     }
 
     fn paint(
@@ -138,13 +141,14 @@ const LOST: &str = "a piece of the look belongs to nothing";
 
 type Paint<'a> = &'a dyn Fn(Ground) -> Result<(GroundPicture, RgbaTexture), String>;
 
-/// The model anew, of such pieces. `paint`: for a ground its picture, cut out.
+/// The model anew, of such pieces. `turn`: the way the road goes. `paint`: for a ground its picture, cut out.
 ///
 /// # Errors
 /// Those of `paint`, or a piece is of a mesh that the model does not have.
 pub fn model_of(
     from: &RenderModel,
     all: &[LookPiece],
+    turn: u8,
     paint: Paint<'_>,
 ) -> Result<RenderModel, String> {
     let (mut materials, mut textures) = (from.materials.clone(), from.textures.clone());
@@ -205,7 +209,7 @@ pub fn model_of(
             let (_, own, picture) = found.ok_or(LOST)?;
             mesh = *own;
             for (v, c) in v.iter_mut().zip(&p.corners) {
-                v.texcoord = Some(picture.place(c.at, 1).map(|t| t as f32 / 16.0));
+                v.texcoord = Some(picture.place(c.at, turn).map(|t| t as f32 / 16.0));
             }
         }
         let (kind, vertices) = match v.len() {

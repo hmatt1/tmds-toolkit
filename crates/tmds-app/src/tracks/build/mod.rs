@@ -106,6 +106,13 @@ impl Builder {
         self.work.is_some()
     }
 
+    /// Something else has had the picture meanwhile: it has to be made again.
+    pub(in crate::tracks) fn shows_again(&mut self) {
+        if let Some(w) = &mut self.work {
+            (w.staged, w.marks, w.has_edges) = (None, None, false);
+        }
+    }
+
     #[cfg(any(target_arch = "wasm32", test))]
     pub(in crate::tracks) fn is_solving(&self) -> bool {
         self.work.as_ref().is_some_and(|w| w.solves.is_some())
@@ -795,7 +802,7 @@ impl TracksView {
     }
 
     /// Works out what goes with what, for the environment of the track in the builder first. A few hundredths of a second for each, once.
-    fn work_out_fits(&mut self) {
+    pub(in crate::tracks) fn work_out_fits(&mut self) {
         let (DataState::Ready(data), Some(rom)) = (&self.state, &self.rom) else {
             return;
         };
@@ -805,7 +812,10 @@ impl TracksView {
                 return;
             };
             let env = |n: u32| s.doc.built(n).map(|t| t.layout.environment());
-            let open = s.building.open().and_then(env);
+            // Where the roads of a changed block end is known from the same.
+            let block = s.building.blocks.open().and_then(|n| s.doc.own_block(n));
+            let block = block.map(|b| b.base.environment);
+            let open = block.or(s.building.open().and_then(env));
             let all = s.doc.all_built().map(|(_, t)| t.layout.environment());
             let broken = &self.builder.broken;
             let is_new = |e: &Environment| broken[e.index()].is_none() && kit.fits(*e).is_none();
@@ -933,6 +943,7 @@ impl TracksView {
 
     /// Another track is opened from elsewhere, as by *Watch* in the library: nobody builds any more, nor drives there. What was built is stored as always.
     pub(super) fn leave_the_builder_for_another(&mut self) {
+        self.leave_the_shaper_for_another();
         let Some(w) = self.builder.work.take() else {
             return;
         };

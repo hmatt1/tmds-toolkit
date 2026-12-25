@@ -127,6 +127,18 @@ impl Walk {
         }
     }
 
+    /// A track is stored by itself, a second after a change. A slow computer needs longer than that for a step, and then the line that says so came a step early: so each step waits for it.
+    fn settle_and_store(&mut self) {
+        self.settle();
+        let is_stored = |a: &App| a.app.host.shell().session().unsaved().is_empty();
+        // A phone has no room for the line.
+        let is_phone = self.is_phone;
+        self.until("the storing", |a| {
+            is_stored(a) && (is_phone || a.w.text.contains("Stored on this device"))
+        });
+        self.settle();
+    }
+
     fn step(a: &App) -> Option<i64> {
         let session = a.app.host.shell().session();
         let w = session.state().drive.wheel()?;
@@ -156,20 +168,18 @@ fn walk(size: [u32; 2], shared: &crate::test_gpu::Gpu, is_phone: bool) -> String
     w.note("Build a track");
     w.put();
     w.put();
-    w.settle();
+    w.settle_and_store();
     w.note("two clicks");
     w.click("Tight curve");
     w.put();
     w.put();
-    w.settle();
+    w.settle_and_store();
     w.note("a curve, and another");
     w.click("Show finish blocks");
     w.settle();
     w.note("Show finish blocks");
     w.put();
-    // It is stored by itself.
-    std::thread::sleep(std::time::Duration::from_millis(1100));
-    w.settle();
+    w.settle_and_store();
     w.note("a click");
 
     w.click("Test drive");

@@ -204,6 +204,24 @@ impl Studio {
         self.0.session.borrow_mut().mark_saved(number);
     }
 
+    /// Takes a block out of its file into the block editor: [`Session::bring_block`].
+    ///
+    /// # Errors
+    /// What of it can't be changed here.
+    pub fn bring_block(
+        &self,
+        file: tmds_core::blocks::BlockFile,
+        item: Option<crate::own_blocks::Item>,
+    ) -> Result<u32, Error> {
+        self.0.session.borrow_mut().bring_block(file, item)
+    }
+
+    /// The blocks that the host has not stored as they are now. None, if somebody is at the session just now.
+    pub fn blocks_to_put_aside(&self) -> Vec<crate::own_blocks::LeftBlock> {
+        let s = self.0.session.try_borrow();
+        s.map_or_else(|_| Vec::new(), |s| s.blocks_to_put_aside())
+    }
+
     /// The person has this run as a file now, as it was when that began.
     pub fn tell_run_saved(&self, number: u32, run: &std::sync::Arc<crate::Run>) {
         self.0.session.borrow_mut().mark_run_saved(number, run);
@@ -222,6 +240,11 @@ impl Studio {
     /// See [`Session::track_of_last_step`].
     pub fn track_of_last_step(&self) -> Option<u32> {
         self.0.session.borrow().track_of_last_step()
+    }
+
+    /// See [`Session::block_of_last_step`].
+    pub fn block_of_last_step(&self) -> Option<u32> {
+        self.0.session.borrow().block_of_last_step()
     }
 
     /// See [`Session::take_also_undone`].

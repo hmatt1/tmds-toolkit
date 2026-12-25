@@ -1687,6 +1687,8 @@ fn programs_do_not_build_in_the_app() {
             ("build.solve", json!({ "puzzle": "puz/easy/0" })),
             ("models.export", model),
             ("drive.start", place),
+            ("own.new", json!({ "of": "sta/0x02" })),
+            ("drive.start", json!({ "run_up_steps": 60 })),
         ]
         .map(|(name, params)| (name, p.ask(name, params).expect_err(name)));
         let list = p.ask("commands.list", json!({})).expect("a list");

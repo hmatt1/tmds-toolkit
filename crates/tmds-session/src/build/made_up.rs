@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use tmds_core::blocks::lift::Told;
 use tmds_core::build::shared::GameTrack;
 use tmds_core::build::{Block, Fits, Layout, Puzzle};
 use tmds_core::hzc::Hzc;
@@ -12,6 +13,7 @@ use tmds_core::pieces::{
 use tmds_core::tracks::{Medals, Stock, TimeOfDay, TrackCode, TrackLibrary, TrackSource};
 
 use super::BlockKit;
+use crate::own_blocks::TriedOut;
 
 /// A road 16 u wide, straight along z from one border of its cell to the other.
 fn road() -> Hzc {
@@ -150,5 +152,13 @@ pub fn kit() -> BlockKit {
         let fits = Fits::new(&library.catalog, &library.code, env, &mesh);
         kit.set_fits(fits.expect("made-up blocks"));
     }
-    kit
+    // There are no files that a car could drive on.
+    kit.with_trials(Box::new(|_, _, _| {
+        Ok(TriedOut {
+            place: None,
+            cars: Vec::new(),
+            told: Told::default(),
+            own: None,
+        })
+    }))
 }

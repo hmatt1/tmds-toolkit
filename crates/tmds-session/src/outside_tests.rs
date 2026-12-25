@@ -503,6 +503,7 @@ fn limits_are_as_the_schemas_say() {
         "build.new",
         json!({ "environment": "rally", "open": true }),
     );
+    call(&mut s, "own.new", json!({ "of": "ral/0x01", "open": true }));
     // Those of the host's commands are tried where the host is.
     let is_ours = |method: &str| spec(method).is_some_and(|s| !s.of_the_host);
     for (method, field, min, max) in LIMITS.iter().filter(|l| is_ours(l.0)) {
@@ -520,6 +521,8 @@ fn limits_are_as_the_schemas_say() {
             "runs.insert_steps" => json!({ "run": "g2", "at_step": 0, "steps": 1 }),
             "runs.delete_steps" => json!({ "run": "g2", "from_step": 0, "to_step": 10 }),
             "runs.try" => json!({ "run": "g2", "variants": [] }),
+            "own.shape" => json!({ "kind": "hill" }),
+            "own.lift" => json!({ "points": [[4, 4]] }),
             "build.move" => json!({ "block": { "block": "ral/0x04", "cell": [8, 0, 17] } }),
             "build.fits" => json!({ "end": { "cell": [8, 0, 17], "side": "-z" } }),
             _ => json!({}),

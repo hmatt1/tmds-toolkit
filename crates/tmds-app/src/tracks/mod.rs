@@ -24,7 +24,7 @@ mod camera_tests;
 mod car_effects_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod draw_log;
-mod drive;
+pub(crate) mod drive;
 mod drive_hint;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) mod drive_tests;
@@ -90,6 +90,7 @@ mod rom_tests;
 mod save_model;
 pub mod scene;
 mod screen;
+pub mod shape;
 mod smoke;
 mod sound;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -280,6 +281,7 @@ struct TracksView {
     list: ghost_list::GhostList,
     editor: editor::Editor,
     builder: build::Builder,
+    shaper: shape::Shaper,
     /// The solution that was opened last by the layout in a drive's file, since it is not here any more.
     laid_out: Option<(TrackSource, tmds_core::ghosts::TrackLayout)>,
     lab: physics::LabView,
@@ -390,6 +392,7 @@ impl TracksView {
             list: ghost_list::GhostList::default(),
             editor: editor::Editor::default(),
             builder: build::Builder::default(),
+            shaper: shape::Shaper::default(),
             laid_out: None,
             lab: physics::LabView::default(),
             foreground,
@@ -1947,8 +1950,40 @@ impl SourceView for TracksView {
         self.show_my_block(Rc::clone(block));
     }
 
+    fn change_block(&mut self, block: tmds_core::blocks::BlockName) {
+        if matches!(self.state, DataState::NotRead | DataState::Reading) {
+            self.read_data();
+        }
+        let command = shape::change(&self.playback.state(), block);
+        self.playback.studio.send(command);
+    }
+
+    fn worn_block(&self) -> Option<Rc<tmds_core::blocks::BlockFile>> {
+        let worn = self.screen.picture.my_block.as_ref();
+        worn.filter(|b| b.has_shape())?.file.clone()
+    }
+
+    fn wear_next(&mut self, file: &Rc<tmds_core::blocks::BlockFile>) -> bool {
+        self.wear_next_version(file)
+    }
+
+    fn wants_to_go_on(&mut self) -> Option<String> {
+        self.shaper.goes_on.take()
+    }
+
+    fn edit_block(
+        &mut self,
+        file: &Rc<tmds_core::blocks::BlockFile>,
+        item: Option<crate::library::index::Meant>,
+    ) -> Result<(), String> {
+        self.edit_own_block(file, item)
+    }
+
     fn use_block(&mut self, file: &Rc<tmds_core::blocks::BlockFile>) -> Result<(), String> {
-        self.use_own_block(file)
+        self.use_own_block(file)?;
+        // It is seen on a track, and not behind the block editor.
+        self.leave_the_shaper_for_another();
+        Ok(())
     }
 
     fn open_track(&mut self, track: TrackSource) -> bool {
@@ -2001,7 +2036,7 @@ impl SourceView for TracksView {
     fn beside(&mut self, ui: &mut egui::Ui) {
         let is_shown = matches!(self.state, DataState::Ready(_));
         // The builder has a layout of its own.
-        let is_building = self.builder.is_open();
+        let is_building = self.builder.is_open() || self.shaper.is_open();
         if is_shown && !self.is_driving() && !self.is_editing() && !is_building {
             self.ways(ui);
         }
@@ -2033,7 +2068,7 @@ impl SourceView for TracksView {
             return;
         }
         self.open_the_last_built();
-        if self.builder_ui(ui) {
+        if self.shaper_ui(ui) || self.builder_ui(ui) {
             return;
         }
         self.leave_the_film_card(ui.ctx());

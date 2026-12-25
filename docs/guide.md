@@ -146,9 +146,7 @@ In **Tracks** click **Build a track**: the next block is in your hand already, a
 
 ![The track builder: a road with curves and a checkpoint on a grid of grass, seen from above and behind. The next block lies at its end in a green frame. On the left are the pictures of the blocks that fit there, above the picture Undo, Redo and a large button Test drive](images/build.png)
 
-<!-- SHARING: take this paragraph out if the branch track-builder is not in main yet. -->
 **To give your track to a friend,** press **Share it** under **More** in the builder. It makes one small file, a `.tmdstrack`. Your friend drops it on the toolkit, sees what it is, and presses **Open this track**. Parts of the game's own tracks are not in the file: they come out of your friend's own game. The track's name, yours, and your drives go along only if you tick them.
-<!-- SHARING: end -->
 
 ## Blocks of your own
 
@@ -162,9 +160,7 @@ The shapes are `hill`, `ramp`, `jump`, `waves`, `table`, `bank` and `dip`. A tri
 
 **To drive on it,** drop `hill.tmdsblock` on the toolkit and press **Use it on a track**. The track then has its own best times, without the game's medals and ghosts. The game's own track stays as it was.
 
-<!-- BLOCK EDITOR: take this paragraph out if the branch block-editor is not in main yet. -->
-**Without the command line:** open a block on the page **Blocks** and press **Change this block**. Choose a ready shape, such as *Hill* or *Jump*, or pull at the points yourself. After each change trial cars drive over it at three speeds and you see their ways, and a test drive puts you at the wheel. The block is stored by itself.
-<!-- BLOCK EDITOR: end -->
+**Without the command line:** open a block on the page **Blocks** and press **Change this block**. Choose a ready shape, such as *Hill* or *Jump*, or pull at the points yourself. Under *Ground* you paint grass, or a boost. After each change trial cars drive over it at three speeds and you see their ways, and a test drive puts you at the wheel. The block is stored by itself.
 
 **Into the real game:** this makes a copy of your game in which your block takes the place of the game's on every track. Your own file stays as it is.
 
@@ -172,7 +168,7 @@ The shapes are `hill`, `ramp`, `jump`, `waves`, `table`, `bank` and `dip`. A tri
 tmds blocks into-game hill.tmdsblock --game "path/to/rom.nds" -o my-blocks.nds
 ```
 
-First it says which tracks change and whether there is room. It is tried in an emulator, not on a real console. The copy is for yourself and must not be passed on. Neither is a block made like this, as something of the game's block is still in it.
+First it says which tracks change and whether there is room. **So far nobody sees your hill there:** the car drives over it, but the game still draws its own block. A block with painted ground is refused for now. It is tried in an emulator, not on a real console. The copy is for yourself and must not be passed on. Neither is a block made like this, as something of the game's block is still in it.
 
 **A track into the real game:** `tmds saves add-track --help` says how a track from one save gets into a copy of another. A track that you have built in the toolkit can't go that way yet.
 

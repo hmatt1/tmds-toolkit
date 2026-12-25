@@ -62,7 +62,7 @@ On a phone *Physics*, *Fly around* and *Programs* are not there. *Programs* is n
 | 6 | **What is seen: display, smoke, lights** | *What you see* under *More options* opens the card that the arrow opens (`tracks/mod.rs`) | S |
 | 7 | **A track as a 3D model, and the way back from Blender** | The button moves from *More options* to below *Build on this track*. One line on its card: *Changed a block or a car? Drop the file here to see it in the game's light* (`save_card.rs`) | S |
 | 8 | **Scripts and AI assistants** | The button is called *Programs and AI*. On its card `docs/scripting.md` is a link and no longer only a name (`programs.rs`) | S |
-| 9 | **A block of one's own** | **Settled otherwise:** *Change this block* on the page *Blocks* opens the block editor (block-editor.md, on its branch) | |
+| 9 | **A block of one's own** | **Settled otherwise:** *Change this block* on the page *Blocks* opens the block editor (block-editor.md) | |
 | 10 | **That block in the real game** | On the page of a `.tmdsblock`, a line *For an emulator*: the `tmds blocks into-game` command, with *Copy* (`viewers/block.rs`) | S |
 
 - **10 needs `tmds`,** which today one has to build. It is worth it for people only with the [ready-made downloads](downloads.md), or a button in place of the command.

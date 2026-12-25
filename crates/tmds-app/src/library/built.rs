@@ -688,19 +688,21 @@ impl TmdsApp {
         self.desk.built.none_in.set(None);
     }
 
-    /// Everything is to be forgotten: no track is stored any more, nor put aside when the game is closed.
+    /// Everything is to be forgotten, blocks that are changed here as well: no track is stored any more, nor put aside when the game is closed.
     pub(super) fn forget_tracks(&mut self) {
         let mut session = self.host.shell().session();
         let all: Vec<u32> = session.track_versions().into_iter().map(|t| t.0).collect();
         all.into_iter().for_each(|n| session.drop_track(n));
         drop(session);
         self.desk.built.forget();
+        self.forget_blocks();
     }
 
     // --- without its game, and without its window --------------------------------------------------------------
 
     /// The game is about to be closed. What is not stored waits for the next one, and is stored then.
     pub(super) fn put_tracks_aside(&mut self) {
+        self.put_blocks_aside();
         self.see_changes();
         self.store_tracks_now();
         let session = self.host.shell().session();

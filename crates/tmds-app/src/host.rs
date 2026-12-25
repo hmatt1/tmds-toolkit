@@ -4,6 +4,7 @@
 //! [`Host::after_ui`] runs at the end of a pass.
 
 use eframe::egui;
+use tmds_session::own_blocks::MadeBlock;
 use tmds_session::{Picture, Shell, Studio};
 use web_time::{Duration, Instant};
 
@@ -30,7 +31,7 @@ const EARLY: Duration = Duration::from_millis(1);
 const PAD: Duration = Duration::from_millis(100);
 
 /// Another number in every window.
-fn chance() -> u64 {
+pub fn chance() -> u64 {
     #[cfg(target_arch = "wasm32")]
     let any = web_sys::js_sys::Math::random().to_bits();
     #[cfg(not(target_arch = "wasm32"))]
@@ -43,7 +44,7 @@ fn chance() -> u64 {
 }
 
 /// The day in UTC, as days since 1970-01-01, if the clock can be right.
-fn today() -> Option<u32> {
+pub fn today() -> Option<u32> {
     let since = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH);
     u32::try_from(since.ok()?.as_secs() / 86_400).ok()
 }
@@ -84,6 +85,8 @@ pub struct Host {
     pub only_open: Vec<String>,
     /// The tracks that are built here and not stored, in words. They come back when the game is only closed.
     pub open_tracks: Vec<String>,
+    /// The blocks of a game that is closed, in words, as long as they are not stored.
+    pub open_blocks: Vec<String>,
     /// What the storage has of each track, for a tab that goes.
     #[cfg(target_arch = "wasm32")]
     goes_tracks: goes_tracks::Goes,
@@ -174,6 +177,7 @@ impl Host {
             keeping: false,
             only_open: Vec::new(),
             open_tracks: Vec::new(),
+            open_blocks: Vec::new(),
             #[cfg(target_arch = "wasm32")]
             goes_tracks,
             looks_wait: false,
@@ -205,8 +209,25 @@ impl Host {
     pub fn is_at_ease(&self) -> bool {
         let session = self.shell.session();
         let s = session.state();
-        let is_building = s.building.open().is_some();
+        // One that is changed, or one of which something is nowhere else yet.
+        let open = s.building.blocks.open().and_then(|n| s.doc.own_block(n));
+        let has_blocks =
+            open.is_some_and(|b| !b.is_level()) || s.blocks_only_here().next().is_some();
+        let is_building = s.building.open().is_some() || has_blocks;
         !self.would_lose && !s.drive.is_on() && s.stage.timeline.is_none() && !is_building
+    }
+
+    /// The changed blocks that are not stored as they are now. `is_coming`: but for these, by their number and state.
+    pub fn changed_blocks(&self, is_coming: &dyn Fn(u32, &MadeBlock) -> bool) -> Vec<String> {
+        let s = self.shell.session();
+        let blocks = s.state().blocks_only_here();
+        let changed = blocks.filter(|(n, b)| !is_coming(*n, b));
+        changed
+            .map(|(n, b)| {
+                let name = s.state().block_name(n).unwrap_or(&b.name);
+                format!("the block \"{name}\"")
+            })
+            .collect()
     }
 
     /// What is gone with this window: the names of drives, and how ghosts look.
@@ -214,6 +235,8 @@ impl Host {
         let mut all = self.shell.session().unsaved();
         all.extend(self.only_open.iter().cloned());
         all.extend(self.open_tracks.iter().cloned());
+        all.extend(self.changed_blocks(&|_, _| false));
+        all.extend(self.open_blocks.iter().cloned());
         all.extend(self.looks_wait.then(|| "how your ghosts look".to_owned()));
         all
     }
@@ -227,6 +250,22 @@ impl Host {
     #[cfg(target_arch = "wasm32")]
     pub fn nothing_is_left(&mut self) {
         self.goes_tracks.nothing_is_left();
+    }
+
+    /// The same for changed blocks.
+    #[cfg(target_arch = "wasm32")]
+    pub fn blocks_left_by_others(&mut self) -> Vec<tmds_session::own_blocks::LeftBlock> {
+        self.goes_tracks.blocks_left_by_others()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn no_block_is_left(&mut self) {
+        self.goes_tracks.no_block_is_left();
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn tell_blocks_aside(&mut self, all: Vec<tmds_session::own_blocks::LeftBlock>) {
+        self.goes_tracks.tell_blocks_aside(all);
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -280,6 +319,8 @@ impl Host {
                 || self.films
                 || !self.only_open.is_empty()
                 || !self.open_tracks.is_empty()
+                || !self.open_blocks.is_empty()
+                || session.state().blocks_only_here().next().is_some()
                 || session.has_unsaved()
                 || session.state().is_on_the_way();
             #[cfg(target_arch = "wasm32")]

@@ -29,6 +29,10 @@ impl TracksView {
             if does {
                 studio.send(DriveStop::of());
             }
+        } else if !is_driving && self.shaper.is_open() {
+            if does {
+                self.shaper_goes_back();
+            }
         } else if !is_driving && self.builder.is_open() {
             if does {
                 self.builder_goes_back();
@@ -60,10 +64,12 @@ impl TracksView {
     }
 
     /// How many times there is something to close. In the builder each step leads to another one: out of a test drive, a block that is being moved, the builder,
-    /// and the list below it, which upright is there after each track but a puzzle (`leave_the_builder`).
+    /// and the list below it, which upright is there after each track but a puzzle (`leave_the_builder`). So it is in the block editor, which can lie over the builder. Where that leads
+    /// if it does not, only the app knows.
     pub(super) fn closes_one_after_the_other(&mut self) -> usize {
         let is_any = usize::from(self.closes_the_last(false));
-        if !self.builder.is_open() {
+        let (is_building, is_shaping) = (self.builder.is_open(), self.shaper.is_open());
+        if !is_building && !is_shaping {
             return is_any;
         }
         let is_testing = self.is_driving() && self.is_testing();
@@ -78,9 +84,11 @@ impl TracksView {
         let steps = [
             has_card,
             is_testing,
-            self.builder.moves_a_block(),
-            true,
-            has_list,
+            self.shaper.has_a_step_back(),
+            is_shaping,
+            is_building && self.builder.moves_a_block(),
+            is_building,
+            is_building && has_list,
         ];
         steps.into_iter().filter(|is| *is).count()
     }

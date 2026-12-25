@@ -21,6 +21,7 @@ use super::super::held_lines::{LineDraw, LineId};
 use super::super::over::project;
 use super::super::picture::Frame;
 use super::super::scene;
+use super::super::shape::{cannot_change, change};
 use super::super::stage::Stage;
 use super::hand::{self, Eye, Hand, Seen};
 use super::heard::Cue;
@@ -1051,6 +1052,18 @@ impl TracksView {
             }
             if is_own && w.button_here(egui::Button::new("Remove"), "Del") {
                 acts.push(Act::TakeAway);
+            }
+            if let Some(b) = work.chosen.filter(|_| is_own) {
+                let of = tmds_core::blocks::BlockName {
+                    environment: work.env(),
+                    id: b.id,
+                };
+                let why = cannot_change(&work.kit.library().catalog, of);
+                w.enabled = why.is_none();
+                let hover = why.unwrap_or("Make a block of your own of it, with a hill for one. The track keeps the game's");
+                let make = || change(&studio.read(), of);
+                w.button(egui::Button::new("Change this block"), hover, make);
+                w.enabled = true;
             }
             let from_here = egui::Button::new("Drive from here");
             let hover = "Shift+Enter. Puts the car down on it, without a countdown; nothing counts";

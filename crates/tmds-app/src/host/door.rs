@@ -509,7 +509,7 @@ fn deed(s: &Spec) -> Option<&'static str> {
         "ghosts.follow" => "chose what to watch",
         "tracks.open" => "opened a track",
         name => match name.split('.').next()? {
-            "build" => "built",
+            "build" | "own" => "built",
             "camera" => "moved the camera",
             "drive" => "drove",
             "effects" => "changed effects",

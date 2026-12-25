@@ -190,11 +190,14 @@ impl Session {
         let is_theirs = self.state().drive.who() == Some(who);
         let building = &self.state().building;
         let open = building.open().and_then(|n| building.record(n));
-        if open.is_some_and(|track| !track.may_change(who))
-            && !is_theirs
-            && (is_in_the_way || kind == CommandKind::Drive)
-        {
-            let text = "the person is building a track: wait until they have left the builder";
+        let block = building
+            .blocks
+            .open()
+            .and_then(|n| building.blocks.record(n));
+        let is_open = open.is_some_and(|track| !track.may_change(who))
+            || block.is_some_and(|block| !block.may_change(who));
+        if is_open && !is_theirs && (is_in_the_way || kind == CommandKind::Drive) {
+            let text = "the person is building: wait until they have left the builder";
             return Err(Error::new(Kind::Busy, text).with("why", "building"));
         }
         if self.state().seen.held && method.starts_with("playback.") {

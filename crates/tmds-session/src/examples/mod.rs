@@ -7,6 +7,7 @@ mod drive;
 mod edit;
 mod ghosts;
 mod lines;
+mod own;
 mod physics;
 mod playback;
 mod runs;
@@ -45,6 +46,7 @@ fn areas() -> Vec<Area> {
         physics::area(),
         physics::look_area(),
         build::area(),
+        own::area(),
     ]
 }
 
@@ -56,6 +58,7 @@ fn run(area: Area, left: &mut Vec<&Spec>) {
     }
     let who = Caller::Connection(1);
     s.set_blocks(Some(std::sync::Arc::new(crate::build::made_up::kit())));
+
     for (name, params) in area.before {
         s.call(who, name, params)
             .unwrap_or_else(|e| panic!("{name}: {e}"));

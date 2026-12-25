@@ -497,6 +497,54 @@ fn building_on_a_phone() {
     }
 }
 
+/// Out of the block editor "back" leads step by step as well, and each step has its entry: out of the test drive, off the grounds, to where somebody came from.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn changing_a_block_on_a_phone() {
+    for size in [UPRIGHT[1], LYING[2]] {
+        let mut a = App::on_a_phone(size);
+        a.game();
+        a.run(8);
+        let ctx = a.w.ctx.clone();
+        crate::touch::set_used(&ctx, true);
+        a.open_views();
+        a.tap("Blocks");
+        let blocks = a.app.mode.expect("a view");
+        a.app.source_views[blocks]
+            .select("sta/0x02")
+            .expect("a block");
+        a.run(10);
+        a.tap("Change this block");
+        a.run(20);
+        assert_eq!(a.view(), "Tracks", "{size:?}");
+        assert_eq!(a.app.back_deep(&ctx), 1, "{size:?}");
+        a.w.is_large_enough("a block in the editor");
+        a.tap("Ground");
+        a.run(4);
+        a.w.is_large_enough("its grounds");
+        assert!(a.picture().height() > 90.0, "{size:?}: {:?}", a.picture());
+        assert_eq!(a.app.back_deep(&ctx), 2, "{size:?}");
+        a.tap("Test drive");
+        a.at_the_wheel();
+        a.run(4);
+        for left in [2, 1, 0] {
+            assert_eq!(a.app.back_deep(&ctx), left + 1, "{size:?}");
+            assert!(a.app.back(&ctx, true));
+            a.run(10);
+        }
+        assert_eq!(a.app.back_deep(&ctx), 0, "{size:?}");
+        assert_eq!(a.view(), "Blocks", "{size:?}");
+        // From a page of the library it goes on through that.
+        a.tap("Change this block");
+        a.run(20);
+        a.app.block_from = Some((CameFrom::Page(Page::Library), true));
+        assert_eq!(a.app.back_deep(&ctx), 2, "{size:?}");
+        assert!(a.app.back(&ctx, true));
+        a.run(10);
+        assert!(a.app.desk.page == Page::Library && a.app.back_deep(&ctx) == 1);
+    }
+}
+
 /// *Gas by itself* is off until somebody switches it on, with the reason beside the switch. Then there is no pedal for it, and the next time it is as it was.
 #[test]
 #[ignore = "needs TMDS_ROM"]

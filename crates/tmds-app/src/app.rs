@@ -30,6 +30,9 @@ mod film_at_start;
 /// What happens with files: opening, keeping, closing, forgetting.
 #[path = "library/flow.rs"]
 mod flow;
+/// Blocks that are changed here, on their way into the library.
+#[path = "library/made_blocks.rs"]
+mod made_blocks;
 /// Programs that join.
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "programs.rs"]
@@ -324,6 +327,9 @@ pub struct TmdsApp {
     source_views: Vec<Box<dyn SourceView>>,
     /// The mode shown: `None` = the file browser, `Some(i)` = `source_views[i]`.
     mode: Option<usize>,
+    /// What somebody has left to change a block, and whether the editor has been open since.
+    block_from: Option<(CameFrom, bool)>,
+    made_blocks: made_blocks::MadeBlocks,
     /// What is open, what is kept, and which page is shown.
     desk: Desk,
     #[cfg(not(target_arch = "wasm32"))]
@@ -334,6 +340,13 @@ pub struct TmdsApp {
     drove: bool,
     #[cfg(not(target_arch = "wasm32"))]
     film_at_start: film_at_start::AtStart,
+}
+
+/// Where somebody was before they have changed a block.
+#[derive(Clone, Copy)]
+enum CameFrom {
+    View(usize),
+    Page(flow::Page),
 }
 
 /// For the log (in a browser its console) and natively the terminal. Never a file's name or folder, nor anything out of a
@@ -415,6 +428,8 @@ impl TmdsApp {
             has_told_of_loss: false,
             source_views: Vec::new(),
             mode: None,
+            block_from: None,
+            made_blocks: made_blocks::MadeBlocks::default(),
             desk: Desk::new(library, &cc.egui_ctx),
             #[cfg(not(target_arch = "wasm32"))]
             programs: programs::Programs::default(),
@@ -577,10 +592,15 @@ impl TmdsApp {
             crate::model_view::save_card::back(ctx, false),
         ];
         let over = over.into_iter().filter(|is| *is).count();
-        let pages = self.pages_deep();
+        let pages = self.pages_deep(self.desk.page);
+        // Out of the block editor it goes on to the page from which somebody went there.
+        let behind = match self.block_from {
+            Some((CameFrom::Page(page), true)) if pages == 0 => self.pages_deep(page),
+            _ => 0,
+        };
         let shown = self.mode.and_then(|i| self.source_views.get_mut(i));
         let shown = shown.filter(|_| pages == 0);
-        over + pages + shown.map_or(0, |v| v.back_deep())
+        over + pages + behind + shown.map_or(0, |v| v.back_deep())
     }
 
     /// Somebody has asked for it on the page of a changed block.
@@ -591,6 +611,21 @@ impl TmdsApp {
         }
         if let Some(track) = (self.desk.single.as_mut()).and_then(|s| s.files.wants_track()) {
             self.wants_track(track);
+            ctx.request_repaint();
+        }
+        if let Some(file) = (self.desk.single.as_mut()).and_then(|s| s.files.wants_change()) {
+            let item = self.desk.kept_single().map(|i| i.meant());
+            if self.edit_block(&file, item.as_ref()) {
+                // The page has the version from before, and the library is where the next one will be.
+                let back = match item {
+                    Some(_) => {
+                        self.desk.single = None;
+                        flow::Page::Library
+                    }
+                    None => flow::Page::Single,
+                };
+                self.block_from = Some((CameFrom::Page(back), false));
+            }
             ctx.request_repaint();
         }
         let single = self.desk.single.as_mut();
@@ -604,6 +639,51 @@ impl TmdsApp {
             v.show_block(&block);
         }
         ctx.request_repaint();
+    }
+
+    /// Somebody wants to change a block on the page of the blocks: that is done beside the tracks. Once they are done there, they are where they came from.
+    fn change_a_block(&mut self, ctx: &egui::Context) {
+        let wanted = self.source_views.iter_mut();
+        if let Some(block) = wanted.filter_map(|v| v.wants_to_change()).last() {
+            let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
+            let from = self.mode;
+            self.mode = view_named(&titles, flow::FIRST_VIEW);
+            for v in &mut self.source_views {
+                v.change_block(block);
+            }
+            self.block_from = from.map(|from| (CameFrom::View(from), false));
+            ctx.request_repaint();
+            return;
+        }
+        let before = self.source_views.iter_mut();
+        if let Some(id) = before.filter_map(|v| v.wants_to_go_on()).last() {
+            self.want(id, flow::Want::Change);
+            ctx.request_repaint();
+        }
+        let Some((from, was_open)) = self.block_from else {
+            return;
+        };
+        let is_open = {
+            let studio = self.host.studio();
+            let s = studio.read();
+            s.building.blocks.open().is_some()
+        };
+        if is_open {
+            self.block_from = Some((from, true));
+        } else if was_open {
+            self.block_from = None;
+            // Not if something else is on the screen by now.
+            let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
+            if self.mode == view_named(&titles, flow::FIRST_VIEW)
+                && self.desk.page == flow::Page::Views
+            {
+                match from {
+                    CameFrom::View(view) => self.mode = Some(view),
+                    CameFrom::Page(page) => self.desk.page = page,
+                }
+                ctx.request_repaint();
+            }
+        }
     }
 
     /// Whether the line at the bottom says more than how things are.
@@ -798,6 +878,7 @@ impl eframe::App for TmdsApp {
             // Nothing is painted there, but a track that was built just before is stored all the same.
             if crate::widgets::window_is_hidden(ctx) {
                 self.follow_unseen(ctx);
+                self.follow_made_blocks(ctx);
             }
         }
     }
@@ -815,6 +896,7 @@ impl eframe::App for TmdsApp {
         let full = ui.max_rect();
         crate::sounds::has_clicked(&ctx);
         self.handle_input(&ctx);
+        self.follow_made_blocks(&ctx);
         self.poll_gpu_health();
 
         // Here also while somebody drives by touch: programs are there or not whoever drives how, and fields that moved with every pause would be under no thumb.
@@ -845,6 +927,7 @@ impl eframe::App for TmdsApp {
         #[cfg(not(target_arch = "wasm32"))]
         self.programs_card(&ctx);
         self.show_block_on_track(&ctx);
+        self.change_a_block(&ctx);
         for problem in self.host.after_ui(&ctx) {
             self.notice(problem, true, None);
         }

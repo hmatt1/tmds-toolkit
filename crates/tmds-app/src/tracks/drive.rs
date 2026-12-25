@@ -282,7 +282,7 @@ const PAD_LIMIT: &str = if cfg!(target_arch = "wasm32") {
 };
 
 /// "2026-12-23", from days since 1970-01-01 ([the rule](https://howardhinnant.github.io/date_algorithms.html#civil_from_days)).
-fn date(days: u32) -> String {
+pub fn date(days: u32) -> String {
     let z = u64::from(days) + 719_468;
     let (era, of_era) = (z / 146_097, z % 146_097);
     let year = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
@@ -879,7 +879,11 @@ impl TracksView {
         let key = |i: usize| of[i].1.as_deref().map(|k| (of[i].0, k));
         let word = TO_THE[usize::from(!to_start)];
         let pause = if paused { "Resume" } else { "Pause" };
-        let stops = if is_test { BACK } else { "Stop" };
+        let stops = match (self.shaper.drive.is_some(), is_test) {
+            (true, _) => super::shape::trial::BACK,
+            (_, true) => BACK,
+            _ => "Stop",
+        };
         let stops_with = is_test.then_some((Does::Pause, "Esc"));
         // Everything in the bar, with the longer word where there are two: nothing moves away under the pointer.
         let mut row = vec![
@@ -1123,6 +1127,8 @@ impl TracksView {
             && !self.sound_open.get()
             // The arrows are there.
             && !self.has_lab()
+            // Nothing lies over the block that somebody is about to drive over, and the line below says how.
+            && !(self.shaper.drive.is_some() && !w.has_been_driven())
             && w.refused().is_none()
         {
             // A program lets the time go by itself, and no key of the person's does anything for it.

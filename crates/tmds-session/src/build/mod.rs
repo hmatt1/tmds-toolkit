@@ -32,6 +32,7 @@ use tmds_core::tracks::{TimeOfDay, Track, TrackKind, TrackLibrary, TrackSource, 
 use crate::document::{Document, Part, Value};
 use crate::error::{Error, Kind};
 use crate::history::Caller;
+use crate::own_blocks::{MadeBlock, OwnBlocks, TriedOut, TryOut};
 use crate::score::{Retries, Score};
 
 pub use commands::{BlockAt, EndAt, NewBlock, PlaceAt, SideName, TrackRef};
@@ -313,6 +314,8 @@ pub struct BlockKit {
     puzzles: BTreeMap<TrackSource, Arc<Puzzle>>,
     /// The game's own tracks, to tell what of another one is theirs.
     games: OnceLock<Vec<GameTrack>>,
+    /// Drives the trial cars over a changed block.
+    try_out: Option<TryOut>,
 }
 
 /// [`Fits::from_game`] of an environment, for whoever has the game's files.
@@ -330,6 +333,7 @@ impl BlockKit {
             read_track: None,
             puzzles: BTreeMap::new(),
             games: OnceLock::new(),
+            try_out: None,
         }
     }
 
@@ -347,6 +351,23 @@ impl BlockKit {
             read_track: Some(read),
             ..self
         }
+    }
+
+    /// With the trial cars, for whoever has the game's files where the commands are.
+    pub fn with_trials(self, try_out: TryOut) -> Self {
+        Self {
+            try_out: Some(try_out),
+            ..self
+        }
+    }
+
+    pub(crate) fn try_out(
+        &self,
+        block: &MadeBlock,
+        is_raised: bool,
+    ) -> Option<Result<TriedOut, String>> {
+        let way = self.ends_of(block).and_then(|e| e.way);
+        Some(self.try_out.as_ref()?(block, is_raised, way))
     }
 
     fn game_track(&self, of: TrackSource) -> Option<Track> {
@@ -525,6 +546,8 @@ pub struct Building {
     pub(crate) also_undone: Option<crate::Also>,
     /// The host stores tracks by itself.
     pub(crate) are_stored: bool,
+    /// The blocks that are changed here.
+    pub blocks: OwnBlocks,
 }
 
 impl Building {
@@ -579,6 +602,7 @@ impl Building {
         (self.kit, self.open, self.also_undone) = (None, None, None);
         self.shown = None;
         self.records.clear();
+        self.blocks = OwnBlocks::default();
     }
 
     /// An id that nobody has had.

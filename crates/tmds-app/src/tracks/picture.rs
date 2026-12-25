@@ -207,13 +207,13 @@ impl TrackPicture {
 
     /// Models that were made here, in place of the game's at some pieces, instead of those from before. Whoever places the track anew has to say anew which pieces those are, and at
     /// another time of day they have to be made anew.
-    #[cfg_attr(
-        not(all(test, not(target_arch = "wasm32"))),
-        allow(dead_code, reason = "the block editor's window comes next")
-    )]
     pub fn wear(&mut self, worn: Vec<Worn>) {
         self.worn = worn;
         self.errors.worn = None;
+    }
+
+    pub fn worn(&self) -> &[Worn] {
+        &self.worn
     }
 
     /// No track is shown.
