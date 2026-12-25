@@ -150,6 +150,11 @@ class _Process:
     def running(self):
         return self.handle is not None and self._wait(self.handle, 0) != 0
 
+    def stop(self):
+        """Ends the emulator from another thread. Whoever waits for its answer is told, and closes it as ever."""
+        if self._job:
+            self._terminate(self._job, 1)
+
     def kill(self):
         if self._job:
             self._terminate(self._job, 1)

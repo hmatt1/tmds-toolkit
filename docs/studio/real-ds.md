@@ -141,7 +141,7 @@ Stadium was read on an own track, too: the same but for the colours, where the l
 
 - That is for **all** new blocks of a track together. 64 x 64 in 16 colours takes 2048 bytes and 32 for the colours: 16 of them in Stadium, 8 in Rally.
 - **If there is no room the texture is left out,** and the block is drawn without a picture. Tried: with 2032 bytes left, one of 2048 is refused and one of 1024 taken.
-- At most 96 textures at a time, and 16 colours are cheaper than 256: those always take 512 bytes.
+- At most 96 textures at a time. A race has 51 (Stadium), 48 (Desert) or 58 (Rally) of its own, the same in all 30 of an environment, so 45, 48 and 38 are free. And 16 colours are cheaper than 256: those always take 512 bytes.
 - **Free of cost:** the textures of the environment.
 
 ### 3.3 Main memory (measured)

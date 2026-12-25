@@ -1,12 +1,18 @@
 //! The looks of blocks as the real game needs them, and what is said about that.
 
 use tmds_core::blocks::seen::other_ground;
-use tmds_core::blocks::{BlockFile, Finding, Footprint, games_shapes};
+use tmds_core::blocks::{BlockFile, Finding, Footprint, findings, games_shapes};
 use tmds_core::cars::CarLibrary;
 use tmds_core::pieces::Catalog;
+use tmds_core::pieces::Environment;
 use tmds_core::vfs::Vfs;
-use tmds_models::open::{BlockLook, FromGame, Game, GamesLooks, NoLook, block_looks, not_as_seen};
+use tmds_models::open::{
+    BlockLook, FromGame, Game, GamesLooks, NoLook, NotTogether, PicturesTogether, block_looks,
+    not_as_seen, pictures_together,
+};
 use tmds_models::race_colours;
+
+use crate::blocks_cmd::shown;
 
 /// All looks of a block, or why one of them cannot be made.
 pub type Looks = Result<Vec<BlockLook>, NoLook>;
@@ -42,6 +48,19 @@ pub fn seen_of(
         return Ok([None, None]);
     }
     with_game(vfs, catalog, |game| seen(file, game))
+}
+
+/// What there is to say of the shape at one height. Without the corners that almost meet if the lifting rule has made it: that leaves 1 mm at most between them, over all blocks
+/// (block-editor.md 2.2), and no wheel finds that.
+pub fn of_shape(file: &BlockFile, raised: bool, on: &Footprint) -> Vec<Finding> {
+    let Some(shape) = &file.block.part(raised).shape else {
+        return Vec::new();
+    };
+    let recipe = file.recipe().and_then(Result::ok);
+    let is_lifted = recipe.is_some_and(|r| r.is_understood() && r.has_made(raised, shape));
+    let mut all = findings(shape, on, file.block.environment);
+    all.retain(|f| !(is_lifted && matches!(f, Finding::Cracks { .. })));
+    all
 }
 
 /// Where one drives on another ground than one sees in the real game, for each height with a shape and without a look.
@@ -190,6 +209,77 @@ pub fn compared(all: &[(bool, bool, FromGame)]) -> String {
         false => "Nothing was found",
     };
     format!("{how}. {found}, but {}", FromGame::LIMITS)
+}
+
+/// For each environment with such pictures.
+pub type Together = Result<Vec<(Environment, PicturesTogether)>, String>;
+
+/// What the pictures of these blocks take in a race of each environment, or why they cannot be in one copy of the game: goes on after a colon.
+pub fn together(
+    all: &[(&BlockFile, &[BlockLook])],
+    vfs: &Vfs<'_>,
+    catalog: &Catalog,
+) -> Result<Together, Box<dyn std::error::Error>> {
+    if all.iter().all(|a| a.1.is_empty()) {
+        return Ok(Ok(Vec::new()));
+    }
+    with_game(vfs, catalog, |game| {
+        let mut out = Vec::new();
+        for e in Environment::ALL {
+            let here = all.iter().filter(|a| a.0.block.environment == e);
+            let (files, looks): (Vec<_>, Vec<_>) = here.copied().unzip();
+            let sum = pictures_together(e, &looks, game);
+            let sum = sum.map_err(|no| not_together(e, &files, &looks, no))?;
+            if sum.count > 0 {
+                out.push((e, sum));
+            }
+        }
+        Ok(out)
+    })
+}
+
+fn not_together(
+    e: Environment,
+    files: &[&BlockFile],
+    looks: &[&[BlockLook]],
+    no: NotTogether,
+) -> String {
+    let name = |i: usize| shown(&files[i].name);
+    match no {
+        NotTogether::OneName { picture, blocks } => format!(
+            "{} and {} have two different pictures with one name, {}, and the game would show one of them on both. Make one of the two looks anew",
+            name(blocks[0]),
+            name(blocks[1]),
+            shown_long(&picture)
+        ),
+        NotTogether::TooMany(sum) => {
+            let left = PicturesTogether::left(e);
+            let of = |looks: &&[BlockLook]| !looks.is_empty();
+            let with = (0..files.len()).filter(|i| of(&looks[*i])).map(name);
+            format!(
+                "{} {}. A race in {} has room for {}, and what does not fit is shown without a picture. The same picture in several blocks counts once. Leave a block out, or give them fewer or smaller pictures",
+                with.collect::<Vec<_>>().join(", "),
+                match pictures(sum) {
+                    s if files.len() == 1 => format!("needs {s}"),
+                    s => format!("need {s} together"),
+                },
+                e.name(),
+                pictures(left)
+            )
+        }
+        NotTogether::Unread(why) => format!("the pictures cannot be counted: {}", shown_long(&why)),
+    }
+}
+
+/// `3 pictures of your own with 1200 bytes, and 96 for their colours`
+pub fn pictures(p: PicturesTogether) -> String {
+    format!(
+        "{} {} of your own with {} bytes, and {} for their colours",
+        p.count,
+        if p.count == 1 { "picture" } else { "pictures" },
+        p.bytes,
+        p.colours
+    )
 }
 
 /// What the reader of looks needs of the game.
