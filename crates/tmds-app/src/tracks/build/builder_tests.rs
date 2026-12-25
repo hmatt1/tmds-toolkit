@@ -543,6 +543,38 @@ fn a_finger_gets_at_both_ends_of_a_road() {
     }
 }
 
+/// What can be done with a chosen block is in the picture, on every phone.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_buttons_of_a_chosen_block_fit() {
+    for size in [[360, 560], PHONE, [640, 300], [844, 390], [820, 1180]] {
+        let w = Window::new(None, size);
+        crate::phone::has_no_mouse(&w.ctx);
+        crate::touch::set_used(&w.ctx, true);
+        let mut s = Site::with(w);
+        for _ in 0..3 {
+            s.tap_on("Put it here");
+            s.wait();
+        }
+        s.tap_on("Put back");
+        // A straight: a start has fewer.
+        s.tap_block(3);
+        let id = s.v.view_id.expect("a picture");
+        let picture = s.w.ctx.read_response(id).expect("drawn").rect;
+        for name in ["Move", "Remove", "Change this block", "Drive from here"] {
+            let at = s.w.find(name);
+            let is_in = at.is_some_and(|at| picture.contains_rect(at.expand(6.0)));
+            assert!(
+                is_in,
+                "{size:?}: {name} is at {at:?}, and the picture {picture:?}"
+            );
+        }
+        s.tap_on("Change this block");
+        s.frames(3);
+        assert!(s.v.shaper.is_open(), "{size:?}");
+    }
+}
+
 /// All of a long road, and of the game's own tracks when they are opened to be changed: nothing of it is under a button, wherever that is.
 #[test]
 #[ignore = "needs TMDS_ROM"]

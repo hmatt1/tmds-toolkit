@@ -143,7 +143,9 @@ pub fn paint(p: &egui::Painter, rect: egui::Rect, text: String, taken: [f32; 3],
         return;
     }
     let color = Color32::from_gray(230);
-    let text = p.layout_no_wrap(text, FontId::proportional(14.0), color);
+    // On a narrow phone a long one has two lines: with its frame it is to be in the picture.
+    let most = (rect.width() - 26.0).max(60.0);
+    let text = p.layout(text, FontId::proportional(14.0), color, most);
     let up = height(rect.width(), text.size().x, taken) + lift;
     let at = egui::pos2(rect.center().x, rect.bottom() - up);
     let place = Align2::CENTER_BOTTOM.anchor_size(at, text.size());
