@@ -81,6 +81,10 @@ const NOT_OPEN: &str = "It was driven on a track that somebody has built. Open t
 /// Why a ghost of a track that is built here cannot be watched: it is laid out in another way by now. Its name is not said: this is written into the log.
 const EARLIER: &str = "It was driven on a track of yours as that was before you changed it. It can be watched as soon as the track is like that again.";
 
+/// The same where that track is in the recycle bin.
+const BINNED: &str =
+    "It was driven on a track of yours that is in the recycle bin. Put that back to watch it.";
+
 const NO_RACE: &str = "It fits none of the game's races, platform tracks and puzzles, so there is no track to show it on.";
 
 /// The view a game opens on, by title: what most people come for.
@@ -1217,6 +1221,12 @@ impl TmdsApp {
             if facts.track.is_some_and(|t| self.had_layout(t).is_some()) {
                 return format!(" {EARLIER}");
             }
+            if facts
+                .track
+                .is_some_and(|t| self.binned_with_layout(t).is_some())
+            {
+                return format!(" {BINNED}");
+            }
             return format!(" {}", if is_sure { NOT_OPEN } else { NO_RACE });
         }
         let how = if is_sure { "was driven on" } else { "fits" };
@@ -1234,7 +1244,14 @@ impl TmdsApp {
             all.push(match (&places[..], facts.track) {
                 ([], Some(t)) => match self.had_layout(t) {
                     Some(was) => format!("on an earlier state of your track \"{was}\""),
-                    None => "on a track that somebody has built, in none of the open saves".into(),
+                    None => match self.binned_with_layout(t) {
+                        Some(name) => {
+                            format!("on your track \"{name}\", which is in the recycle bin")
+                        }
+                        None => {
+                            "on a track that somebody has built, in none of the open saves".into()
+                        }
+                    },
                 },
                 ([], None) => "fits none of the game's races, platform tracks and puzzles".into(),
                 ([one], Some(_)) => self.place_name(one),
@@ -2607,7 +2624,9 @@ impl TmdsApp {
         let at = wanted.iter().position(|(id, _)| *id == item.id);
         let want = at.and_then(|at| wanted.remove(at)).map(|(_, w)| w);
         if item.own_kind() == TRACK && item.is_in_bin() {
-            return self.desk.built.learn_name(item, bytes.ok().as_deref());
+            let bytes = bytes.ok();
+            let layouts = self.layouts_in(bytes.as_deref());
+            return self.desk.built.learn(item, bytes.as_deref(), layouts);
         }
         // Forgotten meanwhile, or replaced.
         let index = self.desk.library.index();

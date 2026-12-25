@@ -100,8 +100,10 @@ pub struct Built {
     pub unopened: Vec<LeftTrack>,
     /// What tracks are called, by their files: the list only says which kind of track each is.
     names: HashMap<String, String>,
-    /// In the bin of the list with this number every track has its name, as far as it can be read.
-    named_in: u64,
+    /// The layouts that a track has had, by its file, as far as that was read with the game open: they say which drives were made on it.
+    layouts: HashMap<String, Vec<[u8; 20]>>,
+    /// In the bin of the list with this number every track has its name, as far as it can be read. And whether its layouts are known as well.
+    named_in: (u64, bool),
     /// So many lists were asked for because a track could not be stored. They bring no news.
     own_loads: usize,
     /// The window is being closed since then, as soon as everything is stored.
@@ -176,11 +178,20 @@ impl Built {
         self.names.get(file).map(String::as_str)
     }
 
-    /// `bytes`: its file. If nobody can read it, what the list says has to do: it is not read again and again.
-    pub fn learn_name(&mut self, item: &Item, bytes: Option<&[u8]>) {
+    /// `bytes`: its file. If nobody can read it, what the list says has to do: it is not read again and again. `layouts`: those that it has had, if there is a
+    /// game to tell.
+    pub fn learn(&mut self, item: &Item, bytes: Option<&[u8]>, layouts: Option<Vec<[u8; 20]>>) {
+        if let Some(layouts) = layouts {
+            self.layouts.insert(item.own_file().to_owned(), layouts);
+        }
         let name = bytes.and_then(build::name_of);
         let name = name.unwrap_or_else(|| item.name.clone());
         self.names.insert(item.own_file().to_owned(), name);
+    }
+
+    /// The layouts that the track in this file has had.
+    pub fn layouts_of(&self, file: &str) -> &[[u8; 20]] {
+        self.layouts.get(file).map_or(&[], Vec::as_slice)
     }
 
     pub fn refused(&self, id: &str) -> Option<&str> {
@@ -378,6 +389,9 @@ impl TmdsApp {
         (link.writing, link.at_once) = (Some((new.file.clone(), link.seen)), false);
         let item = link.item.clone();
         self.desk.built.names.insert(new.file.clone(), own_name);
+        if let Some(layouts) = self.layouts_in(Some(&bytes)) {
+            self.desk.built.layouts.insert(new.file.clone(), layouts);
+        }
         let edit = match item {
             Some((id, file)) => Edit::Rewrite { id, file, new },
             None => Edit::Keep(new),
@@ -503,7 +517,8 @@ impl TmdsApp {
         let links = &self.desk.built.links;
         let is_it = |l: &&Link| l.item.as_ref().is_some_and(|(id, _)| *id == item.id);
         let old = links.iter().find(is_it).map(|l| (l.number, !l.is_stored()));
-        self.desk.built.learn_name(item, Some(bytes));
+        let layouts = self.layouts_in(Some(bytes));
+        self.desk.built.learn(item, Some(bytes), layouts);
         if let Some((number, true)) = old {
             // Something was built here while it was being read.
             return self.split_track(number);
@@ -638,6 +653,8 @@ impl TmdsApp {
                 ),
                 false => format!("\"{name}\" is not stored. Delete it for good?"),
             };
+            let had = self.layouts_built(number);
+            let text = format!("{text}{}", self.made_on(&had, false));
             self.name_it(text, true, vec![Do::DeleteTrack(number)]);
         }
     }
@@ -749,6 +766,13 @@ impl TmdsApp {
         self.host.open_tracks = names.map(|n| format!("the track \"{n}\"")).collect();
     }
 
+    /// Whether a tab that goes may leave tracks behind: the box is ticked, and that is known. As for finished drives, it is no matter whether the storage takes
+    /// anything at the moment: just then nothing else has them.
+    pub(in crate::app) fn may_leave_tracks(&self) -> bool {
+        let library = &self.desk.library;
+        library.keeps() && !library.is_unknown() && !library.has_no_place()
+    }
+
     /// What a tab that goes would leave behind, by the numbers of the tracks. In a browser no frame comes any more then.
     fn tell_bases(&mut self, may_keep: bool) {
         let links = self.desk.built.links.iter();
@@ -759,11 +783,30 @@ impl TmdsApp {
 
     // --- the names, for the bin --------------------------------------------------------------------------------
 
-    /// The next track in the bin whose name nobody knows: on its page they would all look alike.
+    /// The layouts that the track in a file is known to have had: `None` without a game, which alone can tell. None at all, if it is no track.
+    pub(super) fn layouts_in(&self, bytes: Option<&[u8]>) -> Option<Vec<[u8; 20]>> {
+        let session = self.host.shell().session();
+        session.state().building.kit()?;
+        Some(
+            bytes
+                .and_then(|b| session.layouts_in(b))
+                .unwrap_or_default(),
+        )
+    }
+
+    fn has_blocks(&self) -> bool {
+        let session = self.host.shell().session();
+        session.state().building.kit().is_some()
+    }
+
+    /// The next track in the bin of which nobody knows the name, since on its page they would all look alike; or the layouts, which the drives that were made on
+    /// it ask for wherever they are shown.
     pub(super) fn next_name(&self) -> Option<Item> {
         let desk = &self.desk;
-        let lists = desk.library.lists;
-        if desk.page != Page::Bin || desk.built.named_in == lists || desk.library.is_busy() {
+        let has_blocks = self.has_blocks();
+        let is_asked = desk.page == Page::Bin || has_blocks;
+        let known = desk.built.named_in == (desk.library.lists, has_blocks);
+        if !is_asked || known || desk.library.is_busy() {
             return None;
         }
         let index = desk.library.index()?;
@@ -771,7 +814,9 @@ impl TmdsApp {
         let all = bin.order.iter().filter_map(|at| index.items.get(*at));
         let mut tracks = all.filter(|i| i.own_kind() == TRACK);
         let is_new = |i: &&Item| {
-            let is_known = desk.built.names.contains_key(i.own_file());
+            let file = i.own_file();
+            let lacks_layouts = has_blocks && !desk.built.layouts.contains_key(file);
+            let is_known = desk.built.names.contains_key(file) && !lacks_layouts;
             !is_known && i.can_come_back()
         };
         tracks.find(is_new).cloned()
@@ -779,8 +824,9 @@ impl TmdsApp {
 
     /// All names are known that can be.
     pub(super) fn names_are_known(&mut self) {
-        if self.desk.page == Page::Bin && !self.desk.library.is_busy() {
-            self.desk.built.named_in = self.desk.library.lists;
+        let has_blocks = self.has_blocks();
+        if (self.desk.page == Page::Bin || has_blocks) && !self.desk.library.is_busy() {
+            self.desk.built.named_in = (self.desk.library.lists, has_blocks);
         }
     }
 
@@ -814,7 +860,8 @@ impl TmdsApp {
         }));
         self.host.open_tracks = only_open;
         self.host.keeping |= can && self.desk.built.waits();
-        self.tell_bases(can);
+        let may_leave = self.may_leave_tracks();
+        self.tell_bases(may_leave);
         #[cfg(target_arch = "wasm32")]
         if self.desk.built.is_all_stored() {
             self.host.nothing_is_left();

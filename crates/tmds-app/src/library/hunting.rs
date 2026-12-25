@@ -26,6 +26,8 @@ enum Because {
     IsFull {
         bin: bool,
     },
+    /// What is left is kept for tracks ([`crate::library::index::FOR_TRACKS`]).
+    IsForTracks,
     Trouble(Trouble),
     /// The box is not ticked any more.
     NotWanted,
@@ -70,6 +72,12 @@ impl Hunt {
     /// Whether this one is being written just now without anybody having asked for it.
     pub fn is_writing(&self, file: &str) -> bool {
         self.busy.as_deref() == Some(file)
+    }
+
+    /// The window goes as soon as everything is written.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn is_closing(&self) -> bool {
+        self.closes
     }
 
     /// Whether this one is not written yet.
@@ -335,6 +343,9 @@ impl TmdsApp {
             return Some(Because::Trouble(why));
         }
         if let Some(index) = library.index().filter(|_| library.is_full_for_drives()) {
+            if !index.is_full() {
+                return Some(Because::IsForTracks);
+            }
             let bin = !index.has_all_drives();
             return Some(Because::IsFull { bin });
         }
@@ -354,6 +365,9 @@ impl TmdsApp {
         let why = match because {
             Because::IsFull { bin: false } => "your library is full",
             Because::IsFull { bin: true } => "your library is full with what is in its recycle bin",
+            Because::IsForTracks => {
+                "the last 50 places in your library are kept for tracks you build"
+            }
             Because::Trouble(Trouble::Full) => "there is no room left on this device",
             Because::Trouble(Trouble::Busy) if HERE == Place::Browser => {
                 "your browser's storage doesn't answer"
@@ -393,7 +407,7 @@ impl TmdsApp {
                     let all = index.into_iter().flat_map(Index::binned);
                     act = Some(Act::AskDelete(all.map(Item::meant).collect()));
                 }
-            } else if because == (Because::IsFull { bin: false }) {
+            } else if [Because::IsForTracks, Because::IsFull { bin: false }].contains(&because) {
                 makes_way = ui.button("Make room\u{2026}").clicked();
             } else if !matches!(because, Because::Trouble(_))
                 && self.desk.page != Page::Library

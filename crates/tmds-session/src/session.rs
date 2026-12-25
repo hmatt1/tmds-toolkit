@@ -911,6 +911,13 @@ impl Session {
         again.is_ok_and(|bytes| self.track_file(number) == Some(bytes))
     }
 
+    /// The layouts that the track in this file is known to have had, for the drives that were made on it. `None` without a game, or if it is no track.
+    pub fn layouts_in(&self, file: &[u8]) -> Option<Vec<[u8; 20]>> {
+        let kit = self.state.building.kit.as_ref()?;
+        let (track, record) = crate::build::read(file).ok()?;
+        Some(kit.had(&track, &record))
+    }
+
     /// The track of the project that this file is of, however it has changed since.
     pub fn track_of_file(&self, file: &[u8]) -> Option<u32> {
         let (_, record) = crate::build::read(file).ok()?;

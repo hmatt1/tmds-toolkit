@@ -543,6 +543,57 @@ impl TmdsApp {
         Some(found.of.name.to_string())
     }
 
+    /// The name of a track in the recycle bin that was laid out like this.
+    pub(super) fn binned_with_layout(&self, print: Print) -> Option<String> {
+        let built = &self.desk.built;
+        let index = self.desk.library.index()?;
+        let mut tracks = index.binned().filter(|i| i.own_kind() == TRACK);
+        let found = tracks.find(|i| built.layouts_of(i.own_file()).contains(&print.0))?;
+        Some(built.called(found).to_owned())
+    }
+
+    /// The layouts that a track of the project has had.
+    pub(super) fn layouts_built(&self, number: u32) -> Vec<[u8; 20]> {
+        let mut all = self.desk.links.built.iter();
+        let found = all.find(|b| b.number == number);
+        found.map_or_else(Vec::new, |b| b.had.clone())
+    }
+
+    /// How many drives in the library were made on a track with one of these layouts, which is none of the game's, and whether one of them can still be watched.
+    pub(super) fn drives_on(&self, had: &[[u8; 20]]) -> (usize, bool) {
+        let index = self.desk.library.index();
+        let ghosts = index.into_iter().flat_map(Index::kept);
+        let ghosts = ghosts.filter(|i| i.kind == GHOST);
+        let (mut count, mut is_there) = (0, false);
+        for i in ghosts {
+            let on = i.on.as_deref();
+            let Some(fits) = self.desk.links.places.get(&i.file) else {
+                continue;
+            };
+            let is_built = built_one(fits, on).is_some() || fits.games.is_empty();
+            if is_built && fits.print.is_some_and(|p| had.contains(&p.0)) {
+                count += 1;
+                is_there |= !self.places_of(fits, on).is_empty();
+            }
+        }
+        (count, is_there)
+    }
+
+    /// What becomes of the drives that were made on tracks that go for good. `are_gone`: these are no tracks of the project any more.
+    pub(super) fn made_on(&self, had: &[[u8; 20]], are_gone: bool) -> String {
+        let (n, is_there) = self.drives_on(had);
+        let drives = match n {
+            0 => return String::new(),
+            1 => " 1 drive was made on it. It stays in your library".to_owned(),
+            n => format!(" {n} drives were made on it. They stay in your library"),
+        };
+        match are_gone && is_there {
+            // Another track is laid out like it.
+            true => format!("{drives}."),
+            false => format!("{drives}, but can't be watched without that track."),
+        }
+    }
+
     /// Which drives are on the list without what counts: on a platform track their retries, and of those that were stored by themselves how they were driven.
     /// A version that does not know these has written it, today or some time. One of them, and nobody could say what the best drive of its track is. So each
     /// file is read once, one after the other, for both, and then the list gets all of it in one change.
@@ -555,7 +606,7 @@ impl TmdsApp {
         }
         let lacks = |i: &Item, facts: &Facts| {
             let lacks_retries = facts.track.is_some() && facts.retries.is_none();
-            let places = lacks_retries.then(|| self.places(i.own_file(), None));
+            let places = lacks_retries.then(|| self.places(i.own_file(), i.on.as_deref()));
             let is_platform =
                 places.is_some_and(|p| p.iter().any(|t| t.kind == TrackKind::Platform));
             let is_unclear = is_platform || i.by_itself && facts.going.is_none();
@@ -1409,8 +1460,13 @@ impl TmdsApp {
         let on = on.or_else(|| open.and_then(|g| g.held.on.clone()));
         match self.places(file, on.as_deref())[..] {
             [] if self.is_of_a_built_one(file, on.as_deref()) => {
-                let is_earlier = self.was_built_as(file).is_some();
-                self.warn(if is_earlier { EARLIER } else { NOT_OPEN }.into(), None);
+                let print = self.desk.links.places.get(file).and_then(|f| f.print);
+                let is_binned = print.is_some_and(|p| self.binned_with_layout(p).is_some());
+                match self.was_built_as(file) {
+                    Some(_) => self.warn(EARLIER.into(), None),
+                    None if is_binned => self.warn(BINNED.into(), Some(Do::OpenBin)),
+                    None => self.warn(NOT_OPEN.into(), None),
+                }
             }
             [] => self.warn(NO_RACE.into(), None),
             [track] => self.watch_there(file, track),
