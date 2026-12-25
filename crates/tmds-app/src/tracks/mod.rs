@@ -30,6 +30,7 @@ mod drive_hint;
 pub(crate) mod drive_tests;
 mod editor;
 mod fade;
+mod fewer;
 pub mod film;
 mod film_card;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -289,6 +290,8 @@ struct TracksView {
     /// What of the session the last picture showed, and how often playing had begun by then.
     drawn: (u64, u64, u8),
     went_behind: u64,
+    /// For [`TracksView::keep_up`]: whether the race ran in the last picture, and the step of who drives.
+    kept_up: (bool, i64),
     /// The camera is on the bumper of its car, which is not drawn then.
     on_board: bool,
     /// Somebody has dragged in the picture ([`TracksView::mouse_help`]).
@@ -392,6 +395,7 @@ impl TracksView {
             above: camera::above(),
             drawn: (0, 0, 0),
             went_behind,
+            kept_up: (false, 0),
             on_board: false,
             has_dragged: false,
             view_id: None,
@@ -1220,6 +1224,7 @@ impl TracksView {
         }
         widgets::before_the_picture(ui, &self.playback.studio);
         self.follow_the_session();
+        self.keep_up(ui.ctx());
         self.renew_lines();
         if self.moving_sky {
             self.screen.turn_sky(ui);
@@ -1277,6 +1282,44 @@ impl TracksView {
         self.drawn = key;
     }
 
+    /// Whether the race can do with all pixels, by how long the pictures take.
+    fn keep_up(&mut self, ctx: &egui::Context) {
+        let before = self.screen.fewer.share();
+        let now = {
+            let s = self.playback.state();
+            let t = &s.stage.transport;
+            let (runs, step) = match s.drive.wheel() {
+                Some(w) => (w.is_running() && w.has_begun(), w.step_now()),
+                None => (t.playing, 0),
+            };
+            let is_driving = s.drive.wheel().is_some();
+            // In the countdown, or where somebody begins to watch.
+            let begins = match is_driving {
+                true => step <= 0 && self.kept_up.1 > 0,
+                false => runs && !self.kept_up.0,
+            };
+            self.kept_up = (runs, step);
+            fewer::Now {
+                is_on: is_driving || runs,
+                runs: runs && self.screen.picture.loading.is_none(),
+                begins,
+            }
+        };
+        if self.playback.fewer_pixels.get() {
+            let passed = ctx.input(|i| i.unstable_dt);
+            self.screen.fewer.turn(f64::from(passed), now);
+        } else {
+            self.screen.fewer = fewer::Fewer::default();
+        }
+        let share = self.screen.fewer.share();
+        if share != before {
+            // The lines are as wide as before.
+            let pixels = &self.lines.pixels;
+            pixels.set(pixels.get() * share / before);
+            self.screen.render_needed = true;
+        }
+    }
+
     /// How far the sky has turned: with the race, or by itself for whoever wants that.
     fn sky_angle(&self) -> Option<i32> {
         if self.moving_sky {
@@ -1331,6 +1374,7 @@ impl TracksView {
             },
             smoke: &smoke,
             over: &over,
+            share: Some(self.screen.fewer.share()).filter(|s| *s < 1.0),
             ..Frame::default()
         };
         let (rigs, playback) = (&self.rigs, &self.playback);
@@ -1844,6 +1888,9 @@ impl SourceView for TracksView {
         let mut gas = p.gas_by_itself.get();
         s.flag("tracks.gas_by_itself", &mut gas, false);
         p.gas_by_itself.set(gas);
+        let mut fewer = p.fewer_pixels.get();
+        s.flag("tracks.fewer_pixels", &mut fewer, true);
+        p.fewer_pixels.set(fewer);
         let mut is_short = p.state().wants_short_countdown();
         s.flag("tracks.short_countdown", &mut is_short, true);
         p.studio.want_short_countdown(is_short);

@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::Value as Json;
 use tmds_core::ghosts::{Medal, MedalGhost};
@@ -1315,6 +1316,14 @@ impl Session {
             coming,
         };
         stage.transport.advance(sight, seen, seconds)
+    }
+
+    /// While the race runs: so much time has to go by until a picture can show something else. `None`: there is something with every picture.
+    pub fn rests(&self) -> Option<Duration> {
+        match self.state.drive.wheel() {
+            Some(w) => w.rests(),
+            None => self.state.stage.transport.rests(),
+        }
     }
 
     /// Whether the clock runs, if the next turn finds things as `seen`.

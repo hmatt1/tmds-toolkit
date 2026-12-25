@@ -224,6 +224,12 @@ impl Driver {
         turn
     }
 
+    /// So much time has to go by until the next update is due. Before that [`Driver::turn`] changes nothing.
+    pub fn until_next(&self) -> Duration {
+        let nanos = (ONE_UPDATE - self.owed).div_ceil(u128::from(UPDATES));
+        Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
+    }
+
     /// One update with the buttons as they are, without any clock and also while paused: for scripts, tests, and going on step by step.
     pub fn update(&mut self) -> Result<Events, Stop> {
         let raw = self.held.take();

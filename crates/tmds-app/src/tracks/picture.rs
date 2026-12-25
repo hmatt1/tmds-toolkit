@@ -77,6 +77,8 @@ pub struct Frame<'a> {
     pub smoke: &'a [PuffDraw],
     /// Over all of it, the last one on top. [`HeldOver`] has them.
     pub over: &'a [PictureDraw],
+    /// Drawn with this share of the pixels in each direction, all but what is over it (`fewer.rs`). `None`: with all.
+    pub share: Option<f32>,
 }
 
 /// What went wrong with the overlays and the frame. The lines have their own ([`HeldLines::error`]).

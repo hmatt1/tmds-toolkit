@@ -251,6 +251,7 @@ impl TracksView {
             aspect: _,
             drawn: _,
             went_behind: _,
+            kept_up: _,
             on_board: _,
             camera_chosen: _,
             audience: _,

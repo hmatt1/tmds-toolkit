@@ -259,6 +259,76 @@ fn a_whole_race_with_the_gas_by_itself() {
     }
 }
 
+/// A phone that is too slow for all pixels: the picture gets fewer, and the drive is the same to the last byte. Whoever wants all of them keeps them.
+#[test]
+fn a_slow_phone_drives_the_same() {
+    let drive = |fewer: bool| {
+        let mut p = Phone::new(UPRIGHT);
+        p.v.playback.fewer_pixels.set(fewer);
+        p.drive();
+        let [gas, steer] = [Part::Gas, Part::Steer].map(|x| p.at(x));
+        // 25 pictures a second.
+        p.w.seconds = 0.04;
+        p.frame(vec![touch(1, TouchPhase::Start, gas)]);
+        let mut least = 1.0f32;
+        let patience = Patience::new();
+        while p.wheel(Wheel::step_now) <= 60 {
+            p.frame(Vec::new());
+            least = least.min(p.v.screen.fewer.share());
+            patience.check("the race");
+        }
+        for right in [1.0, -1.0, -1.0, 1.0] {
+            let side = steer + vec2(40.0 * right, 0.0);
+            p.frame(vec![touch(2, TouchPhase::Start, side)]);
+            p.frame(vec![touch(2, TouchPhase::End, side)]);
+        }
+        let patience = Patience::new();
+        while p.wheel(Wheel::finish_raw).is_none() {
+            p.frame(Vec::new());
+            least = least.min(p.v.screen.fewer.share());
+            patience.check("the finish");
+        }
+        p.frame(vec![touch(1, TouchPhase::End, gas)]);
+        p.wait("the end", |p| p.wheel(Wheel::status) == Status::Over);
+        p.frames(2);
+        p.tap("Keep it");
+        p.wait("the check", |p| {
+            let s = p.v.playback.state();
+            matches!(s.checks.get(&1), Some(Check::Same))
+        });
+        let shell = p.w.host.shell();
+        let params = serde_json::json!({ "ghost": "g1", "to": "return" });
+        let file = shell
+            .session()
+            .call(tmds_session::Caller::Person, "ghosts.export", params);
+        (file.expect("a file"), least)
+    };
+    let ((slow, fewer), (all, not)) = (drive(true), drive(false));
+    assert!(fewer < 1.0 && not == 1.0, "{fewer} {not}");
+    assert_eq!(slow, all);
+}
+
+/// The session says how long nothing moves: a moment before that nothing has, and then there is one step.
+#[test]
+fn the_next_step_comes_when_it_is_said() {
+    let mut p = Phone::new(UPRIGHT);
+    p.drive();
+    p.wait("some way", |p| p.wheel(Wheel::step_now) > 10);
+    let shell = p.w.host.shell();
+    let seen = shell.report();
+    let mut session = shell.session();
+    let step = |s: &tmds_session::Session| s.state().drive.wheel().map(Wheel::step_now);
+    for _ in 0..100 {
+        let before = step(&session).expect("somebody drives");
+        let rest = session.rests().expect("it runs").as_secs_f64();
+        assert!(rest > 0.0 && rest < 0.0168, "{rest}");
+        session.advance((rest - 1e-6).max(0.0), seen);
+        assert_eq!(step(&session), Some(before));
+        session.advance(2e-6, seen);
+        assert_eq!(step(&session), Some(before + 1));
+    }
+}
+
 /// Keys and pads have a gas of their own, whatever is chosen for fingers.
 #[test]
 fn a_key_takes_the_gas_back() {
