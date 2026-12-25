@@ -485,6 +485,11 @@ impl Race {
         }
     }
 
+    /// Where its pieces stand, if that is known.
+    pub fn layout(&self) -> Option<&Track> {
+        self.track.as_deref()
+    }
+
     /// Whether a ghost is switched on.
     pub fn is_on(doc: &Document, key: GhostKey) -> bool {
         match key {

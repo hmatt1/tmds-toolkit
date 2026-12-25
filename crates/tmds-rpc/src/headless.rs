@@ -380,6 +380,16 @@ impl Headless {
                     return false;
                 }
             }
+            loop {
+                let portion = self.session().next_portion();
+                let Some(mut portion) = portion else { break };
+                let done = portion.go(|| !cancelled());
+                self.session().give_portion(portion);
+                idle = 0;
+                if !done {
+                    return false;
+                }
+            }
             // Nothing else is left: the track is as open as it can be.
             if idle > 0
                 && let Some(job) = self.opening.take()

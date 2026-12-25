@@ -23,6 +23,8 @@ pub enum Intake {
     Single(LoadedFile),
     /// A recorded drive.
     Ghost(Box<WholeGhost>),
+    /// The tries of a training.
+    Pack(Box<OpenPack>),
     /// A library that was exported.
     Library(Box<Bundle>),
     /// Nothing is opened, and what was open stays. The reason holds neither the file's name nor anything from it.
@@ -49,6 +51,13 @@ pub struct WholeGhost {
     pub sha1: String,
 }
 
+/// A pack with the tries of a training, as a file that has been read.
+pub struct OpenPack {
+    pub name: String,
+    pub sha1: String,
+    pub pack: std::sync::Arc<tmds_sim::pack::Pack>,
+}
+
 /// How packed files begin: zip (also an empty or a split one), 7z, RAR, gzip.
 const PACKED: [&[u8]; 6] = [
     b"PK\x03\x04",
@@ -58,6 +67,8 @@ const PACKED: [&[u8]; 6] = [
     b"Rar!\x1A\x07",
     b"\x1F\x8B",
 ];
+/// What a ghost pack is called behind the dot.
+const PACK_ENDING: &str = "ghostpack";
 /// Where a DS ROM has the check value of its logo, which is the same in all of them.
 const LOGO_CHECK: (usize, [u8; 2]) = (0x15C, [0x56, 0xCF]);
 
@@ -107,6 +118,19 @@ pub fn sort(file: LoadedFile) -> Intake {
         return match Bundle::read(bytes) {
             Ok(library) => Intake::Library(Box::new(library)),
             Err(why) => Intake::Refused(no_library(why).to_owned()),
+        };
+    }
+    if tmds_sim::pack::is_pack(file.bytes()) || extension(file.label()) == PACK_ENDING {
+        return match tmds_session::read_pack(file.bytes()) {
+            Ok(pack) => {
+                let (name, _, sha1) = file.into_parts();
+                Intake::Pack(Box::new(OpenPack {
+                    name,
+                    sha1,
+                    pack: std::sync::Arc::new(pack),
+                }))
+            }
+            Err(why) => Intake::Refused(why.message),
         };
     }
     // It is a zip file as well, and says what it is in its first entry. One that is a block and can't be used says why.
@@ -185,7 +209,7 @@ pub fn sort(file: LoadedFile) -> Intake {
                    changed copies.";
         Intake::WrongGame(why.to_owned())
     } else {
-        let why = "The toolkit can't open this file. It takes your game, saves and ghosts of it, and single models and scripts from it. It also takes 3D models as .glb files, blocks as .tmdsblock files, and tracks as .tmdstrack files or, from TrackMania Nations Forever, as .Challenge.Gbx files.";
+        let why = "The toolkit can't open this file. It takes your game, saves and ghosts of it, and single models and scripts from it. It also takes 3D models as .glb files, blocks as .tmdsblock files, trainings as .ghostpack files, and tracks as .tmdstrack files or, from TrackMania Nations Forever, as .Challenge.Gbx files.";
         Intake::Refused(why.to_owned())
     }
 }

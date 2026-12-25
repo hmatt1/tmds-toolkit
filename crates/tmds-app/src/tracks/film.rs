@@ -84,6 +84,9 @@ struct FilmRace {
     missing: (usize, bool),
     is_settled: bool,
     drawn: bool,
+    /// They drive the tries of trainings that were still to come when the video was asked for.
+    #[cfg(not(target_arch = "wasm32"))]
+    crew: Option<crate::host::crew::Crew>,
 }
 
 /// What an egui without a window paints on.
@@ -372,6 +375,8 @@ impl TracksView {
             screen: glass,
             is_settled: false,
             drawn: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            crew: None,
         }))))
     }
 
@@ -441,6 +446,20 @@ impl FilmRace {
         crate::host::work_here(&self.shell, || start.elapsed() < JOBS_BUDGET);
     }
 
+    /// The same for the tries of trainings, on all cores where there are threads.
+    fn work_on_tries(&mut self) {
+        // What they are driven on may have to be made first.
+        self.work();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let ctx = &self.ctx;
+            let crew = self
+                .crew
+                .get_or_insert_with(|| crate::host::crew::Crew::new(ctx));
+            crew.turn(&mut self.shell.session());
+        }
+    }
+
     fn target(&self) -> Option<&OffscreenTarget> {
         self.view.screen.gpu.as_ref()?.target.as_ref()
     }
@@ -483,6 +502,15 @@ impl FilmRace {
         if !is_known {
             self.work();
             return Ok(Picture::NotYet);
+        }
+        // A video has all the tries that were wanted, also those that were still to come.
+        if self.shell.session().is_driving_crowds() {
+            self.work_on_tries();
+            return Ok(Picture::NotYet);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.crew = None;
         }
         // The cars, their paint and the lines, one thing after the other.
         if self.view.step_ghosts(&self.ctx) {

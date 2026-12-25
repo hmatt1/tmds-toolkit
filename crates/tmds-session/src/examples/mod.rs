@@ -3,6 +3,7 @@
 
 mod build;
 mod camera;
+mod crowds;
 mod drive;
 mod edit;
 mod ghosts;
@@ -39,6 +40,7 @@ fn areas() -> Vec<Area> {
         drive::over_area(),
         drive::last_area(),
         ghosts::area(),
+        crowds::area(),
         runs::area(),
         lines::area(),
         edit::area(),

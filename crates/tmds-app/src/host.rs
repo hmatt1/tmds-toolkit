@@ -11,6 +11,8 @@ use web_time::{Duration, Instant};
 use crate::keys::Hands;
 
 #[cfg(not(target_arch = "wasm32"))]
+pub mod crew;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod door;
 #[cfg(target_arch = "wasm32")]
 mod goes;
@@ -60,6 +62,9 @@ enum Runner {
 pub struct Host {
     shell: Shell,
     runner: Runner,
+    /// They drive the tries of crowds. `None`: this thread does, or there have been none.
+    #[cfg(not(target_arch = "wasm32"))]
+    crew: Option<crew::Crew>,
     /// The last turn's time.
     last: Option<Instant>,
     pace: pace::Pace,
@@ -118,6 +123,13 @@ fn go_on(shell: &Shell, more: impl Fn() -> bool + Copy) {
             break;
         }
     }
+    // The tries of crowds, once nothing else is to be done.
+    while more() {
+        let next = shell.session().next_portion();
+        let Some(mut portion) = next else { break };
+        portion.go(more);
+        shell.session().give_portion(portion);
+    }
 }
 
 /// A turn of the jobs of a session that has no window, as a film's: all on this thread.
@@ -161,6 +173,8 @@ impl Host {
             goes: goes::Goes::new(shell.studio()),
             shell,
             runner,
+            #[cfg(not(target_arch = "wasm32"))]
+            crew: None,
             last: None,
             pace: pace::Pace::default(),
             hands: Hands::default(),
@@ -329,7 +343,7 @@ impl Host {
         // The track comes first, unless nobody looks.
         let waits = seen.picture == Some(Picture::Loading);
         if !waits {
-            self.work();
+            self.work(ctx);
         }
         let session = self.shell.session();
         // A thread that works on a job asks for a turn itself when it is done.
@@ -354,7 +368,8 @@ impl Host {
     }
 
     /// Runs the jobs, or takes back what the thread has done.
-    fn work(&mut self) {
+    #[cfg_attr(target_arch = "wasm32", expect(unused_variables))]
+    fn work(&mut self, ctx: &egui::Context) {
         let start = Instant::now();
         let more = || start.elapsed() < JOBS_BUDGET;
         self.shell.session().start_jobs();
@@ -373,6 +388,10 @@ impl Host {
                         Ok(slice) => session.give_back(slice),
                         Err(job) => session.job_broke(job),
                     }
+                }
+                if self.crew.is_some() || session.is_driving_crowds() {
+                    let crew = self.crew.get_or_insert_with(|| crew::Crew::new(ctx));
+                    crew.turn(&mut session);
                 }
             }
         }

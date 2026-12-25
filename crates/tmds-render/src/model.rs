@@ -430,4 +430,6 @@ pub mod limits {
     /// bound for a track is 641 instances × 17 meshes ([`ROM_MAX_MESHES`]) = 10 897
     /// (derived in `scene_limits_cover_the_largest_valid_track`).
     pub const MAX_SCENE_MESHES: usize = 1 << 15;
+    /// Most places over all crowds of a scene ([`crate::Crowd`]): 3.3 MiB.
+    pub const MAX_CROWD_PLACES: usize = 1 << 16;
 }

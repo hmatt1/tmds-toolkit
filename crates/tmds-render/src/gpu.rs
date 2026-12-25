@@ -32,6 +32,7 @@ use crate::overlay::{
 };
 use crate::ribbon::{self, RibbonGpu};
 use crate::scene::{ModelTransform, Scene, ViewMode, Wireframe};
+use crate::strands::{self, GpuStrands, StrandGpu, StrandPoint, StrandsDraw};
 
 /// Colour target format: the DS's 6-bit values scaled to 0-255, not sRGB-encoded (shown as is).
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -48,6 +49,7 @@ const FLAG_TEXTURED: u32 = 4;
 const FLAG_DEPTH_EQUAL: u32 = 8;
 const FLAG_FOG: u32 = 16;
 const FLAG_TRANSLUCENT_PASS: u32 = 32;
+const FLAG_ENVMAP: u32 = 64;
 
 /// The polygon ID of shadow volumes, and of everything they do not darken: cars (`drawShadowVolume`,
 /// `nds-3d.md` §10.2, §11).
@@ -84,6 +86,7 @@ struct FrameUniform {
     fog_params: [f32; 4],
     wire_color: [f32; 4],
     misc: [u32; 4],
+    view: [[f32; 4]; 4],
 }
 
 #[repr(C)]
@@ -99,6 +102,7 @@ struct DrawUniform {
     p0: [u32; 4],
     p1: [u32; 4],
     p2: [f32; 4],
+    tint: [f32; 4],
 }
 
 /// An RGBA8 image read back from a target.
@@ -345,6 +349,8 @@ pub struct DrawInstance<'a> {
     /// Its translucent pixels write their depth after all else is drawn, just before the ribbons: those behind it are not painted over it. What is drawn
     /// before that is seen through it as always.
     pub hides_ribbons: bool,
+    /// A colour, and how much of it (0 to 255), as [`CrowdPlace::tinted`].
+    pub tint: [u8; 4],
 }
 
 impl<'a> DrawInstance<'a> {
@@ -358,8 +364,100 @@ impl<'a> DrawInstance<'a> {
             texture: None,
             shadow: false,
             hides_ribbons: false,
+            tint: [0; 4],
         }
     }
+}
+
+/// Where one of a [`Crowd`] stands.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct CrowdPlace {
+    /// The rotation's rows, each with a part of the translation behind it.
+    rows: [[f32; 4]; 3],
+    tint: [u8; 4],
+}
+
+impl CrowdPlace {
+    /// A model that is turned and moved. A crowd is neither scaled nor mirrored.
+    #[must_use]
+    pub fn new(rotation: &Mat3, translation: [f32; 3]) -> Self {
+        let row = |r: usize| {
+            let [x, y, z] = rotation[r];
+            [x, y, z, translation[r]]
+        };
+        Self {
+            rows: [row(0), row(1), row(2)],
+            tint: [0; 4],
+        }
+    }
+
+    /// In a colour, and how much of it (0 to 255). Light and shade stay.
+    #[must_use]
+    pub fn tinted(self, [r, g, b]: [u8; 3], share: u8) -> Self {
+        Self {
+            tint: [r, g, b, share],
+            ..self
+        }
+    }
+}
+
+/// One model at any number of places, with the same materials and textures: a few draws for all of them together.
+///
+/// Opaque pixels are those that [`DrawInstance`]s at these places would have. Translucent ones come mesh by mesh, and not one after the other. There are no
+/// shadow volumes: those have to be drawn one by one.
+#[derive(Clone, Copy)]
+pub struct Crowd<'a> {
+    /// The uploaded model. It has no billboards.
+    pub model: &'a GpuModel,
+    /// Where they stand.
+    pub places: &'a [CrowdPlace],
+    /// As [`DrawInstance::materials`].
+    pub materials: Option<&'a [Material]>,
+    /// As [`DrawInstance::texture`].
+    pub texture: Option<(usize, &'a GpuImage)>,
+    /// Drawn before the instance with this number, or after all of them.
+    pub before: usize,
+}
+
+/// What there can be thousands of in a scene. By default nothing.
+#[derive(Clone, Copy, Default)]
+pub struct Many<'a> {
+    /// Models.
+    pub crowds: &'a [Crowd<'a>],
+    /// Driven lines, over the overlays and below the ribbons.
+    pub strands: &'a [StrandsDraw<'a>],
+}
+
+/// As [`validate_instances`].
+fn validate_crowds(crowds: &[Crowd<'_>]) -> Result<(), RenderError> {
+    let bad = |instance, reason| Err(RenderError::BadInstance { instance, reason });
+    let mut places = 0usize;
+    let mut meshes = 0usize;
+    for (i, c) in crowds.iter().enumerate() {
+        places = places.saturating_add(c.places.len());
+        if places > limits::MAX_CROWD_PLACES {
+            let max = limits::MAX_CROWD_PLACES;
+            return Err(too_large("places of crowds", places, max));
+        }
+        if c.materials
+            .is_some_and(|m| m.len() != c.model.materials.len())
+        {
+            return bad(i, "material override length differs from the model's");
+        }
+        if c.texture.is_some_and(|(k, _)| k >= c.model.textures.len()) {
+            return bad(i, "the model has no texture to replace at that index");
+        }
+        if c.model.meshes.iter().any(|m| m.billboard) {
+            return bad(i, "a crowd has no billboards");
+        }
+        let finite = |p: &CrowdPlace| p.rows.iter().flatten().all(|v| v.is_finite());
+        if !c.places.iter().all(finite) {
+            return bad(i, "a place is not finite");
+        }
+        meshes = check_scene_meshes(meshes, c.model.meshes.len())?;
+    }
+    Ok(())
 }
 
 /// What a scene expands to, checked by [`Renderer::render_scene`] before any GPU work.
@@ -443,9 +541,28 @@ struct Inst<'a> {
     texture: Option<(usize, &'a GpuImage)>,
     shadow: bool,
     hides_ribbons: bool,
+    tint: [u8; 4],
+    /// Of a crowd: which of all places are its own.
+    many: Option<Range<u32>>,
 }
 
 impl<'a> Inst<'a> {
+    /// `first`: its first place among those of all crowds, and then that of the next one.
+    fn of_crowd(c: &Crowd<'a>, first: &mut u32) -> Self {
+        let from = *first;
+        *first += c.places.len() as u32;
+        Self {
+            model: c.model,
+            transform: ModelTransform::default(),
+            materials: c.materials.unwrap_or(&c.model.materials),
+            texture: c.texture,
+            shadow: false,
+            hides_ribbons: false,
+            tint: [0; 4],
+            many: Some(from..*first),
+        }
+    }
+
     /// The texture drawn for the model's texture `index`.
     fn texture(&self, index: usize) -> Option<&'a GpuTexture> {
         match self.texture {
@@ -595,7 +712,8 @@ pub struct Renderer {
     draw_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
-    pipelines: HashMap<(PipeKind, Cull), wgpu::RenderPipeline>,
+    /// The last part: for a crowd.
+    pipelines: HashMap<(PipeKind, Cull, bool), wgpu::RenderPipeline>,
     frame_buffer: wgpu::Buffer,
     draw_buffer: wgpu::Buffer,
     draw_bind_group: wgpu::BindGroup,
@@ -609,6 +727,8 @@ pub struct Renderer {
     /// per frame would churn the 32-bit wasm heap; at most 32 MiB, see [`limits::MAX_SCENE_MESHES`]).
     staging: Vec<u8>,
     blank_texture: wgpu::BindGroup,
+    /// Where the crowds of the frame stand, and for how many there is room.
+    places: Option<(wgpu::Buffer, usize)>,
     /// Popped error scopes not yet resolved.
     errors: PendingErrors,
     /// See [`Renderer::simulate`] and [`Renderer::targets_made`].
@@ -619,6 +739,8 @@ pub struct Renderer {
     overlay: Option<OverlayGpu>,
     /// The same for ribbons.
     ribbon: Option<RibbonGpu>,
+    /// The same for strands.
+    strands: Option<StrandGpu>,
     /// The same for the pictures over the frame.
     over: Option<OverGpu>,
 }
@@ -928,12 +1050,14 @@ impl Renderer {
             no_room: None,
             staging: Vec::new(),
             blank_texture: blank,
+            places: None,
             errors: PendingErrors::default(),
             fail_targets: false,
             targets_made: 0,
             uploads_made: 0,
             overlay: None,
             ribbon: None,
+            strands: None,
             over: None,
         }
     }
@@ -1194,6 +1318,31 @@ impl Renderer {
         Ok(out)
     }
 
+    /// Room for strands, with nothing in it. What becomes of it is known later ([`GpuStrands::work`]).
+    #[must_use]
+    pub fn new_strands(&mut self) -> GpuStrands {
+        self.uploads_made += 1;
+        let scopes = ErrorScopes::push(&self.device);
+        let mut out = GpuStrands::new(&self.device);
+        out.work = scopes.pop(&mut self.errors);
+        out
+    }
+
+    /// Puts points behind those that are there, each with the colour of the stretch that begins there, as many as there is room for. How many that were.
+    pub fn push_strands(
+        &self,
+        to: &GpuStrands,
+        points: &[StrandPoint],
+        colors: &[[u8; 4]],
+    ) -> usize {
+        to.push(&self.queue, points, colors)
+    }
+
+    /// Other colours, for all points from the first one on.
+    pub fn paint_strands(&self, of: &GpuStrands, colors: &[[u8; 4]]) {
+        of.paint(&self.queue, colors);
+    }
+
     /// Uploads a texture on its own, for [`DrawInstance::texture`].
     ///
     /// # Errors
@@ -1408,17 +1557,17 @@ impl Renderer {
         self.targets_made
     }
 
-    fn pipeline(&mut self, kind: PipeKind, cull: Cull) -> &wgpu::RenderPipeline {
-        let key = (kind, cull);
+    fn pipeline(&mut self, kind: PipeKind, cull: Cull, many: bool) -> &wgpu::RenderPipeline {
+        let key = (kind, cull, many);
         if !self.pipelines.contains_key(&key) {
-            let p = self.create_pipeline(kind, cull);
+            let p = self.create_pipeline(kind, cull, many);
             self.pipelines.insert(key, p);
         }
         // Inserted above when missing.
         &self.pipelines[&key]
     }
 
-    fn create_pipeline(&self, kind: PipeKind, cull: Cull) -> wgpu::RenderPipeline {
+    fn create_pipeline(&self, kind: PipeKind, cull: Cull, many: bool) -> wgpu::RenderPipeline {
         let replace = wgpu::BlendComponent::REPLACE;
         let (topology, vs, fs) = match kind {
             PipeKind::Wire { .. } => (wgpu::PrimitiveTopology::LineList, "vs_wire", "fs_wire"),
@@ -1429,6 +1578,26 @@ impl Renderer {
             ),
             _ => (wgpu::PrimitiveTopology::TriangleList, "vs_main", "fs_main"),
         };
+        let (vs, fs) = match (many, kind) {
+            (false, _) => (vs, fs),
+            (true, PipeKind::Wire { .. }) => ("vs_wire_many", fs),
+            (true, _) => ("vs_many", "fs_many"),
+        };
+        let vertices = Some(wgpu::VertexBufferLayout {
+            array_stride: size_of::<GpuVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![
+                0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2, 4 => Uint32
+            ],
+        });
+        let places = Some(wgpu::VertexBufferLayout {
+            array_stride: size_of::<CrowdPlace>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![
+                5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Unorm8x4
+            ],
+        });
+        let buffers = [vertices, places];
         let color_blend = match kind {
             PipeKind::Translucent { .. } | PipeKind::Shadow(_) => Some(wgpu::BlendState {
                 color: wgpu::BlendComponent {
@@ -1553,60 +1722,55 @@ impl Renderer {
             Cull::Back => Some(wgpu::Face::Back),
             Cull::Front => Some(wgpu::Face::Front),
         };
-        self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("tmds-render pipeline"),
-            layout: Some(&self.pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &self.shader,
-                entry_point: Some(vs),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<GpuVertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2, 4 => Uint32
-                    ],
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            primitive: wgpu::PrimitiveState {
-                topology,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(write),
-                depth_compare: Some(compare),
-                stencil: wgpu::StencilState {
-                    front: stencil_face,
-                    back: stencil_face,
-                    read_mask,
-                    write_mask,
+        self.device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("tmds-render pipeline"),
+                layout: Some(&self.pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &self.shader,
+                    entry_point: Some(vs),
+                    buffers: &buffers[..1 + usize::from(many)],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
                 },
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &self.shader,
-                entry_point: Some(fs),
-                targets: &[
-                    Some(wgpu::ColorTargetState {
-                        format: COLOR_FORMAT,
-                        blend: color_blend,
-                        write_mask: color_writes,
-                    }),
-                    Some(wgpu::ColorTargetState {
-                        format: W_FORMAT,
-                        blend: None,
-                        write_mask: w_writes,
-                    }),
-                ],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            multiview_mask: None,
-            cache: None,
-        })
+                primitive: wgpu::PrimitiveState {
+                    topology,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(write),
+                    depth_compare: Some(compare),
+                    stencil: wgpu::StencilState {
+                        front: stencil_face,
+                        back: stencil_face,
+                        read_mask,
+                        write_mask,
+                    },
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.shader,
+                    entry_point: Some(fs),
+                    targets: &[
+                        Some(wgpu::ColorTargetState {
+                            format: COLOR_FORMAT,
+                            blend: color_blend,
+                            write_mask: color_writes,
+                        }),
+                        Some(wgpu::ColorTargetState {
+                            format: W_FORMAT,
+                            blend: None,
+                            write_mask: w_writes,
+                        }),
+                    ],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
     }
 
     fn ensure_draw_capacity(&mut self, slots: u64) -> Result<(), RenderError> {
@@ -1699,9 +1863,11 @@ impl Renderer {
             texture: None,
             shadow: false,
             hides_ribbons: false,
+            tint: [0; 4],
+            many: None,
         }];
         let base = transform_matrix(&scene.model);
-        self.render_scoped(target, &inst, scene, overlays, &base)
+        self.render_scoped(target, &inst, scene, (overlays, &[]), &base)
     }
 
     /// Draws a whole scene: every instance with its own transform and materials, in one frame with one depth
@@ -1727,20 +1893,84 @@ impl Renderer {
         scene: &Scene,
         overlays: &[OverlayDraw<'_>],
     ) -> Result<wgpu::SubmissionIndex, RenderError> {
+        self.render_crowd(target, instances, &Many::default(), scene, overlays)
+    }
+
+    /// [`Renderer::render_scene`] with models that stand at thousands of places.
+    ///
+    /// # Errors
+    /// As there, and [`RenderError::TooLarge`] past [`limits::MAX_CROWD_PLACES`].
+    pub fn render_crowd(
+        &mut self,
+        target: &OffscreenTarget,
+        instances: &[DrawInstance<'_>],
+        many: &Many<'_>,
+        scene: &Scene,
+        overlays: &[OverlayDraw<'_>],
+    ) -> Result<wgpu::SubmissionIndex, RenderError> {
+        let Many { crowds, strands } = *many;
         overlay_slots(overlays)?;
         validate_instances(instances)?;
-        let insts: Vec<Inst<'_>> = instances
-            .iter()
-            .map(|i| Inst {
+        validate_crowds(crowds)?;
+        let mut insts: Vec<Inst<'_>> = Vec::with_capacity(instances.len() + crowds.len());
+        let mut first = 0;
+        let mut order: Vec<&Crowd<'_>> = crowds.iter().filter(|c| !c.places.is_empty()).collect();
+        order.sort_by_key(|c| c.before);
+        let mut left = order.iter().peekable();
+        for (k, i) in instances.iter().enumerate() {
+            while let Some(c) = left.next_if(|c| c.before <= k) {
+                insts.push(Inst::of_crowd(c, &mut first));
+            }
+            insts.push(Inst {
                 model: i.model,
                 transform: i.transform,
                 materials: i.materials.unwrap_or(&i.model.materials),
                 texture: i.texture,
                 shadow: i.shadow,
                 hides_ribbons: i.hides_ribbons,
-            })
-            .collect();
-        self.render_scoped(target, &insts, scene, overlays, &IDENTITY4)
+                tint: i.tint,
+                many: None,
+            });
+        }
+        insts.extend(left.map(|c| Inst::of_crowd(c, &mut first)));
+        let scopes = ErrorScopes::push(&self.device);
+        self.write_places(&order);
+        let places = scopes.pop(&mut self.errors);
+        let drawn = self.render_scoped(target, &insts, scene, (overlays, strands), &IDENTITY4);
+        if let Some(e) = places.error() {
+            target.frame.borrow().fail(e);
+        }
+        drawn
+    }
+
+    /// Where the crowds stand, one after the other, in a buffer that grows with them.
+    fn write_places(&mut self, crowds: &[&Crowd<'_>]) {
+        let count: usize = crowds.iter().map(|c| c.places.len()).sum();
+        if count == 0 {
+            return;
+        }
+        if self.places.as_ref().is_none_or(|(_, room)| *room < count) {
+            let room = count.next_power_of_two();
+            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("tmds-render places of crowds"),
+                size: (room * size_of::<CrowdPlace>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            // Earlier frames that used the old one are submitted.
+            if let Some((old, _)) = self.places.replace((buffer, room)) {
+                old.destroy();
+            }
+        }
+        let Some((buffer, _)) = &self.places else {
+            return;
+        };
+        let mut at = 0;
+        for c in crowds {
+            let bytes: &[u8] = bytemuck::cast_slice(c.places);
+            self.queue.write_buffer(buffer, at, bytes);
+            at += bytes.len() as u64;
+        }
     }
 
     fn render_scoped(
@@ -1748,11 +1978,11 @@ impl Renderer {
         target: &OffscreenTarget,
         instances: &[Inst<'_>],
         scene: &Scene,
-        overlays: &[OverlayDraw<'_>],
+        over: (&[OverlayDraw<'_>], &[StrandsDraw<'_>]),
         overlay_base: &Mat4,
     ) -> Result<wgpu::SubmissionIndex, RenderError> {
         let scopes = ErrorScopes::push(&self.device);
-        let out = self.render_unscoped(target, instances, scene, overlays, overlay_base);
+        let out = self.render_unscoped(target, instances, scene, over, overlay_base);
         *target.frame.borrow_mut() = scopes.pop(&mut self.errors);
         out
     }
@@ -1762,7 +1992,7 @@ impl Renderer {
         target: &OffscreenTarget,
         instances: &[Inst<'_>],
         scene: &Scene,
-        overlays: &[OverlayDraw<'_>],
+        (overlays, strands): (&[OverlayDraw<'_>], &[StrandsDraw<'_>]),
         overlay_base: &Mat4,
     ) -> Result<wgpu::SubmissionIndex, RenderError> {
         let aspect = target.width as f32 / target.height as f32;
@@ -1780,7 +2010,7 @@ impl Renderer {
         self.queue.write_buffer(
             &self.frame_buffer,
             0,
-            bytemuck::bytes_of(&frame_uniform(scene, &proj, &view_rot, cam.far)),
+            bytemuck::bytes_of(&frame_uniform(scene, &proj, &view, &view_rot, cam.far)),
         );
         // The size fits: `ensure_draw_capacity` checked the slots against the device's buffer limit.
         let mut bytes = std::mem::take(&mut self.staging);
@@ -1797,7 +2027,7 @@ impl Renderer {
 
         // Make sure every pipeline exists before the passes borrow `self`.
         for d in plan.pass_a.iter().chain(&plan.pass_b).chain(&plan.depths) {
-            self.pipeline(d.kind, d.cull);
+            self.pipeline(d.kind, d.cull, instances[d.instance].many.is_some());
         }
 
         let clear = wgpu::Color {
@@ -1872,6 +2102,18 @@ impl Renderer {
         if overlays.iter().any(|d| d.overlay.ribbon.is_none()) {
             let base_view_proj = mul4(&mul4(overlay_base, &view), &proj);
             self.encode_overlays(&mut encoder, target, overlays, &base_view_proj);
+        }
+        if strands.iter().any(|d| !d.strands.is_empty()) {
+            let make = || StrandGpu::new(&self.device, DEPTH_FORMAT, COLOR_FORMAT);
+            let over = strands::Over {
+                color: &target.color_view,
+                depth: &target.depth_view,
+                size: [target.width, target.height],
+                view_proj: mul4(&view, &proj),
+                near: cam.near,
+            };
+            let own = self.strands.get_or_insert_with(make);
+            own.encode((&self.device, &self.queue), &mut encoder, &over, strands);
         }
         // Pass D: the ribbons, over the hair lines.
         if overlays.iter().any(|d| d.overlay.ribbon.is_some()) {
@@ -1996,15 +2238,16 @@ impl Renderer {
     ) {
         pass.set_bind_group(0, &target.frame_bind_group, &[]);
         // State already set, so a scene of many draws doesn't repeat it (pointer identity only).
-        let mut last_pipeline: Option<(PipeKind, Cull)> = None;
+        let mut last_pipeline: Option<(PipeKind, Cull, bool)> = None;
         let mut last_buffer: Option<*const wgpu::Buffer> = None;
         let mut last_texture: Option<*const wgpu::BindGroup> = None;
         let mut last_stencil: Option<u32> = None;
         for d in draws {
-            let Some(pipeline) = self.pipelines.get(&(d.kind, d.cull)) else {
+            let Some(inst) = instances.get(d.instance) else {
                 continue;
             };
-            let Some(inst) = instances.get(d.instance) else {
+            let key = (d.kind, d.cull, inst.many.is_some());
+            let Some(pipeline) = self.pipelines.get(&key) else {
                 continue;
             };
             let model = inst.model;
@@ -2023,9 +2266,9 @@ impl Renderer {
                 .texture
                 .and_then(|t| inst.texture(t))
                 .map_or(&self.blank_texture, |t| &t.bind_group);
-            if last_pipeline != Some((d.kind, d.cull)) {
+            if last_pipeline != Some(key) {
                 pass.set_pipeline(pipeline);
-                last_pipeline = Some((d.kind, d.cull));
+                last_pipeline = Some(key);
             }
             let offset = (d.uniform as u64 * self.draw_stride) as u32;
             pass.set_bind_group(1, &self.draw_bind_group, &[offset]);
@@ -2041,7 +2284,16 @@ impl Renderer {
                 pass.set_vertex_buffer(0, buffer.slice(..));
                 last_buffer = Some(std::ptr::from_ref(buffer));
             }
-            pass.draw(range.clone(), 0..1);
+            match (&inst.many, &self.places) {
+                (None, _) => pass.draw(range.clone(), 0..1),
+                (Some(own), Some((places, _))) => {
+                    // From its first place on, so that the draw begins at 0, as old graphics cards want it.
+                    let from = u64::from(own.start) * size_of::<CrowdPlace>() as u64;
+                    pass.set_vertex_buffer(1, places.slice(from..));
+                    pass.draw(range.clone(), 0..own.end - own.start);
+                }
+                (Some(_), None) => {}
+            }
         }
     }
 
@@ -2412,7 +2664,13 @@ fn rgb4(c: crate::model::Rgb5) -> [f32; 4] {
     [f32::from(c.r), f32::from(c.g), f32::from(c.b), 0.0]
 }
 
-fn frame_uniform(scene: &Scene, proj: &Mat4, view_rot: &Mat3, far: f32) -> FrameUniform {
+fn frame_uniform(
+    scene: &Scene,
+    proj: &Mat4,
+    seen: &Mat4,
+    view_rot: &Mat3,
+    far: f32,
+) -> FrameUniform {
     let mut light_dir = [[0.0; 4]; 4];
     let mut light_color = [[0.0; 4]; 4];
     for (i, l) in scene.lights.iter().enumerate() {
@@ -2462,6 +2720,7 @@ fn frame_uniform(scene: &Scene, proj: &Mat4, view_rot: &Mat3, far: f32) -> Frame
         ],
         wire_color: scene.wire_color.map(|c| f32::from(c) / 255.0),
         misc: [view, toon_mode, 0, 0],
+        view: *seen,
     }
 }
 
@@ -2621,8 +2880,16 @@ fn plan_instance(
 ) {
     let shaded = scene.view == ViewMode::Shaded;
     let model = inst.model;
-    let base_view = mul4(&transform_matrix(&inst.transform), view);
-    let base_view_rot = mul3(&inst.transform.rotation, view_rot);
+    let is_crowd = inst.many.is_some();
+    // Where each of a crowd stands and how the camera sees it, the shader works out.
+    let (base_view, base_view_rot) = if is_crowd {
+        (IDENTITY4, IDENTITY3)
+    } else {
+        (
+            mul4(&transform_matrix(&inst.transform), view),
+            mul3(&inst.transform.rotation, view_rot),
+        )
+    };
     for (index, mesh) in model.meshes.iter().enumerate() {
         let Some(mat) = inst.materials.get(mesh.material) else {
             continue;
@@ -2640,7 +2907,12 @@ fn plan_instance(
         }
         let (tex_matrix, texgen, default_st) = match tex {
             Some((t, _)) if t.envmap => (
-                formula::envmap_matrix(t.orig_size[0], t.orig_size[1], &nv, &t.matrix),
+                formula::envmap_matrix(
+                    t.orig_size[0],
+                    t.orig_size[1],
+                    if is_crowd { &IDENTITY3 } else { &nv },
+                    &t.matrix,
+                ),
                 TexGen::Normal,
                 formula::envmap_texcoord(t.orig_size[0], t.orig_size[1]),
             ),
@@ -2656,6 +2928,9 @@ fn plan_instance(
         }
         if tex.is_some() {
             flags |= FLAG_TEXTURED;
+        }
+        if is_crowd && tex.is_some_and(|(t, _)| t.envmap) {
+            flags |= FLAG_ENVMAP;
         }
         if mat.depth_equal {
             flags |= FLAG_DEPTH_EQUAL;
@@ -2702,6 +2977,7 @@ fn plan_instance(
                 wrap,
             ],
             p2: [default_st[0], default_st[1], DEPTH_EQUAL_TOLERANCE, 0.0],
+            tint: inst.tint.map(|v| f32::from(v) / 255.0),
         };
         let texture = tex.map(|(t, _)| t.texture);
         if inst.shadow {
@@ -2834,7 +3110,15 @@ mod tests {
         if let Err(e) = validator.validate(&module) {
             panic!("WGSL validation error: {e:?}");
         }
-        for entry in ["vs_main", "vs_wire", "fs_main", "fs_wire"] {
+        for entry in [
+            "vs_main",
+            "vs_wire",
+            "vs_many",
+            "vs_wire_many",
+            "fs_main",
+            "fs_many",
+            "fs_wire",
+        ] {
             assert!(
                 module.entry_points.iter().any(|e| e.name == entry),
                 "missing {entry}"
@@ -2844,10 +3128,14 @@ mod tests {
 
     #[test]
     fn uniform_layouts_match_the_shader() {
-        // Frame: proj 64 + lights 2·64 + shininess 512 + toon 512 + fog table 128 + 4 vec4.
-        assert_eq!(size_of::<FrameUniform>(), 64 + 128 + 512 + 512 + 128 + 64);
-        // Draw: 3 mat4 + 4 colours + 3 vec4.
-        assert_eq!(size_of::<DrawUniform>(), 3 * 64 + 4 * 16 + 3 * 16);
+        // Frame: proj 64 + lights 2·64 + shininess 512 + toon 512 + fog table 128 + 4 vec4 + view 64.
+        assert_eq!(
+            size_of::<FrameUniform>(),
+            64 + 128 + 512 + 512 + 128 + 64 + 64
+        );
+        assert_eq!(size_of::<CrowdPlace>(), 52);
+        // Draw: 3 mat4 + 4 colours + 3 vec4 + the tint.
+        assert_eq!(size_of::<DrawUniform>(), 3 * 64 + 4 * 16 + 3 * 16 + 16);
         assert_eq!(size_of::<GpuVertex>(), 48);
     }
 

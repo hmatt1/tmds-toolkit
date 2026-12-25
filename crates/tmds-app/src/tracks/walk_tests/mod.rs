@@ -13,7 +13,7 @@ mod cameras;
 mod ghosts;
 mod lines;
 mod playback;
-mod times;
+pub mod times;
 mod whole;
 
 use std::fmt::Write as _;

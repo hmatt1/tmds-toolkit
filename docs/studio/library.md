@@ -522,6 +522,7 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | **Library** | | |
 | The box | `keep` | yes, also after *Forget everything* |
 | What is to be exported | | no: that is asked every time |
+| Which part of a track of Nations Forever that is too large | | no: it belongs to that one file |
 | What goes along with a track for a friend: its name, who has built it, drives, blocks | | no: nothing of the person goes along because they have once said so for another file |
 | *Blocks with something of the game in them*, for an export | | no, like *The game, too*: nobody is to pass them on by accident, because of a tick from weeks ago |
 

@@ -212,7 +212,7 @@ impl TracksView {
             Some((_, name)) if !is_usual => format!("More, {name}"),
             _ => "More".to_owned(),
         };
-        let anyone = self.playback.focus().is_some();
+        let anyone = self.playback.anyone();
         w.list(&text, "Speed, single moments, and a video", false, |w| {
             w.enabled = anyone;
             w.button(egui::Button::new("Back to the start"), "", || {

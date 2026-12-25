@@ -1893,3 +1893,61 @@ fn write_sharing_review_renders() {
         }
     }
 }
+
+/// A training on its track, on a desktop and on phones: the row, its card, colours and lines. `PACK`: the file of one that was driven on a track of the game.
+#[test]
+#[ignore = "needs TMDS_ROM and PACK, writes PNGs into TMDS_RENDER_DIR"]
+fn write_training_review_renders() {
+    let Some(shared) = gpu("write_training_review_renders") else {
+        return;
+    };
+    let Some(file) = std::env::var_os("PACK") else {
+        println!("no PACK is given");
+        return;
+    };
+    let dir = folder();
+    for size in [DESKTOP, PHONE, LYING] {
+        let mut a = App::new(&shared, size, &dir);
+        if size != DESKTOP {
+            crate::phone::has_no_mouse(&a.w.ctx);
+        }
+        a.add_the_game();
+        a.app.loader.load_path(&a.w.ctx, file.clone().into());
+        let patience = Patience::new();
+        let there = |a: &App<'_>| {
+            let session = a.app.host.shell().session();
+            let all = session.state().crowds();
+            all.first().map(|c| c.count())
+        };
+        while there(&a).is_none_or(|c| c.coming > 0) {
+            a.click_if_there("Watch them");
+            a.frame();
+            patience.check("the tries");
+        }
+        a.settle();
+        a.save("t0_opened");
+        a.tell("t0_opened");
+        a.click_if_there("OK");
+        if a.w.ghosts_tab().is_none() {
+            a.press_last("Details");
+        }
+        a.press_ghosts();
+        a.save("t1_row");
+        a.tell("t1_row");
+        a.call("crowds.set", json!({ "crowd": 1, "lines": true }));
+        let name = {
+            let session = a.app.host.shell().session();
+            session.state().crowds()[0].name.to_string()
+        };
+        a.click(&name);
+        a.save("t2_card");
+        a.tell("t2_card");
+        a.call(
+            "crowds.set",
+            json!({ "crowd": 1, "colour": "training", "part": [0, 0.2] }),
+        );
+        a.call("playback.seek", json!({ "at": { "step": 700 } }));
+        a.settle();
+        a.save("t3_early");
+    }
+}

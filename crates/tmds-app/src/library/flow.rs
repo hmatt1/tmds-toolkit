@@ -65,6 +65,9 @@ mod give;
 #[path = "own_blocks.rs"]
 mod own_blocks;
 pub(super) use own_blocks::Packed;
+/// The tries of trainings.
+#[path = "packs.rs"]
+mod packs;
 /// How often somebody has begun on each track.
 #[path = "tries.rs"]
 mod tries;
@@ -272,6 +275,8 @@ pub enum Do {
     Install,
     /// Shows this ghost on its track.
     Watch(String),
+    /// Shows the tries of a training on their track.
+    WatchTries(TrackSource),
     /// It belongs on this one of several.
     OnTrack(String, TrackSource),
     /// Kept drives go with it (`drives.rs`).
@@ -325,6 +330,7 @@ impl Do {
             }
             Self::IsNew(_) => "No, it's another one",
             Self::Watch(_) => "Watch it",
+            Self::WatchTries(_) => "Watch them",
             Self::OnTrack(_, t) => return race_name(t),
             Self::TryAgain => "Try again",
             Self::WhichFile => "Which file do I need?",
@@ -353,6 +359,7 @@ impl Do {
                 | Self::AskToKeep
                 | Self::Install
                 | Self::Watch(_)
+                | Self::WatchTries(_)
         )
     }
 
@@ -505,6 +512,8 @@ pub struct Desk {
     last_ghost: u32,
     /// Ghosts and libraries that have come, with the numbers of their requests. They wait until it is known what is kept.
     ghosts_waiting: VecDeque<(WholeGhost, u64)>,
+    /// See [`packs`].
+    packs: packs::Packs,
     bundles: VecDeque<(Bundle, u64)>,
     importing: Option<Importing>,
     /// Where the game's races begin, to say which one a ghost fits. Read with the first ghost.
@@ -588,6 +597,7 @@ impl Desk {
             ghosts: Vec::new(),
             last_ghost: 0,
             ghosts_waiting: VecDeque::new(),
+            packs: packs::Packs::default(),
             bundles: VecDeque::new(),
             importing: None,
             races: None,
@@ -2311,6 +2321,7 @@ impl TmdsApp {
                 ids.into_iter().for_each(|id| self.want(id, Want::LetGo));
             }
             Some(Do::Watch(file)) => self.watch(&file),
+            Some(Do::WatchTries(on)) => self.watch_tries(on),
             Some(Do::OnTrack(file, on)) => self.place(&file, on),
             Some(Do::ForgetGame) => self.forget_game(),
             Some(Do::Anyway(act)) => {
@@ -2436,6 +2447,7 @@ impl TmdsApp {
                 self.show_file(Rc::new(file), &name);
             }
             Intake::Ghost(file) => self.desk.ghosts_waiting.push_back((*file, number)),
+            Intake::Pack(pack) => self.open_pack(*pack),
             Intake::Library(library) => self.desk.bundles.push_back((*library, number)),
             Intake::WrongGame(why) => self.warn(why, Some(Do::WhichFile)),
             Intake::Refused(why) => self.warn(why, None),
@@ -2475,6 +2487,7 @@ impl TmdsApp {
         self.follow_finished(ctx);
         self.follow_tries(ctx);
         self.follow_ghosts(ctx);
+        self.follow_packs();
         self.follow_tracks(ctx);
         self.follow_giving(ctx);
         self.know_your_blocks();
@@ -3001,6 +3014,7 @@ impl TmdsApp {
         #[cfg(target_arch = "wasm32")]
         self.host.goes.forget();
         desk.ghosts_waiting.clear();
+        desk.packs = packs::Packs::default();
         desk.bundles.clear();
         desk.importing = None;
         desk.export = None;

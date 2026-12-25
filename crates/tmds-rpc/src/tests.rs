@@ -177,6 +177,8 @@ fn desk(room: &Room) -> Desk {
     theirs.blocks[2].0 = "StadiumRoadDirt".to_owned();
     let theirs = theirs.file();
     std::fs::write(room.0.join("ghosts/hills.Challenge.Gbx"), theirs).expect("writes");
+    let pack = made_up::pack_file(&made_up::ground(), 8);
+    std::fs::write(room.0.join("ghosts/training.ghostpack"), pack).expect("writes");
     let rights = Rights {
         read: vec![folder.clone()],
         write: vec![folder],
@@ -644,7 +646,7 @@ fn without_rights_there_are_no_files() {
             }
         }
     }
-    assert_eq!(tried, 6 * 2 + 4 + 4, "six from, four to, four overwrite");
+    assert_eq!(tried, 7 * 2 + 4 + 4, "seven from, four to, four overwrite");
     let e = call(&mut d, "library.list", json!({})).expect_err("not allowed");
     assert_eq!(e.why(), Some("no_right"));
     // The rest of it works.

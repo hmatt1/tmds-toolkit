@@ -610,7 +610,7 @@ trigger positions are in a collapsed **Technical details** section.
   the game's rule allows (always the same for a track), lit by the track's colours and drawn where the game draws other cars: after the
   backdrop, before the pieces. That its wheels roll with the road (`roll_wheels`) is an addition. A recording holds less spring
   travel than the car has, so after hard landings the wheels can sink into the road. Without **Detailed cars** it is `lod3`, which
-  the game draws for the ghosts you race against.
+  the game draws for the ghosts you race against; with more than 200 cars the farther ones are that as well, without shadows.
   Until another look, light or skin is loaded, the cars stay as they were. Of cars in one place one is drawn,
   the followed one or the lower medal, and shadows near the followed car are left out (ghosts.md §5.5); **More options** switches
   that off.

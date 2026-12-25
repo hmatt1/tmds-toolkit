@@ -619,6 +619,7 @@ impl CarsView {
                 parts: &parts,
                 materials: None,
                 shadow: false,
+                tint: [0; 4],
                 glass: None,
             };
             instances.extend(draw::draws([car]).into_iter().map(|(_, mut i)| {
@@ -1083,6 +1084,7 @@ impl CarsView {
                 parts: &parts,
                 materials: None,
                 shadow: ground,
+                tint: [0; 4],
                 glass: None,
             });
             instances.extend(draw::draws(car).into_iter().map(|(_, i)| i));

@@ -573,6 +573,30 @@ pub const HELP: &[Help] = &[
     ),
     row("own.close", "{}", NOTHING),
     row("own.delete", r#"{ "block": "last" }"#, NOTHING),
+    row(
+        "crowds.open",
+        r#"{ "from": { "path": "ghosts/training.ghostpack" } }"#,
+        "`crowd`: its number, `tries`: how many are in it. They are driven after that: `jobs.wait` waits for them where there is no window.",
+    ),
+    row(
+        "crowds.set",
+        r#"{ "crowd": 1, "most": 1000, "colour": "training", "lines": true }"#,
+        NOTHING,
+    ),
+    with(
+        &["crowds[].name"],
+        row(
+            "crowds.list",
+            r#"{ "best": 3 }"#,
+            "`crowds`: for each `crowd` its `name`, `shown`, `tries` in all, `finished` of them, `tries_shown`, `tries_coming` that are still to be driven, `tries_left_out` that did not come out as in the training, `most`, `part`, `colour`, `lines`, `why` none can be shown, and `best`: for each `try`, which is its number, `finish_time_s` and `finish_time_raw` (`null`: not finished), `to_finish_m`, `points`, `retries`, and whether it is `shown`.",
+        ),
+    ),
+    row(
+        "crowds.keep",
+        r#"{ "crowd": 1, "number": 4 }"#,
+        "`ghost`: its number in this project, `job`, `state`.",
+    ),
+    row("crowds.remove", r#"{ "crowd": 1 }"#, NOTHING),
 ];
 
 /// What is done in the visit between the examples: before this method, these calls.
