@@ -7,6 +7,8 @@
 //! game's own tracks do: an end nearly always goes on there, a side hardly ever does. They also tell what goes on how often. All of that is
 //! worked out from the game's files on the spot.
 
+mod road;
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -20,6 +22,7 @@ use crate::tracks::{
     evaluate_chunk, fx, place, read, read_track_table, resolve_script,
 };
 use crate::vfs::Vfs;
+pub use road::{MOST_FOLLOWED, Meeting, Rests, Road, Roads, Standing, Stop};
 
 /// Places along a border where the ground is looked for, 2 u apart.
 const SAMPLES: usize = 15;

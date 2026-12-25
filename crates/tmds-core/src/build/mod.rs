@@ -22,7 +22,9 @@ mod puzzle;
 mod rules;
 pub mod shared;
 
-pub use fit::{End, Fits, Meshes, Offer};
+pub use fit::{
+    End, Fits, MOST_FOLLOWED, Meeting, Meshes, Offer, Rests, Road, Roads, Standing, Stop,
+};
 pub use layout::{Block, Layout, MAX_BLOCKS};
 pub use near::{Crowd, WORTH_A_WORD, fullest};
 pub use puzzle::{NoSolution, NotThis, Puzzle};

@@ -24,7 +24,9 @@ mod drive_cmd;
 // M23.
 mod add_cmd;
 mod block_looks;
+// M24.
 mod blocks_cmd;
+mod gbx_cmd;
 mod into_game_cmd;
 // A-core (M7).
 mod images_cmd;
@@ -116,6 +118,11 @@ enum Command {
         #[command(subcommand)]
         command: BlocksCommand,
     },
+    /// Tracks of TrackMania Nations Forever that you have (`.Challenge.Gbx`): how much of them there is on the DS. They are only read.
+    Gbx {
+        #[command(subcommand)]
+        command: GbxCommand,
+    },
     /// 2D pictures: menu backgrounds, sprites, block icons, fonts, the Download Play icon.
     Images {
         #[command(subcommand)]
@@ -152,6 +159,17 @@ enum Command {
         #[command(subcommand)]
         command: SavesCommand,
     },
+}
+
+#[derive(Subcommand)]
+enum GbxCommand {
+    /// Count how many blocks of a track have a partner among the DS's Stadium blocks, which have none, whether it has room, and how far its road goes.
+    /// Nothing is converted or written.
+    ///
+    /// Several files or a folder give a sum at the end. Blocks are compared by name only.
+    ///
+    /// The exit code is 0 if all files could be read, whatever is said about them, and 1 if one could not.
+    Check(gbx_cmd::CheckArgs),
 }
 
 #[derive(Subcommand)]
@@ -637,6 +655,9 @@ fn main() -> ExitCode {
     });
     let result = match cli.command {
         Command::Call(a) => return studio_cmd::call(&a),
+        Command::Gbx {
+            command: GbxCommand::Check(a),
+        } => return gbx_cmd::check(&a),
         Command::Run(a) => return studio_cmd::run(&a),
         Command::Commands(a) => return studio_cmd::commands(&a),
         Command::Rpc(a) => return studio_cmd::rpc(&a),

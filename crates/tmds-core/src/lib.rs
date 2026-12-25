@@ -15,6 +15,8 @@
 //! - [`game_copy`]: a copy of the game with some of its files replaced, and the difference as a patch.
 //! - [`plain_zip`]: the zip files that we write ourselves: a block, an exported library.
 //! - [`names`]: what a name may be in our own files.
+//! - [`gbx`]: tracks of other TrackMania games (`.Challenge.Gbx`), read as far as their blocks.
+//! - [`nations`]: which block of Nations Forever becomes which one here, and how much of a track that makes.
 //! - [`save`]: save files, read-only: recognising and checking one, its 60 track slots.
 //! - [`cars`]: cars and skins: models, vehicle parameters, assembly, rest pose, skin shop, viewer screens.
 //! - [`ghosts`]: recorded drives (`Ghosts/**/*.bin`): decoding with a validity check, poses, splits, speed, skins.
@@ -56,7 +58,9 @@ pub mod sound;
 pub mod blocks;
 pub mod custom;
 pub mod game_copy;
+pub mod gbx;
 pub mod names;
+pub mod nations;
 pub mod plain_zip;
 pub mod save;
 // B-core (M21): building tracks.
