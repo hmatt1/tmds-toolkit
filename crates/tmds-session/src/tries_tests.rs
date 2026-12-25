@@ -147,7 +147,8 @@ fn a_short_countdown_gives_the_same_drive_on_every_track() {
     let cars = tmds_core::cars::CarLibrary::from_vfs(&vfs).expect("the cars");
     let mut all = TrackSource::with_track_table();
     all.retain(can_drive);
-    assert_eq!(all.len(), 105);
+    // 90 races, 15 platform tracks and 15 puzzles.
+    assert_eq!(all.len(), 120);
     for source in all {
         let track = library.load(&vfs, &source, PlaceOptions::default());
         let track = track.expect("the track");
