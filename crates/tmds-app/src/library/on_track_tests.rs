@@ -75,7 +75,10 @@ impl App {
         self.turn_until("rest", |a| {
             let studio = a.app.host.studio();
             let ready = studio.read().race.is_none() || studio.read().is_ready();
-            ready && a.is_idle() && !a.app.host.shell().session().is_busy()
+            ready
+                && a.is_idle()
+                && !a.app.host.shell().session().is_busy()
+                && !a.app.is_making_a_block()
         });
     }
 

@@ -115,7 +115,8 @@ fn a_block_is_stored_with_its_look() {
     a.turns(1);
     assert_eq!(a.block_kept(), "Waits");
     let is_ready = |a: &App| a.app.made_blocks.looks.as_ref().map(MadeLooks::is_ready);
-    assert_eq!(is_ready(&a), Some(false), "the second height comes next");
+    a.turn_until("its shape is made", |a| is_ready(a).is_some());
+    assert_ne!(is_ready(&a), Some(true), "a piece with each picture");
     // Somebody goes on in between: what was begun is of no use any more.
     a.shape("waves");
     a.wait_a_second();
@@ -524,8 +525,7 @@ fn a_closed_game_takes_no_change_with_it() {
         a.begin();
         let shut = memory.shut();
         a.shape("hill");
-        std::thread::sleep(REST);
-        a.turns(2);
+        a.turn_until("it is on its way", |a| a.app.is_storing_a_block());
         a.shape(last);
         close(&mut a);
         assert_eq!(a.app.host.unsaved(), ["the block \"My block\""]);
@@ -545,8 +545,7 @@ fn a_closed_game_takes_no_change_with_it() {
     a.begin();
     let shut = memory.shut();
     a.shape("hill");
-    std::thread::sleep(REST);
-    a.turns(2);
+    a.turn_until("it is on its way", |a| a.app.is_storing_a_block());
     a.shape("waves");
     close(&mut a);
     drop(shut);

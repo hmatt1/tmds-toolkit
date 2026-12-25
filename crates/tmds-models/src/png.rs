@@ -9,6 +9,10 @@ const RGBA: u8 = 6;
 /// Largest side of a texture on the DS.
 const MAX_SIDE: u32 = tmds_render::limits::MAX_TEXTURE_SIDE;
 
+/// How hard it packs, of 10. **Measured** with the game's pictures: 8 takes five times as long, three quarters of the time that all of a block's file takes, and makes that 2 to 4 % smaller.
+/// While somebody changes a block a look is made after each change.
+const PACKS: u8 = 4;
+
 /// `rgba` has 4 bytes a pixel. A picture without any transparency is saved without it.
 pub fn write(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
     let opaque = rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
@@ -26,7 +30,7 @@ pub fn write(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
     head.extend([8, kind, 0, 0, 0]);
     let mut out = SIGNATURE.to_vec();
     chunk(&mut out, b"IHDR", &head);
-    chunk(&mut out, b"IDAT", &compress_to_vec_zlib(&raw, 8));
+    chunk(&mut out, b"IDAT", &compress_to_vec_zlib(&raw, PACKS));
     chunk(&mut out, b"IEND", &[]);
     out
 }

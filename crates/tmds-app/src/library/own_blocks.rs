@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use tmds_core::blocks::{BlockFile, BlockName, GamesShapes, MAX_FILE};
 use tmds_core::ghosts::TrackLayout;
-use tmds_core::pieces::Catalog;
+use tmds_core::pieces::{Catalog, Environment};
 use tmds_core::tracks::{CustomSource, PlaceOptions, TrackLibrary, TrackSource};
 
 use super::on_track::Fits;
@@ -34,8 +34,27 @@ pub struct Awaited {
 pub struct Known {
     /// The shapes of the open game, once somebody has asked.
     shapes: std::cell::OnceCell<Option<GamesShapes>>,
+    /// Those that are read so far, one environment for each picture, and how many that are.
+    read: Option<(GamesShapes, usize)>,
     /// Blocks that have the shapes that a drive names, and do not give its track: by the track's fingerprint and the block's file.
     not_on: std::collections::HashSet<([u8; 20], String)>,
+}
+
+/// A block's file as it is stored. Packing it takes some milliseconds with its look in it: once is enough.
+pub struct Packed {
+    pub bytes: Vec<u8>,
+    /// By which it is found in the library.
+    pub sum: String,
+}
+
+impl Packed {
+    /// # Errors
+    /// In words: it can't be written.
+    pub fn of(file: &BlockFile) -> Result<Self, String> {
+        let bytes = file.write().map_err(|e| e.to_string())?;
+        let sum = sha1_smol::Sha1::from(&bytes).digest().to_string();
+        Ok(Self { bytes, sum })
+    }
 }
 
 /// Why a block is not stored.
@@ -76,7 +95,19 @@ impl TmdsApp {
         file: &BlockFile,
         before: Option<&Meant>,
     ) -> Result<String, String> {
-        let bytes = file.write().map_err(|e| e.to_string())?;
+        self.keep_packed(file, &Packed::of(file)?, before)
+    }
+
+    /// The same for whoever has packed it already.
+    ///
+    /// # Errors
+    /// As [`TmdsApp::keep_block`].
+    pub(in crate::app) fn keep_packed(
+        &mut self,
+        file: &BlockFile,
+        Packed { bytes, sum }: &Packed,
+        before: Option<&Meant>,
+    ) -> Result<String, String> {
         let len = bytes.len() as u64;
         if len > MAX_BLOCK {
             return Err(format!(
@@ -97,7 +128,7 @@ impl TmdsApp {
         let new = NewItem {
             kind: BLOCK,
             name: rules::accepted(&file.name, &taken).unwrap_or_else(|| "A block".into()),
-            file: sha1_smol::Sha1::from(&bytes).digest().to_string(),
+            file: sum.clone(),
             len,
             source: None,
             ghost: None,
@@ -125,12 +156,41 @@ impl TmdsApp {
         };
         let name = index.and_then(|i| i.name_after(&edit));
         let name = name.unwrap_or_else(|| file.name.clone());
-        self.desk.library.change(edit, Some(bytes_to_keep(&bytes)));
+        self.desk.library.change(edit, Some(bytes_to_keep(bytes)));
         Ok(name)
     }
 
-    /// What the list says of a block, compared with the open game.
-    pub(in crate::app) fn facts_of_block(&self, file: &BlockFile) -> BlockFacts {
+    /// The first block of a visit is compared with all shapes of the game, which have to be read for that: one environment with each call. Whether all of them had been read already.
+    pub(in crate::app) fn knows_the_games_shapes(&mut self, catalog: &Catalog) -> bool {
+        let known = &mut self.desk.links.blocks;
+        let Some(rom) = self
+            .desk
+            .game
+            .as_ref()
+            .filter(|_| known.shapes.get().is_none())
+        else {
+            return true;
+        };
+        let (mut shapes, count) = (known.read.take()).unwrap_or((GamesShapes::none(), 0));
+        let Some(environment) = Environment::ALL.get(count) else {
+            let _ = known.shapes.set(Some(shapes));
+            return true;
+        };
+        let read = rom.with_views(|_, vfs| shapes.add(vfs, catalog, *environment));
+        if read.is_err() {
+            // Whoever needs them says so.
+            return true;
+        }
+        known.read = Some((shapes, count + 1));
+        false
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn reads_the_games_shapes(&self) -> bool {
+        self.desk.links.blocks.read.is_some()
+    }
+
+    fn games_shapes(&self) -> Option<&GamesShapes> {
         let shapes = || {
             let rom = self.desk.game.as_ref()?;
             let read = rom.with_views(|rom, vfs| {
@@ -139,8 +199,13 @@ impl TmdsApp {
             });
             read.ok()?
         };
-        let shapes = self.desk.links.blocks.shapes.get_or_init(shapes);
-        BlockFacts::of(file, shapes.as_ref())
+        let known = &self.desk.links.blocks.shapes;
+        known.get_or_init(shapes).as_ref()
+    }
+
+    /// What the list says of a block, compared with the open game.
+    pub(in crate::app) fn facts_of_block(&self, file: &BlockFile) -> BlockFacts {
+        BlockFacts::of(file, self.games_shapes())
     }
 
     /// Whether a drive that is only in this window, and on no list, can need this version of a block: open, undone, going on just now, or still to be made on a track that has it.

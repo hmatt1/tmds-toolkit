@@ -20,12 +20,12 @@ use tmds_session::build::BlockKit;
 use tmds_session::own_blocks::{BlockKept, LeftBlock, Made, MadeBlock, OnTheDs, Stored};
 use web_time::{Duration, Instant};
 
-use super::flow::{FIRST_VIEW, Page};
+use super::flow::{FIRST_VIEW, Packed, Page};
 use super::{TmdsApp, say, view_named};
 use crate::library::Library;
 use crate::library::block_facts::BlockFacts;
 use crate::library::index::{BLOCK, Index, Item, Meant};
-use crate::library::made_looks::{self, MadeLooks};
+use crate::library::made_looks::{self, Count, MadeLooks};
 use crate::rom_source::RomSource;
 
 /// So long after the last change a block is stored.
@@ -96,6 +96,8 @@ pub struct MadeBlocks {
     aside: Vec<Aside>,
     /// The block that is made ready to be stored, or was last.
     pub looks: Option<MadeLooks>,
+    /// What a DS has to draw of the block in the editor, as long as that is being counted.
+    count: Option<Count>,
     /// States for whose look there was no room: they are stored without.
     bare: Vec<Arc<MadeBlock>>,
     /// The list of the library with which the blocks were compared last.
@@ -130,11 +132,6 @@ impl MadeBlocks {
     fn waits(&self) -> bool {
         self.writing.iter().any(|w| !w.has_failed) || self.aside.iter().any(|a| !a.has_failed)
     }
-}
-
-fn hash_of(file: &BlockFile) -> Result<String, String> {
-    let bytes = file.write().map_err(|e| e.to_string())?;
-    Ok(sha1_smol::Sha1::from(&bytes).digest().to_string())
 }
 
 impl TmdsApp {
@@ -207,7 +204,9 @@ impl TmdsApp {
                 }
             }
         }
-        self.look_at_the_ds();
+        if self.look_at_the_ds() {
+            next = Some(Duration::ZERO);
+        }
         self.put_on_the_tracks();
         self.tell_blocks();
         // Nobody has to move the mouse for it.
@@ -216,7 +215,8 @@ impl TmdsApp {
         }
     }
 
-    /// Makes a block and its look for its file: one height, or `at_once` all that is left of it. Whether it can be stored now. If it can't be made at all, that is said there.
+    /// Makes a block and its look for its file: one piece, or `at_once` all that is left of it. Whether it can be stored now, in a turn in which nothing else was done. If it can't be made at
+    /// all, that is said there.
     fn make_ready(&mut self, block: &Arc<MadeBlock>, at_once: bool) -> bool {
         if self.made_blocks.bare.contains(block) {
             return true;
@@ -227,8 +227,12 @@ impl TmdsApp {
         let kit = self.host.shell().session().state().building.kit().cloned();
         let Some(kit) = kit else { return true };
         let catalog = &kit.library().catalog;
-        let known = self.made_blocks.looks.take();
-        let looks = match known.filter(|l| l.is_for(block)) {
+        let known = self.made_blocks.looks.take().filter(|l| l.is_for(block));
+        let is_new = known.is_none();
+        if is_new && !at_once && !self.knows_the_games_shapes(catalog) {
+            return false;
+        }
+        let looks = match known {
             Some(looks) => Ok(Ok(looks)),
             None => {
                 let turn = way_of(&kit, &rom, block);
@@ -238,7 +242,8 @@ impl TmdsApp {
         let Ok(Ok(mut looks)) = looks else {
             return true;
         };
-        while !looks.is_ready() {
+        let was_ready = looks.is_ready();
+        while !looks.is_ready() && (at_once || !is_new) {
             if rom
                 .with_views(|_, vfs| looks.next_piece(catalog, vfs))
                 .is_err()
@@ -250,9 +255,22 @@ impl TmdsApp {
                 break;
             }
         }
-        let is_ready = looks.is_ready();
         self.made_blocks.looks = Some(looks);
-        is_ready
+        was_ready || at_once
+    }
+
+    /// Whether a version of a block is on its way into the library.
+    #[cfg(test)]
+    pub fn is_storing_a_block(&self) -> bool {
+        !self.made_blocks.writing.is_empty()
+    }
+
+    /// Whether a block is made ready or counted: each turn does one piece of it.
+    #[cfg(test)]
+    pub fn is_making_a_block(&self) -> bool {
+        let made = &self.made_blocks;
+        let is_half_made = made.looks.as_ref().is_some_and(|l| !l.is_ready());
+        is_half_made || made.count.is_some() || self.reads_the_games_shapes()
     }
 
     /// The block as it goes into its file, with its look if that was made.
@@ -292,10 +310,10 @@ impl TmdsApp {
         false
     }
 
-    /// What a copy of the real game shows of the block in the editor, as soon as that is stored: by its file, which is what a copy is made of.
-    fn look_at_the_ds(&mut self) {
+    /// What a copy of the real game shows of the block in the editor, as soon as that is stored: by its file, which is what a copy is made of. Whether there is more to be counted.
+    fn look_at_the_ds(&mut self) -> bool {
         let Some(number) = self.made_blocks.open else {
-            return;
+            return false;
         };
         let found = {
             let session = self.host.shell().session();
@@ -312,18 +330,31 @@ impl TmdsApp {
                 .map(|((b, f), k)| (Arc::clone(b), Arc::clone(f), Arc::clone(k)))
         };
         let (Some((block, file, kit)), Some(rom)) = (found, &self.desk.game) else {
-            return;
+            self.made_blocks.count = None;
+            return false;
         };
         let catalog = &kit.library().catalog;
-        let on = match self.made_blocks.bare.contains(&block) {
-            true => OnTheDs::NotSeen(made_looks::NO_ROOM.into()),
-            false => {
-                let on = rom.with_views(|_, vfs| made_looks::on_the_ds(&file, catalog, vfs));
-                on.unwrap_or_else(|_| OnTheDs::NotSeen(NOT_NOW.into()))
+        let known = self.made_blocks.count.take();
+        let on = if self.made_blocks.bare.contains(&block) {
+            OnTheDs::NotSeen(made_looks::NO_ROOM.into())
+        } else if let Some(mut count) = known.filter(|c| c.is_for(&file)) {
+            let on = rom.with_views(|_, vfs| count.next_piece(catalog, vfs));
+            match on {
+                Ok(Some(on)) => on,
+                Ok(None) => {
+                    self.made_blocks.count = Some(count);
+                    return true;
+                }
+                Err(_) => OnTheDs::NotSeen(NOT_NOW.into()),
             }
+        } else {
+            // With the next picture: this one has the news from the library.
+            self.made_blocks.count = Some(Count::begin(file));
+            return true;
         };
         let mut session = self.host.shell().session();
         session.block_is_on_the_ds(number, block, on);
+        false
     }
 
     /// Those that are to be stored, and are not on their way.
@@ -432,8 +463,12 @@ impl TmdsApp {
                 }
             }
             if a.after.is_none() && a.sum.is_none() && !a.has_failed {
-                let sum = hash_of(&a.file);
-                match sum.and_then(|s| self.keep_block(&a.file, a.before.as_ref()).map(|_| s)) {
+                let packed = Packed::of(&a.file);
+                let kept = packed.and_then(|p| {
+                    self.keep_packed(&a.file, &p, a.before.as_ref())?;
+                    Ok(p.sum)
+                });
+                match kept {
                     Ok(sum) => a.sum = Some(sum),
                     Err(why) => match a.file.without_made_looks() {
                         // With the next turn.
@@ -499,16 +534,18 @@ impl TmdsApp {
             )
         };
         let kept = file.and_then(|(mut file, before)| {
-            let called = match self.keep_block(&file, before.as_ref()) {
+            let mut packed = Packed::of(&file)?;
+            let called = match self.keep_packed(&file, &packed, before.as_ref()) {
                 Ok(called) => called,
                 Err(why) => {
                     file = file.without_made_looks().ok_or(why)?;
-                    let called = self.keep_block(&file, before.as_ref())?;
+                    packed = Packed::of(&file)?;
+                    let called = self.keep_packed(&file, &packed, before.as_ref())?;
                     self.made_blocks.bare.push(Arc::clone(&block));
                     called
                 }
             };
-            Ok((file.clone(), before, hash_of(&file)?, called))
+            Ok((file, before, packed.sum, called))
         });
         match kept {
             Ok((file, before, sum, called)) => {

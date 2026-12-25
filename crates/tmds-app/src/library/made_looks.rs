@@ -1,12 +1,15 @@
 //! The look of a block out of the block editor, for its file (`docs/studio/block-editor.md` 7.4): made of the same recipe as what is driven on, so that a copy of the game shows
-//! the hill and the paint. It takes longer than all the rest of storing, so it is made in pieces, one height for each picture. **It belongs to one recipe:** as soon as somebody changes
+//! the hill and the paint. It takes longer than all the rest of storing, so all of it is done in pieces, each with a picture of its own: what is driven on, the look of each height in two halves,
+//! the storing, and the count for the DS line. **It belongs to one recipe:** as soon as somebody changes
 //! anything, a new one is begun.
+
+use std::sync::Arc;
 
 use tmds_core::blocks::{BlockFile, BlockName, Look, Recipe};
 use tmds_core::cars::CarLibrary;
 use tmds_core::pieces::Catalog;
 use tmds_core::vfs::Vfs;
-use tmds_models::lifted::{Drawn, drawn_on_the_ds, look_file};
+use tmds_models::lifted::{Drawn, LiftedLook, drawn_on_the_ds};
 use tmds_models::open::Game;
 use tmds_models::race_colours;
 use tmds_session::own_blocks::{Made, MadeBlock, OnTheDs};
@@ -24,8 +27,10 @@ pub struct MadeLooks {
     /// What is driven on.
     made: Made,
     looks: [Option<Look>; 2],
-    /// The heights whose look is not made yet: the last one comes first.
+    /// The heights whose look is not begun yet: the last one comes first.
     left: Vec<bool>,
+    /// One that is lifted, and not written yet.
+    lifted: Option<(bool, LiftedLook)>,
 }
 
 impl MadeLooks {
@@ -49,6 +54,7 @@ impl MadeLooks {
             left: [true, false].into_iter().filter(has).collect(),
             made,
             looks: [None, None],
+            lifted: None,
         })
     }
 
@@ -58,20 +64,25 @@ impl MadeLooks {
     }
 
     pub fn is_ready(&self) -> bool {
-        self.left.is_empty()
+        self.left.is_empty() && self.lifted.is_none()
     }
 
-    /// The look of one height. One that can't be made is left out, and the DS line says so: nobody loses their block for that.
+    /// Half the look of one height. One that can't be made is left out, and the DS line says so: nobody loses their block for that.
     pub fn next_piece(&mut self, catalog: &Catalog, vfs: &Vfs<'_>) {
-        let Some(is_raised) = self.left.pop() else {
+        let done = if let Some((is_raised, lifted)) = self.lifted.take() {
+            lifted.write().map(|glb| {
+                self.looks[usize::from(is_raised)] = Some(Look::new(&glb));
+            })
+        } else if let Some(is_raised) = self.left.pop() {
+            let lifted = with_game(catalog, vfs, |game| {
+                LiftedLook::of(self.base, is_raised, &self.recipe, self.turn, game)
+            });
+            lifted.map(|l| self.lifted = Some((is_raised, l)))
+        } else {
             return;
         };
-        let made = with_game(catalog, vfs, |game| {
-            look_file(self.base, is_raised, &self.recipe, self.turn, game)
-        });
-        match made {
-            Ok(glb) => self.looks[usize::from(is_raised)] = Some(Look::new(&glb)),
-            Err(why) => log::warn!("the look of a block can't be made: {why}"),
+        if let Err(why) = done {
+            log::warn!("the look of a block can't be made: {why}");
         }
     }
 
@@ -99,28 +110,51 @@ fn with_game<T>(
     })
 }
 
-/// What a copy of the real game shows of a block with this file, and how much of it a DS has to draw at the worse of its heights.
-pub fn on_the_ds(file: &BlockFile, catalog: &Catalog, vfs: &Vfs<'_>) -> OnTheDs {
-    let parts = [&file.block.ground, &file.block.raised];
-    if parts.iter().any(|p| p.shape.is_some() && p.look.is_none()) {
-        return OnTheDs::NotSeen(NO_LOOK.into());
-    }
-    let name = file.stands_for();
-    let all = with_game(catalog, vfs, |game| {
-        let mut most = [[0; 2]; 2];
-        for (is_raised, look) in [false, true].into_iter().zip(parts.map(|p| &p.look)) {
-            let Some(look) = look else { continue };
-            let (near, far) = drawn_on_the_ds(look.bytes(), name, is_raised, game)?;
-            let more = |a: &mut Drawn, b: Drawn| *a = [a[0].max(b[0]), a[1].max(b[1])];
-            more(&mut most[0], near);
-            more(&mut most[1], far.unwrap_or_default());
+/// What a copy of the real game shows of a block with this file, and how much of it a DS has to draw at the worse of its heights: found out one height for each picture as well.
+pub struct Count {
+    file: Arc<BlockFile>,
+    left: Vec<bool>,
+    most: [Drawn; 2],
+}
+
+impl Count {
+    pub fn begin(file: Arc<BlockFile>) -> Self {
+        let has_look = |is_raised: &bool| file.block.part(*is_raised).look.is_some();
+        Self {
+            left: [true, false].into_iter().filter(has_look).collect(),
+            most: Default::default(),
+            file,
         }
-        Ok(most)
-    });
-    match all {
-        Ok(most) => OnTheDs::Seen(most),
-        Err(why) => OnTheDs::NotSeen(
-            format!("Its look can't be put into a copy of the real game: {why}.").into(),
-        ),
+    }
+
+    pub fn is_for(&self, file: &Arc<BlockFile>) -> bool {
+        Arc::ptr_eq(&self.file, file)
+    }
+
+    /// `None`: there is more to be counted.
+    pub fn next_piece(&mut self, catalog: &Catalog, vfs: &Vfs<'_>) -> Option<OnTheDs> {
+        let parts = [&self.file.block.ground, &self.file.block.raised];
+        if parts.iter().any(|p| p.shape.is_some() && p.look.is_none()) {
+            return Some(OnTheDs::NotSeen(NO_LOOK.into()));
+        }
+        if let Some(is_raised) = self.left.pop()
+            && let Some(look) = &parts[usize::from(is_raised)].look
+        {
+            let name = self.file.stands_for();
+            let drawn = with_game(catalog, vfs, |game| {
+                drawn_on_the_ds(look.bytes(), name, is_raised, game)
+            });
+            let (near, far) = match drawn {
+                Ok(drawn) => drawn,
+                Err(why) => {
+                    let why = format!("Its look can't be put into a copy of the real game: {why}.");
+                    return Some(OnTheDs::NotSeen(why.into()));
+                }
+            };
+            for (most, now) in self.most.iter_mut().zip([near, far.unwrap_or_default()]) {
+                *most = [most[0].max(now[0]), most[1].max(now[1])];
+            }
+        }
+        self.left.is_empty().then_some(OnTheDs::Seen(self.most))
     }
 }

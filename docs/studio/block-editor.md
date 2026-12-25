@@ -461,8 +461,16 @@ Ten such straights in one picture are 1600 corners more, and a race in Stadium h
 1. **Built: the editor can open a file with such a look,** so that an old tab does not refuse what the next version stores. A look that `made` names is no reason to refuse (`Recipe::has_made_look`), and it is left out when the block is stored again. Shapes are compared as before, looks by their checksum only.
 2. **The first step: `tmds blocks lift` writes the look,** by one function in `tmds_models::lifted`. No window, nothing in `open/`. Tests: all forms through `block_looks`; a level block is the game's, corner by corner; and the look drawn from the DS's form is the one in the window, at each time of day.
 3. **Built: the window writes it** with each version that it stores (`library/made_looks.rs`), so there is one version for each change and not one more for its look.
-   - **One height for each picture,** after the second of rest. A change in between begins anew: a look is held against its recipe, never against a block's number. At once only where there is no next picture: the window closes, or the game does.
-   - **Measured** over all 262 forms, a hill with a row of grass, in WebAssembly under Node (V8, the engine of Chrome; not in a browser, on a fast computer): for each height half take 14 ms, the most 27; without paint 10 and 25. Counting for the DS line takes 4 ms more, 10 at most. A phone may take some five times as long (?).
+   - **One piece for each picture,** after the second of rest: for the first block of a visit the game's shapes (one environment each), then what is driven on, each height in two halves, the storing, and the count for the DS line, one height each. A change in between begins anew: a look is held against its recipe, never against a block's number. At once only where there is no next picture: the window closes, or the game does.
+   - **Measured in Chrome** (hidden, 390 x 844, slowed down by the browser itself), with a hill and a row of grass: how long the pictures stand still at most, once the change is a second old, or while the test drive begins right after it.
+
+     | | 4 times slower | 6 times | not slowed down |
+     |---|---|---|---|
+     | a typical block (`sta/0x6a`) | 28 to 50 ms | 53 to 76 | not at all |
+     | the largest look (`des/0x1f`, 193 KB) | 62 to 85 ms | 118 to 168 | not at all |
+     | the slowest one (`sta/0x1d`) | 51 to 95 ms | 70 to 152 | not at all |
+
+     Made one height at a time it was 98 to 206 ms at 4 times. Three quarters of that went into packing the pictures: level 4 instead of 8 takes a fifth of the time, for looks and all other `.glb` files, and makes them 2 to 4 % larger. No real phone was tried. After a reload the block and its look were there each time.
    - **For the count no other block is searched** (`lifted::drawn_on_the_ds`): what a copy gets is found by looking through all pictures of the environment, 125 ms for each look. The numbers were the same for all 262.
    - **Room:** the library does not pack, so a block of two heights is some 140 KB instead of 8, and 64 MB hold about 450. **If there is no room for a look the block is stored without,** without a message, and the DS line says it. Nobody loses their work for a look.
    - A block from before gets its look when it is changed next. Only opening it stores nothing, as always.

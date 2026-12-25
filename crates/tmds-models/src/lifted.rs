@@ -20,7 +20,7 @@ use crate::convert::{Converter, Spec, Use};
 use crate::open::{
     DsModel, Game, Opening, OwnPictures, Subject, block_at, for_the_ds, open, write,
 };
-use crate::things::{Read, changed_block, low_path};
+use crate::things::{Read, Thing, changed_block, low_path};
 use crate::write::Light;
 
 /// One form of a block of the game, ready to be lifted. Its materials are for one light: another time of day needs another one.
@@ -180,27 +180,49 @@ pub fn look_file(
     turn: u8,
     game: &Game<'_>,
 ) -> Result<Vec<u8>, String> {
-    let (catalog, read) = (game.catalog, game.read);
-    let config = game.colours[name.environment.index()];
-    let colours = (config, Rgb5::default());
-    let mut near = LiftedBase::new(name, is_raised, catalog, colours, read)?;
-    let mut far = LiftedBase::for_the_distance(name, is_raised, catalog, colours, read)?;
-    near.turn = turn;
-    if let Some(far) = &mut far {
-        far.turn = turn;
+    LiftedLook::of(name, is_raised, recipe, turn, game)?.write()
+}
+
+/// [`look_file`] in two halves that take about as long, for whoever has pictures to draw in between.
+pub struct LiftedLook(Thing);
+
+impl LiftedLook {
+    /// # Errors
+    /// Those of [`LiftedBase::model`].
+    pub fn of(
+        name: BlockName,
+        is_raised: bool,
+        recipe: &Recipe,
+        turn: u8,
+        game: &Game<'_>,
+    ) -> Result<Self, String> {
+        let (catalog, read) = (game.catalog, game.read);
+        let config = game.colours[name.environment.index()];
+        let colours = (config, Rgb5::default());
+        let mut near = LiftedBase::new(name, is_raised, catalog, colours, read)?;
+        let mut far = LiftedBase::for_the_distance(name, is_raised, catalog, colours, read)?;
+        near.turn = turn;
+        if let Some(far) = &mut far {
+            far.turn = turn;
+        }
+        let far = far.map(|f| f.model(recipe, read)).transpose()?;
+        let piece = catalog.env(name.environment).pieces.get(&name.id);
+        let piece = piece.ok_or("the game has no such block")?;
+        Ok(Self(changed_block(
+            (name.environment, name.id),
+            (&near.path, is_raised.then_some(0)),
+            block_at(catalog, piece, 0),
+            Preset::Race(config),
+            [Some(near.model(recipe, read)?), far],
+        )))
     }
-    let far = far.map(|f| f.model(recipe, read)).transpose()?;
-    let piece = catalog.env(name.environment).pieces.get(&name.id);
-    let piece = piece.ok_or("the game has no such block")?;
-    let thing = changed_block(
-        (name.environment, name.id),
-        (&near.path, is_raised.then_some(0)),
-        block_at(catalog, piece, 0),
-        Preset::Race(config),
-        [Some(near.model(recipe, read)?), far],
-    );
-    let written = thing.write(Light::Game, thing.first_look());
-    Ok(written.map_err(|e| e.to_string())?.bytes)
+
+    /// # Errors
+    /// In words: it cannot be written.
+    pub fn write(self) -> Result<Vec<u8>, String> {
+        let written = self.0.write(Light::Game, self.0.first_look());
+        Ok(written.map_err(|e| e.to_string())?.bytes)
+    }
 }
 
 /// Triangles and squares, and the corners that are sent for them.

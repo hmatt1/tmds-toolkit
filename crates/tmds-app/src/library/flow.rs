@@ -64,6 +64,7 @@ mod give;
 /// Blocks of one's own, and the drives on them.
 #[path = "own_blocks.rs"]
 mod own_blocks;
+pub(super) use own_blocks::Packed;
 /// How often somebody has begun on each track.
 #[path = "tries.rs"]
 mod tries;

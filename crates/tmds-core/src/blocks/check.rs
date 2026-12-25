@@ -680,24 +680,28 @@ fn places(mesh: &Hzc) -> HashSet<[i32; 2]> {
 
 impl GamesShapes {
     /// Of no game at all.
-    #[cfg(test)]
-    pub(super) fn none() -> Self {
+    pub fn none() -> Self {
         Self(Vec::new())
     }
 
     pub fn read(vfs: &Vfs<'_>, catalog: &Catalog) -> Self {
-        let mut out = Vec::new();
+        let mut out = Self::none();
         for environment in Environment::ALL {
-            for piece in catalog.env(environment).pieces.values() {
-                let id = piece.id;
-                let block = BlockName { environment, id };
-                for (_, mesh) in games_shapes(vfs, piece, environment) {
-                    let all = corners(&mesh).into_iter().map(any_way).collect();
-                    out.push((block, all, places(&mesh)));
-                }
+            out.add(vfs, catalog, environment);
+        }
+        out
+    }
+
+    /// Those of one environment, for whoever can't wait for all of them at once: each once.
+    pub fn add(&mut self, vfs: &Vfs<'_>, catalog: &Catalog, environment: Environment) {
+        for piece in catalog.env(environment).pieces.values() {
+            let id = piece.id;
+            let block = BlockName { environment, id };
+            for (_, mesh) in games_shapes(vfs, piece, environment) {
+                let all = corners(&mesh).into_iter().map(any_way).collect();
+                self.0.push((block, all, places(&mesh)));
             }
         }
-        Self(out)
     }
 
     /// The block with the most triangles in common, if there are at least [`COPIED_FROM`]. `first`: if two have as many, rather this one.
