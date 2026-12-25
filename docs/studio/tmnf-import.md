@@ -1,6 +1,6 @@
 # Tracks from TrackMania Nations Forever (M24)
 
-Somebody has a `.Challenge.Gbx` of their own and wants to drive it here. The plan it belongs to: [tracks-and-blocks.md](tracks-and-blocks.md) (M24, T4.1 to T4.6). **State: a proposal, nothing is built.** Looked up on 2026-12-25. **(counted)** was compared for this page, **(?)** is a guess; the rest is from the sources named. No track of that game was opened for it.
+Somebody has a `.Challenge.Gbx` of their own and wants to drive it here. The plan it belongs to: [tracks-and-blocks.md](tracks-and-blocks.md) (M24, T4.1 to T4.6). **State: decided (7). The first step is built: `tmds gbx check` (6).** Looked up on 2026-12-25. **(counted)** was compared for this page, **(?)** is a guess; the rest is from the sources named. No track of that game was opened for it.
 
 **In short:** the file can be read with a small reader of our own. The DS's Stadium is a smaller sister of theirs: **each of its 124 blocks has a partner there, by name.** No shapes were compared. The other way round it is 119 of about 410 names, and the missing ones are what large tracks are made of: open platforms, dirt, trenches. What decides is how many blocks a track has. So the first step only counts.
 
@@ -37,13 +37,36 @@ Somebody has a `.Challenge.Gbx` of their own and wants to drive it here. The pla
 
 **Without a partner,** 291 names (counted): open platforms with their borders (84), dirt (64), trenches (23), towers and lights (18), sculpture bridges (16), tubes (15), fabric (14), inflatables (10), curved walls, beams, roulette turbos, water. A part of it is only scenery.
 
-**Three traps.**
+**Four traps.**
 
 - **A turn goes the other way round:** one step takes +X to +Z there and +X to -Z here ([track-pieces.md](../formats/track-pieces.md) 2.5). So turns 1 and 3 change places, or curves point the wrong way.
+- ***Not turned* is another way, and not the same for each block** (found while building this): held against the footprints in `TMTrackNN`, forks and some slopes are a quarter apart; a start is half a turn apart (?). No description that we found says it for all. **So it is worked out of the tracks** (2.1).
 - **A large block is named by another cell:** after turning, there by its lowest x and z, here by its **highest** x and lowest z (2.3). So x moves by the width less one.
 - **The ground is row 1 there and row 0 here.**
 
-Whether *not turned* and *left* mean the same in both, nobody has compared (6).
+Whether *left* means the same in both, nobody has compared; if not, 2.1 shows it.
+
+### 2.1 Which way the blocks look
+
+Blocks that stand beside each other go on from each other. So for each kind the right one of four ways is the one in which most of its ends meet, with the builder's own rules for that ([track-builder.md](track-builder.md) 3): `Rests` in `build/fit/road.rs`. All tracks that are given at once count together.
+
+**Tried** with the 31 Stadium tracks of the DS, written as tracks of the other game with any way for each kind (`nations_rom_tests.rs`): from all together, 2916 to 2918 of the 2918 ends that meet were found again, and from each track alone 2861 to 2907. **That shows that the method works, not yet that the names mean the same blocks:** only real tracks can. For that the command says how many ends meet, warns if it is fewer than six for each that misses, and names the blocks whose ends seldom do.
+
+### 2.2 Where each part is from
+
+| Part | Source |
+|---|---|
+| Header, body, chunks, the words that refer back, the classes before the blocks | [Mania Tech Wiki](https://wiki.xaseco.org/wiki/GBX) |
+| The second set of numbers for the same classes (`0x24003000` for `0x03043000`), and the number of Stadium | GBX.NET, `Resources/WrapTMF.txt`, `ClassIdRemap.txt`, `CollectionId.txt`: [the Unlicense](https://github.com/BigBang1112/gbx-net/blob/master/Resources/LICENSE) |
+| Flags, variants of plain road, how blocks turn and which cell names them, the chunks of TMUnlimiter | [Engine Wiki](https://kalmarv.github.io/engine-wiki/engines/gamebox/world/blocks/) |
+| **The names of blocks** | the DS's own file names, and the names of the parts of that game's blocks in GBX.NET's `Resources/FileHashes_TMUF.txt` (the Unlicense): `Road\Main\GTDiag\2x2SlopeMirrorAir` is `RoadMainGTDiag2x2SlopeMirror` |
+| Six short spellings: `FW`, `StartLine`, `FinishLine`, `StartFinishLine`, `Bump1`, `CheckpointRingHRoad`; and which obstacles are called without `RoadMain` | only seen in the list of `TMTrackNN` (GPL 3) while planning. Nothing was copied: the table has the public form, `FreeWheeling`, `Start`, `Bump`, and takes both |
+| Which pairs count as *not for certain* (`UNSURE`), and the way that is taken as long as no track says more (`usual_turn`) | our own comparison of footprints with that list, and for the start a guess. No size or footprint of it is in the code |
+| Which kinds have no partner (`Circuit`, `Trench` and so on) | the folders in the same file, and that list for `Trench` and `Deco` |
+
+The table is in `crates/tmds-core/src/nations.rs`, written for this. A test holds it against the file names in the person's DS game: all but 12 agree word for word, and those 12 are named there with the reason.
+
+**`lzo` 0.1.4:** the licence file in the package is the unchanged Apache License 2.0, `Cargo.toml` says the same. One source file, `#![forbid(unsafe_code)]`, no dependencies. It builds for Windows and WebAssembly; for Linux the code was checked by the compiler, but not linked or run; `tools/licences.py`, which lists what is in the website, takes it.
 
 ## 3. A block without a partner
 
@@ -80,15 +103,23 @@ Whether *not turned* and *left* mean the same in both, nobody has compared (6).
 - **It is its author's track.** Name and author stay with it (`author` and `source` are kept free in the file for that). The author's login and region are in the header, too: they are neither shown nor stored.
 - **A track with a password** is not opened, and the page says why. The author did not want it to be changed.
 
-## 6. The first step
+## 6. The first step: `tmds gbx check` (built)
 
-**`tmds gbx check FILE...`: read and count, nothing else.** For each file: is it a Stadium challenge, how many blocks, how many have a partner, which have none, how large what is driven on is, whether it fits 20 x 20 x 20 and 126. With `--json`. No track, no window.
+`tmds gbx check FILE... [--game ROM] [--json [--names]]` reads and counts, and writes nothing. A folder is every `.Challenge.Gbx` in it.
 
-It needs the reader, `lzo`, the table and made-up files. **And it answers what this page can't:** over the campaign and the tracks that the owner has, how many fit. Then come one made-up track with a block of each kind to compare turns and places by eye, the page of section 3, and opening in the builder.
+- **For each track:** how many blocks fit; what has no partner, by kind and name; what is only scenery; its size; whether it fits as a whole. **For many** the sum, and what is missing on most of them.
+- **With the DS game** the size is exact, and it follows the road: over how many blocks it goes, over how many places where nothing stands, how many checkpoints are on it, and where it stops and why. It crosses jumps of up to 8 squares, and leaves a block with a single end straight ahead, as ramps are. So it gets to the finish on 25 of the 31 Stadium tracks of the DS; on the other six the blocks alone don't tell how one goes on.
+- **It says what it can't know:** shapes, the other car, a mod, pictures of somebody's own, TMUnlimiter (whose real track is elsewhere in the file), other environments, and a password.
+- **Files from strangers:** 16 MB at most, 32 MB unpacked, 100 000 blocks, and together what takes 1 GB of memory; the length is looked at before anything is made. Every cut and 20 000 damaged files give an answer and no panic. Names of tracks and people are not in the JSON without `--names`, and a block's name is only repeated if it looks like one.
+- **Reading stops behind the blocks.** The rest is only looked through for the marks of laps, password, mod and TMUnlimiter.
+
+**Next:** the owner runs it over the campaign and their own tracks. That decides question 1, and shows whether the names and ways are right. Then the page of section 3, and opening in the builder.
 
 ## 7. Questions
 
-| | Question | Recommended |
+Decided by the owner on 2026-12-25, as recommended.
+
+| | Question | Answer |
 |---|---|---|
 | 1 | Tracks that are too large: a larger grid for the Studio, or only those that fit? | **Decide after the count.** Until then only what fits, and the page says what does not |
 | 2 | May the nearest block be put in by itself? | **No.** Left out and marked; the person chooses for each kind |
