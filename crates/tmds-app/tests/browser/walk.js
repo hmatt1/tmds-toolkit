@@ -914,7 +914,7 @@ const walks = {
       if (localStorage.getItem(OPENING) !== null) throw new Error('there is still a note');
       await wait(900);
       const s = await settings();
-      if (s.app || s.tracks?.track || s.tracks?.markers !== false) throw new Error(`stored is: ${JSON.stringify(s)}`);
+      if (s.app?.view || s.tracks?.track || s.tracks?.markers !== false) throw new Error(`stored is: ${JSON.stringify(s)}`);
       return again();
     }
     if (visit === 4) {

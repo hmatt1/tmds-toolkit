@@ -254,7 +254,7 @@ impl TmdsApp {
     // --- the library ----------------------------------------------------------------------------------------
 
     /// The rows of the Library page: what is only open, then what is stored, the newest first.
-    pub(super) fn pack_rows(&self) -> Vec<pages::Row<'_>> {
+    pub(in crate::app) fn pack_rows(&self) -> Vec<pages::Row<'_>> {
         let desk = &self.desk;
         let index = desk.library.index();
         let row = |thing, name, what, state| pages::Row {
@@ -291,6 +291,18 @@ impl TmdsApp {
         let mut all: Vec<_> = kept.chain(open).collect();
         all.reverse();
         all
+    }
+
+    /// The track of the game that such a row is about.
+    pub(in crate::app) fn track_of_row(&self, thing: &Thing) -> Option<TrackSource> {
+        match thing {
+            Thing::Pack(file) => self.track_of_pack(self.desk.packs.get(file)?),
+            Thing::Stored(id) => {
+                let item = self.desk.library.index()?.item(id)?;
+                ghost::race(item.on.as_deref()?)
+            }
+            _ => None,
+        }
     }
 
     /// What the bin says of one.

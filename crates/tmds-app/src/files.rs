@@ -319,9 +319,11 @@ impl Files {
             return;
         };
         let hex_tab = sel.viewers.len();
-        // On its side a phone has room for the picture or for this, which is beside the bytes then.
+        // On its side a phone has room for the picture or for this, which is beside the bytes then. So it is with a single file: what it is comes first, and
+        // its name is above.
         let is_low = crate::phone::held(ui.ctx()) == crate::phone::Held::Lying;
-        let has_no_room = is_low && sel.tab < hex_tab;
+        let is_single = self.source.entries().len() == 1;
+        let has_no_room = (is_low || is_single) && sel.tab < hex_tab;
         if !has_no_room {
             ui.strong(&sel.path);
         }

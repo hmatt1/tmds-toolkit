@@ -1115,6 +1115,23 @@ fn write_layout_renders() {
         a.save("85_explore");
         a.go(Page::More);
         a.save("86_more");
+        let world = a.app.host.shell().world(0).expect("its ground");
+        let pack = tmds_session::made_up::pack_file(&world, 12);
+        let file = dir.join("night.ghostpack");
+        std::fs::write(&file, pack).expect("writes");
+        a.app.loader.load_path(&a.w.ctx, file);
+        let patience = Patience::new();
+        while a
+            .app
+            .desk
+            .library
+            .index()
+            .is_none_or(|i| !i.items.iter().any(|i| i.own_kind() == "pack"))
+        {
+            a.frame();
+            patience.check("the training");
+        }
+        a.app.desk.notices.clear();
         a.go(Page::Replays);
         a.save("87_replays");
         a.go(Page::Build);
@@ -1123,6 +1140,23 @@ fn write_layout_renders() {
         a.save("89_ai");
         a.go(Page::Settings);
         a.save("90_settings");
+        // A training on its track, and a message that comes late: over the picture, here and in the builder.
+        a.go(Page::Views);
+        let late = "\"Hill climb\" is in your library now, among the tracks you have built.";
+        a.app.tell(late.into(), None);
+        a.settle();
+        a.save("91_training");
+        a.call(
+            "build.new",
+            json!({ "environment": "stadium", "open": true }),
+        );
+        a.settle();
+        a.save("92_builder");
+        a.app.desk.notices.clear();
+        a.settle();
+        a.save("92_builder_after");
+        a.click("More");
+        a.save("93_builder_more");
     }
 }
 

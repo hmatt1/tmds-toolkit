@@ -145,7 +145,9 @@ use crate::viewers::{GoesOn, OpenSave, Panels, SaveRequest, SourceContext, Sourc
 use crate::widgets::{self, Widgets};
 pub use build::{DRIVE, plain_name};
 use camera::{Fly, Mode};
-pub use drive::{free_place, over_the_race};
+pub use drive::{free_place, over_the_race, picture_place};
+#[cfg(test)]
+pub use ghost_bar::tries_in_words;
 pub use settings::part;
 
 /// What Home says of a track that is in the builder.
@@ -2059,8 +2061,10 @@ impl SourceView for TracksView {
         self.settings_part(ui);
     }
 
-    fn is_behind_the_builder(&mut self, place: Option<&str>) -> bool {
-        self.builder.set_behind(place);
+    fn is_behind_the_builder(&mut self, place: &str, for_building: bool) -> bool {
+        // Where no track was open before, there is nothing to go back to but the place.
+        let goes_there = for_building || self.builder.is_first();
+        self.builder.set_behind(goes_there.then_some(place));
         self.builder.has_been_left()
     }
 
@@ -2070,6 +2074,14 @@ impl SourceView for TracksView {
 
     fn best_ones(&mut self, all: &Rc<std::collections::HashMap<TrackSource, tmds_session::Score>>) {
         self.take_best_ones(all);
+    }
+
+    fn picture_of(&self, track: &TrackSource) -> Option<egui::TextureHandle> {
+        self.small_picture(track)
+    }
+
+    fn make_a_picture(&mut self, ctx: &egui::Context, of: &[TrackSource]) -> bool {
+        self.makes_a_picture(ctx, of)
     }
 
     fn is_about(&self) -> Option<String> {
@@ -2226,6 +2238,7 @@ impl TracksView {
         self.viewport(ui);
         self.sound_over(ui, rect);
         self.film_over(ui, rect);
+        drive::tell_picture_place(ui, rect, false);
     }
 }
 

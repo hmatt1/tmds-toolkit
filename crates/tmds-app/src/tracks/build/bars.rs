@@ -184,6 +184,10 @@ impl TracksView {
             let all = record.into_iter().flat_map(|r| r.before.iter().rev());
             all.map(|b| (b.when, b.layout.len())).collect()
         };
+        let kept = {
+            let s = self.playback.state();
+            s.building.record(number).map(|r| r.kept())
+        };
         let has_start = work.has_start();
         // Into the game's save no solution can go.
         let details = work.solves.is_none().then(|| details(work));
@@ -192,6 +196,10 @@ impl TracksView {
         let name = work.track.name.to_string();
         if is_narrow {
             self.rename(w, &name);
+            // Not stored is said below the picture.
+            if kept == Some(TrackKept::Kept) {
+                w.ui.weak("Stored on this device");
+            }
             w.ui.horizontal(|ui| self.sound_button(&mut Widgets::new(ui, &studio)));
             w.ui.separator();
         }
@@ -203,6 +211,13 @@ impl TracksView {
         let share = egui::Button::new(words::SHARE);
         if w.button_here(share, "As one small file, which you send yourself") {
             w.studio().wish(Wish::ShareTrack(number));
+        }
+        if !solves {
+            w.enabled = !is_empty;
+            let hover = "Into a copy of your save, for an emulator or your DS";
+            if w.button_here(egui::Button::new(crate::app::INTO_THE_GAME), hover) {
+                w.studio().wish(Wish::TrackIntoGame(number));
+            }
         }
         w.enabled = has_start;
         let hover = match has_start {
@@ -256,12 +271,6 @@ impl TracksView {
             w.ui.strong("In the real game");
             // A list spreads its words over the whole width otherwise.
             w.ui.vertical(|ui| ui.weak(details));
-            w.enabled = !is_empty;
-            let hover = "Into a copy of your save, for an emulator or your DS";
-            if w.button_here(egui::Button::new(crate::app::INTO_THE_GAME), hover) {
-                w.studio().wish(Wish::TrackIntoGame(number));
-            }
-            w.enabled = true;
         }
         self.keep_its_blocks(w);
         w.ui.separator();

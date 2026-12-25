@@ -189,7 +189,10 @@ impl TracksView {
     fn to_the_ghosts(&self, w: &mut Widgets<'_>) {
         let list = self.playback.list();
         let on = list.iter().filter(|k| self.playback.is_on(**k)).count();
-        let text = format!("Ghosts: {on} of {}", list.len());
+        let mut text = format!("Ghosts: {on} of {}", list.len());
+        if let Some(tries) = super::ghost_bar::tries_in_words(&self.playback.state()) {
+            text = format!("{text}\n{tries}");
+        }
         if w.button_here(egui::Button::new(text), "The list of all ghosts") {
             self.list.asked.set(true);
         }

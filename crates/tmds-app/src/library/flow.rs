@@ -81,6 +81,7 @@ mod yours;
 use bin::{Bin, Leaving, Others};
 use hunting::Hunt;
 use on_track::Links;
+pub(super) use remembered::NEWS_OF;
 use remembered::{INSTALL_TOLD, Remembered};
 use tries::Tries;
 
@@ -539,6 +540,8 @@ pub struct Desk {
     pub(super) was_on: Page,
     /// Somebody has gone from there straight into the builder: the way out of it leads there again.
     pub(super) for_building: bool,
+    /// Whether Home tells what is new, once that is known.
+    pub(super) news: Option<bool>,
     /// Somebody has come by *More*, on a phone.
     pub(super) by_more: bool,
     /// Which ghosts are on the page *Replays*.
@@ -641,6 +644,7 @@ impl Desk {
             from: Page::Home,
             was_on: Page::Home,
             for_building: false,
+            news: None,
             by_more: false,
             replays: Default::default(),
             game: None,
@@ -2277,7 +2281,7 @@ impl TmdsApp {
     // --- messages -------------------------------------------------------------------------------------------
 
     /// Something has worked. It is logged as well, so it names no file.
-    fn tell(&mut self, text: String, what: Option<Do>) {
+    pub(super) fn tell(&mut self, text: String, what: Option<Do>) {
         self.notice(text, false, what);
     }
 
@@ -3376,7 +3380,13 @@ impl TmdsApp {
         }
         let (first, view_first) = self.not_stored_comes_first(ui.ctx());
         if !self.desk.notices.is_empty() && !first {
-            egui::Panel::top("notices").show(ui, |ui| self.notice_bar(ui, false));
+            let picture = crate::tracks::picture_place(ui.ctx());
+            match picture.filter(|_| self.is_at_tracks()) {
+                Some(room) => self.over_the_picture(ui.ctx(), room),
+                None => {
+                    egui::Panel::top("notices").show(ui, |ui| self.notice_bar(ui, false));
+                }
+            }
         }
         if self.has_only_here() && !view_first && !phone::has_said(ui.ctx()) {
             egui::Panel::top("only_here").show(ui, |ui| self.only_here_bar(ui, true));
@@ -3511,6 +3521,22 @@ impl TmdsApp {
                     }
                     // It has come up under the fingers of whoever still drives.
                     if crate::touch::waits_for_fingers(ui.ctx(), "over_the_race") {
+                        crate::widgets::cover(ui);
+                    }
+                });
+            });
+    }
+
+    /// Many messages come a moment after what they are about: nothing that somebody is about to press moves for them.
+    fn over_the_picture(&mut self, ctx: &egui::Context, room: egui::Rect) {
+        egui::Area::new(egui::Id::unique("over_the_picture"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(room.left_top() + egui::vec2(8.0, 8.0))
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_max_width((room.width() - 40.0).clamp(120.0, 640.0));
+                    self.notice_bar(ui, false);
+                    if crate::touch::waits_for_fingers(ui.ctx(), "over_the_picture") {
                         crate::widgets::cover(ui);
                     }
                 });

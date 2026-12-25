@@ -298,6 +298,9 @@ fn a_stored_training_is_on_its_track() {
     a.says("This training has 12 tries on the open track.");
     a.says(STORED);
     assert_eq!(a.packs_there(), ["Made up"]);
+    // Where the ghosts are counted, too. One of them does not come out as it did, and is not shown.
+    let words = crate::tracks::tries_in_words(&a.app.host.studio().read());
+    assert_eq!(words.as_deref(), Some("11 tries"));
     let item = a.packs().remove(0);
     let on = item.on.clone().expect("a track of the game");
     let (id, file) = item.meant();

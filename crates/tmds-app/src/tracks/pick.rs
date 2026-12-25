@@ -448,6 +448,22 @@ impl TracksView {
         ctx.request_repaint();
     }
 
+    /// For other lists.
+    pub(super) fn small_picture(&self, track: &TrackSource) -> Option<egui::TextureHandle> {
+        self.pick.cards.get(&(0, *track))?.picture.clone()
+    }
+
+    pub(super) fn makes_a_picture(&mut self, ctx: &egui::Context, of: &[TrackSource]) -> bool {
+        let mut all = of.iter().map(|t| (0, *t));
+        let next = all.find(|key| !self.pick.cards.contains_key(key));
+        let Some(key) = next.filter(|_| self.has_tracks()) else {
+            return false;
+        };
+        let card = self.make_card(ctx, key, key.1.layout.is_some());
+        self.pick.cards.insert(key, card);
+        true
+    }
+
     fn make_card(&mut self, ctx: &egui::Context, key: Key, is_built: bool) -> Card {
         let track = self.place_for_a_picture(key, is_built);
         let goals = track.as_ref().map_or_else(Vec::new, |t| goals_of(t.medals));

@@ -619,6 +619,7 @@ impl TracksView {
         self.say_over(ui, rect, has_buttons);
         // What they do is seen in the next frame.
         let corner = self.buttons_over(ui, rect, has_buttons);
+        super::super::drive::tell_picture_place(ui, rect, true);
         let is_split = crate::phone::held(ui.ctx()) != crate::phone::Held::No
             && !self.is_one_row(ui.ctx(), rect.width() - 16.0);
         if let Some(w) = self.builder.work.as_mut()

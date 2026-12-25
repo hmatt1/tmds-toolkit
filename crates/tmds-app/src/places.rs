@@ -2,8 +2,9 @@
 //! on a phone, *More*. What the other pages show is in `library/` and in the views.
 
 use eframe::egui;
+use tmds_core::tracks::TrackSource;
 
-use super::flow::{FILES_VIEW, FIRST_VIEW, Page};
+use super::flow::{FILES_VIEW, FIRST_VIEW, NEWS_OF, Page};
 use super::{INTO_THE_GAME, TmdsApp, view_named};
 use crate::library::index::{BLOCK, DRIVE, GHOST, Item, PROGRAM, TRACK};
 use crate::library::pages::{self, Act, State, Thing};
@@ -55,14 +56,17 @@ pub(super) enum Whose {
     All,
     Mine,
     Others,
+    /// The tries of a computer that has learnt to drive.
+    Trainings,
     /// The game's own.
     Medals,
 }
 
-const WHOSE: [(Whose, &str); 4] = [
+const WHOSE: [(Whose, &str); 5] = [
     (Whose::All, "All"),
     (Whose::Mine, "Yours"),
     (Whose::Others, "From others"),
+    (Whose::Trainings, "Trainings"),
     (Whose::Medals, "Medal ghosts"),
 ];
 
@@ -109,9 +113,9 @@ impl TmdsApp {
 
     /// After the page was drawn: out of the builder it goes to the place from which somebody went there.
     pub(super) fn follow_the_way_out(&mut self, ctx: &egui::Context) {
-        let place = self.desk.for_building.then(|| name_of(self.desk.from));
+        let (place, for_building) = (name_of(self.desk.from), self.desk.for_building);
         let mut views = self.source_views.iter_mut();
-        if views.any(|v| v.is_behind_the_builder(place)) && self.is_at_tracks() {
+        if views.any(|v| v.is_behind_the_builder(place, for_building)) && self.is_at_tracks() {
             self.go_to(self.desk.from);
             ctx.request_repaint();
         }
@@ -124,12 +128,14 @@ impl TmdsApp {
     }
 
     /// Which place is marked in the bar.
-    fn place_now(&self) -> Page {
+    pub(super) fn place_now(&self) -> Page {
         let of = |page| match page {
             Page::Bin => Page::Library,
             Page::Views if !self.is_at_tracks() => Page::Explore,
             // An open track is of the place where it was opened; Home only leads there.
-            Page::Views if self.desk.from == Page::Home => Page::Tracks,
+            Page::Views | Page::Share | Page::IntoGame if self.desk.from == Page::Home => {
+                Page::Tracks
+            }
             Page::Views | Page::Share | Page::IntoGame => self.desk.from,
             page => page,
         };
@@ -355,7 +361,7 @@ impl TmdsApp {
             }
             if *whose != Whose::Medals {
                 ui.separator();
-                let hover = "A friend's drive, or one of yours from another device: a file that ends in .ghost. Or drop it on the window.";
+                let hover = "A friend's drive, one of yours from another device, or a training: a file that ends in .ghost or .ghostpack. Or drop it on the window.";
                 adds = ui.button("Add a ghost\u{2026}").on_hover_text(hover).clicked();
             }
         });
@@ -373,32 +379,73 @@ impl TmdsApp {
             return None;
         }
         let mut renaming = self.desk.renaming.take();
-        let ghosts = self.ghost_rows(|from| match whose {
-            Whose::Mine => from == Some(DRIVE),
-            Whose::Others => from.is_some_and(|f| f != DRIVE),
-            _ => true,
-        });
-        let act = if ghosts.is_empty() {
+        let mut to_medals = false;
+        let mut all = match whose {
+            Whose::Trainings => Vec::new(),
+            whose => self.ghost_rows(|from| match whose {
+                Whose::Mine => from == Some(DRIVE),
+                Whose::Others => from.is_some_and(|f| f != DRIVE),
+                _ => true,
+            }),
+        };
+        if matches!(whose, Whose::All | Whose::Trainings) {
+            all.extend(self.training_rows());
+        }
+        if all.is_empty() {
             ui.add_space(12.0);
             ui.label(match whose {
                 Whose::Others => {
                     "Ghosts that you add from a file are here, and those that a program has made."
                 }
+                Whose::Trainings => {
+                    "The tries of a computer that learns to drive are here, as soon as you add their file (.ghostpack). Programs and AI says how to teach one."
+                }
                 _ => "Your drives are stored here by themselves, as soon as you get to a finish.",
             });
-            None
-        } else {
-            let mut all = pages::Replays {
-                ghosts,
-                can_keep: self.desk.library.trouble().is_none(),
-                keep: self.desk.library.keeps(),
-                changing: self.desk.library.is_changing(),
-                renaming: &mut renaming,
-            };
-            pages::replays(ui, &mut all)
+        }
+        let (ghosts, tracks): (Vec<_>, Vec<_>) = all.into_iter().unzip();
+        let mut page = pages::Replays {
+            ghosts,
+            pictures: self.pictures_of(&tracks),
+            medals: (whose == Whose::All).then_some(&mut to_medals),
+            can_keep: self.desk.library.trouble().is_none(),
+            keep: self.desk.library.keeps(),
+            changing: self.desk.library.is_changing(),
+            renaming: &mut renaming,
         };
+        let act = pages::replays(ui, &mut page);
         self.desk.renaming = renaming;
+        self.make_pictures_of(ui.ctx(), &tracks);
+        if to_medals {
+            self.desk.replays = Whose::Medals;
+        }
         act
+    }
+
+    /// The trainings, as rows with their tracks.
+    fn training_rows(&self) -> impl Iterator<Item = (pages::Row<'_>, Option<TrackSource>)> {
+        let all = self.pack_rows().into_iter();
+        all.map(|r| {
+            let track = self.track_of_row(&r.thing);
+            (r, track)
+        })
+    }
+
+    pub(super) fn pictures_of(
+        &self,
+        tracks: &[Option<TrackSource>],
+    ) -> Vec<Option<egui::TextureHandle>> {
+        let of = |t: &TrackSource| self.source_views.iter().find_map(|v| v.picture_of(t));
+        tracks.iter().map(|t| of(t.as_ref()?)).collect()
+    }
+
+    /// One in each turn, so that the page does not stand still.
+    fn make_pictures_of(&mut self, ctx: &egui::Context, tracks: &[Option<TrackSource>]) {
+        let tracks: Vec<TrackSource> = tracks.iter().copied().flatten().collect();
+        let mut views = self.source_views.iter_mut();
+        if views.any(|v| v.make_a_picture(ctx, &tracks)) {
+            ctx.request_repaint();
+        }
     }
 
     /// Tracks and blocks of one's own: beside each other, or below each other on a phone.
@@ -504,31 +551,56 @@ impl TmdsApp {
                 crate::widgets::link(ui, "The guide for scripts and AI assistants", page, "");
             }
             ui.add_space(18.0);
-            ui.heading("Ghosts that programs have made");
+            ui.heading("Teach a computer to drive");
             ui.add_space(4.0);
-            ui.label("One that was trained elsewhere comes here as a file, like that of a friend: it drives beside you, and you can race it.");
-            if ui.button("Add a ghost\u{2026}").clicked() {
+            ui.label("With Python, on your own computer, an AI learns a race by itself. All that it has tried comes here as one file (.ghostpack): thousands of tries drive at once then, and you can race the best of them.");
+            let hover = "The guide begins with three steps. It opens in your browser.";
+            crate::widgets::link(ui, "How to teach one", crate::site::Page::Training, hover);
+            if ui.button("Add a training\u{2026}").clicked() {
                 act = Some(Act::Add);
             }
             ui.add_space(4.0);
-            let mut all = pages::Replays {
-                ghosts: self.ghost_rows(|from| from == Some(PROGRAM)),
-                can_keep: self.desk.library.trouble().is_none(),
-                keep: self.desk.library.keeps(),
-                changing: self.desk.library.is_changing(),
-                renaming: &mut renaming,
-            };
-            if all.ghosts.is_empty() {
-                ui.weak("None yet.");
-            }
-            act = act.take().or(pages::ghosts(ui, &mut all));
+            act =
+                act.take()
+                    .or(self.rows_without(ui, self.training_rows().collect(), &mut renaming));
+            ui.add_space(18.0);
+            ui.heading("Ghosts that programs have made");
+            ui.add_space(4.0);
+            let ghosts = self.ghost_rows(|from| from == Some(PROGRAM));
+            act = act.take().or(self.rows_without(ui, ghosts, &mut renaming));
         });
         self.desk.renaming = renaming;
         act
     }
 
+    /// Rows without pictures, or that there are none.
+    fn rows_without(
+        &self,
+        ui: &mut egui::Ui,
+        all: Vec<(pages::Row<'_>, Option<TrackSource>)>,
+        renaming: &mut Option<(Thing, String)>,
+    ) -> Option<Act> {
+        if all.is_empty() {
+            ui.weak("None yet.");
+        }
+        let mut all = pages::Replays {
+            ghosts: all.into_iter().map(|(row, _)| row).collect(),
+            pictures: Vec::new(),
+            medals: None,
+            can_keep: self.desk.library.trouble().is_none(),
+            keep: self.desk.library.keeps(),
+            changing: self.desk.library.is_changing(),
+            renaming,
+        };
+        pages::ghosts(ui, &mut all)
+    }
+
     /// The ghosts of the library and those that are only open: before all others the latter, then the newest. `fits`: by where one is from.
-    fn ghost_rows(&self, fits: impl Fn(Option<&str>) -> bool) -> Vec<pages::Row<'_>> {
+    /// Each with its track, if that is known.
+    pub(super) fn ghost_rows(
+        &self,
+        fits: impl Fn(Option<&str>) -> bool,
+    ) -> Vec<(pages::Row<'_>, Option<TrackSource>)> {
         let desk = &self.desk;
         let has_game = desk.game.is_some();
         let open = desk.ghosts.iter().map(|g| {
@@ -539,7 +611,12 @@ impl TmdsApp {
             };
             let (on, len) = (g.held.on.as_deref(), file.bytes.len() as u64);
             let what = self.ghost_text(&file.sha1, Some(&file.facts), on, len);
+            let track = match self.places(&file.sha1, on)[..] {
+                [one] => Some(one),
+                _ => None,
+            };
             (
+                track,
                 Thing::Ghost(g.id),
                 g.held.name.as_str(),
                 file.sha1.as_str(),
@@ -555,11 +632,16 @@ impl TmdsApp {
                 Some(_) => State::Unread,
             };
             // Where and how fast; and if there is no such place, why.
-            let what = match self.places(&i.file, i.on.as_deref())[..] {
-                [_] => self.told_of_ghost(i),
-                _ => self.ghost_text(&i.file, i.ghost.as_ref(), i.on.as_deref(), i.len),
+            let places = self.places(&i.file, i.on.as_deref());
+            let (track, what) = match places[..] {
+                [one] => (Some(one), self.told_of_ghost(i)),
+                _ => {
+                    let on = i.on.as_deref();
+                    (None, self.ghost_text(&i.file, i.ghost.as_ref(), on, i.len))
+                }
             };
             (
+                track,
                 Thing::Stored(i.id.clone()),
                 i.name.as_str(),
                 i.file.as_str(),
@@ -569,16 +651,19 @@ impl TmdsApp {
         });
         let all: Vec<_> = kept
             .chain(open)
-            .filter(|g| fits(self.whence(g.2)))
+            .filter(|g| fits(self.whence(g.3)))
             .collect();
-        let row = |(thing, name, file, what, state): (_, _, &str, _, _)| pages::Row {
-            thing,
-            name,
-            what,
-            state,
-            can_show: has_game && !self.places(file, None).is_empty(),
-            can_rename: true,
-            is_ghost: true,
+        let row = |(track, thing, name, file, what, state): (_, _, _, &str, _, _)| {
+            let row = pages::Row {
+                thing,
+                name,
+                what,
+                state,
+                can_show: has_game && !self.places(file, None).is_empty(),
+                can_rename: true,
+                is_ghost: true,
+            };
+            (row, track)
         };
         all.into_iter().rev().map(row).collect()
     }
@@ -721,6 +806,12 @@ impl TmdsApp {
             ];
             tiles(ui, &small, if is_phone { 1 } else { 3 }, 58.0, &mut to);
             act = self.new_ones(ui);
+            if self.has_news() {
+                ui.add_space(GAP + 6.0);
+                let hover = "It opens in your browser. This line is gone the next time.";
+                let text = format!("What is new in {NEWS_OF}");
+                crate::widgets::link(ui, &text, crate::site::Page::Changes, hover);
+            }
             ui.add_space(GAP);
         });
         match to {
