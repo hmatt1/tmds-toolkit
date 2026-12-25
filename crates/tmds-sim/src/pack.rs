@@ -70,6 +70,25 @@ pub struct Common {
     pub other_parts: Vec<Part>,
 }
 
+/// The tries of a training on the solution of a puzzle as they can be given to somebody else: without the layout, as with a single drive
+/// ([`super::ghost::to_give_away`]), since the blocks that a puzzle gives are the game's. They are still known by their track's fingerprint. `None`: the file is not
+/// of that kind, or has no layout, and is as it can be given away.
+pub fn to_give_away(file: &[u8]) -> Option<Vec<u8>> {
+    if !is_pack(file) {
+        return None;
+    }
+    let mut pack = Pack::read(file).ok()?;
+    let c = &mut pack.common;
+    let is_layout = |p: &Part| p.number == LAYOUT_PART;
+    let has_layout = c.track.layout.is_some() || c.other_parts.iter().any(is_layout);
+    if c.kind != Kind::Puzzle || !has_layout {
+        return None;
+    }
+    (c.track.layout, c.about.with_track) = (None, false);
+    c.other_parts.retain(|p| !is_layout(p));
+    Writer::from_pack(&pack).to_file().ok()
+}
+
 impl Common {
     /// For the tries of a training in this world. It is said that a program drove them.
     ///

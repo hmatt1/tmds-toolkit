@@ -28,7 +28,7 @@ A video has all that were wanted: it waits for those that were still to come, an
 taken off there or the window is closed. A track of the same name with other pieces is refused in words, and one that the game doesn't have is waited for.
 
 **In the library** a pack is a thing like any other ([library.md](library.md) 7.4, `pack`): it is stored when it is opened, if the box is on, and has its row under *Trainings* with *Watch it*. In the recycle bin it is not on its track either, and it is there again when it
-comes back. It goes along when the library is exported. One can have 8 MB and all together 64, those in the bin included: that is about 10,000 tries of a minute in each. After a start none is open by itself: driving thousands of tries takes a while, and nobody has asked for it.
+comes back. It goes along when the library is exported, one of a puzzle without the layout, as a single drive does (`pack::to_give_away`): the blocks that a puzzle gives are the game's. One can have 8 MB and all together 64, those in the bin included: that is about 10,000 tries of a minute in each. After a start none is open by itself: driving thousands of tries takes a while, and nobody has asked for it.
 
 **What stays** ([library.md](library.md) 7.6): the colours, the lines and how many are as they were for the last training. The part of the training is not.
 
@@ -96,3 +96,5 @@ The first one is seen after 0.5 to 0.7 s everywhere. Edge is the same. So it is 
 Not measured: another computer, a phone, Firefox.
 
 To repeat: `what_a_training_costs` and `what_a_video_of_a_training_costs`, with the pack's file in `PACK`; in a browser `tests/browser/crowds.py`.
+
+Whether all of it works in a browser: `tests/browser/visits.py`, where a pack is opened, seen, kept from, stored, found again, and put into the bin and back.

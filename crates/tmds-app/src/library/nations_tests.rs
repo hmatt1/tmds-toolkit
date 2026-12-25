@@ -55,6 +55,20 @@ fn with_gaps(a: &mut App) -> (Made, usize) {
     (made, n)
 }
 
+/// Writes what `tests/browser/visits.py` brings along into `TMDS_RENDER_DIR`: a track of theirs with gaps, and thirty tries on the game's first track. All of it is made up.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR, writes files"]
+fn write_files_for_browser_visits() {
+    let dir = std::path::PathBuf::from(std::env::var_os("TMDS_RENDER_DIR").expect("a folder"));
+    let mut a = with_game(&Memory::default());
+    let world = a.app.host.shell().world(0).expect("its ground");
+    let pack = tmds_session::made_up::pack_file(&world, 30);
+    std::fs::write(dir.join("training.ghostpack"), pack).expect("writes");
+    let (made, missing) = with_gaps(&mut a);
+    assert!(missing > 3, "{missing}");
+    std::fs::write(dir.join("theirs.Challenge.Gbx"), made.file()).expect("writes");
+}
+
 #[test]
 #[ignore = "needs TMDS_ROM"]
 fn a_track_of_theirs_is_built_on() {
