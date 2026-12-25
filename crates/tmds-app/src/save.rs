@@ -236,6 +236,12 @@ fn write(path: &std::path::Path, bytes: &[u8]) -> Result<String, String> {
     let shown = path
         .file_name()
         .map_or_else(|| "The file".into(), |n| n.to_string_lossy().into_owned());
+    // The dialog has asked, and somebody has said yes: to a name, and not to losing their game.
+    if let Err(why) = tmds_rpc::never_over(path, &[]) {
+        return Err(format!(
+            "{shown} was not touched: {why}. Choose another name"
+        ));
+    }
     match replace(path, |f| f.write_all(bytes)) {
         Ok(()) => Ok(shown),
         Err(e) => Err(format!("{shown} could not be written: {e}")),
@@ -382,6 +388,32 @@ mod tests {
         assert!(error.contains("could not be written"), "{error}");
         assert!(error.starts_with("a.png"), "{error}");
         assert!(!error.contains("tmds-app-save"), "its folder: {error}");
+    }
+
+    /// The dialog asks before it replaces a file, and whoever is quick says yes.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_yes_in_the_dialog_does_not_cost_a_game_or_a_save() {
+        let dir = std::env::temp_dir().join(format!("tmds-app-never-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let mut game = vec![7; 0x4000];
+        game[0x15c..0x15e].copy_from_slice(&0xcf56_u16.to_le_bytes());
+        for (name, bytes, said) in [
+            ("mine.nds", &b"any game"[..], "a DS game is there"),
+            ("mine.png", &game, "a DS game is there"),
+            ("mine.sav", b"any save", "a save is there"),
+            ("mine.ghost", &[0xff; 0x10000], "a save is there"),
+        ] {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).expect("writes");
+            let e = write(&path, b"new").expect_err("not over this");
+            assert!(e.starts_with(name) && e.contains(said), "{e}");
+            assert!(!e.contains("tmds-app-never"), "its folder: {e}");
+            assert!(std::fs::read(&path).expect("there") == bytes, "{name}");
+        }
+        let files = std::fs::read_dir(&dir).expect("the folder").count();
+        std::fs::remove_dir_all(&dir).expect("removed");
+        assert_eq!(files, 4, "nothing half done is left");
     }
 
     /// A disk that is full in the middle of it costs nobody the file that was there.

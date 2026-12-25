@@ -331,6 +331,29 @@ mod native {
         }
     }
 
+    /// Whoever has said yes to replacing a file has said it to a name, and not to losing a game.
+    #[cfg(windows)]
+    fn may_be_replaced(path: &Path) -> Result<(), Error> {
+        use std::io::{Error as IoError, ErrorKind};
+        tmds_rpc::never_over(path, &[])
+            .map_err(|why| IoError::new(ErrorKind::AlreadyExists, why.to_string()).into())
+    }
+
+    #[cfg(all(test, windows))]
+    #[test]
+    fn a_video_does_not_replace_a_save() {
+        let path = std::env::temp_dir().join(format!("tmds-app-save-{}.mp4", std::process::id()));
+        std::fs::write(&path, [0xff; 0x10000]).expect("a file");
+        let e = may_be_replaced(&path).expect_err("a save");
+        assert_eq!(
+            e.to_string(),
+            "The video could not be written: a save is there, and a save is never written over"
+        );
+        std::fs::write(&path, "an old video").expect("a file");
+        may_be_replaced(&path).expect("harmless");
+        std::fs::remove_file(&path).expect("removes");
+    }
+
     /// A finished film, or what belongs to it.
     #[derive(Debug)]
     pub struct Made {
@@ -363,6 +386,9 @@ mod native {
             let To::Path { path, if_there } = to else {
                 return Err(Error::Source("nobody has said where it goes".into()));
             };
+            if if_there == IfThere::Replace {
+                may_be_replaced(&path)?;
+            }
             let encoder = MediaFoundation::new(self.settings, &path, if_there)?;
             self.with(encoder, |saved| Made::new(saved.path, saved.why))
         }

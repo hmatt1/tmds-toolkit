@@ -39,6 +39,8 @@ It never changes your game file or your save. Medals and best times in the game 
    everything as you left it. Untick the box if you don't want it to keep your files and settings.
 3. **Tracks** opens first. Pick a race on the left, then press **Play** to watch its ghosts, or **Drive** to race them yourself.
 
+After the first visit it also works without a network.
+
 Browsers sometimes clear what they keep, so save the drives you care about as files. **Library** shows all that is stored: your game, saves and drives, the newest first.
 **Move to the bin** takes something out, and **Put back** in the recycle bin brings it back. Nothing leaves the bin for good before you delete it there.
 **Export my library…** puts all that is stored into one file, for another computer.

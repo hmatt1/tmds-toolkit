@@ -59,7 +59,7 @@ Two decisions carry everything else:
   tracks" shows which save a track is from.
 - R1.4 Opening a single model or script never closes the game or a save. There is an obvious way back.
 - R1.5 **Remembered between visits:** in the browser's own storage on the web, in the app's data folder on the
-  desktop. The next visit opens straight into the game. Works offline after that, as far as the page itself is cached.
+  desktop. The next visit opens straight into the game. Works offline after that ([offline.md](offline.md)).
 - R1.6 The page says plainly what is stored and where, how much room it takes, and has **Forget this** for each item and **Forget
   everything**. If the browser refuses or clears its storage, the app still works and says so.
 - R1.7 Files are checked again when loaded from storage. A damaged one is explained and can be removed.

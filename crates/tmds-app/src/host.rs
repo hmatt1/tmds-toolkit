@@ -87,6 +87,8 @@ pub struct Host {
     pub looks_wait: bool,
     /// A film is being made, or waits to be downloaded, and would be lost with the window.
     pub films: bool,
+    /// Whether something would be gone with the window, as of the last turn.
+    would_lose: bool,
     /// Asks before the page is left.
     #[cfg(target_arch = "wasm32")]
     leave: leave::Leave,
@@ -172,6 +174,7 @@ impl Host {
             goes_tracks,
             looks_wait: false,
             films: false,
+            would_lose: false,
             #[cfg(target_arch = "wasm32")]
             leave: leave::Leave::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -192,6 +195,14 @@ impl Host {
     /// A game is open: the drives that were kept in it before are back.
     pub fn bring_drives_back(&self) {
         self.shell.session().bring_drives_back();
+    }
+
+    /// Whether the page can be loaded anew without taking anything from anybody: nobody drives, edits or builds, and all there is is kept.
+    pub fn is_at_ease(&self) -> bool {
+        let session = self.shell.session();
+        let s = session.state();
+        let is_building = s.building.open().is_some();
+        !self.would_lose && !s.drive.is_on() && s.stage.timeline.is_none() && !is_building
     }
 
     /// What is gone with this window: the names of drives, and how ghosts look.
@@ -260,16 +271,15 @@ impl Host {
             session.advance(seconds, seen);
             session.set_today(today());
             session.set_now(crate::library::store::now());
+            self.would_lose = self.keeping
+                || self.looks_wait
+                || self.films
+                || !self.only_open.is_empty()
+                || !self.open_tracks.is_empty()
+                || session.has_unsaved()
+                || session.state().is_on_the_way();
             #[cfg(target_arch = "wasm32")]
-            self.leave.asks(
-                self.keeping
-                    || self.looks_wait
-                    || self.films
-                    || !self.only_open.is_empty()
-                    || !self.open_tracks.is_empty()
-                    || session.has_unsaved()
-                    || session.state().is_on_the_way(),
-            );
+            self.leave.asks(self.would_lose);
         }
         // The track comes first, unless nobody looks.
         let waits = seen.picture == Some(Picture::Loading);

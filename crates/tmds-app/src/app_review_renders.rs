@@ -304,7 +304,7 @@ fn write_film_review_renders() {
         a.settle();
         a.save("film_1_button");
         if size == PHONE {
-            a.press("More");
+            a.press_last("More");
         }
         a.click("Save as video");
         a.save("film_2_card");
@@ -362,26 +362,26 @@ fn write_phone_review_renders() {
         a.click_if_there("OK");
         a.look("03_race");
         if a.w.find("Stadium A2").is_none() {
-            a.press("Stadium A1");
+            a.press_last("Stadium A1");
         }
         a.look("04_list");
-        a.press("Stadium A2");
+        a.press_last("Stadium A2");
         a.look("05_chosen");
-        a.press("Overview");
+        a.press_last("Overview");
         a.look("06_cameras");
         a.close();
-        a.press("More");
+        a.press_last("More");
         a.look("07_more");
         a.close();
-        a.press("Details");
+        a.press_last("Details");
         a.look("08_details");
-        a.press("Ghosts (3)");
+        a.press_last("Ghosts (3)");
         a.look("09_ghosts");
-        a.press("Details");
-        a.press("Tracks");
+        a.press_last("Details");
+        a.press_last("Tracks");
         a.look("10_views");
         a.close();
-        a.press("Library");
+        a.press_last("Library");
         a.look("11_library");
         a.app.desk.page = crate::app::Page::Views;
         a.settle();
@@ -403,47 +403,47 @@ fn write_phone_review_renders() {
         a.call("drive.step", json!({ "steps": 420 }));
         a.settle();
         a.look("14_paused");
-        a.press("Stop");
+        a.press_last("Stop");
         a.look("15_stopped");
         a.call("drive.stop", json!({ "keep": true, "name": "Mine" }));
         a.settle();
         a.look("16_kept");
         a.click_if_there("OK");
         a.look("17_after");
-        a.press("Edit");
+        a.press_last("Edit");
         a.look("18_edit");
-        a.press("Close");
-        a.press("Save as video\u{2026}");
+        a.press_last("Close");
+        a.press_last("Save as video\u{2026}");
         if a.w.find("Save as video\u{2026}").is_none() {
-            a.press("More");
-            a.press("Save as video\u{2026}");
+            a.press_last("More");
+            a.press_last("Save as video\u{2026}");
         }
         a.look("19_video");
-        a.press("Close");
-        a.press("Details");
-        a.press("Ghosts (4)");
+        a.press_last("Close");
+        a.press_last("Details");
+        a.press_last("Ghosts (4)");
         a.look("20_against");
-        a.press("Against: My best");
+        a.press_last("Against: My best");
         a.look("21_rivals");
         a.close();
-        a.press("Close");
+        a.press_last("Close");
         let is_phone = crate::phone::held(&a.w.ctx) != crate::phone::Held::No;
-        a.press(if is_phone { "Stadium A2" } else { "List" });
-        a.press("Stadium A1");
+        a.press_last(if is_phone { "Stadium A2" } else { "List" });
+        a.press_last("Stadium A1");
         a.hunt(1, 0);
         a.look("22_finish_rolls");
         for _ in 0..200 {
             a.frame();
         }
         a.look("23_finish_stored");
-        a.press("Watch it");
+        a.press_last("Watch it");
         a.look("24_watched");
         if a.w.find("Checkpoints").is_none() && a.w.find("Ghosts (").is_none() {
-            a.press("Details");
+            a.press_last("Details");
         }
-        a.press("Track");
+        a.press_last("Track");
         a.reach("More options");
-        a.press("More options");
+        a.press_last("More options");
         a.save_model();
     }
 }
@@ -474,12 +474,12 @@ impl App<'_> {
 
     fn save_model(&mut self) {
         self.reach("Save as 3D model\u{2026}");
-        self.press("Save as 3D model\u{2026}");
+        self.press_last("Save as 3D model\u{2026}");
         self.look("25_3d_model");
-        self.press("Save\u{2026}");
+        self.press_last("Save\u{2026}");
         self.settle();
         self.look("26_3d_saved");
-        self.press("Close");
+        self.press_last("Close");
         let saved = crate::model_view::save_card::take_saved().pop();
         let Some((name, bytes)) = saved else {
             println!("no file");
@@ -500,7 +500,7 @@ impl App<'_> {
 
 impl App<'_> {
     /// Presses the last of these: what lies on top is painted last.
-    fn press(&mut self, text: &str) {
+    fn press_last(&mut self, text: &str) {
         let all = self.w.places.iter().rev();
         let is_it = |t: &str| t.lines().next() == Some(text);
         let at = all

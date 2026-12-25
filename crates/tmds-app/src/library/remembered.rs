@@ -29,10 +29,12 @@ const TRACK: &str = "tracks.track";
 const BUILT: &str = "tracks.built";
 /// What is printed on the driving keys, where that is another letter than on an American keyboard: `{ "Q": "A" }`. Nobody tells before one is pressed.
 const PRINTED: &str = "keyboard.printed";
+/// That somebody has been told once that the page can be installed. A nag would come again.
+pub(super) const INSTALL_TOLD: &str = "app.install_told";
 
 /// Where somebody was and what they have, not how they like it: "Usual settings" leaves it, and another window does not take it over.
 fn is_place(name: &str) -> bool {
-    [VIEW, TRACK, BUILT, PRINTED].contains(&name) || name.starts_with("window.")
+    [VIEW, TRACK, BUILT, PRINTED, INSTALL_TOLD].contains(&name) || name.starts_with("window.")
 }
 
 /// Whether the session knows it.
@@ -123,6 +125,11 @@ impl Remembered {
         let mut all = shell.session().persons_choices();
         all.extend(self.views.clone());
         all
+    }
+
+    /// Whether this happens for the first time. From now on it does not.
+    pub(super) fn is_first(&mut self, name: &str) -> bool {
+        self.views.insert(name.into(), true.into()).is_none()
     }
 
     /// The same, but what was given counts as what is stored.

@@ -272,11 +272,21 @@ impl Drop for Encoded {
     }
 }
 
+/// Windows' errors do not say that a disk has gone: a pulled out stick is "the encoder gave up" to it. Whether its file is still there does.
+fn is_gone(file: &Path) -> Option<Error> {
+    std::fs::metadata(file).err().map(|e| {
+        let why = "its folder can't be reached any more. Was a disk or a stick taken out?";
+        Error::File(io::Error::new(e.kind(), why))
+    })
+}
+
 enum Stage {
     Opening(Receiver<Result<(Encoded, Preparing), Error>>),
     Preparing(Preparing),
     Encoding(Encoding),
     Finishing(Receiver<Result<Saved, Error>>),
+    /// Windows has failed. A thread looks for the cause: a disk that has gone may let it wait.
+    Failed(Receiver<Result<Saved, Error>>),
     Over,
 }
 
@@ -337,6 +347,17 @@ impl MediaFoundation {
         let sample = MediaStreamSample::CreateFromBuffer(&buffer, time(from))?;
         sample.SetDuration(time(to - from))?;
         Ok(sample)
+    }
+
+    /// Windows cannot go on.
+    fn failed(&self, e: Error) -> Result<Stage, Error> {
+        let path = self.encoded.as_ref().and_then(|e| e.file.as_ref());
+        let (Error::System(_), Some(path)) = (&e, path.map(|f| f.path.clone())) else {
+            return Err(e);
+        };
+        Ok(Stage::Failed(beside(move || {
+            Err(is_gone(&path).unwrap_or(e))
+        })?))
     }
 
     /// Windows is done. A thread makes our film of what it has written.
@@ -580,12 +601,16 @@ impl Encoder for MediaFoundation {
                     }
                     e.GetResults().map(|()| true)
                 };
-                if done().map_err(|e| said(&e))? {
-                    self.stage = Stage::Over;
-                    self.stage = self.finish()?;
+                match done() {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        self.stage = Stage::Over;
+                        self.stage = self.finish()?;
+                    }
+                    Err(e) => self.stage = self.failed(said(&e))?,
                 }
             }
-            Stage::Finishing(f) => {
+            Stage::Finishing(f) | Stage::Failed(f) => {
                 if let Some(saved) = answer(f)? {
                     self.stage = Stage::Over;
                     return Ok(Some(saved));
@@ -621,10 +646,23 @@ mod tests {
     use super::*;
     use crate::settings::tests::some;
 
-    /// Windows cannot write any more in the middle of a film. It is noticed although its queue may stay full.
+    /// Windows cannot write any more in the middle of a film. It is noticed although its queue may stay full, and a disk that has gone is no fault of the encoder.
     #[test]
     #[ignore = "needs Windows' encoder"]
     fn what_windows_cannot_write_ends_the_film() {
+        for (is_gone, said) in [
+            (false, "The video encoder gave up."),
+            (
+                true,
+                "The video could not be written: its folder can't be reached any more.",
+            ),
+        ] {
+            let e = cannot_write(is_gone).to_string();
+            assert!(e.starts_with(said), "{e}");
+        }
+    }
+
+    fn cannot_write(and_is_gone: bool) -> Error {
         let s = Settings {
             size: (640, 360),
             sound: false,
@@ -652,7 +690,12 @@ mod tests {
             }
             if given == 100 && !is_closed {
                 assert!(matches!(film.stage, Stage::Encoding(_)));
-                film.encoded.as_mut().expect("its file").close();
+                let encoded = film.encoded.as_mut().expect("its file");
+                encoded.close();
+                if and_is_gone {
+                    let file = encoded.file.as_ref().expect("its file");
+                    std::fs::remove_file(&file.path).expect("it is closed");
+                }
                 is_closed = true;
             }
             assert!(
@@ -661,7 +704,6 @@ mod tests {
             );
             std::thread::yield_now();
         };
-        eprintln!("after {given} pictures: {e} ({e:?})");
         assert!(is_closed);
         film.stop();
         drop(film);
@@ -670,6 +712,7 @@ mod tests {
         )));
         assert_eq!(std::fs::read_dir(&folder).expect("the folder").count(), 0);
         std::fs::remove_dir(&folder).expect("the folder");
+        e
     }
 
     #[test]

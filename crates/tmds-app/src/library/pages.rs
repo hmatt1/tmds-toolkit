@@ -8,6 +8,7 @@ use eframe::egui;
 use super::index::Meant;
 use super::rules::size;
 use super::store::Trouble;
+use crate::site::Install;
 
 /// Where things are kept, which decides about the words.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -60,6 +61,8 @@ pub enum Act {
     AskToKeep,
     OpenFolder,
     Reload,
+    /// The page gets an icon of its own.
+    Install,
     OpenBin,
     /// The page Library.
     OpenLibrary,
@@ -342,7 +345,7 @@ impl Place {
                  in Safari after a week without a visit, and in a private window when you close it. So keep your original \
                  files, or export your library.",
                 NO_ORIGINAL,
-                "The other pages at hmatt1.github.io, by the same author, share this storage and could technically read it.",
+                "The other pages at hmatt1.github.io, by the same author, share this storage and could technically read or change it.",
             ],
             Self::Computer => &[
                 "In a folder of the toolkit's own, on this computer. Nothing is uploaded, and your original files are never \
@@ -379,6 +382,7 @@ pub struct Start<'a> {
     pub lost: bool,
     /// Whether it is explained why files may be gone.
     pub gone: &'a mut bool,
+    pub install: Install,
 }
 
 /// One thing to do: add the game.
@@ -452,6 +456,13 @@ pub fn start(ui: &mut egui::Ui, s: &mut Start<'_>) -> Option<Act> {
                 "You need the game file of TrackMania DS (USA). It usually ends in .nds. Everything stays on this device: \
                  nothing is uploaded.",
             );
+            if s.install == Install::OwnLibrary && s.trouble.is_none() {
+                ui.add_space(8.0);
+                ui.label(
+                    "The toolkit on the Home Screen has a library of its own. What you have kept in your browser is still there: open this page in the \
+                     browser, choose Library and Export my library, and add that file here.",
+                );
+            }
             // On a computer nobody clears it.
             if s.place == Place::Browser && s.trouble.is_none() && !s.unread {
                 ui.add_space(8.0);
@@ -468,6 +479,8 @@ pub fn start(ui: &mut egui::Ui, s: &mut Start<'_>) -> Option<Act> {
                 }
             }
             licences(ui, s.place);
+            ui.add_space(12.0);
+            ui.weak(format!("Version {}", crate::site::version(ui.ctx())));
             ui.add_space(12.0);
         });
     });
@@ -620,6 +633,7 @@ pub struct Shown<'a> {
     pub exporting: bool,
     /// The thing that is being given another name, and what has been typed so far.
     pub renaming: &'a mut Option<(Thing, String)>,
+    pub install: Install,
 }
 
 fn count(n: usize, one: &str, many: &str) -> String {
@@ -1057,12 +1071,59 @@ fn contents(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
             act = act.or(clicked.inner);
         }
     }
+    act = act.or(install(ui, s.install));
     if s.trouble.is_none() && s.kept.is_some() {
         ui.add_space(10.0);
         ui.separator();
         act = act.or(storage(ui, s));
     }
     ui.add_space(12.0);
+    about(ui, s.place);
+    ui.add_space(12.0);
+    act
+}
+
+/// So that whoever reports a mistake can say where.
+fn about(ui: &mut egui::Ui, place: Place) {
+    let version = crate::site::version(ui.ctx());
+    ui.weak(match place {
+        // The page is always the newest one, or says that there is one.
+        Place::Browser => format!("Version {version}"),
+        Place::Computer => {
+            format!("Version {version}. It never looks for a newer one: that is yours to do.")
+        }
+    });
+}
+
+/// An icon of its own, where that can be.
+fn install(ui: &mut egui::Ui, how: Install) -> Option<Act> {
+    let mut act = None;
+    match how {
+        Install::No | Install::OwnLibrary => return None,
+        Install::Offered => {
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Install the toolkit…").clicked() {
+                    act = Some(Act::Install);
+                }
+                ui.weak("an icon of its own on this device, without the browser's bars. It has the same library.");
+            });
+        }
+        Install::ByHand => {
+            ui.add_space(8.0);
+            ui.collapsing("Put the toolkit on your Home Screen", |ui| {
+                ui.label("It opens without the browser's bars then, which leaves more room for driving. Tap Share in your browser, and then Add to Home Screen.");
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    "It begins with an empty library there: iPhones and iPads keep the two apart.",
+                );
+                ui.label(
+                    "Safari may clear the library here after a week without a visit, so take it along now: export it below, with the game ticked, and add that \
+                     file there.",
+                );
+            });
+        }
+    }
     act
 }
 
@@ -1284,6 +1345,12 @@ fn storage(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
                     }
                     None => {}
                 }
+                ui.add_space(4.0);
+                ui.label(
+                    "Your browser also keeps the toolkit itself, about 10 MB, so that it works without a network. Forget everything leaves that. If something is \
+                     wrong with it:",
+                );
+                ui.hyperlink_to("Fetch the toolkit anew", "repair.html");
             }
         }
     });

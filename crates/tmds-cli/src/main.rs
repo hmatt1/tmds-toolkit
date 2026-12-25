@@ -48,7 +48,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 #[derive(Parser)]
 #[command(
     name = "tmds",
-    version,
+    version = tmds_core::version(),
     about = "Inspect and extract TrackMania DS (USA) data from your own ROM"
 )]
 struct Cli {
@@ -764,6 +764,8 @@ fn main() -> ExitCode {
             .map(|d| drive_cmd::parse_date(&d))
             .transpose()
             .and_then(|date_utc| {
+                // Files that are read, so nothing is written over them.
+                let read_too = block.clone();
                 let options = drive_cmd::DriveOptions {
                     balloon,
                     about: tmds_sim::ghost::About {
@@ -778,6 +780,7 @@ fn main() -> ExitCode {
                 let mut inputs = vec![&*rom, &*buttons];
                 inputs.extend(save.as_deref());
                 inputs.extend(packed.then_some(Path::new(&track)));
+                inputs.extend(read_too.iter().map(Path::new));
                 let to = Writer::new(inputs);
                 to.look_first(&output, force)?;
                 let which = track_to_drive(&track, save.as_deref(), packed)?;
