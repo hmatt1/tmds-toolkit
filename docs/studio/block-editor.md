@@ -423,7 +423,7 @@ Four sketches were drawn by a script, with a road of our own and with the ways t
 
 **Decided:** *Boost* in the first step, and no *Road* in Rally.
 
-### 7.4 The look into the file, and so into the real game (built; not seen in the real game yet)
+### 7.4 The look into the file, and so into the real game (built; seen in melonDS, not on a real DS)
 
 **The way is there already, only nobody goes it.** `LiftedBase::model` makes the look, `Thing::write` a `.glb` of it, and `block_looks` ([model-import.md](model-import.md) 14) makes of that what the DS reads. **(tried)** by a test that was thrown away: all 262 forms that the editor offers, as they are, with a hill of 1 m, and with a row of grass on it, near and far. Each came through, and all corners have directions and none a fixed colour, so the light should be the game's at each time of day.
 

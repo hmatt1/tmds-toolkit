@@ -227,8 +227,8 @@ pub enum InACopy<'a> {
 
 /// A copy is made out of a file.
 pub const NOT_IN_A_FILE: &str = "A copy of the real game is made with the stored block, and this one is not stored as it is now.";
-/// Nobody has looked at one in the real game yet (own-blocks.md 7).
-const SEEN: &str = "A copy of the real game has this block in it as you see it here, near and far. How that looks on a DS nobody has tried yet.";
+/// Seen in melonDS (own-blocks.md 7.11), never on a console.
+const SEEN: &str = "A copy of the real game has this block in it as you see it here, near and far. Seen in an emulator, not on a real DS yet.";
 
 /// Whether the block is richer than what is good.
 pub fn is_rich(now: Counts, copy: &InACopy<'_>) -> bool {

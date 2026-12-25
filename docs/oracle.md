@@ -491,7 +491,7 @@ All 1747 files pass the gate and tmds-core's parser. Results, all identical betw
 ### Commands
 
 ```powershell
-$env:CARGO_TARGET_DIR = "target/m2-oracle"
+$env:CARGO_TARGET_DIR = "target/w"
 $env:TMDS_DECOMP_DIR = "C:\path\to\trackmania_ds"
 $env:TMDS_ROM = "C:\path\to\TrackMania DS (U).nds"
 cargo test -p tmds-oracle --test g3d_oracle -- --include-ignored --nocapture
@@ -615,7 +615,7 @@ One static library `tmds_oracle_m3` (C++). Nothing is copied into the repository
 ### Commands
 
 ```powershell
-$env:CARGO_TARGET_DIR = "target/m3-oracle"
+$env:CARGO_TARGET_DIR = "target/w"
 $env:TMDS_DECOMP_DIR = "C:\path\to\trackmania_ds"
 $env:TMDS_ROM = "C:\path\to\TrackMania DS (U).nds"
 cargo test -p tmds-oracle --test pieces_core_vs_game --test hzc_core_vs_game --test strings_core_vs_game -- --include-ignored --nocapture
@@ -846,7 +846,7 @@ stock into the bar, and `editorGridAddPieces` locks the given blocks. The game c
 ### Commands
 
 ```powershell
-$env:CARGO_TARGET_DIR = "target/m4-oracle"
+$env:CARGO_TARGET_DIR = "target/w"
 $env:TMDS_DECOMP_DIR = "C:\path\to\trackmania_ds"
 $env:TMDS_ROM = "C:\path\to\TrackMania DS (U).nds"
 cargo test -p tmds-oracle --test tracks_core_vs_game -- --include-ignored --nocapture
@@ -1017,7 +1017,7 @@ decompilation, they fail.
 ### Commands
 
 ```powershell
-$env:CARGO_TARGET_DIR = "target/m5-oracle"
+$env:CARGO_TARGET_DIR = "target/w"
 $env:TMDS_DECOMP_DIR = "C:\path\to\trackmania_ds"
 $env:TMDS_ROM = "C:\path\to\TrackMania DS (U).nds"
 cargo test -p tmds-oracle --test cars_core_vs_game -- --include-ignored --nocapture
@@ -1167,7 +1167,7 @@ without `TMDS_ROM`, the nine that read it.
 ### Commands
 
 ```powershell
-$env:CARGO_TARGET_DIR = "target/m6-oracle"
+$env:CARGO_TARGET_DIR = "target/w"
 $env:TMDS_DECOMP_DIR = "C:\path\to\trackmania_ds"
 $env:TMDS_ROM = "C:\path\to\TrackMania DS (U).nds"
 cargo test -p tmds-oracle --test ghosts_core_vs_game -- --include-ignored --nocapture
@@ -1321,7 +1321,7 @@ fail but `the_loop_points_count_words`, which runs no game code; without `TMDS_R
 ### Commands
 
 ```powershell
-$env:CARGO_TARGET_DIR = "target/m7-oracle"
+$env:CARGO_TARGET_DIR = "target/w"
 $env:TMDS_DECOMP_DIR = "C:\path\to\trackmania_ds"
 $env:TMDS_ROM = "C:\path\to\TrackMania DS (U).nds"
 cargo test -p tmds-oracle --test ui_core_vs_game -- --include-ignored
@@ -1512,7 +1512,7 @@ The tests pass alone, in parallel, optimized, and under MSVC's AddressSanitizer.
 ### Commands
 
 ```powershell
-$env:CARGO_TARGET_DIR = "target/m8-oracle"
+$env:CARGO_TARGET_DIR = "target/w"
 $env:TMDS_DECOMP_DIR = "C:\path\to\trackmania_ds"
 $env:TMDS_ROM = "C:\path\to\TrackMania DS (U).nds"
 cargo test -p tmds-oracle --test custom_core_vs_game --test saves_core_vs_game -- --include-ignored
@@ -1742,7 +1742,7 @@ misses a few pictures of the button file; how many is pinned too.
 ### Commands
 
 ```powershell
-$env:CARGO_TARGET_DIR = "target/sim"
+$env:CARGO_TARGET_DIR = "target/w"
 $env:TMDS_DECOMP_DIR = "C:\path\to\trackmania_ds"
 $env:TMDS_ROM = "C:\path\to\TrackMania DS (U).nds"
 cargo test --release -p tmds-oracle --test sim_vs_game -- --include-ignored --nocapture
@@ -1929,7 +1929,7 @@ Linux/macOS need cmake, a C compiler and libclang from the package manager (not 
 ## Commands
 
 ```powershell
-$env:CARGO_TARGET_DIR = "target/tmds-oracle"
+$env:CARGO_TARGET_DIR = "target/w"
 # CI case: builds, unit tests only.
 cargo test -p tmds-oracle
 # Host-compiled game code (find, Lua): needs the decompilation at build time and the ROM at run time.

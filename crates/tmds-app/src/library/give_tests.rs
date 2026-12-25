@@ -424,8 +424,15 @@ fn a_ticked_drive_can_be_deleted_elsewhere() {
         index.make_with(&edit, 5, &[]).expect("goes");
         index.generation += 1;
     }
+    // Somebody comes back while the drive is still being read: the list is asked for right after that.
+    let shut = memory.shut();
     a.press("Save the file");
-    a.comes_back();
+    assert!(a.app.desk.library.is_busy());
+    for focused in [false, true] {
+        a.w.unfocused = !focused;
+        a.turns(1);
+    }
+    drop(shut);
     a.rest();
     a.says("A drive that you had ticked was deleted in another window. It does not go along.");
     assert!(!a.sees("not finished, \"Drive 1\""));

@@ -192,7 +192,8 @@ fn walk(size: [u32; 2], shared: &crate::test_gpu::Gpu, is_phone: bool) -> String
     w.frames(30);
     w.note("the gas held until the finish");
     w.click("Back to building");
-    w.settle();
+    // The best time is stored as well.
+    w.settle_and_store();
     w.note("Back to building");
     assert_eq!(
         w.a.app.host.shell().session().unsaved(),
@@ -216,7 +217,7 @@ fn walk(size: [u32; 2], shared: &crate::test_gpu::Gpu, is_phone: bool) -> String
         before: Vec::new(),
         is_phone,
     };
-    w.settle();
+    w.settle_and_store();
     w.note("the next time");
     // Out of it, and in again.
     w.click(if is_phone { "<" } else { "< Tracks" });

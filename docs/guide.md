@@ -177,7 +177,7 @@ The shapes are `hill`, `ramp`, `jump`, `waves`, `table`, `bank` and `dip`. A tri
 tmds blocks into-game hill.tmdsblock --game "path/to/rom.nds" -o my-blocks.nds
 ```
 
-First it says which tracks change and whether there is room. Your hill and your paint are in the copy, near and far. The copies are tried in the emulator melonDS, not on a real console. With the command line, a block that you made with an older version has to be changed once before that. The copy is for yourself and must not be passed on. Neither is a block made like this, as something of the game's block is still in it.
+First it says which tracks change and whether there is room. Your hill and your paint are in the copy, near and far. We have looked at such blocks in the real game in an emulator, not on a real console. With the command line, a block that you made with an older version has to be changed once before that. The copy is for yourself and must not be passed on. Neither is a block made like this, as something of the game's block is still in it.
 
 **A track into the real game:** open your track in the builder and press **More**, then **Into the real game**. Close the game, pick your save, and you get a copy of it with the track in it. If blocks of your own are on the track, you get a copy of your game as well, with these blocks. The page says how to play them, in an emulator or on a flash card.
 
