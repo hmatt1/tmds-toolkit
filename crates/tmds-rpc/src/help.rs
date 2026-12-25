@@ -23,7 +23,9 @@ impl Place {
             Self::Anywhere => None,
             Self::Window => Some("a window: without one use playback.advance"),
             Self::Person => Some("the person at the app"),
-            Self::App => Some("the person at the app, for now: Save as video is theirs"),
+            Self::App => Some(
+                "the app: a program that has joined it can ask for a plan, and saving is the person's for now, with Save as video",
+            ),
         }
     }
 }
@@ -126,6 +128,11 @@ pub const HELP: &[Help] = &[
         "jobs.wait",
         "{}",
         "`state`: `done`, when nothing of yours is being worked on. With a `job` also that, and the `ghost` or the `file` that it has made. If the job has failed, its error.",
+    ),
+    row(
+        "jobs.cancel",
+        r#"{ "job": "j1" }"#,
+        "`job`, and its `state` now: `failed` if it was stopped, `done` if it was done already.",
     ),
     row(
         "calls.cancel",

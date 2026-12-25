@@ -93,7 +93,7 @@ fn finish(w: &mut Window, v: &mut TracksView, films: &Films) -> (String, bool) {
     let patience = Patience::new();
     while films.is_busy() {
         turn(w, v, films);
-        patience.check("the end of the film");
+        patience.check_steps("the end of the film", films.step());
     }
     films.told().expect("a word about it")
 }
@@ -232,7 +232,7 @@ fn a_film_goes_on_while_the_car_stands() {
         let patience = Patience::new();
         while films.is_busy() {
             films.turn(&w.ctx, &w.host);
-            patience.check("the film");
+            patience.check_steps("the film", films.step());
         }
         assert!(films.is_saved(), "{:?}", films.told());
         assert_eq!(names(&to).len(), 12);
@@ -240,6 +240,40 @@ fn a_film_goes_on_while_the_car_stands() {
         call(&w, "drive.stop", json!({}));
         settle(&mut w, &mut v);
     }
+}
+
+/// A film may take as long as it does, but one that stands still is noticed. Here it waits for a drive that never ends.
+#[test]
+fn a_film_that_stands_still_is_noticed() {
+    let Some(gpu) = gpu("a_film_that_stands_still_is_noticed") else {
+        return;
+    };
+    let place = Place::new("still");
+    let (mut w, mut v, films) = made_up(&gpu);
+    begin(&w, &v, &films, small(), path(&place.0.join("a")));
+    at_the_wheel(&mut w, &mut v);
+    let most = std::time::Duration::from_millis(300);
+    let patience = Patience::of(most);
+    let waits = std::panic::AssertUnwindSafe(|| {
+        while films.is_busy() {
+            films.turn(&w.ctx, &w.host);
+            patience.check_steps("the film", films.step());
+        }
+    });
+    let why = std::panic::catch_unwind(waits).expect_err("it stands still");
+    let why = why.downcast::<String>().expect("words");
+    assert!(why.contains("never comes: the film, Pictures 0"), "{why}");
+    // The bound begins again with every step, however long all of them take.
+    let (patience, start) = (Patience::of(most), std::time::Instant::now());
+    for n in 0.. {
+        patience.check_steps("steps", n.to_string());
+        if start.elapsed() > 2 * most {
+            break;
+        }
+        std::thread::sleep(most / 10);
+    }
+    call(&w, "drive.stop", json!({}));
+    finish(&mut w, &mut v, &films);
 }
 
 /// The graphics card goes away before there is any picture. Nobody waits for one then.
@@ -286,7 +320,7 @@ fn a_cancelled_film_leaves_nothing() {
     };
     while pictures(&place) == 0 {
         turn(&mut w, &mut v, &films);
-        patience.check("the first picture");
+        patience.check_steps("the first picture", films.step());
     }
     // A second one has to wait.
     let e = films.export(&w.ctx, &w.host, &v, long.clone(), path(&place.0.join("b")));
@@ -378,7 +412,7 @@ fn what_cannot_be_is_refused_before_anything_is_written() {
         assert!(e.data.contains(&("field", json!(field))), "{more}: {e}");
     }
     // The plan is the same without a file.
-    let plan = |more: Json| films.get_plan(&w.ctx, &w.host, with(more));
+    let plan = |more: Json| films.get_plan(&w.ctx, &w.host.studio(), with(more));
     // The limits are those of the schema.
     let schema = tmds_session::spec("video.export").expect("there").schema();
     for (field, step) in [("rate", 1.0), ("speed", 0.01)] {
@@ -689,7 +723,7 @@ fn a_real_race_as_mp4() {
         films.turn(&w.ctx, &w.host);
         turns.push(turn.elapsed());
         w.host.turn_by(&w.ctx, 0.0);
-        patience.check("the film");
+        patience.check_steps("the film", films.step());
     }
     let took = start.elapsed();
     // So long nobody can click.
@@ -845,7 +879,7 @@ fn a_platform_track_as_mp4() {
     while films.is_busy() {
         films.turn(&w.ctx, &w.host);
         w.host.turn_by(&w.ctx, 0.0);
-        patience.check("the film");
+        patience.check_steps("the film", films.step());
     }
     let told = films.told().expect("a word");
     assert_eq!(told, ("Saved as platform.mp4.".into(), false));
@@ -912,7 +946,7 @@ fn write_the_browsers_film() {
     }
     while films.is_busy() {
         films.turn(&w.ctx, &w.host);
-        patience.check("the film");
+        patience.check_steps("the film", films.step());
     }
     assert_eq!(films.told(), Some(("Saved as native.mp4.".into(), false)));
 }

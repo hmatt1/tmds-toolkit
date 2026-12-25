@@ -4,7 +4,9 @@
 
 use eframe::egui;
 use serde_json::{Value as Json, json};
-use tmds_session::{Effect, Error, Kind, VideoGetPlan, VideoKind, VideoOver, VideoQuality, read};
+use tmds_session::{
+    Effect, Error, Kind, Studio, VideoGetPlan, VideoKind, VideoOver, VideoQuality, read,
+};
 use tmds_video::{Offer, Quality, Ratio};
 
 use super::{Ends, Films, Order, To};
@@ -32,8 +34,7 @@ impl Order {
 }
 
 /// What the parameters of either command come to.
-fn order(host: &Host, p: &VideoGetPlan) -> Result<Order, Error> {
-    let studio = host.studio();
+fn order(studio: &Studio, p: &VideoGetPlan) -> Result<Order, Error> {
     let s = studio.read();
     if s.race.is_none() {
         return Err(Error::needs("track", "no track with ghosts is open"));
@@ -144,13 +145,17 @@ impl Films {
         })
     }
 
-    /// Answers `video.get_plan`. Nobody asks before other programs can join the app.
+    /// Answers `video.get_plan`.
     ///
     /// # Errors
     /// The command's. `not_ready`: ask again.
-    #[cfg_attr(not(test), expect(dead_code))]
-    pub fn get_plan(&self, ctx: &egui::Context, host: &Host, params: Json) -> Result<Json, Error> {
-        let o = order(host, &read(params)?)?;
+    pub fn get_plan(
+        &self,
+        ctx: &egui::Context,
+        studio: &Studio,
+        params: Json,
+    ) -> Result<Json, Error> {
+        let o = order(studio, &read(params)?)?;
         Ok(plan(&o, &self.offer_now(ctx, &o)?))
     }
 
@@ -166,7 +171,7 @@ impl Films {
         params: Json,
         to: To,
     ) -> Result<Json, Error> {
-        let o = order(host, &read(params)?)?;
+        let o = order(&host.studio(), &read(params)?)?;
         let offer = self.offer_now(ctx, &o)?;
         if !offer.video {
             let why = offer.why.unwrap_or_default();

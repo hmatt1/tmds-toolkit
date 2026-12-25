@@ -293,6 +293,12 @@ impl Films {
         self.0.borrow_mut().offers.none = true;
     }
 
+    /// Nobody knows yet what the encoder can do, or now they do.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub fn the_encoder_is_late(&self, yes: bool) {
+        self.0.borrow_mut().offers.late = yes;
+    }
+
     /// Ends the film. Nothing of it stays.
     pub fn cancel(&self) {
         let s = self.0.borrow();
@@ -351,6 +357,16 @@ impl Films {
         ctx.request_repaint();
         if let Some(end) = end {
             s.has_ended(host, end);
+        }
+    }
+
+    /// How far the film is, for tests that wait for it: other words after every step.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub fn step(&self) -> String {
+        let s = self.0.borrow();
+        match &s.making {
+            Some((m, _)) => m.step(),
+            None => format!("asks {}, waits {}", s.asking.is_some(), s.waiting.is_some()),
         }
     }
 

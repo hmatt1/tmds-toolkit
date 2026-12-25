@@ -17,16 +17,40 @@ use crate::viewers::{Panels, SourceView};
 
 /// For waiting until something is there that a job or a thread makes. How many frames that takes depends on what else the computer does, so
 /// the bound is a time, and one that is only reached when it never comes.
-pub struct Patience(std::time::Instant);
+pub struct Patience {
+    most: std::time::Duration,
+    since: std::cell::Cell<std::time::Instant>,
+    /// The last step of what goes on by steps.
+    step: std::cell::RefCell<String>,
+}
 
 impl Patience {
     pub fn new() -> Self {
-        Self(std::time::Instant::now())
+        Self::of(std::time::Duration::from_secs(120))
+    }
+
+    pub fn of(most: std::time::Duration) -> Self {
+        Self {
+            most,
+            since: std::time::Instant::now().into(),
+            step: Default::default(),
+        }
     }
 
     /// To be called in every round.
     pub fn check(&self, what: &str) {
-        assert!(self.0.elapsed().as_secs() < 120, "never comes: {what}");
+        let is_late = self.since.get().elapsed() >= self.most;
+        assert!(!is_late, "never comes: {what}, {}", self.step.borrow());
+    }
+
+    /// The same for work that takes as long as the computer lets it, such as a film while others need the graphics card: only the time since its last step
+    /// counts. `step`: how far it is, in any words that change with every step.
+    pub fn check_steps(&self, what: &str, step: String) {
+        if *self.step.borrow() != step {
+            self.step.replace(step);
+            self.since.set(std::time::Instant::now());
+        }
+        self.check(what);
     }
 }
 

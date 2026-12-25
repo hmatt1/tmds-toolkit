@@ -203,7 +203,9 @@ fn is_not_for_tools(method: &str) -> bool {
             | "commands.get"
             // That is the tool look.
             | "tracks.look"
-            // Not for programs yet.
+            // Whoever calls a tool waits for it, so there is no job left to stop.
+            | "jobs.cancel"
+            // Saving is not for programs yet, and a plan alone is of no use here.
             | "video.get_plan"
             | "video.export"
     )

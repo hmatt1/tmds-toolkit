@@ -12,9 +12,9 @@ use serde_json::{Value as Json, json};
 use tmds_core::tracks::{TrackKind, TrackSource};
 use tmds_session::{
     Answer, AppHello, Caller, CommandKind, CommandsGet, CommandsList, Error, EventName,
-    EventsSubscribe, JobId, JobState, JobsWait, Kind, Moment, Options, Session, Spec, TracksGet,
-    TracksList, TracksLook, TracksOpen, Waiting, can_drive, clean_text, read, spec, specs,
-    to_base64, track_title,
+    EventsSubscribe, JobId, JobState, JobsCancel, JobsWait, Kind, Moment, Options, Session, Spec,
+    TracksGet, TracksList, TracksLook, TracksOpen, Waiting, can_drive, clean_text, read, spec,
+    specs, to_base64, track_title,
 };
 
 use crate::desk::{API, Rights};
@@ -36,6 +36,14 @@ pub trait Host {
     /// # Errors
     /// The track's, or no game is open.
     fn open(&self, track: TrackSource, balloon: Option<u8>) -> Result<JobId, Error>;
+
+    /// What a video would come to, by the parameters of `video.get_plan`. `not_ready`: it is asked again.
+    ///
+    /// # Errors
+    /// The command's. Only the app can draw one.
+    fn video_plan(&self, _params: &Json) -> Result<Json, Error> {
+        Err(needs_app())
+    }
 }
 
 /// Something that has changed, for whoever wants to know.
@@ -89,6 +97,8 @@ enum On {
     Job(JobId),
     /// Everything of this caller's that is being worked on.
     All,
+    /// What a video would come to, until that is known. With the parameters.
+    Plan(Json),
 }
 
 impl Waits {
@@ -96,7 +106,7 @@ impl Waits {
         match &self.on {
             On::Call(w) => Some(w.job),
             On::Track(id, _) | On::Job(id) => Some(*id),
-            On::All => None,
+            On::All | On::Plan(_) => None,
         }
     }
 
@@ -214,13 +224,17 @@ impl Seat {
 
     /// The answer to a call that waits, once there is one.
     pub fn poll(&self, host: &dyn Host, w: &Waits) -> Option<Result<Json, Error>> {
+        if let On::Plan(params) = &w.on {
+            let plan = host.video_plan(params);
+            return Some(plan).filter(|p| !is_not_ready(p));
+        }
         let session = host.session();
         let mut answer = match &w.on {
             On::Call(waiting) => session.answer_of(waiting)?,
             // In the app others have work going on, too, and that is not waited for.
             On::All if session.has_window() && session.works_for(self.who) => return None,
             On::All if !session.has_window() && session.is_busy() => return None,
-            On::All => Ok(json!({ "state": "done" })),
+            On::All | On::Plan(_) => Ok(json!({ "state": "done" })),
             On::Job(id) | On::Track(id, _) => match session.job(*id) {
                 Some(JobState::Running) => return None,
                 Some(JobState::Failed(e)) => Err(e.clone().with("job", id.to_string())),
@@ -345,6 +359,20 @@ impl Seat {
                 let names: Vec<&str> = self.wanted.iter().map(|e| e.name()).collect();
                 Ok(json!({ "events": names }))
             }
+            "jobs.cancel" => {
+                let JobsCancel { job } = read(params)?;
+                let mut session = host.session();
+                session.cancel_job(self.who, job)?;
+                let state = session.job(job).map_or("done", word);
+                Ok(json!({ "job": job.to_string(), "state": state }))
+            }
+            "video.get_plan" => {
+                let plan = host.video_plan(&params);
+                if options.waits() && is_not_ready(&plan) {
+                    return waits(On::Plan(params));
+                }
+                plan
+            }
             // One that comes in a batch, or alone in a script: whatever it could mean is done already.
             "calls.cancel" => {
                 read::<tmds_session::CallsCancel>(params)?;
@@ -445,23 +473,29 @@ pub(crate) fn which_is_older(api: &str, version: &str) -> String {
     }
 }
 
-/// Videos are not for programs yet, wherever they are (`docs/studio/scripting.md` 8.7): the app would write a large file for them, and nobody can say there where it may.
+fn is_not_ready(answer: &Result<Json, Error>) -> bool {
+    matches!(answer, Err(e) if e.kind == Kind::NotReady)
+}
+
+fn needs_app() -> Error {
+    let text =
+        "a video is drawn by the app, and this studio has no window: use Save as video there";
+    Error::unavailable("needs_app", text)
+}
+
+/// Saving videos is not for programs yet, wherever they are (`docs/studio/scripting.md` 8.7): the app would write a large file for them, and nobody can say there where it may.
 ///
 /// # Errors
 /// `unavailable`, for these commands.
 pub(crate) fn no_videos(method: &str, joined: bool) -> Result<(), Error> {
-    if !matches!(method, "video.get_plan" | "video.export") {
-        return Ok(());
+    match (method, joined) {
+        ("video.export", true) => {
+            let text = "programs cannot save videos yet: ask the person to press Save as video in the app, which saves what is on the screen";
+            Err(Error::unavailable("the_persons", text))
+        }
+        ("video.get_plan" | "video.export", false) => Err(needs_app()),
+        _ => Ok(()),
     }
-    let (why, text) = if joined {
-        let text = "programs cannot save videos yet: ask the person to press Save as video in the app, which saves what is on the screen";
-        ("the_persons", text)
-    } else {
-        let text =
-            "a video is drawn by the app, and this studio has no window: use Save as video there";
-        ("needs_app", text)
-    };
-    Err(Error::unavailable(why, text))
 }
 
 /// The command, or that there is none.

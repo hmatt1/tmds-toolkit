@@ -283,7 +283,9 @@ mod tests {
             if w.asked.iter().any(closes) {
                 return exit_code() == 0;
             }
-            patience.check("the end of the app");
+            // Until the film begins it is the game that is loaded.
+            let step = format!("{} {}", app.loader.is_busy(), app.films.step());
+            patience.check_steps("the end of the app", step);
         }
     }
 

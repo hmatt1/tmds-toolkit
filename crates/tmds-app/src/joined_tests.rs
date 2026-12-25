@@ -808,23 +808,52 @@ fn closing_the_window_asks_first() {
     assert!(s.a.app.host.unsaved().contains(&"Theirs".to_owned()));
 }
 
-/// Videos are the person's for now, and a program is told so in words, whatever rights it has.
+/// Saving a video is the person's for now, and a program is told so in words, whatever rights it has. What one would come to it can ask, and it waits until that is
+/// known; not while the person drives, since the encoder is tried for it.
 #[test]
 fn programs_save_no_videos() {
     let mut s = Shared::with_race("join-video");
+    s.a.app.films.take_the_encoder_away();
+    s.a.app.films.the_encoder_is_late(true);
     let mut p = s.a.app.host.caller();
     let asks = std::thread::spawn(move || {
-        [
-            ("video.get_plan", json!({})),
-            ("video.export", json!({ "to": { "path": "x/a.mp4" } })),
-        ]
-        .map(|(name, params)| p.ask(name, params).expect_err(name))
+        let to = json!({ "to": { "path": "x/a.mp4" } });
+        let e = p.ask("video.export", to).expect_err("refused");
+        let pictures = json!({ "kind": "pictures", "to_step": 60, "rate": 30 });
+        let plan = p.ask("video.get_plan", pictures).expect("known at once");
+        let options = Options {
+            wait: Some(false),
+            ..Options::default()
+        };
+        let now = p.call("video.get_plan", json!({}), &options, &never);
+        let later = p.ask("video.get_plan", json!({}));
+        (e, plan, now, later, p)
     });
-    s.until("the answers", |_| asks.is_finished());
-    for e in asks.join().expect("no panic") {
-        assert_eq!((e.kind, e.why()), (Kind::Unavailable, Some("the_persons")));
-        assert!(e.message.contains("Save as video"), "{e}");
+    for _ in 0..50 {
+        s.turn();
+        std::thread::sleep(Duration::from_millis(5));
     }
+    assert!(!asks.is_finished(), "it waits for the encoder");
+    s.a.app.films.the_encoder_is_late(false);
+    s.until("the answers", |_| asks.is_finished());
+    let (e, plan, now, later, mut p) = asks.join().expect("no panic");
+    assert_eq!((e.kind, e.why()), (Kind::Unavailable, Some("the_persons")));
+    assert!(e.message.contains("Save as video"), "{e}");
+    assert_eq!(
+        (&plan["possible"], &plan["pictures"]),
+        (&json!(true), &json!(31))
+    );
+    assert_eq!(now.expect_err("not yet").why(), Some("trying_encoder"));
+    let later = later.expect("an answer");
+    assert_eq!(later["possible"], false);
+    assert!(later["why"].is_string(), "{later}");
+    s.session()
+        .call(Caller::Person, "drive.start", json!({}))
+        .expect("begins");
+    let asks = std::thread::spawn(move || p.ask("video.get_plan", json!({})));
+    s.until("the answer", |_| asks.is_finished());
+    let e = asks.join().expect("no panic").expect_err("they drive");
+    assert_eq!((e.kind, e.why()), (Kind::Busy, Some("driving")));
 }
 
 /// Nobody is waited for: `jobs.wait` without a job is about the caller's own.

@@ -23,6 +23,7 @@ use tmds_session::{
     spec, track_title,
 };
 
+use crate::films::Films;
 use crate::rom_source::RomSource;
 use crate::viewers::SourceView;
 
@@ -264,11 +265,14 @@ pub struct Around<'a> {
     /// The views of the game that is open: one of them opens tracks.
     pub views: &'a mut [Box<dyn SourceView>],
     pub game: Option<&'a Rc<RomSource>>,
+    pub films: Option<&'a Films>,
 }
 
 /// The session as a seat needs it.
 struct Here<'a> {
     shell: &'a Shell,
+    ctx: &'a egui::Context,
+    films: Option<&'a Films>,
     game: Option<&'a Game>,
     views: RefCell<&'a mut [Box<dyn SourceView>]>,
     /// Tracks that are being opened, with their jobs.
@@ -313,6 +317,13 @@ impl tmds_rpc::Host for Here<'_> {
         let job = self.session().begin_job();
         self.opening.borrow_mut().push((job, track));
         Ok(job)
+    }
+
+    fn video_plan(&self, params: &Json) -> Result<Json, Error> {
+        let films = self
+            .films
+            .ok_or_else(|| Error::needs("track", "no track is open"))?;
+        films.get_plan(self.ctx, &self.shell.studio(), params.clone())
     }
 }
 
@@ -366,7 +377,7 @@ fn deed(s: &Spec) -> Option<&'static str> {
         return None;
     }
     Some(match s.name {
-        "calls.cancel" | "events.subscribe" | "video.export" => return None,
+        "calls.cancel" | "jobs.cancel" | "events.subscribe" | "video.export" => return None,
         "edit.undo" => "took something back",
         "edit.redo" => "did something again",
         "ghosts.follow" => "chose what to watch",
@@ -548,6 +559,8 @@ impl Door {
         end_openings(&self.opening, shell);
         let here = Here {
             shell,
+            ctx: &self.entrance.ctx,
+            films: around.films,
             game: self.game.as_ref(),
             views: RefCell::new(around.views),
             opening: &self.opening,

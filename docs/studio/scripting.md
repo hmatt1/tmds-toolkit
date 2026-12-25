@@ -229,7 +229,7 @@ and nothing in it has to be chosen or shown about that. `tmds` reads the file th
 - Calls run between two frames, for at most 4 ms, 1 ms while the person drives, 50 ms in a hidden window. After an answer its program is given half a millisecond to send the next one: so a program that asks and waits gets a few dozen calls into a frame, not one.
 - **No single call may take long.** `runs.try` stops after 20 000 steps with a window, whatever `most_steps` says, and `tried` says how far it got. `tracks.open` takes as long as a click on the track does, and `tracks.look` 10 ms.
 - **While the person drives, or is about to,** a program can ask anything, and changes nothing that belongs to the drive: `busy`, `why: driving`, for the clock, the camera, sounds, lines, opening a track, and for the ghost that
-  they race against and the one they have taken over. This holds for undo and doing again as well. Other ghosts can still be edited. What takes long is `busy` as well, also if it only looks: `runs.try`, everything that has a run driven, tables, files, `tracks.look`, `physics.explain`, and undo or doing again if a run gets other buttons by that. While they hold the timeline, nobody else moves it (`why: held`).
+  they race against and the one they have taken over. This holds for undo and doing again as well. Other ghosts can still be edited. What takes long is `busy` as well, also if it only looks: `runs.try`, everything that has a run driven, tables, files, `tracks.look`, `physics.explain`, `video.get_plan`, and undo or doing again if a run gets other buttons by that. While they hold the timeline, nobody else moves it (`why: held`).
 - The person can take the wheel from a program at any time, and pause or stop its drive.
 - Whoever goes calls off what they have not waited for, imports that have begun as well, and lets go of the wheel.
 - **A mistake of ours outside of a call** sends all programs away and is said in the card. The person's work goes on.
@@ -282,12 +282,12 @@ and nothing in it has to be chosen or shown about that. `tmds` reads the file th
 - **`tracks.open` asks the Tracks view**, which opens the track at once, also when another page is shown or none is drawn; the job ends when the ghosts have been read. The design had moved the reading of tracks out of the view first. That would have been a larger
   change of the app for the same result, and can still come. The balloons of a track are chosen in the app: naming others is `unavailable`.
 - **While the person drives,** a program can still edit ghosts that do not belong to the drive. A list of all that belongs to it (8.3) is what keeps them apart, and a test goes through every command that changes the view.
-- **Videos are the person's, for now.** `video.get_plan` and `video.export` are `unavailable` (`the_persons`) for whoever has joined, and the answer says that the person can press **Save as video**. What it takes to give them to programs is in 8.7.
+- **Saving a video is the person's, for now.** `video.export` is `unavailable` (`the_persons`) for whoever has joined, and the answer says that the person can press **Save as video**. What it takes to give it to programs is in 8.7. What a video would come to they can ask: `video.get_plan`.
 - **`tracks.look` is new:** the picture of the tool `look` had to come through the pipe. So everybody has it.
 - **`edit.undo` of a program that has gone** is nobody's. **Put back** is the way, and the answer to an `edit.undo` with nothing to undo says so.
 - **`connections.*` are no commands.** Who is there, and **Stop**, are the person's and the app's.
 
-**8.7 What comes later, and what must stay possible for it.** Nothing of this is built, and the videos of the app (`Films::export`) wait for it. It is written down as these three could not be added later without breaking what programs do by then.
+**8.7 What comes later, and what must stay possible for it.** Of this only `jobs.cancel` is built, for imports; the videos of the app (`Films::export`) wait for the rest. It is written down as these three could not be added later without breaking what programs do by then.
 
 - **A right that is given in the app** has to reach the program that has joined. So far a `Seat` has no rights (`Rights::default()`), and `Desk` fills in `rights` of `app.hello` with those of its own program. The app's come beside them, as
   `rights.app`, and are never mixed with them: a program can have a folder of its own and still nothing in the app. A right given or taken while a program is there is told by an event, `rights.changed`. Whoever does not know the field has what they
@@ -296,6 +296,8 @@ and nothing in it has to be chosen or shown about that. `tmds` reads the file th
   itself, into the one folder that the person has chosen there, or refuses (`not_allowed`, `why: no_right`, `right: app.write`). A program never says a path of the app's, and is told the name and the size.
 - **Progress and calling off.** Such a command is a job like others. With `wait: false` it answers at once with its `job`; `jobs.changed` is the event for `done` and `of`, told at most four times a second and only the last one, like the clock; and
   `jobs.cancel` with the job's number stops it and takes away the half-written file. Whoever goes calls off their jobs, as today.
+- **Decided since:** the person chooses the folder on the card once, and it is remembered; it counts only while joining is switched on, the card always shows it, one click takes it away, and *Forget everything* does as well. Nothing is ever replaced, whatever
+  `overwrite` says, and what is a game, a save or an input is no target. The person's own video and drive come first. **Still open:** what happens if the name is taken, and whether there is a limit to how much programs may write.
 
 ## 9. Training
 
@@ -311,6 +313,8 @@ What it finds comes into the studio as ghost files: importing many of them is to
 | `commands.list` | Q | `group`?, `find`? | `commands`: `method`, `changes` (`nothing`, `view`, `project`), `undo`, `words` |
 | `commands.get` | Q | `method` | `params` and `options` as JSON Schema, `returns`, `example`, `dry_run`, `needs`, `strangers` |
 | `jobs.wait` | Q | `job`? | `state`, and with `job` what it has made; or the job's error. Without `job`: the caller's own work |
+| `jobs.cancel` | V | `job` | `job`, `state`: `failed` if it was stopped, `done` if it was done already |
+| `video.get_plan` | Q | as `video.export`, without `to` | only in the app: what a video would come to ([video.md](video.md)) |
 | `calls.cancel` | V | `id`, `batch`? | `asked_to_stop`: how many |
 | `events.subscribe` | V | `events` | `events`: in place of those chosen before; an empty list ends it |
 | `tracks.list` | Q | `environment`?, `with_ghosts`? | `tracks`: `track`, `name` (`Stadium A1`, as in the app), `environment`, `kind`, `has_ghosts`, `can_drive` |

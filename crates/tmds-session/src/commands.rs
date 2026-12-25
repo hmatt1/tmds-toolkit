@@ -920,6 +920,13 @@ of_the_host! {
         job: Option<JobId>,
     }
 
+    /// Stops a job of yours, such as an import that you have not waited for. Nothing comes of it, and whoever waits for it gets the error `cancelled`. If it is
+    /// done already, it stays done: `state` tells.
+    View JobsCancel = "jobs.cancel" {
+        /// Which one, like `j7`.
+        job: JobId,
+    } optional {}
+
     /// Asks calls of yours to stop. It is answered at once, before them. One that has not begun does not run; one that is running may be done before it notices. What
     /// has been done stays done, and what a call has started goes on. Its own answer says what became of it.
     View CallsCancel = "calls.cancel" {

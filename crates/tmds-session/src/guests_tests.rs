@@ -872,6 +872,33 @@ fn put_back_does_what_it_can() {
     assert!(s.state().doc.has(1) && s.doings().is_empty());
 }
 
+/// A program stops what it has begun itself, also while the person drives, and nothing of anybody else's.
+#[test]
+fn an_import_can_be_called_off() {
+    let mut s = shared();
+    let mut begin = |who| {
+        let job = call(&mut s, who, "ghosts.import", import("Late"))["job"].clone();
+        serde_json::from_value::<JobId>(job).expect("a job")
+    };
+    let (mine, theirs) = (begin(ME), begin(SCRIPT));
+    call(&mut s, ME, "drive.start", json!({}));
+    let e = s.cancel_job(SCRIPT, mine).expect_err("the person's");
+    assert_eq!((e.kind, e.why()), (Kind::NotAllowed, Some("not_yours")));
+    s.cancel_job(OTHER, theirs).expect_err("another one's");
+    s.cancel_job(SCRIPT, theirs).expect("their own");
+    let is = |s: &Session, job| s.job(job).cloned();
+    assert!(matches!(is(&s, theirs), Some(JobState::Failed(e)) if e.kind == Kind::Cancelled));
+    call(&mut s, ME, "drive.stop", json!({}));
+    made_up::finish_jobs(&mut s);
+    assert_eq!(is(&s, mine), Some(JobState::Done));
+    assert_eq!(s.state().doc.numbers().len(), 3, "one of the two came");
+    // Too late: it stays.
+    s.cancel_job(ME, mine).expect("nothing to do");
+    assert_eq!(is(&s, mine), Some(JobState::Done));
+    let e = s.cancel_job(SCRIPT, JobId(999)).expect_err("none");
+    assert_eq!(e.kind, Kind::NotFound);
+}
+
 /// `jobs.wait` waits until a program can go on with its ghosts: a drive that it has just kept is there, but no run can be made of it before its
 /// buttons are tried; and one that comes back is read again.
 #[test]

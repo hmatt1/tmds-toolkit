@@ -132,6 +132,7 @@ impl TmdsApp {
         let around = Around {
             views: &mut self.source_views,
             game: self.desk.game.as_ref(),
+            films: Some(&self.films),
         };
         match self.host.serve(ctx, around) {
             // Where the person was is still where they are the next time.

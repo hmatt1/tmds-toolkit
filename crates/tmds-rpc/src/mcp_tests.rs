@@ -231,8 +231,10 @@ fn names_every_command(joined: bool) {
     for s in tmds_session::specs() {
         let (_, verb) = s.name.split_once('.').expect("two parts");
         // Its picture comes with the tool `look`.
-        let is_there =
-            both.contains(s.name) || both.contains(&format!(".{verb}")) || s.name == "tracks.look";
+        let is_there = both.contains(s.name)
+            || both.contains(&format!(".{verb}"))
+            || s.name == "tracks.look"
+            || s.name == "jobs.cancel";
         assert!(
             is_there
                 || ["calls", "events", "app", "commands", "video"]

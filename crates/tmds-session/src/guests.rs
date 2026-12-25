@@ -15,6 +15,7 @@ use crate::drive::Driving;
 use crate::error::{Error, Kind};
 use crate::ghost_looks::GhostLook;
 use crate::history::Caller;
+use crate::jobs::{JobId, JobState};
 use crate::kept::Stored;
 use crate::names::GhostKey;
 use crate::registry::{CommandKind, Spec};
@@ -120,7 +121,7 @@ fn is_program(who: Caller) -> bool {
 }
 
 /// What takes longer than a moment, and stands still for a picture that somebody drives by.
-const HEAVY: [&str; 9] = [
+const HEAVY: [&str; 10] = [
     "runs.try",
     "tracks.look",
     "tracks.get",
@@ -130,6 +131,8 @@ const HEAVY: [&str; 9] = [
     "ghosts.preview_csv",
     "ghosts.import",
     "physics.explain",
+    // The encoder is tried for it.
+    "video.get_plan",
 ];
 
 impl State {
@@ -204,6 +207,25 @@ impl Session {
             return Err(driving());
         }
         Ok(())
+    }
+
+    /// Calls off a job that this caller has begun. What is done stays done.
+    ///
+    /// # Errors
+    /// There is no such job, or it is not theirs to call off.
+    pub fn cancel_job(&mut self, who: Caller, job: JobId) -> Result<(), Error> {
+        match self.job(job) {
+            None => Err(Error::new(Kind::NotFound, "there is no such job")),
+            Some(JobState::Running) if self.imports_for(job) == Some(who) => {
+                self.call_off_import(job);
+                Ok(())
+            }
+            Some(JobState::Running) => {
+                let text = "this job is not one that you can call off";
+                Err(Error::new(Kind::NotAllowed, text).with("why", "not_yours"))
+            }
+            Some(_) => Ok(()),
+        }
     }
 
     /// What is about the person's own drives is theirs alone.

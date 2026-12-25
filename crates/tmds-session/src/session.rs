@@ -785,14 +785,23 @@ impl Session {
         self.state.can_redo = self.history.can_redo(Caller::Person);
     }
 
+    /// Who has begun this import, if it is one.
+    pub(crate) fn imports_for(&self, job: JobId) -> Option<Caller> {
+        self.jobs.importer(job)
+    }
+
+    pub(crate) fn call_off_import(&mut self, job: JobId) {
+        let why = "This import was called off before it was done.";
+        self.jobs.cancel(job, Error::new(Kind::Cancelled, why));
+        self.state.coming = self.jobs.coming();
+    }
+
     pub(crate) fn run_undo(&mut self, by: By) -> Result<Undone, Error> {
         // An import that is still going on is what the caller did last: it is called off, and never becomes a step.
         if let Some((job, number, begun)) = self.jobs.last_import(by.who)
             && self.history.last_of(by.who).is_none_or(|step| step < begun)
         {
-            let why = "This import was called off before it was done.";
-            self.jobs.cancel(job, Error::new(Kind::Cancelled, why));
-            self.state.coming = self.jobs.coming();
+            self.call_off_import(job);
             let undone = Some(import_words(number));
             return Ok(Undone { undone, why: None });
         }

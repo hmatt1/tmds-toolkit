@@ -486,6 +486,11 @@ impl Jobs {
         theirs.next_back().map(|(id, i)| (id, i.number, i.begun))
     }
 
+    /// Who has begun this import, if it is one.
+    pub fn importer(&self, id: JobId) -> Option<Caller> {
+        Some(self.list.get(&id)?.import()?.by.who)
+    }
+
     /// Calls a job off. What still comes of it is dropped.
     pub fn cancel(&mut self, id: JobId, why: Error) {
         self.open.remove(&id);

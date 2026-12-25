@@ -2,7 +2,7 @@
 
 The written list of R6.2. A test compares it with the catalogue ([commands.md](../commands.md) 2, and the library in 3) and with the commands there are: whoever builds one takes it out here, and whoever finds something in the app that has none adds it to the catalogue.
 
-**63 commands of the catalogue are not built**, because their views have not moved onto the session yet (session.md 17, step 4). The words beside them are how the app does it today.
+**62 commands of the catalogue are not built**, because their views have not moved onto the session yet (session.md 17, step 4). The words beside them are how the app does it today.
 
 ## The studio itself
 
@@ -12,7 +12,6 @@ The written list of R6.2. A test compares it with the catalogue ([commands.md](.
 | `notices.list` | lines under the bar |
 | `notices.dismiss` | **OK**, **Dismiss** |
 | `jobs.list` |  |
-| `jobs.cancel` | **Cancel** |
 
 ## Files
 
@@ -120,7 +119,7 @@ both; without a window they are the only way in which time goes by.
 
 ## Only in the app
 
-`video.get_plan` and `video.export` need whatever draws the picture. `tmds` says `unavailable` (`needs_app`), and a program that has joined the app hears that they are the person's for now ([scripting.md](../scripting.md) 8.6); `tmds-app --film` does it from the command line ([app.md](../../app.md)).
+`video.get_plan` and `video.export` need whatever draws the picture. `tmds` says `unavailable` (`needs_app`). A program that has joined the app gets the plan, and hears that saving is the person's for now ([scripting.md](../scripting.md) 8.6); `tmds-app --film` does it from the command line ([app.md](../../app.md)).
 
 ## Never commands
 

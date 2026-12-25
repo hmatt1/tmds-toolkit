@@ -61,7 +61,7 @@ The last column says where it is now: a button of the app, or a command of `tmds
 | `notices.dismiss` | V | `notice`? | one, or all | **OK**, **Dismiss** |
 | `jobs.list`, `jobs.get` | Q | `job` | state, progress, result or error | |
 | `jobs.wait` | Q | `job`? | **Built.** its result; without `job` waits for everything that the caller has begun. Holds up only the caller | |
-| `jobs.cancel` | V | `job` | | **Cancel** |
+| `jobs.cancel` | V | `job` | **Built** for programs: a job of the caller's own, so far an import, also while the person drives. Answers with its `state` then. Of others' jobs `not_allowed` (`not_yours`) | **Cancel** |
 
 ### Files
 
@@ -306,7 +306,7 @@ built.** Steps are the run's own, with the countdown from -181 on.
 
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
-| `video.get_plan` | Q  | as `video.export`, without `to` | **Built** in the app ([video.md](video.md)). Length, pictures, size in bytes at most, whether it is possible here and has sound. `not_ready` while the encoder is tried |
+| `video.get_plan` | Q  | as `video.export`, without `to` | **Built** in the app ([video.md](video.md)). Length, pictures, size in bytes at most, whether it is possible here and has sound. A program waits while the encoder is tried; with `wait: false` it is `not_ready`. `busy` while the person drives |
 | `video.export` | J  | `to`, `from_step`?, `to_step`?, `countdown`?, `size_px`?, `rate`?, `quality`?, `speed`?, `sound`?, `music`?, `without`? (`race_display`, `names`, `lines`, `markers`), `kind`? (`mp4`, `pictures`), `overwrite`? | **Built** in the app. A copy of the race on the screen, so whatever changes meanwhile is not in it. `to` ends in `.mp4`; for `pictures` it is a new folder. The job then has the `file`'s real name. Without a window `unavailable` (`needs_app`) |
 
 ### R8 Lines (M13)

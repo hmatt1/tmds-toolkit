@@ -88,7 +88,8 @@ impl Spec {
     pub fn changes(&self) -> &'static str {
         use CommandKind as K;
         match (self.name, self.kind) {
-            ("calls.cancel" | "events.subscribe" | "video.export", _) | (_, K::Query) => "nothing",
+            ("calls.cancel" | "jobs.cancel" | "events.subscribe" | "video.export", _)
+            | (_, K::Query) => "nothing",
             ("tracks.open", _) => "view",
             // What is kept of a drive is a ghost.
             ("drive.stop" | "drive.restart" | "drive.keep_last" | "drive.bring_back", _) => {

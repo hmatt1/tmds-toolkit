@@ -224,6 +224,16 @@ impl Making {
         self.film.quiet()
     }
 
+    /// How far it is: other words after every step.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub fn step(&self) -> String {
+        let Progress {
+            stage, pictures, ..
+        } = self.film.progress();
+        let (made, writing) = (self.made.is_some(), self.writing.is_some());
+        format!("{stage:?} {pictures}, film {made}, its sound {writing}")
+    }
+
     pub fn warning(&self) -> Option<String> {
         self.film.progress().warning
     }

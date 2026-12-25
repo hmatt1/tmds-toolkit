@@ -363,7 +363,8 @@ It looks for the app when it opens its studio, so the order in which you start t
 - The first call opens the line and the last one ends it. A script with many calls is faster with `tmds run` or `tmds rpc`.
 - If two apps are open and both let programs join, `--join 1234` says which one, by the number of its process.
 - `jobs.wait` without a job waits for what you have begun, not for what others are doing. While the person drives, what takes long, like `runs.try` or `tracks.look`, is `busy` as well.
-- Programs cannot save videos yet. Ask the person to press **Save as video**; it saves what is on the screen.
+- Programs cannot save videos yet. Ask the person to press **Save as video**; it saves what is on the screen. `video.get_plan` says how long and how large one would be, and whether this computer can make it.
+- `jobs.cancel` stops an import that you have begun with `"wait": false`.
 - `playback.play` answers with `shown`: whether the race is on the screen.
 
 ## When something does not work

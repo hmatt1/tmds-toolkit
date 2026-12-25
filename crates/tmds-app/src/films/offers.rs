@@ -29,6 +29,9 @@ pub struct Offers {
     /// For tests: there is no encoder.
     #[cfg(all(test, not(target_arch = "wasm32")))]
     pub none: bool,
+    /// And it takes its time to answer.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub late: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -54,6 +57,10 @@ fn any_part(settings: &Settings) -> Settings {
 impl Offers {
     /// The answer for these settings, if it is known. Else it is asked for, one after the other.
     pub fn of(&mut self, ctx: &egui::Context, settings: &Settings) -> Option<Found> {
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        if self.late {
+            return None;
+        }
         #[cfg(all(test, not(target_arch = "wasm32")))]
         if self.none {
             return Some(Offer {
