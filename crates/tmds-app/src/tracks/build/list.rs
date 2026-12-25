@@ -227,7 +227,7 @@ impl Tiles<'_> {
 
 /// Nothing is missing, and no road is open.
 fn is_ready(w: &Work) -> bool {
-    w.is_known && w.ends.is_empty() && w.missing.is_empty()
+    w.is_known && w.ends.is_empty() && w.missing.is_empty() && w.gaps.open.is_empty()
 }
 
 /// The blocks that go on from the chosen end, the most likely first, and behind each those that somebody has made from it.

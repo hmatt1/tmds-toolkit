@@ -8,6 +8,9 @@
 
 pub mod block;
 pub mod lua;
+pub mod nations;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub mod nations_made_up;
 pub mod track;
 
 use std::rc::Rc;
@@ -98,6 +101,11 @@ pub const REGISTRY: &[Registration] = &[
         name: "Track that somebody has built (.tmdstrack)",
         matches: track::matches,
         open: Open::WithContext(track::open),
+    },
+    Registration {
+        name: "Track of TrackMania Nations Forever (.Challenge.Gbx)",
+        matches: nations::matches,
+        open: Open::WithContext(nations::open),
     },
     Registration {
         name: "Lua chunk (.luac, .dcsc)",

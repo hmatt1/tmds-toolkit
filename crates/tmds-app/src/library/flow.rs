@@ -136,7 +136,7 @@ enum SingleKind {
     Glb,
     /// A `.tmdsblock`.
     Block,
-    /// A `.tmdstrack`. It is not kept as a file: it becomes a track.
+    /// A `.tmdstrack`, or a `.Challenge.Gbx`. It is not kept as a file: it becomes a track.
     Track,
 }
 
@@ -2101,7 +2101,7 @@ impl TmdsApp {
             SingleKind::Glb
         } else if begins(b"PK") {
             SingleKind::Block
-        } else if bytes.as_ref().is_some_and(|b| build::is_a_track(b)) {
+        } else if begins(b"GBX") || bytes.as_ref().is_some_and(|b| build::is_a_track(b)) {
             SingleKind::Track
         } else if begins(b"BMD0") || extension(&name) == "nsbmd" {
             SingleKind::Model

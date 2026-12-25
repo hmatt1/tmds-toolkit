@@ -766,7 +766,8 @@ impl TmdsApp {
                 let s = session.state();
                 let track = s.doc.built(number).zip(s.building.record(number));
                 let race = s.building.kit().zip(track).and_then(|(kit, (t, record))| {
-                    let is_whole = kit.missing_in(t, record).is_empty();
+                    // One out of another game is looked at in the builder first: a gap can be left in it, and nobody has driven there.
+                    let is_whole = !one.is_converted() && kit.missing_in(t, record).is_empty();
                     is_whole.then(|| kit.source(t, record))
                 });
                 let name = s.doc.built(number).map(|t| t.name.to_string());

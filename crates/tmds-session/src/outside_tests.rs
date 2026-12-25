@@ -265,8 +265,8 @@ fn every_from_and_to_is_seen() {
         }
     }
     assert_eq!(
-        seen, 8,
-        "ghosts.import, build.import, two for tables, four for writing"
+        seen, 10,
+        "ghosts.import, build.import, two for Nations Forever, two for tables, four for writing"
     );
 }
 

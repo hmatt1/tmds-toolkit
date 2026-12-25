@@ -118,7 +118,7 @@ enum Command {
         #[command(subcommand)]
         command: BlocksCommand,
     },
-    /// Tracks of TrackMania Nations Forever that you have (`.Challenge.Gbx`): how much of them there is on the DS. They are only read.
+    /// Tracks of TrackMania Nations Forever that you have (`.Challenge.Gbx`): how much of them there is on the DS, and a track for the builder out of one. They are only read.
     Gbx {
         #[command(subcommand)]
         command: GbxCommand,
@@ -170,6 +170,13 @@ enum GbxCommand {
     ///
     /// The exit code is 0 if all files could be read, whatever is said about them, and 1 if one could not.
     Check(gbx_cmd::CheckArgs),
+    /// Make a track for the builder out of one, with the blocks that the DS has too. FILE stays as it is.
+    ///
+    /// `tmds gbx open Hills.Challenge.Gbx --game GAME -o Hills.tmdstrack`. Add that file to the app: the track opens in the builder, with a mark at each place where a block is missing.
+    /// Without -o it only says what would come. A track that is too large comes in parts; the first is what can be driven from the start.
+    ///
+    /// Nothing is put into the gaps by itself: --close names a kind of missing block, and the nearest one goes there. The track is its author's work: keep it for yourself.
+    Open(gbx_cmd::OpenArgs),
 }
 
 #[derive(Subcommand)]
@@ -658,6 +665,9 @@ fn main() -> ExitCode {
         Command::Gbx {
             command: GbxCommand::Check(a),
         } => return gbx_cmd::check(&a),
+        Command::Gbx {
+            command: GbxCommand::Open(a),
+        } => return gbx_cmd::open(&a),
         Command::Run(a) => return studio_cmd::run(&a),
         Command::Commands(a) => return studio_cmd::commands(&a),
         Command::Rpc(a) => return studio_cmd::rpc(&a),

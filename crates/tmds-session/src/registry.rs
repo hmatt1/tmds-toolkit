@@ -111,6 +111,7 @@ impl Spec {
                     | "build.copy"
                     | "build.solve"
                     | "build.import"
+                    | "build.import_nations"
                     | "own.new"
             )
     }

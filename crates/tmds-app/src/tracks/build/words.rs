@@ -56,6 +56,9 @@ pub fn needs(missing: &[Missing]) -> (String, &'static str, Help) {
     (text.to_owned(), button, help)
 }
 
+/// A start and a finish are there, and blocks between them are missing.
+pub const STILL_HAS_GAPS: &str = "It has a start and a finish, and gaps are left in it.";
+
 /// Nobody can tell from where.
 pub const NO_BLOCK_HERE: &str =
     "There is no block in the middle of the picture. Click on the one to drive from.";

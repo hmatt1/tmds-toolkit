@@ -8,6 +8,7 @@ mod commands;
 mod file;
 #[cfg(any(test, feature = "made-up"))]
 pub mod made_up;
+mod nations;
 mod own;
 #[cfg(test)]
 mod own_tests;
@@ -41,6 +42,7 @@ use crate::score::{Retries, Score};
 pub use commands::{BlockAt, EndAt, NewBlock, PlaceAt, SideName, TrackRef};
 pub use file::{LeftOut, MAX_TRACK_FILE, is_ours, name_of};
 pub(crate) use file::{read, write, write_to_store};
+pub use nations::{FromNations, is_gbx, read_nations};
 pub use own::{OwnRef, ReadFile};
 pub use share::{
     GamesPart, GoesAlong, MAX_SHARED_FILE, MAX_SHARED_GHOSTS, SharedTrack, TrackFromFile,

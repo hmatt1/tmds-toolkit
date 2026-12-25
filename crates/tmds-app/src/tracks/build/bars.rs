@@ -308,6 +308,10 @@ impl TracksView {
                 None => words::best_time(&time, is_one_go),
             };
         }
+        if help == Help::Drive && !w.gaps.open.is_empty() && best.is_none() {
+            // It can be driven perhaps, but it is not what it was.
+            (text, color) = (words::STILL_HAS_GAPS.to_owned(), NEEDS);
+        }
         if let Some((said, is_solved)) = self.solving_line(w) {
             (text, color) = (said, if is_solved { READY } else { NEEDS });
         }
@@ -339,6 +343,8 @@ impl TracksView {
                 }
             });
         }
+        self.gaps_line(ui, acts);
+        let Some(w) = &self.builder.work else { return };
         // Only a time in one go can become the author's, and spare whoever has it the test drive in the game.
         let is_driven = best.is_some_and(|(_, is_one_go)| is_one_go);
         let memory = w.memory.filter(|_| w.solves.is_none());
