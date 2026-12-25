@@ -129,7 +129,7 @@ impl TmdsApp {
     }
 
     /// What the list says of a block, compared with the open game.
-    pub(super) fn facts_of_block(&self, file: &BlockFile) -> BlockFacts {
+    pub(in crate::app) fn facts_of_block(&self, file: &BlockFile) -> BlockFacts {
         let shapes = || {
             let rom = self.desk.game.as_ref()?;
             let read = rom.with_views(|rom, vfs| {

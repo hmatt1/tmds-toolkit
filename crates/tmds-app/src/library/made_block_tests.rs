@@ -556,3 +556,242 @@ fn a_block_is_removed() {
     a.wait_a_second();
     assert_eq!(a.made().len(), 1, "the same thing");
 }
+
+/// A name that somebody has given it in the library is seen in the editor, and stays until it gets another one there.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_librarys_name_counts() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.begin();
+    a.shape("hill");
+    a.wait_a_second();
+    assert!(
+        !a.w.text.contains("This file is stored"),
+        "nobody has asked: {}",
+        a.w.text
+    );
+    let (id, file) = a.made()[0].meant();
+    let name = "Mine".to_owned();
+    let edit = Edit::Rename { id, file, name };
+    a.app.desk.library.change(edit, None);
+    a.rest();
+    a.says("Mine");
+    assert!(!a.w.text.contains("My block"), "{}", a.w.text);
+    a.shape("waves");
+    assert_eq!(a.app.host.unsaved(), ["the block \"Mine\""]);
+    a.wait_a_second();
+    assert_eq!(a.made()[0].name, "Mine");
+    // Undo is about the shape, and not about what the library calls it.
+    a.call("edit.undo", json!({}));
+    a.turns(1);
+    a.wait_a_second();
+    a.says("Mine");
+    assert_eq!(a.made()[0].name, "Mine");
+    a.call("own.set", json!({ "name": "Small hill" }));
+    a.turns(1);
+    a.wait_a_second();
+    a.says("Small hill");
+    assert_eq!(a.made()[0].name, "Small hill");
+}
+
+/// From the library to its page, from there into the editor, and back to the library. What can't be changed says why.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_stored_block_is_changed_from_its_page() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.begin();
+    a.shape("hill");
+    a.wait_a_second();
+    drop(a);
+    let mut a = with_game(&memory);
+    let item = a.made()[0].clone();
+    let ctx = a.w.ctx.clone();
+    a.go_to_library();
+    let show = pages::Act::Show(pages::Thing::Stored(item.id.clone()));
+    a.app.act(&show, &ctx);
+    a.rest();
+    assert!(
+        !a.w.text.contains("a wheel can find the gap"),
+        "{}",
+        a.w.text
+    );
+    a.press("Change this block");
+    a.turns(4);
+    a.says("Three trial cars");
+    assert_eq!((a.block_kept().as_str(), a.block_count()), ("Kept", 1));
+    a.shape("waves");
+    a.press("< Back");
+    a.rest();
+    assert_eq!(a.app.desk.page, Page::Library);
+    let now = a.made();
+    assert_eq!((now.len(), &now[0].id), (1, &item.id));
+    assert_eq!(file_in(&memory, &now[0]).revision, 2);
+    assert!(
+        a.app.desk.single.is_none(),
+        "the old version is nowhere open"
+    );
+    assert_eq!(a.app.host.unsaved(), [""; 0]);
+
+    // One that somebody has brought, and that has no recipe.
+    let made = hill("Bare", 10, 100);
+    let own = tmds_core::blocks::OwnBlock::clone(&made.block);
+    let bare = BlockFile::new(own, BlockId([10; 8]), "Bare", made.size);
+    a.add("bare.tmdsblock", &bare.write().expect("a file"));
+    a.says("This block can't be changed: it was not made in the block editor");
+    a.press("Change this block");
+    a.turns(3);
+    assert_eq!(a.app.desk.page, Page::Single, "the button is grey");
+    // And one that has: only opening it stores nothing, and Back leads to its page.
+    a.add("theirs.tmdsblock", &made.write().expect("a file"));
+    a.press("Change this block");
+    a.turns(4);
+    a.says("Three trial cars");
+    a.press("< Back");
+    a.rest();
+    assert_eq!((a.app.desk.page, a.made().len()), (Page::Single, 1));
+}
+
+/// The storage was busy: the button on the message tries this block again, and no other file.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_button_tries_this_block_again() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.begin();
+    memory.0.lock().expect("the memory").on_keep = Some(Trouble::Busy);
+    a.shape("hill");
+    a.wait_a_second();
+    a.says("Your changed block could not be stored just now. It is still open.");
+    memory.0.lock().expect("the memory").on_keep = None;
+    a.press("Try again");
+    a.rest();
+    assert_eq!((a.block_kept().as_str(), a.made().len()), ("Kept", 1));
+}
+
+/// Another day, the same block of the game: one goes on with what was made of it, or begins a new one.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn go_on_with_my_block() {
+    const BEFORE: &str = "You have changed this block before.";
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.begin();
+    assert!(!a.w.text.contains(BEFORE));
+    a.shape("hill");
+    a.wait_a_second();
+    // A second one of the same visit: whoever asks for it knows of the first.
+    a.begin();
+    assert!(!a.w.text.contains(BEFORE), "{}", a.w.text);
+    drop(a);
+
+    let from_the_page = |a: &mut App| {
+        let all = a.app.source_views.iter();
+        let page = all.map(|v| v.title()).position(|t| t == "Blocks");
+        a.app.mode = page;
+        a.turns(3);
+        let blocks = &mut a.app.source_views[page.expect("the page")];
+        blocks.select("sta/0x02").expect("a block");
+        a.turns(3);
+        a.press("Change this block");
+        a.turns(4);
+        a.says(BEFORE);
+    };
+    let mut a = with_game(&memory);
+    from_the_page(&mut a);
+    a.press("Go on with \"My block\"");
+    a.rest();
+    a.turns(3);
+    assert_eq!((a.block_kept().as_str(), a.block_count()), ("Kept", 1));
+    assert!(!a.w.text.contains(BEFORE));
+    a.shape("waves");
+    a.wait_a_second();
+    let all = a.made();
+    assert_eq!(all.len(), 1);
+    assert_eq!(file_in(&memory, &all[0]).revision, 2);
+    drop(a);
+
+    let mut a = with_game(&memory);
+    from_the_page(&mut a);
+    a.press("Begin a new one");
+    a.turns(2);
+    assert!(!a.w.text.contains(BEFORE), "{}", a.w.text);
+    a.shape("table");
+    a.wait_a_second();
+    let names: Vec<String> = a.made().into_iter().map(|i| i.name).collect();
+    assert_eq!(names, ["My block", "My block 2"]);
+}
+
+/// Somebody drives on their hill and changes it afterwards. The drive needs the old shape: that is in the recycle bin, and out of there it can be watched on it as it was driven. After an
+/// undo the block itself has that shape again. And a drive that is in the bin itself is not forgotten.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn an_old_drive_keeps_its_old_shape() {
+    for drive_is_binned in [false, true] {
+        let memory = Memory::default();
+        let mut a = with_game(&memory);
+        let ctx = a.w.ctx.clone();
+        a.begin();
+        a.shape("hill");
+        a.wait_a_second();
+        let drive = a.drive_on(&file_in(&memory, &a.made()[0]), 250);
+        let own = drive.on.clone().expect("its track");
+        assert!(own.starts_with("own/race/"), "{own}");
+        if drive_is_binned {
+            let thing = pages::Thing::Stored(drive.id.clone());
+            a.app.act(&pages::Act::Remove(thing), &ctx);
+            a.rest();
+            assert!(a.items().is_empty());
+        }
+
+        // Twice another shape: only the one that was driven on stays.
+        a.call("own.open", json!({ "block": "last" }));
+        a.turns(3);
+        for kind in ["waves", "table"] {
+            a.shape(kind);
+            a.wait_a_second();
+        }
+        assert_eq!((a.made().len(), a.blocks_in_bin().len()), (1, 1));
+        if drive_is_binned {
+            let index = a.app.desk.library.index().expect("a list");
+            let binned = index.binned().find(|i| i.own_kind() == GHOST);
+            let binned = binned.expect("the drive").meant();
+            a.app.act(&pages::Act::PutBack(vec![binned]), &ctx);
+            a.rest();
+        }
+        a.app.desk.notices.clear();
+        a.app.watch(&drive.file);
+        a.rest();
+        a.says("with a block in place of sta/0x02 that is in the recycle bin.");
+        let old = a.blocks_in_bin();
+        a.app.act(&pages::Act::PutBack(old), &ctx);
+        a.rest();
+        a.app.desk.notices.clear();
+        a.app.watch(&drive.file);
+        a.rest();
+        assert_eq!(a.open_race(), own, "{drive_is_binned}");
+        assert_eq!(a.watched().as_deref(), Some("Drive 1"));
+    }
+
+    // With undo nobody has to fetch anything.
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.begin();
+    a.shape("hill");
+    a.wait_a_second();
+    let drive = a.drive_on(&file_in(&memory, &a.made()[0]), 250);
+    let own = drive.on.clone().expect("its track");
+    a.call("own.open", json!({ "block": "last" }));
+    a.turns(3);
+    a.shape("waves");
+    a.wait_a_second();
+    a.call("edit.undo", json!({}));
+    a.turns(1);
+    a.wait_a_second();
+    assert_eq!(a.block_kept(), "Kept");
+    a.app.watch(&drive.file);
+    a.rest();
+    assert_eq!(a.open_race(), own);
+    assert_eq!(a.watched().as_deref(), Some("Drive 1"));
+}

@@ -10,16 +10,15 @@ use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
 use eframe::egui;
-use tmds_core::blocks::{BlockFile, BlockId, Day};
+use tmds_core::blocks::{BlockFile, BlockId, BlockName, Day};
 use tmds_session::build::BlockKit;
-use tmds_session::own_blocks::{BlockKept, LeftBlock, MadeBlock};
+use tmds_session::own_blocks::{BlockKept, LeftBlock, MadeBlock, Stored};
 use web_time::{Duration, Instant};
 
 use super::flow::{FIRST_VIEW, Page};
 use super::{TmdsApp, say, view_named};
 use crate::library::Library;
-use crate::library::block_facts::BlockFacts;
-use crate::library::index::{BLOCK, Index, Meant};
+use crate::library::index::{BLOCK, Index, Item, Meant};
 
 /// So long after the last change a block is stored.
 const REST: Duration = Duration::from_secs(1);
@@ -124,8 +123,6 @@ fn hash_of(file: &BlockFile) -> Result<String, String> {
 impl TmdsApp {
     /// Takes a block out of its file into the block editor, and shows that. `item`: its thing in the library, if it is out of there; what is stored then takes its place. Whether
     /// it can be changed; if not, it is said why.
-    // The button is on the page of a block (own-blocks.md 8), and comes with `IS_OFFERED`.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn edit_block(&mut self, file: &Rc<BlockFile>, item: Option<&Meant>) -> bool {
         let mut done = Ok(());
         for v in &mut self.source_views {
@@ -139,6 +136,31 @@ impl TmdsApp {
         self.mode = view_named(&titles, FIRST_VIEW);
         self.desk.page = Page::Views;
         true
+    }
+
+    /// Somebody rather goes on with a block that they have changed before: it is out of the library now. The new one, to which nothing was done, goes.
+    pub(super) fn go_on_with(&mut self, item: &Item, bytes: &[u8]) {
+        let new = {
+            let session = self.host.shell().session();
+            let s = session.state();
+            let open = s.building.blocks.open();
+            open.filter(|n| !s.made_before(*n).is_empty())
+        };
+        let Ok(file) = BlockFile::read(bytes) else {
+            return self.notice("This block is damaged.".into(), true, None);
+        };
+        if self.edit_block(&Rc::new(file), Some(&item.meant()))
+            && let Some(new) = new
+        {
+            self.host.shell().session().drop_block(new);
+        }
+    }
+
+    /// Whether these bytes are a block that this window is storing by itself.
+    pub(super) fn is_made_here(&self, sum: &str) -> bool {
+        let made = &self.made_blocks;
+        let mut aside = made.aside.iter().filter_map(|a| a.sum.as_deref());
+        made.writing.iter().any(|w| w.sum == sum) || aside.any(|s| s == sum)
     }
 
     /// In every turn: what has come of the last ones, and what is to be stored now.
@@ -210,12 +232,14 @@ impl TmdsApp {
             && !library.is_changing()
         {
             made.compared = Some(library.lists);
-            session.compare_blocks(&|id| {
-                let item = index.item(id).filter(|i| !i.is_in_bin());
-                item.map(|i| i.file.clone())
-            });
-            let blocks = index.kept().filter(|i| i.kind == BLOCK);
-            session.set_block_names(blocks.map(|i| i.name.clone()).collect());
+            let mut all: Vec<&Item> = index.kept().filter(|i| i.kind == BLOCK).collect();
+            all.sort_by_key(|i| std::cmp::Reverse(i.updated.unwrap_or(i.added)));
+            let one = |i: &&Item| {
+                let of = BlockName::parse(&i.block.as_ref()?.stands_for)?;
+                let (item, name) = (i.meant(), i.name.clone());
+                Some(Stored { item, name, of })
+            };
+            session.compare_blocks(all.iter().filter_map(one).collect());
         }
         // Whoever leaves the editor may have made room before, or somebody else has.
         let open = session.state().building.blocks.open();
@@ -260,7 +284,7 @@ impl TmdsApp {
             }
             if a.after.is_none() && a.sum.is_none() && !a.has_failed {
                 let sum = hash_of(&a.file);
-                match sum.and_then(|s| self.keep_block(&a.file, a.before.as_ref()).map(|()| s)) {
+                match sum.and_then(|s| self.keep_block(&a.file, a.before.as_ref()).map(|_| s)) {
                     Ok(sum) => a.sum = Some(sum),
                     Err(why) => {
                         say(&format!("a block cannot be stored: {why}"));
@@ -319,11 +343,14 @@ impl TmdsApp {
         };
         let kept = file.and_then(|(file, before)| {
             let sum = hash_of(&file)?;
-            self.keep_block(&file, before.as_ref())?;
-            Ok((file, before, sum))
+            let called = self.keep_block(&file, before.as_ref())?;
+            Ok((file, before, sum, called))
         });
         match kept {
-            Ok((file, before, sum)) => {
+            Ok((file, before, sum, called)) => {
+                let mut session = self.host.shell().session();
+                session.block_is_called(number, &block, &called);
+                drop(session);
                 let writing = &mut self.made_blocks.writing;
                 writing.retain(|w| w.number != number);
                 writing.push(Writing {
@@ -515,16 +542,12 @@ impl TmdsApp {
             let block = block.ok_or("it is not there")?;
             // The tab may have stored it after all, before it went.
             self.next_file_of(s, number, &block, None).map(|(file, _)| {
-                let facts = BlockFacts::of(&file);
+                let facts = self.facts_of_block(&file);
                 let index = self.desk.library.index();
                 let mut all = index.into_iter().flat_map(Index::kept);
                 all.any(|i| {
-                    let same = i.block.as_ref().is_some_and(|b| {
-                        let of = |b: &BlockFacts| {
-                            (b.stands_for.clone(), b.ground.clone(), b.raised.clone())
-                        };
-                        of(b) == of(&facts)
-                    });
+                    let block = i.block.as_ref();
+                    let same = block.is_some_and(|b| b.has_same_shapes(&facts));
                     same && i.name == file.name
                 })
             })

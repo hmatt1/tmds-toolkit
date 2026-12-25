@@ -21,7 +21,7 @@ use super::super::held_lines::{LineDraw, LineId};
 use super::super::over::project;
 use super::super::picture::Frame;
 use super::super::scene;
-use super::super::shape::{IS_OFFERED, cannot_change, change};
+use super::super::shape::{cannot_change, change};
 use super::super::stage::Stage;
 use super::hand::{self, Eye, Hand, Seen};
 use super::heard::Cue;
@@ -1053,7 +1053,7 @@ impl TracksView {
             if is_own && w.button_here(egui::Button::new("Remove"), "Del") {
                 acts.push(Act::TakeAway);
             }
-            if let Some(b) = work.chosen.filter(|_| is_own && IS_OFFERED) {
+            if let Some(b) = work.chosen.filter(|_| is_own) {
                 let of = tmds_core::blocks::BlockName {
                     environment: work.env(),
                     id: b.id,

@@ -21,8 +21,9 @@ use eframe::egui;
 use tmds_core::blocks::lift::{Kind, Ready, forms};
 use tmds_core::blocks::{BlockFile, BlockName};
 use tmds_core::cars::CarLibrary;
-use tmds_core::pieces::PieceList;
+use tmds_core::pieces::{Catalog, PieceList};
 use tmds_core::tracks::TrackSource;
+use tmds_core::vfs::Vfs;
 use tmds_session::build::BlockKit;
 use tmds_session::own_blocks::{BlockRef, Ends, MadeBlock, Pull, TriedOut, USUAL_WIDTH, try_out};
 use tmds_session::{Command, OwnClose, OwnLift, OwnNew, OwnOpen, OwnShape, State};
@@ -39,8 +40,6 @@ use crate::keys::ShaperKey;
 use crate::library::index::Meant;
 use crate::model_view::camera::Orbit;
 
-/// Whether there is a button that leads here. **Not for anybody but the tests, until `keep_block` never takes a version away that a drive still needs** (own-blocks.md 4.4).
-pub const IS_OFFERED: bool = cfg!(test);
 /// If making the block and driving over it takes longer than this, it is done when the point is let go.
 const SLOW: Duration = Duration::from_millis(14);
 /// A point is pulled in steps of so many centimetres, and with Shift of so many.
@@ -55,6 +54,10 @@ pub struct Shaper {
     came_from: Option<TrackSource>,
     /// The block that somebody has left for a track, until the session knows.
     left: Option<u32>,
+    /// A block in the library with which somebody goes on, by its id there: the app gets it.
+    pub(in crate::tracks) goes_on: Option<String>,
+    /// The new block with which somebody wants to begin, whatever they have made before.
+    begins_anew: Option<u32>,
     /// Another name that is being typed.
     typed: Option<String>,
     /// How wide a pulled point's foot is, in metres.
@@ -266,7 +269,7 @@ fn anew(of: BlockName) -> Command {
 }
 
 /// Why a block can't be changed yet. `None`: it can.
-pub fn cannot_change(kit: &tmds_core::pieces::Catalog, of: BlockName) -> Option<&'static str> {
+pub fn cannot_change(kit: &Catalog, of: BlockName) -> Option<&'static str> {
     let cat = kit.env(of.environment);
     let piece = cat.pieces.get(&of.id);
     if piece.is_none_or(|p| p.list != PieceList::TopFolder) {
@@ -278,6 +281,23 @@ pub fn cannot_change(kit: &tmds_core::pieces::Catalog, of: BlockName) -> Option<
     }
     let has_role = !cat.roles_of(of.id).is_empty();
     has_role.then_some(HAS_A_ROLE)
+}
+
+/// Whether the editor can go on with a block out of a file.
+///
+/// # Errors
+/// Why not, in words.
+pub fn can_be_changed(file: &BlockFile, catalog: &Catalog, vfs: &Vfs<'_>) -> Result<(), String> {
+    file.fits(catalog).map_err(|e| e.to_string())?;
+    let block = MadeBlock::of_file(file)?;
+    if let Some(why) = cannot_change(catalog, block.base) {
+        return Err(match why {
+            NOT_ONE_CELL => "so far only blocks of one cell can be changed".into(),
+            HAS_A_ROLE => "so far no start, checkpoint or finish can be changed".into(),
+            why => why.to_owned(),
+        });
+    }
+    block.check(file, catalog, vfs)
 }
 
 const NOT_ONE_CELL: &str = "Later. So far only blocks of one cell can be changed";
@@ -326,16 +346,7 @@ impl TracksView {
             return Err("the game's tracks can't be read".into());
         };
         let catalog = &data.library.catalog;
-        file.fits(catalog).map_err(|e| e.to_string())?;
-        let block = MadeBlock::of_file(file)?;
-        if let Some(why) = cannot_change(catalog, block.base) {
-            return Err(match why {
-                NOT_ONE_CELL => "so far only blocks of one cell can be changed".into(),
-                HAS_A_ROLE => "so far no start, checkpoint or finish can be changed".into(),
-                why => why.to_owned(),
-            });
-        }
-        rom.with_views(|_, vfs| block.check(file, catalog, vfs))??;
+        rom.with_views(|_, vfs| can_be_changed(file, catalog, vfs))??;
         let brought = self.playback.studio.bring_block(file.clone(), item);
         brought.map(drop).map_err(|e| e.message)
     }
@@ -433,6 +444,7 @@ impl TracksView {
         let is_lying = crate::phone::held(ui.ctx()) == crate::phone::Held::Lying;
         let is_small = is_narrow || is_lying;
         egui::Panel::top("shaper_top").show(ui, |ui| self.shaper_top(ui, is_small, &mut acts));
+        self.made_before(ui);
         egui::Panel::bottom("shaper_line").show(ui, |ui| self.shaper_line(ui, &mut acts));
         if is_narrow {
             egui::Panel::bottom("shaper_tools_below")

@@ -470,20 +470,20 @@ fn write_block_editor_renders() {
         }
         a.add_the_game();
         a.click_if_there("OK");
-        if is_phone {
-            a.call("own.new", json!({ "of": "sta/0x02", "open": true }));
-        } else {
+        let page = |a: &mut App| {
             let titles: Vec<&str> = a.app.source_views.iter().map(|v| v.title()).collect();
             let blocks = view_named(&titles, "Blocks").expect("the page");
             a.app.mode = Some(blocks);
+            a.app.desk.page = Page::Views;
             a.settle();
             a.app.source_views[blocks]
                 .select("sta/0x02")
                 .expect("a block");
             a.settle();
-            a.save("60_page");
-            a.click("Change this block");
-        }
+        };
+        page(&mut a);
+        a.save("60_page");
+        a.click("Change this block");
         a.settle();
         a.save("61_new");
         a.click("Hill");
@@ -530,6 +530,27 @@ fn write_block_editor_renders() {
         a.settle();
         a.save("68_back");
         a.tell("68_back");
+
+        // It is in the library, with a page of its own. Another day, the same block of the game: go on, or begin anew.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        a.settle();
+        a.call("own.delete", json!({}));
+        a.settle();
+        let id = {
+            let index = a.app.desk.library.index().expect("a list");
+            let block = index.kept().find(|i| i.block.is_some());
+            block.expect("the block").id.clone()
+        };
+        let ctx = a.w.ctx.clone();
+        let thing = crate::library::pages::Thing::Stored(id);
+        let show = crate::library::pages::Act::Show(thing);
+        a.app.act(&show, &ctx);
+        a.settle();
+        a.save("70_its_page");
+        page(&mut a);
+        a.click("Change this block");
+        a.settle();
+        a.save("71_question");
     }
 }
 

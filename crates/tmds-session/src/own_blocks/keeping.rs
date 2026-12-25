@@ -1,10 +1,11 @@
 //! What belongs to a changed block beside what undo knows: its whole file, and how much of it the host has stored. **A file is never made anew:** what a newer version, or
 //! somebody else, has written into it stays in there.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use tmds_core::blocks::lift::points;
-use tmds_core::blocks::{Base, BlockFile, BlockId, Day, OwnBlock, Recipe, Thing};
+use tmds_core::blocks::{Base, BlockFile, BlockId, BlockName, Day, OwnBlock, Recipe, Thing};
 use tmds_core::pieces::Catalog;
 use tmds_core::vfs::Vfs;
 
@@ -51,6 +52,8 @@ pub struct BlockRecord {
     place: Place,
     /// The block as it is in there.
     filed: Option<Arc<MadeBlock>>,
+    /// What the host calls the thing, where that is another name than the one in the file, and that one.
+    called: Option<(Arc<str>, Arc<str>)>,
     /// Which state of it could not be stored, and why.
     trouble: Option<(Arc<MadeBlock>, Arc<str>)>,
 }
@@ -63,6 +66,7 @@ impl BlockRecord {
             item: None,
             place: Place::Here,
             filed: None,
+            called: None,
             trouble: None,
         }
     }
@@ -81,6 +85,16 @@ impl BlockRecord {
     pub fn is_changed_elsewhere(&self) -> bool {
         self.item.is_some() && self.place == Place::Changed
     }
+}
+
+/// A block in the host's storage, as its list has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stored {
+    /// Its id there, and the checksum of its file.
+    pub item: Item,
+    pub name: String,
+    /// The block of the game that it was made of.
+    pub of: BlockName,
 }
 
 /// Where a changed block is besides this window.
@@ -119,6 +133,35 @@ impl State {
             None if self.building.are_stored() => BlockKept::Waits,
             None => BlockKept::Open(None),
         })
+    }
+
+    /// What a block is called for the person. In the host's storage somebody may have given it another name, and that one counts until it gets a new one here.
+    pub fn block_name(&self, number: u32) -> Option<&Arc<str>> {
+        let name = &self.doc.own_block(number)?.name;
+        let record = self.building.blocks.record(number)?;
+        let called = record.called.as_ref().filter(|(was, _)| was == name);
+        Some(called.map_or(name, |(_, now)| now))
+    }
+
+    /// The blocks in the storage that were made of the same one as this, the newest first: as long as nothing was done to this one, somebody may rather want to go on with one of those.
+    pub fn made_before(&self, number: u32) -> &[Stored] {
+        let is_new = self
+            .building
+            .blocks
+            .record(number)
+            .is_some_and(|r| r.filed.is_none());
+        let block = self
+            .doc
+            .own_block(number)
+            .filter(|b| is_new && b.is_level());
+        // Whoever has another one of it here has asked for a second.
+        let is_alone = |b: &&Arc<MadeBlock>| {
+            let mut all = self.doc.own_blocks();
+            all.all(|(n, other)| n == number || other.base != b.base)
+        };
+        let block = block.filter(is_alone);
+        let of = block.and_then(|b| self.building.blocks.stored.get(&b.base));
+        of.map_or(&[], Vec::as_slice)
     }
 
     /// The blocks of which something is nowhere else, be it only for a moment.
@@ -252,14 +295,19 @@ impl Session {
         self.turned();
     }
 
-    /// The host's storage has changed. `there`: the checksum of a thing by its id, unless it is gone. What is deleted or newer there goes out of the project, unless it is in the
+    /// The host's storage has changed. `all`: what blocks it has, the newest first. What is deleted or newer there goes out of the project, unless it is in the
     /// editor or somebody has changed it here since.
-    pub fn compare_blocks(&mut self, there: &dyn Fn(&str) -> Option<String>) {
+    pub fn compare_blocks(&mut self, all: Vec<Stored>) {
+        let there: BTreeMap<&str, &Stored> = all.iter().map(|s| (&*s.item.0, s)).collect();
         for r in self.state_mut().building.blocks.records.values_mut() {
             let Some((id, sum)) = &r.item else { continue };
-            let place = match there(id) {
+            let place = match there.get(&**id) {
                 None => Place::Gone,
-                Some(now) if now == *sum => Place::Here,
+                Some(now) if now.item.1 == *sum => {
+                    let was = r.filed.as_ref().map(|b| Arc::clone(&b.name));
+                    r.called = was.map(|was| (was, now.name.as_str().into()));
+                    Place::Here
+                }
                 Some(_) => Place::Changed,
             };
             if std::mem::replace(&mut r.place, place) != place {
@@ -274,10 +322,15 @@ impl Session {
             let filed = record.filter(|r| r.place != Place::Here);
             filed.is_some_and(|r| r.filed.as_ref() == s.doc.own_block(*n))
         };
-        let all = s.doc.own_blocks().map(|(n, _)| n);
-        let all = all.filter(|n| blocks.open != Some(*n) && is_old(n));
-        let old: Vec<u32> = all.collect();
+        let here = s.doc.own_blocks().map(|(n, _)| n);
+        let here = here.filter(|n| blocks.open != Some(*n) && is_old(n));
+        let old: Vec<u32> = here.collect();
         old.into_iter().for_each(|n| self.drop_block(n));
+        let mut stored: BTreeMap<BlockName, Vec<Stored>> = BTreeMap::new();
+        for one in all {
+            stored.entry(one.of).or_default().push(one);
+        }
+        self.state_mut().building.blocks.stored = stored;
         self.turned();
     }
 
@@ -289,9 +342,13 @@ impl Session {
         self.turned();
     }
 
-    /// What blocks are called in the host's storage: a new one gets another name.
-    pub fn set_block_names(&mut self, names: Vec<String>) {
-        self.state_mut().building.blocks.taken = names;
+    /// A state of a block is on its way into the storage, where it will be called so.
+    pub fn block_is_called(&mut self, number: u32, of: &MadeBlock, name: &str) {
+        let records = &mut self.state_mut().building.blocks.records;
+        if let Some(r) = records.get_mut(&number) {
+            r.called = Some((Arc::clone(&of.name), name.into()));
+            self.turned();
+        }
     }
 
     /// The blocks that are not stored as they are now. For that no file of the game is needed.

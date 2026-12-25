@@ -33,6 +33,10 @@ pub trait Viewer {
     fn wants_use(&mut self) -> Option<Rc<BlockFile>> {
         None
     }
+    /// The same for one that they want to change in the block editor.
+    fn wants_change(&mut self) -> Option<Rc<BlockFile>> {
+        None
+    }
     /// A changed block that somebody wants to see on a track, since the last call.
     fn wants_on_track(&mut self) -> Option<Rc<ChangedBlock>> {
         None
@@ -129,6 +133,10 @@ pub trait SourceView {
     fn show_block(&mut self, _block: &Rc<ChangedBlock>) {}
     /// A block of the game that somebody wants to change, since the last call.
     fn wants_to_change(&mut self) -> Option<tmds_core::blocks::BlockName> {
+        None
+    }
+    /// The id of a block in the library with which somebody goes on, instead of beginning a new one, since the last call.
+    fn wants_to_go_on(&mut self) -> Option<String> {
         None
     }
     /// Takes this block of the game into the block editor, if it has one, reading what it needs at once.

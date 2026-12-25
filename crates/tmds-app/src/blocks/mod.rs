@@ -34,7 +34,7 @@ use crate::model_view::{GpuView, Library, repaint_waker, scene_for, target_size}
 use crate::rom_source::RomSource;
 use crate::stays::{ENVIRONMENTS, LANGUAGES, Stays};
 use crate::tracks::scene::readable;
-use crate::tracks::shape::{IS_OFFERED, cannot_change};
+use crate::tracks::shape::cannot_change;
 use crate::viewers::{Panels, SourceContext, SourceView, swatch};
 use scene::{NameSource, PieceRow, PieceView, Placement, Texts, Variant};
 use tmds_models::adapter::AdaptCache;
@@ -651,16 +651,15 @@ impl BlocksView {
                 self.render_needed = true;
             }
 
-            if IS_OFFERED {
-                let button = egui::Button::new("Change this block");
-                let button = ui.add_enabled(why.is_none(), button);
-                let button = button.on_hover_text(
+            let least = egui::vec2(0.0, crate::phone::at_least(ui, 0.0));
+            let button = egui::Button::new("Change this block").min_size(least);
+            let button = ui.add_enabled(why.is_none(), button);
+            let button = button.on_hover_text(
                 "Make a block of your own of it, with a hill for one. The game's stays as it is",
             );
-                let button = button.on_disabled_hover_text(why.unwrap_or_default());
-                if button.clicked() {
-                    self.wants_to_change = Some(of);
-                }
+            let button = button.on_disabled_hover_text(why.unwrap_or_default());
+            if button.clicked() {
+                self.wants_to_change = Some(of);
             }
             self.save_model(ui);
         });

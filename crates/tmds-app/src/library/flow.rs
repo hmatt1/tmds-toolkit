@@ -461,6 +461,8 @@ pub enum Want {
     Track,
     /// A block, for the track of a drive that was made on it.
     Use,
+    /// A block, to go on changing it.
+    Change,
     /// A ghost, for the layout in it: a drive on the same solution is to be watched.
     LayOut,
 }
@@ -622,7 +624,7 @@ impl Desk {
     }
 
     /// The single file that is open, as the list has it, if it is kept.
-    fn kept_single(&self) -> Option<&Item> {
+    pub(super) fn kept_single(&self) -> Option<&Item> {
         let file = self.single.as_ref()?.file.as_ref()?;
         self.library.with_file(file.sha1_hex())
     }
@@ -915,6 +917,10 @@ impl TmdsApp {
                 return;
             }
         }
+        if new.kind == BLOCK && self.is_made_here(&new.file) {
+            // The editor says it, and nobody has asked.
+            return say("stored a block");
+        }
         match new.kind {
             GAME => self.tell(HERE.game_kept().into(), None),
             SAVE => {
@@ -941,6 +947,11 @@ impl TmdsApp {
             Trouble::TooMany => self.list_is_full(),
             Trouble::NoRoomForBlocks => self.warn(own_blocks::no_room(), Some(Do::OpenBin)),
             Trouble::Refused | Trouble::Newer => self.library_trouble(why),
+            // With the list that comes it is tried again.
+            _ if new.kind == BLOCK && self.is_made_here(&new.file) => {
+                let text = "Your changed block could not be stored just now. It is still open.";
+                self.warn(text.into(), Some(Do::TryAgain));
+            }
             _ => {
                 let save = self.desk.saves.iter().find(|s| s.sha1 == new.file);
                 let ghosts = &self.desk.ghosts;
@@ -2781,6 +2792,7 @@ impl TmdsApp {
             (_, None) => {}
             (GHOST, Some(want)) => self.ghost_out_of_library(item, bytes, want),
             (BLOCK, Some(Want::Use)) => self.block_out_of_library(item, &bytes),
+            (BLOCK, Some(Want::Change)) => self.go_on_with(item, &bytes),
             (_, Some(_)) => {
                 // The store has compared the bytes with this hash.
                 let file = LoadedFile::new(item.name.clone(), bytes, item.file.clone());
@@ -2817,7 +2829,7 @@ impl TmdsApp {
             }
             Want::Track => self.put_on_track(&held),
             Want::LayOut => self.lay_out(&held.file.bytes),
-            Want::Show | Want::Use => {}
+            Want::Show | Want::Use | Want::Change => {}
         }
     }
 

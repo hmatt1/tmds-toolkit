@@ -105,14 +105,16 @@ impl TracksView {
     pub(super) fn shaper_top(&mut self, ui: &mut egui::Ui, is_small: bool, acts: &mut Vec<Act>) {
         let studio = self.playback.studio.clone();
         let Some(w) = &self.shaper.work else { return };
-        let (can_undo, can_redo, is_open, is_kept) = {
+        let (name, can_undo, can_redo, is_open, is_kept) = {
             let s = self.playback.state();
             let (b, kept) = (&s.building.blocks, s.block_kept(w.number));
             let is_open = matches!(kept, Some(BlockKept::Open(_) | BlockKept::Deleted));
             let is_kept = kept == Some(BlockKept::Kept);
-            (b.can_undo(), b.can_redo(), is_open, is_kept)
+            let name = s.block_name(w.number).unwrap_or(&w.block.name);
+            let name = name.to_string();
+            (name, b.can_undo(), b.can_redo(), is_open, is_kept)
         };
-        let (name, base) = (w.block.name.to_string(), w.block.base);
+        let base = w.block.base;
         let can_drive = matches!(w.tried, Some(Ok(_)));
         let in_builder = self.builder.is_open();
         ui.add_space(3.0);
@@ -210,6 +212,53 @@ impl TracksView {
         ui.add_space(3.0);
     }
 
+    /// Whoever begins with a block of the game that they have changed another day: perhaps they want to go on with that one.
+    pub(super) fn made_before(&mut self, ui: &mut egui::Ui) {
+        /// So many are offered. All are in the library.
+        const MOST: usize = 3;
+        const LONGEST: usize = 24;
+        let Some(number) = self.shaper.work.as_ref().map(|w| w.number) else {
+            return;
+        };
+        if self.shaper.begins_anew == Some(number) {
+            return;
+        }
+        let all: Vec<(String, String)> = {
+            let s = self.playback.state();
+            let all = s.made_before(number).iter().take(MOST);
+            all.map(|b| (b.item.0.clone(), b.name.clone())).collect()
+        };
+        if all.is_empty() {
+            return;
+        }
+        let studio = self.playback.studio.clone();
+        egui::Panel::top("shaper_before").show(ui, |ui| {
+            ui.add_space(3.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("You have changed this block before.");
+                let mut w = Widgets::new(ui, &studio);
+                for (id, name) in all {
+                    let short: String = name.chars().take(LONGEST).collect();
+                    let more = if short.len() < name.len() {
+                        "\u{2026}"
+                    } else {
+                        ""
+                    };
+                    let text = format!("Go on with \"{short}{more}\"");
+                    let hover = "It is in your library, with all others that you have made";
+                    if w.button_here(egui::Button::new(text), hover) {
+                        self.shaper.goes_on = Some(id);
+                    }
+                }
+                let hover = "A second one. The other stays as it is";
+                if w.button_here(egui::Button::new("Begin a new one"), hover) {
+                    self.shaper.begins_anew = Some(number);
+                }
+            });
+            ui.add_space(3.0);
+        });
+    }
+
     fn rename_block(&mut self, w: &mut Widgets<'_>, now: &str) {
         w.rename(&mut self.shaper.typed, now, 64, |name| OwnSet {
             name: Some(name),
@@ -240,19 +289,6 @@ impl TracksView {
         let Some(work) = &self.shaper.work else {
             return;
         };
-        let is_low = crate::phone::held(ui.ctx()) == crate::phone::Held::Lying;
-        if !below && !is_low {
-            ui.horizontal(|ui| {
-                let mut w = Widgets::new(ui, studio);
-                let shape = egui::Button::selectable(true, "Shape");
-                w.button_here(shape, "How high the block is");
-                w.enabled = false;
-                for text in ["Ground", "Put on", "Paint"] {
-                    w.button_here(egui::Button::new(text), words::LATER);
-                }
-            });
-            ui.add_space(4.0);
-        }
         let ready = work.ready();
         self.shape_buttons(ui, studio, ready.map(|r| r.kind), below, acts);
         ui.add_space(4.0);
@@ -448,7 +484,11 @@ impl TracksView {
             }
             _ => ("Getting the block…".to_owned(), GOOD),
         };
-        let (counts, name) = (w.counts, Arc::clone(&w.block.name));
+        let counts = w.counts;
+        let name = {
+            let s = self.playback.state();
+            Arc::clone(s.block_name(w.number).unwrap_or(&w.block.name))
+        };
         // On its side a phone has no room for a second row, and needs none.
         let is_above = crate::viewers::on_a_phone(ui);
         ui.add_space(2.0);

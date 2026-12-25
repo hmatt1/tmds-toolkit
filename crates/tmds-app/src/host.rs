@@ -219,7 +219,10 @@ impl Host {
         let blocks = s.state().blocks_only_here();
         let changed = blocks.filter(|(n, b)| !is_coming(*n, b));
         changed
-            .map(|(_, b)| format!("the block \"{}\"", b.name))
+            .map(|(n, b)| {
+                let name = s.state().block_name(n).unwrap_or(&b.name);
+                format!("the block \"{name}\"")
+            })
             .collect()
     }
 

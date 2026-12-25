@@ -24,7 +24,7 @@ use crate::build::BlockKit;
 use crate::document::{Document, Part, Value};
 
 pub use commands::{BlockRef, PointAt, ShapeName};
-pub use keeping::{BlockKept, BlockRecord, Item, LeftBlock};
+pub use keeping::{BlockKept, BlockRecord, Item, LeftBlock, Stored};
 pub use trial::{Made, TriedOut, TryOut, try_out};
 
 /// Changed blocks in a project.
@@ -277,8 +277,8 @@ pub struct OwnBlocks {
     pub(crate) open: Option<u32>,
     pub(crate) can_undo: bool,
     pub(crate) can_redo: bool,
-    /// What blocks in the host's storage are called.
-    pub(crate) taken: Vec<String>,
+    /// The blocks in the host's storage, by what they were made of.
+    pub(crate) stored: BTreeMap<BlockName, Vec<Stored>>,
 }
 
 impl OwnBlocks {

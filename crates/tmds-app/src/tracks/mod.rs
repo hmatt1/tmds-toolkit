@@ -1898,6 +1898,10 @@ impl SourceView for TracksView {
         self.playback.studio.send(command);
     }
 
+    fn wants_to_go_on(&mut self) -> Option<String> {
+        self.shaper.goes_on.take()
+    }
+
     fn edit_block(
         &mut self,
         file: &Rc<tmds_core::blocks::BlockFile>,

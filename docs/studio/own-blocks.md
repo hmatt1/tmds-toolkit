@@ -476,7 +476,7 @@ A `.tmdsblock` is opened like any file: dropped, picked, or out of the library. 
 | `LiftedBase::model(&self, &Recipe, read) -> Result<RenderModel, String>` | Its look by a recipe, grounds and holes included: as often as somebody pulls at a point | here, **for both** |
 | `SourceView::use_block(&mut self, &Rc<BlockFile>) -> Result<(), String>` | *Use it on a track.* The view goes to a track that has the block, if the open one has none | here |
 | `TracksView::wear(Option<MyBlock>)` | The one place that puts a block on the tracks of the window, or takes it away | here |
-| `TmdsApp::edit_block(&Rc<BlockFile>, Option<&Meant>) -> bool` | *Change this block:* shows it in the editor, which gives the `Meant` back to `keep_block`, or says why this version can't change it. Through `SourceView::edit_block(...) -> Result<(), String>` | the editor's, **built.** The button on the page of a block is still to come |
+| `TmdsApp::edit_block(&Rc<BlockFile>, Option<&Meant>) -> bool` | *Change this block:* shows it in the editor, which gives the `Meant` back to `keep_block`, or says why this version can't change it. Through `SourceView::edit_block(...) -> Result<(), String>` | the editor's, **built,** with the button on the page of a block |
 | `TmdsApp::keep_block(&BlockFile, before: Option<&Meant>) -> Result<String, String>` | Stores it, and gives back what the library calls it then (8.4), or says why it can't. `before`: the thing in the library of which this is the next version | here; the editor calls it a second after the last change |
 
 - **What goes back and forth is always a whole `BlockFile`,** with shapes and recipe: whatever a newer version has written into it stays.

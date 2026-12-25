@@ -95,7 +95,7 @@ fn red_square() -> Vec<u8> {
 
 impl App {
     /// As somebody drops it.
-    fn add(&mut self, name: &str, bytes: &[u8]) {
+    pub(super) fn add(&mut self, name: &str, bytes: &[u8]) {
         let folder = Folder::new("own-blocks");
         let path = folder.0.join(name);
         std::fs::write(&path, bytes).expect("a temporary file");
@@ -110,7 +110,7 @@ impl App {
     }
 
     /// Drives on it, and leaves the game's track open.
-    fn drive_on(&mut self, file: &BlockFile, steps: usize) -> Item {
+    pub(super) fn drive_on(&mut self, file: &BlockFile, steps: usize) -> Item {
         let before = self.items().len();
         self.use_it(file);
         self.drive(steps);

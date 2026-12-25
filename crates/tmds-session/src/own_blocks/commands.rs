@@ -1,5 +1,6 @@
 //! The commands and queries about changed blocks. Their parameters and documentation are with all others in `commands.rs`.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -9,7 +10,8 @@ use tmds_core::blocks::lift::{FIELDS, HIGHEST, Kind, LENGTH_STEP};
 use tmds_sim::trial::{Verdict, kmh};
 
 use super::{
-    BlockRecord, Ends, MAX_BLOCKS, MAX_WIDTH, MadeBlock, Pull, USUAL_WIDTH, block_key, made_of,
+    BlockRecord, Ends, MAX_BLOCKS, MAX_WIDTH, MadeBlock, Pull, Stored, USUAL_WIDTH, block_key,
+    made_of,
 };
 use crate::build::{BlockKit, Building};
 use crate::commands::{
@@ -320,10 +322,10 @@ pub struct NewOne {
 }
 
 /// The first of *My block*, *My block 2* and so on that no block has.
-fn free_name(doc: &Document, taken: &[String]) -> Arc<str> {
+fn free_name(doc: &Document, stored: &BTreeMap<BlockName, Vec<Stored>>) -> Arc<str> {
+    let taken: Vec<&str> = stored.values().flatten().map(|s| &*s.name).collect();
     const NAME: &str = "My block";
-    let is_free =
-        |n: &str| doc.own_blocks().all(|(_, b)| &*b.name != n) && taken.iter().all(|t| t != n);
+    let is_free = |n: &str| doc.own_blocks().all(|(_, b)| &*b.name != n) && !taken.contains(&n);
     if is_free(NAME) {
         return NAME.into();
     }
@@ -341,7 +343,7 @@ impl OwnNew {
             BlockName::parse(&self.of).ok_or_else(|| bad("a block is named like sta/0x02"))?;
         let name = match &self.name {
             Some(n) => clean_name(n).map_err(|e| e.with("field", "name"))?,
-            None => free_name(&state.doc, &state.building.blocks.taken),
+            None => free_name(&state.doc, &state.building.blocks.stored),
         };
         let block = kit(&state.building)?.to_change(base, name);
         let block = block.ok_or_else(|| {

@@ -327,8 +327,8 @@ pub struct TmdsApp {
     source_views: Vec<Box<dyn SourceView>>,
     /// The mode shown: `None` = the file browser, `Some(i)` = `source_views[i]`.
     mode: Option<usize>,
-    /// Which view somebody has left to change a block, and whether the editor has been open since.
-    block_from: Option<(usize, bool)>,
+    /// What somebody has left to change a block, and whether the editor has been open since.
+    block_from: Option<(CameFrom, bool)>,
     made_blocks: made_blocks::MadeBlocks,
     /// What is open, what is kept, and which page is shown.
     desk: Desk,
@@ -340,6 +340,13 @@ pub struct TmdsApp {
     drove: bool,
     #[cfg(not(target_arch = "wasm32"))]
     film_at_start: film_at_start::AtStart,
+}
+
+/// Where somebody was before they have changed a block.
+#[derive(Clone, Copy)]
+enum CameFrom {
+    View(usize),
+    Page(flow::Page),
 }
 
 /// For the log (in a browser its console) and natively the terminal. Never a file's name or folder, nor anything out of a
@@ -597,6 +604,21 @@ impl TmdsApp {
             self.use_block(&file);
             ctx.request_repaint();
         }
+        if let Some(file) = (self.desk.single.as_mut()).and_then(|s| s.files.wants_change()) {
+            let item = self.desk.kept_single().map(|i| i.meant());
+            if self.edit_block(&file, item.as_ref()) {
+                // The page has the version from before, and the library is where the next one will be.
+                let back = match item {
+                    Some(_) => {
+                        self.desk.single = None;
+                        flow::Page::Library
+                    }
+                    None => flow::Page::Single,
+                };
+                self.block_from = Some((CameFrom::Page(back), false));
+            }
+            ctx.request_repaint();
+        }
         let single = self.desk.single.as_mut();
         let Some(block) = single.and_then(|s| s.files.wants_on_track()) else {
             return;
@@ -620,9 +642,14 @@ impl TmdsApp {
             for v in &mut self.source_views {
                 v.change_block(block);
             }
-            self.block_from = from.map(|from| (from, false));
+            self.block_from = from.map(|from| (CameFrom::View(from), false));
             ctx.request_repaint();
             return;
+        }
+        let before = self.source_views.iter_mut();
+        if let Some(id) = before.filter_map(|v| v.wants_to_go_on()).last() {
+            self.want(id, flow::Want::Change);
+            ctx.request_repaint();
         }
         let Some((from, was_open)) = self.block_from else {
             return;
@@ -638,8 +665,13 @@ impl TmdsApp {
             self.block_from = None;
             // Not if something else is on the screen by now.
             let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
-            if self.mode == view_named(&titles, flow::FIRST_VIEW) {
-                self.mode = Some(from);
+            if self.mode == view_named(&titles, flow::FIRST_VIEW)
+                && self.desk.page == flow::Page::Views
+            {
+                match from {
+                    CameFrom::View(view) => self.mode = Some(view),
+                    CameFrom::Page(page) => self.desk.page = page,
+                }
                 ctx.request_repaint();
             }
         }

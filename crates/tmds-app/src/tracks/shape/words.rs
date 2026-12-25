@@ -6,10 +6,10 @@ use tmds_sim::trial::{Trial, Verdict, kmh};
 
 use super::stand::Counts;
 
-pub const LATER: &str = "Later. So far a block can only be given another shape";
 pub const NOT_STORED: &str =
     "Nothing is being stored on this device: this block goes when you close the program";
 pub const LEVEL: &str = "Still as the game has it. Click on a shape, or pull at a point.";
+pub const LEVEL_SMALL: &str = "Still as the game has it. Tap a shape, or a point of the block.";
 pub const WELL: &str = "All three cars get over it well.";
 pub const DELETED: &str =
     "You have deleted this block in your library. It is stored again with your next change.";
@@ -88,7 +88,7 @@ pub fn meets(ends: usize) -> &'static str {
     }
 }
 
-/// The hardest thing to say, and whether it is a warning. `ends`: how many roads end there, if there is room to speak of that as well.
+/// The hardest thing to say, and whether it is a warning. `ends`: how many roads end there. `None` on a phone, which has no room for that and no mouse.
 pub fn sentence(
     tried: &TriedOut,
     is_level: bool,
@@ -127,6 +127,7 @@ pub fn sentence(
         return (text.to_owned(), true);
     }
     let text = match (is_level, ends) {
+        (true, None) => LEVEL_SMALL.to_owned(),
         (true, _) => LEVEL.to_owned(),
         (_, None) => WELL.to_owned(),
         (_, Some(ends)) => format!("{WELL} {}", meets(ends)),
