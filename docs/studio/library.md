@@ -524,6 +524,7 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | What is to be exported | | no: that is asked every time |
 | Which part of a track of Nations Forever that is too large | | no: it belongs to that one file |
 | What goes along with a track for a friend: its name, who has built it, drives, blocks, and what its blocks are called | | no: nothing of the person goes along because they have once said so for another file |
+| *Into the real game*: which block all of a kind become, whether a track of the same name is replaced, and the save | | no: it belongs to this one track and this one copy |
 | *Blocks with something of the game in them*, for an export | | no, like *The game, too*: nobody is to pass them on by accident, because of a tick from weeks ago |
 
 What the command line asks for (`--view`, `--select`, `--ghosts`, `--time`) is for this one start: it is stored only when somebody changes it.
