@@ -188,6 +188,7 @@ impl Error {
             "run" => "no_run",
             "drive" => "nobody_drives",
             "unlocked" => "locked",
+            "block" => "no_block",
             _ => "no_ghost",
         };
         let e = Self::new(Kind::NotNow, message);

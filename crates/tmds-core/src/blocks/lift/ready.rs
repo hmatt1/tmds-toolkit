@@ -161,6 +161,16 @@ impl Ready {
     /// Which ready shape these heights are, if any: so the sliders for height and length are right again when somebody comes back to a block. `turn`: the one to say where it
     /// makes no difference.
     pub fn find(cells: [u8; 2], heights: &[i16], turn: u8) -> Option<Self> {
+        Self::find_after(cells, heights, turn, &|h| h)
+    }
+
+    /// The same for whoever does something more to the heights of a shape, such as holding an end down where another road comes in.
+    pub fn find_after(
+        cells: [u8; 2],
+        heights: &[i16],
+        turn: u8,
+        more: &dyn Fn(Vec<i16>) -> Vec<i16>,
+    ) -> Option<Self> {
         if heights.len() != points(cells) {
             return None;
         }
@@ -185,7 +195,7 @@ impl Ready {
                 })
             })
         });
-        all.into_iter().find(|r| r.heights(cells) == heights)
+        all.into_iter().find(|r| more(r.heights(cells)) == heights)
     }
 }
 

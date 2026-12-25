@@ -448,6 +448,77 @@ fn write_phone_review_renders() {
     }
 }
 
+/// The block editor: from the page *Blocks* into it, a hill, one that is too steep, a point that is pulled, one level up, and the test drive.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
+fn write_block_editor_renders() {
+    let dir = folder();
+    let Some(shared) = gpu("write_block_editor_renders") else {
+        return;
+    };
+    let only = std::env::var("TMDS_RENDER_ONLY").unwrap_or_default();
+    for size in [DESKTOP, PHONE, LYING] {
+        if !only.is_empty() && only != size[0].to_string() {
+            continue;
+        }
+        let is_phone = size != DESKTOP;
+        let mut a = App::new(&shared, size, &dir);
+        if is_phone {
+            crate::phone::has_no_mouse(&a.w.ctx);
+            crate::touch::set_used(&a.w.ctx, true);
+            a.settle();
+        }
+        a.add_the_game();
+        a.click_if_there("OK");
+        if is_phone {
+            a.call("own.new", json!({ "of": "sta/0x02", "open": true }));
+        } else {
+            let titles: Vec<&str> = a.app.source_views.iter().map(|v| v.title()).collect();
+            let blocks = view_named(&titles, "Blocks").expect("the page");
+            a.app.mode = Some(blocks);
+            a.settle();
+            a.app.source_views[blocks]
+                .select("sta/0x02")
+                .expect("a block");
+            a.settle();
+            a.save("60_page");
+            a.click("Change this block");
+        }
+        a.settle();
+        a.save("61_new");
+        a.click("Hill");
+        a.save("62_hill");
+        a.call("own.shape", json!({ "kind": "hill", "height_m": 3 }));
+        a.settle();
+        a.save("63_steep");
+        a.click("Make it 1 m");
+        a.call("own.lift", json!({ "points": [[5, 3]], "by_m": 2 }));
+        a.settle();
+        a.save("64_pulled");
+        a.click("Jump");
+        a.click("One level up");
+        a.save("65_raised");
+        a.click("Waves");
+        a.click("On the ground");
+        a.press_only("Test drive");
+        a.until(|a| a.step().is_some());
+        for _ in 0..40 {
+            a.frame();
+        }
+        a.save("66_test_drive");
+        a.hold(eframe::egui::Key::ArrowUp, true);
+        for _ in 0..75 {
+            a.frame();
+        }
+        a.hold(eframe::egui::Key::ArrowUp, false);
+        a.save("67_over_it");
+        a.call("drive.stop", json!({}));
+        a.settle();
+        a.save("68_back");
+        a.tell("68_back");
+    }
+}
+
 /// What the builder, the puzzles and hunting have beside a race, on phones: building, a puzzle, the tries, a changed block, a new version.
 #[test]
 #[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]

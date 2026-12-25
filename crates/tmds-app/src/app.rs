@@ -324,6 +324,8 @@ pub struct TmdsApp {
     source_views: Vec<Box<dyn SourceView>>,
     /// The mode shown: `None` = the file browser, `Some(i)` = `source_views[i]`.
     mode: Option<usize>,
+    /// Which view somebody has left to change a block, and whether the editor has been open since.
+    block_from: Option<(usize, bool)>,
     /// What is open, what is kept, and which page is shown.
     desk: Desk,
     #[cfg(not(target_arch = "wasm32"))]
@@ -415,6 +417,7 @@ impl TmdsApp {
             has_told_of_loss: false,
             source_views: Vec::new(),
             mode: None,
+            block_from: None,
             desk: Desk::new(library, &cc.egui_ctx),
             #[cfg(not(target_arch = "wasm32"))]
             programs: programs::Programs::default(),
@@ -596,6 +599,41 @@ impl TmdsApp {
             v.show_block(&block);
         }
         ctx.request_repaint();
+    }
+
+    /// Somebody wants to change a block on the page of the blocks: that is done beside the tracks. Once they are done there, they are where they came from.
+    fn change_a_block(&mut self, ctx: &egui::Context) {
+        let wanted = self.source_views.iter_mut();
+        if let Some(block) = wanted.filter_map(|v| v.wants_to_change()).last() {
+            let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
+            let from = self.mode;
+            self.mode = view_named(&titles, flow::FIRST_VIEW);
+            for v in &mut self.source_views {
+                v.change_block(block);
+            }
+            self.block_from = from.map(|from| (from, false));
+            ctx.request_repaint();
+            return;
+        }
+        let Some((from, was_open)) = self.block_from else {
+            return;
+        };
+        let is_open = {
+            let studio = self.host.studio();
+            let s = studio.read();
+            s.building.blocks.open().is_some()
+        };
+        if is_open {
+            self.block_from = Some((from, true));
+        } else if was_open {
+            self.block_from = None;
+            // Not if something else is on the screen by now.
+            let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
+            if self.mode == view_named(&titles, flow::FIRST_VIEW) {
+                self.mode = Some(from);
+                ctx.request_repaint();
+            }
+        }
     }
 
     /// Whether the line at the bottom says more than how things are.
@@ -837,6 +875,7 @@ impl eframe::App for TmdsApp {
         #[cfg(not(target_arch = "wasm32"))]
         self.programs_card(&ctx);
         self.show_block_on_track(&ctx);
+        self.change_a_block(&ctx);
         for problem in self.host.after_ui(&ctx) {
             self.notice(problem, true, None);
         }

@@ -61,6 +61,8 @@ pub struct Layout {
     pub parts: Vec<(Part, Rect)>,
     /// Whether the car has the gas by itself now.
     gives_gas: bool,
+    /// What the way back is called: [`LEAVES`], if nobody says otherwise.
+    pub leaves: &'static str,
 }
 
 /// The row above, and the one next to the fields. What costs time, or on a platform track a medal, is above: a thumb lands too high now and then.
@@ -176,6 +178,7 @@ impl Layout {
             picture,
             parts,
             gives_gas: false,
+            leaves: LEAVES,
         }
     }
 
@@ -211,6 +214,7 @@ impl Layout {
             picture,
             parts,
             gives_gas: false,
+            leaves: LEAVES,
         }
     }
 }
@@ -608,7 +612,7 @@ pub fn show(
             Part::Button(d) => word(d),
             Part::Gas => ("Gas", Now::Usual),
             Part::Brake | Part::SideBrake { .. } => ("Brake", Now::Usual),
-            Part::Stop => (LEAVES, Now::Usual),
+            Part::Stop => (layout.leaves, Now::Usual),
             Part::Side { .. } | Part::Steer | Part::Off => ("", Now::Usual),
         };
         let is_on = now != Now::Pale;

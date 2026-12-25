@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{Value as Json, json};
+use tmds_core::blocks::BlockName;
 use tmds_core::build::Fits;
 use tmds_core::cars::CarLibrary;
 use tmds_core::custom::{CustomTrack, PackedTrack};
@@ -18,9 +19,11 @@ use tmds_core::vfs::Vfs;
 use tmds_models::Thing;
 use tmds_models::wanted::{self, Refused, What, Wishes};
 use tmds_session::build::BlockKit;
+use tmds_session::own_blocks::{MadeBlock, try_out};
 use tmds_session::{
     Error, Grounds, JobId, Kind, Race, Reader, Session, Shell, TrackName, can_drive,
 };
+use tmds_sim::trial::Course;
 
 /// A track that has been read, for a session.
 pub struct Opened {
@@ -212,6 +215,23 @@ impl Tracks for &'static Game {
         let kit = BlockKit::with_game(Arc::clone(&game.library), Box::new(work_out));
         let read = |of: TrackSource| of.has_track_table().then(|| game.load(of, 0).ok())?;
         let kit = kit.with_puzzles(self.library.puzzles(&self.vfs));
+        // The way through a block takes some drives to find, and stays the same.
+        let ways = std::sync::Mutex::new(std::collections::HashMap::new());
+        let try_out = move |block: &MadeBlock, is_raised: bool, road: Option<u8>| {
+            let game = tmds_sim::trial::Game {
+                vfs: &game.vfs,
+                tracks: &game.library,
+                cars: &game.cars,
+            };
+            let BlockName { environment, id } = block.base;
+            let mut ways = ways.lock().map_err(|e| e.to_string())?;
+            let way = ways.entry((environment.index(), id, is_raised));
+            let find = || Course::find_along(game, environment, id, is_raised, road);
+            let way = *way.or_insert_with(find);
+            drop(ways);
+            try_out(game, block, way)
+        };
+        let kit = kit.with_trials(Box::new(try_out));
         Some(Arc::new(kit.with_tracks(Box::new(read))))
     }
 

@@ -29,6 +29,10 @@ impl TracksView {
             if does {
                 studio.send(DriveStop::of());
             }
+        } else if !is_driving && self.shaper.is_open() {
+            if does {
+                self.shaper_goes_back();
+            }
         } else if !is_driving && self.builder.is_open() {
             if does {
                 self.builder_goes_back();

@@ -89,7 +89,8 @@ impl TmdsApp {
             self.host.unsaved()
         } else {
             let tracks = self.host.open_tracks.iter().cloned();
-            unsaved.into_iter().chain(tracks).collect()
+            let blocks = self.host.changed_blocks();
+            unsaved.into_iter().chain(tracks).chain(blocks).collect()
         };
         if !unsaved.is_empty() && !std::mem::take(&mut self.host.drives_may_go) {
             let text = question(&unsaved, for_good);

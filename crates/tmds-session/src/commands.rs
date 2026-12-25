@@ -21,6 +21,7 @@ use crate::names::{
     Change, GhostKey, GhostRef, Ghosts, Moment, TrackName, Which, seconds, steps_of,
 };
 use crate::own::{FileFrom, MAX_FILE, MAX_GHOSTS, MAX_MEMORY, clean_name};
+use crate::own_blocks::{BlockRef, PointAt, ShapeName};
 use crate::physics::StageName;
 use crate::race::{Driver, Race, Recording};
 use crate::registry::{Spec, commands, of_the_host, queries};
@@ -491,6 +492,9 @@ commands! {
         place: Option<PlaceAt>,
         /// Begins with the last second of the countdown, as in `drive.restart`.
         short: bool,
+        /// Only to try something, like a block at full speed: so many steps are driven at once, from the countdown on, with the accelerator held and nothing else. Then the caller
+        /// has the wheel, and it waits, paused. **Nothing counts then,** and `drive.restart` leads back to that moment. From 1 to 10800; the countdown has 181 of them.
+        run_up_steps: Option<i32>,
     }
 
     /// Gets the caller to the wheel in the middle of a ghost's drive: everything before that moment is the ghost's. Only for a ghost whose
@@ -838,6 +842,68 @@ commands! {
         track: Option<TrackRef>,
     }
 
+    /// Takes a block of the game to change it: how high it is at each point. The game's own stays as it is. The answer has its name, like `b2`. It is not stored
+    /// yet, and goes with the project. Undo does not take it away.
+    Run OwnNew = "own.new" {
+        /// Which one, like `sta/0x02`.
+        of: String,
+    } optional {
+        /// What it is called, in 1 to 64 letters. `My block`, if it is left out.
+        name: Option<String>,
+        /// Whether it goes into the editor; the app's own button asks for it.
+        open: bool,
+    }
+
+    /// Puts a changed block into the editor.
+    View OwnOpen = "own.open" {
+        /// Which one, like `b2`.
+        block: BlockRef,
+    } optional {}
+
+    /// Leaves the block editor. The block stays as it is.
+    View OwnClose = "own.close" {} optional {}
+
+    /// Gives a block a ready shape, in place of the one that it has. Where a road ends it stays as high as it is, so that it meets the next block.
+    Edit OwnShape = "own.shape" {
+        /// `hill`, `ramp`, `jump`, `waves`, `table`, `bank`, `dip` or `flat`. A dip is only there one level up: on the ground it is flat, and a block that is the same at
+        /// both heights can have none (`why`: `below_the_ground`).
+        kind: ShapeName,
+    } optional {
+        /// How high, or how deep for a dip: up to 11 m, a dip up to 5. If it is left out, as high as every car gets over it well on a plain road.
+        height_m: Option<f64>,
+        /// How long, in steps of 8 m up to the whole block; of waves each one.
+        length_m: Option<i32>,
+        /// The way a car goes over it in the block's own directions, from 0 to 3: towards less z, more x, more z, less x. The road's own way, if it is left out.
+        turn: Option<i32>,
+        /// Which block. The one in the editor, if it is left out.
+        block: Option<BlockRef>,
+    }
+
+    /// Pulls points of a block up or down, and their neighbours a part of the way; or sets the height of every point. There is one every 4 m, and it can be from 0 to 11 m
+    /// high, one level up also down to -5 m. Points where a road ends stay where they are: `why` is `end_is_shut` for those.
+    Edit OwnLift = "own.lift" {} optional {
+        /// Which points, each as `[x, z]` from `[0, 0]` on, in the block's own directions. A block of one cell has 9 x 9.
+        points: Option<Vec<PointAt>>,
+        /// How far, in metres; below 0 is down.
+        by_m: Option<f64>,
+        /// Or to which height.
+        to_m: Option<f64>,
+        /// How wide what is pulled gets, down to its foot on both sides: from 8, for the point alone, to 64 m. 16, if it is left out.
+        width_m: Option<i32>,
+        /// Instead of all that: the height of every point in whole centimetres, one row of z after the other by x, as `own.get` has them.
+        heights_cm: Option<Vec<i32>>,
+        /// Which block. The one in the editor, if it is left out.
+        block: Option<BlockRef>,
+    }
+
+    /// Changes what a block is called.
+    Edit OwnSet = "own.set" {} optional {
+        /// In 1 to 64 letters.
+        name: Option<String>,
+        /// Which block. The one in the editor, if it is left out.
+        block: Option<BlockRef>,
+    }
+
     /// Takes back the caller's own last edit. If somebody else has changed the same thing since, nothing happens. Only the person's undo in a track that
     /// is built here goes back to how it was before, whoever has changed it since; `also` says what else that has taken back. Whoever joins the app is somebody new each
     /// time: what a program has done that is gone, the person takes back there.
@@ -946,6 +1012,23 @@ queries! {
         limit: Option<i32>,
         /// Which track. The one in the builder, if it is left out.
         track: Option<TrackRef>,
+    }
+
+    /// Tells about a block that is changed here: its heights, which ready shape that is, and which of its points stay where they are because a road ends there.
+    Query OwnGet = "own.get" {} optional {
+        /// Which one. The one in the editor, if it is left out.
+        block: Option<BlockRef>,
+        /// Whether its name is told, too. It can be personal.
+        names: bool,
+    }
+
+    /// Drives over a changed block with three trial cars, on a small track made for it: straight on, with the accelerator held, at three speeds. Tells what
+    /// becomes of each. They do not steer, so there are none for a block through which no road goes straight.
+    Query OwnTry = "own.try" {} optional {
+        /// Which one. The one in the editor, if it is left out.
+        block: Option<BlockRef>,
+        /// Whether it stands one level up. On the ground, if it is left out.
+        raised: bool,
     }
 
     /// Tells which sounds of the race are on, whose they are, and how sure they are for the followed ghost: `exact`, `worked_out` from where

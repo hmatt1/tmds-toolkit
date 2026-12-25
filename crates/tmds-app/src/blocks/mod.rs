@@ -21,6 +21,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use eframe::egui;
+use tmds_core::blocks::BlockName;
 use tmds_core::graphics2d::BlockIcons;
 use tmds_core::pieces::{Catalog, EnvCatalog, Environment, FolderEntry, Piece, Role};
 use tmds_core::strings::Language;
@@ -33,6 +34,7 @@ use crate::model_view::{GpuView, Library, repaint_waker, scene_for, target_size}
 use crate::rom_source::RomSource;
 use crate::stays::{ENVIRONMENTS, LANGUAGES, Stays};
 use crate::tracks::scene::readable;
+use crate::tracks::shape::{IS_OFFERED, cannot_change};
 use crate::viewers::{Panels, SourceContext, SourceView, swatch};
 use scene::{NameSource, PieceRow, PieceView, Placement, Texts, Variant};
 use tmds_models::adapter::AdaptCache;
@@ -143,6 +145,8 @@ struct BlocksView {
     /// The list's small pictures.
     icons: Option<icons::Icons>,
     save_card: crate::model_view::save_card::SaveCard,
+    /// Somebody wants to change this one.
+    wants_to_change: Option<BlockName>,
 }
 
 /// What the buttons of the side panels say when pointed at.
@@ -189,6 +193,7 @@ impl BlocksView {
             width: 0.0,
             icons: None,
             save_card: Default::default(),
+            wants_to_change: None,
         }
     }
 
@@ -593,6 +598,11 @@ impl BlocksView {
             return;
         };
         let variants = scene::variants(p.env, piece);
+        let of = BlockName {
+            environment: p.env,
+            id: p.id,
+        };
+        let why = cannot_change(&data.catalog, of);
         let mut next = p;
         ui.horizontal_wrapped(|ui| {
             if variants.len() > 1 {
@@ -639,6 +649,18 @@ impl BlocksView {
             if ui.button("Reset view").clicked() {
                 self.orbit.reset(self.view.as_ref().and_then(|v| v.bounds));
                 self.render_needed = true;
+            }
+
+            if IS_OFFERED {
+                let button = egui::Button::new("Change this block");
+                let button = ui.add_enabled(why.is_none(), button);
+                let button = button.on_hover_text(
+                "Make a block of your own of it, with a hill for one. The game's stays as it is",
+            );
+                let button = button.on_disabled_hover_text(why.unwrap_or_default());
+                if button.clicked() {
+                    self.wants_to_change = Some(of);
+                }
             }
             self.save_model(ui);
         });
@@ -1393,6 +1415,10 @@ fn len(v: [f64; 3]) -> f64 {
 }
 
 impl SourceView for BlocksView {
+    fn wants_to_change(&mut self) -> Option<BlockName> {
+        self.wants_to_change.take()
+    }
+
     fn choices(&mut self, s: &mut Stays<'_>) {
         self.go_through(s);
     }

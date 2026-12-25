@@ -81,12 +81,14 @@ pub struct Preparing {
     pub(crate) tests: Option<Tested>,
     /// It begins there, and counts nothing.
     pub(crate) from: Option<tmds_sim::Place>,
+    /// So many updates are driven before, with the accelerator held. It counts nothing either.
+    pub(crate) run_up: Option<usize>,
 }
 
 impl Preparing {
     /// As [`Wheel::is_test`].
     pub(crate) fn is_test(&self) -> bool {
-        self.tests.is_some() || self.from.is_some()
+        self.tests.is_some() || self.from.is_some() || self.run_up.is_some()
     }
 }
 
@@ -229,6 +231,8 @@ pub struct Wheel {
     pub run: Option<u32>,
     /// How many updates of the ghost that was taken over are still in it.
     of_the_ghost: usize,
+    /// After so many updates somebody has got the wheel, and there a restart leads back to.
+    run_up: Option<usize>,
     /// Pictures between the last two updates are asked for; see [`Wheel::to_go`].
     pub(crate) smooth: bool,
     /// How much of the next update's time has gone by, from 0 to 1.
@@ -343,6 +347,7 @@ impl Wheel {
             best_before: None,
             run: None,
             of_the_ghost: 0,
+            run_up: p.run_up,
             smooth: false,
             owed: 0.0,
             was: None,
@@ -613,6 +618,13 @@ impl Wheel {
     /// From the countdown. The clock runs on if it was running, else it stands. `is_short`: from its last second. Whoever waits for the race to begin gets
     /// that then.
     fn restart(&mut self, is_short: bool) {
+        if let Some(first) = self.run_up {
+            // To where they have got the wheel, and it waits for them there as it did then.
+            let driven = self.sim.drive().progress().driven;
+            self.back(driven.saturating_sub(first));
+            self.sim.pause();
+            return;
+        }
         let ran = !self.began || self.is_running();
         let from = self.sim.drive().attempt().first;
         self.ends_a_try(from..usize::MAX);
@@ -757,7 +769,7 @@ impl Wheel {
 
     /// Whether it is a test drive on the track that is in the builder: its best time stays with the track, and nothing else of it anywhere.
     pub fn is_test(&self) -> bool {
-        self.tests.is_some() || self.is_from_here()
+        self.tests.is_some() || self.is_from_here() || self.run_up.is_some()
     }
 
     /// Whether it was driven in one go until now: nobody has gone back in time in it, or driven it step by step. Only such a drive wins a medal.
@@ -1536,8 +1548,19 @@ impl DriveStart {
             Some(v) => within("skin", f64::from(v), (0.0, f64::from(SKINS - 1)))? as u8,
         };
         let from = self.place.map(PlaceAt::read).transpose()?;
+        let run_up = match self.run_up_steps {
+            Some(_) if from.is_some() => {
+                let text = "say `place` or `run_up_steps`, not both";
+                return Err(Error::invalid(text).with("field", "run_up_steps"));
+            }
+            Some(n) => {
+                let n = within("run_up_steps", n.into(), (1.0, DRIVEN.1));
+                Some(n.map_err(|e| e.with("field", "run_up_steps"))? as usize)
+            }
+            None => None,
+        };
         // A test drive on a track that is being built is no race against one's best, and nobody comes along for it.
-        let is_test = from.is_some() || state.tested_by(by.who).is_some();
+        let is_test = from.is_some() || run_up.is_some() || state.tested_by(by.who).is_some();
         let is_free = by.who == Caller::Person && !is_test;
         let is_fixed = self.against.is_some() || !is_free;
         let against = match self.against {
@@ -1545,7 +1568,14 @@ impl DriveStart {
             None if is_free => state.rival(),
             None => state.focus().map(|(k, _)| k),
         };
-        let job = s.wants_to_drive(by, None, skin, (against, is_fixed), from, self.short);
+        let job = s.wants_to_drive(
+            by,
+            None,
+            skin,
+            (against, is_fixed),
+            (from, run_up),
+            self.short,
+        );
         let job = job.to_string();
         Ok(Getting { job })
     }
@@ -1578,7 +1608,8 @@ impl DriveTakeOver {
         }
         let step = within("the step of this ghost", step, (from, last))?;
         let (until, skin) = ((step - from) as usize, entry.skin);
-        let job = s.wants_to_drive(by, Some((n, until)), skin, (Some(key), true), None, false);
+        let over = Some((n, until));
+        let job = s.wants_to_drive(by, over, skin, (Some(key), true), (None, None), false);
         let job = job.to_string();
         Ok(Getting { job })
     }

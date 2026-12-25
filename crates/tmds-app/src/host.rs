@@ -201,8 +201,20 @@ impl Host {
     pub fn is_at_ease(&self) -> bool {
         let session = self.shell.session();
         let s = session.state();
-        let is_building = s.building.open().is_some();
+        // A changed block is nowhere else yet.
+        let has_blocks = s.doc.own_blocks().any(|(_, b)| !b.is_level());
+        let is_building = s.building.open().is_some() || has_blocks;
         !self.would_lose && !s.drive.is_on() && s.stage.timeline.is_none() && !is_building
+    }
+
+    /// The blocks that somebody has changed. Nothing stores them yet, so they go with the game.
+    pub fn changed_blocks(&self) -> Vec<String> {
+        let s = self.shell.session();
+        let blocks = s.state().doc.own_blocks();
+        let changed = blocks.filter(|(_, b)| !b.is_level());
+        changed
+            .map(|(_, b)| format!("the block \"{}\"", b.name))
+            .collect()
     }
 
     /// What is gone with this window: the names of drives, and how ghosts look.
@@ -210,6 +222,7 @@ impl Host {
         let mut all = self.shell.session().unsaved();
         all.extend(self.only_open.iter().cloned());
         all.extend(self.open_tracks.iter().cloned());
+        all.extend(self.changed_blocks());
         all.extend(self.looks_wait.then(|| "how your ghosts look".to_owned()));
         all
     }

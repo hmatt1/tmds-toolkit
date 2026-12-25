@@ -525,6 +525,12 @@ pub(crate) fn not_for_programs(method: &str, params: &Json, joined: bool) -> Res
         m if m.starts_with("build.") => {
             "tracks and puzzles that are built in the app are the person's for now: build in a studio of your own, without joining"
         }
+        m if m.starts_with("own.") => {
+            "blocks that are changed in the app are the person's for now: change them in a studio of your own, without joining"
+        }
+        "drive.start" if !params["run_up_steps"].is_null() => {
+            "beginning at full speed belongs to the block editor, which is the person's for now: leave run_up_steps out"
+        }
         "drive.start" if !params["place"].is_null() => {
             "trying a track from any place belongs to the builder, which is the person's for now: leave place out"
         }

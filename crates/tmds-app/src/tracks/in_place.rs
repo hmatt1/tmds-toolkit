@@ -44,10 +44,6 @@ pub struct OwnModel {
     bounds: Option<Bounds>,
 }
 
-#[cfg_attr(
-    not(all(test, not(target_arch = "wasm32"))),
-    allow(dead_code, reason = "the block editor's window comes next")
-)]
 impl OwnModel {
     /// `model`: seen from the block's own place, as the game's are.
     ///

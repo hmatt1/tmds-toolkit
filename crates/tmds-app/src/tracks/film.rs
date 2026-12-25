@@ -285,6 +285,7 @@ impl TracksView {
             films: _,
             film_card: _,
             builder: _,
+            shaper: _,
             no_drive: _,
             driven,
             save_card: _,

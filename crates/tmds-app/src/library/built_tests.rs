@@ -860,3 +860,50 @@ fn a_drive_leads_to_the_track_that_is_built_here() {
     show(&mut a);
     assert_eq!((a.open_race(), a.watched()), there);
 }
+
+/// From the page of the blocks into the editor and back. What was changed is stored nowhere yet, so whoever closes the game or the window is asked; one that is still as the
+/// game has it is nobody's work.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_changed_block_goes_with_the_window() {
+    let mut a = with_game(&Memory::default());
+    let all = a.app.source_views.iter();
+    let page = all.map(|v| v.title()).position(|t| t == "Blocks");
+    let shown = |a: &App| a.app.mode;
+    a.app.mode = page;
+    a.turns(3);
+    let blocks = &mut a.app.source_views[page.expect("the page")];
+    blocks.select("sta/0x02").expect("a block");
+    a.turns(3);
+    a.press("Change this block");
+    a.turns(4);
+    assert_ne!(shown(&a), page, "the editor is beside the tracks");
+    assert!(a.w.text.contains("Three trial cars"), "{}", a.w.text);
+    assert_eq!(a.app.host.unsaved(), [""; 0]);
+    assert!(a.app.host.is_at_ease());
+
+    a.call("own.shape", json!({ "kind": "hill" }));
+    a.turns(3);
+    assert_eq!(a.app.host.unsaved(), ["the block \"My block\""]);
+    assert!(
+        !a.app.host.is_at_ease(),
+        "no new version is fetched over it"
+    );
+    a.press("< Back");
+    a.turns(4);
+    assert_eq!(shown(&a), page, "where they came from");
+    // The same one goes on.
+    a.press("Change this block");
+    a.turns(4);
+    assert!(a.w.text.contains("My block") && a.w.text.contains("Undo"));
+    assert_eq!(a.app.host.changed_blocks().len(), 1);
+    // A start is somebody's place on the track, and can't be changed yet.
+    a.press("< Back");
+    a.turns(4);
+    let blocks = &mut a.app.source_views[page.expect("the page")];
+    blocks.select("sta/0x04").expect("a start");
+    a.turns(3);
+    a.press("Change this block");
+    a.turns(3);
+    assert_eq!(shown(&a), page);
+}

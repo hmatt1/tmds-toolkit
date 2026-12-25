@@ -222,6 +222,11 @@ impl Studio {
         self.0.session.borrow().track_of_last_step()
     }
 
+    /// See [`Session::block_of_last_step`].
+    pub fn block_of_last_step(&self) -> Option<u32> {
+        self.0.session.borrow().block_of_last_step()
+    }
+
     /// See [`Session::take_also_undone`].
     pub fn take_also_undone(&self) -> Option<crate::Also> {
         self.0.session.borrow_mut().take_also_undone()

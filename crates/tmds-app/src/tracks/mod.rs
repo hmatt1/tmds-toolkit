@@ -87,6 +87,7 @@ mod rom_tests;
 mod save_model;
 pub mod scene;
 mod screen;
+pub mod shape;
 mod smoke;
 mod sound;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -275,6 +276,7 @@ struct TracksView {
     list: ghost_list::GhostList,
     editor: editor::Editor,
     builder: build::Builder,
+    shaper: shape::Shaper,
     lab: physics::LabView,
     /// What the game draws over the picture.
     foreground: foreground::Foreground,
@@ -381,6 +383,7 @@ impl TracksView {
             list: ghost_list::GhostList::default(),
             editor: editor::Editor::default(),
             builder: build::Builder::default(),
+            shaper: shape::Shaper::default(),
             lab: physics::LabView::default(),
             foreground,
             rigs: None,
@@ -1879,6 +1882,14 @@ impl SourceView for TracksView {
         self.show_my_block(Rc::clone(block));
     }
 
+    fn change_block(&mut self, block: tmds_core::blocks::BlockName) {
+        if matches!(self.state, DataState::NotRead | DataState::Reading) {
+            self.read_data();
+        }
+        let command = shape::change(&self.playback.state(), block);
+        self.playback.studio.send(command);
+    }
+
     fn open_track(&mut self, track: TrackSource) -> bool {
         if matches!(self.state, DataState::NotRead | DataState::Reading) {
             self.read_data();
@@ -1916,7 +1927,7 @@ impl SourceView for TracksView {
     fn beside(&mut self, ui: &mut egui::Ui) {
         let is_shown = matches!(self.state, DataState::Ready(_));
         // The builder has a layout of its own.
-        let is_building = self.builder.is_open();
+        let is_building = self.builder.is_open() || self.shaper.is_open();
         if is_shown && !self.is_driving() && !self.is_editing() && !is_building {
             self.ways(ui);
         }
@@ -1948,7 +1959,7 @@ impl SourceView for TracksView {
             return;
         }
         self.open_the_last_built();
-        if self.builder_ui(ui) {
+        if self.shaper_ui(ui) || self.builder_ui(ui) {
             return;
         }
         self.leave_the_film_card(ui.ctx());

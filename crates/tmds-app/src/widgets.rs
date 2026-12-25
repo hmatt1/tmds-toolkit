@@ -135,6 +135,8 @@ pub struct Over {
     pub pointer: Option<egui::Pos2>,
     /// A click of the main button, or a tap.
     pub clicked: Option<egui::Pos2>,
+    /// The mouse holds its main button: where that went down, and where it is now.
+    pub held: Option<[egui::Pos2; 2]>,
     pub by_touch: bool,
     /// How far the view is turned and moved, in points.
     pub turn: egui::Vec2,
@@ -842,9 +844,16 @@ impl<'a> Widgets<'a> {
         let clicked = r.clicked().then(|| r.interact_pointer_pos()).flatten();
         let is_free = !self.ui.data(|d| d.get_temp(beside_menu)).unwrap_or(false);
         let clicked = clicked.filter(|_| is_free);
+        let is_held = is_free && !by_touch && r.is_pointer_button_down_on();
+        let held = is_held.then(|| {
+            let of = |i: &egui::InputState| i.pointer.press_origin().zip(i.pointer.latest_pos());
+            self.ui
+                .input(|i| of(i).filter(|_| i.pointer.primary_down()))
+        });
         Over {
             pointer: hover.filter(|_| !by_touch),
             clicked: clicked.filter(|p| rect.contains(*p)),
+            held: held.flatten().map(|(from, now)| [from, now]),
             by_touch,
             turn,
             pan,

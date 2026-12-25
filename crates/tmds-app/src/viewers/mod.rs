@@ -108,6 +108,12 @@ pub trait SourceView {
     }
     /// Shows this block in place of the game's, if it is a view of tracks.
     fn show_block(&mut self, _block: &Rc<ChangedBlock>) {}
+    /// A block of the game that somebody wants to change, since the last call.
+    fn wants_to_change(&mut self) -> Option<tmds_core::blocks::BlockName> {
+        None
+    }
+    /// Takes this block of the game into the block editor, if it has one, reading what it needs at once.
+    fn change_block(&mut self, _block: tmds_core::blocks::BlockName) {}
     /// Opens this track, if it is a view of tracks, reading what it needs at once.
     fn open_track(&mut self, _track: tmds_core::tracks::TrackSource) -> bool {
         false

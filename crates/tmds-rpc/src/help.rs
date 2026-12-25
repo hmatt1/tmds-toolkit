@@ -502,6 +502,33 @@ pub const HELP: &[Help] = &[
         "`track`: its name from now on, like `t4`; `is_new`: whether it was made just now.",
     ),
     row("build.close", "{}", NOTHING),
+    row(
+        "own.new",
+        r#"{ "of": "sta/0x02", "name": "Mine" }"#,
+        "`block`: its name from now on, like `b2`.",
+    ),
+    row("own.open", r#"{ "block": "last" }"#, NOTHING),
+    row("own.shape", r#"{ "kind": "hill", "height_m": 1 }"#, NOTHING),
+    row(
+        "own.lift",
+        r#"{ "points": [[4, 4]], "by_m": 0.5 }"#,
+        NOTHING,
+    ),
+    row("own.set", r#"{ "name": "Mine" }"#, NOTHING),
+    with(
+        &["name"],
+        row(
+            "own.get",
+            "{}",
+            "`block`, `name`; `of`: the game's block that is changed; `open`: whether it is in the editor; `may_change`; `can_dip`: whether anything of it can be below the road's level; `way`: the way of a road that goes straight through it, as `turn` in `own.shape`, or `null`; `shape`: the ready shape it has, with `kind`, `height_m`, `length_m` and `turn`, or `null`; `points`: how many there are by x and by z; `heights_cm`: a row for each point by x, in it one for each by z; `shut`: the points that stay where they are.",
+        ),
+    ),
+    row(
+        "own.try",
+        "{}",
+        "`cars`: from the slowest to the fastest one `speed_km_h`, `verdict` (`rolls`, `lands_well`, `bumps`, `hits_hard`, `beside_the_road`, `off_the_road`, `on_its_roof`, `stuck` or `unknown`), `speed_behind_km_h`, `longest_flight_steps`, and `hits`: `at_m` from where the block begins and `speed_m_s`. None, if no road goes straight through. `too_high`: the game may not find the block under a car up there.",
+    ),
+    row("own.close", "{}", NOTHING),
 ];
 
 /// What is done in the visit between the examples: before this method, these calls.

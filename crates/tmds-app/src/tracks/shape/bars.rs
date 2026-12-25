@@ -1,0 +1,480 @@
+//! What is around the picture of the block editor: the way back, undo and *Test drive* above, the shapes with their height and length beside it, and one sentence below.
+
+#![forbid(clippy::disallowed_methods)]
+
+use eframe::egui::{self, Color32};
+use tmds_core::blocks::lift::{FIELDS, Kind, LENGTH_STEP, Ready};
+use tmds_session::own_blocks::MAX_WIDTH;
+use tmds_session::{EditRedo, EditUndo, OwnClose, OwnSet, Studio};
+
+use super::place::{CARS, is_bad};
+use super::{Act, STEP, TracksView, Work, anew, words};
+use crate::widgets::Widgets;
+
+/// The one large button, as in the builder.
+const DRIVE: Color32 = Color32::from_rgb(0, 96, 150);
+const WARNS: Color32 = Color32::from_rgb(255, 196, 80);
+const GOOD: Color32 = Color32::from_rgb(120, 230, 150);
+
+/// A shape as seen from the side, on the ground that its button has.
+fn profile(p: &egui::Painter, rect: egui::Rect, kind: Kind, color: Color32) {
+    let heights = kind.usual(1).heights([1, 1]);
+    // A bank is seen from behind: its right side is up.
+    let of = |k: usize| match kind {
+        Kind::Bank => heights[4 * (FIELDS + 1) + k],
+        _ => heights[k * (FIELDS + 1) + FIELDS / 2],
+    };
+    let room = rect.shrink2(egui::vec2(8.0, 6.0));
+    let foot = match kind {
+        Kind::Dip => room.top() + room.height() * 0.25,
+        _ => room.bottom() - 2.0,
+    };
+    let high = room.height() * 0.72 / 150.0;
+    let at = |k: usize| {
+        let x = room.left() + room.width() * k as f32 / FIELDS as f32;
+        egui::pos2(x, foot - f32::from(of(k)) * high * boost(kind))
+    };
+    let line: Vec<egui::Pos2> = (0..=FIELDS).map(at).collect();
+    p.add(egui::Shape::line(line, egui::Stroke::new(2.5, color)));
+}
+
+/// The small ones are drawn higher, so that the pictures tell them apart.
+fn boost(kind: Kind) -> f32 {
+    match kind {
+        Kind::Waves => 1.8,
+        Kind::Jump | Kind::Bank => 1.0,
+        _ => 1.3,
+    }
+}
+
+/// "− 1.5 m +", and which of the two was pressed.
+fn stepper(w: &mut Widgets<'_>, name: &str, now: &str, can: [bool; 2], hover: &str) -> Option<i32> {
+    let mut by = None;
+    let before = w.enabled;
+    let row = egui::vec2(w.ui.available_width(), w.ui.spacing().interact_size.y);
+    let left = egui::Layout::left_to_right(egui::Align::Center);
+    let studio = w.studio();
+    w.ui.allocate_ui_with_layout(row, left, |ui| {
+        let name = egui::Label::new(name).selectable(false).truncate();
+        let least = crate::phone::at_least(ui, 24.0);
+        let right = 2.0 * least + 62.0 + 3.0 * ui.spacing().item_spacing.x;
+        let wide = (ui.available_width() - right).max(20.0);
+        ui.allocate_ui_with_layout(egui::vec2(wide, row.y), left, |ui| {
+            ui.set_min_width(wide);
+            ui.add(name);
+        });
+        let mut w = Widgets::new(ui, studio);
+        for (text, step, can) in [("-", -1, can[0]), ("+", 1, can[1])] {
+            w.enabled = before && can;
+            let text = egui::RichText::new(text).strong().size(16.0);
+            let button = egui::Button::new(text).min_size(egui::vec2(least, 0.0));
+            if w.button_here(button, hover) {
+                by = Some(step);
+            }
+            if step < 0 {
+                let now = egui::RichText::new(now).strong();
+                let now = match before {
+                    true => now,
+                    false => now.weak(),
+                };
+                w.ui.add_sized([58.0, row.y], egui::Label::new(now).selectable(false));
+            }
+        }
+    });
+    by
+}
+
+impl Work {
+    /// Another height for the ready shape that is there: up or down to the next half metre.
+    fn higher(&self, now: Ready, by: i32) -> Ready {
+        let to = words::about(now.height);
+        let to = match by > 0 {
+            true => to.div_euclid(STEP) * STEP + STEP,
+            false => -((-to).div_euclid(STEP) * STEP + STEP),
+        };
+        Ready {
+            height: to.clamp(STEP, now.kind.most().into()) as i16,
+            ..now
+        }
+    }
+}
+
+impl TracksView {
+    pub(super) fn shaper_top(&mut self, ui: &mut egui::Ui, is_small: bool, acts: &mut Vec<Act>) {
+        let studio = self.playback.studio.clone();
+        let Some(w) = &self.shaper.work else { return };
+        let (can_undo, can_redo) = {
+            let s = self.playback.state();
+            let b = &s.building.blocks;
+            (b.can_undo(), b.can_redo())
+        };
+        let (name, base) = (w.block.name.to_string(), w.block.base);
+        let can_drive = matches!(w.tried, Some(Ok(_)));
+        let in_builder = self.builder.is_open();
+        ui.add_space(3.0);
+        ui.horizontal(|ui| {
+            if is_small {
+                ui.spacing_mut().button_padding.x = 7.0;
+            }
+            let (back, hover) = match (is_small, in_builder) {
+                (true, _) => ("<", "Back. The block is still there as long as the program is open"),
+                (_, true) => (
+                    "< Track",
+                    "Back to building. The block is still there as long as the program is open",
+                ),
+                _ => (
+                    "< Back",
+                    "Back to where you were. The block is still there as long as the program is open",
+                ),
+            };
+            let least = egui::vec2(crate::phone::at_least(ui, 0.0), 0.0);
+            let back = egui::Button::new(back).min_size(least);
+            Widgets::new(ui, &studio).button(back, hover, || OwnClose {});
+            if !is_small {
+                ui.separator();
+            }
+            // From the right, so that the name has what is left.
+            let right = egui::Layout::right_to_left(egui::Align::Center);
+            ui.with_layout(right, |ui| {
+                let mut w = Widgets::new(ui, &studio);
+                w.enabled = can_drive;
+                let size = if is_small { 13.0 } else { 16.0 };
+                let drive = egui::RichText::new("Test drive").strong().size(size);
+                let hover = "Enter. At full speed, one second before the block; Esc leads back";
+                if w.button_here(egui::Button::new(drive).fill(DRIVE), hover) {
+                    acts.push(Act::TestDrive);
+                }
+                w.enabled = can_redo;
+                w.button(egui::Button::new("Redo"), "Ctrl+Y", || EditRedo {});
+                w.enabled = can_undo;
+                w.button(egui::Button::new("Undo"), "Ctrl+Z", || EditUndo {});
+                w.enabled = true;
+                w.menu("More", "Another name, another block", |w| {
+                    if is_small {
+                        self.rename_block(w, &name);
+                        // Below the picture there is only a sentence about the worst of them.
+                        let speed = self.shaper.speed();
+                        if let Some(work) = &self.shaper.work {
+                            self.cars_say(w.ui, &studio, work, speed, acts);
+                        }
+                    }
+                    let another = egui::Button::new("Begin another one");
+                    let hover = "A second block, made of the same one of the game";
+                    w.button(another, hover, || anew(base));
+                    w.ui.set_max_width(260.0);
+                    w.ui.vertical(|ui| {
+                        ui.weak(format!("Made of the game's block {base}. That one stays as it is."));
+                    });
+                });
+                let left = egui::Layout::left_to_right(egui::Align::Center);
+                ui.with_layout(left, |ui| {
+                    if !is_small && self.shaper.typed.is_some() {
+                        self.rename_block(&mut Widgets::new(ui, &studio), &name);
+                        return;
+                    }
+                    if is_small && ui.available_width() < 48.0 {
+                        return;
+                    }
+                    let title = egui::RichText::new(&name).strong().size(17.0);
+                    ui.add(egui::Label::new(title).truncate().selectable(false));
+                    if is_small {
+                        return;
+                    }
+                    self.rename_block(&mut Widgets::new(ui, &studio), &name);
+                    let text = egui::RichText::new(words::NOT_STORED);
+                    let text = text.color(ui.visuals().warn_fg_color);
+                    ui.add(egui::Label::new(text).truncate().selectable(false));
+                });
+            });
+        });
+        ui.add_space(3.0);
+    }
+
+    fn rename_block(&mut self, w: &mut Widgets<'_>, now: &str) {
+        w.rename(&mut self.shaper.typed, now, 64, |name| OwnSet {
+            name: Some(name),
+            ..OwnSet::of()
+        });
+    }
+
+    /// The tools: so far only *Shape*. `below`: under the picture of a phone, where each row counts.
+    pub(super) fn shaper_tools(&mut self, ui: &mut egui::Ui, below: bool, acts: &mut Vec<Act>) {
+        let studio = self.playback.studio.clone();
+        ui.add_space(4.0);
+        if below {
+            return self.shapes_and_sizes(ui, &studio, true, acts);
+        }
+        let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        area.show(ui, |ui| self.shapes_and_sizes(ui, &studio, false, acts));
+    }
+
+    fn shapes_and_sizes(
+        &mut self,
+        ui: &mut egui::Ui,
+        studio: &Studio,
+        below: bool,
+        acts: &mut Vec<Act>,
+    ) {
+        let width = self.shaper.width();
+        let speed = self.shaper.speed();
+        let Some(work) = &self.shaper.work else {
+            return;
+        };
+        let is_low = crate::phone::held(ui.ctx()) == crate::phone::Held::Lying;
+        if !below && !is_low {
+            ui.horizontal(|ui| {
+                let mut w = Widgets::new(ui, studio);
+                let shape = egui::Button::selectable(true, "Shape");
+                w.button_here(shape, "How high the block is");
+                w.enabled = false;
+                for text in ["Ground", "Put on", "Paint"] {
+                    w.button_here(egui::Button::new(text), words::LATER);
+                }
+            });
+            ui.add_space(4.0);
+        }
+        let ready = work.ready();
+        self.shape_buttons(ui, studio, ready.map(|r| r.kind), below, acts);
+        ui.add_space(4.0);
+        let mut w = Widgets::new(ui, studio);
+        self.sizes(&mut w, work, ready, width, below, acts);
+        let has_both = work.heights == [true, true];
+        w.ui.horizontal(|ui| {
+            let mut w = Widgets::new(ui, studio);
+            let least = egui::vec2(crate::phone::at_least(w.ui, 0.0), 0.0);
+            for (raised, text) in [(false, "On the ground"), (true, "One level up")] {
+                let is_so = work.is_raised == raised;
+                w.enabled = has_both || is_so;
+                let hover = match w.enabled {
+                    true => {
+                        "At which height you see it and the trial cars drive. The block has both"
+                    }
+                    false => "This block of the game stands at one height only",
+                };
+                let button = egui::Button::selectable(is_so, text).min_size(least);
+                if w.button_here(button, hover) && !is_so {
+                    acts.push(Act::Raised(raised));
+                }
+            }
+        });
+        if !below {
+            w.ui.add_space(6.0);
+            self.cars_say(w.ui, studio, work, speed, acts);
+        }
+        ui.add_space(4.0);
+    }
+
+    fn shape_buttons(
+        &self,
+        ui: &mut egui::Ui,
+        studio: &Studio,
+        now: Option<Kind>,
+        below: bool,
+        acts: &mut Vec<Act>,
+    ) {
+        let gap = ui.spacing().item_spacing.x;
+        let wide = (ui.available_width() - 3.0 * gap) / 4.0;
+        let is_low = crate::phone::held(ui.ctx()) == crate::phone::Held::Lying;
+        let high = match (below, is_low) {
+            (_, true) => 40.0,
+            (true, _) => 46.0,
+            _ => 52.0,
+        };
+        for row in Kind::ALL.chunks(4) {
+            ui.horizontal(|ui| {
+                let mut w = Widgets::new(ui, studio);
+                for kind in row {
+                    let (name, is_now) = (words::name(*kind), now == Some(*kind));
+                    let size = egui::vec2(wide.floor(), high);
+                    let color = match is_now {
+                        true => Color32::WHITE,
+                        false => Color32::from_gray(200),
+                    };
+                    let paint = |p: &egui::Painter, rect: egui::Rect| {
+                        let (mut picture, mut text) = (rect, rect);
+                        picture.max.y -= 16.0;
+                        text.min.y = picture.max.y - 2.0;
+                        profile(p, picture, *kind, color);
+                        let font = egui::FontId::proportional(12.0);
+                        let middle = egui::Align2::CENTER_CENTER;
+                        p.text(text.center(), middle, name, font, color);
+                    };
+                    if w.picture_here(size, is_now, name, words::hint(*kind), paint) {
+                        acts.push(Act::Ready(*kind));
+                    }
+                }
+            });
+        }
+    }
+
+    /// Height and length of a ready shape, or the height of the point that is chosen and how far it takes its neighbours along.
+    fn sizes(
+        &self,
+        w: &mut Widgets<'_>,
+        work: &Work,
+        ready: Option<Ready>,
+        width: i32,
+        below: bool,
+        acts: &mut Vec<Act>,
+    ) {
+        if let Some(point) = work.chosen {
+            let now = work.block.heights[point];
+            let can = [now > work.lowest(), now < tmds_core::blocks::lift::HIGHEST];
+            let hover = "Page up and Page down; with Shift in small steps";
+            let by = stepper(w, "This point", &words::metres(now.into()), can, hover);
+            acts.extend(by.map(|by| Act::Pull(by * STEP)));
+            let can = [width > 8, width < MAX_WIDTH.min(32)];
+            let hover = "How wide a point's hill gets when you pull it. 8 m is the point alone, and that makes a spike";
+            let by = stepper(w, "Points move", &format!("{width} m"), can, hover);
+            acts.extend(by.map(|by| Act::Width(width + 8 * by)));
+            return;
+        }
+        let shape = ready.filter(|r| r.kind != Kind::Flat);
+        if shape.is_none() && !below {
+            let text = match ready {
+                Some(_) => "Click on a shape, or drag a point of the block.",
+                None => {
+                    "A shape of your own. A click on a picture replaces it; Undo brings it back."
+                }
+            };
+            w.ui.weak(text);
+            return;
+        }
+        w.enabled = shape.is_some();
+        let r = shape.unwrap_or(Kind::Hill.usual(1));
+        let most = r.kind.most();
+        let height = shape.map_or("-".into(), |r| words::metres(words::about(r.height)));
+        let name = if r.kind == Kind::Dip {
+            "Depth"
+        } else {
+            "Height"
+        };
+        let can = [i32::from(r.height) > STEP, r.height < most];
+        let by = stepper(w, name, &height, can, "Half a metre");
+        acts.extend(by.map(|by| Act::Shape(work.higher(r, by))));
+        let along = usize::from(r.turn.is_multiple_of(2));
+        let longest = work.block.cells[along] * 32;
+        let length = shape.map_or("-".into(), |r| format!("{} m", r.length));
+        let can = [r.length > LENGTH_STEP, r.length < longest];
+        let hover = "Shorter is steeper";
+        let by = stepper(w, "Length", &length, can, hover);
+        acts.extend(by.map(|by| {
+            let length = match by > 0 {
+                true => r.length + LENGTH_STEP,
+                false => r.length - LENGTH_STEP,
+            };
+            Act::Shape(Ready { length, ..r })
+        }));
+        w.enabled = true;
+    }
+
+    /// What becomes of the three trial cars. A click on one makes it the one whose place somebody takes.
+    fn cars_say(
+        &self,
+        ui: &mut egui::Ui,
+        studio: &Studio,
+        work: &Work,
+        speed: usize,
+        acts: &mut Vec<Act>,
+    ) {
+        let Some(Ok(tried)) = &work.tried else { return };
+        if tried.cars.is_empty() {
+            return;
+        }
+        ui.strong("Three trial cars")
+            .on_hover_text("They drive straight on with the accelerator down. Dashed: in the air. A red cross: hits hard");
+        for (n, (_, trial)) in tried.cars.iter().enumerate() {
+            let text = egui::RichText::new(words::of_a_car(trial));
+            let text = text.color(if is_bad(trial) { WARNS } else { CARS[n % 3] });
+            let button = egui::Button::selectable(n == speed, text);
+            let hover = format!(
+                "{}: at this speed you take the wheel in the test drive",
+                n + 1
+            );
+            if Widgets::new(ui, studio).button_here(button, &hover) {
+                acts.push(Act::Speed(n));
+            }
+        }
+    }
+
+    /// The most important sentence, with a button if a click can help, and how much of it a DS would have to draw.
+    pub(super) fn shaper_line(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
+        let studio = self.playback.studio.clone();
+        let Some(w) = &self.shaper.work else { return };
+        let mut lower = None;
+        let (text, color) = match (&w.said, &w.tried) {
+            (Some(said), _) => ((*said).to_owned(), WARNS),
+            (_, Some(Err(e))) => (format!("This can't be made: {e}."), WARNS),
+            (_, Some(Ok(tried))) => {
+                let is_level = w.block.is_level();
+                let (text, warns) = words::sentence(tried, is_level, w.is_level_here());
+                let hits = tried.cars.iter().any(|(_, t)| is_bad(t));
+                lower = w.ready().filter(|_| hits).and_then(words::lower);
+                (text, if warns { WARNS } else { GOOD })
+            }
+            _ => ("Getting the block…".to_owned(), GOOD),
+        };
+        let counts = w.counts;
+        let is_small = crate::viewers::on_a_phone(ui)
+            || crate::phone::held(ui.ctx()) != crate::phone::Held::No;
+        // On its side a phone has no room for a second row, and needs none.
+        let is_above = crate::viewers::on_a_phone(ui);
+        ui.add_space(2.0);
+        if is_above {
+            ui.add(egui::Label::new(egui::RichText::new(&text).color(color)).wrap());
+        }
+        ui.horizontal(|ui| {
+            let right = egui::Layout::right_to_left(egui::Align::Center);
+            ui.with_layout(right, |ui| {
+                if let Some(counts) = counts {
+                    let (long, short, is_rich) = words::real_ds(counts);
+                    let short = if is_small { short } else { long };
+                    let hover = match is_rich {
+                        true => "More than is good for a block in a copy of the real game. Here it works all the same",
+                        false => "Few enough for a copy of the real game",
+                    };
+                    let before = ui.visuals().override_text_color;
+                    let weak = ui.visuals().weak_text_color();
+                    ui.visuals_mut().override_text_color = Some(if is_rich { WARNS } else { weak });
+                    let mut w = Widgets::new(ui, &studio);
+                    w.menu(&short, hover, |w| {
+                        w.ui.visuals_mut().override_text_color = None;
+                        w.ui.set_max_width(280.0);
+                        w.ui.vertical(|ui| {
+                            for line in words::real_ds_more(counts) {
+                                ui.label(line);
+                            }
+                        });
+                    });
+                    w.ui.visuals_mut().override_text_color = before;
+                }
+                if is_small {
+                    let color = ui.visuals().warn_fg_color;
+                    ui.colored_label(color, "Not stored yet")
+                        .on_hover_text(words::NOT_STORED);
+                }
+                let left = egui::Layout::left_to_right(egui::Align::Center);
+                ui.with_layout(left, |ui| {
+                    if !is_above {
+                        let text = egui::RichText::new(&text).color(color);
+                        let help = if lower.is_some() { 110.0 } else { 0.0 };
+                        let wide = (ui.available_width() - help).max(80.0);
+                        let label = egui::Label::new(text).wrap();
+                        ui.scope(|ui| {
+                            ui.set_max_width(wide);
+                            ui.add(label);
+                        });
+                    }
+                    if let Some(r) = lower {
+                        let text = format!("Make it {}", words::metres(words::about(r.height)));
+                        let hover = "So high every car gets over it well on a plain road";
+                        if Widgets::new(ui, &studio).button_here(egui::Button::new(text), hover) {
+                            acts.push(Act::Shape(r));
+                        }
+                    }
+                });
+            });
+        });
+        ui.add_space(2.0);
+    }
+}

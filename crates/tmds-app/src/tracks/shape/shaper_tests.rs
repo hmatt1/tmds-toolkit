@@ -1,0 +1,422 @@
+//! The block editor in the window, with the game's own blocks and somebody's mouse, keys and fingers. Ignored by default; without `TMDS_ROM` they fail.
+
+use eframe::egui::{self, Event, Key, Modifiers, PointerButton, vec2};
+use serde_json::json;
+
+use super::super::TracksView;
+use super::super::ghost_tests::rom_view;
+use super::Work;
+use crate::test_ui::{Patience, Window};
+use crate::viewers::SourceView as _;
+
+const DESKTOP: [u32; 2] = [1280, 800];
+const PHONE: [u32; 2] = [390, 700];
+
+struct Site {
+    v: TracksView,
+    w: Window,
+}
+
+impl Site {
+    /// With this block of the game in the editor.
+    fn new(size: [u32; 2], of: &str) -> Self {
+        let w = Window::new(None, size);
+        let mut s = Self { v: rom_view(&w), w };
+        s.call("own.new", json!({ "of": of, "open": true }));
+        s.frames(3);
+        s
+    }
+
+    fn frame(&mut self, events: Vec<Event>) {
+        let v = &mut self.v;
+        self.w.frame(events, |ui| v.ui(ui));
+    }
+
+    fn frames(&mut self, n: usize) {
+        (0..n).for_each(|_| self.frame(Vec::new()));
+    }
+
+    fn call(&self, name: &str, params: serde_json::Value) {
+        self.w.host.studio().call_for_tests(name, params);
+    }
+
+    fn work(&self) -> &Work {
+        self.v.shaper.work.as_ref().expect("a block in the editor")
+    }
+
+    /// A button with exactly this text: a sentence can have it, too.
+    fn press(&mut self, text: &str) {
+        let at = self.w.places.iter().find(|(t, _)| t == text);
+        let at = at.map(|(_, r)| r.center());
+        let at = at.unwrap_or_else(|| panic!("no {text}:\n{}", self.w.text));
+        let v = &mut self.v;
+        self.w.click_at(at, |ui| v.ui(ui));
+        self.frames(2);
+    }
+
+    fn key(&mut self, key: Key, modifiers: Modifiers) {
+        for pressed in [true, false] {
+            self.frame(vec![Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            }]);
+        }
+        self.frames(1);
+    }
+
+    fn button(&mut self, pos: egui::Pos2, pressed: bool) {
+        let event = Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        self.frame(vec![Event::PointerMoved(pos), event]);
+    }
+
+    fn drag(&mut self, from: egui::Pos2, by: egui::Vec2) {
+        self.frame(vec![Event::PointerMoved(from)]);
+        self.button(from, true);
+        for i in 1..=8 {
+            self.frame(vec![Event::PointerMoved(from + by * (i as f32 / 8.0))]);
+        }
+        self.button(from + by, false);
+        self.frames(2);
+    }
+
+    /// As a finger is told: a touch, and a mouse beside it.
+    fn tap(&mut self, at: egui::Pos2) {
+        let touch = |phase| Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(1),
+            phase,
+            pos: at,
+            force: None,
+        };
+        let press = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let down = [
+            touch(egui::TouchPhase::Start),
+            Event::PointerMoved(at),
+            press(true),
+        ];
+        self.frame(down.into());
+        let up = [
+            touch(egui::TouchPhase::End),
+            press(false),
+            Event::PointerGone,
+        ];
+        self.frame(up.into());
+        self.frames(2);
+    }
+
+    /// Where a point of the block is in the window.
+    fn at(&self, point: usize) -> egui::Pos2 {
+        let w = self.work();
+        let Some(Ok(stand)) = &w.stand else {
+            panic!("no picture")
+        };
+        let id = self.v.view_id.expect("a picture");
+        let rect = self.w.ctx.read_response(id).expect("drawn").rect;
+        let eye = w.orbit.camera_for(rect.width() / rect.height());
+        super::super::over::project(rect, &eye, stand.points(&w.block)[point]).expect("in view")
+    }
+
+    fn height(&self, point: usize) -> i16 {
+        self.work().block.heights[point]
+    }
+
+    fn steps(&self) -> usize {
+        self.w.host.shell().session().history().len()
+    }
+
+    fn says(&self, text: &str) -> bool {
+        self.w.text.contains(text)
+    }
+}
+
+/// The point in the middle of a block of one cell.
+const MIDDLE: usize = 40;
+
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_first_hill() {
+    let mut s = Site::new(DESKTOP, "sta/0x02");
+    assert!(s.says("Still as the game has it."), "{}", s.w.text);
+    assert!(s.says("Not stored yet: it goes when you close the program"));
+    for text in ["140 km/h: rolls over it", "181 km/h", "259 km/h"] {
+        assert!(s.says(text), "{text}:\n{}", s.w.text);
+    }
+    s.press("Hill");
+    assert_eq!(s.height(MIDDLE), 100);
+    assert!(s.says("It meets the road at both ends."), "{}", s.w.text);
+    // Up to 3 m, half a metre each time.
+    for cm in [150, 200, 250, 300] {
+        let plus =
+            s.w.places
+                .iter()
+                .find(|(t, _)| t == "+")
+                .map(|(_, r)| r.center());
+        let v = &mut s.v;
+        s.w.click_at(plus.expect("a button"), |ui| v.ui(ui));
+        s.frames(2);
+        assert_eq!(s.height(MIDDLE), cm);
+    }
+    assert!(s.says("km/h the car hits the road hard."), "{}", s.w.text);
+    s.press("Make it 1 m");
+    assert_eq!(s.height(MIDDLE), 100);
+    assert!(s.says("It meets the road at both ends."));
+    s.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(s.height(MIDDLE), 300);
+    s.key(Key::Y, Modifiers::COMMAND);
+    assert_eq!(s.height(MIDDLE), 100);
+    // A dip is only there one level up, and it is said why.
+    s.press("Dip");
+    assert_eq!(s.height(MIDDLE), 100);
+    assert!(s.says("Choose \"One level up\" first"), "{}", s.w.text);
+    s.press("One level up");
+    s.press("Dip");
+    assert_eq!(s.height(MIDDLE), -100);
+    assert!(s.says("Depth"));
+    s.press("On the ground");
+    assert!(s.says("One level up it is a dip."), "{}", s.w.text);
+}
+
+/// A drag that begins on a point pulls it, and is one step; one that begins beside it looks around, and is none.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_point_is_pulled() {
+    let mut s = Site::new(DESKTOP, "sta/0x02");
+    let (at, before) = (s.at(MIDDLE), s.steps());
+    s.drag(at, vec2(0.0, -60.0));
+    let high = s.height(MIDDLE);
+    assert!(high >= 100 && high % 50 == 0, "{high}");
+    assert_eq!(s.steps(), before + 1);
+    assert_eq!(s.work().chosen, Some(MIDDLE));
+    // Its neighbours come along, and the ends stay.
+    assert_eq!(s.height(MIDDLE + 1), high / 2);
+    let ends = s.work().ends.clone().unwrap();
+    assert!(ends.points().all(|n| s.height(n) == 0));
+    assert!(s.says("This point") && s.says("Points move"));
+    // Down to where it was: that is one step as well, and never below the ground here.
+    let at = s.at(MIDDLE);
+    s.drag(at, vec2(0.0, 300.0));
+    assert!(s.work().block.is_level());
+    s.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(s.height(MIDDLE), high);
+    // Keys, in half metres and with Shift in tenths.
+    s.key(Key::PageUp, Modifiers::NONE);
+    assert_eq!(s.height(MIDDLE), high + 50);
+    s.key(Key::PageDown, Modifiers::SHIFT);
+    assert_eq!(s.height(MIDDLE), high + 40);
+    s.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(s.work().chosen, None);
+
+    let (steps, yaw) = (s.steps(), s.work().orbit.yaw);
+    let block = s.work().block.clone();
+    let id = s.v.view_id.unwrap();
+    let rect = s.w.ctx.read_response(id).unwrap().rect;
+    s.drag(rect.left_bottom() + vec2(40.0, -60.0), vec2(120.0, 0.0));
+    assert!((s.work().orbit.yaw - yaw).abs() > 0.1);
+    assert_eq!((s.steps(), &s.work().block), (steps, &block));
+    // Where a road ends nothing can be pulled, and it is said why.
+    let shut = ends.points().nth(4).unwrap();
+    s.key(Key::F, Modifiers::NONE);
+    s.drag(s.at(shut), vec2(0.0, -60.0));
+    assert_eq!((s.steps(), &s.work().block), (steps, &block));
+    let at = s.at(shut);
+    s.button(at, true);
+    s.button(at, false);
+    s.frames(2);
+    assert!(s.says("A road ends there."), "{}", s.w.text);
+}
+
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn by_finger() {
+    let mut s = Site::new(PHONE, "ral/0x02");
+    assert!(s.says("Tap a point, then Higher or Lower") || s.says("Drag a point"));
+    // From the first touch on there is more room for fingers, and the picture is another one.
+    let id = s.v.view_id.unwrap();
+    let corner = s.w.ctx.read_response(id).unwrap().rect.left_top();
+    s.tap(corner + vec2(12.0, 40.0));
+    s.frames(3);
+    s.v.shape_act(super::Act::ShowAll);
+    s.frames(2);
+    let at = s.at(MIDDLE);
+    s.tap(at);
+    assert_eq!(s.work().chosen, Some(MIDDLE), "{}", s.w.text);
+    for cm in [50, 100, 150] {
+        let at = s.w.find("Higher").expect("a button").center();
+        s.tap(at);
+        assert_eq!(s.height(MIDDLE), cm);
+    }
+    let at = s.w.find("Lower").expect("a button").center();
+    s.tap(at);
+    assert_eq!(s.height(MIDDLE), 100);
+    // "Back" lets go of the point first, and then leads out.
+    s.v.shaper_goes_back();
+    assert!(s.work().chosen.is_none());
+    s.v.shaper_goes_back();
+    s.frames(3);
+    assert!(s.v.shaper.work.is_none());
+    assert!(s.v.opened.is_some(), "a track is open again");
+}
+
+/// With Enter to the wheel at full speed, over the hill, back there with R, another speed with 3, and out with Escape: nothing counts, and the editor is as it was.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_test_drive() {
+    let mut s = Site::new(DESKTOP, "sta/0x02");
+    s.press("Hill");
+    let steps = s.steps();
+    s.key(Key::Enter, Modifiers::NONE);
+    let wheel = |s: &Site| {
+        let state = s.w.host.studio();
+        let state = state.read();
+        let w = state.drive.wheel()?;
+        Some((
+            w.step_now(),
+            w.is_running(),
+            w.drive().state().car.speed / 4096,
+            w.is_test(),
+        ))
+    };
+    let patience = Patience::new();
+    let get_there = |s: &mut Site| {
+        loop {
+            s.w.host.turn_by(&s.w.ctx, 1.0 / 60.0);
+            s.frames(1);
+            if let Some(w) = wheel(s) {
+                return w;
+            }
+            patience.check("the wheel");
+        }
+    };
+    let (at, runs, speed, is_test) = get_there(&mut s);
+    assert!(is_test && !runs && speed > 35, "{speed} m/s");
+    assert!(
+        s.says("At full speed") && s.says("Back to the block"),
+        "{}",
+        s.w.text
+    );
+    assert!(!s.says("Paused"));
+    // It waits for somebody.
+    for _ in 0..30 {
+        s.w.host.turn_by(&s.w.ctx, 1.0 / 60.0);
+        s.frames(1);
+    }
+    assert_eq!(wheel(&s).unwrap().0, at);
+    s.w.host
+        .shell()
+        .session()
+        .press(tmds_session::Buttons::ACCELERATE);
+    s.call("drive.step", json!({ "steps": 90 }));
+    assert!(wheel(&s).unwrap().0 == at + 90);
+    s.call("drive.restart", json!({}));
+    assert_eq!(wheel(&s).unwrap().0, at);
+    s.key(Key::Num3, Modifiers::NONE);
+    let (_, _, fast, _) = get_there(&mut s);
+    assert!(fast > speed + 15, "{fast} m/s after {speed}");
+    s.key(Key::Escape, Modifiers::NONE);
+    s.frames(3);
+    assert!(wheel(&s).is_none() && s.v.shaper.drive.is_none());
+    assert_eq!(s.height(MIDDLE), 100);
+    assert_eq!(s.steps(), steps);
+    assert!(s.says("259 km/h: flies, lands well") && s.v.shaper.speed() == 2);
+    assert!(!s.w.host.shell().session().has_unsaved());
+}
+
+/// From the builder and back: the track stands there as before, with the block of the game on it.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn from_the_builder() {
+    let w = Window::new(None, DESKTOP);
+    let mut s = Site { v: rom_view(&w), w };
+    s.call(
+        "build.new",
+        json!({ "environment": "desert", "open": true }),
+    );
+    let straight =
+        json!({ "blocks": [{ "block": "des/0x02", "cell": [8, 0, 16], "rotation": 1 }] });
+    s.call("build.place", straight);
+    s.frames(3);
+    s.call("own.new", json!({ "of": "des/0x02", "open": true }));
+    s.frames(3);
+    assert!(
+        s.says("< Track") && s.says("Three trial cars"),
+        "{}",
+        s.w.text
+    );
+    s.press("Table");
+    s.press("< Track");
+    s.frames(2);
+    assert!(s.v.shaper.work.is_none() && s.v.builder.is_open());
+    assert!(s.says("Test drive") && s.says("Fits here"), "{}", s.w.text);
+    // Undo there is about what was done last, so it leads to the block first.
+    let command = crate::keys::undo(&s.w.host.studio());
+    s.w.host.studio().send(command);
+    s.frames(3);
+    assert!(s.v.shaper.work.is_some());
+    // Another track from elsewhere: nobody changes a block any more, and it is still there.
+    s.v.select("sta/practice/0").expect("a race");
+    s.frames(3);
+    assert!(s.v.shaper.work.is_none() && !s.v.builder.is_open());
+    let again = super::change(
+        &s.w.host.studio().read(),
+        super::BlockName::parse("des/0x02").unwrap(),
+    );
+    assert!(matches!(again, super::Command::OwnOpen(_)));
+}
+
+/// Every block that can be changed can be shown at each height, with its points on its road, and lifted.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn every_block_that_can_be_changed() {
+    let mut s = Site::new(DESKTOP, "sta/0x02");
+    let kit = s.work().kit.clone();
+    let cat = &kit.library().catalog;
+    let mut count = [0; 2];
+    for env in tmds_core::pieces::Environment::ALL {
+        for p in cat.env(env).pieces_in_walk_order() {
+            let of = super::BlockName {
+                environment: env,
+                id: p.id,
+            };
+            if super::cannot_change(cat, of).is_some() {
+                continue;
+            }
+            s.call("own.new", json!({ "of": of.to_string(), "open": true }));
+            s.frames(2);
+            for text in ["On the ground", "One level up"] {
+                let raised = usize::from(text == "One level up");
+                if !s.work().heights[raised] {
+                    continue;
+                }
+                s.press(text);
+                let w = s.work();
+                if let Some(Err(e)) = &w.stand {
+                    panic!("{of} {text}: {e}");
+                }
+                assert!(matches!(w.tried, Some(Ok(_))), "{of} {text}");
+                count[0] += 1;
+                let has_cars = w
+                    .tried
+                    .as_ref()
+                    .is_some_and(|t| t.as_ref().is_ok_and(|t| !t.cars.is_empty()));
+                count[1] += usize::from(has_cars);
+            }
+            s.press("Hill");
+            assert!(s.says("Real DS"), "{of}: {}", s.w.text);
+        }
+    }
+    println!("{} forms, {} of them with trial cars", count[0], count[1]);
+    assert!(count[0] > 100 && count[1] > 50);
+}
