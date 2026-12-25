@@ -129,6 +129,54 @@ fn no_step_is_missing_or_heard_twice() {
     assert!(matches!(go(&mut p, &mut l, 1)[0], Turn::Anew(_)));
 }
 
+/// A film hears what whoever watches hears, step by step: from the start, and from the middle as after a jump there.
+#[test]
+fn a_film_sounds_like_the_race() {
+    let mut p = crate::made_up::crowd(4);
+    on(&mut p);
+    // Everybody's sounds, and every one is worked out.
+    p.run(EffectsSet {
+        preset: Some(Preset::Everything),
+        ..EffectsSet::of()
+    });
+    for from in [0, 150] {
+        let mut l = listening(&p);
+        l.turn(p.state(), None);
+        p.seek(from as f64);
+        p.play().expect("plays");
+        for _ in 0..3 {
+            let keys: Vec<GhostKey> = p
+                .state()
+                .race
+                .iter()
+                .flat_map(|r| &r.ghosts)
+                .map(|e| e.key)
+                .collect();
+            p.0.want_sounds(&keys);
+            finish_jobs(&mut p.0);
+        }
+        let mut live = Vec::new();
+        while live.len() < 60 {
+            live.extend(steps_of(&go(&mut p, &mut l, 1)).into_iter().cloned());
+        }
+        p.run(PlaybackPause::of());
+        let first = p.state().stage.transport.ticks().floor() as i64 - live.len() as i64 + 1;
+        let mut film = p.0.for_film(false).expect("a film");
+        let race = film.state().race.clone().expect("a race");
+        let mut heard = Listening::new(film.state(), &race, rules());
+        assert!(film.prepare_sounds(first, None), "known already");
+        heard.begin_film(film.state(), first, None);
+        for (step, live) in (first..).zip(&live) {
+            // Where its clock stands does not matter.
+            film.show_moment(7.0);
+            assert!(film.prepare_sounds(step, None));
+            let now = heard.film_step(film.state(), step, None);
+            assert!(!now.is_empty());
+            assert_eq!(&now, live, "step {step}");
+        }
+    }
+}
+
 /// A hidden window has a turn once in a while. That must not give a blip each time.
 #[test]
 fn big_strides_are_silent() {
@@ -244,6 +292,47 @@ fn presets_and_switches() {
         ..SoundSet::of()
     };
     assert!(p.try_run(too_loud).is_err());
+}
+
+/// The environment's piece is there in every step, always the same one, for whoever watches and whatever is jumped to. It is nobody's.
+#[test]
+fn music_goes_on_with_the_race() {
+    let mut p = playback();
+    on(&mut p);
+    let env = p.state().race.as_ref().expect("a race").env;
+    let mut l = listening(&p);
+    p.play().expect("plays");
+    let is_there = |all: &[Turn]| {
+        let steps = steps_of(all);
+        let has = |s: &&&Vec<Heard>| s.first().is_some_and(|h| h.sound == Sound::Music(env));
+        (steps.len(), steps.iter().filter(has).count())
+    };
+    let all = go(&mut p, &mut l, 20);
+    let (steps, with) = is_there(&all);
+    assert!(steps >= 20 && with == steps, "{with} of {steps}");
+    p.seek(50.0);
+    let after = go(&mut p, &mut l, 5);
+    let both: Vec<Turn> = all.into_iter().chain(after).collect();
+    let music = |s| matches!(s, Sound::Music(_));
+    assert_eq!(begins(&both, music).len(), 1, "it does not begin anew");
+
+    assert_eq!(p.state().how(Effect::Music), How::PartlyOurs);
+    assert!(p.state().in_the_game(Effect::Music));
+    let set = |p: &mut Playback, preset| {
+        p.run(EffectsSet {
+            preset: Some(preset),
+            ..EffectsSet::of()
+        });
+    };
+    set(&mut p, Preset::Quiet);
+    assert_eq!(is_there(&go(&mut p, &mut l, 5)).1, 0, "only signals");
+    set(&mut p, Preset::Everything);
+    assert!(is_there(&go(&mut p, &mut l, 5)).1 > 0);
+    let change = |on, whose| EffectsSet::one(Effect::Music, EffectChange { on, whose });
+    p.run(change(Some(false), None));
+    assert_eq!(p.state().doc.preset(), None);
+    assert_eq!(is_there(&go(&mut p, &mut l, 5)).1, 0);
+    assert!(p.try_run(change(None, Some(ForWhom::All))).is_err());
 }
 
 fn is(all: &[Heard], sound: impl Fn(Sound) -> bool) -> Option<Heard> {
@@ -975,4 +1064,27 @@ fn the_ears_are_at_the_chosen_camera() {
         heard.push(all);
     }
     assert!(heard[0] != heard[1] && heard[1] != heard[2] && heard[0] != heard[2]);
+}
+
+/// A puzzle's "go" comes one update later than a race's, and its first record with it. What is heard and seen of a drive is in the same steps on both.
+#[test]
+fn a_puzzle_is_heard_in_step_with_its_picture() {
+    use tmds_sim::{Buttons, RunStart};
+    let race = crate::made_up::laps_race();
+    let world = race.world().expect("a ground").clone();
+    let puzzle = world.clone().with_rules(tmds_sim::Rules::Puzzle);
+    let keys = [Buttons::ACCELERATE; 700];
+    let of = |w| Motion::from_buttons(w, &RunStart::default(), &keys);
+    let (a, b) = (of(&world), of(&puzzle));
+    let is_go = |m: &Moment| m.go;
+    assert_eq!((when(&a, is_go), when(&b, is_go)), (vec![0], vec![1]));
+    let mut moved = false;
+    for step in -180..500 {
+        let (Some(a), Some(b)) = (a.at(step), b.at(step)) else {
+            break;
+        };
+        assert_eq!(a.frame, b.frame, "step {step}");
+        moved |= step > 100;
+    }
+    assert!(moved);
 }

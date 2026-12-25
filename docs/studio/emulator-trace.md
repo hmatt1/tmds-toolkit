@@ -29,6 +29,34 @@ python tmds_trace.py compare C:\scratch\one.jsonl C:\scratch\two.jsonl
 steps a second on an idle computer, and about 65 beside a full-screen game and a build. Run one at a time while somebody uses the computer; several work with different `--port` values (each uses two
 ports).
 
+### Platform and puzzle tracks, and drives that count updates
+
+```powershell
+python tmds_trace.py state --track PlatformA1 --out C:\scratch\PlatformA1.state
+python tmds_trace.py run --state C:\scratch\PlatformA1.state --inputs pla-practice-0.txt --by-update --roll-on 140 --out C:\scratch\p.jsonl
+```
+
+- `--track` also takes `PlatformA1` to `PlatformE3` and `PuzzleA1` to `PuzzleE3`. A puzzle is driven **as it is given**: the state touches the
+  editor's flag with nothing placed, and the game starts its test drive at once.
+- **`--blocks "2:8,0,14:1 1:8,0,11:0"`** places blocks in a puzzle first: number, cell, quarter turns; or a file with a line `# blocks ...`, such as
+  `built-puz-practice-0.txt` in the drives. `puzzle_blocks.py` does it as a person would, with the stylus: from the bar to the cell, turned with L and the pad, let go. It only reads the game's memory, to see
+  where the block hangs and what the game has made of it, and stops if the order, the cells or the game's own count of what is left are not as expected. Such a trace needs no word about it: its `pieces` are the puzzle's own and
+  then those that were placed.
+- These races have no menu of ghosts, so the state is taken **just before update 0** of the countdown ("go" is update 181). That is where the
+  drives in `crates/tmds-oracle/tests/drives` begin. For the races it is update 17 or 19.
+- **`--by-update`** counts updates of the race instead of frames. The buttons change as each update begins, also where the game makes two
+  updates in one frame or none. Use it for every drive that was planned by updates; long ones go wrong without it. It needs a workbench with
+  `run.trace` ([below](#the-same-trace-from-inside-runtrace)). If the file says `# begins at update N` and the state is at another one, `run` warns.
+- `--roll-on N` holds nothing for N more, to see what follows the finish: 99 updates and the replay on platform, 100 in a puzzle. **A trace of a puzzle that is to be
+  compared ends 100 steps after the finish:** then the results are on the screen, and the simulation has nothing to say about them.
+- **X and Y reach the game only once per frame.** Where it makes two updates in one frame, the second can't be the first to see them. A drive that
+  presses X for one update there loses it (`pla-easy-0`, X at 7370). Leave out one empty update before it: after being put back, the car stands still anyway.
+- Rally's balloon belongs to platform, too: `state --wait 22200` gives balloon 0.
+
+`state --time-of-day day` (or `sunset`) sets the light. The game doesn't go by the time of day in the track's file: each profile goes
+round sunrise, day and sunset with every race it starts. A state comes from a new profile, so without this it is **at sunrise,
+whatever the track**. The time of day changes nothing in a trace.
+
 `state --alone` races without the medal ghosts, for clear pictures. They are only not drawn: their engines are heard all the same, and
 in two drives compared every sound call was equal with and without. The same buttons give the same steps, as long as the game drops no frame. With less to draw it can drop another one than before, and from there on the buttons
 arrive at other steps. So compare such a run with the trace it is meant to show.
@@ -100,6 +128,7 @@ Then one line per step. Numbers are the game's own integers: positions, speeds a
 | `current_piece`, `near_pieces` | indices into `pieces`: the piece under the car, and the up to five whose collision was on in this step |
 | `position` ... `drift_energy`, `gear`, `rpm`, `wheel_surfaces` | decoded from the bytes below, for reading. Surface -1 is none |
 | `car`, `gearbox`, `wheels` | **all** their bytes as hex: 0x3FC, 0x78 and 4 x 0x48 |
+| `retries`, `laps_left`, `checkpoints`, `replay_mode` | only with `--by-update`: how often X put the car back, laps to go, checkpoints passed, and 1 once the replay runs. `retries` is already this step's, the two others are from before it |
 
 ### Which step is what
 
@@ -126,6 +155,8 @@ For a replay, use the `keys` of each step, not the buttons sent.
   the step before. At the end of every stretch in the six cases the flag is still on for one step without its surface.
 - **After the finish** the car drives on without throttle for 99 steps. Then the replay begins: `finish_time` is 0 again, the
   step function still runs, the car's physics does not. Compare nothing from there on. `run` prints the step.
+- In the replay the player's own car is out of sight and lies at **the last place X put it back to**, or at the start if there was none.
+- A puzzle has no replay: after 100 steps the results come, and the car stands where it was while its physics goes on.
 
 ## What the first runs corrected
 
@@ -136,6 +167,7 @@ The plan for this tool came from reading code. What was different when measured:
 | The API's `rom_sha1` is the ROM's | It is `94fc15cb837682743569049a63100c0c18aa4adb`, a hash of the image in the emulator's memory. The tool checks the file itself and expects this value from the API |
 | Menus: solo, race, practice, stadium | After the name, three presses of A lead to the list of difficulties. Down, not right, moves in every list |
 | Unlocking is needed after the first group | Also for track 5 of the first group. It must be set before the list of difficulties opens |
+| The game's cheat for tracks unlocks everything | Not the menu items *Platform* and *Puzzle*: they have a switch of their own in the game's memory, which `state` sets |
 | Nothing about sound | The emulator would play the game's sound: it gets no sound device |
 
 The other addresses, offsets and rules of the plan were right as far as these runs use them.
@@ -191,6 +223,25 @@ Tyre smoke is easily missed. Each wheel lets go one small, half transparent puff
 than 10 m/s (Stadium), 12 (Desert) or 20 (Rally) at the rear, or brakes above 36, 44 or 38 m/s at the front (`playerCarUpdate`;
 [car-effects.md](../formats/car-effects.md) 2).
 
+## Blocks with a look of their own: `looks_in_game.py`
+
+```powershell
+$env:TMDS = "C:\path\to\tmds.exe"                     # and TMDS_ROM, TMDS_MELONDS as above
+$env:TMDS_MADE_UP_SAVE = "C:\scratch\made-up.sav"      # a profile in which a track was saved once: only read, and its tracks are left out
+python looks_in_game.py prepare --out C:\scratch\looks   # about half a minute, starts no emulator
+python looks_in_game.py run --out C:\scratch\looks
+```
+
+It makes copies of the game with lifted and painted blocks, tracks and saves for them, all with the toolkit's own commands, drives each scene at full throttle, and writes `report.md` with a sheet of pictures for each. What is to be seen: [own-blocks.md](own-blocks.md) 7.11, or `list`.
+
+- **It stops by itself** after the last scene, or after `--minutes` (45). The emulator ends then, whatever it is doing. The next `run` goes on with the scenes that are missing; `--only NAME ...` plays some.
+- **Everything goes into `--out`,** and a folder in the repository is refused. The person's ROM and save are only read. Each emulator has its own copies in a temporary folder that is deleted with it.
+- **One emulator at a time,** below normal priority.
+- The exit code is 0 only if all scenes were played and every number is as expected. **Nobody has looked at the pictures then.**
+- **The finish time is read from the recording and not from the player.** `Player::finishTime` lacks the lowest five bits (`& ~0x1f`), so it is up to 31 of 4096 too small; `CarRecording::finishTime` has all of it, as our simulation has.
+- **Two runs can differ in a picture:** the game can be one update further on in the same frame. The time at the finish is the same.
+- Each time of day has a sky of its own, with other colours in memory. So a scene is only compared with the original at the same time of day.
+
 ## The balloon
 
 Raised pieces hang on one of three balloons, drawn "at random" when a race is loaded. **The draw depends only on how long the DS has been
@@ -216,7 +267,7 @@ It is the check on this tool, and this tool on it. In all six cases, over all 11
 controls, clock, start and finish fields, and the same bytes of car, gearbox and wheels. Feeding it only the keys the game read, one entry
 per step (`advance: "hit"`), gives the same run again, including the respawn, the restarts and the finish.
 
-`tmds_trace.py` doesn't use it: the tool must work with a workbench that lacks it. For one, `input.send` during a break loses a
+`tmds_trace.py` uses it only for `--by-update`; everything else must work with a workbench that lacks it. For one, `input.send` during a break loses a
 frame there (measured: a button sent for 4 frames was read in 3; the changed workbench holds it for 4). The tool never sends during
 a break, and stops if the frames don't add up.
 
@@ -224,11 +275,26 @@ a break, and stops if the frames don't add up.
 
 Besides the six cases, on 2026-12-23, each drive twice and identical in every step: all 90 races driven to the finish, the eight Rally tracks of the balloon
 also with another balloon; ten drives with a half loop (3153 steps on one); two over DesertF2's speed trap, the only one on the 90 races,
-with a checkpoint after it; one of each car resting on its roof; respawns at a ring, on the ground and in the air, in the second lap, and
-at a ring that is the first checkpoint; five crashes at full speed; five drives whose buttons change every 1 to 4 frames, opposite directions
+with a checkpoint after it; one of each car resting on its roof; respawns after a ring, on the ground and in the air, and in the second lap; five crashes at full speed; five drives whose buttons change every 1 to 4 frames, opposite directions
 held together too; and RallyD3's balloon, landed on.
 
 All agree with `tmds-sim` in every compared field of every step ([oracle.md](../oracle.md), M10): 162 traces, 367 834 steps.
+
+On 2026-12-24, by updates: **all 15 platform tracks** to the finish with the drives of `crates/tmds-oracle/tests/drives`, retries included; the seven
+puzzles that can be finished as they are given; X at a ring that is the first checkpoint (StadiumC2: a full restart, 0 retries; `StadiumA1-respawn-at-first-ring`
+is named wrongly, the first checkpoint there is no ring); Y after two retries. All agree as well: 186 traces, 635 516 steps.
+
+**Own tracks**, the same day, with scripts of their own (`state` doesn't know their menu): one track built, driven and saved in the game's editor, and 13 made-up
+ones with blocks in each other, first attempt and after Y. Later five more: three with the 24 blocks that no track of
+the game has, one without a finish and one with 0 laps (the laps left go to -4). All 19 agree from the defined start on, 44 941 steps: with them 205 traces, 680 457 steps, no difference. They lie in the folder `own`, each with the track itself in its header. The game shows **no menu of ghosts** before a race on an own
+track, so nothing beside the start can be left on by it.
+
+**A puzzle with its missing blocks**, the same day: A1 with ten of its sixteen, eight straights and two curves, placed by `--blocks` and driven over them to the finish in 10.758 s. Twice, identical; and it agrees: 206 traces, 681 387 steps.
+
+The traces of 2026-12-24 have the game's own `retries`, `laps_left` and `checkpoints` in every step, and the pictures of `PlatformA1-finish` have them beside them.
+
+**Buttons for one update.** Where much is to be drawn the game makes two updates in one picture, and reads the buttons once for each picture. So `-:1 x:1` can lose its empty update, and X is then not pressed anew, or `x:1` can count for two. In
+`pla-easy-0` that was so at update 7370; without the empty update before it the drive is the same in the simulation and in the game. X and Y belong right behind other buttons.
 
 The drives were found with `tmds-sim` itself, by trying many short continuations from a state and keeping the best, and then played in the
 real game. That finds places quickly, but says nothing about the simulation being right: the comparison does, and it takes only
@@ -240,5 +306,5 @@ buttons planned per step arrive at other steps than planned. The trace shows it 
 
 ## Not checked
 
-- Platform and puzzle tracks, quick races and hot seat: `state` only knows the menus of the 90 races.
+- Quick races and hot seat: `state` does not know their menus, nor that of own tracks.
 - Whether a real DS computes the same as the emulator: no console was compared.

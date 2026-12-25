@@ -15,6 +15,10 @@ sha1_smol = "1.0"
 miniz_oxide = "0.9"
 # CRC-32 (zip polynomial) to check every decompressed file.
 crc32fast = "1.5"
+# Unpacks what is in the tracks of other TrackMania games (LZO1X). Pure Rust without `unsafe` and without dependencies, and under Apache-2.0: LZO itself is under the GPL.
+lzo = { version = "0.1.4", default-features = false }
+# What a block of one's own says of itself, and the names inside its 3D model. Numbers that nobody knows have to come back as they were.
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
 
 [dev-dependencies]
 # Independent zip reader for the corpus tests (zlib-rs backend, not miniz_oxide, so it shares no inflate code

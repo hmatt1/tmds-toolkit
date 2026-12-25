@@ -39,9 +39,18 @@ fn system_place() -> Option<PathBuf> {
     base.map(|b| b.join("tmds-toolkit"))
 }
 
+/// Where an app that can be joined says so ([`crate::join`]). Always among the toolkit's own data of this user, wherever the library is: a program goes there to
+/// find the app, and nobody else may write there.
+pub fn join_place() -> Option<PathBuf> {
+    system_place().map(|b| b.join("join"))
+}
+
 /// Folders that nobody is let into by a path.
 pub fn places() -> impl Iterator<Item = PathBuf> {
-    place().into_iter().chain(system_place())
+    place()
+        .into_iter()
+        .chain(join_place())
+        .chain(system_place())
 }
 
 #[derive(Deserialize)]
@@ -161,7 +170,9 @@ pub mod tests {
         fs::write(place.join(FILES).join(&hash), bytes).expect("writes");
         let item = |id: &str, kind: &str, file: &str| json!({ "id": id, "kind": kind, "name": "An\u{200b}na\u{e0041}", "file": file, "len": 5, "added": 1, "on": "sta/practice/0", "new": 1 });
         let list = json!({ "format": "tmds-library", "version": 1, "generation": 4, "next": 9,
-            "items": [item("gf3", "ghost", &hash), item("s2", "save", &hash), item("gf4", "ghost", "../../x"), item("gf5", "ghost", &"0".repeat(40))] });
+            "items": [item("gf3", "ghost", &hash), item("s2", "save", &hash), item("gf4", "ghost", "../../x"), item("gf5", "ghost", &"0".repeat(40)),
+                // In the recycle bin.
+                item("gf6", "deleted_ghost", &hash)] });
         fs::write(place.join(LIST), list.to_string()).expect("writes");
         place
     }
@@ -178,7 +189,7 @@ pub mod tests {
         assert_eq!(
             ids,
             ["gf3", "gf5"],
-            "no save, and no file that is named like a path"
+            "no save, no file that is named like a path, and nothing out of the recycle bin"
         );
         // The list may have been written before names were cleaned as they are now.
         let names = list(&place).expect("reads").into_iter().map(|i| i.name);
@@ -187,6 +198,7 @@ pub mod tests {
         for (id, kind) in [
             ("s2", Kind::NotFound),
             ("gf4", Kind::NotFound),
+            ("gf6", Kind::NotFound),
             ("gf9", Kind::NotFound),
             ("gf5", Kind::Failed),
         ] {

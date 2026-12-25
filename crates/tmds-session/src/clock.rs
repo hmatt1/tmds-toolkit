@@ -4,9 +4,10 @@
 //! Real time comes from outside, in [`Transport::advance`]. The same calls give the same state.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use serde::Deserialize;
-use tmds_core::ghosts::{Interpolation, advance_ticks};
+use tmds_core::ghosts::{Interpolation, RECORDS_PER_SECOND, advance_ticks};
 
 use crate::document::Document;
 use crate::jobs::JobId;
@@ -119,6 +120,11 @@ impl Transport {
         self.ticks
     }
 
+    /// For a film: it is there now, and nothing has played.
+    pub(crate) fn place(&mut self, ticks: f64) {
+        self.ticks = ticks;
+    }
+
     /// Between the records in slow motion or if somebody has asked for it, an addition of this viewer; else as the game.
     pub fn interpolation(&self) -> Interpolation {
         if self.speed < 1.0 || self.smooth {
@@ -126,6 +132,15 @@ impl Transport {
         } else {
             Interpolation::Off
         }
+    }
+
+    /// So long nothing moves while it plays. `None`: something moves all the time.
+    pub(crate) fn rests(&self) -> Option<Duration> {
+        if !self.playing || self.interpolation() != Interpolation::Off {
+            return None;
+        }
+        let left = 1.0 - self.ticks.rem_euclid(1.0);
+        Duration::try_from_secs_f64(left / (self.speed * RECORDS_PER_SECOND)).ok()
     }
 
     /// The clock as far as it can be seen: what the cars' places depend on.

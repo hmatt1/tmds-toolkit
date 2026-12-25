@@ -7,9 +7,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value as Json, json};
+use tmds_core::pieces::Environment;
 use tmds_core::tracks::TrackSource;
-use tmds_session::{Error, Needs, Options, made_up, specs, to_base64};
-use tmds_sim::World;
+use tmds_models::wanted::{Refused, What, Wishes};
+use tmds_models::{Thing, synth, things};
+use tmds_render::presets::Preset;
+use tmds_session::{Error, Kind, Needs, Options, made_up, specs, to_base64};
 
 use crate::folders::tests::Room;
 use crate::help::{HELP, Place, VISIT, help};
@@ -34,17 +37,132 @@ impl Tracks for MadeUp {
         Ok(Opened {
             race,
             reader: Some(Box::new(reader)),
-            grounds: None,
+            grounds: Some(Box::new(|_| Ok(Box::new(|| Ok(made_up::ground()))))),
         })
-    }
-
-    fn world(&self, _: TrackSource, _: u8) -> Result<World, Error> {
-        Ok(made_up::ground())
     }
 
     fn about(&self, track: TrackSource) -> Result<Json, Error> {
         Ok(json!({ "track": track.name() }))
     }
+
+    fn blocks(&self) -> Option<Arc<tmds_session::build::BlockKit>> {
+        Some(Arc::new(tmds_session::build::made_up::kit()))
+    }
+
+    fn model(&self, what: &What, wishes: &Wishes) -> Result<Thing, Refused> {
+        if wishes.raised {
+            return Err(Refused::Wish("it looks the same above the ground".into()));
+        }
+        if *what == What::Block(Environment::Stadium, 0xff) {
+            return Err(Refused::NotFound("there is no such block".into()));
+        }
+        let bytes = synth::Spec::new(2).with_tex0().build();
+        let read = |_: &str| Some(bytes.clone());
+        let made = things::model("graphics/a.nsbmd", Preset::Neutral, &read);
+        let mut out = made.map_err(Refused::Unreadable)?;
+        out.name = format!("{what:?}");
+        Ok(out)
+    }
+
+    fn model_of_own(
+        &self,
+        track: &tmds_core::custom::PackedTrack,
+        wishes: &Wishes,
+    ) -> Result<Thing, Refused> {
+        let mut out = self.model(&What::Model("own".into()), wishes)?;
+        out.name = format!("{} blocks", track.pieces.len());
+        Ok(out)
+    }
+}
+
+/// A track that is built here is a model as well: by its number, as the last one, and by the name it has when it is open.
+#[test]
+fn a_track_that_is_built_becomes_a_model() {
+    let room = Room::new();
+    let mut d = desk(&room);
+    let new = json!({ "environment": "stadium" });
+    let made = call(&mut d, "build.new", new).expect("a track");
+    let key = made["track"].as_str().expect("its name").to_owned();
+    let named = {
+        let s = d.host().session();
+        let own = s.own_track(&key, tmds_session::Caller::Connection(1));
+        let own = own.expect("a track's name").expect("there");
+        own.packed.identity().expect("an environment").name()
+    };
+    for what in [key.as_str(), "last", named.as_str()] {
+        let one = json!({ "what": what, "to": "return" });
+        let said = call(&mut d, "models.export", one).expect("a model");
+        assert_eq!(said["name"], "1 blocks", "{what}");
+    }
+    // Without the last digit there is no such name, and with another one no such track.
+    let kind = |r: Result<Json, Error>| r.expect_err("refused").kind;
+    let other = format!(
+        "{}{}",
+        &named[..named.len() - 1],
+        if named.ends_with('0') { 1 } else { 0 }
+    );
+    for (what, why) in [
+        ("t99", Kind::NotFound),
+        (other.as_str(), Kind::NotFound),
+        ("t", Kind::Invalid),
+    ] {
+        let one = json!({ "what": what, "to": "return" });
+        assert_eq!(kind(call(&mut d, "models.export", one)), why, "{what}");
+    }
+}
+
+/// A model is written like a ghost: only where that is allowed, only as `.glb`, and nothing is replaced unasked.
+#[test]
+fn a_model_becomes_a_file() {
+    let room = Room::new();
+    let mut d = desk(&room);
+    let to = |path: &str| json!({ "what": "sta/0x07", "to": { "path": path } });
+    let kind = |r: Result<Json, Error>| r.expect_err("refused").kind;
+    let dry = Options {
+        dry_run: true,
+        ..Options::default()
+    };
+    let file = room.0.join("ghosts/a.glb");
+    let said = d.call("models.export", to("ghosts/a.glb"), &dry, &never);
+    assert_eq!(said.expect("tried")["would_replace"], false);
+    assert!(!file.exists());
+    let said = call(&mut d, "models.export", to("ghosts/a.glb")).expect("written");
+    let bytes = std::fs::read(&file).expect("there");
+    assert_eq!(said["size"], bytes.len());
+    assert!(said["bytes"].is_null() && said["triangles"] == 4, "{said}");
+    tmds_models::read(&bytes, tmds_models::Reading::Others).expect("a model");
+    // The same in the answer.
+    let back = json!({ "what": "sta/0x07", "to": "return" });
+    let said = call(&mut d, "models.export", back.clone()).expect("given");
+    assert_eq!(said["bytes"], to_base64(&bytes));
+
+    let again = call(&mut d, "models.export", to("ghosts/a.glb"));
+    assert_eq!(kind(again), Kind::Exists);
+    let ghost = call(&mut d, "models.export", to("ghosts/a.ghost"));
+    assert_eq!(kind(ghost), Kind::Invalid);
+    let none = json!({ "what": "sta/0xff", "to": "return" });
+    assert_eq!(kind(call(&mut d, "models.export", none)), Kind::NotFound);
+    // A track also as every other command knows it.
+    for track in ["sta/easy/0", "Stadium B1", "stadium b1"] {
+        let one = json!({ "what": track, "to": "return" });
+        let said = call(&mut d, "models.export", one).expect("a track");
+        let name = said["name"].as_str().expect("a name");
+        assert!(name.starts_with("Track("), "{name}");
+    }
+    for bad in [
+        json!({ "what": "nothing", "to": "return" }),
+        json!({ "what": "sta/0x07", "to": "return", "raised": true }),
+        json!({ "what": "sta/0x07", "to": "return", "light": "sun" }),
+    ] {
+        assert_eq!(kind(call(&mut d, "models.export", bad)), Kind::Invalid);
+    }
+    let mut d = poor();
+    let refused = call(&mut d, "models.export", to("ghosts/b.glb"));
+    assert_eq!(kind(refused), Kind::NotAllowed);
+    call(&mut d, "models.export", back).expect("no file, no right");
+    let mut d = Desk::new(Headless::new(None), Rights::default());
+    let none = json!({ "what": "sta/0x07", "to": "return" });
+    assert_eq!(kind(call(&mut d, "models.export", none)), Kind::NotNow);
 }
 
 pub fn ghost() -> Vec<u8> {
@@ -320,6 +438,13 @@ fn every_command_works_through_the_pipe() {
                 assert_eq!(a["error"]["data"]["why"], "no_window", "{method}: {a}");
                 continue;
             }
+            Place::App => {
+                assert_eq!(a["error"]["data"]["why"], "needs_app", "{method}: {a}");
+                let example = serde_json::from_str(h.expect("a row").example).expect("JSON");
+                let schema = tmds_session::spec(method).expect("there").schema();
+                fits(&schema, &example).unwrap_or_else(|e| panic!("{method}: {e}"));
+                continue;
+            }
             Place::Person => {
                 assert!(a["error"]["data"]["kind"].is_string(), "{method}: {a}");
                 continue;
@@ -472,6 +597,19 @@ fn texts_of_others_are_only_in_their_fields() {
 
 // --- rights -------------------------------------------------------------------------------------------------
 
+/// An encoder keeps to its number of bits only more or less: nowhere is it said that a video has so many bytes at most.
+#[test]
+fn the_size_of_a_video_is_a_guess() {
+    let page = include_str!("../../../docs/studio/commands.md");
+    let row = page.lines().find(|l| l.starts_with("| `video.get_plan`"));
+    let row = row.expect("its row");
+    for method in ["video.get_plan", "video.export"] {
+        let says = help(method).expect("its help").returns;
+        assert!(says.contains("at times a little more"), "{method}: {says}");
+    }
+    assert!(row.contains("at times a little more") && !row.contains("at most"));
+}
+
 /// Whoever has no rights gets at no file, whatever the command.
 #[test]
 fn without_rights_there_are_no_files() {
@@ -502,7 +640,7 @@ fn without_rights_there_are_no_files() {
             }
         }
     }
-    assert_eq!(tried, 3 * 2 + 2 + 2, "three from, two to, two overwrite");
+    assert_eq!(tried, 4 * 2 + 4 + 4, "four from, four to, four overwrite");
     let e = call(&mut d, "library.list", json!({})).expect_err("not allowed");
     assert_eq!(e.why(), Some("no_right"));
     // The rest of it works.
@@ -828,7 +966,7 @@ fn a_mistake_of_ours_ends_it() {
         fn about(&self, _: TrackSource) -> Result<Json, Error> {
             unreachable!()
         }
-        fn world(&self, _: TrackSource, _: u8) -> Result<World, Error> {
+        fn model(&self, _: &What, _: &Wishes) -> Result<Thing, Refused> {
             unreachable!()
         }
     }
@@ -1048,5 +1186,175 @@ fn more_is_tried_where_nobody_looks() {
     assert_eq!(
         r["tried"], 30,
         "about 45000 steps, more than the 10000 beside a picture"
+    );
+}
+
+/// Without a window: a layout is opened as somebody has just built it, and driven like the game's own track that it is a copy of.
+/// Of the real game: a copy that is built here has the same blocks as its model, and so has the track that is open. Neither says what somebody has called it.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_track_of_ones_own_is_a_model_like_the_games() {
+    let rom = std::env::var("TMDS_ROM").expect("TMDS_ROM must name the game's file");
+    let game = crate::Game::open(std::path::Path::new(&rom)).expect("the game");
+    let mut d = Desk::new(Headless::new(Some(Arc::new(game))), Rights::default());
+    let export = |d: &mut Desk, what: &str| {
+        let one = json!({ "what": what, "to": "return", "collision": true });
+        call(d, "models.export", one).unwrap_or_else(|e| panic!("{what}: {e}"))
+    };
+    let theirs = export(&mut d, "des/easy/1");
+    assert_eq!(theirs["name"], "Desert B2");
+    let copy = json!({ "of": "des/easy/1", "name": "Annas Berg" });
+    let copy = call(&mut d, "build.copy", copy).expect("a copy");
+    let copy = copy["track"].as_str().expect("its name").to_owned();
+    let packed = {
+        let s = d.host().session();
+        let own = s.own_track(&copy, tmds_session::Caller::Person);
+        own.expect("a track's name").expect("there")
+    };
+    d.host().open_own(&packed, 0).expect("opens");
+    assert!(d.host().finish(&never));
+    let open = packed.packed.identity().expect("a layout").name();
+    for what in [&copy, &open] {
+        let own = export(&mut d, what);
+        assert_eq!(own["name"], "Desert track", "{what}");
+        assert_eq!(own["triangles"], theirs["triangles"], "{what}");
+        let file = tmds_session::from_base64(own["bytes"].as_str().expect("a file"));
+        let file = file.expect("bytes");
+        for word in [&b"Annas"[..], b"easy", open.as_bytes()] {
+            assert!(!file.windows(word.len()).any(|w| w == word), "{what}");
+        }
+    }
+    // The missing blocks of a puzzle are missing.
+    let puzzle = export(&mut d, "Puzzle B1");
+    assert_eq!(puzzle["name"], "Puzzle B1");
+}
+
+/// Of the real game: a program writes a track as a file for others, and another one reads it with its own game. An unchanged copy is refused.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_track_goes_from_one_program_to_another() {
+    let rom = std::env::var("TMDS_ROM").expect("TMDS_ROM must name the game's file");
+    let game = crate::Game::open(std::path::Path::new(&rom)).expect("the game");
+    let room = Room::new();
+    let folder = room.folder("tracks");
+    let new = || {
+        let rights = Rights {
+            read: vec![folder.clone()],
+            write: vec![folder.clone()],
+            ..Rights::default()
+        };
+        Desk::new(Headless::new(Some(Arc::new(game))), rights)
+    };
+    let mut d = new();
+    let copy = json!({ "of": "ral/hard/0", "name": "Annas Berg" });
+    call(&mut d, "build.copy", copy).expect("a copy");
+    let to = |path: &str| json!({ "track": "last", "to": { "path": path } });
+    let e = call(&mut d, "build.export", to("tracks/a.tmdstrack")).expect_err("the game's");
+    assert_eq!(e.why(), Some("the_games"));
+    assert!(!room.0.join("tracks/a.tmdstrack").exists());
+    let list = |d: &mut Desk| {
+        let got = call(d, "build.get", json!({ "track": "last" })).expect("a track");
+        got["list"].clone()
+    };
+    let first = list(&mut d);
+    let gone: Vec<&Json> = first.as_array().expect("a list").iter().take(6).collect();
+    let gone: Vec<Json> = gone
+        .iter()
+        .map(|b| json!({ "block": b["block"], "cell": b["cell"] }))
+        .collect();
+    let gone = json!({ "track": "last", "blocks": gone });
+    call(&mut d, "build.remove", gone).expect("away with them");
+    let e = call(&mut d, "build.export", to("tracks/a.ghost")).expect_err("no such ending");
+    assert_eq!(e.kind, Kind::Invalid);
+    let done = call(&mut d, "build.export", to("tracks/a.tmdstrack")).expect("a file");
+    assert_eq!(done["goes_on_from"][0], "ral/hard/0");
+    assert_eq!(done.get("bytes"), None);
+    let file = std::fs::read(room.0.join("tracks/a.tmdstrack")).expect("there");
+    assert_eq!(done["size"], file.len());
+    assert!(!file.windows(5).any(|w| w == b"Annas"));
+
+    let mut other = new();
+    let from = json!({ "from": { "path": "tracks/a.tmdstrack" } });
+    let taken = call(&mut other, "build.import", from).expect("comes");
+    assert_eq!(
+        (&taken["track"], &taken["is_new"]),
+        (&json!("t1"), &json!(true))
+    );
+    assert_eq!(list(&mut other), list(&mut d));
+}
+
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_layout_can_be_opened_without_a_window() {
+    use tmds_core::ghosts::TrackLayout;
+    use tmds_session::Caller;
+    let rom = std::env::var("TMDS_ROM").expect("TMDS_ROM must name the game's file");
+    let game = crate::Game::open(std::path::Path::new(&rom)).expect("the game");
+    let mut h = Headless::new(Some(Arc::new(game)));
+    let drive = |h: &mut Headless| {
+        assert!(h.finish(&never));
+        h.session()
+            .call(Caller::Connection(1), "drive.start", json!({}))
+            .expect("begins");
+        assert!(h.finish(&never));
+        for (steps, left) in [(300, false), (40, true), (200, false)] {
+            let hold = json!({ "accelerate": true, "left": left });
+            for (name, params) in [
+                ("drive.hold", hold),
+                ("drive.step", json!({ "steps": steps })),
+            ] {
+                let done = h.session().call(Caller::Connection(1), name, params);
+                done.expect(name);
+            }
+        }
+        let is = h
+            .session()
+            .state()
+            .drive
+            .wheel()
+            .expect("drives")
+            .drive()
+            .state()
+            .car;
+        h.session()
+            .call(Caller::Connection(1), "drive.stop", json!({}))
+            .expect("stops");
+        is
+    };
+    let built_in = TrackSource::parse("des/practice/1").expect("a race");
+    h.open(built_in, 1).expect("opens");
+    let want = drive(&mut h);
+    let layout = {
+        let world = h.world(1).expect("a world");
+        let id = world.track.id.as_ref().expect("a track");
+        TrackLayout::parse(id.layout.bytes()).expect("a layout")
+    };
+    let mut packed = layout.to_track(false).expect("a track");
+    // As an editor has it: nobody has chosen a time of day.
+    packed.header.time_of_day = None;
+    h.open_own(&packed.clone().into(), 1).expect("opens");
+    assert_eq!(drive(&mut h), want);
+    let source = h.session().state().race.as_ref().expect("a race").source;
+    assert_eq!(source.layout, Some(layout.fingerprint()));
+    // Also with other balloons than it was opened with.
+    for balloon in 0..3 {
+        let world = h.world(balloon).expect("a world");
+        let id = world.track.id.as_ref().expect("a track");
+        assert_eq!(
+            (id.layout.fingerprint(), &id.name),
+            (layout.fingerprint(), &None)
+        );
+    }
+    // By its name nobody can open it here: there is no save.
+    let e = h.open(source, 1).expect_err("no save");
+    assert!(e.message.contains("only opened in the app"), "{e}");
+    // No start: it says so, and what was open stays.
+    let start = usize::from(h.world(0).expect("a world").track.start);
+    packed.pieces.remove(start);
+    let e = h.open_own(&packed.into(), 1).expect_err("no start");
+    assert!(e.message.contains("no start"), "{e}");
+    assert_eq!(
+        h.session().state().race.as_ref().map(|r| r.source),
+        Some(source)
     );
 }

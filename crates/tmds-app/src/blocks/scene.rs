@@ -30,9 +30,9 @@ use tmds_render::math::Mat4;
 use tmds_render::overlay::{LineOverlay, surface_color};
 use tmds_render::presets::Preset;
 
-use crate::model_view::adapter::{self, AdaptCache, Adapted};
 use crate::model_view::library::{LoadedSet, load_set};
 use crate::tracks::scene::readable;
+use tmds_models::adapter::{self, AdaptCache, Adapted};
 
 /// Cell size in world units (§2.3).
 pub const CELL: [f32; 3] = [32.0, 8.0, 32.0];

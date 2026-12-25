@@ -1,8 +1,10 @@
 # Save files: finding and checking the custom tracks
 
 Status: spec for M8, written 2026-12-22 from the decompilation; spec gate passed; read by `tmds_core::save`; the oracle
-has run: the game's own code wrote and read the same saves ([../oracle.md](../oracle.md), M8). **Read-only.** It specifies
-what a tool needs to find and check the 60 track slots, and maps the rest. It is not a base for writing, repairing or editing saves.
+has run: the game's own code wrote and read the same saves ([../oracle.md](../oracle.md), M8). It specifies what a tool needs to
+find and check the 60 track slots, and maps the rest. **Written are only the slots and their list, and only into a new copy**
+(`SaveCopy`, 2026-12-24): [../studio/into-the-game.md](../studio/into-the-game.md). It is no base for repairing saves or for changing
+anything else in them.
 
 Citations are `function` + `src/...:line` in the TrackMania DS (USA) decompilation (not public). Function names are the anchor;
 line numbers are as of 2026-12-22 and will drift. **(save)** marks a fact checked on one real save file, whose contents are not
@@ -266,6 +268,7 @@ a viewer can do here.
 | Wrong marker, good check value | as normal; note it in the details | |
 | Empty save, other file | one plain sentence | |
 
+- A new file with other tracks in it is another matter: [into-the-game.md](../studio/into-the-game.md).
 - **Never:** write to the file, offer a "repaired" copy, or show profile names, player names, records or statistics. M8 is about
   tracks.
 - **What is not recognised is not shown.** A save can come in a wrapping nobody expects: zipped, inside an emulator's state or a
@@ -331,7 +334,8 @@ inside the tests, with invented names.
   and `Debug` texts. Only author and track name may appear, and in JSON only with the option. A leak need not be a whole word: search
   for pieces of a few letters, as text and as byte lists and hex, at all eight bit shifts (the profile's names are not
   byte-aligned), and with other bytes between (a packed track's names).
-- **Read-only:** no function in `tmds-core` that writes this format; test encoders live in the tests.
+- **The person's file is only read.** `SaveCopy` makes a new one, checked before it is given out ([into-the-game.md](../studio/into-the-game.md)); the encoder of the
+  tests stays another one, so that both check each other.
 
 ## 9. Open questions
 

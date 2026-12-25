@@ -7,8 +7,8 @@ use tmds_core::ghosts::TrackLayout;
 use tmds_core::hzc::Hzc;
 use tmds_core::pieces::{Catalog, Environment, Role, collision_file};
 use tmds_core::tracks::{
-    Mtx43, Placement, Track, TrackKind, TrackLibrary, TriggerKind, drop_start, start_matrix,
-    start_point,
+    Mtx43, Placement, ShapeSource, Track, TrackKind, TrackLibrary, TriggerKind, drop_start,
+    start_matrix, start_point,
 };
 use tmds_core::vfs::Vfs;
 
@@ -323,21 +323,12 @@ pub struct TrackId {
     pub name: Option<String>,
     /// A platform track: the respawns count, not the time.
     pub is_platform: bool,
-    /// Which balloons it was placed with, 0 to 2; 0 when it has none.
+    /// Which of the game's balloons a car can drive on, 0 to 2; 0 when it has none, or one with a shape of one's own.
     pub balloon: u8,
 }
 
 impl TrackId {
     pub fn of(track: &Track) -> Self {
-        // `model_name` of tmds-core: balloon, balloonF, balloonFB, and the same with zeppelins.
-        let variant = |model: &str| {
-            let name = model.rsplit('/').next()?.to_ascii_lowercase();
-            let rest = ["balloon", "zeppelin"]
-                .iter()
-                .find_map(|w| name.strip_prefix(w))?;
-            ["", "f", "fb"].iter().position(|v| *v == rest)
-        };
-        let pieces = track.placement.pieces.iter();
         Self {
             layout: TrackLayout::of(track),
             name: track
@@ -346,7 +337,7 @@ impl TrackId {
                 .is_none()
                 .then(|| track.source.name()),
             is_platform: track.source.kind == TrackKind::Platform,
-            balloon: pieces.filter_map(|p| variant(&p.model)).max().unwrap_or(0) as u8,
+            balloon: track.placement.balloon_driven_on(),
         }
     }
 }
@@ -355,6 +346,7 @@ impl TrackId {
 #[derive(Debug, Clone)]
 pub struct TrackParts {
     pub environment: Environment,
+    /// With 0 on a track with laps they are counted down from 0, so it never ends (`RaceState::onFinishLine`).
     pub laps: u8,
     /// The start piece is a line that also ends each lap.
     pub multilap: bool,
@@ -403,9 +395,6 @@ impl TrackMap {
                 "{} checkpoints and finish lines, at most {MAX_TRIGGERS} are supported",
                 parts.triggers.len()
             )));
-        }
-        if parts.multilap && parts.laps == 0 {
-            return Err(bad("0 laps never end".into()));
         }
         let mut names: HashMap<String, u16> = HashMap::new();
         let mut grid = vec![NO_PIECE; (GRID * GRID * GRID) as usize];
@@ -489,7 +478,7 @@ impl TrackMap {
         })
     }
 
-    /// A placed track. `mesh` gives a collision file by its path in the game's file system.
+    /// A placed track. `mesh` gives a collision file by its path in the game's file system. The shapes of one's own are in the track.
     pub fn new(
         track: &Track,
         catalog: &Catalog,
@@ -513,12 +502,15 @@ impl TrackMap {
                         "piece {i}: more than nine neighbours of its kind, which the game cannot load"
                     ))
                 })?;
-                let path = collision_file(name);
-                let key = path.to_ascii_lowercase();
+                // Without the variant for neighbours. An own kind's shape has a name of its own, also where that is the game's.
+                let key = collision_file(name).to_ascii_lowercase();
                 let at = match by_path.get(&key) {
                     Some(&at) => at,
                     None => {
-                        let file = mesh(&path)?;
+                        let file = match placement.shape_source(name) {
+                            ShapeSource::Own(shape) => shape.mesh().clone(),
+                            ShapeSource::Game(path) => mesh(&path)?,
+                        };
                         meshes.push(Mesh::from_file(&file)?);
                         files.push(file);
                         by_path.insert(key, files.len() - 1);
@@ -544,7 +536,8 @@ impl TrackMap {
                         (Mtx43::from(holder), &files[*at])
                     })
                     .collect();
-                let dropped = drop_start(point.point, &shapes);
+                let dropped = drop_start(point.point, &shapes)
+                    .map_err(|e| SetupError::Track(format!("piece {i}: {e}")))?;
                 Some(Frame::from(
                     start_matrix(dropped.point, point.direction).ok_or_else(|| {
                         SetupError::Track(format!("piece {i}: no direction to start in"))

@@ -88,7 +88,8 @@ impl Spec {
     pub fn changes(&self) -> &'static str {
         use CommandKind as K;
         match (self.name, self.kind) {
-            ("calls.cancel" | "events.subscribe", _) | (_, K::Query) => "nothing",
+            ("calls.cancel" | "jobs.cancel" | "events.subscribe" | "video.export", _)
+            | (_, K::Query) => "nothing",
             ("tracks.open", _) => "view",
             // What is kept of a drive is a ghost.
             ("drive.stop" | "drive.restart" | "drive.keep_last" | "drive.bring_back", _) => {
@@ -103,7 +104,15 @@ impl Spec {
     pub fn can_be_undone(&self) -> bool {
         self.changes() == "project"
             && self.kind != CommandKind::Undo
-            && self.name != "timeline.close"
+            && !matches!(
+                self.name,
+                "timeline.close"
+                    | "build.new"
+                    | "build.copy"
+                    | "build.solve"
+                    | "build.import"
+                    | "own.new"
+            )
     }
 
     /// What it does, on one line.

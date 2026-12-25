@@ -14,11 +14,22 @@ tmds-core = { path = "../tmds-core" }
 tmds-session = { path = "../tmds-session" }
 # Making what a car drives on.
 tmds-sim = { path = "../tmds-sim" }
+# `models.export`. Without its graphics half: no GPU here.
+tmds-models = { path = "../tmds-models" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 # The picture of a track as a PNG. `tmds-core` has it already.
 miniz_oxide = "0.9"
 
+# The named pipe through which programs join the app: the standard library has none, and `unsafe` is forbidden here. 0BSD or Apache-2.0. Elsewhere it is a socket
+# file, which the standard library has. `widestring` is how it takes the text of an access list (MIT or Apache-2.0); it brings that itself.
+[target.'cfg(windows)'.dependencies]
+interprocess = { version = "2.4.11", default-features = false }
+widestring = "1.2"
+
 [dev-dependencies]
 # Made-up ghosts and a made-up race, for tests without a game.
 tmds-session = { path = "../tmds-session", features = ["made-up"] }
+# A made-up model.
+tmds-models = { path = "../tmds-models", features = ["made-up"] }
+tmds-render = { path = "../tmds-render", default-features = false }

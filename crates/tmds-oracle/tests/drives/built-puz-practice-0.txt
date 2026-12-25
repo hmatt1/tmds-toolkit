@@ -1,0 +1,5 @@
+# puz/practice/0
+# begins at update 0
+# blocks 2:8,0,14:1 2:8,0,13:1 2:8,0,12:1 1:8,0,11:0 2:9,0,11:0 2:10,0,11:0 2:11,0,11:0 1:12,0,11:2 2:12,0,10:1 2:12,0,9:1
+a:202 a+left:27 a+right:56 a:21 a+left:31 b+right:7 a+right:6 a:35 b+right:12 left:4 a:21 -:13 a:22 a+right:63 a:32 b:13
+a:34 a+left:18 a+right:14 -:15 a+left:60 b+right:3 a+left:12 a+right:12 a:18 a+right:26 a:16 a+right:21 a:17

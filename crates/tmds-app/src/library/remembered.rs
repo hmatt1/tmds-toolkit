@@ -25,12 +25,20 @@ const STEADY: Duration = Duration::from_millis(250);
 const RUNS: Duration = Duration::from_secs(10);
 const VIEW: &str = "app.view";
 const TRACK: &str = "tracks.track";
+/// The track in the builder.
+const BUILT: &str = "tracks.built";
 /// What is printed on the driving keys, where that is another letter than on an American keyboard: `{ "Q": "A" }`. Nobody tells before one is pressed.
 const PRINTED: &str = "keyboard.printed";
+/// That somebody has been told once that the page can be installed. A nag would come again.
+pub(super) const INSTALL_TOLD: &str = "app.install_told";
+
+/// Where programs that have joined may have their videos put. It is a permission and no taste: "Usual settings" leaves it, and it holds in the window it was given in.
+const VIDEOS: &str = "programs.videos";
 
 /// Where somebody was and what they have, not how they like it: "Usual settings" leaves it, and another window does not take it over.
 fn is_place(name: &str) -> bool {
-    [VIEW, TRACK, PRINTED].contains(&name) || name.starts_with("window.")
+    [VIEW, TRACK, BUILT, PRINTED, INSTALL_TOLD, VIDEOS].contains(&name)
+        || name.starts_with("window.")
 }
 
 /// Whether the session knows it.
@@ -116,11 +124,16 @@ impl Default for Remembered {
 }
 
 impl Remembered {
-    /// Everything that is not as usual.
+    /// Everything that is not as usual, as the person has chosen it. What a program has chosen is not remembered.
     fn all(&self, shell: &Shell) -> Choices {
-        let mut all = shell.session().choices();
+        let mut all = shell.session().persons_choices();
         all.extend(self.views.clone());
         all
+    }
+
+    /// Whether this happens for the first time. From now on it does not.
+    pub(super) fn is_first(&mut self, name: &str) -> bool {
+        self.views.insert(name.into(), true.into()).is_none()
     }
 
     /// The same, but what was given counts as what is stored.
@@ -228,6 +241,33 @@ impl Remembered {
 }
 
 impl TmdsApp {
+    /// The folder that the person has chosen for programs' videos. What is remembered without its real place is no choice: it could be any folder by now.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn videos_folder(&self) -> Option<tmds_rpc::VideosFolder> {
+        let there = self.desk.remembered.views.get(VIDEOS)?;
+        let path = |name: &str| {
+            let path = std::path::PathBuf::from(there.get(name)?.as_str()?);
+            path.is_absolute().then_some(path)
+        };
+        Some(tmds_rpc::VideosFolder {
+            chosen: path("folder")?,
+            real: path("real")?,
+        })
+    }
+
+    /// `None`: programs save no videos any more.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn choose_videos_folder(&mut self, folder: Option<&tmds_rpc::VideosFolder>) {
+        let views = &mut self.desk.remembered.views;
+        match folder {
+            Some(f) => {
+                let both = serde_json::json!({ "folder": f.chosen, "real": f.real });
+                views.insert(VIDEOS.into(), both)
+            }
+            None => views.remove(VIDEOS),
+        };
+    }
+
     /// The views of a game that has just been opened look as they did the last time. The one to begin with.
     pub(super) fn views_as_before(&mut self) -> Option<usize> {
         self.note_opening();
@@ -253,7 +293,7 @@ impl TmdsApp {
         let library = &mut self.desk.library;
         let r = &mut self.desk.remembered;
         let is_left = r.opening.is_none() && library.note.was_left();
-        let places = [VIEW, TRACK];
+        let places = [VIEW, TRACK, BUILT];
         if is_left
             && places
                 .map(|p| r.views.remove(p))
@@ -355,6 +395,7 @@ impl TmdsApp {
             let is_left = |name: &String| left.contains_key(name.split('.').next().unwrap_or(name));
             there.retain(|name, _| !is_left(name));
         }
+        let is_new = choices::without_music(&mut there);
         // Once each time they are read.
         let cleans = r.read != read && !left.is_empty() && library.trouble().is_none();
         if r.read != read {
@@ -386,6 +427,10 @@ impl TmdsApp {
                     None => r.stored.remove(&name),
                 };
             }
+        }
+        if is_new {
+            // It is not there yet. Without it the music would come back with the first engine that is switched on.
+            r.stored.remove("effects.music.on");
         }
         // Unticking the box and forgetting everything take them out as well.
         r.stored.retain(|name, _| there.contains_key(name));
@@ -428,6 +473,8 @@ impl TmdsApp {
     /// The window is about to go: what has just been chosen is not lost.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn store_the_last(&mut self) {
+        self.store_tracks_now();
+        self.store_the_last_blocks();
         let library = &mut self.desk.library;
         let r = &mut self.desk.remembered;
         if r.read == 0 || library.trouble().is_some() || !library.keeps() {
@@ -461,8 +508,17 @@ impl TmdsApp {
         let shell = self.host.shell();
         let mut before = r.all(shell);
         before.retain(|name, _| !is_place(name));
-        let news = choices::changes(&before, to);
+        // Also what a program has changed is as the person wants it now.
+        let mut now = shell.session().choices();
+        now.extend(
+            before
+                .iter()
+                .filter(|c| !is_sessions(c.0))
+                .map(|(n, v)| (n.clone(), v.clone())),
+        );
+        let news = choices::changes(&now, to);
         r.take(&news, shell, &mut self.source_views);
+        shell.session().choices_are_mine();
         before
     }
 
@@ -475,6 +531,15 @@ impl TmdsApp {
         r.views.retain(|name, _| name.starts_with("window."));
         let window = r.views.iter().map(|(n, v)| (n.clone(), Some(v.clone())));
         r.given = window.collect();
+    }
+
+    /// Where a program has gone is not where the person was.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn a_program_opened_a_track(&mut self) {
+        let r = &mut self.desk.remembered;
+        r.ask_all(&mut self.source_views);
+        let now = r.views.get(TRACK).cloned();
+        r.given.insert(TRACK.into(), now);
     }
 
     /// What `start` does is not to be there the next time: it was asked for on the command line.

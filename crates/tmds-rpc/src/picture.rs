@@ -1,16 +1,14 @@
 //! A map of the open track from above, with the ghosts' lines and where they are at a moment. It is drawn of the shapes that cars drive on, without a graphics
 //! card. **No name is ever drawn into it**: a text in a picture could not be told from one of ours.
 
-use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use tmds_core::ghosts::Interpolation;
 use tmds_core::tracks::fx::to_f64;
 use tmds_session::{Error, Kind, Moment, Rgb, State, Whose};
 use tmds_sim::World;
 
-/// What `look` can be asked for.
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields, default)]
+/// What `tracks.look` can be asked for.
+#[derive(Clone, Debug, Default)]
 pub struct Look {
     /// A moment of the race; where the clock is, if it is left out.
     pub at: Option<Moment>,

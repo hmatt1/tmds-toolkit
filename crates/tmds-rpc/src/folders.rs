@@ -8,7 +8,9 @@ use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
-use tmds_session::{Error, Kind};
+use tmds_session::{Error, Kind, clean_text};
+
+use crate::never_over::{Kept, never_over};
 
 /// The largest file that is read: a ghost of 4 MiB is the largest thing there is.
 const MAX_READ: u64 = 4 << 20;
@@ -89,7 +91,7 @@ fn wrong_part(part: &str) -> Option<&'static str> {
 /// (`TMDS_LIBRARY_DIR`), or not be there yet.
 fn is_the_toolkits(part: &str) -> bool {
     let part = part.to_lowercase();
-    part == "tmds-toolkit" || part == "tmds-toolkit-library"
+    ["tmds-toolkit", "tmds-toolkit-library", "tmds-toolkit-join"].contains(&part.as_str())
 }
 
 /// The real place of something that need not be there: that of the nearest folder above it that is, and the rest of the way.
@@ -142,6 +144,117 @@ fn home() -> Option<PathBuf> {
     fs::canonicalize(std::env::var_os(name).filter(|v| !v.is_empty())?).ok()
 }
 
+/// The real place of a folder that somebody allows.
+fn allowed(dir: &str) -> Result<PathBuf, String> {
+    let real = fs::canonicalize(dir).map_err(|_| format!("there is no folder {dir}"))?;
+    if !real.is_dir() {
+        return Err(format!("{dir} is no folder"));
+    }
+    if real.parent().is_none() {
+        return Err(format!("{dir} is a whole drive: choose a folder in it"));
+    }
+    if home().is_some_and(|h| h.starts_with(&real)) {
+        return Err(format!(
+            "{dir} has everything of yours in it: choose a folder in your home folder"
+        ));
+    }
+    if forbidden()
+        .iter()
+        .any(|f| real.starts_with(f) || f.starts_with(&real))
+    {
+        return Err(format!(
+            "{dir} belongs to the system or to this toolkit's library: choose another folder"
+        ));
+    }
+    let mut parts = real.components().filter_map(|c| c.as_os_str().to_str());
+    if parts.any(is_the_toolkits) {
+        return Err(format!(
+            "{dir} is in a folder that has the name of the toolkit's own data, tmds-toolkit: choose one outside of it"
+        ));
+    }
+    Ok(real)
+}
+
+/// The folder that the person has chosen in the app for programs' videos.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VideosFolder {
+    /// As they have chosen it.
+    pub chosen: PathBuf,
+    /// Where that was then, whatever links were on the way. Videos go there and nowhere else.
+    pub real: PathBuf,
+}
+
+/// Why no video goes into it now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotThatFolder {
+    Gone,
+    /// Under its name there is another one, or it has become one that nobody may choose.
+    Another,
+}
+
+impl VideosFolder {
+    /// # Errors
+    /// In words for them: it is one that is too much.
+    pub fn choose(chosen: &Path) -> Result<Self, String> {
+        let unwritten = "this folder has a name that cannot be written down: choose another one";
+        let real = allowed(chosen.to_str().ok_or(unwritten)?)?;
+        real.to_str().ok_or(unwritten)?;
+        Ok(Self {
+            chosen: chosen.to_owned(),
+            real,
+        })
+    }
+
+    /// Whether it is still that one. It asks the disk, which may take its time.
+    ///
+    /// # Errors
+    /// It is not.
+    pub fn check(&self) -> Result<(), NotThatFolder> {
+        let real = fs::canonicalize(&self.chosen).map_err(|_| NotThatFolder::Gone)?;
+        let is_allowed = Self::choose(&self.chosen).is_ok_and(|now| now == *self);
+        if real == self.real && is_allowed {
+            Ok(())
+        } else {
+            Err(NotThatFolder::Another)
+        }
+    }
+}
+
+/// The longest name of a video, in letters.
+const MAX_VIDEO: usize = 100;
+
+/// What a program's video is called, with its ending. A name and nothing else: no way leads out of the person's folder.
+///
+/// # Errors
+/// `invalid`, and what is wrong with it. The name is not repeated.
+pub fn video_name(given: &str) -> Result<String, Error> {
+    let wrong = |text: &str| {
+        let e = Error::invalid(format!("this name does not work: {text}"));
+        Err(e.with("field", "to").with("why", "name"))
+    };
+    let dot = given.len().saturating_sub(4);
+    let stem = match given.split_at_checked(dot) {
+        Some((stem, end)) if end.eq_ignore_ascii_case(".mp4") => stem,
+        _ => given,
+    };
+    if stem.is_empty() {
+        return wrong("it is empty");
+    }
+    if stem.contains(['/', '\\']) {
+        return wrong("it is a name and no path, as the person has chosen the folder in the app");
+    }
+    if stem.chars().count() > MAX_VIDEO {
+        return wrong("it is too long");
+    }
+    if clean_text(stem) != stem {
+        return wrong("there is something in it, or at an end of it, that cannot be seen");
+    }
+    if let Some(why) = wrong_part(stem) {
+        return wrong(why);
+    }
+    Ok(format!("{stem}.mp4"))
+}
+
 impl Folder {
     /// A folder that somebody allows on the command line: `DIR`, or `NAME=DIR` for another name than its own.
     ///
@@ -152,32 +265,7 @@ impl Folder {
             Some((name, dir)) if !Path::new(given).is_dir() => (Some(name), dir),
             _ => (None, given),
         };
-        let real = fs::canonicalize(dir).map_err(|_| format!("there is no folder {dir}"))?;
-        if !real.is_dir() {
-            return Err(format!("{dir} is no folder"));
-        }
-        if real.parent().is_none() {
-            return Err(format!("{dir} is a whole drive: choose a folder in it"));
-        }
-        if home().is_some_and(|h| h.starts_with(&real)) {
-            return Err(format!(
-                "{dir} has everything of yours in it: choose a folder in your home folder"
-            ));
-        }
-        if forbidden()
-            .iter()
-            .any(|f| real.starts_with(f) || f.starts_with(&real))
-        {
-            return Err(format!(
-                "{dir} belongs to the system or to this toolkit's library: choose another folder"
-            ));
-        }
-        let mut parts = real.components().filter_map(|c| c.as_os_str().to_str());
-        if parts.any(is_the_toolkits) {
-            return Err(format!(
-                "{dir} is in a folder that has the name of the toolkit's own data, tmds-toolkit: choose one outside of it"
-            ));
-        }
+        let real = allowed(dir)?;
         let own = real.file_name().and_then(|n| n.to_str()).map(str::to_owned);
         let name = name.map(str::to_owned).or(own).unwrap_or_default();
         if name.is_empty() || wrong_part(&name).is_some() || name.contains('/') {
@@ -230,7 +318,7 @@ fn is_in_the_cloud(_: &fs::Metadata) -> bool {
 }
 
 /// The place that a call means, in one of these folders. The last part may not be there yet. `ending`: what files of this sort end in. So no program, script
-/// or setting can be made, and no other file of the person can be read out.
+/// or setting can be made, and no other file of the person can be read out. Without one it is a folder.
 fn find(folders: &[Folder], path: &str, ending: &str) -> Result<PathBuf, Error> {
     let wrong =
         |text: &str| Error::invalid(format!("this path does not work: {text}")).with("why", "path");
@@ -245,7 +333,11 @@ fn find(folders: &[Folder], path: &str, ending: &str) -> Result<PathBuf, Error> 
         return Err(wrong("it is a folder's name, a / and the file's name"));
     };
     let own = file.rsplit_once('.').map(|(_, e)| e);
-    if !own.is_some_and(|e| e.eq_ignore_ascii_case(ending)) {
+    if ending.is_empty() {
+        if own.is_some() {
+            return Err(wrong("this makes a folder: its name has no dot in it"));
+        }
+    } else if !own.is_some_and(|e| e.eq_ignore_ascii_case(ending)) {
         return Err(wrong(&format!("this file has to end in .{ending}")));
     }
     let folder = folders.iter().find(|f| f.name == *name);
@@ -325,7 +417,8 @@ pub struct Place {
     pub replaces: bool,
 }
 
-/// Looks whether a file can be written in one of these folders. `overwrite`: it may replace one that is there.
+/// Looks whether a file can be written in one of these folders, or a new folder be made if there is no `ending`. `overwrite`: it may replace a file that is there.
+/// A folder is never replaced.
 ///
 /// # Errors
 /// `not_allowed`, `not_found` for a folder that is not there, `exists`.
@@ -336,15 +429,43 @@ pub fn place(
     never: Option<&Path>,
 ) -> Result<Place, Error> {
     let at = find(folders, path, ending)?;
+    if ending.is_empty() {
+        return match fs::symlink_metadata(&at) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(Place {
+                at,
+                replaces: false,
+            }),
+            Err(e) => Err(failed(&e, true)),
+            Ok(_) => Err(Error::new(
+                Kind::Exists,
+                "a folder or file of this name is there already: choose another name",
+            )),
+        };
+    }
     let replaces = look(&at, true)?.is_some();
     // The game is what everything else comes from. Its ending is another one, but whoever has renamed it has the same file.
-    if replaces && never.is_some_and(|n| fs::canonicalize(&at).is_ok_and(|real| real == n)) {
-        return Err(refuse("game", "this is the game itself"));
+    if replaces {
+        never_over(&at, never.as_slice()).map_err(kept)?;
     }
     if replaces && !overwrite {
         return Err(exists());
     }
     Ok(Place { at, replaces })
+}
+
+/// It stays, also with `overwrite`.
+fn kept(why: Kept) -> Error {
+    match why {
+        Kept::Game | Kept::Input => refuse(
+            "game",
+            "this is a DS game, or the game itself: it is never replaced",
+        ),
+        Kept::Save => refuse("save", "this is a save: it is never replaced"),
+        Kept::Colon | Kept::Unknown => refuse(
+            "cannot_look",
+            "it is not known what is there, so it is not replaced",
+        ),
+    }
 }
 
 fn exists() -> Error {
@@ -395,6 +516,10 @@ impl Place {
                 Err(e) => return Err(failed(&e, true)),
             }
         }
+        // Much time may have gone by since somebody has looked.
+        if self.replaces {
+            never_over(&self.at, &[]).map_err(kept)?;
+        }
         fs::rename(&beside, &self.at).map_err(|e| failed(&e, true))?;
         (part.0, claimed.0) = (None, None);
         Ok(())
@@ -404,6 +529,75 @@ impl Place {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    #[test]
+    fn a_video_has_a_name_and_no_path() {
+        for (given, want) in [
+            ("race", "race.mp4"),
+            ("race.mp4", "race.mp4"),
+            ("Race 2.MP4", "Race 2.mp4"),
+            ("notes.exe", "notes.exe.mp4"),
+            ("\u{fc}ber alles", "\u{fc}ber alles.mp4"),
+        ] {
+            assert_eq!(video_name(given).as_deref(), Ok(want));
+        }
+        let long = "x".repeat(MAX_VIDEO + 1);
+        for bad in [
+            "",
+            ".mp4",
+            "..",
+            "...mp4",
+            "../race",
+            "a/race.mp4",
+            "a\\race.mp4",
+            "C:\\race.mp4",
+            "C:race",
+            "race.mp4:stream",
+            "\\\\server\\share\\race",
+            "CON",
+            "nul.mp4",
+            "COM1.mp4",
+            "race ",
+            " race",
+            "race..mp4",
+            "RACE~1.mp4",
+            "a\nb",
+            "gpj\u{202e}4pm",
+            "a\u{200b}b",
+            &long,
+        ] {
+            let e = video_name(bad).expect_err(bad);
+            assert_eq!((e.kind, e.why()), (Kind::Invalid, Some("name")), "{bad:?}");
+            assert!(e.data.contains(&("field", "to".into())));
+        }
+    }
+
+    #[test]
+    fn not_every_folder_is_for_videos() {
+        let at = std::env::temp_dir().join(format!("tmds-rpc-videos-{}", std::process::id()));
+        let own = at.join("tmds-toolkit").join("videos");
+        fs::create_dir_all(&own).expect("a folder");
+        fs::write(at.join("file"), "x").expect("a file");
+        let good = VideosFolder::choose(&at).expect("a good one");
+        assert_eq!((&good.chosen, good.check()), (&at, Ok(())));
+        let drive = at.ancestors().last().expect("a drive");
+        for bad in [&own, &at.join("file"), &at.join("none"), &drive.into()] {
+            VideosFolder::choose(bad).expect_err("not that one");
+        }
+        // Remembered, and since then it has become another one, one that nobody may choose, or none.
+        let another = VideosFolder {
+            real: at.join("elsewhere"),
+            ..good.clone()
+        };
+        assert_eq!(another.check(), Err(NotThatFolder::Another));
+        let toolkits = VideosFolder {
+            chosen: own.clone(),
+            real: fs::canonicalize(&own).expect("there"),
+        };
+        assert_eq!(toolkits.check(), Err(NotThatFolder::Another));
+        fs::remove_dir_all(&at).expect("removes");
+        assert_eq!(good.check(), Err(NotThatFolder::Gone));
+    }
 
     fn ending(path: &str) -> &str {
         let is_ghost = path.to_lowercase().ends_with(".ghost");
@@ -454,6 +648,29 @@ pub mod tests {
 
     fn why(e: &Error) -> (Kind, &str) {
         (e.kind, e.why().unwrap_or_default())
+    }
+
+    /// Numbered pictures go into a folder that is made for them. It never takes the place of anything.
+    #[test]
+    fn a_new_folder_has_no_ending() {
+        let room = Room::new();
+        let all = [room.folder("out")];
+        let place = |path: &str, overwrite| super::place(&all, (path, ""), overwrite, None);
+        let new = place("out/race", false).expect("a place");
+        assert!(!new.replaces && new.at.ends_with("race"));
+        for bad in ["out/race.mp4", "out/run.bat", "out/.x", "out/..", "race"] {
+            assert_eq!(
+                place(bad, true).expect_err(bad).kind,
+                Kind::Invalid,
+                "{bad}"
+            );
+        }
+        fs::create_dir(room.0.join("out/race")).expect("a folder");
+        fs::write(room.0.join("out/file"), b"mine").expect("a file");
+        for there in ["out/race", "out/file"] {
+            let e = place(there, true).expect_err(there);
+            assert_eq!(e.kind, Kind::Exists, "{there}: {e}");
+        }
     }
 
     #[test]
@@ -566,6 +783,23 @@ pub mod tests {
         let game = fs::canonicalize(room.0.join("out/a.csv")).expect("there");
         let e = place(&all, "out/a.csv", true, Some(&game)).expect_err("the game");
         assert_eq!(why(&e), (Kind::NotAllowed, "game"));
+        // Nor a save, or another game, that somebody has given this ending.
+        let mut other = vec![7; 0x4000];
+        other[0x15c..0x15e].copy_from_slice(&0xcf56_u16.to_le_bytes());
+        let save = [0xff; 0x10000];
+        for (bytes, what) in [(&other[..], "game"), (&save, "save")] {
+            let at = room.0.join("out/a.csv");
+            fs::write(&at, "harmless").expect("writes");
+            let early = place(&all, "out/a.csv", true, None).expect("harmless so far");
+            fs::write(&at, bytes).expect("writes");
+            let e = place(&all, "out/a.csv", true, None).expect_err("kept");
+            assert_eq!(why(&e), (Kind::NotAllowed, what));
+            // It has come there after somebody had looked.
+            let e = early.write(b"new").expect_err("kept");
+            assert_eq!(why(&e), (Kind::NotAllowed, what));
+            assert!(fs::read(&at).expect("there") == bytes);
+        }
+        assert_eq!(room.names("out").len(), 3, "nothing half done stays");
     }
 
     /// A write that fails leaves nothing, not even the name it had taken.

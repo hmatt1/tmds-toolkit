@@ -20,12 +20,12 @@ use super::draw;
 use super::view_tests::{assert_all_well, frame, picture, settle, small_pictures};
 use super::{CarsView, DataState, LOOKS, figures};
 use crate::data_source::{DataSource, LoadedFile};
-use crate::model_view::adapter::{AdaptCache, LampRule, adapt_with};
 use crate::model_view::load_set;
 use crate::rom_source::RomSource;
 use crate::test_gpu::gpu;
 use crate::test_ui::Window;
 use crate::viewers::{SourceContext, SourceView};
+use tmds_models::adapter::{AdaptCache, LampRule, adapt_with};
 
 fn rom_source() -> Rc<RomSource> {
     let path = match std::env::var_os("TMDS_ROM") {
@@ -50,6 +50,7 @@ fn view(w: &Window) -> CarsView {
         source,
         render_state: w.render_state.clone(),
         studio: w.host.studio(),
+        films: Default::default(),
     });
     v.read_data();
     if let DataState::Failed(e) = &v.state {

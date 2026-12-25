@@ -47,6 +47,8 @@ pub struct GhostLines {
     pub on: bool,
     /// What the document said last.
     wanted: bool,
+    /// A film without lines, whatever the document says.
+    none: bool,
     /// Whose line the panel changes; `None` for all that have no choice of their own.
     whose: Option<GhostKey>,
     /// The panel shows everything there is.
@@ -56,7 +58,7 @@ pub struct GhostLines {
     /// The scale that belongs to the panel's choice.
     scale: RefCell<Kept<LinesScale>>,
     /// Pixels in a point, as the panel has seen it last.
-    pixels: Cell<f32>,
+    pub pixels: Cell<f32>,
     /// All that is wanted is there, as long as this is so.
     complete: Option<(u64, u64, bool)>,
     drawn: RefCell<Drawn>,
@@ -79,6 +81,7 @@ impl Default for GhostLines {
         Self {
             on: false,
             wanted: false,
+            none: false,
             whose: None,
             is_open: false,
             before: BTreeMap::new(),
@@ -89,6 +92,40 @@ impl Default for GhostLines {
             runs: BTreeMap::new(),
             trail: None,
         }
+    }
+}
+
+impl GhostLines {
+    /// The same choices for a film. `pixels`: in a point of it. `shown`: whether there are any lines at all.
+    pub fn for_film(&self, pixels: f32, shown: bool) -> Self {
+        // A new field does not compile until somebody has decided about it.
+        let Self {
+            on,
+            wanted,
+            whose,
+            none: _,
+            is_open: _,
+            before: _,
+            scale: _,
+            pixels: _,
+            complete: _,
+            drawn: _,
+            runs: _,
+            trail: _,
+        } = self;
+        Self {
+            on: *on && shown,
+            wanted: *wanted,
+            whose: *whose,
+            none: !shown,
+            pixels: Cell::new(pixels),
+            ..Self::default()
+        }
+    }
+
+    /// Whether a line with this look is drawn.
+    fn shows(&self, look: &LineLook) -> bool {
+        !self.none && look.shown.unwrap_or(self.on)
     }
 }
 
@@ -319,11 +356,7 @@ impl TracksView {
         }
         let spreads = &mut self.lines.drawn.borrow_mut().spreads;
         let mut find = || {
-            let is_drawn = |k: &GhostKey| {
-                Self::drawn_as(&s, edited, *k)
-                    .shown
-                    .unwrap_or(self.lines.on)
-            };
+            let is_drawn = |k: &GhostKey| self.lines.shows(&Self::drawn_as(&s, edited, *k));
             let race = s.race.as_ref().filter(|_| s.doc.legend_shown())?;
             let drawn = || race.shown(&s.doc).map(|(k, _)| k).filter(is_drawn);
             let common = s.doc.line(None);
@@ -382,11 +415,7 @@ impl TracksView {
                 let ghosts = || race.into_iter().flat_map(|r| &r.ghosts);
                 held.keep(|id| id == DRIVEN || ghosts().any(|e| line_id(e.key) == id));
             }
-            let wanted = |key| {
-                Self::drawn_as(&s, edited, key)
-                    .shown
-                    .unwrap_or(self.lines.on)
-            };
+            let wanted = |key| self.lines.shows(&Self::drawn_as(&s, edited, key));
             let mut shown = race.into_iter().flat_map(|r| r.shown(&s.doc));
             let next = shown.find(|(k, _)| !held.holds(line_id(*k)) && wanted(*k));
             // What does not fit is not tried again and again.
@@ -511,7 +540,7 @@ impl TracksView {
                 look: l.clone(),
                 color: color_in(&s, key),
             });
-            if !l.shown.unwrap_or(self.lines.on) {
+            if !self.lines.shows(&l) {
                 continue;
             }
             let id = line_id(key);

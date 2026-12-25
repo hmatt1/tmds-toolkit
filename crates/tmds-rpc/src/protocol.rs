@@ -13,8 +13,10 @@ use serde::de::IgnoredAny;
 use serde_json::{Value as Json, json};
 use tmds_session::{CallsCancel, Error, Kind, MAX_CALL, Options, read};
 
-use crate::desk::Desk;
+use crate::desk::Calls;
+use crate::join::Events;
 use crate::mcp::Mcp;
+use crate::seat::Event;
 
 /// Calls in one batch.
 pub const MAX_BATCH: usize = 1000;
@@ -197,6 +199,8 @@ struct Queue {
     now: Vec<(Option<Json>, Arc<AtomicBool>)>,
     at: usize,
     ended: bool,
+    /// Nobody works on anything any more.
+    is_over: bool,
 }
 
 #[derive(Default)]
@@ -213,13 +217,22 @@ impl Shared {
         self.queue.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Waits until so much more fits. One line always does, whatever its size, if nothing else is there.
-    fn wait_for_room(&self, size: usize) -> MutexGuard<'_, Queue> {
+    /// Waits until so much more fits. One line always does, whatever its size, if nothing else is there. `None`: it is over.
+    fn wait_for_room(&self, size: usize) -> Option<MutexGuard<'_, Queue>> {
         let mut q = self.lock();
-        while q.size > 0 && q.size + size > MAX_HELD {
+        while !q.is_over && q.size > 0 && q.size + size > MAX_HELD {
             q = self.room.wait(q).unwrap_or_else(PoisonError::into_inner);
         }
-        q
+        (!q.is_over).then_some(q)
+    }
+
+    /// Whoever waits for room does not wait any more, and nothing is held.
+    fn end(&self) {
+        let mut q = self.lock();
+        q.is_over = true;
+        q.waiting = VecDeque::new();
+        drop(q);
+        self.room.notify_all();
     }
 
     /// What the line that is worked on takes besides its text.
@@ -250,6 +263,16 @@ impl Shared {
         q.size -= std::mem::take(&mut q.later_size);
         drop(q);
         self.room.notify_all();
+    }
+
+    /// Whoever has sent them is gone.
+    fn cancel_all(&self) {
+        let mut q = self.lock();
+        let gone: usize = q.waiting.drain(..).map(|w| w.size()).sum();
+        q.size -= gone;
+        for (_, off) in &q.now {
+            off.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Asks calls to stop that have not been answered yet. How many.
@@ -317,6 +340,11 @@ impl<W: Write> Out<W> {
         } else {
             self.line(&message);
         }
+    }
+
+    fn event(&mut self, e: Event, shared: &Shared) {
+        let message = json!({ "jsonrpc": "2.0", "method": e.method, "params": e.params });
+        self.beside(message, shared);
     }
 
     fn begin_batch(&mut self) {
@@ -430,8 +458,13 @@ enum Way {
     Mcp,
 }
 
-/// Reads until nothing more comes.
-fn read_lines<W: Write>(input: impl Read, way: Way, shared: &Shared, out: &Mutex<Out<W>>) {
+/// Reads until nothing more comes. `is_guest`: then nobody is there any more, and nobody waits for anything.
+fn read_lines<W: Write>(
+    input: impl Read,
+    (way, is_guest): (Way, bool),
+    shared: &Shared,
+    out: &Mutex<Out<W>>,
+) {
     for line in Lines::new(input, MAX_CALL) {
         let mut calls = Vec::new();
         if let Line::Text(text) = &line {
@@ -462,11 +495,16 @@ fn read_lines<W: Write>(input: impl Read, way: Way, shared: &Shared, out: &Mutex
         let calls: Vec<_> = calls.into_iter().map(|id| (id, Arc::default())).collect();
         let w = Waiting { line, calls };
         let size = w.size();
-        let mut q = shared.wait_for_room(size);
+        let Some(mut q) = shared.wait_for_room(size) else {
+            return;
+        };
         q.size += size;
         q.waiting.push_back(w);
         drop(q);
         shared.more.notify_one();
+    }
+    if is_guest {
+        shared.cancel_all();
     }
     shared.lock().ended = true;
     shared.more.notify_one();
@@ -493,13 +531,48 @@ fn cancel_now<W: Write>(text: &[u8], shared: &Shared, out: &Mutex<Out<W>>) -> bo
 
 /// Answers calls until the input ends.
 pub fn serve(
-    desk: &mut Desk,
+    desk: &mut dyn Calls,
     input: impl Read + Send + 'static,
     output: impl Write + Send + 'static,
 ) -> End {
-    each_line(Way::Rpc, input, output, |line, shared, out| {
+    each_line(Way::Rpc, None, input, output, |line, shared, out| {
         one_line(desk, line, shared, out)
     })
+}
+
+/// The same in a studio where others do something, too: that is told as it happens, and not only after a call.
+pub fn serve_beside(
+    desk: &mut dyn Calls,
+    input: impl Read + Send + 'static,
+    output: impl Write + Send + 'static,
+    events: &Arc<Events>,
+) -> End {
+    others(desk, input, output, events, false)
+}
+
+/// The app's side of that. When the input ends, whoever has sent the calls is gone, so what has not begun does not begin, and nobody waits for a job.
+pub fn serve_guest(
+    desk: &mut dyn Calls,
+    input: impl Read + Send + 'static,
+    output: impl Write + Send + 'static,
+    events: &Arc<Events>,
+) -> End {
+    others(desk, input, output, events, true)
+}
+
+fn others(
+    desk: &mut dyn Calls,
+    input: impl Read + Send + 'static,
+    output: impl Write + Send + 'static,
+    events: &Arc<Events>,
+    is_guest: bool,
+) -> End {
+    let more = Some((Arc::clone(events), is_guest));
+    let end = each_line(Way::Rpc, more, input, output, |line, shared, out| {
+        one_line(desk, line, shared, out)
+    });
+    events.close();
+    end
 }
 
 /// Answers an assistant until the input ends. A mistake of ours is the end of one studio, not of the others.
@@ -508,7 +581,7 @@ pub fn serve_mcp(
     input: impl Read + Send + 'static,
     output: impl Write + Send + 'static,
 ) -> End {
-    each_line(Way::Mcp, input, output, |line, shared, out| {
+    each_line(Way::Mcp, None, input, output, |line, shared, out| {
         let read = match &line {
             Line::Text(t) => serde_json::from_slice(trimmed(t)).ok(),
             Line::TooLong => None,
@@ -535,13 +608,25 @@ pub fn serve_mcp(
     })
 }
 
+/// However serving ends, the thread that reads ends with it: it may be waiting for room that nobody makes any more, with all that is held.
+struct EndsReading(Arc<Shared>);
+
+impl Drop for EndsReading {
+    fn drop(&mut self) {
+        self.0.end();
+    }
+}
+
 fn each_line<W: Write + Send + 'static>(
     way: Way,
+    others: Option<(Arc<Events>, bool)>,
     input: impl Read + Send + 'static,
     output: W,
     mut run: impl FnMut(Line, &Shared, &Mutex<Out<W>>) -> Option<End>,
 ) -> End {
+    let is_guest = others.as_ref().is_some_and(|o| o.1);
     let shared = Arc::new(Shared::default());
+    let _ends = EndsReading(Arc::clone(&shared));
     let out = Out {
         to: BufWriter::new(output),
         in_batch: false,
@@ -555,9 +640,25 @@ fn each_line<W: Write + Send + 'static>(
         // It may wait for a line when all else has ended, and goes with the program then.
         let reader = std::thread::Builder::new().name("lines".into());
         if reader
-            .spawn(move || read_lines(input, way, &shared, &out))
+            .spawn(move || read_lines(input, (way, is_guest), &shared, &out))
             .is_err()
         {
+            return End::Broken;
+        }
+    }
+    if let Some((events, _)) = others {
+        let (shared, out) = (Arc::clone(&shared), Arc::clone(&out));
+        let tell = move || {
+            while let Some(all) = events.wait() {
+                let mut out = lock(&out);
+                all.into_iter().for_each(|e| out.event(e, &shared));
+                if out.gone {
+                    break;
+                }
+            }
+        };
+        let teller = std::thread::Builder::new().name("events".into());
+        if teller.spawn(tell).is_err() {
             return End::Broken;
         }
     }
@@ -588,7 +689,7 @@ fn each_line<W: Write + Send + 'static>(
 }
 
 fn one_line<W: Write>(
-    desk: &mut Desk,
+    desk: &mut dyn Calls,
     line: Line,
     shared: &Shared,
     out: &Mutex<Out<W>>,
@@ -632,7 +733,7 @@ fn one_line<W: Write>(
 
 /// Runs one call and writes its answer. Whether something of ours broke.
 fn one_call<W: Write>(
-    desk: &mut Desk,
+    desk: &mut dyn Calls,
     message: Json,
     shared: &Shared,
     out: &Mutex<Out<W>>,
@@ -684,16 +785,16 @@ fn one_call<W: Write>(
             Err(e) => error_message(id, &as_json(&e)),
         });
     }
-    for e in events {
-        let message = json!({ "jsonrpc": "2.0", "method": e.method, "params": e.params });
-        out.beside(message, shared);
-    }
+    events.into_iter().for_each(|e| out.event(e, shared));
+    drop(out);
+    desk.is_answered();
     broke
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
 
     /// What counts is memory, not the length of a text, and all of it is given back.
     #[test]
@@ -730,5 +831,82 @@ mod tests {
         let left = shared.lock();
         assert_eq!((left.size, left.later_size), (0, 0));
         assert!(out.to.get_ref().len() > 1000);
+    }
+
+    /// Somebody sends more than there is room for, reads nothing and goes. The thread that reads for them ends too, with everything it holds.
+    #[test]
+    fn a_reader_ends_with_its_connection() {
+        /// The same line without end. When it is dropped nobody reads any more.
+        struct Much {
+            line: Vec<u8>,
+            at: usize,
+            read: Arc<AtomicUsize>,
+            gone: std::sync::mpsc::Sender<()>,
+        }
+        impl Read for Much {
+            fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+                let n = to.len().min(self.line.len() - self.at);
+                to[..n].copy_from_slice(&self.line[self.at..][..n]);
+                self.at = (self.at + n) % self.line.len();
+                self.read.fetch_add(n, Ordering::Relaxed);
+                Ok(n)
+            }
+        }
+        impl Drop for Much {
+            fn drop(&mut self) {
+                let _ = self.gone.send(());
+            }
+        }
+        /// Nobody reads the answers.
+        struct Gone;
+        impl Write for Gone {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+        }
+        /// Answers when nothing more is read.
+        struct Slow(Arc<AtomicUsize>);
+        impl Calls for Slow {
+            fn call(
+                &mut self,
+                _: &str,
+                _: Json,
+                _: &Options,
+                _: &dyn Fn() -> bool,
+            ) -> Result<Json, Error> {
+                let mut before = 0;
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    let now = self.0.load(Ordering::Relaxed);
+                    if now == before && now > MAX_HELD / 2 {
+                        return Ok(Json::Null);
+                    }
+                    before = now;
+                }
+            }
+            fn take_events(&mut self) -> Vec<Event> {
+                Vec::new()
+            }
+        }
+        let read = Arc::new(AtomicUsize::new(0));
+        let (gone, ends) = std::sync::mpsc::channel();
+        let line =
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "a", "params": "x".repeat(1 << 20) });
+        let input = Much {
+            line: (line.to_string()
+                + "
+")
+            .into_bytes(),
+            at: 0,
+            read: Arc::clone(&read),
+            gone,
+        };
+        let end = serve_guest(&mut Slow(read), input, Gone, &Arc::default());
+        assert_eq!(end, End::Gone);
+        let patience = std::time::Duration::from_secs(20);
+        ends.recv_timeout(patience).expect("the thread has ended");
     }
 }

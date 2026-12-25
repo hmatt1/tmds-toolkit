@@ -213,12 +213,10 @@ fn the_rate_of_pictures_changes_nothing() {
             pictures += 1;
             assert!(pictures < 20_000, "{rate}");
         }
-        // Exactly as far as the others.
-        let over = wheel(&s).step_now() - 260;
+        // Exactly as far as the others, and all of them by going back, which their files say.
+        let over = wheel(&s).step_now() - 259;
         call(&mut s, ME, "drive.pause", json!({}));
-        if over > 0 {
-            call(&mut s, ME, "drive.back", json!({ "steps": over }));
-        }
+        call(&mut s, ME, "drive.back", json!({ "steps": over }));
         call(&mut s, ME, "drive.stop", json!({ "keep": true }));
         s.state().file_of(1).expect("kept")
     };
@@ -286,6 +284,15 @@ fn it_waits_while_nobody_can_drive() {
     assert_eq!(held, Buttons::NONE, "typing somewhere: it rolls on");
     s.let_go(true);
     assert_eq!(wheel(&s).status(), Status::Paused);
+    // Somebody is in the middle of it: a page asks before it is left. Not in the countdown, where nothing is lost.
+    let mut s = driving();
+    call(&mut s, ME, "drive.restart", json!({}));
+    call(&mut s, ME, "drive.resume", json!({}));
+    assert!(!s.state().is_on_the_way());
+    until(&mut s, 5);
+    assert!(s.state().is_on_the_way());
+    s.let_go(true);
+    assert!(s.state().is_on_the_way(), "also while it is paused");
     // Whoever drives by commands needs no picture.
     let mut s = session();
     call(&mut s, SCRIPT, "drive.start", json!({}));
@@ -703,6 +710,45 @@ fn no_undone_drive_is_forgotten() {
     assert_eq!(s.state().undone.len(), 1);
     s.let_undone_go();
     assert_eq!(s.unsaved(), ["Drive 1"], "that one is there");
+}
+
+/// A drive in the host's recycle bin is not lost, so nobody is asked about it; deleted there, nothing brings it back.
+#[test]
+fn a_binned_drive_is_safe_until_it_is_deleted() {
+    let mut s = driving();
+    until(&mut s, 25);
+    call(&mut s, ME, "drive.stop", json!({ "keep": true }));
+    call(
+        &mut s,
+        SCRIPT,
+        "ghosts.set",
+        json!({ "ghosts": "g1", "skin": 2 }),
+    );
+    assert_eq!(s.hands(1).moved, Some(ME));
+    call(&mut s, SCRIPT, "ghosts.remove", json!({ "ghosts": "g1" }));
+    assert_eq!(s.hands(1).moved, Some(SCRIPT));
+    call(&mut s, SCRIPT, "edit.undo", json!({}));
+    call(&mut s, SCRIPT, "edit.undo", json!({}));
+    // On the track it stays, whatever happens in the storage.
+    s.is_gone_for_good(1);
+    call(&mut s, ME, "edit.undo", json!({}));
+    assert_eq!((s.hands(1).moved, s.state().undone.len()), (Some(ME), 1));
+    assert_eq!(s.unsaved(), ["Drive 1"]);
+    s.set_safe([1].into(), [].into());
+    assert!(s.unsaved().is_empty() && !s.has_unsaved() && s.state().is_binned(1));
+    // It could not be moved there: still in the library, it is not lost either.
+    s.set_safe([].into(), [1].into());
+    assert!(s.unsaved().is_empty() && !s.has_unsaved());
+    assert!(s.state().is_still_kept(1) && !s.state().is_binned(1));
+    s.set_safe([].into(), [].into());
+    assert_eq!(s.unsaved(), ["Drive 1"]);
+    s.is_gone_for_good(1);
+    assert!(s.state().undone.is_empty() && !s.state().can_redo);
+    let redone = call(&mut s, ME, "edit.redo", json!({}));
+    assert_eq!(
+        (redone["redone"].clone(), s.state().doc.has(1)),
+        (Json::Null, false)
+    );
 }
 
 /// Closing the game takes the ghosts, but not the drives for good.
@@ -1218,7 +1264,10 @@ fn not_everything_can_be_taken_over() {
     call(&mut s, ME, "drive.stop", json!({}));
     // Removed while it is being prepared.
     let is = call(&mut s, ME, "drive.take_over", at(100.0));
-    call(&mut s, SCRIPT, "ghosts.remove", json!({ "ghosts": "g1" }));
+    // Not by somebody else.
+    let e = refused(&mut s, SCRIPT, "ghosts.remove", json!({ "ghosts": "g1" }));
+    assert_eq!(e.kind, Kind::Busy);
+    call(&mut s, ME, "ghosts.remove", json!({ "ghosts": "g1" }));
     wait(&mut s);
     let job = call(&mut s, ME, "jobs.get", json!({ "job": is["job"] }));
     assert_eq!(

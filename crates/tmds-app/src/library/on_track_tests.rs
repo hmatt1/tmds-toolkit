@@ -11,10 +11,38 @@ use super::flow_tests::Place;
 use super::*;
 use crate::library::index::{Edit, GHOST, Item};
 use crate::library::store::Trouble;
+use crate::site::{Install, News, Site};
 use crate::stays::Stays;
 use crate::test_ui::Patience;
 
-const DRIVEN: &str = "is kept on this device.";
+#[path = "programs_tests.rs"]
+mod programs;
+
+const DRIVEN: &str = "is stored on this device.";
+
+/// The recycle bin.
+#[path = "bin_tests.rs"]
+mod bin_tests;
+/// Ghosts of tracks that somebody has built.
+#[path = "own_ghost_tests.rs"]
+mod own_ghost_tests;
+
+/// Tracks that are built here.
+#[path = "built_tests.rs"]
+mod built_tests;
+#[path = "built_walk.rs"]
+mod built_walk;
+
+/// Those that are changed in the block editor.
+#[path = "made_block_tests.rs"]
+mod made_block_tests;
+/// Blocks of one's own.
+#[path = "own_block_tests.rs"]
+mod own_block_tests;
+
+/// Drives that are stored by themselves.
+#[path = "hunting_tests.rs"]
+mod hunting_tests;
 
 impl App {
     /// A frame with a turn of the session before it, as the real window has them.
@@ -63,10 +91,9 @@ impl App {
 
     fn track(&mut self, name: &str) {
         let track = TrackSource::parse(name).expect("a track");
-        self.app
-            .source_views
-            .iter_mut()
-            .for_each(|v| v.open_track(track));
+        for v in &mut self.app.source_views {
+            v.open_track(track);
+        }
         self.rest();
     }
 
@@ -122,12 +149,25 @@ impl App {
     /// The details' other page, from the views.
     fn go_to_ghosts(&mut self) {
         let all = self.on_track().len() + 3;
-        self.press(&format!("Ghosts ({all})"));
+        self.press(&format!("Ghosts and lines ({all})"));
         self.turns(3);
     }
 
     fn undo_key(&mut self) {
         self.call("edit.undo", json!({}));
+        self.rest();
+    }
+
+    /// By its buttons, with the question.
+    pub(super) fn empty_the_bin(&mut self) {
+        self.app.act(&pages::Act::OpenBin, &self.w.ctx);
+        self.turns(2);
+        self.press("Empty the bin…");
+        self.turns(2);
+        let sees = |a: &Self, t: &str| a.w.places.iter().any(|p| p.0 == t);
+        let one = "Delete it for good";
+        let many = "Delete them for good";
+        self.press(if sees(self, one) { one } else { many });
         self.rest();
     }
 
@@ -197,7 +237,11 @@ fn a_drive_is_there_the_next_time() {
         (item.name.as_str(), item.on.as_deref()),
         ("Drive 1", Some("sta/practice/0"))
     );
-    assert!(item.ghost.is_some_and(|g| g.track.is_some() && g.time == 0));
+    assert!(
+        item.ghost
+            .as_ref()
+            .is_some_and(|g| g.track.is_some() && g.time == 0)
+    );
     a.drive(200);
     assert_eq!(a.names_kept(), ["Drive 1", "Drive 2"]);
     // Nothing is asked when the game is closed, and it all comes back.
@@ -357,7 +401,7 @@ fn looks_are_there_the_next_time() {
     assert_eq!(a.names_there()[0], "Sunday");
     assert_eq!(look(&a, 1), was);
     // Forgotten there and brought back: the library knows its looks again.
-    a.app.forget(&thing);
+    a.app.remove(&thing);
     a.rest();
     assert_eq!((a.items().len(), a.on_track().len()), (1, 1));
     a.go_to_library();
@@ -366,7 +410,7 @@ fn looks_are_there_the_next_time() {
     assert_eq!((a.items().len(), a.on_track().len()), (2, 2));
     let sunday = |a: &App| a.items().into_iter().find(|i| i.name == "Sunday");
     let stored = sunday(&a)
-        .expect("kept again")
+        .expect("stored again")
         .look
         .expect("with its looks");
     assert_eq!(stored["offset_steps"], json!(-7));
@@ -406,7 +450,7 @@ fn the_messages_undo_brings_looks_along() {
             a.go_to_library();
             for _ in 0..2 {
                 let id = a.items()[0].id.clone();
-                a.app.forget(&pages::Thing::Stored(id));
+                a.app.remove(&pages::Thing::Stored(id));
                 a.rest();
             }
         } else {
@@ -424,8 +468,19 @@ fn the_messages_undo_brings_looks_along() {
             a.call("ghosts.set", json!({ "ghosts": "g3", "name": "Other" }));
             a.rest();
         }
-        a.says("2 ghosts are forgotten.");
-        a.press("Undo");
+        if locked {
+            // Two actions: the way back for both is in the bin.
+            a.says("\"Drive 2\" is in the recycle bin.");
+            a.press("Open the recycle bin");
+            a.turns(2);
+            a.press("Put all back");
+            a.rest();
+            a.app.desk.page = Page::Views;
+            a.app.desk.notices.clear();
+        } else {
+            a.says("2 ghosts are in the recycle bin.");
+            a.press("Undo");
+        }
         a.rest();
         let numbers: Vec<u32> = a.on_track().iter().map(|g| g.0).collect();
         assert_eq!(numbers, [1, 2, 3], "{what}");
@@ -443,7 +498,8 @@ fn the_messages_undo_brings_looks_along() {
         drop(a);
         let a = with_game(&memory);
         let mut again = [1, 2, 3].map(|n| look(&a, n));
-        again.sort_by_key(|l| l.skin);
+        // As they were set: each a step earlier than the one before.
+        again.sort_by_key(|l| std::cmp::Reverse(l.offset_steps));
         assert_eq!(again, was, "{what}: the next time");
     }
 }
@@ -457,7 +513,7 @@ fn a_lock_survives_the_library() {
     a.call("ghosts.set", json!({ "ghosts": "g1", "locked": true }));
     a.rest();
     let id = a.items()[0].id.clone();
-    a.app.forget(&pages::Thing::Stored(id));
+    a.app.remove(&pages::Thing::Stored(id));
     a.rest();
     assert!(a.on_track().is_empty());
     a.undo_key();
@@ -505,12 +561,12 @@ fn looks_are_tried_again() {
     fails(Some(Trouble::Refused));
     a.call("ghosts.set", json!({ "ghosts": "g1", "skin": 7 }));
     a.rest();
-    a.says("How your ghosts look could not be kept just now.");
+    a.says("How your ghosts look could not be stored just now.");
     assert!(a.items()[0].look.is_none());
     a.app.desk.notices.clear();
     a.app.desk.links.try_looks_now();
     a.rest();
-    assert!(!a.w.text.contains("could not be kept"), "only once");
+    assert!(!a.w.text.contains("could not be stored"), "only once");
     fails(None);
     a.app.desk.links.try_looks_now();
     a.rest();
@@ -618,6 +674,11 @@ fn the_last_copy_is_asked_about() {
     a.call("ghosts.remove", json!({ "ghosts": "g1" }));
     a.rest();
     assert!(a.items().is_empty());
+    // It is in the recycle bin: nothing is lost before that is emptied.
+    assert_eq!(a.app.host.unsaved(), none);
+    a.empty_the_bin();
+    a.app.desk.page = Page::Views;
+    a.rest();
     assert_eq!(a.app.host.unsaved(), ["Drive 1, copy"]);
     // It comes back with the game, and the library has not taken it.
     a.app.host.drives_may_go = true;
@@ -718,12 +779,13 @@ fn one_ghost_one_truth() {
     // Forgotten in the library: off the track, too. Undo brings the same one back.
     a.go_to_library();
     let id = a.items()[0].id.clone();
-    a.app.forget(&pages::Thing::Stored(id));
+    a.app.remove(&pages::Thing::Stored(id));
     a.rest();
     assert!(a.items().is_empty() && a.on_track().is_empty());
-    a.says("Forgotten.");
+    a.says("\"Drive 1\" is in the recycle bin.");
     a.press("Undo");
     a.rest();
+    a.says("\"Drive 1\" is back.");
     assert_eq!(a.names_kept(), ["Drive 1"]);
     assert_eq!(
         a.on_track(),
@@ -740,11 +802,12 @@ fn one_ghost_one_truth() {
         .send(GhostsFollow::of(GhostKey::Number(1)));
     a.turns(3);
     a.go_to_ghosts();
-    a.press("Forget it");
+    a.press("Move to the bin");
     a.rest();
     assert!(a.items().is_empty() && a.on_track().is_empty());
-    a.says("Forgotten.");
+    a.says("\"Drive 1\" is in the recycle bin.");
     a.undo_key();
+    assert!(!a.w.text.contains("is in the recycle bin"), "it is not");
     assert_eq!(
         (a.names_kept(), a.names_there()),
         (vec!["Drive 1".into()], vec!["Drive 1".into()])
@@ -753,7 +816,7 @@ fn one_ghost_one_truth() {
     a.call("ghosts.set", json!({ "ghosts": "silver", "shown": true }));
     let id = a.items()[0].id.clone();
     a.app.desk.notices.clear();
-    a.app.forget(&pages::Thing::Stored(id));
+    a.app.remove(&pages::Thing::Stored(id));
     a.rest();
     a.call("ghosts.set", json!({ "ghosts": "silver", "shown": false }));
     a.press("Undo");
@@ -791,8 +854,11 @@ fn undone_drives_wait_for_an_answer() {
             assert_eq!(a.names_kept().len(), if is_kept { left } else { 0 });
         }
         a.says("Drive 3, Drive 2 and Drive 1 were undone.");
-        // What a browser goes by before the page is left.
-        assert_eq!(a.unsaved(), ["Drive 3", "Drive 2", "Drive 1"]);
+        // What a browser goes by before the page is left: what is in the recycle bin is not lost.
+        let lost = ["Drive 3", "Drive 2", "Drive 1"].map(String::from);
+        let none = Vec::<String>::new();
+        assert_eq!(a.unsaved(), if is_kept { none } else { lost.to_vec() });
+        assert_eq!(a.w.text.contains("In the recycle bin."), is_kept);
         a.press("Bring them back");
         a.rest();
         assert_eq!(a.names_there(), ["Drive 1", "Drive 2", "Drive 3"]);
@@ -822,13 +888,16 @@ fn undone_drives_wait_for_an_answer() {
         // The game goes, and what was undone is asked about, and is still there.
         a.undo_key();
         a.go_to_library();
-        a.app.act(&pages::Act::Forget(pages::Thing::Game), &a.w.ctx);
+        a.app.act(&pages::Act::Remove(pages::Thing::Game), &a.w.ctx);
         a.turns(2);
-        a.says("not kept on this device");
-        a.press("Forget anyway");
+        if !is_kept {
+            a.says("not stored on this device");
+            a.press("Forget anyway");
+        }
         a.rest();
         assert!(a.app.desk.game.is_none());
-        assert!(!a.app.host.shell().session().unsaved().is_empty());
+        let is_safe = a.app.host.shell().session().unsaved().is_empty();
+        assert_eq!(is_safe, is_kept);
         a.app.show_game(Rc::new(rom()));
         a.app.desk.page = Page::Views;
         a.rest();
@@ -839,22 +908,22 @@ fn undone_drives_wait_for_an_answer() {
         // Until somebody lets it go.
         a.undo_key();
         let before = a.unsaved().len();
-        a.press("Let it go");
+        a.press(if is_kept { "OK" } else { "Let it go" });
         a.turns(2);
-        assert_eq!(a.unsaved().len(), before - 1);
+        assert_eq!(a.unsaved().len(), if is_kept { 0 } else { before - 1 });
         assert!(!a.w.text.contains("was undone"));
     }
 }
 
-/// Ghosts that were forgotten or closed one after the other all come back, whatever has been done in between.
+/// Ghosts that were moved to the bin or closed one after the other all come back, whatever has been done in between.
 #[test]
 #[ignore = "needs TMDS_ROM"]
-fn forgotten_ghosts_stay_in_their_message() {
+fn ghosts_that_go_have_one_message() {
     let dir = Folder::new("gone-ghosts");
-    let forget = |a: &mut App, n: usize| {
+    let bin = |a: &mut App, n: usize| {
         for _ in 0..n {
             let id = a.items()[0].id.clone();
-            a.app.forget(&pages::Thing::Stored(id));
+            a.app.remove(&pages::Thing::Stored(id));
             a.rest();
         }
     };
@@ -864,29 +933,27 @@ fn forgotten_ghosts_stay_in_their_message() {
         a.drive(80 + i);
     }
     let all = ["Drive 1", "Drive 2", "Drive 3"];
-    forget(&mut a, 2);
-    a.says("2 ghosts are forgotten. If you have them as files, those stay.");
+    bin(&mut a, 2);
+    // One after the other are two actions. The message is about the last one, and shows the way to the others.
+    a.says("\"Drive 2\" is in the recycle bin.");
+    assert!(a.sees("Open the recycle bin") && !a.w.text.contains("\"Drive 1\""));
     assert_eq!(
         (a.names_kept(), a.names_there()),
         (vec!["Drive 3".into()], vec!["Drive 3".into()])
     );
-    // The dialog opens, whatever comes of it; a file is chosen; one is dropped.
-    a.app.act(&pages::Act::Add, &a.w.ctx);
-    a.turns(2);
-    a.says("2 ghosts are forgotten.");
-    a.pick(&dir.file("nothing.txt", b"nothing at all"));
-    a.says("2 ghosts are forgotten.");
+    // Something new begins, and the message goes. They are in the bin all the same.
     a.drop_files(&[dir.file("Dunes.bin", &medal("des/easy/1", Medal::Gold))]);
     a.rest();
-    a.says("2 ghosts are forgotten.");
-    a.app.desk.notices.retain(|n| n.text.contains("2 ghosts"));
-    a.turns(1);
-    a.press("Undo");
+    assert!(!a.w.text.contains("in the recycle bin."));
+    a.app.act(&pages::Act::OpenBin, &a.w.ctx);
+    a.turns(2);
+    a.press("Put all back");
     a.rest();
+    a.says("2 ghosts are back.");
+    a.app.desk.page = Page::Views;
+    a.turns(2);
     assert_eq!(a.names_there(), all, "with their numbers, so in this order");
-    let mut kept = a.names_kept();
-    kept.sort();
-    assert_eq!(kept, ["Drive 1", "Drive 2", "Drive 3", "Dunes"]);
+    assert_eq!(a.names_kept(), ["Drive 1", "Drive 2", "Drive 3", "Dunes"]);
     assert_eq!(a.unsaved(), Vec::<String>::new());
 
     // One comes back in another way: the message has the other one, and nothing is there twice.
@@ -897,16 +964,17 @@ fn forgotten_ghosts_stay_in_their_message() {
         a.app.host.studio().read().file_of(number?.0)
     };
     let bytes = file(&a, &first).expect("on this track");
-    forget(&mut a, 2);
-    a.says("2 ghosts are forgotten.");
-    a.open(&dir.file("again.ghost", &bytes));
+    a.call("ghosts.remove", json!({ "ghosts": ["g1", "g2"] }));
     a.rest();
-    a.says("Forgotten. If you have it as a file, that stays.");
-    assert!(!a.w.text.contains("2 ghosts are"));
+    a.says("2 ghosts are in the recycle bin.");
+    // As a file, without the window having begun something new.
     a.app
-        .desk
-        .notices
-        .retain(|n| n.text.starts_with("Forgotten"));
+        .loader
+        .load_path(&a.w.ctx, dir.file("again.ghost", &bytes));
+    a.rest();
+    a.says("\"Drive 2\" is in the recycle bin.");
+    assert!(!a.w.text.contains("2 ghosts are"));
+    a.app.desk.notices.retain(|n| n.text.contains("Drive 2"));
     a.turns(1);
     a.press("Undo");
     a.rest();
@@ -926,15 +994,20 @@ fn forgotten_ghosts_stay_in_their_message() {
         a.rest();
     };
     close(&mut a);
-    a.says("Closed. It was not kept.");
+    a.says("Closed. It was not stored.");
     close(&mut a);
-    a.says("2 ghosts are closed. They were not kept.");
-    forget(&mut a, 1);
-    a.says("3 ghosts are closed or forgotten.");
+    a.says("2 ghosts are closed. They were not stored.");
+    bin(&mut a, 1);
+    a.says("\"Drive 1\" is in the recycle bin.");
+    a.says("2 ghosts are closed. They were not stored.");
     assert!(a.on_track().is_empty() && a.items().is_empty());
-    a.press("Undo");
-    a.rest();
-    assert_eq!(a.names_there(), all);
+    for _ in 0..2 {
+        a.press("Undo");
+        a.rest();
+    }
+    let mut there = a.names_there();
+    there.sort();
+    assert_eq!(there, all);
     assert_eq!(
         (a.names_kept(), a.unsaved()),
         (
@@ -985,7 +1058,7 @@ fn a_drive_that_is_only_open_is_asked_about() {
         // It is named before everything is forgotten, and not when only the game is closed.
         a.app.act(&pages::Act::ForgetEverything, &a.w.ctx);
         a.turns(2);
-        a.says("Drive 1 is not kept on this device. It goes for good.");
+        a.says("Drive 1 is not stored on this device. It goes for good.");
         assert_eq!(a.app.desk.ghosts.len(), 1);
         // Whoever has it as a file loses nothing.
         let hash = a.app.desk.ghosts[0].held.file.sha1.clone();
@@ -1079,14 +1152,14 @@ fn the_library_reaches_drives_that_wait() {
     );
     assert_eq!(waits(&a), none);
 
-    // Kept, and forgotten again: it does not come back either, unless by Undo.
+    // Kept, and moved to the bin: it does not come back either, unless by Undo.
     for comes_back in [false, true] {
         let mut a = closed();
         a.press("Keep it");
         a.rest();
-        a.press("Forget");
+        a.press("Move to the bin");
         a.rest();
-        a.says("Forgotten.");
+        a.says("\"Drive 1\" is in the recycle bin.");
         assert_eq!(waits(&a), none);
         if comes_back {
             a.press("Undo");
@@ -1101,7 +1174,7 @@ fn the_library_reaches_drives_that_wait() {
     let mut a = closed();
     a.press("Close");
     a.rest();
-    a.says("Closed. It was not kept.");
+    a.says("Closed. It was not stored.");
     assert_eq!(waits(&a), none);
     a.press("Undo");
     a.rest();
@@ -1147,7 +1220,7 @@ fn an_undone_drive_comes_as_a_file() {
             dir.file("Mine.ghost", &bytes)
         };
         a.undo_key();
-        a.says("Drive 1 was undone.");
+        a.says("Drive 1 was undone. In the recycle bin.");
         if elsewhere {
             a.track("des/easy/1");
         }
@@ -1170,9 +1243,9 @@ fn undone_drives_are_named_everywhere() {
     let said = |a: &App| a.w.text.matches("was undone.").count();
     a.undo_key();
     assert_eq!(said(&a), 1, "under the picture");
-    for track in ["pla/easy/0", "puz/easy/0"] {
+    for (track, can_drive) in [("puz/easy/0", true), ("tracks/prebuild0", false)] {
         a.track(track);
-        assert!(a.app.host.studio().read().race.is_none());
+        assert_eq!(a.app.host.studio().read().race.is_some(), can_drive);
         a.says("Drive 1 (Stadium A1) was undone.");
         assert_eq!(said(&a), 1);
     }
@@ -1188,12 +1261,14 @@ fn undone_drives_are_named_everywhere() {
     }
     // Without the game it cannot come back, and the bar says what it takes.
     a.app.host.drives_may_go = true;
-    a.app.act(&pages::Act::Forget(pages::Thing::Game), &a.w.ctx);
+    a.app.act(&pages::Act::Remove(pages::Thing::Game), &a.w.ctx);
     a.rest();
     assert_eq!(said(&a), 1);
     a.says("Bring it back: add your game first.");
     assert!(!a.w.places.iter().any(|(t, _)| t == "Bring it back"));
-    a.press("Let it go");
+    a.app.desk.notices.clear();
+    a.turns(1);
+    a.press("OK");
     a.turns(2);
     assert_eq!(said(&a), 0);
     assert!(!a.app.host.shell().session().has_unsaved());
@@ -1208,13 +1283,13 @@ fn drives_that_wait_for_a_game_are_named() {
     a.rest();
     a.drive(90);
     a.app.host.drives_may_go = true;
-    a.app.act(&pages::Act::Forget(pages::Thing::Game), &a.w.ctx);
+    a.app.act(&pages::Act::Remove(pages::Thing::Game), &a.w.ctx);
     a.rest();
     assert!(a.app.desk.game.is_none() && a.unsaved().is_empty());
     assert!(a.app.host.shell().session().has_unsaved());
     a.app.act(&pages::Act::ForgetEverything, &a.w.ctx);
     a.turns(2);
-    a.says("Drive 1 is not kept on this device. It goes for good.");
+    a.says("Drive 1 is not stored on this device. It goes for good.");
     a.press("Forget anyway");
     a.rest();
     a.says("Everything is forgotten.");
@@ -1240,10 +1315,9 @@ fn the_window_asks_before_drives_go() {
     let mut a = with_game(&Memory::default());
     assert!(closes(&mut a), "nothing is there");
     a.drive(90);
-    assert!(closes(&mut a), "it is kept");
+    assert!(closes(&mut a), "it is stored");
     a.undo_key();
-    assert!(!closes(&mut a));
-    a.says("Drive 1 is not kept on this device. It goes for good.");
+    assert!(closes(&mut a), "it is in the recycle bin");
     a.press("Bring it back");
     a.rest();
     assert!(closes(&mut a));
@@ -1253,7 +1327,7 @@ fn the_window_asks_before_drives_go() {
     for _ in 0..2 {
         assert!(!closes(&mut a), "however often");
     }
-    a.says("Drive 2 is not kept on this device.");
+    a.says("Drive 2 is not stored on this device.");
     a.press("Close anyway");
     let last = a.w.asked.clone();
     assert!(closes(&mut a), "{last:?}");
@@ -1325,13 +1399,13 @@ fn drives_go_by_the_box() {
     a.rest();
     a.drive(120);
     assert!(a.items().is_empty());
-    a.says("Drive 1 is a ghost now, and not kept on this device.");
+    a.says("Drive 1 is a ghost now, and not stored on this device.");
     assert_eq!(a.unsaved(), ["Drive 1"]);
     a.go_to_library();
-    a.says("only open now");
+    a.says("not stored");
     a.app.act(&pages::Act::Close(pages::Thing::Game), &a.w.ctx);
     a.turns(2);
-    a.says("Drive 1 is not kept on this device.");
+    a.says("Drive 1 is not stored on this device.");
     assert!(a.app.desk.game.is_some(), "it is asked first");
     a.app.desk.notices.clear();
     a.app.desk.page = Page::Views;
@@ -1347,12 +1421,15 @@ fn drives_go_by_the_box() {
     a.press("Don't keep it");
     a.rest();
     assert!(a.items().is_empty() && a.names_there() == ["Drive 1"]);
-    assert_eq!(a.unsaved(), ["Drive 1"]);
     assert!(a.app.desk.notices.is_empty(), "said once");
-    // Saved as a file, there is nothing to warn of.
-    a.app.host.studio().tell_saved(1);
-    a.turns(3);
+    // It is in the recycle bin, whatever the box says: there is nothing to warn of.
+    a.says("Drive 1 is in the recycle bin.");
     assert_eq!(a.unsaved(), Vec::<String>::new());
+    a.press("Put it back");
+    a.rest();
+    assert_eq!(a.names_kept(), ["Drive 1"]);
+    a.press("Don't keep it");
+    a.rest();
     // Closed on the page, which is not for good.
     a.go_to_library();
     a.press("Close");
@@ -1376,7 +1453,7 @@ fn a_drive_that_cannot_be_stored_is_spoken_of() {
             "{trouble:?}"
         );
         assert_eq!(a.unsaved(), ["Drive 1"]);
-        a.says("not kept on this device");
+        a.says("not stored on this device");
         assert_eq!(a.app.desk.notices.len(), 1, "and why");
         // The game goes and comes back, with the drive.
         a.app.host.drives_may_go = true;
@@ -1389,7 +1466,7 @@ fn a_drive_that_cannot_be_stored_is_spoken_of() {
     }
 }
 
-/// Another window has forgotten it: here it stays, but nobody says that it is kept. And what another window keeps comes here.
+/// Another window has moved it to the bin: here it stays, but nobody says that it is kept. And what another window keeps comes here.
 #[test]
 #[ignore = "needs TMDS_ROM"]
 fn two_windows_with_the_same_drives() {
@@ -1403,7 +1480,7 @@ fn two_windows_with_the_same_drives() {
     a.rest();
     assert_eq!(a.names_there(), ["Drive 1", "Drive 2"]);
     let id = b.items()[0].id.clone();
-    b.app.forget(&pages::Thing::Stored(id));
+    b.app.remove(&pages::Thing::Stored(id));
     b.rest();
     a.comes_back();
     a.rest();
@@ -1414,11 +1491,18 @@ fn two_windows_with_the_same_drives() {
             vec!["Drive 1".into(), "Drive 2".into()]
         )
     );
+    let stored = |a: &App| a.app.host.studio().read().stored(1);
+    assert_eq!(stored(&a), Some(Stored::Binned));
+    assert_eq!(a.unsaved(), Vec::<String>::new(), "it is not lost");
+    // The bin is emptied there: from now on it is only here.
+    b.empty_the_bin();
+    a.comes_back();
+    a.rest();
+    assert_eq!(stored(&a), Some(Stored::Open { can: true }));
     assert_eq!(
-        a.app.host.studio().read().stored(1),
-        Some(Stored::Open { can: true })
+        (a.names_there().len(), a.unsaved()),
+        (2, vec!["Drive 1".into()])
     );
-    assert_eq!(a.unsaved(), ["Drive 1"]);
 }
 
 /// Files of ghosts: onto the open track if they fit, else with a button that opens theirs; and a question where only a person knows.
@@ -1430,7 +1514,7 @@ fn a_ghost_file_finds_its_track() {
     let mut a = with_game(&memory);
     a.open(&dir.file("Mine.bin", &medal("sta/practice/0", Medal::Silver)));
     a.rest();
-    a.says("Your ghost is kept on this device. It fits Stadium A1.");
+    a.says("Your ghost is stored on this device. It fits Stadium A1.");
     assert_eq!(
         (a.names_there(), a.watched().as_deref()),
         (vec!["Mine".into()], Some("Mine"))
@@ -1489,8 +1573,68 @@ fn a_ghost_file_finds_its_track() {
     let made_up = tmds_session::made_up::file(tmds_session::made_up::Drive::Circle, 300);
     a.open(&dir.file("Odd.bin", &made_up));
     a.rest();
-    a.says("It fits none of the game's 90 races");
+    a.says("It fits none of the game's races, platform tracks and puzzles");
     assert!(!a.sees("Watch it"));
+}
+
+/// A drive on a platform track is known elsewhere by its fingerprint: the game has no ghost there to compare it with.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_platform_drive_as_a_file_elsewhere() {
+    let dir = Folder::new("platform");
+    let mut a = with_game(&Memory::default());
+    a.track("pla/medium/1");
+    a.drive(240);
+    let file = a.app.host.studio().read().file_of(1).expect("a file");
+    let memory = Memory::default();
+    let mut b = with_game(&memory);
+    b.track("ral/hard/2");
+    b.open(&dir.file("Anna.ghost", &file));
+    b.rest();
+    b.says("It was driven on Platform C2.");
+    b.press("Watch it");
+    b.rest();
+    let there = ("pla/medium/1", Some("Anna"));
+    assert_eq!((b.open_race().as_str(), b.watched().as_deref()), there);
+    // It is kept there, and nowhere else.
+    drop(b);
+    let mut b = with_game(&memory);
+    b.track("pla/medium/0");
+    assert!(b.on_track().is_empty());
+    b.track("pla/medium/1");
+    assert_eq!(b.names_there(), ["Anna"]);
+}
+
+/// The same with a puzzle: its drives are there the next time, and as a file elsewhere.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_drive_on_a_puzzle_is_there_the_next_time() {
+    let dir = Folder::new("puzzle");
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.track("puz/practice/1");
+    a.drive(240);
+    let file = a.app.host.studio().read().file_of(1).expect("a file");
+    a.go_to_library();
+    a.says("Puzzle A2");
+    drop(a);
+    let mut a = with_game(&memory);
+    a.track("puz/practice/0");
+    assert!(a.on_track().is_empty());
+    a.track("puz/practice/1");
+    assert_eq!(a.names_there(), ["Drive 1"]);
+    let mut b = with_game(&Memory::default());
+    b.open(&dir.file("Anna.ghost", &file));
+    b.rest();
+    b.says("It was driven on Puzzle A2.");
+    b.press("Watch it");
+    b.rest();
+    let there = ("puz/practice/1", Some("Anna"));
+    assert_eq!((b.open_race().as_str(), b.watched().as_deref()), there);
+    // There are no medals beside it.
+    b.press("Ghosts and lines (1)");
+    b.turns(3);
+    b.says("Checked: its buttons give exactly this drive.");
 }
 
 /// A drive goes through a file into another browser: name, buttons and all, and it says that they give exactly this drive.
@@ -1505,7 +1649,7 @@ fn a_drive_as_a_file_elsewhere() {
     b.track("ral/hard/2");
     b.open(&dir.file("Anna.ghost", &file));
     b.rest();
-    b.says("Your ghost is kept on this device. It was driven on Stadium A1.");
+    b.says("Your ghost is stored on this device. It was driven on Stadium A1.");
     b.press("Watch it");
     b.rest();
     assert_eq!(
@@ -1692,6 +1836,37 @@ fn forgetting_everything_takes_the_choices() {
             .map(|o| o.len()),
         Some(3)
     );
+}
+
+/// Who had chosen "Signals only" before there was music hears none now, not even when an engine is switched on again. Everybody else hears it.
+#[test]
+fn signals_only_from_another_time_has_no_music() {
+    let off = json!({ "on": false });
+    let old = json!({
+        "engine": off, "nearest_engine": off, "skid": off, "crash": off, "horn": off, "boost_sound": off
+    });
+    let music = |a: &App| {
+        let session = a.app.host.shell().session();
+        session.state().doc.effect(tmds_session::Effect::Music).on
+    };
+    for (effects, is_heard) in [(old, false), (json!({ "engine": off }), true)] {
+        let memory = Memory::default();
+        put(
+            &memory,
+            &json!({ "format": "tmds-settings", "version": 1, "sound": { "on": true }, "effects": effects }),
+        );
+        let mut a = App::with(SMALL, Box::new(memory.clone()));
+        a.rest();
+        assert_eq!(music(&a), is_heard);
+        let now = stored(&memory).expect("settings");
+        let told = (!is_heard).then_some(json!({ "on": false }));
+        assert_eq!(now["effects"].get("music"), told.as_ref(), "kept for later");
+        a.call("effects.set", json!({ "engine": { "on": true } }));
+        a.rest();
+        let mut b = App::with(SMALL, Box::new(memory));
+        b.rest();
+        assert_eq!((music(&a), music(&b)), (is_heard, is_heard));
+    }
 }
 
 /// What is damaged or not known is left out without a word, and stays where it is, until somebody chooses just that.
@@ -1882,12 +2057,13 @@ fn the_views_are_as_they_were() {
     let mut other = Choices::new();
     let words = [
         "sunset", "above", "de", "desert", "folders", "neutral", "texture", "only", "shop",
-        "black", "right",
+        "black", "right", "without",
     ];
     let words = words
         .into_iter()
         .chain(["message", "bronze", "us fr", "fr", "none", "sta/easy/3"])
-        .chain(["ghosts", "name", "kind"]);
+        .chain(["ghosts", "name", "kind", "nobody"])
+        .chain(["720p", "30", "small", "0123456789abcdef"]);
     let values = [
         json!(true),
         json!(false),
@@ -1962,7 +2138,7 @@ fn the_views_are_as_they_were() {
     b.rest();
     b.says("Your settings are as in the beginning.");
     let left: Vec<String> = b.told().into_keys().collect();
-    assert_eq!(left, ["tracks.track"]);
+    assert_eq!(left, ["tracks.built", "tracks.track"]);
     assert!(stored(&memory).expect("settings").get("cars").is_none());
     b.press("Undo");
     b.rest();
@@ -2148,7 +2324,7 @@ fn a_drive_is_kept_beside_shut_settings() {
         a.open(&rom_path());
         a.drive(150);
         assert_eq!(a.names_kept(), ["Drive 1"]);
-        a.says("Drive 1 is kept on this device.");
+        a.says("Drive 1 is stored on this device.");
     });
 }
 
@@ -2391,6 +2567,139 @@ fn what_is_printed_on_the_keys_stays() {
     }
 }
 
+const MORE_ROOM: &str = "More room for driving";
+
+fn can_install(a: &App, install: Install) {
+    let site = Site {
+        install,
+        ..Site::default()
+    };
+    crate::site::tell(&a.w.ctx, site);
+}
+
+/// That the page can be installed is said once ever, whatever becomes of the message.
+#[test]
+fn installing_is_spoken_of_once() {
+    for install in [Install::Offered, Install::ByHand] {
+        let memory = Memory::default();
+        let mut a = App::with(SMALL, Box::new(memory.clone()));
+        a.rest();
+        // Where it cannot be, it is not used up.
+        for never in [Install::No, Install::OwnLibrary] {
+            can_install(&a, never);
+            a.app.offer_to_install(&a.w.ctx);
+            assert!(a.app.desk.notices.is_empty());
+        }
+        can_install(&a, install);
+        a.app.offer_to_install(&a.w.ctx);
+        a.rest();
+        a.says(MORE_ROOM);
+        a.app.desk.notices.clear();
+        a.app.offer_to_install(&a.w.ctx);
+        assert!(a.app.desk.notices.is_empty(), "once");
+        a.app.act(&pages::Act::UsualSettings, &a.w.ctx);
+        a.rest();
+        a.app.desk.notices.clear();
+        drop(a);
+        let mut b = App::with(SMALL, Box::new(memory));
+        b.rest();
+        can_install(&b, install);
+        b.app.offer_to_install(&b.w.ctx);
+        assert!(b.app.desk.notices.is_empty(), "nor another time");
+    }
+}
+
+/// Without the box nothing would remember that it has been said. And a link that this version does not know is spoken of.
+#[test]
+fn what_is_said_about_the_page() {
+    let mut a = App::with(SMALL, Box::new(Memory::default()));
+    a.rest();
+    a.app.desk.library.choose(false);
+    a.rest();
+    a.app.desk.notices.clear();
+    can_install(&a, Install::Offered);
+    a.app.offer_to_install(&a.w.ctx);
+    assert!(a.app.desk.notices.is_empty());
+    a.app.tell_of_link(&a.w.ctx);
+    assert!(a.app.desk.notices.is_empty());
+    crate::site::tell_link(&a.w.ctx);
+    for _ in 0..2 {
+        a.app.tell_of_link(&a.w.ctx);
+        assert_eq!(a.app.desk.notices.len(), 1, "once");
+    }
+    a.turns(2);
+    a.says("This link needs a newer version");
+}
+
+/// After the first drive with the thumbs, and not after one with keys.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn whoever_drives_by_touch_hears_of_installing() {
+    let mut a = with_game(&Memory::default());
+    can_install(&a, Install::Offered);
+    let drives = |a: &mut App| {
+        a.call("drive.start", json!({}));
+        a.turn_until("the wheel", |a| {
+            a.app.host.studio().read().drive.wheel().is_some()
+        });
+        a.app.tell_of_installing(&a.w.ctx);
+        assert!(a.app.desk.notices.is_empty(), "not while somebody drives");
+        a.call("drive.stop", json!({ "keep": false }));
+        a.turns(2);
+        a.app.tell_of_installing(&a.w.ctx);
+        a.turns(2);
+        a.w.text.contains(MORE_ROOM)
+    };
+    crate::touch::set_used(&a.w.ctx, false);
+    assert!(!drives(&mut a));
+    crate::touch::set_used(&a.w.ctx, true);
+    assert!(drives(&mut a));
+}
+
+/// A newer version is spoken of only when loading the page anew takes nothing from anybody.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_new_version_waits_until_nothing_is_lost() {
+    const READY: &str = "A new version is ready.";
+    let mut a = without_the_box(&Memory::default());
+    a.rest();
+    assert!(!a.sees(READY));
+    let has = |a: &App, news| {
+        let site = Site {
+            news,
+            ..Site::default()
+        };
+        crate::site::tell(&a.w.ctx, site);
+    };
+    has(&a, News::Stuck);
+    a.turns(2);
+    assert!(a.sees("A new version can't be stored here.") && a.sees("Fetch it anew"));
+    has(&a, News::NoNetwork);
+    a.turns(2);
+    assert!(a.sees("That did not work. Is there a network?") && a.sees("Fetch it anew"));
+    has(&a, News::Ready);
+    a.turns(2);
+    assert!(a.sees(READY) && a.sees("Reload"));
+    // Nothing is kept here, and that is said before.
+    assert!(a.sees("Your game isn't kept, so you add it again then."));
+    // Somebody drives.
+    a.call("drive.start", json!({}));
+    a.turn_until("the wheel", |a| {
+        a.app.host.studio().read().drive.wheel().is_some()
+    });
+    assert!(!a.sees(READY));
+    a.call("drive.stop", json!({ "keep": false }));
+    a.rest();
+    assert!(a.sees(READY));
+    // A drive that is kept nowhere.
+    a.drive(200);
+    assert!(!a.unsaved().is_empty() && !a.sees(READY));
+    a.undo_key();
+    a.rest();
+    // Undone, it can still be brought back, but not from another page.
+    assert!(!a.unsaved().is_empty() && !a.sees(READY));
+}
+
 /// One window chooses, the other sets it back, the first chooses the same again.
 #[test]
 fn the_same_choice_twice_is_stored_twice() {
@@ -2617,7 +2926,7 @@ fn forgetting_everything_takes_the_drives() {
     a.click("Yes, forget everything");
     a.turns(2);
     // The one that is nowhere is asked about by its name.
-    a.says("Drive 2 is not kept on this device. It goes for good.");
+    a.says("Drive 2 is not stored on this device. It goes for good.");
     assert_eq!(a.names_kept(), ["Drive 1"]);
     a.press("Forget anyway");
     a.rest();
@@ -2660,7 +2969,7 @@ fn no_ghosts_name_is_logged() {
     a.go_to_library();
     let ids: Vec<_> = a.items().into_iter().map(|i| i.id).collect();
     for id in ids {
-        a.app.forget(&pages::Thing::Stored(id));
+        a.app.remove(&pages::Thing::Stored(id));
         a.rest();
     }
     drop(a);
@@ -2745,7 +3054,7 @@ fn a_changed_run_is_asked_about() {
     a.rest();
     a.app.act(&close, &a.w.ctx);
     a.turns(3);
-    a.says("Drive 1, edited is not kept on this device.");
+    a.says("Drive 1, edited is not stored on this device.");
     assert!(a.app.desk.game.is_some());
     // As a file, it is asked no more.
     let studio = a.app.host.studio();

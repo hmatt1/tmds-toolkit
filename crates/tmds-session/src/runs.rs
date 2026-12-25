@@ -2,6 +2,7 @@
 //! driven again whenever they are others than before ([`Driven`]), from the first step that is not the same. So an edit, undo and a call from
 //! outside take the same way, and the result depends on nothing but the buttons.
 
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::{Arc, OnceLock};
@@ -11,7 +12,7 @@ use tmds_core::ghosts::{
     Ghost, GhostRecord, RECORDS_PER_SECOND, Split, speed_between, split_difference,
 };
 use tmds_core::tracks::{Track, TrackSource, fx};
-use tmds_sim::ghost::{About, write_ghost, write_plain};
+use tmds_sim::ghost::{About, BY_HAND, games_part, write_ghost_driven};
 use tmds_sim::{Buttons, Drive, MAX_UPDATES, PutBack, RunStart, SAVE_EVERY, Stop, World};
 
 use crate::commands::{
@@ -26,6 +27,7 @@ use crate::history::By;
 use crate::names::{GhostKey, GhostRef, seconds};
 use crate::own::{GhostFile, MAX_NAME, SKINS, clean_name};
 use crate::race::{Driver, Ground, Origin, Recording};
+use crate::score::{self, Score};
 use crate::session::{Session, State};
 
 /// Steps that are driven at once after a change: more than three minutes, which is longer than any medal's drive. More go on in the next turns, as
@@ -429,6 +431,7 @@ impl Ending {
 }
 
 /// What the buttons of a run come to.
+#[derive(Clone)]
 pub struct Driven {
     run: Arc<Run>,
     drive: Drive,
@@ -542,8 +545,13 @@ impl Driven {
 
     fn read(&mut self) {
         self.to_the_finish = OnceLock::new();
-        let plain = write_plain(&self.drive).ok();
+        let plain = games_part(&self.drive).ok();
         let result = plain.and_then(|file| read(&file, self.track.as_deref()).ok());
+        let retries = Some(self.drive.state().race.respawn_count);
+        let result = result.map(|mut d| {
+            d.retries = retries;
+            d
+        });
         self.result = result.map(Arc::new);
         let records =
             |d: &Arc<Driver>| first_difference(d.ghost.records(), self.original.ghost.records());
@@ -680,6 +688,8 @@ impl Driven {
         }
         let passed = (splits.len(), finish.is_some());
         let progress = along.progress_of(passed, state.race.shown.position);
+        // Behind the finish X does nothing.
+        let retries = score::counted(world, state.race.respawn_count);
         let state = match (finish, how) {
             (Some(_), _) => "finished",
             (None, Some(how)) => how,
@@ -691,6 +701,7 @@ impl Driven {
             step: step_of(finish.map_or(at, |(_, behind)| behind)),
             finish_time_raw: finish.map(|(time, _)| time),
             finish_time_s: finish.map(|(time, _)| seconds(time)),
+            retries,
             progress_m: progress,
             splits: splits.iter().map(SplitIs::from).collect(),
             car,
@@ -785,9 +796,17 @@ impl Driven {
         let about = About {
             skin,
             date_utc: today,
+            with_track: crate::drive::takes_layout(self.drive.world()),
             ..About::default()
         };
-        write_ghost(&self.drive, &about).map_err(|e| match e {
+        // As its original was driven, and changed. Where that does not say, only a change is known.
+        let original = self.run.original.block();
+        let original = original.and_then(tmds_sim::ghost::Block::not_in_one_go);
+        let driven = match self.run.changed_from() {
+            Some(_) => Some(original.unwrap_or(0) | BY_HAND),
+            None => original,
+        };
+        write_ghost_driven(&self.drive, &about, driven).map_err(|e| match e {
             tmds_sim::ghost::WriteError::NotStarted => Error::not_now(
                 "not_started",
                 "this run does not get past the countdown, so there is nothing to keep",
@@ -905,9 +924,10 @@ impl State {
         }
     }
 
-    /// Whether a run is still being driven.
-    pub(crate) fn has_undriven(&self) -> bool {
-        self.runs.values().any(|d| !d.is_done())
+    /// The runs that are still being driven.
+    pub(crate) fn undriven(&self) -> impl Iterator<Item = u32> + '_ {
+        let undriven = self.runs.iter().filter(|(_, d)| !d.is_done());
+        undriven.map(|(n, _)| *n)
     }
 
     /// The timeline is about a ghost that is there, and with its buttons it begins with the countdown.
@@ -925,7 +945,7 @@ impl State {
 impl Session {
     /// One more portion of every run that is not driven to its end.
     pub(crate) fn drive_runs(&mut self) {
-        if !self.state().has_undriven() {
+        if self.state().undriven().next().is_none() {
             return;
         }
         for d in self.state_mut().runs.values_mut() {
@@ -1074,6 +1094,7 @@ pub struct RunEnds {
     pub finish_time_s: Option<f64>,
     pub finish_gap_raw: Option<i32>,
     pub finish_gap_s: Option<f64>,
+    pub retries: Option<u32>,
 }
 
 impl RunEnds {
@@ -1089,6 +1110,7 @@ impl RunEnds {
             finish_time_s: finish.map(seconds),
             finish_gap_raw: gap,
             finish_gap_s: gap.map(seconds),
+            retries: d.retries(),
             ..self
         }
     }
@@ -1355,9 +1377,12 @@ impl RunsKeep {
         let ghost = Ghost::decode(&bytes);
         let ghost = ghost.map_err(|e| Error::new(Kind::Internal, e.to_string()))?;
         let file = GhostFile::new(track, &bytes, &ghost);
+        let original = Arc::clone(&d.run.original.bytes);
+        let original = d.run.changed_from().is_none().then_some(original);
         let hide = s.too_many(track);
         let is_saved = d.is_whole() && !state.unsaved_runs().any(|other| other == n);
         let is_saved = is_saved && state.saved_runs.contains_key(&n);
+        s.is_driven_by(n, by.who);
         s.edit_as(by, &format!("Keep g{n}"), |cx| {
             cx.set(Part::Run(n), None);
             cx.set(Part::File(n), Some(Value::Ghost(file.into())));
@@ -1371,6 +1396,10 @@ impl RunsKeep {
         })?;
         // It may have been a ghost before, with other buttons: what the person has as a file is that one.
         s.state_mut().saved.remove(&n);
+        match original {
+            Some(original) => s.state_mut().same_drive.insert(n, original),
+            None => s.state_mut().same_drive.remove(&n),
+        };
         s.has_drive(n);
         if is_saved {
             s.mark_saved(n);
@@ -1468,6 +1497,8 @@ pub struct RunIs {
     /// How much later than the original it finishes; below 0 is earlier.
     pub finish_gap_raw: Option<i32>,
     pub finish_gap_s: Option<f64>,
+    /// How often X put the car back to a checkpoint, up to there. `null` but on a platform track, where that counts and not the time.
+    pub retries: Option<u32>,
     pub splits: Vec<RunSplit>,
     /// Where the original's time was taken and this one's is not.
     pub missed: Vec<PointIs>,
@@ -1520,6 +1551,7 @@ impl RunsGet {
             finish_time_s: finish.map(seconds),
             finish_gap_raw: finish_gap,
             finish_gap_s: finish_gap.map(seconds),
+            retries: d.and_then(Driven::retries),
             splits,
             missed: missed.iter().map(|s| s.point.into()).collect(),
             car: self.at_step.and_then(|step| d?.car_at(step.into())),
@@ -1555,6 +1587,8 @@ pub struct Tried {
     pub step: i64,
     pub finish_time_raw: Option<i32>,
     pub finish_time_s: Option<f64>,
+    /// How often X put the car back to a checkpoint, up to `step`. `null` but on a platform track, where that counts and not the time.
+    pub retries: Option<u32>,
     /// How far the car has got at `step`, along the way of the ghost that it is measured by. That is searched behind the last place where a time was
     /// taken and before the next one, so a shortcut past a checkpoint gains nothing.
     pub progress_m: f64,
@@ -1567,13 +1601,31 @@ pub struct Tried {
 pub struct AllTried {
     /// How many of the variants have been driven, from the first on. The others are for the next call.
     pub tried: usize,
+    /// Which of the results is the best one, counted from 0; of several that are as good the first. `null` if there is none.
+    pub best: Option<usize>,
     pub results: Vec<Tried>,
+}
+
+impl Tried {
+    /// The better one is less: whoever finishes before whoever does not, by the finish as everywhere ([`Score::rank`]), or else by how far it has got.
+    pub(crate) fn compare(&self, other: &Self) -> Ordering {
+        let finish = |t: &Self| Some(Score::of(t.finish_time_raw?, t.retries).rank());
+        match (finish(self), finish(other)) {
+            (Some(a), Some(b)) => a.cmp(&b),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => other.progress_m.total_cmp(&self.progress_m),
+        }
+    }
 }
 
 impl RunsTry {
     pub(crate) fn get(self, s: &Session) -> Result<AllTried, Error> {
         // Nobody's picture stands still where nobody looks.
-        let usual = if s.has_window() { TRIED } else { TRIED_AT_MOST };
+        let (usual, most_at_once) = match s.has_window() {
+            true => (TRIED, 2 * TRIED),
+            false => (TRIED_AT_MOST, TRIED_AT_MOST),
+        };
         let s = s.state();
         let (n, _) = run_of(&s.doc, self.run)?;
         let d = s.driven(n).filter(|d| d.is_done());
@@ -1592,7 +1644,10 @@ impl RunsTry {
             Some(n) => {
                 let n = usize::try_from(n).ok();
                 let n = n.filter(|n| (1..=TRIED_AT_MOST).contains(n));
-                n.ok_or_else(|| Error::out_of_range("most_steps", 1.0, TRIED_AT_MOST as f64))?
+                let n =
+                    n.ok_or_else(|| Error::out_of_range("most_steps", 1.0, TRIED_AT_MOST as f64))?;
+                // However much somebody asks for, a person's picture does not stand still for that long.
+                n.min(most_at_once)
             }
         };
         let until = update("until_step", self.until_step)?;
@@ -1622,8 +1677,11 @@ impl RunsTry {
             results.push(tried);
             driven += steps;
         }
+        let all = results.iter().enumerate();
+        let best = all.min_by(|(_, a), (_, b)| a.compare(b)).map(|(i, _)| i);
         Ok(AllTried {
             tried: results.len(),
+            best,
             results,
         })
     }

@@ -28,6 +28,8 @@ use super::fit::{Fit, fit};
 use super::garage::{Car, Garage, far_first};
 use super::held_lines::{HeldLines, LineDraw};
 use super::held_over::{HeldOver, PictureDraw};
+use super::in_place::{InPlace, Stand, Worn};
+use super::my_block::MyBlock;
 use super::physics::held::HeldLab;
 use super::scene::{self, Converter, Lamp};
 use super::smoke::{PuffDraw, Smoke};
@@ -75,6 +77,8 @@ pub struct Frame<'a> {
     pub smoke: &'a [PuffDraw],
     /// Over all of it, the last one on top. [`HeldOver`] has them.
     pub over: &'a [PictureDraw],
+    /// Drawn with this share of the pixels in each direction, all but what is over it (`fewer.rs`). `None`: with all.
+    pub share: Option<f32>,
 }
 
 /// What went wrong with the overlays and the frame. The lines have their own ([`HeldLines::error`]).
@@ -82,6 +86,8 @@ pub struct Frame<'a> {
 pub struct Errors {
     pub overlay: Option<String>,
     pub render: Option<String>,
+    /// Why models that were made here are not shown ([`TrackPicture::wear`]). The game's are there then.
+    pub worn: Option<String>,
 }
 
 /// What has turned out not to fit since the last [`TrackPicture::take_failed`]. It is not tried again by itself: whoever wants it shown
@@ -105,6 +111,10 @@ pub struct TrackPicture {
     smoke: Smoke,
     pub lines: HeldLines,
     pub over: HeldOver,
+    /// A block of somebody's own in place of the game's.
+    pub my_block: Option<MyBlock>,
+    /// See [`TrackPicture::wear`].
+    worn: Vec<Worn>,
     /// What the physics lab shows of a step. Empty while it is closed.
     pub lab: HeldLab,
     pub errors: Errors,
@@ -125,10 +135,40 @@ impl TrackPicture {
             smoke: Smoke::default(),
             lines: HeldLines::default(),
             over: HeldOver::default(),
+            my_block: None,
+            worn: Vec::new(),
             lab: HeldLab::default(),
             errors: Errors::default(),
             failed: [false; 3],
         }
+    }
+
+    /// The same track for a film. `None`: it is not all there yet. The marks at its start, checkpoints and finish are made anew, as is what belongs to cars and lines.
+    pub fn for_film(&self) -> Option<Self> {
+        // A new field does not compile until somebody has decided about it.
+        let Self {
+            library,
+            shown,
+            loading,
+            // As it is in the window.
+            my_block,
+            worn,
+            track: _,
+            converter: _,
+            overlays: _,
+            garage: _,
+            smoke: _,
+            lines: _,
+            over: _,
+            lab: _,
+            errors: _,
+            failed: _,
+        } = self;
+        let mut new = Self::new(library.clone());
+        new.shown = Some(shown.as_ref().filter(|_| loading.is_none())?.shared());
+        new.my_block.clone_from(my_block);
+        new.worn.clone_from(worn);
+        Some(new)
     }
 
     /// A file of the game.
@@ -163,6 +203,17 @@ impl TrackPicture {
             self.shown = None;
         }
         self.loading = Some(stage);
+    }
+
+    /// Models that were made here, in place of the game's at some pieces, instead of those from before. Whoever places the track anew has to say anew which pieces those are, and at
+    /// another time of day they have to be made anew.
+    pub fn wear(&mut self, worn: Vec<Worn>) {
+        self.worn = worn;
+        self.errors.worn = None;
+    }
+
+    pub fn worn(&self) -> &[Worn] {
+        &self.worn
     }
 
     /// No track is shown.
@@ -262,6 +313,12 @@ impl TrackPicture {
         for stage in self.shown.iter_mut().chain(&mut self.loading) {
             any |= stage.drop_failed();
         }
+        any |= self.my_block.as_mut().is_some_and(MyBlock::drop_failed);
+        if let Some(e) = self.worn.iter().find_map(Worn::error) {
+            self.worn.clear();
+            self.errors.worn = Some(e);
+            any = true;
+        }
         for (g, failed) in self.overlays.iter_mut().zip(&mut self.failed) {
             if let Some(e) = g.as_ref().and_then(|g| g.work().error()) {
                 *g = None;
@@ -293,7 +350,45 @@ impl TrackPicture {
         };
         stage.set_order(f.origin, f.close);
         stage.lamp = f.lamp;
-        let fit = fit(f.camera.eye, stage.world, stage.sky_radius, f.close);
+        let mut world = stage.world;
+        let mut places = [Vec::new(), Vec::new()];
+        if let (Some(b), Some((track, _))) = (&mut self.my_block, &self.track) {
+            places = b.places(track, &stage.plan);
+            if places.iter().any(|p| !p.is_empty()) {
+                let library = &self.library;
+                let read = |p: &str| library.read(p);
+                let colours = stage.plan.colours();
+                b.light(colours, &places, &mut self.converter, &read, renderer);
+                let gate = [false, true]
+                    .into_iter()
+                    .zip(&places)
+                    .find_map(|(raised, all)| {
+                        let mut specs = all.iter().map(|i| stage.plan.draws[*i].spec);
+                        let is_gate =
+                            |s: &usize| stage.plan.specs[*s].usage == scene::Use::StartGate;
+                        Some((stage.models[specs.find(is_gate)?].as_ref()?, raised))
+                    });
+                b.prepare(gate);
+                b.extend(&mut world, &stage.plan, &places);
+            }
+        }
+        let worn: Vec<Vec<usize>> = self.worn.iter().map(|w| w.draws(&stage.plan)).collect();
+        let hills: Vec<Vec<usize>> = stage.worn.iter().map(|w| w.draws(&stage.plan)).collect();
+        for (w, draws) in self.worn.iter().zip(&worn) {
+            w.extend(&mut world, &stage.plan, draws);
+        }
+        for (w, draws) in stage.worn.iter().zip(&hills) {
+            w.extend(&mut world, &stage.plan, draws);
+        }
+        let mine = self.my_block.iter().flat_map(|b| b.stands(&places));
+        let mine: Vec<_> = mine.map(|(s, p)| (s as &dyn InPlace, p)).collect();
+        let has_mine = !mine.is_empty();
+        let made = self.worn.iter().zip(&worn);
+        let made = made.chain(stage.worn.iter().zip(&hills));
+        let made = made.map(|(w, draws)| (&*w.model as &dyn InPlace, draws.as_slice()));
+        let others = made.chain(mine).filter(|(_, draws)| !draws.is_empty());
+        let others: Vec<Stand<'_>> = others.map(|(who, draws)| Stand { who, draws }).collect();
+        let fit = fit(f.camera.eye, world, stage.sky_radius, f.close);
         let s = frame_scene(stage, f.camera, fit, f.clears_black, f.haze, f.wireframe);
         let overlays = self.overlays.iter().zip(f.overlays);
         let overlays = overlays.filter_map(|(g, on)| g.as_ref().filter(|_| on));
@@ -312,7 +407,16 @@ impl TrackPicture {
         cars.extend(self.smoke.draws(&f.camera, f.smoke));
         // By their `drawOrder`: the smoke comes after the cars, but before those that can be seen through.
         cars.sort_by_key(|(order, _)| *order);
-        let instances = stage.instances(&f.camera, f.sky_angle, fit.sky, cars);
+        // Too much in a picture is not drawn at all. The track is not to go because of somebody's block.
+        let without = (!others.is_empty()).then(|| cars.clone());
+        let mut instances = stage.instances(&f.camera, f.sky_angle, fit.sky, cars, &others);
+        let mut too_much = None;
+        if let Some(cars) = without
+            && let Err(e) = tr::validate_instances(&instances)
+        {
+            too_much = Some(e.to_string());
+            instances = stage.instances(&f.camera, f.sky_angle, fit.sky, cars, &[]);
+        }
         #[cfg(all(test, not(target_arch = "wasm32")))]
         super::draw_log::note(target, &instances, &s, &draws, f.over);
         let drawn = renderer.render_scene(target, &instances, &s, &draws);
@@ -320,6 +424,19 @@ impl TrackPicture {
         self.errors.render = drawn
             .err()
             .map(|e| format!("The track cannot be drawn: {e}"));
+        if let Some(why) = too_much {
+            if let Some(b) = self.my_block.as_mut().filter(|_| has_mine) {
+                b.is_too_much(&why, places.iter().map(Vec::len).sum());
+            }
+            if worn.iter().any(|draws| !draws.is_empty()) {
+                self.worn.clear();
+                self.errors.worn = Some(why);
+            }
+            if !stage.worn.is_empty() {
+                stage.worn.clear();
+                stage.unworn = Some(super::hills::FLAT.into());
+            }
+        }
     }
 }
 

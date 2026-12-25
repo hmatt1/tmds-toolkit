@@ -11,15 +11,17 @@
 //! overlays once, frees the previous piece's GPU buffers, and uploads on the shared renderer; frames are drawn only
 //! when something changed. The view model (no GPU) is in [`scene`].
 
-mod icons;
+pub mod icons;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod rom_tests;
+mod save_model;
 pub mod scene;
 
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use eframe::egui;
+use tmds_core::blocks::BlockName;
 use tmds_core::graphics2d::BlockIcons;
 use tmds_core::pieces::{Catalog, EnvCatalog, Environment, FolderEntry, Piece, Role};
 use tmds_core::strings::Language;
@@ -27,14 +29,15 @@ use tmds_render::math::IDENTITY4;
 use tmds_render::presets::{Preset, RaceConfig};
 use tmds_render::{self as tr, ViewMode, Wireframe};
 
-use crate::model_view::adapter::AdaptCache;
 use crate::model_view::camera::Orbit;
 use crate::model_view::{GpuView, Library, repaint_waker, scene_for, target_size};
 use crate::rom_source::RomSource;
 use crate::stays::{ENVIRONMENTS, LANGUAGES, Stays};
 use crate::tracks::scene::readable;
+use crate::tracks::shape::cannot_change;
 use crate::viewers::{Panels, SourceContext, SourceView, swatch};
 use scene::{NameSource, PieceRow, PieceView, Placement, Texts, Variant};
+use tmds_models::adapter::AdaptCache;
 
 /// Largest offscreen target side, in pixels (as the model viewer).
 const MAX_VIEW_SIDE: u32 = 4096;
@@ -135,12 +138,17 @@ struct BlocksView {
     errors: GpuErrors,
     /// The selected piece's row in its own environment (the list may show another).
     heading: Option<PieceRow>,
+    /// A block of the same environment that can be changed, if this one can't: its number and its name.
+    instead: Option<(u8, String)>,
     /// Which side panels are open; unset until the first frame shows how much room there is.
     panels: Option<Panels>,
     /// The view's width in the last frame.
     width: f32,
     /// The list's small pictures.
     icons: Option<icons::Icons>,
+    save_card: crate::model_view::save_card::SaveCard,
+    /// Somebody wants to change this one.
+    wants_to_change: Option<BlockName>,
 }
 
 /// What the buttons of the side panels say when pointed at.
@@ -183,9 +191,12 @@ impl BlocksView {
             render_needed: true,
             errors: GpuErrors::default(),
             heading: None,
+            instead: None,
             panels: None,
             width: 0.0,
             icons: None,
+            save_card: Default::default(),
+            wants_to_change: None,
         }
     }
 
@@ -286,10 +297,6 @@ impl BlocksView {
             Err(e) => (None, Some(e)),
         };
         self.rows = scene::piece_rows(cat, table);
-        // The selected piece's heading, in its own environment and the (possibly new) language.
-        self.heading = self
-            .placement
-            .and_then(|p| scene::heading_row(&data.catalog.envs, &p, table));
         self.texts_error = err;
         self.row_of = self
             .rows
@@ -297,6 +304,8 @@ impl BlocksView {
             .enumerate()
             .map(|(i, r)| (r.id, i))
             .collect();
+        // In its own environment and the (possibly new) language.
+        self.update_heading();
         self.rows_for = Some((self.env, self.language));
         self.filtered_for = None;
     }
@@ -359,6 +368,17 @@ impl BlocksView {
             Err(_) => None,
         };
         self.heading = scene::heading_row(&data.catalog.envs, &p, table);
+        let can = |id| {
+            let environment = p.env;
+            cannot_change(&data.catalog, BlockName { environment, id }).is_none()
+        };
+        let mut all = data.catalog.env(p.env).pieces_in_walk_order().into_iter();
+        let other = all.find(|o| !can(p.id) && can(o.id));
+        self.instead = other.and_then(|o| {
+            let other = Placement { id: o.id, ..p };
+            let row = scene::heading_row(&data.catalog.envs, &other, table)?;
+            Some((o.id, row.title))
+        });
     }
 
     /// Builds the view of a placement. `refit`: frame the camera on it.
@@ -590,6 +610,11 @@ impl BlocksView {
             return;
         };
         let variants = scene::variants(p.env, piece);
+        let of = BlockName {
+            environment: p.env,
+            id: p.id,
+        };
+        let why = cannot_change(&data.catalog, of);
         let mut next = p;
         ui.horizontal_wrapped(|ui| {
             if variants.len() > 1 {
@@ -637,7 +662,33 @@ impl BlocksView {
                 self.orbit.reset(self.view.as_ref().and_then(|v| v.bounds));
                 self.render_needed = true;
             }
+
+            let least = egui::vec2(0.0, crate::phone::at_least(ui, 0.0));
+            let button = egui::Button::new("Change this block").min_size(least);
+            let button = ui.add_enabled(why.is_none(), button);
+            let button = button.on_hover_text(
+                "Make a block of your own of it, with a hill for one. The game's stays as it is",
+            );
+            let button = button.on_disabled_hover_text(why.unwrap_or_default());
+            if button.clicked() {
+                self.wants_to_change = Some(of);
+            }
+            self.save_model(ui);
         });
+        // Nobody can point at a grey button with a finger.
+        let by_finger = crate::viewers::on_a_phone(ui) || crate::phone::is_for_fingers(ui.ctx());
+        if let (Some(why), true) = (why, by_finger) {
+            ui.add(egui::Label::new(format!("{why}.")).wrap());
+            if let Some((id, name)) = self.instead.clone() {
+                let least = egui::vec2(0.0, crate::phone::at_least(ui, 0.0));
+                let text = format!("Take \"{name}\" instead");
+                if ui.add(egui::Button::new(text).min_size(least)).clicked() {
+                    self.env = p.env;
+                    self.select(id);
+                    return;
+                }
+            }
+        }
         if next != p {
             self.place(next, next.variant != p.variant);
         }
@@ -1389,6 +1440,10 @@ fn len(v: [f64; 3]) -> f64 {
 }
 
 impl SourceView for BlocksView {
+    fn wants_to_change(&mut self) -> Option<BlockName> {
+        self.wants_to_change.take()
+    }
+
     fn choices(&mut self, s: &mut Stays<'_>) {
         self.go_through(s);
     }
@@ -1436,6 +1491,7 @@ impl SourceView for BlocksView {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {
+        crate::phone::dress_usual(ui);
         if matches!(self.state, DataState::NotRead) {
             // Show a message this frame; read on the next.
             self.state = DataState::Reading;
@@ -1514,6 +1570,7 @@ mod tests {
         let mut w = crate::test_ui::Window::new(None, [330, 600]);
         for selected in [false, true] {
             w.frame(Vec::new(), |ui| {
+                crate::phone::dress_usual(ui);
                 let h = row_height(ui);
                 let step = h + ui.spacing().item_spacing.y;
                 let mut top = ui.next_widget_position().y;

@@ -103,6 +103,67 @@ impl SavedDate {
         self.year <= 99 && (1..=days).contains(&self.day) && self.hour <= 23 && self.minute <= 59
     }
 
+    /// The date and time so many seconds after the beginning of 1970, by whatever clock counted them. `None` outside of 2000 to 2099.
+    pub fn at(seconds: i64) -> Option<Self> {
+        let (days, second) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
+        // Days from 2000-01-01 on. Every fourth year is a leap year here, 2000 too.
+        let days = days - 10_957;
+        if !(0..36_525).contains(&days) {
+            return None;
+        }
+        let (year, mut day) = {
+            let (four, day) = (days / 1461, days % 1461);
+            let year = if day < 366 { 0 } else { (day - 1) / 365 };
+            let before = if year == 0 { 0 } else { 365 * year + 1 };
+            (4 * four + year, day - before)
+        };
+        let february = if year % 4 == 0 { 29 } else { 28 };
+        let mut month = 1;
+        for length in [31, february, 31, 30, 31, 30, 31, 31, 30, 31, 30] {
+            if day < length {
+                break;
+            }
+            day -= length;
+            month += 1;
+        }
+        let small = |v: i64| u8::try_from(v).unwrap_or(0);
+        let hour = small(second / 3600);
+        Some(Self {
+            year: small(year),
+            month,
+            day: small(day + 1),
+            hour,
+            minute: small(second / 60 % 60),
+            hour_again: hour,
+        })
+    }
+
+    /// The reverse of [`SavedDate::text`]: `2010-05-17 14:03`, and nothing else.
+    pub fn parse(text: &str) -> Option<Self> {
+        let b = text.as_bytes();
+        let number = |from: usize, len: usize| -> Option<u32> {
+            let digits = b.get(from..from + len)?;
+            digits.iter().try_fold(0, |v, c| {
+                c.is_ascii_digit().then(|| v * 10 + u32::from(c - b'0'))
+            })
+        };
+        let signs = [(4, b'-'), (7, b'-'), (10, b' '), (13, b':')];
+        if b.len() != 16 || signs.iter().any(|(i, c)| b[*i] != *c) {
+            return None;
+        }
+        let small = |from| u8::try_from(number(from, 2)?).ok();
+        let hour = small(11)?;
+        let date = Self {
+            year: u8::try_from(number(0, 4)?.checked_sub(2000)?).ok()?,
+            month: small(5)?,
+            day: small(8)?,
+            hour,
+            minute: small(14)?,
+            hour_again: hour,
+        };
+        date.is_set().then_some(date)
+    }
+
     /// `2010-05-17 14:03`, or `None` when the fields are not a date.
     pub fn text(&self) -> Option<String> {
         self.is_set().then(|| {
@@ -137,12 +198,12 @@ impl TimeGoals {
         [self.author, self.gold, self.silver, self.bronze]
     }
 
-    fn any_negative(&self) -> bool {
+    pub(super) fn any_negative(&self) -> bool {
         self.all().iter().any(|&t| t < 0)
     }
 
     /// Author, gold, silver, bronze from short to long, or no time at all.
-    fn in_order(&self) -> bool {
+    pub(super) fn in_order(&self) -> bool {
         self.all() == [0; 4] || (self.all().is_sorted() && !self.all().contains(&0))
     }
 }
@@ -167,7 +228,7 @@ impl RetryGoals {
         [self.author, self.gold, self.silver, self.bronze]
     }
 
-    fn in_order(&self) -> bool {
+    pub(super) fn in_order(&self) -> bool {
         self.all() == [NO_RETRIES; 4]
             || (self.all().is_sorted() && !self.all().contains(&NO_RETRIES))
     }

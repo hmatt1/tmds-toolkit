@@ -3,9 +3,11 @@
 mod common;
 
 use common::Rng;
+use std::sync::Arc;
+
 use tmds_core::sound::{
-    MAX_LIST, MAX_SAMPLES, Playback, SoundArchive, SoundError, SoundGroup, SoundLibrary, Wave,
-    WaveFormat, horn_for_skin,
+    MAX_LIST, MAX_SAMPLES, MIXER_HZ, OUTPUT_EFFECT, Playback, Song, SoundArchive, SoundError,
+    SoundGroup, SoundLibrary, Synth, Wave, WaveFormat, horn_for_skin, listening_copy,
 };
 
 // ---- A made-up archive: one set of two effects, their bank and waves, one piece of music, one player. ----
@@ -49,6 +51,9 @@ struct Spec {
     /// Root, attack, decay, sustain, release, pan.
     instrument: [u8; 6],
     waves: [Vec<u8>; 2],
+    notes: Vec<u8>,
+    /// The piece's volume.
+    piece_volume: u8,
 }
 
 impl Default for Spec {
@@ -64,6 +69,8 @@ impl Default for Spec {
                 wave(2, 0, 1519, 0, &[0, 0, 0, 0, 0xF7, 0x80, 0, 0]),
                 wave(1, 1, 759, 1, &[1, 0, 2, 0, 3, 0, 0, 0x80]),
             ],
+            notes: vec![0xFE, 1, 0, 0xFF],
+            piece_volume: 127,
         }
     }
 }
@@ -88,7 +95,7 @@ impl Spec {
         swar.extend(words(&[2, 0x44, second]));
         swar.extend(self.waves.concat());
         let mut sseq = words(&[0x1C]);
-        sseq.extend([0xFE, 1, 0, 0xFF]);
+        sseq.extend(&self.notes);
         let files = [
             file(b"SSEQ", &sseq),
             file(b"SSAR", &ssar),
@@ -132,7 +139,11 @@ impl Spec {
             info.extend(words(&[count, record]));
         }
         info.extend(words(&[0, 0, 0]));
-        info.extend(words(&[0, 0x7F << 16, 0]));
+        info.extend(words(&[
+            0,
+            0x4000_0000 | u32::from(self.piece_volume) << 16,
+            64,
+        ]));
         info.extend(words(&[1]));
         info.extend(words(&[2, 0xFFFF_0000, 0xFFFF_FFFF]));
         info.extend(words(&[3]));
@@ -249,7 +260,7 @@ fn samples_worked_out_by_hand() {
         [0, 0x100, 0x7F00, -0x8000]
     );
     // Only the starting state: no sound.
-    assert_eq!(decode(wave(2, 0, 1, 0, &[1, 0, 0, 0])), []);
+    assert_eq!(decode(wave(2, 0, 1, 0, &[1, 0, 0, 0])), [0i16; 0]);
 
     // The peaks of a waveform.
     let w = wave(2, 0, 1, 0, &[0, 0, 0, 0, 0xF7, 0x80, 0, 0]);
@@ -403,6 +414,299 @@ fn unknown_names_are_kept() {
     }
 }
 
+// ---- Music (5) ----
+
+const JUMP: u8 = 0x94;
+
+/// A piece on the made-up instruments, whose second one is a steady tone: a square wave of 16 samples that repeats, 4096 high.
+fn piece(notes: &[u8]) -> Spec {
+    let square: Vec<u8> = (0..16)
+        .flat_map(|i| (if i < 8 { 4096i16 } else { -4096 }).to_le_bytes())
+        .collect();
+    let mut s = Spec::default();
+    s.waves[1] = wave(1, 1, 1000, 0, &square);
+    s.notes = notes.to_vec();
+    s
+}
+
+fn open(s: &Spec) -> Result<Song, SoundError> {
+    let bytes = s.build();
+    let archive = SoundArchive::parse(&bytes).unwrap();
+    Song::open(&bytes, &archive, "seqarc_desertmusic", OUTPUT_EFFECT)
+}
+
+/// The loudest sample of each side in each tick of 240 beats per minute.
+fn loudest(song: Song, ticks: usize) -> Vec<[i16; 2]> {
+    let mut synth = Synth::new(Arc::new(song));
+    let mut all = Vec::new();
+    for _ in 0..ticks {
+        let mut most = [0; 2];
+        // A period has 170.5 samples, and with this tempo is a tick.
+        for _ in 0..170 + all.len() % 2 {
+            let s = synth.next_sample();
+            most = [0, 1].map(|i| i16::max(most[i], s[i]));
+        }
+        all.push(most);
+    }
+    all
+}
+
+/// One track, by hand: a rest of 2 ticks, a note of 4 with the instrument at its own height, then a rest, and again.
+#[test]
+fn a_made_up_piece_plays() {
+    let notes = [
+        &[0xFE, 1, 0, 0xE1, 240, 0, 0xC7, 0, 0x81, 1][..],
+        // At offset 10: a rest, half volume by the driver's table, to the right.
+        &[0x80, 2, 0xC1, 90, 0xC0, 127, 60, 127, 4],
+        &[0x80, 60, JUMP, 10, 0, 0],
+    ];
+    let mut s = piece(&notes.concat());
+    // The fastest release.
+    s.instrument[4] = 127;
+    let song = open(&s).unwrap();
+    assert_eq!((song.tempo(), song.counts()), (240, [1, 1, 2]));
+    // 62 ticks round and round, from the beginning on.
+    let tick = 87_296.0 / 16_756_991.0;
+    assert!((song.duration_s() - 62.0 * tick).abs() < 1e-9);
+    assert_eq!(song.loop_start_s(), 0.0);
+    assert!((song.place_s(song.duration_s() * 3.0 + 0.1) - 0.1).abs() < 1e-9);
+    assert_eq!(song.channels(), 14, "all but the two of the output effect");
+
+    let heard = loudest(song, 130);
+    // Nothing on the left, and on the right from the tick after the rest on, for as long as the note is. Both begin a period later, when the
+    // driver writes the registers.
+    assert!(heard.iter().all(|s| s[0] == 0));
+    let sounds = |i: &usize| heard[*i][1] > 0;
+    let first: Vec<usize> = (0..62).filter(sounds).collect();
+    assert_eq!(first, [3, 4, 5, 6, 7]);
+    let second: Vec<usize> = (62..124).filter(sounds).collect();
+    assert_eq!(second, [65, 66, 67, 68, 69]);
+    // Even the fastest release takes two periods, but is 51 dB down after the first.
+    assert!(heard[7][1] * 300 < heard[6][1], "{:?}", &heard[..9]);
+    // 90 of 127 is -6 dB in the driver's square law: 400 log10 (90 / 127) = -60 tenths, and one more for the game's volume.
+    assert_eq!(heard[4][1], (4096 * 126 / 128 / 2) as i16);
+}
+
+/// Pitch: an octave up is twice as fast, by the note as well as by a bend.
+#[test]
+fn a_piece_is_as_high_as_its_notes() {
+    let turns = |key: u8, bend: u8| {
+        let head = [0xFE, 1, 0, 0xC7, 0, 0x81, 1, 0xC5, 12, 0xC4, bend];
+        // At offset 11 a very long note.
+        let notes = [&head[..], &[key, 127, 0x81, 0, 0x80, 127, JUMP, 11, 0, 0]].concat();
+        let mut synth = Synth::new(Arc::new(open(&piece(&notes)).unwrap()));
+        let all: Vec<i16> = (0..MIXER_HZ as usize / 2)
+            .map(|_| synth.next_sample()[0])
+            .collect();
+        all.windows(2).filter(|w| w[0] <= 0 && w[1] > 0).count() as f64 * 2.0
+    };
+    let recorded = 16_756_991.0 / 1000.0 / 16.0;
+    let near = |a: f64, b: f64| assert!((a - b).abs() < b * 0.015, "{a} {b}");
+    near(turns(60, 0), recorded);
+    near(turns(72, 0), 2.0 * recorded);
+    near(turns(48, 0), recorded / 2.0);
+    near(turns(60, 64), 2.0f64.powf(0.5) * recorded);
+    near(turns(60, 128), recorded / 2.0);
+}
+
+/// More notes than channels, tracks that call and are opened, and a file of it.
+#[test]
+fn a_full_piece_never_stops() {
+    let mut notes = vec![0xFE, 3, 0, 0x93, 1, 22, 0, 0, 0xC7, 0, 0x81, 1];
+    // At 12.
+    notes.extend([0x95, 36, 0, 0, 0x80, 10, JUMP, 12, 0, 0]);
+    assert_eq!(notes.len(), 22);
+    notes.extend([0xC7, 0, 0x95, 36, 0, 0, 0x81, 0, 0x80, 10, JUMP, 22, 0, 0]);
+    assert_eq!(notes.len(), 36);
+    for key in 40..56 {
+        notes.extend([key, 127, 100]);
+    }
+    notes.push(0xFD);
+    let song = Arc::new(open(&piece(&notes)).unwrap());
+    assert_eq!(song.counts(), [2, 16, 2]);
+    let mut synth = Synth::new(Arc::clone(&song));
+    let mut busy = 0;
+    for _ in 0..200_000 {
+        synth.next_sample();
+        busy = busy.max(synth.registers().iter().filter(|r| r.is_busy).count());
+    }
+    assert_eq!(busy, 14);
+    let whole = (song.duration_s() * MIXER_HZ) as usize + (10.0 * MIXER_HZ) as usize;
+    let copy = listening_copy(&song);
+    assert_eq!(copy.len(), 2 * whole);
+    assert!(copy[..5000].iter().any(|s| s.abs() > 1000));
+    assert!(
+        copy[copy.len() - 200..].iter().all(|s| s.abs() < 3),
+        "it has faded"
+    );
+}
+
+/// Somebody who comes later hears the same as whoever has listened all along.
+#[test]
+fn skipping_is_playing_in_silence() {
+    let notes = [
+        &[0xFE, 1, 0, 0xE1, 200, 0, 0xC7, 0][..],
+        &[0x81, 1, 60, 127, 30, 0x81, 0, 70, 90, 20, 0x80, 7],
+        &[0x81, 1, 0xC4, 30, 67, 100, 9, 0x80, 11, JUMP, 8, 0, 0],
+    ];
+    let song = Arc::new(open(&piece(&notes.concat())).unwrap());
+    let mut played = Synth::new(Arc::clone(&song));
+    for skip in [1u64, 170, 171, 5000, 1, 99_999, 341] {
+        let mut skipped = played.clone();
+        for _ in 0..skip {
+            played.next_sample();
+        }
+        skipped.skip(skip);
+        assert_eq!(skipped.played_s(), played.played_s());
+        for i in 0..2000 {
+            assert_eq!(skipped.next_sum(), played.next_sum(), "{i} after {skip}");
+            assert_eq!(skipped.registers(), played.registers());
+        }
+    }
+}
+
+/// Made to keep us busy: many commands in every tick, and tracks that hardly ever stand together where they have stood before.
+#[test]
+fn a_piece_without_an_end_is_refused_soon() {
+    let mut notes = vec![0xFE, 7, 0, 0xE1, 0xFF, 3];
+    let place = |at: usize| [at as u8, (at >> 8) as u8, 0];
+    // Two others, which rest for so many ticks each time.
+    let others = notes.len() + 2 * 5 + 200 + 2 + 4;
+    for i in 0..2 {
+        notes.extend([0x93, i + 1]);
+        notes.extend(place(others + 7 * usize::from(i)));
+    }
+    let begin = notes.len();
+    notes.extend([0xC1, 100].repeat(100));
+    notes.extend([0x80, 1, JUMP]);
+    notes.extend(place(begin));
+    assert_eq!(notes.len(), others);
+    for rest in [8191u16, 8179] {
+        let begin = notes.len();
+        notes.extend([0x80, (rest >> 7) as u8 | 0x80, rest as u8 & 0x7F, JUMP]);
+        notes.extend(place(begin));
+    }
+    let e = open(&piece(&notes)).unwrap_err().to_string();
+    assert!(e.contains("too many commands"), "{e}");
+}
+
+/// What the game's music does not have is refused, by name and place, and never played wrongly.
+#[test]
+fn pieces_that_are_refused() {
+    let of = |notes: &[u8]| {
+        let e = open(&piece(notes)).unwrap_err();
+        e.to_string()
+    };
+    let after = |command: &[u8]| {
+        let mut n = vec![0xFE, 1, 0];
+        n.extend(command);
+        n.extend([0x80, 1, JUMP, 3, 0, 0]);
+        of(&n)
+    };
+    for (command, said) in [
+        (&[0xC8, 1][..], "0xc8 (ties)"),
+        (&[0xC9, 60], "portamento"),
+        (&[0xCA, 1], "modulation"),
+        (&[0xD0, 1], "envelope"),
+        (&[0xD4, 2], "counted loop"),
+        (&[0xD5, 2], "second volume"),
+        (&[0xE3, 0, 0], "sweep"),
+        (&[0xA0, 60], "chance"),
+        (&[0xB0, 0, 0, 0], "variables"),
+        (&[0x85], "not a command"),
+        (&[0xFF], "end of a track"),
+        (&[0xFE, 1, 0], "in the middle"),
+        (&[60, 127, 0], "without a length"),
+        (&[60, 128, 1], "too high"),
+        (&[0xC0, 200], "too high"),
+        (&[0xE1, 0, 0], "tempo"),
+        (&[0xE1, 0, 4], "tempo"),
+        (&[0x80, 0xFF, 0xFF, 0xFF, 0xFF, 1], "too long"),
+        (&[0x81, 2], "instrument 2"),
+        (&[0x81, 0x83, 0], "number is too high"),
+        (&[0x93, 1, 3, 0, 0], "not on its list"),
+        (&[0x93, 0, 3, 0, 0], "not on its list"),
+        (&[0xFD], "return without a call"),
+        // It calls itself.
+        (&[0x95, 3, 0, 0], "three calls"),
+    ] {
+        let e = after(command);
+        assert!(e.contains(said), "{command:02X?}: {e}");
+    }
+    assert!(of(&[0xFF]).contains("list of tracks"));
+    assert!(of(&[0xFE, 1, 0, 60]).contains("cut off"));
+    assert!(of(&[0xFE, 1, 0, JUMP, 3, 0, 0]).contains("without a rest"));
+    assert!(of(&[0xFE, 1, 0, JUMP, 0xFF, 0xFF, 0xFF]).contains("cut off"));
+    // Into the middle of a note.
+    assert!(
+        of(&[
+            0xFE, 1, 0, 60, 61, 62, JUMP, 4, 0, 0, 5, 0x80, 1, JUMP, 3, 0, 0
+        ])
+        .contains("over each other")
+    );
+    // The same track once more each time round.
+    let twice = [0xFE, 3, 0, 0x93, 1, 14, 0, 0, 0x80, 1, JUMP, 3, 0, 0];
+    let twice = [&twice[..], &[0x80, 9, JUMP, 14, 0, 0]].concat();
+    assert!(of(&twice).contains("opened twice"));
+    // Two tracks that meet only after hours.
+    let long = [
+        0xFE, 3, 0, 0x93, 1, 15, 0, 0, 0x80, 0xFE, 0x7F, JUMP, 8, 0, 0,
+    ];
+    let long = [&long[..], &[0x80, 0xFE, 0x7D, JUMP, 15, 0, 0]].concat();
+    assert!(of(&long).contains("does not repeat"));
+
+    let good = [0xFE, 1, 0, 0x80, 1, JUMP, 3, 0, 0];
+    assert!(open(&piece(&good)).is_ok());
+    let change = |f: &dyn Fn(&mut Spec)| {
+        let mut s = piece(&good);
+        f(&mut s);
+        open(&s).unwrap_err().to_string()
+    };
+    assert!(change(&|s| s.instrument[1] = 100).contains("attack"));
+    assert!(change(&|s| s.instrument[3] = 0).contains("sustain"));
+    assert!(change(&|s| s.instrument[4] = 255).contains("above 127"));
+    assert!(change(&|s| s.piece_volume = 100).contains("volume"));
+    let bytes = piece(&good).build();
+    let archive = SoundArchive::parse(&bytes).unwrap();
+    assert!(Song::open(&bytes, &archive, "OTHER", 0).is_err());
+    assert!(Song::open(&bytes[..90], &archive, "SEQARC_DesertMusic", 0).is_err());
+}
+
+/// Notes of any bytes, and good ones with some of them changed: an error or a piece, never a panic.
+#[test]
+fn hostile_notes_never_panic() {
+    let mut rng = Rng::new(0xD5);
+    let good = [
+        &[
+            0xFE, 3, 0, 0x93, 1, 27, 0, 0, 0xC7, 0, 0xE1, 200, 0, 0x81, 1,
+        ][..],
+        &[0x95, 41, 0, 0, 0x80, 24, JUMP, 15, 0, 0, 0, 0],
+        &[0xC7, 1, 0xC5, 12, 0xC4, 200, 62, 99, 24, 0x94, 27, 0, 0, 0],
+        &[60, 127, 48, 0xC1, 90, 0xC0, 20, 64, 100, 7, 0xFD],
+    ]
+    .concat();
+    assert!(open(&piece(&good)).is_ok());
+    let mut played = 0;
+    for round in 0..4000 {
+        let mut n = good.clone();
+        if round % 4 == 0 {
+            n.truncate(3 + rng.below(n.len() - 3));
+        }
+        for _ in 0..=rng.below(4) {
+            let at = rng.below(n.len());
+            n[at] = rng.next_u64() as u8;
+        }
+        if let Ok(song) = open(&piece(&n)) {
+            let mut synth = Synth::new(Arc::new(song));
+            for _ in 0..3000 {
+                synth.next_sample();
+            }
+            played += 1;
+        }
+    }
+    assert!(played > 100, "{played}");
+}
+
 /// Everything a viewer would do.
 fn use_archive(bytes: &[u8]) -> bool {
     if let Ok(a) = SoundArchive::parse(bytes) {
@@ -415,6 +719,9 @@ fn use_archive(bytes: &[u8]) -> bool {
         Ok(l) => {
             for e in &l.effects {
                 e.decode(bytes).unwrap();
+            }
+            for m in &l.music {
+                let _ = m.open(bytes);
             }
             true
         }

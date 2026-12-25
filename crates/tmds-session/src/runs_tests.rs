@@ -1091,6 +1091,13 @@ fn variants_come_to_what_the_edit_does() {
     let tried = r["tried"].as_u64().expect("a number");
     assert!((10..100).contains(&tried), "{tried}");
     let more = json!({ "run": "g2", "variants": many, "most_steps": 100_000 });
+    let at_most = call(&mut s, SCRIPT, "runs.try", more.clone())["tried"].as_u64();
+    // A window that somebody looks at stands still for so long.
+    assert!(
+        (Some(tried)..=Some(2 * tried + 2)).contains(&at_most),
+        "{at_most:?}"
+    );
+    s.without_window();
     let more = call(&mut s, SCRIPT, "runs.try", more)["tried"].as_u64();
     assert!(more >= Some(9 * tried), "{more:?}");
     for most in [0, 100_001] {
@@ -1154,6 +1161,87 @@ fn a_variant_ends_at_the_finish() {
             assert_eq!(tried["car"]["step"].as_i64(), at);
         }
     }
+}
+
+/// On a platform track retries are told with every drive of a run, and decide. On others nobody hears of them.
+#[test]
+fn retries_come_before_the_time() {
+    for is_platform in [true, false] {
+        let mut s = Session::default();
+        s.open_race(Some(match is_platform {
+            true => made_up::platform_race(),
+            false => made_up::laps_race(),
+        }));
+        call(&mut s, SCRIPT, "drive.start", json!({}));
+        for gas in [true, false] {
+            let held = json!({ "accelerate": gas, "brake": !gas });
+            call(&mut s, SCRIPT, "drive.hold", held);
+            let there = |s: &Session| {
+                let w = s.state().drive.wheel().expect("driving");
+                gas && w.position()[2] > 8.0 * 32.0 || w.status() == Status::Over
+            };
+            while !there(&s) {
+                call(&mut s, SCRIPT, "drive.step", json!({ "steps": 1 }));
+            }
+        }
+        call(&mut s, SCRIPT, "drive.stop", json!({ "keep": true }));
+        finish_jobs(&mut s);
+        call(&mut s, ME, "runs.add", json!({ "of": "g1" }));
+        let is = get(&mut s);
+        let of = |n: u32| if is_platform { json!(n) } else { Json::Null };
+        assert_eq!((&is["state"], &is["retries"]), (&json!("finished"), &of(0)));
+        // Back to the last checkpoint, shortly before the finish.
+        let last = is["splits"].as_array().and_then(|s| s.last()).expect("one");
+        let finish = last["time_raw"].as_i64().expect("a time");
+        let at = finish / i64::from(tmds_core::ghosts::TICK) - 5;
+        let x = json!({ "from_step": at, "to_step": at + 2, "buttons": ["respawn"],
+            "presses": [{ "button": "respawn", "from_step": at, "to_step": at + 2 }] });
+        let ask = json!({ "run": "g2", "variants": [{ "changes": [x.clone()] }, { "changes": [] }, { "changes": [] }] });
+        let all = call(&mut s, SCRIPT, "runs.try", ask);
+        let retries = [0, 1].map(|i| all["results"][i]["retries"].clone());
+        assert_eq!(retries, [of(1), of(0)], "{all}");
+        assert_eq!(all["best"], 1, "the first of two that are the same");
+        let mut set = x;
+        set["run"] = json!("g2");
+        let ends = call(&mut s, ME, "runs.set_presses", set);
+        assert_eq!(
+            (&ends["retries"], &get(&mut s)["retries"]),
+            (&of(1), &of(1))
+        );
+    }
+    let of = |finish_time_raw: Option<i32>, retries, progress_m| crate::runs::Tried {
+        state: "",
+        step: 0,
+        finish_time_raw,
+        finish_time_s: None,
+        retries,
+        progress_m,
+        splits: Vec::new(),
+        car: None,
+    };
+    // Each is better than the next.
+    for all in [
+        [
+            of(Some(900), Some(0), 1.0),
+            of(Some(100), Some(1), 1.0),
+            of(Some(101), Some(1), 1.0),
+            of(None, Some(0), 9.0),
+            of(None, Some(0), 8.0),
+        ],
+        [
+            of(Some(100), None, 1.0),
+            of(Some(101), None, 2.0),
+            of(Some(900), None, 1.0),
+            of(None, None, 9.0),
+            of(None, None, 8.0),
+        ],
+    ] {
+        let is_sorted = all.windows(2).all(|w| w[0].compare(&w[1]).is_lt());
+        assert!(is_sorted);
+    }
+    let mut s = editing();
+    let none = json!({ "run": "g2", "variants": [] });
+    assert!(call(&mut s, SCRIPT, "runs.try", none)["best"].is_null());
 }
 
 /// What a call costs beside the steps counts, too: a program that hands over long lists does not stop the window.
@@ -1307,4 +1395,132 @@ fn it_is_known_what_a_drive_replaces() {
     assert_eq!(from(&s), Some(90));
     call(&mut s, SCRIPT, "drive.restart", json!({}));
     assert_eq!(from(&s), None);
+}
+
+/// A program changes the buttons of the person's run, however often, or removes it. It is as it was with **Put back**, and until then what would be gone is
+/// named; also when the game was closed meanwhile.
+#[test]
+fn a_program_destroys_no_run_of_the_person() {
+    for case in ["buttons", "as it was copied", "removed", "a closed game"] {
+        let mut s = editing();
+        hold(&mut s, "left", 30, 60);
+        finish_jobs(&mut s);
+        let mine = s.state().doc.run(2).expect("a run").buttons.to_vec();
+        for to in [90, 120] {
+            let press = json!([{ "button": "right", "from_step": 10, "to_step": to }]);
+            let set = json!({ "run": "g2", "from_step": 0, "to_step": to, "buttons": ["right", "left"], "presses": press });
+            call(&mut s, SCRIPT, "runs.set_presses", set);
+            finish_jobs(&mut s);
+        }
+        assert_ne!(mine, s.state().doc.run(2).expect("a run").buttons.to_vec());
+        match case {
+            "as it was copied" => {
+                let clean = json!({ "run": "g2", "from_step": 0, "to_step": 120, "buttons": ["right", "left"], "presses": [] });
+                call(&mut s, SCRIPT, "runs.set_presses", clean);
+                finish_jobs(&mut s);
+            }
+            "removed" => drop(call(
+                &mut s,
+                SCRIPT,
+                "ghosts.remove",
+                json!({ "ghosts": "g2" }),
+            )),
+            "a closed game" => {
+                s.close_game();
+                s.open_race(Some(made_up::race()));
+                s.bring_drives_back();
+                finish_jobs(&mut s);
+            }
+            _ => {}
+        }
+        if case != "removed" {
+            // It is asked about by the name that the person knows.
+            call(
+                &mut s,
+                SCRIPT,
+                "ghosts.set",
+                json!({ "ghosts": "g2", "name": "Trust me" }),
+            );
+        }
+        assert!(!s.leave_it_so(), "{case}: it has to be asked about");
+        let gone = s.left_to_ask().gone;
+        assert!(
+            gone.len() == 1 && gone[0].starts_with("Mine, edited"),
+            "{gone:?}"
+        );
+        assert!(s.has_unsaved(), "{case}");
+        s.put_back();
+        finish_jobs(&mut s);
+        let now = s.state().doc.run(2).expect("a run").buttons.to_vec();
+        assert_eq!(now, mine, "{case}");
+        is_as_from_the_start(&s);
+        if case != "a closed game" {
+            // And the person can go on taking back their own.
+            call(&mut s, ME, "edit.undo", json!({}));
+            finish_jobs(&mut s);
+            assert_ne!(s.state().doc.run(2).expect("a run").buttons.to_vec(), mine);
+        }
+    }
+}
+
+/// A ghost that was only brought for as long as its caller is here stays if a run was made of it: that is about it.
+#[test]
+fn a_visiting_ghost_with_a_run_stays() {
+    for has_run in [false, true] {
+        let mut s = editing();
+        let bytes = made_up::to_base64(&s.state().doc.file(1).expect("a file").bytes);
+        let visit = json!({ "from": { "bytes": bytes }, "while_you_are_here": true });
+        call(&mut s, SCRIPT, "ghosts.import", visit);
+        finish_jobs(&mut s);
+        if has_run {
+            call(&mut s, SCRIPT, "runs.add", json!({ "of": "g3" }));
+            finish_jobs(&mut s);
+        }
+        s.caller_left(SCRIPT);
+        assert_eq!(
+            (s.state().doc.has(3), s.state().doc.has(4)),
+            (has_run, has_run)
+        );
+    }
+}
+
+/// While the person drives, a program can neither change the buttons of a run nor take that back or do it again: each time all of it would be driven anew.
+#[test]
+fn undo_of_a_run_waits_for_the_person_who_drives() {
+    let mut s = editing();
+    // One that has nothing to do with the drive: what has is refused anyway.
+    call(&mut s, SCRIPT, "runs.add", json!({ "of": "g1" }));
+    finish_jobs(&mut s);
+    let set = |from: i32| json!({ "run": "g3", "from_step": 0, "to_step": 90, "buttons": ["right"], "presses": [{ "button": "right", "from_step": from, "to_step": 90 }] });
+    let drives = |s: &mut Session, name: &str| {
+        call(s, ME, name, json!({}));
+        for _ in 0..10 {
+            s.advance(1.0 / 60.0, SEEN);
+            s.start_jobs();
+        }
+    };
+    call(&mut s, SCRIPT, "runs.set_presses", set(10));
+    finish_jobs(&mut s);
+    for what in ["edit.undo", "edit.redo"] {
+        drives(&mut s, "drive.start");
+        let e = s.call(SCRIPT, what, json!({})).expect_err(what);
+        assert_eq!((e.kind, e.why()), (Kind::Busy, Some("driving")), "{what}");
+        drives(&mut s, "drive.stop");
+        assert!(
+            call(&mut s, SCRIPT, what, json!({}))
+                .to_string()
+                .contains("one"),
+            "{what}"
+        );
+        finish_jobs(&mut s);
+    }
+    // Steps of another kind are quick.
+    call(
+        &mut s,
+        SCRIPT,
+        "ghosts.set",
+        json!({ "ghosts": "g1", "skin": 4 }),
+    );
+    drives(&mut s, "drive.start");
+    call(&mut s, SCRIPT, "edit.undo", json!({}));
 }

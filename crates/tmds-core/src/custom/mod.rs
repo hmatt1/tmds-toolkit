@@ -1,10 +1,11 @@
 //! Custom tracks: the packed form in which the game saves and sends them. Spec: `docs/formats/custom-tracks.md`.
-//! Read-only. Where they lie in a save file: [`crate::save`].
+//! Where they lie in a save file: [`crate::save`].
 //!
 //! - [`PackedTrack::decode`]: every field, with the size rule; [`PackedTrack::problems`] names what is wrong (§1).
 //! - [`TrackHeader`]: names, date, difficulty, goals as stored (§3, §4). [`StoredName`] keeps a name out of `Debug`.
 //! - [`CustomTrack::load`]: the placed track, as raced, in the form of the built-in ones (§2).
 //! - [`missing`]: what a track lacks before it can be raced to the end (§5).
+//! - [`NewTrack::pack`]: the way back, for a copy of a save (`docs/studio/into-the-game.md`). [`GameName`] is a name the game could have.
 //!
 //! # Names are personal
 //! Only [`StoredName::text`] and [`StoredName::shown`] give a name out. No error, no `Debug` and no
@@ -34,6 +35,7 @@
 mod header;
 mod packed;
 mod track;
+mod write;
 
 pub use header::{
     MAX_NAME_LEN, NAME_FIELD_LEN, NO_RETRIES, Note, RetryGoals, SavedDate, StoredName, TimeGoals,
@@ -43,7 +45,11 @@ pub use packed::{
     HEADER_BITS, MAX_PACKED_LEN, MIN_PACKED_LEN, PIECE_BITS, PackedPiece, PackedTrack, Problem,
     packed_len,
 };
-pub use track::{CustomTrack, Missing, missing};
+pub use track::{CustomTrack, Missing, WornTrack, missing};
+pub use write::{
+    GAME_NAME_LEN, GameName, MAX_AUTHOR_RETRIES, MAX_GAME_LAPS, MAX_GAME_PIECES, NameProblem,
+    NewTrack, PackProblem,
+};
 
 use crate::tracks::TrackError;
 
@@ -63,6 +69,15 @@ pub enum CustomError {
         path: String,
         problems: Vec<Problem>,
     },
+    #[error("it has blocks of your own on it, which only the toolkit knows")]
+    OwnBlocks,
+    /// The number of the game's block that it stands for.
+    #[error(
+        "a block of your own is missing that stands for {0:#04x} there, or it is another version of it"
+    )]
+    MissingBlock(u8),
+    #[error("this layout is not written as it should be")]
+    Layout,
     #[error(transparent)]
     Track(#[from] TrackError),
 }

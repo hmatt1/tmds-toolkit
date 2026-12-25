@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use serde_json::{Value as Json, json};
 use tmds_core::tracks::TrackSource;
+use tmds_models::Thing;
+use tmds_models::wanted::{Refused, What, Wishes};
 use tmds_session::Error;
-use tmds_sim::World;
 
 use crate::folders::tests::Room;
 use crate::protocol::{End, serve_mcp};
@@ -196,7 +197,29 @@ fn older_clients_are_served() {
 
 #[test]
 fn the_tools_name_every_command() {
-    let tools = crate::mcp::tools();
+    for joined in [false, true] {
+        names_every_command(joined);
+    }
+    // In the app nothing is promised that is not so there.
+    let joined = crate::mcp::tools(true).to_string();
+    for wrong in [
+        "empty studio",
+        "for yourself",
+        "time stands still",
+        "drop_unsaved",
+        "unsaved work",
+        "takes back the last change",
+    ] {
+        assert!(!joined.contains(wrong), "{wrong}");
+        assert!(
+            crate::mcp::tools(false).to_string().contains(wrong),
+            "{wrong}"
+        );
+    }
+}
+
+fn names_every_command(joined: bool) {
+    let tools = crate::mcp::tools(joined);
     let all = tools.as_array().expect("a list");
     assert_eq!(all.len(), 8);
     let words = |name: &str| {
@@ -208,10 +231,15 @@ fn the_tools_name_every_command() {
     let both = words("query") + &words("run");
     for s in tmds_session::specs() {
         let (_, verb) = s.name.split_once('.').expect("two parts");
-        let is_there = both.contains(s.name) || both.contains(&format!(".{verb}"));
+        // Its picture comes with the tool `look`.
+        let is_there = both.contains(s.name)
+            || both.contains(&format!(".{verb}"))
+            || s.name == "tracks.look"
+            || s.name == "jobs.cancel"
+            || joined && crate::seat::is_refused(s.name).is_some();
         assert!(
             is_there
-                || ["calls", "events", "app", "commands"]
+                || ["calls", "events", "app", "commands", "video"]
                     .iter()
                     .any(|g| s.name.starts_with(g)),
             "{}",
@@ -224,7 +252,7 @@ fn the_tools_name_every_command() {
     }
     // All of it is in every conversation: about 3000 tokens.
     assert!(
-        tools.to_string().len() < 14_000,
+        tools.to_string().len() < 15_000,
         "{}",
         tools.to_string().len()
     );
@@ -511,7 +539,7 @@ fn a_mistake_of_ours_ends_one_studio() {
         fn about(&self, _: TrackSource) -> Result<Json, Error> {
             unreachable!()
         }
-        fn world(&self, _: TrackSource, _: u8) -> Result<World, Error> {
+        fn model(&self, _: &What, _: &Wishes) -> Result<Thing, Refused> {
             unreachable!()
         }
     }

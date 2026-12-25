@@ -12,6 +12,8 @@ pub enum Place {
     Window,
     /// About what the person at the app has done, or only for them.
     Person,
+    /// Only in the app: it needs whatever draws the picture.
+    App,
 }
 
 impl Place {
@@ -21,6 +23,9 @@ impl Place {
             Self::Anywhere => None,
             Self::Window => Some("a window: without one use playback.advance"),
             Self::Person => Some("the person at the app"),
+            Self::App => Some(
+                "the app: join it with --join. To save a video the person has to have chosen a folder for that there, under Programs and AI",
+            ),
         }
     }
 }
@@ -57,14 +62,14 @@ const fn only(place: Place, h: Help) -> Help {
 
 const NOTHING: &str = "Nothing but that it worked: an empty object.";
 const COUNT: &str = "`count`: how many ghosts were meant. After every edit also `revision`, if it has changed anything.";
-const ENDS: &str = "`run`, and how it ends now: `state`, `driven_to_step`, `finish_time_s`, `finish_gap_s` (against the ghost it was copied from, below 0 is faster), both also as `_raw`.";
+const ENDS: &str = "`run`, and how it ends now: `state`, `driven_to_step`, `finish_time_s`, `finish_gap_s` (against the ghost it was copied from, below 0 is faster), both also as `_raw`, and `retries` (`null` but on a platform track).";
 const KEPT: &str = "`ghost`: the ghost that the drive was kept as, or `null`.";
 
 pub const HELP: &[Help] = &[
     row(
         "app.hello",
-        r#"{ "api": "0.1" }"#,
-        "`api`, `version`, `studio` (`own`, or `joined` for one that a person works in), `session`, `you`, `window`, `game`, `track`, `revision`, `rights` (the names of the folders for `read` and `write`, `overwrite`, `library`).",
+        r#"{ "api": "0.1", "name": "my script" }"#,
+        "`api`, `version`, `studio` (`own`, or `joined` for one that a person works in), `session`, `you`, `window`, `game`, `track`, `driver` (who is at the wheel: `person`, or the `you` of a program), `revision`, `changes_by_others` (how many of those were not yours), `rights` (the names of the folders for `read` and `write`, `overwrite`, `library`; and `app`, what the person has allowed in the app: `write`, whether you can save videos, and `left_bytes`, how much room there is for them).",
     ),
     row(
         "commands.list",
@@ -79,17 +84,22 @@ pub const HELP: &[Help] = &[
     row(
         "tracks.list",
         r#"{ "with_ghosts": true }"#,
-        "`tracks`: for each its `track`, its `name` in the app like `Stadium A1`, `environment`, `kind`, `has_ghosts`.",
+        "`tracks`: for each its `track`, its `name` in the app like `Stadium A1`, `environment`, `kind`, `has_ghosts`, and `can_drive`: whether `tracks.open` opens it.",
     ),
     row(
         "tracks.get",
         r#"{ "track": "sta/practice/0" }"#,
-        "`track`, `name`, `environment`, `kind`, `laps`, `checkpoints` in each lap, `blocks`, `medals` with the times to beat, `start_m`, `open`.",
+        "`track`, `name`, `environment`, `kind`, `laps`, `checkpoints` in each lap, `blocks`, `medals` with the times to beat, or on a platform track the `respawns` that are still enough, `to_build_with` (a puzzle: which `block` it gives, the `count`, and its `slot` in the game's bar; else `null`), `start_m`, `open`.",
     ),
     row(
         "tracks.open",
         r#"{ "track": "sta/practice/0" }"#,
         "`job`, `state`, `track`, `name`, and `ghosts`: the names of those that are on it.",
+    ),
+    row(
+        "tracks.look",
+        r#"{ "size_px": 400 }"#,
+        "`png`: the picture, in base64; and in numbers what is where on it: `track`, `step`, `size_px`, `map` (which part of the world it is), `heights_m`, `ghosts` with their `colour`, `position_m`, `kmh` and `at_px`, `ghosts_left_out`, `places` (checkpoints and the finish), `colours`.",
     ),
     row(
         "events.subscribe",
@@ -112,12 +122,17 @@ pub const HELP: &[Help] = &[
     row(
         "jobs.get",
         r#"{ "job": "j1" }"#,
-        "`job`, `state` (`running`, `done`, `failed`), `ghost` that it has made, `error`.",
+        "`job`, `state` (`running`, `done`, `failed`), `ghost` that it has made, `error`. Of a video also `done` and `of`, in pictures (after the last one the file is put together), `waits_for`: what holds it back, the person's `drive`, their own `video`, or its `track`, which is still being built; and when it is there `file`: its name, `size`, `sound`: `inside`, `file` or `none`, `sound_file`, and `warning` if something of it is not as you wanted.",
     ),
     row(
         "jobs.wait",
         "{}",
-        "`state`: `done`. With a `job` also that, and the `ghost` that it has made. If the job has failed, its error.",
+        "`state`: `done`, when nothing of yours is being worked on. With a `job` also that, and the `ghost` or the `file` that it has made, with its `size`, `sound`, `sound_file` and `warning`. If the job has failed, its error.",
+    ),
+    row(
+        "jobs.cancel",
+        r#"{ "job": "j1" }"#,
+        "`job`, and its `state` now: `failed` if it was stopped, `done` if it was done already. Of a video nothing is left then; with `wait: false` it can still be `running` for a moment.",
     ),
     row(
         "calls.cancel",
@@ -129,7 +144,7 @@ pub const HELP: &[Help] = &[
         row(
             "ghosts.list",
             "{}",
-            "`ghosts`: for each `ghost`, `track`, `name`, `finish_time_s` and `finish_time_raw` (`null`: not finished), `shown`, `skin`, `offset_steps`, `kind`, `colour`, `opacity`, `name_tag`, `tags`, `locked`, `state` (`ready`, or `elsewhere` for another track), `job`, `why`, `buttons_state`.",
+            "`ghosts`: for each `ghost`, `track`, `name`, `finish_time_s` and `finish_time_raw` (`null`: not finished), `retries` (on a platform track, `null` if nobody knows them), `shown`, `skin`, `offset_steps`, `kind`, `colour`, `opacity`, `name_tag`, `tags`, `locked`, `state` (`ready`, or `elsewhere` for another track), `job`, `why`, `buttons_state`.",
         ),
     ),
     with(
@@ -220,7 +235,7 @@ pub const HELP: &[Help] = &[
     row(
         "effects.get",
         "{}",
-        "`preset` for what is heard and `seen` for what is seen (`null` if it is none of them), and for `engine`, `nearest_engine`, `checkpoint`, `skid`, `crash`, `horn`, `boost_sound`, `countdown_beeps`, `countdown_pictures`, `start_lamps`, `race_display`, `fades`, `turning_sky`, `tyre_smoke`, `car_lights`, `guessed_braking` each whether it is `on`, `whose`, `how` sure it is for the followed ghost (`exact`, `worked_out`, `partly_ours` or `ours`), and whether it is `in_the_game` here.",
+        "`preset` for what is heard and `seen` for what is seen (`null` if it is none of them), and for `music`, `engine`, `nearest_engine`, `checkpoint`, `skid`, `crash`, `horn`, `boost_sound`, `countdown_beeps`, `countdown_pictures`, `start_lamps`, `race_display`, `fades`, `turning_sky`, `tyre_smoke`, `car_lights`, `guessed_braking` each whether it is `on`, `whose`, `how` sure it is for the followed ghost (`exact`, `worked_out`, `partly_ours` or `ours`), and whether it is `in_the_game` here.",
     ),
     row(
         "sound.set",
@@ -238,7 +253,14 @@ pub const HELP: &[Help] = &[
         r#"{ "camera": "bumper", "when": "watching", "boosts": true }"#,
         "`camera`, and for `driving` and for `watching` whether it does each by itself: `loops`, `jumps`, `boosts`, `finish`, `reversing`. How all of it stands now.",
     ),
-    only(Place::Window, row("playback.play", "{}", NOTHING)),
+    only(
+        Place::Window,
+        row(
+            "playback.play",
+            "{}",
+            "`shown`: whether the race is on the screen now; `waiting`: why the clock does not run yet, or `null`.",
+        ),
+    ),
     row("playback.pause", "{}", NOTHING),
     row(
         "playback.seek",
@@ -281,7 +303,7 @@ pub const HELP: &[Help] = &[
     row(
         "drive.get",
         "{}",
-        "`state`, `who`, `against`, `step` that is shown, `waits_at_step` if the physics lab looks back from the drive's end, `position_m`, `race_time_s`, `kmh`, `lap`, `laps`, `respawns`, `last_split`, `finish_time_s`, `won`, `refused_piece`, `late_steps`, `events`, `kept`, `job`, and of the person's finished drives that nobody has decided about the `last` one and the `fastest`; times also as `_raw`.",
+        "`state`, `who`, `against`, `step` that is shown, `waits_at_step` if the physics lab looks back from the drive's end, `position_m`, `race_time_s`, `kmh`, `lap`, `laps`, `respawns`, `counts_respawns` (a platform track: they count, not the time), `last_split`, `finish_time_s`, `won`, `refused_piece`, `late_steps`, `events`, `kept`, `job`, and of the person's finished drives that nobody has decided about the `last` one and the `fastest`; times also as `_raw`.",
     ),
     row("drive.from_here", "{}", NOTHING),
     row("drive.back", r#"{ "steps": 120 }"#, NOTHING),
@@ -359,13 +381,13 @@ pub const HELP: &[Help] = &[
         row(
             "runs.get",
             r#"{ "run": "g4", "at_step": 100 }"#,
-            "`run`, `name`, `of`, `first_step`, `last_step`, `changed_from_step` (the buttons), `differs_from_step` (the car), `state` (`finished`, `no_more_buttons`, `too_many_pieces`, `back_to_start`), `driven_to_step`, `finish_time_s`, `finish_gap_s`, `splits`, `missed`, and `car` before `at_step`: `step`, `position_m`, `kmh`, `velocity_m_per_s`, `direction`.",
+            "`run`, `name`, `of`, `first_step`, `last_step`, `changed_from_step` (the buttons), `differs_from_step` (the car), `state` (`finished`, `no_more_buttons`, `too_many_pieces`, `back_to_start`), `driven_to_step`, `finish_time_s`, `finish_gap_s`, `retries` (`null` but on a platform track), `splits`, `missed`, and `car` before `at_step`: `step`, `position_m`, `kmh`, `velocity_m_per_s`, `direction`.",
         ),
     ),
     row(
         "runs.try",
         r#"{ "run": "g4", "along": "gold", "variants": [{ "changes": [] }, { "changes": [{ "from_step": 80, "to_step": 119, "buttons": ["accelerate"], "presses": [] }] }] }"#,
-        "`tried`: how many of the variants, from the first on; `results`: for each `state`, `step`, `finish_time_s`, `progress_m`, `splits`, `car`.",
+        "`tried`: how many of the variants, from the first on; `best`: the number of the best one, from 0 on, on a platform track by retries before the time; `results`: for each `state`, `step`, `finish_time_s`, `retries` (`null` but on a platform track), `progress_m`, `splits`, `car`.",
     ),
     row(
         "runs.hold_last",
@@ -382,7 +404,7 @@ pub const HELP: &[Help] = &[
     row(
         "edit.undo",
         "{}",
-        "`undone`: what it was, in words; `null` if there was nothing.",
+        "`undone`: what it was, in words; `null` if there was nothing, and then `why`. For the person also `also`: how many `blocks` that others have put into the same track went with it, and whose (`by`).",
     ),
     row(
         "edit.redo",
@@ -394,9 +416,140 @@ pub const HELP: &[Help] = &[
         r#"{ "ghost": "g3", "at": { "of": { "ghost": "g3", "step": 60 } } }"#,
         "`job`, `state`. The car is there then, and waits.",
     ),
+    only(
+        Place::App,
+        row(
+            "video.get_plan",
+            r#"{ "from_step": 0, "to_step": 600, "size_px": [1280, 720] }"#,
+            "`from_step`, `to_step`, `length_s`, `pictures`, `size_px`, `about_bytes` (mostly fewer, and at times a little more; `null` for numbered pictures), whether it is `possible` here and has `sound` and `music`, and `why` if something is missing.",
+        ),
+    ),
+    only(
+        Place::App,
+        row(
+            "video.export",
+            r#"{ "to": { "app": "race.mp4" }, "without": ["names"] }"#,
+            "`from_step`, `to_step`, `countdown`, `length_s`, `pictures`, `size_px`, `about_bytes` (mostly fewer, and at times a little more), and `job`, `state`. When it is there also `file`: its real name, `size` in bytes, `sound`: `inside`, `file` or `none`, `sound_file` if it is a file beside it, and `warning` if something of it is not as you wanted. With `dry_run` `possible` and `sound` too, which are `null` with `wait: false` as long as nobody knows. If it is `cancelled` and `why` is `the_persons`, the person has stopped it: do not begin it again unless they ask you to.",
+        ),
+    ),
+    row(
+        "models.export",
+        r#"{ "what": "sta/0x07", "to": { "path": "ghosts/finish.glb" }, "collision": true }"#,
+        "`name`, `triangles`, `lost`: in sentences what of it other programs cannot show. With `return` the file as `bytes`, in base64; with a path `path`, `size`, `replaced`.",
+    ),
     row("ghosts.remove", r#"{ "ghosts": "g1" }"#, COUNT),
     // `g5` is another run.
     row("runs.discard", r#"{ "run": "g5" }"#, NOTHING),
+    // The tracks that are built here come last: they are counted with the ghosts, whose numbers are written above.
+    row(
+        "build.new",
+        r#"{ "environment": "stadium", "name": "Mine" }"#,
+        "`track`: its name from now on, like `t4`.",
+    ),
+    row("build.open", r#"{ "track": "last" }"#, NOTHING),
+    row(
+        "build.place",
+        r#"{ "blocks": [{ "block": "sta/0x01", "cell": [8, 0, 16] }, { "block": "sta/0x07", "cell": [8, 0, 15] }] }"#,
+        "`track`, and what was `replaced`: a list of blocks with `block`, `cell` and `rotation`.",
+    ),
+    row(
+        "build.move",
+        r#"{ "block": { "block": "sta/0x07", "cell": [8, 0, 15] }, "cell": [8, 0, 14] }"#,
+        "As `build.place`: `track`, `replaced`.",
+    ),
+    row(
+        "build.wear",
+        r#"{ "blocks": [{ "block": "sta/0x07", "cell": [8, 0, 14] }] }"#,
+        NOTHING,
+    ),
+    row(
+        "build.remove",
+        r#"{ "blocks": [{ "block": "sta/0x07", "cell": [8, 0, 14] }] }"#,
+        NOTHING,
+    ),
+    row("build.set", r#"{ "laps": 3 }"#, NOTHING),
+    // Earlier visits are in the person's library.
+    only(
+        Place::Person,
+        row("build.go_back", r#"{ "when": 60 }"#, NOTHING),
+    ),
+    with(
+        &["tracks[].name"],
+        row(
+            "build.list",
+            "{}",
+            "`tracks`: each `track` with its `name`, `environment`, how many `blocks`, whether it is `open` in the builder, and whether you `may_change` it. A solution of a puzzle has in `solves` which one.",
+        ),
+    ),
+    with(
+        &["name"],
+        row(
+            "build.get",
+            "{}",
+            "`track`, `name`, `environment`, `blocks`, `open`, `may_change`; `list`: its blocks in the game's order, each with `block`, `cell`, `rotation`, and `own` where a block of your own stands; `own`: those, if there are any, each with its `own`, the game's `block` that it stands for, the `count` of its places and its `name`; `most_blocks` there can be; `laps`; `missing`: what it still needs; `best_s`: the best time on exactly these blocks, or `null`; `best_in_one_go`: whether it was driven without going back in time; `before`: the states for `build.go_back`, each with `when` and its number of `blocks`. A solution of a puzzle also has `solves` and `puzzle`: its `track`; `given`: so many blocks of `list`, the first ones, belong to the puzzle and stay; `to_build_with`: each `block` with how many are `left` `of` those there are; `medal`: what the best time wins, or `null`. `no_solution`: why a file that says it is one is none.",
+        ),
+    ),
+    row(
+        "build.ends",
+        "{}",
+        "`ends`: each `cell` and `side`, as `build.fits` takes them, and the `block` whose road ends there.",
+    ),
+    row(
+        "build.fits",
+        r#"{ "end": { "cell": [8, 0, 16], "side": "-z" } }"#,
+        "`fits`: each `block`, the `ways` to put it there (`cell`, `rotation`), and how `often` the game's tracks go on like that; `total`: how many there are.",
+    ),
+    row("build.copy", r#"{ "track": "last" }"#, "`track`: the copy."),
+    row(
+        "build.export",
+        r#"{ "track": "last", "to": { "path": "ghosts/hills.tmdstrack" } }"#,
+        "`track`; `path` and `size` of the file, and whether one was `replaced`, or with `return` its `bytes` in base64; `goes_on_from`: the tracks of the game that it goes on from, whose part is not in the file; `own`: the blocks of your own that are on it and go along, each with its `count`, and its `name` with `block_names`; how many `ghosts` are in it, and in `not_yours` those that somebody else has driven or of which nobody has said whose they are; `missing_blocks`: the game's blocks in whose place a ghost has driven on one of somebody's own that is not in the file.",
+    ),
+    row(
+        "build.import",
+        r#"{ "from": { "path": "ghosts/hills.tmdstrack" } }"#,
+        "`track`: its name from now on, like `t4`; `is_new`: whether it was not there already; `goes_on_from`, `own` and `missing_blocks` as in `build.export`; how many `ghosts` are in the file; `left_out`: so many ghosts and blocks in it could not be used; with `with_ghosts` also `ghost_files`, each for the `from` of `ghosts.import`.",
+    ),
+    row("build.clear", r#"{ "track": "last" }"#, NOTHING),
+    row(
+        "build.solve",
+        r#"{ "puzzle": "puz/easy/0" }"#,
+        "`track`: its name from now on, like `t4`; `is_new`: whether it was made just now.",
+    ),
+    row("build.close", "{}", NOTHING),
+    row(
+        "own.new",
+        r#"{ "of": "sta/0x02", "name": "Mine" }"#,
+        "`block`: its name from now on, like `b2`.",
+    ),
+    row("own.open", r#"{ "block": "last" }"#, NOTHING),
+    row("own.shape", r#"{ "kind": "hill", "height_m": 1 }"#, NOTHING),
+    row(
+        "own.lift",
+        r#"{ "points": [[4, 4]], "by_m": 0.5 }"#,
+        NOTHING,
+    ),
+    row(
+        "own.ground",
+        r#"{ "ground": "grass", "fields": [[3, 3], [4, 3]] }"#,
+        NOTHING,
+    ),
+    row("own.set", r#"{ "name": "Mine" }"#, NOTHING),
+    with(
+        &["name"],
+        row(
+            "own.get",
+            "{}",
+            "`block`, `name`; `of`: the game's block that is changed; `open`: whether it is in the editor; `may_change`; `can_dip`: whether anything of it can be below the road's level; `way`: the way of a road that goes straight through it, as `turn` in `own.shape`, or `null`; `shape`: the ready shape it has, with `kind`, `height_m`, `length_m` and `turn`, or `null`; `points`: how many there are by x and by z; `heights_cm`: a row for each point by x, in it one for each by z; `shut`: the points that stay where they are; `grounds`: if anything is painted, a row for each field by x, in it one for each by z, `null` where it is as the game has it.",
+        ),
+    ),
+    row(
+        "own.try",
+        "{}",
+        "`cars`: from the slowest to the fastest one `speed_km_h`, `verdict` (`rolls`, `lands_well`, `bumps`, `hits_hard`, `beside_the_road`, `off_the_road`, `on_its_roof`, `stuck` or `unknown`), `speed_behind_km_h`, `longest_flight_steps`, and `hits`: `at_m` from where the block begins and `speed_m_s`. None, if no road goes straight through. `too_high`: the game may not find the block under a car up there.",
+    ),
+    row("own.close", "{}", NOTHING),
+    row("own.delete", r#"{ "block": "last" }"#, NOTHING),
 ];
 
 /// What is done in the visit between the examples: before this method, these calls.
@@ -447,7 +600,7 @@ fn leave_out(path: &[&str], within: &mut Json) -> usize {
             .sum();
     }
     // The number of the ghost or run that this is about, which is what it is called until somebody gives it a name.
-    let number = ["ghost", "run", "stored"]
+    let number = ["ghost", "run", "stored", "track"]
         .iter()
         .find_map(|k| within.get(*k).filter(|v| v.is_string()).cloned());
     let Some(field) = within.get_mut(*first) else {

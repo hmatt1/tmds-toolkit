@@ -707,14 +707,12 @@ struct TmdsNoGraphics {
     void setSpritePalette(const NameId<GraphicsNames>&, int) {}
 };
 static TmdsNoGraphics tmdsNoGraphics;
+// The start's model is a TmdsModel here, without a shader: its lamps, which a drive from a placed piece sets, are the same bytes for all.
 struct EditorVisual {
-    u8* shader;
+    static u8 shader[8];
 };
+u8 EditorVisual::shader[8];
 static void raceTrackSetPieces(RaceTrack*, TrackPiece**, BOOL) {}
-static BOOL raceTrackSetCurrentPieceAt(RaceTrack*, VecFx32*) {
-    tmdsNotReached("raceTrackSetCurrentPieceAt");
-    return FALSE;
-}
 static void trackPieceReloadModel(TrackPiece*) {}
 static void trackSceneSetStartModel(TrackScene*, EditorVisual*) {}
 static void raceHudHideTop(RaceHud*) {}
@@ -744,6 +742,12 @@ static CollisionWorld* g_world;
 static RaceState* g_state;
 enum { RULES_RACE, RULES_QUICK, RULES_PLATFORM, RULES_PUZZLE, RULES_TEST_DRIVE };
 static int g_rules;
+// Where a test drive from any place begins, as TrackEditor::toggleTestDrive gives it.
+static struct {
+    int has;
+    VecFx32 point;
+    u8 rotation;
+} g_from;
 static TrackEditor* g_editor;
 // The state's own two flags: the finish was handled; it is fading out for good (0 when it has none).
 static u8 *g_finishHandled, *g_fadingOut;
@@ -984,8 +988,9 @@ int tmds_sim_file(const char* path, const unsigned char* data, int len) {
 }
 
 // A new, empty track: the race's objects as InGameMode::enter makes them, the ground plane as trackSceneLoad makes it.
+// ownTrack: one that somebody has built. The game has it as difficulty 6, and that decides more than its name (StartRaceState::enter).
 // Precondition (Rust): the car reference has loaded all three cars (tmds_cars_begin).
-int tmds_sim_begin(int environment, int laps, int checkpoints, int modelHeight, int rules) {
+int tmds_sim_begin(int environment, int laps, int checkpoints, int modelHeight, int rules, int ownTrack) {
     TMDS_ENTRY_BEGIN
     endRun();
     raceSetup = new RaceSetup();
@@ -994,8 +999,9 @@ int tmds_sim_begin(int environment, int laps, int checkpoints, int modelHeight, 
         return 2;
     }
     g_rules = rules;
+    g_from.has = 0;
     raceSetup->mode = modes[rules];
-    raceSetup->difficulty = 0;
+    raceSetup->difficulty = ownTrack ? 6 : 0;
     raceSetup->trackNumber = 0;
     raceSetup->environment = environment;
     g_padTouch = new PadTouchInput();
@@ -1114,6 +1120,18 @@ int tmds_sim_trigger(int checkpoint, int piece, const int* matrix12) {
     TMDS_ENTRY_END
 }
 
+// The test drive will begin at this point and with this rotation, and count nothing. Before tmds_sim_race.
+int tmds_sim_from(const int* point3, int rotation) {
+    TMDS_ENTRY_BEGIN
+    if (g_rules != RULES_TEST_DRIVE) {
+        return 2;
+    }
+    g_from.has = 1;
+    g_from.point.x = point3[0], g_from.point.y = point3[1], g_from.point.z = point3[2];
+    g_from.rotation = (u8)rotation;
+    TMDS_ENTRY_END
+}
+
 // The grid ([y][x][z]); then the race as the game begins it: RaceModeRace::enter from the loading state (35), `menuUpdates` race
 // (races and quick races)
 // updates behind the ghost menu, GhostSelectScreen::leave's raceTrackResetWithHud, and enter from the ghost menu (88).
@@ -1126,15 +1144,15 @@ int tmds_sim_race(const unsigned char* grid8000, int menuUpdates) {
     if (g_rules >= RULES_PUZZLE) {
         // TrackEditor::toggleTestDrive; a puzzle's drive has fullRun too, until startTestDrive clears it.
         EditorTestDrive* drive = static_cast<EditorTestDrive*>(g_state);
-        VecFx32 none = {0, 0, 0};
-        drive->fullRun = 1;
-        editorTestDriveSetStart(drive, 0, &none, 0);
+        drive->fullRun = !g_from.has;
+        editorTestDriveSetStart(drive, g_from.has, &g_from.point, g_from.rotation);
         raceTrack->respawnCount = 0;
         drive->startTestDrive();
         return 0;
     }
     g_state->enter(35);
-    if (g_rules == RULES_PLATFORM) {
+    // RaceModeRace::enter leads an own track straight into the race: there is no ghost to choose, and nothing runs before it.
+    if (g_rules == RULES_PLATFORM || (g_rules == RULES_RACE && raceSetup->difficulty == 6)) {
         return 0;
     }
     for (int i = 0; i < menuUpdates; i++) {

@@ -14,9 +14,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::Value as Json;
 use shown::{NOTHING, Proof};
+use tmds_core::build::Block;
 use tmds_core::cars::CarLibrary;
+use tmds_core::custom::{CustomTrack, PackedTrack};
 use tmds_core::rom::Rom;
-use tmds_core::tracks::{PlaceOptions, TrackLibrary, TrackSource};
+use tmds_core::tracks::{CustomSource, PlaceOptions, TrackLibrary, TrackSource};
 use tmds_core::vfs::Vfs;
 use tmds_sim::record::{Phase, Rule, Source, StepRecord};
 use tmds_sim::{Buttons, State, World, step};
@@ -28,8 +30,12 @@ fn variable(name: &str) -> PathBuf {
         .into()
 }
 
-/// StadiumC2 is `sta/medium/1`.
-fn source_of(race: &str) -> TrackSource {
+/// Of the state that a trace begins with. StadiumC2 is `sta/medium/1`, `pla-practice-0` is a platform track's name in the files.
+fn source_of(state: &str) -> TrackSource {
+    if let Some(t) = TrackSource::parse(&state.replace('-', "/")) {
+        return t;
+    }
+    let race = state.split('-').next().expect("a name");
     let (name, number) = race.split_at(race.len() - 2);
     let folder = match name {
         "Stadium" => "sta",
@@ -60,8 +66,41 @@ impl Game<'_> {
         let options = PlaceOptions {
             balloon_variant: head["balloon_variant"].as_u64().unwrap_or(0) as u8,
         };
-        let source = source_of(state.split('-').next().unwrap());
-        let track = self.tracks.load(&self.vfs, &source, options).unwrap();
+        let track = if let Some(puzzle) = state.strip_prefix("built-") {
+            // A puzzle with blocks placed, which come after its own.
+            let puzzle = self.tracks.puzzle(&self.vfs, &source_of(puzzle)).unwrap();
+            let mut layout = puzzle.begin();
+            let all = head["pieces"].as_array().expect("its blocks");
+            for p in &all[puzzle.given.len()..] {
+                let n = |v: &Json| v.as_u64().expect("a number") as u8;
+                let block = Block {
+                    id: n(&p["id"]),
+                    cell: [0, 1, 2].map(|i| n(&p["cell"][i])),
+                    turn: n(&p["rotation"]),
+                    own: None,
+                };
+                layout.put(block).expect("few enough");
+            }
+            let solved = self.tracks.solution(&self.vfs, &puzzle, &layout, options);
+            solved.expect("a solution")
+        } else if head["own"].is_null() {
+            let source = source_of(state);
+            self.tracks.load(&self.vfs, &source, options).unwrap()
+        } else {
+            // One that somebody has built, as a save has it.
+            let hex = head["own"].as_str().expect("hex").as_bytes();
+            let byte = |b: &[u8; 2]| u8::from_str_radix(std::str::from_utf8(b).unwrap(), 16);
+            let packed: Vec<u8> = hex
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| byte(b).unwrap())
+                .collect();
+            let packed = PackedTrack::decode(&packed).expect("a track");
+            let from = CustomSource::PackedFile;
+            let own = CustomTrack::load(&self.tracks, &self.vfs, from, &packed, None, options);
+            own.expect("placed").track
+        };
         let world = World::load(&self.vfs, &self.tracks, &self.cars, &track).unwrap();
         let mut keys = Vec::new();
         for t in lines {
@@ -128,13 +167,12 @@ fn every_equation_gives_the_games_number_again() {
         cars: CarLibrary::from_vfs(&vfs).unwrap(),
         vfs,
     };
-    let mut files: Vec<PathBuf> = std::fs::read_dir(variable("TMDS_EMULATOR_TRACES"))
-        .expect("the folder with the traces")
-        .map(|f| f.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
-        .collect();
-    files.sort();
-    assert!(files.len() >= 162, "only {} traces", files.len());
+    // Those of the list, which `sim_vs_emulator.rs` compares with the simulation. What somebody has just added is not in it yet.
+    let folder = variable("TMDS_EMULATOR_TRACES");
+    let list = include_str!("../../tmds-oracle/tests/emulator_traces.txt").lines();
+    let names = list.filter_map(|l| l.split(' ').next().filter(|n| n.ends_with(".jsonl")));
+    let files: Vec<PathBuf> = names.map(|n| folder.join(n)).collect();
+    assert!(files.len() >= 206, "only {} traces", files.len());
 
     let next = AtomicUsize::new(0);
     let total = Mutex::new((0usize, 0usize, BTreeMap::<Rule, usize>::new(), Vec::new()));
@@ -203,19 +241,10 @@ fn every_equation_gives_the_games_number_again() {
         let idle = proof.idle();
         let no_car = |r: Rule| matches!(r, Rule::SteeringSpringSpeed | Rule::SpringSteering);
         let idle: Vec<_> = idle.into_iter().filter(|at| !no_car(at.0)).collect();
-        // Nobody braked on a speed trap, and one crash there had nothing left to lose; the made-up drives have both. A wheel in the air hangs down as
-        // far as its spring goes, whatever its radius.
-        let rare = [
-            (Rule::Drive, "forward_speed"),
-            (Rule::SpringPressed, "radius"),
-            (Rule::CrashDriveLoss, "kept_drive"),
-        ];
-        assert_eq!(idle, rare);
-        // That one crash on a speed trap, again.
-        let mut zero = proof.always_zero();
-        zero.retain(|at| at.0 != Rule::CrashDriveLoss);
-        assert_eq!(zero, NOTHING);
+        // A wheel in the air hangs down as far as its spring goes, whatever its radius. Braking and crashing on a speed trap are in the platform drives.
+        assert_eq!(idle, [(Rule::SpringPressed, "radius")]);
+        assert_eq!(proof.always_zero(), NOTHING);
         assert!(proof.blunt(0.03).iter().all(|at| at.0 == Rule::Drag));
     }
-    assert!(steps * every > 360_000);
+    assert!(steps * every > 675_000);
 }

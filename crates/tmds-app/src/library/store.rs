@@ -5,7 +5,7 @@
 use super::index::{Edit, Setting};
 use super::index::{Index, Settings};
 #[cfg(all(test, not(target_arch = "wasm32")))]
-use super::index::{keeps, settings, settings_with, settings_without_choices};
+use super::index::{bin_name, keeps, settings, settings_with, settings_without_choices};
 
 /// Why something did not work. No text in it: what is said is in `flow.rs`, and nothing of the system's own words, which could name a
 /// folder.
@@ -15,17 +15,20 @@ pub enum Trouble {
     Refused,
     /// No room.
     Full,
+    /// The list is as long as it may be ([`super::index`]). Nothing has happened.
+    TooMany,
+    /// It is a block, and either too large or too much with all the others ([`super::index::MAX_BLOCKS`]). Nothing has happened.
+    NoRoomForBlocks,
     /// The stored file is not what it was, or is not there. Only what has been read whole is called so.
     Damaged,
     /// What was meant is not there any more as it was: another window has changed it. Nothing has happened.
     Changed,
     /// It is off the list, but its bytes could not be removed yet: another program uses them. The next [`Store::load`] tries again. A
     /// browser removes both or nothing.
-    #[cfg_attr(target_arch = "wasm32", expect(dead_code))]
     Left,
     /// The library was written by a newer version, and is left alone.
     Newer,
-    /// It cannot be read just now: another window holds it and does not let go, or a file cannot be read of which a damaged list would be
+    /// It cannot be read or changed just now: another window holds it and does not let go, the browser does not answer, or a file cannot be read of which a damaged list would be
     /// made again.
     Busy,
 }
@@ -70,6 +73,17 @@ pub trait Store: Send {
     fn choose(&mut self, choice: &Setting) -> Answer<()>;
     /// Forgets everything that is ours, and nothing else. Whether something is to be kept stays: it says nothing of anybody.
     fn clear(&mut self) -> Answer<()>;
+}
+
+/// How long ago, for people. The clock's own time would need the time zone, which nobody tells us on a desktop.
+pub fn ago(then: u64, now: u64) -> String {
+    let (n, what) = match now.saturating_sub(then) {
+        0..60 => return "just now".into(),
+        s @ 60..3600 => (s / 60, "minute"),
+        s @ 3600..86_400 => (s / 3600, "hour"),
+        s => (s / 86_400, "day"),
+    };
+    format!("{n} {what}{} ago", if n == 1 { "" } else { "s" })
 }
 
 /// The clock, in seconds since 1970.
@@ -141,12 +155,20 @@ pub struct Kept {
     /// Loading the list does, or reading bytes, or a change that brings bytes, or one that brings none.
     pub on_load: Option<Trouble>,
     pub on_read: Option<Trouble>,
+    /// Nobody gets an answer about these files.
+    pub silent: std::collections::BTreeSet<String>,
     pub on_keep: Option<Trouble>,
     pub on_forget: Option<Trouble>,
+    /// There is room for files of so many bytes, and not for larger ones.
+    pub most: Option<usize>,
     /// Or storing what somebody has chosen.
     pub on_choose: Option<Trouble>,
     /// How long every call takes.
     pub takes: std::time::Duration,
+    /// It makes a change, and says this all the same.
+    pub does_and_says: Option<Trouble>,
+    /// How many changes it has made.
+    pub changes: usize,
     /// While it is shut, every call waits ([`Memory::shut`]).
     gate: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
     /// Something was kept, and is gone.
@@ -210,9 +232,12 @@ impl Store for Memory {
     fn read(&mut self, file: &str, len: u64) -> Answer<Vec<u8>> {
         let kept = self.kept()?;
         kept.on_read.map_or(Ok(()), Err)?;
+        if kept.silent.contains(file) {
+            return Err(Trouble::Busy);
+        }
         let bytes = kept.files.get(file).ok_or(Trouble::Damaged)?;
         let hash = sha1_smol::Sha1::from(bytes).digest().to_string();
-        if bytes.len() as u64 != len || hash != file {
+        if bytes.len() as u64 != len || hash != file && bin_name(&hash) != file {
             return Err(Trouble::Damaged);
         }
         Ok(bytes.clone())
@@ -226,16 +251,30 @@ impl Store for Memory {
             kept.on_forget
         };
         fails.map_or(Ok(()), Err)?;
+        if kept.most.is_some_and(|most| bytes.len() > most) {
+            return Err(Trouble::Full);
+        }
         let mut index = kept.index.clone().unwrap_or_default();
-        index.apply(edit, now())?;
+        let mut damaged = index.renamed_by(edit);
+        damaged.retain(|name| {
+            let hash = |b: &Vec<u8>| sha1_smol::Sha1::from(b).digest().to_string();
+            let own = kept.files.get(name).map(hash);
+            !own.is_some_and(|own| own == *name || bin_name(&own) == *name)
+        });
+        let second = index.make_with(edit, now(), &damaged)?;
+        kept.changes += 1;
         if let Some(new) = new {
             kept.files.insert(new.file.clone(), bytes.to_vec());
+        }
+        for (from, to) in second {
+            let bytes = kept.files.get(&from).ok_or(Trouble::Damaged)?.clone();
+            kept.files.insert(to, bytes);
         }
         for gone in index.gone.drain(..) {
             kept.files.remove(&gone);
         }
         kept.index = Some(index.clone());
-        Ok(index)
+        kept.does_and_says.map_or(Ok(index), Err)
     }
     fn choose(&mut self, choice: &Setting) -> Answer<()> {
         let mut kept = self.kept()?;

@@ -12,7 +12,7 @@ use tmds_session::{GhostKey, Placed, Race, Recording, point_name};
 
 use super::garage::Car;
 use super::picture::TrackPicture;
-use super::{Opened, TracksView, scene};
+use super::{TracksView, scene};
 
 /// The colours of gaps.
 const AHEAD: egui::Color32 = egui::Color32::from_rgb(80, 205, 225);
@@ -88,13 +88,40 @@ pub fn car_problem(
 impl TracksView {
     /// The ghosts of a track that has just been opened, waiting at the start. The session reads them.
     pub(super) fn open_ghosts(&mut self) {
-        let race = match (&self.state, &self.opened) {
-            (super::DataState::Ready(data), Some(Opened { track, .. })) => {
-                let env = track.table.environment;
-                let chase = *data.library.chase1_params(env);
-                Race::new(track.source, env, chase, Some(Arc::clone(track)))
+        let opened = self.opened.as_ref();
+        // What is copied from it has the game's blocks.
+        let bare = opened.map(|o| Arc::clone(&o.bare));
+        self.playback.studio.bring_shown(bare);
+        let track = opened.map(|o| Arc::clone(&o.track));
+        let race = track.map_or_else(|| self.no_race(), |t| self.drive_on(t));
+        self.no_drive = race.err().map(|e| e.message);
+        self.screen.picture.lines.clear();
+        self.screen.picture.garage.retry();
+    }
+
+    fn no_race(&self) -> Result<(), tmds_session::Error> {
+        self.driven.replace(None);
+        self.playback.studio.bring_race(None, None);
+        Ok(())
+    }
+
+    /// From now on this track is the one that is driven on, whoever has built it and wherever it lies: one of the game, of a save, of a file, or one that is
+    /// being built just now. It has to be placed with the balloons that are shown (`self.options`). The session knows a built one by its layout, so its ghosts and the
+    /// drives held for it are there again whenever the same layout is.
+    ///
+    /// # Errors
+    /// [`Race::of`] says why, for the person. Then no race is open.
+    pub(super) fn drive_on(&self, track: Arc<Track>) -> Result<(), tmds_session::Error> {
+        let super::DataState::Ready(data) = &self.state else {
+            return self.no_race();
+        };
+        let chase = *data.library.chase1_params(track.placement.environment);
+        let race = match Race::of(Arc::clone(&track), chase) {
+            Ok(race) => race,
+            Err(e) => {
+                self.no_race()?;
+                return Err(e);
             }
-            _ => None,
         };
         let reader = self.rom.clone().map(|rom| -> tmds_session::Reader {
             Box::new(move |g: &MedalGhost| {
@@ -106,34 +133,75 @@ impl TracksView {
                 read.and_then(|r| r)
             })
         });
-        let is_race = race.is_some();
-        self.playback.studio.bring_race(race, reader);
-        if is_race {
-            self.bring_grounds();
+        self.playback.studio.bring_race(Some(race), reader);
+        let balloon = self.options.balloon_variant;
+        self.driven.replace(Some((track, balloon)));
+        self.playback.studio.bring_grounds(balloon, self.grounds());
+        Ok(())
+    }
+
+    /// What somebody should know before they drive on the open track. It stays there, however many have driven.
+    fn before_the_drive(&self) -> Option<String> {
+        let o = self.opened.as_ref()?;
+        match &o.own {
+            Some(own) => own.before_the_drive(),
+            None if o.track.source.kind == tmds_core::tracks::TrackKind::Puzzle => {
+                Some(scene::PUZZLE_AS_GIVEN.into())
+            }
+            None => None,
         }
-        self.screen.picture.lines.clear();
-        self.screen.picture.garage.retry();
     }
 
     /// The ghosts' part of a frame, before the picture: keys, loading, and the bar under the picture.
     pub(super) fn ghost_frame(&mut self, ui: &mut egui::Ui) {
-        if self.playback.has_race() {
-            let timeline = if self.is_editing() {
-                super::editor::surface_id()
-            } else {
-                super::ghost_bar::timeline_id()
-            };
-            crate::keys::race(ui.ctx(), &self.playback.studio, timeline, self.view_id);
-        }
-        self.step_ghosts(ui.ctx());
+        self.ghost_keys(ui);
         if self.playback.has_race() {
             if self.is_editing() {
                 self.editor_panel(ui);
                 return;
             }
             egui::Panel::bottom("tracks_ghosts").show(ui, |ui| self.ghost_bar(ui));
+            self.puzzle_line(ui);
             self.kept_line(ui);
         }
+    }
+
+    /// What is to be known before somebody drives here, and beside a puzzle the way to its missing blocks.
+    pub(super) fn puzzle_line(&mut self, ui: &mut egui::Ui) {
+        let Some(text) = self.before_the_drive() else {
+            return;
+        };
+        let puzzle = self.opened.as_ref().map(|o| o.track.source);
+        let puzzle = puzzle.filter(|t| t.puzzle() == Some(*t));
+        // Beside the puzzle there is the same button.
+        let puzzle = puzzle.filter(|_| !self.panels.is_some_and(|p| p.info));
+        egui::Panel::bottom("tracks_before").show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if let Some(puzzle) = puzzle {
+                    self.solve_button(ui, puzzle);
+                }
+                ui.weak(text);
+            });
+        });
+    }
+
+    /// Without the bar.
+    pub(super) fn ghost_keys(&mut self, ui: &mut egui::Ui) {
+        // It stays on its track as long as somebody looks at the two.
+        let versus = Some(self.playback.versus);
+        self.playback.studio.tell_compared(versus);
+        if self.playback.has_race() {
+            let timeline = if self.is_editing() {
+                super::editor::surface_id()
+            } else {
+                super::ghost_bar::timeline_id()
+            };
+            // Whoever changes a run, or chooses what is to be in a video, means something else.
+            let may_drive = !self.is_editing() && !self.has_film_card();
+            let studio = &self.playback.studio;
+            crate::keys::race(ui.ctx(), studio, timeline, self.view_id, may_drive);
+        }
+        self.step_ghosts(ui.ctx());
     }
 
     /// Loads one more thing the ghosts' cars need, once the track itself is complete: opening a track takes no longer because it
@@ -281,6 +349,7 @@ impl TracksView {
         }
         let passed = d.live(self.playback.ticks_of(k)).passed;
         egui::Grid::new("tracks_splits")
+            .min_row_height(crate::phone::TEXT_ROW)
             .num_columns(3)
             .striped(true)
             .show(ui, |ui| {
@@ -313,6 +382,8 @@ impl TracksView {
             "For screens that show more than 60 pictures a second. The game shows each recorded moment as it is; the pictures between them \
              are this viewer's addition.",
         );
+        let w = &mut crate::widgets::Widgets::new(ui, &self.playback.studio);
+        super::drive::pixels_switch(&self.playback, w, false);
         let p = &mut self.playback;
         let before = (p.hide_overlaps, p.names);
         ui.checkbox(&mut p.hide_overlaps, "Hide ghosts that overlap")
@@ -386,7 +457,12 @@ impl TracksView {
         seconds: Option<f64>,
     ) -> Result<(), String> {
         use tmds_session::{GhostsFollow, GhostsSet, Moment, PlaybackPause, PlaybackSeek};
-        if !self.playback.has_race() {
+        let has_medals = {
+            let s = self.playback.state();
+            let mut all = s.race.iter().flat_map(|r| &r.ghosts);
+            all.any(|e| e.key.medal().is_some())
+        };
+        if !has_medals {
             return Err("this track has no ghosts, only the 90 races have".into());
         }
         let studio = self.playback.studio.clone();

@@ -5,14 +5,16 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value as Json, json};
 
 use crate::clock::WhenHidden;
-use crate::commands::{Target, When, WhichCamera, WhichCar};
+use crate::commands::{ModelLight, Target, TimeOfDayName, When, WhichCamera, WhichCar};
 use crate::error::{Error, Kind};
+use crate::film::{InTheApp, VideoKind, VideoOver, VideoQuality, VideoSize};
 use crate::ghost_looks::{GapsBy, SelectHow};
 use crate::jobs::JobId;
 use crate::keys::Does;
 use crate::lines::{LineColour, LinePart, Rgb, Through, WidthIn};
 use crate::names::{Change, GhostRef, Ghosts, Moment, TrackName};
 use crate::own::FileFrom;
+use crate::own_blocks::{GroundName, ShapeName};
 use crate::physics::StageName;
 use crate::runs::{Press, RunButton, Variant, VariantChange};
 use crate::sounds::{EffectChange, Preset, SeenPreset};
@@ -25,6 +27,8 @@ pub struct Needs {
     /// The thing out of the person's library.
     pub reads_stored: Option<String>,
     pub writes_file: Option<String>,
+    /// A file that the app writes itself, by the name it is to have: the person allows that there.
+    pub writes_app: Option<String>,
     /// A file that is there already may be replaced.
     pub overwrites: bool,
 }
@@ -127,6 +131,18 @@ impl Shape for Target {
     }
 }
 
+impl Shape for InTheApp {
+    fn schema() -> Json {
+        json!({ "type": "object", "properties": { "app": { "type": "string", "maxLength": 100,
+            "description": "Its name, like `race.mp4`, and no path: the person has chosen the folder. `rights.app` in `app.hello` says whether they have." } },
+          "required": ["app"], "additionalProperties": false })
+    }
+
+    fn visit(value: &mut Json, seen: &mut Visit) {
+        seen.needs.writes_app = only(value, "app");
+    }
+}
+
 impl Shape for bool {
     fn schema() -> Json {
         json!({ "type": "boolean" })
@@ -139,9 +155,22 @@ impl Shape for f64 {
     }
 }
 
+impl Shape for [f64; 2] {
+    fn schema() -> Json {
+        json!({ "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 })
+    }
+}
+
 impl Shape for i32 {
     fn schema() -> Json {
         json!({ "type": "integer" })
+    }
+}
+
+/// A cell of the building grid.
+impl Shape for [i32; 3] {
+    fn schema() -> Json {
+        json!({ "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 19 }, "minItems": 3, "maxItems": 3 })
     }
 }
 
@@ -214,6 +243,7 @@ impl Shape for Ghosts {
                 ("locked", bool::schema()),
                 ("finished", bool::schema()),
                 ("faster_than_s", f64::schema()),
+                ("retries_at_most", u32::schema()),
             ],
             &[],
         );
@@ -378,6 +408,7 @@ pub(crate) const LIMITS: &[(&str, &str, f64, f64)] = &[
     ("lines.set", "trail_s", 0.5, 60.0),
     ("sound.set", "volume", 0.0, 1.0),
     ("drive.start", "skin", 0.0, 15.0),
+    ("drive.start", "run_up_steps", 1.0, 10_800.0),
     ("drive.step", "steps", -10_800.0, 10_800.0),
     ("drive.back", "steps", 1.0, f64::INFINITY),
     ("runs.set_presses", "from_step", -181.0, LAST_STEP),
@@ -398,6 +429,21 @@ pub(crate) const LIMITS: &[(&str, &str, f64, f64)] = &[
     ("runs.try", "most_steps", 1.0, 100_000.0),
     ("physics.step_stages", "stages", -100_000.0, 100_000.0),
     ("tracks.open", "balloon", 0.0, 2.0),
+    ("tracks.look", "radius_m", 1.0, 5000.0),
+    ("tracks.look", "size_px", 200.0, 1200.0),
+    ("build.move", "rotation", 0.0, 3.0),
+    ("build.set", "laps", 2.0, 50.0),
+    ("build.fits", "limit", 1.0, 200.0),
+    ("own.shape", "height_m", 0.01, 11.0),
+    ("own.shape", "length_m", 8.0, 224.0),
+    ("own.shape", "turn", 0.0, 3.0),
+    ("own.lift", "by_m", -16.0, 16.0),
+    ("own.lift", "to_m", -5.0, 11.0),
+    ("own.lift", "width_m", 8.0, 64.0),
+    ("video.get_plan", "rate", 1.0, 240.0),
+    ("video.get_plan", "speed", 0.0625, 16.0),
+    ("video.export", "rate", 1.0, 240.0),
+    ("video.export", "speed", 0.0625, 16.0),
 ];
 
 /// Writes the limits of a field into its schema.
@@ -470,8 +516,22 @@ words! {
     StageName: "input" "surface" "engine" "push" "grip" "move" "air" "contacts" "springs" "result";
     RunButton: "left" "right" "accelerate" "brake" "down" "up" "respawn" "horn";
     Does: "left" "right" "accelerate" "brake" "air_brake" "respawn" "horn" "restart" "back" "pause" "camera";
-    EventName: "document.changed" "track.opened" "playback.changed";
+    EventName: "document.changed" "track.opened" "playback.changed" "jobs.changed" "jobs.finished" "rights.changed";
     EnvironmentName: "stadium" "desert" "rally";
+    ShapeName: "hill" "ramp" "jump" "waves" "table" "bank" "dip" "flat";
+    GroundName: "as_it_was" "grass" "boost";
+    ModelLight: "game" "program";
+    TimeOfDayName: "rise" "day" "set";
+    VideoQuality: "small" "good" "best";
+    VideoKind: "mp4" "pictures";
+    VideoOver: "race_display" "names" "lines" "markers";
+}
+
+impl Shape for VideoSize {
+    fn schema() -> Json {
+        let side = json!({ "type": "integer", "minimum": 64, "maximum": 4096 });
+        json!({ "type": "array", "minItems": 2, "maxItems": 2, "items": side })
+    }
 }
 
 /// Where a race is.
@@ -483,7 +543,27 @@ pub enum EnvironmentName {
     Rally,
 }
 
+impl From<tmds_core::pieces::Environment> for EnvironmentName {
+    fn from(e: tmds_core::pieces::Environment) -> Self {
+        use tmds_core::pieces::Environment as E;
+        match e {
+            E::Stadium => Self::Stadium,
+            E::Desert => Self::Desert,
+            E::Rally => Self::Rally,
+        }
+    }
+}
+
 impl EnvironmentName {
+    pub(crate) fn core(self) -> tmds_core::pieces::Environment {
+        use tmds_core::pieces::Environment as E;
+        match self {
+            Self::Stadium => E::Stadium,
+            Self::Desert => E::Desert,
+            Self::Rally => E::Rally,
+        }
+    }
+
     pub fn is(self, e: tmds_core::pieces::Environment) -> bool {
         use tmds_core::pieces::Environment as E;
         matches!(
@@ -502,6 +582,12 @@ pub enum EventName {
     Track,
     #[serde(rename = "playback.changed")]
     Playback,
+    #[serde(rename = "jobs.changed")]
+    Progress,
+    #[serde(rename = "jobs.finished")]
+    Jobs,
+    #[serde(rename = "rights.changed")]
+    Rights,
 }
 
 impl EventName {
@@ -510,6 +596,9 @@ impl EventName {
             Self::Document => "document.changed",
             Self::Track => "track.opened",
             Self::Playback => "playback.changed",
+            Self::Progress => "jobs.changed",
+            Self::Jobs => "jobs.finished",
+            Self::Rights => "rights.changed",
         }
     }
 }
@@ -579,7 +668,14 @@ mod tests {
     #[test]
     fn words_in_schemas_are_the_ones_that_are_read() {
         all_words_are_read();
-        for e in [EventName::Document, EventName::Track, EventName::Playback] {
+        for e in [
+            EventName::Document,
+            EventName::Track,
+            EventName::Playback,
+            EventName::Progress,
+            EventName::Jobs,
+            EventName::Rights,
+        ] {
             let word = serde_json::from_value::<EventName>(e.name().into());
             assert_eq!(word.expect("its own name"), e);
         }
@@ -607,6 +703,10 @@ mod tests {
         assert_eq!(stored.reads_stored.as_deref(), Some("gf7"));
         let writes = see(Target::visit, json!({ "path": "out/b.csv" }));
         assert_eq!(writes.writes_file.as_deref(), Some("out/b.csv"));
+        let in_the_app = see(InTheApp::visit, json!({ "app": "race.mp4" }));
+        assert_eq!(in_the_app.writes_app.as_deref(), Some("race.mp4"));
+        // Of a path the app wants to know nothing.
+        assert!(see(InTheApp::visit, json!({ "path": "out/race.mp4" })).is_nothing());
         assert!(see(Overwrite::visit, json!(true)).overwrites);
         for nothing in [
             json!("return"),

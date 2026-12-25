@@ -10,7 +10,7 @@
 use tmds_core::cars::CarParams;
 use tmds_core::ghosts::{Ghost, REFRESH_RATE};
 use tmds_core::pieces::Environment;
-use tmds_core::sound::{EngineSounds, SideTables};
+use tmds_core::sound::{EngineSounds, SideTables, race_music};
 use tmds_sim::math::{ONE, Vec3, add, div, dot, length, mul, scale, sub, unit};
 use tmds_sim::trace::VelocityCause;
 use tmds_sim::{
@@ -50,6 +50,25 @@ pub enum Sound {
     /// 3, 2, 1.
     Beep,
     Go,
+    /// The environment's piece. It is no recording, but played from its notes.
+    Music(Environment),
+    /// What the game plays instead while somebody builds a track, and in a test drive there.
+    Background(Environment),
+    Build(BuildSound),
+}
+
+/// What the game's track editor says with a sound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum BuildSound {
+    /// A block is put down. The game has it for undo and redo as well.
+    Place,
+    Delete,
+    Rotate,
+    NotPossible,
+}
+
+impl BuildSound {
+    pub const ALL: [Self; 4] = [Self::Place, Self::Delete, Self::Rotate, Self::NotPossible];
 }
 
 impl Sound {
@@ -70,6 +89,12 @@ impl Sound {
             Sound::Boost(e) => format!("{}/speedboost", env(e)),
             Sound::Beep => "driving/countdown_1".into(),
             Sound::Go => "driving/countdown_2".into(),
+            Sound::Music(e) => race_music(e),
+            Sound::Background(e) => format!("amb_{}/ambient", env(e)),
+            Sound::Build(BuildSound::Place) => "editor/editor_stamp".into(),
+            Sound::Build(BuildSound::Delete) => "editor/editor_delete".into(),
+            Sound::Build(BuildSound::Rotate) => "editor/editor_rotate".into(),
+            Sound::Build(BuildSound::NotPossible) => "menu/menu_error".into(),
         }
     }
 
@@ -77,7 +102,11 @@ impl Sound {
     pub fn is_loop(self) -> bool {
         matches!(
             self,
-            Sound::Engine(..) | Sound::SkidTarmac | Sound::SkidOther
+            Sound::Engine(..)
+                | Sound::SkidTarmac
+                | Sound::SkidOther
+                | Sound::Music(_)
+                | Sound::Background(_)
         )
     }
 
@@ -89,6 +118,12 @@ impl Sound {
         all.extend([Sound::Horn(horn), Sound::Checkpoint(car), Sound::Boost(car)]);
         all.extend([Sound::Beep, Sound::Go]);
         all
+    }
+
+    /// What there is besides while somebody builds in this environment.
+    pub fn of_building(env: Environment) -> Vec<Sound> {
+        let own = BuildSound::ALL.map(Sound::Build);
+        own.into_iter().chain([Sound::Background(env)]).collect()
     }
 }
 
@@ -505,8 +540,11 @@ impl Motion {
             car: world.car.car,
             worth: Worth::Exact,
             start: start_of(world),
-            // Record 0 is written in the update after the "go", but before the car moves: it holds the car as the "go" has left it.
-            first: -go.map_or(COUNTDOWN as i64 - 1, |i| i as i64),
+            // Record 0 is written in the update after the "go", but before the car moves: it holds the car as the "go" has left it. In a puzzle that is the
+            // update of the "go" itself, so it holds the car of the one before (`Drive::first_record_update`).
+            first: -go.map_or(COUNTDOWN as i64 - 1, |i| {
+                i as i64 - i64::from(world.rules == tmds_sim::Rules::Puzzle)
+            }),
             looks: Looks::of(world.car.car, &moments),
             moments,
         }
@@ -756,6 +794,8 @@ pub struct Scene<'a> {
     pub countdown: Option<Sound>,
     /// Which crash it is, 0 to 3. The game rolls a die.
     pub die: u8,
+    /// How many steps ago the cars began to fade away, 0 in the first one of them: only at the finish of a puzzle (`PuzzleTestDrive::update`).
+    pub fades: Option<i64>,
 }
 
 /// A sound in a step.
@@ -1074,8 +1114,17 @@ impl Default for Other {
     }
 }
 
-/// The volume every car sound is capped at. The game fades it only where a race begins or is left.
+/// The volume every car sound is capped at (`CarAudio::volume`). The game fades it where a race begins or is left, which nobody hears here, and at the finish of
+/// a puzzle.
 const FULL: i32 = 127;
+
+/// That volume after so many steps of `carAudioFadeOut(30)`, the first one being 0: silence after 32.
+fn faded(steps: Option<i64>) -> i32 {
+    const FRAMES: i64 = 30;
+    let full = i64::from(FULL);
+    let gone = steps.map_or(0, |n| n.clamp(-1, full) + 1) * (full / FRAMES);
+    (full - gone).max(0) as i32
+}
 /// What a skid gains and loses per step.
 const SKID_STEP: i32 = 18;
 
@@ -1133,6 +1182,8 @@ impl Ears {
                 });
             }
         }
+        // The cars are first, and then the volume falls (`carAudioUpdate`).
+        let (before, now) = (faded(scene.fades.map(|n| n - 1)), faded(scene.fades));
         let mut rooms = std::mem::take(&mut self.rooms);
         rooms.retain_mut(|r| {
             let there = scene.cars.iter().any(|c| c.id == r.id);
@@ -1144,13 +1195,13 @@ impl Ears {
         // In the game's order: the keys, the physics, the cars, the lines, the engines, the countdown.
         for (i, c) in scene.cars.iter().enumerate() {
             if let Some(r) = rooms.iter_mut().find(|r| r.id == c.id) {
-                self.actions(r, c, scene.die, i == 0);
+                self.actions(r, c, scene.die, i == 0, before);
             }
         }
-        self.nearest(scene);
+        self.nearest(scene, now);
         for c in scene.cars {
             if let Some(r) = rooms.iter_mut().find(|r| r.id == c.id) {
-                self.own_engine(r, c);
+                self.own_engine(r, c, now);
             }
         }
         self.rooms = rooms;
@@ -1163,7 +1214,8 @@ impl Ears {
         self.system.playing.iter().map(|p| p.heard).collect()
     }
 
-    fn actions(&mut self, r: &mut Room, c: &CarNow<'_>, die: u8, is_first: bool) {
+    /// `most`: what a car's sound is capped at.
+    fn actions(&mut self, r: &mut Room, c: &CarNow<'_>, die: u8, is_first: bool, most: i32) {
         let (places, system) = (&mut self.places, &mut self.system);
         let (m, w) = (c.moment, c.wanted);
         if m.put_back.is_some() {
@@ -1179,7 +1231,7 @@ impl Ears {
             }
         }
         if m.horn && w.horn && !places.has(r.horn.at) {
-            r.horn.volume = FULL;
+            r.horn.volume = most;
             r.horn.start(Sound::Horn(c.horn), places);
         }
         if m.boost && w.boost {
@@ -1189,13 +1241,13 @@ impl Ears {
         let share = if r.rpm > m.rpm { 0x4CD } else { 0x19A };
         r.rpm += mul(m.rpm - r.rpm, share);
         let slides = m.slides && w.skid;
-        r.skid(0, slides && m.on_tarmac, FULL, places, system);
-        r.skid(1, slides && m.off_tarmac, FULL >> 2, places, system);
+        r.skid(0, slides && m.on_tarmac, most, places, system);
+        r.skid(1, slides && m.off_tarmac, most >> 2, places, system);
         if let Some(crash) = m.crash.filter(|_| w.crash) {
             let which = if crash.at_edge { 0 } else { die & 3 };
             let v = &mut r.crashes[usize::from(which)];
             if !places.has(v.at) {
-                v.volume = crash.volume.into();
+                v.volume = i32::from(crash.volume).min(most);
                 v.start(Sound::Crash(which), places);
                 v.offset = crash.offset;
             }
@@ -1206,7 +1258,7 @@ impl Ears {
     }
 
     /// `carAudioUpdate`'s part of the other cars, `carAudioUpdateCar`.
-    fn nearest(&mut self, scene: &Scene<'_>) {
+    fn nearest(&mut self, scene: &Scene<'_>, most: i32) {
         let ears = scene.camera.position;
         let squared = |c: &CarNow<'_>| -> i64 {
             let d = sub(c.moment.frame.position, ears);
@@ -1246,22 +1298,23 @@ impl Ears {
             } else {
                 driving.start(Sound::Engine(self.car, 2), places);
             }
-            o.rev_volume = (o.rev_volume + 1).min(FULL);
+            o.rev_volume = (o.rev_volume + 1).min(most);
         }
         idle.follow(at, places);
         driving.follow(at, places);
-        driving.set_volume(o.rev_volume, places);
+        // One that comes to rest while all fade: in the game no puzzle has another car.
+        driving.set_volume(o.rev_volume.min(most), places);
         if places.has(idle.at) {
-            idle.set_volume(FULL - o.rev_volume / 2, places);
+            idle.set_volume(most - o.rev_volume / 2, places);
             idle.set_pitch(doppler, places, system);
-            if o.rev_volume == FULL {
+            if o.rev_volume == most {
                 idle.stop(places, system);
             }
         }
     }
 
     /// `carAudioUpdateEngine`, and the places of the car's other sounds.
-    fn own_engine(&mut self, r: &mut Room, c: &CarNow<'_>) {
+    fn own_engine(&mut self, r: &mut Room, c: &CarNow<'_>, most: i32) {
         let (places, system) = (&mut self.places, &mut self.system);
         let m = c.moment;
         // A little in front of the car's middle.
@@ -1293,12 +1346,15 @@ impl Ears {
             } else {
                 range.max_volume
             };
-            v.volume = v.volume.min(FULL);
+            v.volume = v.volume.min(most);
             v.set_volume(v.volume, places);
             v.set_pitch(v.volume * 3, places, system);
             v.follow(at, places);
         }
         for v in r.skids.iter().chain(&r.crashes).chain([&r.horn]) {
+            if v.volume >= most {
+                v.set_volume(most, places);
+            }
             v.follow(at, places);
         }
     }
@@ -1388,6 +1444,10 @@ mod tests {
 
     /// The player at rest, and another car beside it with this speed.
     fn step(e: &mut Ears, own: &Moment, speed: i32) -> Vec<Heard> {
+        step_fading(e, own, speed, None)
+    }
+
+    fn step_fading(e: &mut Ears, own: &Moment, speed: i32, fades: Option<i64>) -> Vec<Heard> {
         let mut other = Moment::standing(Frame {
             position: [3 << 12, 0, 8 << 12],
             ..Frame::LEVEL
@@ -1410,7 +1470,52 @@ mod tests {
             cars: &[car(0, own, Wanted::ALL), car(1, &other, near)],
             countdown: None,
             die: 1,
+            fades,
         })
+    }
+
+    /// At the finish of a puzzle every sound of a car goes down by 4 of 127 in each step and is gone after 32, whenever it began. Elsewhere none does.
+    #[test]
+    fn the_cars_fade_away_at_the_finish_of_a_puzzle() {
+        assert_eq!([None, Some(-5), Some(-1)].map(faded), [127; 3]);
+        let after = [0, 1, 30, 31, 32, i64::MAX].map(|n| faded(Some(n)));
+        assert_eq!(after, [123, 119, 3, 0, 0, 0]);
+        let loud = Moment {
+            rpm: 5000 << 12,
+            slides: true,
+            horn: true,
+            ..Moment::standing(Frame::LEVEL)
+        };
+        let crash = Moment {
+            crash: Some(Crash {
+                volume: 127,
+                offset: [0; 3],
+                at_edge: false,
+            }),
+            ..loud
+        };
+        for fades in [false, true] {
+            let mut e = ears();
+            for _ in 0..200 {
+                step(&mut e, &loud, 100 << 12);
+            }
+            let mut last = 127;
+            for n in 0..40 {
+                // One that begins on the way is no louder than the others.
+                let own = if n == 10 { &crash } else { &loud };
+                let now = step_fading(&mut e, own, 100 << 12, fades.then_some(n));
+                let loudest = now.iter().map(|h| i32::from(h.volume)).max();
+                let loudest = loudest.expect("sounds");
+                if fades {
+                    let most = i32::from(applied(faded(Some(n))));
+                    assert!(loudest <= last && loudest <= most, "{n}: {loudest}");
+                    assert_eq!(loudest == 0, n >= 31, "{n}: {loudest}");
+                } else {
+                    assert!(loudest > 90, "{n}: {loudest}");
+                }
+                last = loudest;
+            }
+        }
     }
 
     fn engines(all: &[Heard], layer: u8, but: u32) -> Vec<Heard> {

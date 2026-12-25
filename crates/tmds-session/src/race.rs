@@ -7,12 +7,13 @@ use tmds_core::ghosts::{
     Ghost, Medal, Split, SplitPoint, StreamEnd, TICK, TrackRun, ghost_skins, split_difference,
 };
 use tmds_core::pieces::Environment;
-use tmds_core::tracks::{Chase1Params, HudTime, Track, TrackSource, fx};
-use tmds_sim::World;
+use tmds_core::tracks::{Chase1Params, HudTime, Track, TrackKind, TrackSource, fx};
+use tmds_sim::{MAX_TRIGGERS, World};
 
 use crate::cameras::Cameras;
 use crate::document::{Document, Whose};
 use crate::drive::COUNTDOWN;
+use crate::error::Error;
 use crate::jobs::JobId;
 use crate::names::GhostKey;
 
@@ -34,6 +35,8 @@ pub struct Driver {
     /// In driving order, the finish last.
     pub splits: Vec<Split>,
     pub notes: Vec<String>,
+    /// Of a run, which is driven here: how often X put its car back. Of a file see [`crate::State::retries_of`].
+    pub retries: Option<u32>,
     /// The recording ends a little before its own time, but its car has crossed the finish line (ghosts.md §7.3).
     short: bool,
     /// The distance driven up to each record, for wheels that roll.
@@ -51,6 +54,7 @@ impl Driver {
         Self {
             splits: ghost.splits(),
             notes: notes(&ghost, run, origin),
+            retries: None,
             short: ghost.finish_record().is_some() && !ghost.reaches_finish_time() && crosses,
             ghost,
             distances: OnceLock::new(),
@@ -348,6 +352,7 @@ pub enum Ground {
 }
 
 /// The ghosts of the open track: the medals, the best first, then the project's own. The list follows the document ([`Race::sync`]).
+#[derive(Clone)]
 pub struct Race {
     pub source: TrackSource,
     pub env: Environment,
@@ -366,22 +371,66 @@ pub struct Race {
     pub(crate) grounds: [Ground; 3],
     /// The ghost whose timeline is open, if it has buttons: they begin with the countdown, and so does the race then.
     pub(crate) countdown_of: Option<GhostKey>,
+    /// While somebody drives: who is on the track with them. Else everybody who is switched on.
+    pub(crate) along: Option<crate::rival::Along>,
+}
+
+/// Whether a track can be driven here, as far as its name says that: races and platform tracks, the game's and those that somebody has built, and puzzles as
+/// they are given (`docs/studio/more-tracks.md`).
+pub fn can_drive(t: &TrackSource) -> bool {
+    matches!(
+        t.kind,
+        TrackKind::Race | TrackKind::Platform | TrackKind::Puzzle
+    )
 }
 
 impl Race {
-    /// `None` for a track without ghosts. The skins are the ones the game's rule gives them.
+    /// Any track that has been placed, to be driven on: one of the game, or a layout that somebody has built. **Nobody asks where a layout comes from**, a save, a
+    /// file or an editor: the race is known by the layout itself ([`Track::identity`]), and so are its ghosts and the drives held for it. A layout that has been
+    /// changed is another track, and the same one again is the same.
+    ///
+    /// The host brings it with [`crate::Studio::bring_race`], and what it is driven on with [`crate::Studio::bring_grounds`].
+    ///
+    /// # Errors
+    /// `unavailable`, with a text for the person: `no_start`, `too_many_lines`, `too_many_alike`, or `no_race` for a kind of track that is not driven here.
+    pub fn of(track: Arc<Track>, chase: Chase1Params) -> Result<Self, Error> {
+        if track.start.is_none() {
+            let text = "This track has no start, so there is nowhere to put the car.";
+            return Err(Error::unavailable("no_start", text));
+        }
+        let lines = track.placement.triggers.len();
+        if lines > MAX_TRIGGERS {
+            let text = format!(
+                "This track has {lines} checkpoints and finish lines. With more than {MAX_TRIGGERS} it can't be driven here."
+            );
+            return Err(Error::unavailable("too_many_lines", text));
+        }
+        if track.placement.has_block_without_shape() {
+            let text = "More than nine blocks of one kind stand close together on this track. The game itself fails there, so it can't be driven here.";
+            return Err(Error::unavailable("too_many_alike", text));
+        }
+        let env = track.placement.environment;
+        Self::new(track.identity(), env, chase, Some(track))
+            .ok_or_else(|| Error::unavailable("no_race", "This track cannot be driven here."))
+    }
+
+    /// `None` for a track that nobody can drive here. The game has ghosts for its races only; a platform track or a puzzle begins without any. Their skins are the
+    /// ones the game's rule gives them.
     pub fn new(
         source: TrackSource,
         env: Environment,
         chase: Chase1Params,
         track: Option<Arc<Track>>,
     ) -> Option<Self> {
-        let skins = ghost_skins(&source, None)?;
-        let entry = |m: Medal| Entry::new(m.into(), skins[m.index()]);
+        let skins = ghost_skins(&source, None).filter(|_| source.as_custom().is_none());
+        if skins.is_none() && !can_drive(&source) {
+            return None;
+        }
+        let entry = |m: Medal| Some(Entry::new(m.into(), skins?[m.index()]));
         Some(Self {
             source,
             env,
-            ghosts: Medal::ALL.into_iter().rev().map(entry).collect(),
+            ghosts: Medal::ALL.into_iter().rev().filter_map(entry).collect(),
             chase,
             cameras: chase.into(),
             serial: 0,
@@ -390,6 +439,7 @@ impl Race {
             countdown: false,
             grounds: Default::default(),
             countdown_of: None,
+            along: None,
         })
     }
 
@@ -451,9 +501,16 @@ impl Race {
         }
     }
 
-    /// The ghosts that are switched on, whether they can be shown or not.
+    /// The ghosts that are switched on, whether they can be shown or not. With somebody who drives, those that are on the track with them.
     pub fn on<'a>(&'a self, doc: &'a Document) -> impl Iterator<Item = &'a Entry> {
-        self.ghosts.iter().filter(|e| Self::is_on(doc, e.key))
+        self.ghosts.iter().filter(|e| self.is_there(doc, e))
+    }
+
+    fn is_there(&self, doc: &Document, e: &Entry) -> bool {
+        match &self.along {
+            Some(along) => along.has(e, doc),
+            None => Self::is_on(doc, e.key),
+        }
     }
 
     /// The ghosts that are on and can be shown, in the list's order.
@@ -515,7 +572,7 @@ impl Race {
 
     /// The next ghosts to read: the ones that are shown first, then the others, whose times are compared.
     pub fn waiting(&self, doc: &Document) -> Vec<GhostKey> {
-        let others = self.ghosts.iter().filter(|e| !Self::is_on(doc, e.key));
+        let others = self.ghosts.iter().filter(|e| !self.is_there(doc, e));
         self.on(doc)
             .chain(others)
             .filter(|e| matches!(e.recording, Recording::Waiting))

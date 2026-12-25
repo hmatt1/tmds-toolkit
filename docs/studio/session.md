@@ -403,7 +403,7 @@ pub trait Work: Send { fn go(&mut self, more: &mut dyn FnMut() -> bool) -> Progr
 - Work of the host, such as uploading a track's models, is reported as a job as well. `view.export_picture` waits for it, so a script never
   gets a half-built track.
 
-Outside, a job is its id, `jobs.get`, `jobs.wait`, `jobs.cancel`, and the events `jobs.progress` (at most ten per second) and `jobs.finished`.
+Outside, a job is its id, `jobs.get`, `jobs.wait`, `jobs.cancel`, and the events `jobs.changed` (at most four times a second) and `jobs.finished`.
 
 ## 8. From the state to a picture
 
@@ -463,8 +463,8 @@ pub enum Extra { None, Damaged, Newer(u16), Good(Arc<Additions>) }   // Addition
 - **The recording is what is shown.** When a ghost with buttons is loaded, a job drives them again and compares. The ghost is then `same`,
   `differs` from a step on, or `not_checked` (no simulation for this kind of track yet). One that differs is still watched, and says so.
 - **Built so far:** importing a plain ghost onto the open track, as bytes. Its laps and checkpoints have to be the track's; if they are and it still never crosses the finish, it comes in with
-  a note. Of three real ghosts on all other races, 241 of 267 cases are refused and 26 get the note. Only the 90 races can have ghosts yet:
-  `Race::new` knows no other tracks, and own tracks need it most (M13). Our block ([studio-ghost.md](../formats/studio-ghost.md)) is read and kept to the last byte, also a damaged or newer one. The buttons are tried by a job, once per ghost and never while somebody drives; the result is in `State::checks`.
+  a note. Of three real ghosts on all other races, 241 of 267 cases are refused and 26 get the note. Races and platform tracks can have ghosts;
+  `Race::new` knows no puzzles and no own tracks yet ([more-tracks.md](more-tracks.md)). Our block ([studio-ghost.md](../formats/studio-ghost.md)) is read and kept to the last byte, also a damaged or newer one. The buttons are tried by a job, once per ghost and never while somebody drives; the result is in `State::checks`.
 - **Importing a plain ghost** needs a track. Without one, `ghosts.import` returns `needs_track` with the tracks whose laps and checkpoints fit the header.
   The person chooses; the session never does.
 - **Leftover bytes are not kept.** They are pieces of other recordings (ghosts.md §3.1). We write header, records and our block, nothing else.
@@ -533,8 +533,8 @@ Checked **before** memory is taken, in the session, for every source. All *propo
 | Name of anything / tag / tags per ghost | 64 characters / 32 / 16 |
 | CSV | 2 MiB, 2000 rows, 64 columns |
 | Script | none: it is read line by line as it runs |
-| One call / calls in a batch / what waits | 5.4 MiB (`MAX_CALL`: a ghost of 4 MiB in base64 fits) / 1000 / 32 MiB on standard input, 100 calls in the app, then `busy` |
-| Events waiting per connection | 1024, then `events.missed` |
+| One call / calls in a batch / what waits | 5.4 MiB (`MAX_CALL`: a ghost of 4 MiB in base64 fits) / 1000 / 32 MiB for each line of calls. In the app 8 programs, each with one call at a time |
+| Events waiting per connection | one of each kind, the last, and up to 200 finished jobs |
 
 - **500 ghosts shown** is as many as were measured to be drawn in time (§17). The renderer's own limits (8192 models, 32 768 meshes in a picture) hold them beside the largest valid track,
   every car in detail: at most 5671 and 18 442, checked against the ROM. More is the error `too_large`. An import that finds the 500 full comes in hidden.
@@ -636,7 +636,7 @@ author names of a **save** are personal: a result leaves them out, and says so, 
   would be finer; it comes if somebody needs it.) `app.hello` names the session.
 - **Only the person discards the person's unsaved work.** `project.open` and `project.new` from a program fail with `unsaved_changes`; it cannot insist.
 - The app shows who is connected, what they did last, and **Stop**. What a program did is in the history, and can be taken back as a whole (§5).
-- Events say *that* something changed, with revision and ids. They do not carry the state. A slow reader gets `events.missed` and asks again.
+- Events say *that* something changed, with revision and ids. They do not carry the state. A slow reader gets the last one of each kind.
 
 **Security** (R6.3)
 
@@ -654,8 +654,8 @@ author names of a **save** are personal: a result leaves them out, and says so, 
 - **Folders.** The person allows folders for reading and for writing. The host resolves the real path, links included, before it compares. On
   Windows it refuses network paths (`\\server\...`), device names and `name:stream` **before touching them**: merely asking for a network path can
   send the user's credentials there. Files named on the command line itself are allowed.
-- A caller has rights: read files, write files, replace files, use the library's ghosts. **None to delete a stored ghost for good**: that is the person's (R1.11). The person has all, a connection what was
-  allowed when it was switched on, and at first nothing. Dialogs belong to the person: a program that asks for one gets `not_allowed`.
+- A caller has rights: read files, write files, replace files, use the library's ghosts. **None to delete a stored ghost for good**: that is the person's (R1.11). The person has all. A program has what it was
+  started with (`--allow-read`), and reads and writes itself: in the app nobody has any. Dialogs belong to the person: a program that asks for one gets `not_allowed`.
 
 ## 16. The first trial: playback as commands
 
@@ -724,7 +724,7 @@ parts that each go live. These are estimates from the code's size, not measureme
 | 1 | **`TrackPicture`.** Stages, uploads, garage, lines and drawing leave `TracksView`, **without the session**: it gets what to draw and draws it | nothing | *done*. Medium: 900 lines in three new files, 580 fewer in `tracks/mod.rs` |
 | 2a | **Ghosts by their ids** in the bar, the details, the names, the cars, the lines and the chase camera, instead of arrays of three medals. The overlap rule stays with the medals | nothing | *done*. Small |
 | 2b | **The project's own ghosts**: `ghosts.import` and `ghosts.remove`, name, skin and offset in the document, a signed timeline | nothing: there is no button yet | *done*. Medium. Put right after its review: limits, undo of an import, words, moments of a ghost's own |
-| 2c | Looks, tags, lock, order, duplicates, CSV and the list ([ghost-list.md](ghost-list.md)) | many ghosts (M13) | *done*. Ghosts on own and platform tracks are still missing |
+| 2c | Looks, tags, lock, order, duplicates, CSV and the list ([ghost-list.md](ghost-list.md)) | many ghosts (M13) | *done*. Ghosts on own tracks are still missing |
 | 3 | **Options** of the picture and the ghosts, and the cameras that are left | nothing | medium |
 | 4 | **The open track**: `RomSource`, list, placing as a job, time of day | nothing; `tracks.open` works in a hidden window | **large**: 2 parts |
 | 5 | **Own tracks** | nothing | medium |

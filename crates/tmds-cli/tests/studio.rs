@@ -11,6 +11,11 @@ fn tmds() -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_tmds"));
     // Whoever runs the tests may have set it.
     c.env_remove("TMDS_GAME");
+    // Nor may a test look at their library, or join an app that they have open.
+    let nowhere = std::env::temp_dir().join("tmds-cli-no-library");
+    for name in ["TMDS_LIBRARY_DIR", "LOCALAPPDATA", "HOME", "XDG_DATA_HOME"] {
+        c.env(name, &nowhere);
+    }
     c
 }
 
@@ -91,6 +96,31 @@ fn exit_codes_and_where_errors_go() {
         (&e["error"]["data"]["kind"], err.as_str(), got),
         (&"not_now".into(), "", Some(4))
     );
+}
+
+/// Without an app it says so, for people and for programs, and an app has its game already. An assistant's program starts all the same: the app may come later.
+#[test]
+fn joining_needs_an_app() {
+    for args in [
+        &["call", "app.hello", "--join"][..],
+        &["call", "app.hello", "--join=1234"],
+        &["rpc", "--join"],
+    ] {
+        let (out, err, code) = said(&tmds().args(args).output().expect("runs"));
+        assert_eq!((code, out.as_str()), (Some(9), ""), "{args:?}: {err}");
+        assert!(err.contains("press Programs"), "{args:?}: {err}");
+    }
+    for args in [
+        &["rpc", "--join", "--game", "x.nds"][..],
+        &["rpc", "--join=x"],
+    ] {
+        let (_, _, code) = said(&tmds().args(args).output().expect("runs"));
+        assert_eq!(code, Some(2), "{args:?}");
+    }
+    let mut c = tmds();
+    c.args(["mcp", "--join"]).stdin(Stdio::null());
+    let (_, err, code) = said(&c.output().expect("runs"));
+    assert_eq!((code, err.as_str()), (Some(0), ""));
 }
 
 /// Neither the variable for the game nor anything else in the surroundings gives a right.
@@ -315,7 +345,9 @@ fn the_examples_work_when_copied() {
     ]));
     assert_eq!(made.2, Some(0), "{made:?}");
     std::fs::rename(room.0.join("tables/mine.ghost"), room.0.join("mine.ghost")).expect("moves");
-    for line in PAGE.lines().filter(|l| l.starts_with("tmds ")) {
+    // Those that join the app are tried in `tmds-app`, which has one.
+    let is_here = |l: &&str| l.starts_with("tmds ") && !l.contains(" --join");
+    for line in PAGE.lines().filter(is_here) {
         let args: Vec<&str> = line.split_whitespace().skip(1).collect();
         let (out, err, code) = in_room(tmds().args(&args));
         assert_eq!((code, err.as_str()), (Some(0), ""), "{line}: {out}");
@@ -392,7 +424,7 @@ fn the_examples_work_when_copied() {
 fn a_killed_program_leaves_no_half_file() {
     let room = Room::new("killed");
     let file = room.0.join("ghosts/a.ghost");
-    let mut whole = 0;
+    let is_there = || std::fs::metadata(&file).is_ok_and(|m| m.len() > 0);
     for i in 0..12 {
         let mut script = String::from(
             "{\"method\": \"drive.start\"}\n{\"method\": \"drive.hold\", \"params\": {\"accelerate\": true}}\n{\"method\": \"drive.step\", \"params\": {\"steps\": 2000}}\n{\"method\": \"drive.stop\", \"params\": {\"keep\": true}}\n",
@@ -416,29 +448,27 @@ fn a_killed_program_leaves_no_half_file() {
             .stdout(Stdio::null())
             .spawn()
             .expect("starts");
-        // Until it has begun to write, and then for a moment that is another one each time.
-        for _ in 0..3000 {
-            if file.exists() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
+        // Until the first ghost is there as a whole, however long that takes on a busy computer: from then on one takes the place of the other. An empty file is
+        // none: that is the one moment between taking the name and moving the first one there. And then for a moment that is another one each time.
+        let since = std::time::Instant::now();
+        while !is_there() {
+            assert!(child.try_wait().expect("runs").is_none(), "it wrote none");
+            assert!(since.elapsed() < Duration::from_secs(300), "it writes none");
+            std::thread::sleep(Duration::from_millis(1));
         }
         std::thread::sleep(Duration::from_millis(3 + 7 * i));
         child.kill().expect("ends");
         child.wait().expect("ends");
-        // In the one moment between taking the name and moving the file there it is empty. Never is it half a ghost.
-        if std::fs::metadata(&file).is_ok_and(|m| m.len() > 0) {
-            let check = tmds()
-                .arg("ghosts")
-                .arg("check")
-                .arg(rom())
-                .arg(&file)
-                .output()
-                .expect("runs");
-            assert_eq!(check.status.code(), Some(0), "{}", said(&check).0);
-            whole += 1;
-            std::fs::remove_file(&file).expect("removes");
-        }
+        // Never is it half a ghost, and never none at all.
+        assert!(is_there(), "round {i}: it is gone or empty");
+        let check = tmds()
+            .arg("ghosts")
+            .arg("check")
+            .arg(rom())
+            .arg(&file)
+            .output()
+            .expect("runs");
+        assert_eq!(check.status.code(), Some(0), "{}", said(&check).0);
+        std::fs::remove_file(&file).expect("removes");
     }
-    assert!(whole > 0, "it was killed too early every time");
 }

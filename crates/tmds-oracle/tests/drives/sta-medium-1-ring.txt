@@ -1,0 +1,21 @@
+# sta/medium/1
+# begins at update 0
+-:17 a:182 a+right:4 a:32 a+left:10 a:2 a+right:24 a:5 a+left:19 a:5 a+right:19 a:4 a+left:18 a:2 a+left:3 a:7
+a+right:15 a:37 a+left:3 a:13 a+left:4 a:8 a+left:5 a:13 a+left:9 a:3 a+right:14 a:3 a+left:11 a:32 a+left:4 a:14
+a+left:29 a:3 a+right:52 right:2 b+right:12 right:1 a+right:3 right:6 a+right:5 a:8 a+left:11 -:1 x:1 -:16 a:182 a+right:4
+a:32 a+left:10 a:2 a+right:24 a:5 a+left:19 a:5 a+right:19 a:4 a+left:18 a:2 a+left:3 a:7 a+right:15 a:37 a+left:3
+a:13 a+left:4 a:8 a+left:5 a:13 a+left:9 a:3 a+right:14 a:3 a+left:11 a:32 a+left:4 a:14 a+left:29 a:3 a+right:52
+right:2 b+right:12 right:1 a+right:3 right:6 a+right:5 a:8 a+left:15 a:5 a+right:3 a:2 a+right:12 a:4 a+right:2 a:16 a+right:18
+a:4 a+left:11 a:8 a+right:21 a:3 a+right:7 a:9 a+right:19 a:8 a+right:11 a:2 -:5 b+right:2 right:12 a+right:4 right:4
+a:7 a+left:25 a:4 a+right:30 a:2 -:1 a:5 a+left:19 a:4 a+right:7 a+left:8 a:10 a+right:4 a:6 a+left:12 a:9
+a+right:14 a:2 a+left:26 a:4 a+right:34 a:8 a+right:31 a:25 a+right:15 a:6 a+right:2 a:4 a+right:14 right:2 a+right:29 a:2
+a+left:3 a:7 a+left:3 a:8 a+left:8 a:3 a+right:22 a:3 a+left:18 a:2 a+right:18 a:7 a+left:9 -:8 a:10 a+left:3
+a:2 a+right:18 a:13 b+left:11 b:2 b+right:3 a+left:2 a:12 a+right:15 a:7 a+right:8 a:43 a+right:52 right:4 a+right:3 right:5
+a+right:10 right:1 a+right:20 b+right:45 right:3 a+right:96 a:5 a+left:28 a:5 a+right:38 a:4 a+left:22 a:4 a+right:16 right:1 a+right:7
+a:5 a+left:29 a:16 a+right:4 a:7 a+left:10 a:3 a+right:12 a:5 a+left:7 a:5 a+left:11 a:8 a+right:10 a:8 a+right:6
+a:12 a+left:42 a:7 a+left:23 a:8 a+right:9 a:3 a+left:16 a+right:1 right:17 a+right:3 a:2 a+left:31 a+right:11 a:9 a+left:5
+a:19 a+right:4 a:6 a+left:5 a:7 a+left:24 a:3 a+right:14 a:3 a+left:52 a:3 a+right:11 a:4 a+right:2 a:11 a+left:48
+a:5 a+right:20 a:13 a+left:7 a:2 -:13 a:1 a+left:3 left:5 a+left:3 left:3 a+left:2 left:28 a+left:4 left:3 a+left:5
+left:2 a+left:9 left:3 a+left:6 left:3 a+left:7 left:2 a+left:18 left:2 -:7 right:17 -:6 a+left:10 left:6 -:4 a:8
+right:6 b+right:8 b:4 b+right:4 a+left:25 a:4 a+right:33 a:2 a+left:32 a:1 a+right:38 a:9 a+left:36 a:8 a+right:18 a:23
+a+right:1 a:10 a+right:18 a:8 a+left:17 a:1 a+right:16 a:1 a+left:14 left:5 a+left:8 a:108

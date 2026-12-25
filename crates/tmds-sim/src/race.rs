@@ -10,7 +10,7 @@ use crate::near::NearPieces;
 use crate::physics::{StepValues, step_car};
 use crate::state::{CarState, RaceState, State, TriggerState};
 use crate::trace::{Detail, Stage, Trace};
-use crate::{Rules, Stop, World};
+use crate::{Rules, Stop, World, from_here};
 
 /// The countdown: 3 seconds.
 const COUNTDOWN: i32 = 3 * ONE;
@@ -74,6 +74,7 @@ impl World {
     pub fn laps(&self) -> i32 {
         match self.rules {
             Rules::Puzzle => 1,
+            _ if self.from.is_some() => 1,
             _ => self.track.laps,
         }
     }
@@ -93,7 +94,8 @@ impl World {
     }
 
     pub fn start_traced<T: Trace>(&self, buttons: Buttons, trace: &mut T) -> State {
-        let race = RaceState::before_the_race(&self.track);
+        let mut race = RaceState::before_the_race(&self.track);
+        race.from = self.from.map_or([0; 3], |p| p.point());
         let mut state = State {
             car: CarState::at_rest(&Frame::LEVEL),
             near: NearPieces::default(),
@@ -183,7 +185,8 @@ fn update_race<T: Trace>(
     }
     trace.stage(Stage::RestartKeys, state);
     // W3: the place of the last update, and the lean, steering and springs of the last step.
-    if state.race.started {
+    // The track editor records nothing. Here a whole test drive can become the author's ghost, but one from the middle never any.
+    if state.race.started && world.from.is_none() {
         trace.record(&sample(car, state));
     }
     trace.stage(Stage::StepRecording, state);
@@ -210,7 +213,7 @@ fn update_race<T: Trace>(
     events.time = state.race.clock;
     for i in 0..track.triggers.len() {
         if enters(track, &mut state.race, i, point) {
-            pass(track, state, i, events, trace);
+            pass(world, state, i, events, trace);
         }
     }
     trace.stage(Stage::TriggerListUpdate, state);
@@ -387,18 +390,40 @@ fn restart<T: Trace>(
         (p.cell, p.respawn.unwrap_or(Frame::LEVEL))
     };
     state.near.bring_in(track, piece, cell)?;
+    put_car(world, state, &place, !to_start, buttons, trace);
+    if let Some(from) = world.from {
+        let place = from_here::find(track, &mut state.near, &mut state.race.from, from.turn)?;
+        // The clock counts down, and nothing comes of it.
+        state.race.waiting_for_start = false;
+        put_car(world, state, &place, true, buttons, trace);
+    }
+    Ok(if to_start {
+        PutBack::Start
+    } else {
+        PutBack::Checkpoint
+    })
+}
 
-    // The car's reset.
+/// The car's reset at a place (9.1). `started`: the pedals work at once.
+fn put_car<T: Trace>(
+    world: &World,
+    state: &mut State,
+    place: &Frame,
+    started: bool,
+    buttons: Buttons,
+    trace: &mut T,
+) {
+    let track = &*world.track;
     let race = &mut state.race;
-    race.shown = place;
+    race.shown = *place;
     race.finish_time = 0;
-    race.started = !to_start;
+    race.started = started;
     for (trigger, t) in track.triggers.iter().zip(&mut race.triggers) {
         t.side = trigger.side(place.position);
         t.inside = false;
     }
     let drive = state.car.drive;
-    state.car = CarState::at_rest(&place);
+    state.car = CarState::at_rest(place);
     state.car.drive = drive;
     for step in 0..SETTLING_STEPS {
         trace.settling(Some(step));
@@ -412,11 +437,6 @@ fn restart<T: Trace>(
         );
     }
     trace.settling(None);
-    Ok(if to_start {
-        PutBack::Start
-    } else {
-        PutBack::Checkpoint
-    })
 }
 
 /// Whether the car just went through a checkpoint's or finish line's rectangle (`testPoint`).
@@ -431,13 +451,15 @@ fn enters(track: &TrackMap, race: &mut RaceState, i: usize, point: [i32; 3]) -> 
 }
 
 /// W7 (8.1): the car went through trigger `i`.
-fn pass<T: Trace>(
-    track: &TrackMap,
-    state: &mut State,
-    i: usize,
-    events: &mut Events,
-    trace: &mut T,
-) {
+fn pass<T: Trace>(world: &World, state: &mut State, i: usize, events: &mut Events, trace: &mut T) {
+    let track = &*world.track;
+    if world.from.is_some() {
+        // `EditorTestDrive::onCheckpoint` and `onFinishLine` do nothing then; what the track itself notes nobody reads.
+        if std::mem::take(&mut state.race.triggers[i].armed) {
+            state.race.last_checkpoint_piece = track.triggers[i].piece;
+        }
+        return;
+    }
     if !track.triggers[i].is_checkpoint() {
         cross_finish(track, state, events, trace);
     } else if std::mem::take(&mut state.race.triggers[i].armed) {

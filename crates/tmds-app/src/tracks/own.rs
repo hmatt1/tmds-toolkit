@@ -15,6 +15,7 @@ use tmds_core::pieces::{Catalog, Environment};
 use tmds_core::save::{IMAGE_LEN, SaveFile, Slot, SlotProblem};
 use tmds_core::tracks::{CustomSource, PlaceOptions, TimeOfDay, Track, TrackLibrary, TrackSource};
 
+use super::hills::Hills;
 use super::scene::{self, Goal};
 use super::{DataState, Opened, TracksView, list_row};
 use crate::rom_source::RomSource;
@@ -82,6 +83,17 @@ pub struct OwnTrack {
     slot_notes: Vec<String>,
     /// Ids of its blocks that the game sells, each once.
     pub shop: Vec<u8>,
+    /// It is in no save, but was built here: its number there.
+    pub built: Option<u32>,
+    /// Which of its blocks are somebody's own: only one that was built here can have any.
+    pub hills: Hills,
+}
+
+impl OwnTrack {
+    /// What somebody has called it.
+    pub fn title(&self) -> String {
+        self.header.track_name.shown().to_string()
+    }
 }
 
 /// Whether a time of day is all it takes to draw the track, as far as its own values and the catalog tell.
@@ -176,11 +188,69 @@ fn missing_text(m: Missing) -> String {
                 .into()
         }
         Missing::Checkpoint => "It is a multilap track, which needs at least one checkpoint.".into(),
-        Missing::Laps => "It is set to 0 laps, so nobody could ever finish it.".into(),
+        Missing::Laps => "It is set to 0 laps, so a drive on it never ends.".into(),
         Missing::AuthorRun => {
             "It hasn't been driven to the finish since it was last changed. Until then the game doesn't offer it for races."
                 .into()
         }
+    }
+}
+
+impl OwnTrack {
+    /// A track that was just placed, and what is known of it besides. `slot_notes`: how its slot was read.
+    pub fn of(
+        placed: CustomTrack,
+        library: &TrackLibrary,
+        slot_notes: Vec<String>,
+    ) -> (Track, Self) {
+        let cat = library.catalog.env(placed.track.table.environment);
+        let ids = placed.track.placement.pieces.iter().map(|p| p.id);
+        let mut shop: Vec<u8> = ids.filter(|id| cat.shop_entry(*id).is_some()).collect();
+        shop.sort_unstable();
+        shop.dedup();
+        let own = Self {
+            header: placed.header,
+            laps: placed.laps,
+            missing: placed.missing,
+            notes: placed.notes,
+            slot_notes,
+            shop,
+            built: None,
+            hills: Hills::default(),
+        };
+        (placed.track, own)
+    }
+
+    /// It was built here, with this number.
+    pub fn built_here(&mut self, number: u32) {
+        self.built = Some(number);
+        // Only the game wants its author to have finished it.
+        self.missing.retain(|m| *m != Missing::AuthorRun);
+        self.notes.retain(|n| *n != Note::DateNotSet);
+    }
+
+    /// What somebody should know before they drive there. `None`: nothing out of the ordinary.
+    pub fn before_the_drive(&self) -> Option<String> {
+        let lines = self.missing.iter().filter_map(|m| match m {
+            Missing::Finish => {
+                Some("This track has no finish: you can drive, but not arrive.")
+            }
+            Missing::Laps => {
+                Some("This track is set to 0 laps: you can drive, but not arrive.")
+            }
+            Missing::SingleStart(_) if self.built.is_some() => {
+                Some("This track has more than one start. You begin at the first of them.")
+            }
+            Missing::SingleStart(_) => Some(
+                "This track has more than one start. You begin at the one that comes first in the save.",
+            ),
+            Missing::SeparateFinish => {
+                Some("Here a lap ends at the start and at the finish, whichever you cross.")
+            }
+            _ => None,
+        });
+        let all: Vec<&str> = lines.collect();
+        (!all.is_empty()).then(|| all.join(" "))
     }
 }
 
@@ -220,6 +290,11 @@ impl Own {
 
     fn save(&self, id: u32) -> Option<&Listed> {
         self.saves.iter().find(|l| l.open.id == id)
+    }
+
+    /// What the save is called that the open track is from.
+    pub fn shown_save(&self) -> Option<&str> {
+        self.save(self.current).map(|l| l.open.name.as_str())
     }
 
     /// The rows of the save that the open track is from.
@@ -263,20 +338,8 @@ impl Own {
             .with_views(|_, vfs| CustomTrack::load(library, vfs, from, packed, time, options))?
             .map_err(|e| e.to_string())?;
         let slot = save.slots().iter().find(|s| s.number == n);
-        let cat = library.catalog.env(placed.track.table.environment);
-        let ids = placed.track.placement.pieces.iter().map(|p| p.id);
-        let mut shop: Vec<u8> = ids.filter(|id| cat.shop_entry(*id).is_some()).collect();
-        shop.sort_unstable();
-        shop.dedup();
-        let own = OwnTrack {
-            header: placed.header,
-            laps: placed.laps,
-            missing: placed.missing,
-            notes: placed.notes,
-            slot_notes: slot.map(Slot::notes).unwrap_or_default(),
-            shop,
-        };
-        Ok((placed.track, own))
+        let notes = slot.map(Slot::notes).unwrap_or_default();
+        Ok(OwnTrack::of(placed, library, notes))
     }
 }
 
@@ -300,6 +363,29 @@ pub fn selected_slot(name: &str) -> Option<Result<(Option<String>, u8), String>>
 }
 
 impl TracksView {
+    /// Opens a track that somebody has built, by its layout: the first one in the open saves that is it, else the one that is built here. A race and a platform
+    /// track are two. Whether there is one.
+    pub(super) fn open_layout(&mut self, track: TrackSource) -> bool {
+        // One of the game's with somebody's own block on it, which is open.
+        let open = self.opened.as_ref();
+        if open.is_some_and(|o| o.track.placement.has_own_ground() && o.track.source == track) {
+            return true;
+        }
+        self.make_rows();
+        let is_it = |s: &&Slot| s.track().and_then(PackedTrack::identity) == Some(track);
+        let found = self.own.saves.iter().find_map(|l| {
+            let slot = l.open.save.used_slots().find(is_it)?;
+            Some((l.open.id, source_of(slot)))
+        });
+        let Some((id, source)) = found else {
+            return self.open_built(track);
+        };
+        (self.own.arrived, self.own.listed, self.own.current) = (None, true, id);
+        self.open(source);
+        self.reveal = true;
+        true
+    }
+
     /// Takes the saves that are open now.
     pub(super) fn replace_saves(&mut self, saves: &[OpenSave], arrived: Option<u32>) {
         let before = self.own.save(self.own.current);
@@ -307,6 +393,12 @@ impl TracksView {
         self.own.set(saves, arrived);
         let now = self.own.save(self.own.current);
         let slot = self.selected.and_then(|s| s.as_custom());
+        if slot
+            .is_some_and(|s| matches!(s, CustomSource::Layout(_) | CustomSource::Solution { .. }))
+        {
+            // One that is built here has nothing to do with them.
+            return;
+        }
         let (Some(before), Some(now)) = (before, now) else {
             // A track goes with its save.
             return if now.is_none() {
@@ -441,40 +533,41 @@ impl TracksView {
             return false;
         }
         let mut clicked = None;
-        let selected = self.selected.filter(|s| s.as_custom().is_some());
+        let is_slot = |s: &TrackSource| matches!(s.as_custom(), Some(CustomSource::Slot(_)));
+        let selected = self.selected.filter(is_slot);
         let mut list = SlotList {
             selected: selected.map(|s| (self.own.current, s)),
             reveal: self.reveal && selected.is_some(),
             clicked: &mut clicked,
         };
-        egui::ScrollArea::vertical()
-            .id_salt("tracks_own_list")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.add_space(6.0);
-                if let [only] = &self.own.saves[..] {
-                    list.show(ui, only);
-                } else {
-                    for l in &self.own.saves {
-                        // The name is one's own: it is cut off where it is too long, not broken.
-                        let title = egui::RichText::new(&l.open.name).strong();
-                        let open = list.reveal && self.own.current == l.open.id;
-                        egui::CollapsingHeader::new(title)
-                            .id_salt(("tracks_own_save", l.open.id))
-                            .default_open(true)
-                            .open(open.then_some(true))
-                            .show_unindented(ui, |ui| list.show(ui, l));
-                    }
+        ui.scope(|ui| {
+            ui.weak(
+                "From your save file. You can look at them, drive on them, and build on a copy.",
+            );
+            ui.add_space(6.0);
+            if let [only] = &self.own.saves[..] {
+                list.show(ui, only);
+            } else {
+                for l in &self.own.saves {
+                    // The name is one's own: it is cut off where it is too long, not broken.
+                    let title = egui::RichText::new(&l.open.name).strong();
+                    let open = list.reveal && self.own.current == l.open.id;
+                    egui::CollapsingHeader::new(title)
+                        .id_salt(("tracks_own_save", l.open.id))
+                        .default_open(true)
+                        .open(open.then_some(true))
+                        .show_unindented(ui, |ui| list.show(ui, l));
                 }
-                ui.add_space(8.0);
-                let add = ui.button("Add a save…");
-                if add
-                    .on_hover_text("Its tracks are listed here, too")
-                    .clicked()
-                {
-                    self.own.request = Some(SaveRequest::Open);
-                }
-            });
+            }
+            ui.add_space(8.0);
+            let add = ui.button("Add a save…");
+            if add
+                .on_hover_text("Its tracks are listed here, too")
+                .clicked()
+            {
+                self.own.request = Some(SaveRequest::Open);
+            }
+        });
         // Once is enough. If it has not been in a list yet, it will be in the next frame.
         self.reveal &= list.reveal;
         if let Some((id, source)) = clicked {
@@ -510,15 +603,29 @@ impl TracksView {
     pub(super) fn own_about(&self, ui: &mut egui::Ui, o: &Opened, own: &OwnTrack) {
         let (t, h) = (&o.track, &own.header);
         let kind = t.source.kind;
-        ui.heading(h.track_name.shown());
-        ui.label(format!("by {}", h.author_name.shown()));
+        if t.source.puzzle().is_some() {
+            return self.solution_about(ui, o, own.built);
+        }
+        if let Some(number) = own.built {
+            self.built_heading(ui, number);
+        } else {
+            ui.heading(h.track_name.shown());
+            ui.label(format!("by {}", h.author_name.shown()));
+        }
         // With one save that is no question.
-        if self.own.saves.len() > 1
+        if own.built.is_none()
+            && self.own.saves.len() > 1
             && let Some(l) = self.own.save(self.own.current)
         {
             ui.weak(format!("in {}", l.open.name));
         }
+        if let Some(text) = self.with_which_block() {
+            ui.label(text);
+        }
         ui.label(scene::kind_hint(kind));
+        if own.built.is_none() {
+            self.copy_button(ui, o);
+        }
         ui.add_space(4.0);
         if own.missing.is_empty() {
             ui.label("It has everything that a race to the end needs.");
@@ -528,8 +635,12 @@ impl TracksView {
                 ui.colored_label(ui.visuals().warn_fg_color, missing_text(*m));
             }
         }
+        if let Some(why) = &self.no_drive {
+            ui.colored_label(ui.visuals().warn_fg_color, why);
+        }
         ui.add_space(4.0);
         egui::Grid::new("tracks_own_about")
+            .min_row_height(crate::phone::TEXT_ROW)
             .num_columns(2)
             .striped(true)
             .show(ui, |ui| {
@@ -545,15 +656,20 @@ impl TracksView {
                 row("Type", scene::kind_label(kind), None);
                 row("Environment", t.table.environment.name(), None);
                 row("Time of day", self.words.time_of_day(self.time_of_day), None);
+                if own.built.is_none() {
                 let stored = h.time_of_day.map(|t| self.words.time_of_day(t));
                 row(
                     "Set by its author",
                     stored.unwrap_or("none that the game has; shown by day"),
                     Some("The game always races your own tracks at the time of day they were saved with."),
                 );
+                }
                 row("Laps", &own.laps.to_string(), None);
                 row("Checkpoints", &t.placement.checkpoints.len().to_string(), None);
                 row("Blocks", &t.placement.pieces.len().to_string(), None);
+                if own.built.is_some() {
+                    return;
+                }
                 row(
                     "Difficulty",
                     h.difficulty().map_or("unknown", |d| self.words.difficulty(d)),
@@ -568,7 +684,7 @@ impl TracksView {
         if let Some((how, goals)) = scene::own_goals(h) {
             medal_grid(ui, &goals);
             ui.weak(how);
-        } else {
+        } else if own.built.is_none() {
             ui.add_space(6.0);
             ui.strong("Medals");
             ui.label("No goals are set. The game sets them when the track is driven to the finish in the editor.");
@@ -588,7 +704,14 @@ impl TracksView {
         }
         ui.add_space(6.0);
         ui.strong("Ghosts");
-        ui.label("There are none: a save doesn't keep any drives, and the game has medal ghosts only for its own races.");
+        let what =
+            "What you drive here and keep belongs to this track as it is now: with another block";
+        ui.label(match own.built {
+            Some(_) => format!("{what} or another number of laps it is another track."),
+            None => format!(
+                "A save doesn't keep any drives, and the game has medal ghosts only for its own races. {what}, another number of laps, or its blocks saved in another order it is another track."
+            ),
+        });
         if !self.stock_names.is_empty() {
             ui.add_space(6.0);
             let title = format!("Blocks from the shop ({})", self.stock_names.len());
@@ -658,8 +781,10 @@ pub fn medal_grid(ui: &mut egui::Ui, goals: &[Goal]) {
     ui.add_space(6.0);
     ui.strong("Medals");
     egui::Grid::new("tracks_medals")
+        .min_row_height(crate::phone::TEXT_ROW)
         .num_columns(2)
         .show(ui, |ui| {
+            crate::phone::dress_text(ui);
             for g in goals {
                 ui.horizontal(|ui| {
                     swatch(ui, g.color);
@@ -684,15 +809,18 @@ fn about_save(ui: &mut egui::Ui, save: &SaveFile, is_kept: bool) {
         ui.label(format!("Note: {n}."));
     }
     ui.weak(if is_kept {
-        "Your file is only read. A copy is kept on this device until you forget it."
+        "Your file is only read. A copy is stored on this device until you delete it."
     } else {
-        "Your file is only read. It is not kept: it is gone from here when you close it or leave."
+        "Your file is only read. It is not stored: it is gone from here when you close it or leave."
     });
 }
 
 /// The rows of the technical details that only a track of a save has.
-pub fn technical_rows(own: &OwnTrack, slot: u8, row: &mut dyn FnMut(&str, String)) {
+pub fn technical_rows(own: &OwnTrack, slot: Option<u8>, row: &mut dyn FnMut(&str, String)) {
     let h = &own.header;
+    let Some(slot) = slot else {
+        return row("Laps as stored", h.lap_count.to_string());
+    };
     row("Slot of the save", format!("{slot} (of 0 to 59)"));
     row("Laps as stored", h.lap_count.to_string());
     let t = &h.times;

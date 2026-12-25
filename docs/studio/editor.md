@@ -135,11 +135,12 @@ For programs that search for a better run: a query, so it never touches the docu
 
 ```
 runs.try { run, until_step?, at_step?, most_steps?, variants: [ { changes: [ { from_step, to_step, presses, buttons? } ] }, ... ] }
-      -> { tried, results: [ { state, step, finish_time_s, progress_m, splits, car: { step, position_m, velocity_m_per_s, kmh, direction } }, ... ] }
+      -> { tried, best, results: [ { state, step, finish_time_s, retries, progress_m, splits, car: { step, position_m, velocity_m_per_s, kmh, direction } }, ... ] }
 ```
 
 - Each variant is the run with these changes, one after the other, as `runs.set_presses` makes them. It is driven from its first other button on: the state before that comes from the run. It ends at the finish, at `until_step`, or where a run ends.
 - **At the finish it ends:** `step` is the one behind it, and what the car crosses while it rolls out is in no list, also for a variant that changes nothing before it.
+- **`best`** is the number of the best result: whoever finishes before whoever does not; two that finish by `Score::rank` as everywhere, so on a platform track by retries first; two that do not by `progress_m`. Of several that are as good it is the first, so a program that puts the run as it is first changes nothing without a gain.
 - **`at_step`** says where to look: the place in u, `velocity` as three numbers in u per second, the way the car goes (not always the way it looks), and `kmh` as the speedometer has it, in whole numbers, which is too coarse for a search. All of it
   is before that step. `runs.get { at_step }` says the same of the run itself.
 - **A call stops** after `most_steps`, and `tried` says how many variants it has come to; the rest goes with the next call. The window stands still for that long. Without it 10 000 steps are driven, about 10 ms, so that a program that calls

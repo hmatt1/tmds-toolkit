@@ -5,6 +5,8 @@ name: CI
 on:
   push:
   pull_request:
+  # downloads.yml runs the same before it builds anything.
+  workflow_call:
 
 permissions:
   contents: read
@@ -38,6 +40,17 @@ jobs:
         shell: bash
         run: cargo clippy -p tmds-app --target wasm32-unknown-unknown --locked -- -D warnings 2>&1 | tee -a clippy.txt
 
+      - name: Clippy (video, WebAssembly)
+        run: cargo clippy -p tmds-video --target wasm32-unknown-unknown --locked -- -D warnings
+
+      # Alone it is built without wgpu, as `tmds` has it; with the workspace it never is.
+      - name: Clippy (models, without a graphics library)
+        run: cargo clippy -p tmds-models --locked -- -D warnings
+
+      # A library with a licence or a font that nobody has looked at is found here, and not only when the website is published.
+      - name: Licences of what is in the website
+        run: python3 tools/licences.py
+
       # A function in crates/tmds-app/clippy.toml that egui no longer has is only a warning, even with `-D warnings`, and forbids
       # nothing any more (docs/studio/session.md §4).
       - name: Every function that clippy.toml forbids exists
@@ -52,11 +65,48 @@ jobs:
       - name: WebAssembly build of tmds-core
         run: cargo build -p tmds-core --target wasm32-unknown-unknown --locked
 
+      # The rule that makes lifted blocks gives the same files there as here: drives hang on them.
+      - name: WebAssembly check of the lifted blocks
+        run: |
+          cargo build -p tmds-core --example lifted_shapes --target wasm32-unknown-unknown --release --locked
+          node crates/tmds-sim/tests/run_wasm.mjs target/wasm32-unknown-unknown/release/examples/lifted_shapes.wasm
+
       # The simulation in WebAssembly: builds, and gives the pinned drives on a made-up track.
       - name: WebAssembly check of tmds-sim
         run: |
           cargo build -p tmds-sim --example made_up_drive --target wasm32-unknown-unknown --release --locked
           node crates/tmds-sim/tests/run_wasm.mjs target/wasm32-unknown-unknown/release/examples/made_up_drive.wasm
+
+  # The website as pages.yml builds it, so that a mistake there is found before main. What is published is checked in the same way.
+  site:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: rustup toolchain install && rustup show
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk
+
+      - name: Build the web app
+        working-directory: crates/tmds-app
+        run: trunk build --release --locked --public-url /tmds-toolkit/
+
+      - name: Its service worker, and the switch
+        shell: bash
+        run: |
+          dist=crates/tmds-app/dist
+          python3 -m http.server --bind 127.0.0.1 --directory "$dist" 8000 &
+          sleep 2
+          for how in --off ""; do
+            python3 tools/site/worker.py "$dist" $how
+            cp "$dist/sw.js" sw.mjs && node --check sw.mjs
+            python3 tools/site/published.py http://127.0.0.1:8000/ "$(sha256sum "$dist/sw.js" | cut -d ' ' -f 1)" --minutes 0
+          done
 
   # Code only Windows compiles, such as the desktop app's sound player. macOS has its own workflow (macos.yml).
   windows:
@@ -70,5 +120,34 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # As in the downloads: only there it has a window of its own for what it says.
       - name: Check the app
-        run: cargo check -p tmds-app --locked
+        run: |
+          cargo check -p tmds-app --locked
+          if ($LASTEXITCODE) { exit 1 }
+          cargo check -p tmds-app --features no-console --locked
+
+      - name: Tests of the video encoder
+        run: cargo test -p tmds-video --locked
+
+      # Not every computer of GitHub's has Windows' encoder or something to draw with. What cannot be tried is said, as a warning.
+      - name: Tests with Windows' encoder and with a GPU
+        shell: pwsh
+        run: |
+          $here = cargo run -p tmds-video --example made_up_film --locked -- look
+          if ($LASTEXITCODE) { exit 1 }
+          $here
+          $failed = 0
+          if ($here -match '^encoder: true') {
+            cargo test -p tmds-video --test encoder --locked -- --ignored
+            $failed += $LASTEXITCODE
+          } else {
+            Write-Output "::warning::This computer has no encoder for H.264 and AAC. The tests that need it did not run."
+          }
+          if ($here -match '^gpu: true') {
+            cargo test -p tmds-video --test gpu --test lost --locked -- --ignored
+            $failed += $LASTEXITCODE
+          } else {
+            Write-Output "::warning::This computer has nothing to draw with. The tests that need a GPU did not run."
+          }
+          exit $failed

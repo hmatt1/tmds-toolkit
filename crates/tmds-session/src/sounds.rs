@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use tmds_core::ghosts::SplitPoint;
+use tmds_core::ghosts::{SplitPoint, TICK};
 use tmds_core::pieces::Environment;
+use tmds_core::tracks::TrackKind;
 use tmds_sim::math::sub;
 use tmds_sim::{Buttons, Frame, RunStart, World};
 
@@ -17,7 +18,7 @@ use crate::commands::{
     Around, Done, Edit, EffectsGet, EffectsSet, SoundHorn, SoundSet, View, ViewCx, within,
 };
 use crate::document::{Document, EditCx, Part, Value};
-use crate::drive::{COUNTDOWN, Check, Hearing};
+use crate::drive::{Check, Hearing};
 use crate::error::Error;
 use crate::heard::{
     CarNow, Doing, Ears, Guess, Heard, Moment, Motion, Rules, Scene, Sound, Wanted, Worth, start_of,
@@ -33,6 +34,8 @@ use crate::session::{Session, State};
 /// A sound, or something to be seen, with a switch of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Effect {
+    /// The environment's music.
+    Music,
     Engine,
     NearestEngine,
     Checkpoint,
@@ -70,7 +73,8 @@ impl Effect {
         Self::ALL.into_iter().filter(|e| !e.is_sound())
     }
 
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
+        Self::Music,
         Self::Engine,
         Self::NearestEngine,
         Self::Checkpoint,
@@ -92,6 +96,7 @@ impl Effect {
     /// For people.
     pub fn title(self) -> &'static str {
         match self {
+            Self::Music => "Music",
             Self::Engine => "Engine",
             Self::NearestEngine => "Engine of the nearest other car",
             Self::Checkpoint => "Checkpoints",
@@ -128,7 +133,7 @@ impl Effect {
 
     /// Whether it can be chosen whose it is.
     pub fn has_whose(self) -> bool {
-        self.is_sound() && self != Self::CountdownBeeps
+        self.is_sound() && !matches!(self, Self::Music | Self::CountdownBeeps)
             || matches!(self, Self::TyreSmoke | Self::CarLights)
     }
 }
@@ -295,8 +300,9 @@ pub struct EffectChange {
 const NOBODYS: &str = "the countdown belongs to nobody, so it has no whose";
 
 impl EffectsSet {
-    fn fields(&self) -> [(Effect, Change<EffectChange>); 16] {
+    fn fields(&self) -> [(Effect, Change<EffectChange>); 17] {
         [
+            (Effect::Music, self.music),
             (Effect::Engine, self.engine),
             (Effect::NearestEngine, self.nearest_engine),
             (Effect::Checkpoint, self.checkpoint),
@@ -320,6 +326,7 @@ impl EffectsSet {
     pub fn one(e: Effect, to: EffectChange) -> Self {
         let mut c = Self::of();
         let field = match e {
+            Effect::Music => &mut c.music,
             Effect::Engine => &mut c.engine,
             Effect::NearestEngine => &mut c.nearest_engine,
             Effect::Checkpoint => &mut c.checkpoint,
@@ -375,6 +382,9 @@ impl Edit for EffectsSet {
                 Change::To(c) => {
                     if c.whose.is_some() && !e.has_whose() {
                         let (text, field) = match e {
+                            Effect::Music => {
+                                ("the music belongs to nobody, so it has no whose", "music")
+                            }
                             Effect::RaceDisplay => (
                                 "there is only one race display, so it has no whose",
                                 "race_display",
@@ -500,6 +510,8 @@ impl State {
             | Effect::CountdownBeeps
             | Effect::CountdownPictures
             | Effect::StartLamps => How::Exact,
+            // Which piece it is and how it sounds are the game's; it goes on there while the race stands.
+            Effect::Music => How::PartlyOurs,
             // The clock's place and digits; how long it comes from white, and what is there then; where the sky stands.
             Effect::RaceDisplay | Effect::Fades | Effect::TurningSky => How::PartlyOurs,
             // Whoever's it is: what it adds is a guess.
@@ -515,7 +527,7 @@ impl State {
     pub fn in_the_game(&self, e: Effect) -> bool {
         match e {
             Effect::GuessedBraking => false,
-            Effect::NearestEngine | Effect::TurningSky | Effect::Fades => true,
+            Effect::Music | Effect::NearestEngine | Effect::TurningSky | Effect::Fades => true,
             _ => self.drive.is_on() && !self.is_of_others(e),
         }
     }
@@ -524,7 +536,7 @@ impl State {
 #[derive(Serialize)]
 pub struct EffectIs {
     pub on: bool,
-    /// `null` for the countdown, which is nobody's, and for what is the whole picture's.
+    /// `null` for the countdown and the music, which are nobody's, and for what is the whole picture's.
     pub whose: Option<ForWhom>,
     /// How sure it is for the followed ghost: `exact`, what the game would show or play for this drive; `worked_out` from where the car was;
     /// `partly_ours`, where some of it is our own choice; `ours`. While somebody drives, for their car. With `whose: all`, for the least certain of
@@ -541,6 +553,7 @@ pub struct EffectsAre {
     pub preset: Option<Preset>,
     /// The same for what is seen.
     pub seen: Option<SeenPreset>,
+    pub music: EffectIs,
     pub engine: EffectIs,
     pub nearest_engine: EffectIs,
     pub checkpoint: EffectIs,
@@ -574,6 +587,7 @@ impl EffectsGet {
         Ok(EffectsAre {
             preset: s.doc.preset(),
             seen: s.doc.seen_preset(),
+            music: is(Effect::Music),
             engine: is(Effect::Engine),
             nearest_engine: is(Effect::NearestEngine),
             checkpoint: is(Effect::Checkpoint),
@@ -626,7 +640,23 @@ impl Motions {
 
     /// Whether it is there, or somebody has at least begun with it.
     pub(crate) fn has(&self, key: GhostKey, d: &Arc<Driver>) -> bool {
-        self.all.get(&key).is_some_and(|m| Arc::ptr_eq(&m.of, d))
+        let made = self.all.get(&key).filter(|m| Arc::ptr_eq(&m.of, d));
+        made.is_some_and(|m| m.job.is_some() || m.motion.is_some())
+    }
+
+    /// Those that are there, for another session: the jobs are this one's.
+    pub(crate) fn finished(&self) -> Self {
+        let there = self.all.iter().filter(|(_, m)| m.motion.is_some());
+        let copy = |m: &Made| Made {
+            of: Arc::clone(&m.of),
+            used: m.used,
+            job: m.job,
+            motion: m.motion.clone(),
+        };
+        Self {
+            all: there.map(|(k, m)| (*k, copy(m))).collect(),
+            asked: self.asked,
+        }
     }
 
     /// Notes that somebody wants it. Whether it still has to be made.
@@ -901,8 +931,14 @@ enum Lead<'a> {
         moment: &'a Moment,
         rig: &'a Rig,
         horn: u8,
+        /// The step at whose end its clock stands.
+        finish: Option<i64>,
     },
 }
+
+/// So many steps after the one at whose end the clock stands the cars of a puzzle begin to fade away: in the next one the line is crossed, and the game notes
+/// that in the one after it.
+const NOTED_AFTER: i64 = 2;
 
 /// A car of a step.
 struct Car {
@@ -998,6 +1034,25 @@ impl Listening {
         Turn::Anew(all.collect())
     }
 
+    /// For a film, which goes from step to step without a clock: from here on, with what still sounds from before and nothing that begins there.
+    /// [`Session::prepare_sounds`] has to have said yes, here and before every [`Listening::film_step`].
+    pub fn begin_film(&mut self, s: &State, step: i64, eyes: Option<&Eyes>) {
+        self.ears.silence();
+        if let (Some(race), Some((followed, _))) = (&s.race, s.focus()) {
+            self.run_up(s, race, Lead::Ghost(followed), step, eyes);
+        }
+        self.ears.forget_what_ends();
+    }
+
+    /// What is heard in the next step of a film.
+    pub fn film_step(&mut self, s: &State, step: i64, eyes: Option<&Eyes>) -> Vec<Heard> {
+        self.wanted.clear();
+        let (Some(race), Some((followed, _))) = (&s.race, s.focus()) else {
+            return Vec::new();
+        };
+        self.step(s, race, Lead::Ghost(followed), step, eyes, false)
+    }
+
     /// Goes through the steps before `to` in silence, with nobody but the cars that can be heard then: a hundred others would take longer than
     /// a picture. The engine of the nearest one can come from another car if more than [`MOST_CARS`] were there.
     fn run_up(&mut self, s: &State, race: &Race, lead: Lead<'_>, to: i64, eyes: Option<&Eyes>) {
@@ -1026,13 +1081,14 @@ impl Listening {
         // The ghosts are heard where they are seen: at the step that the clock shows.
         let first = w.step_now() + 1 - new.len() as i64;
         let horn = w.skin % 8;
+        let finish = w.finish_raw().map(|t| i64::from(t / TICK));
         if !goes_on {
             let Some((m, rig)) = new.first() else {
                 // It has only just gone on.
                 return Turn::On(Vec::new());
             };
             self.ears.silence();
-            if first > 1 - COUNTDOWN {
+            if first > 1 - w.lead() {
                 // Its own past is not known here, and nobody hears it either. The others were on their way.
                 let moment = &Moment {
                     velocity: m.velocity,
@@ -1041,13 +1097,24 @@ impl Listening {
                     gear: m.gear,
                     ..Moment::standing(m.frame)
                 };
-                self.run_up(s, race, Lead::Driven { moment, rig, horn }, first, None);
+                let lead = Lead::Driven {
+                    moment,
+                    rig,
+                    horn,
+                    finish,
+                };
+                self.run_up(s, race, lead, first, None);
                 self.ears.forget_what_ends();
             }
         }
         self.drive = Some(now);
         let steps = new.iter().enumerate().map(|(i, (moment, rig))| {
-            let lead = Lead::Driven { moment, rig, horn };
+            let lead = Lead::Driven {
+                moment,
+                rig,
+                horn,
+                finish,
+            };
             self.step(s, race, lead, first + i as i64, None, false)
         });
         let steps = steps.collect();
@@ -1083,22 +1150,8 @@ impl Listening {
         among: Option<&[GhostKey]>,
     ) -> Vec<Heard> {
         let doc = &s.doc;
-        let on = |e: Effect, is_followed: bool| {
-            let s = doc.effect(e);
-            s.on && (is_followed || s.whose == ForWhom::All)
-        };
-        let wanted = |is_followed: bool| {
-            let engine = on(Effect::Engine, is_followed);
-            Wanted {
-                engine,
-                near_engine: !engine && on(Effect::NearestEngine, is_followed),
-                skid: on(Effect::Skid, is_followed),
-                crash: on(Effect::Crash, is_followed),
-                horn: on(Effect::Horn, is_followed),
-                checkpoint: on(Effect::Checkpoint, is_followed),
-                boost: on(Effect::BoostSound, is_followed),
-            }
-        };
+        let on = |e: Effect, is_followed: bool| is_heard(doc, e, is_followed);
+        let wanted = |is_followed: bool| wanted_of(doc, is_followed);
         let all = everybody(s, race, lead, step, eyes, among);
         // As it is seen: from the chosen camera of the game.
         let choice = &s.cameras();
@@ -1119,6 +1172,18 @@ impl Listening {
         {
             return Vec::new();
         }
+        // By the clock of whoever is followed.
+        let since_finish = match (lead, all.first()) {
+            (Lead::Driven { finish, .. }, _) => finish.map(|f| step - f),
+            (Lead::Ghost(_), Some(a)) => {
+                let last = a.driver.splits.last();
+                let finish = last.filter(|s| s.point == SplitPoint::Finish);
+                finish.map(|f| a.own - a.driver.tick_of(f) as i64)
+            }
+            (Lead::Ghost(_), None) => None,
+        };
+        let is_puzzle = race.source.kind == TrackKind::Puzzle;
+        let fades = since_finish.filter(|_| is_puzzle).map(|n| n - NOTED_AFTER);
         let mut cars: Vec<Car> = Vec::with_capacity(all.len() + 1);
         if let Lead::Driven { moment, horn, .. } = lead {
             cars.push(Car {
@@ -1145,13 +1210,8 @@ impl Listening {
                 is_made_up: true,
                 moment: plain,
             };
-            // Of one that is only an engine from afar, its place and speed are enough.
-            let only_near = Wanted {
-                near_engine: car.wanted.near_engine,
-                ..Wanted::default()
-            };
-            if i >= MOST_CARS || car.wanted == only_near {
-                car.wanted = only_near;
+            if !needs_motion(i, car.wanted) {
+                car.wanted = only_near(car.wanted);
                 cars.push(car);
                 continue;
             }
@@ -1206,14 +1266,79 @@ impl Listening {
                 rpm_from_speed: c.is_made_up,
             })
             .collect();
-        self.ears.step(&Scene {
+        let mut heard = self.ears.step(&Scene {
             camera: &camera,
             camera_speed,
             cars: &now,
             countdown: countdown.filter(|_| on(Effect::CountdownBeeps, true)),
             die: die(step),
-        })
+            fades,
+        });
+        if on(Effect::Music, true) {
+            // First, so that it is there however much else is heard.
+            heard.insert(0, music(race.env));
+        }
+        heard
     }
+}
+
+/// The race's music, as loud as the game sets it. It has no beginning here: whoever plays it lets it go on.
+fn music(env: Environment) -> Heard {
+    Heard {
+        play: u32::MAX,
+        sound: Sound::Music(env),
+        volume: 126,
+        pan: 0,
+        pitch: 0,
+    }
+}
+
+fn is_heard(doc: &Document, e: Effect, is_followed: bool) -> bool {
+    let s = doc.effect(e);
+    s.on && (is_followed || s.whose == ForWhom::All)
+}
+
+/// What is heard of the followed car, or of another one.
+fn wanted_of(doc: &Document, is_followed: bool) -> Wanted {
+    let on = |e: Effect| is_heard(doc, e, is_followed);
+    let engine = on(Effect::Engine);
+    Wanted {
+        engine,
+        near_engine: !engine && on(Effect::NearestEngine),
+        skid: on(Effect::Skid),
+        crash: on(Effect::Crash),
+        horn: on(Effect::Horn),
+        checkpoint: on(Effect::Checkpoint),
+        boost: on(Effect::BoostSound),
+    }
+}
+
+fn only_near(w: Wanted) -> Wanted {
+    Wanted {
+        near_engine: w.near_engine,
+        ..Wanted::default()
+    }
+}
+
+/// Whether it has to be known what the car at this place of the list does. Of one that is only an engine from afar, its place and speed are enough.
+fn needs_motion(place: usize, w: Wanted) -> bool {
+    place < MOST_CARS && w != only_near(w)
+}
+
+/// The ghosts of which it has to be known what they do, for what is heard in a step and for the steps before it in silence.
+pub(crate) fn heard_at(s: &State, step: i64, eyes: Option<&Eyes>) -> Vec<GhostKey> {
+    let (Some(race), Some((followed, _))) = (&s.race, s.focus()) else {
+        return Vec::new();
+    };
+    let all = everybody(s, race, Lead::Ghost(followed), step, eyes, None);
+    let mut keys: Vec<GhostKey> = Vec::new();
+    for (i, a) in all.iter().enumerate() {
+        // The camera goes by the first one, whatever is heard of it.
+        if i == 0 || needs_motion(i, wanted_of(&s.doc, false)) {
+            keys.push(a.key);
+        }
+    }
+    keys
 }
 
 /// A ghost of a step, as it is shown.

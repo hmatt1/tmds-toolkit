@@ -180,12 +180,71 @@ pub fn laps_race() -> Race {
     r
 }
 
+/// The same as a platform track, where retries count.
+///
+/// # Panics
+/// Never: the road says which track it is.
+pub fn platform_race() -> Race {
+    let mut r = race();
+    let mut road = straight(4, &[3, 5], false);
+    let track = Arc::make_mut(&mut road.track);
+    track.id.as_mut().expect("a track").is_platform = true;
+    r.grounds[0] = Ground::Ready(road);
+    r
+}
+
 /// As if the person had finished a drive like the ghost `g1` without keeping it, and had undone another one, `g3`.
 pub fn hold_drives(s: &mut Session) {
     let last = crate::kept::LastDrive::like(s.state(), 1);
     let undone = last.clone().map(|l| l.once(3, "Undone"));
     let state = s.state_mut();
     (state.last, state.undone) = (last, undone.into_iter().collect());
+}
+
+/// The person at the wheel begins again, holds the gas from `late` steps after the start on, and drives to just behind the line, in real time. Its time.
+pub fn to_the_line(s: &mut Session, late: i64) -> u32 {
+    let call = |s: &mut Session, name: &str| {
+        let done = s.call(crate::Caller::Person, name, serde_json::json!({}));
+        done.unwrap_or_else(|e| panic!("{name}: {e}"));
+    };
+    call(s, "drive.restart");
+    s.let_go(false);
+    call(s, "drive.resume");
+    on_to_the_line(s, late)
+}
+
+/// The same from where it is.
+pub fn on_to_the_line(s: &mut Session, late: i64) -> u32 {
+    for _ in 0..200_000 {
+        let w = s.state().drive.wheel().expect("somebody drives");
+        if let Some(time) = w.finish_raw() {
+            return time.unsigned_abs();
+        }
+        if w.step_now() >= late && !w.held().has(tmds_sim::Buttons::ACCELERATE) {
+            s.press(tmds_sim::Buttons::ACCELERATE);
+        }
+        s.advance(1.0 / 60.0, SEEN);
+    }
+    panic!("never gets to the finish");
+}
+
+/// Drives of the person that are finished one after the other, each a little later than the one before, as the host is told of them.
+pub fn finished(s: &mut Session, n: usize) -> Vec<crate::LastDrive> {
+    let call = |s: &mut Session, name: &str, params: serde_json::Value| {
+        let done = s.call(crate::Caller::Person, name, params);
+        done.unwrap_or_else(|e| panic!("{name}: {e}"));
+    };
+    s.open_race(Some(race()));
+    call(s, "drive.start", serde_json::json!({}));
+    for _ in 0..10 {
+        s.advance(1.0 / 144.0, SEEN);
+        s.start_jobs();
+    }
+    for late in 0..n {
+        to_the_line(s, 3 * late as i64);
+        s.hand_over();
+    }
+    s.take_finished()
 }
 
 /// Three made-up ghosts on a race.

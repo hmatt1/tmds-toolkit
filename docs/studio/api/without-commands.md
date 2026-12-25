@@ -2,7 +2,7 @@
 
 The written list of R6.2. A test compares it with the catalogue ([commands.md](../commands.md) 2, and the library in 3) and with the commands there are: whoever builds one takes it out here, and whoever finds something in the app that has none adds it to the catalogue.
 
-**63 commands of the catalogue are not built**, because their views have not moved onto the session yet (session.md 17, step 4). The words beside them are how the app does it today.
+**62 commands of the catalogue are not built**, because their views have not moved onto the session yet (session.md 17, step 4). The words beside them are how the app does it today.
 
 ## The studio itself
 
@@ -12,7 +12,6 @@ The written list of R6.2. A test compares it with the catalogue ([commands.md](.
 | `notices.list` | lines under the bar |
 | `notices.dismiss` | **OK**, **Dismiss** |
 | `jobs.list` |  |
-| `jobs.cancel` | **Cancel** |
 
 ## Files
 
@@ -113,14 +112,19 @@ Only the person, for now: a program can look at the stored ghosts (`library.list
 | `texts.set` | search, **Clear**, language buttons |
 | `texts.copy` | **Copy** buttons |
 
-## Only without a window
+## Otherwise in the app
 
-`tracks.list`, `tracks.get`, `tracks.open` and `library.list` work in `tmds`, and are `unavailable` in the app until its views follow the session ([scripting.md](../scripting.md) 8).
+`library.list`, and everything that names a file or a stored ghost, is done by the program `tmds` with the rights that it was started with, also when it has joined the app ([scripting.md](../scripting.md) 8.2). `playback.advance` and `drive.step` work in
+both; without a window they are the only way in which time goes by. What is built, solved or saved as a 3D model works in `tmds` only: in the app it is the person's for now, and a program that has joined hears that (`the_persons`).
+
+## Only in the app
+
+`video.get_plan` and `video.export` need whatever draws the picture. `tmds` says `unavailable` (`needs_app`). A program that has joined the app can do both, if the person has chosen a folder for videos there ([scripting.md](../scripting.md) 8.7); `tmds-app --film` does it from the command line ([app.md](../../app.md)).
 
 ## Never commands
 
 **Window layout** (R6.2): **List** and **Details**, the width of panels, scrolling, opening *More options*, *Technical details* and other headers, menus, focus, tooltips, and typing before Enter. The same for *Find and sort* and *More* in the list of
 ghosts, which only choose what of it is seen.
 
-**Only the person** (R1.11): emptying the recycle bin, and everything else that deletes a stored ghost for good. Also what is remembered from visit to visit ([library.md](../library.md) 7.6): the box **Keep my game, saves, drives and settings**, and **Usual settings**. The choices
+**Only the person:** letting programs join, **Stop**, **Put back** and **Leave it so**. And (R1.11): emptying the recycle bin, and everything else that deletes a stored ghost for good. Also what is remembered from visit to visit ([library.md](../library.md) 7.6): the box **Keep my game, saves, drives and settings**, and **Usual settings**. The choices
 themselves have commands where they are the session's (`sound.set`, `effects.set`, `lines.set`, `playback.set`, `camera.set`, `physics.set_overlays`, medals by `ghosts.set`; the keys are the person's).

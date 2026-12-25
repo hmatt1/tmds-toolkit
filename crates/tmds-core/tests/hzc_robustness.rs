@@ -206,6 +206,12 @@ fn each_rule_has_its_error() {
     s.links[1].1 = 0;
     assert!(matches!(err(s), HzcError::LinkCycle { .. }));
     let mut s = Synth::new();
+    s.cells[1] = 1;
+    assert_eq!(err(s), HzcError::SharedLink { link: 1 });
+    let mut s = Synth::new();
+    s.cells[1] = NONE;
+    assert_eq!(err(s), HzcError::UnusedLink { link: 2 });
+    let mut s = Synth::new();
     s.trailing = vec![0];
     assert_eq!(
         err(s),

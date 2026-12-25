@@ -6,10 +6,12 @@ use std::sync::Arc;
 use tmds_core::ghosts::Medal;
 use tmds_core::tracks::TrackSource;
 
+use crate::build::BuiltTrack;
 use crate::error::{Error, Kind};
 use crate::lines::{LineField, LineValue, Rgb};
 use crate::names::GhostKey;
 use crate::own::{GhostFile, MAX_GHOSTS, MAX_MEMORY, MAX_SHOWN};
+use crate::own_blocks::MadeBlock;
 use crate::runs::{MAX_RUNS, Run};
 use crate::sounds::Effect;
 
@@ -73,6 +75,11 @@ pub enum Part {
     EffectOn(Effect),
     /// Whether it is heard of all ghosts, and not only of the followed one.
     EffectOfAll(Effect),
+    /// A track that is built here, all of it. Its number is one of the ghosts', but it is no thing with parts: undo has a rule of its own for it
+    /// ([`crate::history::History::undo`]).
+    Track(u32),
+    /// A block of the game that is changed here, all of it. As with a track, its number is one of the ghosts', and it is no thing with parts.
+    Block(u32),
 }
 
 impl Part {
@@ -88,6 +95,14 @@ impl Part {
         }
     }
 
+    /// The ghost that it is something of.
+    pub(crate) fn ghost(self) -> Option<GhostKey> {
+        match self.whose() {
+            Some(Whose::Medal(_, m)) => Some(GhostKey::Medal(m)),
+            _ => self.thing().map(GhostKey::Number),
+        }
+    }
+
     /// Whose looks it is one of.
     fn whose(self) -> Option<Whose> {
         match self {
@@ -95,6 +110,7 @@ impl Part {
             Self::NameTag(w) | Self::Tags(w) | Self::Locked(w) | Self::Place(w) => Some(w),
             Self::Line(w, _) => w,
             Self::MedalShown(_) | Self::EffectOn(_) | Self::EffectOfAll(_) => None,
+            Self::Track(_) | Self::Block(_) => None,
             Self::Name(_) | Self::File(_) | Self::Run(_) | Self::Copy(_) | Self::Shown(_) => None,
         }
     }
@@ -134,6 +150,8 @@ impl Part {
             }
             Self::EffectOn(e) if !e.is_sound() => format!("\"{}\"", e.title()),
             Self::EffectOn(e) => format!("the sound \"{}\"", e.title()),
+            Self::Track(n) => format!("track {}", crate::build::track_key(n)),
+            Self::Block(n) => format!("block {}", crate::own_blocks::block_key(n)),
             Self::EffectOfAll(e) => format!("whose sound \"{}\" is", e.title()),
         }
     }
@@ -152,6 +170,8 @@ pub enum Value {
     /// See [`Document::place`].
     Place(i64),
     Medal(TrackSource, Medal),
+    Track(Arc<BuiltTrack>),
+    Block(Arc<MadeBlock>),
 }
 
 impl Value {
@@ -163,6 +183,8 @@ impl Value {
             // The original is somebody else's.
             Self::Run(r) => size_of_val(&*r.buttons),
             Self::Line(l) => l.size(),
+            Self::Track(t) => t.size(),
+            Self::Block(b) => b.size(),
             Self::Tags(t) => t.iter().map(|t| t.len() + size_of::<Arc<str>>()).sum(),
             Self::Colour(_) | Self::Place(_) | Self::Medal(..) => 0,
         }

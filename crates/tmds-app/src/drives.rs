@@ -14,9 +14,17 @@ fn list(names: &[String]) -> String {
     match names {
         [] => String::new(),
         [one] => one.clone(),
+        // More than anybody reads.
+        [first, second, third, rest @ ..] if rest.len() > 1 => {
+            format!("{first}, {second}, {third} and {} more", rest.len())
+        }
         [some @ .., last] => format!("{} and {last}", some.join(", ")),
     }
 }
+
+/// While the window waits for the storage.
+#[cfg(not(target_arch = "wasm32"))]
+const CLOSING: &str = "Storing what is not stored yet. Then the window closes by itself.";
 
 /// Where they end for good.
 const END: &str = if cfg!(target_arch = "wasm32") {
@@ -38,12 +46,24 @@ fn question(names: &[String], for_good: bool) -> String {
     let first = letters.next().into_iter().flat_map(char::to_uppercase);
     let all: String = first.chain(letters).collect();
     if for_good {
-        return format!("{all} {are} not kept on this device. {they} for good.");
+        return format!("{all} {are} not stored on this device. {they} for good.");
     }
     let come = if names.len() == 1 { "comes" } else { "come" };
     format!(
-        "{all} {are} not kept on this device. {they} with the game, and {come} back if you open it again {END}."
+        "{all} {are} not stored on this device. {they} with the game, and {come} back if you open it again {END}."
     )
+}
+
+/// The same before the window closes. `film`: one is being made. A game can go without that.
+#[cfg(not(target_arch = "wasm32"))]
+fn question_of_the_window(unsaved: &[String], film: bool) -> Option<String> {
+    let video = "A video is still being saved. Close anyway and lose it?";
+    match (unsaved, film) {
+        ([], false) => None,
+        ([], true) => Some(video.into()),
+        (all, false) => Some(question(all, true)),
+        (all, true) => Some(format!("{} {video}", question(all, true))),
+    }
 }
 
 impl TmdsApp {
@@ -51,32 +71,55 @@ impl TmdsApp {
     pub(super) fn asks_about_drives(&mut self, act: &Act) -> bool {
         let closes = *act == Act::Close(Thing::Game);
         let for_good = *act == Act::ForgetEverything;
-        if !closes && !for_good && *act != Act::Forget(Thing::Game) {
+        if !closes && !for_good && *act != Act::Remove(Thing::Game) {
             return false;
         }
-        let (unsaved, any) = {
+        if !for_good {
+            self.store_blocks_now();
+        }
+        // A finished drive is not the game's: it goes on being stored without it.
+        self.host.shell().session().hand_over();
+        let waiting = self.names_not_stored();
+        let (mut unsaved, any) = {
             let shell = self.host.shell();
             let session = shell.session();
-            (session.unsaved(), !session.drive_names().is_empty())
+            let names = session.goes_with_the_game();
+            (names, !session.drive_names().is_empty())
         };
-        // Those that are only open stay so when the game is closed.
-        let unsaved = if for_good {
-            self.host.unsaved()
+        unsaved.retain(|n| !waiting.contains(n));
+        // Those that are only open stay so when the game is closed. Tracks go with it.
+        // Changed blocks do as well, and nothing brings them back.
+        let (unsaved, gone) = if for_good {
+            (Vec::new(), self.host.unsaved())
         } else {
-            unsaved
+            let tracks = self.host.open_tracks.iter().cloned();
+            let come_back: Vec<String> = unsaved.into_iter().chain(tracks).collect();
+            (come_back, self.blocks_that_go())
         };
-        if !unsaved.is_empty() && !std::mem::take(&mut self.host.drives_may_go) {
-            let text = question(&unsaved, for_good);
+        let both = [(&unsaved, false), (&gone, true)];
+        let both = both.into_iter().filter(|(all, _)| !all.is_empty());
+        let text: Vec<String> = both.map(|(all, gone)| question(all, gone)).collect();
+        if !text.is_empty() && !std::mem::take(&mut self.host.drives_may_go) {
+            let text = text.join(" ");
+            #[cfg(not(target_arch = "wasm32"))]
+            self.programs_ask_later();
             self.notice(text, true, Some(Do::Anyway(act.clone())));
             return true;
         }
         self.host.drives_may_go = false;
         // Forgetting has its own way back.
+        let has_tracks = {
+            let session = self.host.shell().session();
+            session.state().doc.all_built().next().is_some()
+        };
         if closes
-            && any
+            && (any || has_tracks)
             && let Some(rom) = self.desk.game.clone()
         {
-            let text = "The game is closed. Your drives come back with it.";
+            let text = match any {
+                true => "The game is closed. Your drives come back with it.",
+                false => "The game is closed. Your tracks come back with it.",
+            };
             self.notice(text.into(), false, Some(Do::Reopen(rom)));
         }
         false
@@ -90,7 +133,7 @@ impl TmdsApp {
             let s = studio.read();
             (ghost::undone(&s), s.undone.len(), s.race.is_some())
         };
-        let Some((text, [back, go])) = undone else {
+        let Some((text, [back, go, hover])) = undone else {
             return;
         };
         let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
@@ -107,7 +150,6 @@ impl TmdsApp {
                 } else if ui.button(back).clicked() {
                     (0..count).for_each(|_| studio.send(DriveBringBack {}));
                 }
-                let hover = "Then nobody can bring back what is not saved as a file";
                 if ui.button(go).on_hover_text(hover).clicked() {
                     studio.let_undone_go();
                 }
@@ -115,22 +157,90 @@ impl TmdsApp {
         });
     }
 
+    /// The window stays for what is still being stored: somebody has clicked on its cross, and would wonder. Over everything, so that nothing moves.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn closing_line(&self, ctx: &egui::Context) {
+        let waits = [self.desk.built.closing, self.made_blocks.closing];
+        if !self.desk.hunt.is_closing() && waits == [None, None] {
+            return;
+        }
+        egui::Area::new(egui::Id::unique("closing"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_TOP, [0.0, 60.0])
+            .interactable(false)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| ui.strong(CLOSING));
+            });
+    }
+
     /// The window is to be closed. With drives that are nowhere else, it stays until somebody has said that they may go. In a browser the page
     /// asks (`host/leave.rs`).
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn asks_before_closing(&mut self, ctx: &egui::Context) {
-        if self.host.window_may_close || !ctx.input(|i| i.viewport().close_requested()) {
+        // All that wait go on in passes in which nobody asks: the drives first, then the tracks, then the blocks. Then it asks itself to close.
+        if self.can_close_now(ctx) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        let is_asked = ctx.input(|i| i.viewport().close_requested());
+        let was_asked = self.desk.built.closing.is_some() || self.made_blocks.closing.is_some();
+        if !is_asked && !was_asked {
             return;
         }
-        let unsaved = self.host.unsaved();
-        if unsaved.is_empty() {
-            return;
+        let stay = |ctx: &egui::Context| {
+            if is_asked {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+        };
+        // Before any question, and also after "Close anyway": that is no answer about a drive that is on its way.
+        if self.waits_for_finished(ctx) {
+            // Only for a moment: it closes by itself.
+            stay(ctx);
+            return ctx.request_repaint();
         }
-        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        // They are tried once more before anybody is asked, but not after that, if nothing has been built since.
+        let versions = self.host.shell().session().track_versions();
+        let may_tracks_go = self.host.tracks_may_go.as_ref() == Some(&versions);
+        let were_tried = is_asked && self.host.tracks_tried.take() == Some(versions);
+        if !were_tried && self.stores_before_closing(ctx) {
+            return stay(ctx);
+        }
+        if self.blocks_before_closing(ctx) {
+            return stay(ctx);
+        }
+        let film = self.host.films;
+        let mut unsaved = self.host.unsaved();
+        // One that has finished this very moment is on no other list yet.
+        for name in self.names_only_here() {
+            if !unsaved.contains(&name) {
+                unsaved.push(name);
+            }
+        }
+        // "Close anyway" was said of those that were named then, of each track as it was, and of nothing that has come since.
+        let may_tracks_go = may_tracks_go || self.host.open_tracks.is_empty();
+        let may_go = self
+            .host
+            .window_may_close
+            .as_ref()
+            .is_some_and(|(named, with_film)| {
+                let are_named = unsaved.iter().all(|n| named.contains(n));
+                are_named && may_tracks_go && (*with_film || !film)
+            });
+        let question = question_of_the_window(&unsaved, film).filter(|_| !may_go);
+        let Some(question) = question else {
+            if !is_asked {
+                let versions = self.host.shell().session().track_versions();
+                self.host.tracks_tried = Some(versions);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            return;
+        };
+        self.host.asked_about = (unsaved, film);
+        stay(ctx);
         // It can be closed from the taskbar as well, where nobody would see the question.
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-        self.notice(question(&unsaved, true), true, Some(Do::CloseWindow));
+        self.programs_ask_later();
+        self.notice(question, true, Some(Do::CloseWindow));
     }
 }
 
@@ -144,15 +254,21 @@ mod tests {
         let one = question(&names(&["your last drive"]), true);
         assert_eq!(
             one,
-            "Your last drive is not kept on this device. It goes for good."
+            "Your last drive is not stored on this device. It goes for good."
         );
         let some = question(&names(&["Drive 1", "Mine", "your last drive"]), false);
         assert!(
             some.starts_with(
-                "Drive 1, Mine and your last drive are not kept on this device. They go with the game"
+                "Drive 1, Mine and your last drive are not stored on this device. They go with the game"
             ),
             "{some}"
         );
         assert!(question(&names(&["\u{e4}h"]), true).starts_with("\u{c4}h is"));
+        let window = |all: &[&str], film| question_of_the_window(&names(all), film);
+        assert_eq!(window(&[], false), None);
+        let video = "A video is still being saved. Close anyway and lose it?";
+        assert_eq!(window(&[], true).as_deref(), Some(video));
+        let both = window(&["Drive 1"], true).expect("a question");
+        assert!(both.starts_with("Drive 1 is not stored") && both.ends_with(video));
     }
 }

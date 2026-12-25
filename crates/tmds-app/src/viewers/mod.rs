@@ -6,16 +6,22 @@
 //! `open` function and add a line to [`REGISTRY`]. A viewer that needs other files of the source (e.g. a model's
 //! texture batch) or the GPU uses [`Open::WithContext`].
 
+pub mod block;
 pub mod lua;
+pub mod track;
 
 use std::rc::Rc;
 
 use eframe::egui;
 use eframe::egui_wgpu;
+use tmds_core::blocks::BlockFile;
 use tmds_core::save::SaveFile;
+use tmds_session::build::TrackFromFile;
 
 use crate::data_source::DataSource;
+use crate::library::index::Meant;
 use crate::stays::Stays;
+use crate::tracks::my_block::ChangedBlock;
 
 /// One tab of the centre panel for the selected file.
 pub trait Viewer {
@@ -25,6 +31,26 @@ pub trait Viewer {
     fn ui(&mut self, ui: &mut egui::Ui, bytes: &[u8]);
     /// Something else is shown (called in every frame while it is): let go of what only the shown picture needs.
     fn hide(&mut self) {}
+    /// A whole block that somebody wants to use on a track, since the last call.
+    fn wants_use(&mut self) -> Option<Rc<BlockFile>> {
+        None
+    }
+    /// A track that somebody wants to have, since the last call.
+    fn wants_track(&mut self) -> Option<Rc<TrackFromFile>> {
+        None
+    }
+    /// A block that has come with a track, and that somebody wants to have in their library.
+    fn wants_to_keep(&mut self) -> Option<Rc<BlockFile>> {
+        None
+    }
+    /// The same for one that they want to change in the block editor.
+    fn wants_change(&mut self) -> Option<Rc<BlockFile>> {
+        None
+    }
+    /// A changed block that somebody wants to see on a track, since the last call.
+    fn wants_on_track(&mut self) -> Option<Rc<ChangedBlock>> {
+        None
+    }
 }
 
 /// The tabs a registration builds for one file.
@@ -37,6 +63,8 @@ pub struct OpenContext<'a> {
     pub bytes: &'a [u8],
     /// The source the file comes from (to read related files).
     pub source: Option<Rc<dyn DataSource>>,
+    /// The game that is open beside a single file, for what the file is compared with.
+    pub game: Option<Rc<crate::rom_source::RomSource>>,
     /// The app's wgpu state (device, queue, egui renderer), if it runs on wgpu.
     pub render_state: Option<egui_wgpu::RenderState>,
 }
@@ -62,6 +90,16 @@ pub struct Registration {
 /// Every registered file type, in priority order.
 pub const REGISTRY: &[Registration] = &[
     Registration {
+        name: "Block of one's own (.tmdsblock)",
+        matches: block::matches,
+        open: Open::WithContext(block::open),
+    },
+    Registration {
+        name: "Track that somebody has built (.tmdstrack)",
+        matches: track::matches,
+        open: Open::WithContext(track::open),
+    },
+    Registration {
         name: "Lua chunk (.luac, .dcsc)",
         matches: lua::matches,
         open: Open::Simple(lua::open),
@@ -70,6 +108,11 @@ pub const REGISTRY: &[Registration] = &[
         name: "NitroSystem model (.nsbmd)",
         matches: crate::model_view::matches,
         open: Open::WithContext(crate::model_view::open),
+    },
+    Registration {
+        name: "3D model (.glb)",
+        matches: crate::model_view::glb_view::matches,
+        open: Open::WithContext(crate::model_view::glb_view::tabs),
     },
 ];
 
@@ -94,8 +137,58 @@ pub trait SourceView {
     fn ghosts(&mut self, _medals: Option<&str>, _seconds: Option<f64>) -> Result<(), String> {
         Err("only the Tracks view has ghosts".to_owned())
     }
+    /// Puts this block in place of the game's, to be seen and driven on, if it is a view of tracks.
+    ///
+    /// # Errors
+    /// Why it can't be, in words.
+    fn use_block(&mut self, _file: &Rc<BlockFile>) -> Result<(), String> {
+        Ok(())
+    }
+    /// The block with a shape of its own that the tracks of this view have now: a drive that is made there needs it.
+    fn worn_block(&self) -> Option<Rc<BlockFile>> {
+        None
+    }
+    /// The next version of a block: where the tracks have an earlier one, they get it. `false`: not now, as somebody drives there.
+    fn wear_next(&mut self, _file: &Rc<BlockFile>) -> bool {
+        true
+    }
+    /// The blocks of one's own that the library has now, the one that was changed last first, if somebody builds in this view.
+    fn your_blocks(&mut self, _all: &Rc<[YourBlock]>) {}
+    /// Shows this block in place of the game's, if it is a view of tracks.
+    fn show_block(&mut self, _block: &Rc<ChangedBlock>) {}
+    /// A block of the game that somebody wants to change, since the last call.
+    fn wants_to_change(&mut self) -> Option<tmds_core::blocks::BlockName> {
+        None
+    }
+    /// The id of a block in the library with which somebody goes on, instead of beginning a new one, since the last call.
+    fn wants_to_go_on(&mut self) -> Option<String> {
+        None
+    }
+    /// A block of a track that somebody wants to have in their library, since the last call.
+    fn wants_to_keep(&mut self) -> Option<Rc<BlockFile>> {
+        None
+    }
+    /// Takes this block of the game into the block editor, if it has one, reading what it needs at once.
+    fn change_block(&mut self, _block: tmds_core::blocks::BlockName) {}
+    /// Takes a whole block out of its file into the block editor, if it has one. `item`: its thing in the library, whose next version it becomes.
+    ///
+    /// # Errors
+    /// Why this version can't change it, in words.
+    fn edit_block(&mut self, _file: &Rc<BlockFile>, _item: Option<Meant>) -> Result<(), String> {
+        Ok(())
+    }
     /// Opens this track, if it is a view of tracks, reading what it needs at once.
-    fn open_track(&mut self, _track: tmds_core::tracks::TrackSource) {}
+    fn open_track(&mut self, _track: tmds_core::tracks::TrackSource) -> bool {
+        false
+    }
+    /// Opens a solution of a puzzle that is not here any more by its layout, if it is a view of tracks. Whether it is shown.
+    fn open_laid_out(
+        &mut self,
+        _track: tmds_core::tracks::TrackSource,
+        _layout: &tmds_core::ghosts::TrackLayout,
+    ) -> bool {
+        false
+    }
     /// These saves are open now. `arrived`: one that is to be shown. Whether this view shows the tracks in them.
     fn set_saves(&mut self, _saves: &[OpenSave], _arrived: Option<u32>) -> bool {
         false
@@ -104,10 +197,38 @@ pub trait SourceView {
     fn save_request(&mut self) -> Option<SaveRequest> {
         None
     }
+    /// The race that this view shows, for a film that a command asks for. `ctx`: the window's.
+    ///
+    /// # Errors
+    /// There is none, or not yet.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn film(
+        &self,
+        _ctx: &egui::Context,
+        _order: &crate::tracks::film::FilmOrder,
+    ) -> Result<crate::tracks::film::RaceFilm, tmds_session::Error> {
+        let text = "no race is on the screen";
+        Err(tmds_session::Error::needs("track", text))
+    }
+    /// Goes on with whatever a film needs and is only there once the view has been drawn for a while: also in a window that nobody sees.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn load_unseen(&mut self) {}
     /// Goes through what somebody can choose here, one line for each choice ([`Stays`]): it is as it was the next time.
     fn choices(&mut self, s: &mut Stays<'_>);
     /// Another view is shown (called in every frame while it is): let go of what only the shown picture needs.
     fn hide(&mut self);
+    /// Whether something is open that a phone's "back" closes. `does`: close it.
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn back(&mut self, _does: bool) -> bool {
+        false
+    }
+    /// How many times "back" closes something here, one after the other: each needs an entry of its own in the browser's history.
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn back_deep(&mut self) -> usize {
+        usize::from(self.back(false))
+    }
+    /// On a phone that lies on its side the app's menu is beside the view, with room below it for the view's own ways.
+    fn beside(&mut self, _ui: &mut egui::Ui) {}
     /// Draw the whole view (it fills the window below the menu bar, above the status bar).
     fn ui(&mut self, ui: &mut egui::Ui);
 }
@@ -128,6 +249,16 @@ pub struct OpenSave {
     pub source: Option<String>,
     /// Its place in the library, if it is kept: the id, and since when, as ids begin anew after "Forget everything".
     pub kept: Option<(String, u64)>,
+}
+
+/// A block of one's own in the library, for whoever builds with it. No `Debug`: names are personal.
+pub struct YourBlock {
+    pub item: Meant,
+    /// What it is called there.
+    pub name: String,
+    pub of: tmds_core::blocks::BlockName,
+    /// As a track carries it, or why none can.
+    pub block: Result<std::sync::Arc<tmds_core::build::Carried>, tmds_core::build::NotCarried>,
 }
 
 /// What a view asks the app to do about saves.
@@ -153,6 +284,8 @@ pub struct SourceContext {
     pub render_state: Option<egui_wgpu::RenderState>,
     /// The session, for the views that have moved to it.
     pub studio: tmds_session::Studio,
+    /// Where films are made.
+    pub films: crate::films::Films,
 }
 
 /// A whole-ROM view and how to build it.
@@ -231,6 +364,10 @@ impl Panels {
     pub const NO_LIST: &str = "";
     /// The same for the details. Its list is always beside the picture where it fits, so that only a phone has the bar.
     pub const NO_DETAILS: &str = "";
+    pub const CLOSED: Self = Self {
+        list: false,
+        info: false,
+    };
     /// The view's width before its first frame, if the panels are as somebody has left them another time.
     pub const LEFT_SO: f32 = -1.0;
 
@@ -259,6 +396,7 @@ impl Panels {
         [list, info]: [&str; 2],
     ) -> Self {
         let now = ui.available_width();
+        ui.data_mut(|d| d.insert_temp(on_phone_id(), false));
         let p = open.get_or_insert_with(|| Self::for_width(now));
         p.shrink(*width, now);
         let beside = egui::Id::unique(("panels beside the picture", list, info));
@@ -296,6 +434,21 @@ impl Panels {
         *p
     }
 
+    /// The same in a window as small as a phone's, for a view with a layout of its own there. A panel is opened for a moment then: whatever was open
+    /// where there was more room is closed.
+    pub fn begin_on_phone(open: &mut Option<Self>, width: &mut f32, ui: &egui::Ui) -> Self {
+        let is_new = !ui.data(|d| d.get_temp(on_phone_id())).unwrap_or(false);
+        let p = open.get_or_insert(Self::CLOSED);
+        if *width == Self::LEFT_SO || is_new && *width > 0.0 {
+            *p = Self::CLOSED;
+        }
+        // There is room for one.
+        p.info &= !p.list;
+        ui.data_mut(|d| d.insert_temp(on_phone_id(), true));
+        *width = ui.available_width();
+        *p
+    }
+
     /// Whether the buttons go among the view's other controls.
     pub fn toggles_beside(width: f32) -> bool {
         width >= Self::BOTH
@@ -316,6 +469,11 @@ impl Panels {
                 .on_hover_text(info);
         }
     }
+}
+
+/// Whether a view was shown in a layout for phones last ([`Panels::begin_on_phone`]).
+fn on_phone_id() -> egui::Id {
+    egui::Id::unique("a view was on a phone")
 }
 
 /// Whether the whole window is as narrow as a phone. The viewers of single files, which have a part of it, go by this: beside
@@ -350,6 +508,7 @@ mod tests {
             path,
             bytes,
             source: None,
+            game: None,
             render_state: None,
         }
     }

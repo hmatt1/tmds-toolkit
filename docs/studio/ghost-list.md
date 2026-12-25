@@ -5,11 +5,11 @@ A list of all ghosts of the open track, with a switch each; how each of them loo
 
 ## 1. The panel
 
-**Details**, at the right of the picture, has two pages now: **Track** with what was there, and **Ghosts** with the list. On a phone a page is as large as the window. Once there are more ghosts than the medals, the
+**Details**, at the right of the picture, has two pages now: **Track** with what was there, and **Ghosts and lines** with the list (**Ghosts**, where a phone has no room for the longer name). On a phone a page is as large as the window. Once there are more ghosts than the medals, the
 rows of ghosts in the bar are gone, whatever their number, and one row says whom the clock is about and opens the list. With the medals alone the bar is as it was.
 
 ```
- [ Track ] [ Ghosts (8) ]
+ [ Track ] [ Ghosts and lines (8) ]
  5 of 8 shown  [ Show all ] [ Hide all ]  Find and sort
  Show                    Follow
  [x] # Gold       0:52.84   ( )
@@ -23,7 +23,7 @@ rows of ghosts in the bar are gone, whatever their number, and one row says whom
  Select several  [ Select none ]
  ----------------------------------
  Drive 2
- Drive from here  Save as a file  Rename  Remove it
+ Drive from here  Save as a file  Rename  Remove
  Compare with it
  Looks   paint, colour, see-through, name over the car, its driven line
  Tags
@@ -74,7 +74,7 @@ The thickness and everything else of a line is `lines.set`'s. Each part is chang
 | `ghosts.export_csv`, `ghosts.preview_csv`, `ghosts.import_csv` | see 4 |
 | `ghosts.get_gaps` | the differences at every place, `by` `race` or `timeline` |
 
-**A filter is a name.** Wherever ghosts are named, `{ "kind": "drive", "tag": "wet", "name": "ann", "finished": true, "faster_than_s": 54 }` names those for which all of it is so.
+**A filter is a name.** Wherever ghosts are named, `{ "kind": "drive", "tag": "wet", "name": "ann", "finished": true, "faster_than_s": 54 }` names those for which all of it is so. On a platform track the time does not count: there `"retries_at_most": 2` finds the good ones, and none whose retries nobody knows.
 
 ## 4. The table
 
@@ -84,7 +84,7 @@ CSV as in [RFC 4180](https://www.rfc-editor.org/rfc/rfc4180), UTF-8, one row for
 |---|---|---|
 | `ghost` | needed | `gold`, `g12`: its number in this visit |
 | `track`, `id` | what the row means | `sta/easy/0`; a hash of the drive, `x` and ten digits, so that no spreadsheet makes a number of it |
-| `kind`, `time` | only read | they are for whoever reads the table, and are not looked at when it comes back |
+| `kind`, `time`, `retries` | only read; `retries` only on a platform track, and empty if nobody knows them | they are for whoever reads the table, and are not looked at when it comes back |
 | `name`, `shown`, `skin`, `colour`, `opacity`, `name_tag`, `start_steps`, `tags`, `locked` | | as in 2; `yes` or `no`, the opacity in percent, tags with a space between them |
 | `line`, `line_colour` | | `yes`, `no`; `own` or a colour. `gradient` stays as it is |
 

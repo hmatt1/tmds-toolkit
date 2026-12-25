@@ -21,7 +21,7 @@ impl App {
     /// The names of what is kept, with their kinds.
     fn kept(&self) -> Vec<String> {
         let index = self.app.desk.library.index();
-        let items = index.into_iter().flat_map(|i| &i.items);
+        let items = index.into_iter().flat_map(Index::kept);
         items.map(|i| format!("{} {}", i.kind, i.name)).collect()
     }
 
@@ -215,7 +215,7 @@ fn an_import_keeps_nothing_against_the_box() {
             b.open(&zip);
         }
         b.says("Out of the library: 2 saves and 1 ghost. Open until you close this window.");
-        b.says("1 thing was left out: models and scripts");
+        b.says("1 thing was left out: models, scripts and blocks");
         assert_eq!(b.saves(), ["s1x Summer open", "s2x Winter open"], "{case}");
         assert!(
             b.kept().is_empty() && App::bytes_kept(&memory).is_empty(),
@@ -368,7 +368,7 @@ fn ghosts_are_kept_and_listed() {
         .map(|(i, (drive, finish))| dir.file(&format!("Lap {i}.bin"), &ghost(drive, finish)))
         .collect();
         a.drop_files(&files);
-        a.says("Your 3 ghosts are kept on this device.");
+        a.says("Your 3 ghosts are stored on this device.");
         assert_eq!(a.app.desk.notices.len(), 1);
         assert!(a.app.desk.ghosts.is_empty(), "not in memory as well");
         a.open(&files[0]);
@@ -382,10 +382,10 @@ fn ghosts_are_kept_and_listed() {
             assert!(!a.w.places.iter().any(|(t, _)| t == never), "{never}");
         }
 
-        // One is forgotten, and comes back.
-        a.press("Forget");
+        // One is moved to the bin, and comes back.
+        a.press("Move to the bin");
         a.load();
-        a.says("Forgotten. If you have it as a file, that stays.");
+        a.says("\"Lap 0\" is in the recycle bin.");
         assert_eq!(a.kept().len(), 2);
         a.press("Undo");
         a.load();
@@ -415,22 +415,22 @@ fn ghosts_that_are_not_to_be_kept_are_not() {
     a.drop_files(&files);
     a.press("Don't keep them");
     a.load();
-    a.says("Your 2 ghosts are no longer kept. They are open until you close this window.");
+    a.says("Your 2 ghosts are in the recycle bin now. They are open until you close this window.");
     assert_eq!(a.app.desk.notices.len(), 1);
-    assert!(a.kept().is_empty() && App::bytes_kept(&memory).is_empty());
+    assert!(a.kept().is_empty() && App::bytes_kept(&memory).len() == 2);
     assert_eq!(a.app.desk.ghosts.len(), 2);
     // Added again, it is still not to be.
     a.open(&files[0]);
     assert!(a.kept().is_empty() && a.app.desk.ghosts.len() == 2);
     // Until somebody says so.
     a.library();
-    assert_eq!(a.w.text.matches("only open now").count(), 2);
+    assert_eq!(a.w.text.matches("open, and in the recycle bin").count(), 2);
     a.press("Close");
     a.frames(1);
     assert_eq!(a.app.desk.ghosts.len(), 1);
     a.press("Keep it");
     a.load();
-    a.says("Your ghost is kept on this device.");
+    a.says("Your ghost is stored on this device.");
     assert_eq!((a.kept().len(), a.app.desk.ghosts.len()), (1, 0));
 
     // Without the box, and where nothing can be kept.
@@ -471,7 +471,7 @@ fn nothing_personal_is_said_of_them() {
     a.w.ctx.enable_accesskit();
     let secret = [ghost(Drive::Circle, 300), HIDDEN[0].1.as_bytes().to_vec()].concat();
     a.open(&dir.file(&format!("{FILE}.bin"), &secret));
-    leaks.check(&a, "a ghost is kept", false);
+    leaks.check(&a, "a ghost is stored", false);
     a.press("Don't keep it");
     a.load();
     leaks.check(&a, "it is not", false);

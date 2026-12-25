@@ -17,16 +17,40 @@ use crate::viewers::{Panels, SourceView};
 
 /// For waiting until something is there that a job or a thread makes. How many frames that takes depends on what else the computer does, so
 /// the bound is a time, and one that is only reached when it never comes.
-pub struct Patience(std::time::Instant);
+pub struct Patience {
+    most: std::time::Duration,
+    since: std::cell::Cell<std::time::Instant>,
+    /// The last step of what goes on by steps.
+    step: std::cell::RefCell<String>,
+}
 
 impl Patience {
     pub fn new() -> Self {
-        Self(std::time::Instant::now())
+        Self::of(std::time::Duration::from_secs(120))
+    }
+
+    pub fn of(most: std::time::Duration) -> Self {
+        Self {
+            most,
+            since: std::time::Instant::now().into(),
+            step: Default::default(),
+        }
     }
 
     /// To be called in every round.
     pub fn check(&self, what: &str) {
-        assert!(self.0.elapsed().as_secs() < 120, "never comes: {what}");
+        let is_late = self.since.get().elapsed() >= self.most;
+        assert!(!is_late, "never comes: {what}, {}", self.step.borrow());
+    }
+
+    /// The same for work that takes as long as the computer lets it, such as a film while others need the graphics card: only the time since its last step
+    /// counts. `step`: how far it is, in any words that change with every step.
+    pub fn check_steps(&self, what: &str, step: String) {
+        if *self.step.borrow() != step {
+            self.step.replace(step);
+            self.since.set(std::time::Instant::now());
+        }
+        self.check(what);
     }
 }
 
@@ -43,8 +67,12 @@ pub struct Window {
     pub painted: Vec<egui::Rect>,
     /// How many filled polygons were painted in the last frame (the triangles of play buttons).
     pub polygons: usize,
+    /// The rectangles of the last frame with a ground of their own, and its colour.
+    pub grounds: Vec<(egui::Rect, egui::Color32)>,
     /// What was copied last.
     pub copied: Option<String>,
+    /// The page that a link was to open last, in the browser.
+    pub opened: Option<String>,
     /// What screen readers were told in the last frame, once `ctx.enable_accesskit()` has been called.
     pub spoken: String,
     /// Files that are dropped on the window in the next frame.
@@ -60,6 +88,8 @@ pub struct Window {
     /// What the device takes; egui assumes 2048 if nobody says.
     pub max_texture_side: Option<usize>,
     pub render_state: Option<RenderState>,
+    /// What the last frame looked like, all of it.
+    pub shot: Option<wgpu::Texture>,
     /// The session of the views in it. Its turn comes before every pass, as in the app.
     pub host: Host,
     /// Commands of the person that did not work, in words.
@@ -77,6 +107,16 @@ impl Drop for Window {
     }
 }
 
+/// Without the numbers of the nodes, as in "#8947161662556698905": nobody reads them out. Some are others in every run, and whoever takes such digits for
+/// letters finds a piece of any word in them now and then.
+pub fn without_numbers(spoken: &str) -> String {
+    let mut parts = spoken.split('#');
+    let first = parts.next().unwrap_or_default().to_owned();
+    parts.fold(first, |all, part| {
+        all + "#" + part.trim_start_matches(|c: char| c.is_ascii_digit())
+    })
+}
+
 impl Window {
     pub fn new(gpu: Option<&Gpu>, size: [u32; 2]) -> Self {
         crate::model_view::forget_shared_gpu();
@@ -91,7 +131,9 @@ impl Window {
             places: Vec::new(),
             painted: Vec::new(),
             polygons: 0,
+            grounds: Vec::new(),
             copied: None,
+            opened: None,
             spoken: String::new(),
             dropped: Vec::new(),
             unfocused: false,
@@ -112,6 +154,7 @@ impl Window {
                     egui_wgpu::RendererOptions::default(),
                 ))),
             }),
+            shot: None,
             seconds: 1.0 / 60.0,
             time: 0.0,
         }
@@ -148,20 +191,25 @@ impl Window {
             window.events.push(egui::ViewportEvent::Close);
         }
         crate::widgets::check::forget();
+        crate::phone::dress(&self.ctx);
         let (host, problems) = (&mut self.host, &mut self.problems);
         let mut out = self.ctx.run_ui(input, |ui| {
             let ctx = ui.ctx().clone();
             host.turn_by(&ctx, seconds);
+            host.serve(&ctx, Default::default())
+                .expect("no mistake of ours");
             egui::CentralPanel::default().show(ui, |ui| add(ui));
             problems.extend(host.after_ui(&ctx));
         });
         for command in &out.platform_output.commands {
-            if let egui::OutputCommand::CopyText(text) = command {
-                self.copied = Some(text.clone());
+            match command {
+                egui::OutputCommand::CopyText(text) => self.copied = Some(text.clone()),
+                egui::OutputCommand::OpenUrl(to) => self.opened = Some(to.url.clone()),
+                _ => {}
             }
         }
         let spoken = out.platform_output.accesskit_update.as_ref();
-        self.spoken = spoken.map_or_else(String::new, |s| format!("{s:?}"));
+        self.spoken = spoken.map_or_else(String::new, |s| without_numbers(&format!("{s:?}")));
         self.text.clear();
         self.places.clear();
         self.painted.clear();
@@ -169,6 +217,11 @@ impl Window {
             |s: &&epaint::ClippedShape| matches!(&s.shape, epaint::Shape::Path(p) if p.closed);
         self.polygons = out.shapes.iter().filter(filled).count();
         let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32));
+        let ground = |s: &epaint::ClippedShape| match &s.shape {
+            epaint::Shape::Rect(r) => Some((r.rect, r.fill)),
+            _ => None,
+        };
+        self.grounds = out.shapes.iter().filter_map(ground).collect();
         for s in &out.shapes {
             let seen = s.clip_rect.intersect(window).expand(1.0);
             collect_text(&s.shape, &mut |text, at| {
@@ -183,7 +236,7 @@ impl Window {
         let shapes = std::mem::take(&mut out.shapes);
         if let Some(rs) = &self.render_state {
             let jobs = self.ctx.tessellate(shapes, out.pixels_per_point);
-            paint(rs, self.size, &out.textures_delta, &jobs);
+            self.shot = Some(paint(rs, self.size, &out.textures_delta, &jobs));
         }
         out.textures_delta.clear();
         let asked = out.viewport_output.values();
@@ -193,6 +246,37 @@ impl Window {
             .map(|v| v.repaint_delay)
             .min()
             .unwrap_or(Duration::MAX)
+    }
+
+    /// Scrolls what is on top until this is seen whole. It is somewhere in it.
+    pub fn scroll_until(&mut self, text: &str, ui: impl FnMut(&mut egui::Ui)) {
+        let at = self.places.last().expect("a text").1.center();
+        self.scroll_at(at, text, ui);
+    }
+
+    /// The same with what is there.
+    pub fn scroll_at(&mut self, at: egui::Pos2, text: &str, mut ui: impl FnMut(&mut egui::Ui)) {
+        let is_it = |t: &str| t.lines().next().is_some_and(|t| t.trim() == text);
+        for _ in 0..60 {
+            if self.places.iter().any(|(t, _)| is_it(t)) {
+                return;
+            }
+            let down = egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -30.0),
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+            };
+            self.frame(vec![egui::Event::PointerMoved(at), down], &mut ui);
+            for _ in 0..4 {
+                self.frame(Vec::new(), &mut ui);
+            }
+        }
+        panic!(
+            "{text} cannot be reached at {:?}:\n{}",
+            self.size, self.text
+        );
     }
 
     /// The middle of the first text painted in the last frame that is exactly `text`.
@@ -258,6 +342,16 @@ impl Window {
         self.ctx.read_response(id).expect("a box").rect.center()
     }
 
+    /// What the page with the ghosts is called at this width: its button is where the text is.
+    pub fn ghosts_tab(&self) -> Option<(String, egui::Rect)> {
+        let is_it = |t: &str| {
+            let names = ["Ghosts and lines (", "Ghosts ("];
+            names.iter().any(|n| t.starts_with(n))
+        };
+        let mut all = self.places.iter();
+        all.find(|(t, _)| is_it(t.trim())).cloned()
+    }
+
     /// The small arrow beside **Sound**, which opens the card.
     pub fn sound_arrow(&self) -> Option<egui::Pos2> {
         let sound = self.middle_of("Sound")?;
@@ -290,12 +384,26 @@ impl Window {
         &mut self,
         v: &mut V,
         open: impl Fn(&mut V, Panels),
+        texts: [&str; 3],
+    ) where
+        V: SourceView,
+    {
+        let sizes = [([390, 700], true), ([788, 851], false)];
+        self.check_side_panels_in(&sizes, v, open, texts);
+    }
+
+    /// The same for one that has a layout of its own on a phone. `sizes`: small windows, and whether an open panel is alone there.
+    pub fn check_side_panels_in<V>(
+        &mut self,
+        sizes: &[([u32; 2], bool)],
+        v: &mut V,
+        open: impl Fn(&mut V, Panels),
         [list, info, picture]: [&str; 3],
     ) where
         V: SourceView,
     {
         let there = |w: &Self| [list, info, picture].map(|t| w.find(t).is_some());
-        for (size, alone) in [([390, 700], true), ([788, 851], false)] {
+        for &(size, alone) in sizes {
             self.size = size;
             for start in [(false, false), (true, false), (false, true), (true, true)] {
                 let what = format!("{size:?} {start:?}");
@@ -365,7 +473,7 @@ fn paint(
     [width, height]: [u32; 2],
     textures: &epaint::textures::TexturesDelta,
     jobs: &[epaint::ClippedPrimitive],
-) {
+) -> wgpu::Texture {
     let screen = egui_wgpu::ScreenDescriptor {
         size_in_pixels: [width, height],
         pixels_per_point: 1.0,
@@ -381,7 +489,7 @@ fn paint(
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: rs.target_format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
     let view = output.create_view(&wgpu::TextureViewDescriptor::default());
@@ -417,6 +525,7 @@ fn paint(
     for id in &textures.free {
         renderer.free_texture(id);
     }
+    output
 }
 
 /// Files by path, made up by a test.

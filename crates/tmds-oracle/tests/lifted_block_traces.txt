@@ -1,0 +1,33 @@
+# The drives over a lifted straight, from l6 on with other grounds on it, and from n1 on over five kinds of changed blocks on a track made for them, in copies of the real game (docs/studio/block-editor.md 2): copy, drive, steps up to the end of the race, whether the replay behind it is
+# compared as well (race: not, since the buttons begin another race there), SHA-1 of the trace. The traces and the shapes hold data of the game and stay outside of the repository, in `lifted` beside the others.
+l1-hill-1m full 648 replay 8c12040438d0a6cc8f9c7386234ea369d98aef3c
+l1-hill-1m tap1 1348 replay 65bc8ff28d75cb74043a0402006e260858070f80
+l1-hill-1m tap2 1377 replay 3a5e56b5ba0e3cff75ce9533a70b72bb87a15de2
+l2-hill-3m full 747 replay afeac5adc97121e90e256f76e1b8bb143286c51f
+l2-hill-3m tap1 1348 replay 28d8746ed89a6c7d9a46e980f39aa47ce607cbe0
+l2-hill-3m tap2 1377 replay b3367e2fb06d5d6d5f4339519aac2b94be48453a
+l3-bank-and-bump full 666 replay 7680ff00ea3471b47f32ea7239743898b2f13406
+l3-bank-and-bump tap1 695 replay a3cd253317563c30c8b971e87dee5e76718a2e95
+l3-bank-and-bump tap2 683 race bc59304e914e7bb80dbe9d7e4e1f0038aa5ae3db
+l4-desert-2m full 642 replay f7f59a4d05f9d075b726e6bd9941894198dd99a5
+l4-desert-2m tap1 1348 replay 7d029416cedc79bdc44737aebbd5b0ed5da93496
+l5-rally-2m full 592 replay 7c962cad9ebd13954a145382c814cc5613138a83
+l5-rally-2m tap1 1347 replay 0c2438060bbca3ebdde30f63c8ae0d377067b314
+l6-grounds-stadium full 648 replay fb6298ecd0676990222a1f73828721b037fee786
+l6-grounds-stadium tap1 651 replay 6b7273628b11a19b24665a6aaab5f9c2e271f8a1
+l7-grounds-desert full 604 replay 358ddf2f370dc4e6dd9a36027515b27934d70caa
+l7-grounds-desert tap1 1347 replay 76c80cbbb83df4a1f39d39fa2ec4c4b50c8707d4
+l8-grounds-rally full 582 replay 5d10a20d6fd7678e52ecb7c64d5c4c1a4ebf23df
+l8-grounds-rally tap1 1347 replay c4482da84deb4b18f0aabbd99beb9069b5f65584
+m1-gravel-stadium full 633 replay e467351fa69a50fa258040b6269b6e2525746ec2
+m1-gravel-stadium tap1 727 replay aea0ff7eca0577af008ee3544318295fd968c9ad
+m2-gravel-desert full 602 replay a96d1ec19acd05bad88e274157d71a744d6acdc7
+m2-gravel-desert tap1 614 replay 41470f720dc6c130b1ceb238edc2a93b85eb5535
+m3-gravel-rally full 586 replay 231264546c226822b155e114cbfa33178753c6dc
+m3-gravel-rally tap1 1347 replay cba4b09972a602fc6f938f95ae69e36061229994
+n1-six-cases full 937 replay 8764d6e017d74d1018f129443df27e9b79a3fba2
+n1-six-cases tap1 991 replay 12e121a77a34911292433e12cde8e2061952d96b
+n1-six-cases slow 938 race 2b9b573b0078691c70b31e59988ea5c5b95ec655
+n2-holes full 925 replay 824f6e8705c60b0619589e811f978939ca49fc7e
+n2-holes tap1 1031 replay 8733afeffc5464bbd08cb0918f15ba4119b540ef
+n2-holes slow 926 race d8522385b75bff981a1986f502b89cefb0e4b9fb

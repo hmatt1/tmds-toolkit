@@ -1,23 +1,25 @@
 //! `tmds saves show|track|packed`: the custom tracks of a save file (`docs/formats/save.md`,
-//! `docs/formats/custom-tracks.md`). Files are only read.
+//! `docs/formats/custom-tracks.md`). `tmds saves add-track|remove-track`: copies of a save (`docs/studio/into-the-game.md`).
+//! Files that are there are only read; a copy is always a new one.
 //!
 //! A save holds personal data. Messages never name the file's path, which can contain the visitor's name, and JSON holds
 //! track and author names only when asked for them.
 
+use std::cell::Cell;
 use std::fmt::Write as _;
-use std::io::Read as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use tmds_core::custom::{
-    CustomError, CustomTrack, MAX_PACKED_LEN, Note, PackedTrack, Problem, RetryGoals, StoredName,
-    TimeGoals, TrackHeader,
+    CustomError, CustomTrack, GameName, MAX_PACKED_LEN, Missing, NameProblem, NewTrack, Note,
+    PackedTrack, Problem, RetryGoals, SavedDate, StoredName, TimeGoals, TrackHeader,
 };
 use tmds_core::lua::fx32_decimal;
 use tmds_core::rom::Rom;
-use tmds_core::save::{Check, MAX_FILE_LEN, SaveFile, Slot};
-use tmds_core::tracks::{CustomSource, PlaceOptions, TimeOfDay, TrackLibrary};
+use tmds_core::save::{Check, Container, CopyError, MAX_FILE_LEN, SaveFile, Slot};
+use tmds_core::tracks::{CustomSource, GameMemory, PlaceOptions, TimeOfDay, TrackLibrary};
 use tmds_core::vfs::Vfs;
+use tmds_files::{NewFileError, OwnSave, StoreError, Written, read};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -49,28 +51,10 @@ pub fn usage_error(e: &clap::Error) -> String {
     };
     format!(
         "error: {what}{known}\n\n  tmds saves show <SAVE>\n  tmds saves track <ROM> <SAVE> <SLOT>\n  \
-         tmds saves packed <ROM> <FILE>\n\nSlots are numbered 0 to 59. For more, try 'tmds saves --help'."
+         tmds saves packed <ROM> <FILE>\n  \
+         tmds saves add-track <ROM> <SAVE> --out <NEW> (--packed <FILE> | --from-save <SAVE> --from-slot <SLOT>)\n  \
+         tmds saves remove-track <SAVE> <SLOT> --out <NEW>\n\nSlots are numbered 0 to 59. For more, try 'tmds saves --help'."
     )
-}
-
-/// Reads a file of at most `max` bytes. `what` names it in errors, which leave its path out.
-fn read(path: &Path, what: &str, max: usize) -> Result<Vec<u8>> {
-    let fail = |e: std::io::Error| format!("reading {what}: {e}");
-    let file = std::fs::File::open(path).map_err(fail)?;
-    let len = file.metadata().map_err(fail)?.len();
-    let too_long = |len: u64| format!("{what} has {len} bytes, more than the {max} it can have");
-    if len > max as u64 {
-        return Err(too_long(len).into());
-    }
-    let mut out = Vec::new();
-    // The file can have grown since.
-    file.take(max as u64 + 1)
-        .read_to_end(&mut out)
-        .map_err(fail)?;
-    if out.len() > max {
-        return Err(too_long(out.len() as u64).into());
-    }
-    Ok(out)
 }
 
 pub fn open(path: &Path) -> Result<SaveFile> {
@@ -128,6 +112,17 @@ fn place(
     track: &PackedTrack,
     time: Option<TimeOfDay>,
 ) -> Result<CustomTrack> {
+    place_and(rom, source, track, time, |placed, _, _| Ok(placed))
+}
+
+/// Places a track, and goes on with the ROM's files at hand.
+fn place_and<T>(
+    rom: &Path,
+    source: CustomSource,
+    track: &PackedTrack,
+    time: Option<TimeOfDay>,
+    then: impl FnOnce(CustomTrack, &TrackLibrary, &Vfs<'_>) -> Result<T>,
+) -> Result<T> {
     // What is wrong with the track itself comes before the ROM.
     track.table(&source.name(), time).map_err(|e| match &e {
         CustomError::Refused { problems, .. } if problems == &[Problem::TimeOfDay] => {
@@ -135,14 +130,289 @@ fn place(
         }
         _ => e.to_string(),
     })?;
-    let data = read(rom, "the ROM", usize::MAX - 1)?;
+    let data = read(rom, "the ROM", tmds_core::rom::SUPPORTED_SIZE)?;
     // The error's own details are bytes of the file, which can be a save given in the ROM's place.
     let rom = Rom::open(&data)
         .map_err(|_| "the file given as the ROM is not the supported one, TrackMania DS (USA)")?;
     let vfs = Vfs::from_rom(&rom)?;
     let lib = TrackLibrary::from_rom(&rom, &vfs)?;
     let options = PlaceOptions::default();
-    Ok(CustomTrack::load(&lib, &vfs, source, track, time, options)?)
+    let placed = CustomTrack::load(&lib, &vfs, source, track, time, options)?;
+    then(placed, &lib, &vfs)
+}
+
+// ---- add-track, remove-track ----
+
+#[derive(clap::Args)]
+pub struct AddTrack {
+    rom: PathBuf,
+    /// The save to begin with. It is only read.
+    save: PathBuf,
+    /// The new file. It must not be there yet. DeSmuME's saves end in .dsv, all others in .sav.
+    #[arg(long)]
+    out: PathBuf,
+    /// The track: a file that holds nothing but the packed track. Such files cannot be recognised: only use this when you know that
+    /// it is one.
+    #[arg(
+        long,
+        value_name = "FILE",
+        required_unless_present = "from_save",
+        conflicts_with = "from_save"
+    )]
+    packed: Option<PathBuf>,
+    /// The track: one of another save, or of the same.
+    #[arg(long, value_name = "SAVE", requires = "from_slot")]
+    from_save: Option<PathBuf>,
+    /// Its slot there.
+    #[arg(long, value_name = "SLOT", requires = "from_save", value_parser = clap::value_parser!(u8).range(0..60))]
+    from_slot: Option<u8>,
+    /// Its name in the game: 1 to 10 capital letters, digits, spaces, ' ! , . ? and accented capitals. Without this it keeps the one
+    /// it has.
+    #[arg(long)]
+    name: Option<String>,
+    /// The author the game shows, with the same letters. Without this there is none. The game puts the profile's name there when the
+    /// track is saved in its editor.
+    #[arg(long)]
+    author: Option<String>,
+    /// Put it in the place of the track in this slot, instead of the first free one.
+    #[arg(long, value_name = "SLOT", value_parser = clap::value_parser!(u8).range(0..60))]
+    replace: Option<u8>,
+    /// Another time of day than the track's own: rise, day or set.
+    #[arg(long)]
+    time_of_day: Option<String>,
+    /// The date the game shows: "2026-12-24 11:05". Without this it is now, in UTC.
+    #[arg(long)]
+    date: Option<String>,
+}
+
+/// A name for the game. What was typed may be said again, what a file holds may not.
+fn game_name(text: &str, option: &str, typed: bool) -> Result<GameName> {
+    GameName::new(text).map_err(|e| {
+        let mut out = format!("{option}: {e}");
+        if matches!(e, NameProblem::Character(_)) {
+            out.push_str(
+                ". It has capital letters, also accented ones, digits, spaces and ' ! , . ?",
+            );
+        }
+        if let Some(near) = GameName::suggest(text).filter(|_| typed) {
+            let _ = write!(out, ". Near to it: {}", near.text());
+        }
+        out.into()
+    })
+}
+
+fn date(text: Option<&str>) -> Result<SavedDate> {
+    if let Some(t) = text {
+        return SavedDate::parse(t)
+            .ok_or_else(|| "--date looks like this: \"2026-12-24 11:05\"".into());
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let seconds = now.ok().and_then(|d| i64::try_from(d.as_secs()).ok());
+    seconds
+        .and_then(SavedDate::at)
+        .ok_or_else(|| "this computer's clock is not right: give the date with --date".into())
+}
+
+fn copy_error(e: CopyError) -> String {
+    match e {
+        CopyError::NameTaken(slot) => format!(
+            "{e}. Put yours in its place with --replace {slot}, or give yours another name with --name"
+        ),
+        CopyError::Full => format!("{e}. Put yours in the place of another one with --replace"),
+        e => e.to_string(),
+    }
+}
+
+fn store_error(e: StoreError) -> String {
+    match e {
+        StoreError::Copy(e) => copy_error(e),
+        StoreError::NewFile(e @ NewFileError::NoGood { .. }) => {
+            format!("{e}. Your own save was not changed by this")
+        }
+        StoreError::NewFile(e) => format!("--out: {e}"),
+        e => e.to_string(),
+    }
+}
+
+/// What the person should know about the copy that was stored, and do with it.
+fn what_now(save: &OwnSave, out: &Path) -> String {
+    let mut o = String::new();
+    for n in save.copy.notes() {
+        let _ = writeln!(o, "Note: {n}");
+    }
+    let ending = match save.copy.container() {
+        Container::Raw => "sav",
+        Container::Desmume => "dsv",
+    };
+    if !out
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(ending))
+    {
+        let _ = writeln!(
+            o,
+            "Warning: the new file is of the same kind as your save, and such a file ends in .{ending}"
+        );
+    }
+    let when = match save.written() {
+        Written::LongAgo => None,
+        Written::JustNow => Some("your save was written only minutes ago"),
+        Written::NoTelling => Some(
+            "your save's date is in the future or missing, so it may have been written just now",
+        ),
+    };
+    if let Some(when) = when {
+        let _ = writeln!(
+            o,
+            "Warning: {when}. If the game is still running, close it and make the copy again"
+        );
+    }
+    let _ = write!(
+        o,
+        "The new file was read again, and all else in it is as before. Your own save was not changed.\n\n\
+         Now, with the game closed:\n  \
+         1. Rename your old save, to \"game old.{ending}\" for example, and keep it.\n  \
+         2. Put the new file where it was, with the name it had.\n  \
+         3. Start the game anew. Don't load a save state from before: your old save is in it.\n\
+         On a flash card: eject the card properly before you take it out.\n\n\
+         The new file holds all that your save does, also the names of all players. Think of that before you pass it on.\n"
+    );
+    o
+}
+
+/// `tmds saves add-track`. What to tell when it has worked.
+pub fn add_track(a: &AddTrack) -> Result<String> {
+    let time = a.time_of_day.as_deref().map(time_of_day).transpose()?;
+    let date = date(a.date.as_deref())?;
+    let author = a.author.as_deref();
+    let author = author.map(|t| game_name(t, "--author", true)).transpose()?;
+    // Everything that can be wrong without the ROM comes first.
+    let mut save = OwnSave::open(&a.save).map_err(store_error)?;
+    let (source, mut track) = match (&a.packed, &a.from_save, a.from_slot) {
+        (Some(file), ..) => (CustomSource::PackedFile, read_packed(file)?),
+        (None, Some(file), Some(slot)) => {
+            let other = open(file).map_err(|e| format!("the save the track is from: {e}"))?;
+            let track = other.track(slot);
+            let track = track.map_err(|e| format!("--from-slot {slot}: {e}"))?;
+            (CustomSource::Slot(slot), track.clone())
+        }
+        // clap asks for one of them.
+        _ => return Err("the track is missing: --packed, or --from-save with --from-slot".into()),
+    };
+    if time.is_some() {
+        track.header.time_of_day = time;
+    }
+    let name = match &a.name {
+        Some(n) => game_name(n, "--name", true)?,
+        None => game_name(track.header.track_name.text(), "the track's name", false)
+            .map_err(|e| format!("{e}. Give it another one with --name"))?,
+    };
+
+    place_and(&a.rom, source, &track, None, |placed, lib, vfs| {
+        let p = &placed.track.placement;
+        if p.has_block_without_shape() {
+            return Err("more than nine blocks of one kind are around one of theirs. The game cannot load that".into());
+        }
+        let new = NewTrack::of_packed(&track, &lib.catalog, name, author, date)?;
+        let is_unread = Cell::new(false);
+        let size = |path: &str| {
+            vfs.read_path(path).map_or_else(
+                |_| {
+                    is_unread.set(true);
+                    0
+                },
+                |b| b.len(),
+            )
+        };
+        let memory = p.game_memory(&size);
+        if is_unread.get() {
+            return Err("a file of the game that the track needs cannot be read".into());
+        }
+        let before = a.replace.and_then(|slot| save.copy.track_at(slot));
+        let slot = match a.replace {
+            Some(slot) => save.copy.replace(slot, &new).map(|()| slot),
+            None => save.copy.add(&new),
+        };
+        let slot = slot.map_err(copy_error)?;
+        save.store(&a.out).map_err(store_error)?;
+
+        let mut o = String::new();
+        // A name that nobody has typed here is out of a file.
+        let called = a.name.as_ref().map_or("The track", |_| new.name.text());
+        let _ = writeln!(
+            o,
+            "{called} is in slot {slot} of the new file: {} blocks, {}",
+            new.pieces.len(),
+            new.environment.name()
+        );
+        match before {
+            Some(t) => {
+                let date = t
+                    .date
+                    .text()
+                    .map_or_else(String::new, |d| format!(", saved {d}"));
+                let _ = writeln!(
+                    o,
+                    "It took the place of a track of {} blocks{date}",
+                    t.blocks
+                );
+            }
+            None if a.replace.is_some() => {
+                let _ = writeln!(o, "It took the place of a track that cannot be read");
+            }
+            None => {}
+        }
+        let had_goals = track.header.has_author_run();
+        o.push_str(&where_it_is(&new, had_goals, &placed.missing, memory));
+        Ok(o + &what_now(&save, &a.out))
+    })
+}
+
+/// Where the track is in the game, and what may go wrong there.
+fn where_it_is(
+    track: &NewTrack,
+    had_goals: bool,
+    missing: &[Missing],
+    memory: GameMemory,
+) -> String {
+    let mut o = String::new();
+    if track.is_driven() {
+        let _ = writeln!(o, "In the game: Solo, Custom");
+    } else {
+        let _ = writeln!(
+            o,
+            "In the game: Editor, Load. Drive it to the finish there, without cheats, and save it; then it is under Solo, Custom, too"
+        );
+    }
+    let lacks: Vec<String> = missing
+        .iter()
+        .filter(|m| **m != Missing::AuthorRun)
+        .map(Missing::to_string)
+        .collect();
+    if !lacks.is_empty() {
+        let _ = writeln!(o, "Before that is possible: {}", lacks.join("; "));
+        if had_goals {
+            let _ = writeln!(
+                o,
+                "Its goals were left out: as it is, nobody can have reached the finish"
+            );
+        }
+    }
+    if let Some(w) = memory.warning(track.is_driven()) {
+        let _ = writeln!(o, "Warning: {w}");
+    }
+    o
+}
+
+/// `tmds saves remove-track`.
+pub fn remove_track(save: &Path, slot: u8, out: &Path) -> Result<String> {
+    let mut save = OwnSave::open(save).map_err(store_error)?;
+    save.copy.remove(slot)?;
+    save.store(out).map_err(store_error)?;
+    let what_now = what_now(&save, out);
+    Ok(format!(
+        "Slot {slot} of the new file is free. As when the game deletes a track, its bytes are still in there until another \
+         track is saved in that slot\n{what_now}"
+    ))
 }
 
 // ---- Shared. ----

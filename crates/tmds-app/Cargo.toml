@@ -15,15 +15,22 @@ workspace = true
 review-renders = []
 # Web only: exports the library's store, so that `tests/browser/run.py` can try it in real browsers. Never in the published site.
 browser-tests = []
+# As in the downloads (tools/downloads/pack.py). Windows opens no black console window beside the app, so it says in a window of its own why it cannot start.
+# Not for those who start it in a terminal: nothing would be seen there.
+no-console = []
 
 [dependencies]
 tmds-core = { path = "../tmds-core" }
-# The DS-style model renderer (its own input types; the adapter is in src/model_view/).
+# The game's models as the renderer draws them, and as files.
+tmds-models = { path = "../tmds-models" }
+# The DS-style model renderer (its own input types; the adapter is in tmds-models).
 tmds-render = { path = "../tmds-render" }
 # The open project: state, commands, undo, clock and jobs.
 tmds-session = { path = "../tmds-session" }
 # To look into the ghosts that were driven.
 tmds-sim = { path = "../tmds-sim" }
+# Films of the race.
+tmds-video = { path = "../tmds-video" }
 # App framework, wgpu renderer (no glow). eframe's default `wgpu` feature would also turn on
 # wgpu's WebGL backend (via egui-wgpu/default), so it is replaced by `wgpu_no_default_features`
 # and the backends are chosen below. The rest is eframe's default set minus system fonts and the
@@ -48,20 +55,26 @@ log = "0.4"
 # The library's list (`src/library/index.rs`), as JSON.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# The check values in the file that a library is exported to (`src/library/bundle.rs`). Already in the tree via tmds-core.
-crc32fast = "1.5"
 # `Instant` that works in browsers (std's panics on wasm32). Already in the tree via eframe.
 web-time = "1.1"
 
 
+# The icon and the version of the .exe (build.rs; MIT). Does nothing for other systems.
+[build-dependencies]
+winresource = { version = "0.1.34", default-features = false }
+
 # wgpu, same major as eframe 0.38's egui-wgpu. Native: the platform backends wgpu enables by
 # default. Web: WebGPU only, no WebGL2 fallback (see docs/app.md).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Programs that join the app: who may do what, their lines, and the pipe (never in a browser); and what is never written over (`never_over`).
+tmds-rpc = { path = "../tmds-rpc" }
 wgpu = { version = "30.0", default-features = false, features = ["std", "wgsl", "parking_lot", "dx12", "metal", "vulkan", "gles"] }
 
 # Blocks on the GPU in the model viewer's ROM tests (headless renders). Already in the tree.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 pollster = "1.0"
+# With its made-up model files.
+tmds-models = { path = "../tmds-models", features = ["made-up"] }
 # With its made-up ghosts and races.
 tmds-session = { path = "../tmds-session", features = ["made-up"] }
 # To look into the ghosts that were driven.
@@ -111,6 +124,7 @@ web-sys = { version = "0.3.103", features = [
     "GamepadButton",
     "GamepadMappingType",
     "GainNode",
+    "History",
     "HtmlAnchorElement",
     "IdbDatabase",
     "IdbFactory",
@@ -120,10 +134,16 @@ web-sys = { version = "0.3.103", features = [
     "IdbTransaction",
     "IdbTransactionMode",
     "Location",
+    "MediaQueryList",
     "Navigator",
+    "PointerEvent",
+    "PopStateEvent",
     "Storage",
     "StorageManager",
     "SubtleCrypto",
+    "Touch",
+    "TouchEvent",
+    "TouchList",
     "Url",
     "Window",
 ] }

@@ -9,8 +9,6 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 # One deployment at a time; a newer push replaces a queued one, but a running deployment finishes.
 concurrency:
@@ -20,6 +18,12 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    # Whatever is built and run here can publish nothing.
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      worker: ${{ steps.worker.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v4
       # rust-toolchain.toml pins the toolchain and the wasm32 target.
@@ -34,7 +38,19 @@ jobs:
         working-directory: crates/tmds-app
         # The site is served from https://<user>.github.io/<repo>/, so asset URLs need that prefix.
         run: trunk build --release --locked --public-url "/${{ github.event.repository.name }}/"
+      # The site works without a network (docs/studio/offline.md). If workers must go: add --off, publish, and leave it like that for months.
+      - name: Give it its service worker
+        run: python3 tools/site/worker.py crates/tmds-app/dist --commit "$GITHUB_SHA"
+      # Never without: old workers would stay, and with them an old version.
+      - name: There is an sw.js
+        id: worker
+        run: |
+          test -s crates/tmds-app/dist/sw.js
+          echo "sha256=$(sha256sum crates/tmds-app/dist/sw.js | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - uses: actions/configure-pages@v5
+      # Made anew each time, so it cannot get stale. After everything else: no service worker is to store it.
+      - name: The page with the licences of all libraries and fonts
+        run: python3 tools/licences.py crates/tmds-app/dist
       - uses: actions/upload-pages-artifact@v3
         with:
           path: crates/tmds-app/dist
@@ -42,9 +58,16 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+      - uses: actions/checkout@v4
+      - name: What is published is what was built
+        run: python3 tools/site/published.py "${{ steps.deployment.outputs.page_url }}" "${{ needs.build.outputs.worker }}"

@@ -1,12 +1,14 @@
 //! The game's file system: `vfs.dat` + `vfs.bin` (index) + `vfs.zip` (data). Spec: `docs/formats/vfs.md`.
 
 mod dat;
+mod grow;
 mod index;
 mod zip;
 
 use std::borrow::Cow;
 
 pub use dat::{DAT_MAX_LEN, MAX_ENTRIES, MAX_NAMES_SIZE, MAX_WORDS, VfsDat};
+pub use grow::GrowError;
 pub use index::{
     Children, DIR_WORD, IndexAccounting, MAX_PATH_LEN, NONE, NodeId, NodeKind, RawEntry, VfsIndex,
 };

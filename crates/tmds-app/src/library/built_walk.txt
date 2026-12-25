@@ -1,0 +1,314 @@
+## desktop
+# Build a track
++Library
+++ Add file
++Tracks
++Blocks
++Cars
++Pictures
++Sounds
++Texts
++Game files
++Programs and AI
++< Tracks
++Test drive
++Redo
++Undo
++More
++Sound
++My track
++Rename
++Stadium
++1 of 126 blocks
++To be raced it still needs a finish.
++Show finish blocks
++Fits here
++All blocks
++Click: put it here     R: turn     Drag: look around
++View
+# two clicks
+-Stadium
+-1 of 126 blocks
+-Click: put it here     R: turn     Drag: look around
++Stadium · Stored on this device
++3 of 126 blocks
++R: turn     Drag: look around
+# a curve, and another
+-3 of 126 blocks
++5 of 126 blocks
+# Show finish blocks
++Finish
+# a click
+-5 of 126 blocks
+-To be raced it still needs a finish.
+-Show finish blocks
+-Finish
+-R: turn     Drag: look around
++6 of 126 blocks
++All it needs is there. Drive it to the finish.
++Search: curve, jump, checkpoint
++Your track is ready.
++It has all it needs. Drive it to the finish:
++Test drive
++Or go on building:
++Put a checkpoint into the road
++Make it longer
++See all blocks
++Click on a block: move it, or take it away
+# Test drive
+-< Tracks
+-Test drive
+-Redo
+-Undo
+-More
+-My track
+-Rename
+-Stadium · Stored on this device
+-6 of 126 blocks
+-All it needs is there. Drive it to the finish.
+-Fits here
+-All blocks
+-Search: curve, jump, checkpoint
+-Your track is ready.
+-It has all it needs. Drive it to the finish:
+-Test drive
+-Or go on building:
+-Put a checkpoint into the road
+-Make it longer
+-See all blocks
+-Click on a block: move it, or take it away
+-View
++Pause
++P
++Restart
++R
++To the start
++Backspace
++Back 2 s
++B
++Back to building
++Esc
++Keys
++Physics
++Up arrow: accelerate     Left arrow, Right arrow: steer     Down arrow: brake     Esc: back to building
+# the gas held until the finish
+-Up arrow: accelerate     Left arrow, Right arrow: steer     Down arrow: brake     Esc: back to building
++0:14.82
++Back to building
++Esc
++Drive again
++R
++Race it
++Only your best time stays, with the track. Race it, and your drives stay, too, with their ghosts.
+# Back to building
+-Pause
+-P
+-Restart
+-R
+-To the start
+-Backspace
+-Back 2 s
+-B
+-Back to building
+-Esc
+-Keys
+-Physics
+-0:14.82
+-Back to building
+-Esc
+-Drive again
+-R
+-Race it
+-Only your best time stays, with the track. Race it, and your drives stay, too, with their ghosts.
++< Tracks
++Test drive
++Redo
++Undo
++More
++My track
++Rename
++Stadium · Stored on this device
++6 of 126 blocks
++Your best time: 0:14.82.
++Fits here
++All blocks
++Search: curve, jump, checkpoint
++Your track is ready.
++It has all it needs. Drive it to the finish:
++Test drive
++Or go on building:
++Put a checkpoint into the road
++Make it longer
++See all blocks
++Click on a block: move it, or take it away
++View
+# the next time
++Library
+++ Add file
++Tracks
++Blocks
++Cars
++Pictures
++Sounds
++Texts
++Game files
++Programs and AI
++< Tracks
++Test drive
++Redo
++Undo
++More
++Sound
++My track
++Rename
++Stadium · Stored on this device
++6 of 126 blocks
++Your best time: 0:14.82.
++Fits here
++All blocks
++Search: curve, jump, checkpoint
++Your track is ready.
++It has all it needs. Drive it to the finish:
++Test drive
++Or go on building:
++Put a checkpoint into the road
++Make it longer
++See all blocks
++Click on a block: move it, or take it away
++View
+# out of it, in Your tracks
++My track
++Stadium · 6 blocks
+# a click on it
+## phone
+# Build a track
++Library
+++
++Tracks
++<
++Test drive
++Redo
++Undo
++More
++My track
++To be raced it still needs a finish.
++1 of 126
++Show finish blocks
++Fits here
++All blocks
++Search
++View
++Put it here
++Put back
++Turn
++Higher
++Lower
+# two clicks
+-1 of 126
++3 of 126
+# a curve, and another
+-3 of 126
++5 of 126
+# Show finish blocks
++Finish
+# a click
+-To be raced it still needs a finish.
+-5 of 126
+-Show finish blocks
+-Finish
+-Put it here
+-Put back
+-Turn
+-Higher
+-Lower
++6 of 126
++All it needs is there. Drive it to the finish.
++Tap a block that stands there to move it or take it away
+# Test drive
+-<
+-Test drive
+-Redo
+-Undo
+-More
+-My track
+-6 of 126
+-All it needs is there. Drive it to the finish.
+-Fits here
+-All blocks
+-Search
+-Tap a block that stands there to move it or take it away
+-View
++Pause
++Restart
++R
++To the start
++Back 2 s
++Back to building
++Keys
++Sound
++Up arrow: accelerate
++Left arrow, Right arrow: steer
++Down arrow: brake
++Esc: back to building
+# the gas held until the finish
+-Up arrow: accelerate
+-Left arrow, Right arrow: steer
+-Down arrow: brake
+-Esc: back to building
++0:14.82
++Back to building
++Esc
++Drive again
++R
++Race it
++Only your best time stays, with the track. Race it, and your drives stay, too, with their ghosts.
+# Back to building
+-Pause
+-Restart
+-R
+-To the start
+-Back 2 s
+-Back to building
+-Keys
+-Sound
+-0:14.82
+-Back to building
+-Esc
+-Drive again
+-R
+-Race it
+-Only your best time stays, with the track. Race it, and your drives stay, too, with their ghosts.
++<
++Test drive
++Redo
++Undo
++More
++My track
++6 of 126
++Your best time: 0:14.82.
++Fits here
++All blocks
++Search
++Tap a block that stands there to move it or take it away
++View
+# the next time
++Library
+++
++Tracks
++<
++Test drive
++Redo
++Undo
++More
++My track
++6 of 126
++Your best time: 0:14.82.
++Fits here
++All blocks
++Search
++Tap a block that stands there to move it or take it away
++View
+# out of it, in Your tracks
++My track
++Stadium · 6 blocks
+# a click on it

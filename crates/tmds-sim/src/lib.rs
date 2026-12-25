@@ -2,10 +2,10 @@
 //! no floating point.
 //!
 //! **Bit for bit, as far as tested.** `tmds-sim` was compared with the game without any tolerance, in two ways, and no difference was found:
-//! with the game's own code, rebuilt for the PC from a decompilation, on all 90 races, the 33 other built-in tracks and 160 made-up layouts;
-//! with the original game in an emulator: 162 recorded runs, all 90 races to the finish, 367,834 steps, about 320,000 of them different, with
-//! loops, half loops, a speed trap, several laps, crashes and respawns. The emulator runs did not include platform tracks, puzzles or your own
-//! tracks. No real Nintendo DS was compared. Where the game would write outside its own memory (a sixth nearby piece), the simulation stops.
+//! with the game's own code, rebuilt for the PC from a decompilation, on all 90 races, the 33 other built-in tracks, every block of the editor
+//! and 550 made-up layouts; with the original game in an emulator: 206 recorded runs, all 90 races, all 15 platform tracks and 7 puzzles as they
+//! are given to the finish, one puzzle with the missing blocks placed, and 19 tracks that are not in the game (one built in its editor, 18 made up), 681,387 steps, with loops, half loops, a speed trap,
+//! several laps, crashes and respawns. No real Nintendo DS was compared. Where the game would write outside its own memory (a sixth nearby piece), the simulation stops.
 //!
 //! - [`World`]: what does not change in a race, the track ([`TrackMap`]) and the car ([`CarModel`]). Any number of cars on any
 //!   number of threads can share it.
@@ -13,6 +13,7 @@
 //! - [`step`]: one update of 1/59.83 of a second, from the [`Buttons`] held in it.
 //! - [`step_batch`]: one update of many cars, on all cores with the feature `parallel`.
 //! - [`Drive`]: a whole drive with its buttons, to change, go back in, and write as a ghost ([`ghost`]). [`Driver`]: driving one live.
+//! - [`trial`]: a car that tries one block by itself.
 //! - [`Trace`]: a look into the step, stage by stage and value by value. `&mut ()` looks at nothing and costs nothing.
 //!
 //! The rules are `docs/formats/physics.md` and `docs/formats/collision.md`; how they were compared with the game's own code is
@@ -43,6 +44,7 @@ mod buttons;
 mod car;
 mod drive;
 pub mod driver;
+mod from_here;
 pub mod ghost;
 mod map;
 pub mod math;
@@ -53,6 +55,7 @@ mod rays;
 pub mod record;
 mod state;
 pub mod trace;
+pub mod trial;
 mod words;
 
 use std::sync::Arc;
@@ -62,6 +65,7 @@ pub use buttons::Buttons;
 pub use car::{CarChanges, CarModel, NETWORK_BOUNCE, model_height};
 pub use drive::{Attempt, Drive, DriveError, MAX_UPDATES, Mark, Progress, SAVE_EVERY};
 pub use driver::{Driver, Status, Turn};
+pub use from_here::Place;
 pub use map::{
     Body, GRID, MAX_TRIANGLES, MAX_TRIGGERS, Mesh, NO_PIECE, Piece, PieceParts, TrackId, TrackMap,
     TrackParts, Triangle, Trigger,
@@ -152,15 +156,28 @@ pub struct World {
     pub track: Arc<TrackMap>,
     pub car: Arc<CarModel>,
     pub rules: Rules,
+    /// Only of [`World::from_here`].
+    pub from: Option<Place>,
+}
+
+impl Rules {
+    /// Those by which the game has a track driven.
+    pub fn of(track: &Track) -> Self {
+        match track.source.kind {
+            TrackKind::Puzzle => Self::Puzzle,
+            _ => Self::Race,
+        }
+    }
 }
 
 impl World {
-    /// With the rules of a race.
+    /// With the rules of a race. Whoever has a track asks [`Rules::of`] as well: a puzzle has its own.
     pub fn new(track: Arc<TrackMap>, car: Arc<CarModel>) -> Self {
         Self {
             track,
             car,
             rules: Rules::Race,
+            from: None,
         }
     }
 
@@ -179,9 +196,6 @@ impl World {
             Arc::new(TrackMap::load(vfs, tracks, track)?),
             Arc::new(CarModel::load(vfs, cars, track.placement.environment)?),
         )
-        .with_rules(match track.source.kind {
-            TrackKind::Puzzle => Rules::Puzzle,
-            _ => Rules::Race,
-        }))
+        .with_rules(Rules::of(track)))
     }
 }

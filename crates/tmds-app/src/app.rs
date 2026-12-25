@@ -9,9 +9,12 @@ use eframe::egui_wgpu::{self, wgpu};
 
 use crate::data_source::human_size;
 use crate::files::Files;
+use crate::films::Films;
 use crate::host::Host;
 use crate::library::Library;
 use crate::loader::{LoadTimings, Loader};
+use crate::phone::Held;
+use crate::site::News;
 use crate::viewers::SourceView;
 use flow::Desk;
 #[cfg(not(target_arch = "wasm32"))]
@@ -20,9 +23,20 @@ use flow::Page;
 /// Kept drives when a game is closed.
 #[path = "drives.rs"]
 mod drives;
+/// `--film`.
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "films/at_start.rs"]
+mod film_at_start;
 /// What happens with files: opening, keeping, closing, forgetting.
 #[path = "library/flow.rs"]
 mod flow;
+/// Blocks that are changed here, on their way into the library.
+#[path = "library/made_blocks.rs"]
+mod made_blocks;
+/// Programs that join.
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "programs.rs"]
+mod programs;
 
 /// With what a start tries to draw.
 #[cfg(not(target_arch = "wasm32"))]
@@ -158,11 +172,16 @@ pub struct Startup {
     pub open: Option<String>,
     /// The selected file's tab, 0-based; the hex view comes after the viewers.
     pub tab: Option<usize>,
+    /// Save the race as a film, and close.
+    pub film: Option<film_at_start::Task>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub use film_at_start::exit_code as film_exit_code;
+
+#[cfg(not(target_arch = "wasm32"))]
 impl Startup {
-    pub const USAGE: &'static str = "usage: tmds-app [FILE [SAVE]] [--view NAME [--select ITEM]] [--ghosts MEDALS] [--time SECONDS] [--open PATH] [--tab N]";
+    pub const USAGE: &'static str = "usage: tmds-app [FILE [SAVE]] [--view NAME [--select ITEM]] [--ghosts MEDALS] [--time SECONDS] [--film FILE [--film-with JSON]] [--open PATH] [--tab N]";
 
     /// Splits the command line (without the program name) into the file to open and the startup options. No message, here or
     /// when the options are applied, repeats what was typed: it can be a path in the wrong place.
@@ -175,10 +194,17 @@ impl Startup {
     ) -> Result<(Option<std::path::PathBuf>, Self), String> {
         let mut file = None;
         let mut startup = Self::default();
+        let (mut film, mut film_with) = (None, None);
         while let Some(arg) = args.next() {
             match arg.to_str() {
+                // Its folder can have any name.
+                Some("--film") => {
+                    let path = args.next().map(std::path::PathBuf::from);
+                    film = Some(path.ok_or("--film needs a value")?);
+                }
                 Some(
-                    flag @ ("--view" | "--select" | "--ghosts" | "--time" | "--open" | "--tab"),
+                    flag @ ("--view" | "--select" | "--ghosts" | "--time" | "--open" | "--tab"
+                    | "--film-with"),
                 ) => {
                     let value = args
                         .next()
@@ -194,6 +220,7 @@ impl Startup {
                             startup.time = Some(seconds.ok_or_else(bad)?);
                         }
                         "--open" => startup.open = Some(value),
+                        "--film-with" => film_with = Some(value),
                         _ => {
                             startup.tab = Some(
                                 value
@@ -217,6 +244,16 @@ impl Startup {
         }
         if (startup.ghosts.is_some() || startup.time.is_some()) && startup.select.is_none() {
             return Err("--ghosts and --time need --view Tracks and --select".to_owned());
+        }
+        match (film, film_with) {
+            (Some(path), with) => {
+                if startup.select.is_none() {
+                    return Err("--film needs --view Tracks and --select".to_owned());
+                }
+                startup.film = Some(film_at_start::Task::new(path, with.as_deref())?);
+            }
+            (None, Some(_)) => return Err("--film-with needs --film".to_owned()),
+            (None, None) => {}
         }
         Ok((file, startup))
     }
@@ -284,12 +321,32 @@ pub struct TmdsApp {
     /// The latest uncaptured GPU errors (at most a few) and how many more there were.
     gpu_errors: Vec<String>,
     gpu_errors_dropped: usize,
+    #[cfg(target_arch = "wasm32")]
+    has_told_of_loss: bool,
     /// Whole-ROM views ([`viewers::SOURCE_VIEWS`]), built when the supported ROM loads.
     source_views: Vec<Box<dyn SourceView>>,
     /// The mode shown: `None` = the file browser, `Some(i)` = `source_views[i]`.
     mode: Option<usize>,
+    /// What somebody has left to change a block, and whether the editor has been open since.
+    block_from: Option<(CameFrom, bool)>,
+    made_blocks: made_blocks::MadeBlocks,
     /// What is open, what is kept, and which page is shown.
     desk: Desk,
+    #[cfg(not(target_arch = "wasm32"))]
+    programs: programs::Programs,
+    /// The film that is being made. It goes on whatever is shown.
+    films: Films,
+    /// Whether somebody was at the wheel in the last turn.
+    drove: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    film_at_start: film_at_start::AtStart,
+}
+
+/// Where somebody was before they have changed a block.
+#[derive(Clone, Copy)]
+enum CameFrom {
+    View(usize),
+    Page(flow::Page),
 }
 
 /// For the log (in a browser its console) and natively the terminal. Never a file's name or folder, nor anything out of a
@@ -333,6 +390,7 @@ const MAX_SHOWN_GPU_ERRORS: usize = 4;
 
 impl TmdsApp {
     pub fn new(cc: &eframe::CreationContext<'_>, library: Library) -> Self {
+        crate::phone::is_patient(&cc.egui_ctx);
         let (backend, adapter) = match &cc.wgpu_render_state {
             Some(rs) => {
                 let info = rs.adapter.get_info();
@@ -366,9 +424,19 @@ impl TmdsApp {
             gpu_health,
             gpu_errors: Vec::new(),
             gpu_errors_dropped: 0,
+            #[cfg(target_arch = "wasm32")]
+            has_told_of_loss: false,
             source_views: Vec::new(),
             mode: None,
+            block_from: None,
+            made_blocks: made_blocks::MadeBlocks::default(),
             desk: Desk::new(library, &cc.egui_ctx),
+            #[cfg(not(target_arch = "wasm32"))]
+            programs: programs::Programs::default(),
+            films: Films::default(),
+            drove: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            film_at_start: film_at_start::AtStart::default(),
         }
     }
 
@@ -390,6 +458,9 @@ impl TmdsApp {
             self.desk.by_hand_from = self.loader.next_number();
         }
         // Without a file they are for the game that is kept.
+        if startup.film.is_some() {
+            self.film_at_start = film_at_start::AtStart::Starting(None);
+        }
         if is_given || startup != Startup::default() {
             self.startup = Some(startup);
         }
@@ -454,12 +525,22 @@ impl TmdsApp {
         if !problems.is_empty() {
             say(&problems.join("; "));
         }
+        if let Some(task) = &startup.film {
+            self.film_at_start = film_at_start::AtStart::new(task, &problems);
+        }
         self.error = with_problems(reason, &problems);
     }
 
     /// Moves newly recorded uncaptured GPU errors into the status bar's list (bounded).
     fn poll_gpu_health(&mut self) {
         let Some(h) = &self.gpu_health else { return };
+        // In a browser nothing that the app draws can be seen any more, so the page says it.
+        #[cfg(target_arch = "wasm32")]
+        if let Some(lost) = h.device_lost()
+            && !std::mem::replace(&mut self.has_told_of_loss, true)
+        {
+            crate::web::graphics_lost(&lost.to_string());
+        }
         let (errors, dropped) = h.take_errors();
         for e in errors {
             log::error!("GPU error: {e}");
@@ -473,9 +554,209 @@ impl TmdsApp {
         }
     }
 
+    /// What a phone's "back" does: it closes what is open, the last first, or pauses the race. Whether there is something. `does`: do it.
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn back(&mut self, ctx: &egui::Context, does: bool) -> bool {
+        if crate::phone::has_mouse(ctx) {
+            return false;
+        }
+        if egui::Popup::is_any_open(ctx) {
+            if does {
+                egui::Popup::close_all(ctx);
+            }
+            return true;
+        }
+        if crate::model_view::save_card::back(ctx, does) || self.leaves_page(does) {
+            return true;
+        }
+        let shown = self.mode.and_then(|i| self.source_views.get_mut(i));
+        shown.is_some_and(|v| v.back(does))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn goes_back(&mut self, ctx: &egui::Context) {
+        for _ in 0..crate::back_web::was_pressed() {
+            self.back(ctx, true);
+        }
+        crate::back_web::is_open(self.back_deep(ctx));
+    }
+
+    /// How many times "back" has something to close, one after the other, as far as each needs an entry of its own in the browser's history.
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn back_deep(&mut self, ctx: &egui::Context) -> usize {
+        if crate::phone::has_mouse(ctx) {
+            return 0;
+        }
+        let over = [
+            egui::Popup::is_any_open(ctx),
+            crate::model_view::save_card::back(ctx, false),
+        ];
+        let over = over.into_iter().filter(|is| *is).count();
+        let pages = self.pages_deep(self.desk.page);
+        // Out of the block editor it goes on to the page from which somebody went there.
+        let behind = match self.block_from {
+            Some((CameFrom::Page(page), true)) if pages == 0 => self.pages_deep(page),
+            _ => 0,
+        };
+        let shown = self.mode.and_then(|i| self.source_views.get_mut(i));
+        let shown = shown.filter(|_| pages == 0);
+        over + pages + behind + shown.map_or(0, |v| v.back_deep())
+    }
+
+    /// Somebody has asked for it on the page of a changed block.
+    fn show_block_on_track(&mut self, ctx: &egui::Context) {
+        if let Some(file) = (self.desk.single.as_mut()).and_then(|s| s.files.wants_use()) {
+            self.use_block(&file);
+            ctx.request_repaint();
+        }
+        if let Some(track) = (self.desk.single.as_mut()).and_then(|s| s.files.wants_track()) {
+            self.wants_track(track);
+            ctx.request_repaint();
+        }
+        let of_page = (self.desk.single.as_mut()).and_then(|s| s.files.wants_to_keep());
+        let of_track = self.source_views.iter_mut().find_map(|v| v.wants_to_keep());
+        if let Some(file) = of_page.or(of_track) {
+            self.keep_from_a_track(&file);
+            ctx.request_repaint();
+        }
+        if let Some(file) = (self.desk.single.as_mut()).and_then(|s| s.files.wants_change()) {
+            let item = self.desk.kept_single().map(|i| i.meant());
+            if self.edit_block(&file, item.as_ref()) {
+                // The page has the version from before, and the library is where the next one will be.
+                let back = match item {
+                    Some(_) => {
+                        self.desk.single = None;
+                        flow::Page::Library
+                    }
+                    None => flow::Page::Single,
+                };
+                self.block_from = Some((CameFrom::Page(back), false));
+            }
+            ctx.request_repaint();
+        }
+        let single = self.desk.single.as_mut();
+        let Some(block) = single.and_then(|s| s.files.wants_on_track()) else {
+            return;
+        };
+        let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
+        self.mode = view_named(&titles, flow::FIRST_VIEW);
+        self.desk.page = flow::Page::Views;
+        for v in &mut self.source_views {
+            v.show_block(&block);
+        }
+        ctx.request_repaint();
+    }
+
+    /// Somebody wants to change a block on the page of the blocks: that is done beside the tracks. Once they are done there, they are where they came from.
+    fn change_a_block(&mut self, ctx: &egui::Context) {
+        let wanted = self.source_views.iter_mut();
+        if let Some(block) = wanted.filter_map(|v| v.wants_to_change()).last() {
+            let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
+            let from = self.mode;
+            self.mode = view_named(&titles, flow::FIRST_VIEW);
+            for v in &mut self.source_views {
+                v.change_block(block);
+            }
+            self.block_from = from.map(|from| (CameFrom::View(from), false));
+            ctx.request_repaint();
+            return;
+        }
+        let before = self.source_views.iter_mut();
+        if let Some(id) = before.filter_map(|v| v.wants_to_go_on()).last() {
+            self.want(id, flow::Want::Change);
+            ctx.request_repaint();
+        }
+        let Some((from, was_open)) = self.block_from else {
+            return;
+        };
+        let is_open = {
+            let studio = self.host.studio();
+            let s = studio.read();
+            s.building.blocks.open().is_some()
+        };
+        if is_open {
+            self.block_from = Some((from, true));
+        } else if was_open {
+            self.block_from = None;
+            // Not if something else is on the screen by now.
+            let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
+            if self.mode == view_named(&titles, flow::FIRST_VIEW)
+                && self.desk.page == flow::Page::Views
+            {
+                match from {
+                    CameFrom::View(view) => self.mode = Some(view),
+                    CameFrom::Page(page) => self.desk.page = page,
+                }
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// Whether the line at the bottom says more than how things are.
+    fn has_something_to_say(&self) -> bool {
+        let of_files = self.files.as_ref().and_then(|f| f.error.as_ref());
+        let lost = self.gpu_health.as_ref().and_then(|h| h.device_lost());
+        self.error.is_some()
+            || lost.is_some()
+            || of_files.is_some()
+            || self.films.has_a_line()
+            || self.loader.progress().is_some()
+            || !self.gpu_errors.is_empty()
+    }
+
+    /// Once ever, after somebody's first drive with their thumbs: that there can be more room for it.
+    fn tell_of_installing(&mut self, ctx: &egui::Context) {
+        let drives = self.host.studio().read().drive.is_on();
+        let has_driven = std::mem::replace(&mut self.drove, drives) && !drives;
+        if has_driven && crate::touch::is_used(ctx) {
+            self.offer_to_install(ctx);
+        }
+    }
+
+    fn tell_of_link(&mut self, ctx: &egui::Context) {
+        if crate::site::take_link(ctx) {
+            let text = "This link needs a newer version of the toolkit. As soon as it is there, a line at the bottom of the window says so.";
+            self.notice(text.into(), true, None);
+        }
+    }
+
+    /// That there is a new version, and the way to it. It stays until somebody has taken it, so on a phone's side it is in the column of the menu: a line of
+    /// its own would take a third of the picture there.
+    fn news(&self, ui: &mut egui::Ui) {
+        let news = crate::site::now(ui.ctx()).news;
+        if news != News::No && self.host.is_at_ease() {
+            ui.horizontal_wrapped(|ui| {
+                let (text, button) = match news {
+                    News::Stuck => ("A new version can't be stored here.", "Fetch it anew"),
+                    News::NoNetwork => ("That did not work. Is there a network?", "Fetch it anew"),
+                    _ => ("A new version is ready.", "Reload"),
+                };
+                let is_column = crate::phone::held(ui.ctx()) == Held::Lying;
+                ui.label(match news {
+                    News::NoNetwork if is_column => "No network?",
+                    _ if is_column => "New version:",
+                    _ => text,
+                });
+                let is_clicked = ui.button(button).clicked();
+                // Whoever has unticked the box begins from the start.
+                if self.files.is_some() && !self.desk.library.keeps() {
+                    ui.weak("Your game isn't kept, so you add it again then.");
+                }
+                match news {
+                    _ if !is_clicked => {}
+                    News::Stuck | News::NoNetwork => crate::site::fetch_anew(),
+                    _ => flow::reload(),
+                }
+            });
+        }
+    }
+
     fn status_bar(&mut self, ui: &mut egui::Ui) {
+        self.films.line(ui);
+        if crate::phone::held(ui.ctx()) != Held::Lying {
+            self.news(ui);
+        }
         ui.horizontal(|ui| {
-            // First, so that the button is within reach on a phone.
             let progress = self.loader.progress();
             let busy = progress.is_some();
             if let Some(progress) = progress {
@@ -492,9 +773,17 @@ impl TmdsApp {
                 }
                 ui.separator();
             }
-            ui.label(format!("Renderer: wgpu / {}", self.backend))
-                .on_hover_text(&self.adapter);
-            if busy {
+            let is_phone = crate::phone::held(ui.ctx()) != Held::No;
+            #[cfg(not(target_arch = "wasm32"))]
+            if !is_phone {
+                self.programs_button(ui);
+                ui.separator();
+            }
+            if !is_phone {
+                ui.label(format!("Renderer: wgpu / {}", self.backend))
+                    .on_hover_text(&self.adapter);
+            }
+            if busy || is_phone {
                 // Said already.
             } else if let Some(took) = self.desk.from_library {
                 ui.separator();
@@ -578,27 +867,73 @@ impl Drop for TmdsApp {
 impl eframe::App for TmdsApp {
     /// Before every pass of the UI, and without one while the window is hidden.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        crate::phone::dress(ctx);
+        #[cfg(target_arch = "wasm32")]
+        self.goes_back(ctx);
         self.host.turn(ctx);
+        self.films.turn(ctx, &self.host);
+        self.host.films = self.films.would_be_lost();
+        self.tell_of_installing(ctx);
+        self.tell_of_link(ctx);
         #[cfg(not(target_arch = "wasm32"))]
-        self.asks_before_closing(ctx);
+        self.film_at_start(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.serve_programs(ctx);
+            self.asks_before_closing(ctx);
+            // Nothing is painted there, but a track that was built just before is stored all the same.
+            if crate::widgets::window_is_hidden(ctx) {
+                self.follow_unseen(ctx);
+                self.follow_made_blocks(ctx);
+            }
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn on_exit(&mut self) {
+        self.host.stop_programs();
         self.store_the_last();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.closing_line(&ctx);
         let full = ui.max_rect();
         crate::sounds::has_clicked(&ctx);
         self.handle_input(&ctx);
+        self.follow_made_blocks(&ctx);
         self.poll_gpu_health();
 
-        self.bars(ui);
+        // Here also while somebody drives by touch: programs are there or not whoever drives how, and fields that moved with every pause would be under no thumb.
+        #[cfg(not(target_arch = "wasm32"))]
+        self.programs_line(ui);
+        // Whoever drives on a phone needs all of it, unless something has gone wrong: at once if nothing can be drawn, else when the race stands.
+        let lost = self.gpu_health.as_ref().and_then(|h| h.device_lost());
+        let is_raced = match crate::touch::has_the_window(&ctx) {
+            Some(stands) => lost.is_none() && !(stands && self.has_something_to_say()),
+            None => false,
+        };
+        if is_raced {
+            // Over the picture: with the bars it would get smaller just when somebody has finished.
+            self.over_the_race(ui);
+        } else {
+            self.bars(ui);
+        }
         self.hide_others();
-        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        // On a phone the line is only there if it says something: a new version, too.
+        let is_below = crate::phone::held(&ctx) != Held::Lying;
+        let has_news =
+            is_below && crate::site::now(&ctx).news != News::No && self.host.is_at_ease();
+        let says = has_news || self.has_something_to_say();
+        if !is_raced && (says || crate::phone::held(&ctx) == Held::No) {
+            egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        }
         self.page(ui);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.programs_card(&ctx);
+        self.show_block_on_track(&ctx);
+        self.change_a_block(&ctx);
         for problem in self.host.after_ui(&ctx) {
             self.notice(problem, true, None);
         }
@@ -727,6 +1062,13 @@ mod tests {
         assert_eq!(file, Some(std::path::PathBuf::from("rom.nds")));
         assert_eq!(s.save, Some(std::path::PathBuf::from("my.sav")));
         assert_eq!(s.select.as_deref(), Some("save/3"));
+        let film = ["--film", "out/a.mp4", "--film-with", r#"{ "rate": 30 }"#];
+        let s = parse(&[&track[..], &film].concat()).unwrap().1;
+        let film = s.film.expect("a film");
+        assert_eq!(film.path, std::path::PathBuf::from("out/a.mp4"));
+        assert_eq!(film.with["rate"], 30);
+        let bad = ["--film", "a.mp4", "--film-with", "30"];
+        assert!(parse(&[&track[..], &bad].concat()).is_err());
         // Without a file they are for the game that is kept.
         let (file, s) = parse(&["--view", "Blocks"]).unwrap();
         assert_eq!((file, s.view.as_deref()), (None, Some("Blocks")));
@@ -743,6 +1085,9 @@ mod tests {
             &["rom.nds", "--select", "sta/easy/0"],
             &["rom.nds", "--view", "Tracks", "--select"],
             &["rom.nds", "--view", "Tracks", "--ghosts", "gold"],
+            &["rom.nds", "--film", "a.mp4"],
+            &["rom.nds", "--film"],
+            &["rom.nds", "--film-with", "{}"],
             &[
                 "rom.nds",
                 "--view",

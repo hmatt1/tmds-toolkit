@@ -1265,6 +1265,7 @@ impl SourceView for PicturesView {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {
+        crate::phone::dress_usual(ui);
         let panels = Panels::begin(&mut self.panels, &mut self.width, ui, PANELS);
         // For the letters' names on a font's sheet, and the writing page.
         if self.section == Section::Fonts {

@@ -80,10 +80,6 @@ pub fn car_model(e: Environment) -> Arc<CarModel> {
 
 /// The game's side, with every collision file of the ROM.
 pub fn open_game() -> SimGame<'static> {
-    assert!(
-        game_code_built(),
-        "the game code was not built: set TMDS_DECOMP_DIR and rebuild"
-    );
     let meshes = vfs()
         .files()
         .map(|n| (vfs().index().path(n), n))
@@ -93,6 +89,15 @@ pub fn open_game() -> SimGame<'static> {
             (p, bytes.into_owned())
         })
         .collect();
+    open_with(meshes)
+}
+
+/// The game's side with these collision files only, by their paths.
+pub fn open_with(meshes: Vec<(String, Vec<u8>)>) -> SimGame<'static> {
+    assert!(
+        game_code_built(),
+        "the game code was not built: set TMDS_DECOMP_DIR and rebuild"
+    );
     SimGame::open(car_files(), meshes).unwrap_or_else(|e| panic!("session: {e}"))
 }
 
@@ -128,9 +133,14 @@ impl Course {
 
     /// Of a track that is placed already: a built-in one or your own.
     pub fn of(track: Track, name: String) -> Self {
+        let map = TrackMap::load(vfs(), tracks(), &track).unwrap_or_else(|e| panic!("{name}: {e}"));
+        Self::made(track, name, map)
+    }
+
+    /// Of a placed track and its map, wherever the shapes in that are from.
+    pub fn made(track: Track, name: String, map: TrackMap) -> Self {
         let p = &track.placement;
         let environment = p.environment;
-        let map = TrackMap::load(vfs(), tracks(), &track).unwrap_or_else(|e| panic!("{name}: {e}"));
         let catalog = tracks().catalog.env(environment);
         let game = GameRaceTrack {
             rules: match track.source.kind {
@@ -138,6 +148,7 @@ impl Course {
                 TrackKind::Puzzle => GameRules::Puzzle,
                 _ => GameRules::Race,
             },
+            is_own: track.source.as_custom().is_some(),
             environment: environment.index(),
             laps: track.table.lap_count,
             checkpoint_count: p.checkpoint_count,
@@ -179,6 +190,7 @@ impl Course {
                     matrix: rows(t.matrix),
                 })
                 .collect(),
+            from: None,
         };
         Self {
             name,
@@ -193,6 +205,14 @@ impl Course {
         self.game.rules = r;
         self.world = self.world.with_rules(rules(r));
         self.name = format!("{}, {r:?}", self.name);
+        self
+    }
+
+    /// A test drive that begins in the middle of the track, on both sides.
+    pub fn beginning_at(mut self, cell: [u8; 3], turn: u8) -> Self {
+        self = self.with_rules(GameRules::TestDrive);
+        self.game.from = Some((cell, turn));
+        self.world = self.world.from_here(tmds_sim::Place { cell, turn });
         self
     }
 
@@ -1113,6 +1133,12 @@ impl Counts {
         for (what, least) in wanted {
             let n = self.0.get(*what).copied().unwrap_or(0);
             assert!(n >= *least, "only {n} {what}, not {least}");
+        }
+    }
+    /// Fails when one of these has happened at all.
+    pub fn none_of(&self, never: &[&str]) {
+        for what in never {
+            assert_eq!(self.0.get(*what), None, "{what}");
         }
     }
     pub fn print(&self, title: &str) {

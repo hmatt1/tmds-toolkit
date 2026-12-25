@@ -285,7 +285,7 @@ impl TracksView {
 
     /// How many pixels a point has, for widths on the screen. Another number needs another picture.
     fn measure(&self, ctx: &egui::Context) {
-        let pixels = ctx.pixels_per_point();
+        let pixels = ctx.pixels_per_point() * self.screen.fewer.share();
         if self.lines.pixels.replace(pixels) != pixels {
             ctx.request_repaint();
         }
@@ -367,18 +367,19 @@ impl TracksView {
         });
         if let Some(scale) = self.lines_scale() {
             let (rect, _) = ui.allocate_exact_size(size_of(&scale), egui::Sense::hover());
-            self.lines_legend(ui, rect);
+            self.lines_legend(ui, rect, true);
         }
     }
 
     /// The scale of the colours, at the upper right of `place`: of what is being changed in the panel. If it does not hold for all lines that
     /// are drawn, it says whose it is. For the panel, and for any other place where it is wanted, as over the picture. Nothing if it is
-    /// hidden or there is none.
-    pub(in super::super) fn lines_legend(&self, ui: &egui::Ui, place: egui::Rect) {
+    /// hidden or there is none. `named`: over a picture without names it says nobody's either.
+    pub(in super::super) fn lines_legend(&self, ui: &egui::Ui, place: egui::Rect, named: bool) {
         self.measure(ui.ctx());
-        let Some(scale) = self.lines_scale() else {
+        let Some(mut scale) = self.lines_scale() else {
             return;
         };
+        scale.whose = scale.whose.filter(|_| named);
         let size = size_of(&scale).min(place.size());
         let rect = egui::Rect::from_min_size(egui::pos2(place.right() - size.x, place.top()), size);
         let whose = scale.whose.map(|k| self.playback.name_inside(k));

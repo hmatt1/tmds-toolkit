@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod lua_cmd;
+mod model_check;
 mod model_cmd;
+mod model_export;
 // W-data (M3).
 mod hzc_cmd;
 mod strings_cmd;
@@ -19,13 +21,22 @@ mod cars_cmd;
 mod ghosts_cmd;
 // M15.
 mod drive_cmd;
+// M23.
+mod add_cmd;
+mod block_looks;
+// M24.
+mod blocks_cmd;
+mod gbx_cmd;
+mod into_game_cmd;
 // A-core (M7).
 mod images_cmd;
+mod lift_cmd;
 mod sounds_cmd;
 // S-core (M8).
 mod saves_cmd;
 // M18.
 mod studio_cmd;
+mod writing;
 
 use clap::error::ErrorKind;
 use clap::{Parser, Subcommand};
@@ -34,12 +45,14 @@ use tmds_core::rom::{Rom, SUPPORTED_SHA1_HEX};
 use tmds_core::tracks::TimeOfDay;
 use tmds_core::vfs::{NodeKind, Vfs};
 
+use writing::Writer;
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Parser)]
 #[command(
     name = "tmds",
-    version,
+    version = tmds_core::version(),
     about = "Inspect and extract TrackMania DS (USA) data from your own ROM"
 )]
 struct Cli {
@@ -64,7 +77,8 @@ enum Command {
         #[command(subcommand)]
         command: LuaCommand,
     },
-    /// 3D models in the VFS (`graphics/**/*.nsbmd`).
+    /// 3D models in the VFS (`graphics/**/*.nsbmd`), and models, blocks, cars and tracks as files for Blender.
+    #[command(visible_alias = "models")]
     Model {
         #[command(subcommand)]
         command: ModelCommand,
@@ -99,6 +113,16 @@ enum Command {
         #[command(subcommand)]
         command: GhostsCommand,
     },
+    /// Blocks of your own: files that stand for one of the game's blocks, with another shape to drive on, another look, or both.
+    Blocks {
+        #[command(subcommand)]
+        command: BlocksCommand,
+    },
+    /// Tracks of TrackMania Nations Forever that you have (`.Challenge.Gbx`): how much of them there is on the DS. They are only read.
+    Gbx {
+        #[command(subcommand)]
+        command: GbxCommand,
+    },
     /// 2D pictures: menu backgrounds, sprites, block icons, fonts, the Download Play icon.
     Images {
         #[command(subcommand)]
@@ -129,8 +153,8 @@ enum Command {
     ///
     /// The assistant gets at no file but those in folders that are allowed here. It can read names of ghosts, which strangers may have written, if it asks for them.
     Mcp(studio_cmd::McpArgs),
-    /// Custom tracks: what a save file holds, and one of its tracks placed on the grid. Files are only read, and
-    /// nothing leaves this computer.
+    /// Custom tracks: what a save file holds, one of its tracks placed on the grid, and copies of a save with a track put in
+    /// or taken out. No file that is there is ever changed, and nothing leaves this computer.
     Saves {
         #[command(subcommand)]
         command: SavesCommand,
@@ -138,9 +162,55 @@ enum Command {
 }
 
 #[derive(Subcommand)]
+enum GbxCommand {
+    /// Count how many blocks of a track have a partner among the DS's Stadium blocks, which have none, whether it has room, and how far its road goes.
+    /// Nothing is converted or written.
+    ///
+    /// Several files or a folder give a sum at the end. Blocks are compared by name only.
+    ///
+    /// The exit code is 0 if all files could be read, whatever is said about them, and 1 if one could not.
+    Check(gbx_cmd::CheckArgs),
+}
+
+#[derive(Subcommand)]
+enum BlocksCommand {
+    /// Say what is in a block and what may be wrong with it: whether something of the game is in it, how it is driven on, holes, ground that can only be hit from below,
+    /// triangles outside of its cells, and which of the game's tracks have the block it stands for.
+    ///
+    /// The exit code is 0 for every file that is a block, whatever is said about it.
+    Check(blocks_cmd::CheckArgs),
+    /// Make a block of corners, triangles and surfaces, for programs that make shapes. The grid that the game needs is made for you.
+    ///
+    /// SHAPES is a file like `{"stands_for": "sta/0x02", "name": "Small hill", "unit": "m", "ground": {"corners": [[-16, 0, -16], [-16, 0, 16], [16, 1, 0]], "triangles": [[0, 1, 2, "grass"]]}}`,
+    /// with `ground`, `raised` or both. x goes to the left, y up and z ahead. 0 is the middle of the block's first cell; if it has more, they lie to the right (less x) and ahead (more z). A triangle is hit from the side on which its corners run
+    /// anticlockwise. Surfaces are tarmac, grass, gravel, sand, rumble, dirt, wood, speedboost, speedtrap, loopdeloop, halfloop, stone, or their numbers 0 to 11, or null for none.
+    /// With `"unit": "raw"` corners are whole numbers of 1/4096 m. Also possible: `author`, and `licence`: CC0-1.0, CC-BY-4.0, CC-BY-SA-4.0, CC-BY-NC-4.0 or ask.
+    ///
+    /// Afterwards it says the same as `blocks check`.
+    Make(Box<blocks_cmd::MakeArgs>),
+    /// Lift one of the game's blocks: a hill, a ramp or a jump in the road. The trial car drives over it at three speeds and says what became of it.
+    ///
+    /// `tmds blocks lift --game GAME --block sta/0x02 --shape hill --name "Small hill" -o hill.tmdsblock`. What was done stands in the file as `recipe.json`: the height of a point every
+    /// 4 m in centimetres, and the ground of each field. Change it as you like and give it back instead of --block and --shape.
+    ///
+    /// Its look is written into the file as well, near and in the distance, so it is seen in a copy of the game. The game's shapes and pictures are in that: the file is for your own
+    /// computer, not for giving away.
+    Lift(Box<lift_cmd::LiftArgs>),
+    /// Make a copy of your game with blocks of your own in it, for an emulator. Your ROM stays as it is; the copy is a new file. It is read again and compared before this says that it worked.
+    ///
+    /// First it says which block takes the place of which, which of the game's tracks change, and whether there is room. Without --output and --patch that is all it does. What a block
+    /// looks like comes along if its file has a look; else the game's block is seen there.
+    IntoGame(into_game_cmd::IntoGameArgs),
+    /// Make a copy of your game with blocks of your own beside the game's. Not offered yet (docs/studio/own-blocks.md 7.8): its words and its name may change.
+    #[command(hide = true)]
+    AddToGame(add_cmd::AddToGameArgs),
+}
+
+#[derive(Subcommand)]
 enum SavesCommand {
     /// List the custom tracks of a save file: slot (0 to 59), names, type, environment, blocks, the author's result, and
     /// what is wrong with a slot. Reads raw saves (.sav) and DeSmuME's (.dsv). Needs no ROM.
+    #[command(visible_alias = "list")]
     Show {
         save: PathBuf,
         /// Print JSON instead of a table, without the names of tracks and authors. Times are in the keys ending in
@@ -169,6 +239,25 @@ enum SavesCommand {
         file: PathBuf,
         #[command(flatten)]
         options: CustomOptions,
+    },
+    /// Make a copy of a save with one more track in it, for the real game. SAVE stays as it is; the copy is a new file, all
+    /// else in it the same. It is read again and compared before this says that it worked.
+    ///
+    /// CLOSE THE GAME FIRST, then make the copy: a running emulator can have a newer save than the file. Keep your old save.
+    /// Tried with saves of the American version, in melonDS and DeSmuME; nobody has tried a European save yet.
+    AddTrack(saves_cmd::AddTrack),
+    /// Make a copy of a save without the track of one slot. SAVE stays as it is; the copy is a new file. As when the game
+    /// deletes a track, its bytes stay in the file until another one is saved there.
+    ///
+    /// CLOSE THE GAME FIRST, then make the copy: a running emulator can have a newer save than the file. Keep your old save.
+    RemoveTrack {
+        save: PathBuf,
+        /// The slot's number in `saves show`.
+        #[arg(value_parser = clap::value_parser!(u8).range(0..60))]
+        slot: u8,
+        /// The new file. It must not be there yet.
+        #[arg(long)]
+        out: PathBuf,
     },
 }
 
@@ -218,21 +307,25 @@ enum ImagesCommand {
 
 #[derive(Subcommand)]
 enum SoundsCommand {
-    /// List the 47 effects: id, title, length, rate, loop, and what the game does with each. The music is listed by
-    /// name.
+    /// List the 47 effects: id, title, length, rate, loop, and what the game does with each. Then the four pieces of music:
+    /// how long each is, where it goes back to, and when the game plays it.
     List {
         rom: PathBuf,
-        /// Print JSON instead of a table. Units are in the keys: `_s` seconds, `_hz` samples per second, `_samples`.
+        /// Print JSON instead of a table. Units are in the keys: `_s` seconds, `_hz` samples per second, `_samples`, `_bpm`.
         #[arg(long)]
         json: bool,
     },
-    /// Write effects to OUTDIR as WAV: the recording as stored, 16-bit, at its own rate (rounded to whole Hz). A loop is
-    /// noted in the file, where samplers find it.
+    /// Write effects to OUTDIR as WAV, 16-bit, and music by its ids or with `--music`. An effect is the recording as stored,
+    /// at its own rate (rounded to whole Hz); a loop is noted in the file, where samplers find it. Music is played from the
+    /// game's notes: the whole piece, then it goes back once, as in the game, and fades out over 10 seconds (about 17 MB each).
     Export {
         rom: PathBuf,
         outdir: PathBuf,
-        /// Ids from `sounds list`, in any case (`horn_00/horn`). Default: all.
+        /// Ids from `sounds list`, in any case (`horn_00/horn`, `stadiummusic`). Default: all 47 effects, without the music.
         ids: Vec<String>,
+        /// The four pieces of music. Without ids only those.
+        #[arg(long)]
+        music: bool,
         /// Write into OUTDIR even if it is not empty (existing files are overwritten).
         #[arg(long)]
         force: bool,
@@ -294,10 +387,10 @@ enum GhostsCommand {
         #[arg(long)]
         packed: bool,
         /// Put the layout of your own track into the file, so that others can watch and check the ghost. Everybody who gets the file gets the
-        /// track then; its name and yours are not in it.
+        /// track then; its name and yours are not in it. And whoever gets several of your ghosts can see which of them belong to one track (that is so without this, too).
         #[arg(long)]
         include_track: bool,
-        /// Write over an existing file.
+        /// Write over an existing file. Never over a game, a save, or a file that this command reads.
         #[arg(long)]
         force: bool,
         /// A skin for the car (folder 0..15), kept in the file.
@@ -312,6 +405,9 @@ enum GhostsCommand {
         /// Which balloons a Rally or Stadium track has (0..2), as in `tracks show`. The game picks one at random.
         #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..3))]
         balloon: u8,
+        /// Drive with this block of your own, a `.tmdsblock`, in place of the game's block it stands for, everywhere on the track. For several give this several times.
+        #[arg(long, value_name = "FILE")]
+        block: Vec<PathBuf>,
         /// Print JSON instead of text, with the units of `ghosts list --json`.
         #[arg(long)]
         json: bool,
@@ -336,6 +432,9 @@ enum GhostsCommand {
         /// Look at this packed track, too.
         #[arg(long)]
         packed: Option<PathBuf>,
+        /// If it was driven on blocks of your own: look for them in this `.tmdsblock`. For several give this several times.
+        #[arg(long, value_name = "FILE")]
+        block: Vec<PathBuf>,
     },
 }
 #[derive(Subcommand)]
@@ -470,6 +569,19 @@ enum ModelCommand {
         #[arg(long)]
         force: bool,
     },
+    /// Save a model, a block, a car or a whole track as a .glb file (glTF 2.0) for Blender and other 3D programs.
+    ///
+    /// WHAT is a block like `sta/0x07`, a car like `desert/3` or `desert/3/shop` (skins 1 to 16; race, others, shop, choose), a track like
+    /// `sta/easy/0` or "Stadium B1", or a model like `graphics/tracks/sta/road.nsbmd`. One unit is a metre, up is Y.
+    ///
+    /// The models belong to the makers of the game.
+    Export(model_export::ExportArgs),
+    /// Say what a .glb file is, what of it is different here, and how much of a DS it would take. It can be one of ours, one that Blender has saved again, or
+    /// anybody's. Nothing is kept, and no ROM is needed.
+    Check {
+        /// The .glb file.
+        file: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -525,7 +637,8 @@ enum VfsCommand {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::try_parse().unwrap_or_else(|e| {
+    let args = studio_cmd::with_joined_number(std::env::args_os());
+    let cli = Cli::try_parse_from(args).unwrap_or_else(|e| {
         // Help and version go their usual way.
         let mistake =
             e.use_stderr() && e.kind() != ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand;
@@ -542,6 +655,9 @@ fn main() -> ExitCode {
     });
     let result = match cli.command {
         Command::Call(a) => return studio_cmd::call(&a),
+        Command::Gbx {
+            command: GbxCommand::Check(a),
+        } => return gbx_cmd::check(&a),
         Command::Run(a) => return studio_cmd::run(&a),
         Command::Commands(a) => return studio_cmd::commands(&a),
         Command::Rpc(a) => return studio_cmd::rpc(&a),
@@ -585,6 +701,12 @@ fn main() -> ExitCode {
                     force,
                 },
         } => model_textures(&rom, &path, &outdir, force),
+        Command::Model {
+            command: ModelCommand::Export(a),
+        } => model_export::export(&a),
+        Command::Model {
+            command: ModelCommand::Check { file },
+        } => model_check::check(&file),
         Command::Hzc {
             command: HzcCommand::Info { rom, path },
         } => hzc_info(&rom, &path),
@@ -662,12 +784,15 @@ fn main() -> ExitCode {
                     driver,
                     date,
                     balloon,
+                    block,
                     json,
                 },
         } => date
             .map(|d| drive_cmd::parse_date(&d))
             .transpose()
             .and_then(|date_utc| {
+                // Files that are read, so nothing is written over them.
+                let read_too = block.clone();
                 let options = drive_cmd::DriveOptions {
                     balloon,
                     about: tmds_sim::ghost::About {
@@ -677,9 +802,16 @@ fn main() -> ExitCode {
                         with_track: include_track,
                     },
                     from: from.or(from_go.then_some(tmds_sim::driver::COUNTDOWN)),
+                    blocks: block,
                 };
+                let mut inputs = vec![&*rom, &*buttons];
+                inputs.extend(save.as_deref());
+                inputs.extend(packed.then_some(Path::new(&track)));
+                inputs.extend(read_too.iter().map(Path::new));
+                let to = Writer::new(inputs);
+                to.look_first(&output, force)?;
                 let which = track_to_drive(&track, save.as_deref(), packed)?;
-                ghosts_drive(&rom, &which, &buttons, &output, force, json, options)
+                ghosts_drive(&rom, &which, &buttons, (&to, &output), json, options)
             }),
         Command::Ghosts {
             command:
@@ -690,11 +822,34 @@ fn main() -> ExitCode {
                     names,
                     save,
                     packed,
+                    block,
                 },
-        } => match ghosts_check(&rom, &file, json, names, save.as_deref(), packed.as_deref()) {
+        } => match ghosts_check(
+            &rom,
+            &file,
+            (json, names),
+            save.as_deref(),
+            packed.as_deref(),
+            &block,
+        ) {
             Ok(outcome) => return ExitCode::from(outcome.exit_code()),
             Err(e) => Err(e),
         },
+        Command::Blocks {
+            command: BlocksCommand::Check(args),
+        } => blocks_cmd::check(&args).and_then(|text| write_stdout(text.as_bytes())),
+        Command::Blocks {
+            command: BlocksCommand::Make(args),
+        } => blocks_cmd::make(&args).and_then(|text| write_stdout(text.as_bytes())),
+        Command::Blocks {
+            command: BlocksCommand::Lift(args),
+        } => lift_cmd::lift(&args).and_then(|text| write_stdout(text.as_bytes())),
+        Command::Blocks {
+            command: BlocksCommand::IntoGame(args),
+        } => into_game_cmd::into_game(&args).and_then(|text| write_stdout(text.as_bytes())),
+        Command::Blocks {
+            command: BlocksCommand::AddToGame(args),
+        } => add_cmd::add_to_game(&args).and_then(|text| write_stdout(text.as_bytes())),
         Command::Images {
             command: ImagesCommand::List { rom, json },
         } => images_list(&rom, json),
@@ -718,9 +873,10 @@ fn main() -> ExitCode {
                     rom,
                     outdir,
                     ids,
+                    music,
                     force,
                 },
-        } => sounds_export(&rom, &outdir, &ids, force),
+        } => sounds_export(&rom, &outdir, (&ids, music), force),
         Command::Saves {
             command: SavesCommand::Show { save, json, names },
         } => saves_show(&save, json, names),
@@ -738,6 +894,13 @@ fn main() -> ExitCode {
         Command::Saves {
             command: SavesCommand::Packed { rom, file, options },
         } => custom_track(&options, |time| saves_cmd::load_packed(&rom, &file, time)),
+        Command::Saves {
+            command: SavesCommand::AddTrack(args),
+        } => saves_cmd::add_track(&args).and_then(|text| write_stdout(text.as_bytes())),
+        Command::Saves {
+            command: SavesCommand::RemoveTrack { save, slot, out },
+        } => saves_cmd::remove_track(&save, slot, &out)
+            .and_then(|text| write_stdout(text.as_bytes())),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -803,15 +966,19 @@ fn tracks_show(rom_path: &Path, name: &str, json: bool, balloon: u8, lang: &str)
         balloon_variant: balloon,
     };
     let track = lib.load(&vfs, &source, options)?;
+    let is_puzzle = source.kind == tmds_core::tracks::TrackKind::Puzzle;
+    let stock = is_puzzle
+        .then(|| lib.puzzle_stock(&vfs, &source))
+        .transpose()?;
     let texts = strings_cmd::load(&vfs, language)?;
     let display = match source.display_key() {
         Some(k) => source.display_name(texts.get(k.as_bytes())),
         None => source.display_name(b""),
     };
     let text = if json {
-        tracks_cmd::show_json(&lib, &track, &display)?
+        tracks_cmd::show_json(&lib, &track, &display, stock.as_deref())?
     } else {
-        tracks_cmd::show_text(&lib, &track, &display)?
+        tracks_cmd::show_text(&lib, &track, &display, stock.as_deref())?
     };
     write_stdout(text.as_bytes())
 }
@@ -917,23 +1084,15 @@ fn ghosts_drive(
     rom: &Path,
     which: &drive_cmd::Which,
     buttons: &Path,
-    output: &Path,
-    force: bool,
+    (to, output): (&Writer<'_>, &Path),
     json: bool,
     options: drive_cmd::DriveOptions,
 ) -> Result<()> {
-    if output.exists() && !force {
-        return Err(format!(
-            "{} exists already; --force writes over it",
-            output.display()
-        )
-        .into());
-    }
     let list = String::from_utf8(read_small(buttons)?)
         .map_err(|_| format!("{}: this is not a text file", buttons.display()))?;
     let done = with_game(rom, |game| drive_cmd::drive(game, which, &list, options))?;
     let fail = |e: std::io::Error| format!("{}: {e}", output.display());
-    std::fs::write(output, &done.file).map_err(fail)?;
+    to.write(output, &done.file)?;
     if std::fs::read(output).map_err(fail)? != done.file {
         return Err(format!(
             "{}: what is on the disk is not what was written",
@@ -956,10 +1115,10 @@ fn ghosts_drive(
 fn ghosts_check(
     rom: &Path,
     file: &Path,
-    json: bool,
-    names: bool,
+    (json, names): (bool, bool),
     save: Option<&Path>,
     packed: Option<&Path>,
+    blocks: &[PathBuf],
 ) -> Result<drive_cmd::Outcome> {
     use tmds_core::tracks::CustomSource;
     let bytes = read_small(file)?;
@@ -982,7 +1141,10 @@ fn ghosts_check(
             track: saves_cmd::read_packed(packed)?,
         });
     }
-    let done = with_game(rom, |game| Ok(drive_cmd::check(game, &bytes, names, own)))?;
+    let done = with_game(rom, |game| {
+        let blocks = blocks_cmd::open_all(blocks, &game.tracks.catalog)?;
+        Ok(drive_cmd::check(game, &bytes, names, own, &blocks))
+    })?;
     write_stdout(if json { &done.json } else { &done.text }.as_bytes())?;
     Ok(done.outcome)
 }
@@ -1018,7 +1180,13 @@ fn images_export(
     let rom = Rom::open(&data)?;
     let vfs = Vfs::from_rom(&rom)?;
     std::fs::create_dir_all(outdir)?;
-    let done = images_cmd::export(&rom, &vfs, &entries, &options, outdir)?;
+    let done = images_cmd::export(
+        &rom,
+        &vfs,
+        &entries,
+        &options,
+        (&Writer::new([rom_path]), outdir),
+    )?;
     print!("wrote {} images to {}", done.files, outdir.display());
     if done.blank_cells > 0 {
         print!(" ({} blank cells left out)", done.blank_cells);
@@ -1030,23 +1198,29 @@ fn images_export(
 fn sounds_list(rom_path: &Path, json: bool) -> Result<()> {
     let data = read_rom(rom_path)?;
     let rom = Rom::open(&data)?;
-    let (_, library) = sounds_cmd::load(&rom)?;
+    let (archive, library) = sounds_cmd::load(&rom)?;
+    let songs = sounds_cmd::songs(archive, &library)?;
     let text = if json {
-        sounds_cmd::list_json(&library)
+        sounds_cmd::list_json(&library, &songs)
     } else {
-        sounds_cmd::list_text(&library)
+        sounds_cmd::list_text(&library, &songs)
     };
     write_stdout(text.as_bytes())
 }
 
-fn sounds_export(rom_path: &Path, outdir: &Path, ids: &[String], force: bool) -> Result<()> {
+fn sounds_export(
+    rom_path: &Path,
+    outdir: &Path,
+    (ids, music): (&[String], bool),
+    force: bool,
+) -> Result<()> {
     check_outdir(outdir, force)?;
     let data = read_rom(rom_path)?;
     let rom = Rom::open(&data)?;
     let (archive, library) = sounds_cmd::load(&rom)?;
-    let effects = sounds_cmd::select(&library, ids)?;
+    let sounds = sounds_cmd::select(&library, ids, music)?;
     std::fs::create_dir_all(outdir)?;
-    let count = sounds_cmd::export(archive, &effects, outdir)?;
+    let count = sounds_cmd::export(archive, &sounds, (&Writer::new([rom_path]), outdir))?;
     println!("wrote {count} sounds to {}", outdir.display());
     Ok(())
 }
@@ -1126,7 +1300,7 @@ fn model_textures(rom_path: &Path, file: &str, outdir: &Path, force: bool) -> Re
     let vfs = Vfs::from_rom(&rom)?;
     let loaded = model_cmd::load(&vfs, file)?;
     std::fs::create_dir_all(outdir)?;
-    let written = model_cmd::write_textures(&loaded, outdir)?;
+    let written = model_cmd::write_textures(&loaded, (&Writer::new([rom_path]), outdir))?;
     println!(
         "wrote {} textures of {} to {}",
         written.len(),
@@ -1411,6 +1585,7 @@ fn vfs_extract(path: &Path, outdir: &Path, force: bool) -> Result<()> {
     let data = read_rom(path)?;
     let rom = Rom::open(&data)?;
     let vfs = Vfs::from_rom(&rom)?;
+    let to = Writer::new([path]);
     let (mut files, mut bytes, mut failures) = (0usize, 0u64, 0usize);
     for node in vfs.files().collect::<Vec<_>>() {
         let result = (|| -> Result<u64> {
@@ -1431,8 +1606,7 @@ fn vfs_extract(path: &Path, outdir: &Path, force: bool) -> Result<()> {
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            std::fs::write(&target, &contents)
-                .map_err(|e| format!("writing {}: {e}", target.display()))?;
+            to.write(&target, &contents)?;
             Ok(contents.len() as u64)
         })();
         match result {
@@ -1481,7 +1655,7 @@ mod tests {
             e.unwrap_err().to_string()
         };
         let sounds = |out: &Path, force| {
-            let e = sounds_export(&no_rom, out, &[], force);
+            let e = sounds_export(&no_rom, out, (&[], false), force);
             e.unwrap_err().to_string()
         };
         let refused = [images(&dir, false), sounds(&dir, false)];
@@ -1521,7 +1695,7 @@ mod tests {
         let image = ["download".to_owned()];
         let sound = ["horn_00/horn".to_owned()];
         let done = images_export(rom, &dir, &image, None, false, true)
-            .and_then(|()| sounds_export(rom, &dir, &sound, true))
+            .and_then(|()| sounds_export(rom, &dir, (&sound, false), true))
             .map_err(|e| e.to_string());
         let read = |f: &str| std::fs::read(dir.join(f)).unwrap();
         let (png, wav) = (read("download.png"), read("horn_00_horn.wav"));

@@ -3,7 +3,7 @@
 
 use tmds_core::cars::CarParts;
 use tmds_core::tracks::fx;
-use tmds_session::{Audience, Placed, Puff, StartSign};
+use tmds_session::{Placed, Puff, StartSign};
 
 use super::TracksView;
 use super::garage::Car;
@@ -29,7 +29,7 @@ impl TracksView {
     /// camera goes with a ghost: from afar it is no picture of the game.
     pub(super) fn over(&mut self) -> Vec<PictureDraw> {
         let against = self.playback.versus().map(|(k, _)| k);
-        let mut now = self.playback.state().over(against, Audience::Person);
+        let mut now = self.playback.state().over(against, self.audience);
         if !self.is_driving() && !self.mode.needs_ghost() {
             (now.display, now.white) = (None, 0);
         }

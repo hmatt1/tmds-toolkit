@@ -79,6 +79,8 @@ struct HashJob {
     hasher: sha1_smol::Sha1,
     read_time: Duration,
     started: Instant,
+    /// It is a 3D model, and it is on the screen that it is being opened: that takes up to a second, in which nothing moves.
+    opens_a_model: bool,
 }
 
 /// What [`Loader::poll`] produced this frame.
@@ -124,7 +126,9 @@ impl Loader {
     /// A human-readable progress line while busy.
     pub fn progress(&self) -> Option<String> {
         const READING: &str = "Reading the file…";
-        if let Some(job) = &self.hashing {
+        if self.hashing.as_ref().is_some_and(|job| job.opens_a_model) {
+            Some("Opening the 3D model\u{2026}".to_owned())
+        } else if let Some(job) = &self.hashing {
             let pct = if job.bytes.is_empty() {
                 100.0
             } else {
@@ -266,6 +270,7 @@ impl Loader {
                                 hasher: sha1_smol::Sha1::new(),
                                 read_time,
                                 started: Instant::now(),
+                                opens_a_model: false,
                             });
                         }
                         Err(reason) => event = Some(LoadEvent::Failed(reason)),
@@ -296,14 +301,23 @@ impl Loader {
             ctx.request_repaint();
             return None;
         }
+        if LoadedFile::is_model(&job.bytes) && !job.opens_a_model {
+            job.opens_a_model = true;
+            self.hashing = Some(job);
+            ctx.request_repaint();
+            return None;
+        }
         let timings = LoadTimings {
             size: job.bytes.len(),
             read: job.read_time,
             hash: job.started.elapsed(),
         };
         let sha1 = job.hasher.digest().to_string();
+        let file = LoadedFile::new(job.name, job.bytes, sha1);
+        // Whoever needs it finds it there.
+        let _ = file.open_model();
         Some(LoadEvent::Done {
-            file: LoadedFile::new(job.name, job.bytes, sha1),
+            file,
             timings,
             number: job.number,
         })
@@ -419,6 +433,8 @@ impl Loader {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
+    use std::rc::Rc;
+
     use super::*;
     use crate::data_source::DataSource as _;
 
@@ -525,6 +541,7 @@ mod tests {
                     hasher: sha1_smol::Sha1::new(),
                     read_time,
                     started: Instant::now(),
+                    opens_a_model: false,
                 });
             }
         }
@@ -532,6 +549,25 @@ mod tests {
             loader.progress().as_deref(),
             Some("Reading the file… (50%)")
         );
+    }
+
+    /// Opening it takes a while, and that is said first.
+    #[test]
+    fn a_3d_model_is_opened_with_a_word_about_it() {
+        let ctx = egui::Context::default();
+        let bytes = crate::model_view::made_up_glb();
+        let mut loader = Loader::default();
+        let number = loader.stuck();
+        loader.reply(&ctx, number, Ok(bytes.clone()));
+        assert!(loader.poll(&ctx).is_none());
+        let said = loader.progress().expect("a word");
+        assert!(said.starts_with("Opening the 3D model"), "{said}");
+        let Some(LoadEvent::Done { file, .. }) = loader.poll(&ctx) else {
+            panic!("it is there");
+        };
+        let model = file.model().expect("opened");
+        assert!(Rc::ptr_eq(&model, &file.model().expect("the same")));
+        assert!(!loader.is_busy());
     }
 
     /// Whether the file that was given up comes late, fails late or never comes.

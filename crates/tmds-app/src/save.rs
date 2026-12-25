@@ -19,6 +19,10 @@ pub enum Kind {
     Zip,
     /// A table for a spreadsheet.
     Csv,
+    /// A 3D model.
+    Model,
+    /// A track that somebody has built, for others.
+    Track,
 }
 
 impl Kind {
@@ -29,6 +33,8 @@ impl Kind {
             Self::Wav => "wav",
             Self::Zip => "zip",
             Self::Csv => "csv",
+            Self::Model => "glb",
+            Self::Track => "tmdstrack",
         }
     }
 
@@ -40,6 +46,8 @@ impl Kind {
             Self::Wav => "WAV sound",
             Self::Zip => "Library of the toolkit",
             Self::Csv => "Table (CSV)",
+            Self::Model => "3D model (glTF)",
+            Self::Track => "Track of TMDS Studio",
         }
     }
 
@@ -51,6 +59,9 @@ impl Kind {
             Self::Wav => "audio/wav",
             Self::Zip => "application/zip",
             Self::Csv => "text/csv",
+            Self::Model => "model/gltf-binary",
+            // As JSON some phones would show it instead of storing it.
+            Self::Track => "application/octet-stream",
         }
     }
 }
@@ -80,6 +91,9 @@ pub struct Saver {
     message: Option<Result<String, String>>,
     #[cfg(test)]
     pub saved: Vec<(String, Vec<u8>)>,
+    /// As with a real dialog: nothing comes back before [`Saver::answers`].
+    #[cfg(test)]
+    pub asks: bool,
 }
 
 impl Saver {
@@ -88,7 +102,9 @@ impl Saver {
         let name = match kind {
             // No name of the game's or of a person: we have made it, with spaces.
             Kind::Zip => name.to_owned(),
-            Kind::Ghost | Kind::Png | Kind::Wav | Kind::Csv => safe_name(name),
+            Kind::Ghost | Kind::Png | Kind::Wav | Kind::Csv | Kind::Model | Kind::Track => {
+                safe_name(name)
+            }
         };
         let file = format!("{name}.{}", kind.extension());
         self.message = None;
@@ -97,8 +113,16 @@ impl Saver {
 
     #[cfg(test)]
     fn deliver(&mut self, _ctx: &egui::Context, file: String, _kind: Kind, bytes: Vec<u8>) {
-        self.message = Some(Ok(format!("Saved as {file}.")));
+        self.busy = self.asks;
+        self.message = (!self.asks).then(|| Ok(format!("Saved as {file}.")));
         self.saved.push((file, bytes));
+    }
+
+    /// What somebody has done with the dialog. `None`: closed it.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub fn answers(&mut self, saved_as: Option<&str>) {
+        let told = self.channel.0.send(Ok(saved_as.map(str::to_owned)));
+        told.expect("somebody waits");
     }
 
     #[cfg(all(not(test), not(target_arch = "wasm32")))]
@@ -155,6 +179,11 @@ impl Saver {
     pub fn take_message(&mut self) -> Option<Result<String, String>> {
         self.poll();
         self.message.take()
+    }
+
+    /// Whether there is good news of the last file: it is written, or the browser has begun with it.
+    pub fn went_well(&self) -> bool {
+        matches!(self.message, Some(Ok(_)))
     }
 
     /// Whether the last file has arrived where it was to go, for certain: a browser only says that a download has begun.
@@ -215,6 +244,12 @@ fn write(path: &std::path::Path, bytes: &[u8]) -> Result<String, String> {
     let shown = path
         .file_name()
         .map_or_else(|| "The file".into(), |n| n.to_string_lossy().into_owned());
+    // The dialog has asked, and somebody has said yes: to a name, and not to losing their game.
+    if let Err(why) = tmds_rpc::never_over(path, &[]) {
+        return Err(format!(
+            "{shown} was not touched: {why}. Choose another name"
+        ));
+    }
     match replace(path, |f| f.write_all(bytes)) {
         Ok(()) => Ok(shown),
         Err(e) => Err(format!("{shown} could not be written: {e}")),
@@ -247,6 +282,9 @@ fn replace(
 }
 
 #[cfg(all(not(test), target_arch = "wasm32"))]
+pub use web::{Download, blob};
+
+#[cfg(all(not(test), target_arch = "wasm32"))]
 mod web {
     use std::cell::RefCell;
 
@@ -269,19 +307,58 @@ mod web {
 
     /// Has the browser download `bytes` as a file: a link to them is made and clicked.
     pub fn download(file: &str, mime: &str, bytes: &[u8]) -> Result<(), JsValue> {
+        let url = Url::create_object_url_with_blob(&blob_of(bytes, mime)?)?;
+        if let Some(old) = LAST.with(|l| l.borrow_mut().replace(url.clone())) {
+            let _ = Url::revoke_object_url(&old);
+        }
+        click(file, &url)
+    }
+
+    fn blob_of(bytes: &[u8], mime: &str) -> Result<Blob, JsValue> {
         let parts = Array::new();
         parts.push(&Uint8Array::from(bytes));
         let options = BlobPropertyBag::new();
         options.set_type(mime);
-        let blob = Blob::new_with_u8_array_sequence_and_options(&parts, &options)?;
-        let url = Url::create_object_url_with_blob(&blob)?;
-        if let Some(old) = LAST.with(|l| l.borrow_mut().replace(url.clone())) {
-            let _ = Url::revoke_object_url(&old);
+        Blob::new_with_u8_array_sequence_and_options(&parts, &options)
+    }
+
+    /// Bytes in the browser's hands.
+    pub fn blob(bytes: &[u8], mime: &str) -> Result<Blob, String> {
+        blob_of(bytes, mime).map_err(|e| format!("{e:?}"))
+    }
+
+    /// A file that the browser holds already, such as a film. It can be read for as long as this lives, however often it is downloaded.
+    pub struct Download {
+        name: String,
+        url: String,
+    }
+
+    impl Download {
+        pub fn new(name: &str, blob: &Blob) -> Result<Self, String> {
+            let url = Url::create_object_url_with_blob(blob).map_err(|e| format!("{e:?}"))?;
+            Ok(Self {
+                name: name.to_owned(),
+                url,
+            })
         }
+
+        pub fn begin(&self) -> Result<(), String> {
+            click(&self.name, &self.url).map_err(|e| format!("{e:?}"))
+        }
+    }
+
+    impl Drop for Download {
+        fn drop(&mut self) {
+            let _ = Url::revoke_object_url(&self.url);
+        }
+    }
+
+    /// Clicks on a link to it.
+    fn click(file: &str, url: &str) -> Result<(), JsValue> {
         let document = web_sys::window().and_then(|w| w.document());
         let link = document.ok_or("no document")?.create_element("a")?;
         let link: HtmlAnchorElement = link.dyn_into().map_err(JsValue::from)?;
-        link.set_href(&url);
+        link.set_href(url);
         link.set_download(file);
         link.click();
         Ok(())
@@ -319,6 +396,32 @@ mod tests {
         assert!(error.contains("could not be written"), "{error}");
         assert!(error.starts_with("a.png"), "{error}");
         assert!(!error.contains("tmds-app-save"), "its folder: {error}");
+    }
+
+    /// The dialog asks before it replaces a file, and whoever is quick says yes.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_yes_in_the_dialog_does_not_cost_a_game_or_a_save() {
+        let dir = std::env::temp_dir().join(format!("tmds-app-never-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let mut game = vec![7; 0x4000];
+        game[0x15c..0x15e].copy_from_slice(&0xcf56_u16.to_le_bytes());
+        for (name, bytes, said) in [
+            ("mine.nds", &b"any game"[..], "a DS game is there"),
+            ("mine.png", &game, "a DS game is there"),
+            ("mine.sav", b"any save", "a save is there"),
+            ("mine.ghost", &[0xff; 0x10000], "a save is there"),
+        ] {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).expect("writes");
+            let e = write(&path, b"new").expect_err("not over this");
+            assert!(e.starts_with(name) && e.contains(said), "{e}");
+            assert!(!e.contains("tmds-app-never"), "its folder: {e}");
+            assert!(std::fs::read(&path).expect("there") == bytes, "{name}");
+        }
+        let files = std::fs::read_dir(&dir).expect("the folder").count();
+        std::fs::remove_dir_all(&dir).expect("removed");
+        assert_eq!(files, 4, "nothing half done is left");
     }
 
     /// A disk that is full in the middle of it costs nobody the file that was there.

@@ -103,6 +103,56 @@ mod tests {
         moments.windows(2).map(&mut one).collect()
     }
 
+    /// When each update is shown, and how many pictures were painted for it. `rests`: none is painted before something can have moved, as on phones
+    /// (`Host::goes_on`).
+    fn shown(rate: f64, late: f64, rests: bool) -> (Vec<f64>, usize) {
+        let early = crate::host::EARLY.as_secs_f64();
+        let (mut p, mut owed, mut all, mut pictures) = (Pace::default(), 0.0, Vec::new(), 0);
+        let (mut last, mut wakes) = (0.0, 0.0);
+        for t in moments(rate, late, 60.0) {
+            if rests && t < wakes {
+                continue;
+            }
+            pictures += 1;
+            owed += p.next(t - last) * UPDATES;
+            last = t;
+            while owed >= 1.0 {
+                owed -= 1.0;
+                all.push(t);
+            }
+            wakes = t + (1.0 - owed) / UPDATES - early;
+        }
+        (all, pictures)
+    }
+
+    /// Resting between two updates spares pictures, and shows none of them later.
+    #[test]
+    fn a_rest_makes_nothing_late() {
+        for (rate, most) in [(60.0, 60.5), (90.0, 78.0), (120.0, 72.0), (144.0, 84.0)] {
+            for late in [0.0, 0.002] {
+                let (before, _) = shown(rate, late, false);
+                let (now, pictures) = shown(rate, late, true);
+                let each = pictures as f64 / 60.0;
+                assert!(each < most, "{rate} {late}: {each}");
+                assert!(before.len().abs_diff(now.len()) <= 1, "no time is lost");
+                // Now and then one waits for the screen's next picture, as each of them may.
+                let later = before.iter().zip(&now).skip(120);
+                let later = later
+                    .filter(|(a, b)| **b - **a > 1.0 / UPDATES + 2.0 * late)
+                    .count();
+                assert!(later * 200 < now.len(), "{rate} {late}: {later}");
+                // From one update to the next, as even as before.
+                let uneven = |all: &[f64]| {
+                    let each = all.windows(2).skip(120).map(|w| w[1] - w[0]);
+                    each.filter(|d| *d > 1.0 / UPDATES + 1.2 / rate + late)
+                        .count()
+                };
+                let (a, b) = (uneven(&before), uneven(&now));
+                assert!(b <= a + now.len() / 200, "{rate} {late}: {a} {b}");
+            }
+        }
+    }
+
     /// Pictures whose motion stumbles: at 60 a second those without exactly one update, faster ones where one update is shown for a picture
     /// more or fewer than the two numbers that cannot be avoided.
     fn stumbles(rate: f64, all: &[usize]) -> usize {

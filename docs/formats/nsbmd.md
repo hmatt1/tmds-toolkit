@@ -205,7 +205,7 @@ before the work they guard and fails with `LimitExceeded`; each is at least 10×
 | 0x1C | fx32 | `posScale` | vertex scale applied by `POSSCALE` (§8); ROM: powers of two, 1.0-256.0 |
 | 0x20 | fx32 | `invPosScale` | its inverse (ROM: product = 1.0) |
 | 0x24 | u16 ×4 | `numVertex`, `numPolygon`, `numTriangle`, `numQuad` | statistics from the converter; not used for drawing |
-| 0x2C | fx16 ×3 | `boxX`, `boxY`, `boxZ` | bounding box corner, in units of `boxPosScale` |
+| 0x2C | fx16 ×3 | `boxX`, `boxY`, `boxZ` | bounding box corner, in units of `boxPosScale`. In all 1076 block models with an unmoved node it is the smallest x and y and the **largest** z, with the size right in all three **(ROM)** |
 | 0x32 | fx16 ×3 | `boxW`, `boxH`, `boxD` | bounding box size, same units |
 | 0x38 | fx32 | `boxPosScale` | |
 | 0x3C | fx32 | `boxInvPosScale` | |

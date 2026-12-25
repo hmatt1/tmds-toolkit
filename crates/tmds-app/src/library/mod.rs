@@ -7,6 +7,7 @@
 //! - [`pages`] draws the start page and the Library page.
 //! - `flow.rs`, a part of `app.rs`, decides what happens with a file, and says it.
 
+pub mod block_facts;
 #[cfg(all(feature = "browser-tests", target_arch = "wasm32"))]
 mod browser_tests;
 pub mod bundle;
@@ -14,19 +15,30 @@ pub mod bundle;
 pub mod folder;
 pub mod ghost;
 pub mod index;
+pub mod laid_out;
+#[cfg(any(test, target_arch = "wasm32"))]
+pub mod left;
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub mod left_blocks;
+pub mod left_tracks;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub mod live;
+pub mod made_looks;
 pub mod pages;
 pub mod rules;
 pub mod store;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
+use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
+use tmds_core::blocks::{BlockFile, FromTheGame};
 use web_time::{Duration, Instant};
 
-use index::{Edit, Index, Item, Setting, Settings};
+use index::{Edit, Index, Item, Meant, Setting, Settings};
 use store::{Answer, Before, Found, Trouble};
 
 /// Bytes on their way into the store. In a browser they are out of our memory at once.
@@ -48,8 +60,8 @@ enum Job {
     /// The bytes are there when it has some to store.
     Change(Edit, Option<Bytes>),
     Choose(Setting),
-    /// This list with all its files as one.
-    Export(Index),
+    /// This list with all its files as one. `true`: it is for oneself, and blocks with something of the game in them come along.
+    Export(Index, bool),
     Clear,
 }
 
@@ -61,6 +73,8 @@ pub struct Exported {
     pub kinds: Vec<String>,
     /// How many things could not be read.
     pub lost: usize,
+    /// Blocks with something of the game in them that the list did not know as that, by the names of their files. They are not in it.
+    pub blocks_left_out: Vec<String>,
 }
 
 /// What came of a job.
@@ -84,6 +98,80 @@ struct Reply {
     index: Option<Index>,
     /// Whether games and saves are to be kept, and the rest of the settings, where they have been read.
     settings: Option<(bool, Settings)>,
+}
+
+/// The list as the app has it, with what every frame asks of it. That is found out once for each list that comes, and not for each of thousands of things in
+/// every picture.
+struct Listed {
+    index: Index,
+    /// Where on the list a file is: [`Index::with_file`].
+    files: HashMap<String, usize>,
+    /// The same for [`Index::binned_with`].
+    binned: HashMap<String, usize>,
+    bin: InBin,
+    is_full: bool,
+    is_full_for_drives: bool,
+    /// The highest number in the name of a drive, also of one in the bin: that can come back.
+    highest_drive: u32,
+}
+
+/// What there is to say about the recycle bin.
+#[derive(Default)]
+pub struct InBin {
+    /// Where its things are on the list, what went there last first.
+    pub order: Vec<usize>,
+    pub all: Vec<Meant>,
+    /// "1 save and 12 ghosts". Nothing, if nothing is in it.
+    pub what: String,
+    pub len: u64,
+    pub has_ghosts: bool,
+}
+
+impl Listed {
+    fn new(index: Index) -> Self {
+        let mut files = HashMap::new();
+        let mut binned: HashMap<String, usize> = HashMap::new();
+        let mut order = Vec::new();
+        for (at, i) in index.items.iter().enumerate() {
+            files.entry(i.file.clone()).or_insert(at);
+            if !i.is_in_bin() {
+                continue;
+            }
+            order.push(at);
+            if !i.can_come_back() {
+                continue;
+            }
+            // Of several the one that was moved there last.
+            let is_older = |old: &usize| index.items[*old].binned_at() > i.binned_at();
+            if !binned.get(i.own_file()).is_some_and(is_older) {
+                binned.insert(i.own_file().to_owned(), at);
+            }
+        }
+        order.sort_by_key(|at| std::cmp::Reverse(index.items[*at].binned_at()));
+        let there: Vec<&Item> = order.iter().map(|at| &index.items[*at]).collect();
+        let kinds: Vec<&str> = there.iter().map(|i| i.own_kind()).collect();
+        let bin = InBin {
+            all: there.iter().map(|i| i.meant()).collect(),
+            what: match kinds.is_empty() {
+                true => String::new(),
+                false => rules::list_of(&kinds),
+            },
+            len: Index::len_of(there.iter().copied()),
+            has_ghosts: kinds.contains(&index::GHOST),
+            order,
+        };
+        let ghosts = index.items.iter().filter(|i| i.own_kind() == index::GHOST);
+        let numbers = ghosts.filter_map(|i| tmds_session::drive_number(&i.name));
+        Self {
+            highest_drive: numbers.max().unwrap_or(0),
+            is_full: index.is_full(),
+            is_full_for_drives: index.is_full_for_drives(),
+            files,
+            binned,
+            bin,
+            index,
+        }
+    }
 }
 
 /// The settings, as [`Library::settings`] tells them.
@@ -116,7 +204,11 @@ pub struct Library {
     /// It has not come in time.
     silent: bool,
     pub patience: Duration,
-    index: Option<Index>,
+    index: Option<Listed>,
+    /// How many lists have come: by that one knows whether it is another one.
+    pub lists: u64,
+    /// There were things on the list, and what has just been changed was another one, as new as on a first visit.
+    pub has_lost_all: bool,
     /// Whether games and saves are to be kept, as it is stored.
     keep: bool,
     /// The same as it has been chosen in this window, until it is stored.
@@ -187,6 +279,8 @@ impl Library {
             silent: false,
             patience: PATIENCE,
             index: None,
+            lists: 0,
+            has_lost_all: false,
             keep: true,
             chosen: None,
             trouble: None,
@@ -238,13 +332,24 @@ impl Library {
         self.ask(Job::Change(edit, bytes));
     }
 
+    /// Sends this change later, from where nobody has the library: a page that is being hidden. Its answer comes like any other.
+    #[cfg(target_arch = "wasm32")]
+    pub fn sends(&self, edit: Edit) -> Box<dyn FnOnce()> {
+        let jobs = self.jobs.clone();
+        Box::new(move || {
+            if jobs.is_some_and(|j| j.send(Job::Change(edit, None)).is_ok()) {
+                web::wake();
+            }
+        })
+    }
+
     pub fn clear(&mut self) {
         self.ask(Job::Clear);
     }
 
-    /// Makes one file of these things.
-    pub fn export(&mut self, index: Index) {
-        self.ask(Job::Export(index));
+    /// Makes one file of these things. `is_for_oneself`: also blocks with something of the game in them.
+    pub fn export(&mut self, index: Index, is_for_oneself: bool) {
+        self.ask(Job::Export(index, is_for_oneself));
     }
 
     /// Whether games and saves are to be kept: the box. It counts at once.
@@ -299,9 +404,50 @@ impl Library {
         self.index.is_none() && self.trouble().is_none() && !self.is_busy()
     }
 
+    /// There is no list, and there will be none: nothing can be stored here.
+    pub fn has_no_place(&self) -> bool {
+        self.index.is_none() && !self.silent && self.trouble == Some(Trouble::Refused)
+    }
+
+    /// Nobody knows yet what is stored, nor whether anything is to be: the list has not come, or could not be read just now.
+    pub fn is_unknown(&self) -> bool {
+        self.index.is_none() && (self.silent || self.trouble.is_none())
+    }
+
     /// The list as it was last seen. `None`: it has not been read, or cannot be.
     pub fn index(&self) -> Option<&Index> {
-        self.index.as_ref()
+        self.index.as_ref().map(|l| &l.index)
+    }
+
+    /// [`Index::with_file`], for every frame.
+    pub fn with_file(&self, file: &str) -> Option<&Item> {
+        let l = self.index.as_ref()?;
+        l.files.get(file).map(|at| &l.index.items[*at])
+    }
+
+    /// [`Index::binned_with`], for every frame.
+    pub fn binned_with(&self, own_file: &str) -> Option<&Item> {
+        let l = self.index.as_ref()?;
+        l.binned.get(own_file).map(|at| &l.index.items[*at])
+    }
+
+    /// [`Index::is_full`], for every frame.
+    pub fn is_full(&self) -> bool {
+        self.index.as_ref().is_some_and(|l| l.is_full)
+    }
+
+    /// [`Index::is_full_for_drives`], for every frame.
+    pub fn is_full_for_drives(&self) -> bool {
+        self.index.as_ref().is_some_and(|l| l.is_full_for_drives)
+    }
+
+    pub fn bin(&self) -> Option<&InBin> {
+        self.index.as_ref().map(|l| &l.bin)
+    }
+
+    /// The highest number that a drive has in its name.
+    pub fn highest_drive(&self) -> u32 {
+        self.index.as_ref().map_or(0, |l| l.highest_drive)
     }
 
     /// Why nothing can be kept, if that is so.
@@ -371,8 +517,11 @@ impl Library {
             .filter(|t| matches!(t, Trouble::Refused | Trouble::Newer));
         if self.trouble == Some(Trouble::Newer) {
             self.index = None;
-        } else if index.is_some() {
-            self.index = index;
+        } else if let Some(index) = index {
+            let had = self.index().is_some_and(|i| !i.items.is_empty());
+            self.has_lost_all = had && matches!(done, Done::Changed(..)) && index.was_new();
+            self.index = Some(Listed::new(index));
+            self.lists += 1;
         }
         Some(done)
     }
@@ -442,10 +591,10 @@ fn work(store: &mut dyn store::Store, job: Job) -> Reply {
             let answer = store.choose(&choice);
             chosen(choice, answer)
         }
-        Job::Export(index) => {
+        Job::Export(index, is_for_oneself) => {
             let read = |i: &Item| store.read(&i.file, i.len);
             let files = index.items.iter().map(read).collect();
-            exported(index, files)
+            exported(index, files, is_for_oneself)
         }
         Job::Clear => changed(store.clear().map(|()| Index::default()), Done::Cleared),
     }
@@ -464,17 +613,32 @@ fn loaded(found: Answer<Found>) -> Reply {
     }
 }
 
-/// `files`: what came of reading each item.
-fn exported(index: Index, files: Vec<Answer<Vec<u8>>>) -> Reply {
+/// `files`: what came of reading each item. **What a block says of itself counts here once more, whatever the list calls it:** an older version may have made that anew, and without the game
+/// nobody has looked at the block since.
+fn exported(index: Index, files: Vec<Answer<Vec<u8>>>, is_for_oneself: bool) -> Reply {
+    let is_the_games = |i: &Item, bytes: &[u8]| {
+        !is_for_oneself
+            && [index::BLOCK, index::OTHER].contains(&i.kind.as_str())
+            && BlockFile::read(bytes).is_ok_and(|f| f.origin(None).answer() == FromTheGame::Yes)
+    };
+    let mut blocks_left_out = Vec::new();
     let all = index.items.iter().zip(files);
-    let whole = all.filter_map(|(i, bytes)| Some((i.file.clone(), bytes.ok()?)));
+    let whole = all.filter_map(|(i, bytes)| {
+        let bytes = bytes.ok()?;
+        if is_the_games(i, &bytes) {
+            blocks_left_out.push(i.file.clone());
+            return None;
+        }
+        Some((i.file.clone(), bytes))
+    });
     let whole: Vec<(String, Vec<u8>)> = whole.collect();
-    let wanted = index.items.len();
+    let wanted = index.items.len() - blocks_left_out.len();
     let index = index.only(|i| whole.iter().any(|(hash, _)| *hash == i.file));
     let done = Exported {
         zip: bundle::write(&index, &whole),
         kinds: index.items.iter().map(|i| i.kind.clone()).collect(),
         lost: wanted - index.items.len(),
+        blocks_left_out,
     };
     Reply {
         done: Done::Exported(Box::new(done)),

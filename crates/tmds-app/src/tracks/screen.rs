@@ -6,6 +6,7 @@ use eframe::egui;
 use tmds_render::Renderer;
 use web_time::Duration;
 
+use super::fewer::Fewer;
 use super::held_lines::LineId;
 use super::held_over::PictureId;
 use super::physics::held::Layer;
@@ -46,6 +47,8 @@ pub struct Screen {
     pub gpu: Option<GpuView>,
     pub picture: TrackPicture,
     sky: Sky,
+    /// Whether the race has to do with fewer pixels.
+    pub fewer: Fewer,
     /// Something has changed since the last frame was drawn.
     pub render_needed: bool,
 }
@@ -56,8 +59,33 @@ impl Screen {
             gpu,
             picture: TrackPicture::new(library),
             sky: Sky::default(),
+            fewer: Fewer::default(),
             render_needed: true,
         }
+    }
+
+    /// The same track for a film, drawn with `gpu`. `None`: there is none, or not all of it yet.
+    pub fn for_film(&self, gpu: GpuView) -> Option<Self> {
+        // A new field does not compile until somebody has decided about it.
+        let Self {
+            gpu: _,
+            picture,
+            sky,
+            // A film has all of them, however long that takes.
+            fewer: _,
+            render_needed: _,
+        } = self;
+        let Sky { angle, clock: _ } = sky;
+        Some(Self {
+            gpu: Some(gpu),
+            picture: picture.for_film()?,
+            sky: Sky {
+                angle: *angle,
+                clock: 0.0,
+            },
+            fewer: Fewer::default(),
+            render_needed: true,
+        })
     }
 
     /// Whether there is a device and it is lost: nothing can be uploaded or drawn any more.
@@ -143,6 +171,11 @@ impl Screen {
         }
     }
 
+    /// Puts the clouds somewhere, for a film.
+    pub fn place_sky(&mut self, angle: i32) {
+        self.sky.angle = Some(angle);
+    }
+
     /// For [`Frame::sky_angle`].
     pub fn sky_angle(&self) -> Option<i32> {
         self.sky.angle
@@ -177,7 +210,18 @@ impl Screen {
             return;
         }
         if self.device_lost() {
-            // The status bar says what happened.
+            let text = if cfg!(target_arch = "wasm32") {
+                "The graphics card has stopped, so nothing can be drawn. Reload the page."
+            } else {
+                "The graphics card has stopped, so nothing can be drawn. Start the program again."
+            };
+            // At the top: a card or *Paused* may be in the middle.
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let color = ui.visuals().error_fg_color;
+            let text = text.to_owned();
+            let text = ui.painter().layout(text, font, color, rect.width() - 24.0);
+            let at = rect.min + egui::vec2(12.0, 12.0);
+            ui.painter().galley(at, text, color);
             return;
         }
         let Some(gpu) = &mut self.gpu else { return };
@@ -186,7 +230,12 @@ impl Screen {
             .upload_overlays(&mut gpu.shared.renderer.borrow_mut(), frame.overlays);
         let ppp = ui.ctx().pixels_per_point();
         let max_side = MAX_VIEW_SIDE.min(gpu.shared.rs.device.limits().max_texture_dimension_2d);
-        let resized = gpu.prepare(target_size(rect.size(), ppp, max_side), ui.ctx());
+        let shown = target_size(rect.size(), ppp, max_side);
+        let size = match frame.share {
+            Some(share) => shown.map(|v| ((v as f32 * share).round() as u32).max(1)),
+            None => shown,
+        };
+        let resized = gpu.prepare_shown(size, shown, ui.ctx());
         self.render_needed |= uploaded || resized;
         if self.picture.drop_failed() {
             self.render_needed = true;
@@ -208,6 +257,7 @@ impl Screen {
         drop(renderer);
         let more = more(&self.picture);
         let e = &self.picture.errors;
+        let unworn = self.picture.stage().and_then(|s| s.unworn.clone());
         gpu.paint(
             ui,
             rect,
@@ -216,6 +266,7 @@ impl Screen {
                 &self.picture.lines.error,
                 &self.picture.lab.error,
                 &e.render,
+                &unworn,
                 &more,
             ],
         );

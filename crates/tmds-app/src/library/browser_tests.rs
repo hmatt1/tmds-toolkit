@@ -18,6 +18,12 @@ fn trouble(why: Trouble) -> String {
     format!("{why:?}")
 }
 
+/// How long the store's seconds are, for tests that wait until it has no more patience.
+#[wasm_bindgen]
+pub fn library_second(ms: i32) {
+    web::a_second_is(ms);
+}
+
 /// The list as JSON, or the name of the trouble.
 #[wasm_bindgen]
 pub async fn library_load() -> String {
@@ -48,8 +54,11 @@ fn save(bytes: &[u8]) -> NewItem {
         len: bytes.len() as u64,
         source: None,
         ghost: None,
+        block: None,
         on: None,
         look: None,
+        from: None,
+        by_itself: false,
     }
 }
 
@@ -62,7 +71,8 @@ pub async fn library_keep(bytes: Vec<u8>) -> String {
 #[wasm_bindgen]
 pub async fn library_replace(id: String, file: String, bytes: Vec<u8>) -> String {
     let new = save(&bytes);
-    let edit = Edit::Replace { id, file, new };
+    let how = super::index::how::UPDATED;
+    let edit = Edit::Replace { id, file, new, how };
     said(web::change(&edit, Some(&web::blob(&bytes))).await)
 }
 
@@ -81,6 +91,31 @@ pub async fn library_read(file: String, len: u32) -> String {
 #[wasm_bindgen]
 pub async fn library_forget(id: String, file: String) -> String {
     said(web::change(&Edit::Forget { id, file }, None).await)
+}
+
+/// Into the recycle bin.
+#[wasm_bindgen]
+pub async fn library_move(id: String, file: String) -> String {
+    let items = vec![(id, file)];
+    let (how, by) = (super::index::how::MOVED, super::index::by::PERSON);
+    said(web::change(&Edit::Move { items, how, by }, None).await)
+}
+
+#[wasm_bindgen]
+pub async fn library_put_back(id: String, file: String) -> String {
+    said(web::change(&Edit::PutBack(vec![(id, file)]), None).await)
+}
+
+/// For good. `items`: `[["gf1", "<file>"]]`.
+#[wasm_bindgen]
+pub async fn library_delete(items: String) -> String {
+    let items = serde_json::from_str(&items).unwrap_or_default();
+    said(web::change(&Edit::Delete(items), None).await)
+}
+
+#[wasm_bindgen]
+pub fn library_bin_name(file: &str) -> String {
+    super::index::bin_name(file)
 }
 
 #[wasm_bindgen]

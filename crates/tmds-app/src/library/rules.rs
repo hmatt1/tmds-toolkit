@@ -1,12 +1,14 @@
 //! What the library says about files: the names it suggests, and what a stored file is when the list is lost. Pure.
 
+use tmds_core::blocks::BlockFile;
 use tmds_core::lua::Chunk;
 use tmds_core::nsbmd::Nsbmd;
 use tmds_core::rom::{SUPPORTED_SHA1_HEX, SUPPORTED_SIZE};
 use tmds_core::save::SaveFile;
 
+use super::block_facts::BlockFacts;
 use super::ghost::{self, Look};
-use super::index::{GAME, GHOST, MODEL, NewItem, OTHER, SAVE, SCRIPT};
+use super::index::{BLOCK, GAME, GHOST, MODEL, NewItem, OTHER, SAVE, SCRIPT, TRACK};
 
 /// What the game is called, whatever its file is.
 pub const GAME_NAME: &str = "TrackMania DS (USA)";
@@ -22,8 +24,11 @@ pub fn game() -> NewItem {
         len: SUPPORTED_SIZE as u64,
         source: None,
         ghost: None,
+        block: None,
         on: None,
         look: None,
+        from: None,
+        by_itself: false,
     }
 }
 
@@ -226,6 +231,15 @@ impl News {
     }
 }
 
+/// What a file is called that no version of the list could tell, until somebody gives it a name.
+const NOBODYS: &str = "A file";
+
+/// Whether this is such a name, also with the number of a second one behind it.
+pub fn is_nobodys_name(name: &str) -> bool {
+    let rest = name.strip_prefix(NOBODYS).map(str::trim_start);
+    rest.is_some_and(|r| r.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// What a stored file is, for a list that has to be made again. Its name went with the list.
 pub fn recognise(file: &str, bytes: &[u8]) -> NewItem {
     let game = game();
@@ -233,17 +247,23 @@ pub fn recognise(file: &str, bytes: &[u8]) -> NewItem {
         return game;
     }
     let mut facts = None;
-    let (kind, name) = if SaveFile::parse(bytes).is_ok() {
+    let own = BlockFile::read(bytes).ok();
+    let (kind, name) = if own.is_some() {
+        (BLOCK, "A block")
+    } else if SaveFile::parse(bytes).is_ok() {
         (SAVE, "A save")
     } else if Nsbmd::parse(bytes).is_ok() {
         (MODEL, "A model")
     } else if Chunk::parse(bytes).is_ok() {
         (SCRIPT, "A script")
-    } else if let Look::Ghost(f) = ghost::look(bytes) {
+    } else if let Look::Ghost(mut f) = ghost::look(bytes) {
+        super::laid_out::note(&mut f, bytes);
         facts = Some(f);
         (GHOST, "A ghost")
+    } else if tmds_session::build::is_ours(bytes) {
+        (TRACK, "A track")
     } else {
-        (OTHER, "A file")
+        (OTHER, NOBODYS)
     };
     NewItem {
         kind,
@@ -252,8 +272,11 @@ pub fn recognise(file: &str, bytes: &[u8]) -> NewItem {
         len: bytes.len() as u64,
         source: None,
         ghost: facts,
+        block: own.as_ref().map(|f| BlockFacts::of(f, None)),
         on: None,
         look: None,
+        from: None,
+        by_itself: false,
     }
 }
 
@@ -267,6 +290,8 @@ pub fn list_of(kinds: &[&str]) -> String {
     for (n, one) in [
         (count(&[SAVE]), "save"),
         (count(&[GHOST]), "ghost"),
+        (count(&[TRACK]), "track"),
+        (count(&[BLOCK]), "block"),
         (count(&[MODEL, SCRIPT, OTHER]), "file"),
     ] {
         if n > 0 {

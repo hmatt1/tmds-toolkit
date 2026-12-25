@@ -13,13 +13,16 @@
 //! panel size change. Gallery textures are decoded when they scroll into view, within a time budget per frame
 //! and a texel budget. One renderer per GPU device serves every viewer ([`install_gpu`]).
 
-pub mod adapter;
 pub mod camera;
+pub mod glb_view;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) mod glb_view_tests;
 pub mod library;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod rom_tests;
-#[cfg(test)]
-pub(crate) mod synth;
+pub mod save_card;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod save_card_tests;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -39,6 +42,20 @@ use crate::viewers::{OpenContext, Panels, Tabs, Viewer, extension, on_a_phone};
 use adapter::{AdaptCache, Adapted, ExtraTexture, GallerySource, TextureStatus};
 use camera::Orbit;
 pub use library::{Library, LoadedSet, game_path, load_set};
+pub use tmds_models::adapter;
+#[cfg(test)]
+pub(crate) use tmds_models::synth;
+
+/// Tests: a made-up model of the game as a `.glb`.
+#[cfg(test)]
+pub(crate) fn made_up_glb() -> Vec<u8> {
+    let bytes = synth::Spec::new(2).with_tex0().build();
+    let read = |_: &str| Some(bytes.clone());
+    let thing = tmds_models::things::model("graphics/a.nsbmd", Preset::Neutral, &read);
+    let thing = thing.expect("a model");
+    let file = thing.write(tmds_models::Light::Game, thing.first_look());
+    file.expect("a file").bytes
+}
 
 /// Time a "find textures anywhere" step may take per frame (like the loader's hashing slices).
 const SCAN_BUDGET: Duration = Duration::from_millis(8);
@@ -61,8 +78,19 @@ pub fn open(cx: &OpenContext<'_>) -> Tabs {
 /// health (uncaptured errors, loss).
 pub struct SharedGpu {
     pub(crate) rs: egui_wgpu::RenderState,
-    pub(crate) renderer: RefCell<tr::Renderer>,
+    pub(crate) renderer: Rc<RefCell<tr::Renderer>>,
     pub(crate) health: tr::GpuHealth,
+}
+
+impl SharedGpu {
+    /// The same renderer and the same models for another egui on the same device, as a film has one.
+    pub(crate) fn on(&self, rs: &egui_wgpu::RenderState) -> Rc<Self> {
+        Rc::new(Self {
+            rs: rs.clone(),
+            renderer: Rc::clone(&self.renderer),
+            health: self.health.clone(),
+        })
+    }
 }
 
 thread_local! {
@@ -100,7 +128,7 @@ fn shared_gpu_with(
         let health = tr::GpuHealth::install_waking(&rs.device, wake);
         let g = Rc::new(SharedGpu {
             rs: rs.clone(),
-            renderer: RefCell::new(tr::Renderer::new(&rs.device, &rs.queue)),
+            renderer: Rc::new(RefCell::new(tr::Renderer::new(&rs.device, &rs.queue))),
             health,
         });
         *s = Some(Rc::clone(&g));
@@ -109,15 +137,20 @@ fn shared_gpu_with(
 }
 
 /// A waker that requests a repaint: polling the renderer's error scopes with it means a scope resolving later
-/// (on the web, a frame or so after the GPU calls) wakes the UI to show the error.
+/// (on the web, a frame or so after the GPU calls) wakes the UI to show the error. Not at once: that would be a picture more, or two, for each one of a race
+/// that runs, whose next one comes sooner than this.
 struct RepaintWaker(egui::Context);
+
+impl RepaintWaker {
+    const SOON: Duration = Duration::from_millis(20);
+}
 
 impl std::task::Wake for RepaintWaker {
     fn wake(self: Arc<Self>) {
-        self.0.request_repaint();
+        self.0.request_repaint_after(Self::SOON);
     }
     fn wake_by_ref(self: &Arc<Self>) {
-        self.0.request_repaint();
+        self.0.request_repaint_after(Self::SOON);
     }
 }
 
@@ -215,8 +248,12 @@ pub(crate) const NO_ROOM: &str = "There is no room for the picture on the graphi
 
 impl GpuView {
     pub(crate) fn new(rs: &egui_wgpu::RenderState) -> Self {
+        Self::of(shared_gpu(rs))
+    }
+
+    pub(crate) fn of(shared: Rc<SharedGpu>) -> Self {
         Self {
-            shared: shared_gpu(rs),
+            shared,
             model: None,
             target: None,
             texture: None,
@@ -235,11 +272,22 @@ impl GpuView {
     /// which an invalid texture makes invalid as a whole. Natively a failure is known at once, on the web a frame or so
     /// later. The same size is not tried again until [`GpuView::retry_target`].
     pub(crate) fn prepare(&mut self, size: [u32; 2], ctx: &egui::Context) -> bool {
+        self.prepare_shown(size, size, ctx)
+    }
+
+    /// The same for a frame that is drawn with fewer pixels than it is shown with ([`tr::Renderer::create_target_shown`]).
+    pub(crate) fn prepare_shown(
+        &mut self,
+        size: [u32; 2],
+        shown: [u32; 2],
+        ctx: &egui::Context,
+    ) -> bool {
         let waker = repaint_waker(ctx);
         self.shared.renderer.borrow_mut().poll_errors(&waker);
         self.settle_target();
-        let has = self.target.as_ref().map(|t| [t.width(), t.height()]);
-        if has == Some(size) || self.failed_size == Some(size) {
+        let has = self.target.as_ref();
+        let has = has.map(|t| ([t.width(), t.height()], t.shown_size()));
+        if has == Some((size, shown)) || self.failed_size == Some(size) {
             return self.frame_failed();
         }
         // Free the old target before making the new one. egui's texture is not painted until it shows the new one.
@@ -250,7 +298,7 @@ impl GpuView {
             .shared
             .renderer
             .borrow_mut()
-            .create_target(size[0], size[1]);
+            .create_target_shown(size, shown);
         match made {
             Ok(t) => self.target = Some(t),
             Err(e) => self.fail_target(size, &e.to_string()),
@@ -450,6 +498,26 @@ struct ModelViewer {
     find_anywhere: bool,
     scan: Option<Scan>,
     extra: HashMap<ResName, ExtraTexture>,
+    save_card: save_card::SaveCard,
+}
+
+/// What of a file could not be shown, and is not in a saved one either. In **Details** it stands more exactly.
+fn missing(a: &Adapted) -> Vec<String> {
+    let parts = match a.errors.len() + a.errors_suppressed {
+        0 => None,
+        1 => Some("1 part of the model could not be read, and is not in the file.".to_owned()),
+        n => Some(format!(
+            "{n} parts of the model could not be read, and are not in the file."
+        )),
+    };
+    let pictures = match a.unresolved.len() {
+        0 => None,
+        1 => Some("1 picture was not found, so its place is plain.".to_owned()),
+        n => Some(format!(
+            "{n} pictures were not found, so their places are plain."
+        )),
+    };
+    parts.into_iter().chain(pictures).collect()
 }
 
 impl ModelViewer {
@@ -490,6 +558,7 @@ impl ModelViewer {
             find_anywhere: false,
             scan: None,
             extra: HashMap::new(),
+            save_card: Default::default(),
         };
         v.readapt();
         v.orbit = Orbit::fitted(v.adapted.as_ref().and_then(|a| a.bounds));
@@ -679,8 +748,28 @@ impl ModelViewer {
                     .reset(self.adapted.as_ref().and_then(|a| a.bounds));
                 self.render_needed = true;
             }
+            self.save_model(ui);
         });
         ui.weak("Drag: rotate · right-drag: pan · wheel: zoom · double-click: reset");
+    }
+
+    /// The model as it is shown, as a file for other 3D programs.
+    fn save_model(&mut self, ui: &mut egui::Ui) {
+        let mut card = std::mem::take(&mut self.save_card);
+        if let (Ok(set), Some(a)) = (&self.set, &self.adapted) {
+            card.ui(ui, save_card::Has::default(), |_| {
+                let name = set.file.model().map(|m| m.name.to_text());
+                let name = name.map_err(|e| e.to_string())?;
+                let light = preset_of(self.choice, self.race);
+                let thing = tmds_models::Thing::of_model(name, a.model.clone(), light);
+                Ok(save_card::Made {
+                    thing,
+                    from: self.orbit.camera(),
+                    missing: missing(a),
+                })
+            });
+        }
+        self.save_card = card;
     }
 
     fn viewport(&mut self, ui: &mut egui::Ui) {
@@ -1316,6 +1405,7 @@ mod tests {
             path: "a.nsbmd",
             bytes: &bytes,
             source: None,
+            game: None,
             render_state: w.render_state.clone(),
         });
         let gpu = Rc::clone(&v.gpu.as_ref().expect("a GPU").shared);
@@ -1373,6 +1463,7 @@ mod tests {
             path: "vfs/graphics/x.nsbmd",
             bytes: b"BMD0 junk",
             source: None,
+            game: None,
             render_state: None,
         };
         let v = ModelViewer::new(&cx);
@@ -1397,6 +1488,7 @@ mod tests {
             path: "vfs/graphics/cars/stadium/0/lod1.nsbmd",
             bytes: &bytes,
             source: None,
+            game: None,
             render_state: None,
         };
         let mut v = ModelViewer::new(&cx);

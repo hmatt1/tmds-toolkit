@@ -1,7 +1,7 @@
 # Scripts, programs and assistants
 
-Everything here works without a window, with the command `tmds` and your own game file. Nothing goes over the network, your game file is only read, and no
-file is read or written outside of the folders that you name.
+Sections 1 to 3 work without a window, with the command `tmds` and your own game file. With section 4 a script or an assistant works in the app that you have open, while you watch.
+Nothing goes over the network, your game file is only read, and no file is read or written outside of the folders that you name.
 
 ## Before you begin
 
@@ -152,12 +152,6 @@ def one_try(begin, end):
         presses.append({"button": "accelerate", "from_step": begin, "to_step": end})
     return {"from_step": begin, "to_step": end, "buttons": ["left", "right", "accelerate"], "presses": presses}
 
-def value(result):
-    """The earlier finish is better; before the finish, whoever has got farther."""
-    if result["finish_time_s"] is not None:
-        return 100000 - result["finish_time_s"]
-    return result["progress_m"]
-
 random.seed(3)  # Another number is another search. Not every one gets to the finish.
 until, back, before = 120, 240, 0
 for _ in range(100):
@@ -165,15 +159,15 @@ for _ in range(100):
     for _ in range(5):
         changes = [one_try(until - back, until) for _ in range(40)]
         variants = [{"changes": []}] + [{"changes": [c]} for c in changes]
-        results = call("runs.try", run=run, along="gold", until_step=until, most_steps=100000, variants=variants)["results"]
-        best = max(range(len(results)), key=lambda i: value(results[i]))
+        tried = call("runs.try", run=run, along="gold", until_step=until, most_steps=100000, variants=variants)
+        best, result = tried["best"], tried["results"][tried["best"]]
         if best > 0:
             call("runs.set_presses", run=run, **changes[best - 1])
-    print(f"after {until // 60} s: {results[best]['progress_m']:.0f} m")
-    if results[best]["finish_time_s"] or until + 60 > STEPS:
+    print(f"after {until // 60} s: {result['progress_m']:.0f} m")
+    if result["finish_time_s"] or until + 60 > STEPS:
         break
-    if value(results[best]) > before + 10:
-        until, back, before = until + 60, 240, value(results[best])
+    if result["progress_m"] > before + 10:
+        until, back, before = until + 60, 240, result["progress_m"]
     else:
         back += 120  # Stuck: the mistake was made earlier.
 
@@ -186,7 +180,15 @@ print(f"Written: {done['path']}")
 
 It takes a second or two. With this seed it finds a drive that is faster than the gold medal. `runs.try` tries variants without changing anything and says how each
 of them ends; `progress_m` is how far along the track the car has got, so attempts can be compared long before the finish. A checkpoint that was missed stops it, so shortcuts
-gain nothing.
+gain nothing. `best` is the number of the best one, from 0 on: whoever finishes, the earlier the better, or if nobody does, whoever has got farthest.
+
+**On a platform track** retries count, and the time only between two drives with as many. `best` goes by that, and `retries` says how many there were; on other tracks it is `null`. If the answer is, shortened,
+
+```json
+{"tried": 2, "best": 1, "results": [{"finish_time_s": 80.0, "retries": 3}, {"finish_time_s": 88.0, "retries": 2}]}
+```
+
+then the second one is better, though it is slower. `runs.get` has `retries` as well, and so has `ghosts.list`, for comparing drives that you have kept. There is no gold ghost on these tracks, so give `along` a ghost of your own that has got to the finish.
 
 **Worth knowing**
 
@@ -225,7 +227,7 @@ Where that file is and what it is called, your program's own help says. If it do
 
 > Drive Stadium A1 for ten seconds, look at where you are, and try to do better.
 
-It has a studio of its own: it does not see what you do in the app, and changes nothing there. That comes later.
+It has a studio of its own: it does not see what you do in the app, and changes nothing there. How it works in the app beside you is in the next section.
 
 **What it can do, and what not**
 
@@ -237,6 +239,149 @@ It has a studio of its own: it does not see what you do in the app, and changes 
 - Your program probably asks you before it uses a tool. `query`, `look` and `find_commands` only read, so you can allow them for good. `run` changes only the
   assistant's own studio. Look at each `write_file`. If your program never asks, only the folders and the rights above protect you.
 
+## 4. In the app, beside you
+
+A script or an assistant can join the app that you have open. You see everything it does, and you can stop it at any time. This is for the app on your computer, not for the page in a browser.
+
+**1. Switch it on.** In the app press **Programs and AI**, at the bottom left, and tick **Let programs join**. It is off each time the app starts, and nobody can join before you have done this. While
+it is on, a line at the top of the window says so, and who has joined.
+
+**2. Add `--join`** to `tmds call`, `run`, `rpc` or `mcp`. It takes the place of `--game`, since the app has the game already. This works on Windows. On macOS and Linux it is built the same way, but nobody has
+tried it yet:
+
+```sh
+tmds call app.hello --join
+tmds call tracks.open track=sta/practice/0 --join
+tmds call ghosts.follow ghost=silver --join
+tmds call playback.play --join
+```
+
+The app opens the track, goes behind the silver medal and plays. If another page is open in the app, press **Show** in the line at the top.
+
+A ghost file of yours can come along. In the app there may be ghosts already, so it is not `g1` there: `ghost=last` means the one you have just brought. It leaves the track again when `tmds` is done, unless you keep it or do
+something with it, and not while you race, follow or have selected it:
+
+```sh
+tmds call ghosts.get_gaps ghost=last against=gold --join --track sta/easy/0 --ghost mine.ghost
+```
+
+`tmds run first.jsonl --join --allow-write ghosts` drives the race of section 1 in the app. It gets there in jumps, since `drive.step` lets all of its time go by at once. To watch a drive as it happens, see the second program below.
+
+**3. Or let a program do it.** This one looks up where the silver medal loses the most time to gold, goes there, and plays from two seconds before it. Save it as `show.py`, and run
+`python show.py`:
+
+```python
+import json, subprocess, sys
+
+try:
+    app = subprocess.Popen(["tmds", "rpc", "--join"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+except FileNotFoundError:
+    sys.exit("There is no tmds here: see the beginning of the page.")
+
+def call(method, **params):
+    message = {"jsonrpc": "2.0", "id": method, "method": method, "params": params}
+    try:
+        app.stdin.write(json.dumps(message).encode() + b"\n")
+        app.stdin.flush()
+    except OSError:
+        pass  # It has ended. The next line says so.
+    line = app.stdout.readline()
+    if not line:
+        sys.exit("The app could not be joined. It says why above.")
+    answer = json.loads(line)
+    if "error" in answer:
+        sys.exit(f"{method}: {answer['error']['message']}")
+    return answer["result"]
+
+call("app.hello", api="0.1", name="Where silver loses")  # The name is what you see in the app.
+call("tracks.open", track="sta/practice/0")
+gaps = call("ghosts.get_gaps", ghost="silver", against="gold")["gaps"]
+worst = max(gaps, key=lambda gap: gap["section_gap_s"])
+splits = call("ghosts.get", ghost="silver")["splits"]
+there = next(split for split in splits if split["place"] == worst["place"])
+call("ghosts.set", ghosts=["gold", "silver"], shown=True)
+call("ghosts.follow", ghost="silver")
+call("playback.seek", at={"race_s": max(0, there["time_s"] - 2)})
+call("playback.play")
+print(f"Silver loses {worst['section_gap_s']:.2f} s on the way to {there['time_s']:.2f} s.")
+```
+
+**A drive before your eyes.** Copy `show.py`, and put this in place of everything from `call("app.hello"` on. `drive.resume` lets time go by as you see it, and the program waits meanwhile:
+
+```python
+import time
+
+call("app.hello", api="0.1", name="A short drive")
+call("tracks.open", track="sta/easy/0")
+call("drive.start")
+call("drive.hold", accelerate=True)
+call("drive.resume")
+time.sleep(5)  # The countdown takes three of them.
+call("drive.hold", left=True)
+time.sleep(0.5)
+call("drive.stop", keep=True, name="Before your eyes")
+```
+
+**4. Or an assistant.** Where your program lists its servers, `--join` is all it needs:
+
+```json
+{
+  "mcpServers": {
+    "tmds": {
+      "command": "tmds",
+      "args": ["mcp", "--join"]
+    }
+  }
+}
+```
+
+It looks for the app when it opens its studio, so the order in which you start the two does not matter. In the line at the top it has the name that its program gives itself. Then ask, for example:
+
+> Look at my last drive in the app. Where do I lose the most to gold? Show me the place, slowly.
+
+**What stays yours**
+
+- **Stop**, in the line at the top, sends everybody away at once and lets nobody in any more. A program that drives lets go of the wheel.
+- **Put back**, beside it, brings back all that programs have changed of yours: your settings, your ghosts on the track with their names, colours, tags and locks, and the buttons of your runs. Your own changes stay,
+  also those that you have made since, and Ctrl+Z goes on where you were.
+- **Leave it so** makes the settings yours as they are now. Before ghosts in your library get another name or look by it, you are asked, and so you are, by its name, if a ghost or a run would be gone for good.
+- **Your library and its recycle bin.** Whatever a program renames, repaints or takes off the track, your stored ghosts stay as they are, and nothing goes into the bin or comes out of it. Nobody but you can delete one.
+- **Your settings.** The speed, the camera, the lines or the sounds that a program chooses are not remembered for the next time.
+- **Your drive.** While you drive, a program can look, but it cannot touch the clock, the camera, the track or the ghost that you race against. It is told `busy` and tries again later. The same holds while you build a track.
+- **What a program makes** is on the track and only open, also after the game was closed and opened again. Choose **Keep it on this device** if you want to have it the next time.
+- **What it can see.** With a track that it opens come your stored ghosts of it, as when you open it yourself, and it can ask for their names and tags.
+- **Your files.** The app reads none for a program, and writes only videos into the folder that you have chosen for them (below). `--allow-read`, `--allow-write` and `--library` count for `tmds` itself, as in the other sections.
+
+**Videos**
+
+A program can save what is on the screen as a video. First you say where: in the app press **Programs and AI**, then **Choose a folder for videos**. All of them go there, always as new files, and nothing in it is ever replaced. **No more videos** ends it.
+
+```text
+tmds call video.export to.app=race.mp4 --join
+```
+
+- `to.app` is a name and no path. If there is a `race.mp4` already, it becomes `race 2.mp4`: `file` in the answer has the real name.
+- Everything that `tmds commands video.export` lists can be chosen: `from_step`, `to_step`, `size_px`, `rate`, `quality`, `speed` and more. `video.get_plan` says before how long and how large it gets, and whether this computer can make it.
+- It takes a while. `events.subscribe` with `jobs.changed` tells how far it is. With `"wait": false` you get its `job` at once: ask `jobs.get`, or stop it with `jobs.cancel`. Then your program has to stay until it is done: a video ends with whoever wanted it.
+- While it is `running`, `waits_for` in `jobs.get` says what holds it back: your `drive`, a `video` of your own, or the `track`, which is still being built. When it is there, `sound` says whether that is `inside`, a `file` beside it or `none`, and `warning` whether something went wrong with it.
+- You see it in the app, and can cancel it at the bottom of the window. The program is told `cancelled` with `why: the_persons` then, and should not begin it again by itself. If you save a video yourself, yours comes first. While you drive, theirs waits.
+- Programs may write 20 GB each time you let them join. After that they are refused, and the card asks you: **Allow 20.0 GB more**, or **No**.
+
+**Worth knowing**
+
+- In the app time goes by. `playback.play` really plays, and somebody at the wheel drives in real time; `drive.step` still lets as much time go by as it says.
+- Others change things, too. Read `app.hello` first and send `if_revision` along, or use `events.subscribe`: then a line without an `id` tells you when something has changed, and `by` whom (`person`, or the
+  `you` of a program).
+- `edit.undo` takes back your own last change, and never one of the person's. Each `tmds call` is somebody new, so with `tmds call edit.undo --join` there is nothing to take back, and the answer says so. Undo in the same
+  `tmds run` or `tmds rpc`, or let the person press **Put back**.
+- `runs.try` stops after 20000 steps with a window, so that the picture does not stand still. Without `--join` it goes on for 100000.
+- The first call opens the line and the last one ends it. A script with many calls is faster with `tmds run` or `tmds rpc`.
+- If two apps are open and both let programs join, `--join 1234` says which one, by the number of its process.
+- `jobs.wait` without a job waits for what you have begun, not for what others are doing. While the person drives, what takes long, like `runs.try` or `tracks.look`, is `busy` as well.
+- Building tracks, solving puzzles and saving 3D models is yours in the app for now. A program can do all of that in a studio of its own, without `--join`.
+- `jobs.cancel` stops an import or a video that you have begun with `"wait": false`.
+- `playback.play` answers with `shown`: whether the race is on the screen.
+
 ## When something does not work
 
 | It says | Then |
@@ -246,7 +391,15 @@ It has a studio of its own: it does not see what you do in the app, and changes 
 | `no track with ghosts is open` | `--track sta/easy/0`, or `tracks.open` first |
 | `... begins like JSON and is none` | Your shell has taken the quotation marks away. Write the fields one by one, `at.step=60`, or use `--params @file` |
 | `no folder was allowed for writing` | `--allow-write` and a folder |
-| `... has the name of the toolkit's own data` | Your ghosts are safe from scripts by the names `tmds-toolkit` and `tmds-toolkit-library`: no folder with such a name, or inside one, can be allowed. Take one outside of it |
+| `... has the name of the toolkit's own data` | Your ghosts are safe from scripts by the names `tmds-toolkit`, `tmds-toolkit-library` and `tmds-toolkit-join`: no folder with such a name, or inside one, can be allowed. Take one outside of it |
+| `no app can be joined` | Open the app, press **Programs and AI**, and tick **Let programs join**. It is off after each start |
+| `the app and this tmds do not fit together` | One of the two is older, and it says which. Take both from the same version of the toolkit |
+| `what answers there is not the app` | Press **Stop** in the app and switch it on again. If it stays so, another program pretends to be the app: `tmds` has told it nothing |
+| `the app has let go` | It was closed, or you have pressed **Stop**. Switch it on again, and start the script again |
+| `The toolkit runs as administrator` | Start the app as usual, without *Run as administrator* |
+| `the person has not chosen a folder` | In the app: **Programs and AI**, then **Choose a folder for videos** |
+| `under the name of the folder for videos there is another one now` | The folder was moved, or replaced by another one. Choose it again under **Programs and AI** |
+| `this video may need up to ...` | Make it shorter or smaller, or press **Allow 20.0 GB more** under **Programs and AI** |
 | `this path does not work` | A path begins with the folder's own name and has only `/`: `ghosts/first.ghost` |
 
 **Exit codes** of `tmds call` and `tmds run`: 0 it worked, 1 the system said no, 2 wrong parameters or no such command, 3 not found, 4 not now, 5 the ghost has no buttons, 6 a refused or too large file, 7 conflict,

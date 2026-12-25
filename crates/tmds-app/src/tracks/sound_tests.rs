@@ -5,7 +5,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use eframe::egui::{self, Event, Key, Modifiers};
-use tmds_session::heard::Sound;
+use tmds_core::pieces::Environment;
+use tmds_session::heard::{BuildSound, Sound};
 use tmds_session::{
     Effect, EffectChange, EffectsSet, ForWhom, PlaybackSet, Preset, SeenPreset, SoundSet,
 };
@@ -118,8 +119,10 @@ fn sound_while_a_race_is_watched() {
     assert!(h.told.borrow().is_open && !h.told.borrow().driving);
     let steps = h.steps_in(60);
     assert!((58..=61).contains(&steps), "one for each step: {steps}");
-    let last = h.told.borrow().steps.last().cloned();
-    assert!(!last.expect("steps").is_empty(), "an engine");
+    let last = h.told.borrow().steps.last().cloned().expect("steps");
+    let has = |is: fn(Sound) -> bool| last.iter().any(|h| is(h.sound));
+    assert!(has(|s| matches!(s, Sound::Engine(..))), "an engine");
+    assert!(has(|s| matches!(s, Sound::Music(_))), "and the music");
 
     // A pause, another speed, a jump.
     let silences = |h: &Hall| h.told.borrow().silences;
@@ -364,7 +367,8 @@ fn silence_has_a_reason() {
 /// The card has everything in it, also on a phone, and none of its texts lies outside of it.
 #[test]
 fn the_card_works_in_small_windows_too() {
-    for size in [[1700, 900], [390, 760]] {
+    // On a phone it scrolls. As high as this all of it is seen.
+    for size in [[1700, 900], [390, 1400]] {
         let mut h = Hall::new(size);
         h.card();
         // It is higher than it is at first taken to be, and moves to the middle again.
@@ -373,13 +377,13 @@ fn the_card_works_in_small_windows_too() {
             "As in the game",
             "Everything",
             "Signals only",
+            "Music",
             "Engine",
             "estimated",
             "Begin with the countdown",
         ] {
             assert!(h.w.find(said).is_some(), "{size:?} {said}:\n{}", h.w.text);
         }
-        assert!(h.w.text.contains("music is missing"), "{}", h.w.text);
         // What is seen has a side of its own, with its own presets.
         assert!(h.w.find("Tyre smoke").is_none());
         h.click("See");
@@ -537,6 +541,361 @@ fn sound_while_somebody_drives() {
     h.frames(2);
     assert!(h.steps_in(10) > 5);
     assert!(h.w.problems.is_empty(), "{:?}", h.w.problems);
+}
+
+/// Whether music sounds in each hundredth of a second of these samples, once it has begun.
+pub fn never_stops(samples: &[f32]) -> bool {
+    let top = |s: &[f32]| s.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+    let all = top(samples);
+    let begun = samples.iter().position(|s| s.abs() > 0.9 * all);
+    let samples = &samples[begun.unwrap_or(0)..];
+    all > 0.01
+        && samples
+            .as_chunks::<480>()
+            .0
+            .iter()
+            .all(|c| top(c) > 0.8 * all)
+}
+
+/// As in the game, the music does not stop for whoever goes back to a checkpoint or begins again, neither at the wheel nor while a race is watched.
+#[test]
+fn the_music_goes_on_when_somebody_begins_again() {
+    let mut h = Hall::new([1280, 800]);
+    h.v.playback.run(EffectsSet {
+        preset: Some(Preset::Quiet),
+        ..EffectsSet::of()
+    });
+    for (e, on) in [
+        (Effect::Music, true),
+        (Effect::CountdownBeeps, false),
+        (Effect::Checkpoint, false),
+    ] {
+        let to = EffectChange {
+            on: Some(on),
+            ..EffectChange::default()
+        };
+        h.v.playback.run(EffectsSet::one(e, to));
+    }
+    h.click("Sound");
+    h.click("Play");
+    h.frames(30);
+    h.click("Restart");
+    h.frames(30);
+    {
+        let told = h.told.borrow();
+        assert_eq!(told.silences, 0);
+        assert!(never_stops(&told.samples), "watched");
+    }
+    h.click("Drive");
+    let patience = Patience::new();
+    while !h.w.text.contains("How to drive") {
+        h.frame(Vec::new());
+        patience.check("the keys");
+    }
+    h.key(Key::ArrowUp, true);
+    let now = |h: &Hall| {
+        let s = h.v.playback.state();
+        let w = s.drive.wheel().filter(|w| w.has_begun());
+        w.map(|w| (w.step_now(), w.kmh()))
+    };
+    while now(&h).is_none_or(|n| n.0 < 60) {
+        h.frame(Vec::new());
+        patience.check("the start");
+    }
+    let silences = h.told.borrow().silences;
+    h.told.borrow_mut().samples.clear();
+    h.frames(20);
+    let before = now(&h).expect("drives").1;
+    h.key(Key::Backspace, true);
+    h.frames(3);
+    let stands = now(&h).expect("drives").1;
+    assert!(stands < before / 2, "it went back: {stands} after {before}");
+    h.key(Key::Backspace, false);
+    h.frames(20);
+    h.key(Key::R, true);
+    h.key(Key::R, false);
+    h.frames(40);
+    assert!(now(&h).expect("drives").0 < 0, "from the countdown");
+    let told = h.told.borrow();
+    assert_eq!(told.silences, silences);
+    assert!(never_stops(&told.samples), "at the wheel");
+}
+
+/// Finish, R while the car still rolls, and that again and again: the music does not stop for a moment. Behind the finish it stands with the race, and the next
+/// start has it again, once. So has whoever watches the drive then.
+#[test]
+fn the_music_goes_on_while_somebody_hunts() {
+    let mut h = Hall::new([1280, 800]);
+    h.only(Effect::Music);
+    h.w.host.shell().session().store_finished(true);
+    h.click("Sound");
+    h.click("Drive");
+    let patience = Patience::new();
+    while !h.w.text.contains("How to drive") {
+        h.frame(Vec::new());
+        patience.check("the keys");
+    }
+    h.key(Key::ArrowUp, true);
+    let wheel = |h: &Hall| {
+        let s = h.v.playback.state();
+        let w = s.drive.wheel().filter(|w| w.has_begun());
+        w.map(|w| (w.finish_raw().is_some(), w.is_running()))
+    };
+    let until = |h: &mut Hall, want: (bool, bool), what: &str| {
+        while wheel(h) != Some(want) {
+            h.frame(Vec::new());
+            patience.check(what);
+        }
+    };
+    until(&mut h, (false, true), "the start");
+    h.frames(20);
+    h.told.borrow_mut().steps.clear();
+    let silences = h.told.borrow().silences;
+    for _ in 0..3 {
+        until(&mut h, (true, true), "the finish");
+        // The made-up piece itself begins anew in the middle of the race, with an edge.
+        h.told.borrow_mut().samples.clear();
+        h.frames(10);
+        for _ in 0..3 {
+            h.key(Key::R, true);
+            h.key(Key::R, false);
+            h.frames(5);
+        }
+        h.frames(40);
+        assert_eq!(wheel(&h), Some((false, true)), "anew");
+        assert!(never_stops(&h.told.borrow().samples), "again and again");
+    }
+    let once = |h: &Hall| {
+        let told = h.told.borrow();
+        let is_music =
+            |s: &Vec<tmds_session::heard::Heard>| s.len() == 1 && s[0].sound == Sound::Music(ENV);
+        !told.steps.is_empty() && told.steps.iter().all(is_music)
+    };
+    assert_eq!(h.told.borrow().silences, silences);
+    assert!(once(&h));
+    // The car has rolled out.
+    until(&mut h, (true, false), "the end");
+    h.frames(3);
+    assert_eq!(h.told.borrow().silences, silences + 1);
+    assert_eq!(h.steps_in(20), 0);
+    h.key(Key::R, true);
+    h.key(Key::R, false);
+    assert!(h.steps_in(20) > 15, "it is there again");
+    until(&mut h, (true, false), "the end");
+    h.frames(40);
+    h.click("Watch it");
+    h.frames(20);
+    assert!(!h.v.is_driving());
+    // What the app does with the wish.
+    h.click("Play");
+    h.told.borrow_mut().samples.clear();
+    h.told.borrow_mut().steps.clear();
+    h.frames(60);
+    assert!(once(&h) && never_stops(&h.told.borrow().samples));
+}
+
+const ENV: Environment = Environment::Stadium;
+const BACKGROUND: Sound = Sound::Background(ENV);
+
+impl Hall {
+    /// Somebody builds for so many frames, while a sixtieth of a second goes by in each.
+    fn build(&mut self, frames: usize) -> Duration {
+        let mut next = Duration::MAX;
+        for _ in 0..frames {
+            self.v.sound.wait(Duration::from_micros(16_715));
+            let v = &mut self.v;
+            next = self.w.frame(Vec::new(), |ui| {
+                v.builder_sound_turn(ui.ctx(), ENV);
+            });
+            self.told.borrow_mut().run(1.0);
+        }
+        next
+    }
+
+    /// Of the steps that the device was told, in how many this one is.
+    fn steps_with(&self, sound: Sound) -> usize {
+        let told = self.told.borrow();
+        let is_in = |s: &&Vec<tmds_session::heard::Heard>| s.iter().any(|h| h.sound == sound);
+        told.steps.iter().filter(is_in).count()
+    }
+
+    fn only(&mut self, e: Effect) {
+        for other in Effect::sounds() {
+            let to = EffectChange {
+                on: Some(other == e),
+                ..EffectChange::default()
+            };
+            self.v.playback.run(EffectsSet::one(other, to));
+        }
+    }
+}
+
+/// While somebody builds there is the background sound without a break, and a sound for what they do.
+#[test]
+fn building_can_be_heard() {
+    let mut h = Hall::new([1280, 800]);
+    h.v.sound.play(BuildSound::Place);
+    assert_eq!(h.build(3), Duration::MAX, "off at first");
+    assert_eq!(h.told.borrow().opened, 0);
+    // The button is the race's here.
+    h.frames(1);
+    h.click("Sound");
+    let next = h.build(120);
+    assert!(next <= Duration::from_millis(33), "{next:?}");
+    {
+        let told = h.told.borrow();
+        assert!(
+            (118..150).contains(&told.steps.len()),
+            "{}",
+            told.steps.len()
+        );
+        assert!(
+            told.steps
+                .iter()
+                .all(|s| s.len() == 1 && s[0].sound == BACKGROUND)
+        );
+        assert_eq!((told.opened, told.silences), (1, 0));
+        assert!(never_stops(&told.samples), "it goes round without a gap");
+    }
+    assert_eq!(
+        h.started(|s| matches!(s, Sound::Build(_))),
+        0,
+        "nothing of before"
+    );
+
+    // Each once, also the same one twice, and to its end: a tenth of a second here.
+    for s in BuildSound::ALL {
+        h.v.sound.play(s);
+        h.build(4);
+        h.v.sound.play(s);
+        h.build(20);
+        let started = h.started(|x| x == Sound::Build(s));
+        assert_eq!(started, 2, "{s:?}");
+        let steps = h.steps_with(Sound::Build(s));
+        assert!((8..=16).contains(&steps), "{s:?}: {steps}");
+        assert_eq!(h.steps_with(BACKGROUND), h.told.borrow().steps.len());
+    }
+    // However often somebody clicks.
+    (0..100).for_each(|_| h.v.sound.play(BuildSound::Place));
+    h.build(1);
+    let most = h.told.borrow().steps.iter().map(Vec::len).max();
+    assert_eq!(most, Some(9));
+    h.build(20);
+
+    // Nobody was there for a while: nothing of that comes afterwards.
+    let before = h.told.borrow().steps.len();
+    h.v.sound.wait(Duration::from_secs(60));
+    h.build(1);
+    assert!(h.told.borrow().steps.len() - before < 8);
+    assert!(h.w.problems.is_empty(), "{:?}", h.w.problems);
+}
+
+/// The background sound goes with the switch for the music, and so it is off with "Signals only". What somebody does is heard all the same.
+#[test]
+fn building_without_the_background() {
+    let mut h = Hall::new([1280, 800]);
+    h.click("Sound");
+    h.build(10);
+    h.v.playback.run(EffectsSet {
+        preset: Some(Preset::Quiet),
+        ..EffectsSet::of()
+    });
+    h.told.borrow_mut().steps.clear();
+    h.build(10);
+    assert_eq!(h.told.borrow().steps.len(), 0);
+    assert_eq!(h.told.borrow().silences, 1);
+    h.v.sound.play(BuildSound::Rotate);
+    h.build(20);
+    assert_eq!(h.started(|s| s == Sound::Build(BuildSound::Rotate)), 1);
+    assert_eq!(h.steps_with(BACKGROUND), 0);
+    // The device goes, and comes back for the next one.
+    h.v.sound.wait(Duration::from_secs(11));
+    h.build(1);
+    assert!(!h.told.borrow().is_open);
+    h.v.sound.play(BuildSound::NotPossible);
+    h.build(20);
+    assert_eq!(h.told.borrow().opened, 2);
+    assert_eq!(h.started(|s| s == Sound::Build(BuildSound::NotPossible)), 1);
+    // Switched off all of it is silent, and nothing waits for the next time.
+    h.v.playback.run(SoundSet {
+        on: false.into(),
+        ..SoundSet::of()
+    });
+    h.v.sound.play(BuildSound::Delete);
+    h.build(3);
+    assert!(!h.told.borrow().is_open);
+    h.v.playback.run(SoundSet {
+        on: true.into(),
+        ..SoundSet::of()
+    });
+    h.build(10);
+    assert_eq!(h.started(|s| s == Sound::Build(BuildSound::Delete)), 0);
+}
+
+/// From building to a test drive, through its pause, and back: the background sound does not stop for a moment, and there is no music. After that a race
+/// has its music again.
+#[test]
+fn a_test_drive_has_the_background_sound() {
+    let mut h = Hall::new([1280, 800]);
+    h.only(Effect::Music);
+    h.click("Sound");
+    h.told.borrow_mut().steps.clear();
+    h.told.borrow_mut().samples.clear();
+    h.v.sound.over();
+    h.build(30);
+    let silences = h.told.borrow().silences;
+    let opened = h.told.borrow().opened;
+    h.v.sound.test_drive();
+    // While the drive is on its way to its start, time goes by here as well.
+    let frames = |h: &mut Hall, n: usize| {
+        for _ in 0..n {
+            h.v.sound.wait(Duration::from_micros(16_715));
+            h.frame(Vec::new());
+        }
+    };
+    frames(&mut h, 1);
+    h.click("Drive");
+    let patience = Patience::new();
+    while !h.w.text.contains("How to drive") {
+        frames(&mut h, 1);
+        patience.check("the keys");
+    }
+    h.key(Key::ArrowUp, true);
+    let step = |h: &Hall| {
+        let s = h.v.playback.state();
+        let w = s.drive.wheel().filter(|w| w.has_begun());
+        w.map(|w| w.step_now())
+    };
+    while step(&h).is_none_or(|s| s < 30) {
+        frames(&mut h, 1);
+        patience.check("the start");
+    }
+    h.key(Key::P, true);
+    h.key(Key::P, false);
+    let at = step(&h);
+    frames(&mut h, 60);
+    assert_eq!(step(&h), at, "it is paused");
+    h.build(30);
+    {
+        let told = h.told.borrow();
+        assert_eq!((told.silences, told.opened), (silences, opened));
+        assert!(
+            told.steps
+                .iter()
+                .all(|s| s.len() == 1 && s[0].sound == BACKGROUND)
+        );
+        assert!(never_stops(&told.samples));
+    }
+    // It is over, and a race is only a race.
+    h.v.sound.over();
+    assert!(!h.told.borrow().is_open);
+    h.told.borrow_mut().steps.clear();
+    h.frames(1);
+    h.v.playback.run(tmds_session::DriveResume {});
+    h.frames(20);
+    let all = h.told.borrow().steps.len();
+    assert!(all > 5, "{all}");
+    assert_eq!(h.steps_with(Sound::Music(ENV)), all);
 }
 
 /// Seen from above the whole track, the ears are with the car: up there nothing would be heard.

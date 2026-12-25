@@ -3,13 +3,17 @@
 #![allow(clippy::disallowed_methods)]
 
 use eframe::egui::{self, Key, Modifiers};
+use tmds_session::build::TrackRef;
+use tmds_session::own_blocks::BlockRef;
 use tmds_session::{
-    Buttons, Caller, CameraChoose, Command, Does, DriveBack, DriveHold, DrivePause, DriveRestart,
-    DriveResume, Driving, EditRedo, EditUndo, PhysicsStep, PlaybackPause, PlaybackPlay,
-    PlaybackStep, Report, Session, Status, Studio, Wheel, WhenHidden, WhichCar,
+    BuildOpen, Buttons, Caller, CameraChoose, Command, Does, DriveBack, DriveHold, DrivePause,
+    DriveRestart, DriveResume, DriveStart, Driving, EditRedo, EditUndo, OwnOpen, PhysicsStep,
+    PlaybackPause, PlaybackPlay, PlaybackStep, Report, Session, Status, Studio, Wheel, WhenHidden,
+    WhichCar,
 };
 
 use crate::host::pads::{Pad, Pads};
+use crate::touch;
 
 /// A step of the arrow keys with Shift: about a second.
 const LONG_STEP: i32 = 60;
@@ -17,13 +21,34 @@ const LONG_STEP: i32 = 60;
 /// A race's: Space plays and pauses, comma and full stop go one moment back and on. So do the arrow keys, unless the picture has the
 /// keyboard, where they move the camera. Not while a text field, a button or a list has the keyboard: Space and the arrows are theirs.
 /// Ctrl+Z (Cmd+Z) undoes, and Ctrl+Y or Ctrl+Shift+Z does it again; only a text field has those for itself.
-pub fn race(ctx: &egui::Context, studio: &Studio, timeline: egui::Id, picture: Option<egui::Id>) {
+///
+/// The key for a restart begins a drive, if `may_drive`: whatever has the keyboard, but for a text field.
+pub fn race(
+    ctx: &egui::Context,
+    studio: &Studio,
+    timeline: egui::Id,
+    picture: Option<egui::Id>,
+    may_drive: bool,
+) {
     if ctx.text_edit_focused() {
         return;
     }
-    for undo in undo_presses(ctx) {
-        if undo {
-            studio.send(EditUndo {});
+    if wants_to_drive(ctx, studio, may_drive) {
+        ctx.data_mut(|d| d.insert_temp(begun_id(), true));
+        let short = {
+            let s = studio.read();
+            // The first time on a track there is something to look at.
+            s.wants_short_countdown() && s.has_tried_here()
+        };
+        studio.send(DriveStart {
+            short,
+            ..DriveStart::of()
+        });
+        return;
+    }
+    for undoes in undo_presses(ctx) {
+        if undoes {
+            studio.send(undo(studio));
         } else {
             studio.send(EditRedo {});
         }
@@ -74,6 +99,54 @@ pub fn race(ctx: &egui::Context, studio: &Studio, timeline: egui::Id, picture: O
     if steps != 0 {
         studio.send(PlaybackStep { steps });
     }
+}
+
+fn begun_id() -> egui::Id {
+    egui::Id::unique("a drive was begun by a key")
+}
+
+fn asks_id() -> egui::Id {
+    egui::Id::unique("something waits for an answer")
+}
+
+/// A card or a question is there, and whoever has it open means that: the key for a restart begins no drive under it. To be called in every pass in which it
+/// is seen.
+pub fn waits_for_an_answer(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(asks_id(), pass));
+}
+
+/// Whether one is there now.
+pub fn is_asked(ctx: &egui::Context) -> bool {
+    let last = ctx.data(|d| d.get_temp::<u64>(asks_id()));
+    last.is_some_and(|last| ctx.cumulative_pass_nr() <= last + 1)
+}
+
+/// Whether the key for a restart was pressed. Not one that a card, a list or the browser wants for itself.
+fn wants_to_drive(ctx: &egui::Context, studio: &Studio, may: bool) -> bool {
+    if !may || is_asked(ctx) || egui::Popup::is_any_open(ctx) {
+        return false;
+    }
+    let s = studio.read();
+    let mut is_pressed = false;
+    ctx.input_mut(|i| {
+        i.events.retain(|e| match e {
+            egui::Event::Key {
+                key,
+                physical_key,
+                pressed: true,
+                repeat: false,
+                modifiers: m,
+            } if !(m.ctrl || m.alt || m.command || m.mac_cmd)
+                && does(&s.keys, *key, *physical_key) == Some(Does::Restart) =>
+            {
+                is_pressed = true;
+                false
+            }
+            _ => true,
+        });
+    });
+    is_pressed
 }
 
 /// What a key does in the editor of a run, besides those of [`race`].
@@ -135,6 +208,219 @@ pub fn editor(
     keys
 }
 
+/// What undoes the last step. If that was in a track that is built here and nobody sees it, the track is opened first, and the next press undoes it. The same
+/// for a block that is changed here.
+pub fn undo(studio: &Studio) -> Command {
+    let unseen = studio.block_of_last_step();
+    if let Some(n) = unseen.filter(|n| studio.read().building.blocks.open() != Some(*n)) {
+        return OwnOpen::of(BlockRef::Number(n)).into();
+    }
+    let unseen = studio.track_of_last_step();
+    let unseen = unseen.filter(|n| studio.read().building.open() != Some(*n));
+    match unseen {
+        Some(n) => BuildOpen::of(TrackRef::Number(n)).into(),
+        None => EditUndo {}.into(),
+    }
+}
+
+/// What a key does where somebody builds a track, besides undo and redo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuilderKey {
+    /// R, and with Shift the other way round.
+    Turn {
+        back: bool,
+    },
+    Higher,
+    Lower,
+    TakeAway,
+    /// Nothing in the hand.
+    Nothing,
+    NextEnd,
+    FromAbove,
+    ShowAll,
+    /// Space, for whoever builds without a mouse.
+    Put,
+    /// Enter.
+    TestDrive,
+    /// The same with Shift.
+    FromHere,
+    /// Ctrl+Z while a block is being moved.
+    LetGo,
+}
+
+/// Whether any key is down, whatever it was pressed for.
+pub fn is_any_down(ctx: &egui::Context) -> bool {
+    ctx.input(|i| !i.keys_down.is_empty())
+}
+
+/// The builder's keys. Not while a text field, a button or a list has the keyboard.
+///
+/// `moves`: a block that stands there is in the hand. Ctrl+Z lets go of that first.
+pub fn builder(
+    ctx: &egui::Context,
+    studio: &Studio,
+    picture: egui::Id,
+    mut moves: bool,
+) -> Vec<BuilderKey> {
+    if ctx.text_edit_focused() {
+        return Vec::new();
+    }
+    let mut keys = Vec::new();
+    // Only what was done to this track: nothing happens where nobody sees it.
+    for undoes in undo_presses(ctx) {
+        if undoes && std::mem::take(&mut moves) {
+            keys.push(BuilderKey::LetGo);
+            continue;
+        }
+        let (can_undo, can_redo) = {
+            let s = studio.read();
+            (s.building.can_undo(), s.building.can_redo())
+        };
+        if undoes && can_undo {
+            studio.send(EditUndo {});
+        } else if !undoes && can_redo {
+            studio.send(EditRedo {});
+        }
+    }
+    let focused = ctx.memory(|m| m.focused());
+    if focused.is_some_and(|f| f != picture) || egui::Popup::is_any_open(ctx) {
+        return keys;
+    }
+    ctx.input_mut(|i| {
+        i.events.retain(|e| {
+            let egui::Event::Key {
+                key,
+                pressed: true,
+                repeat,
+                modifiers: m,
+                ..
+            } = e
+            else {
+                return true;
+            };
+            if *key == Key::R && (m.is_none() || m.shift_only()) {
+                keys.push(BuilderKey::Turn { back: m.shift });
+                return false;
+            }
+            if *key == Key::Enter && m.shift_only() {
+                if !repeat {
+                    keys.push(BuilderKey::FromHere);
+                }
+                return false;
+            }
+            if !m.is_none() {
+                return true;
+            }
+            let does = match key {
+                Key::PageUp => BuilderKey::Higher,
+                Key::PageDown => BuilderKey::Lower,
+                Key::Delete | Key::Backspace => BuilderKey::TakeAway,
+                Key::Escape => BuilderKey::Nothing,
+                Key::N => BuilderKey::NextEnd,
+                Key::T => BuilderKey::FromAbove,
+                Key::F => BuilderKey::ShowAll,
+                Key::Space => BuilderKey::Put,
+                Key::Enter => BuilderKey::TestDrive,
+                _ => return true,
+            };
+            // Held down, only the height goes on. Others may be down still from the way into a test drive, or out of it.
+            if !repeat || matches!(does, BuilderKey::Higher | BuilderKey::Lower) {
+                keys.push(does);
+            }
+            false
+        });
+    });
+    keys
+}
+
+/// What a key does where somebody changes a block, besides undo and redo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShaperKey {
+    /// Page up. `small`: with Shift.
+    Higher {
+        small: bool,
+    },
+    Lower {
+        small: bool,
+    },
+    /// No point is chosen.
+    Nothing,
+    FromAbove,
+    ShowAll,
+    /// Enter.
+    TestDrive,
+    /// 1, 2, 3: with which of the trial cars, counted from 0.
+    Speed(usize),
+}
+
+/// The keys of the block editor. Not while a text field, a button or a list has the keyboard.
+pub fn shaper(ctx: &egui::Context, studio: &Studio, picture: egui::Id) -> Vec<ShaperKey> {
+    if ctx.text_edit_focused() {
+        return Vec::new();
+    }
+    for undoes in undo_presses(ctx) {
+        let (can_undo, can_redo) = {
+            let s = studio.read();
+            let b = &s.building.blocks;
+            (b.can_undo(), b.can_redo())
+        };
+        if undoes && can_undo {
+            studio.send(EditUndo {});
+        } else if !undoes && can_redo {
+            studio.send(EditRedo {});
+        }
+    }
+    let focused = ctx.memory(|m| m.focused());
+    if focused.is_some_and(|f| f != picture) || egui::Popup::is_any_open(ctx) {
+        return Vec::new();
+    }
+    let mut keys: Vec<ShaperKey> = speed(ctx).map(ShaperKey::Speed).into_iter().collect();
+    ctx.input_mut(|i| {
+        i.events.retain(|e| {
+            let egui::Event::Key {
+                key,
+                pressed: true,
+                repeat,
+                modifiers: m,
+                ..
+            } = e
+            else {
+                return true;
+            };
+            let small = m.shift_only();
+            let does = match key {
+                Key::PageUp if small || m.is_none() => ShaperKey::Higher { small },
+                Key::PageDown if small || m.is_none() => ShaperKey::Lower { small },
+                _ if !m.is_none() => return true,
+                Key::Escape => ShaperKey::Nothing,
+                Key::T => ShaperKey::FromAbove,
+                Key::F => ShaperKey::ShowAll,
+                Key::Enter => ShaperKey::TestDrive,
+                _ => return true,
+            };
+            let goes_on = matches!(does, ShaperKey::Higher { .. } | ShaperKey::Lower { .. });
+            if !repeat || goes_on {
+                keys.push(does);
+            }
+            false
+        });
+    });
+    keys
+}
+
+/// 1, 2 or 3, counted from 0: how fast somebody comes to the block that they change.
+pub fn speed(ctx: &egui::Context) -> Option<usize> {
+    let mut found = None;
+    ctx.input_mut(|i| {
+        for (n, key) in [Key::Num1, Key::Num2, Key::Num3].into_iter().enumerate() {
+            if i.consume_key(Modifiers::NONE, key) {
+                found = Some(n);
+            }
+        }
+    });
+    found
+}
+
 /// Undo (`true`) and doing again, in the order they were pressed: Ctrl+Z, and Ctrl+Y or Ctrl+Shift+Z. AltGr is Ctrl+Alt, and writes a letter.
 fn undo_presses(ctx: &egui::Context) -> Vec<bool> {
     let with_shift = Modifiers::COMMAND | Modifiers::SHIFT;
@@ -183,8 +469,75 @@ const MOST: usize = 32;
 const PEDALS_AND_WHEEL: Buttons =
     Buttons(Buttons::ACCELERATE.0 | Buttons::BRAKE.0 | Buttons::LEFT.0 | Buttons::RIGHT.0);
 
-/// The hands of the person who drives: what of the keyboard and of the gamepad is held. It is read at the beginning of a turn, before time
-/// goes by, so what is pressed in a frame is driven in that frame.
+/// Which finger it is, for as long as it is down.
+pub type Finger = (egui::TouchDeviceId, egui::TouchId);
+
+/// What a finger has done.
+#[derive(Clone, Copy, Debug)]
+pub struct Touch {
+    pub finger: Finger,
+    pub phase: egui::TouchPhase,
+    pub pos: egui::Pos2,
+}
+
+/// What fingers have done since the last turn, in order.
+#[cfg(target_arch = "wasm32")]
+fn touches(_ctx: &egui::Context) -> Vec<Touch> {
+    crate::touch_web::take()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn touches(ctx: &egui::Context) -> Vec<Touch> {
+    ctx.input(|i| {
+        let all = i.raw.events.iter().filter_map(|e| match e {
+            egui::Event::Touch {
+                device_id,
+                id,
+                phase,
+                pos,
+                ..
+            } => Some(Touch {
+                finger: (*device_id, *id),
+                phase: *phase,
+                pos: *pos,
+            }),
+            _ => None,
+        });
+        all.collect()
+    })
+}
+
+/// Whether the page was hidden since the last turn. In a browser nothing runs meanwhile, and afterwards everything looks as before.
+fn was_hidden() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return crate::touch_web::was_hidden();
+    #[cfg(not(target_arch = "wasm32"))]
+    false
+}
+
+/// Where the mouse was pressed in this turn, and when it is.
+pub fn mouse_down(ctx: &egui::Context) -> (Option<egui::Pos2>, f64) {
+    ctx.input(|i| {
+        let at = i.raw.events.iter().find_map(|e| match e {
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                ..
+            } => Some(*pos),
+            _ => None,
+        });
+        (at, i.time)
+    })
+}
+
+/// Whether the window has the keyboard, and whether it can be seen, as far as the system tells.
+fn is_in_front(ctx: &egui::Context) -> [bool; 2] {
+    ctx.input(|i| [i.focused, i.viewport().visible() != Some(false)])
+}
+
+/// The hands of the person who drives: what of the keyboard, of the gamepad and of the fields for the thumbs is held. It is read at the
+/// beginning of a turn, before time goes by, so what is pressed in a frame is driven in that frame.
 #[derive(Default)]
 pub struct Hands {
     /// The keys that are down and were pressed for driving, by the names that egui gives them, and what they do.
@@ -195,6 +548,9 @@ pub struct Hands {
     pad_holds: Buttons,
     /// This drive has been driven with a pad.
     pad_drives: bool,
+    /// Somebody drives, or is about to.
+    are_on: bool,
+    fingers: touch::Fingers,
 }
 
 /// What a key does. It goes by its place on the keyboard, if the system tells; a key without a letter also by what it means, since a number pad
@@ -207,6 +563,25 @@ fn does(keys: &tmds_session::Keys, key: Key, place: Option<Key>) -> Option<Does>
     })
 }
 
+/// The keys for the pedals and the steering that are down already. The system only tells the places of keys as they go down, so they are known by what is
+/// printed on them.
+fn held_pedals(ctx: &egui::Context, keys: &tmds_session::Keys) -> Vec<(Key, Does)> {
+    let known = ctx.data(|d| d.get_temp::<Printed>(printed_id()));
+    let place = |key: Key| {
+        let mut known = known.iter().flat_map(|k| k.iter());
+        let place = known.find(|(_, letter)| **letter == key.name());
+        place.and_then(|(place, _)| Key::from_name(place))
+    };
+    ctx.input(|i| {
+        let all = i.keys_down.iter().filter_map(|k| {
+            let d = does(keys, *k, place(*k))?;
+            let is_held = d.button().is_some_and(|b| PEDALS_AND_WHEEL.has(b));
+            is_held.then_some((*k, d))
+        });
+        all.collect()
+    })
+}
+
 impl Hands {
     /// Whether to come again soon although nothing moves: a pad does not say when it is touched.
     pub fn turn(
@@ -216,10 +591,26 @@ impl Hands {
         pads: &mut Pads,
         seen: Report,
     ) -> bool {
+        let touches = touches(ctx);
+        let was_hidden = was_hidden();
+        touch::notice(ctx, &touches);
         if s.state().drive.who() != Some(Caller::Person) {
+            self.fingers.forget(ctx);
             *self = Self::default();
             return false;
         }
+        if !std::mem::replace(&mut self.are_on, true)
+            && ctx
+                .data_mut(|d| d.remove_temp::<bool>(begun_id()))
+                .is_some()
+        {
+            // Whoever holds the gas and presses the key that begins a drive means the gas.
+            self.down = held_pedals(ctx, &s.state().keys);
+        }
+        if was_hidden {
+            self.fingers.forget(ctx);
+        }
+        let touched = self.fingers.turn(ctx, &touches, is_in_front(ctx));
         let pad = pads.read();
         let before = std::mem::replace(&mut self.pad, pad);
         if pad.is_none() && is_with_pad(ctx) {
@@ -228,7 +619,8 @@ impl Hands {
         }
         let pad_before = self.pad_holds;
         self.pad_holds = pad.unwrap_or_default().buttons(pad_before);
-        let is_here = ctx.input(|i| i.focused) && seen.picture.is_some();
+        let is_here =
+            (ctx.input(|i| i.focused) || touched.is_here) && seen.picture.is_some() && !was_hidden;
         if !is_here || ctx.text_edit_focused() || is_choosing(ctx) {
             self.down.clear();
             self.ignored.clear();
@@ -287,7 +679,7 @@ impl Hands {
             self.ignored.retain(|k| i.keys_down.contains(k));
         });
         let down = self.down.iter().filter_map(|(_, d)| d.button());
-        let holds = down.fold(self.pad_holds, |a, b| a | b);
+        let holds = down.fold(self.pad_holds | touched.holds, |a, b| a | b);
         for (does, pressed) in changes.iter().copied().flatten() {
             match (does.button(), pressed) {
                 (Some(b), true) => s.press(b),
@@ -298,13 +690,17 @@ impl Hands {
             }
         }
         press(s, self.pad_holds.without(pad_before));
+        press(s, touched.pressed);
+        touched.does.iter().for_each(|d| command(s, *d));
         self.pad_drives |= self.pad_holds != Buttons::NONE;
         let on_pad = self.pad_holds.without(pad_before) != Buttons::NONE
             || pad.is_some_and(|p| p.commands(&before.unwrap_or_default()).next().is_some());
         if on_pad {
             ctx.data_mut(|d| d.insert_temp(pad_id(), true));
+            touch::set_used(ctx, false);
         } else if changes.iter().flatten().any(|(_, pressed)| *pressed) {
             ctx.data_mut(|d| d.insert_temp(pad_id(), false));
+            touch::set_used(ctx, false);
         }
         match (&pad, before) {
             (Some(now), before) => {
@@ -329,7 +725,7 @@ impl Hands {
             press(s, holds.without(held));
         } else if runs {
             // A trigger that has been held all the while, also when everything else was let go.
-            let pedals = Buttons(self.pad_holds.0 & PEDALS_AND_WHEEL.0);
+            let pedals = Buttons((self.pad_holds | touched.holds).0 & PEDALS_AND_WHEEL.0);
             press(s, pedals.without(held));
         }
         pads.need_watching(pad)
@@ -368,6 +764,7 @@ fn command(s: &mut Session, does: Does) {
     };
     let can_change = s.state().can_change_camera();
     let looks_back = looks_back(s.state());
+    let is_short = s.state().wants_short_countdown();
     let mut run = |c: Command| {
         if let Err(e) = s.run(Caller::Person, c) {
             log::warn!("a driving key did nothing: {e}");
@@ -376,7 +773,7 @@ fn command(s: &mut Session, does: Does) {
     match (does, status) {
         (Does::Pause, Status::Driving) => run(DrivePause {}.into()),
         (Does::Pause, Status::Paused) if !refused => run(DriveResume {}.into()),
-        (Does::Restart, _) => again().into_iter().for_each(run),
+        (Does::Restart, _) => again(is_short).into_iter().for_each(run),
         (Does::Back, _) => back(looks_back).into_iter().for_each(run),
         // As in the game, not in a loop, where the camera is on board anyway, nor when it stands still after the finish.
         (Does::Camera, _) if can_change => run(next_camera().into()),
@@ -392,9 +789,13 @@ fn next_camera() -> CameraChoose {
     }
 }
 
-/// From the countdown, which runs at once whatever was before.
-pub fn again() -> [Command; 2] {
-    [DriveRestart::of().into(), DriveResume {}.into()]
+/// From the countdown, which runs at once whatever was before. `short`: from its last second, as [`tmds_session::State::wants_short_countdown`] has it.
+pub fn again(short: bool) -> [Command; 2] {
+    let restart = DriveRestart {
+        short,
+        ..DriveRestart::of()
+    };
+    [restart.into(), DriveResume {}.into()]
 }
 
 /// What goes on after a pause.
@@ -582,8 +983,12 @@ fn is_with_pad(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp(pad_id())).unwrap_or(false)
 }
 
-/// What somebody has to press for this, in the words of what they drive with: the pad, if that was used last, else the first key they have for it.
+/// What somebody has to press for this, in the words of what they drive with: the pad, if that was used last, else the first key they have for it. Buttons for
+/// fingers say themselves what they do.
 pub fn shown(ctx: &egui::Context, keys: &tmds_session::Keys, d: Does) -> Option<String> {
+    if touch::is_used(ctx) {
+        return None;
+    }
     if is_with_pad(ctx) {
         return Pad::name(d).map(str::to_owned);
     }

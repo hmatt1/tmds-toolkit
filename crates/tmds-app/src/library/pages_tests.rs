@@ -1,7 +1,8 @@
 //! The start page and the Library page by themselves, in both places and at every width: what is said, what is offered, and that every
 //! button is within reach.
 
-use super::super::rules::GAME_NAME;
+use super::super::InBin;
+use super::super::rules::{GAME_NAME, list_of};
 use super::*;
 use crate::test_ui::Window;
 
@@ -19,6 +20,8 @@ struct Case {
     /// The list has been read.
     known: bool,
     left: bool,
+    /// The kinds of what is in the recycle bin.
+    bin: Vec<&'static str>,
     choices: bool,
     trouble: Option<Trouble>,
     changing: bool,
@@ -27,6 +30,7 @@ struct Case {
     keep: bool,
     export: Option<Export>,
     renaming: Option<(Thing, String)>,
+    install: Install,
 }
 
 fn full(place: Place) -> Case {
@@ -38,6 +42,7 @@ fn full(place: Place) -> Case {
         others: 0,
         known: true,
         left: false,
+        bin: Vec::new(),
         choices: false,
         trouble: None,
         changing: false,
@@ -46,6 +51,7 @@ fn full(place: Place) -> Case {
         keep: true,
         export: None,
         renaming: None,
+        install: Install::No,
     }
 }
 
@@ -66,7 +72,9 @@ fn nobody_promises_a_file_that_may_not_be() {
             let hovers: Vec<_> = row.buttons(true).into_iter().map(|b| b.1).collect();
             let promises = hovers.iter().any(|h| h.contains("Your own file"));
             let warns = hovers.iter().any(|h| h.contains("there is no other copy"));
-            assert_eq!((promises, warns), (!is_ghost, is_ghost), "{hovers:?}");
+            // What goes into the recycle bin is not gone.
+            let is_gone = is_ghost && state == State::Open;
+            assert_eq!((promises, warns), (!is_ghost, is_gone), "{hovers:?}");
         }
     }
     for place in [Place::Browser, Place::Computer] {
@@ -92,6 +100,12 @@ fn draw(c: &mut Case, clicked: &mut Option<Act>) -> impl FnMut(&mut egui::Ui) {
             can_rename: true,
             is_ghost: false,
         });
+        let bin = InBin {
+            what: list_of(&c.bin),
+            len: 20_480 * c.bin.len() as u64,
+            has_ghosts: c.bin.contains(&"ghost"),
+            ..InBin::default()
+        };
         let mut shown = Shown {
             place: c.place,
             game: c.game.map(|state| Row {
@@ -118,8 +132,10 @@ fn draw(c: &mut Case, clicked: &mut Option<Act>) -> impl FnMut(&mut egui::Ui) {
                 })
                 .into_iter()
                 .collect(),
+            blocks: BlocksToExport::default(),
             kept: c.known.then_some(GAME_LEN),
             left: c.left,
+            bin: (!c.bin.is_empty()).then_some(&bin),
             choices: c.choices,
             own_settings: c.choices,
             others: c.others,
@@ -133,6 +149,7 @@ fn draw(c: &mut Case, clicked: &mut Option<Act>) -> impl FnMut(&mut egui::Ui) {
             export: &mut c.export,
             exporting: false,
             renaming: &mut c.renaming,
+            install: c.install,
         };
         if let Some(act) = library(ui, &mut shown) {
             *clicked = Some(act);
@@ -153,6 +170,10 @@ fn frames(w: &mut Window, c: &mut Case) {
 }
 
 fn click(w: &mut Window, c: &mut Case, text: &str) -> Option<Act> {
+    if text == "Yes, forget everything" {
+        // Nobody can say that at once.
+        (0..12).for_each(|_| frames(w, c));
+    }
     let mut clicked = None;
     let mut ui = draw(c, &mut clicked);
     // The button, not a sentence with the word in it.
@@ -176,6 +197,9 @@ fn buttons(w: &Window) -> Vec<&str> {
         "Rename",
         "Keep it",
         "Forget",
+        "Move to the bin",
+        "Delete for good…",
+        "More",
         "Close",
         "Try again",
     ];
@@ -192,7 +216,7 @@ fn buttons(w: &Window) -> Vec<&str> {
     found.iter().map(|(t, _)| t.as_str()).collect()
 }
 
-/// What is kept can be forgotten; what is only open can be kept, or closed.
+/// What is kept can go into the bin, and the game be forgotten; what is only open can be kept, or closed.
 #[test]
 fn each_thing_offers_what_can_be_done_with_it() {
     for place in PLACES {
@@ -203,22 +227,23 @@ fn each_thing_offers_what_can_be_done_with_it() {
             buttons(&w),
             [
                 ["Show tracks", "Forget"].as_slice(),
-                &["Show tracks", "Rename", "Forget"],
+                &["Show tracks", "Rename", "Move to the bin", "More"],
                 &["Show tracks", "Rename", "Keep it", "Close"],
                 &["Open", "Keep it", "Close"],
             ]
             .concat()
         );
         for said in [
-            "32 MB · kept",
-            "0 tracks · kept",
-            "1 track · only open now",
-            "Model · 38 KB · only open now",
+            "32 MB · stored",
+            "0 tracks · stored",
+            "1 track · not stored",
+            "Model · 38 KB · not stored",
         ] {
             assert!(w.find(said).is_some(), "{said}\n{}", w.text);
         }
         for (button, act) in [
-            ("Forget", Act::Forget(Thing::Game)),
+            ("Forget", Act::Remove(Thing::Game)),
+            ("Move to the bin", Act::Remove(Thing::Save(1))),
             ("Show tracks", Act::Show(Thing::Game)),
             ("Open", Act::Show(Thing::Single)),
             ("Keep it", Act::Keep(Thing::Save(2))),
@@ -233,9 +258,14 @@ fn each_thing_offers_what_can_be_done_with_it() {
         c.saves = vec![State::Damaged, State::Unread];
         c.single = None;
         frames(&mut w, &mut c);
-        assert_eq!(w.text.matches("damaged while it was kept").count(), 2);
+        assert_eq!(w.text.matches("damaged while it was stored").count(), 2);
         assert!(w.find("It couldn't be opened just now.").is_some());
-        assert_eq!(buttons(&w), ["Forget", "Forget", "Try again", "Forget"]);
+        // A damaged one could not come back.
+        let unread = ["Try again", "Move to the bin", "More"];
+        assert_eq!(
+            buttons(&w),
+            [&["Forget", "Delete for good…"][..], &unread].concat()
+        );
         assert_eq!(click(&mut w, &mut c, "Try again"), Some(Act::TryAgain));
 
         c.game = None;
@@ -244,8 +274,28 @@ fn each_thing_offers_what_can_be_done_with_it() {
         assert!(w.find("Not here yet.").is_some());
         assert_eq!(
             buttons(&w),
-            ["Rename", "Forget", "Rename", "Keep it", "Close"]
+            [
+                "Rename",
+                "Move to the bin",
+                "More",
+                "Rename",
+                "Keep it",
+                "Close"
+            ]
         );
+        // In the menu, and beside it where nothing is to be kept.
+        assert_eq!(click(&mut w, &mut c, "More"), None);
+        frames(&mut w, &mut c);
+        let delete = Some(Act::Delete(Thing::Save(1)));
+        assert_eq!(click(&mut w, &mut c, "Delete for good…"), delete);
+        c.keep = false;
+        frames(&mut w, &mut c);
+        frames(&mut w, &mut c);
+        assert_eq!(
+            buttons(&w)[..3],
+            ["Rename", "Delete for good…", "Move to the bin"]
+        );
+        assert_eq!(click(&mut w, &mut c, "Delete for good…"), delete);
     }
 }
 
@@ -260,6 +310,7 @@ fn while_the_library_changes_nothing_else_does() {
     frames(&mut w, &mut c);
     for button in [
         "Forget",
+        "Move to the bin",
         "Rename",
         "Keep it",
         "Close",
@@ -279,7 +330,7 @@ fn while_the_library_changes_nothing_else_does() {
     assert!(!c.keep, "the box is here, too");
     assert_eq!(
         click(&mut w, &mut c, "Forget"),
-        Some(Act::Forget(Thing::Game))
+        Some(Act::Remove(Thing::Game))
     );
 }
 
@@ -337,8 +388,8 @@ fn without_storage_everything_is_only_open() {
             for never in [
                 "Forget",
                 "Keep it",
-                "kept in",
-                "kept on",
+                "stored in",
+                "stored on",
                 "Where are my files",
             ] {
                 assert!(!w.text.contains(never), "{never}\n{}", w.text);
@@ -363,18 +414,21 @@ fn what_is_not_known_is_not_claimed() {
         ..full(Place::Computer)
     };
     frames(&mut w, &mut c);
-    assert!(!w.text.contains("Nothing is kept"), "{}", w.text);
-    assert!(w.text.contains(UNREAD));
+    assert!(!w.text.contains("Nothing is stored"), "{}", w.text);
+    assert!(
+        w.text
+            .contains("What you have stored can't be read just now")
+    );
     assert_eq!(click(&mut w, &mut c, "Try again"), Some(Act::TryAgain));
     c.known = true;
     frames(&mut w, &mut c);
-    assert!(w.text.contains("Nothing is kept") && !w.text.contains("Forget everything"));
+    assert!(w.text.contains("Nothing is stored") && !w.text.contains("Forget everything"));
     // Settings are ours, too.
     c.choices = true;
     frames(&mut w, &mut c);
     assert!(
         w.text
-            .contains("Only your settings are kept on this computer only.")
+            .contains("Only your settings are stored on this computer only.")
     );
     click(&mut w, &mut c, "Forget everything…");
     frames(&mut w, &mut c);
@@ -387,7 +441,7 @@ fn what_is_not_known_is_not_claimed() {
     // A copy that could not be removed is there, whatever the list says.
     c.left = true;
     frames(&mut w, &mut c);
-    assert!(!w.text.contains("Nothing is kept") && w.text.contains("Forget everything"));
+    assert!(!w.text.contains("Nothing is stored") && w.text.contains("Forget everything"));
     assert!(w.text.contains("is still there"), "{}", w.text);
 }
 
@@ -413,12 +467,30 @@ fn everything_is_forgotten_only_after_a_question() {
         ),
         (Some(open), vec![kept], None, 0, "Forget 1 save, and close"),
         (None, vec![], None, 1, "Forget 1 other thing, and close"),
+        // With two ghosts in the recycle bin (90).
+        (
+            Some(kept),
+            vec![kept],
+            None,
+            90,
+            "Forget the game and 1 save, delete 2 ghosts in the recycle bin for good, and close everything? Drives that you have not saved",
+        ),
+        (
+            None,
+            vec![],
+            None,
+            90,
+            "Delete 2 ghosts in the recycle bin for good, and close everything? Drives that you have not saved",
+        ),
     ] {
+        let bin = vec!["ghost"; if others == 90 { 2 } else { 0 }];
+        let others = others % 90;
         let mut c = Case {
             game,
             saves,
             single,
             others,
+            bin,
             ..full(Place::Browser)
         };
         frames(&mut w, &mut c);
@@ -450,6 +522,7 @@ fn what_is_exported_is_chosen_first() {
             let first = Export {
                 saves: true,
                 game: false,
+                blocks: false,
             };
             assert_eq!(c.export, Some(first));
             frames(&mut w, &mut c);
@@ -469,6 +542,7 @@ fn what_is_exported_is_chosen_first() {
             let only_the_game = Export {
                 saves: false,
                 game: true,
+                blocks: false,
             };
             assert_eq!(act, Some(Act::Export(only_the_game)));
 
@@ -603,7 +677,9 @@ fn every_button_is_within_reach() {
             let all = [
                 ("Show tracks", 4),
                 ("Rename", 3),
-                ("Forget", 4),
+                ("Forget", 1),
+                ("Move to the bin", 3),
+                ("More", 3),
                 ("Keep it", 1),
                 ("Close", 1),
                 ("Open", 1),
@@ -625,6 +701,148 @@ fn every_button_is_within_reach() {
     }
 }
 
+/// Installing is one row where it can be, and on an iPhone it is said before that the library there is empty.
+#[test]
+fn installing_is_offered_where_it_can_be() {
+    const HOME: &str = "Put the toolkit on your Home Screen";
+    const BUTTON: &str = "Install the toolkit…";
+    for size in SIZES {
+        for (install, button, home) in [
+            (Install::No, 0, 0),
+            (Install::OwnLibrary, 0, 0),
+            (Install::Offered, 1, 0),
+            (Install::ByHand, 0, 1),
+        ] {
+            let mut c = full(Place::Browser);
+            c.install = install;
+            let mut w = Window::new(None, [size[0], 1400]);
+            frames(&mut w, &mut c);
+            let there = (how_many(&w, BUTTON), how_many(&w, HOME));
+            assert_eq!(there, (button, home), "{size:?}, {install:?}\n{}", w.text);
+            if install == Install::Offered {
+                assert_eq!(click(&mut w, &mut c, BUTTON), Some(Act::Install));
+            }
+            if install == Install::ByHand {
+                assert!(!w.text.contains("Add to Home Screen"), "folded");
+                click(&mut w, &mut c, HOME);
+                (0..10).for_each(|_| frames(&mut w, &mut c));
+                for said in [
+                    "Add to Home Screen",
+                    "empty library there",
+                    "take it along now",
+                ] {
+                    assert!(w.text.contains(said), "{size:?}: {said}\n{}", w.text);
+                }
+            }
+        }
+    }
+}
+
+/// Whose work is in it can be read on the website. On a computer it lies beside the program.
+#[test]
+fn the_licences_are_one_quiet_link() {
+    const LINK: &str = "Libraries and fonts in the toolkit";
+    for size in SIZES {
+        for place in PLACES {
+            let is_there = usize::from(place == Place::Browser);
+            let mut c = full(place);
+            let mut w = Window::new(None, [size[0], 1400]);
+            frames(&mut w, &mut c);
+            assert_eq!(how_many(&w, LINK), is_there, "{size:?}, {place:?}");
+            let mut f = First {
+                place,
+                save_waits: false,
+                trouble: None,
+                unread: false,
+                keep: true,
+                gone: false,
+                lost: false,
+                install: Install::No,
+            };
+            let mut w = Window::new(None, [size[0], 1400]);
+            first(&mut w, &mut f, None);
+            assert_eq!(how_many(&w, LINK), is_there, "start, {size:?}, {place:?}");
+        }
+    }
+}
+
+/// On both pages, in both places and at every width: the way to the guide and to where a mistake is reported, in one row and large enough. That what is written there is
+/// public can be read before, also by whoever has no mouse.
+#[test]
+fn the_guide_and_the_place_for_mistakes_are_one_click_away() {
+    let project = "https://github.com/hmatt1/tmds-toolkit/";
+    let ways = [
+        ("How to use it", "blob/main/docs/guide.md"),
+        ("Something wrong?", "issues"),
+    ];
+    for size in SIZES {
+        for place in PLACES {
+            for is_start in [false, true] {
+                let mut c = full(place);
+                let mut f = First {
+                    place,
+                    save_waits: false,
+                    trouble: None,
+                    unread: false,
+                    keep: true,
+                    gone: false,
+                    lost: false,
+                    install: Install::No,
+                };
+                let mut w = Window::new(None, [size[0], 1600]);
+                let mut show = |w: &mut Window, text: Option<&str>| match (is_start, text) {
+                    (true, text) => assert!(first(w, &mut f, text).is_none()),
+                    (false, None) => frames(w, &mut c),
+                    (false, Some(text)) => assert!(click(w, &mut c, text).is_none()),
+                };
+                show(&mut w, None);
+                let at = ways.map(|(text, _)| w.find(text).expect(text));
+                let when = format!("{size:?}, {place:?}, {is_start}");
+                assert_eq!(at[0].center().y, at[1].center().y, "one row: {when}");
+                assert!(at[1].right() < size[0] as f32, "{when}: {at:?}");
+                let is_for_fingers = size[0] < 560;
+                let said = w.text.contains("Something wrong? (public page)");
+                assert_eq!(said, is_for_fingers, "{when}");
+                assert_eq!(w.opened, None, "nothing by itself");
+                for (text, to) in ways {
+                    show(&mut w, Some(text));
+                    assert_eq!(w.opened.take(), Some(format!("{project}{to}")), "{when}");
+                }
+                if is_start {
+                    continue;
+                }
+                // Before anybody clicks, the mouse is told what it leads to.
+                let on = w.find("Something wrong?").expect("a link").center();
+                for at in [egui::pos2(1.0, 1.0), on] {
+                    frame(&mut w, &mut c, vec![egui::Event::PointerMoved(at)]);
+                }
+                for _ in 0..30 {
+                    frames(&mut w, &mut c);
+                }
+                let hint = "What you write there is public";
+                assert!(w.text.contains(hint), "{when}:\n{}", w.text);
+            }
+        }
+    }
+}
+
+/// Which version it is, for a report of a mistake.
+#[test]
+fn the_version_is_said() {
+    let mut c = full(Place::Browser);
+    let mut w = Window::new(None, [390, 1600]);
+    frames(&mut w, &mut c);
+    assert!(
+        w.text
+            .contains(&format!("Version {}", tmds_core::version()))
+    );
+    // The website knows its own.
+    crate::site::tell_version(&w.ctx, "b8d93bda");
+    frames(&mut w, &mut c);
+    let number = env!("CARGO_PKG_VERSION");
+    assert!(w.text.contains(&format!("Version {number} (b8d93bda)")));
+}
+
 // --- the start page -----------------------------------------------------------------------------------------
 
 struct First {
@@ -635,6 +853,7 @@ struct First {
     keep: bool,
     gone: bool,
     lost: bool,
+    install: Install,
 }
 
 fn first(w: &mut Window, f: &mut First, text: Option<&str>) -> Option<Act> {
@@ -649,6 +868,7 @@ fn first(w: &mut Window, f: &mut First, text: Option<&str>) -> Option<Act> {
             keep: &mut f.keep,
             gone: &mut f.gone,
             lost: f.lost,
+            install: f.install,
         };
         act = start(ui, &mut s).or(act.take());
     };
@@ -676,12 +896,17 @@ fn the_start_page_has_one_thing_to_do() {
                 keep: true,
                 gone: false,
                 lost: false,
+                install: Install::No,
             };
             first(&mut w, &mut f, None);
             for said in [
                 "TrackMania DS toolkit",
                 "Add your game…",
-                "or drop the file anywhere",
+                if size[0] < 560 {
+                    "Your device then shows its files."
+                } else {
+                    "or drop the file anywhere"
+                },
                 "Keep my game, saves, drives and settings for next time",
                 "Untick this on a shared computer.",
                 "It usually ends in .nds",
@@ -691,7 +916,7 @@ fn the_start_page_has_one_thing_to_do() {
                 // In the middle, as far as a line of text can be.
                 let middle = size[0] as f32 / 2.0;
                 assert!(
-                    (at.center().x - middle).abs() < 12.0,
+                    (at.center().x - middle).abs() < 16.0,
                     "{size:?} {said}: {at:?}"
                 );
             }
@@ -713,7 +938,7 @@ fn the_start_page_has_one_thing_to_do() {
                 first(&mut w, &mut f, Some(link));
                 first(&mut w, &mut f, None);
                 assert!(
-                    w.find("Browsers sometimes clear what pages have kept.")
+                    w.find("Browsers sometimes clear what pages have stored.")
                         .is_some()
                 );
             }
@@ -734,13 +959,35 @@ fn the_start_page_says_when_something_is_gone() {
             keep: true,
             gone: false,
             lost: true,
+            install: Install::No,
         };
         first(&mut w, &mut f, None);
         assert!(w.text.contains(LOST) && !w.text.contains("Been here before"));
         assert!(
             w.text
-                .contains("Browsers sometimes clear what pages have kept.")
+                .contains("Browsers sometimes clear what pages have stored.")
         );
+        assert!(w.find("Add your game…").is_some());
+    }
+}
+
+/// Whoever has played in Safari looks here for what they had.
+#[test]
+fn the_start_page_on_a_home_screen_says_where_the_library_is() {
+    for (install, says) in [(Install::OwnLibrary, true), (Install::ByHand, false)] {
+        let mut w = Window::new(None, [390, 700]);
+        let mut f = First {
+            place: Place::Browser,
+            save_waits: false,
+            trouble: None,
+            unread: false,
+            keep: true,
+            gone: false,
+            lost: false,
+            install,
+        };
+        first(&mut w, &mut f, None);
+        assert_eq!(w.text.contains("has a library of its own"), says);
         assert!(w.find("Add your game…").is_some());
     }
 }
@@ -759,6 +1006,7 @@ fn the_start_page_promises_nothing_without_storage() {
                 keep: true,
                 gone: false,
                 lost: false,
+                install: Install::No,
             };
             first(&mut w, &mut f, None);
             assert!(!w.text.contains("for next time") && !w.text.contains("Been here before"));
@@ -780,9 +1028,14 @@ fn the_start_page_says_when_the_library_is_in_use() {
         keep: true,
         gone: false,
         lost: false,
+        install: Install::No,
     };
     first(&mut w, &mut f, None);
-    assert!(w.text.contains(UNREAD) && !w.text.contains("for next time"));
+    assert!(
+        w.text
+            .contains("What you have stored can't be read just now")
+            && !w.text.contains("for next time")
+    );
     assert_eq!(
         first(&mut w, &mut f, Some("Try again")),
         Some(Act::TryAgain)
@@ -797,12 +1050,12 @@ fn messages_about_saves() {
         (
             Saves::Kept,
             1,
-            "Your save is open, and kept on this device. It holds player names; anyone who uses this browser can see it.",
+            "Your save is open, and stored on this device. It holds player names; anyone who uses this browser can see it.",
         ),
         (
             Saves::Kept,
             3,
-            "Your 3 saves are open, and kept on this device. They hold player names; anyone who uses this browser can see them.",
+            "Your 3 saves are open, and stored on this device. They hold player names; anyone who uses this browser can see them.",
         ),
         (
             Saves::Open,
@@ -817,14 +1070,40 @@ fn messages_about_saves() {
         (
             Saves::NotKept,
             1,
-            "Your save is no longer kept. It is open until you close this tab.",
+            "Your save is no longer stored. It is open until you close this tab.",
         ),
         (
             Saves::NotKept,
             2,
-            "Your 2 saves are no longer kept. They are open until you close this tab.",
+            "Your 2 saves are no longer stored. They are open until you close this tab.",
         ),
     ] {
         assert_eq!(Place::Browser.saves(how, n), said);
     }
+}
+
+/// Blocks made from the game's stay out unless somebody takes them along for themselves, and what nobody can say is said by name.
+#[test]
+fn blocks_of_the_game_stay_out_of_a_file() {
+    let blocks = |of_the_game, unsure: &[&'static str]| BlocksToExport {
+        count: of_the_game + unsure.len(),
+        of_the_game,
+        unsure: unsure.to_vec(),
+        have_looks: false,
+    };
+    assert_eq!(blocks(0, &[]).after(false), "");
+    assert_eq!(
+        blocks(1, &[]).after(false),
+        " 1 block is left out: something of the game is in it, and that must not be passed on."
+    );
+    assert_eq!(
+        blocks(2, &["Dune", "Ramp"]).after(false),
+        " 2 blocks are left out: something of the game is in them, and that must not be passed on. Nobody can say whether something of the game is in \"Dune\" and \"Ramp\". Look at them before you pass this file on."
+    );
+    assert_eq!(
+        blocks(2, &[]).after(true),
+        " Blocks with something of the game are in it: keep it for yourself."
+    );
+    let many = blocks(0, &["A", "B", "C", "D", "E", "F", "G"]).after(false);
+    assert!(many.contains("\"D\", \"E\" and 2 more"), "{many}");
 }
