@@ -13,7 +13,7 @@ use judge::judge;
 use made_up::{Beeper, GpuPainter, Painter};
 use place::{Place, film, settings};
 use tmds_video::media_foundation::MediaFoundation;
-use tmds_video::{Film, IfThere, Quality, Ratio, Settings, UPDATES};
+use tmds_video::{Error, Film, IfThere, Quality, Ratio, Settings, UPDATES};
 
 fn make_and_judge(name: &str, s: &Settings) {
     let place = Place::new(name);
@@ -160,7 +160,8 @@ fn pictures_from_the_gpu() {
     }
 }
 
-/// Beyond 4 GB places in a file need more digits, in Windows' file and in ours.
+/// Beyond 4 GB places in a file need more digits, in Windows' file and in ours. With so many pictures Windows' encoder now and then gets stuck when others are at work as well.
+/// Then the film has to give up, leave nothing, and can be made again.
 #[test]
 #[ignore = "needs ffmpeg, 10 GB of room and 10 minutes"]
 fn more_than_four_gigabytes() {
@@ -171,12 +172,25 @@ fn more_than_four_gigabytes() {
     s.quality = Quality::Best;
     s.to_step = 540_000;
     let g = pollster::block_on(tmds_render::create_gpu()).expect("a GPU");
-    let pictures = GpuPainter::of(&g.device, &g.queue, Painter::hard_to_pack(s.size));
-    let encoder = MediaFoundation::new(&s, &to, IfThere::Refuse).expect("an encoder");
-    let sound = Some(Beeper { clock: s.clock() });
-    let film = Film::new(&s, pictures, sound, encoder, Some((g.device, g.queue)));
     let start = std::time::Instant::now();
-    film.expect("a film").run().expect("the film");
+    let make = || {
+        let pictures = GpuPainter::of(&g.device, &g.queue, Painter::hard_to_pack(s.size));
+        let encoder = MediaFoundation::new(&s, &to, IfThere::Refuse).expect("an encoder");
+        let sound = Some(Beeper { clock: s.clock() });
+        let gpu = Some((g.device.clone(), g.queue.clone()));
+        let film = Film::new(&s, pictures, sound, encoder, gpu);
+        film.expect("a film").run()
+    };
+    let mut made = make();
+    for again in 1..=3 {
+        if !matches!(made, Err(Error::Stuck)) {
+            break;
+        }
+        println!("Windows' encoder got stuck, try {again} again");
+        assert_eq!(place.files(), [""; 0]);
+        made = make();
+    }
+    made.expect("the film");
     let bytes = std::fs::metadata(&to).expect("the film").len();
     println!(
         "{} pictures, {bytes} bytes, about {} expected, {:.0} s",

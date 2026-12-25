@@ -154,11 +154,36 @@ impl Shared {
         self.until("the end of the other program", |_| {
             child.try_wait().expect("asks").is_some()
         });
-        let out = child.wait_with_output().expect("ends");
-        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-        let said = text(&out.stdout) + &text(&out.stderr);
-        assert!(out.status.success() && said.contains("1 passed"), "{said}");
+        let (is_good, said) = words_of(child);
+        assert!(is_good, "{said}");
     }
+
+    /// Goes on until the other program has come so far. If it ends before that, what it has said is why.
+    fn until_it(
+        &mut self,
+        mut child: Child,
+        what: &str,
+        mut is_so: impl FnMut(&mut Self) -> bool,
+    ) -> Child {
+        let (mut has_ended, mut is_there) = (false, false);
+        self.until(what, |s| {
+            has_ended = child.try_wait().expect("asks").is_some();
+            is_there = is_so(s);
+            is_there || has_ended
+        });
+        if !is_there {
+            panic!("it has ended before {what}: {}", words_of(child).1);
+        }
+        child
+    }
+}
+
+/// Whether a program that has ended has ended well, and all that it has said.
+fn words_of(child: Child) -> (bool, String) {
+    let out = child.wait_with_output().expect("ends");
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    let said = text(&out.stdout) + &text(&out.stderr);
+    (out.status.success() && said.contains("1 passed"), said)
 }
 
 fn join() -> Joined {
@@ -191,9 +216,11 @@ fn as_another_program() {
         "works" => {
             let hello = works(app, "app.hello", json!({}));
             assert_eq!(
-                (&hello["studio"], &hello["window"], &hello["you"]),
-                (&json!("joined"), &json!(true), &json!("c1"))
+                (&hello["studio"], &hello["window"]),
+                (&json!("joined"), &json!(true))
             );
+            let you = hello["you"].as_str().expect("a name");
+            assert!(you.starts_with('c'), "{you}");
             let ghosts = works(app, "ghosts.list", json!({}));
             assert_eq!(ghosts["ghosts"].as_array().map(Vec::len), Some(3));
             // It drives, plays, edits, and compares.
@@ -294,7 +321,7 @@ fn another_program_works_in_the_app() {
     s.switch_on();
     let child = s.child("works");
     let mut seen = Vec::new();
-    s.until("somebody", |s| {
+    let child = s.until_it(child, "somebody", |s| {
         let text = &s.a.w.text;
         seen.extend(
             text.lines()
@@ -333,10 +360,15 @@ fn another_program_works_in_the_app() {
 fn one_click_ends_it() {
     let mut s = Shared::with_race("join-stop");
     s.switch_on();
+    // Another app that starts looks whether this one is still there, and is gone again. So the program is not always the first who comes.
+    let at = join_folder(&s.dir.0);
+    let knock = std::thread::spawn(move || Joined::new(&at, None, "x").map(drop));
+    s.until("a knock", |_| knock.is_finished());
+    knock.join().expect("no panic").expect("a knock");
     let child = s.child("waits");
-    s.until("the program at the wheel", |s| {
+    let child = s.until_it(child, "the program at the wheel", |s| {
         let who = s.a.app.host.studio().read().drive.who();
-        who == Some(Caller::Connection(1))
+        matches!(who, Some(Caller::Connection(_)))
     });
     s.a.says("the test is driving");
     // The person does something, and the program is told so.
