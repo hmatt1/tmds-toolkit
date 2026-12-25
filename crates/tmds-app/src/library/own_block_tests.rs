@@ -613,6 +613,8 @@ fn blocks_made_from_the_games_are_not_exported() {
     a.add("x.tmdsblock", &looks.write().expect("a file"));
     a.says("Names inside of its look, which everybody can read who gets the file: Square, red.");
     a.says("a photo often says where and when it was taken");
+    // And before anybody drives: what is seen is a metre above the road.
+    a.says("On the ground: the car sinks up to 1.0 m into what is seen");
     a.says("Nobody can say here whether something of the game is in it.");
     a.keep_it();
     let said: Vec<_> = a

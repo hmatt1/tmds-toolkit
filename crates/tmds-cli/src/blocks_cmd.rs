@@ -18,9 +18,12 @@ use tmds_core::pieces::Catalog;
 use tmds_core::rom::{Rom, SUPPORTED_SIZE};
 use tmds_core::tracks::{PILLARS_NOTE, TrackLibrary};
 use tmds_core::vfs::Vfs;
-use tmds_models::open::ds_looks;
+use tmds_models::open::{FromGame, Whose, ds_looks, is_lifted};
 
-use crate::block_looks::{Looks, looks_of, sentences, why_not};
+use crate::block_looks::{
+    AboutLooks, Looks, Seen, about_looks, compared, from_the_game, looks_of, other_ground_of,
+    sentences, unseen_paint, why_not,
+};
 use crate::into_game_cmd::{OnTrack, medals, on_tracks, room};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -144,6 +147,11 @@ struct Beside {
     room: String,
     /// Its looks as the real game needs them.
     looks: Looks,
+    seen: Seen,
+    /// What of the game is in its looks.
+    from_game: Vec<(bool, bool, FromGame)>,
+    /// Where one drives on another ground than one sees.
+    other_ground: [Option<Finding>; 2],
 }
 
 fn beside(rom: &Path, file: &BlockFile) -> Result<Beside> {
@@ -164,7 +172,11 @@ fn beside(rom: &Path, file: &BlockFile) -> Result<Beside> {
         apart(&triangles_of(shape.mesh()), &triangles_of(&there.1))
     });
     let blocks = [file.block.clone()];
-    let looks = looks_of(&[file], &vfs, catalog)?.remove(0);
+    let AboutLooks {
+        looks,
+        seen: seen_and_driven,
+        from_game,
+    } = about_looks(file, &vfs, catalog)?;
     let ready = ForTheGame {
         block: file.block.clone(),
         looks: looks.as_ref().map(|l| ds_looks(l)).unwrap_or_default(),
@@ -173,7 +185,10 @@ fn beside(rom: &Path, file: &BlockFile) -> Result<Beside> {
     let (tracks, _) = on_tracks(&library, &vfs, &blocks, &changed)?;
     let copy = GameCopy::of(&rom, &changed);
     Ok(Beside {
-        origin: file.origin(Some(&games)),
+        origin: Origin {
+            is_in_a_look: from_game.iter().any(|f| f.2.is_certain()),
+            ..file.origin(Some(&games))
+        },
         on: Footprint::of(catalog, piece),
         apart,
         room: room(&copy, &tracks),
@@ -181,6 +196,9 @@ fn beside(rom: &Path, file: &BlockFile) -> Result<Beside> {
         has_pillars: piece.combo_parts.is_some(),
         tracks,
         looks,
+        seen: seen_and_driven,
+        from_game,
+        other_ground: other_ground_of(file, &vfs, catalog),
     })
 }
 
@@ -211,7 +229,8 @@ pub fn look(file: &BlockFile, rom: Option<&Path>) -> Result<Checked> {
     let stands_for = file.stands_for();
 
     // First of all whose it is.
-    let mut t = whose(file, &origin, game.is_some());
+    let from_game = game.as_ref().map(|g| &g.from_game[..]);
+    let mut t = whose(file, &origin, from_game);
     let _ = writeln!(t, "Block:      {}, version {}", file.name, file.revision);
     let [x, y, z] = file.size;
     let _ = writeln!(t, "Stands for: {stands_for}, {x} x {y} x {z} cells");
@@ -321,18 +340,42 @@ pub fn look(file: &BlockFile, rom: Option<&Path>) -> Result<Checked> {
                 one[key] = json!({ "bytes": l.bytes().len() });
             }
         }
+        let is_with_look = part.look.is_some() || is_lifted(file, i == 1);
+        let mut unknown = None;
+        match game.as_ref().map(|g| &g.seen[i]) {
+            None if is_with_look => unknown = Some("that needs --game".to_owned()),
+            Some(Some(Ok(more))) => all.extend(more.iter().cloned()),
+            Some(Some(Err(why))) => unknown = Some(why.clone()),
+            _ => {}
+        }
+        all.extend(game.as_ref().and_then(|g| g.other_ground[i].clone()));
         for f in &all {
             let _ = writeln!(t, "  - {f}.");
         }
+        one["seen_compared_with_driven"] = json!(is_with_look && unknown.is_none());
         found += all.len();
         let mut list: Vec<Value> = all
             .iter()
-            .map(|f| json!({ "code": f.code(), "message": f.to_string(), "at_raw": f.place() }))
+            .map(|f| {
+                let mut one =
+                    json!({ "code": f.code(), "message": f.to_string(), "at_raw": f.place() });
+                if let Some(spot) = f.spot() {
+                    one["apart_raw"] = (spot.by > 0).then_some(spot.by).into();
+                    one["area"] = spot.area.into();
+                    one["places"] = spot.count.into();
+                }
+                one
+            })
             .collect();
         // What is seen and what is driven on.
         if let Some((far, at)) = game.as_ref().and_then(|g| g.apart[i]) {
+            let seen = if is_lifted(file, i == 1) {
+                "it has no look of its own: the toolkit shows the game's block, lifted, but in a copy of the game that one is seen as it is, and"
+            } else {
+                "it has no look of its own, so the game's block is seen, and"
+            };
             let text = format!(
-                "it has no look of its own, so the game's block is seen, and what is driven on is up to {:.1} m away from that one's ground, at {}",
+                "{seen} what is driven on is up to {:.1} m away from that one's ground, at {}",
                 f64::from(far) / 4096.0,
                 At(at)
             );
@@ -342,11 +385,13 @@ pub fn look(file: &BlockFile, rom: Option<&Path>) -> Result<Checked> {
                 found += 1;
                 list.push(json!({ "code": "not_what_is_seen", "message": text, "at_raw": at, "apart_raw": far }));
             }
-        } else if part.shape.is_some() && part.look.is_some() {
+        }
+        if let Some(why) = unknown {
             let _ = writeln!(
                 t,
-                "  Whether that is what is seen: not compared yet. This version cannot look into a .glb."
+                "  Whether one sees what one drives on, nobody can say here: {why}."
             );
+            one["seen_not_compared"] = why.into();
         }
         one["findings"] = Value::Array(list);
         parts.push(one);
@@ -462,12 +507,31 @@ pub fn look(file: &BlockFile, rom: Option<&Path>) -> Result<Checked> {
                 let _ = writeln!(t, "  - {s}");
             }
         }
+        if let Some(why) = unseen_paint(file, &g.other_ground) {
+            let _ = writeln!(
+                t,
+                "  It does not come into a copy of the game as it is: {why}."
+            );
+        }
     }
 
     let copied = origin
         .shape
         .map(|c| json!({ "block": c.block.to_string(), "same_triangles": c.same, "of": c.of, "same_corners_from_above": c.corners, "of_corners": c.of_corners }));
     let looks: Vec<String> = origin.looks.iter().map(Thing::to_string).collect();
+    // `null`: without the game nobody has.
+    let looks_compared = from_game.map(|all| {
+        let one = |(raised, far, f): &(bool, bool, FromGame)| {
+            let pictures = f.pictures.iter().map(|p| json!({ "picture": shown(&p.name), "of": whose_name(&p.of), "games_picture": p.games_name, "is_the_same": p.is_exact }));
+            json!({
+                "height": HEIGHTS[usize::from(*raised)], "far": far,
+                "pictures": f.count, "pictures_not_read": f.unread, "pictures_of_the_game": pictures.collect::<Vec<_>>(),
+                "shapes": f.are_shapes_compared,
+                "shape_copied_from": f.shape.as_ref().map(|s| json!({ "of": whose_name(&s.of), "same_triangles": s.same, "of_triangles": s.triangles, "same_corners": s.corners, "of_corners": s.of_corners })),
+            })
+        };
+        all.iter().map(one).collect::<Vec<_>>()
+    });
     let says: Vec<Option<String>> = file
         .made_from
         .things()
@@ -483,6 +547,7 @@ pub fn look(file: &BlockFile, rom: Option<&Path>) -> Result<Checked> {
         "shape_copied_from": copied, "looks_made_from": looks, "looks_made_from_unknown": origin.looks_unknown, "says_made_from": says,
         "parts": parts, "names_in_looks": names, "names_in_looks_more": more, "looks_unread": unread, "unknown_entries": unknown,
         "fits_into_the_game": game.as_ref().map(|g| g.fits), "looks_come_into_the_game": game.as_ref().map(|g| g.looks.as_ref().is_ok_and(|l| !l.is_empty())),
+        "looks_compared": looks_compared,
         "looks_in_the_game": said, "looks_not_in_the_game": game.as_ref().and_then(|g| g.looks.as_ref().err()).map(why_not),
         "has_pillars": game.as_ref().map(|g| g.has_pillars),
         "tracks_of_the_game": game.as_ref().map(|g| {
@@ -496,8 +561,22 @@ pub fn look(file: &BlockFile, rom: Option<&Path>) -> Result<Checked> {
     })
 }
 
+/// `sta/0x02`, or the path of another model.
+fn whose_name(of: &Whose) -> String {
+    match of {
+        Whose::Block(b) => b.to_string(),
+        Whose::File(path) => path.clone(),
+    }
+}
+
 /// Whether something of the game is in it, in the first lines.
-fn whose(file: &BlockFile, origin: &Origin, is_compared: bool) -> String {
+///
+/// `from_game`: what comparing its looks with the game has shown. `None`: without the game.
+fn whose(
+    file: &BlockFile,
+    origin: &Origin,
+    from_game: Option<&[(bool, bool, FromGame)]>,
+) -> String {
     let mut t = String::new();
     let name = |t: &Thing| match t {
         Thing::Block(b) => format!("the game's block {b}"),
@@ -531,6 +610,9 @@ fn whose(file: &BlockFile, origin: &Origin, is_compared: bool) -> String {
             "Its look was made from something unknown of the game, as a note in it says."
         );
     }
+    for s in from_the_game(from_game.unwrap_or_default()) {
+        let _ = writeln!(t, "{s}");
+    }
     if origin.is_said {
         let said = file.made_from.things();
         let mut said: Vec<String> = said
@@ -558,21 +640,22 @@ fn whose(file: &BlockFile, origin: &Origin, is_compared: bool) -> String {
         FromTheGame::NobodyCanSay => {
             let block = &file.block;
             let has_shape = block.ground.shape.is_some() || block.raised.shape.is_some();
+            let of_looks = match from_game {
+                Some(f) => compared(f),
+                None => "its look is compared only with --game".into(),
+            };
             let why = [
                 (
-                    !is_compared && has_shape,
-                    "its shapes are compared only with --game",
-                ),
-                (
-                    file.looks().next().is_some(),
-                    "pictures in a look cannot be compared yet",
+                    from_game.is_none() && has_shape,
+                    "its shapes are compared only with --game".to_owned(),
                 ),
                 (
                     file.has_unknown(),
-                    "there is something in it that only a newer version knows",
+                    "there is something in it that only a newer version knows".into(),
                 ),
+                (file.looks().next().is_some(), of_looks),
             ];
-            let why: Vec<&str> = why.iter().filter(|w| w.0).map(|w| w.1).collect();
+            let why: Vec<&str> = why.iter().filter(|w| w.0).map(|w| w.1.as_str()).collect();
             writeln!(
                 t,
                 "Whether something of the game is in it, nobody can say here: {}.\n",

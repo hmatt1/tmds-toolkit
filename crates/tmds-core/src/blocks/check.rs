@@ -3,17 +3,19 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
+use super::lift::Ground;
+use super::seen::{How, Spot};
 use super::{BlockFile, BlockName, Shape, Thing};
 use crate::hzc::{Hzc, SurfaceType};
 use crate::pieces::{Catalog, Environment, Piece, collision_file};
 use crate::vfs::Vfs;
 
-const ONE: i32 = 4096;
+pub(super) const ONE: i32 = 4096;
 /// A cell of the track: 32 x 8 x 32 m.
-const CELL: i32 = 32 * ONE;
+pub(super) const CELL: i32 = 32 * ONE;
 const LAYER: i32 = 8 * ONE;
 /// Holes are looked for at points this far apart: half a metre.
-const STEP: i32 = ONE / 2;
+pub(super) const STEP: i32 = ONE / 2;
 /// Corners that are closer than 5 cm and still not one: a gap that a wheel can find.
 const CRACK: i32 = ONE / 20;
 /// From so many triangles on that are exactly those of a block of the game, a shape was made from it. **Measured:** shapes made of random corners on whole
@@ -61,6 +63,11 @@ impl Footprint {
             }
         }
         Some(Self { columns })
+    }
+
+    /// The least x and z of each of its cells, seen from above.
+    pub(super) fn corners(&self) -> impl Iterator<Item = [i32; 2]> + Clone {
+        self.columns.iter().map(|c| c.corner)
     }
 
     /// Whether every column of the other one is in this one as well, as high.
@@ -117,6 +124,10 @@ pub enum Finding {
     GridNotCompared,
     /// The grid is not as it is written today. It counts as it is.
     OtherGrid,
+    /// What is driven on is not what is seen (5.2).
+    NotAsSeen(How, Spot),
+    /// One drives on one ground and sees another: it has no look of its own. The surfaces, as the shape has them.
+    OtherGround { spot: Spot, is: i16, seen: i16 },
 }
 
 /// To be read: `1.5 m`.
@@ -194,6 +205,35 @@ impl fmt::Display for Finding {
             Self::OtherGrid => f.write_str(
                 "its grid was made by another version of the toolkit. It counts as it is, and drives on it stay valid",
             ),
+            Self::OtherGround { spot, is, seen } => {
+                let at = At(spot.at);
+                write!(
+                    f,
+                    "in the real game one drives on {} and sees {}, since it has no look of its own that shows it",
+                    ground_name(*is),
+                    ground_name(*seen)
+                )?;
+                match spot.count {
+                    1 => write!(f, ", on about {} square metres, at {at}", spot.area),
+                    n => write!(f, ", at {n} places, the largest about {} square metres; one is at {at}", spot.area),
+                }
+            }
+            Self::NotAsSeen(how, s) => {
+                let by = m(s.by);
+                match how {
+                    How::Floats => write!(f, "the car floats up to {by} above what is seen")?,
+                    How::SinksIn => write!(f, "the car sinks up to {by} into what is seen")?,
+                    How::UnseenGround => f.write_str("there is ground where nothing is seen: one drives on air")?,
+                    How::NoGround => f.write_str("a road is seen where there is no ground: the car goes through it")?,
+                    How::UnseenWall => f.write_str("there is a wall that nobody sees: the car hits it")?,
+                }
+                let at = At(s.at);
+                match (how, s.count) {
+                    (How::UnseenWall, _) => write!(f, ", about {} square metres of it, around {at}", s.area),
+                    (_, 1) => write!(f, ", on about {} square metres, at {at}", s.area),
+                    (_, n) => write!(f, ", at {n} places, the largest about {} square metres; one is at {at}", s.area),
+                }
+            }
         }
     }
 }
@@ -211,6 +251,20 @@ impl Finding {
             Self::NotInGrid { .. } => "not_in_grid",
             Self::GridNotCompared => "grid_not_compared",
             Self::OtherGrid => "other_grid",
+            Self::OtherGround { .. } => "other_ground_than_seen",
+            Self::NotAsSeen(How::Floats, _) => "floats",
+            Self::NotAsSeen(How::SinksIn, _) => "sinks_in",
+            Self::NotAsSeen(How::UnseenGround, _) => "unseen_ground",
+            Self::NotAsSeen(How::NoGround, _) => "no_ground",
+            Self::NotAsSeen(How::UnseenWall, _) => "unseen_wall",
+        }
+    }
+
+    /// How large it is, for what was compared with what is seen.
+    pub fn spot(&self) -> Option<&Spot> {
+        match self {
+            Self::NotAsSeen(_, spot) | Self::OtherGround { spot, .. } => Some(spot),
+            _ => None,
         }
     }
 
@@ -221,13 +275,27 @@ impl Finding {
             | Self::OnlyFromBelow { at, .. }
             | Self::Holes { at, .. }
             | Self::Cracks { at, .. }
-            | Self::Outside { furthest: at, .. } => Some(*at),
+            | Self::Outside { furthest: at, .. }
+            | Self::OtherGround {
+                spot: Spot { at, .. },
+                ..
+            }
+            | Self::NotAsSeen(_, Spot { at, .. }) => Some(*at),
             _ => None,
         }
     }
 }
 
-type Corners = [Place; 3];
+/// `grass`, as the block editor calls it, or what the game has besides.
+fn ground_name(surface: i16) -> String {
+    let own = Ground::ALL.into_iter().find(|g| g.surface() == surface);
+    let other = || SurfaceType::from_value(surface).map(|s| s.name().to_ascii_lowercase());
+    let own = own.map(|g| g.name().to_owned());
+    own.or_else(other).unwrap_or_else(|| "no ground".into())
+}
+
+/// A triangle.
+pub type Corners = [Place; 3];
 
 fn corners(mesh: &Hzc) -> Vec<Corners> {
     let at = |c: u16| mesh.vertices[usize::from(c)];
@@ -235,7 +303,7 @@ fn corners(mesh: &Hzc) -> Vec<Corners> {
 }
 
 /// Twice the area seen from above: positive if it faces up.
-fn faces_up([a, b, c]: &Corners) -> i64 {
+pub(super) fn faces_up([a, b, c]: &Corners) -> i64 {
     let way = |p: &Place, k: usize| i64::from(p[k]) - i64::from(a[k]);
     way(b, 2) * way(c, 0) - way(b, 0) * way(c, 2)
 }
@@ -335,7 +403,7 @@ fn only_from_below(mesh: &Hzc, all: &[Corners], up: &[Corners]) -> Option<Findin
 }
 
 /// For which points of a row a triangle that faces up lies over them, as seen from above: `from` is the first point, [`STEP`] apart, `n` of them. The row is at `x`.
-fn covered(t: &Corners, x: i32, from: i32, n: usize) -> Option<std::ops::Range<usize>> {
+pub(super) fn covered(t: &Corners, x: i32, from: i32, n: usize) -> Option<std::ops::Range<usize>> {
     let (mut low, mut high) = (i64::MIN, i64::MAX);
     for i in 0..3 {
         // Of `is_under`: what an edge says about z.
@@ -536,14 +604,20 @@ pub struct Origin {
     pub looks_unknown: bool,
     /// Its file says so.
     pub is_said: bool,
-    /// Something in it was not compared: a shape, without the game; a look, whose pictures nobody can compare yet; what only a newer version knows.
+    /// A picture or a shape in one of its looks is the game's. Whoever has compared them puts that here (`tmds_models::open::GamesLooks`): nothing in this crate opens a look.
+    pub is_in_a_look: bool,
+    /// Something in it was not compared: a shape, without the game; a look, also where it was compared and nothing was found, since changed pictures can be the game's all the same; what only a
+    /// newer version knows.
     pub is_open: bool,
 }
 
 impl Origin {
     pub fn answer(&self) -> FromTheGame {
-        let is_so =
-            self.shape.is_some() || !self.looks.is_empty() || self.looks_unknown || self.is_said;
+        let is_so = self.shape.is_some()
+            || !self.looks.is_empty()
+            || self.looks_unknown
+            || self.is_said
+            || self.is_in_a_look;
         match (is_so, self.is_open) {
             (true, _) => FromTheGame::Yes,
             (false, true) => FromTheGame::NobodyCanSay,
@@ -702,7 +776,7 @@ fn length(a: [f64; 3]) -> f64 {
 }
 
 /// From a point to the nearest place of a triangle (Ericson, *Real-Time Collision Detection*, 5.1.5).
-fn distance(p: [f64; 3], &[a, b, c]: &[[f64; 3]; 3]) -> f64 {
+pub(super) fn distance(p: [f64; 3], &[a, b, c]: &[[f64; 3]; 3]) -> f64 {
     let (ab, ac) = (sub(b, a), sub(c, a));
     let to = |u: f64, v: f64| {
         length(sub(

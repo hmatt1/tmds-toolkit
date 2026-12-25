@@ -216,7 +216,7 @@ fn looks_come_into_a_copy_of_the_game() {
         (&track["would_change"], &track["other_ground"]),
         (&json!(true), &json!(false))
     );
-    // Pictures are not compared yet: no patch.
+    // Nothing of the game was found in it, and that proves nothing: no patch.
     let patch = f.path("red.bps");
     let (code, _, err) = into(&[&red, "--patch", &patch]);
     assert!(
@@ -1256,4 +1256,243 @@ fn blocks_come_into_a_copy_of_the_game() {
             && text.contains("Its look comes along into a copy of the game"),
         "{text}"
     );
+}
+
+/// Whoever has a look of their own learns before driving where it is not what one drives on, and what of the game is in it: in words with the place, and for programs.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn looks_are_compared_with_the_ground_and_the_game() {
+    let (f, rom) = (Folder::new("compared"), rom());
+    let square = f.file("red.glb", &red_square());
+    let flat = json!({
+        "corners": [[-16, 0, -16], [-16, 0, 16], [16, 0, 16], [16, 0, -16]],
+        "triangles": [[0, 1, 2, "tarmac"], [0, 2, 3, "tarmac"]],
+    });
+    let make = |v: &Value, out: &str, more: &[&str]| {
+        let shapes = f.file("x.json", v.to_string().as_bytes());
+        let out = f.path(out);
+        good(
+            &[
+                &["blocks", "make", &shapes, "--game", &rom, "-o", &out],
+                more,
+            ]
+            .concat(),
+        );
+        out
+    };
+    let check = |file: &str, with_game: bool| -> (String, Value) {
+        let game: &[&str] = if with_game { &["--game", &rom] } else { &[] };
+        let text = good(&[&["blocks", "check", file], game].concat());
+        let j = good(&[&["blocks", "check", file, "--json"], game].concat());
+        (text, serde_json::from_str(&j).expect("JSON"))
+    };
+
+    // What is seen is a metre above the road.
+    let v = json!({ "stands_for": "sta/0x02", "name": "Low", "unit": "m", "raised": flat });
+    let low = make(&v, "low.tmdsblock", &["--raised-look", &square]);
+    let (text, j) = check(&low, true);
+    for part in [
+        "the car sinks up to 1.0 m into what is seen, on about 1024 square metres, at x 0.2 m, y 0.0 m, z 0.2 m.",
+        "nobody can say here: its look was compared with the game's, and has no pictures. Nothing was found, but a picture that was cut out",
+    ] {
+        assert!(text.contains(part), "no {part:?} in {text}");
+    }
+    let part = &j["parts"][0];
+    let found = &part["findings"][0];
+    assert_eq!(
+        (
+            &found["code"],
+            &found["apart_raw"],
+            &found["area"],
+            &found["places"]
+        ),
+        (&json!("sinks_in"), &json!(4096), &json!(1024), &json!(1))
+    );
+    assert_eq!(found["at_raw"][1], 0);
+    assert_eq!(part["seen_compared_with_driven"], true);
+    assert_eq!(j["something_of_the_game"], "nobody_can_say");
+    let compared = json!([{
+        "height": "raised", "far": false, "pictures": 0, "pictures_not_read": 0, "pictures_of_the_game": [], "shapes": true, "shape_copied_from": null,
+    }]);
+    assert_eq!(j["looks_compared"], compared);
+    // `into-game` says it as well, before anybody has to ask.
+    let text = good(&["blocks", "into-game", &low, "--game", &rom]);
+    assert!(
+        text.contains("  - Raised: the car sinks up to 1.0 m"),
+        "{text}"
+    );
+
+    // Without the game it is said that nobody has compared it.
+    let (text, j) = check(&low, false);
+    assert!(
+        text.contains(
+            "Whether one sees what one drives on, nobody can say here: that needs --game."
+        ),
+        "{text}"
+    );
+    assert_eq!(j["parts"][0]["seen_compared_with_driven"], false);
+    assert_eq!(j["looks_compared"], Value::Null);
+
+    // One of the game's looks from a program that keeps no notes: it is known all the same.
+    let theirs = f.file("theirs.glb", &a_look_of_the_game(&rom));
+    let v = json!({ "stands_for": "sta/0x07", "name": "Theirs" });
+    let theirs = make(&v, "theirs.tmdsblock", &["--ground-look", &theirs]);
+    let (text, j) = check(&theirs, true);
+    assert_eq!(
+        (&j["looks_made_from"], &j["something_of_the_game"]),
+        (&json!([]), &json!("yes"))
+    );
+    let look = &j["looks_compared"][0];
+    assert!(
+        look["shape_copied_from"]["same_triangles"].as_u64() > Some(50),
+        "{look}"
+    );
+    let pictures = look["pictures_of_the_game"].as_array().expect("a list");
+    assert!(pictures.len() > 1 && pictures.iter().all(|p| p["is_the_same"] == true));
+    for part in [
+        "triangles of its look on the ground are exactly those of the game's ",
+        "in its look on the ground is the picture ",
+        "not for giving away",
+    ] {
+        assert!(text.contains(part), "no {part:?} in {text}");
+    }
+    // It is the game's own block in its own place: what is seen there is what the game shows.
+    assert_eq!(j["parts"][0]["findings"], json!([]), "{text}");
+    let patch = f.path("theirs.bps");
+    let (code, _, err) = tmds(&[
+        "blocks",
+        "into-game",
+        &theirs,
+        "--game",
+        &rom,
+        "--patch",
+        &patch,
+    ]);
+    assert!(
+        code == 1 && err.contains("no patch with Theirs: ") && !Path::new(&patch).exists(),
+        "{err}"
+    );
+}
+
+/// The finish of the Stadium as this toolkit saves it, with everything renamed by which our notes are known.
+fn a_look_of_the_game(rom: &str) -> Vec<u8> {
+    use tmds_core::{cars::CarLibrary, rom::Rom, tracks::TrackLibrary, vfs::Vfs};
+    use tmds_models::open::{Game, Subject};
+    let data = std::fs::read(rom).expect("the ROM");
+    let rom = Rom::open(&data).expect("the ROM");
+    let vfs = Vfs::from_rom(&rom).expect("its files");
+    let library = TrackLibrary::from_rom(&rom, &vfs).expect("its tracks");
+    let read = |p: &str| vfs.read_path(p).ok().map(|b| b.into_owned());
+    let game = Game {
+        catalog: &library.catalog,
+        cars: &CarLibrary::from_vfs(&vfs).expect("its cars"),
+        colours: &tmds_models::race_colours(&read).expect("its colours"),
+        read: &read,
+    };
+    let finish = Subject::Block {
+        environment: tmds_core::pieces::Environment::Stadium,
+        id: 0x07,
+        turn: 0,
+        raised: None,
+    };
+    let thing = finish.as_saved(&game, "race").expect("the finish");
+    let saved = thing.write(tmds_models::Light::Game, thing.first_look());
+    let mut glb = saved.expect("a file").bytes;
+    let long = u32::from_le_bytes(glb[12..16].try_into().expect("four")) as usize;
+    let words = &mut glb[20..20 + long];
+    for at in 0..words.len() - 6 {
+        if words[at..].starts_with(b"\"tmds\"") {
+            words[at + 1..at + 5].copy_from_slice(b"none");
+        }
+    }
+    glb
+}
+
+/// The block editor's paint: the real game would show road where the car drives on grass. That is refused with the way out, and `check` says it with the place. A plain hill is not refused, and
+/// it is said that nobody sees it there.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn paint_that_nobody_would_see_is_refused() {
+    use tmds_core::blocks::{BlockFile, Ground, lift::FIELDS};
+    let (f, rom) = (Folder::new("paint"), rom());
+    let hill = f.path("hill.tmdsblock");
+    let lift = [
+        "blocks", "lift", "--game", &rom, "--name", "Up", "--block", "sta/0x02", "--shape", "hill",
+        "-o", &hill,
+    ];
+    good(&lift);
+    let into = |file: &str, more: &[&str]| {
+        tmds(&[&["blocks", "into-game", file, "--game", &rom], more].concat())
+    };
+    let (code, text, err) = into(&hill, &[]);
+    assert_eq!((code, &err[..]), (0, ""));
+    let says = "The real game does not show what you have lifted: one sees its own block as it was, and the car drives over your hill as if through the air.";
+    assert!(text.contains(says), "{text}");
+
+    let first = BlockFile::read(&std::fs::read(&hill).unwrap()).unwrap();
+    let painted = |ground: Ground, out: &str| {
+        let mut recipe = first.recipe().unwrap().unwrap();
+        recipe.made.clear();
+        let mut fields = vec![None; FIELDS * FIELDS];
+        fields[3 * FIELDS + 4] = Some(ground);
+        recipe.grounds = Some((1, fields));
+        let recipe = f.file("recipe.json", &recipe.write());
+        let out = f.path(out);
+        good(&[
+            "blocks", "lift", &recipe, "--game", &rom, "--name", "Green", "-o", &out,
+        ]);
+        out
+    };
+    let green = painted(Ground::Grass, "green.tmdsblock");
+    let copy = f.path("green.nds");
+    let (code, _, err) = into(&green, &["-o", &copy]);
+    for part in [
+        "Green: its painted ground would not be seen. On the ground: in the real game one drives on grass and sees road,",
+        "on about 16 square metres, at x ",
+        "`--ground-look`, or take the paint away",
+    ] {
+        assert!(code == 1 && err.contains(part), "no {part:?} in {err}");
+    }
+    assert!(!Path::new(&copy).exists());
+    let text = good(&["blocks", "check", &green, "--game", &rom]);
+    assert!(
+        text.contains("It does not come into a copy of the game as it is: its painted ground"),
+        "{text}"
+    );
+    let j = good(&["blocks", "check", &green, "--game", &rom, "--json"]);
+    let j: Value = serde_json::from_str(&j).unwrap();
+    for part in j["parts"].as_array().unwrap() {
+        let mut all = part["findings"].as_array().unwrap().iter();
+        let found = all
+            .find(|f| f["code"] == "other_ground_than_seen")
+            .expect("it");
+        assert_eq!((&found["area"], &found["places"]), (&json!(16), &json!(1)));
+        assert!(
+            found["at_raw"][1].as_i64() > Some(0),
+            "up on the hill: {found}"
+        );
+    }
+    // Road on the road is no other ground.
+    let road = painted(Ground::Road, "road.tmdsblock");
+    assert_eq!(into(&road, &[]).0, 0);
+    // With looks of its own at both heights it is somebody's own to say what is seen.
+    let square = f.file("red.glb", &red_square());
+    let seen = f.path("seen.tmdsblock");
+    let make = [
+        "blocks",
+        "make",
+        "--game",
+        &rom,
+        "--new-version-of",
+        &green,
+        "--ground-look",
+        &square,
+        "--raised-look",
+        &square,
+        "-o",
+        &seen,
+    ];
+    good(&make);
+    let (code, _, err) = into(&seen, &[]);
+    assert_eq!((code, &err[..]), (0, ""));
 }
