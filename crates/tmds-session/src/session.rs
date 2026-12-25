@@ -1141,6 +1141,12 @@ impl Session {
         self.settle();
     }
 
+    /// No step is about this block any longer, and it is not in the document.
+    pub(crate) fn forget_block(&mut self, number: u32) {
+        self.history.forget_part(Part::Block(number));
+        self.state.doc.put(Part::Block(number), None);
+    }
+
     /// The person has let a program into a track of theirs. The state it has now can be gone back to.
     pub fn let_into_track(&mut self, number: u32, who: Caller) {
         let State { doc, building, .. } = &mut self.state;
@@ -1214,7 +1220,8 @@ impl Session {
 
     /// The same for a block that is changed here.
     pub fn block_of_last_step(&self) -> Option<u32> {
-        let mut all = self.state.building.blocks.records.keys().copied();
+        // One that was removed can't be shown, only brought back.
+        let mut all = self.state.doc.own_blocks().map(|(n, _)| n);
         all.find(|n| self.history.is_last_about(Caller::Person, Part::Block(*n)))
     }
 

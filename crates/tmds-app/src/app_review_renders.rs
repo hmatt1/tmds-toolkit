@@ -488,6 +488,13 @@ fn write_block_editor_renders() {
         a.save("61_new");
         a.click("Hill");
         a.save("62_hill");
+        // A second later it is stored.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        a.settle();
+        a.save("62_just_stored");
+        a.click_if_there("OK");
+        a.settle();
+        a.save("62_stored");
         a.call("own.shape", json!({ "kind": "hill", "height_m": 3 }));
         a.settle();
         a.save("63_steep");
@@ -498,6 +505,13 @@ fn write_block_editor_renders() {
         a.click("Jump");
         a.click("One level up");
         a.save("65_raised");
+        let short = json!({ "kind": "hill", "height_m": 3, "length_m": 8 });
+        a.call("own.shape", short);
+        a.settle();
+        a.save("65_short");
+        a.call("own.shape", json!({ "kind": "dip", "height_m": 5 }));
+        a.settle();
+        a.save("65_serious");
         a.click("Waves");
         a.click("On the ground");
         a.press_only("Test drive");

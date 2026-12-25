@@ -248,7 +248,7 @@ impl TracksView {
         if let Some(p) = over.clicked {
             let found = at(w, Some(p));
             let shut = found.filter(|n| stays(w, *n));
-            w.said = shut.map(|_| words::SHUT);
+            w.said = shut.map(|_| words::SHUT.to_owned());
             w.chosen = found.filter(|_| shut.is_none());
         }
         match (over.held, &w.pull) {

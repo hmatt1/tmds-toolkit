@@ -459,7 +459,7 @@ fn drives_keep_out_no_new_track() {
 #[test]
 #[ignore = "needs TMDS_ROM"]
 fn a_tab_goes_while_the_storage_refuses() {
-    use crate::library::left_tracks::{self, LeftTrack};
+    use crate::library::left_tracks::{Left as _, LeftTrack};
     let memory = Memory::default();
     let mut a = with_game(&memory);
     a.call(
@@ -490,7 +490,7 @@ fn a_tab_goes_while_the_storage_refuses() {
         base: base.clone(),
         bytes,
     });
-    let text = left_tracks::to_text(&left.collect::<Vec<_>>());
+    let text = LeftTrack::to_text(&left.collect::<Vec<_>>());
     a.app.desk.library.choose(false);
     a.turns(2);
     assert!(!a.app.may_leave_tracks(), "the box is not ticked");
@@ -499,7 +499,7 @@ fn a_tab_goes_while_the_storage_refuses() {
     trouble(&memory, None);
     memory.0.lock().expect("the memory").settings = None;
     let mut a = with_game(&memory);
-    a.app.desk.built.left = left_tracks::from_text(&text).expect("ours");
+    a.app.desk.built.left = LeftTrack::from_text(&text).expect("ours");
     a.rest();
     let list = a.call("build.list", json!({ "names": true }));
     let all = list["tracks"].as_array().expect("a list");

@@ -10,7 +10,9 @@ pub const LATER: &str = "Later. So far a block can only be given another shape";
 pub const NOT_STORED: &str =
     "Nothing is being stored on this device: this block goes when you close the program";
 pub const LEVEL: &str = "Still as the game has it. Click on a shape, or pull at a point.";
-pub const WELL: &str = "It meets the road at both ends.";
+pub const WELL: &str = "All three cars get over it well.";
+pub const DELETED: &str =
+    "You have deleted this block in your library. It is stored again with your next change.";
 pub const NO_CAR: &str = "No road goes straight through this block, so no trial car can say how it drives. Try it yourself.";
 pub const NO_DIP: &str = "This block has no form of its own one level up, and on the ground nothing can be lower than the road: the game has a floor there";
 pub const NO_DIP_HERE: &str = "On the ground nothing can be lower than the road: the game has a floor there. Choose \"One level up\" first";
@@ -78,8 +80,31 @@ pub fn of_a_car(t: &Trial) -> String {
     format!("{} km/h: {}", kmh(t.speed_before), t.verdict().words())
 }
 
-/// The hardest thing to say, and whether it is a warning.
-pub fn sentence(tried: &TriedOut, is_level: bool, is_level_here: bool) -> (String, bool) {
+/// Whether the block meets whatever stands beside it, at so many ends.
+pub fn meets(ends: usize) -> &'static str {
+    match ends {
+        2 => "It meets the road at both ends.",
+        _ => "It meets the road at every end.",
+    }
+}
+
+/// The hardest thing to say, and whether it is a warning. `ends`: how many roads end there, if there is room to speak of that as well.
+pub fn sentence(
+    tried: &TriedOut,
+    is_level: bool,
+    is_level_here: bool,
+    ends: Option<usize>,
+) -> (String, bool) {
+    // What no car on a plain road can show, and what spoils a drive: before anything that is a matter of taste.
+    let t = &tried.told;
+    let serious = [
+        (t.is_too_high, TOO_HIGH),
+        (t.lowest <= -400, DEEP),
+        (t.is_in_its_pillar, PILLAR),
+    ];
+    if let Some((_, text)) = serious.into_iter().find(|(is_so, _)| *is_so) {
+        return (text.to_owned(), true);
+    }
     let all = || tried.cars.iter().map(|(_, t)| t);
     let worst = all().map(Trial::verdict).max().unwrap_or(Verdict::Rolls);
     if worst >= Verdict::Bumps {
@@ -97,27 +122,36 @@ pub fn sentence(tried: &TriedOut, is_level: bool, is_level_here: bool) -> (Strin
         );
         return (text, true);
     }
-    let t = &tried.told;
-    let said = [
-        (t.is_too_high, TOO_HIGH),
-        (t.lowest <= -400, DEEP),
-        (t.is_in_its_pillar, PILLAR),
-        (is_level_here, LEVEL_HERE),
-        (tried.cars.is_empty(), NO_CAR),
-    ];
+    let said = [(is_level_here, LEVEL_HERE), (tried.cars.is_empty(), NO_CAR)];
     if let Some((_, text)) = said.into_iter().find(|(is_so, _)| *is_so) {
         return (text.to_owned(), true);
     }
-    (if is_level { LEVEL } else { WELL }.to_owned(), false)
+    let text = match (is_level, ends) {
+        (true, _) => LEVEL.to_owned(),
+        (_, None) => WELL.to_owned(),
+        (_, Some(ends)) => format!("{WELL} {}", meets(ends)),
+    };
+    (text, false)
 }
 
-/// The height with which a first click makes this shape, if that is lower: what helps when a car hits something.
-pub fn lower(now: Ready) -> Option<Ready> {
+/// The shape as a first click makes it, if this one is higher or shorter, and what a button for that says: what helps when a car hits something. Longer ones stay so.
+pub fn tamer(now: Ready) -> Option<(Ready, String)> {
     let usual = now.kind.usual(now.turn);
-    (now.height > usual.height + 2).then_some(Ready {
-        length: now.length,
+    let is_high = now.height > usual.height + 2;
+    let is_short = now.length < usual.length;
+    let to = Ready {
+        height: now.height.min(usual.height),
+        length: now.length.max(usual.length),
         ..usual
-    })
+    };
+    let height = metres(about(to.height));
+    let text = match (is_high, is_short) {
+        (false, false) => return None,
+        (true, false) => format!("Make it {height}"),
+        (false, true) => format!("Make it {} m long", to.length),
+        (true, true) => format!("Make it {height}, {} m long", to.length),
+    };
+    Some((to, text))
 }
 
 /// What a block of a plain road has room for on a DS: polygons near and far, and triangles to drive on (`docs/studio/block-editor.md` 5).
@@ -172,7 +206,16 @@ mod tests {
             height,
             ..Kind::Hill.usual(1)
         };
-        assert_eq!(lower(hill(300)), Some(hill(100)));
-        assert_eq!(lower(hill(100)), None);
+        let tamer = |r| tamer(r).map(|(r, text)| (r, text.clone()));
+        assert_eq!(tamer(hill(300)), Some((hill(100), "Make it 1 m".into())));
+        assert_eq!(tamer(hill(100)), None);
+        let short = |height| Ready {
+            length: 8,
+            ..hill(height)
+        };
+        let long = Some((hill(100), "Make it 1 m, 32 m long".into()));
+        assert_eq!(tamer(short(300)), long);
+        let long = Some((hill(50), "Make it 32 m long".into()));
+        assert_eq!(tamer(short(50)), long, "no higher than it is");
     }
 }

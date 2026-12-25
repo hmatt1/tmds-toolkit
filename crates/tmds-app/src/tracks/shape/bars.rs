@@ -7,7 +7,7 @@ use std::sync::Arc;
 use eframe::egui::{self, Color32};
 use tmds_core::blocks::lift::{FIELDS, Kind, LENGTH_STEP, Ready};
 use tmds_session::own_blocks::{BlockKept, MAX_WIDTH};
-use tmds_session::{EditRedo, EditUndo, OwnClose, OwnSet, Studio};
+use tmds_session::{EditRedo, EditUndo, OwnClose, OwnDelete, OwnSet, Studio};
 
 use super::place::{CARS, is_bad};
 use super::{Act, STEP, TracksView, Work, anew, words};
@@ -108,7 +108,7 @@ impl TracksView {
         let (can_undo, can_redo, is_open, is_kept) = {
             let s = self.playback.state();
             let (b, kept) = (&s.building.blocks, s.block_kept(w.number));
-            let is_open = matches!(kept, Some(BlockKept::Open(_)));
+            let is_open = matches!(kept, Some(BlockKept::Open(_) | BlockKept::Deleted));
             let is_kept = kept == Some(BlockKept::Kept);
             (b.can_undo(), b.can_redo(), is_open, is_kept)
         };
@@ -164,6 +164,14 @@ impl TracksView {
                     let another = egui::Button::new("Begin another one");
                     let hover = "A second block, made of the same one of the game";
                     w.button(another, hover, || anew(base));
+                    let remove = egui::Button::new("Remove this block");
+                    let hover = match is_kept {
+                        true => {
+                            "Out of this list only: it stays in your library. Undo brings it back"
+                        }
+                        false => "Undo brings it back",
+                    };
+                    w.button(remove, hover, OwnDelete::of);
                     w.ui.set_max_width(260.0);
                     w.ui.vertical(|ui| {
                         ui.weak(format!(
@@ -182,10 +190,13 @@ impl TracksView {
                     }
                     let title = egui::RichText::new(&name).strong().size(17.0);
                     ui.add(egui::Label::new(title).truncate().selectable(false));
-                    if is_small {
+                    if is_small && crate::phone::held(ui.ctx()) != crate::phone::Held::Lying {
+                        // It is below the picture.
                         return;
                     }
-                    self.rename_block(&mut Widgets::new(ui, &studio), &name);
+                    if !is_small {
+                        self.rename_block(&mut Widgets::new(ui, &studio), &name);
+                    }
                     let (text, color) = match (is_open, is_kept) {
                         (true, _) => ("Not stored", ui.visuals().warn_fg_color),
                         (_, true) => ("Stored on this device", ui.visuals().weak_text_color()),
@@ -412,19 +423,27 @@ impl TracksView {
         let Some(w) = &self.shaper.work else { return };
         let mut lower = None;
         // Work that is stored nowhere comes before anything about how it drives.
-        let trouble = match self.playback.state().block_kept(w.number) {
-            Some(BlockKept::Open(why)) => Some(why.unwrap_or(words::NOT_STORED).to_owned()),
-            _ => None,
+        let (trouble, stored) = match self.playback.state().block_kept(w.number) {
+            Some(BlockKept::Open(why)) => {
+                let why = why.unwrap_or(words::NOT_STORED).to_owned();
+                (Some(why), Some("Not stored"))
+            }
+            Some(BlockKept::Deleted) => (Some(words::DELETED.to_owned()), Some("Not stored")),
+            Some(BlockKept::Kept) => (None, Some("Stored")),
+            _ => (None, None),
         };
+        let is_small = crate::viewers::on_a_phone(ui)
+            || crate::phone::held(ui.ctx()) != crate::phone::Held::No;
+        let ends = w.ends.as_ref().map(|e| e.count).filter(|_| !is_small);
         let (text, color) = match (&w.said, &w.tried) {
-            (Some(said), _) => ((*said).to_owned(), WARNS),
+            (Some(said), _) => (said.clone(), WARNS),
             (_, Some(Err(e))) => (format!("This can't be made: {e}."), WARNS),
-            _ if trouble.is_some() => (trouble.unwrap_or_default(), WARNS),
+            _ if trouble.is_some() => (trouble.clone().unwrap_or_default(), WARNS),
             (_, Some(Ok(tried))) => {
                 let is_level = w.block.is_level();
-                let (text, warns) = words::sentence(tried, is_level, w.is_level_here());
+                let (text, warns) = words::sentence(tried, is_level, w.is_level_here(), ends);
                 let hits = tried.cars.iter().any(|(_, t)| is_bad(t));
-                lower = w.ready().filter(|_| hits).and_then(words::lower);
+                lower = w.ready().filter(|_| hits).and_then(words::tamer);
                 (text, if warns { WARNS } else { GOOD })
             }
             _ => ("Getting the block…".to_owned(), GOOD),
@@ -440,11 +459,12 @@ impl TracksView {
             let right = egui::Layout::right_to_left(egui::Align::Center);
             ui.with_layout(right, |ui| {
                 if let Some(counts) = counts {
-                    let (text, is_rich) = (words::real_ds(counts), words::is_rich(counts));
+                    let text = words::real_ds(counts);
                     let hover = "Only if you want to put the block into a copy of the real game. Here it makes no difference";
                     let before = ui.visuals().override_text_color;
                     let weak = ui.visuals().weak_text_color();
-                    ui.visuals_mut().override_text_color = Some(if is_rich { WARNS } else { weak });
+                    // Grey also if it is rich: yellow is for whoever makes a copy of the real game.
+                    ui.visuals_mut().override_text_color = Some(weak);
                     let mut w = Widgets::new(ui, &studio);
                     w.menu(text, hover, |w| {
                         w.ui.visuals_mut().override_text_color = None;
@@ -461,7 +481,7 @@ impl TracksView {
                 ui.with_layout(left, |ui| {
                     if !is_above {
                         let text = egui::RichText::new(&text).color(color);
-                        let help = if lower.is_some() { 110.0 } else { 0.0 };
+                        let help = lower.as_ref().map_or(0.0, |(_, t)| 40.0 + 7.0 * t.len() as f32);
                         let wide = (ui.available_width() - help).max(80.0);
                         let label = egui::Label::new(text).wrap();
                         ui.scope(|ui| {
@@ -469,16 +489,27 @@ impl TracksView {
                             ui.add(label);
                         });
                     }
-                    if let Some(r) = lower {
-                        let text = format!("Make it {}", words::metres(words::about(r.height)));
-                        let hover = "So high every car gets over it well on a plain road";
+                    if let Some((r, text)) = lower {
+                        let hover = "Like that every car gets over it well on a plain road";
                         if Widgets::new(ui, &studio).button_here(egui::Button::new(text), hover) {
                             acts.push(Act::Shape(r));
                         }
                     }
                     if is_above {
                         // Above the picture there is only room for the beginning of it.
-                        ui.add(egui::Label::new(egui::RichText::new(&*name).weak()).truncate());
+                        let wide = ui.available_width() - if stored.is_some() { 72.0 } else { 0.0 };
+                        ui.scope(|ui| {
+                            ui.set_max_width(wide.max(24.0));
+                            let name = egui::RichText::new(&*name).weak();
+                            ui.add(egui::Label::new(name).truncate());
+                        });
+                        if let Some(stored) = stored {
+                            let text = egui::RichText::new(stored);
+                            ui.label(match trouble.is_some() {
+                                true => text.color(ui.visuals().warn_fg_color),
+                                false => text.weak(),
+                            });
+                        }
                     }
                 });
             });

@@ -842,8 +842,8 @@ commands! {
         track: Option<TrackRef>,
     }
 
-    /// Takes a block of the game to change it: how high it is at each point. The game's own stays as it is. The answer has its name, like `b2`. It is not stored
-    /// yet, and goes with the project. Undo does not take it away.
+    /// Takes a block of the game to change it: how high it is at each point. The game's own stays as it is. The answer has its name, like `b2`. The app
+    /// stores it once it is changed; elsewhere it goes with the project. Undo does not take it away.
     Run OwnNew = "own.new" {
         /// Which one, like `sta/0x02`.
         of: String,
@@ -900,6 +900,12 @@ commands! {
     Edit OwnSet = "own.set" {} optional {
         /// In 1 to 64 letters.
         name: Option<String>,
+        /// Which block. The one in the editor, if it is left out.
+        block: Option<BlockRef>,
+    }
+
+    /// Takes a changed block out of the project. Undo brings it back. What the app has stored of it stays in its library.
+    Run OwnDelete = "own.delete" {} optional {
         /// Which block. The one in the editor, if it is left out.
         block: Option<BlockRef>,
     }

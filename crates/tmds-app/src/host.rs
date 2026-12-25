@@ -81,6 +81,8 @@ pub struct Host {
     pub only_open: Vec<String>,
     /// The tracks that are built here and not stored, in words. They come back when the game is only closed.
     pub open_tracks: Vec<String>,
+    /// The blocks of a game that is closed, in words, as long as they are not stored.
+    pub open_blocks: Vec<String>,
     /// What the storage has of each track, for a tab that goes.
     #[cfg(target_arch = "wasm32")]
     goes_tracks: goes_tracks::Goes,
@@ -171,6 +173,7 @@ impl Host {
             keeping: false,
             only_open: Vec::new(),
             open_tracks: Vec::new(),
+            open_blocks: Vec::new(),
             #[cfg(target_arch = "wasm32")]
             goes_tracks,
             looks_wait: false,
@@ -226,6 +229,7 @@ impl Host {
         all.extend(self.only_open.iter().cloned());
         all.extend(self.open_tracks.iter().cloned());
         all.extend(self.changed_blocks(&|_, _| false));
+        all.extend(self.open_blocks.iter().cloned());
         all.extend(self.looks_wait.then(|| "how your ghosts look".to_owned()));
         all
     }
@@ -239,6 +243,22 @@ impl Host {
     #[cfg(target_arch = "wasm32")]
     pub fn nothing_is_left(&mut self) {
         self.goes_tracks.nothing_is_left();
+    }
+
+    /// The same for changed blocks.
+    #[cfg(target_arch = "wasm32")]
+    pub fn blocks_left_by_others(&mut self) -> Vec<tmds_session::own_blocks::LeftBlock> {
+        self.goes_tracks.blocks_left_by_others()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn no_block_is_left(&mut self) {
+        self.goes_tracks.no_block_is_left();
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn tell_blocks_aside(&mut self, all: Vec<tmds_session::own_blocks::LeftBlock>) {
+        self.goes_tracks.tell_blocks_aside(all);
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -292,6 +312,7 @@ impl Host {
                 || self.films
                 || !self.only_open.is_empty()
                 || !self.open_tracks.is_empty()
+                || !self.open_blocks.is_empty()
                 || session.state().blocks_only_here().next().is_some()
                 || session.has_unsaved()
                 || session.state().is_on_the_way();

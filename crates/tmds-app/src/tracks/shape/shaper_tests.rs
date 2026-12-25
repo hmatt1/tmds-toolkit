@@ -157,7 +157,8 @@ fn the_first_hill() {
     }
     s.press("Hill");
     assert_eq!(s.height(MIDDLE), 100);
-    assert!(s.says("It meets the road at both ends."), "{}", s.w.text);
+    let well = "All three cars get over it well. It meets the road at both ends.";
+    assert!(s.says(well), "{}", s.w.text);
     // Up to 3 m, half a metre each time.
     for cm in [150, 200, 250, 300] {
         let plus =
@@ -384,7 +385,7 @@ fn every_block_that_can_be_changed() {
     let mut s = Site::new(DESKTOP, "sta/0x02");
     let kit = s.work().kit.clone();
     let cat = &kit.library().catalog;
-    let mut count = [0; 2];
+    let (mut count, mut others) = ([0; 2], 0);
     for env in tmds_core::pieces::Environment::ALL {
         for p in cat.env(env).pieces_in_walk_order() {
             let of = super::BlockName {
@@ -416,8 +417,98 @@ fn every_block_that_can_be_changed() {
             }
             s.press("Hill");
             assert!(s.says("Real DS"), "{of}: {}", s.w.text);
+            // A T has three ends.
+            let ends = s.work().ends.as_ref().map_or(0, |e| e.count);
+            assert!(ends == 2 || !s.says("at both ends"), "{of}: {ends}");
+            others += usize::from(ends != 2 && s.says("at every end."));
         }
     }
     println!("{} forms, {} of them with trial cars", count[0], count[1]);
-    assert!(count[0] > 100 && count[1] > 50);
+    assert!(count[0] > 100 && count[1] > 50 && others > 0, "{others}");
+}
+
+/// What spoils a drive and no trial car can show comes before what the cars say, and a button that helps does help.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_most_important_sentence() {
+    let mut s = Site::new(DESKTOP, "sta/0x02");
+    s.call("own.shape", json!({ "kind": "hill", "height_m": 11 }));
+    s.frames(2);
+    assert!(s.says("gets stuck"), "{}", s.w.text);
+    assert!(s.says("the game may lose the road under the car"));
+    assert!(!s.says("You can leave it like that."));
+    s.press("One level up");
+    s.call("own.shape", json!({ "kind": "dip", "height_m": 5 }));
+    s.frames(2);
+    let hits = s.work().tried.as_ref().is_some_and(|t| {
+        let cars = &t.as_ref().expect("it can be made").cars;
+        cars.iter().any(|(_, t)| super::place::is_bad(t))
+    });
+    assert!(hits, "a dip of 5 m drives badly");
+    assert!(s.says("can be pulled up through the road"), "{}", s.w.text);
+    assert!(!s.says("You can leave it like that."));
+    s.press("On the ground");
+    // Low enough, but too short; and both.
+    for (high, button) in [(1.0, "Make it 32 m long"), (3.0, "Make it 1 m, 32 m long")] {
+        let short = json!({ "kind": "hill", "height_m": high, "length_m": 8 });
+        s.call("own.shape", short);
+        s.frames(2);
+        assert!(
+            s.says("You can leave it like that."),
+            "{high}: {}",
+            s.w.text
+        );
+        s.press(button);
+        assert!(s.says("All three cars get over it well."), "{}", s.w.text);
+    }
+}
+
+/// On a phone the line below says how it drives, and that it is stored: nobody has to look for that.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_phone_says_it_too() {
+    for size in [PHONE, [844, 390]] {
+        let mut s = Site::new(size, "sta/0x02");
+        crate::phone::has_no_mouse(&s.w.ctx);
+        crate::touch::set_used(&s.w.ctx, true);
+        s.frames(3);
+        s.call("own.shape", json!({ "kind": "hill" }));
+        s.frames(3);
+        assert!(s.says("All three cars get over it well."), "{}", s.w.text);
+        assert!(s.says("Real DS: may stutter") && !s.says("Stored"));
+        let (number, block) = (s.work().number, s.work().block.clone());
+        let kit = s.work().kit.clone();
+        let rom = s.v.rom.as_ref().expect("the game");
+        let made = rom.with_views(|_, vfs| block.made_for_a_file(&kit.library().catalog, vfs));
+        let made = made.expect("the game").expect("a hill");
+        let mut session = s.w.host.shell().session();
+        let id = tmds_core::blocks::BlockId([1; 8]);
+        let next = session
+            .state()
+            .next_file(number, &made, [1; 3], (id, None), None);
+        let item = ("bf1".to_owned(), "0".repeat(40));
+        session.block_is_stored(number, block, next.expect("a file").0, item);
+        drop(session);
+        s.frames(2);
+        assert!(s.says("Stored"), "{}", s.w.text);
+    }
+}
+
+/// A test drive that can't begin says so below, and not over a block that is there to be seen.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_test_drive_that_cannot_begin() {
+    let mut s = Site::new(DESKTOP, "sta/0x02");
+    s.press("Hill");
+    let rom = s.v.rom.take();
+    s.key(Key::Enter, Modifiers::NONE);
+    assert!(
+        s.says("Nobody can drive on it just now: no game is open."),
+        "{}",
+        s.w.text
+    );
+    assert!(!s.says("cannot be shown") && s.v.shaper.drive.is_none());
+    s.v.rom = rom;
+    s.press("Waves");
+    assert!(!s.says("Nobody can drive on it"));
 }

@@ -280,7 +280,7 @@ The rule is there ([own-blocks.md](own-blocks.md) 4): a drive belongs to the che
 
 ## 5. The real game, in one line
 
-Below on the right, small and grey, always there: *Real DS: fine*, or *Real DS: may stutter*. A click says what that means and has the numbers: near, far, triangles to drive on. (Built so; pictures and room in the memory come with *Paint*.) The numbers stood in the line at first, *132 of about 100 triangles*, and said nothing to a beginner.
+Below on the right, small and grey, always there: *Real DS: fine*, or *Real DS: may stutter*. **Grey as well if it is the second:** the first hill of 1 m has 132 triangles already, and nobody who only plays here has done anything wrong. Yellow is for whoever makes a copy of the game. A click says what that means and has the numbers: near, far, triangles to drive on. (Built so; pictures and room in the memory come with *Paint*.) The numbers stood in the line at first, *132 of about 100 triangles*, and said nothing to a beginner.
 
 | | Good | More than the game itself has |
 |---|---|---|
@@ -289,7 +289,7 @@ Below on the right, small and grey, always there: *Real DS: fine*, or *Real DS: 
 | Triangles to drive on | 100 | 360, 372, 197 |
 | Pictures of its own | 1 of 64 x 64 in 16 colours | |
 
-**It turns yellow, never red, and forbids nothing.** Here the block works all the same.
+**It forbids nothing.** Here the block works all the same.
 
 **The honest part: a plain block stays small, a rich one does not** (counted for all 212 blocks of one cell):
 
@@ -335,7 +335,7 @@ As in the builder (`track-builder.md` 2.2 to 2.4), so that nobody has to learn t
 
 - **Undo:** the recipe is one value of the document, as a track is one in the builder (its 5.2). It is below 1 KB (?). One pull is one step, however long it takes.
 - **It keeps itself,** a second after the last change. No Save button. *Go back to how it was before* as there.
-- **One sentence at the lower left,** always the most important one: an end that is open, a car that gets stuck, one that hits, else *It meets the road at both ends.* If a click can help, there is a button: *Make it 1 m.*
+- **One sentence at the lower left,** always the most important one. In this order: it is not stored; what spoils a drive and no trial car shows (the game loses the road up there, a car is pulled up through it, the pillar); a car that gets stuck or hits, with *You can leave it like that*; else *All three cars get over it well*, and where there is room *It meets the road at both ends*, or *at every end* of a T. If a click can help, there is a button that makes the shape as a first click does: *Make it 1 m*, *Make it 32 m long*, or both. On a phone the line has the name and *Stored* besides.
 
 ### 7.1 The window
 
@@ -371,7 +371,12 @@ Four sketches were drawn by a script, with a road of our own and with the ways t
 8. **The ways of the three cars are drawn beside each other,** half a metre apart. All three drive in the middle of the road, and one would hide the others.
 9. **Nobody sees it yet:** the two buttons are only there in tests (`IS_OFFERED`), until `keep_block` never takes a version away that a drive still needs, and until the page of a stored block has its *Change this block*.
 10. **Not in it:** *Ground*, *Put on* and *Paint* are grey with *Later*; holes are not mentioned; no end can be opened. **Theirs, not built here:** the store and the list of `.tmdsblock`, *Use it on this track*, and drives on such a track (`own-blocks`).
-11. **It is stored by itself** (`tmds-app/src/library/made_blocks.rs`): a second after the last change, at once when somebody leaves the editor, and before the game or the window is closed. *Stored on this device* or *Not stored* stands beside the name, and why not below the picture. Each time it is the next `revision` of the same thing in the library. A block that is as the game has it is nobody's work and is not stored; one that was stored and is made flat again stays there as it was last. What could not be stored is tried again with the next change; a closing game or window names it, and there it goes for good: unlike drives and tracks nothing brings it back.
+11. **It is stored by itself** (`tmds-app/src/library/made_blocks.rs`): a second after the last change, at once when somebody leaves the editor, and before the game or the window is closed. *Stored on this device* or *Not stored* stands beside the name, and why not below the picture. Each time it is the next `revision` of the same thing in the library. A block that is as the game has it is nobody's work and is not stored, unless it was stored before: then it is flat there, too, with the game's own shape made by rule 1 in its file (on a track that is another ground than the game's, so without medals).
+    - **One version at a time is on its way,** as the library takes the next one only in place of the one it has. If the game is closed meanwhile, the last version waits for its turn without it (`Aside`), and the window asks if that is never stored.
+    - **What could not be stored** is tried again with the next change, when the library was read again (somebody has made room), when somebody leaves the editor, and once before the window closes. A closing game or window names it, and there it goes for good: nothing brings it back.
+    - **A phone's tab that goes** leaves what is not stored in the browser's short storage, as with tracks (`library/left_blocks.rs`): the last file and the recipe, since no game is at hand in that moment. The next visit stores it.
+    - **Deleted in the library:** out of the project, or, if it is in the editor, *Not stored* until the next change. **Changed in another window, too:** what is changed here becomes a block of its own, with another `id`, and that is said.
+    - *More, Remove this block* takes it out of the project, and undo brings it back.
 12. **The whole file stays with the block** (`own_blocks/keeping.rs`): grounds, holes and open ends out of its recipe, though nothing here changes them yet, and every entry that this version doesn't know. Undo is about name and heights only.
 13. **Out of a file** (`TmdsApp::edit_block`): refused in words is a block without a recipe or with a newer one, one with a look of its own, one whose shapes are not those that come out of its recipe, and whatever 2 leaves out. **If it has an author or a licence it is somebody else's:** the change is another block with an `id` of its own that names them in `based_on`, and theirs stays where it is. Only opening a file stores nothing.
 
@@ -449,6 +454,7 @@ Everything the hand does, as in the builder. `own`, because `blocks` is taken by
 | `own.shape` | E | `kind`, `height_m`?, `length_m`?, `turn`? | a ready shape |
 | `own.lift` | E | `points` with `by_m` or `to_m`, `width_m`?; or `heights_cm` | a pulled point; or all heights at once, for programs |
 | `own.set` | E | `name`? | |
+| `own.delete` | R | `block`? | out of the project; undo brings it back, and what is stored stays |
 | `own.get` | Q | `block`?, `names`? | the heights, the ready shape, the points that stay |
 | `own.try` | Q | `block`?, `raised`? | the trial cars: speeds, flights, hits. In the app only the window has them, since the game's files are there |
 | `own.ground`, `own.paint` | E | `fields`, `ground` or `picture` | later |

@@ -167,7 +167,7 @@ fn a_file_goes_through_the_editor_whole() {
     let next = |s: &Session, n: u32| {
         let block = s.state().doc.own_block(n).unwrap();
         let made = block.made(catalog, vfs).expect("it can be made").unwrap();
-        let next = s.state().next_file(n, &made, [1, 1, 1], (id(9), day));
+        let next = s.state().next_file(n, &made, [1, 1, 1], (id(9), day), None);
         next.expect("a file")
     };
     let of = |s: &Session, n: u32| Arc::clone(s.state().doc.own_block(n).unwrap());

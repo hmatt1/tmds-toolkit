@@ -57,7 +57,10 @@ impl TracksView {
         let (track, piece, steps) = match begun {
             Ok(all) => all,
             Err(e) => {
-                self.open_error = Some(format!("nobody can drive on it just now: {e}"));
+                // The block is still to be seen: that is said in the line below, until the next change.
+                if let Some(w) = &mut self.shaper.work {
+                    w.said = Some(format!("Nobody can drive on it just now: {e}."));
+                }
                 return;
             }
         };

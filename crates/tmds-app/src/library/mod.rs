@@ -17,6 +17,8 @@ pub mod ghost;
 pub mod index;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub mod left;
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub mod left_blocks;
 pub mod left_tracks;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod live;

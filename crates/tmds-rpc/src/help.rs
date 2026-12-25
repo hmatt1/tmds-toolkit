@@ -529,6 +529,7 @@ pub const HELP: &[Help] = &[
         "`cars`: from the slowest to the fastest one `speed_km_h`, `verdict` (`rolls`, `lands_well`, `bumps`, `hits_hard`, `beside_the_road`, `off_the_road`, `on_its_roof`, `stuck` or `unknown`), `speed_behind_km_h`, `longest_flight_steps`, and `hits`: `at_m` from where the block begins and `speed_m_s`. None, if no road goes straight through. `too_high`: the game may not find the block under a car up there.",
     ),
     row("own.close", "{}", NOTHING),
+    row("own.delete", r#"{ "block": "last" }"#, NOTHING),
 ];
 
 /// What is done in the visit between the examples: before this method, these calls.

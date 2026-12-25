@@ -24,7 +24,7 @@ use crate::build::BlockKit;
 use crate::document::{Document, Part, Value};
 
 pub use commands::{BlockRef, PointAt, ShapeName};
-pub use keeping::{BlockKept, BlockRecord, Item};
+pub use keeping::{BlockKept, BlockRecord, Item, LeftBlock};
 pub use trial::{Made, TriedOut, TryOut, try_out};
 
 /// Changed blocks in a project.
@@ -158,6 +158,8 @@ pub struct Ends {
     points: BTreeSet<usize>,
     /// The way of a road that goes straight through, as [`Ready::turn`] has it.
     pub way: Option<u8>,
+    /// How many roads end there.
+    pub count: usize,
 }
 
 impl Ends {
@@ -237,7 +239,11 @@ impl BlockKit {
             })
             .collect();
         let wide = usize::from(block.cells[1]) * FIELDS + 1;
-        let mut out = Ends::default();
+        let borders: BTreeSet<&([usize; 2], u8)> = cells.iter().collect();
+        let mut out = Ends {
+            count: borders.len(),
+            ..Ends::default()
+        };
         for ([x, z], side) in &cells {
             for along in 0..=FIELDS {
                 let [i, j] = match side {
@@ -271,6 +277,8 @@ pub struct OwnBlocks {
     pub(crate) open: Option<u32>,
     pub(crate) can_undo: bool,
     pub(crate) can_redo: bool,
+    /// What blocks in the host's storage are called.
+    pub(crate) taken: Vec<String>,
 }
 
 impl OwnBlocks {

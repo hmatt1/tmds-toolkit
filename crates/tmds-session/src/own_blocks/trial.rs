@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use tmds_core::blocks::lift::Told;
+use tmds_core::blocks::lift::{Told, lift_block};
 use tmds_core::blocks::{BlockName, OwnBlock, Part, Recipe};
 use tmds_core::pieces::Catalog;
 use tmds_core::vfs::Vfs;
@@ -43,16 +43,36 @@ impl MadeBlock {
     /// # Errors
     /// What is wrong with it, in words: it may have too many pieces.
     pub fn made(&self, catalog: &Catalog, vfs: &Vfs<'_>) -> Result<Option<Made>, String> {
-        let BlockName { environment, id } = self.base;
         if self.is_level() {
             return Ok(None);
         }
+        self.made_for_a_file(catalog, vfs).map(Some)
+    }
+
+    /// The same for its file, which always has a shape: of a level block that is the game's own, made by the lifting rule.
+    ///
+    /// # Errors
+    /// As [`MadeBlock::made`].
+    pub fn made_for_a_file(&self, catalog: &Catalog, vfs: &Vfs<'_>) -> Result<Made, String> {
+        let BlockName { environment, id } = self.base;
         let read = |path: &str| match vfs.read_path(path) {
             Ok(b) => Ok(b.into_owned()),
             Err(e) => Err(e.to_string()),
         };
         let mut recipe = self.recipe();
-        let lifted = recipe.make(catalog, &read).map_err(|e| e.to_string())?;
+        let lifted = match self.is_level() {
+            // The recipe alone would say that it changes nothing.
+            true => lift_block(
+                recipe.lift_rule,
+                catalog,
+                environment,
+                id,
+                &recipe.heights,
+                &read,
+            )
+            .map_err(|e| e.to_string())?,
+            false => recipe.make(catalog, &read).map_err(|e| e.to_string())?,
+        };
         recipe.note(&lifted);
         let part = |shape| Part {
             shape,
@@ -64,11 +84,11 @@ impl MadeBlock {
             ground: part(lifted.ground),
             raised: part(lifted.raised),
         };
-        Ok(Some(Made {
+        Ok(Made {
             own: Arc::new(own),
             recipe,
             told: lifted.told,
-        }))
+        })
     }
 }
 

@@ -110,7 +110,7 @@ struct Work {
     shows_all: bool,
     drawn: Option<Drawn>,
     /// Something to say until the next change.
-    said: Option<&'static str>,
+    said: Option<String>,
     /// Keys that are still down from the test drive do nothing here before they are up.
     drove: bool,
 }
@@ -206,6 +206,14 @@ impl Work {
             self.kit.lowest(self.block.base)
         } else {
             0
+        }
+    }
+
+    /// Why nothing can be lower than the road here.
+    fn no_dip(&self) -> &'static str {
+        match self.kit.lowest(self.block.base) {
+            0 => words::NO_DIP,
+            _ => words::NO_DIP_HERE,
         }
     }
 
@@ -461,10 +469,7 @@ impl TracksView {
         w.said = None;
         match act {
             Act::Ready(Kind::Dip) if w.lowest() == 0 => {
-                w.said = Some(match w.kit.lowest(w.block.base) {
-                    0 => words::NO_DIP,
-                    _ => words::NO_DIP_HERE,
-                });
+                w.said = Some(w.no_dip().to_owned());
             }
             Act::Ready(kind) => {
                 w.chosen = None;
@@ -480,7 +485,7 @@ impl TracksView {
             }),
             Act::Pull(by) => {
                 let Some(point) = w.chosen else {
-                    w.said = Some(words::FINGER);
+                    w.said = Some(words::FINGER.to_owned());
                     return;
                 };
                 let now = i32::from(w.block.heights[point]);
@@ -493,10 +498,7 @@ impl TracksView {
                 };
                 let to = to.clamp(w.lowest().into(), most);
                 if to == now && w.lowest() == 0 && by < 0 {
-                    w.said = Some(match w.kit.lowest(w.block.base) {
-                        0 => words::NO_DIP,
-                        _ => words::NO_DIP_HERE,
-                    });
+                    w.said = Some(w.no_dip().to_owned());
                 }
                 if let Some(lift) = w.pulled(&w.block, point, to, width) {
                     studio.send(lift);

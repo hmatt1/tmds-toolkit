@@ -13,8 +13,8 @@ use super::{
 };
 use crate::build::{BlockKit, Building};
 use crate::commands::{
-    Around, Done, Edit, OwnClose, OwnGet, OwnLift, OwnNew, OwnOpen, OwnSet, OwnShape, OwnTry, View,
-    ViewCx, within,
+    Around, Done, Edit, OwnClose, OwnDelete, OwnGet, OwnLift, OwnNew, OwnOpen, OwnSet, OwnShape,
+    OwnTry, View, ViewCx, within,
 };
 use crate::document::{Document, EditCx, Part, Value};
 use crate::error::{Error, Kind as Why};
@@ -320,14 +320,15 @@ pub struct NewOne {
 }
 
 /// The first of *My block*, *My block 2* and so on that no block has.
-fn free_name(doc: &Document) -> Arc<str> {
+fn free_name(doc: &Document, taken: &[String]) -> Arc<str> {
     const NAME: &str = "My block";
-    let is_free = |n: &str| doc.own_blocks().all(|(_, b)| &*b.name != n);
+    let is_free =
+        |n: &str| doc.own_blocks().all(|(_, b)| &*b.name != n) && taken.iter().all(|t| t != n);
     if is_free(NAME) {
         return NAME.into();
     }
     // Among one more than there are blocks one is free.
-    let mut all = (2..=MAX_BLOCKS + 2).map(|i| format!("{NAME} {i}"));
+    let mut all = (2..=MAX_BLOCKS + taken.len() + 2).map(|i| format!("{NAME} {i}"));
     all.find(|n| is_free(n))
         .map_or_else(|| NAME.into(), Into::into)
 }
@@ -340,7 +341,7 @@ impl OwnNew {
             BlockName::parse(&self.of).ok_or_else(|| bad("a block is named like sta/0x02"))?;
         let name = match &self.name {
             Some(n) => clean_name(n).map_err(|e| e.with("field", "name"))?,
-            None => free_name(&state.doc),
+            None => free_name(&state.doc, &state.building.blocks.taken),
         };
         let block = kit(&state.building)?.to_change(base, name);
         let block = block.ok_or_else(|| {
@@ -351,6 +352,26 @@ impl OwnNew {
         Ok(NewOne {
             block: block_key(number),
         })
+    }
+}
+
+impl OwnDelete {
+    pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Done, Error> {
+        let state = s.state();
+        let number = state.building.block(&state.doc, self.block, by.who)?;
+        let record = state.building.blocks.record(number);
+        if !record.is_some_and(|r| r.may_change(by.who)) {
+            let text = "this block is the person's: only they can remove it";
+            return Err(Error::new(Why::NotAllowed, text).with("why", "persons_block"));
+        }
+        s.edit_as(by, "Remove the block", |cx| {
+            cx.set(Part::Block(number), None);
+            Ok(())
+        })?;
+        let blocks = &mut s.state_mut().building.blocks;
+        blocks.open = blocks.open.filter(|n| *n != number);
+        s.turned();
+        Ok(Done {})
     }
 }
 

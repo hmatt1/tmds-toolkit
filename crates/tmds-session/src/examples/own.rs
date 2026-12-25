@@ -36,6 +36,9 @@ pub fn area() -> Area {
             ("own.close", json!({}), |_, s| {
                 s.building.blocks.open().is_none()
             }),
+            ("own.delete", json!({ "block": "b1" }), |_, s| {
+                s.doc.own_block(1).is_none()
+            }),
         ],
     }
 }
