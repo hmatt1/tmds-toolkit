@@ -24,7 +24,7 @@ impl Place {
             Self::Window => Some("a window: without one use playback.advance"),
             Self::Person => Some("the person at the app"),
             Self::App => Some(
-                "the app: join it with --join. To save a video the person has to have chosen a folder for that there, under Programs",
+                "the app: join it with --join. To save a video the person has to have chosen a folder for that there, under Programs and AI",
             ),
         }
     }

@@ -185,7 +185,7 @@ impl TmdsApp {
     pub(super) fn programs_button(&mut self, ui: &mut egui::Ui) {
         let is_on = self.host.door.is_open();
         let hover = "Let scripts and AI assistants work in this window beside you";
-        let button = ui.selectable_label(is_on || self.programs.is_open, "Programs");
+        let button = ui.selectable_label(is_on || self.programs.is_open, "Programs and AI");
         if button.on_hover_text(hover).clicked() {
             self.programs.is_open = !self.programs.is_open;
         }
@@ -369,6 +369,9 @@ impl TmdsApp {
             "A script or an AI assistant on this computer can then work in this window: open tracks, play, drive, change ghosts and compare them. You see all of it, and \
              you can stop it at any time.",
         );
+        let hover = "It begins at the beginning, and says how to get the program tmds. It opens in your browser.";
+        let page = crate::site::Page::ForPrograms;
+        crate::widgets::link(ui, "The guide for scripts and AI assistants", page, hover);
         ui.add_space(4.0);
         ui.label(
             "They cannot delete a ghost from your library or change anything there, nor read a file through the toolkit. While you drive, they can only look at your race.",
@@ -398,7 +401,7 @@ impl TmdsApp {
             code(ui, "tmds call ghosts.list --join");
             ui.label("An AI assistant's program starts this, as one of its servers:");
             code(ui, "tmds mcp --join");
-            ui.weak("The page docs/scripting.md says how to get the program tmds.");
+            ui.weak("The guide above says how to get the program tmds.");
         }
         for s in &all {
             ui.horizontal_wrapped(|ui| {

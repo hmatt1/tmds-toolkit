@@ -318,7 +318,7 @@ built.** Steps are the run's own, with the countdown from -181 on.
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
 | `connections.list` | Q | | Not built, and perhaps never: who has joined is shown in the app, to the person |
-| `connections.set` | V | `on`? | **only the person**: the switch in the card **Programs** |
+| `connections.set` | V | `on`? | **only the person**: the switch in the card of **Programs and AI** |
 | `connections.stop` | V | `connection` | **only the person**: the button **Stop** |
 
 ### R7 Video (M19)

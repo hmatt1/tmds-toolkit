@@ -136,7 +136,7 @@ Nobody has measured it yet; that needs a phone.
 1. Hold the gas and tap the steering twenty times: *Gas* stays lit.
 2. Turn the phone with the gas held: the car rolls on, and does not brake.
 3. With the gas held go to another app for ten seconds, and back: *Paused*, and no field is lit.
-4. Rename a drive (**Details**, **Ghosts**): the phone's keyboard comes, the field is still in sight above it, and what is typed is there.
+4. Rename a drive (**Details**, **Ghosts and lines**): the phone's keyboard comes, the field is still in sight above it, and what is typed is there.
 5. Go *back* by the phone's own gesture or button: with a list open, with the list of the races, in the library, with the card for the sound, while the race runs (*Paused*), behind the finish, which leaves the wheel, and then with nothing open, which leaves the page. Also as an installed app.
 6. Android, installed: with nothing open and a drive that is not stored (*Store finished drives* off, under *Against*), and in the middle of a race that is paused: does "back" ask before the app is gone?
 7. Open the page from a chat app, in the browser that it has inside: does *Add your game* find the file, and does "back" close a list?

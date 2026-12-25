@@ -124,7 +124,7 @@ impl Shared {
 
     /// With the mouse, as a person does it.
     fn switch_on(&mut self) {
-        self.a.click("Programs");
+        self.a.click("Programs and AI");
         self.a.frames(3);
         self.a
             .says("It is off. Nobody can join before you switch it on.");
@@ -441,12 +441,32 @@ fn buttons(s: &Shared) -> Vec<egui::Rect> {
     all.map(|t| s.a.w.find(t).expect(t)).to_vec()
 }
 
+/// The button says that it is for assistants as well, and its card leads to the guide, whether anybody can join or not.
+#[test]
+fn the_way_to_the_guide_for_programs() {
+    let mut s = Shared::with_race("join-guide");
+    s.a.frames(3);
+    s.a.click("Programs and AI");
+    s.a.frames(3);
+    let to = "https://github.com/hmatt1/tmds-toolkit/blob/main/docs/scripting.md";
+    for is_on in [false, true] {
+        if is_on {
+            s.a.click("Let programs join");
+            s.a.frames(3);
+            s.a.says("The guide above says how to get the program tmds.");
+        }
+        assert_eq!(s.a.w.opened, None);
+        s.a.click("The guide for scripts and AI assistants");
+        assert_eq!(s.a.w.opened.take().as_deref(), Some(to));
+    }
+}
+
 /// Whatever the line says, and whoever comes and goes: no button of it is ever where another one was, and it does not go away under the pointer.
 #[test]
 fn no_button_moves_under_a_hand() {
     let mut s = Shared::with_race("join-line");
     s.switch_on();
-    s.click_last("Programs");
+    s.click_last("Programs and AI");
     s.a.frames(3);
     let there = buttons(&s);
     let mut programs = Vec::new();
@@ -496,7 +516,7 @@ fn no_button_moves_under_a_hand() {
     assert_eq!(buttons(&s), there);
     // Its card speaks of these buttons: open and shut.
     for _ in 0..2 {
-        s.click_last("Programs");
+        s.click_last("Programs and AI");
         s.a.frames(3);
     }
     assert!(
@@ -931,7 +951,7 @@ mod videos {
             let folder = self.dir.0.join("Videos of programs");
             std::fs::create_dir_all(&folder).expect("a folder");
             self.a.app.programs.chooses = Some(folder.clone());
-            self.a.click("Programs");
+            self.a.click("Programs and AI");
             self.a.frames(3);
             self.a.says("They cannot save videos.");
             self.a.click("Choose a folder for videos\u{2026}");
@@ -1139,12 +1159,12 @@ mod videos {
         assert!(is_over(&mut s, p, job).0);
         let (job, p) = begin(&mut s);
         s.a.frames(3);
-        s.a.click("Programs");
+        s.a.click("Programs and AI");
         s.a.frames(3);
         s.a.click("Cancel");
         assert!(is_over(&mut s, p, job).0);
         s.a.frames(3);
-        s.a.click("Programs");
+        s.a.click("Programs and AI");
         s.a.frames(3);
         // They do not want any videos from programs any more.
         let (job, p) = begin(&mut s);
@@ -2161,7 +2181,7 @@ fn a_program_drives_a_platform_track() {
 fn the_line_stays_beside_the_large_fields() {
     let mut s = Shared::with_game("join-touch");
     s.switch_on();
-    s.click_last("Programs");
+    s.click_last("Programs and AI");
     s.a.frames(3);
     let there = buttons(&s);
     s.tap("Drive");
@@ -2174,7 +2194,7 @@ fn the_line_stays_beside_the_large_fields() {
     let fields = |s: &Shared| ["Gas", "Brake"].map(|t| s.a.w.find(t).expect(t));
     let on_the_way = fields(&s);
     assert!(
-        !s.a.w.places.iter().any(|(t, _)| t == "Programs"),
+        !s.a.w.places.iter().any(|(t, _)| t == "Programs and AI"),
         "no bar at the bottom"
     );
     assert_eq!(buttons(&s), there);

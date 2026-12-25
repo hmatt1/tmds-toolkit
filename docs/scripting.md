@@ -243,7 +243,7 @@ It has a studio of its own: it does not see what you do in the app, and changes 
 
 A script or an assistant can join the app that you have open. You see everything it does, and you can stop it at any time. This is for the app on your computer, not for the page in a browser.
 
-**1. Switch it on.** In the app press **Programs**, at the bottom left, and tick **Let programs join**. It is off each time the app starts, and nobody can join before you have done this. While
+**1. Switch it on.** In the app press **Programs and AI**, at the bottom left, and tick **Let programs join**. It is off each time the app starts, and nobody can join before you have done this. While
 it is on, a line at the top of the window says so, and who has joined.
 
 **2. Add `--join`** to `tmds call`, `run`, `rpc` or `mcp`. It takes the place of `--game`, since the app has the game already. This works on Windows. On macOS and Linux it is built the same way, but nobody has
@@ -354,7 +354,7 @@ It looks for the app when it opens its studio, so the order in which you start t
 
 **Videos**
 
-A program can save what is on the screen as a video. First you say where: in the app press **Programs**, then **Choose a folder for videos**. All of them go there, always as new files, and nothing in it is ever replaced. **No more videos** ends it.
+A program can save what is on the screen as a video. First you say where: in the app press **Programs and AI**, then **Choose a folder for videos**. All of them go there, always as new files, and nothing in it is ever replaced. **No more videos** ends it.
 
 ```text
 tmds call video.export to.app=race.mp4 --join
@@ -392,14 +392,14 @@ tmds call video.export to.app=race.mp4 --join
 | `... begins like JSON and is none` | Your shell has taken the quotation marks away. Write the fields one by one, `at.step=60`, or use `--params @file` |
 | `no folder was allowed for writing` | `--allow-write` and a folder |
 | `... has the name of the toolkit's own data` | Your ghosts are safe from scripts by the names `tmds-toolkit`, `tmds-toolkit-library` and `tmds-toolkit-join`: no folder with such a name, or inside one, can be allowed. Take one outside of it |
-| `no app can be joined` | Open the app, press **Programs**, and tick **Let programs join**. It is off after each start |
+| `no app can be joined` | Open the app, press **Programs and AI**, and tick **Let programs join**. It is off after each start |
 | `the app and this tmds do not fit together` | One of the two is older, and it says which. Take both from the same version of the toolkit |
 | `what answers there is not the app` | Press **Stop** in the app and switch it on again. If it stays so, another program pretends to be the app: `tmds` has told it nothing |
 | `the app has let go` | It was closed, or you have pressed **Stop**. Switch it on again, and start the script again |
 | `The toolkit runs as administrator` | Start the app as usual, without *Run as administrator* |
-| `the person has not chosen a folder` | In the app: **Programs**, then **Choose a folder for videos** |
-| `under the name of the folder for videos there is another one now` | The folder was moved, or replaced by another one. Choose it again under **Programs** |
-| `this video may need up to ...` | Make it shorter or smaller, or press **Allow 20.0 GB more** under **Programs** |
+| `the person has not chosen a folder` | In the app: **Programs and AI**, then **Choose a folder for videos** |
+| `under the name of the folder for videos there is another one now` | The folder was moved, or replaced by another one. Choose it again under **Programs and AI** |
+| `this video may need up to ...` | Make it shorter or smaller, or press **Allow 20.0 GB more** under **Programs and AI** |
 | `this path does not work` | A path begins with the folder's own name and has only `/`: `ghosts/first.ghost` |
 
 **Exit codes** of `tmds call` and `tmds run`: 0 it worked, 1 the system said no, 2 wrong parameters or no such command, 3 not found, 4 not now, 5 the ghost has no buttons, 6 a refused or too large file, 7 conflict,

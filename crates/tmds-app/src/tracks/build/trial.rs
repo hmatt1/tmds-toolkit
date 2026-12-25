@@ -325,9 +325,15 @@ impl TracksView {
                     again = again.shortcut_text(small(key));
                 }
                 w.button_for_all(again, "", crate::keys::again(is_short));
+                let race = egui::Button::new(big("Race it")).min_size(size);
+                if w.button_here(race, words::RACE_IT) {
+                    // Behind the drive is the builder, and from there it goes on.
+                    self.playback.studio.send(DriveStop::of());
+                    self.builder.wants_race.set(true);
+                }
             });
             ui.add_space(4.0);
-            ui.weak("Only your best time stays, with the track.");
+            ui.weak("Only your best time stays, with the track. Race it, and your drives stay, too, with their ghosts.");
         });
     }
 }

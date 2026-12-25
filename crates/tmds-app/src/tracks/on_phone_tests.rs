@@ -63,6 +63,11 @@ impl Phone {
         self.settle();
     }
 
+    fn press_ghosts(&mut self) {
+        let (name, _) = self.w.ghosts_tab().expect("the tabs");
+        self.press(name.trim());
+    }
+
     fn picture(&self) -> Rect {
         let id = self.v.view_id.expect("a picture");
         self.w.ctx.viewport(|v| {
@@ -116,7 +121,7 @@ fn from_the_list_to_the_race() {
 
         p.press("Details");
         p.is_for_fingers("the details");
-        p.press("Ghosts (3)");
+        p.press_ghosts();
         p.is_for_fingers("the ghosts");
         assert!(p.picture().height() > 130.0, "{size:?}");
         p.press("Details");
@@ -124,6 +129,54 @@ fn from_the_list_to_the_race() {
         p.press("More");
         p.is_for_fingers("more");
         assert_eq!(p.w.problems, Vec::<String>::new());
+    }
+}
+
+/// The page is called by its longer name wherever that fits, and by the shorter one elsewhere: the buttons above it stay in one row. Neither takes anything from the picture,
+/// nor do the links to the guide, which are on other pages.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_name_of_the_ghosts_page_fits() {
+    let small = [[320, 568], [1024, 560], [1024, 1366], [1280, 800]];
+    let mut long = Vec::new();
+    for size in UPRIGHT.into_iter().chain(LYING).chain(small) {
+        let mut p = Phone::new(size);
+        if p.w.ghosts_tab().is_none() {
+            p.press("Details");
+        }
+        let (name, at) = p.w.ghosts_tab().expect("the tabs");
+        let row = |p: &Phone, text: &str| {
+            let mut all = p.w.places.iter().rev();
+            all.find(|(t, _)| t.trim() == text).map(|(_, r)| *r)
+        };
+        let track = row(&p, "Track").expect("the other page");
+        assert!((track.center().y - at.center().y).abs() < 2.0, "{size:?}");
+        assert!(at.right() < size[0] as f32, "{size:?}: {at:?}");
+        if held(&p.w.ctx) != Held::No {
+            let close = row(&p, "Close").expect("the way out");
+            assert!((close.center().y - at.center().y).abs() < 2.0, "{size:?}");
+            assert!(close.right() < size[0] as f32, "{size:?}: {close:?}");
+            p.is_for_fingers("the tabs");
+        }
+        if name.contains("and lines") {
+            long.push(size);
+        }
+        assert!(!p.w.text.contains("How to use it"));
+        let before = p.picture();
+        p.press_ghosts();
+        assert_eq!(p.picture(), before, "{size:?}");
+        // Where there is room for the lab its button is on this page, further down in a low window.
+        if p.v.lab.has_room() {
+            let below = at.center() + vec2(0.0, 90.0);
+            let v = &mut p.v;
+            p.w.scroll_at(below, "Physics", |ui| draw(v, ui));
+        } else {
+            assert!(!p.w.text.contains("Physics"), "{size:?}");
+        }
+    }
+    println!("the longer name: {long:?}");
+    for size in [[390, 664], [1024, 1366], [1280, 800]] {
+        assert!(long.contains(&size), "{size:?} has room for it");
     }
 }
 
@@ -143,7 +196,7 @@ fn all_of_the_ghosts_page_can_be_reached() {
         drop(session);
         p.settle();
         p.press("Details");
-        p.press("Ghosts (6)");
+        p.press_ghosts();
         p.is_for_fingers("six ghosts");
         assert!(p.picture().height() > 130.0, "{size:?}: {:?}", p.picture());
         let [w, h] = size.map(|v| v as f32);

@@ -5,7 +5,7 @@ browser. Every format goes through a spec gate first: its spec is written from t
 against that code before any decoder is written (see [docs/verification.md](docs/verification.md)).
 
 **Status, December 2026:** M0 to M9 are done, and so is a good part of [TMDS Studio](#m10-to-m20-tmds-studio): driving, keeping and
-sharing drives, many ghosts at once, the race as the game shows and sounds it, editing a drive, the physics lab, and scripts. You can try all of it [in your browser](https://hmatt1.github.io/tmds-toolkit/).
+sharing drives, many ghosts at once, the race as the game shows and sounds it, editing a drive, the physics lab, videos, and scripts and AI assistants, also in the desktop app that is open. So is a good part of [your own tracks and blocks](#m21-to-m25-build-your-own-tracks-and-blocks). You can try nearly all of it [in your browser](https://hmatt1.github.io/tmds-toolkit/).
 What is still open:
 
 - **Side-by-side comparison of the pictures** with the game running in an emulator. The driving has been compared that way, with 206 recorded
@@ -75,14 +75,15 @@ What is still open:
 - The physics lab: one step of the race, in arrows, sentences and numbers (M17).
 - Save a race as a video, with its sound, on Windows and in the browser (M19).
 - Hunt for a time: every finished drive is stored by itself, and you race your own best.
-- Scripts, programs and AI assistants can drive, compare and edit ghosts with the command-line tool (the first part of M18).
+- Scripts, programs and AI assistants can drive, compare and edit ghosts with the command-line tool, or join the desktop app that is open and work there while you watch (M18; tried on Windows).
 
-**Still plans:** scripts that join the app while it runs, and AI drivers. What each step contains and in which order: [docs/studio/requirements.md](docs/studio/requirements.md).
+**Still plans:** AI drivers. What each step contains and in which order: [docs/studio/requirements.md](docs/studio/requirements.md).
 
 ## M21 to M25: build your own tracks and blocks
 A track builder, 3D models out and in, a block editor, a converter for tracks from other TrackMania games, and all of it on a real DS.
 **There today:** the track builder, with test drives, copies of the game's tracks and the missing blocks of its puzzles ([docs/studio/track-builder.md](docs/studio/track-builder.md)), and a track into a copy of your save for the real game, with the
-command-line tool ([docs/studio/into-the-game.md](docs/studio/into-the-game.md)). The rest is planned: [docs/studio/tracks-and-blocks.md](docs/studio/tracks-and-blocks.md).
+command-line tool ([docs/studio/into-the-game.md](docs/studio/into-the-game.md)); 3D models of blocks, cars and tracks for Blender, and back to look at; and blocks of your own, made with the command-line tool, to drive on
+and to put into a copy of the game ([docs/studio/own-blocks.md](docs/studio/own-blocks.md)). The rest is planned: [docs/studio/tracks-and-blocks.md](docs/studio/tracks-and-blocks.md).
 
 ## Later
 Tools that write: track export and editing, save editing, conversions. These come with their own safety rules

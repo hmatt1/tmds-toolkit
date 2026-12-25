@@ -1,6 +1,6 @@
 # Finding things
 
-What the toolkit can do, how somebody with only their game file finds it today, and the smallest changes that help. **State: a proposal, nothing of it is built.** It comes from reading the views, the docs, the README and `help.rs` at `645e24a`; nobody has watched a newcomer yet.
+What the toolkit can do, how somebody with only their game file finds it today, and the smallest changes that help. **State: decided. Built: the first step (5), that is the README, the [guide](../guide.md), and numbers 1, 2, 3, 5 and 8 of section 2.** Sections 1 and 3 say how it was before. All of it comes from reading the views, the docs, the README and `help.rs` at `645e24a`; nobody has watched a newcomer yet.
 
 **In short:** driving, building and videos are found at once. Three things are not: what helps after a drive (lines, physics, sending it to a friend), everything about blocks of one's own, and the instructions themselves, since **no page of the app links to them.**
 
@@ -62,10 +62,10 @@ On a phone *Physics*, *Fly around* and *Programs* are not there. *Programs* is n
 | 6 | **What is seen: display, smoke, lights** | *What you see* under *More options* opens the card that the arrow opens (`tracks/mod.rs`) | S |
 | 7 | **A track as a 3D model, and the way back from Blender** | The button moves from *More options* to below *Build on this track*. One line on its card: *Changed a block or a car? Drop the file here to see it in the game's light* (`save_card.rs`) | S |
 | 8 | **Scripts and AI assistants** | The button is called *Programs and AI*. On its card `docs/scripting.md` is a link and no longer only a name (`programs.rs`) | S |
-| 9 | **A block of one's own** | On the page *Blocks*, a closed line *Make your own from this one*: the `tmds blocks lift` command for this block, with *Copy*, and a link to the guide (`blocks/mod.rs`) | S |
+| 9 | **A block of one's own** | **Settled otherwise:** *Change this block* on the page *Blocks* opens the block editor (block-editor.md, on its branch) | |
 | 10 | **That block in the real game** | On the page of a `.tmdsblock`, a line *For an emulator*: the `tmds blocks into-game` command, with *Copy* (`viewers/block.rs`) | S |
 
-- **9 and 10 need `tmds`,** which today one has to build. They are worth it for people only with the [ready-made downloads](downloads.md), or a button in place of the command.
+- **10 needs `tmds`,** which today one has to build. It is worth it for people only with the [ready-made downloads](downloads.md), or a button in place of the command.
 - **A track built here in the real game** is what people will ask for first after building. Words don't help there: the step is missing ([into-the-game.md](into-the-game.md) 6.2 and 8).
 
 ## 3. The README
@@ -99,6 +99,6 @@ At most a day for one author, words and existing buttons only:
 1. **The README and `docs/guide.md`** (3), with the pictures as they are, and the line in the roadmap.
 2. **Numbers 1, 2, 3, 5 and 8 of section 2.** A test for each: the word is there, and the button does what it does elsewhere. Tests that look for *Programs* or *Ghosts (* by name have to follow.
 
-**The guide must be on `main` before the app that links to it is published.** After that 4, 6 and 7; then 9 and 10 with the downloads.
+**The guide must be on `main` before the app that links to it is published.** After that 4, 6 and 7; then 10 with the downloads.
 
-**Decisions for the owner:** the names *Ghosts and lines* and *Programs and AI*; whether the README may be this short.
+**Decided by the owner** (2026-12-25): the names *Ghosts and lines* and *Programs and AI*, and the short README. Where a phone has no room for the longer name of the tab, it is *Ghosts*.

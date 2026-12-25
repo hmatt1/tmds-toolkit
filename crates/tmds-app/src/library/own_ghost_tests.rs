@@ -318,7 +318,7 @@ fn a_race_with_the_blocks_of_a_puzzle_is_not_the_puzzle() {
     there.sort();
     assert_eq!(there, ["Anna", "Ben"]);
     // The buttons of the one that is wrong there cannot be tried.
-    b.press("Ghosts (2)");
+    b.press("Ghosts and lines (2)");
     b.turns(3);
     let ben = b.on_track().iter().find(|g| g.1 == "Ben").map(|g| g.0);
     b.call(

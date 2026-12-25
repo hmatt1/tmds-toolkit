@@ -255,7 +255,7 @@ impl ByProgram<'_> {
         }
         let text = format!(
             "this video may need up to {}, and programs may write only {} more: they have {} each time the person lets them join. Make it shorter or smaller, or ask the \
-             person to allow more, under Programs in the app",
+             person to allow more, under Programs and AI in the app",
             gb(about),
             gb(self.left),
             gb(self.at_once)

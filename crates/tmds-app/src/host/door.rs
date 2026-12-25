@@ -357,7 +357,7 @@ impl tmds_rpc::Host for Here<'_> {
     ) -> Result<(Json, Option<JobId>), Error> {
         let mut videos = self.videos.borrow_mut();
         let Some(folder) = videos.folder().cloned() else {
-            let text = "the person has not chosen a folder for programs' videos: ask them to do so under Programs in the app";
+            let text = "the person has not chosen a folder for programs' videos: ask them to do so under Programs and AI in the app";
             let e = Error::new(Kind::NotAllowed, text).with("why", "no_right");
             return Err(e.with("right", "app.write"));
         };

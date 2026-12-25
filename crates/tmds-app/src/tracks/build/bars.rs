@@ -196,7 +196,7 @@ impl TracksView {
         });
         w.enabled = has_start;
         let hover = match has_start {
-            true => "As on every track: what you drive there can be kept, with its ghost",
+            true => words::RACE_IT,
             false => super::trial::NO_START,
         };
         let from_here = if solves {
@@ -208,7 +208,7 @@ impl TracksView {
             self.builder.wants_from_here = true;
         }
         if w.button_here(egui::Button::new("Race it"), hover) {
-            self.builder.wants_race = true;
+            self.builder.wants_race.set(true);
         }
         w.enabled = true;
         if is_multilap {

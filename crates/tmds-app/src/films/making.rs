@@ -385,7 +385,7 @@ mod native {
         folder.check().map_err(|why| match why {
             NotThatFolder::Gone => std::io::Error::from(std::io::ErrorKind::NotFound).into(),
             NotThatFolder::Another => Error::Place(
-                "under the name of the folder for videos there is another one now. Ask the person to choose it again, under Programs in the app"
+                "under the name of the folder for videos there is another one now. Ask the person to choose it again, under Programs and AI in the app"
                     .into(),
             ),
         })

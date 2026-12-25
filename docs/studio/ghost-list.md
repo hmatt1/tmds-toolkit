@@ -5,11 +5,11 @@ A list of all ghosts of the open track, with a switch each; how each of them loo
 
 ## 1. The panel
 
-**Details**, at the right of the picture, has two pages now: **Track** with what was there, and **Ghosts** with the list. On a phone a page is as large as the window. Once there are more ghosts than the medals, the
+**Details**, at the right of the picture, has two pages now: **Track** with what was there, and **Ghosts and lines** with the list (**Ghosts**, where a phone has no room for the longer name). On a phone a page is as large as the window. Once there are more ghosts than the medals, the
 rows of ghosts in the bar are gone, whatever their number, and one row says whom the clock is about and opens the list. With the medals alone the bar is as it was.
 
 ```
- [ Track ] [ Ghosts (8) ]
+ [ Track ] [ Ghosts and lines (8) ]
  5 of 8 shown  [ Show all ] [ Hide all ]  Find and sort
  Show                    Follow
  [x] # Gold       0:52.84   ( )

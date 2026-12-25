@@ -1108,7 +1108,7 @@ fn a_program_changes_nothing_that_is_stored() {
     assert!(a.names_kept().is_empty());
     a.call("ghosts.follow", json!({ "ghost": "g1" }));
     a.rest();
-    a.press("Ghosts (5)");
+    a.press("Ghosts and lines (5)");
     a.rest();
     a.press("Put it back");
     a.rest();

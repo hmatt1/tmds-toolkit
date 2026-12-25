@@ -766,6 +766,66 @@ fn the_licences_are_one_quiet_link() {
     }
 }
 
+/// On both pages, in both places and at every width: the way to the guide and to where a mistake is reported, in one row and large enough. That what is written there is
+/// public can be read before, also by whoever has no mouse.
+#[test]
+fn the_guide_and_the_place_for_mistakes_are_one_click_away() {
+    let project = "https://github.com/hmatt1/tmds-toolkit/";
+    let ways = [
+        ("How to use it", "blob/main/docs/guide.md"),
+        ("Something wrong?", "issues"),
+    ];
+    for size in SIZES {
+        for place in PLACES {
+            for is_start in [false, true] {
+                let mut c = full(place);
+                let mut f = First {
+                    place,
+                    save_waits: false,
+                    trouble: None,
+                    unread: false,
+                    keep: true,
+                    gone: false,
+                    lost: false,
+                    install: Install::No,
+                };
+                let mut w = Window::new(None, [size[0], 1600]);
+                let mut show = |w: &mut Window, text: Option<&str>| match (is_start, text) {
+                    (true, text) => assert!(first(w, &mut f, text).is_none()),
+                    (false, None) => frames(w, &mut c),
+                    (false, Some(text)) => assert!(click(w, &mut c, text).is_none()),
+                };
+                show(&mut w, None);
+                let at = ways.map(|(text, _)| w.find(text).expect(text));
+                let when = format!("{size:?}, {place:?}, {is_start}");
+                assert_eq!(at[0].center().y, at[1].center().y, "one row: {when}");
+                assert!(at[1].right() < size[0] as f32, "{when}: {at:?}");
+                let is_for_fingers = size[0] < 560;
+                let said = w.text.contains("Something wrong? (public page)");
+                assert_eq!(said, is_for_fingers, "{when}");
+                assert_eq!(w.opened, None, "nothing by itself");
+                for (text, to) in ways {
+                    show(&mut w, Some(text));
+                    assert_eq!(w.opened.take(), Some(format!("{project}{to}")), "{when}");
+                }
+                if is_start {
+                    continue;
+                }
+                // Before anybody clicks, the mouse is told what it leads to.
+                let on = w.find("Something wrong?").expect("a link").center();
+                for at in [egui::pos2(1.0, 1.0), on] {
+                    frame(&mut w, &mut c, vec![egui::Event::PointerMoved(at)]);
+                }
+                for _ in 0..30 {
+                    frames(&mut w, &mut c);
+                }
+                let hint = "What you write there is public";
+                assert!(w.text.contains(hint), "{when}:\n{}", w.text);
+            }
+        }
+    }
+}
+
 /// Which version it is, for a report of a mistake.
 #[test]
 fn the_version_is_said() {

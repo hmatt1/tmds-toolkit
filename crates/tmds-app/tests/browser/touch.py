@@ -402,8 +402,10 @@ def drive(p, size, keep, name):
     p.until("Library")
     p.shot(keep, f"{name}_kept")
     p.tap("Details")
-    ghosts = p.until(lambda all: any(t.startswith("Ghosts (") for t in all))
-    p.tap(next(t for t in ghosts if t.startswith("Ghosts (")))
+    # The longer name is there where it fits.
+    names = ("Ghosts and lines (", "Ghosts (")
+    ghosts = p.until(lambda all: any(t.startswith(names) for t in all))
+    p.tap(next(t for t in ghosts if t.startswith(names)))
     reach(p, "Checked: its buttons give exactly this drive.", "Drive 1")
     p.until("Checked: its buttons give exactly this drive.")
     p.shot(keep, f"{name}_checked")

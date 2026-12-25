@@ -28,7 +28,7 @@ pub struct McpArgs {
     /// Your game file. `TMDS_GAME` can name it instead. It is only read.
     #[arg(long, value_name = "FILE", conflicts_with = "join")]
     game: Option<PathBuf>,
-    /// Work in the app that is open, beside the person: there, press Programs and let programs join. If several are open, --join=PROCESS says which one.
+    /// Work in the app that is open, beside the person: there, press Programs and AI and let programs join. If several are open, --join=PROCESS says which one.
     #[arg(
         long,
         value_name = "PROCESS",

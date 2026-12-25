@@ -691,7 +691,8 @@ fn on_a_phone_the_list_is_below_the_picture() {
     settle(&mut d);
     let button = "Ghosts: 2 of 5 shown";
     click(&mut d, button);
-    for text in ["Ghosts (5)", "Gold, copy", "Show all", "Follow"] {
+    assert!(d.w.ghosts_tab().is_some(), "no tabs:\n{}", d.w.text);
+    for text in ["Gold, copy", "Show all", "Follow"] {
         assert!(d.w.find(text).is_some(), "no {text}:\n{}", d.w.text);
     }
     let mut all = d.w.places.iter();
@@ -897,4 +898,35 @@ fn nobody_drives_under_a_table() {
     d.frame(vec![r(false)]);
     assert!(is_driving(&d));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Whoever compares lines and times finds the lab there, too, and it does the same as under *More options*.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_lab_is_where_times_are_compared() {
+    let w = Window::new(None, [1280, 800]);
+    let v = rom_view(&w);
+    let mut d = Desk { w, v };
+    d.v.select("sta/easy/0").expect("a race");
+    let settle = |d: &mut Desk| {
+        for _ in 0..8 {
+            let v = &mut d.v;
+            d.w.frame(Vec::new(), |u| v.ui(u));
+        }
+    };
+    settle(&mut d);
+    assert!(!d.w.text.contains("Physics"), "{}", d.w.text);
+    let is_open = |d: &Desk| d.v.playback.state().stage.lab.is_open;
+    for text in ["Ghosts and lines (3)", "Physics"] {
+        assert!(!is_open(&d));
+        let v = &mut d.v;
+        d.w.click(text, |u| v.ui(u));
+        settle(&mut d);
+    }
+    assert!(
+        is_open(&d) && d.w.text.contains("This step"),
+        "{}",
+        d.w.text
+    );
+    assert_eq!(d.w.problems, Vec::<String>::new());
 }

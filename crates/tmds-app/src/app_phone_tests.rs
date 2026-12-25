@@ -595,7 +595,7 @@ fn a_3d_model_on_a_phone() {
         a.tap("Track");
         for text in ["More options", "Save as 3D model\u{2026}"] {
             // In the sheet, below its tabs.
-            let tab = a.w.find("Ghosts (3)").expect("the tabs").center();
+            let tab = a.w.ghosts_tab().expect("the tabs").1.center();
             a.w.scroll_at(tab + egui::vec2(0.0, 90.0), text, |ui| {
                 eframe::App::ui(&mut a.app, ui, &mut eframe::Frame::_new_kittest());
             });

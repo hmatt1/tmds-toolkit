@@ -1,5 +1,25 @@
 # Development
 
+## The parts
+
+One Rust codebase builds the website (WebAssembly), the desktop app and the command-line tool.
+
+| Part | What it does |
+|---|---|
+| `tmds-core` | Reads the game's file formats into plain data. No file access, so it runs the same on the desktop and in the browser |
+| `tmds-render` | Draws DS models the way the DS does, using `wgpu` (WebGPU in the browser) |
+| `tmds-sim` | The driving: the game's physics, step by step, in whole numbers, without a picture |
+| `tmds-session` | Playing, driving, editing, ghosts and undo as commands, without a window |
+| `tmds-files` | New files on the disk and copies of a save, for the app and the command line: nothing is ever overwritten or deleted |
+| `tmds-rpc` | The same commands for scripts, programs and AI assistants: rights, files, JSON-RPC, MCP |
+| `tmds-video` | Videos as .mp4, with the system's or the browser's own encoder |
+| `tmds-app` | The viewer app (desktop and web), built with `egui` |
+| `tmds-cli` | The `tmds` command-line tool |
+| `tmds-oracle` | Test-only: compiles the game's own code from a local decompilation and checks the toolkit against it |
+
+Useful reading: [ROADMAP.md](../ROADMAP.md), [app.md](app.md), [studio/driving.md](studio/driving.md), [render.md](render.md),
+[oracle.md](oracle.md).
+
 ## Toolchain
 
 `rust-toolchain.toml` pins Rust 1.99.1 with `rustfmt`, `clippy` and the `wasm32-unknown-unknown` target. rustup
