@@ -18,14 +18,14 @@ pub const VERSION: u16 = 1;
 const INTERVAL: usize = 4 * SAVE_EVERY;
 /// Bytes before the names.
 const FIXED: usize = 88;
-const SHA1: usize = 20;
-const NONE: u8 = 0xFF;
+pub(crate) const SHA1: usize = 20;
+pub(crate) const NONE: u8 = 0xFF;
 /// A part's tag and length.
-const PART_HEAD: usize = 6;
+pub(crate) const PART_HEAD: usize = 6;
 /// In a part's tag: who does not know this part must not use the buttons.
 const MUST_UNDERSTAND: u16 = 0x8000;
 /// The part with the track's layout.
-const LAYOUT_PART: u16 = 1;
+pub(crate) const LAYOUT_PART: u16 = 1;
 /// The part that says who held the buttons, and what is in it for a program.
 const DRIVER_PART: u16 = 2;
 const PROGRAM: [u8; 1] = [1];
@@ -50,7 +50,7 @@ pub fn is_one_go(bits: u32) -> bool {
 }
 
 /// The part that says on which blocks of one's own it was driven.
-const OWN_PART: u16 = 4;
+pub(crate) const OWN_PART: u16 = 4;
 /// What [`Extra::Damaged`] says of a file that was sent or saved as text.
 pub const TEXT_TRANSFER: &str = "a text transfer changed it; it has to be sent as a binary file";
 const MAX_TRACK_NAME: usize = 32;
@@ -66,7 +66,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    const ALL: [Kind; 4] = [Kind::Race, Kind::Platform, Kind::Puzzle, Kind::TestDrive];
+    pub(crate) const ALL: [Kind; 4] = [Kind::Race, Kind::Platform, Kind::Puzzle, Kind::TestDrive];
 
     /// The kind of a drive with these rules.
     pub fn of(rules: Rules, is_platform: bool) -> Self {
@@ -109,7 +109,7 @@ pub struct OwnGround {
 
 impl OwnGround {
     /// `None` for a track of the game's blocks.
-    fn of(layout: &TrackLayout) -> Option<Self> {
+    pub(crate) fn of(layout: &TrackLayout) -> Option<Self> {
         let kinds = layout.own_kinds();
         (!kinds.is_empty()).then(|| Self {
             plain: layout.plain().fingerprint(),
@@ -117,7 +117,7 @@ impl OwnGround {
         })
     }
 
-    fn to_bytes(&self) -> Vec<u8> {
+    pub(crate) fn to_bytes(&self) -> Vec<u8> {
         let mut out = self.plain.to_vec();
         // At most one for each piece of a track.
         out.push(self.kinds.len() as u8);
@@ -154,7 +154,7 @@ pub struct About {
 }
 
 /// A to Z, a to z, 0 to 9 and `/`; at most 32.
-fn is_track_name(s: &str) -> bool {
+pub(crate) fn is_track_name(s: &str) -> bool {
     (1..=MAX_TRACK_NAME).contains(&s.len())
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'/')
 }
@@ -299,11 +299,21 @@ pub fn write_ghost_driven(
 /// [`write_ghost`] for a drive whose buttons a program has chosen, such as an agent that was trained: the file says so
 /// ([`Block::driven_by_program`]), also when it is written again with another name.
 pub fn write_ghost_of_program(drive: &Drive, about: &About) -> Result<Vec<u8>, WriteError> {
-    let part = Part {
+    write_with(drive, about, vec![driver_part()])
+}
+
+pub(crate) fn driver_part() -> Part {
+    Part {
         number: DRIVER_PART,
         data: PROGRAM.to_vec(),
-    };
-    write_with(drive, about, vec![part])
+    }
+}
+
+/// Whether one of these parts says that a program held the buttons.
+pub(crate) fn is_by_program(parts: &[Part]) -> bool {
+    parts
+        .iter()
+        .any(|p| p.number == DRIVER_PART && p.data == PROGRAM)
 }
 
 fn write_with(drive: &Drive, about: &About, other_parts: Vec<Part>) -> Result<Vec<u8>, WriteError> {
@@ -414,9 +424,7 @@ impl Block {
     /// Whether whoever wrote the file says that a program held the buttons. `false` also for files that say nothing about it: a person's, and
     /// those of older programs. Nobody can prove it either way.
     pub fn driven_by_program(&self) -> bool {
-        self.other_parts
-            .iter()
-            .any(|p| p.number == DRIVER_PART && p.data == PROGRAM)
+        is_by_program(&self.other_parts)
     }
 
     /// Why it was not driven in one go, in bits such as [`WENT_BACK`]; 0 if it was. `None`: the file does not say, so nobody knows. It is only what the
@@ -591,29 +599,7 @@ impl Block {
         }
         let mut fingerprint = [0; 20];
         fingerprint.copy_from_slice(data.get(16..36).ok_or("too short")?);
-        // A layout that is not this track's is of no use, and costs nothing else.
-        let layout = other_parts
-            .iter()
-            .position(|p| p.number == LAYOUT_PART)
-            .and_then(|i| {
-                let layout = TrackLayout::parse(&other_parts[i].data)?;
-                (layout.fingerprint() == fingerprint).then(|| {
-                    other_parts.remove(i);
-                    layout
-                })
-            });
-        // The same with what it was driven on, and if the layout is there the two have to say the same.
-        let own_ground = other_parts
-            .iter()
-            .position(|p| p.number == OWN_PART)
-            .and_then(|i| {
-                let own = OwnGround::read(&other_parts[i].data)?;
-                let is_it = |l: &TrackLayout| OwnGround::of(l).as_ref() == Some(&own);
-                layout.as_ref().is_none_or(is_it).then(|| {
-                    other_parts.remove(i);
-                    own
-                })
-            });
+        let (layout, own_ground) = take_ground(&mut other_parts, fingerprint);
         let pieces = layout.as_ref().map_or(MAX_PIECES, TrackLayout::piece_count);
         if start.piece_ahead != NO_PIECE && usize::from(start.piece_ahead) >= pieces {
             return Err("the piece ahead does not exist".into());
@@ -679,33 +665,15 @@ impl Block {
 
     /// Whether the drive in the block was made in just this world, or what is not the same.
     pub fn fits(&self, world: &World) -> Result<(), Misfit> {
-        let Some(id) = &world.track.id else {
-            return Err(Misfit::Track);
-        };
-        let wrong = [
-            (
-                id.layout.fingerprint() != self.track.fingerprint,
-                Misfit::Track,
-            ),
-            (
-                self.kind != Kind::of(world.rules, id.is_platform),
-                Misfit::Kind,
-            ),
-            (self.balloon != id.balloon, Misfit::Balloon),
-            (self.car != world.car.car, Misfit::Car),
-            (
-                self.car_numbers != world.car.fingerprint(),
-                Misfit::CarNumbers,
-            ),
-            (
-                self.meshes != world.track.meshes_fingerprint(),
-                Misfit::Meshes,
-            ),
-        ];
-        match wrong.into_iter().find(|w| w.0) {
-            Some((_, misfit)) => Err(misfit),
-            None => Ok(()),
+        MadeIn {
+            fingerprint: self.track.fingerprint,
+            kind: self.kind,
+            balloon: self.balloon,
+            car: self.car,
+            car_numbers: self.car_numbers,
+            meshes: self.meshes,
         }
+        .fits(world)
     }
 
     /// Compares a drive of [`Block::drive`], driven as far as it goes, with the file. `ghost` is the file, decoded.
@@ -836,10 +804,49 @@ pub enum Misfit {
     Meshes,
 }
 
+/// What a file says of the world it was made in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MadeIn {
+    pub fingerprint: [u8; 20],
+    pub kind: Kind,
+    pub balloon: u8,
+    pub car: Environment,
+    pub car_numbers: u64,
+    pub meshes: u64,
+}
+
+impl MadeIn {
+    pub fn fits(&self, world: &World) -> Result<(), Misfit> {
+        let Some(id) = &world.track.id else {
+            return Err(Misfit::Track);
+        };
+        // The cheap ones first, and the track before all others: it is what one can do something about.
+        if id.layout.fingerprint() != self.fingerprint {
+            return Err(Misfit::Track);
+        }
+        if self.kind != Kind::of(world.rules, id.is_platform) {
+            return Err(Misfit::Kind);
+        }
+        if self.balloon != id.balloon {
+            return Err(Misfit::Balloon);
+        }
+        if self.car != world.car.car {
+            return Err(Misfit::Car);
+        }
+        if self.car_numbers != world.car.fingerprint() {
+            return Err(Misfit::CarNumbers);
+        }
+        if self.meshes != world.track.meshes_fingerprint() {
+            return Err(Misfit::Meshes);
+        }
+        Ok(())
+    }
+}
+
 // ---- reading ----
 
 /// Why a block cannot be used.
-enum Unusable {
+pub(crate) enum Unusable {
     Damaged(&'static str),
     /// A part with this number has to be understood, and is not known here.
     Part(u16),
@@ -851,8 +858,33 @@ impl From<&'static str> for Unusable {
     }
 }
 
+/// The track's layout and the blocks of one's own, out of the parts. What does not fit is of no use, costs nothing else, and stays a part.
+pub(crate) fn take_ground(
+    parts: &mut Vec<Part>,
+    fingerprint: [u8; 20],
+) -> (Option<TrackLayout>, Option<OwnGround>) {
+    let at = |parts: &[Part], number| parts.iter().position(|p| p.number == number);
+    let layout = at(parts, LAYOUT_PART).and_then(|i| {
+        let layout = TrackLayout::parse(&parts[i].data)?;
+        (layout.fingerprint() == fingerprint).then(|| {
+            parts.remove(i);
+            layout
+        })
+    });
+    // If the layout is there the two have to say the same.
+    let own_ground = at(parts, OWN_PART).and_then(|i| {
+        let own = OwnGround::read(&parts[i].data)?;
+        let is_it = |l: &TrackLayout| OwnGround::of(l).as_ref() == Some(&own);
+        layout.as_ref().is_none_or(is_it).then(|| {
+            parts.remove(i);
+            own
+        })
+    });
+    (layout, own_ground)
+}
+
 /// The parts, each at most once, by rising number.
-fn read_parts(mut rest: &[u8]) -> Result<Vec<Part>, Unusable> {
+pub(crate) fn read_parts(mut rest: &[u8]) -> Result<Vec<Part>, Unusable> {
     let mut out: Vec<Part> = Vec::new();
     let mut unknown = None;
     while !rest.is_empty() {

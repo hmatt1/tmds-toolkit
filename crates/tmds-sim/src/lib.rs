@@ -13,6 +13,7 @@
 //! - [`step`]: one update of 1/59.83 of a second, from the [`Buttons`] held in it.
 //! - [`step_batch`]: one update of many cars, on all cores with the feature `parallel`.
 //! - [`Drive`]: a whole drive with its buttons, to change, go back in, and write as a ghost ([`ghost`]). [`Driver`]: driving one live.
+//! - [`pack`]: thousands of drives on one track in one file, buttons only.
 //! - [`trial`]: a car that tries one block by itself.
 //! - [`Trace`]: a look into the step, stage by stage and value by value. `&mut ()` looks at nothing and costs nothing.
 //!
@@ -49,6 +50,7 @@ pub mod ghost;
 mod map;
 pub mod math;
 mod near;
+pub mod pack;
 mod physics;
 mod race;
 mod rays;
