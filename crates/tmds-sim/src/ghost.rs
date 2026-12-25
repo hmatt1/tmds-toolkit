@@ -8,6 +8,7 @@ use tmds_core::tracks::{KindSums, MAX_PIECES};
 
 use crate::drive::{Drive, DriveError, MAX_UPDATES, SAVE_EVERY};
 use crate::{Buttons, NO_PIECE, Rules, RunStart, SIM_VERSION, Stop, TrackId, World};
+pub use tmds_core::names::{MAX_NAME, MAX_NAME_BYTES, is_name};
 
 /// The block's first bytes. 0xFF is the first byte of no valid record.
 pub const MARK: [u8; 8] = *b"\xFFTMDSg\r\n";
@@ -19,9 +20,6 @@ const INTERVAL: usize = 4 * SAVE_EVERY;
 const FIXED: usize = 88;
 const SHA1: usize = 20;
 const NONE: u8 = 0xFF;
-/// The most characters of a driver's name, and the most bytes: the format has one byte for its length.
-pub const MAX_NAME: usize = 64;
-pub const MAX_NAME_BYTES: usize = 255;
 /// A part's tag and length.
 const PART_HEAD: usize = 6;
 /// In a part's tag: who does not know this part must not use the buttons.
@@ -130,33 +128,6 @@ pub struct About {
     /// track: ask first, and say that whoever gets several such files sees which drives belong to one track. Not for the game's own tracks, **also with blocks of one's
     /// own on them:** ask [`TrackLayout::plain`] whether it is one.
     pub with_track: bool,
-}
-
-/// Whether a text can be a driver's name: 1 to [`MAX_NAME`] characters in at most [`MAX_NAME_BYTES`] bytes of UTF-8, without any
-/// character of this list, which is the format's and does not change with new versions of Unicode:
-///
-/// - control characters: U+0000 to 001F, 007F to 009F;
-/// - what turns the direction of text or cannot be seen: U+061C, 200B, 200E, 200F, 2028 to 202E, 2060 to 206F, FEFF, FFF9 to FFFB,
-///   E0000 to E007F;
-/// - at either end also spaces and joiners: U+0020, 00A0, 1680, 2000 to 200D, 202F, 205F, 3000.
-pub fn is_name(s: &str) -> bool {
-    let never = |c: char| {
-        matches!(c, '\0'..='\u{1F}' | '\u{7F}'..='\u{9F}' | '\u{61C}' | '\u{200B}' | '\u{200E}' | '\u{200F}')
-            || matches!(c, '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')
-            || matches!(c, '\u{E0000}'..='\u{E007F}')
-    };
-    let not_at_an_end = |c: char| {
-        matches!(
-            c,
-            ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
-                ..='\u{200D}' | '\u{202F}' | '\u{205F}' | '\u{3000}'
-        )
-    };
-    (1..=MAX_NAME).contains(&s.chars().count())
-        && s.len() <= MAX_NAME_BYTES
-        && !s.chars().any(never)
-        && !s.starts_with(not_at_an_end)
-        && !s.ends_with(not_at_an_end)
 }
 
 /// A to Z, a to z, 0 to 9 and `/`; at most 32.

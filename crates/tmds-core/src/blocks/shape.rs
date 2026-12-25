@@ -10,7 +10,7 @@ use crate::rom::sha1;
 pub const MAX_TRIANGLES: usize = 2048;
 /// The largest file.
 pub const MAX_BYTES: usize = 256 << 10;
-/// No corner is further from the middle of the block, along any axis: 256 m. The game's own reach as far.
+/// No corner is further from 0, the middle of the block's first cell, along any axis: 256 m. The game's own reach as far.
 pub const MAX_REACH: i32 = 256 << 12;
 /// The least size of a cell of the grid along any axis: 2 mm. [`Shape::build`] makes none below 8.8, and the drop at a start, 10 m long, then goes through 5120 at most.
 const LEAST_CELL: i64 = 8;
@@ -41,7 +41,7 @@ pub enum ShapeError {
     NoSuchCorner(usize),
     #[error("triangle {triangle} has the surface {surface}; surfaces are 0 to 11, or -1 for none")]
     NoSuchSurface { triangle: usize, surface: i16 },
-    #[error("a corner is {} m from the middle of the block; {} m at most", .0 / ONE, MAX_REACH / ONE)]
+    #[error("a corner is {} m away from the middle of the block's first cell; {} m at most", .0 / ONE, MAX_REACH / ONE)]
     TooFar(i32),
     #[error(
         "two triangles lie in exactly the same place with the surfaces {0} and {1}: only one can count"

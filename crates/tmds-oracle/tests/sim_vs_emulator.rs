@@ -1532,7 +1532,11 @@ fn own_blocks_agree_with_the_real_game() {
         match compare_wearing(&text, &blocks, until == "replay", &|t| t) {
             Ok(a) => {
                 eprintln!("{name}: {} steps agree", a.outcome.steps);
-                assert_eq!(a.outcome.steps, promised.parse().unwrap(), "{name}");
+                assert_eq!(
+                    a.outcome.steps,
+                    promised.parse::<usize>().unwrap(),
+                    "{name}"
+                );
                 drives += 1;
                 steps += a.outcome.steps;
                 numbers += a.outcome.steps * a.numbers;

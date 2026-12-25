@@ -507,6 +507,25 @@ fn only_what_is_driven_on_makes_another_track() {
         print(&mixed, &[Arc::clone(&more)]),
         print(&mixed, &[Arc::clone(&hill)])
     );
+    // The same corners, triangles and surfaces with other cells in the grid: which triangles the game looks at, and in which order, decides a drive as well.
+    let same = square(4096, 0);
+    let m = same.mesh();
+    let write = |grid: &tmds_core::hzc::Grid| {
+        let parts = tmds_core::hzc::Parts {
+            vertices: &m.vertices,
+            triangles: &m.triangles,
+            grid: Some(grid),
+            surfaces: &m.surfaces,
+            materials: &[(b"own", b"")],
+        };
+        Shape::read(&tmds_core::hzc::write(&parts).unwrap()).unwrap()
+    };
+    assert_eq!(write(m.grid.as_ref().unwrap()), same);
+    let grid = tmds_core::hzc::Grid::build(&m.vertices, &m.triangles, [3, 1, 4]).unwrap();
+    let other_grid = write(&grid);
+    assert!(other_grid.is_same_ground(&same));
+    let other_grid = block(part(Some(other_grid), None), Part::default());
+    assert_ne!(print(&on_the_ground, &[other_grid]), with_hill);
     // Another surface under one triangle, or another height.
     let surface = block(part(Some(square(4096, 7)), None), Part::default());
     let height = block(part(Some(square(4097, 0)), None), Part::default());
