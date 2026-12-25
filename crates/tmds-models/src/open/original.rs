@@ -190,7 +190,7 @@ impl Subject {
 }
 
 /// Where a block stands in a file that was saved with this turn.
-pub(super) fn block_at(catalog: &Catalog, piece: &Piece, turn: u8) -> ModelTransform {
+pub(crate) fn block_at(catalog: &Catalog, piece: &Piece, turn: u8) -> ModelTransform {
     let quarters = [(0.0, 1.0), (1.0, 0.0), (0.0, -1.0), (-1.0, 0.0)];
     let (sin, cos) = quarters[usize::from(turn % 4)];
     ModelTransform {

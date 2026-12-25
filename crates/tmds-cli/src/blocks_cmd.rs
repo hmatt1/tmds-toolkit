@@ -21,8 +21,8 @@ use tmds_core::vfs::Vfs;
 use tmds_models::open::{FromGame, Whose, ds_looks, is_lifted};
 
 use crate::block_looks::{
-    AboutLooks, Looks, Seen, about_looks, compared, from_the_game, looks_of, other_ground_of,
-    sentences, unseen_paint, why_not,
+    AboutLooks, Looks, Seen, about_looks, compared, from_the_game, looks_of, on_the_ds,
+    other_ground_of, sentences, unseen_paint, why_not,
 };
 use crate::into_game_cmd::{OnTrack, medals, on_tracks, room};
 
@@ -503,6 +503,9 @@ pub fn look(file: &BlockFile, rom: Option<&Path>) -> Result<Checked> {
                     why_not(no)
                 ),
             };
+            if let Some(what) = g.looks.as_ref().ok().and_then(|l| on_the_ds(l)) {
+                let _ = writeln!(t, "  - A DS draws {what}.");
+            }
             for s in &said {
                 let _ = writeln!(t, "  - {s}");
             }
@@ -548,6 +551,7 @@ pub fn look(file: &BlockFile, rom: Option<&Path>) -> Result<Checked> {
         "parts": parts, "names_in_looks": names, "names_in_looks_more": more, "looks_unread": unread, "unknown_entries": unknown,
         "fits_into_the_game": game.as_ref().map(|g| g.fits), "looks_come_into_the_game": game.as_ref().map(|g| g.looks.as_ref().is_ok_and(|l| !l.is_empty())),
         "looks_compared": looks_compared,
+        "looks_on_the_ds": made.map(|all| all.iter().map(|l| json!({ "height": HEIGHTS[usize::from(l.raised)], "far": l.far, "polygons": l.polygons, "corners": l.corners, "bytes": l.bytes.len() })).collect::<Vec<_>>()),
         "looks_in_the_game": said, "looks_not_in_the_game": game.as_ref().and_then(|g| g.looks.as_ref().err()).map(why_not),
         "has_pillars": game.as_ref().map(|g| g.has_pillars),
         "tracks_of_the_game": game.as_ref().map(|g| {

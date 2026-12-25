@@ -296,7 +296,10 @@ impl MadeBlock {
             return Err("it was not made of the game's block for which it stands".into());
         }
         // One that came out of the recipe is made anew. This version does not write any, so the next one it stores has none.
-        if file.looks().any(|(name, l)| !recipe.has_made_look(name, l)) {
+        if file
+            .looks()
+            .any(|(name, l)| !recipe.has_made_look(name == "raised.glb", l))
+        {
             return Err(
                 "it has a look of its own, and the block editor can't change that along yet".into(),
             );

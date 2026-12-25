@@ -11,13 +11,15 @@ use tmds_core::blocks::{BlockName, Recipe};
 use tmds_core::hzc::Hzc;
 use tmds_core::nsbmd::Nsbmd;
 use tmds_core::pieces::{Catalog, collision_file, model_file};
-use tmds_render::presets::RaceConfig;
+use tmds_render::presets::{Preset, RaceConfig};
 use tmds_render::{
     MaterialTexture, Mesh, Primitive, PrimitiveKind, RenderModel, Rgb5, RgbaTexture, Vertex,
 };
 
 use crate::convert::{Converter, Spec, Use};
-use crate::things::Read;
+use crate::open::{Game, block_at};
+use crate::things::{Read, changed_block, low_path};
+use crate::write::Light;
 
 /// One form of a block of the game, ready to be lifted. Its materials are for one light: another time of day needs another one.
 pub struct LiftedBase {
@@ -28,6 +30,8 @@ pub struct LiftedBase {
     /// The way the road goes, as [`tmds_core::blocks::lift::Ready::turn`]: the arrows of a boost go along it. 1, if nobody has said so.
     pub turn: u8,
     is_on_the_ground: bool,
+    /// The simple model that is shown some cells away.
+    is_far: bool,
     model: RenderModel,
     pieces: Vec<LookPiece>,
     driven: Hzc,
@@ -47,27 +51,60 @@ impl LiftedBase {
         colours: (RaceConfig, Rgb5),
         read: Read<'_>,
     ) -> Result<Self, String> {
+        let near = Self::of(name, is_raised, false, catalog, colours, read)?;
+        near.ok_or_else(|| "the block cannot be read".into())
+    }
+
+    /// The same with the block's simple model for the distance. `None`: it has none, and the near one is shown there.
+    ///
+    /// # Errors
+    /// Those of [`LiftedBase::new`].
+    pub fn for_the_distance(
+        name: BlockName,
+        is_raised: bool,
+        catalog: &Catalog,
+        colours: (RaceConfig, Rgb5),
+        read: Read<'_>,
+    ) -> Result<Option<Self>, String> {
+        Self::of(name, is_raised, true, catalog, colours, read)
+    }
+
+    fn of(
+        name: BlockName,
+        is_raised: bool,
+        is_far: bool,
+        catalog: &Catalog,
+        colours: (RaceConfig, Rgb5),
+        read: Read<'_>,
+    ) -> Result<Option<Self>, String> {
         let piece = catalog.env(name.environment).pieces.get(&name.id);
         let piece = piece.ok_or("the game has no such block")?;
         let [ground, raised] = forms(name.environment, piece);
         let form = if is_raised { raised } else { ground };
         let form = form.ok_or("the block has no such form")?;
-        let path = model_file(&form.model).to_ascii_lowercase();
+        let path = match is_far {
+            false => model_file(&form.model).to_ascii_lowercase(),
+            true => match low_path(&form.model, read) {
+                Some(path) => path,
+                None => return Ok(None),
+            },
+        };
         let file =
             |path: &str| read(path).ok_or_else(|| format!("{path}: not in the game's files"));
         let look = Nsbmd::parse(&file(&path)?).map_err(|e| format!("{path}: {e}"))?;
         let driven = Hzc::parse(&file(&collision_file(&form.model))?);
-        Ok(Self {
+        Ok(Some(Self {
             name,
             colours,
             is_on_the_ground: form.is_on_the_ground,
+            is_far,
+            turn: 1,
             model: converted(&path, colours, read)?,
             pieces: look_pieces(&look).map_err(|e| format!("{path}: {e}"))?,
             driven: driven.map_err(|e| e.to_string())?,
             painted: RefCell::default(),
-            turn: 1,
             path,
-        })
+        }))
     }
 
     /// The look by this recipe, seen from the block's own place, as the game's is. `read`: for the pictures of other grounds.
@@ -88,6 +125,10 @@ impl LiftedBase {
         let words = |e: lift::LiftError| e.to_string();
         let cells = recipe.cells;
         let lift = Lift::new(cells, &recipe.heights).map_err(words)?;
+        let lift = match self.is_far {
+            true => lift.for_the_distance(),
+            false => lift,
+        };
         let grounds = grounds.map(|(_, all)| Grounds::new(cells, all));
         let grounds = grounds.transpose().map_err(words)?;
         let holes = holes.map(|(_, all)| Holes::new(cells, all));
@@ -123,6 +164,41 @@ impl LiftedBase {
         self.painted.borrow_mut().push((ground, texture.clone()));
         Ok((picture, texture))
     }
+}
+
+/// The look of one form by this recipe as a `.glb`, near and in the distance, with our notes: what a block's file has for it, and what [`crate::open::block_looks`] makes the DS's form of.
+/// **It has the game's shape and pictures in it:** it is for the person's own computer. `turn`: as [`LiftedBase::turn`].
+///
+/// # Errors
+/// In words: those of [`LiftedBase::model`], or it cannot be written.
+pub fn look_file(
+    name: BlockName,
+    is_raised: bool,
+    recipe: &Recipe,
+    turn: u8,
+    game: &Game<'_>,
+) -> Result<Vec<u8>, String> {
+    let (catalog, read) = (game.catalog, game.read);
+    let config = game.colours[name.environment.index()];
+    let colours = (config, Rgb5::default());
+    let mut near = LiftedBase::new(name, is_raised, catalog, colours, read)?;
+    let mut far = LiftedBase::for_the_distance(name, is_raised, catalog, colours, read)?;
+    near.turn = turn;
+    if let Some(far) = &mut far {
+        far.turn = turn;
+    }
+    let far = far.map(|f| f.model(recipe, read)).transpose()?;
+    let piece = catalog.env(name.environment).pieces.get(&name.id);
+    let piece = piece.ok_or("the game has no such block")?;
+    let thing = changed_block(
+        (name.environment, name.id),
+        (&near.path, is_raised.then_some(0)),
+        block_at(catalog, piece, 0),
+        Preset::Race(config),
+        [Some(near.model(recipe, read)?), far],
+    );
+    let written = thing.write(Light::Game, thing.first_look());
+    Ok(written.map_err(|e| e.to_string())?.bytes)
 }
 
 fn converted(

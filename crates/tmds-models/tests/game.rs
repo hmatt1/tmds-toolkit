@@ -1888,3 +1888,357 @@ fn what_is_the_games_in_a_look_is_found() {
     assert!(from.count == 0 && from.unread > 1, "{from:?}");
     assert_eq!(compared(b"no file").unread, 1);
 }
+
+/// A recipe for all of a block's cells: as high as `metres`, and a stripe of another ground across it.
+fn recipe_for(
+    name: tmds_core::blocks::BlockName,
+    centimetres: i16,
+    paint: Option<tmds_core::blocks::Ground>,
+) -> (tmds_core::blocks::Recipe, [u8; 3]) {
+    use tmds_core::blocks::lift::{FIELDS, Kind};
+    let catalog = &game().library.catalog;
+    let piece = &catalog.env(name.environment).pieces[&name.id];
+    let size = catalog.shape(piece).expect("its cells").size;
+    let cells = [size[0], size[2]];
+    let mut hill = Kind::Hill.usual(1);
+    hill.height = centimetres.max(1);
+    let mut heights = hill.heights(cells);
+    if centimetres == 0 {
+        heights.fill(0);
+    }
+    let mut recipe = tmds_core::blocks::Recipe::new(name, cells, heights);
+    let wide = usize::from(cells[1]) * FIELDS;
+    let n = usize::from(cells[0]) * FIELDS * wide;
+    recipe.grounds = paint.map(|p| {
+        let all = (0..n).map(|i| (i / wide == 3).then_some(p));
+        (1, all.collect())
+    });
+    (recipe, size)
+}
+
+/// The DS's files of a look for one form of a block.
+fn on_the_ds(
+    name: tmds_core::blocks::BlockName,
+    raised: bool,
+    glb: &[u8],
+    all: &tmds_models::open::Game<'_>,
+) -> Vec<tmds_models::open::BlockLook> {
+    use tmds_core::blocks::{BlockFile, BlockId, Look, OwnBlock, Part};
+    let part = Part {
+        look: Some(Look::new(glb)),
+        ..Part::default()
+    };
+    let mut block = OwnBlock {
+        environment: name.environment,
+        stands_for: name.id,
+        ground: Part::default(),
+        raised: Part::default(),
+    };
+    *(if raised {
+        &mut block.raised
+    } else {
+        &mut block.ground
+    }) = part;
+    let file = BlockFile::new(block, BlockId([1; 8]), "Mine", [1; 3]);
+    block_looks(&file, all).unwrap_or_else(|e| panic!("{name} {raised}: {e:?}"))
+}
+
+/// The look of a lifted block, near and in the distance, comes through to the DS's own form for every form of every block, whatever is painted on it. A level one is the game's own. All corners have a
+/// direction and none a colour of its own, so the light is the game's at each time of day; and the lamps of a start are all in the file.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn every_lifted_block_gets_a_look() {
+    use tmds_core::blocks::lift::{Ground, forms};
+    use tmds_core::blocks::{BlockName, triangles_of};
+    use tmds_core::pieces::{PieceList, model_file};
+    let g = game();
+    let read = |p: &str| read_file(g, p);
+    let all = whole_game(g, &read);
+    let catalog = &g.library.catalog;
+    let (mut count, mut same, mut large) = (0, 0, [[0usize; 2]; 3]);
+    let (mut far, mut free) = (0, BTreeMap::new());
+    for e in Environment::ALL {
+        let loaded = loaded_pictures(e);
+        for piece in catalog.env(e).pieces.values() {
+            if piece.list != PieceList::TopFolder {
+                continue;
+            }
+            let id = piece.id;
+            let name = BlockName { environment: e, id };
+            for (raised, form) in [false, true].into_iter().zip(forms(e, piece)) {
+                let Some(form) = form else { continue };
+                let glb = |centimetres, paint| {
+                    let (recipe, _) = recipe_for(name, centimetres, paint);
+                    let made = tmds_models::lifted::look_file(name, raised, &recipe, 1, &all);
+                    made.unwrap_or_else(|e| panic!("{name} {raised}: {e}"))
+                };
+                let saved = Subject::Block {
+                    environment: e,
+                    id,
+                    turn: 0,
+                    raised: raised.then_some(0),
+                };
+                let saved =
+                    save(&saved.as_saved(&all, "race").expect("a block"), Light::Game).bytes;
+                let numbers = |glb: &[u8]| -> Vec<(bool, usize, usize)> {
+                    let all = on_the_ds(name, raised, glb, &all);
+                    all.iter().map(|l| (l.far, l.polygons, l.corners)).collect()
+                };
+                let (level, games) = (numbers(&glb(0, None)), numbers(&saved));
+                same += usize::from(level == games);
+                let is_alike = |(a, b): (&(bool, usize, usize), &(bool, usize, usize))| {
+                    (a.0, a.1) == (b.0, b.1) && a.2.abs_diff(b.2) <= 2
+                };
+                assert!(
+                    level.len() == games.len() && level.iter().zip(&games).all(is_alike),
+                    "{name} {raised}: {level:?} {games:?}"
+                );
+
+                let paint = Ground::ALL[count % Ground::ALL.len()];
+                let painted = glb(100, Some(paint));
+                let made = on_the_ds(name, raised, &painted, &all);
+                let mut paths = vec![model_file(&form.model).to_ascii_lowercase()];
+                paths.push(paths[0].replace(".nsbmd", "_low.nsbmd"));
+                for l in &made {
+                    assert!(!l.has_the_games_lamps, "{name} {raised}");
+                    far += usize::from(l.far);
+                    let f = Nsbmd::parse(&l.bytes).expect("a file");
+                    let info = &f.model().expect("a model").info;
+                    assert_eq!(
+                        [info.num_polygon, info.num_vertex].map(usize::from),
+                        [l.polygons, l.corners]
+                    );
+                    // Whatever picture it only names is loaded before any block, with its colours.
+                    let m = &f.model().expect("a model").materials;
+                    let names = m
+                        .tex_to_mat_dict
+                        .names
+                        .iter()
+                        .zip(&m.pltt_to_mat_dict.names);
+                    for (picture, colours) in names {
+                        let (picture, colours) = (picture.to_text(), colours.to_text());
+                        assert!(
+                            picture.starts_with("own_")
+                                || loaded.contains(&(picture.clone(), colours)),
+                            "{name} {raised} {}: {picture} is not there",
+                            paint.name()
+                        );
+                    }
+                    // Which of its pictures the DS has to load anew.
+                    let own = f.tex0.is_some();
+                    *free.entry((e.short_name(), paint.name())).or_insert(true) &= !own;
+                    let games =
+                        Nsbmd::parse(&read(&paths[usize::from(l.far)]).expect("the game's"))
+                            .expect("a file");
+                    let games = usize::from(games.model().expect("a model").info.num_vertex);
+                    let most = &mut large[e.index()][usize::from(l.far)];
+                    *most = (*most).max(games);
+                    let own = |p: &str| {
+                        if p == paths[0] {
+                            Some(l.bytes.to_vec())
+                        } else {
+                            read(p)
+                        }
+                    };
+                    let spec = tmds_models::Spec {
+                        path: paths[0].clone(),
+                        usage: tmds_models::Use::Model,
+                    };
+                    let light = (all.colours[e.index()], Rgb5::default());
+                    let model = tmds_models::Converter::default()
+                        .convert(light, &spec, &own)
+                        .expect("reads")
+                        .model;
+                    let shines =
+                        |m: &RenderModel| m.materials.iter().any(|m| m.specular != Rgb5::BLACK);
+                    let games = games_model(&paths[usize::from(l.far)], light);
+                    assert!(
+                        !shines(&model) || shines(&games),
+                        "{name} {raised}: it shines"
+                    );
+                    let corners = model
+                        .meshes
+                        .iter()
+                        .flat_map(|m| &m.primitives)
+                        .flat_map(|p| &p.vertices);
+                    let is_lit = |v: &Vertex| v.normal.is_some() && v.lit && v.color.is_none();
+                    let lit = corners.clone().filter(|v| is_lit(v)).count();
+                    let games = every_colour(&games_model(&paths[usize::from(l.far)], light));
+                    assert!(
+                        lit == corners.count() || games > 0,
+                        "{name} {raised}: a colour that the game's block does not have"
+                    );
+                    // What is seen there is what is driven on: the same place within 3 cm, for some of them.
+                    if !l.far && count % 40 == 0 {
+                        let (recipe, _) = recipe_for(name, 100, Some(paint));
+                        let shapes = recipe
+                            .make(catalog, &|p| read(p).ok_or_else(|| p.to_owned()))
+                            .expect("shapes");
+                        let shape = if raised { shapes.raised } else { shapes.ground };
+                        let (shape, seen) =
+                            (shape.expect("a shape"), tmds_models::open::drawn(&[model]));
+                        let games = tmds_core::blocks::apart(
+                            &games_shape(&form.model),
+                            &tmds_models::open::drawn(&[games_model(&paths[0], light)]),
+                        );
+                        let mine = tmds_core::blocks::apart(&triangles_of(shape.mesh()), &seen);
+                        let [mine, games] = [mine, games].map(|a| a.expect("both").0);
+                        println!(
+                            "SAY {name} {raised}: seen and driven on are {mine} raw apart, the game's {games}"
+                        );
+                        assert!(mine <= games + 4096 / 2, "{name} {raised}: {mine} {games}");
+                    }
+                }
+                count += 1;
+            }
+        }
+    }
+    println!(
+        "SAY {count} forms, {far} with one for the distance; {same} level ones are the game's to the last corner; the game's most corners: {large:?}; paint that costs no picture: {free:?}"
+    );
+    assert_eq!((count, same >= 460), (469, true));
+    assert!(
+        free[&("Sta", "grass")]
+            && free[&("Sta", "boost")]
+            && free[&("Ral", "grass")]
+            && free[&("Des", "sand")]
+    );
+}
+
+/// The pictures that a race has before its first block, each with the name of its colours: those of the environment, and the ground around the track (`trackSceneLoad`).
+fn loaded_pictures(e: Environment) -> std::collections::BTreeSet<(String, String)> {
+    let ground = tmds_core::tracks::ground_name(e).to_ascii_lowercase();
+    let env = e.short_name().to_ascii_lowercase();
+    let mut out = std::collections::BTreeSet::new();
+    for path in [
+        format!("graphics/tracks/{env}/texturebatch.nsbmd"),
+        format!("graphics/misc/{ground}/{ground}.nsbmd"),
+    ] {
+        let file = Nsbmd::parse(&read_file(game(), &path).expect("the file")).expect("a file");
+        let all = file.tex0.as_ref().expect("pictures");
+        for t in &all.textures {
+            let colours = t.name.game_palette_name();
+            if all.find_palette(&colours).is_some() {
+                out.insert((t.name.to_text(), colours.to_text()));
+            }
+        }
+    }
+    out
+}
+
+fn games_model(path: &str, light: (RaceConfig, Rgb5)) -> RenderModel {
+    let read = |p: &str| read_file(game(), p);
+    let spec = tmds_models::Spec {
+        path: path.to_owned(),
+        usage: tmds_models::Use::Model,
+    };
+    let made = tmds_models::Converter::default().convert(light, &spec, &read);
+    made.expect("the game's").model
+}
+
+fn games_shape(model: &str) -> Vec<tmds_core::blocks::Corners> {
+    let bytes = read_file(game(), &tmds_core::pieces::collision_file(model)).expect("a shape");
+    let shape = tmds_core::hzc::Hzc::parse(&bytes).expect("a shape");
+    tmds_core::blocks::triangles_of(&shape)
+}
+
+/// Corners with a colour of their own, or without light.
+fn every_colour(m: &RenderModel) -> usize {
+    let all = m.meshes.iter().flat_map(|m| &m.primitives);
+    let all = all.flat_map(|p| &p.vertices);
+    all.filter(|v| v.color.is_some() || v.normal.is_none() || !v.lit)
+        .count()
+}
+
+/// What the DS gets of a hill with paint on it, drawn beside what the window shows of its recipe: the same picture in the light of each time of day.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_lifted_look_is_what_the_window_shows() {
+    use tmds_core::blocks::{BlockName, Ground};
+    use tmds_core::tracks::{TRACKS_CONFIG_PATH, TimeOfDay, evaluate_chunk, read_preset};
+    let g = game();
+    let read = |p: &str| read_file(g, p);
+    let all = whole_game(g, &read);
+    let Some(shared) = common::gpu("a_lifted_look_is_what_the_window_shows") else {
+        return;
+    };
+    let mut r = Renderer::new(&shared.device, &shared.queue);
+    let config = read(TRACKS_CONFIG_PATH).expect("the presets");
+    let config = evaluate_chunk(TRACKS_CONFIG_PATH, &config).expect("the presets");
+    let mut most = (0, 0);
+    for (block, raised, paint) in [
+        ("sta/0x02", false, Ground::Grass),
+        ("sta/0x02", true, Ground::Boost),
+        ("sta/0x07", false, Ground::EngineOff),
+        ("des/0x02", false, Ground::Boost),
+        ("ral/0x02", false, Ground::Grass),
+    ] {
+        let name = BlockName::parse(block).expect("a name");
+        let e = name.environment;
+        let (recipe, _) = recipe_for(name, 150, Some(paint));
+        let glb = tmds_models::lifted::look_file(name, raised, &recipe, 0, &all).expect("a look");
+        let ds = on_the_ds(name, raised, &glb, &all);
+        for time in TimeOfDay::ALL {
+            let preset = read_preset(&config, e, time).expect("a preset");
+            let light = (tmds_models::race_config(&preset), Rgb5::default());
+            let base = tmds_models::lifted::LiftedBase::new(
+                name,
+                raised,
+                &g.library.catalog,
+                light,
+                &read,
+            );
+            let mut base = base.expect("a base");
+            base.turn = 0;
+            let window = base.model(&recipe, &read).expect("a model");
+            let own = |p: &str| {
+                if p == base.path {
+                    Some(ds[0].bytes.to_vec())
+                } else {
+                    read(p)
+                }
+            };
+            let spec = tmds_models::Spec {
+                path: base.path.clone(),
+                usage: tmds_models::Use::Model,
+            };
+            let there = tmds_models::Converter::default()
+                .convert(light, &spec, &own)
+                .expect("reads")
+                .model;
+            // A picture that the file only names is the one that is loaded already: another test looks whether it is.
+            let mut there = there;
+            // The landscape's is not at hand for this reader.
+            for m in there.materials.iter_mut().filter(|m| m.texture.is_none()) {
+                let ground = window.textures.iter().rposition(|t| t.name == "grass");
+                let ground = ground.expect("only that one is missing");
+                let mut all = window.materials.iter().filter_map(|m| m.texture.clone());
+                let mut on = all.find(|t| t.texture == ground).expect("its material");
+                on.texture = there.textures.len();
+                there.textures.push(window.textures[ground].clone());
+                m.texture = Some(on);
+            }
+            for t in &mut there.textures {
+                let known = window.textures.iter().find(|w| w.name == t.name);
+                if let Some(known) = known.filter(|_| !t.name.starts_with("own_")) {
+                    *t = known.clone();
+                }
+            }
+            let thing =
+                |m: &RenderModel| Thing::of_model("it".into(), m.clone(), Preset::Race(light.0));
+            let camera = beside(&thing(&window));
+            let shots = [&window, &there].map(|m| draw_thing(&mut r, &thing(m), camera, SIZE));
+            let off = differ(&shots[0], &shots[1]);
+            println!(
+                "SAY {block} {raised} {} {time:?}: {off:?} pixels differ",
+                paint.name()
+            );
+            most = (most.0.max(off.0), most.1.max(off.1));
+            // Not an empty picture.
+            let empty = RenderModel::default();
+            let nothing = draw(&mut r, &[&empty], &[], &look(&thing(&window), camera), SIZE);
+            assert!(differ(&shots[0], &nothing).0 > 20_000);
+        }
+    }
+    assert!(most.1 < 1500, "{most:?}");
+}

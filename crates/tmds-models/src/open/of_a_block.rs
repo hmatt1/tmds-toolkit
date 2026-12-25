@@ -30,6 +30,9 @@ pub struct BlockLook {
     pub said: Vec<String>,
     /// As [`super::GameLook::has_the_games_lamps`].
     pub has_the_games_lamps: bool,
+    /// So many triangles and squares the DS draws, and so many corners it is sent for them: in Stadium's races these run out first.
+    pub polygons: usize,
+    pub corners: usize,
 }
 
 /// Why there is none, and where.
@@ -79,9 +82,12 @@ fn one_look(
         return Ok(None);
     }
     let newer = file.ready_look(raised, far);
-    let newer = newer.filter(|(w, b)| *w > LOOK_WRITER && is_whole(b));
-    if let Some((writer, bytes)) = newer {
+    let newer = newer.filter(|(w, _)| *w > LOOK_WRITER);
+    let newer = newer.and_then(|(w, b)| Some((w, b, counted(b)?)));
+    if let Some((writer, bytes, [polygons, corners])) = newer {
         return Ok(Some(BlockLook {
+            polygons,
+            corners,
             raised,
             far,
             bytes: bytes.clone(),
@@ -101,6 +107,8 @@ fn one_look(
         writer: LOOK_WRITER,
         said: made.said,
         has_the_games_lamps: made.has_the_games_lamps,
+        polygons: made.polygons,
+        corners: made.corners,
     }))
 }
 
@@ -280,8 +288,10 @@ pub fn ds_looks(all: &[BlockLook]) -> DsLooks {
     out
 }
 
-/// The game reads such a file without looking whether it is one.
-fn is_whole(bytes: &[u8]) -> bool {
-    let file = Nsbmd::parse(bytes);
-    file.is_ok_and(|f| f.model().is_ok() && f.accounting().is_complete())
+/// How many polygons and corners a ready file says it has. `None`: it is not whole, and the game reads such a file without looking whether it is one.
+fn counted(bytes: &[u8]) -> Option<[usize; 2]> {
+    let file = Nsbmd::parse(bytes).ok()?;
+    let info = &file.model().ok()?.info;
+    let is_whole = file.accounting().is_complete();
+    is_whole.then(|| [info.num_polygon, info.num_vertex].map(usize::from))
 }

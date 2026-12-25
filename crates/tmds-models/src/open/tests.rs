@@ -1528,7 +1528,7 @@ fn the_same_bytes_for_ever() {
         "SAY {sums:?}, {} polygons, {} corners",
         all.polygons, all.corners
     );
-    assert_eq!((LOOK_WRITER, sums), (1, SUMS));
+    assert_eq!((LOOK_WRITER, sums), (2, SUMS));
 }
 
 const SUMS: [(usize, u32); 2] = [(1172, 1_194_468_741), (3932, 1_833_766_383)];

@@ -72,7 +72,7 @@ pub fn unseen_paint(file: &BlockFile, other: &[Option<Finding>; 2]) -> Option<St
         true => ("Raised", "raised-look"),
     };
     Some(format!(
-        "its painted ground would not be seen. {height}: {found}. Give it a look that shows it, with `tmds blocks make --new-version-of` and `--{look}`, or take the paint away"
+        "its painted ground would not be seen. {height}: {found}. `tmds blocks lift` with the recipe.json out of its file makes it anew, with a look that shows it; or give it one with `tmds blocks make --new-version-of` and `--{look}`"
     ))
 }
 
@@ -127,7 +127,16 @@ pub fn from_the_game(all: &[(bool, bool, FromGame)]) -> Vec<String> {
     let mut out = Vec::new();
     for (raised, far, f) in all {
         let at = place(*raised, *far);
-        for p in &f.pictures {
+        // Of many that are the game's nobody reads the names.
+        let same = f.pictures.iter().filter(|p| p.is_exact).count();
+        let is_many = same > 3;
+        if is_many {
+            out.push(format!(
+                "{same} of the {} pictures in its look {at} are the game's.",
+                f.count
+            ));
+        }
+        for p in f.pictures.iter().filter(|p| !(is_many && p.is_exact)) {
             let name = match shown_long(&p.name) {
                 n if n.is_empty() => "without a name".to_owned(),
                 n => format!("\"{n}\""),
@@ -218,6 +227,16 @@ pub fn why_not(no: &NoLook) -> String {
         "its look {at} can't be put into the game: {}",
         shown_long(&no.why)
     )
+}
+
+/// `on the ground 88 triangles and squares with 204 corners, in the distance 5 with 18`: what the DS has to draw. `None`: there is no look.
+pub fn on_the_ds(all: &[BlockLook]) -> Option<String> {
+    let one = |l: &BlockLook| {
+        let (at, n, corners) = (place(l.raised, l.far), l.polygons, l.corners);
+        format!("{at} {n} triangles and squares with {corners} corners")
+    };
+    let all: Vec<String> = all.iter().map(one).collect();
+    (!all.is_empty()).then(|| all.join("; "))
 }
 
 /// What is different there, and where. What holds for the near look is not said again for the distance.
