@@ -382,7 +382,7 @@ def _from_file(path, own: Sequence[Part], otherwise) -> tuple[Task, str | None]:
 
 # ---- ready-made ones ----
 
-BEGINNER = "tmds/Beginner-v1"
+BEGINNER = "tmds/Beginner-v2"
 _USUAL = {
     "pays": (pays.closer(), pays.finish()),
     "ends": (ends.stuck(), ends.time_limit()),
@@ -393,7 +393,16 @@ _USUAL = {
 PRESETS = {
     t.preset: t
     for t in [
-        Task(BEGINNER, sees=(sees.car(), sees.compass(), sees.lidar()), **_USUAL),
+        # It sees where the road leads, and has time for the longest races.
+        Task(
+            BEGINNER,
+            sees=(sees.car(), sees.lidar(), sees.road()),
+            pays=(pays.closer(), pays.finish()),
+            ends=(ends.stuck(), ends.time_limit(300)),
+            distances=2,
+        ),
+        # The one before 1.0.0, with a compass that points through walls.
+        Task("tmds/Beginner-v1", sees=(sees.car(), sees.compass(), sees.lidar()), **_USUAL),
         Task("tmds/SensorsOnly-v1", sees=(sees.car(last=4), sees.pressed(last=4), sees.lidar(last=4)), **_USUAL),
         Task("tmds/KnowsEverything-v1", sees=(sees.lidar(), sees.everything()), **_USUAL),
     ]

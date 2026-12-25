@@ -435,12 +435,52 @@ fn every_sense_is_what_the_catalogue_says() {
         assert_eq!(s.shape.iter().filter(|n| **n > 0).product::<u32>(), s.width);
     }
     // The critic's own row holds the same numbers as the same senses do in the other one.
-    let (car, left) = (&kit.sees[0], &kit.sees[4]);
+    let of = |name: &str| kit.sees.iter().find(|s| s.what.name() == name).unwrap();
+    let (car, left) = (of("car"), of("to_finish"));
     let row = 2;
     let seen = &b.seen[row * width..][..width];
     let critic = &b.critic[row * 21..][..21];
     assert_eq!(&critic[..20], &seen[car.at as usize..][..20]);
     assert_eq!(critic[20], seen[left.at as usize]);
+}
+
+/// The five places of `road` lie on the way to the finish, each as far on as it says: also beyond the checkpoint, where nobody turns round.
+#[test]
+fn the_road_ahead_leads_to_the_finish() {
+    let mut a = asked();
+    a.distances = 2;
+    a.sees = vec![sees("road")];
+    let mut b = Batch::new(1, &a, 1);
+    let (mut looked, mut beyond) = (0, 0);
+    while b.end(0) == 0 {
+        b.act(|b, i| follow(b, i, 18.0));
+        let (g, car) = (b.given(), &b.cars.list[0]);
+        let body = &car.state.car.body;
+        let axes = [plain(body.forward), plain(body.left), plain(body.up)];
+        let (goal, rest) = tmds_py::episode::next(g.world, g.way, &car.state);
+        let finish = *g.way.order.last().unwrap();
+        for (k, metres) in tmds_py::kit::ROAD_M.into_iter().enumerate() {
+            let there = &b.seen[3 * k..3 * k + 3];
+            let mut place = car.place();
+            for (axis, along) in axes.iter().zip(there) {
+                place = add(place, times(*axis, along * metres));
+            }
+            let far = |trigger| g.way.to(trigger, place).unwrap_or(f32::INFINITY);
+            let left = (far(goal) + rest).min(far(finish));
+            // On grass a metre counts one and a half; and what is left behind a gate counts from its nearest edge, not from where the car drives through.
+            let closer = car.to_finish_m - left;
+            let least = metres.min(car.to_finish_m) * 0.9 - 17.0;
+            assert!(
+                closer > least && closer < metres * 1.5 + 17.0,
+                "{metres} m on: {closer} m closer"
+            );
+            looked += 1;
+            // Farther on than the checkpoint that is next.
+            beyond += usize::from(goal != finish && left < rest - 5.0);
+        }
+    }
+    assert_eq!(b.end(0), End::Finished as u8);
+    assert!(looked > 500 && beyond > 10, "{looked} {beyond}");
 }
 
 #[test]

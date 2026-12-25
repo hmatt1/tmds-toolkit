@@ -15,14 +15,30 @@ use crate::tree::{GROUND, Tree, V3, add, dot, length, minus, plain, times, unit}
 
 /// The ways of working out the distances that there are, the newest last. Whoever has learned with one can go on with it: when another one
 /// comes, this one stays (`Course::way`).
-pub const VERSIONS: [u32; 1] = [1];
+///
+/// 2 knows more of what a car can't do: be faster at an edge than the road before it lets it, squeeze through where it has no room, drive up a wall where there is
+/// a road, and turn round behind a gate.
+pub const VERSIONS: [u32; 2] = [1, 2];
 
+/// No point at all.
+pub const NO_POINT: u32 = u32::MAX;
 /// A car is at a point from this near on.
 const NEAR_M: f32 = 2.2;
 /// The side of a cell, in which points are looked for.
 const CELL_M: f32 = 4.0;
-/// A flight weighs like a detour of so many metres: where a road leads on, nobody jumps.
-const FLIGHT_COSTS_M: f32 = 500.0;
+/// A flight weighs like a detour of so many metres: where a road leads on, nobody jumps. In version 1 it was half of that.
+const FLIGHT_COSTS_M: f32 = 1000.0;
+/// And one for which no car could be fast enough there: only where nothing else leads on.
+const BOLD_COSTS_M: f32 = 20_000.0;
+/// What a car gathers on the road before an edge, in m/s², and how fast it comes there.
+const GATHERS: f32 = 16.0;
+const COMES_WITH: f32 = 25.0;
+/// Room that a car needs to each side, and what a metre costs without it: narrower ways only where no other leads on.
+const ROOM_M: f32 = 1.4;
+const NARROW_COSTS: f32 = 6.0;
+/// The same where it is steeper than this: up a wall or a loop only if there is nothing else.
+const STEEP: f32 = 0.5;
+const STEEP_COSTS: f32 = 4.0;
 /// Take-off speeds, up to the fastest that cars get.
 const SPEEDS: [f32; 7] = [15.0, 25.0, 35.0, 50.0, 70.0, 90.0, 115.0];
 /// The list's own order of the checkpoints is taken if it is not longer than the best one by this.
@@ -58,6 +74,8 @@ pub struct Way {
     ground: Vec<bool>,
     /// For every trigger of the track, then for every point: metres to it, or infinity.
     far: Vec<f32>,
+    /// In the same order: the point that comes next on the way there, itself at the end.
+    on: Vec<u32>,
     /// The middle of each trigger.
     pub centres: Vec<V3>,
     /// The checkpoints in the order in which they are driven, and the finish at the end, as places in the track's list of triggers.
@@ -85,6 +103,41 @@ impl Way {
         } else {
             None
         }
+    }
+
+    /// The point nearest to a place, or [`NO_POINT`].
+    pub fn at(&self, place: V3) -> u32 {
+        let mut best = (f32::INFINITY, NO_POINT);
+        self.near(place, |k, d| {
+            if d < best.0 {
+                best = (d, k as u32);
+            }
+        });
+        best.1
+    }
+
+    /// From a point on along the way to a trigger, at least so many metres: where that is, how many metres are missing because the trigger comes first, and the point there.
+    /// `None` if no way leads there.
+    pub fn along(&self, trigger: u32, from: u32, metres: f32) -> Option<(u32, f32)> {
+        let list = trigger as usize * self.points.len();
+        let mut k = from as usize;
+        if k >= self.points.len() || self.far[list + k] == f32::INFINITY {
+            return None;
+        }
+        let mut left = metres;
+        while left > 0.0 {
+            let next = self.on[list + k] as usize;
+            if next == k {
+                break;
+            }
+            left -= length(minus(self.points[next], self.points[k]));
+            k = next;
+        }
+        Some((k as u32, left.max(0.0)))
+    }
+
+    pub fn point(&self, k: u32) -> V3 {
+        self.points[k as usize]
     }
 
     /// Whether a place is on a piece of the track, not on the ground beside it and not in the air.
@@ -140,6 +193,8 @@ struct Spot {
     n: V3,
     /// How much a metre here counts: off the road more.
     hard: f32,
+    /// What a metre here costs besides: where a car hardly gets through or up.
+    dear: f32,
     ground: bool,
 }
 
@@ -167,6 +222,16 @@ fn around(spots: &[Spot], cells: &Cells, p: V3, within: f32, mut each: impl FnMu
             }
         }
     }
+}
+
+fn nearest(spots: &[Spot], cells: &Cells, p: V3) -> Option<u32> {
+    let mut best = (f32::MAX, NO_POINT);
+    around(spots, cells, p, NEAR_M, |k, d| {
+        if d < best.0 {
+            best = (d, k);
+        }
+    });
+    (best.1 != NO_POINT).then_some(best.1)
 }
 
 /// The numbers of surfaces that slow a car down: grass, gravel, sand, mud, snow and the like (`docs/formats/hzc.md`).
@@ -222,6 +287,7 @@ fn spots(tree: &Tree) -> Vec<Spot> {
                         p,
                         n: t.normal,
                         hard: hard(t.surface),
+                        dear: 0.0,
                         ground: false,
                     });
                 }
@@ -239,6 +305,7 @@ fn spots(tree: &Tree) -> Vec<Spot> {
                     p,
                     n: [0.0, 1.0, 0.0],
                     hard: 1.5,
+                    dear: 0.0,
                     ground: true,
                 });
             }
@@ -247,12 +314,26 @@ fn spots(tree: &Tree) -> Vec<Spot> {
     out
 }
 
+/// Whether something steep stands so near beside a point that a car can't be there.
+fn is_narrow(tree: &Tree, spot: &Spot) -> bool {
+    let from = add(spot.p, times(spot.n, 0.8));
+    (0..16).step_by(2).map(heading).any(|flat| {
+        let d = unit(minus(flat, times(spot.n, dot(flat, spot.n))));
+        let hit = tree.hit(from, d, ROOM_M);
+        hit.is_some_and(|h| h.triangle != GROUND && dot(tree.normal(h.triangle), spot.n) < 0.5)
+    })
+}
+
 /// A way from one point to another.
 #[derive(Clone, Copy)]
 struct Step {
     from: u32,
     metres: f32,
+    /// What it costs besides.
+    dear: f32,
     flies: bool,
+    /// Faster than a car can be there.
+    bold: bool,
 }
 
 /// Where one gets to over the surface.
@@ -301,7 +382,32 @@ fn heading(k: usize) -> V3 {
     }
 }
 
-/// Where one lands from an edge: a place with road behind it and none ahead.
+/// How fast a car can be at an edge: what it has gathered on the road straight behind it. In a bend it had some speed before.
+fn fastest(spots: &[Spot], cells: &Cells, a: &Spot, d: V3) -> f32 {
+    let (mut p, mut n, mut way, mut long) = (a.p, a.n, d, 0.0);
+    while long < 240.0 {
+        way = unit(minus(way, times(n, dot(way, n))));
+        let at = minus(p, times(way, 2.0));
+        let mut best = (f32::MAX, 0);
+        around(spots, cells, at, 1.6, |k, far| {
+            if far < best.0 && dot(spots[k as usize].n, n) > 0.8 {
+                best = (far, k);
+            }
+        });
+        if best.0 == f32::MAX {
+            break;
+        }
+        let next = &spots[best.1 as usize];
+        // On along the line, at the height of the road.
+        p = minus(at, times(next.n, dot(minus(at, next.p), next.n)));
+        n = next.n;
+        long += 2.0;
+    }
+    (COMES_WITH * COMES_WITH + 2.0 * GATHERS * long).sqrt()
+}
+
+/// Where one lands from an edge: a place with road behind it and none ahead. The third is whether
+/// a car would have to be faster for it than it can be there; without `asks` nobody looks.
 fn flights(
     tree: &Tree,
     spots: &[Spot],
@@ -309,7 +415,8 @@ fn flights(
     over: &[(u32, f32)],
     i: usize,
     gravity: f32,
-) -> Vec<(u32, f32)> {
+    asks: bool,
+) -> Vec<(u32, f32, bool)> {
     const TICK_S: f32 = 0.03;
     let a = &spots[i];
     let mut out = Vec::new();
@@ -322,6 +429,11 @@ fn flights(
         if over.iter().any(|o| along(o.0) > 0.8) || !over.iter().any(|o| along(o.0) < -0.8) {
             continue;
         }
+        let most = if asks {
+            fastest(spots, cells, a, d)
+        } else {
+            f32::MAX
+        };
         for speed in SPEEDS {
             let (mut p, mut v, mut flown) = (add(a.p, times(a.n, 0.7)), times(d, speed), 0.0);
             for _ in 0..140 {
@@ -343,7 +455,7 @@ fn flights(
                             },
                         );
                         if best.0 < f32::MAX {
-                            out.push((best.1, flown + hit.far_m));
+                            out.push((best.1, flown + hit.far_m, speed > most));
                         }
                     }
                     break;
@@ -360,28 +472,65 @@ fn flights(
 /// What is left from a point: the metres, and what of them is flown.
 #[derive(Clone, Copy, PartialEq)]
 struct ToGo {
+    /// The metres, and what else speaks against this way.
+    cost: f32,
     metres: f32,
     flights: u32,
     flown_m: f32,
     longest_m: f32,
+    /// Where it goes on.
+    on: u32,
 }
 
 const NEVER: ToGo = ToGo {
+    cost: f32::INFINITY,
     metres: f32::INFINITY,
     flights: 0,
     flown_m: 0.0,
     longest_m: 0.0,
+    on: NO_POINT,
 };
 
+/// Turning round behind a gate costs like a detour of so many metres.
+const TURN_COSTS_M: f32 = 5000.0;
+
+/// A gate that was driven through: nobody turns round behind it and comes back.
+struct OneWay {
+    centre: V3,
+    /// Towards where one drives on.
+    ahead: V3,
+}
+
+impl OneWay {
+    /// Whether going from one place to the other is going back through it.
+    fn is_back(&self, from: V3, to: V3) -> bool {
+        let (a, b) = (minus(from, self.centre), minus(to, self.centre));
+        let (s, t) = (dot(a, self.ahead), dot(b, self.ahead));
+        if s < 0.0 || t >= 0.0 {
+            return false;
+        }
+        let at = add(a, times(minus(b, a), s / (s - t)));
+        // Not a road above or below it, or beside it.
+        at[1].abs() < 10.0 && length(at) < 24.0
+    }
+}
+
 /// From every point to the nearest of `goals`: as few flights as possible, then as few metres.
-fn flood(into: &[Vec<Step>], goals: &[u32]) -> Vec<ToGo> {
+fn flood(
+    into: &[Vec<Step>],
+    goals: &[u32],
+    costs: f32,
+    turns: &dyn Fn(u32, u32) -> bool,
+) -> Vec<ToGo> {
     let mut cost = vec![f32::INFINITY; into.len()];
     let mut left = vec![NEVER; into.len()];
     let mut next = BinaryHeap::new();
     for &g in goals {
         cost[g as usize] = 0.0;
         left[g as usize] = ToGo {
+            cost: 0.0,
             metres: 0.0,
+            on: g,
             ..NEVER
         };
         next.push(Reverse((0u32, g)));
@@ -393,15 +542,22 @@ fn flood(into: &[Vec<Step>], goals: &[u32]) -> Vec<ToGo> {
         }
         let here = left[i as usize];
         for s in &into[i as usize] {
-            let all = c + s.metres + if s.flies { FLIGHT_COSTS_M } else { 0.0 };
+            let all = c
+                + s.metres
+                + s.dear
+                + if s.flies { costs } else { 0.0 }
+                + if s.bold { BOLD_COSTS_M } else { 0.0 }
+                + if turns(s.from, i) { TURN_COSTS_M } else { 0.0 };
             if all < cost[s.from as usize] {
                 cost[s.from as usize] = all;
                 let flown = if s.flies { s.metres } else { 0.0 };
                 left[s.from as usize] = ToGo {
+                    cost: all,
                     metres: here.metres + s.metres,
                     flights: here.flights + u32::from(s.flies),
                     flown_m: here.flown_m + flown,
                     longest_m: here.longest_m.max(flown),
+                    on: i,
                 };
                 next.push(Reverse((all.to_bits(), s.from)));
             }
@@ -420,9 +576,25 @@ fn gravity(environment: Environment) -> f32 {
 }
 
 impl Way {
-    pub fn new(world: &World, tree: &Tree) -> Result<Self, String> {
+    pub fn new(world: &World, tree: &Tree, version: u32) -> Result<Self, String> {
+        let is_first = version < 2;
         let track = &*world.track;
         let mut spots = spots(tree);
+        if !is_first {
+            let dear = |s: &Spot| {
+                let up = if s.n[1] < STEEP { STEEP_COSTS } else { 0.0 };
+                let through = if is_narrow(tree, s) {
+                    NARROW_COSTS
+                } else {
+                    0.0
+                };
+                up + through
+            };
+            let dear: Vec<f32> = spots.par_iter().map(dear).collect();
+            for (s, dear) in spots.iter_mut().zip(dear) {
+                s.dear = dear;
+            }
+        }
         let mut cells = Cells::new();
         for (k, s) in spots.iter().enumerate() {
             cells.entry(cell(s.p)).or_default().push(k as u32);
@@ -433,20 +605,30 @@ impl Way {
             .map(|i| neighbours(tree, &spots, &cells, i))
             .collect();
         let g = gravity(track.environment);
-        let flown: Vec<Vec<(u32, f32)>> = (0..n)
+        let flown: Vec<Vec<(u32, f32, bool)>> = (0..n)
             .into_par_iter()
-            .map(|i| flights(tree, &spots, &cells, &over[i], i, g))
+            .map(|i| flights(tree, &spots, &cells, &over[i], i, g, !is_first))
             .collect();
         let mut into = vec![Vec::new(); n];
-        for (lists, flies) in [(&over, false), (&flown, true)] {
-            for (i, list) in lists.iter().enumerate() {
-                for &(k, metres) in list {
-                    into[k as usize].push(Step {
-                        from: i as u32,
-                        metres,
-                        flies,
-                    });
-                }
+        for (i, (over, flown)) in over.iter().zip(&flown).enumerate() {
+            let from = i as u32;
+            for &(k, metres) in over {
+                into[k as usize].push(Step {
+                    from,
+                    metres,
+                    dear: metres * 0.5 * (spots[i].dear + spots[k as usize].dear),
+                    flies: false,
+                    bold: false,
+                });
+            }
+            for &(k, metres, bold) in flown {
+                into[k as usize].push(Step {
+                    from,
+                    metres,
+                    dear: 0.0,
+                    flies: true,
+                    bold,
+                });
             }
         }
         // The points in each trigger's rectangle.
@@ -465,12 +647,113 @@ impl Way {
                     .collect()
             })
             .collect();
-        let left: Vec<Vec<ToGo>> = gates.par_iter().map(|g| flood(&into, g)).collect();
+        let costs = if is_first { 500.0 } else { FLIGHT_COSTS_M };
+        let mut left: Vec<Vec<ToGo>> = gates
+            .par_iter()
+            .map(|g| flood(&into, g, costs, &|_, _| false))
+            .collect();
 
         let finish = track.triggers.iter().position(|t| !t.is_checkpoint());
         let finish = finish.ok_or("the track has no finish")?;
         let start = world.start(Buttons::NONE).car.body;
         let (place, facing) = (plain(start.position), plain(start.forward));
+        let listed: Vec<usize> = (0..gates.len()).filter(|&k| k != finish).collect();
+        let order = {
+            let from_place = |goal: usize, p: V3| {
+                let mut best = (f32::MAX, NEVER);
+                around(&spots, &cells, p, NEAR_M, |k, d| {
+                    let l = left[goal][k as usize];
+                    if d < best.0 && l.metres.is_finite() {
+                        best = (d, l);
+                    }
+                });
+                best.1
+            };
+            let from_gate = |from: usize, goal: usize| {
+                let all = gates[from].iter().map(|&k| left[goal][k as usize]);
+                all.fold(NEVER, |a, b| if b.metres < a.metres { b } else { a })
+            };
+            // Whoever would have to turn round first does not begin there.
+            let from_start = |goal: usize| {
+                let ahead = from_place(goal, add(place, times(facing, 12.0))).metres;
+                let behind = from_place(goal, add(place, times(facing, -12.0))).metres;
+                let turn = if ahead > behind { 1000.0 } else { 0.0 };
+                from_place(goal, place).metres + turn
+            };
+            let whole = |order: &[usize]| {
+                let mut sum = order
+                    .first()
+                    .map_or_else(|| from_start(finish), |&k| from_start(k));
+                for pair in order.windows(2) {
+                    sum += from_gate(pair[0], pair[1]).metres;
+                }
+                sum + order.last().map_or(0.0, |&k| from_gate(k, finish).metres)
+            };
+            let mut order = listed.clone();
+            if let Some((best, metres)) =
+                shortest(&listed, &from_start, &|a, b| from_gate(a, b).metres, finish)
+                && whole(&listed) > metres * LIST_MAY_BE_LONGER
+            {
+                order = best;
+            }
+            if !whole(&order).is_finite() {
+                return Err(
+                    "no way leads over this track's surfaces from the start to the finish".into(),
+                );
+            }
+            order.push(finish);
+            order
+        };
+        if !is_first {
+            // Now that the order is known: once more, each leg with the gate behind it closed for whoever would turn round.
+            let start_gate = || OneWay {
+                centre: minus(place, times(facing, 2.5)),
+                ahead: facing,
+            };
+            let at_start = nearest(&spots, &cells, place).ok_or("the start is on no surface")?;
+            let mut from = at_start;
+            let mut closed = vec![start_gate()];
+            for &goal in &order {
+                let turns = |a: u32, b: u32| {
+                    let (a, b) = (spots[a as usize].p, spots[b as usize].p);
+                    closed.iter().any(|g| g.is_back(a, b))
+                };
+                let field = flood(&into, &gates[goal], costs, &turns);
+                // Along the way, to see from which side it comes.
+                let centre = plain(track.triggers[goal].centre);
+                let normal = unit(plain(track.triggers[goal].normal));
+                let (mut k, mut side) = (from, 0.0);
+                for _ in 0..100_000 {
+                    let off = dot(minus(spots[k as usize].p, centre), normal);
+                    if off.abs() > 1.5 {
+                        side = off;
+                    }
+                    let next = field[k as usize].on;
+                    if next == k || next == NO_POINT {
+                        break;
+                    }
+                    k = next;
+                }
+                let ahead = times(normal, if side > 0.0 { -1.0 } else { 1.0 });
+                left[goal] = field;
+                from = k;
+                // A little before the line: the way ends at the first point of the gate, and that is not behind it yet.
+                closed = vec![OneWay {
+                    centre: minus(centre, times(ahead, 2.5)),
+                    ahead,
+                }];
+            }
+            if world.laps() > 1 {
+                // The first leg of the laps after the first begins at the line.
+                let goal = order[0];
+                closed.push(start_gate());
+                let turns = |a: u32, b: u32| {
+                    let (a, b) = (spots[a as usize].p, spots[b as usize].p);
+                    closed.iter().any(|g| g.is_back(a, b))
+                };
+                left[goal] = flood(&into, &gates[goal], costs, &turns);
+            }
+        }
         let from_place = |goal: usize, p: V3| {
             let mut best = (f32::MAX, NEVER);
             around(&spots, &cells, p, NEAR_M, |k, d| {
@@ -483,39 +766,11 @@ impl Way {
         };
         let from_gate = |from: usize, goal: usize| {
             let all = gates[from].iter().map(|&k| left[goal][k as usize]);
-            all.fold(NEVER, |a, b| if b.metres < a.metres { b } else { a })
+            // Version 1 went by the metres alone.
+            let of = |l: &ToGo| if is_first { l.metres } else { l.cost };
+            all.fold(NEVER, |a, b| if of(&b) < of(&a) { b } else { a })
         };
-        // Whoever would have to turn round first does not begin there.
-        let from_start = |goal: usize| {
-            let ahead = from_place(goal, add(place, times(facing, 12.0))).metres;
-            let behind = from_place(goal, add(place, times(facing, -12.0))).metres;
-            let turn = if ahead > behind { 1000.0 } else { 0.0 };
-            from_place(goal, place).metres + turn
-        };
-        let listed: Vec<usize> = (0..gates.len()).filter(|&k| k != finish).collect();
-        let whole = |order: &[usize]| {
-            let mut sum = order
-                .first()
-                .map_or_else(|| from_start(finish), |&k| from_start(k));
-            for pair in order.windows(2) {
-                sum += from_gate(pair[0], pair[1]).metres;
-            }
-            sum + order.last().map_or(0.0, |&k| from_gate(k, finish).metres)
-        };
-        let mut order = listed.clone();
-        if let Some((best, metres)) =
-            shortest(&listed, &from_start, &|a, b| from_gate(a, b).metres, finish)
-            && whole(&listed) > metres * LIST_MAY_BE_LONGER
-        {
-            order = best;
-        }
-        if !whole(&order).is_finite() {
-            return Err(
-                "no way leads over this track's surfaces from the start to the finish".into(),
-            );
-        }
         // The legs of the first lap, for the report, and what is left behind each checkpoint.
-        order.push(finish);
         let mut legs = vec![from_place(order[0], place)];
         legs.extend(order.windows(2).map(|p| from_gate(p[0], p[1])));
         let sum = |f: &dyn Fn(&ToGo) -> f32| legs.iter().map(f).sum::<f32>();
@@ -571,6 +826,15 @@ impl Way {
             .iter()
             .flat_map(|l| sorted.iter().map(|&k| l[k].metres))
             .collect();
+        let mut new = vec![NO_POINT; n];
+        for (i, &k) in sorted.iter().enumerate() {
+            new[k] = i as u32;
+        }
+        let on_from = |to: u32| new.get(to as usize).copied().unwrap_or(NO_POINT);
+        let on = left
+            .iter()
+            .flat_map(|l| sorted.iter().map(|&k| on_from(l[k].on)))
+            .collect();
         let points = sorted.iter().map(|&k| spots[k].p).collect();
         let ground = sorted.iter().map(|&k| spots[k].ground).collect();
         spots.clear();
@@ -581,6 +845,7 @@ impl Way {
             points,
             ground,
             far,
+            on,
             centres: track.triggers.iter().map(|t| plain(t.centre)).collect(),
             order: order.iter().map(|&k| k as u32).collect(),
             rest,
