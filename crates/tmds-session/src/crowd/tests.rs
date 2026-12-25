@@ -87,6 +87,7 @@ fn tries_come_in_and_are_counted() {
         shown: 0,
         coming: 80,
         other: 0,
+        no_room: 0,
         all: 80,
     };
     assert_eq!(count(&s), want);
@@ -106,6 +107,7 @@ fn tries_come_in_and_are_counted() {
         shown: 72,
         coming: 0,
         other: 8,
+        no_room: 0,
         all: 80,
     };
     assert_eq!(count(&s), want);
@@ -355,6 +357,83 @@ fn another_world_is_not_theirs() {
     assert!(!s.has_work(), "nothing is tried again and again");
     let none = Session::default().open_crowd("A training", Arc::new(pack(&other, 1)));
     assert!(none.is_err(), "no track is open");
+}
+
+/// The same tries as from another version of the physics, or as if none came out the same.
+fn otherwise(p: &Pack, version: u16, is_same: bool) -> Pack {
+    let mut common = p.common().clone();
+    common.sim_version = version;
+    let mut new = tmds_sim::pack::Writer::new(common).expect("as it was");
+    for (i, row) in p.rows().iter().enumerate() {
+        let row = Row {
+            check: row.check ^ if is_same { 0 } else { 2 },
+            ..*row
+        };
+        new.push(row, p.presses(i)).expect("as it was");
+    }
+    Pack::read(&new.to_file().expect("a file")).expect("reads")
+}
+
+/// Where another version of the physics leads elsewhere nothing can be shown, and that is the reason that is said. What comes out the same is shown, whoever has made it.
+#[test]
+fn a_training_of_another_version_says_so() {
+    let own = pack(&ground(), 20);
+    let another = SIM_VERSION + 1;
+    for (version, is_same, said) in [
+        (another, false, Some(OF_ANOTHER_VERSION)),
+        (SIM_VERSION, false, Some(NONE_IS_THE_SAME)),
+        (another, true, None),
+    ] {
+        let mut s = session();
+        let pack = otherwise(&own, version, is_same);
+        s.open_crowd("A training", Arc::new(pack)).expect("opens");
+        assert_eq!(s.state().crowds()[0].trouble(), None, "nobody knows yet");
+        drive_all(&mut s);
+        let c = &s.state().crowds()[0];
+        assert_eq!(c.trouble(), said, "{version} {is_same}");
+        assert_eq!(c.is_of_another_version(), version == another);
+        assert!(!s.has_work() && !s.is_driving_crowds());
+        let shown = s.state().crowds()[0].count().shown;
+        assert_eq!(shown > 0, said.is_none(), "{shown}");
+    }
+}
+
+/// Nothing is driven for one that is switched off, and nobody says that it is.
+#[test]
+fn a_training_that_is_off_is_not_driven() {
+    let mut s = session();
+    let number = s
+        .open_crowd("A training", Arc::new(pack(&ground(), 30)))
+        .expect("opens");
+    let coming = |s: &Session| s.state().crowds()[0].count().coming;
+    assert_eq!(coming(&s), 30);
+    s.show_crowd(number, false);
+    assert_eq!(coming(&s), 0);
+    assert!(s.next_portion().is_none());
+    s.show_crowd(number, true);
+    assert_eq!(coming(&s), 30, "it goes on where it was");
+}
+
+/// Memory for some of them: the best ones have it, and it is said how many have not.
+#[test]
+fn what_has_no_room_is_counted() {
+    let mut s = session();
+    let number = s
+        .open_crowd("A training", Arc::new(pack(&ground(), 40)))
+        .expect("opens");
+    let all = s.state().crowds()[0].memory();
+    let c = s.crowd_mut(number).expect("it");
+    c.choose(all / 2);
+    let count = c.count();
+    assert!((5..35).contains(&count.coming), "{count:?}");
+    assert_eq!(count.coming + count.no_room, 40);
+    assert!(c.memory() <= all / 2);
+    c.set_part([0.0, 0.25]);
+    c.choose(all);
+    assert_eq!(c.count().no_room, 0, "those that nobody wants need none");
+    c.choose(0);
+    assert_eq!((c.count().coming, c.count().no_room), (0, 10));
+    assert!(!s.has_work());
 }
 
 /// A video of a crowd has all of it, also what was still in somebody's hands.

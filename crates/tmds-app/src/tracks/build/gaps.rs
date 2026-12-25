@@ -7,6 +7,7 @@ use eframe::egui;
 use tmds_core::build::Block;
 use tmds_core::nations::{Gap, Kind};
 use tmds_session::BuildCloseGaps;
+use tmds_session::build::Filler;
 
 use super::heard::Cue;
 use super::{Act, TracksView, Work};
@@ -15,8 +16,15 @@ use crate::widgets::Widgets;
 /// A place where nothing stands yet.
 pub struct Open {
     pub gap: Gap,
-    /// What goes on there best, if anything does.
-    nearest: Option<Block>,
+}
+
+/// What could be done about the one that somebody looks at. Each is just what its button does.
+#[derive(Default)]
+struct Could {
+    /// The block that goes there, and the cells and names of all gaps that are closed for it: from the end of the road up to this one.
+    here: Option<(Block, Vec<Gap>)>,
+    /// In how many places of the same name a block would be put, and how many there are.
+    same: (usize, usize),
 }
 
 /// What of it is this window's.
@@ -28,6 +36,11 @@ pub struct Gaps {
     pub open: Vec<Open>,
     /// The one that somebody looks at, by its cell.
     at: Option<[u8; 3]>,
+    could: Could,
+    /// Those that somebody wants to leave as they are, by their cells. Only until the track is opened again: whether a gap is closed the blocks say.
+    left: Vec<[u8; 3]>,
+    /// So many of these are open.
+    left_open: usize,
 }
 
 impl Gaps {
@@ -35,10 +48,6 @@ impl Gaps {
     pub fn chosen(&self) -> Option<(usize, &Open)> {
         let mut all = self.open.iter().enumerate();
         all.find(|(_, o)| Some(o.gap.cell) == self.at)
-    }
-
-    fn of_name<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Open> {
-        self.open.iter().filter(move |o| o.gap.name == name)
     }
 }
 
@@ -82,10 +91,10 @@ impl Work {
         if self.gaps.all.is_empty() {
             return;
         }
-        let layout = &self.track.layout;
-        let open = self.kit.still_open(layout, self.gaps.all.clone());
-        let nearest = self.kit.nearest(layout, &open, |_| true);
-        let nearest = nearest.unwrap_or_else(|| vec![None; open.len()]);
+        let mut open = self.still_open();
+        let all = open.len();
+        open.retain(|g| !self.gaps.left.contains(&g.cell));
+        self.gaps.left_open = all - open.len();
         let count = |g: &Gap| open.iter().filter(|o| o.name == g.name).count();
         let mut order: Vec<usize> = (0..open.len()).collect();
         order.sort_by_key(|i| {
@@ -97,9 +106,62 @@ impl Work {
         });
         let one = |i: usize| Open {
             gap: open[i].clone(),
-            nearest: nearest[i],
         };
         self.gaps.open = order.into_iter().map(one).collect();
+        self.see_what_could_go_there();
+    }
+
+    /// Also those that are left open on purpose: a road may lead there.
+    fn still_open(&self) -> Vec<Gap> {
+        let all = self.gaps.all.clone();
+        self.kit.still_open(&self.track.layout, all)
+    }
+
+    /// Works it out by trying it, for the one that somebody looks at.
+    fn see_what_could_go_there(&mut self) {
+        self.gaps.could = Could::default();
+        let Some((_, open)) = self.gaps.chosen() else {
+            return;
+        };
+        let Gap { name, cell, .. } = open.gap.clone();
+        let (layout, there) = (&self.track.layout, self.still_open());
+        let fillers = self.kit.fillers(layout, &there, |i| there[i].cell == cell);
+        let filler = fillers.into_iter().flatten().flatten().next();
+        let here = filler.map(|Filler { block, row }| {
+            let row = row.iter().map(|i| there[*i].clone()).collect();
+            (block, row)
+        });
+        let is_same = |g: &Gap| g.name == name && !self.gaps.left.contains(&g.cell);
+        let same = (
+            self.kit.would_close(layout, &there, is_same),
+            there.iter().filter(|g| is_same(g)).count(),
+        );
+        self.gaps.could = Could { here, same };
+    }
+
+    /// The one that somebody looks at stays as it is, and the next one comes into view.
+    pub fn leave_gap(&mut self) {
+        let Some((i, o)) = self.gaps.chosen() else {
+            return;
+        };
+        let cell = o.gap.cell;
+        // What comes after it has its place in the list then.
+        let next = self.gaps.open.get(i + 1).or(self.gaps.open.first());
+        let next = next.map(|o| o.gap.cell).filter(|c| *c != cell);
+        self.gaps.left.push(cell);
+        self.gaps.at = None;
+        self.see_gaps();
+        match next {
+            Some(cell) => self.look_at_gap(cell),
+            None => self.changes += 1,
+        }
+    }
+
+    /// Those that were left open count again.
+    pub fn count_gaps_again(&mut self) {
+        self.gaps.left.clear();
+        self.see_gaps();
+        self.changes += 1;
     }
 
     /// The next gap comes into view, and the road that ends there is the one that goes on.
@@ -108,8 +170,12 @@ impl Work {
         let Some(o) = self.gaps.open.get(next % self.gaps.open.len().max(1)) else {
             return;
         };
-        let cell = o.gap.cell;
+        self.look_at_gap(o.gap.cell);
+    }
+
+    fn look_at_gap(&mut self, cell: [u8; 3]) {
         self.gaps.at = Some(cell);
+        self.see_what_could_go_there();
         self.glides_to = Some(middle(cell));
         let leads_there = |e: &&tmds_core::build::End| {
             let [dx, dz] = e.onwards();
@@ -129,7 +195,7 @@ impl Work {
 }
 
 impl TracksView {
-    /// Puts the nearest blocks where one of this kind is missing: where somebody looks, or in all places.
+    /// Puts the nearest blocks where one of this kind is missing: where somebody looks, with what has to be closed before it, or in all places that a road leads to.
     pub(super) fn close_gaps(&mut self, only_here: bool) {
         let Some(w) = &mut self.builder.work else {
             return;
@@ -137,10 +203,23 @@ impl TracksView {
         let Some((_, open)) = w.gaps.chosen() else {
             return;
         };
-        let cell = open.gap.cell.map(i32::from);
+        let name = open.gap.name.clone();
+        let these: Vec<Gap> = if only_here {
+            let here = w.gaps.could.here.iter();
+            here.flat_map(|(_, row)| row.iter().cloned()).collect()
+        } else {
+            let same = w.gaps.open.iter().filter(|o| o.gap.name == name);
+            same.map(|o| o.gap.clone()).collect()
+        };
+        if these.is_empty() {
+            return;
+        }
+        let mut names: Vec<String> = these.iter().map(|g| g.name.clone()).collect();
+        names.sort_unstable();
+        names.dedup();
         let close = BuildCloseGaps {
-            cells: if only_here { vec![cell] } else { Vec::new() },
-            ..BuildCloseGaps::of(vec![open.gap.name.clone()])
+            cells: these.iter().map(|g| g.cell.map(i32::from)).collect(),
+            ..BuildCloseGaps::of(names)
         };
         (w.said, w.does) = (None, Some(Cue::Place));
         self.playback.studio.send(close);
@@ -150,10 +229,19 @@ impl TracksView {
     pub(super) fn gaps_line(&self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
         let Some(w) = &self.builder.work else { return };
         let all = &w.gaps.open;
-        if all.is_empty() {
+        let left = w.gaps.left_open;
+        if all.is_empty() && left == 0 {
             return;
         }
         let studio = &self.playback.studio;
+        if all.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                let is = if left == 1 { "is" } else { "are" };
+                ui.weak(format!("{} {is} left open.", gaps(left)));
+                count_again(&mut Widgets::new(ui, studio), acts);
+            });
+            return;
+        }
         ui.horizontal_wrapped(|ui| {
             let Some((i, open)) = w.gaps.chosen() else {
                 let mut kinds: Vec<(Kind, usize)> = Vec::new();
@@ -168,8 +256,13 @@ impl TracksView {
                     n => format!("{n} {}", k.words()),
                 };
                 let is_new = w.gaps.all.len() == all.len();
+                let others = match left {
+                    0 => String::new(),
+                    n => format!(" {n} more left open."),
+                };
                 let kinds: Vec<String> = kinds.iter().map(word).collect();
-                ui.label(format!("{}: {}.", gaps(all.len()), kinds.join(", ")));
+                let sum = gaps(all.len());
+                ui.label(format!("{sum}: {}.{others}", kinds.join(", ")));
                 let mut w = Widgets::new(ui, studio);
                 let hover = "Where a block of the other game has none here";
                 if w.button_here(
@@ -182,6 +275,9 @@ impl TracksView {
                 ) {
                     acts.push(Act::NextGap);
                 }
+                if left > 0 {
+                    count_again(&mut w, acts);
+                }
                 return;
             };
             let gap = &open.gap;
@@ -192,9 +288,19 @@ impl TracksView {
                 gap.name,
                 gap.kind.word()
             );
-            let nearest = open.nearest.map(called);
-            let text = match nearest {
-                Some(block) => format!("{what} The nearest is {block}, which drives differently."),
+            let could = &w.gaps.could;
+            let here = could.here.as_ref().map(|(b, row)| (called(*b), row.len() - 1));
+            let text = match here {
+                Some((block, 0)) => {
+                    format!("{what} The nearest is {block}, which drives differently.")
+                }
+                Some((block, before)) => format!(
+                    "{what} No road leads there yet: {} before it. The nearest is {block}, which drives differently.",
+                    match before {
+                        1 => "a gap is".to_owned(),
+                        n => format!("{n} gaps are"),
+                    }
+                ),
                 None => format!(
                     "{what} Nothing goes on there by itself: put a block of your choice there."
                 ),
@@ -205,20 +311,38 @@ impl TracksView {
                 acts.push(Act::NextGap);
             }
             let hover = "One undo takes it back";
-            if let Some(block) = nearest {
-                let text = format!("Put {block} here");
+            if let Some((block, before)) = here {
+                let text = match before {
+                    0 => format!("Put {block} here"),
+                    1 => format!("Put {block} here and close the gap before it"),
+                    n => format!("Put {block} here and close the {n} gaps before it"),
+                };
                 if wi.button_here(egui::Button::new(text), hover) {
                     acts.push(Act::CloseGaps { only_here: true });
                 }
             }
-            let same = w.gaps.of_name(&gap.name).filter(|o| o.nearest.is_some());
-            let same = same.count();
+            let (same, all_same) = could.same;
             if same > 1 {
-                let text = format!("In all {same} places");
+                let text = match same == all_same {
+                    true => format!("In all {same} places"),
+                    // No road leads to the others, as long as gaps of another kind are before them.
+                    false => format!("In {same} of {all_same} places"),
+                };
                 if wi.button_here(egui::Button::new(text), hover) {
                     acts.push(Act::CloseGaps { only_here: false });
                 }
             }
+            let hover = "It doesn't count any more, until you open the track again";
+            if wi.button_here(egui::Button::new("Leave it open"), hover) {
+                acts.push(Act::LeaveGap);
+            }
         });
+    }
+}
+
+fn count_again(w: &mut Widgets<'_>, acts: &mut Vec<Act>) {
+    let hover = "Marks them again";
+    if w.button_here(egui::Button::new("Show them again"), hover) {
+        acts.push(Act::CountGapsAgain);
     }
 }

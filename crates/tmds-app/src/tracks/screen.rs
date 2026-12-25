@@ -264,6 +264,7 @@ impl Screen {
             &[
                 &e.overlay,
                 &self.picture.lines.error,
+                &self.picture.strands.error,
                 &self.picture.lab.error,
                 &e.render,
                 &unworn,

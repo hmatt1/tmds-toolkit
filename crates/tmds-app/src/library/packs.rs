@@ -6,11 +6,12 @@ use std::sync::Arc;
 
 use tmds_core::ghosts::TrackLayout;
 use tmds_core::tracks::TrackSource;
+use tmds_sim::ghost::Kind;
 
 use super::super::{TmdsApp, say, view_named};
 use super::{Do, FIRST_VIEW, Page, Thing};
 use crate::intake::OpenPack;
-use crate::library::ghost::{self, race_name};
+use crate::library::ghost::{self, RaceKind, race_name};
 use crate::library::index::{
     Edit, Index, Item, MAX_PACK, MAX_PACKS, NewItem, OTHER, PACK, PackFacts, SAVE,
 };
@@ -95,6 +96,15 @@ impl Held {
 
     fn print(&self) -> [u8; 20] {
         self.of.pack.common().track.fingerprint
+    }
+
+    /// By which rules it was driven.
+    fn kind(&self) -> RaceKind {
+        match self.of.pack.common().kind {
+            Kind::Race | Kind::TestDrive => RaceKind::Race,
+            Kind::Platform => RaceKind::Platform,
+            Kind::Puzzle => RaceKind::Puzzle,
+        }
     }
 
     /// Its track, if it is one of the game's.
@@ -200,7 +210,7 @@ impl TmdsApp {
             return;
         };
         let n = tries(held.of.pack.rows().len());
-        let (on, print) = (held.on(), held.print());
+        let (on, print) = (self.track_of_pack(held), held.print());
         let mut what = Vec::new();
         let mut text = if self.desk.game.is_none() {
             format!("This training has {n}. Add your game to watch them.")
@@ -210,7 +220,7 @@ impl TmdsApp {
             )
         } else if let Some(on) = on {
             what.push(Do::WatchTries(on));
-            format!("This training has {n} on {}.", race_name(&on))
+            format!("This training has {n} on {}.", self.place_name(&on))
         } else {
             format!(
                 "This training has {n} on a track that is not in your game. If you have that track, open it: then the tries drive there."
@@ -312,7 +322,7 @@ impl TmdsApp {
         let Some(held) = self.desk.packs.get(file) else {
             return;
         };
-        match held.on() {
+        match self.track_of_pack(held) {
             _ if self.open_print() == Some(held.print()) => self.show_first_view(),
             Some(on) => self.watch_tries(on),
             None => self.tell_of_pack(file),
@@ -362,12 +372,26 @@ impl TmdsApp {
 
     // --- its track ------------------------------------------------------------------------------------------
 
-    /// Shows this track of the game, and the tries on it.
+    /// One of the game's, or one that somebody has built, if it is here: that is known by its layout.
+    fn track_of_pack(&self, h: &Held) -> Option<TrackSource> {
+        h.on().or_else(|| self.built_with(h.print(), h.kind()))
+    }
+
+    /// Shows this track, and the tries on it.
     pub(super) fn watch_tries(&mut self, on: TrackSource) {
-        for h in &mut self.desk.packs.held {
-            if h.on() == Some(on) {
-                h.wanted = Some(on);
-            }
+        let of: Vec<bool> = {
+            let all = self.desk.packs.held.iter();
+            all.map(|h| self.track_of_pack(h) == Some(on)).collect()
+        };
+        for (h, _) in self
+            .desk
+            .packs
+            .held
+            .iter_mut()
+            .zip(of)
+            .filter(|(_, is)| *is)
+        {
+            h.wanted = Some(on);
         }
         let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
         self.mode = view_named(&titles, FIRST_VIEW);

@@ -125,12 +125,23 @@ impl TracksView {
     pub(super) fn tries_lines(&mut self, ctx: &egui::Context) -> Vec<BundleDraw> {
         let s = self.playback.state();
         let held = &mut self.screen.picture.strands;
-        held.keep(|n| s.crowds().iter().any(|c| c.number == n));
+        let is_seen = |c: &&Crowd| c.on && c.look().lines;
+        held.keep(
+            |n| s.crowds().iter().any(|c| c.number == n),
+            |n| {
+                let mut all = s.crowds().iter().filter(is_seen);
+                all.find(|c| c.number == n).map(Crowd::changes)
+            },
+        );
         let Some(gpu) = &self.screen.gpu else {
             return Vec::new();
         };
         let mut renderer = gpu.shared.renderer.borrow_mut();
-        let all = s.crowds().iter().filter(|c| c.on && c.look().lines);
+        // Nothing is even made ready for one that had no room on the graphics card.
+        let numbers = s.crowds().iter().map(|c| c.number);
+        let failed: Vec<u32> = numbers.filter(|n| held.has_failed(*n)).collect();
+        let all = s.crowds().iter().filter(is_seen);
+        let all = all.filter(|c| !failed.contains(&c.number));
         let mut out = Vec::new();
         let mut room = match self.audience {
             Audience::Film => usize::MAX,

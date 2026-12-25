@@ -44,6 +44,14 @@ pub struct FromNations {
     laps: Option<u32>,
 }
 
+/// What can be put into a gap from here.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Filler {
+    pub block: Block,
+    /// The gaps that are closed for it, by their places in the list: from where a road ends up to this one, which is the last. Nearly always it is the only one.
+    pub row: Vec<usize>,
+}
+
 /// The list of missing blocks as a track's file has it.
 #[derive(Serialize, Deserialize)]
 struct Written {
@@ -263,6 +271,39 @@ impl BlockKit {
         Ok(put)
     }
 
+    /// What can be put into each of these gaps that is `wanted`, and what has to be closed with it. **It was tried:** whoever closes just the gaps of the row gets a block in all of
+    /// them. `None` for all: nobody has worked out yet what goes with what.
+    pub fn fillers(
+        &self,
+        layout: &Layout,
+        gaps: &[Gap],
+        wanted: impl Fn(usize) -> bool,
+    ) -> Option<Vec<Option<Filler>>> {
+        let fits = self.fits(layout.environment())?;
+        let rows = nations::rows(&self.rules(), fits, layout, gaps);
+        let filler = |(i, row): (usize, Vec<usize>)| {
+            if row.is_empty() || !wanted(i) {
+                return None;
+            }
+            let is_meant = |g: &Gap| row.iter().any(|k| gaps[*k].cell == g.cell);
+            let put = self.put_nearest(&mut layout.clone(), gaps, is_meant).ok()?;
+            let block = *put.iter().find(|b| b.cell == gaps[i].cell)?;
+            (put.len() == row.len()).then_some(Filler { block, row })
+        };
+        Some(rows.into_iter().enumerate().map(filler).collect())
+    }
+
+    /// In how many of these gaps a block would be put, if all that are meant are to be closed at once.
+    pub fn would_close(
+        &self,
+        layout: &Layout,
+        gaps: &[Gap],
+        is_meant: impl Fn(&Gap) -> bool,
+    ) -> usize {
+        let put = self.put_nearest(&mut layout.clone(), gaps, is_meant);
+        put.map_or(0, |p| p.len())
+    }
+
     /// Those places of missing blocks where nothing stands yet.
     pub fn open_gaps(&self, layout: &Layout, record: &Record) -> Vec<Gap> {
         self.still_open(layout, record.gaps())
@@ -280,7 +321,7 @@ impl BlockKit {
     }
 
     /// For each gap the block that goes on best from the roads around it ([`nations::nearest`]). `None`: nobody has worked out yet what goes with what.
-    pub fn nearest(
+    fn nearest(
         &self,
         layout: &Layout,
         gaps: &[Gap],
@@ -317,6 +358,8 @@ pub struct NationsIs {
     pub has_room: bool,
     /// What can be opened: all of it, or one part after the other.
     pub parts: Vec<Json>,
+    /// So many blocks that are driven on and have one here are in none of the parts.
+    pub in_no_part: usize,
     /// Blocks of which nobody can say for certain which way they look here.
     pub unsure_ways: Vec<Json>,
     pub has_mod: bool,
@@ -374,6 +417,7 @@ impl FromNations {
             room: json!({ "cells": [GRID_SIZE, GRID_SIZE, GRID_SIZE], "blocks": MOST_BLOCKS }),
             has_room: c.has_room,
             parts: c.parts.iter().enumerate().map(part).collect(),
+            in_no_part: c.in_no_part,
             unsure_ways: ways,
             has_mod: self.has_mod,
             tmunlimiter: self.is_extended,
@@ -438,7 +482,8 @@ impl BuildImportNations {
 #[derive(Serialize)]
 pub struct GapList {
     pub track: String,
-    /// Each with the name that their game has for it, its kind and its cell, and in `nearest` what could be put there.
+    /// Each with the name that their game has for it, its kind and its cell, and in `nearest` what could be put there; `with` has the cells that have to be closed together with it, if no
+    /// road leads there yet.
     pub gaps: Vec<Json>,
     /// So many are closed by now.
     pub closed: usize,
@@ -452,20 +497,26 @@ impl BuildGaps {
         let record = s.state().building.record(number);
         let all = record.map_or(0, |r| r.gaps().len());
         let gaps = record.map_or_else(Vec::new, |r| kit.open_gaps(&t.layout, r));
-        let nearest = match gaps.is_empty() {
+        let fillers = match gaps.is_empty() {
             true => Vec::new(),
             false => kit
-                .nearest(&t.layout, &gaps, |_| true)
+                .fillers(&t.layout, &gaps, |_| true)
                 .ok_or_else(not_yet)?,
         };
-        let one = |(g, b): (&Gap, Option<Block>)| {
-            let nearest = b.map(|b| json!({ "block": block_name(env, b.id), "rotation": b.turn }));
-            json!({ "block": g.name, "kind": g.kind.code(), "cell": g.cell, "nearest": nearest })
+        let one = |(g, o): (&Gap, Option<Filler>)| {
+            let nearest = o.as_ref().map(|o| {
+                let b = o.block;
+                json!({ "block": block_name(env, b.id), "rotation": b.turn })
+            });
+            let row = o.map_or_else(Vec::new, |o| o.row);
+            let others = row.iter().filter(|k| gaps[**k].cell != g.cell);
+            let with: Vec<[u8; 3]> = others.map(|k| gaps[*k].cell).collect();
+            json!({ "block": g.name, "kind": g.kind.code(), "cell": g.cell, "nearest": nearest, "with": with })
         };
         Ok(GapList {
             track: track_key(number),
             closed: all - gaps.len(),
-            gaps: gaps.iter().zip(nearest).map(one).collect(),
+            gaps: gaps.iter().zip(fillers).map(one).collect(),
         })
     }
 }
@@ -510,7 +561,7 @@ impl Edit for BuildCloseGaps {
             put.extend(all.iter().map(told));
             open = meant - put.len();
             if put.is_empty() {
-                let text = "no block goes on from the roads around these places: put one there with `build.place`";
+                let text = "no road leads to these places yet: close the ones before them first, or put blocks of your choice there";
                 return Err(Error::invalid(text).with("why", "nothing_goes_on"));
             }
             Ok(())

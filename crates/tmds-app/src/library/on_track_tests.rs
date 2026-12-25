@@ -1633,7 +1633,51 @@ fn a_training_finds_its_track() {
     a.track("des/easy/1");
     assert!(crowds(&a).is_empty());
 
+    // On one that somebody has built: it is known by its layout, and one click away as well.
+    a.track("sta/practice/2");
+    a.call("build.copy", json!({ "of": "sta/practice/2" }));
+    a.rest();
+    let built = {
+        let session = a.app.host.shell().session();
+        let s = session.state();
+        let (number, track) = s.doc.all_built().last().expect("the copy");
+        let record = s.building.record(number).expect("its record");
+        s.building.kit().expect("the game").source(track, record)
+    };
+    let own = |a: &mut App| {
+        for v in &mut a.app.source_views {
+            v.open_track(built);
+        }
+        a.rest();
+        assert_eq!(a.open_race(), built.name());
+    };
+    own(&mut a);
+    let on_it = pack_of(&a, 6);
+    a.track("sta/practice/0");
+    a.app.desk.notices.clear();
+    a.open(&dir.file("Own.ghostpack", &on_it));
+    a.rest();
+    a.says("This training has 6 tries on ");
+    assert!(!a.w.text.contains("is not in your game"));
+    a.press("Watch them");
+    a.rest();
+    assert_eq!((a.open_race(), crowds(&a).len()), (built.name(), 1));
+    // From its row in the library, too.
+    a.track("sta/practice/0");
+    let stored = a.app.desk.library.index().expect("a list").kept();
+    let hash = sha1_smol::Sha1::from(&on_it).digest().to_string();
+    let id = stored
+        .filter(|i| i.file == hash)
+        .map(|i| i.id.clone())
+        .next()
+        .expect("it is stored");
+    a.app
+        .act(&pages::Act::Show(pages::Thing::Stored(id)), &a.w.ctx);
+    a.rest();
+    assert_eq!(a.open_race(), built.name());
+
     // Of a track that the game doesn't have.
+    a.track("des/easy/1");
     let made_up = tmds_session::made_up::ground();
     let elsewhere = tmds_session::made_up::pack_file(&made_up, 5);
     a.app.desk.notices.clear();

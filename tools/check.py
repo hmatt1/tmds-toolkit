@@ -41,6 +41,7 @@ LEFT_OUT = {
     "tracks::film_making_tests::write_the_browsers_film": "writes the film that tests/browser/films.py compares with",
     "tracks::film_making_tests::write_a_training_to_show": "writes a film of a training to look at",
     "tracks::walk_tests::times::write_larger_packs": "writes packs for measuring",
+    "app::save_tests::on_track_tests::hunting_tests::on_built::nations_tests::write_files_for_browser_visits": "writes files for tests/browser/visits.py",
 }
 
 # Only in `full`: `program test`, where the test may end with *.
@@ -149,7 +150,8 @@ class Check:
         for what in ["incremental", None]:
             if size <= MOST_GB * GB:
                 break
-            if not (self.target / "CACHEDIR.TAG").is_file():
+            # The first is only there if cargo has made the folder itself, and not if this check has.
+            if not any((self.target / name).is_file() for name in ["CACHEDIR.TAG", ".rustc_info.json"]):
                 sys.exit(f"The build folder has {size / GB:.0f} GB, more than {MOST_GB}, and does not look like one of cargo's. Nothing was deleted.")
             self.say(f"The build folder has {size / GB:.1f} GB, more than {MOST_GB}: {'what speeds up the next build' if what else 'everything in it'} is deleted.")
             gone = self.target.glob(f"**/{what}") if what else self.target.iterdir()

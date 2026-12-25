@@ -199,6 +199,7 @@ fn a_training_is_one_row() {
     d.click_at(at, Modifiers::NONE);
     assert!(!crowd(&d).on);
     d.says("0 of 130");
+    d.says("training, switched off");
     d.click("Take it off this track");
     assert!(d.v.playback.state().crowds().is_empty());
     assert!(!d.w.text.contains("(try "), "its card is gone");

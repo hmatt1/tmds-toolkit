@@ -15,7 +15,7 @@ use crate::pieces::{Catalog, Environment, Role};
 use crate::tracks::GRID_SIZE;
 
 pub use convert::{Converted, LEAST_DRIVEN, Part, Spot, SpotKind, convert};
-pub use gaps::{Gap, MAX_GAPS, nearest};
+pub use gaps::{Gap, MAX_GAPS, nearest, rows};
 pub use ways::{Ways, ways};
 
 /// The most blocks that a track here can have.

@@ -145,6 +145,53 @@ fn a_training_goes_with_the_library() {
     c.says("Training, 12 tries");
 }
 
+/// What a newer version has made nobody here can look into, so it does not go along, and that is said. It stays where it is.
+#[test]
+fn a_training_of_a_newer_version_stays_here() {
+    let dir = Folder::new("pack-newer");
+    let memory = Memory::default();
+    let mut a = App::with(SIZE, Box::new(memory.clone()));
+    a.open(&dir.file("night.ghostpack", &some(12)));
+    drop(a);
+    // A newer version has stored one beside it.
+    let mut newer = some(9);
+    newer[8] += 1;
+    let end = newer.len() - 20;
+    let sum = sha1_smol::Sha1::from(&newer[..end]).digest().bytes();
+    newer[end..].copy_from_slice(&sum);
+    assert_eq!(
+        tmds_session::read_pack(&newer).expect_err("newer").why(),
+        Some("newer")
+    );
+    let hash = sha1_smol::Sha1::from(&newer).digest().to_string();
+    {
+        let mut m = memory.0.lock().expect("the memory");
+        let mut index = m.index.take().expect("a list");
+        let mut new = rules::recognise(&hash, &newer);
+        new.kind = PACK;
+        index
+            .make(&Edit::Keep(new), 1)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        m.index = Some(index);
+        m.files.insert(hash, newer);
+    }
+    let mut a = App::with(SIZE, Box::new(memory));
+    a.load();
+    assert_eq!(a.packs().len(), 2);
+    a.page();
+    a.press("Export my library\u{2026}");
+    a.frames(2);
+    a.press("Save the file\u{2026}");
+    a.load();
+    a.says("1 training is not in it, because this version can't read what is in there");
+    let (_, zip) = a.app.desk.saver.saved.pop().expect("a file");
+    let Ok(carried) = bundle::Bundle::read(zip) else {
+        panic!("it can't be read again");
+    };
+    assert_eq!((carried.things.len(), carried.left_out), (1, 0));
+    assert_eq!(a.packs().len(), 2, "both are still here");
+}
+
 /// Nobody gets more than there is room for, also not by a list that says something else.
 #[test]
 fn there_is_room_for_so_many_trainings() {

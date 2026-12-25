@@ -44,7 +44,7 @@ pub use commands::{BlockAt, EndAt, NewBlock, PlaceAt, SideName, TrackRef};
 pub use file::{LeftOut, MAX_TRACK_FILE, is_ours, name_of};
 pub(crate) use file::{read, write, write_to_store};
 pub use into_game::{DrivenHere, ForASave, GameFiles, has_own};
-pub use nations::{FromNations, is_gbx, read_nations};
+pub use nations::{Filler, FromNations, is_gbx, read_nations};
 pub use own::{OwnRef, ReadFile};
 pub use share::{
     GamesPart, GoesAlong, MAX_SHARED_FILE, MAX_SHARED_GHOSTS, SharedTrack, TrackFromFile,

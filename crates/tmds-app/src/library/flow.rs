@@ -1782,6 +1782,15 @@ impl TmdsApp {
         if done.kinds.iter().any(|k| k == SAVE) {
             remark.push_str(" It has your saves in it, with the player names: give it only to people who may see them.");
         }
+        if done.packs_left_out > 0 {
+            let (s, is) = match done.packs_left_out {
+                1 => ("1 training".to_owned(), "is"),
+                n => (format!("{n} trainings"), "are"),
+            };
+            remark.push_str(&format!(
+                " {s} {is} not in it, because this version can't read what is in there: from a newer version of the toolkit, or damaged."
+            ));
+        }
         if done.lost > 0 {
             let s = if done.lost == 1 { "thing" } else { "things" };
             remark.push_str(&format!(

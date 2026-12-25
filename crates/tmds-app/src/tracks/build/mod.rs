@@ -252,6 +252,10 @@ enum Act {
     Help(Help),
     /// The next place where a block is missing.
     NextGap,
+    /// This one stays open.
+    LeaveGap,
+    /// All that were left open count again.
+    CountGapsAgain,
     /// The nearest block goes there, or wherever one of its kind is missing.
     CloseGaps {
         only_here: bool,
@@ -1194,6 +1198,8 @@ impl TracksView {
             Act::Newer(takes) => self.answer_newer(takes),
             Act::Help(help) => self.help(help),
             Act::NextGap => w.next_gap(),
+            Act::LeaveGap => w.leave_gap(),
+            Act::CountGapsAgain => w.count_gaps_again(),
             Act::CloseGaps { only_here } => self.close_gaps(only_here),
             Act::TestDrive => self.builder.wants_trial = true,
             Act::FromHere => match w.block_here(self.aspect) {

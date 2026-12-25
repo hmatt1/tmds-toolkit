@@ -55,7 +55,7 @@ The programs with the tests run side by side. Those of `tmds-app` are split over
 | `tmds-core` for the browser; lifted blocks and the simulation give the same there | | yes | yes |
 | The website as it is published; the app on Windows without a console | | | yes |
 
-**In neither level** are 12 tests that check nothing by themselves: ten that print times or write a list, one that writes a film for `tests/browser/films.py`, and one that looks at a film which somebody names.
+**In neither level** are the tests that check nothing by themselves: those that print times or write a list, those that write files for the tests in browsers or to look at, and one that looks at a film which somebody names. The check counts them, and `tools/check.py` names those whose own text does not say it.
 Also only by hand: the tests in real browsers (`tests/browser`), the pictures for looking at (`review-renders`), and the few of `tmds-oracle` with `--features unicorn`.
 
 **When a test gets slow** (half a minute or more), its name goes into `tools/check_slow.txt`, and something of the same kind stays in `quick`. How long each test took is in `check/times.json` in the build folder.

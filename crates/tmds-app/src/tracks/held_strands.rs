@@ -25,8 +25,11 @@ struct Bundle {
 #[derive(Default)]
 pub struct HeldStrands {
     bundles: BTreeMap<u32, Bundle>,
-    /// Why they cannot be shown. They are not tried again before [`HeldStrands::clear`].
+    /// Why they cannot be shown.
     pub error: Option<String>,
+    /// The bundles that were there then, each with the number of what was wanted of it, once that is known. They are not tried again before something else is wanted
+    /// ([`HeldStrands::keep`]): in every frame anew they would keep the computer busy for nothing.
+    failed: BTreeMap<u32, Option<u64>>,
 }
 
 impl HeldStrands {
@@ -49,7 +52,7 @@ impl HeldStrands {
         lines: &[(u32, Vec<StrandPoint>)],
         colour: impl Fn(u32) -> [u8; 4],
     ) {
-        if self.error.is_some() {
+        if self.has_failed(bundle) {
             return;
         }
         let b = self.bundles.entry(bundle).or_default();
@@ -98,12 +101,30 @@ impl HeldStrands {
         b.painted = Some(number);
     }
 
-    /// Lets go of all other bundles.
-    pub fn keep(&mut self, wanted: impl Fn(u32) -> bool) {
+    /// Lets go of all other bundles. `seen`: the number of what is wanted of a bundle now, or `None` if none of its lines is to be seen. One that had no room is tried again with another
+    /// number, or when it was not to be seen for a while.
+    pub fn keep(&mut self, wanted: impl Fn(u32) -> bool, seen: impl Fn(u32) -> Option<u64>) {
         self.bundles.retain(|k, _| wanted(*k));
-        if self.bundles.is_empty() {
+        self.failed.retain(|k, was| {
+            let now = seen(*k);
+            now.is_some_and(|n| *was.get_or_insert(n) == n)
+        });
+        if self.failed.is_empty() {
             self.error = None;
         }
+    }
+
+    /// Whether there was no room for the lines of this bundle, and nothing else is wanted of it since.
+    pub fn has_failed(&self, bundle: u32) -> bool {
+        self.failed.contains_key(&bundle)
+    }
+
+    pub(super) fn fail(&mut self, error: &str) {
+        let all = std::mem::take(&mut self.bundles);
+        self.failed.extend(all.into_keys().map(|k| (k, None)));
+        self.error = Some(format!(
+            "The lines of the tries cannot be shown: {error}. Fewer tries may have room."
+        ));
     }
 
     /// Lets go of all of them if there was no room for one. Whether that is so.
@@ -111,8 +132,7 @@ impl HeldStrands {
         let mut all = self.bundles.values().flat_map(|b| &b.buffers);
         let error = all.find_map(|b| b.work().error());
         if let Some(e) = &error {
-            self.bundles.clear();
-            self.error = Some(format!("The lines of the tries cannot be shown: {e}"));
+            self.fail(e);
         }
         error.is_some()
     }
@@ -171,7 +191,28 @@ mod tests {
         assert!(held.is_painted(1, 7) && !held.is_painted(1, 8));
         assert_eq!(r.take_error(), None);
         assert!(!held.drop_failed());
-        held.keep(|b| b != 1);
+        held.keep(|b| b != 1, |_| None);
         assert_eq!(held.count(), (0, 0));
+
+        // What had no room is not tried again in every frame, until something else is wanted, or it is wanted again.
+        held.put(&mut r, 1, &lines, |_| [255; 4]);
+        held.fail("no room");
+        assert_eq!(held.count(), (0, 0));
+        let uploads = r.uploads_made();
+        for _ in 0..3 {
+            held.keep(|_| true, |_| Some(5));
+            held.put(&mut r, 1, &lines, |_| [255; 4]);
+            assert!(held.has_failed(1) && !held.has_failed(2));
+            assert!(held.error.as_ref().is_some_and(|e| e.contains("no room")));
+        }
+        assert_eq!((held.count(), r.uploads_made()), ((0, 0), uploads));
+        held.keep(|_| true, |_| Some(6));
+        assert!(!held.has_failed(1) && held.error.is_none());
+        held.put(&mut r, 1, &lines, |_| [255; 4]);
+        assert_eq!(held.count().0, 3);
+        held.fail("no room");
+        held.keep(|_| true, |_| Some(6));
+        held.keep(|_| true, |_| None);
+        assert!(!held.has_failed(1) && held.error.is_none());
     }
 }
