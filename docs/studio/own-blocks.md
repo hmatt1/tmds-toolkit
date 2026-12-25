@@ -1,6 +1,6 @@
 # Blocks of one's own (M23, first part): the file, and driving on them
 
-**State: decided (6). Built: shapes, placing by kinds, `wearing`, the fingerprint and part 4. Not yet: the file, `check` and `make`, driving by script.** It covers steps 1 and 2 of [real-ds.md](real-ds.md) 6: own blocks in the toolkit, without a copy of the game. **What cannot be changed once a drive is stored:** the fingerprint (4.1), how neighbours are counted and how shapes are named and numbered (3.1).
+**State: decided (6). Built: shapes, placing by kinds, `wearing`, the fingerprint and part 4, the file, `tmds blocks check` and `make`, driving and checking with `--block`. Next: a copy of the game with blocks replaced, and its patch.** It covers steps 1 and 2 of [real-ds.md](real-ds.md) 6: own blocks in the toolkit, without a copy of the game. **What cannot be changed once a drive is stored:** the fingerprint (4.1), how neighbours are counted and how shapes are named and numbered (3.1).
 **(measured)** was counted for this page, **(read)** is from the code, **(?)** is a guess.
 
 ## In short
@@ -37,7 +37,8 @@ A plain zip file, not squeezed, laid out as strictly as the exported library (`l
 - **Fields that nobody knows** are written back, as in the track's file (track-builder.md 4.5, on the builder's branch). **`needs` only rises for what has to be understood:** something that changes what is driven on, or how the block stands.
 - **Before a block is shared,** the names inside its `.glb` are shown: objects, materials, pictures. Blender puts names of people and folders there.
 - **Surfaces** are in the `.hzc`, a number for each triangle. `tmds blocks check` says them in words.
-- **Later in the same file:** `.nsbmd` for the DS (M25). A reader from before skips and keeps it.
+- **Room for the look in the DS's own form (M25), optional:** `ground.nsbmd`, `raised.nsbmd`, `ground-far.nsbmd` and `raised-far.nsbmd`. These names are taken for it. A reader from before skips and keeps them, which today's version does.
+  - **So a ready one can be out of date:** somebody with an older version changes the look, and the `.nsbmd` of the old one stays in the file. Therefore `block.json` says for each what it was made of, by the SHA-1 of that `.glb`: `"ds": { "ground": { "from": "<40 digits>" } }`. **One whose `from` is not the checksum of the look beside it, or that has none, is not used** but made anew.
 
 **How a shape is written, so that times stay alive:**
 
@@ -61,8 +62,8 @@ A plain zip file, not squeezed, laid out as strictly as the exported library (`l
 ### 1.1 Nothing of the game, or it says so
 
 - **`made_from`** is `null` or names what was changed: `{ "block": "sta/0x02", "shape": true, "look": false }`. Whoever makes a block from our export has it written by itself, from the notes in the `.glb`.
-- **It is not believed, but compared:** with a game open, how many triangles have all three corners exactly where one of the game's blocks has them, and whether a picture is one of the game's. `tmds blocks check` says it in its first line: *Made by changing the game's block sta/0x02: 212 of 270 triangles are the game's.* Without a game it says what the file says of itself, and that nobody has compared it.
-- Few equal triangles mean nothing: every flat road has the same corners. From where on it is *made from* is to be measured, as was done for tracks.
+- **It is not believed, but compared:** with a game open, how many triangles have all three corners exactly where one of the game's blocks has them. `tmds blocks check` says it in its first line: *Made by changing the game's block sta/0x02: 212 of 270 triangles are the game's.* Without a game it says what the file says of itself, and that nobody has compared it. **A look** is known by our notes in the `.glb`, if they are still there; whether a picture is one of the game's is not compared yet.
+- **From 4 equal triangles on it is *made from* (measured).** The game's corners lie on no round numbers: shapes made of corners on whole metres, flat fields and hills have 2 in common with one of its blocks at most, and all 560 shapes of the game with at least 4 triangles are told as what they are. Which way a triangle faces does not matter. A shape that somebody has moved as a whole is not found.
 - **A block with something of the game in it is for one's own computer.** The page about models (model-import.md 9) says so already: it cannot be shared. The file may exist, the toolkit marks it, and *Share* refuses it. **Later** it can be shared as a difference: only the changed corners, put together from the other person's own game, as the builder does with tracks.
 
 ## 2. How the toolkit gets at them
@@ -88,6 +89,16 @@ match track.placement.shape_source(name) {
 ```
 
 - The name of a look holds a checksum of its contents, so whoever keeps loaded models by name never shows an old one. Shapes are named otherwise (3.1), and only within one track.
+- **How long that takes** (measured in a release build, on a computer that was busy with other things; half of 30 took less, all took less than the number in brackets):
+
+| | 98 triangles | 968 | 2048, the most |
+|---|---|---|---|
+| `Shape::build` | 0.13 ms (0.5) | 1.3 ms (1.6) | 2.5 ms (4.2) |
+| `findings` (5.1) | 0.16 ms (0.3) | 1.0 ms (1.1) | 1.7 ms (3.4) |
+| `Track::wearing`, a track of 51 pieces | 0.21 ms (0.7) | 0.32 ms (0.5) | 0.30 ms (0.8) |
+
+  So all three fit into a picture while somebody drags a hill. The world for driving (`World::load`) comes on top and was not measured. While dragging, give `Shape::build` no `last`; give it when the version is stored.
+- **`OwnBlock` is a plain struct,** made by naming its fields: there is no `from_parts`.
 - **For the author of the models:** *Your block's look on the track* is an `OwnBlock` with a `Look` of the `.glb`'s bytes and no shape, then `wearing`. If the `.glb` has a collision shape, its corners (whole numbers of 1/4096 m), triangles and surfaces go through `Shape::build`, which writes the `.hzc` and says what is wrong with it. The `.glb` is never looked into here.
 
 ## 3. Two ways to use one
@@ -193,8 +204,8 @@ A checksum is the SHA-1 of the whole `.hzc` file, or 20 zero bytes as in 3.1.
 | `jobs.rs` (`other_track`) | not for the fingerprint, but **yes** for a broken block (4.2) |
 | `headless.rs`: `open_own`, `placed` | no; opening one with blocks is new |
 | **Hunting:** my best, *Against*, storing by itself | no: all by `Race::source` and `Links::places` |
-| **Ghosts** `drive_cmd.rs`: `built_in`, `find` | `find` also tries the blocks that were given, by part 4 |
-| `drive_cmd.rs`: `--include-track` | **yes:** asks `plain()`. Otherwise a game's track with one own block would go into the file as if it were the person's |
+| **Ghosts** `drive_cmd.rs`: `built_in`, `find` | `find` also tries the blocks that were given, by part 4. **Done** |
+| `drive_cmd.rs`: `--include-track` | **yes:** asks `plain()`. Otherwise a game's track with one own block would go into the file as if it were the person's. **Done** |
 | **Library** `on_track.rs`: `prints`, `know_own_tracks` | no: they place the game's and the saves' tracks, without blocks |
 | `on_track.rs`: `know_built_tracks` | by the builder's `packed`, with way 2 |
 | `on_track.rs`: the sentence and *Watch it* for a drive whose track is not found | **yes:** by part 4. Otherwise it says *Open the save which has that track*, which is wrong here |
@@ -225,10 +236,40 @@ I looked through `blocks`, `track-builder`, `hunting` and `gpu-training` for thi
 2. **Without the game:** shapes made anew from a seed, in the host build of the game's code and in ours.
 3. **The grid** against the game's own `buildGrid`. **Done** (`hzc_core_vs_game.rs`): all 771 files of the game, 328 678 entries, come out of the game's code and of ours exactly as they are stored, and 4000 made-up meshes with 1 556 237 entries are the same on both sides.
 4. **Kinds beside each other** (3.1) in the host build. **Done** (`own_kinds_vs_game.rs`), before the fingerprint was built: counting by kind is what the game does for one replaced number (3494 tracks) and for two numbers (4800 tracks), blocks with a role among them, and 2 249 491 updates of drives over them agree. So do starts and returns to checkpoints on own shapes.
-5. **The fingerprint. Done:** all 123 tables of the game keep theirs, checked against a list made before the change by another program. A triangle, the grid or one surface changed: another one. Look, name, revision, or a shape that is not driven on: the same.
-6. **By script:** `tmds blocks check FILE`, and `tmds ghosts drive TRACK … --block FILE`. For programs that make shapes, `tmds blocks make` turns corners, triangles and surfaces in JSON into a file, since nobody should have to write a grid.
+5. **The fingerprint. Done:** all 123 tables of the game keep theirs, checked against a list made before the change by another program. A triangle, one surface, **or the grid alone** changed: another one. Look, name, revision, or a shape that is not driven on: the same.
+6. **By script. Done** (`crates/tmds-cli/tests/blocks.rs`):
 
-**What `check` says about a shape** (real-ds.md 2.1): higher above its cells than the game looks; triangles that can only be hit from below; holes; too many triangles, beside what the game's own have; corners outside the footprint; a grid that leaves out a triangle. **And when what is seen is not what is driven on:** how far the two are apart at most, and where.
+```
+tmds blocks make SHAPES.json --game ROM -o hill.tmdsblock        corners, triangles and surfaces become a block; nobody has to write a grid
+tmds blocks make --game ROM --new-version-of hill.tmdsblock --ground-look hill.glb -o hill2.tmdsblock
+tmds blocks make --game ROM --based-on theirs.tmdsblock -o mine.tmdsblock
+tmds blocks check hill.tmdsblock [--game ROM] [--json]
+tmds ghosts drive ROM sta/practice/0 buttons.txt -o drive.bin --block hill.tmdsblock
+tmds ghosts check ROM drive.bin --block hill.tmdsblock
+```
+
+- **What is not given stays as it was** in a new version, and a shape with the same triangles keeps its bytes, so that drives stay valid. Nothing is ever overwritten.
+- **A ghost says which blocks it takes:** *sta/practice/0 with a block of your own in place of sta/0x02*, also if none is given, and tells a missing block from another version of it (`reason`: `no_block`). If blocks of one number are mixed on its track, only its layout in the file (part 1) can say which piece wears what; without that it is `no_track`.
+- **For programs,** `track` is the name by layout (`own/race/stadium/...`) as soon as there is own ground, and `on_track` the game's. So nobody takes such a drive for one of the game's track by mistake.
+- **Where the layout can go into the file** (`--include-track`) it is said that whoever gets several ghosts can see which belong to one track.
+
+### 5.1 What `check` says about a shape
+
+None of it is forbidden. The numbers are how many of the game's own 474 shapes for the editor's blocks have it: a finding is worth something only if those have few.
+
+| `code` | | The game's |
+|---|---|---|
+| `too_high` | Ground more than 11 m above the floor of the block's highest cell: the game may not find the block under the car any more (real-ds.md 2.1) | 3, tops of towers |
+| `outside` | Triangles that reach out of the block's cells by more than 3 m | 0 |
+| `only_from_below` | Triangles that face down where nothing faces up. Loops are left out | 8 |
+| `holes` | Places without ground with ground all around, looked for every half metre; the largest one with its size | 28, all of its blocks called *ObstacleHole* among them |
+| `cracks` | Corners at an open edge less than 5 cm apart | 15 |
+| `many_triangles` | More than any block of the environment has: 360, 372 and 197 | |
+| `not_in_grid`, `grid_not_compared`, `other_grid` | The grid leaves out a triangle; that cannot be said; it is not as it is written today | |
+| `not_what_is_seen` | The block has no look of its own, and what is driven on is more than 5 cm from the game's ground, which is seen: how far at most, and where | |
+
+- **Which of the game's tracks change if this block takes the place of the game's:** those where it stands at a height for which the file has something. The 24 blocks that no track has are said to be so.
+- **Not yet:** whether what is driven on is what a `.glb` shows, and whether a look is small enough for the DS (polygons near and far, corners, textures). Both need the reader of the models' author (`tmds-models`); `apart` in `tmds-core` is ready for its triangles.
 
 ## 6. Decided in the review
 

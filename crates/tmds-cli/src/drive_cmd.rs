@@ -1,16 +1,20 @@
 //! `tmds ghosts drive|check`: ghosts made of buttons (`docs/formats/studio-ghost.md`).
 
 use std::fmt::Write as _;
+use std::path::PathBuf;
+use std::sync::Arc;
 
+use tmds_core::blocks::{BlockName, OwnBlock};
 use tmds_core::cars::CarLibrary;
 use tmds_core::custom::{CustomTrack, PackedTrack};
 use tmds_core::ghosts::{Ghost, TICK, TrackLayout, track_layout};
 use tmds_core::tracks::{
-    CustomSource, HudTime, PlaceOptions, TimeOfDay, Track, TrackLibrary, TrackSource,
+    CustomSource, HudTime, KindSums, PlaceOptions, TimeOfDay, Track, TrackKind, TrackLibrary,
+    TrackSource,
 };
 use tmds_core::vfs::Vfs;
 use tmds_sim::driver::COUNTDOWN;
-use tmds_sim::ghost::{self, About, Block, Extra, Kind, Misfit, TrackRef, Verdict, What};
+use tmds_sim::ghost::{self, About, Block, Extra, Kind, Misfit, Verdict, What};
 use tmds_sim::{Buttons, Drive, MAX_UPDATES, RunStart, SIM_VERSION, Stop, World};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -158,7 +162,7 @@ fn date_of(days: i64) -> (i64, i64, i64) {
     (y, m, days - days_of(y, m, 1) + 1)
 }
 
-fn date_text(days: u32) -> String {
+pub fn date_text(days: u32) -> String {
     let (y, m, d) = date_of(days.into());
     format!("{y:04}-{m:02}-{d:02}")
 }
@@ -182,16 +186,68 @@ pub struct OwnTrack {
 pub enum Which {
     BuiltIn(TrackSource),
     Own(Box<OwnTrack>),
+    /// The one in a ghost's file, whose pieces say themselves which blocks they wear.
+    InFile(TrackLayout, bool),
 }
 
 /// A track that was found for a ghost, and what to call it. Never by the name its author gave it.
 struct Found {
     which: Which,
     name: String,
+    /// Blocks of one's own that it was driven on.
+    blocks: Vec<Arc<OwnBlock>>,
+    /// What programs call it, and with own blocks the track that they are on.
+    track: String,
+    on: Option<String>,
+}
+
+/// Why there is no track for a ghost.
+enum Lost {
+    NoTrack,
+    /// Of these own blocks there is none, or only another version. `on`: the track, if it is one that is known.
+    Blocks {
+        on: Option<String>,
+        missing: Vec<BlockName>,
+        other_versions: Vec<BlockName>,
+    },
+}
+
+/// "sta/0x02 and sta/0x07"
+fn blocks_text(all: &[BlockName]) -> String {
+    let all: Vec<String> = all.iter().map(BlockName::to_string).collect();
+    match all.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => all.concat(),
+    }
+}
+
+/// "sta/practice/0 with a block of your own in place of sta/0x02"
+fn worn(track: &str, all: &[BlockName]) -> String {
+    let what = if all.len() == 1 { "a block" } else { "blocks" };
+    format!(
+        "{track} with {what} of your own in place of {}",
+        blocks_text(all)
+    )
+}
+
+/// The own blocks that a track is driven on.
+fn driven_on(track: &Track) -> Vec<BlockName> {
+    let environment = track.placement.environment;
+    let kinds = track.placement.own.kinds().iter();
+    let mut all: Vec<BlockName> = Vec::new();
+    for k in kinds {
+        let id = k.stands_for;
+        let name = BlockName { environment, id };
+        if !all.contains(&name) {
+            all.push(name);
+        }
+    }
+    all
 }
 
 impl Game<'_> {
-    fn load(&self, which: &Which, balloon: u8) -> Result<(Track, World)> {
+    /// `blocks`: everywhere in place of those they stand for.
+    fn load(&self, which: &Which, balloon: u8, blocks: &[Arc<OwnBlock>]) -> Result<(Track, World)> {
         let options = PlaceOptions {
             balloon_variant: balloon,
         };
@@ -210,6 +266,17 @@ impl Game<'_> {
                     CustomTrack::load(&self.tracks, &self.vfs, own.from, &own.track, day, options)?;
                 (track.track, name)
             }
+            Which::InFile(layout, is_platform) => {
+                let (tracks, vfs) = (&self.tracks, &self.vfs);
+                let of =
+                    CustomTrack::load_layout(tracks, vfs, layout, *is_platform, options, blocks);
+                (of?.track, "the track in the file".to_owned())
+            }
+        };
+        let track = match which {
+            Which::InFile(..) => track,
+            _ if blocks.is_empty() => track,
+            _ => track.wearing(&self.tracks, &self.vfs, blocks)?,
         };
         let world = World::load(&self.vfs, &self.tracks, &self.cars, &track)
             .map_err(|e| format!("{name}: {e}"))?;
@@ -229,17 +296,85 @@ impl Game<'_> {
             })
     }
 
-    /// The track of a ghost: one of the game's, one of `own`, or the one in the file.
-    fn find(&self, t: &TrackRef, is_platform: bool, own: Vec<OwnTrack>) -> Option<Found> {
-        if let Some(source) = self.built_in(&t.fingerprint, t.name.as_deref()) {
-            return Some(Found {
-                name: source.name(),
-                which: Which::BuiltIn(source),
+    /// The track of a ghost: one of the game's, one of `own`, or the one in the file. If it was driven on own blocks they are looked for in `blocks`.
+    fn find(
+        &self,
+        b: &Block,
+        own: Vec<OwnTrack>,
+        blocks: &[Arc<OwnBlock>],
+    ) -> std::result::Result<Found, Lost> {
+        let (t, is_platform) = (&b.track, b.kind == Kind::Platform);
+        let Some(ground) = &b.own_ground else {
+            let layout = t.layout.as_ref();
+            let (which, name) = self
+                .find_plain(&t.fingerprint, t.name.as_deref(), layout, is_platform, own)
+                .ok_or(Lost::NoTrack)?;
+            return Ok(Found {
+                which,
+                track: name.clone(),
+                name,
+                blocks: Vec::new(),
+                on: None,
+            });
+        };
+        // The blocks with exactly these shapes. Which track it is on is known without them.
+        let environment = b.car;
+        let name = |k: &KindSums| BlockName {
+            environment,
+            id: k.stands_for,
+        };
+        let here = || blocks.iter().filter(|b| b.environment == environment);
+        let fitted = |k: &KindSums| here().find_map(|b| k.found_in(b));
+        let missing = ground.kinds.iter().filter(|k| fitted(k).is_none());
+        let (other_versions, missing): (Vec<_>, Vec<_>) =
+            missing.partition(|k| here().any(|b| b.stands_for == k.stands_for));
+        let plain = t.layout.as_ref().map(TrackLayout::plain);
+        let on = self.find_plain(&ground.plain, None, plain.as_ref(), is_platform, own);
+        if !(missing.is_empty() && other_versions.is_empty()) {
+            return Err(Lost::Blocks {
+                on: on.map(|o| o.1),
+                missing: missing.into_iter().map(name).collect(),
+                other_versions: other_versions.into_iter().map(name).collect(),
             });
         }
-        let in_file = t
-            .layout
-            .as_ref()
+        let blocks: Vec<Arc<OwnBlock>> = ground.kinds.iter().filter_map(fitted).collect();
+        let (which, track) = on.ok_or(Lost::NoTrack)?;
+        // Only the layout says which piece wears what. Without it: every block of that number does.
+        let which = match &t.layout {
+            Some(l) => Which::InFile(l.clone(), is_platform),
+            None => which,
+        };
+        // Whatever part 4 says, the fingerprint decides.
+        let (placed, _) = self
+            .load(&which, b.balloon, &blocks)
+            .map_err(|_| Lost::NoTrack)?;
+        if track_layout(&placed) != t.fingerprint {
+            return Err(Lost::NoTrack);
+        }
+        let mut names: Vec<BlockName> = ground.kinds.iter().map(name).collect();
+        names.dedup();
+        Ok(Found {
+            which,
+            name: worn(&track, &names),
+            blocks,
+            track: placed.identity().name(),
+            on: Some(track),
+        })
+    }
+
+    /// A track of the game's blocks alone, and what to call it.
+    fn find_plain(
+        &self,
+        fingerprint: &[u8; 20],
+        hint: Option<&str>,
+        layout: Option<&TrackLayout>,
+        is_platform: bool,
+        own: Vec<OwnTrack>,
+    ) -> Option<(Which, String)> {
+        if let Some(source) = self.built_in(fingerprint, hint) {
+            return Some((Which::BuiltIn(source), source.name()));
+        }
+        let in_file = layout
             .and_then(|l| l.to_track(is_platform).ok())
             .map(|track| OwnTrack {
                 from: CustomSource::PackedFile,
@@ -251,15 +386,12 @@ impl Game<'_> {
             // Race or platform is not in the fingerprint, but it is what was driven.
             o.track.header.is_platform == is_platform
                 && CustomTrack::load(&self.tracks, &self.vfs, o.from, &o.track, day, options)
-                    .is_ok_and(|c| track_layout(&c.track) == t.fingerprint)
+                    .is_ok_and(|c| track_layout(&c.track) == *fingerprint)
         };
         let own = own.into_iter().map(|o| (o.from.name(), o));
         own.chain(in_file.map(|o| ("own track, in the file".to_owned(), o)))
             .find(|(_, o)| has_it(o))
-            .map(|(name, o)| Found {
-                name,
-                which: Which::Own(Box::new(o)),
-            })
+            .map(|(name, o)| (Which::Own(Box::new(o)), name))
     }
 }
 
@@ -377,6 +509,8 @@ pub struct DriveOptions {
     pub about: About,
     /// The update of the countdown the list begins at.
     pub from: Option<usize>,
+    /// Files of blocks of one's own, in place of those they stand for.
+    pub blocks: Vec<PathBuf>,
 }
 
 pub struct Driven {
@@ -393,6 +527,7 @@ pub fn drive(game: &Game<'_>, which: &Which, list: &str, options: DriveOptions) 
     let name = match which {
         Which::BuiltIn(s) => s.name(),
         Which::Own(o) => o.from.name(),
+        Which::InFile(..) => "the track in a file".to_owned(),
     };
     let from = options.from.or(remarks.begins_at).unwrap_or(0);
     if from > COUNTDOWN {
@@ -420,7 +555,41 @@ pub fn drive(game: &Game<'_>, which: &Which, list: &str, options: DriveOptions) 
     // driver held the accelerator before.
     let mut buttons = vec![Buttons::NONE; from];
     buttons.extend(given);
-    let (track, world) = game.load(which, options.balloon)?;
+    let blocks = crate::blocks_cmd::open_all(&options.blocks, &game.tracks.catalog)?;
+    if !blocks.is_empty() && matches!(which, Which::BuiltIn(s) if s.kind == TrackKind::Puzzle) {
+        return Err("puzzles cannot be driven on blocks of your own yet".into());
+    }
+    let (track, world) = game.load(which, options.balloon, &blocks)?;
+    for (i, b) in blocks.iter().enumerate() {
+        let of = BlockName {
+            environment: b.environment,
+            id: b.stands_for,
+        };
+        if blocks[..i]
+            .iter()
+            .any(|a| (a.environment, a.stands_for) == (b.environment, b.stands_for))
+        {
+            return Err(
+                format!("two of the blocks stand for {of}: only one can take its place").into(),
+            );
+        }
+        let p = &track.placement;
+        let is_here =
+            p.environment == b.environment && p.pieces.iter().any(|q| q.id == b.stands_for);
+        if !is_here {
+            return Err(format!("{name} has no {of}, for which one of the blocks stands").into());
+        }
+    }
+    let own_ground = driven_on(&track);
+    let on_track = name.clone();
+    let (name, shown) = if own_ground.is_empty() {
+        if !blocks.is_empty() {
+            notes.push("the blocks have no shape of their own for the heights at which they stand here, so this is a drive on the track as it is".into());
+        }
+        (name.clone(), name)
+    } else {
+        (track.source.name(), worn(&on_track, &own_ground))
+    };
     let mut about = options.about;
     if about.with_track {
         let own = matches!(which, Which::Own(_));
@@ -496,7 +665,7 @@ pub fn drive(game: &Game<'_>, which: &Which, list: &str, options: DriveOptions) 
         .max()
         .unwrap_or(0);
 
-    let mut text = format!("{name}, {} car\n", d.world().car.car.name());
+    let mut text = format!("{shown}, {} car\n", d.world().car.car.name());
     ghost_text(&mut text, &g);
     let _ = writeln!(text, "Top speed:  {top} km/h on the game's speedometer");
     if respawns > 0 {
@@ -505,13 +674,21 @@ pub fn drive(game: &Game<'_>, which: &Which, list: &str, options: DriveOptions) 
     if with_track {
         let _ = writeln!(
             text,
-            "Track:      its layout is in the file, for everybody who gets it"
+            "Track:      its layout is in the file, for everybody who gets it. Who gets several of these files can see which belong to one track"
         );
     }
     for n in &notes {
         let _ = writeln!(text, "Note:       {n}");
     }
-    let mut fields = vec![("track", quoted(&name)), ("kind", quoted(kind_name(kind)))];
+    let mut fields = vec![
+        ("track", quoted(&name)),
+        (
+            "on_track",
+            or_null((!own_ground.is_empty()).then(|| quoted(&on_track))),
+        ),
+        ("own_blocks", own_json(d.world())),
+        ("kind", quoted(kind_name(kind))),
+    ];
     fields.extend(ghost_json(&g, file.len()));
     let quoted_notes: Vec<String> = notes.iter().map(|n| quoted(n)).collect();
     fields.extend([
@@ -528,6 +705,31 @@ pub fn drive(game: &Game<'_>, which: &Which, list: &str, options: DriveOptions) 
         text,
         json: object(&fields),
     })
+}
+
+/// The own blocks that a car is driven on, by the checksums of their shapes.
+fn own_json(world: &World) -> String {
+    let id = world.track.id.as_ref();
+    let environment = world.track.environment;
+    kinds_json(
+        environment,
+        &id.map(|i| i.layout.own_kinds()).unwrap_or_default(),
+    )
+}
+
+fn kinds_json(environment: tmds_core::pieces::Environment, kinds: &[KindSums]) -> String {
+    let sum = |s: &[u8; 20]| (*s != KindSums::NONE).then(|| quoted(&hex(s)));
+    let one = |k: &KindSums| {
+        let id = k.stands_for;
+        let name = BlockName { environment, id }.to_string();
+        let (ground, raised) = (or_null(sum(&k.ground)), or_null(sum(&k.raised)));
+        format!(
+            "{{\"stands_for\": {}, \"ground_sha1\": {ground}, \"raised_sha1\": {raised}}}",
+            quoted(&name)
+        )
+    };
+    let all: Vec<String> = kinds.iter().map(one).collect();
+    format!("[{}]", all.join(", "))
 }
 
 // ---- check ----
@@ -590,11 +792,18 @@ impl Answer {
     }
 }
 
-/// What a ghost file holds, and whether its buttons still give its drive. `own`: own tracks to look for the ghost's among.
-pub fn check(game: &Game<'_>, file: &[u8], names: bool, own: Vec<OwnTrack>) -> Checked {
+/// What a ghost file holds, and whether its buttons still give its drive. `own` and `blocks`: own tracks and blocks to look for the ghost's
+/// among.
+pub fn check(
+    game: &Game<'_>,
+    file: &[u8],
+    names: bool,
+    own: Vec<OwnTrack>,
+    blocks: &[Arc<OwnBlock>],
+) -> Checked {
     let mut text = String::new();
     let mut fields = Vec::new();
-    let answer = look(game, file, names, own, &mut text, &mut fields);
+    let answer = look(game, file, names, (own, blocks), &mut text, &mut fields);
     let _ = writeln!(text, "Check:      {}", answer.sentence);
     fields.extend([
         ("check", quoted(answer.outcome.name())),
@@ -621,7 +830,7 @@ fn look(
     game: &Game<'_>,
     file: &[u8],
     names: bool,
-    own: Vec<OwnTrack>,
+    own: (Vec<OwnTrack>, &[Arc<OwnBlock>]),
     text: &mut String,
     fields: &mut Vec<(&'static str, String)>,
 ) -> Answer {
@@ -700,21 +909,29 @@ fn check_block(
     g: &Ghost,
     b: &Block,
     names: bool,
-    own: Vec<OwnTrack>,
+    own: (Vec<OwnTrack>, &[Arc<OwnBlock>]),
     text: &mut String,
     fields: &mut Vec<(&'static str, String)>,
 ) -> Answer {
     use Outcome::{Differs, NotChecked, Same};
     let a = &b.about;
-    let found = game.find(&b.track, b.kind == Kind::Platform, own);
+    let found = game.find(b, own.0, own.1);
     let presses = 1 + b.buttons.windows(2).filter(|w| w[0] != w[1]).count();
     let kind = match b.kind {
         Kind::TestDrive => "test drive in the track editor, where the game itself records nothing",
         k => kind_name(k),
     };
     let _ = match &found {
-        Some(f) => writeln!(text, "Track:      {}, {kind}", f.name),
-        None => writeln!(
+        Ok(f) => writeln!(text, "Track:      {}, {kind}", f.name),
+        Err(Lost::Blocks {
+            on: Some(on),
+            missing,
+            other_versions,
+        }) => {
+            let all = [&missing[..], other_versions].concat();
+            writeln!(text, "Track:      {}, {kind}", worn(on, &all))
+        }
+        Err(_) => writeln!(
             text,
             "Track:      not known here (fingerprint {}), {kind}",
             hex(&b.track.fingerprint[..6])
@@ -748,7 +965,22 @@ fn check_block(
         b.respawns
     );
     fields.extend([
-        ("track", or_null(found.as_ref().map(|f| quoted(&f.name)))),
+        (
+            "track",
+            or_null(found.as_ref().ok().map(|f| quoted(&f.track))),
+        ),
+        (
+            "on_track",
+            or_null(match &found {
+                Ok(f) => f.on.as_deref().map(quoted),
+                Err(Lost::Blocks { on, .. }) => on.as_deref().map(quoted),
+                Err(Lost::NoTrack) => None,
+            }),
+        ),
+        ("own_blocks", {
+            let kinds = b.own_ground.as_ref().map(|g| &g.kinds[..]);
+            kinds_json(b.car, kinds.unwrap_or_default())
+        }),
         ("fingerprint", quoted(&hex(&b.track.fingerprint))),
         ("includes_track", b.track.layout.is_some().to_string()),
         ("kind", quoted(kind_name(b.kind))),
@@ -771,14 +1003,46 @@ fn check_block(
         ("sim_version", b.sim_version.to_string()),
         ("unknown_parts", b.other_parts.len().to_string()),
     ]);
-    let Some(found) = found else {
-        return Answer::new(
-            NotChecked,
-            "no_track",
-            "not possible without the track. If it is one of yours, name the save with --save or its packed file with --packed",
-        );
+    let found = match found {
+        Ok(found) => found,
+        Err(Lost::NoTrack) => {
+            let and = if b.own_ground.is_some() {
+                " It was driven on blocks of your own as well: give them with --block"
+            } else {
+                ""
+            };
+            return Answer::new(
+                NotChecked,
+                "no_track",
+                format!(
+                    "not possible without the track. If it is one of yours, name the save with --save or its packed file with --packed.{and}"
+                ),
+            );
+        }
+        Err(Lost::Blocks {
+            missing,
+            other_versions,
+            ..
+        }) => {
+            let mut why = String::from("not possible without the blocks it was driven on.");
+            if !missing.is_empty() {
+                let _ = write!(
+                    why,
+                    " Give the one for {} with --block.",
+                    blocks_text(&missing)
+                );
+            }
+            if !other_versions.is_empty() {
+                let _ = write!(
+                    why,
+                    " The block that is given for {} has another shape than the one of this drive: it takes the version from then",
+                    blocks_text(&other_versions)
+                );
+            }
+            return Answer::new(NotChecked, "no_block", why);
+        }
     };
-    let world = match game.load(&found.which, b.balloon) {
+    let world = match game.load(&found.which, b.balloon, &found.blocks) {
         Ok((_, world)) => world.with_rules(b.kind.rules()),
         Err(e) => {
             return Answer::new(

@@ -19,6 +19,8 @@ mod cars_cmd;
 mod ghosts_cmd;
 // M15.
 mod drive_cmd;
+// M23.
+mod blocks_cmd;
 // A-core (M7).
 mod images_cmd;
 mod sounds_cmd;
@@ -99,6 +101,11 @@ enum Command {
         #[command(subcommand)]
         command: GhostsCommand,
     },
+    /// Blocks of your own: files that stand for one of the game's blocks, with another shape to drive on, another look, or both.
+    Blocks {
+        #[command(subcommand)]
+        command: BlocksCommand,
+    },
     /// 2D pictures: menu backgrounds, sprites, block icons, fonts, the Download Play icon.
     Images {
         #[command(subcommand)]
@@ -135,6 +142,24 @@ enum Command {
         #[command(subcommand)]
         command: SavesCommand,
     },
+}
+
+#[derive(Subcommand)]
+enum BlocksCommand {
+    /// Say what is in a block and what may be wrong with it: whether something of the game is in it, how it is driven on, holes, ground that can only be hit from below,
+    /// triangles outside of its cells, and which of the game's tracks have the block it stands for.
+    ///
+    /// The exit code is 0 for every file that is a block, whatever is said about it.
+    Check(blocks_cmd::CheckArgs),
+    /// Make a block of corners, triangles and surfaces, for programs that make shapes. The grid that the game needs is made for you.
+    ///
+    /// SHAPES is a file like `{"stands_for": "sta/0x02", "name": "Small hill", "unit": "m", "ground": {"corners": [[-16, 0, -16], [-16, 0, 16], [16, 1, 0]], "triangles": [[0, 1, 2, "grass"]]}}`,
+    /// with `ground`, `raised` or both. x goes to the left, y up and z ahead, with the middle of the block at 0. A triangle is hit from the side on which its corners run
+    /// anticlockwise. Surfaces are tarmac, grass, gravel, sand, rumble, dirt, wood, speedboost, speedtrap, loopdeloop, halfloop, stone, or their numbers 0 to 11, or null for none.
+    /// With `"unit": "raw"` corners are whole numbers of 1/4096 m. Also possible: `author`, and `licence`: CC0-1.0, CC-BY-4.0, CC-BY-SA-4.0, CC-BY-NC-4.0 or ask.
+    ///
+    /// Afterwards it says the same as `blocks check`.
+    Make(Box<blocks_cmd::MakeArgs>),
 }
 
 #[derive(Subcommand)]
@@ -318,7 +343,7 @@ enum GhostsCommand {
         #[arg(long)]
         packed: bool,
         /// Put the layout of your own track into the file, so that others can watch and check the ghost. Everybody who gets the file gets the
-        /// track then; its name and yours are not in it.
+        /// track then; its name and yours are not in it. And whoever gets several of your ghosts can see which of them belong to one track (that is so without this, too).
         #[arg(long)]
         include_track: bool,
         /// Write over an existing file.
@@ -336,6 +361,9 @@ enum GhostsCommand {
         /// Which balloons a Rally or Stadium track has (0..2), as in `tracks show`. The game picks one at random.
         #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..3))]
         balloon: u8,
+        /// Drive with this block of your own, a `.tmdsblock`, in place of the game's block it stands for, everywhere on the track. For several give this several times.
+        #[arg(long, value_name = "FILE")]
+        block: Vec<PathBuf>,
         /// Print JSON instead of text, with the units of `ghosts list --json`.
         #[arg(long)]
         json: bool,
@@ -360,6 +388,9 @@ enum GhostsCommand {
         /// Look at this packed track, too.
         #[arg(long)]
         packed: Option<PathBuf>,
+        /// If it was driven on blocks of your own: look for them in this `.tmdsblock`. For several give this several times.
+        #[arg(long, value_name = "FILE")]
+        block: Vec<PathBuf>,
     },
 }
 #[derive(Subcommand)]
@@ -686,6 +717,7 @@ fn main() -> ExitCode {
                     driver,
                     date,
                     balloon,
+                    block,
                     json,
                 },
         } => date
@@ -701,6 +733,7 @@ fn main() -> ExitCode {
                         with_track: include_track,
                     },
                     from: from.or(from_go.then_some(tmds_sim::driver::COUNTDOWN)),
+                    blocks: block,
                 };
                 let which = track_to_drive(&track, save.as_deref(), packed)?;
                 ghosts_drive(&rom, &which, &buttons, &output, force, json, options)
@@ -714,11 +747,25 @@ fn main() -> ExitCode {
                     names,
                     save,
                     packed,
+                    block,
                 },
-        } => match ghosts_check(&rom, &file, json, names, save.as_deref(), packed.as_deref()) {
+        } => match ghosts_check(
+            &rom,
+            &file,
+            (json, names),
+            save.as_deref(),
+            packed.as_deref(),
+            &block,
+        ) {
             Ok(outcome) => return ExitCode::from(outcome.exit_code()),
             Err(e) => Err(e),
         },
+        Command::Blocks {
+            command: BlocksCommand::Check(args),
+        } => blocks_cmd::check(&args).and_then(|text| write_stdout(text.as_bytes())),
+        Command::Blocks {
+            command: BlocksCommand::Make(args),
+        } => blocks_cmd::make(&args).and_then(|text| write_stdout(text.as_bytes())),
         Command::Images {
             command: ImagesCommand::List { rom, json },
         } => images_list(&rom, json),
@@ -988,10 +1035,10 @@ fn ghosts_drive(
 fn ghosts_check(
     rom: &Path,
     file: &Path,
-    json: bool,
-    names: bool,
+    (json, names): (bool, bool),
     save: Option<&Path>,
     packed: Option<&Path>,
+    blocks: &[PathBuf],
 ) -> Result<drive_cmd::Outcome> {
     use tmds_core::tracks::CustomSource;
     let bytes = read_small(file)?;
@@ -1014,7 +1061,10 @@ fn ghosts_check(
             track: saves_cmd::read_packed(packed)?,
         });
     }
-    let done = with_game(rom, |game| Ok(drive_cmd::check(game, &bytes, names, own)))?;
+    let done = with_game(rom, |game| {
+        let blocks = blocks_cmd::open_all(blocks, &game.tracks.catalog)?;
+        Ok(drive_cmd::check(game, &bytes, names, own, &blocks))
+    })?;
     write_stdout(if json { &done.json } else { &done.text }.as_bytes())?;
     Ok(done.outcome)
 }
