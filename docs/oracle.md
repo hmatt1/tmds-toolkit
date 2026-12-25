@@ -1756,10 +1756,13 @@ their own, as if they had been added; or one with other shapes, as if it had bee
 **The real game in an emulator** (`own_blocks_agree_with_the_real_game`): the 34 drives over nine changed copies of [real-ds.md](studio/real-ds.md) 2, and six over two more: Rally A4 with 0x2d replaced beside the game's 0x4c, and the other way round, where the car runs into the pillars that both have. Now the simulation has the unchanged game with the same shapes laid over the track. 59 078 steps, 16 010 138 numbers, no difference. **On the game's own blocks
 each of the 40 is another drive,** also those in Desert and Rally; and each of the six is another one if the replaced block has pillars for itself.
 
+**Lifted blocks in the real game** (`lifted_blocks_agree_with_the_real_game`, [studio/block-editor.md](studio/block-editor.md) 2.3): five copies whose plain straight was lifted by the block editor's rule, three in Stadium, one in Desert, one in Rally. The test makes the shapes anew out of the game's own by the rule, holds them against
+the files in the copies byte for byte, and drives the 13 drives on them: 12 818 steps, 3 473 678 numbers, no difference, among them 76 steps with a crash. On the game's own straight each is another drive. Traces and shapes are in `lifted` in the folder below; the list is `tests/lifted_block_traces.txt`.
+
 ```powershell
 cargo test --release -p tmds-oracle --test hzc_core_vs_game --test own_kinds_vs_game -- --include-ignored --nocapture   # TMDS_ROM, TMDS_DECOMP_DIR
 $env:TMDS_OWN_BLOCK_TRACES = "C:\path\to\folder"   # with `traces` and `shapes`; the list is tests/own_block_traces.txt
-cargo test --release -p tmds-oracle --test sim_vs_emulator -- --ignored --nocapture own_blocks
+cargo test --release -p tmds-oracle --test sim_vs_emulator -- --ignored --nocapture own_blocks lifted_blocks
 ```
 
 ## M14: the sounds of a race

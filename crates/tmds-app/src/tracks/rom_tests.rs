@@ -49,7 +49,7 @@ pub fn rom_source() -> Rc<RomSource> {
 }
 
 /// The view with its data read, without a GPU.
-fn view() -> TracksView {
+pub fn view() -> TracksView {
     let rom = rom_source();
     let source: Rc<dyn DataSource> = rom.clone();
     let mut v = TracksView::new(&SourceContext {
@@ -78,7 +78,7 @@ fn entries(v: &TracksView) -> Vec<TrackSource> {
     }
 }
 
-fn load_all(v: &mut TracksView) {
+pub fn load_all(v: &mut TracksView) {
     while v.screen.picture.loading.is_some() {
         v.screen.load(std::time::Duration::from_secs(60));
     }
@@ -1179,14 +1179,10 @@ fn tracks_render_headless() {
     }
 }
 
-/// Writes review renders (960×600) to `TMDS_RENDER_DIR`, which must be outside the repository:
-/// `cargo test -p tmds-app --features review-renders -- --ignored write_track_review_renders`.
+/// Where pictures of the game may be written: never into the repository.
 #[cfg(feature = "review-renders")]
-#[test]
-#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
-fn write_track_review_renders() {
+pub fn render_dir() -> std::path::PathBuf {
     use std::path::{Path, PathBuf};
-    let mut v = view();
     let dir = match std::env::var_os("TMDS_RENDER_DIR") {
         Some(d) if !d.is_empty() => PathBuf::from(d),
         _ => panic!("TMDS_RENDER_DIR is not set (a directory outside the repository)"),
@@ -1204,6 +1200,17 @@ fn write_track_review_renders() {
         "refusing to write renders inside the repository ({})",
         dir.display()
     );
+    dir
+}
+
+/// Writes review renders (960×600) to `TMDS_RENDER_DIR`, which must be outside the repository:
+/// `cargo test -p tmds-app --features review-renders -- --ignored write_track_review_renders`.
+#[cfg(feature = "review-renders")]
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
+fn write_track_review_renders() {
+    let mut v = view();
+    let dir = render_dir();
     let Some(shared) = gpu("write_track_review_renders") else {
         return;
     };

@@ -1,0 +1,15 @@
+# The drives over a lifted straight in copies of the real game (docs/studio/block-editor.md 2): copy, drive, steps up to the end of the race, whether the replay behind it is
+# compared as well (race: not, since the buttons begin another race there), SHA-1 of the trace. The traces and the shapes hold data of the game and stay outside of the repository, in `lifted` beside the others.
+l1-hill-1m full 648 replay 8c12040438d0a6cc8f9c7386234ea369d98aef3c
+l1-hill-1m tap1 1348 replay 65bc8ff28d75cb74043a0402006e260858070f80
+l1-hill-1m tap2 1377 replay 3a5e56b5ba0e3cff75ce9533a70b72bb87a15de2
+l2-hill-3m full 747 replay afeac5adc97121e90e256f76e1b8bb143286c51f
+l2-hill-3m tap1 1348 replay 28d8746ed89a6c7d9a46e980f39aa47ce607cbe0
+l2-hill-3m tap2 1377 replay b3367e2fb06d5d6d5f4339519aac2b94be48453a
+l3-bank-and-bump full 666 replay 7680ff00ea3471b47f32ea7239743898b2f13406
+l3-bank-and-bump tap1 695 replay a3cd253317563c30c8b971e87dee5e76718a2e95
+l3-bank-and-bump tap2 683 race bc59304e914e7bb80dbe9d7e4e1f0038aa5ae3db
+l4-desert-2m full 642 replay 7e8eaf33ca7eaf7bc5e8b74d9d3006a8235c5290
+l4-desert-2m tap1 1348 replay c5f692522e7a22d4b16ce0cccce0e4267665a7c1
+l5-rally-2m full 592 replay 7c962cad9ebd13954a145382c814cc5613138a83
+l5-rally-2m tap1 1347 replay 0c2438060bbca3ebdde30f63c8ae0d377067b314

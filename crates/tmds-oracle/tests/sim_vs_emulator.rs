@@ -18,9 +18,9 @@ mod sim;
 use std::sync::Arc;
 
 use sim::*;
-use tmds_core::blocks::{OwnBlock, Part, Shape};
+use tmds_core::blocks::{Lift, OwnBlock, Part, Shape, lift_ground};
 use tmds_core::hzc::{Hzc, Parts, write};
-use tmds_core::pieces::Environment;
+use tmds_core::pieces::{Environment, collision_file};
 use tmds_core::tracks::Track;
 use tmds_sim::math::div;
 use tmds_sim::trace::VelocityCause;
@@ -1548,6 +1548,117 @@ fn own_blocks_agree_with_the_real_game() {
     counts.print(&format!("{drives} drives over other shapes: {steps} steps, {numbers} numbers; {otherwise} of them differ on the game's own blocks"));
     assert!(wrong.is_empty(), "{wrong:#?}");
     assert_eq!((drives, otherwise, on_pillars), (40, 40, 6));
+}
+
+/// A copy of the game with a lifted straight: its name, whose straight, and the heights for the lifting rule by x, then by z, in centimetres.
+struct Lifted {
+    copy: &'static str,
+    environment: Environment,
+    cm: [[i16; 9]; 9],
+}
+
+fn lifted_straights() -> [Lifted; 5] {
+    use Environment::{Desert, Rally, Stadium};
+    const ROUND: [i32; 9] = [0, 146, 500, 854, 1000, 854, 500, 146, 0];
+    const BANK: [i32; 9] = [0, 4, 12, 21, 25, 21, 12, 4, 0];
+    let hill = |cm: i32| std::array::from_fn(|i| [(ROUND[i] * cm / 1000) as i16; 9]);
+    // One side up, and a pulled point on the other: every field is folded.
+    let both = |i: usize, j: usize| {
+        let far = i.abs_diff(3).max(j.abs_diff(2));
+        let pulled = [90, 45, 10].get(far).filter(|_| !i.is_multiple_of(8));
+        (BANK[i] * j as i32 + pulled.unwrap_or(&0)) as i16
+    };
+    let both = std::array::from_fn(|i| std::array::from_fn(|j| both(i, j)));
+    let of = |copy, environment, cm| Lifted {
+        copy,
+        environment,
+        cm,
+    };
+    [
+        of("l1-hill-1m", Stadium, hill(100)),
+        of("l2-hill-3m", Stadium, hill(300)),
+        of("l3-bank-and-bump", Stadium, both),
+        of("l4-desert-2m", Desert, hill(200)),
+        of("l5-rally-2m", Rally, hill(200)),
+    ]
+}
+
+/// **The whole way of the block editor:** heights, the lifting rule on the game's own straight, [`Shape::build`], and the file in a copy of the game, byte for byte. The real
+/// game has driven on it, and the simulation does the same on the block laid over the track.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_OWN_BLOCK_TRACES"]
+fn lifted_blocks_agree_with_the_real_game() {
+    let folder = std::env::var("TMDS_OWN_BLOCK_TRACES").expect("TMDS_OWN_BLOCK_TRACES");
+    let folder = std::path::Path::new(&folder).join("lifted");
+    let list = include_str!("lifted_block_traces.txt").lines();
+    let list: Vec<&str> = list.filter(|l| !l.starts_with('#')).collect();
+    let (mut drives, mut steps, mut numbers) = (0, 0, 0);
+    let mut counts = Counts::default();
+    let mut wrong = Vec::new();
+    for Lifted {
+        copy,
+        environment,
+        cm,
+    } in lifted_straights()
+    {
+        let straight = &tracks().catalog.env(environment).pieces[&2];
+        let model = straight.ground_model(environment).unwrap();
+        let base = vfs().read_path(&collision_file(&model)).unwrap();
+        let base = Hzc::parse(&base).unwrap();
+        let lift = Lift::new([1, 1], cm.as_flattened()).unwrap();
+        let (shape, _) = lift_ground(&base, &lift, true, None).unwrap();
+        let env = environment.short_name().to_ascii_lowercase();
+        let file = format!("{env}-{}.hzc", model.rsplit('/').next().unwrap());
+        let driven_on = folder.join("shapes").join(copy).join(file);
+        let driven_on = std::fs::read(driven_on).unwrap();
+        assert!(
+            shape.bytes() == driven_on,
+            "{copy}: the rule makes another file now"
+        );
+        let block = Arc::new(OwnBlock {
+            environment,
+            stands_for: 2,
+            ground: Part {
+                shape: Some(shape),
+                ..Part::default()
+            },
+            raised: Part::default(),
+        });
+        for line in list.iter().filter(|l| l.starts_with(copy)) {
+            let [_, drive, promised, until, sha1] = line.split(' ').collect::<Vec<_>>()[..] else {
+                panic!("lifted_block_traces.txt: {line:?}");
+            };
+            let name = format!("{copy}-{drive}");
+            let path = folder.join("traces").join(format!("{name}.jsonl"));
+            let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(sha1_smol::Sha1::from(&text).digest().to_string(), sha1);
+            let blocks = std::slice::from_ref(&block);
+            let a = match compare_wearing(&text, blocks, until == "replay", &|t| t) {
+                Ok(a) if a.outcome.steps.to_string() == promised => a,
+                Ok(a) => {
+                    wrong.push(format!("{name}: {} steps, not {promised}", a.outcome.steps));
+                    continue;
+                }
+                Err(e) => {
+                    wrong.push(format!("{name}: {e}"));
+                    continue;
+                }
+            };
+            // On the game's own straight it is another drive.
+            assert!(compare(&text).is_err(), "{name}");
+            drives += 1;
+            steps += a.outcome.steps;
+            numbers += a.outcome.steps * a.numbers;
+            for (k, v) in &a.counts.0 {
+                *counts.0.entry(k.clone()).or_default() += v;
+            }
+        }
+    }
+    counts.print(&format!(
+        "{drives} drives over lifted straights: {steps} steps, {numbers} numbers"
+    ));
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert_eq!(drives, list.len());
 }
 
 /// A trace as the tool would write it, made from the simulation itself: it checks this reader, not the simulation. What the tool
