@@ -571,7 +571,7 @@ const walks = {
     await until('Pause');
     await click('Pause');
     await click('Ghosts and lines (6)');
-    await click("Don't keep it");
+    await click("Don't keep it", 0);
     await until('is in the recycle bin.');
     await safe(true, 'it is in the recycle bin');
     await click('Library');
