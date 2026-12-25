@@ -126,7 +126,10 @@ impl TracksView {
             } else {
                 super::ghost_bar::timeline_id()
             };
-            crate::keys::race(ui.ctx(), &self.playback.studio, timeline, self.view_id);
+            // Whoever changes a run, or chooses what is to be in a video, means something else.
+            let may_drive = !self.is_editing() && !self.has_film_card();
+            let studio = &self.playback.studio;
+            crate::keys::race(ui.ctx(), studio, timeline, self.view_id, may_drive);
         }
         self.step_ghosts(ui.ctx());
         if self.playback.has_race() {

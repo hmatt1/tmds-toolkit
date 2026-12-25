@@ -1,6 +1,6 @@
 # Hunting a track
 
-Design, reviewed. **Built so far: the keys on the buttons, Checkpoint, and the hint after a crash** (5), **storing by itself** (3, what came out differently is in 3.1), **and my best, *Against* and *Mine*** (6.1). For somebody who drives the same track fifty times to be a tenth of a second faster. The recycle bin
+Design, reviewed. **Built so far: the keys on the buttons, Checkpoint, and the hint after a crash** (5), **storing by itself** (3, what came out differently is in 3.1), **my best, *Against* and *Mine*** (6.1), **and R from anywhere, the short countdown and the tries** (6.2). For somebody who drives the same track fifty times to be a tenth of a second faster. The recycle bin
 ([library.md](library.md#15-the-recycle-bin)) has to be live before the rest: nothing here deletes, it only moves things there.
 
 ## 1. In short
@@ -134,7 +134,7 @@ On branch `bin`; how it works is in [app.md](../app.md) and `tracks/drive_hint.r
 
 ### 6.1 What came out
 
-Built, but for the tries and what is beside the clock. In the code: `rival.rs` in the session, `library/best.rs` in the app.
+Built. In the code: `rival.rs` in the session, `library/best.rs` in the app. The tries and what is beside the clock are in 6.2.
 
 **What is better is said in one place,** `score.rs` in the session: `Score::rank`, less is better, and the words beside it (*0:00.42 faster*, *0:00.05 to gold*). Nothing else compares two of one's drives: not the finish line, not whom one races, not the bin, not making room.
 
@@ -159,6 +159,28 @@ Built, but for the tries and what is beside the clock. In the code: `rival.rs` i
 | *Gold* on a platform track | It is not in the list: the game has no ghosts there. Without a best nobody is raced |
 | **All mine** | With one **Undo** in its message, as **Mine** for a whole library has |
 | Two that are as fast as each other | To the last bit, not to the hundredth that is shown |
+
+### 6.2 R from anywhere, the short countdown, the tries: what came out
+
+In the code: `tries.rs` in the session, `library/tries.rs` and `tracks/tries_line.rs` in the app.
+
+**The short countdown is the same drive.** The first 120 steps go the way every step goes, only at once, with the pedals and the steering that are held at R. The next one comes with the first picture: it says *1*, beeps, and the clock runs a second later. Nothing marks such a drive, neither its file nor the lists. Proven on all 105 tracks that can be driven, with nothing, the gas, the gas with each direction, and the brake with a direction held: buttons, every state, checkpoints, cameras and the ghost's file are those of the long one, to the last bit (`a_short_countdown_gives_the_same_drive_on_every_track`).
+
+| Design | Built, and why |
+|---|---|
+| R while watching begins a drive | The first one on a track in this window has the whole countdown, as the button **Drive** always has; after that it is the short one. The gas and the steering that are held then count for all of the countdown |
+| Not with a run open, nor while a text is typed | Nor with the card **Save as video** or a list open: whoever chooses something there means that |
+| *or hold the key while you press R* | The same with a pad, and by touch with a thumb on the field |
+| The switch is in **Keys** | By touch it is in the list *Against*, beside *Store finished drives* |
+| Programs | `drive.restart` has all of the countdown, unless they ask for `short` |
+| *Try 37 · best 0:17.58* beside the clock | Right above it, where there is room at every width. In the countdown it is the try that is about to begin. Without a best there is only the number, and none as long as the library's list has not been read |
+| | **How far, and how close:** at a new start, until two seconds after it, *Try 36: to checkpoint 2 of 3, 0:00.15 behind your best* is above that. It is about the try before, if that has not finished: the last checkpoint or end of a lap that it has got to, compared with one's own best there, whomever one races. A try that has got to no checkpoint has no line. On a platform track, after going back, or if the best is not on the track, the time is left out. It is stored nowhere |
+| X before the first checkpoint, or at the only ring | A new try, as the game sees it. It has the game's own countdown, which is in the drive |
+| What counts | `Wheel::counts` says it for storing, holding and tries alike. A drive that goes on from another one is stored, but is no try; begun again it is one |
+| Written with the next stored drive, when somebody leaves, after a minute | And when the window of the desktop program is closed. A tab that is closed underway can lose the last minute of counting |
+| Two windows add up | What is written is always added (`Edit::Tries`), never set |
+| | An exported library does not have the tries. If the list is damaged and made again, they are lost |
+| By a gamepad alone | RB begins again at the wheel, but not while watching: the pad is only read while somebody drives |
 
 ## 7. Hundreds of ghosts
 
@@ -227,7 +249,7 @@ Not read for this: the branches themselves. The table goes by what was said of t
 1. **The keys** (5). Built.
 2. Who removed a ghost; the bin (library.md 15.9), and that live.
 3. (a) **Storing by itself:** every way out, all held until written, the line, ghosts that go back to the library, part 3 and `from` written. Built (`finished_tests.rs`, `hunting_tests.rs`, and the visitor who hunts in `walk.js`).
-   (b) My best, what the line says of it, *Against*, *Mine*. Built (`rival_tests.rs`). (c) R while watching, the short countdown, tries.
+   (b) My best, what the line says of it, *Against*, *Mine*. Built (`rival_tests.rs`). (c) R while watching, the short countdown, tries. Built (`tries_tests.rs`, one in the session and two in the app).
 4. **The library by track,** and tidying up last.
 
 Tests: whole-app ones for each line of 3; **each way out of a finished drive stores it once, with a run open and without**; storage that fails at drive 20 and works again at 48, with R all the time: forty-eight are stored, in order, and none twice; R in every state; a ghost with the short countdown is, step by step, the same as

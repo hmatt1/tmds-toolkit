@@ -52,7 +52,7 @@ Open a race in **Tracks** and press **Drive**. The first time, a card shows the 
 | **Down**, or S or C | B, X or left trigger | Brake, and drive backwards |
 | **V** | Cross down | Slow down in the air only |
 | **Backspace** | Y | Back to the last checkpoint |
-| **R** | RB | Start again |
+| **R** | RB | Start again, one second before the go. While you watch a race, **R** begins a drive |
 | **B** | LB | Go back 2 seconds and try that bit again |
 | **Esc**, or P | Menu (Start) | Pause |
 | **H**, or Space | Cross up | Horn |

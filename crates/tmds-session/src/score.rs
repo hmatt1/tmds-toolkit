@@ -14,7 +14,7 @@ use crate::runs::Driven;
 /// A medal that was missed by less is worth a word: half a second.
 const NEAR: u32 = 2048;
 /// What the display shows at least: a hundredth. Nobody reads that they were faster by nothing.
-const HUNDREDTH: u32 = 41;
+pub(crate) const HUNDREDTH: u32 = 41;
 
 /// A finish.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

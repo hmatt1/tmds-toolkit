@@ -287,7 +287,7 @@ pub(crate) fn hold(last: &mut Option<LastDrive>, earlier: &mut Vec<LastDrive>, n
 }
 
 fn persons_finish(w: &Wheel) -> Option<Score> {
-    let open = w.who == Caller::Person && !w.is_kept && !w.is_handed;
+    let open = w.counts() && !w.is_kept && !w.is_handed;
     open.then(|| w.score()).flatten()
 }
 
@@ -675,6 +675,7 @@ impl Session {
         s.earlier.clear();
         s.finished.forget();
         s.rivals.forget();
+        s.tries.forget();
         s.undone = Vec::new();
         s.drives = BTreeSet::new();
         s.unsaved = BTreeSet::new();

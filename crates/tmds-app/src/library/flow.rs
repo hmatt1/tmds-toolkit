@@ -51,10 +51,15 @@ mod best;
 #[path = "remembered.rs"]
 mod remembered;
 
+/// How often somebody has begun on each track.
+#[path = "tries.rs"]
+mod tries;
+
 use bin::{Bin, Leaving, Others};
 use hunting::Hunt;
 use on_track::Links;
 use remembered::Remembered;
+use tries::Tries;
 
 /// Files taken from one drop: a ROM, a save, and some more to explain. The others are only counted.
 const MAX_DROPPED: usize = 4;
@@ -449,6 +454,7 @@ pub struct Desk {
     pub links: Links,
     pub bin: Bin,
     pub hunt: Hunt,
+    pub tries: Tries,
     /// Drives that would go into the bin, while somebody looks at them.
     room: Option<Vec<Meant>>,
     pub remembered: Remembered,
@@ -523,6 +529,7 @@ impl Desk {
             links: Links::default(),
             bin: Bin::default(),
             hunt: Hunt::default(),
+            tries: Tries::default(),
             room: None,
             remembered: Remembered::default(),
             export: None,
@@ -2241,6 +2248,7 @@ impl TmdsApp {
         self.take_bundles();
         self.save_exported(ctx);
         self.follow_finished(ctx);
+        self.follow_tries(ctx);
         self.follow_ghosts(ctx);
         if !ctx.input(|i| i.pointer.any_down()) {
             self.keep_looks();
@@ -2459,6 +2467,9 @@ impl TmdsApp {
     fn has_changed(&mut self, edit: Edit, answer: Answer<()>) {
         if answer.is_ok() {
             self.answers_again();
+            if !matches!(edit, Edit::Tries(_)) {
+                self.try_tries_again();
+            }
         }
         if let (Edit::Move { .. } | Edit::Delete(_) | Edit::Forget { .. }, Ok(())) = (&edit, answer)
         {
@@ -2514,6 +2525,7 @@ impl TmdsApp {
             (Edit::Know(_), Ok(())) => say("remembered what is in the files of drives"),
             // The next time.
             (Edit::Know(_), Err(_)) => {}
+            (Edit::Tries(_), answer) => self.has_written_tries(answer),
             (Edit::Look(_), Err(_)) => self.has_not_kept_looks(),
             (Edit::Place { .. }, Err(_)) => {
                 self.stop_watching();
@@ -2690,6 +2702,7 @@ impl TmdsApp {
         desk.links = Links::default();
         desk.bin = Bin::default();
         desk.hunt = Hunt::default();
+        desk.tries = Tries::default();
         desk.room = None;
         #[cfg(target_arch = "wasm32")]
         self.host.goes.forget();

@@ -54,6 +54,8 @@ pub fn whence(word: &str) -> Option<&'static str> {
     let all = [DRIVE, FILE, PROGRAM, ASKED];
     all.into_iter().find(|w| *w == word)
 }
+/// Where the list has how often somebody has begun on each track: `{ "sta/practice/0": 137 }`. Versions that do not know it leave it as it is.
+const TRIES: &str = "tries";
 /// Before the kind of a thing that is in the recycle bin, whatever kind that is. Older versions know no such kind, and show it nowhere.
 const DELETED: &str = "deleted_";
 
@@ -279,6 +281,8 @@ pub enum Edit {
     Look(Vec<(String, Option<Value>)>),
     /// What is in the files with these hashes and not on the list: an older version has written it anew.
     Know(Vec<(String, Learnt)>),
+    /// So many more tries on these tracks, by their names in the files: [`Index::tries`].
+    Tries(Vec<(String, u32)>),
 }
 
 impl Edit {
@@ -302,7 +306,8 @@ impl Edit {
             | Self::From { .. }
             | Self::Touch(_)
             | Self::Look(_)
-            | Self::Know(_) => None,
+            | Self::Know(_)
+            | Self::Tries(_) => None,
         }
     }
 
@@ -621,6 +626,12 @@ impl Index {
             .max_by_key(|i| i.binned_at())
     }
 
+    /// How often the person has begun on this track, by its name in the files, as far as that was written.
+    pub fn tries(&self, track: &str) -> u64 {
+        let there = self.more.get(TRIES).and_then(|t| t.get(track));
+        there.and_then(Value::as_u64).unwrap_or(0)
+    }
+
     /// Whether nothing more can be kept, as far as the number tells.
     pub fn is_full(&self) -> bool {
         self.kept().count() >= MAX_KEPT || self.items.len() >= MAX_ITEMS
@@ -892,6 +903,20 @@ impl Index {
                 }
                 self.changed(now);
             }
+            Edit::Tries(all) => {
+                let there = self.more.entry(TRIES).or_insert_with(|| Map::new().into());
+                // Whatever else a newer version has there is not ours to change.
+                if let Some(there) = there.as_object_mut() {
+                    for (track, n) in all {
+                        let before = there.get(track).map_or(Some(0), Value::as_u64);
+                        if let Some(before) = before {
+                            let now = before.saturating_add((*n).into());
+                            there.insert(track.clone(), now.into());
+                        }
+                    }
+                }
+                self.changed(now);
+            }
             Edit::Forget { id, file } => {
                 let before = self.items.len();
                 self.items.retain(|i| !(i.id == *id && i.file == *file));
@@ -1083,6 +1108,7 @@ impl Index {
             };
             self.is_deleted(&i.file, own);
         }
+        self.more.remove(TRIES);
         self.changed(now);
     }
 }
@@ -1115,6 +1141,77 @@ mod tests {
         match Index::parse(json.as_bytes()) {
             Err(e) => e,
             Ok(_) => panic!("it is used"),
+        }
+    }
+
+    /// They are added, an older version keeps them, nobody gets them with a file, and they go with everything else.
+    #[test]
+    fn tries_are_added() {
+        let of = |i: &Index| (i.tries("sta/practice/0"), i.tries("sta/easy/0"));
+        let more = |a, b| {
+            let all = [("sta/practice/0", a), ("sta/easy/0", b)];
+            Edit::Tries(all.map(|(t, n)| (t.to_owned(), n)).to_vec())
+        };
+        let mut i = Index::default();
+        i.keep(&new(GHOST, 'a'), 1);
+        assert_eq!(of(&i), (0, 0));
+        assert!(!String::from_utf8_lossy(&i.to_json()).contains(TRIES));
+        i.make(&more(136, 0), 2).unwrap_or_else(|e| panic!("{e:?}"));
+        let before = i.generation;
+        i.make(&more(1, 5), 2).unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!((of(&i), i.items.len()), ((137, 5), 1));
+        assert!(i.generation > before, "another window notices");
+        let back = Index::parse(&i.to_json()).unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(of(&back), (137, 5));
+        // The version that is live.
+        use super::super::live;
+        let old = live::index::Index::parse(&i.to_json());
+        let mut old = old.unwrap_or_else(|e| panic!("{e:?}"));
+        let id = old.items[0].id.clone();
+        let edit = live::index::Edit::Rename {
+            id,
+            file: "a".repeat(40),
+            name: "another".into(),
+        };
+        old.apply(&edit, 3).unwrap_or_else(|e| panic!("{e:?}"));
+        let back = Index::parse(&old.to_json()).unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(
+            (of(&back), back.items[0].name.as_str()),
+            ((137, 5), "another")
+        );
+        assert_eq!(of(&i.only(|_| true)), (0, 0));
+        i.forget_all(4);
+        assert_eq!(of(&i), (0, 0));
+    }
+
+    /// The list comes from outside: whatever stands there, nothing breaks, and what is not ours stays.
+    #[test]
+    fn strange_tries_do_no_harm() {
+        let edit = Edit::Tries(vec![("sta/practice/0".into(), 2)]);
+        for (there, after, tries) in [
+            ("7", "7", 0),
+            (r#"{"sta/practice/0":"x"}"#, r#"{"sta/practice/0":"x"}"#, 0),
+            (r#"{"sta/practice/0":-3}"#, r#"{"sta/practice/0":-3}"#, 0),
+            (
+                r#"{"sta/practice/0":18446744073709551615}"#,
+                r#"{"sta/practice/0":18446744073709551615}"#,
+                u64::MAX,
+            ),
+            (
+                r#"{"new":{"a":1}}"#,
+                r#"{"new":{"a":1},"sta/practice/0":2}"#,
+                2,
+            ),
+        ] {
+            let json = format!(
+                r#"{{"format":"tmds-library","version":1,"generation":1,"next":1,"items":[],"tries":{there}}}"#
+            );
+            let mut i = Index::parse(json.as_bytes()).unwrap_or_else(|e| panic!("{e:?}"));
+            i.make(&edit, 2).unwrap_or_else(|e| panic!("{e:?}"));
+            assert_eq!(i.tries("sta/practice/0"), tries, "{there}");
+            let now: Value = serde_json::from_slice(&i.to_json()).expect("JSON");
+            let after: Value = serde_json::from_str(after).expect("JSON");
+            assert_eq!(now[TRIES], after, "{there}");
         }
     }
 

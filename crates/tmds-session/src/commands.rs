@@ -472,6 +472,8 @@ commands! {
         skin: Option<i32>,
         /// The ghost whose times are compared. If it is left out, the followed one, and for the person in the app whom they have chosen to race.
         against: Option<GhostRef>,
+        /// Begins with the last second of the countdown, as in `drive.restart`.
+        short: bool,
     }
 
     /// Gets the caller to the wheel in the middle of a ghost's drive: everything before that moment is the ghost's. Only for a ghost whose
@@ -536,6 +538,9 @@ commands! {
     Drive DriveRestart = "drive.restart" {} optional {
         /// Keeps what was driven until now as a ghost first.
         keep: bool,
+        /// Begins with the last second of the countdown. The two before it are driven at once, with the pedals and the steering that are held now, and the
+        /// drive has them like any other.
+        short: bool,
     }
 
     /// Ends driving. The race can be watched again.

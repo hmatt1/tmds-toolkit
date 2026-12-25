@@ -374,6 +374,7 @@ The same JSON on both sides, as `library.json` or as one record in the database:
 - **`id`** is never used again, but after *Forget everything* they begin anew. Windows therefore compare `added` as well. Commands use it, so renaming breaks nothing. The letters are those of [session.md](session.md): `s` for a save, `f` for
   a single file; `gf` for a ghost file, since `g1` is a ghost of an open project; and `game`, since there is one.
 - **`gone`** (only while it is not empty): files that are forgotten and still have to be removed (§7.3).
+- **`tries`** (only if there are some): how often the person has begun on each track, `{ "sta/practice/0": 137 }` ([hunting.md](hunting.md) 6.2). A change only ever adds to it. Older versions leave it as it is, *Forget everything* takes it along, and an exported library does not have it.
 - **`generation`** goes up with each change, and is never below the clock in milliseconds, so that an index made anew is not taken for an old one. Windows and tabs compare it when they get the focus, and read the index again. No messages between
   tabs are needed.
 - **`ghost`** (only for ghosts): finish time, laps, checkpoints, where the car starts, the fingerprint of its track if it has one (`track`), and on a platform track its retries (`retries`), which decide there what the best one is: so the page need not read them all. It is read from the file again whenever that comes in. Fields in it that a version does not know stay, from 2026-12-24 on. Versions before that drop them, and with them `retries`: where a
@@ -453,6 +454,7 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | Detailed cars; Hide ghosts that overlap; Names over the ghosts | `tracks.detailed_cars`, `tracks.hide_overlaps`, `tracks.names` | yes |
 | Remind me of the keys after a crash | `tracks.drive_hints` | yes |
 | Store finished drives | `tracks.store_finished` | yes |
+| A short countdown after a restart | `tracks.short_countdown` | yes |
 | Which medals' ghosts are shown | `medals.*` | yes |
 | Whom one races: my best, gold or nobody | `tracks.race` | yes. A followed ghost of somebody else's is raced besides, but not kept in mind |
 | Mine, on the card of a ghost | | yes, but with the ghost: `from` in the list (7.4) |

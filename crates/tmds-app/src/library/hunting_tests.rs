@@ -12,6 +12,10 @@ use crate::library::index::{DRIVE, FILE, Index, MAX_KEPT, Meant, NewItem};
 use crate::library::left;
 use crate::test_drive::{TIME, to_the_line};
 
+/// How often somebody has begun.
+#[path = "tries_tests.rs"]
+mod tries_tests;
+
 impl App {
     /// Turns with real time in them.
     fn seconds(&mut self, seconds: f64) {

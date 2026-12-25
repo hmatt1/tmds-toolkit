@@ -232,6 +232,11 @@ impl Studio {
         self.0.session.borrow_mut().want_finished_stored(yes);
     }
 
+    /// See [`Session::want_short_countdown`].
+    pub fn want_short_countdown(&self, yes: bool) {
+        self.0.session.borrow_mut().want_short_countdown(yes);
+    }
+
     /// The window goes, or nobody can see it any more: a finished drive at the wheel is handed over, and here are all that are not written yet, the oldest
     /// first. `None`: something is at work just now.
     pub fn before_it_goes(&self) -> Option<Vec<crate::LastDrive>> {

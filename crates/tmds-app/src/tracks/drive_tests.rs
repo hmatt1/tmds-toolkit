@@ -20,6 +20,10 @@ use crate::viewers::SourceView as _;
 #[path = "platform_tests.rs"]
 pub(crate) mod platform;
 
+/// Beginning again: from where, how shortly, and which try it is.
+#[path = "tries_tests.rs"]
+mod tries_tests;
+
 const SCRIPT: Caller = Caller::Connection(1);
 
 /// The race's part of the view, as `ui` has it, without the ROM that all of it needs.
@@ -342,7 +346,8 @@ fn the_rate_of_pictures_changes_nothing() {
         let mut h = Hall::made_up();
         h.drive();
         h.up(Key::ArrowUp);
-        // From the beginning, now with this rate.
+        // From the beginning, now with this rate, and with all of the countdown.
+        h.w.host.studio().want_short_countdown(false);
         h.w.seconds = 1.0 / rate as f64;
         h.down(Key::R);
         assert_eq!(h.step(), -181);
@@ -484,10 +489,11 @@ fn the_small_bar() {
     assert!(h.step() < at - 200 && h.status() == Status::Paused);
     h.tap(Key::R);
     h.frames(2);
-    assert!(h.step() < -170 && h.status() == Status::Driving);
+    assert!((-60..-50).contains(&h.step()) && h.status() == Status::Driving);
     h.until(30);
     h.click("Restart");
-    assert!(h.step() < -170);
+    h.frames(1);
+    assert!((-60..-50).contains(&h.step()), "{}", h.step());
     h.until(30);
     h.click("Stop");
     h.says("Stopped before the finish");
@@ -696,7 +702,8 @@ fn the_race_begins_again_from_anywhere() {
     let again = |h: &mut Hall, what: &str| {
         h.tap(Key::R);
         h.frames(3);
-        assert!(h.step() < -160 && h.status() == Status::Driving, "{what}");
+        assert!((-60..-50).contains(&h.step()), "{what}: {}", h.step());
+        assert_eq!(h.status(), Status::Driving, "{what}");
         for card in ["Drive again", "How to drive", "What you hear"] {
             assert!(!h.w.text.contains(card), "{what}: {card}");
         }
@@ -745,7 +752,7 @@ fn the_race_begins_again_from_anywhere() {
         ..Pad::default()
     });
     h.frames(3);
-    assert!(h.step() < -160 && h.status() == Status::Driving);
+    assert!((-60..-50).contains(&h.step()) && h.status() == Status::Driving);
     h.no_problems();
 }
 
@@ -1875,6 +1882,7 @@ fn a_race_by_keys_to_the_finish() {
     h.select(&tracks_by_code(&race));
     h.drive();
     h.up(Key::ArrowUp);
+    h.w.host.studio().want_short_countdown(false);
     h.down(Key::R);
     // The half keeps it away from the edge between two updates.
     h.w.seconds = 1.5 * UPDATE;
