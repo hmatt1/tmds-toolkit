@@ -1,4 +1,4 @@
-//! `tmds blocks check` and `make`, and driving on such blocks, as a visitor runs them. They need the ROM:
+//! `tmds blocks check` and `make`, and driving on such blocks, as a visitor runs them. Those that need the ROM are ignored:
 //! `TMDS_ROM=<rom> cargo test -p tmds-cli --test blocks -- --include-ignored`.
 
 #[path = "../../tmds-core/tests/common/custom.rs"]
@@ -104,7 +104,9 @@ fn a_block_is_made_checked_and_changed() {
         "2026-12-24",
     ]);
     for part in [
+        "Nothing of the game was found in it",
         "Small hill, version 1",
+        "Medals and ghosts no longer fit",
         "sta/0x02, 1 x 1 x 1 cells",
         "128 triangles",
         "Grass 64, Tarmac 64",
@@ -130,7 +132,7 @@ fn a_block_is_made_checked_and_changed() {
         (&first["revision"], &first["changed"]),
         (&json!(1), &json!("2026-12-24"))
     );
-    assert_eq!(first["something_of_the_game"], false);
+    assert_eq!(first["something_of_the_game"], "nothing_found");
     assert_eq!(first["parts"][0]["findings"][0]["code"], "not_what_is_seen");
     let alone = check(&one, false);
     assert_eq!(
@@ -169,6 +171,8 @@ fn a_block_is_made_checked_and_changed() {
     ]);
     assert!(
         text.contains("every drive on it stays valid")
+            && !text.contains("Drives on the version before")
+            && text.contains("The real game shows its own old block there")
             && text.contains("QXHILL")
             && text.contains("C:/Users/jo/a.png"),
         "{text}"
@@ -195,10 +199,8 @@ fn a_block_is_made_checked_and_changed() {
     ]);
     let third = check(&three, true);
     assert_ne!(third["id"], first["id"]);
-    assert_eq!(
-        third["based_on"],
-        json!({ "id": first["id"], "revision": 2 })
-    );
+    let theirs = json!([{ "id": first["id"], "revision": 2, "name": "Small hill", "author": null, "licence": null }]);
+    assert_eq!(third["based_on"], theirs);
 
     // Whoever changes a block of the game has something of it in the file, and need not think of it.
     let hzc = std::fs::read(&rom).unwrap();
@@ -215,21 +217,64 @@ fn a_block_is_made_checked_and_changed() {
         .collect();
     let mut corners = mesh.vertices.clone();
     corners[0][1] += 2000;
-    let copied = json!({ "stands_for": "sta/0x02", "name": "Theirs", "unit": "raw", "ground": { "corners": corners, "triangles": triangles } });
+    let copied = json!({ "stands_for": "sta/0x02", "name": "Theirs", "unit": "raw", "ground": { "corners": corners, "triangles": &triangles } });
     let copied = f.file("copied.json", copied.to_string().as_bytes());
     let four = f.path("four.tmdsblock");
     let text = good(&["blocks", "make", &copied, "--game", &rom, "-o", &four]);
     assert!(
-        text.starts_with("Made by changing the game's block sta/0x02: "),
+        text.contains(" triangles are exactly those of the game's block sta/0x02.\n"),
         "{text}"
     );
     assert!(text.contains("not for giving away"), "{text}");
     let fourth = check(&four, false);
+    assert_eq!(fourth["says_made_from"], json!(["sta/0x02"]));
+    assert_eq!(fourth["something_of_the_game"], "yes");
+    // Lifted by half a metre and more: no triangle is left as it was, and it is still theirs.
+    let lifted: Vec<[i32; 3]> = mesh
+        .vertices
+        .iter()
+        .map(|v| [v[0], v[1] + 2048 + (v[0] / 5 + v[2] / 3) % 900, v[2]])
+        .collect();
+    let hill = json!({ "stands_for": "sta/0x02", "name": "Mine", "unit": "raw", "ground": { "corners": lifted, "triangles": triangles } });
+    let hill = f.file("lifted.json", hill.to_string().as_bytes());
+    let text = good(&[
+        "blocks",
+        "make",
+        &hill,
+        "--game",
+        &rom,
+        "-o",
+        &f.path("lifted.tmdsblock"),
+    ]);
+    assert!(text.contains("where the game's block sta/0x02 has them, at other heights: it looks like that one, lifted."), "{text}");
     assert_eq!(
-        fourth["says_made_from"],
-        json!({ "block": "sta/0x02", "shape": true, "look": false })
+        check(&f.path("lifted.tmdsblock"), false)["something_of_the_game"],
+        "yes"
     );
-    assert_eq!(fourth["something_of_the_game"], true);
+    // Nobody takes that back: neither a new version with another shape, nor a block based on it, with the game or without.
+    for (how, with_game) in [
+        ("--new-version-of", true),
+        ("--new-version-of", false),
+        ("--based-on", true),
+        ("--based-on", false),
+    ] {
+        let five = f.path(&format!("five{how}{with_game}.tmdsblock"));
+        let mut args = vec!["blocks", "make", &shapes, how, &four, "-o", &five];
+        if with_game {
+            args.extend(["--game", &rom]);
+        }
+        let text = good(&args);
+        assert!(
+            text.contains("The file says that it was made from the game's block sta/0x02"),
+            "{text}"
+        );
+        assert!(text.contains("make it as a new block"), "{text}");
+        let five = check(&five, true);
+        assert_eq!(
+            (&five["something_of_the_game"], &five["shape_copied_from"]),
+            (&json!("yes"), &Value::Null)
+        );
+    }
 }
 
 #[test]
@@ -243,6 +288,10 @@ fn what_is_wrong_with_shapes_is_said() {
         (json!([]), "an object"),
         (json!({ "name": "A" }), "which block it stands for"),
         (json!({ "stands_for": "sta/0x02" }), "needs a name"),
+        (
+            json!({ "stands_for": "sta/0x02", "name": "A", "size": [1, 2, 1], "unit": "m", "ground": hill(1.0) }),
+            "it says that it covers 1 x 2 x 1 cells",
+        ),
         (json!({ "stands_for": "2", "name": "A" }), "sta/0x02"),
         (
             json!({ "stands_for": "sta/0x02", "name": "A" }),
@@ -476,4 +525,164 @@ fn drives_find_their_blocks_again() {
         let (code, _, err) = tmds(&args);
         assert!(code == 1 && err.contains(says), "{track}: {err}");
     }
+}
+
+/// Everything that goes without the game, so that it is tried everywhere: a new block with its size, versions, what is left out, whose it is, and what a stranger's file says.
+#[test]
+fn blocks_without_the_game() {
+    let f = Folder::new("alone");
+    let given = |high: f64, more: Value| -> String {
+        let mut v = block(high);
+        v.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        v.to_string()
+    };
+    let make = |out: &str, shapes: Option<&str>, more: &[&str]| {
+        let out = f.path(out);
+        let file = shapes.map(|s| f.file("x.json", s.as_bytes()));
+        let mut args = vec!["blocks", "make"];
+        args.extend(file.as_deref());
+        args.extend(["-o", &out, "--date", "2026-12-24"]);
+        args.extend(more);
+        let (code, text, err) = tmds(&args);
+        (code, text + &err, out)
+    };
+    let check = |path: &str| -> Value {
+        serde_json::from_str(&good(&["blocks", "check", path, "--json"])).expect("JSON")
+    };
+    let (code, text, _) = make("a", Some(&given(1.0, json!({}))), &[]);
+    assert!(code == 1 && text.contains("\"size\": [1, 1, 1]"), "{text}");
+    let jo = json!({ "size": [1, 1, 1], "author": "Jo", "licence": "CC-BY-NC-4.0" });
+    let (code, text, one) = make("one.tmdsblock", Some(&given(1.0, jo)), &[]);
+    assert_eq!(code, 0, "{text}");
+    for part in [
+        "nobody can say here: its shapes are compared only with --game.",
+        "Stadium's own blocks: half have up to 105, the largest 360",
+        "Without --game nobody has compared it",
+    ] {
+        assert!(text.contains(part), "no {part:?} in {text}");
+    }
+    let first = check(&one);
+    assert_eq!(
+        (
+            &first["something_of_the_game"],
+            &first["compared_with_the_game"]
+        ),
+        (&json!("nobody_can_say"), &json!(false))
+    );
+
+    // Another shape: another version, and drives belong to the one before. Whose it is does not change on the way.
+    let (_, text, two) = make(
+        "two.tmdsblock",
+        Some(&given(2.0, json!({}))),
+        &["--new-version-of", &one],
+    );
+    assert!(
+        text.contains("Drives on the version before don't count on this one. Keep that file"),
+        "{text}"
+    );
+    let (code, text, _) = make(
+        "b",
+        Some(&given(2.0, json!({ "author": "Kim" }))),
+        &["--new-version-of", &one],
+    );
+    assert!(
+        code == 1 && text.contains("by Jo") && text.contains("--based-on instead"),
+        "{text}"
+    );
+    let (code, text, _) = make(
+        "c",
+        Some(&given(2.0, json!({ "size": [2, 1, 1] }))),
+        &["--new-version-of", &one],
+    );
+    assert!(code == 1 && text.contains("another size"), "{text}");
+
+    // Based on it: who had a part in it stays said, and a licence that allows more is told.
+    let kim = |licence: &str| {
+        json!({ "name": "Large hill", "author": "Kim", "licence": licence }).to_string()
+    };
+    let (_, text, three) = make(
+        "three.tmdsblock",
+        Some(&kim("CC-BY-4.0")),
+        &["--based-on", &two],
+    );
+    assert!(
+        text.contains("Based on:   Small hill, version 2 by Jo, CC-BY-NC-4.0"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "allows more than that of the block it is based on, or something else: ask Jo first"
+        ),
+        "{text}"
+    );
+    let (_, text, _) = make(
+        "four.tmdsblock",
+        Some(&kim("CC-BY-NC-4.0")),
+        &["--based-on", &two],
+    );
+    assert!(!text.contains("allows more"), "{text}");
+    let (_, text, five) = make("five.tmdsblock", None, &["--based-on", &three]);
+    assert!(text.contains("Based on:   Large hill, version 1 by Kim, CC-BY-4.0\n  and that: Small hill, version 2 by Jo, CC-BY-NC-4.0"), "{text}");
+    assert_eq!(check(&five)["based_on"].as_array().unwrap().len(), 2);
+
+    // A look comes in and goes out again, and so does a shape.
+    let names: Vec<Value> = (0..70)
+        .map(|i| json!({ "name": format!("Part {i:02}") }))
+        .collect();
+    let look = json!({ "nodes": [{ "extras": { "tmds": { "role": "block", "block": "sta/0x02\u{1b}[31m" } } }], "meshes": names });
+    let look = f.file("look.glb", &glb(&look.to_string()));
+    let (_, text, six) = make(
+        "six.tmdsblock",
+        None,
+        &["--new-version-of", &one, "--raised-look", &look],
+    );
+    assert!(
+        text.contains("made from something unknown of the game") && !text.contains('\u{1b}'),
+        "{text}"
+    );
+    assert!(
+        text.contains("Part 49 and 20 more") && !text.contains("Part 50"),
+        "{text}"
+    );
+    assert!(
+        text.contains("a photo often says where and when it was taken"),
+        "{text}"
+    );
+    let j = check(&six);
+    assert_eq!(
+        (
+            &j["something_of_the_game"],
+            &j["looks_made_from_unknown"],
+            &j["names_in_looks_more"]
+        ),
+        (&json!("yes"), &json!(true), &json!(20))
+    );
+    assert_eq!(j["says_made_from"], json!([null]));
+    let without = [
+        "--new-version-of",
+        &six,
+        "--without",
+        "raised-look",
+        "--without",
+        "raised-shape",
+    ];
+    let (_, text, seven) = make("seven.tmdsblock", None, &without);
+    assert!(
+        text.contains("Keep that file") && !text.contains("\nRaised:"),
+        "{text}"
+    );
+    let j = check(&seven);
+    assert_eq!(j["parts"].as_array().unwrap().len(), 1);
+    assert_eq!(j["something_of_the_game"], "yes", "a version before was");
+    let (code, text, _) = make(
+        "d",
+        None,
+        &["--new-version-of", &seven, "--without", "ground-shape"],
+    );
+    assert!(
+        code == 1 && text.contains("at least one shape or one look"),
+        "{text}"
+    );
 }

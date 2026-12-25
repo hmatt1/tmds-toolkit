@@ -46,13 +46,18 @@ fn the_games_own_shapes_have_little_to_say() {
         let catalog = &library.catalog;
         let mut found: BTreeMap<&str, Vec<String>> = BTreeMap::new();
         let mut shapes = 0;
+        let mut counted = [Vec::new(), Vec::new(), Vec::new()];
         for e in Environment::ALL {
+            for p in catalog.env(e).pieces.values() {
+                let all = games_shapes(vfs, p, e);
+                counted[e.index()].extend(all.iter().map(|m| m.1.triangles.len()));
+            }
             let pieces = catalog.env(e).pieces.values();
             for p in pieces.filter(|p| p.list == PieceList::TopFolder) {
                 let on = Footprint::of(catalog, p).expect("its cells");
                 for (_, mesh) in games_shapes(vfs, p, e) {
                     shapes += 1;
-                    for f in findings_of(&mesh, Some(&on), 372) {
+                    for f in findings_of(&mesh, &on, e) {
                         let name = p.tp_name.clone().unwrap_or_default();
                         found.entry(f.code()).or_default().push(name);
                     }
@@ -63,6 +68,14 @@ fn the_games_own_shapes_have_little_to_say() {
         eprintln!("{shapes} shapes: {counts:?}");
         assert_eq!(shapes, 474);
         assert!(!found.contains_key("outside") && !found.contains_key("many_triangles"));
+        // The numbers that a shape is told beside.
+        for (i, all) in counted.iter_mut().enumerate() {
+            all.sort_unstable();
+            assert_eq!(
+                (all[all.len() - 1], all[all.len() / 2]),
+                (MOST_TRIANGLES[i], HALF_HAVE[i])
+            );
+        }
         assert!(found["too_high"].len() <= 3 && found["only_from_below"].len() <= 12);
         assert!(found["cracks"].len() <= 15);
         let holes = &found["holes"];
@@ -83,11 +96,7 @@ fn what_is_made_from_the_games_is_told() {
     with_game(|vfs, library| {
         let catalog = &library.catalog;
         let games = GamesShapes::read(vfs, catalog);
-        assert_eq!(
-            Environment::ALL.map(|e| games.triangles(e).0),
-            [360, 372, 197]
-        );
-        let (mut told, mut refused, mut small) = (0, 0, 0);
+        let (mut told, mut refused, mut small, mut hills, mut lifted) = (0, 0, 0, 0, 0);
         for e in Environment::ALL {
             for p in catalog.env(e).pieces.values() {
                 let block = BlockName {
@@ -115,22 +124,124 @@ fn what_is_made_from_the_games_is_told() {
                     let c = copied.unwrap_or_else(|| panic!("{block}"));
                     assert_eq!((c.block, c.same), (block, c.of));
                     told += 1;
+                    // A hill made of it: every corner at another height, and each triangle folded into four. No triangle is left as it was.
+                    let mut corners = mesh.vertices.clone();
+                    let mut folded = Vec::new();
+                    for (t, s) in mesh.triangles.iter().zip(0..) {
+                        let middle = |a: u16, b: u16| -> [i32; 3] {
+                            let (a, b) =
+                                (mesh.vertices[usize::from(a)], mesh.vertices[usize::from(b)]);
+                            std::array::from_fn(|k| (a[k] + b[k]) / 2)
+                        };
+                        let from = corners.len() as u32;
+                        corners.extend([
+                            middle(t[0], t[1]),
+                            middle(t[1], t[2]),
+                            middle(t[2], t[0]),
+                        ]);
+                        let [a, b, c] = t.map(u32::from);
+                        let (d, e, f) = (from, from + 1, from + 2);
+                        let surface = mesh.surface(s).max(-1);
+                        folded.extend(
+                            [[a, d, f], [d, b, e], [f, e, c], [d, e, f]].map(|t| (t, surface)),
+                        );
+                    }
+                    for c in &mut corners {
+                        c[1] += 8192 + (c[0] / 7 + c[2] / 5) % 9000;
+                    }
+                    if let Ok((hill, _)) = Shape::build(&corners, &folded, None) {
+                        hills += 1;
+                        if let Some(c) = games.copied_from(&hill, block) {
+                            assert!(!c.is_exact() && c.is_lifted(), "{block}");
+                            lifted += 1;
+                        }
+                    }
                 }
             }
         }
         eprintln!(
             "{told} shapes of the game told, {refused} cannot be made, {small} are too small"
         );
-        assert!(told > 540 && refused < 20);
+        eprintln!("{lifted} of {hills} are told when they are lifted and folded");
+        assert!(told > 540 && refused < 20 && hills > 500 && 100 * lifted > 90 * hills);
         let first = BlockName {
             environment: Environment::Stadium,
             id: 2,
         };
-        for n in 1..24 {
-            let (c, t) = field(n, 0);
-            let shape = Shape::build(&c, &t, None).unwrap().0;
-            assert_eq!(games.copied_from(&shape, first), None, "{n}");
+        // What somebody makes without having seen a file of the game: round numbers, as every program gives them, flat, in steps, as boxes, and by chance.
+        let mut made = 0;
+        let mut most = 0;
+        let mut look = |c: &[[i32; 3]], t: &[([u32; 3], i16)]| {
+            let shape = Shape::build(c, t, None).unwrap().0;
+            assert_eq!(games.copied_from(&shape, first), None);
+            most = most.max(shape.mesh().triangles.len());
+            made += 1;
+        };
+        for n in 1..=32 {
+            for height in [0, 1, 2] {
+                let (mut c, mut t) = field(n, 0);
+                c.iter_mut()
+                    .enumerate()
+                    .for_each(|(i, c)| c[1] = i as i32 % (height + 1) * 4096);
+                look(&c, &t);
+                // The squares cut the other way.
+                for two in t.as_chunks_mut::<2>().0 {
+                    let [a, b, c, d] = [two[0].0[0], two[0].0[1], two[0].0[2], two[1].0[2]];
+                    (two[0].0, two[1].0) = ([a, b, d], [b, c, d]);
+                }
+                look(&c, &t);
+            }
         }
+        for size in 1..=16 {
+            for high in 1..=8 {
+                let c: Vec<[i32; 3]> = (0..8)
+                    .map(|i| {
+                        [
+                            if i & 1 == 0 { -size } else { size },
+                            if i & 2 == 0 { 0 } else { high },
+                            if i & 4 == 0 { -size } else { size },
+                        ]
+                        .map(|v| v * 4096)
+                    })
+                    .collect();
+                let faces = [
+                    [0, 1, 3, 2],
+                    [4, 6, 7, 5],
+                    [0, 4, 5, 1],
+                    [2, 3, 7, 6],
+                    [0, 2, 6, 4],
+                    [1, 5, 7, 3],
+                ];
+                let t: Vec<_> = faces
+                    .iter()
+                    .flat_map(|&[a, b, c, d]| [([a, b, c], 0), ([a, c, d], 0)])
+                    .collect();
+                look(&c, &t);
+            }
+        }
+        let mut seed = 9u64;
+        for step in [4096 * 8, 4096 * 4, 4096, 1024] {
+            for _ in 0..200 {
+                let mut next = |n: i32| {
+                    seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                    (seed >> 33) as i32 % n
+                };
+                let c: Vec<[i32; 3]> = (0..60)
+                    .map(|_| {
+                        [
+                            next(131_073) / step * step - 65_536,
+                            next(32_769) / step * step,
+                            next(131_073) / step * step - 65_536,
+                        ]
+                    })
+                    .collect();
+                let t: Vec<_> = (0..20)
+                    .map(|i| ([3 * i, 3 * i + 1, 3 * i + 2], 0))
+                    .collect();
+                look(&c, &t);
+            }
+        }
+        eprintln!("{made} made-up shapes, up to {most} triangles: none is the game's");
     });
 }
 
@@ -145,7 +256,7 @@ fn files_fit_the_editors_blocks() {
             shape: Some(Shape::build(&c, &t, None).unwrap().0),
             ..Part::default()
         };
-        let (mut fit, mut one) = (0, 0);
+        let (mut fit, mut one, mut same) = (0, 0, 0);
         for environment in Environment::ALL {
             for p in catalog.env(environment).pieces.values() {
                 let own = OwnBlock {
@@ -163,6 +274,16 @@ fn files_fit_the_editors_blocks() {
                 }
                 assert_eq!(file.fits(catalog), Ok(()));
                 fit += 1;
+                // From the size alone the cells are the same, but for those that some forms leave free.
+                let (exact, whole) = (Footprint::of(catalog, p).unwrap(), Footprint::of_size(size));
+                let has_free = catalog.shape(p).unwrap().has_holes();
+                assert!(whole.holds_all_of(&exact), "{environment:?} {:#x}", p.id);
+                same += usize::from(exact.holds_all_of(&whole));
+                assert!(
+                    has_free || exact.holds_all_of(&whole),
+                    "{environment:?} {:#x}",
+                    p.id
+                );
                 let mut other = file.clone();
                 other.size[1] += 1;
                 assert!(matches!(
@@ -179,6 +300,7 @@ fn files_fit_the_editors_blocks() {
             }
         }
         assert_eq!((fit, one), (314, 314 - 155));
+        eprintln!("{same} of 314 have every cell of their size");
     });
 }
 
@@ -205,7 +327,7 @@ fn how_long_a_change_takes() {
                 let shape = Shape::build(&c, &t, None).unwrap().0;
                 times[0].push(at.elapsed());
                 let at = Instant::now();
-                let _ = findings(&shape, None, 372);
+                let _ = findings(&shape, &Footprint::of_size([1, 1, 1]), Environment::Stadium);
                 times[1].push(at.elapsed());
                 let ground = Part {
                     shape: Some(shape),

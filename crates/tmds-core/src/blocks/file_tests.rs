@@ -105,37 +105,161 @@ fn what_nobody_knows_is_kept() {
     let json = hill().json();
     let newer = json
         .replace("\"version\": 1", "\"version\": 7")
-        .replace("\"made_from\": null", "\"made_from\": {\"block\": \"des/0x1f\", \"shape\": true, \"look\": false, \"by\": 0.1}")
-        .replace("\"based_on\": null", "\"based_on\": {\"id\": \"00000000000000ff\", \"revision\": 2, \"x\": []}, \"ds\": {\"ground\": 1.7976931348623157e308}")
+        .replace("\"made_from\": null", "\"made_from\": [{\"block\": \"des/0x1f\", \"shape\": true, \"by\": 0.1}, {\"car\": \"rally/3\"}, {\"track\": \"sta/easy/0\"}, 7]")
+        .replace("\"based_on\": null", "\"based_on\": [{\"id\": \"00000000000000ff\", \"revision\": 2, \"x\": []}], \"ds\": {\"ground\": 1.7976931348623157e308}, \"n\": [18446744073709551615, -9223372036854775808]")
         .replace("CC-BY-4.0", "CC-BY-9.0");
     let bytes = with(
         &newer,
         &[("ground.nsbmd", b"BMD0"), ("later/one.bin", &[0; 9])],
     );
-    let file = BlockFile::read(&bytes).unwrap();
-    assert_eq!(
-        file.unknown_entries().collect::<Vec<_>>(),
-        ["ground.nsbmd", "later/one.bin"]
-    );
+    let mut file = BlockFile::read(&bytes).unwrap();
+    let unknown: Vec<&str> = file.unknown_entries().collect();
+    assert_eq!(unknown, ["ground.nsbmd", "later/one.bin"]);
     assert_eq!(file.licence, Some(Licence::Other("CC-BY-9.0".into())));
-    assert_eq!(
-        file.made_from.as_ref().unwrap().block.to_string(),
-        "des/0x1f"
-    );
-    let mut file = file;
+    let thing = |s: &str| Thing::parse(s);
+    let things: Vec<Option<Thing>> = file.made_from.things().collect();
+    assert_eq!(things, [thing("des/0x1f"), thing("rally/3"), None, None]);
     file.revision += 1;
+    // Nothing is taken away by noting more, and nothing is there twice.
+    file.made_from.add(thing("des/0x1f").unwrap(), false, true);
+    file.made_from.add(thing("sta/0x02").unwrap(), true, false);
     let again = BlockFile::read(&file.write().unwrap()).unwrap();
     assert_eq!(again, file);
     let json = again.json();
     for kept in [
         "\"version\": 7",
-        "\"by\":0.1",
+        r#"{"block":"des/0x1f","by":0.1,"look":true,"shape":true},{"car":"rally/3"},{"track":"sta/easy/0"},7,{"block":"sta/0x02","look":false,"shape":true}]"#,
         "\"x\":[]",
         "\"ds\": {\"ground\":1.7976931348623157e+308}",
+        "\"n\": [18446744073709551615,-9223372036854775808]",
         "\"needs\": 1",
     ] {
         assert!(json.contains(kept), "{kept}: {json}");
     }
+}
+
+/// Something that nobody understands counts as something of the game, and stays as it stands. Never is the block damaged by it.
+#[test]
+fn whatever_it_is_made_from_counts() {
+    let json = hill().json();
+    for odd in [
+        r#"{"block": "sta/0x02", "shape": true, "look": false}"#,
+        "\"the game\"",
+        "true",
+        "[[]]",
+        r#"[{"block": "sta/2"}]"#,
+    ] {
+        let bytes = with(
+            &json.replace("\"made_from\": null", &format!("\"made_from\": {odd}")),
+            &[],
+        );
+        let file = BlockFile::read(&bytes).unwrap();
+        assert!(!file.made_from.is_empty(), "{odd}");
+        assert_eq!(
+            file.origin(None).answer(),
+            super::super::FromTheGame::Yes,
+            "{odd}"
+        );
+        let written: Value = serde_json::from_str(&file.json()).unwrap();
+        assert_eq!(
+            written["made_from"],
+            serde_json::from_str::<Value>(odd).unwrap()
+        );
+        let mut more = file.clone();
+        more.made_from.add_unknown();
+        more.made_from
+            .add(Thing::parse("rally/3").unwrap(), false, true);
+        let more = BlockFile::read(&more.write().unwrap()).unwrap();
+        assert_eq!(
+            more.made_from.things().last(),
+            Some(Thing::parse("rally/3"))
+        );
+        assert!(
+            more.json().contains(
+                serde_json::from_str::<Value>(odd)
+                    .unwrap()
+                    .to_string()
+                    .trim_matches(['[', ']'])
+            ),
+            "{odd}"
+        );
+    }
+    assert!(
+        BlockFile::read(&with(
+            &json.replace("\"made_from\": null", "\"made_from\": []"),
+            &[]
+        ))
+        .unwrap()
+        .made_from
+        .is_empty()
+    );
+}
+
+/// Yes, nothing found, or nobody can say: only what was compared as a whole gives the second.
+#[test]
+fn three_answers() {
+    use super::super::FromTheGame::*;
+    let answer = |change: &dyn Fn(&mut BlockFile)| {
+        let mut f = hill();
+        change(&mut f);
+        f.origin(None).answer()
+    };
+    let only_look = |f: &mut BlockFile, note: &str| {
+        let ground = Part {
+            look: Look::read(&glb(note)),
+            ..Part::default()
+        };
+        f.block = Arc::new(OwnBlock {
+            ground,
+            raised: Part::default(),
+            ..OwnBlock::clone(&f.block)
+        });
+    };
+    // A shape without the game, a look, something newer.
+    assert_eq!(answer(&|_| {}), NobodyCanSay);
+    assert_eq!(answer(&|f| only_look(f, "{}")), NobodyCanSay);
+    let note = |n: &str| format!(r#"{{"nodes": [{{"extras": {{"tmds": {n}}}}}]}}"#);
+    assert_eq!(
+        answer(&|f| only_look(f, &note(r#"{"role": "block", "block": "sta/0x02"}"#))),
+        Yes
+    );
+    assert_eq!(answer(&|f| only_look(f, &note(r#"{"role": "sky"}"#))), Yes);
+    assert_eq!(answer(&|f| f.made_from.add_unknown()), Yes);
+    // With nothing but a shape, and that compared with a game of no blocks at all.
+    let mut plain = hill();
+    let ground = Part {
+        shape: Some(shape(4096)),
+        ..Part::default()
+    };
+    plain.block = Arc::new(OwnBlock {
+        ground,
+        raised: Part::default(),
+        ..OwnBlock::clone(&plain.block)
+    });
+    let games = super::super::GamesShapes::none();
+    assert_eq!(plain.origin(Some(&games)).answer(), NothingFound);
+    let bytes = plain.write().unwrap();
+    let all = entries(&bytes, 9).unwrap();
+    let hzc = &bytes[all[1].1.clone()];
+    let newer = |json: &str, more: &[(&str, &[u8])]| {
+        let parts = [&[(JSON, json.as_bytes()), ("ground.hzc", hzc)], more].concat();
+        BlockFile::read(&pack(&parts).unwrap())
+            .unwrap()
+            .origin(Some(&games))
+            .answer()
+    };
+    assert_eq!(newer(&plain.json(), &[]), NothingFound);
+    assert_eq!(
+        newer(&plain.json(), &[("recipe.json", b"{}")]),
+        NobodyCanSay
+    );
+    assert_eq!(
+        newer(
+            &plain.json().replace("\"needs\"", "\"base\": 1, \"needs\""),
+            &[]
+        ),
+        NobodyCanSay
+    );
 }
 
 #[test]
@@ -146,10 +270,71 @@ fn a_change_of_somebody_elses_is_another_block() {
         (mine.revision, &mine.author, &mine.licence),
         (1, &None, &None)
     );
-    let from = mine.based_on.as_ref().unwrap();
-    assert_eq!((from.id, from.revision), (theirs.id, 3));
     assert_eq!(mine.block, theirs.block);
-    assert_eq!(BlockFile::read(&mine.write().unwrap()).unwrap(), mine);
+    // And that of it another one: everybody who had a part in it is named, the last one first.
+    let mut mine = mine;
+    (mine.name, mine.author) = ("Large hill".into(), Some("Kim".into()));
+    let third = mine.as_ones_own(BlockId([2; 8]));
+    let third = BlockFile::read(&third.write().unwrap()).unwrap();
+    let said: Vec<_> = third
+        .based_on
+        .iter()
+        .map(|b| {
+            (
+                b.id,
+                b.revision,
+                b.name.as_deref(),
+                b.author.as_deref(),
+                b.licence.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (BlockId([1; 8]), 1, Some("Large hill"), Some("Kim"), None),
+            (
+                theirs.id,
+                3,
+                Some("Small hill"),
+                Some("Jö \"Speedy\""),
+                Some(Licence::CcBy)
+            ),
+        ]
+    );
+    // Never cut short in silence.
+    let mut often = theirs;
+    for i in 0..=MAX_BEFORE {
+        assert_eq!(often.write().is_ok(), i <= MAX_BEFORE, "{i}");
+        often = often.as_ones_own(BlockId([3; 8]));
+    }
+    assert_eq!(often.write(), Err(FileError::Field("based_on")));
+}
+
+#[test]
+fn what_a_licence_allows_after_another() {
+    use Licence::*;
+    let other = Other("CC-BY-9.0".into());
+    let may = |before: Option<&Licence>| -> Vec<&'static str> {
+        let all = [
+            ("0", Cc0),
+            ("by", CcBy),
+            ("sa", CcBySa),
+            ("nc", CcByNc),
+            ("ask", Ask),
+        ];
+        all.iter()
+            .filter(|l| l.1.may_follow(before))
+            .map(|l| l.0)
+            .collect()
+    };
+    assert_eq!(may(Some(&Cc0)), ["0", "by", "sa", "nc", "ask"]);
+    assert_eq!(may(Some(&CcBy)), ["by", "sa", "nc", "ask"]);
+    assert_eq!(may(Some(&CcBySa)), ["sa"]);
+    assert_eq!(may(Some(&CcByNc)), ["nc", "ask"]);
+    for before in [None, Some(&Ask), Some(&other)] {
+        assert_eq!(may(before), ["ask"]);
+    }
 }
 
 #[test]
@@ -177,14 +362,41 @@ fn what_is_wrong_is_refused() {
         ("[1,1,1]", "[1,1]", "size"),
         ("[1,1,1]", "[1,0,1]", "size"),
         (
-            "\"made_from\": null",
-            "\"made_from\": {\"block\": \"sta/0x02\"}",
-            "made_from",
+            "\"based_on\": null",
+            "\"based_on\": {\"id\": \"00000000000000ff\", \"revision\": 1}",
+            "based_on",
         ),
         (
             "\"based_on\": null",
-            "\"based_on\": {\"id\": \"00000000000000ff\"}",
+            "\"based_on\": [{\"id\": \"00000000000000ff\"}]",
             "based_on",
+        ),
+        (
+            "\"based_on\": null",
+            "\"based_on\": [{\"id\": \"00000000000000ff\", \"revision\": 1, \"name\": \"a\\nb\"}]",
+            "based_on",
+        ),
+        // Twice the same field means one thing here and another elsewhere, however it is written and however deep.
+        (
+            "\"revision\": 3",
+            "\"revision\": 3, \"name\": \"Other\"",
+            "a field that is there twice",
+        ),
+        (
+            "\"revision\": 3",
+            "\"revision\": 3, \"n\\u0061me\": \"Other\"",
+            "a field that is there twice",
+        ),
+        (
+            "\"revision\": 3",
+            "\"revision\": 3, \"x\": [{\"a\": {}, \"b\": [\"a\", \"a\"], \"a\" : 1}]",
+            "a field that is there twice",
+        ),
+        // It would come back as another number.
+        (
+            "\"revision\": 3",
+            "\"revision\": 3, \"x\": 18446744073709551616",
+            "a number that is too large, and has to be a text,",
         ),
     ] {
         assert!(json.contains(from), "{from}");
@@ -204,7 +416,22 @@ fn what_is_wrong_is_refused() {
     );
     assert_eq!(read("[]"), Err(FileError::NotABlock));
     // Entries: a name twice, also in other letters, one that is no name, a look that is none, a shape that is none.
-    for more in ["ground.glb", "Ground.HZC", "BLOCK.json", "a b", ""] {
+    for more in [
+        "ground.glb",
+        "Ground.HZC",
+        "BLOCK.json",
+        "a b",
+        "",
+        "/a",
+        "a/",
+        "a//b",
+        ".",
+        "..",
+        "../a",
+        "a/./b",
+        "a/..",
+        "ground.hzc/a",
+    ] {
         let r = BlockFile::read(&with(&json, &[(more, b"x")]));
         assert!(matches!(r, Err(FileError::Name(_))), "{more}: {r:?}");
     }
@@ -232,20 +459,87 @@ fn what_is_wrong_is_refused() {
     assert_eq!(BlockFile::read(&[]), Err(FileError::NotABlock));
 }
 
-/// Any byte changed, and any length: refused, or read and written again as it is. Every byte of an entry has its check value.
+/// Any byte changed, and any length: refused. Every byte of an entry has its check value, and every other one is compared.
 #[test]
-fn hostile_files_never_panic() {
+fn no_byte_can_change_in_silence() {
     let good = hill().write().unwrap();
-    let mut read = 0;
     for at in 0..good.len() {
         for bit in [0, 3, 7] {
             let mut b = good.clone();
             b[at] ^= 1 << bit;
-            read += usize::from(BlockFile::read(&b).is_ok());
+            assert!(BlockFile::read(&b).is_err(), "{at}");
         }
         assert!(BlockFile::read(&good[..at]).is_err());
     }
-    assert_eq!(read, 0);
+}
+
+/// What somebody can do on purpose: other contents, packed anew with good check values. It is refused, or it is a block that is written again as it was read.
+#[test]
+fn hostile_contents_never_panic() {
+    let good = hill().write().unwrap();
+    let all = entries(&good, 9).unwrap();
+    let all: Vec<(&str, &[u8])> = all.iter().map(|(n, at)| (*n, &good[at.clone()])).collect();
+    let mut seed = 11u64;
+    let mut next = |n: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) as usize % n
+    };
+    let pieces: [&[u8]; 14] = [
+        b"\"",
+        b"{",
+        b"}",
+        b"[",
+        b"]",
+        b",",
+        b":",
+        b"null",
+        b"-1",
+        b"1e999",
+        b"\\",
+        b"\\ud800",
+        b"\xff",
+        b"\"name\": 1,",
+    ];
+    let mut read = [0; 2];
+    for i in 0..30_000 {
+        let which = if i % 2 == 0 {
+            0
+        } else {
+            1 + next(all.len() - 1)
+        };
+        let mut bytes = all[which].1.to_vec();
+        for _ in 0..1 + next(2) {
+            let at = next(bytes.len());
+            match next(3) {
+                0 => bytes[at] = next(256) as u8,
+                1 => bytes.truncate(at.max(1)),
+                _ => {
+                    let piece = pieces[next(pieces.len())];
+                    bytes.splice(at..at, piece.iter().copied());
+                }
+            }
+        }
+        let mut changed = all.clone();
+        changed[which].1 = &bytes;
+        if let Ok(file) = BlockFile::read(&pack(&changed).unwrap()) {
+            read[which.min(1)] += 1;
+            let again = file.write().unwrap();
+            assert_eq!(BlockFile::read(&again).as_ref(), Ok(&file));
+        }
+    }
+    eprintln!("read all the same: {read:?}");
+    assert!(read[0] > 100 && read[1] > 100, "{read:?}");
+}
+
+#[test]
+fn there_is_room_for_later_entries() {
+    let names: Vec<String> = (0..300).map(|i| format!("pictures/{i}.png")).collect();
+    let of = |n: usize| {
+        let more: Vec<(&str, &[u8])> = names[..n].iter().map(|n| (&n[..], &b"x"[..])).collect();
+        BlockFile::read(&with(&hill().json(), &more)).map(|f| f.unknown_entries().count())
+    };
+    assert_eq!(of(MAX_ENTRIES - 6), Ok(MAX_ENTRIES - 6));
+    assert_eq!(of(MAX_ENTRIES), Err(FileError::NotABlock));
 }
 
 #[test]
@@ -263,6 +557,21 @@ fn names_of_blocks_ids_and_days() {
         "",
     ] {
         assert_eq!(BlockName::parse(name), None, "{name}");
+    }
+    for name in ["sta/0x02", "stadium/1", "rally/16"] {
+        assert_eq!(Thing::parse(name).unwrap().to_string(), name);
+    }
+    for name in [
+        "rally/0",
+        "rally/17",
+        "rally/03",
+        "Rally/3",
+        "ral/3",
+        "rally/+3",
+        "rally/3\n",
+        "x",
+    ] {
+        assert_eq!(Thing::parse(name), None, "{name}");
     }
     assert_eq!(BlockId::parse("+f0c9a1be2d34477"), None);
     assert!(Day::parse("2028-02-29").is_some());

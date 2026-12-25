@@ -13,10 +13,11 @@ mod zip;
 
 pub use block::{Look, OwnBlock, Part, Words};
 pub use check::{
-    COPIED_FROM, Copied, Finding, Footprint, GamesShapes, Origin, Place, apart, findings,
-    findings_of, games_shapes, triangles_of,
+    At, COPIED_FROM, Copied, Finding, Footprint, FromTheGame, GamesShapes, HALF_HAVE, LIFTED_FROM,
+    MOST_TRIANGLES, Origin, Place, apart, findings, findings_of, games_shapes, triangles_of,
 };
 pub use file::{
-    BasedOn, BlockFile, BlockId, BlockName, Day, FileError, Licence, MAX_FILE, MAX_LOOK, MadeFrom,
+    Before, BlockFile, BlockId, BlockName, Day, FileError, Licence, MAX_FILE, MAX_LOOK, MadeFrom,
+    Thing,
 };
 pub use shape::{LeftOut, MAX_BYTES, MAX_REACH, MAX_TRIANGLES, Shape, ShapeError};

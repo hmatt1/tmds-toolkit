@@ -24,6 +24,7 @@ fn squares(height: impl Fn(i32, i32) -> i32, is_open: impl Fn(i32, i32) -> bool)
 
 /// One cell, one layer.
 fn cell() -> Footprint {
+    assert_eq!(Footprint::of_size([1, 1, 1]).columns.len(), 1);
     let corner = [-CELL / 2, -CELL / 2];
     Footprint {
         columns: vec![Column { corner, top: 0 }],
@@ -32,7 +33,7 @@ fn cell() -> Footprint {
 
 fn said(given: &Given) -> Vec<Finding> {
     let shape = Shape::build(&given.0, &given.1, None).unwrap().0;
-    findings(&shape, Some(&cell()), 372)
+    findings(&shape, &cell(), Environment::Stadium)
 }
 
 fn codes(given: &Given) -> Vec<&'static str> {
@@ -116,28 +117,124 @@ fn each_thing_is_found_and_says_where() {
     for f in said(&high).iter().chain(&said(&holes)).chain(&said(&gap)) {
         let text = f.to_string();
         assert!(
-            f.place().is_some() && text.contains("x ") && !text.ends_with('.'),
+            f.place().is_some() && text.contains(" m, z ") && !text.ends_with('.'),
             "{text}"
         );
     }
-    assert!(said(&high)[0].to_string().contains("x 0.0, y 14.0, z"));
+    assert!(said(&high)[0].to_string().contains("x 0.0 m, y 14.0 m, z"));
 }
 
 #[test]
-fn too_many_and_a_grid_that_hides_something() {
-    let shape = |g: &Given| Shape::build(&g.0, &g.1, None).unwrap().0;
-    let flat = shape(&squares(|_, _| 0, |_, _| false));
-    let many = findings(&flat, None, 100);
+fn more_triangles_than_the_environment_has() {
+    let shape = |n: i32| {
+        let at = |i: i32| (2 * i - n) * CELL / 2 / n;
+        let corners: Vec<Place> = (0..=n)
+            .flat_map(|x| (0..=n).map(move |z| [at(x), 0, at(z)]))
+            .collect();
+        let all = (0..n * n).map(|i| (i / n * (n + 1) + i % n) as u32);
+        let m = n as u32 + 1;
+        let triangles: Vec<_> = all
+            .flat_map(|a| [([a, a + 1, a + m + 1], 0), ([a, a + m + 1, a + m], 0)])
+            .collect();
+        Shape::build(&corners, &triangles, None).unwrap().0
+    };
+    // 338 are more than any in Rally, and not in the other two.
+    let of = |e| findings(&shape(13), &cell(), e);
+    assert_eq!(of(Environment::Stadium), []);
+    let many = Finding::ManyTriangles {
+        count: 338,
+        environment: Environment::Rally,
+    };
+    assert_eq!(of(Environment::Rally), std::slice::from_ref(&many));
+    assert!(many.to_string().contains("any block of Rally has (197)"));
+}
+
+/// The grid of another program: it leaves a triangle out of the cells in which it lies, and is not as ours.
+#[test]
+fn a_grid_that_hides_something() {
+    use crate::hzc::{Parts, write};
+    let g = squares(|_, _| 0, |_, _| false);
+    let good = Shape::build(&g.0, &g.1, None).unwrap().0;
+    let m = good.mesh();
+    let with = |change: &dyn Fn(&mut crate::hzc::Grid)| {
+        let mut grid = m.grid.clone().unwrap();
+        change(&mut grid);
+        let parts = Parts {
+            vertices: &m.vertices,
+            triangles: &m.triangles,
+            grid: Some(&grid),
+            surfaces: &m.surfaces,
+            materials: &[(b"own", b"")],
+        };
+        let shape = Shape::read(&write(&parts).unwrap()).unwrap();
+        findings(&shape, &cell(), Environment::Stadium)
+    };
+    assert_eq!(with(&|_| {}), []);
+    // Every entry for the triangles 5 and 9 names another one instead.
+    let hidden = with(&|g| {
+        for l in &mut g.links {
+            if [5, 9].contains(&l.triangle) {
+                l.triangle = 0;
+            }
+        }
+    });
     assert_eq!(
-        many,
-        [Finding::ManyTriangles {
-            count: 128,
-            most: 100
-        }]
+        hidden,
+        [Finding::NotInGrid { count: 2 }, Finding::OtherGrid]
     );
-    // Without the game nobody knows its cells.
-    let high = shape(&squares(|_, _| 14 * ONE, |_, _| false));
-    assert_eq!(findings(&high, None, 372), []);
+    assert!(
+        hidden[0]
+            .to_string()
+            .contains("leaves out 2 triangles: the car falls through")
+    );
+}
+
+/// Two thousand triangles that each cover everything, on the largest block there could be. Point by point that would be thousands of millions of steps.
+#[test]
+fn holes_are_found_quickly() {
+    let on = Footprint::of_size([20, 1, 20]);
+    let far = 10 * CELL;
+    let all: Vec<Corners> = (0..2048)
+        .map(|i| [[-far, i, -far], [-far, i, 3 * far], [3 * far, i, -far]])
+        .collect();
+    let began = std::time::Instant::now();
+    assert_eq!(holes(&all, &on), None);
+    assert!(began.elapsed().as_secs() < 5, "{:?}", began.elapsed());
+}
+
+/// Row by row it finds the same as point by point.
+#[test]
+fn rows_and_points_say_the_same() {
+    let mut seed = 3u64;
+    let mut next = |n: i32| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) as i32 % n
+    };
+    let (mut met, n) = (0, 64);
+    for i in 0..20_000 {
+        // Often with corners and edges exactly on points, and thin.
+        let step = [1, STEP / 2, STEP][i % 3];
+        let mut corner = || {
+            [
+                (next(CELL) - CELL / 2) / step * step,
+                0,
+                (next(CELL) - CELL / 2) / step * step,
+            ]
+        };
+        let t = [corner(), corner(), corner()];
+        if faces_up(&t) <= 0 {
+            continue;
+        }
+        let x = -CELL / 2 + next(n) * STEP + STEP / 2;
+        let from = -CELL / 2 + STEP / 2;
+        let row = covered(&t, x, from, n as usize);
+        for z in 0..n {
+            let is_in = row.as_ref().is_some_and(|r| r.contains(&(z as usize)));
+            assert_eq!(is_in, is_under(&t, x, from + z * STEP), "{t:?} {x} {z}");
+            met += usize::from(is_in);
+        }
+    }
+    assert!(met > 10_000, "{met}");
 }
 
 #[test]

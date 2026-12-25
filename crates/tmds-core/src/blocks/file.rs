@@ -12,12 +12,14 @@ use crate::names::is_name;
 use crate::pieces::{Catalog, Environment, PieceList};
 
 /// The largest file.
-pub const MAX_FILE: usize = 32 << 20;
+pub const MAX_FILE: usize = 64 << 20;
 /// The largest look, a `.glb`.
 pub const MAX_LOOK: usize = 8 << 20;
-const MAX_JSON: usize = 64 << 10;
+const MAX_JSON: usize = 256 << 10;
 /// Those of today are 7. The others are of later versions.
-const MAX_ENTRIES: usize = 64;
+const MAX_ENTRIES: usize = 256;
+/// So many blocks can have been changed one after the other.
+const MAX_BEFORE: usize = 100;
 
 const FORMAT: &str = "tmds-block";
 /// The version of what is written here, and what a reader has to understand of it at least.
@@ -73,7 +75,7 @@ fn cells([x, y, z]: [u8; 3]) -> String {
 }
 
 /// One of the game's blocks, as every command calls it: `sta/0x02`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BlockName {
     pub environment: Environment,
     pub id: u8,
@@ -185,33 +187,130 @@ impl Licence {
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|l| l.name() == s)
     }
-}
 
-/// It was made by changing one of the game's blocks: then something of the game is in it, and it is not shared.
-#[derive(Debug, Clone, PartialEq)]
-pub struct MadeFrom {
-    pub block: BlockName,
-    pub shape: bool,
-    pub look: bool,
-    more: Map<String, Value>,
-}
-
-impl MadeFrom {
-    pub fn new(block: BlockName, shape: bool, look: bool) -> Self {
-        Self {
-            block,
-            shape,
-            look,
-            more: Map::new(),
+    /// Whether a change of something can have this licence, if that had `before`. Where nobody has said anything, or it says to ask, only *ask* keeps to it.
+    pub fn may_follow(&self, before: Option<&Self>) -> bool {
+        match before {
+            Some(Self::Cc0) => true,
+            Some(Self::CcBy) => *self != Self::Cc0,
+            Some(Self::CcBySa) => *self == Self::CcBySa,
+            Some(Self::CcByNc) => matches!(self, Self::CcByNc | Self::Ask),
+            None | Some(Self::Ask | Self::Other(_)) => *self == Self::Ask,
         }
     }
 }
 
-/// Of which version of somebody's block it is a change.
+/// Something of the game that a block can be made from: one of its blocks, `sta/0x02`, or one of its cars, `rally/3`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Thing {
+    Block(BlockName),
+    /// Its skins are counted from 1 to 16, as the game shows them.
+    Car(Environment, u8),
+}
+
+impl fmt::Display for Thing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Block(name) => name.fmt(f),
+            Self::Car(e, skin) => write!(f, "{}/{skin}", e.name().to_ascii_lowercase()),
+        }
+    }
+}
+
+impl Thing {
+    /// Only as it is written: whatever else stands in a stranger's file is never shown.
+    pub fn parse(s: &str) -> Option<Self> {
+        let block = BlockName::parse(s).map(Self::Block);
+        let car = || {
+            let (car, skin) = s.split_once('/')?;
+            let skin = skin.parse().ok().filter(|n| (1..=16).contains(n))?;
+            let car = Self::Car(Environment::parse(car)?, skin);
+            (car.to_string() == s).then_some(car)
+        };
+        block.or_else(car)
+    }
+}
+
+/// What of the game was changed to make it: then something of the game is in it, and it is not shared. **What nobody here understands counts, and is kept:** a later version
+/// may say more, and saying nothing about it would be wrong.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MadeFrom {
+    list: Vec<Value>,
+    /// It is no list at all, but whatever stands in `list` alone.
+    is_odd: bool,
+}
+
+impl MadeFrom {
+    fn read(v: Option<Value>) -> Self {
+        let (list, is_odd) = match v {
+            None | Some(Value::Null) => (Vec::new(), false),
+            Some(Value::Array(list)) => (list, false),
+            Some(odd) => (vec![odd], true),
+        };
+        Self { list, is_odd }
+    }
+
+    fn json(&self) -> Value {
+        match &self.list[..] {
+            [] => Value::Null,
+            [odd] if self.is_odd => odd.clone(),
+            list => Value::Array(list.to_vec()),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    /// `None` for what this version does not understand.
+    pub fn things(&self) -> impl Iterator<Item = Option<Thing>> {
+        self.list.iter().map(thing_of)
+    }
+
+    /// Notes it. What is there stays: nobody can take back that something was made from the game.
+    pub fn add(&mut self, thing: Thing, shape: bool, look: bool) {
+        self.is_odd = false;
+        let is_it = |v: &&mut Value| thing_of(v) == Some(thing);
+        if let Some(Value::Object(o)) = self.list.iter_mut().find(is_it) {
+            for (key, is_so) in [("shape", shape), ("look", look)] {
+                if is_so {
+                    o.insert(key.into(), true.into());
+                }
+            }
+            return;
+        }
+        let key = match thing {
+            Thing::Block(_) => "block",
+            Thing::Car(..) => "car",
+        };
+        let one = json!({ key: thing.to_string(), "shape": shape, "look": look });
+        self.list.push(one);
+    }
+}
+
+impl MadeFrom {
+    /// Something of the game that nobody can name.
+    pub fn add_unknown(&mut self) {
+        if !self.things().any(|t| t.is_none()) {
+            self.is_odd = false;
+            self.list.push(json!({ "look": true }));
+        }
+    }
+}
+
+fn thing_of(v: &Value) -> Option<Thing> {
+    let at = |key| v.get(key).and_then(Value::as_str).and_then(Thing::parse);
+    at("block").or_else(|| at("car"))
+}
+
+/// A version of somebody's block that this one is a change of, with what they had said about it: whoever has the file can see whom to ask, also when theirs is gone.
 #[derive(Debug, Clone, PartialEq)]
-pub struct BasedOn {
+pub struct Before {
     pub id: BlockId,
     pub revision: u32,
+    pub name: Option<String>,
+    pub author: Option<String>,
+    pub licence: Option<Licence>,
     more: Map<String, Value>,
 }
 
@@ -230,8 +329,9 @@ pub struct BlockFile {
     /// The footprint of the game's block in cells, so that a file can be checked without the game.
     pub size: [u8; 3],
     /// **What the file says of itself.** Whoever has the game compares ([`super::copied_from`]).
-    pub made_from: Option<MadeFrom>,
-    pub based_on: Option<BasedOn>,
+    pub made_from: MadeFrom,
+    /// The block it is a change of, then the one that was a change of, and so on.
+    pub based_on: Vec<Before>,
     version: u32,
     /// What this version does not know. It is kept.
     more: Map<String, Value>,
@@ -250,8 +350,8 @@ impl BlockFile {
             licence: None,
             changed: None,
             size,
-            made_from: None,
-            based_on: None,
+            made_from: MadeFrom::default(),
+            based_on: Vec::new(),
             version: VERSION,
             more: Map::new(),
             other: Vec::new(),
@@ -267,16 +367,21 @@ impl BlockFile {
 
     /// A change of somebody else's block: another block, which says where it came from. Author and licence were theirs to say, and are empty.
     pub fn as_ones_own(&self, id: BlockId) -> Self {
+        let before = Before {
+            id: self.id,
+            revision: self.revision,
+            name: Some(self.name.clone()),
+            author: self.author.clone(),
+            licence: self.licence.clone(),
+            more: Map::new(),
+        };
+        let earlier = self.based_on.iter().cloned();
         Self {
             id,
             revision: 1,
             author: None,
             licence: None,
-            based_on: Some(BasedOn {
-                id: self.id,
-                revision: self.revision,
-                more: Map::new(),
-            }),
+            based_on: std::iter::once(before).chain(earlier).collect(),
             ..self.clone()
         }
     }
@@ -284,6 +389,11 @@ impl BlockFile {
     /// Names of entries that this version does not know. They are kept.
     pub fn unknown_entries(&self) -> impl Iterator<Item = &str> {
         self.other.iter().map(|(name, _)| name.as_str())
+    }
+
+    /// Whether anything is in it that this version does not know: nobody can say here what that is.
+    pub fn has_unknown(&self) -> bool {
+        !self.other.is_empty() || !self.more.is_empty()
     }
 
     /// The names of the entries of its looks, with the looks.
@@ -313,7 +423,8 @@ impl BlockFile {
         if at.len() > MAX_JSON {
             return Err(FileError::NotABlock);
         }
-        let json: Value = serde_json::from_slice(&bytes[at]).map_err(|_| FileError::NotABlock)?;
+        let text = std::str::from_utf8(&bytes[at]).map_err(|_| FileError::NotABlock)?;
+        let json: Value = serde_json::from_str(text).map_err(|_| FileError::NotABlock)?;
         let Value::Object(mut json) = json else {
             return Err(FileError::NotABlock);
         };
@@ -329,6 +440,7 @@ impl BlockFile {
         if number("needs")? > NEEDS {
             return Err(FileError::Newer);
         }
+        is_clear(text).map_err(FileError::Field)?;
         let (version, revision) = (number("version")?, number("revision")?);
 
         let mut parts: [Part; 2] = Default::default();
@@ -353,6 +465,17 @@ impl BlockFile {
             } else {
                 other.push(((*name).to_owned(), bytes.into()));
             }
+        }
+        // Nothing can be a file and a folder.
+        let is_folder = |n: &String| {
+            let mut all = names.iter();
+            all.any(|m| {
+                m.strip_prefix(n.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+            })
+        };
+        if let Some(name) = names.iter().find(|n| is_folder(n)) {
+            return Err(FileError::Name(name.clone()));
         }
         let has_any = |p: &Part| p.shape.is_some() || p.look.is_some() || p.far.is_some();
         if !parts.iter().any(has_any) {
@@ -385,30 +508,34 @@ impl BlockFile {
             let all: Option<Vec<u8>> = a.iter().map(one).collect();
             <[u8; 3]>::try_from(all?).ok()
         });
-        let object = |json: &mut Map<String, Value>, key: &'static str| match json.remove(key) {
-            None | Some(Value::Null) => Ok(None),
-            Some(Value::Object(o)) => Ok(Some(o)),
-            _ => Err(FileError::Field(key)),
+        let licence_of = |l: String| Licence::parse(&l).unwrap_or(Licence::Other(l));
+        let made_from = MadeFrom::read(json.remove("made_from"));
+        let wrong = || FileError::Field("based_on");
+        let based_on = match json.remove("based_on") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(all)) if all.len() <= MAX_BEFORE => all,
+            _ => return Err(wrong()),
         };
-        let made_from = object(json, "made_from")?.map(|mut o| {
-            let mut is = |key| o.remove(key).as_ref().and_then(Value::as_bool);
-            let (shape, look) = (is("shape"), is("look"));
-            let wrong = || FileError::Field("made_from");
-            Ok(MadeFrom {
-                block: block(&mut o, "block").map_err(|_| wrong())?,
-                shape: shape.ok_or_else(wrong)?,
-                look: look.ok_or_else(wrong)?,
-                more: o,
-            })
-        });
-        let based_on = object(json, "based_on")?.map(|mut o| {
+        let before = |v: Value| -> Result<Before, FileError> {
+            let Value::Object(mut o) = v else {
+                return Err(wrong());
+            };
             let revision = o.remove("revision").as_ref().and_then(Value::as_u64);
             let revision = revision.and_then(|r| u32::try_from(r).ok());
             let is_right = id(&mut o).zip(revision.filter(|r| *r > 0));
-            let (id, revision) = is_right.ok_or(FileError::Field("based_on"))?;
-            let more = o;
-            Ok(BasedOn { id, revision, more })
-        });
+            let (id, revision) = is_right.ok_or_else(wrong)?;
+            let mut said = |key| text(&mut o, key).map_err(|_| wrong());
+            let (name, author, licence) = (said("name")?, said("author")?, said("licence")?);
+            Ok(Before {
+                id,
+                revision,
+                name,
+                author,
+                licence: licence.map(licence_of),
+                more: o,
+            })
+        };
+        let based_on: Result<Vec<Before>, FileError> = based_on.into_iter().map(before).collect();
         let licence = text(json, "licence")?;
         let changed =
             text(json, "changed")?.map(|d| Day::parse(&d).ok_or(FileError::Field("changed")));
@@ -418,11 +545,11 @@ impl BlockFile {
             revision,
             name: text(json, "name")?.ok_or(FileError::Field("name"))?,
             author: text(json, "author")?,
-            licence: licence.map(|l| Licence::parse(&l).unwrap_or(Licence::Other(l))),
+            licence: licence.map(licence_of),
             changed: changed.transpose()?,
             size: size.ok_or(FileError::Field("size"))?,
-            made_from: made_from.transpose()?,
-            based_on: based_on.transpose()?,
+            made_from,
+            based_on: based_on?,
             block: Arc::new(OwnBlock {
                 environment: stands_for.environment,
                 stands_for: stands_for.id,
@@ -479,19 +606,18 @@ impl BlockFile {
 
     /// `block.json`: one field on each line, those that nobody knows at the end.
     fn json(&self) -> String {
-        let made_from = self.made_from.as_ref().map(|m| {
-            let mut o = m.more.clone();
-            o.insert("block".into(), m.block.to_string().into());
-            o.insert("shape".into(), m.shape.into());
-            o.insert("look".into(), m.look.into());
-            Value::Object(o)
-        });
-        let based_on = self.based_on.as_ref().map(|b| {
+        let before = |b: &Before| {
             let mut o = b.more.clone();
             o.insert("id".into(), b.id.to_string().into());
             o.insert("revision".into(), b.revision.into());
+            o.insert("name".into(), json!(b.name));
+            o.insert("author".into(), json!(b.author));
+            let licence = b.licence.as_ref().map(Licence::name);
+            o.insert("licence".into(), json!(licence));
             Value::Object(o)
-        });
+        };
+        let based_on: Vec<Value> = self.based_on.iter().map(before).collect();
+        let based_on = Some(based_on).filter(|b| !b.is_empty());
         let known = [
             ("format", json!(FORMAT)),
             ("version", json!(self.version.max(VERSION))),
@@ -504,7 +630,7 @@ impl BlockFile {
             ("changed", json!(self.changed.map(|d| d.to_string()))),
             ("stands_for", json!(self.stands_for().to_string())),
             ("size", json!(self.size)),
-            ("made_from", json!(made_from)),
+            ("made_from", self.made_from.json()),
             ("based_on", json!(based_on)),
         ];
         let more = self.more.iter().map(|(k, v)| (k.as_str(), v.clone()));
@@ -514,10 +640,64 @@ impl BlockFile {
     }
 }
 
-/// Letters, figures, `.`, `_`, `-` and `/`: 1 to 64 of them. No name is ever used as a path.
+/// Letters, figures, `.`, `_`, `-` and `/`: 1 to 64 of them. No part between two `/` is empty, `.` or `..`. No name is ever used as a path here, but whoever unpacks the file
+/// with another program does that.
 fn is_entry(name: &str) -> bool {
     let is_right = |b: u8| b.is_ascii_alphanumeric() || b"._-/".contains(&b);
-    (1..=64).contains(&name.len()) && name.bytes().all(is_right)
+    (1..=64).contains(&name.len())
+        && name.bytes().all(is_right)
+        && name.split('/').all(|p| !matches!(p, "" | "." | ".."))
+}
+
+/// Whether a list means the same to everybody and comes back as it was: no field is there twice, and no whole number is so large that it would be changed. `text` is JSON
+/// already.
+fn is_clear(text: &str) -> Result<(), &'static str> {
+    let b = text.as_bytes();
+    // For each open object the names in it; none for a list.
+    let mut open: Vec<Option<HashSet<String>>> = Vec::new();
+    let mut i = 0;
+    while let Some(&c) = b.get(i) {
+        match c {
+            b'{' => open.push(Some(HashSet::new())),
+            b'[' => open.push(None),
+            b'}' | b']' => {
+                open.pop();
+            }
+            b'"' => {
+                let from = i;
+                i += 1;
+                while b.get(i).is_some_and(|c| *c != b'"') {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                let end = i + 1;
+                let is_name = text
+                    .get(end..)
+                    .is_some_and(|t| t.trim_start().starts_with(':'));
+                if let (true, Some(Some(names))) = (is_name, open.last_mut()) {
+                    // A name can be written in several ways.
+                    let name = text.get(from..end).map(serde_json::from_str::<String>);
+                    if !names.insert(name.and_then(Result::ok).unwrap_or_default()) {
+                        return Err("a field that is there twice");
+                    }
+                }
+            }
+            b'-' | b'0'..=b'9' => {
+                let len = b[i..]
+                    .iter()
+                    .take_while(|c| matches!(c, b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9'))
+                    .count();
+                let number = &text[i..i + len];
+                let is_whole = !number.contains(['.', 'e', 'E']);
+                if is_whole && number.parse::<i64>().is_err() && number.parse::<u64>().is_err() {
+                    return Err("a number that is too large, and has to be a text,");
+                }
+                i += len - 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    Ok(())
 }
 
 fn shown(name: &str) -> String {

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use super::Shape;
+use super::{Shape, Thing};
 use crate::pieces::Environment;
 use crate::rom::sha1;
 
@@ -30,8 +30,10 @@ const MAX_WORDS: usize = 4 << 20;
 pub struct Words {
     /// The names of objects, shapes, materials and pictures, and what is said about maker and copyright. Each once, sorted.
     pub names: Vec<String>,
-    /// The game's blocks and cars that our own notes name, like `sta/0x02` and `rally/3`: it was made by changing them.
-    pub from_game: Vec<String>,
+    /// The game's blocks and cars that our own notes name: it was made by changing them.
+    pub from_game: Vec<Thing>,
+    /// Such a note is there, but nobody can say what it names. **What stands there is never shown:** it can be anything.
+    pub from_unknown: bool,
 }
 
 impl Look {
@@ -65,13 +67,38 @@ impl Look {
         }
         let json = self.0.get(from..from.checked_add(len)?)?;
         let mut words = Words::default();
-        collect(&serde_json::from_slice(json).ok()?, "", false, &mut words);
-        for list in [&mut words.names, &mut words.from_game] {
-            list.sort_unstable();
-            list.dedup();
+        let json: Value = serde_json::from_slice(json).ok()?;
+        collect(&json, "", false, &mut words);
+        for node in json
+            .get("nodes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            note(node.get("extras").and_then(|e| e.get("tmds")), &mut words);
         }
+        words.names.sort_unstable();
+        words.names.dedup();
+        words.from_game.sort_unstable();
+        words.from_game.dedup();
         Some(words)
     }
+}
+
+/// What our note at an object says. Only things of the game have one with a role: also those that are neither a block nor a car.
+fn note(note: Option<&Value>, out: &mut Words) {
+    let Some(note) = note else { return };
+    let named: Vec<&Value> = ["block", "car"]
+        .iter()
+        .filter_map(|k| note.get(k))
+        .collect();
+    for v in &named {
+        match v.as_str().and_then(Thing::parse) {
+            Some(thing) => out.from_game.push(thing),
+            None => out.from_unknown = true,
+        }
+    }
+    out.from_unknown |= named.is_empty() && note.get("role").is_some();
 }
 
 /// `serde_json` goes no deeper than 128, so this doesn't either. `is_free`: inside of what other programs may write as they like.
@@ -81,9 +108,6 @@ fn collect(v: &Value, key: &str, is_free: bool, out: &mut Words) {
             for (k, v) in o {
                 // Our own notes: nothing personal, and what they say is known.
                 if k == "tmds" && is_free {
-                    let of = ["block", "car"].map(|k| v.get(k).and_then(Value::as_str));
-                    out.from_game
-                        .extend(of.into_iter().flatten().map(str::to_owned));
                     continue;
                 }
                 collect(v, k, is_free || k == "extras", out);
@@ -161,7 +185,33 @@ mod tests {
             "jo's photo",
         ];
         assert_eq!(words.names, names);
-        assert_eq!(words.from_game, ["sta/0x02"]);
+        assert_eq!(words.from_game, [Thing::parse("sta/0x02").unwrap()]);
+        assert!(!words.from_unknown);
+        // Whatever stands in a note: it is one of the game's things, or something unknown, and is never told.
+        let of = |note: &str| {
+            let json = format!(r#"{{"nodes": [{{"extras": {{"tmds": {note}}}}}]}}"#);
+            let words = Look::new(&glb(&json)).words().unwrap();
+            assert_eq!(words.names, [""; 0]);
+            (words.from_game.len(), words.from_unknown)
+        };
+        assert_eq!(of(r#"{"role": "car", "car": "rally/16"}"#), (1, false));
+        for odd in [
+            r#""sta/0x02\u001b[2J""#,
+            r#""rally/17""#,
+            r#""rally/03""#,
+            r#""Rally/3""#,
+            "5",
+            "null",
+            r#"["sta/0x02"]"#,
+        ] {
+            assert_eq!(
+                of(&format!(r#"{{"role": "block", "block": {odd}}}"#)),
+                (0, true),
+                "{odd}"
+            );
+        }
+        assert_eq!(of(r#"{"role": "model"}"#), (0, true));
+        assert_eq!(of(r#"{"version": 1}"#), (0, false));
         assert_eq!(Look::new(&glb("{")).words(), None);
         assert_eq!(Look::new(b"glTF").words(), None);
         let deep = "[".repeat(100_000);

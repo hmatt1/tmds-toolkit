@@ -154,7 +154,7 @@ enum BlocksCommand {
     /// Make a block of corners, triangles and surfaces, for programs that make shapes. The grid that the game needs is made for you.
     ///
     /// SHAPES is a file like `{"stands_for": "sta/0x02", "name": "Small hill", "unit": "m", "ground": {"corners": [[-16, 0, -16], [-16, 0, 16], [16, 1, 0]], "triangles": [[0, 1, 2, "grass"]]}}`,
-    /// with `ground`, `raised` or both. x goes to the left, y up and z ahead, with the middle of the block at 0. A triangle is hit from the side on which its corners run
+    /// with `ground`, `raised` or both. x goes to the left, y up and z ahead. 0 is the middle of the block's first cell; if it has more, they lie to the right (less x) and ahead (more z). A triangle is hit from the side on which its corners run
     /// anticlockwise. Surfaces are tarmac, grass, gravel, sand, rumble, dirt, wood, speedboost, speedtrap, loopdeloop, halfloop, stone, or their numbers 0 to 11, or null for none.
     /// With `"unit": "raw"` corners are whole numbers of 1/4096 m. Also possible: `author`, and `licence`: CC0-1.0, CC-BY-4.0, CC-BY-SA-4.0, CC-BY-NC-4.0 or ask.
     ///

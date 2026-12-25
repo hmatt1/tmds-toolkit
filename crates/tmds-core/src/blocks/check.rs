@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use super::{BlockFile, BlockName, Shape};
+use super::{BlockFile, BlockName, Shape, Thing};
 use crate::hzc::{Hzc, SurfaceType};
 use crate::pieces::{Catalog, Environment, Piece, collision_file};
 use crate::vfs::Vfs;
@@ -19,11 +19,13 @@ const CRACK: i32 = ONE / 20;
 /// From so many triangles on that are exactly those of a block of the game, a shape was made from it. **Measured:** shapes made of random corners on whole
 /// metres and flat fields of squares have two of them at most, since the game's corners are on no round numbers.
 pub const COPIED_FROM: usize = 4;
+/// The same for a block of the game with other heights, as a hill made out of it: from so many corners on that lie at the same places seen from above, if that is half of the block's.
+pub const LIFTED_FROM: usize = 8;
 
 /// A place in a shape, for telling somebody where to look: raw, in the shape's own coordinates.
 pub type Place = [i32; 3];
 
-/// The cells of a block as its shape sees them: unturned, with the middle of the block at 0.
+/// The cells of a block as its shape sees them: unturned. **0 is the middle of its first cell,** not of the block: the others lie towards less x and more z.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Footprint {
     columns: Vec<Column>,
@@ -60,7 +62,32 @@ impl Footprint {
         }
         Some(Self { columns })
     }
+
+    /// Whether every column of the other one is in this one as well, as high.
+    pub fn holds_all_of(&self, other: &Self) -> bool {
+        let has = |o: &Column| {
+            self.columns
+                .iter()
+                .any(|c| c.corner == o.corner && c.top >= o.top)
+        };
+        other.columns.iter().all(has)
+    }
+
+    /// The same without the game, from the size alone: every cell of it. Of the game's 58 forms some leave cells free.
+    pub fn of_size([sx, sy, sz]: [u8; 3]) -> Self {
+        let from = |i: u8| i32::from(i) * CELL - CELL / 2;
+        // From the first one, whose middle is at 0, towards less x and more z.
+        let all = (0..sx).flat_map(|x| (0..sz).map(move |z| [-from(x) - CELL, from(z)]));
+        let top = i32::from(sy) - 1;
+        Self {
+            columns: all.map(|corner| Column { corner, top }).collect(),
+        }
+    }
 }
+
+/// The most triangles that a shape of a block has, and how many half of them have at most, by environment (measured).
+pub const MOST_TRIANGLES: [usize; 3] = [360, 372, 197];
+pub const HALF_HAVE: [usize; 3] = [105, 82, 36];
 
 /// Something about a shape that its maker may not know.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,8 +106,11 @@ pub enum Finding {
         furthest: Place,
         by: i32,
     },
-    /// More triangles than any block of the game has.
-    ManyTriangles { count: usize, most: usize },
+    /// More triangles than any block of its environment has.
+    ManyTriangles {
+        count: usize,
+        environment: Environment,
+    },
     /// Triangles that the grid leaves out: the car falls through.
     NotInGrid { count: usize },
     /// Nobody can say whether the grid leaves something out.
@@ -89,12 +119,13 @@ pub enum Finding {
     OtherGrid,
 }
 
-/// Metres, to be read.
+/// To be read: `1.5 m`.
 fn m(raw: i32) -> String {
-    format!("{:.1}", f64::from(raw) / f64::from(ONE))
+    format!("{:.1} m", f64::from(raw) / f64::from(ONE))
 }
 
-struct At(Place);
+/// `x 4.2 m, y 1.3 m, z -7.8 m`: x to the left, y up, z ahead.
+pub struct At(pub Place);
 
 impl fmt::Display for At {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -141,14 +172,16 @@ impl fmt::Display for Finding {
             ),
             Self::Outside { count, furthest, by } => write!(
                 f,
-                "{} reach out of the block's cells, by {} m at most, at {}: a car there is not on this block for the game",
+                "{} reach out of the block's cells, by {} at most, at {}: a car there is not on this block for the game",
                 triangles(*count),
                 m(*by),
                 At(*furthest)
             ),
-            Self::ManyTriangles { count, most } => write!(
+            Self::ManyTriangles { count, environment } => write!(
                 f,
-                "{count} triangles are more than any block of the game has ({most}); a step takes the longer the more of them are near the car"
+                "{count} triangles are more than any block of {} has ({}); a step takes the longer the more of them are near the car",
+                environment.name(),
+                MOST_TRIANGLES[environment.index()]
             ),
             Self::NotInGrid { count } => write!(
                 f,
@@ -159,7 +192,7 @@ impl fmt::Display for Finding {
                 f.write_str("whether the grid leaves out a triangle cannot be said for these cells")
             }
             Self::OtherGrid => f.write_str(
-                "the grid is not as this version writes it. It counts as it is, and drives on it stay valid",
+                "its grid was made by another version of the toolkit. It counts as it is, and drives on it stay valid",
             ),
         }
     }
@@ -216,9 +249,9 @@ fn is_under([a, b, c]: &Corners, x: i32, z: i32) -> bool {
     side(a, b) >= 0 && side(b, c) >= 0 && side(c, a) >= 0
 }
 
-/// What there is to say. `on`: the cells of the block it stands for, if the game is open; `most`: the most triangles a block of the game has.
-pub fn findings(shape: &Shape, on: Option<&Footprint>, most: usize) -> Vec<Finding> {
-    let mut out = findings_of(shape.mesh(), on, most);
+/// What there is to say. `on`: the cells of the block it stands for.
+pub fn findings(shape: &Shape, on: &Footprint, environment: Environment) -> Vec<Finding> {
+    let mut out = findings_of(shape.mesh(), on, environment);
     match shape.missing_in_grid() {
         Some(0) => {}
         Some(count) => out.push(Finding::NotInGrid { count }),
@@ -231,20 +264,18 @@ pub fn findings(shape: &Shape, on: Option<&Footprint>, most: usize) -> Vec<Findi
 }
 
 /// The same of any mesh, without its grid.
-pub fn findings_of(mesh: &Hzc, on: Option<&Footprint>, most: usize) -> Vec<Finding> {
+pub fn findings_of(mesh: &Hzc, on: &Footprint, environment: Environment) -> Vec<Finding> {
     let all = corners(mesh);
     let up: Vec<Corners> = all.iter().filter(|t| faces_up(t) > 0).copied().collect();
     let mut out = Vec::new();
-    if let Some(on) = on {
-        out.extend(outside(&all, on));
-        out.extend(too_high(&up, on));
-    }
+    out.extend(outside(&all, on));
+    out.extend(too_high(&up, on));
     out.extend(only_from_below(mesh, &all, &up));
-    out.extend(holes(&up));
+    out.extend(holes(&up, on));
     out.extend(cracks(mesh));
-    if all.len() > most {
-        let count = all.len();
-        out.push(Finding::ManyTriangles { count, most });
+    let count = all.len();
+    if count > MOST_TRIANGLES[environment.index()] {
+        out.push(Finding::ManyTriangles { count, environment });
     }
     out
 }
@@ -303,26 +334,70 @@ fn only_from_below(mesh: &Hzc, all: &[Corners], up: &[Corners]) -> Option<Findin
     Some(Finding::OnlyFromBelow { count, at })
 }
 
-/// Places with ground all around them and none in them, on a net of points.
-fn holes(up: &[Corners]) -> Option<Finding> {
-    let along = |k: usize| up.iter().flatten().map(move |c| c[k]);
-    let (from_x, from_z) = (along(0).min()?, along(2).min()?);
-    let steps = |k: usize, from: i32| ((along(k).max().unwrap_or(from) - from) / STEP + 1) as usize;
-    let (nx, nz) = (steps(0, from_x), steps(2, from_z));
-    // The points lie in the middle of their squares, so none is on the border.
+/// For which points of a row a triangle that faces up lies over them, as seen from above: `from` is the first point, [`STEP`] apart, `n` of them. The row is at `x`.
+fn covered(t: &Corners, x: i32, from: i32, n: usize) -> Option<std::ops::Range<usize>> {
+    let (mut low, mut high) = (i64::MIN, i64::MAX);
+    for i in 0..3 {
+        // Of `is_under`: what an edge says about z.
+        let (p, q) = (t[i], t[(i + 1) % 3]);
+        let across = i64::from(q[0]) - i64::from(p[0]);
+        let part = (i64::from(q[2]) - i64::from(p[2])) * (i64::from(x) - i64::from(p[0]));
+        match across.signum() {
+            // z - p.z <= part / across
+            1 => high = high.min(i64::from(p[2]) + part.div_euclid(across)),
+            // z - p.z >= part / across, rounded up
+            -1 => low = low.max(i64::from(p[2]) - part.div_euclid(-across)),
+            _ if part < 0 => return None,
+            _ => {}
+        }
+    }
+    let (from, step) = (i64::from(from), i64::from(STEP));
+    let first = (low.saturating_sub(from).saturating_add(step - 1))
+        .div_euclid(step)
+        .max(0);
+    let last = high.saturating_sub(from).div_euclid(step).min(n as i64 - 1);
+    (first <= last).then(|| first as usize..last as usize + 1)
+}
+
+/// Places inside of the block with ground all around them and none in them, on a net of points.
+fn holes(up: &[Corners], on: &Footprint) -> Option<Finding> {
+    let along = |k: usize| on.columns.iter().map(move |c| c.corner[k]);
+    let (from_x, from_z) = (along(0).min()?, along(1).min()?);
+    let points =
+        |k: usize, from: i32| ((along(k).max().unwrap_or(from) - from + CELL) / STEP) as usize;
+    let (nx, nz) = (points(0, from_x), points(1, from_z));
+    // The points lie in the middle of their squares, so none is on the border of a cell.
     let at = |from: i32, i: usize| from + i as i32 * STEP + STEP / 2;
-    let mut covered = vec![false; nx * nz];
+    // Row by row: where a triangle begins and ends. So the work grows with the rows, and not with every point under every triangle.
+    let mut covers = vec![0i32; nx * (nz + 1)];
     for t in up {
-        let range = |k: usize, from: i32, n: usize| {
-            let low = t.iter().map(|c| c[k]).min().unwrap_or(from);
-            let high = t.iter().map(|c| c[k]).max().unwrap_or(from);
-            let first = ((low - from) / STEP) as usize;
-            first..(((high - from) / STEP) as usize + 1).min(n)
+        let row = |x: i32| {
+            ((i64::from(x) - i64::from(from_x)).div_euclid(STEP.into())).clamp(0, nx as i64)
+                as usize
         };
-        for x in range(0, from_x, nx) {
-            for z in range(2, from_z, nz) {
-                covered[x * nz + z] |= is_under(t, at(from_x, x), at(from_z, z));
+        let (low, high) = (t.iter().map(|c| c[0]).min()?, t.iter().map(|c| c[0]).max()?);
+        for x in row(low)..(row(high) + 1).min(nx) {
+            if let Some(r) = covered(t, at(from_x, x), at(from_z, 0), nz) {
+                covers[x * (nz + 1) + r.start] += 1;
+                covers[x * (nz + 1) + r.end] -= 1;
             }
+        }
+    }
+    let mut covered = vec![false; nx * nz];
+    // Cells that do not belong to the block count as outside.
+    let mut is_free = vec![true; nx * nz];
+    for c in &on.columns {
+        let [x0, z0] =
+            [(c.corner[0] - from_x) / STEP, (c.corner[1] - from_z) / STEP].map(|v| v as usize);
+        for x in x0..x0 + (CELL / STEP) as usize {
+            is_free[x * nz + z0..x * nz + z0 + (CELL / STEP) as usize].fill(false);
+        }
+    }
+    for x in 0..nx {
+        let mut n = 0;
+        for z in 0..nz {
+            n += covers[x * (nz + 1) + z];
+            covered[x * nz + z] = n > 0;
         }
     }
     // Whatever can be reached from the border without ground is outside.
@@ -335,7 +410,7 @@ fn holes(up: &[Corners]) -> Option<Finding> {
         while let Some(i) = open.pop() {
             let (x, z) = (i / nz, i % nz);
             size += 1;
-            is_outside |= x == 0 || z == 0 || x + 1 == nx || z + 1 == nz;
+            is_outside |= x == 0 || z == 0 || x + 1 == nx || z + 1 == nz || is_free[i];
             let beside = [
                 (x > 0).then(|| i - nz),
                 (x + 1 < nx).then(|| i + nz),
@@ -424,23 +499,56 @@ pub struct Copied {
     pub same: usize,
     /// Of so many in the shape.
     pub of: usize,
+    /// At so many places where the block has a corner this shape has one, too, seen from above: at whatever height, and however the triangles between them are cut.
+    pub corners: usize,
+    /// Of so many places where the block has one.
+    pub of_corners: usize,
 }
 
-/// What of the game is in a block: found by comparing, not by what its file says.
+/// Whether something of the game is in a block. **Only what gives [`FromTheGame::NothingFound`] may be shared without asking further.**
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FromTheGame {
+    Yes,
+    /// Everything in it was compared.
+    NothingFound,
+    /// Nothing was found, but there is something in it that nobody can compare here.
+    NobodyCanSay,
+}
+
+impl FromTheGame {
+    /// A word that never changes.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Yes => "yes",
+            Self::NothingFound => "nothing_found",
+            Self::NobodyCanSay => "nobody_can_say",
+        }
+    }
+}
+
+/// What of the game is in a block: what was found by comparing, and what is said.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Origin {
-    /// `None` as well if nobody has compared it: that needs the game.
     pub shape: Option<Copied>,
     /// The game's blocks and cars that the notes in its looks name. Those notes can be lost on the way through another program.
-    pub looks: Vec<String>,
+    pub looks: Vec<Thing>,
+    /// There is such a note that nobody understands.
+    pub looks_unknown: bool,
     /// Its file says so.
     pub is_said: bool,
+    /// Something in it was not compared: a shape, without the game; a look, whose pictures nobody can compare yet; what only a newer version knows.
+    pub is_open: bool,
 }
 
 impl Origin {
-    /// Then it is for one's own computer, and is not shared.
-    pub fn is_the_games(&self) -> bool {
-        self.shape.is_some() || !self.looks.is_empty() || self.is_said
+    pub fn answer(&self) -> FromTheGame {
+        let is_so =
+            self.shape.is_some() || !self.looks.is_empty() || self.looks_unknown || self.is_said;
+        match (is_so, self.is_open) {
+            (true, _) => FromTheGame::Yes,
+            (false, true) => FromTheGame::NobodyCanSay,
+            (false, false) => FromTheGame::NothingFound,
+        }
     }
 }
 
@@ -448,25 +556,42 @@ impl BlockFile {
     /// What of the game is in it. Without `games` its shapes are not compared.
     pub fn origin(&self, games: Option<&GamesShapes>) -> Origin {
         let parts = [&self.block.ground, &self.block.raised];
-        let shapes = parts.iter().filter_map(|p| p.shape.as_ref());
-        let copied = shapes.filter_map(|s| games?.copied_from(s, self.stands_for()));
-        let words = self.looks().filter_map(|(_, l)| l.words());
-        let mut looks: Vec<String> = words.flat_map(|w| w.from_game).collect();
-        looks.sort_unstable();
-        looks.dedup();
-        Origin {
+        let shapes: Vec<&Shape> = parts.iter().filter_map(|p| p.shape.as_ref()).collect();
+        let copied = shapes
+            .iter()
+            .filter_map(|s| games?.copied_from(s, self.stands_for()));
+        let mut out = Origin {
             shape: copied.max_by_key(|c| c.same),
-            looks,
-            is_said: self.made_from.is_some(),
+            is_said: !self.made_from.is_empty(),
+            is_open: self.has_unknown() || (games.is_none() && !shapes.is_empty()),
+            ..Origin::default()
+        };
+        for (_, look) in self.looks() {
+            out.is_open = true;
+            let words = look.words().unwrap_or_default();
+            out.looks.extend(words.from_game);
+            out.looks_unknown |= words.from_unknown;
         }
+        out.looks.sort_unstable();
+        out.looks.dedup();
+        out
     }
 }
 
-/// Every shape of the game by its triangles, for [`GamesShapes::copied_from`], and the numbers to compare with.
-pub struct GamesShapes {
-    all: Vec<(BlockName, HashSet<Corners>)>,
-    most: [usize; 3],
-    half: [usize; 3],
+/// Every shape of the game by its triangles, for [`GamesShapes::copied_from`].
+pub struct GamesShapes(Vec<(BlockName, HashSet<Corners>, HashSet<[i32; 2]>)>);
+
+impl Copied {
+    /// With enough triangles that are exactly the game's.
+    pub fn is_exact(&self) -> bool {
+        self.same >= COPIED_FROM
+    }
+
+    /// With corners at the places where the block has them. **Measured:** among 1120 made-up shapes dense fields met 10 places by chance, but never more than a sixth of a block's, and small
+    /// ones up to 5 of 12.
+    pub fn is_lifted(&self) -> bool {
+        self.corners >= LIFTED_FROM && 2 * self.corners >= self.of_corners
+    }
 }
 
 fn any_way(mut t: Corners) -> Corners {
@@ -474,50 +599,46 @@ fn any_way(mut t: Corners) -> Corners {
     t
 }
 
+/// Where a shape has corners, seen from above.
+fn places(mesh: &Hzc) -> HashSet<[i32; 2]> {
+    mesh.vertices.iter().map(|v| [v[0], v[2]]).collect()
+}
+
 impl GamesShapes {
-    pub fn read(vfs: &Vfs<'_>, catalog: &Catalog) -> Self {
-        let mut out = Self {
-            all: Vec::new(),
-            most: [0; 3],
-            half: [0; 3],
-        };
-        for environment in Environment::ALL {
-            let mut counts = Vec::new();
-            for piece in catalog.env(environment).pieces.values() {
-                let block = BlockName {
-                    environment,
-                    id: piece.id,
-                };
-                for (_, mesh) in games_shapes(vfs, piece, environment) {
-                    counts.push(mesh.triangles.len());
-                    let all = corners(&mesh).into_iter().map(any_way).collect();
-                    out.all.push((block, all));
-                }
-            }
-            counts.sort_unstable();
-            let i = environment.index();
-            out.most[i] = counts.last().copied().unwrap_or(0);
-            out.half[i] = counts.get(counts.len() / 2).copied().unwrap_or(0);
-        }
-        out
+    /// Of no game at all.
+    #[cfg(test)]
+    pub(super) fn none() -> Self {
+        Self(Vec::new())
     }
 
-    /// The most triangles a block of this environment has, and how many half of them have at most.
-    pub fn triangles(&self, environment: Environment) -> (usize, usize) {
-        (
-            self.most[environment.index()],
-            self.half[environment.index()],
-        )
+    pub fn read(vfs: &Vfs<'_>, catalog: &Catalog) -> Self {
+        let mut out = Vec::new();
+        for environment in Environment::ALL {
+            for piece in catalog.env(environment).pieces.values() {
+                let id = piece.id;
+                let block = BlockName { environment, id };
+                for (_, mesh) in games_shapes(vfs, piece, environment) {
+                    let all = corners(&mesh).into_iter().map(any_way).collect();
+                    out.push((block, all, places(&mesh)));
+                }
+            }
+        }
+        Self(out)
     }
 
     /// The block with the most triangles in common, if there are at least [`COPIED_FROM`]. `first`: if two have as many, rather this one.
     pub fn copied_from(&self, shape: &Shape, first: BlockName) -> Option<Copied> {
         let own: Vec<Corners> = corners(shape.mesh()).into_iter().map(any_way).collect();
-        let same = |all: &HashSet<Corners>| own.iter().filter(|t| all.contains(*t)).count();
-        let all = self.all.iter().map(|(block, all)| (*block, same(all)));
-        let (block, same) = all.max_by_key(|(b, n)| (*n, *b == first))?;
-        let of = own.len();
-        (same >= COPIED_FROM).then_some(Copied { block, same, of })
+        let above = places(shape.mesh());
+        let all = self.0.iter().map(|(block, triangles, places)| Copied {
+            block: *block,
+            same: own.iter().filter(|t| triangles.contains(*t)).count(),
+            of: own.len(),
+            corners: places.intersection(&above).count(),
+            of_corners: places.len(),
+        });
+        let all = all.filter(|c| c.is_exact() || c.is_lifted());
+        all.max_by_key(|c| (c.is_exact(), c.same, c.corners, c.block == first))
     }
 }
 
@@ -531,14 +652,20 @@ pub fn apart(driven: &[Corners], seen: &[Corners]) -> Option<(i32, Place)> {
     let float = |p: Place| p.map(|c| f64::from(c) / f64::from(ONE));
     let seen: Vec<[[f64; 3]; 3]> = seen.iter().map(|t| t.map(float)).collect();
     let mut worst: Option<(f64, [f64; 3])> = None;
-    // A point for every 2 m, and never so many that it takes long.
-    let fine = |t: &[[f64; 3]; 3]| {
+    // A point for every 2 m, and fewer if that would take long.
+    let fine = |t: &[[f64; 3]; 3], most: usize| {
         let long = (0..3).map(|i| length(sub(t[i], t[(i + 1) % 3])));
-        (long.fold(0.0, f64::max) / 2.0).ceil().clamp(1.0, 16.0) as usize
+        ((long.fold(0.0, f64::max) / 2.0).ceil() as usize).clamp(1, most)
     };
+    const POINTS: usize = 20_000;
+    let points = |most: usize| -> usize {
+        let all = driven.iter().map(|t| fine(&t.map(float), most));
+        all.map(|n| (n + 1) * (n + 2) / 2).sum()
+    };
+    let most = (1..=16).rev().find(|n| points(*n) <= POINTS).unwrap_or(1);
     for t in driven {
         let t = t.map(float);
-        let n = fine(&t);
+        let n = fine(&t, most);
         for i in 0..=n {
             for j in 0..=n - i {
                 let (u, v) = (i as f64 / n as f64, j as f64 / n as f64);
