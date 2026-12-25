@@ -8,6 +8,9 @@ use super::*;
 use crate::library::ghost::RaceKind;
 use crate::library::index::TRACK;
 
+/// Tracks for others, and from them.
+#[path = "give_tests.rs"]
+mod give_tests;
 /// Solutions of puzzles.
 #[path = "solution_tests.rs"]
 mod solution_tests;

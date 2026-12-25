@@ -451,7 +451,9 @@ fn a_file_from_a_stranger_is_refused_or_put_right() {
         why(&|j| j["format"] = "tmds-project".into()),
         refused("not_recognised")
     );
-    assert_eq!(why(&|j| j["needs"] = 3.into()), refused("newer"));
+    // The form for others is never stored, and is said to be what it is.
+    assert_eq!(why(&|j| j["needs"] = 3.into()), refused("shared"));
+    assert_eq!(why(&|j| j["needs"] = 4.into()), refused("newer"));
     assert_eq!(why(&|j| j["needs"] = Json::Null), refused("damaged"));
     assert_eq!(why(&|j| j["laps"] = 300.into()), refused("damaged"));
     assert_eq!(

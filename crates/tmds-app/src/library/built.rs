@@ -594,6 +594,10 @@ impl TmdsApp {
         }
     }
 
+    pub(super) fn show_track_here(&mut self, number: u32) {
+        self.show_builder(number);
+    }
+
     fn show_builder(&mut self, number: u32) {
         self.host
             .studio()
@@ -605,8 +609,13 @@ impl TmdsApp {
 
     /// Whether this was a wish about a track.
     pub(super) fn grant_track(&mut self, w: Wish) -> bool {
-        let Wish::BinTrack(number) = w else {
-            return false;
+        let number = match w {
+            Wish::BinTrack(number) => number,
+            Wish::ShareTrack(number) => {
+                self.share_track(number);
+                return true;
+            }
+            _ => return false,
         };
         self.desk.built.none_in.set(None);
         self.see_changes();

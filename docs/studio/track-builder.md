@@ -294,49 +294,71 @@ In the list of tracks, *Built here* is a part of **Your tracks**, above *Built i
 ```
 
 - **`blocks`:** name, cell x, y, z, `rotation`, in the game's order. The name is the one of [commands.md](commands.md) 2, `sta/0x07`, so that blocks of one's own (M23) can have names of another kind. **No model, picture or anything else of the game.**
-- **`id`** is random and made once. With it a track is the same one after any change, and two new tracks with the same content are two. A copy gets a new one, and a shared file has none.
+- **`id`** is random and made once. With it a track is the same one after any change, and two new tracks with the same content are two. A copy gets a new one, and a shared file has none (4.6).
 - **`times`:** the best of each layout and kind, by the fingerprint of the layout (5.4). So undo, or going back, finds the time again. 50 at most, the latest ones; those of the present layout and of the states in `before` are spared. **`not_in_one_go`** is there if it was not driven in one go: the bits of hunting's part 3 (1 went back, 16 step by step); one that nobody knows counts as such. **`drive`** is how it was driven: which buttons were held, and for how many updates. With the physics of version `sim` they give the whole drive again, to the last bit; a ghost's file is many times as large. Step 4 makes the author's ghost of it. If a file gets too large, these go first, the oldest before the others, then times, then earlier states. What was driven with another version of the physics is driven again when there is a new time on that layout, and stays only if it still gives its time.
 - **`goals`**, **`difficulty`**, **`changed`**, **`author`:** what the game's own form has ([custom-tracks.md](../formats/custom-tracks.md) 1.2), from the start, so that no track has to be guessed at later. `goals` as null are the author's time + 2, + 5, + 10 s. The app only writes `author` when somebody types one.
 - **`author`** and **`source`** (where a converted track is from, M24) are reserved: kept if they are there, never made up.
-- **Newer and older versions** as for projects ([session.md](session.md) 10): `needs` above ours is refused and said so; **fields that this version doesn't know are written back.** `needs` 2 will be the form for sharing (4.6). A grid larger than 20 x 20 x 20, more than 126 blocks, and blocks of one's own get the next numbers, as they are built. **A file says the lowest number that can read it,** and not the version that wrote it: a plain track stays at 1.
+- **Newer and older versions** as for projects ([session.md](session.md) 10): `needs` above ours is refused and said so; **fields that this version doesn't know are written back.** `needs` 2 is a solution of a puzzle, and 3 the form for sharing (4.6), which is never stored. A grid larger than 20 x 20 x 20, more than 126 blocks, and blocks of one's own get the next numbers, as they are built. **A file says the lowest number that can read it,** and not the version that wrote it: a plain track stays at 1.
 - **Blocks of one's own** will need another fingerprint, `tmds-layout-2`, that has a checksum of each such block: the same name with another shape is another track to drive on. Today's `tmds-layout-1` ([studio-ghost.md](../formats/studio-ghost.md) 2.5) stays for tracks of the game's blocks only.
 - **Read like anything from a stranger:** 256 KB at most, then every value within its limits, then the blocks against the person's own game; what is wrong refuses the file and names the block. Names go through the library's `rules::clean`.
 
-### 4.6 Sharing, designed now because copies begin with step 2
+### 4.6 Sharing: one file for a friend
+
+**Built** (step 5): *Share it* under *More* in the builder makes the file; *Add file*, a drop and a phone's `+` open it. Code: `tmds-core/src/build/shared.rs` (what is the game's), `tmds-session/src/build/share.rs` (the form), `tmds-app/src/library/give.rs` and `viewers/track.rs`
+(the two pages).
 
 **The layout of a race is the game's.** A shared file must not carry it, whatever the track says of itself. So `begun_from` is only a hint for the person, and never decides anything.
 
 **What is the game's is found by comparing,** when a file is made: with each of its 123 tracks, the small examples among them. For each of the four rotations, blocks of the same kind and turn vote for how far the track was moved; the most votes win. A block's place for that is the middle of what it fills, not its cell, which lies in another corner after a turn. The blocks that then are the same, in kind, place and turn, are the game's, if they are **16 or more, or 8 or more and at least a quarter of that track**. A copy of a copy, a copy that was moved or turned, and a file that has lost its `begun_from` come out the same.
 
-**And again with the rest,** until nothing reaches the limit: a track cut in two, with the halves moved apart by different amounts, has two answers, and one comparison finds only the larger half. What was found is taken out, and what is left is compared with all 123 tracks anew, each of them whole, so that the same half put down twice is found twice. The quarter is always one of the whole game track. Each round takes out 8 blocks at least, so there are 15 rounds at most. No round finds what is not there: blocks that match in the rest match in the whole track too, so the limits below hold for every round. *(Not measured yet: how much is left of tracks cut into more pieces. A piece with fewer than 8 blocks is never found.)*
+**And again with the rest,** until nothing reaches the limit: a track cut in two, with the halves moved apart by different amounts, has two answers, and one comparison finds only the larger half. What was found is taken out, and what is left is compared with all 123 tracks anew, each of them whole, so that the same half put down twice is found twice. The quarter is always one of the whole game track. Each round takes out 8 blocks at least, so there are 15 rounds at most. No round finds what is not there: blocks that match in the rest match in the whole track too, so the limits below hold for every round.
 
 **Measured** (2026-12-24, all 123 tracks, 2460 pairs of one environment, in a program that is not kept):
 
 - **Two different tracks of the game share 13 blocks at most** after the best move and turn, nearly all of them 0 to 6. The only exception are Rally C2 and D2, with 52: one was evidently made from the other. So 16 is no chance, and nobody's own track is taken for the game's.
 - **Nothing that is missed has more than 15 blocks of the game.** Of copies in which every block was kept with a chance of one in two, 111 of 123 are found, and the others have 7 or fewer blocks of the game's. With a quarter alone (first planned) copies of large tracks slipped through with 25 to 30 blocks.
 - Six of the game's tracks have fewer than 12 blocks: what is kept of them is a start and a little road, and is not found.
-- It takes 0.5 ms.
+
+**Measured again as built** (`tests/shared_corpus.rs`, which stays):
+
+- Reading all 123 takes 4.5 ms, and finding, packing and putting together again at most 1.7 ms for a track.
+- The 120 tracks with 8 blocks or more are found whole.
+- **Of the 101 with 32 blocks or more, cut in two** with one half raised by a row, all 101 are found in both halves, with fewer than 8 blocks left.
+- **Every block raised by 0, 1 or 2 rows by chance,** which cuts a track into three that lie in each other: 0 blocks are left of most tracks, and 18 at the very most, in three lots that are each below the limit.
 
 **The form has only what was changed:**
 
 ```json
-{ "format": "tmds-track", "version": 1, "needs": 2, "layout": "77e0...", "environment": "stadium",
+{ "format": "tmds-track", "version": 3, "needs": 3, "environment": "stadium", "kind": "race", "time_of_day": "day", "laps": 3, "layout": "77e0...",
   "from": [{ "track": "sta/easy/0", "moved": [2, 0, 0], "rotation": 0 }],
-  "blocks": [[0, 0, 14], ["sta/0x07", 12, 0, 6, 0], [0, 15, 20], ["sta/0x02", 13, 0, 6, 1]] }
+  "blocks": [[0, 0, 14], ["sta/0x07", 12, 0, 6, 0], [0, 15, 20], ["sta/0x02", 13, 0, 6, 1]],
+  "name": "Hills", "author": "Jo", "ghosts": ["<base64>"], "own_blocks": ["<base64>"] }
 ```
 
 - In `blocks`, three numbers are a run of a game track: which one of `from`, the first block in the game's order (Rally: every 57 first), how many. Five values are a block of one's own. **One after the other they are the list,** so the order is in it, too, and with it the numbers of checkpoints and the fingerprint.
 - **`from`** can name the same track more than once, each time moved or turned differently: one entry for each round above that found something.
-- **`needs` is 2 for this form.** With 1, today's version would take the runs for broken blocks and say *this track is damaged*, instead of *made with a newer version*. A track with nothing of the game in it is written in the plain form with `needs` 1, which every version reads.
-- Whoever opens it puts it together from their own game and compares the result with `layout`. Another result is refused. (Another edition of the game may have other tracks.) **`layout` is compulsory wherever `from` is there:** without it nobody would notice that it became another track, so the file is refused.
-- **Refused before anything is unpacked:** a track that the game doesn't have, a number that is not in `from`, a run of no blocks or beyond the end of its track, a rotation above 3, and **more than 126 blocks, counted from the lengths of the runs.** So a small file can't ask for a large list. **While unpacking:** a block that its move or turn takes out of the building area. Nothing is cut off or put right: a file is whole or refused.
-- **It says so:** *This track goes on from Stadium A1. Whoever opens the file needs their own game, which has that part.*
+- **`needs` is 3 for this form.** It was to be 2, but solutions of puzzles took that number first ([more-tracks.md](more-tracks.md)). With 1 or 2, a version from before would take the runs for broken blocks and say *this track is damaged*, instead of *made with a newer version*. The next number that is free is 4: way 2 of [own-blocks.md](own-blocks.md) 3 still says 2.
+- **A track with nothing of the game in it, and without ghosts, is written in the plain form** with `needs` 1, or 2 for a solution, which older versions read.
+- **It is never stored.** Whoever opens it gets a plain track, with a new id. A track of the library in this form is refused with `why`: `shared`.
+- **What goes along is a list of what may,** not the stored file less something. Never: `id`, `before`, `times`, `changed`, `begun_from`, `source`, goals, and fields that this version doesn't know. **Only if ticked, and nothing is ticked to begin with:** `name`, `author`, each ghost, each block of one's own. Without the track's name the file is called `Track_for_a_friend.tmdstrack`, since its own name would tell it.
+- **`ghosts`** (10 at most) are whole ghost files that were driven on exactly this layout. The driver's name, the day, the track's layout and every part that this version doesn't know are taken out first (`tmds_sim::ghost::write_to_share`); the layout would bring back what is the game's. The page offers the person's own drives alone, not those that somebody has given them or a program has made.
+- **`own_blocks`** (4 at most) are `.tmdsblock` files, whole. The builder has only the game's blocks so far, so a track never needs one; **a ghost does** if it was driven with one in place of the game's. The rule for sharing a block holds ([own-blocks.md](own-blocks.md) 1.1): nothing of the game found, all of it compared, and nobody wants to be asked first. As long as pictures can't be compared, no block with a look goes along. **A ghost whose block is not in the file says so on both sides,** with the game's block it stands for: the ghost itself holds the checksums.
+- **How large:** a copy of Stadium A1 with six blocks more has 407 bytes with its name. A drive of 4 s straight on adds 4.3 KB, so about 65 KB for each minute; curves take more. 3 MB at most.
+
+**Whoever opens it** puts it together from their own game and compares the result with `layout`. Another result is refused. (Another edition of the game may have other tracks.) **`layout` is compulsory in this form:** without it nobody would notice that it became another track.
+
+- **Refused before anything is unpacked:** more than 3 MB; lists longer than they may be; a track that the game doesn't have, a number that is not in `from`, a run of no blocks or beyond the end of its track, a rotation above 3, laps outside 1 to 50, and **more than 126 blocks, counted from the lengths of the runs.** So a small file can't ask for a large list. **While unpacking:** a block that its move or turn takes out of the building area. Nothing is cut off or put right: a file is whole or refused.
+- **A bad ghost or block is no reason to refuse the track.** It is left out, and the page says how many were.
+- **First a page, then the track:** what it is called, who built it, what it goes on from, how many drives are in it. Nothing is stored before somebody presses *Open this track*. Without a game the page says to add one, and goes on by itself when it is there.
+- **Then it is a track like any other:** shown as a race with the ghosts of the file, or in the builder if it lacks a start or a finish; stored in the library if the box says so. A ghost out of it counts as one from a file, so it is never *my best*. **If a track is laid out and driven like it already, that one is opened,** and nothing is there twice. Nothing is ever replaced.
+- **It says so:** *This track goes on from Stadium A1. That part is not in the file: whoever opens it needs their own game, which has it.*
+
+**The rest:**
+
+- **What nobody has changed can't be shared:** if fewer than 5 blocks are one's own or taken away, the app says which race it is instead: *This is Stadium A1 as the game has it, but for 3 blocks.* **A solution of a puzzle** can be shared as soon as one block of one's own is placed.
 - **A track from a save** that was not built by the person is somebody else's. The app can't know that; it asks nothing, and the form has no name of an author unless somebody types one.
-- A copy that keeps three quarters has about 10 runs and 430 bytes of `blocks` instead of 1260.
-- **A mirrored track of the game is still the game's** (decided by the owner, 2026-12-24). Four rotations don't find a mirrored copy, and it would go out whole. So when mirroring comes to the builder (step 3), the four mirrored rotations are compared as well, and `from` gets `"mirrored": true`. If sharing is there first, mirroring waits for that.
-- **What nobody has changed can't be shared:** if fewer than 5 blocks are one's own or taken away, the app says which race it is instead.
-- Left out: `id`, `before`, `times`, `begun_from`, and the names unless they are ticked.
-- Comparing takes a table of the game's tracks, which the count of 3 makes anyway.
+- **A mirrored track of the game is still the game's** (decided by the owner, 2026-12-24). Four rotations don't find a mirrored copy, and it would go out whole. **So mirroring in the builder has to wait** until the four mirrored rotations are compared as well, and `from` has `"mirrored": true`.
+- **By command:** `build.export` and `build.import` (5.3).
 
 ### 4.7 A copy of a save with the track in it
 
@@ -393,6 +415,8 @@ Everything a hand can do, as [commands.md](commands.md) 1 wants it. `build` is w
 | `build.set` | E | `name`?, `laps`?, `track`? | later `kind`, `time_of_day`, `difficulty`, `goals` |
 | `build.go_back` | E | `when`, `track`? | one of the states of 4.4 |
 | `build.ends` | Q | `track`? | the open ends |
+| `build.export` | Q | `to`, `track`?, `name`?, `author`?, `ghosts`?, `overwrite`? | the file for others (4.6), as `.tmdstrack` or in base64; `goes_on_from`, `missing_blocks`. `why`: `the_games`, `empty`, `nothing_placed`, `other_layout` |
+| `build.import` | R | `from`, `name`?, `open`?, `with_ghosts`? | a track out of such a file: `track`, `is_new`, `goes_on_from`, `ghosts`, `left_out`. No step |
 | `build.fits` | Q | `end`, `limit`?, `track`? | the blocks that go on there, with cell and rotation, the most likely first |
 
 - **A block to put** is `{ "block": "sta/0x07", "cell": [12, 0, 6], "rotation": 0 }`.
@@ -465,7 +489,7 @@ So nothing is loaded ahead. (`how_long_a_new_block_takes` in `builder_tests.rs`,
 | **2** | **Begin with something** | copy a game track, the game's example or a track from a save; pick up and move; **From here** | change a track one knows |
 | **3** | **Faster** | draw a road by dragging; select several: move, copy, turn, mirror, paste | large tracks |
 | **4** | **Goals and tries** | the author's time and medals as in the game (+2, +5, +10 s); platform as a kind; time of day; ghosts of older versions | hunting on a track of one's own |
-| **5** | **Share** | a file in the form of 4.6 | others drive it |
+| **5** | **Share** (built) | a file in the form of 4.6 | others drive it |
 | **6** | **Into the game** | a copy of a save with the track in it, tried in an emulator | the real console |
 
 Puzzles with their stock of blocks (`more-tracks.md` 3) can follow after step 2.

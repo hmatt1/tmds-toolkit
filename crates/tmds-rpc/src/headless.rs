@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use serde_json::{Value as Json, json};
 use tmds_core::build::Fits;
+use tmds_core::build::shared::GameTrack;
 use tmds_core::cars::CarLibrary;
 use tmds_core::custom::{CustomTrack, PackedTrack};
 use tmds_core::pieces::Environment;
@@ -212,6 +213,9 @@ impl Tracks for &'static Game {
         let kit = BlockKit::with_game(Arc::clone(&game.library), Box::new(work_out));
         let read = |of: TrackSource| of.has_track_table().then(|| game.load(of, 0).ok())?;
         let kit = kit.with_puzzles(self.library.puzzles(&self.vfs));
+        if let Ok(all) = GameTrack::all(&self.vfs) {
+            kit.set_games_tracks(all);
+        }
         Some(Arc::new(kit.with_tracks(Box::new(read))))
     }
 

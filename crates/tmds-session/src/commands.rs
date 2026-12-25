@@ -766,6 +766,20 @@ commands! {
         open: bool,
     }
 
+    /// Takes a track out of a file that somebody has made for others with `build.export`. What the file lacks comes out of the open game. The answer has its name, like
+    /// `t4`; if a track of yours is laid out like it already, that is the one. Undo does not take it away.
+    Run BuildImport = "build.import" {
+        /// Where the file comes from; at most 3 MiB.
+        from: FileFrom,
+    } optional {
+        /// What it is called, in 1 to 64 letters. As the file says, if it is left out.
+        name: Option<String>,
+        /// Whether it goes into the builder.
+        open: bool,
+        /// Whether the answer has the ghosts in the file, too, each as `ghosts.import` takes it. First open the track.
+        with_ghosts: bool,
+    }
+
     /// Puts a track into the builder.
     View BuildOpen = "build.open" {
         /// Which one, like `t4`.
@@ -946,6 +960,24 @@ queries! {
         limit: Option<i32>,
         /// Which track. The one in the builder, if it is left out.
         track: Option<TrackRef>,
+    }
+
+    /// Gives a track as a small file for others. What is the game's is not in it: whoever opens the file has it in their own game. A track that is still the game's, with
+    /// fewer than 5 blocks changed, is refused with `why`: `the_games`. Earlier states and times stay here.
+    Query BuildExport = "build.export" {
+        /// Where it goes. With `return` the answer has the `bytes`, in base64.
+        to: Target,
+    } optional {
+        /// Which one. The one in the builder, if it is left out.
+        track: Option<TrackRef>,
+        /// Whether its name goes along. It can be personal.
+        name: bool,
+        /// Who has built it, in 1 to 64 letters. If it is left out, the file does not say.
+        author: Option<String>,
+        /// The ghosts that go along, like `["g12"]`, at most 10: driven on the track as it is now. Their names and the day stay here.
+        ghosts: Vec<GhostRef>,
+        /// Whether a file that is there already is replaced.
+        overwrite: Overwrite,
     }
 
     /// Tells which sounds of the race are on, whose they are, and how sure they are for the followed ghost: `exact`, `worked_out` from where

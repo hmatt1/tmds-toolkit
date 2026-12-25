@@ -518,6 +518,7 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | **Library** | | |
 | The box | `keep` | yes, also after *Forget everything* |
 | What is to be exported | | no: that is asked every time |
+| What goes along with a track for a friend: its name, who has built it, drives, blocks | | no: nothing of the person goes along because they have once said so for another file |
 
 What the command line asks for (`--view`, `--select`, `--ghosts`, `--time`) is for this one start: it is stored only when somebody changes it.
 
@@ -550,7 +551,9 @@ One sentence says what happened, a second what it means or what to do. "Game", n
 | Already here | You already have this file. | OK |
 | Another version of the game | This isn't the right game file. The toolkit works with TrackMania DS (USA) only, not with other versions or changed copies. | Which file do I need? · OK |
 | Packed | This file is packed (zip). Unpack it first, then add the file that is inside. | OK |
-| Something else | The toolkit can't open this file. It takes your game, saves and ghosts of it, and single models and scripts from it. It also takes 3D models as .glb files. | OK |
+| Something else | The toolkit can't open this file. It takes your game, saves and ghosts of it, and single models and scripts from it. It also takes 3D models as .glb files, blocks as .tmdsblock files, and tracks as .tmdstrack files. | OK |
+| A track from a friend (`.tmdstrack`) | its page opens, with **Open this track** ([track-builder.md](track-builder.md) 4.6) | |
+| The same, from a newer version | This track was made with a newer version of TMDS Studio, which this one can't read. | OK |
 | A 3D model in another form (`.blend`, `.obj`, `.fbx` and others) | The toolkit takes 3D models as .glb files. Open this one in Blender, and save it there with File, Export, glTF 2.0. | OK |
 | Refused | Your browser doesn't let this page keep files. Everything works until you close this tab. Its privacy settings may be the reason. | |
 | Full | There is no room to keep this file on this device. You can use it until you close this tab. | Open the library · OK |

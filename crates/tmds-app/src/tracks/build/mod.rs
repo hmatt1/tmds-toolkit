@@ -35,6 +35,7 @@ use tmds_core::tracks::{GameMemory, TrackSource};
 use tmds_session::build::{BlockAt, BlockKit, BuiltTrack, TrackKept};
 use tmds_session::{BuildClose, BuildNew, BuildOpen, BuildRemove, EnvironmentName};
 
+pub use self::bars::DRIVE;
 use self::hand::{Hand, Seen, around, next_end, next_hand};
 use self::heard::Cue;
 use self::list::Shows;

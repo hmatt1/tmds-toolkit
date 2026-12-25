@@ -8,6 +8,7 @@
 
 pub mod block;
 pub mod lua;
+pub mod track;
 
 use std::rc::Rc;
 
@@ -15,6 +16,7 @@ use eframe::egui;
 use eframe::egui_wgpu;
 use tmds_core::blocks::BlockFile;
 use tmds_core::save::SaveFile;
+use tmds_session::build::TrackFromFile;
 
 use crate::data_source::DataSource;
 use crate::stays::Stays;
@@ -30,6 +32,10 @@ pub trait Viewer {
     fn hide(&mut self) {}
     /// A whole block that somebody wants to use on a track, since the last call.
     fn wants_use(&mut self) -> Option<Rc<BlockFile>> {
+        None
+    }
+    /// A track that somebody wants to have, since the last call.
+    fn wants_track(&mut self) -> Option<Rc<TrackFromFile>> {
         None
     }
     /// A changed block that somebody wants to see on a track, since the last call.
@@ -78,6 +84,11 @@ pub const REGISTRY: &[Registration] = &[
         name: "Block of one's own (.tmdsblock)",
         matches: block::matches,
         open: Open::WithContext(block::open),
+    },
+    Registration {
+        name: "Track that somebody has built (.tmdstrack)",
+        matches: track::matches,
+        open: Open::WithContext(track::open),
     },
     Registration {
         name: "Lua chunk (.luac, .dcsc)",

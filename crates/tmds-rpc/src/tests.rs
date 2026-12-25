@@ -1216,6 +1216,60 @@ fn a_track_of_ones_own_is_a_model_like_the_games() {
     assert_eq!(puzzle["name"], "Puzzle B1");
 }
 
+/// Of the real game: a program writes a track as a file for others, and another one reads it with its own game. An unchanged copy is refused.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_track_goes_from_one_program_to_another() {
+    let rom = std::env::var("TMDS_ROM").expect("TMDS_ROM must name the game's file");
+    let game = crate::Game::open(std::path::Path::new(&rom)).expect("the game");
+    let room = Room::new();
+    let folder = room.folder("tracks");
+    let new = || {
+        let rights = Rights {
+            read: vec![folder.clone()],
+            write: vec![folder.clone()],
+            ..Rights::default()
+        };
+        Desk::new(Headless::new(Some(Arc::new(game))), rights)
+    };
+    let mut d = new();
+    let copy = json!({ "of": "ral/hard/0", "name": "Annas Berg" });
+    call(&mut d, "build.copy", copy).expect("a copy");
+    let to = |path: &str| json!({ "track": "last", "to": { "path": path } });
+    let e = call(&mut d, "build.export", to("tracks/a.tmdstrack")).expect_err("the game's");
+    assert_eq!(e.why(), Some("the_games"));
+    assert!(!room.0.join("tracks/a.tmdstrack").exists());
+    let list = |d: &mut Desk| {
+        let got = call(d, "build.get", json!({ "track": "last" })).expect("a track");
+        got["list"].clone()
+    };
+    let first = list(&mut d);
+    let gone: Vec<&Json> = first.as_array().expect("a list").iter().take(6).collect();
+    let gone: Vec<Json> = gone
+        .iter()
+        .map(|b| json!({ "block": b["block"], "cell": b["cell"] }))
+        .collect();
+    let gone = json!({ "track": "last", "blocks": gone });
+    call(&mut d, "build.remove", gone).expect("away with them");
+    let e = call(&mut d, "build.export", to("tracks/a.ghost")).expect_err("no such ending");
+    assert_eq!(e.kind, Kind::Invalid);
+    let done = call(&mut d, "build.export", to("tracks/a.tmdstrack")).expect("a file");
+    assert_eq!(done["goes_on_from"][0], "ral/hard/0");
+    assert_eq!(done.get("bytes"), None);
+    let file = std::fs::read(room.0.join("tracks/a.tmdstrack")).expect("there");
+    assert_eq!(done["size"], file.len());
+    assert!(!file.windows(5).any(|w| w == b"Annas"));
+
+    let mut other = new();
+    let from = json!({ "from": { "path": "tracks/a.tmdstrack" } });
+    let taken = call(&mut other, "build.import", from).expect("comes");
+    assert_eq!(
+        (&taken["track"], &taken["is_new"]),
+        (&json!("t1"), &json!(true))
+    );
+    assert_eq!(list(&mut other), list(&mut d));
+}
+
 #[test]
 #[ignore = "needs TMDS_ROM"]
 fn a_layout_can_be_opened_without_a_window() {

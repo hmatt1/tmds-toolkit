@@ -589,6 +589,10 @@ impl TmdsApp {
             self.use_block(&file);
             ctx.request_repaint();
         }
+        if let Some(track) = (self.desk.single.as_mut()).and_then(|s| s.files.wants_track()) {
+            self.wants_track(track);
+            ctx.request_repaint();
+        }
         let single = self.desk.single.as_mut();
         let Some(block) = single.and_then(|s| s.files.wants_on_track()) else {
             return;

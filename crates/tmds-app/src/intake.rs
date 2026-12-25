@@ -8,17 +8,18 @@ use tmds_core::blocks::{BlockFile, FileError};
 use tmds_core::lua::Chunk;
 use tmds_core::nsbmd::Nsbmd;
 use tmds_core::save::{IMAGE_LEN, SaveError, SaveFile};
+use tmds_session::build;
 
 use crate::data_source::{DataSource, LoadedFile};
 use crate::library::bundle::{self, Bad, Bundle};
 use crate::library::ghost::{self, Facts, Look};
 use crate::rom_source::RomSource;
-use crate::viewers::extension;
+use crate::viewers::{self, extension};
 
 pub enum Intake {
     Rom(Box<RomSource>),
     Save(Box<Save>),
-    /// A single file that has a viewer: one of the game's, a 3D model as a `.glb`, or a block of one's own.
+    /// A single file that has a viewer: one of the game's, a 3D model as a `.glb`, a block of one's own, or a track that somebody has given away.
     Single(LoadedFile),
     /// A recorded drive.
     Ghost(Box<WholeGhost>),
@@ -114,6 +115,12 @@ pub fn sort(file: LoadedFile) -> Intake {
         Err(FileError::NotABlock | FileError::TooLong) => {}
         Err(why) => return Intake::Refused(format!("This block can't be opened: {why}.")),
     }
+    if build::is_a_track(file.bytes()) || extension(file.label()) == viewers::track::ENDING {
+        return match build::can_be_read(file.bytes()) {
+            Ok(()) => Intake::Single(file),
+            Err(why) => Intake::Refused(viewers::track::sentence(&why.message)),
+        };
+    }
     let no_save = match SaveFile::parse(file.bytes()) {
         Ok(save) => {
             let (name, bytes, sha1) = file.into_parts();
@@ -172,7 +179,7 @@ pub fn sort(file: LoadedFile) -> Intake {
                    changed copies.";
         Intake::WrongGame(why.to_owned())
     } else {
-        let why = "The toolkit can't open this file. It takes your game, saves and ghosts of it, and single models and scripts from it. It also takes 3D models as .glb files, and blocks as .tmdsblock files.";
+        let why = "The toolkit can't open this file. It takes your game, saves and ghosts of it, and single models and scripts from it. It also takes 3D models as .glb files, blocks as .tmdsblock files, and tracks as .tmdstrack files.";
         Intake::Refused(why.to_owned())
     }
 }

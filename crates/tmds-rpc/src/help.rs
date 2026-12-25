@@ -495,6 +495,16 @@ pub const HELP: &[Help] = &[
         "`fits`: each `block`, the `ways` to put it there (`cell`, `rotation`), and how `often` the game's tracks go on like that; `total`: how many there are.",
     ),
     row("build.copy", r#"{ "track": "last" }"#, "`track`: the copy."),
+    row(
+        "build.export",
+        r#"{ "track": "last", "to": { "path": "ghosts/hills.tmdstrack" } }"#,
+        "`track`; `path` and `size` of the file, and whether one was `replaced`, or with `return` its `bytes` in base64; `goes_on_from`: the tracks of the game that it goes on from, whose part is not in the file; how many `ghosts` are in it; `missing_blocks`: the game's blocks in whose place a ghost has driven on one of somebody's own that is not in the file.",
+    ),
+    row(
+        "build.import",
+        r#"{ "from": { "path": "ghosts/hills.tmdstrack" } }"#,
+        "`track`: its name from now on, like `t4`; `is_new`: whether it was not there already; `goes_on_from` and `missing_blocks` as in `build.export`; how many `ghosts` are in the file; `left_out`: so many ghosts and blocks in it could not be used; with `with_ghosts` also `ghost_files`, each for the `from` of `ghosts.import`.",
+    ),
     row("build.clear", r#"{ "track": "last" }"#, NOTHING),
     row(
         "build.solve",

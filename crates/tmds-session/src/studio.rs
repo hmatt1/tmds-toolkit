@@ -53,6 +53,8 @@ pub enum Wish {
     Older,
     /// A track that is built here goes into the recycle bin, or is gone if it is stored nowhere.
     BinTrack(u32),
+    /// Give a track that is built here to somebody else, as a file.
+    ShareTrack(u32),
     /// Watch the drive that was finished last. The host has it, whether it is written or not.
     Watch,
     /// The person has driven this ghost, or has not.

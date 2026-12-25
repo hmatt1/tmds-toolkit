@@ -486,6 +486,7 @@ impl Calls for Desk {
 fn ending(method: &str, params: &Json) -> &'static str {
     match method {
         "ghosts.import" | "ghosts.export" => "ghost",
+        "build.import" | "build.export" => "tmdstrack",
         "video.export" if params["kind"] == "pictures" => "",
         "video.export" => "mp4",
         "models.export" => "glb",

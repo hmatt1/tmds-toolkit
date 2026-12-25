@@ -74,7 +74,7 @@ buttons you pressed, so the toolkit can drive it again and say whether **its but
 
 ## Build a track
 
-In **Tracks** click **Build a track**: the next block is in your hand already, a click puts it down, and **Test drive** takes you onto your track and back to the same place. Or begin with a track you know: **Build on this track** makes a copy of any track of the game, or of one from your save, that is yours to change.
+In **Tracks** click **Build a track**: the next block is in your hand already, a click puts it down, and **Test drive** takes you onto your track and back to the same place. Or begin with a track you know: **Build on this track** makes a copy of any track of the game, or of one from your save, that is yours to change. **Share it** under **More** makes a small file for a friend, who opens it with **+ Add file** and their own game.
 
 ![The track builder: a road with curves and a checkpoint on a grid of grass, seen from above and behind. The next block lies at its end in a green frame. On the left are the pictures of the blocks that fit there, above the picture Undo, Redo and a large button Test drive](docs/images/build.png)
 

@@ -338,6 +338,26 @@ pub fn write_again(file: &[u8], about: &About) -> Option<Result<Vec<u8>, WriteEr
     Some(block.behind(plain))
 }
 
+/// The same drive for giving away: without the driver's name, the day, the layout of the track and every part that this version does not know, since nobody could
+/// say what is in it. The skin stays, how it was driven, and the checksums of the blocks of one's own that it was driven on. `None` when the file has no block that can
+/// be used.
+pub fn write_to_share(file: &[u8]) -> Option<Vec<u8>> {
+    let ghost = Ghost::decode(file).ok()?;
+    let Extra::Good(mut block) = read_extra(file, &ghost) else {
+        return None;
+    };
+    block.about = About {
+        skin: block.about.skin,
+        ..About::default()
+    };
+    block.name_refused = false;
+    block.track.layout = None;
+    let is_known = |p: &Part| p.number == GOING_PART && p.data.len() == 4;
+    block.other_parts.retain(is_known);
+    let plain = file[..ghost.stream_offset() + ghost.stream_len()].to_vec();
+    block.behind(plain).ok()
+}
+
 fn going_part(bits: u32) -> Part {
     Part {
         number: GOING_PART,
