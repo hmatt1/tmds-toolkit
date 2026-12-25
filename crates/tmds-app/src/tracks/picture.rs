@@ -349,17 +349,24 @@ impl TrackPicture {
         stage.set_order(f.origin, f.close);
         stage.lamp = f.lamp;
         let mut world = stage.world;
-        let mut places = Vec::new();
+        let mut places = [Vec::new(), Vec::new()];
         if let (Some(b), Some((track, _))) = (&mut self.my_block, &self.track) {
             places = b.places(track, &stage.plan);
-            if !places.is_empty() {
+            if places.iter().any(|p| !p.is_empty()) {
                 let library = &self.library;
                 let read = |p: &str| library.read(p);
                 let colours = stage.plan.colours();
-                b.light(colours, places.len(), &mut self.converter, &read, renderer);
-                let mut specs = places.iter().map(|i| stage.plan.draws[*i].spec);
-                let gate = specs.find(|s| stage.plan.specs[*s].usage == scene::Use::StartGate);
-                b.prepare(gate.and_then(|s| stage.models[s].as_ref()));
+                b.light(colours, &places, &mut self.converter, &read, renderer);
+                let gate = [false, true]
+                    .into_iter()
+                    .zip(&places)
+                    .find_map(|(raised, all)| {
+                        let mut specs = all.iter().map(|i| stage.plan.draws[*i].spec);
+                        let is_gate =
+                            |s: &usize| stage.plan.specs[*s].usage == scene::Use::StartGate;
+                        Some((stage.models[specs.find(is_gate)?].as_ref()?, raised))
+                    });
+                b.prepare(gate);
                 b.extend(&mut world, &stage.plan, &places);
             }
         }
@@ -367,9 +374,9 @@ impl TrackPicture {
         for (w, draws) in self.worn.iter().zip(&worn) {
             w.extend(&mut world, &stage.plan, draws);
         }
-        let mine = self.my_block.as_ref().filter(|b| b.is_drawn());
-        let mine = mine.map(|b| (b as &dyn InPlace, places.as_slice()));
-        let has_mine = mine.is_some() && !places.is_empty();
+        let mine = self.my_block.iter().flat_map(|b| b.stands(&places));
+        let mine: Vec<_> = mine.map(|(s, p)| (s as &dyn InPlace, p)).collect();
+        let has_mine = !mine.is_empty();
         let made = self.worn.iter().zip(&worn);
         let made = made.map(|(w, draws)| (&*w.model as &dyn InPlace, draws.as_slice()));
         let others = made.chain(mine).filter(|(_, draws)| !draws.is_empty());
@@ -412,7 +419,7 @@ impl TrackPicture {
             .map(|e| format!("The track cannot be drawn: {e}"));
         if let Some(why) = too_much {
             if let Some(b) = self.my_block.as_mut().filter(|_| has_mine) {
-                b.is_too_much(&why, places.len());
+                b.is_too_much(&why, places.iter().map(Vec::len).sum());
             }
             if worn.iter().any(|draws| !draws.is_empty()) {
                 self.worn.clear();

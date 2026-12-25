@@ -377,7 +377,7 @@ def no_network(b, c, number, drives=False):
     ready(b)
     c.same("without a network the page and its program are there", site.do(STATE), [number, number if b.shows else None, True])
     if drives and b.shows and site.rom:
-        site.do("await click('Drive'); key('keydown', 'ArrowUp'); await until(() => !texts().includes('How to drive') && texts().includes('Restart')); await wait(4500); await end_drive(); await click('Keep it'); await until('is kept on this device.')")
+        site.do("await click('Drive'); key('keydown', 'ArrowUp'); await until(() => !texts().includes('How to drive') && texts().includes('Restart')); await wait(4500); await end_drive(); await click('Keep it'); await until('is stored on this device.')")
         c.is_so("somebody drives, and keeps it", True)
         site.goes()
         site.do("await started(); await until('Drive 1')")

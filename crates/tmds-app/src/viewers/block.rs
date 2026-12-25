@@ -1,0 +1,215 @@
+//! The page of a block of one's own, a `.tmdsblock` (`docs/studio/own-blocks.md` 8): what it is and whose, what is worth knowing before one drives on it, and the way onto a track. Everything
+//! in such a file but its shapes can be a stranger's words: names are checked by the reader, and nothing else of them is shown.
+
+use std::rc::Rc;
+
+use eframe::egui;
+use tmds_core::blocks::{
+    BlockFile, Footprint, FromTheGame, GamesShapes, Licence, Part, Thing, findings,
+};
+use tmds_core::pieces::Catalog;
+
+use super::{OpenContext, Tabs, Viewer, extension};
+
+/// How a block's file ends.
+pub const ENDING: &str = "tmdsblock";
+
+pub fn matches(path: &str, bytes: &[u8]) -> bool {
+    extension(path) == ENDING || BlockFile::read(bytes).is_ok()
+}
+
+pub fn open(cx: &OpenContext<'_>) -> Tabs {
+    vec![Box::new(BlockPage::new(cx))]
+}
+
+struct BlockPage {
+    file: Result<Rc<BlockFile>, String>,
+    /// Name and value.
+    rows: Vec<(&'static str, String)>,
+    /// What is worth knowing.
+    said: Vec<String>,
+    /// There is a game, and the block stands for one of its blocks.
+    can_use: bool,
+    wanted: bool,
+}
+
+/// `The game's block sta/0x02`, as every command calls it.
+fn thing(t: &Thing) -> String {
+    match t {
+        Thing::Block(b) => format!("the game's block {b}"),
+        Thing::Car(..) => format!("the game's car {t}"),
+    }
+}
+
+/// What a file has for one height.
+fn part(p: &Part, is_lifted: bool) -> String {
+    let seen = match (&p.look, is_lifted) {
+        (Some(_), _) => "a look of its own",
+        (None, true) => "the game's block, lifted",
+        (None, false) => "the game's block",
+    };
+    match &p.shape {
+        Some(s) => format!(
+            "Seen: {seen}. Driven on: its own shape, {} triangles",
+            s.mesh().triangles.len()
+        ),
+        None => format!("Seen: {seen}. Driven on: the game's block"),
+    }
+}
+
+impl BlockPage {
+    fn new(cx: &OpenContext<'_>) -> Self {
+        let mut page = Self {
+            file: BlockFile::read(cx.bytes)
+                .map(Rc::new)
+                .map_err(|e| format!("This block can't be opened: {e}.")),
+            rows: Vec::new(),
+            said: Vec::new(),
+            can_use: false,
+            wanted: false,
+        };
+        let Ok(file) = &page.file else { return page };
+        let from_game = cx.game.as_ref().and_then(|rom| {
+            let both = rom.with_views(|rom, vfs| {
+                let catalog = Catalog::from_rom(rom, vfs).ok()?;
+                let games = GamesShapes::read(vfs, &catalog);
+                Some((catalog, games))
+            });
+            both.ok()?
+        });
+        let name = file.stands_for();
+        let mut on = Footprint::of_size(file.size);
+        match &from_game {
+            None => page
+                .said
+                .push("Add your game, and you can use this block on its tracks.".into()),
+            Some((catalog, _)) => match file.fits(catalog) {
+                Ok(()) => {
+                    page.can_use = true;
+                    let piece = catalog.env(name.environment).pieces.get(&name.id);
+                    on = piece.and_then(|p| Footprint::of(catalog, p)).unwrap_or(on);
+                }
+                Err(e) => page.said.push(format!("It can't be used: {e}.")),
+            },
+        }
+        let [x, y, z] = file.size;
+        let by = file.author.clone();
+        let licence = match &file.licence {
+            None => "Not said".to_owned(),
+            Some(Licence::Ask) => "Ask before you use it".into(),
+            Some(l) => l.name().to_owned(),
+        };
+        page.rows = vec![
+            ("Version", file.revision.to_string()),
+            ("Made by", by.unwrap_or_else(|| "Not said".into())),
+            ("Licence", licence),
+            (
+                "Stands for",
+                format!("{} {name}, {x} x {y} x {z} cells", name.environment.name()),
+            ),
+        ];
+        let recipe = file.recipe().and_then(Result::ok);
+        for (is_raised, height) in [(false, "On the ground"), (true, "Raised")] {
+            let p = file.block.part(is_raised);
+            if *p == Part::default() {
+                continue;
+            }
+            let made = |r: &tmds_core::blocks::Recipe| {
+                let shape = p.shape.as_ref();
+                r.is_understood() && shape.is_some_and(|s| r.has_made(is_raised, s))
+            };
+            let is_lifted = recipe.as_ref().is_some_and(made);
+            page.rows.push((height, part(p, is_lifted)));
+            for f in p
+                .shape
+                .iter()
+                .flat_map(|s| findings(s, &on, name.environment))
+            {
+                page.said.push(format!("{height}: {f}."));
+            }
+        }
+        for b in &file.based_on {
+            let name = b.name.as_deref().unwrap_or("a block without a name");
+            let by = b.author.as_deref().map(|a| format!(" by {a}"));
+            let text = format!("{name}, version {}{}", b.revision, by.unwrap_or_default());
+            page.rows.push(("Based on", text));
+        }
+        let origin = file.origin(from_game.as_ref().map(|g| &g.1));
+        if origin.answer() == FromTheGame::Yes {
+            let mut from: Vec<String> = file
+                .made_from
+                .things()
+                .flatten()
+                .map(|t| thing(&t))
+                .collect();
+            from.extend(origin.looks.iter().map(thing));
+            from.sort();
+            from.dedup();
+            let from = match from.is_empty() {
+                true => "something of the game".to_owned(),
+                false => from.join(", "),
+            };
+            page.said.push(format!(
+                "It was made from {from}, so it is for your own computer, not for giving away."
+            ));
+        }
+        page
+    }
+}
+
+impl Viewer for BlockPage {
+    fn title(&self) -> &str {
+        "Block"
+    }
+
+    fn wants_use(&mut self) -> Option<Rc<BlockFile>> {
+        let file = self.file.as_ref().ok()?;
+        std::mem::take(&mut self.wanted).then(|| Rc::clone(file))
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _bytes: &[u8]) {
+        let file = match &self.file {
+            Ok(file) => file,
+            Err(e) => {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+                return;
+            }
+        };
+        egui::ScrollArea::vertical()
+            .id_salt("own_block")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.heading(&file.name);
+                let has_shape = [&file.block.ground, &file.block.raised]
+                    .iter()
+                    .any(|p| p.shape.is_some());
+                ui.label(match has_shape {
+                    true => "A block of somebody's own, in place of one of the game's: you see it and drive on it.",
+                    false => "Another look for one of the game's blocks. You drive on it as before.",
+                });
+                ui.add_space(4.0);
+                let button = egui::Button::new("Use it on a track");
+                let hover = "In place of the game's block, on the open track and on every other that you open, until you take it away";
+                let button = ui.add_enabled(self.can_use, button).on_hover_text(hover);
+                self.wanted |= button.clicked();
+                ui.add_space(6.0);
+                egui::Grid::new("own_block_rows")
+                    .num_columns(2)
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for (k, v) in &self.rows {
+                            ui.label(*k);
+                            ui.add(egui::Label::new(v).wrap());
+                            ui.end_row();
+                        }
+                    });
+                if !self.said.is_empty() {
+                    ui.add_space(6.0);
+                    ui.strong("Good to know");
+                    for s in &self.said {
+                        ui.add(egui::Label::new(s).wrap());
+                    }
+                }
+            });
+    }
+}

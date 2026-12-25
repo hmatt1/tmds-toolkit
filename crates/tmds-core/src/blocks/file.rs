@@ -7,10 +7,10 @@ use std::sync::Arc;
 use serde_json::{Map, Value, json};
 
 use super::recipe::{RECIPE, Recipe, RecipeError};
-use super::zip::{entries, pack};
 use super::{Look, OwnBlock, Part, Shape, ShapeError};
 use crate::names::is_name;
 use crate::pieces::{Catalog, Environment, PieceList};
+use crate::plain_zip::{entries, pack};
 
 /// The largest file.
 pub const MAX_FILE: usize = 64 << 20;
@@ -505,7 +505,7 @@ impl BlockFile {
         if bytes.len() > MAX_FILE {
             return Err(FileError::TooLong);
         }
-        let all = entries(bytes, MAX_ENTRIES).ok_or(FileError::NotABlock)?;
+        let all = entries(bytes, MAX_ENTRIES).map_err(|_| FileError::NotABlock)?;
         let Some(((JSON, at), rest)) = all.split_first().map(|(f, r)| ((f.0, f.1.clone()), r))
         else {
             return Err(FileError::NotABlock);

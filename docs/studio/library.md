@@ -185,7 +185,7 @@ Single files   car.nsbmd                    Model · 38 KB · kept         [Open
   how many things came back, how many were here already, and how many were left out and why. Saves in it are kept without asking again: that was the point of the file.
 - **The box still decides.** With *Keep my game, saves, drives and settings* unticked, where nothing can be kept, and for a file on the command line, the things are only opened until the window is
   closed. Models and scripts are left out then, as only one can be open, and that is said.
-- **It may come from a stranger**, so reading is strict (`library/bundle.rs`). The file has to be laid out exactly as we write it: entries one behind the other without gaps or
+- **It may come from a stranger**, so reading is strict (`library/bundle.rs`; the zip file itself: `tmds_core::plain_zip`, the same as for blocks). The file has to be laid out exactly as we write it: entries one behind the other without gaps or
   overlaps, nothing compressed, both headers of an entry the same, check values right, no name but `library.json` and `files/<sha1>`, each once. Anything else is
   refused as a whole, so a library that another program has packed anew is refused, too. At most 1,000 things and 256 MiB. The number is checked first, and nothing in it can become larger than the file itself.
 - **A thing is what its bytes are**, not what the list says. Each goes through the same recognition as a dropped file, after its SHA-1 was compared. From the list come

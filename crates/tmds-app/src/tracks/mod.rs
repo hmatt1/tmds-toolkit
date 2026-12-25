@@ -74,6 +74,8 @@ mod over;
 mod over_rom_tests;
 mod own;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod own_block_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 pub use own::tests::saved;
 mod physics;
 mod picture;
@@ -931,7 +933,7 @@ impl TracksView {
             return None;
         };
         let mut all = data.entries.iter();
-        let i = all.position(|e| e.source == o.track.source)?;
+        let i = all.position(|e| e.source == o.bare.source)?;
         self.names.get(i).cloned()
     }
 
@@ -1382,10 +1384,13 @@ impl TracksView {
         let name = data
             .entries
             .iter()
-            .position(|e| e.source == t.source)
+            .position(|e| e.source == o.bare.source)
             .and_then(|i| self.names.get(i))
             .map_or("Track", String::as_str);
         ui.heading(name);
+        if let Some(text) = self.with_which_block() {
+            ui.label(text);
+        }
         ui.label(scene::kind_hint(kind));
         if kind == TrackKind::Puzzle {
             self.solve_button(ui, t.source);
@@ -1888,6 +1893,10 @@ impl SourceView for TracksView {
         }
         let command = shape::change(&self.playback.state(), block);
         self.playback.studio.send(command);
+    }
+
+    fn use_block(&mut self, file: &Rc<tmds_core::blocks::BlockFile>) -> Result<(), String> {
+        self.use_own_block(file)
     }
 
     fn open_track(&mut self, track: TrackSource) -> bool {

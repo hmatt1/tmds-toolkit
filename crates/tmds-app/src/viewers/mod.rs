@@ -6,12 +6,14 @@
 //! `open` function and add a line to [`REGISTRY`]. A viewer that needs other files of the source (e.g. a model's
 //! texture batch) or the GPU uses [`Open::WithContext`].
 
+pub mod block;
 pub mod lua;
 
 use std::rc::Rc;
 
 use eframe::egui;
 use eframe::egui_wgpu;
+use tmds_core::blocks::BlockFile;
 use tmds_core::save::SaveFile;
 
 use crate::data_source::DataSource;
@@ -26,6 +28,10 @@ pub trait Viewer {
     fn ui(&mut self, ui: &mut egui::Ui, bytes: &[u8]);
     /// Something else is shown (called in every frame while it is): let go of what only the shown picture needs.
     fn hide(&mut self) {}
+    /// A whole block that somebody wants to use on a track, since the last call.
+    fn wants_use(&mut self) -> Option<Rc<BlockFile>> {
+        None
+    }
     /// A changed block that somebody wants to see on a track, since the last call.
     fn wants_on_track(&mut self) -> Option<Rc<ChangedBlock>> {
         None
@@ -69,6 +75,11 @@ pub struct Registration {
 /// Every registered file type, in priority order.
 pub const REGISTRY: &[Registration] = &[
     Registration {
+        name: "Block of one's own (.tmdsblock)",
+        matches: block::matches,
+        open: Open::WithContext(block::open),
+    },
+    Registration {
         name: "Lua chunk (.luac, .dcsc)",
         matches: lua::matches,
         open: Open::Simple(lua::open),
@@ -105,6 +116,13 @@ pub trait SourceView {
     #[cfg(not(target_arch = "wasm32"))]
     fn ghosts(&mut self, _medals: Option<&str>, _seconds: Option<f64>) -> Result<(), String> {
         Err("only the Tracks view has ghosts".to_owned())
+    }
+    /// Puts this block in place of the game's, to be seen and driven on, if it is a view of tracks.
+    ///
+    /// # Errors
+    /// Why it can't be, in words.
+    fn use_block(&mut self, _file: &Rc<BlockFile>) -> Result<(), String> {
+        Ok(())
     }
     /// Shows this block in place of the game's, if it is a view of tracks.
     fn show_block(&mut self, _block: &Rc<ChangedBlock>) {}

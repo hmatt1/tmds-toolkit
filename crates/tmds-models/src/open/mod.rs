@@ -41,7 +41,7 @@ use file::{File, index, needed};
 pub use in_place::{StandsFor, box_of, onto, placed};
 pub use nsbmd::{GameLook, LOOK_WRITER, LookAt, game_look, write};
 use objects::{note, without_number};
-pub use of_a_block::{BlockLook, NoLook, block_looks, ds_looks};
+pub use of_a_block::{BlockLook, NoLook, block_looks, ds_looks, look_stands_for};
 pub use original::{ByName, Game, box_for_size, car_for_size};
 pub use room::in_the_real_game;
 use shapes::{FARTHEST, InFile, MAX_CORNERS, Maker, Pictures};

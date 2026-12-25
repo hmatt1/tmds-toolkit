@@ -8,6 +8,14 @@ use super::*;
 use crate::model_view::synth;
 use crate::test_saves::{Image, Packed};
 
+const CENTRAL_LEN: usize = 46;
+const END_LEN: usize = 22;
+
+fn u32_at(b: &[u8], at: usize) -> Option<u32> {
+    let four = b.get(at..at + 4)?;
+    Some(u32::from_le_bytes(four.try_into().ok()?))
+}
+
 fn hash(bytes: &[u8]) -> String {
     sha1_smol::Sha1::from(bytes).digest().to_string()
 }
@@ -39,11 +47,8 @@ fn small() -> Vec<u8> {
 
 /// With a list and entries as they are given, right or wrong, in a zip file that is well made.
 fn zip(list: &[u8], entries: &[(&str, &[u8])]) -> Vec<u8> {
-    let all = entries.iter().map(|(n, b)| ((*n).to_owned(), *b));
-    let all: Vec<_> = std::iter::once((LIST.to_owned(), list))
-        .chain(all)
-        .collect();
-    pack(&all, 0).expect("it fits")
+    let all: Vec<(&str, &[u8])> = [(LIST, list)].iter().chain(entries).copied().collect();
+    pack(&all).expect("it fits")
 }
 
 fn refused(zip: Vec<u8>) -> Bad {
@@ -100,6 +105,63 @@ fn what_goes_out_comes_back() {
     let nothing = write(&Index::default(), &[]).expect("it fits");
     let nothing = Bundle::read(nothing).unwrap_or_else(|e| panic!("{e:?}"));
     assert!(nothing.things.is_empty() && nothing.left_out == 0);
+}
+
+/// The checksum is of what was written before the zip files of the library and of blocks had one writer. Versions that are out there read nothing else. If the *list* has got a new
+/// field on purpose it is another one; what stands around it may never change.
+#[test]
+fn not_a_byte_is_written_differently() {
+    let things = [
+        ("One", b"one".to_vec()),
+        ("Two", b"two".to_vec()),
+        ("None", vec![]),
+    ];
+    let (index, files) = library(&things);
+    let zip = write(&index.only(|_| true), &files).expect("it fits");
+    assert_eq!(hash(&zip), "772271962585787627139812819a5003fa7b9a44");
+}
+
+/// A block is a zip file itself, laid out in the same way. The library with it is read, everything else comes out of it, and the block's bytes are in it as they were.
+#[test]
+fn a_library_with_a_block_in_it() {
+    use tmds_core::blocks::{BlockFile, BlockId, OwnBlock, Part, Shape};
+    let corners = [
+        [-60_000, 0, -60_000],
+        [-60_000, 0, 60_000],
+        [60_000, 5000, 0],
+    ];
+    let (shape, _) = Shape::build(&corners, &[([0, 1, 2], 0)], None).expect("a shape");
+    let own = OwnBlock {
+        environment: tmds_core::pieces::Environment::Stadium,
+        stands_for: 2,
+        ground: Part {
+            shape: Some(shape),
+            ..Part::default()
+        },
+        raised: Part::default(),
+    };
+    let block = BlockFile::new(own, BlockId([7; 8]), "Hill", [1; 3])
+        .write()
+        .expect("a file");
+    assert!(!is_one(&block));
+    let model = synth::Spec::new(1).build();
+    let (index, files) = library(&[("Hill", block.clone()), ("car", model.clone())]);
+    // As a version writes it that knows blocks.
+    let list = String::from_utf8(index.to_json()).expect("text");
+    let list = list.replacen("\"other\"", "\"block\"", 1);
+    assert!(list.contains("\"block\""));
+    let names = [&files[0].0, &files[1].0].map(|h| format!("{FILES}{h}"));
+    let zip = zip(list.as_bytes(), &[(&names[0], &block), (&names[1], &model)]);
+
+    let back = Bundle::read(zip.clone()).unwrap_or_else(|e| panic!("{e:?}"));
+    let car = back.things.iter().find(|t| t.new.kind == MODEL);
+    assert!(back.bytes(car.expect("the model")) == model);
+    // The block comes along. A version that does not know blocks leaves it out, and counts it.
+    assert_eq!((back.things.len(), back.left_out), (2, 0));
+    let inside = entries(&zip, 3).expect("reads");
+    let inside = &zip[inside[1].1.clone()];
+    assert!(inside == block);
+    assert_eq!(BlockFile::read(inside).expect("a block").name, "Hill");
 }
 
 /// Cut off anywhere, with something behind it, or with one byte that is not as it was.
@@ -286,8 +348,8 @@ fn no_name_is_a_path() {
     let twice = zip(&list, &[(&good, bytes), (&good, b"another")]);
     assert_eq!(refused(twice), Bad::Layout);
     // The list has to come first.
-    let all = [(good, bytes.as_slice()), (LIST.to_owned(), &list)];
-    assert_eq!(refused(pack(&all, 0).expect("it fits")), Bad::Layout);
+    let all = [(good.as_str(), bytes.as_slice()), (LIST, &list)];
+    assert_eq!(refused(pack(&all).expect("it fits")), Bad::Layout);
 }
 
 /// What the list says of a file counts for nothing but its name.

@@ -22,6 +22,7 @@ use tmds_session::{
 use tmds_session::build::BuiltTrack;
 
 use super::*;
+use crate::library::block_facts::OnBlocks;
 use crate::library::ghost::{self, Facts, Learnt, Look, Print, Prints, RaceKind, is_same_start};
 use crate::library::index::{DRIVE, FILE, PROGRAM, whence};
 
@@ -52,9 +53,12 @@ pub struct Fits {
     /// The tracks of the game that it fits.
     games: Vec<TrackSource>,
     /// The layout it says it was driven on. That may be one that somebody has built.
-    print: Option<Print>,
+    pub print: Option<Print>,
     /// By which rules it was driven, if that is known.
-    kind: Option<RaceKind>,
+    pub kind: Option<RaceKind>,
+    /// The blocks of one's own that it was driven on, and which track of the game that is.
+    pub own: Option<OnBlocks>,
+    pub plain: Option<TrackSource>,
 }
 
 impl Fits {
@@ -105,6 +109,8 @@ pub struct Links {
     /// While the game is closed: the numbers and files of those that were on their tracks.
     waiting: Vec<(u32, String)>,
     watch: Option<Watch>,
+    /// One whose block is still on its way out of the library.
+    pub awaited: Option<super::own_blocks::Awaited>,
     /// Where a ghost can be from, by the hash of its file.
     pub places: HashMap<String, Fits>,
     /// The tracks that somebody has built and that can be opened: those in the open saves, as [`tmds_core::tracks::Track::identity`] has them, with the save and the
@@ -630,6 +636,9 @@ impl TmdsApp {
 
     /// Why a ghost of a track that somebody has built cannot be watched now.
     pub(in crate::app) fn why_not_here(&self, facts: &Facts, on: Option<&str>) -> String {
+        if let Some(why) = self.why_no_block(facts) {
+            return format!("It was driven {why}.");
+        }
         match (self.solution_of(facts, on), self.had_layout(facts)) {
             (None, Some(_)) => EARLIER.into(),
             (_, None) if self.is_in_the_bin(facts) => BINNED.into(),
@@ -792,6 +801,8 @@ impl TmdsApp {
             games,
             print: facts.track.filter(|_| self.desk.game.is_some()),
             kind,
+            own: facts.own.clone(),
+            plain: self.plain_track(facts),
         }
     }
 
@@ -804,6 +815,7 @@ impl TmdsApp {
                 games: vec![on],
                 print: facts.track,
                 kind: kind_of(facts),
+                ..Fits::default()
             },
         }
     }
@@ -818,7 +830,9 @@ impl TmdsApp {
             links.own.iter().map(|o| o.0).chain(built)
         };
         if let Some(t) = built_one(fits, on) {
-            let is_there = self.open_race() == Some(t) || own().any(|o| o == t);
+            let is_there = self.open_race() == Some(t)
+                || own().any(|o| o == t)
+                || self.with_its_block(fits) == Some(t);
             return is_there.then_some(t).into_iter().collect();
         }
         if !fits.games.is_empty() || fits.print.is_none() {
@@ -834,6 +848,7 @@ impl TmdsApp {
         // A puzzle's drive is on none of those that somebody has built.
         let is_puzzle = fits.kind == Some(RaceKind::Puzzle);
         let first = first.or_else(|| all().find(|t| !is_puzzle && fits.has_layout_of(*t)));
+        let first = first.or_else(|| self.with_its_block(fits));
         first.into_iter().collect()
     }
 
@@ -845,6 +860,13 @@ impl TmdsApp {
 
     /// As [`race_name`], and of a built track which save it is in: its own name is only shown where the track is.
     pub(super) fn place_name(&self, t: &TrackSource) -> String {
+        let mut on_blocks = self.desk.links.places.values().filter(|f| f.own.is_some());
+        if t.layout.is_some()
+            && let Some(name) = on_blocks.find(|f| f.has_layout_of(*t))
+            && let Some(name) = self.on_which_block(name)
+        {
+            return name;
+        }
         let own = self.desk.links.own.iter().find(|o| o.0 == *t);
         let save = own.and_then(|o| self.desk.saves.iter().find(|s| s.id == o.1));
         match save {
@@ -1720,9 +1742,10 @@ impl TmdsApp {
         match self.places(file, on.as_deref())[..] {
             [] if self.is_of_a_built_one(file, on.as_deref()) => {
                 let is_binned = facts.as_ref().is_some_and(|f| self.is_in_the_bin(f));
+                let block_is = facts.as_ref().is_some_and(|f| self.is_its_block_binned(f));
                 let why = facts.map(|f| self.why_not_here(&f, on.as_deref()));
                 let why = why.unwrap_or_else(|| NOT_OPEN.into());
-                let leads = is_binned && why == BINNED;
+                let leads = is_binned && why == BINNED || block_is;
                 self.warn(why, leads.then_some(Do::OpenBin));
             }
             [] => self.warn(NO_RACE.into(), None),
@@ -1758,6 +1781,9 @@ impl TmdsApp {
         self.mode = view_named(&titles, FIRST_VIEW);
         self.desk.page = Page::Views;
         let is_driving = self.host.shell().session().state().drive.is_on();
+        if self.open_race() != Some(on) && self.watch_with_block(file, on) {
+            return;
+        }
         if self.open_race() != Some(on) || is_driving {
             let mut is_shown = false;
             for v in &mut self.source_views {
@@ -1768,6 +1794,11 @@ impl TmdsApp {
                 return self.warn(NOT_OPEN.into(), None);
             }
         }
+        self.watch_here(file, on);
+    }
+
+    /// Its track is open.
+    pub(super) fn watch_here(&mut self, file: &str, on: TrackSource) {
         let gone = self.desk.links.of(file).filter(|l| l.gone);
         if let Some(number) = gone.map(|l| l.number)
             && self.host.shell().session().put_this_back(number)

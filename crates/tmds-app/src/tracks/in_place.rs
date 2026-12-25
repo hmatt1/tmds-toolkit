@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use tmds_render::{DrawInstance, GpuModel, ModelTransform, RenderModel, Renderer};
 
-use super::my_block::MyBlock;
+use super::my_block::Seen;
 use super::order::Order;
 use super::scene::{Bounds, Lamp, Motion, Plan, extend_box};
 use super::stage::Loaded;
@@ -20,13 +20,13 @@ pub trait InPlace {
     ) -> Vec<DrawInstance<'_>>;
 }
 
-impl InPlace for MyBlock {
+impl InPlace for Seen {
     fn instances(
         &self,
         at: ModelTransform,
         gate: Option<(&Rc<Loaded>, Lamp)>,
     ) -> Vec<DrawInstance<'_>> {
-        MyBlock::instances(self, at, gate)
+        Seen::instances(self, at, gate)
     }
 }
 

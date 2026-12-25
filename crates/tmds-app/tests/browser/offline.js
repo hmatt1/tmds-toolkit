@@ -33,7 +33,7 @@ const add_game = async () => {
   const data = new DataTransfer();
   data.items.add(new File([await (await fetch('/test/rom')).blob()], 'game.nds'));
   for (const type of ['dragenter', 'dragover', 'drop']) canvas().dispatchEvent(new DragEvent(type, { dataTransfer: data, bubbles: true, cancelable: true }));
-  await until('It is kept in this browser');
+  await until('It is stored in this browser');
   await click('OK');
 };
 const begin_drive = async () => {

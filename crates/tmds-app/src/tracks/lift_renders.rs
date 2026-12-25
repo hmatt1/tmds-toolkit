@@ -9,35 +9,15 @@ use tmds_core::hzc::Hzc;
 use tmds_core::nsbmd::Nsbmd;
 use tmds_core::pieces::{collision_file, low_model, model_file};
 use tmds_core::tracks::TimeOfDay;
-use tmds_render::{RenderModel, Renderer, RgbaTexture};
+use tmds_render::Renderer;
+
+use tmds_models::lifted::{cut_out, model_of};
 
 use super::camera::Mode;
 use super::rom_tests::{load_all, render_dir, view};
 use super::scene::{self, Motion, Spec, Use};
-use super::shape::look::model;
 use super::stage::Loaded;
 use crate::viewers::SourceView;
-
-/// The part of a picture that is repeated.
-fn cut_out(model: &RenderModel, picture: &GroundPicture) -> RgbaTexture {
-    let all = &model.textures;
-    let whole = all
-        .iter()
-        .find(|t| t.name.eq_ignore_ascii_case(picture.picture));
-    let names = || all.iter().map(|t| &t.name[..]).collect::<Vec<_>>();
-    let whole = whole.unwrap_or_else(|| panic!("{picture:?}: {:?}", names()));
-    let [x, y, w, h] = picture.part.map(usize::from);
-    let row = |y: usize| {
-        let from = (y * whole.width as usize + x) * 4;
-        &whole.rgba[from..from + w * 4]
-    };
-    RgbaTexture {
-        name: whole.name.clone(),
-        width: w as u32,
-        height: h as u32,
-        rgba: (y..y + h).flat_map(row).copied().collect(),
-    }
-}
 
 type Fields = fn(usize, usize) -> Option<Ground>;
 /// Each ground across the road, one after the other.
@@ -225,10 +205,12 @@ fn write_lifted_blocks() {
                     let all = others
                         .borrow_mut()
                         .convert(stage.plan.colours(), &spec, &read);
-                    (picture, cut_out(&all.expect("converts").model, &picture))
+                    let all = all.expect("converts").model;
+                    Ok((picture, cut_out(&all, &picture).expect("its picture")))
                 };
-                let model = model(&game, &lifted, Some(&paint));
-                let gpu = r.upload(&model).expect("upload");
+                let gpu = r
+                    .upload(&model_of(&game, &lifted, &paint).expect("its model"))
+                    .expect("upload");
                 let old = stage.models[stage.plan.draws[draw].spec]
                     .clone()
                     .expect("loaded");

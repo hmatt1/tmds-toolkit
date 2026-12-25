@@ -7,6 +7,7 @@
 //! - [`pages`] draws the start page and the Library page.
 //! - `flow.rs`, a part of `app.rs`, decides what happens with a file, and says it.
 
+pub mod block_facts;
 #[cfg(all(feature = "browser-tests", target_arch = "wasm32"))]
 mod browser_tests;
 pub mod bundle;

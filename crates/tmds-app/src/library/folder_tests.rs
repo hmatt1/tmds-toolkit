@@ -53,6 +53,7 @@ pub fn thing(kind: &'static str, bytes: &[u8]) -> NewItem {
         len: bytes.len() as u64,
         source: None,
         ghost: None,
+        block: None,
         on: None,
         look: None,
         from: None,

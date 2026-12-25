@@ -1,0 +1,246 @@
+//! The look of a block of the game that somebody has lifted (`docs/studio/block-editor.md` 2): the game's own model with other heights, other ground on some fields, and holes. Nothing of it is
+//! kept anywhere: a block's file has the recipe, and whoever opens it has the game.
+
+use std::cell::RefCell;
+
+use tmds_core::blocks::lift::{
+    self, Corner, Fields, GROUND_RULE, Ground, GroundPicture, Grounds, HOLE_RULE, Holes, LIFT_RULE,
+    Lift, LookPiece, change_look, forms, look_pieces,
+};
+use tmds_core::blocks::{BlockName, Recipe};
+use tmds_core::hzc::Hzc;
+use tmds_core::nsbmd::Nsbmd;
+use tmds_core::pieces::{Catalog, collision_file, model_file};
+use tmds_render::presets::RaceConfig;
+use tmds_render::{
+    MaterialTexture, Mesh, Primitive, PrimitiveKind, RenderModel, Rgb5, RgbaTexture, Vertex,
+};
+
+use crate::convert::{Converter, Spec, Use};
+use crate::things::Read;
+
+/// One form of a block of the game, ready to be lifted. Its materials are for one light: another time of day needs another one.
+pub struct LiftedBase {
+    name: BlockName,
+    colours: (RaceConfig, Rgb5),
+    /// The game's model that it is made from, as [`Spec::path`] has it.
+    pub path: String,
+    is_on_the_ground: bool,
+    model: RenderModel,
+    pieces: Vec<LookPiece>,
+    driven: Hzc,
+    /// The pictures of other grounds, as far as somebody has asked for them.
+    painted: RefCell<Vec<(Ground, RgbaTexture)>>,
+}
+
+impl LiftedBase {
+    /// `colours`: those of the track's light at its time of day.
+    ///
+    /// # Errors
+    /// In words: there is no such block, or no such form of it, or it cannot be read.
+    pub fn new(
+        name: BlockName,
+        is_raised: bool,
+        catalog: &Catalog,
+        colours: (RaceConfig, Rgb5),
+        read: Read<'_>,
+    ) -> Result<Self, String> {
+        let piece = catalog.env(name.environment).pieces.get(&name.id);
+        let piece = piece.ok_or("the game has no such block")?;
+        let [ground, raised] = forms(name.environment, piece);
+        let form = if is_raised { raised } else { ground };
+        let form = form.ok_or("the block has no such form")?;
+        let path = model_file(&form.model).to_ascii_lowercase();
+        let file =
+            |path: &str| read(path).ok_or_else(|| format!("{path}: not in the game's files"));
+        let look = Nsbmd::parse(&file(&path)?).map_err(|e| format!("{path}: {e}"))?;
+        let driven = Hzc::parse(&file(&collision_file(&form.model))?);
+        Ok(Self {
+            name,
+            colours,
+            is_on_the_ground: form.is_on_the_ground,
+            model: converted(&path, colours, read)?,
+            pieces: look_pieces(&look).map_err(|e| format!("{path}: {e}"))?,
+            driven: driven.map_err(|e| e.to_string())?,
+            painted: RefCell::default(),
+            path,
+        })
+    }
+
+    /// The look by this recipe, seen from the block's own place, as the game's is. `read`: for the pictures of other grounds.
+    ///
+    /// # Errors
+    /// In words: it is not a recipe for this block, or for a newer version.
+    pub fn model(&self, recipe: &Recipe, read: Read<'_>) -> Result<RenderModel, String> {
+        let is = |rule: Option<u32>, known: u32| rule.is_none_or(|r| r == known);
+        let grounds = recipe.grounds.as_ref();
+        let holes = recipe.holes.as_ref();
+        if !recipe.is_understood()
+            || recipe.lift_rule != LIFT_RULE
+            || !is(grounds.map(|g| g.0), GROUND_RULE)
+            || !is(holes.map(|h| h.0), HOLE_RULE)
+        {
+            return Err("a newer version of the toolkit has made this recipe".into());
+        }
+        let words = |e: lift::LiftError| e.to_string();
+        let cells = recipe.cells;
+        let lift = Lift::new(cells, &recipe.heights).map_err(words)?;
+        let grounds = grounds.map(|(_, all)| Grounds::new(cells, all));
+        let grounds = grounds.transpose().map_err(words)?;
+        let holes = holes.map(|(_, all)| Holes::new(cells, all));
+        let holes = holes.transpose().map_err(words)?;
+        let fields = Fields {
+            grounds: grounds.as_ref(),
+            holes: holes.as_ref(),
+        };
+        let (base, driven) = (&self.pieces, &self.driven);
+        let all = change_look(base, driven, &lift, fields, self.is_on_the_ground);
+        let paint = |ground| self.paint(ground, read);
+        model_of(&self.model, &all.map_err(words)?, &paint)
+    }
+
+    fn paint(
+        &self,
+        ground: Ground,
+        read: Read<'_>,
+    ) -> Result<(GroundPicture, RgbaTexture), String> {
+        let picture = GroundPicture::of(self.name.environment, ground);
+        let known = self
+            .painted
+            .borrow()
+            .iter()
+            .find(|p| p.0 == ground)
+            .cloned();
+        if let Some((_, texture)) = known {
+            return Ok((picture, texture));
+        }
+        let path = model_file(picture.model).to_ascii_lowercase();
+        let texture = cut_out(&converted(&path, self.colours, read)?, &picture)
+            .ok_or_else(|| format!("{path}: it has no such picture"))?;
+        self.painted.borrow_mut().push((ground, texture.clone()));
+        Ok((picture, texture))
+    }
+}
+
+fn converted(
+    path: &str,
+    colours: (RaceConfig, Rgb5),
+    read: Read<'_>,
+) -> Result<RenderModel, String> {
+    let spec = Spec {
+        path: path.to_owned(),
+        usage: Use::Model,
+    };
+    Ok(Converter::default().convert(colours, &spec, read)?.model)
+}
+
+const LOST: &str = "a piece of the look belongs to nothing";
+
+type Paint<'a> = &'a dyn Fn(Ground) -> Result<(GroundPicture, RgbaTexture), String>;
+
+/// The model anew, of such pieces. `paint`: for a ground its picture, cut out.
+///
+/// # Errors
+/// Those of `paint`, or a piece is of a mesh that the model does not have.
+pub fn model_of(
+    from: &RenderModel,
+    all: &[LookPiece],
+    paint: Paint<'_>,
+) -> Result<RenderModel, String> {
+    let (mut materials, mut textures) = (from.materials.clone(), from.textures.clone());
+    let mut painted: Vec<(Ground, usize, GroundPicture)> = Vec::new();
+    let mut meshes: Vec<Mesh> = from
+        .meshes
+        .iter()
+        .map(|m| Mesh {
+            material: m.material,
+            billboard: m.billboard,
+            ..Mesh::default()
+        })
+        .collect();
+    for p in all {
+        let has = |what: usize| p.of & what != 0;
+        let vertex = |c: &Corner<{ lift::NUMBERS }>| {
+            let w = |k: usize| c.with[k] as f32;
+            Vertex {
+                position: c.at.map(|v| v as f32 / 4096.0),
+                normal: has(lift::HAS_DIRECTION)
+                    .then(|| std::array::from_fn(|k| w(lift::DIRECTION + k) / 512.0)),
+                lit: has(lift::IS_LIT),
+                color: has(lift::HAS_COLOUR).then(|| {
+                    let c = |k: usize| ((c.with[lift::COLOUR + k] + 8) / 16) as u8;
+                    Rgb5::new(c(0), c(1), c(2))
+                }),
+                texcoord: has(lift::IS_ON_THE_PICTURE)
+                    .then(|| [w(lift::ON) / 16.0, w(lift::ON + 1) / 16.0]),
+            }
+        };
+        let mut v: Vec<Vertex> = p.corners.iter().map(vertex).collect();
+        let mut mesh = p.of / 16;
+        if let Some(ground) = p.ground {
+            if !painted.iter().any(|q| q.0 == ground) {
+                let (picture, texture) = paint(ground)?;
+                let old = meshes.get(mesh).and_then(|m| materials.get(m.material));
+                let mut material = old.ok_or(LOST)?.clone();
+                material.texture = Some(MaterialTexture {
+                    texture: textures.len(),
+                    repeat_s: true,
+                    repeat_t: true,
+                    flip_s: false,
+                    flip_t: picture.is_mirrored,
+                    texgen: tmds_render::TexGen::TexCoord,
+                    matrix: tmds_render::math::IDENTITY4,
+                    envmap: false,
+                    orig_size: [texture.width, texture.height],
+                });
+                textures.push(texture);
+                materials.push(material);
+                meshes.push(Mesh {
+                    material: materials.len() - 1,
+                    ..Mesh::default()
+                });
+                painted.push((ground, meshes.len() - 1, picture));
+            }
+            let found = painted.iter().find(|q| q.0 == ground);
+            let (_, own, picture) = found.ok_or(LOST)?;
+            mesh = *own;
+            for (v, c) in v.iter_mut().zip(&p.corners) {
+                v.texcoord = Some(picture.place(c.at, 1).map(|t| t as f32 / 16.0));
+            }
+        }
+        let (kind, vertices) = match v.len() {
+            4 => (PrimitiveKind::Quads, v),
+            n => (
+                PrimitiveKind::Triangles,
+                (1..n.saturating_sub(1))
+                    .flat_map(|k| [v[0], v[k], v[k + 1]])
+                    .collect(),
+            ),
+        };
+        let mesh = meshes.get_mut(mesh).ok_or(LOST)?;
+        mesh.primitives.push(Primitive { kind, vertices });
+    }
+    Ok(RenderModel {
+        meshes,
+        materials,
+        textures,
+    })
+}
+
+/// The part of a picture that is repeated.
+pub fn cut_out(model: &RenderModel, picture: &GroundPicture) -> Option<RgbaTexture> {
+    let mut all = model.textures.iter();
+    let whole = all.find(|t| t.name.eq_ignore_ascii_case(picture.picture))?;
+    let [x, y, w, h] = picture.part.map(usize::from);
+    let row = |y: usize| {
+        let from = (y * whole.width as usize + x) * 4;
+        whole.rgba.get(from..from + w * 4)
+    };
+    let rows: Option<Vec<&[u8]>> = (y..y + h).map(row).collect();
+    Some(RgbaTexture {
+        name: whole.name.clone(),
+        width: w as u32,
+        height: h as u32,
+        rgba: rows?.concat(),
+    })
+}

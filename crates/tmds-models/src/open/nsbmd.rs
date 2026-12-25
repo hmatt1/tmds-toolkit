@@ -182,7 +182,7 @@ fn as_on_a_track(
 }
 
 /// From where the block is seen in the file. One that was made from another block stands in the same cell as that did.
-fn place_of(
+pub(super) fn place_of(
     made_from: Option<&Subject>,
     stands_for: &StandsFor,
     game: &Game<'_>,

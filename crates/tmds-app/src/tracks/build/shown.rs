@@ -70,7 +70,8 @@ impl TracksView {
         if !w.button_here(egui::Button::new(text), hover) {
             return;
         }
-        let (of, base) = (o.track.identity(), self.copy_base(o));
+        // With the game's blocks: a track that is built can't have others yet.
+        let (of, base) = (o.bare.identity(), self.copy_base(o));
         // One that is still as the track is would only be the same once more.
         let there = self.playback.state().untouched_copy(of, base.as_deref());
         let studio = &self.playback.studio;
@@ -87,7 +88,7 @@ impl TracksView {
 
     /// The name that somebody has typed in the game is not taken over: which save it is from says enough.
     fn copy_base(&self, o: &Opened) -> Option<String> {
-        o.track.source.as_custom()?;
+        o.bare.source.as_custom()?;
         let save = self.own.shown_save()?;
         let name: String = save.chars().take(MAX_NAME - 24).collect();
         Some(format!("Copy of a track from {}", name.trim_end()))

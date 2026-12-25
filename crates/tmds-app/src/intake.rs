@@ -4,6 +4,7 @@
 //! Only what the app can show is opened. Everything else is refused with the reason, whatever else is open, and nothing of it is
 //! shown: it can be a save in another wrapping, or any private file that was dropped by mistake (`docs/formats/save.md` §6).
 
+use tmds_core::blocks::{BlockFile, FileError};
 use tmds_core::lua::Chunk;
 use tmds_core::nsbmd::Nsbmd;
 use tmds_core::save::{IMAGE_LEN, SaveError, SaveFile};
@@ -17,7 +18,7 @@ use crate::viewers::extension;
 pub enum Intake {
     Rom(Box<RomSource>),
     Save(Box<Save>),
-    /// A single file that has a viewer: one of the game's, or a 3D model as a `.glb`.
+    /// A single file that has a viewer: one of the game's, a 3D model as a `.glb`, or a block of one's own.
     Single(LoadedFile),
     /// A recorded drive.
     Ghost(Box<WholeGhost>),
@@ -107,6 +108,12 @@ pub fn sort(file: LoadedFile) -> Intake {
             Err(why) => Intake::Refused(no_library(why).to_owned()),
         };
     }
+    // It is a zip file as well, and says what it is in its first entry. One that is a block and can't be used says why.
+    match BlockFile::read(file.bytes()) {
+        Ok(_) => return Intake::Single(file),
+        Err(FileError::NotABlock | FileError::TooLong) => {}
+        Err(why) => return Intake::Refused(format!("This block can't be opened: {why}.")),
+    }
     let no_save = match SaveFile::parse(file.bytes()) {
         Ok(save) => {
             let (name, bytes, sha1) = file.into_parts();
@@ -153,8 +160,11 @@ pub fn sort(file: LoadedFile) -> Intake {
         Look::No => {}
     }
     if PACKED.iter().any(|p| bytes.starts_with(p)) {
-        let why = "This file is packed, as a zip file is. Unpack it first, then add the file that is inside.";
-        Intake::Refused(why.to_owned())
+        let why = match extension(name) == crate::viewers::block::ENDING {
+            true => format!("This block can't be opened: {}.", FileError::NotABlock),
+            false => "This file is packed, as a zip file is. Unpack it first, then add the file that is inside.".to_owned(),
+        };
+        Intake::Refused(why)
     } else if was_meant_as_a_save(name, bytes, &no_save) {
         Intake::Refused(format!("This save can't be opened: {no_save}."))
     } else if is_a_rom(name, bytes) {
@@ -162,7 +172,7 @@ pub fn sort(file: LoadedFile) -> Intake {
                    changed copies.";
         Intake::WrongGame(why.to_owned())
     } else {
-        let why = "The toolkit can't open this file. It takes your game, saves and ghosts of it, and single models and scripts from it. It also takes 3D models as .glb files.";
+        let why = "The toolkit can't open this file. It takes your game, saves and ghosts of it, and single models and scripts from it. It also takes 3D models as .glb files, and blocks as .tmdsblock files.";
         Intake::Refused(why.to_owned())
     }
 }

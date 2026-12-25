@@ -200,9 +200,8 @@ impl Built {
 
     /// Whether this may be a track that has to be read. An older version files a track that somebody has opened there among the others.
     fn is_wanted(&self, i: &Item) -> bool {
-        let is_other = i.kind == OTHER
-            && i.len <= build::MAX_TRACK_FILE as u64
-            && !self.not_ours.contains(&i.file);
+        // Or a block of one's own, which is larger.
+        let is_other = TmdsApp::may_be_a_block(i) && !self.not_ours.contains(&i.file);
         (i.kind == TRACK || is_other)
             && !self.refused.contains_key(&i.id)
             && self.links.iter().all(|l| {
@@ -377,6 +376,7 @@ impl TmdsApp {
             len: bytes.len() as u64,
             source: None,
             ghost: None,
+            block: None,
             on: None,
             look: None,
             from: None,
@@ -511,6 +511,9 @@ impl TmdsApp {
 
     pub(super) fn track_out_of_library(&mut self, item: &Item, bytes: &[u8]) {
         if item.kind == OTHER && !build::is_ours(bytes) {
+            if self.is_a_block(item, bytes) {
+                return;
+            }
             self.desk.built.not_ours.insert(item.file.clone());
             return;
         }

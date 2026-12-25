@@ -467,6 +467,7 @@ impl TmdsApp {
             len: h.file.bytes.len() as u64,
             source: None,
             ghost: Some(h.file.facts.clone()),
+            block: None,
             on: h.on.clone(),
             look: None,
             from: Some(DRIVE),

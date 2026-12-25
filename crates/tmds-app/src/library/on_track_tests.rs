@@ -33,6 +33,10 @@ mod built_tests;
 #[path = "built_walk.rs"]
 mod built_walk;
 
+/// Blocks of one's own.
+#[path = "own_block_tests.rs"]
+mod own_block_tests;
+
 /// Drives that are stored by themselves.
 #[path = "hunting_tests.rs"]
 mod hunting_tests;

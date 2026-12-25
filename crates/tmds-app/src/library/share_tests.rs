@@ -215,7 +215,7 @@ fn an_import_keeps_nothing_against_the_box() {
             b.open(&zip);
         }
         b.says("Out of the library: 2 saves and 1 ghost. Open until you close this window.");
-        b.says("1 thing was left out: models and scripts");
+        b.says("1 thing was left out: models, scripts and blocks");
         assert_eq!(b.saves(), ["s1x Summer open", "s2x Winter open"], "{case}");
         assert!(
             b.kept().is_empty() && App::bytes_kept(&memory).is_empty(),
