@@ -1,0 +1,61 @@
+# Tests that `tools/check.ps1 quick` leaves out and `full` runs: the program, and the test (with * at the end: all that begin so).
+# They take half a minute or more each. Of every large comparison something stays in `quick`: what that is stands behind the #.
+# A line that fits no test fails the check. The table in docs/development.md says the same in short.
+
+# The simulation against the game's own code. In quick: single numbers, tracks with 0 laps, a reset, pieces nearby.
+tmds-oracle:sim_vs_game from_any_place_agrees
+tmds-oracle:sim_vs_game ghost_files_are_the_games_own
+tmds-oracle:sim_vs_game the_other_rules_agree
+tmds-oracle:sim_vs_game the_other_tables_agree
+tmds-oracle:sim_vs_game long_random_runs_agree
+tmds-oracle:sim_vs_game rays_agree
+tmds-oracle:sim_vs_game saved_states_go_on_exactly
+tmds-oracle:sim_vs_game single_steps_agree_stage_by_stage
+tmds-oracle:sim_vs_game whole_races_agree
+tmds-oracle:sim_vs_game own_tracks_agree
+tmds-oracle:sim_vs_game made_up_moments_agree
+tmds-oracle:sim_vs_game sixth_near_pieces_agree
+tmds-oracle:sim_vs_game starts_agree
+
+# Blocks against the game's own code. In quick: odd tracks, and replaced blocks on the game's tracks.
+tmds-oracle:blocks_vs_game blocks_that_no_track_has_agree
+tmds-oracle:blocks_vs_game every_block_agrees
+tmds-oracle:own_kinds_vs_game one_replaced_number_is_one_kind
+tmds-oracle:own_kinds_vs_game two_numbers_are_two_kinds
+tmds-oracle:own_kinds_vs_game starts_and_checkpoints_on_own_shapes_agree
+tmds-oracle:own_kinds_vs_game replaced_blocks_share_pillars_as_in_a_copy
+tmds-oracle:own_kinds_vs_game drives_over_own_kinds_agree
+
+# Every model and block of the game as a .glb and back. In quick: the looks of some blocks, and every block for the DS.
+tmds-models:game every_lifted_block_gets_a_look
+tmds-models:game every_look_is_written_and_read_again
+tmds-models:game every_block_is_compared_with_itself
+tmds-models:game files_look_like_the_original
+tmds-models:game a_repainted_block_is_seen_where_it_is_driven_on
+tmds-models:game every_track_out_and_in_again
+tmds-models:game every_model_out_and_in_again
+tmds-models:blender a_block_changed_in_blender
+
+# Whole videos. In quick: ten seconds, one picture, a silent one.
+tmds-video:windows more_than_four_gigabytes
+tmds-video:windows five_minutes
+tmds-video:windows four_k
+tmds-video:windows sizes_that_are_no_whole_blocks
+tmds-video:windows a_beep_at_the_very_end
+tmds-video:windows from_the_countdown_on_and_other_rates
+tmds-video:windows slow_and_fast_motion
+tmds-app:tmds-app tracks::film_making_tests::a_real_race_as_mp4
+
+# 1200 pictures of the emulator beside ours. In quick: the cameras' rules without pictures.
+tmds-app:tmds-app tracks::camera_tests::the_cameras_are_where_the_games_are
+
+# The library on the disk, stopped at every single place. In quick: the same rules in memory, and a disk that says no.
+tmds-app:tmds-app library::folder::bin_tests::interrupted_anywhere_nothing_is_lost
+tmds-app:tmds-app library::folder::bin_tests::what_is_deleted_after_a_crash_stays_deleted
+tmds-app:tmds-app library::folder::bin_tests::the_live_version_comes_in_between
+
+# One long case beside shorter ones of the same kind.
+tmds-session:tmds_session tries_tests::a_short_countdown_gives_the_same_drive_on_every_track
+tmds-sim:formulas the_formulas_that_people_read_give_the_games_numbers
+tmds-cli:blocks several_painted_blocks_come_into_one_copy
+tmds-cli:blocks what_is_too_much_for_the_game_is_refused

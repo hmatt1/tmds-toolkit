@@ -25,6 +25,46 @@ Useful reading: [ROADMAP.md](../ROADMAP.md), [app.md](app.md), [studio/driving.m
 `rust-toolchain.toml` pins Rust 1.99.1 with `rustfmt`, `clippy` and the `wasm32-unknown-unknown` target. rustup
 installs it the first time you run `cargo` in the repository (or run `rustup toolchain install`).
 
+## The whole check
+
+```powershell
+tools\check.ps1 quick     # about 2 minutes, and the build: before a commit
+tools\check.ps1 full      # about 7 minutes, and the build: before a merge
+```
+
+On Linux and macOS it is `tools/check.sh`. Both only call `tools/check.py`, which needs Python and nothing else.
+
+- **It takes its paths from the environment** (the variables are below). `full` needs `TMDS_ROM`, `TMDS_DECOMP_DIR`, `TMDS_EMULATOR_TRACES`, `TMDS_OWN_BLOCK_TRACES`, `TMDS_BLENDER`, `ffmpeg`,
+  `node` and a graphics card, and does not begin without the first six. `quick` leaves out the tests that need a missing one, and says which one was missing.
+- **At the end there is a short summary.** What failed is named with its last words, and whether it works when it runs alone. All that was said is in `check` in the build folder.
+- **It cleans up.** All files that the tests make for themselves are in one temporary folder, which goes at the end.
+- **It minds the disk.** With less than 60 GB free it does not begin. A build folder with more than 25 GB is emptied first.
+- `--only tmds-app` runs just the tests of the programs with this in their name.
+
+The programs with the tests run side by side. Those of `tmds-app` are split over 16 processes, because tests that share the graphics card wait for each other within one.
+
+| What | quick | full | CI |
+|---|---|---|---|
+| Format, licences | yes | yes | yes |
+| Clippy: everything, the app and the videos for the browser, `tmds-models` alone | yes | yes | yes |
+| Clippy: the app with `review-renders` and with `browser-tests`, everything for Linux | | yes | Linux |
+| Tests without the game | yes, without the slow ones | yes | yes |
+| Tests with the game, the decompilation, the emulator's recordings, Blender, `ffmpeg` | yes, without the slow ones | yes | |
+| The slow ones: 44 tests, each with its name in `tools/check_slow.txt` | | yes | those without the game |
+| Tests in the documentation | | yes | yes |
+| `tmds-core` for the browser; lifted blocks and the simulation give the same there | | yes | yes |
+| The website as it is published; the app on Windows without a console | | | yes |
+
+**In neither level** are 12 tests that check nothing by themselves: ten that print times or write a list, one that writes a film for `tests/browser/films.py`, and one that looks at a film which somebody names.
+Also only by hand: the tests in real browsers (`tests/browser`), the pictures for looking at (`review-renders`), and the few of `tmds-oracle` with `--features unicorn`.
+
+**When a test gets slow** (half a minute or more), its name goes into `tools/check_slow.txt`, and something of the same kind stays in `quick`. How long each test took is in `check/times.json` in the build folder.
+
+## Tests are built with optimisation
+
+The `dev` profile in `Cargo.toml` optimises: the libraries, `tmds-core`, `tmds-sim`, `tmds-models` and `tmds-render` fully, the rest a little. A build from nothing takes about a minute and a half longer, one after a
+change is as quick as before, and the tests are many times faster. Checks for overflow and `debug_assert!` stay on, as in every `dev` build.
+
 ## Checks (what CI runs)
 
 CI (`.github/workflows/ci.yml`, on every push and pull request) runs exactly these on Linux, and on Windows `cargo check -p tmds-app`
@@ -52,6 +92,8 @@ them and says so. Include them with `--include-ignored`. They read:
 |---|---|
 | `TMDS_ROM` | path to your TrackMania DS (USA) ROM, SHA-1 `cb3d7bc711edd63b3a079375bbab719d8f6f1ade` |
 | `TMDS_DECOMP_DIR` | path to a local checkout of the decompilation (uses its `extract/` and `src/`) |
+| `TMDS_EMULATOR_TRACES` | the folder with recordings of the real game in an emulator ([oracle.md](oracle.md), [studio/emulator-trace.md](studio/emulator-trace.md)) |
+| `TMDS_OWN_BLOCK_TRACES` | the same for copies of the game with changed blocks: a folder with `traces` and `shapes` |
 | `TMDS_GLB_DIR` | `.glb` files to look at in the app's viewer, such as the test with Blender leaves in `TMDS_RENDER_DIR`. Without it `files_that_are_there` checks nothing, and says so |
 | `TMDS_BLENDER` | Blender's program, or several with `;` between them, for `tmds-models`' test with real files (`tests/blender.rs`). Nothing of it is shown |
 
@@ -92,13 +134,15 @@ Robustness tests (`crates/tmds-core/tests/robustness.rs`) build a small zip, ind
 (no ROM data) and check that truncation at every length and thousands of random byte mutations give errors,
 never panics. They run in CI.
 
-## Parallel builds
+## One build folder
 
-When several builds run at once (e.g. one per crate), give each its own target directory:
+Each working copy has one build folder, `target/w`, and no other: a second one takes as much room again. The check uses it by itself. For your own commands:
 
 ```powershell
-$env:CARGO_TARGET_DIR = "target/tmds-core"
+$env:CARGO_TARGET_DIR = "$PWD\target\w"
 ```
+
+Use `cargo test --workspace` with a name, and not `-p`: with `-p` the libraries are built once more with other features.
 
 ## CLI
 

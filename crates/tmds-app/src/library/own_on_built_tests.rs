@@ -412,7 +412,7 @@ impl App {
     }
 
     fn makes(&mut self, shape: &str) {
-        self.turns(4);
+        self.turn_until("the editor", |a| a.sees("< Track") && a.sees(shape));
         self.press(shape);
         self.press("< Track");
         self.rest();

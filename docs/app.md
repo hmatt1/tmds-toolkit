@@ -9,7 +9,7 @@ of saves for the next visit, on this device, unless that is not wanted ([Files a
 ## Run natively
 
 ```powershell
-$env:CARGO_TARGET_DIR = "target/tmds-app"      # optional, any target dir works
+$env:CARGO_TARGET_DIR = "target/w"      # the one build folder
 cargo run -p tmds-app                            # the game it has kept, or the start page
 cargo run -p tmds-app --release -- <file>        # opens <file> at start (handy for large files)
 cargo run -p tmds-app --release -- <file> --view Tracks          # then shows a whole-ROM view by its title
@@ -67,7 +67,7 @@ You need the wasm target (already in `rust-toolchain.toml`) and [trunk](https://
 
 ```powershell
 cd crates/tmds-app
-$env:CARGO_TARGET_DIR = "../../target/tmds-app"   # optional; relative to crates/tmds-app
+$env:CARGO_TARGET_DIR = "../../target/w"   # optional; relative to crates/tmds-app
 trunk serve --release                             # http://127.0.0.1:8080/
 trunk build --release                             # static site in crates/tmds-app/dist/
 ```

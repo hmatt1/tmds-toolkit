@@ -661,7 +661,13 @@ fn the_silent_do_not_keep_places() {
         })
     })
     .expect("a pipe");
-    let mut quiet = Joined::new(&room.0, None, "x").expect("joins");
+    // On a computer with much to do joining itself can take longer than that.
+    let mut quiet = None;
+    until("a line", || {
+        quiet = Joined::new(&room.0, None, "x").ok();
+        quiet.is_some()
+    });
+    let mut quiet = quiet.expect("joined");
     let app = &place::apps(&room.0)[0];
     let silent: Vec<_> = (0..MOST)
         .filter_map(|_| connect(&app.name, app.process).ok())
