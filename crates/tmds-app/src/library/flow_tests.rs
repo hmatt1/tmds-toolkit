@@ -131,7 +131,7 @@ impl App {
 }
 
 /// A save with these tracks, in the slots from 0 on. An empty name leaves the slot free.
-pub(super) fn with_tracks(tracks: &[&str]) -> Vec<u8> {
+pub fn with_tracks(tracks: &[&str]) -> Vec<u8> {
     let mut i = Image::default();
     for (slot, text) in tracks.iter().enumerate().filter(|(_, t)| !t.is_empty()) {
         let p = Packed {

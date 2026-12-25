@@ -61,6 +61,9 @@ mod built;
 /// Tracks for others, and from them.
 #[path = "give.rs"]
 mod give;
+/// Tracks and blocks into copies of the person's own save and game.
+#[path = "into_game/mod.rs"]
+pub mod into_game;
 /// Blocks of one's own, and the drives on them.
 #[path = "own_blocks.rs"]
 mod own_blocks;
@@ -125,6 +128,8 @@ pub enum Page {
     Single,
     /// What goes along with a track that somebody gives away.
     Share,
+    /// A track or a block on its way into the real game.
+    IntoGame,
 }
 
 /// What a single file is.
@@ -514,6 +519,7 @@ pub struct Desk {
     /// Which of the tracks are in the project.
     pub built: built::Built,
     pub give: give::Give,
+    pub into_game: Option<Box<into_game::IntoGame>>,
     pub bin: Bin,
     pub hunt: Hunt,
     pub tries: Tries,
@@ -594,6 +600,7 @@ impl Desk {
             links: Links::default(),
             built: built::Built::default(),
             give: give::Give::default(),
+            into_game: None,
             bin: Bin::default(),
             hunt: Hunt::default(),
             tries: Tries::default(),
@@ -2477,6 +2484,7 @@ impl TmdsApp {
         self.follow_ghosts(ctx);
         self.follow_tracks(ctx);
         self.follow_giving(ctx);
+        self.follow_into_game(ctx);
         self.know_your_blocks();
         if !ctx.input(|i| i.pointer.any_down()) {
             self.keep_looks();
@@ -2994,6 +3002,7 @@ impl TmdsApp {
         desk.links = Links::default();
         desk.built.forget();
         desk.give = give::Give::default();
+        desk.into_game = None;
         desk.bin = Bin::default();
         desk.hunt = Hunt::default();
         desk.tries = Tries::default();
@@ -3175,8 +3184,10 @@ impl TmdsApp {
     pub fn bars(&mut self, ui: &mut egui::Ui) {
         self.desk.since.get_or_insert_with(Instant::now);
         if self.desk.page == Page::Single && self.desk.single.is_none()
-            || matches!(self.desk.page, Page::Library | Page::Bin | Page::Share)
-                && self.desk.is_bare()
+            || matches!(
+                self.desk.page,
+                Page::Library | Page::Bin | Page::Share | Page::IntoGame
+            ) && self.desk.is_bare()
         {
             self.desk.page = Page::Views;
         }
@@ -3240,11 +3251,13 @@ impl TmdsApp {
     pub(super) fn pages_deep(&self, page: Page) -> usize {
         let of = |page| match page {
             Page::Views => 0,
-            Page::Library | Page::Single | Page::Share => 1,
+            Page::Library | Page::Single | Page::Share | Page::IntoGame => 1,
             Page::Bin => 2,
         };
         let card = usize::from(page == Page::Library && self.desk.room.is_some());
+        let behind = self.desk.into_game.as_ref().map(|i| i.back());
         match page {
+            Page::IntoGame if behind == Some(Page::Single) => 2 + of(self.desk.back),
             Page::Single => 1 + of(self.desk.back),
             page => of(page) + card,
         }
@@ -3263,6 +3276,7 @@ impl TmdsApp {
         let to = match self.desk.page {
             Page::Views => return false,
             Page::Library | Page::Share => Page::Views,
+            Page::IntoGame => (self.desk.into_game.as_ref()).map_or(Page::Views, |i| i.back()),
             Page::Bin => Page::Library,
             Page::Single => self.desk.back,
         };
@@ -3490,6 +3504,10 @@ impl TmdsApp {
             Page::Share => {
                 let page = egui::CentralPanel::default();
                 page.show(ui, |ui| self.share_page(ui));
+            }
+            Page::IntoGame => {
+                let page = egui::CentralPanel::default();
+                page.show(ui, |ui| self.real_game_page(ui));
             }
             Page::Bin => {
                 let page = egui::CentralPanel::default();

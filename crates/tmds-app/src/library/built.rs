@@ -662,6 +662,10 @@ impl TmdsApp {
                 self.share_track(number);
                 return true;
             }
+            Wish::TrackIntoGame(number) => {
+                self.track_into_game(number);
+                return true;
+            }
             _ => return false,
         };
         self.desk.built.none_in.set(None);

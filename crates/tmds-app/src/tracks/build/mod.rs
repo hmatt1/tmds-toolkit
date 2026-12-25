@@ -1290,6 +1290,13 @@ impl TracksView {
     }
 }
 
+/// What a block of the game is called where nobody has the game's texts at hand: with our own words, and its number behind it.
+pub fn plain_name(cat: &tmds_core::pieces::EnvCatalog, of: tmds_core::blocks::BlockName) -> String {
+    let named = names::named(cat, None);
+    let name = named.into_iter().find(|n| n.id == of.id).map(|n| n.name);
+    name.map_or_else(|| of.to_string(), |n| format!("{n} ({of})"))
+}
+
 fn open(number: u32) -> BuildOpen {
     BuildOpen::of(tmds_session::build::TrackRef::Number(number))
 }

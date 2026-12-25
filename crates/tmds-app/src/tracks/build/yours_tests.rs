@@ -638,7 +638,7 @@ fn what_has_no_hills_says_so() {
     let more = |s: &mut Site| {
         s.press("More");
         s.frames(2);
-        let says = s.says(words::NOT_IN_THE_GAME);
+        let says = s.says(words::WITH_YOUR_BLOCKS);
         s.press("More");
         s.frames(2);
         says

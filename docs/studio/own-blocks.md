@@ -237,7 +237,7 @@ A checksum is the SHA-1 of the whole `.hzc` file, or 20 zero bytes as in 3.1.
 | `ghosts/write.rs`: `of_blocks` (builder) | **yes:** takes who wears what |
 | `ghosts/write.rs`: `of_packed`, and `PackedTrack::identity` (saves) | no: a save cannot hold an own block |
 | `custom/track.rs`: `Track::identity`, `with_balloons` | `with_balloons` takes the blocks along |
-| `custom/write.rs`, `saves add-track` | **refuses** a track with an own shape: the game would show its own block there |
+| `custom/write.rs`, `saves add-track` | **refuses** a track with an own shape: the game would show its own block there. Only the page *Into the real game* packs one, together with a copy of the game that has it |
 | `tracks/place.rs`, `mod.rs`: placing, the three comparisons of numbers, `models`, `collision_files`, `bytes_to_load` | **yes.** The two lists name the game's files only |
 | **`tmds-sim`** `map.rs`: the shape; `TrackId` | **yes,** both. `TrackId` tells the balloon by the name of the model, which another look changes: it has to go by the shape's |
 | `ghost.rs`: part 4. `fits` | part 4 **yes;** `fits` no |
@@ -364,6 +364,8 @@ For each height with a look of its own, and for a block that has only a recipe: 
 **The copy needs a name of its own.** Emulators and flash cards find a save by the name of the game, and DeSmuME keeps all of them in one folder. So a copy with the wrong name writes times on changed tracks over the person's real ones.
 Therefore it is **refused**, and not only warned of, if the copy is called like the game (in any folder), or if a `.sav`, `.dsv` or `.duc` of its name lies beside it or in a folder `saves` there (`tmds_files::belongs_to`, `saves_of`). Another name costs nothing; a save that was written over does not come back.
 Saves elsewhere cannot be seen, so the sentence is always said: *Give the copy a name of its own, copy your save, and call that the same.*
+
+**In the app:** *Into the real game* on the page of a block, and *More* in the builder for a track with such blocks ([into-the-game.md](into-the-game.md) 6.3). It asks the same questions as the command, from the same place: `tmds_models::into_game`. There is no patch there, and no added block.
 
 ### 7.1 What changes in the file, and what does not
 

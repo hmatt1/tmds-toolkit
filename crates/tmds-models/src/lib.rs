@@ -7,6 +7,7 @@
 //! - [`read()`] reads such a file again, in one of two ways ([`Reading`]): with our own notes in it, which gives back what was
 //!   saved, or without them, as every other program does. It is strict and checks the format's rules on the way.
 //! - [`open()`](open::open) opens a file from anywhere, also one of ours that Blender has saved again, and says what is different.
+//! - [`into_game`]: blocks of one's own into a copy of the game.
 //!
 //! No file access and no graphics card: bytes in, bytes out, the same on the desktop, in the browser and on the command line.
 
@@ -15,6 +16,7 @@ mod colour;
 mod convert;
 mod dict;
 mod glb;
+pub mod into_game;
 pub mod lifted;
 #[cfg(test)]
 mod made_up_tests;

@@ -30,6 +30,7 @@ mod film_at_start;
 /// What happens with files: opening, keeping, closing, forgetting.
 #[path = "library/flow.rs"]
 mod flow;
+pub use flow::into_game::TITLE as INTO_THE_GAME;
 /// Blocks that are changed here, on their way into the library.
 #[path = "library/made_blocks.rs"]
 mod made_blocks;
@@ -607,6 +608,10 @@ impl TmdsApp {
     fn show_block_on_track(&mut self, ctx: &egui::Context) {
         if let Some(file) = (self.desk.single.as_mut()).and_then(|s| s.files.wants_use()) {
             self.use_block(&file);
+            ctx.request_repaint();
+        }
+        if let Some(file) = (self.desk.single.as_mut()).and_then(|s| s.files.wants_into_game()) {
+            self.block_into_game(&file);
             ctx.request_repaint();
         }
         if let Some(track) = (self.desk.single.as_mut()).and_then(|s| s.files.wants_track()) {

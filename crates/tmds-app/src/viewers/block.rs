@@ -14,6 +14,7 @@ use tmds_models::open::{Game, not_as_seen};
 use tmds_models::race_colours;
 
 use super::{OpenContext, Tabs, Viewer, extension};
+use crate::app::INTO_THE_GAME;
 use crate::tracks::shape::can_be_changed;
 
 /// How a block's file ends.
@@ -36,6 +37,7 @@ struct BlockPage {
     /// There is a game, and the block stands for one of its blocks.
     can_use: bool,
     wanted: bool,
+    wanted_in_the_game: bool,
     /// Or why the block editor can't change it.
     can_change: Result<(), String>,
     wants_change: bool,
@@ -139,6 +141,7 @@ impl BlockPage {
             said: Vec::new(),
             can_use: false,
             wanted: false,
+            wanted_in_the_game: false,
             can_change: Ok(()),
             wants_change: false,
         };
@@ -256,6 +259,11 @@ impl Viewer for BlockPage {
         std::mem::take(&mut self.wanted).then(|| Rc::clone(file))
     }
 
+    fn wants_into_game(&mut self) -> Option<Rc<BlockFile>> {
+        let file = self.file.as_ref().ok()?;
+        std::mem::take(&mut self.wanted_in_the_game).then(|| Rc::clone(file))
+    }
+
     fn wants_change(&mut self) -> Option<Rc<BlockFile>> {
         let file = self.file.as_ref().ok()?;
         std::mem::take(&mut self.wants_change).then(|| Rc::clone(file))
@@ -297,6 +305,10 @@ impl Viewer for BlockPage {
                     };
                     let button = ui.add_enabled(can, button).on_hover_text(hover);
                     self.wants_change |= button.clicked();
+                    let button = egui::Button::new(INTO_THE_GAME).min_size(least);
+                    let hover = "Into a copy of your game, for an emulator or your DS";
+                    let button = ui.add_enabled(self.can_use, button).on_hover_text(hover);
+                    self.wanted_in_the_game |= button.clicked();
                 });
                 if let (true, Err(why)) = (self.can_use, &self.can_change) {
                     let text = format!("This block can't be changed: {why}.");

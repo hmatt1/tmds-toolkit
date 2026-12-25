@@ -282,7 +282,7 @@ fn replace(
 }
 
 #[cfg(all(not(test), target_arch = "wasm32"))]
-pub use web::{Download, blob};
+pub use web::{Download, blob, hand_over};
 
 #[cfg(all(not(test), target_arch = "wasm32"))]
 mod web {
@@ -312,6 +312,15 @@ mod web {
             let _ = Url::revoke_object_url(&old);
         }
         click(file, &url)
+    }
+
+    /// The same for a file of a program that is not this one: no browser knows what it is.
+    ///
+    /// # Errors
+    /// In words: the browser does not take it.
+    pub fn hand_over(file: &str, bytes: &[u8]) -> Result<(), String> {
+        let done = download(file, "application/octet-stream", bytes);
+        done.map_err(|e| format!("the browser did not take the file: {e:?}"))
     }
 
     fn blob_of(bytes: &[u8], mime: &str) -> Result<Blob, JsValue> {

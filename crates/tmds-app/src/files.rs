@@ -195,6 +195,12 @@ impl Files {
         viewers.filter_map(|v| v.wants_to_keep()).next()
     }
 
+    /// See [`Viewer::wants_into_game`].
+    pub fn wants_into_game(&mut self) -> Option<Rc<BlockFile>> {
+        let viewers = self.selected.iter_mut().flat_map(|s| &mut s.viewers);
+        viewers.filter_map(|v| v.wants_into_game()).next()
+    }
+
     /// See [`Viewer::wants_change`].
     pub fn wants_change(&mut self) -> Option<Rc<BlockFile>> {
         let viewers = self.selected.iter_mut().flat_map(|s| &mut s.viewers);

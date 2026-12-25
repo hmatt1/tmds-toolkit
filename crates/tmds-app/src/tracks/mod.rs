@@ -136,7 +136,7 @@ use crate::sounds::race::RaceSound;
 use crate::stays::{LANGUAGES, Stays};
 use crate::viewers::{OpenSave, Panels, SaveRequest, SourceContext, SourceView, YourBlock};
 use crate::widgets::{self, Widgets};
-pub use build::DRIVE;
+pub use build::{DRIVE, plain_name};
 use camera::{Fly, Mode};
 pub use drive::{free_place, over_the_race};
 #[cfg(all(test, not(target_arch = "wasm32")))]

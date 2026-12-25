@@ -20,7 +20,9 @@ use tmds_core::tracks::{GRID_SIZE, TrackLibrary};
 use tmds_core::vfs::Vfs;
 use tmds_session::build::{BlockKit, TrackFromFile};
 
-use crate::blocks_cmd::{read, shown};
+use tmds_models::into_game::shown;
+
+use crate::blocks_cmd::read;
 use crate::writing::Writer;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;

@@ -46,6 +46,10 @@ pub trait Viewer {
     fn wants_to_keep(&mut self) -> Option<Rc<BlockFile>> {
         None
     }
+    /// The same for one that they want in a copy of their game.
+    fn wants_into_game(&mut self) -> Option<Rc<BlockFile>> {
+        None
+    }
     /// The same for one that they want to change in the block editor.
     fn wants_change(&mut self) -> Option<Rc<BlockFile>> {
         None

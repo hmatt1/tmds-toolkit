@@ -647,8 +647,8 @@ commands (`build.wear`, `own` in `build.place` and `build.get`), and the app's t
   1. **Every block of that number wears the same one:** a copy with the block replaced, as `into-game` does today. The save opens everywhere, with the game's block in it.
   2. **Some of them:** the hill takes the number of a block that no track of the game has, with the same footprint: Stadium 7, Desert 13, Rally 4 at most. The builder writes that number into the save. A game without the copy shows the old block and says nothing.
   3. **A number of its own.** Second, as decided: only once the emulator has shown what a game without it does with such a save.
-- **Until then** *More, In the real game* says: *It has blocks of your own, so it can't go into the real game yet.* The commands for saves refuse such a track already.
-- **A painted block** drives right in a copy and looks like the game's until its look is written there (`block-editor.md` 7.3).
+- **Way 1 is built:** *More, Into the real game* makes the copy of the save and that of the game together ([into-the-game.md](into-the-game.md) 6.3). Where one number has several blocks on the track, the person chooses. `tmds saves add-track --track` refuses such a track and names that page.
+- **Painted blocks look right there:** their looks are made out of the recipe, near and far.
 
 ### 9.8 Steps
 
@@ -658,7 +658,7 @@ commands (`build.wear`, `own` in `build.place` and `build.get`), and the app's t
 | **B** | **Share it** | give the track to a friend, and take one | the same |
 | **C** | From elsewhere | build with blocks from Blender and from friends | a shape or a look of its own, in the file |
 | **D** | Any block | open ends, larger blocks, starts and checkpoints | the shape decides what fits |
-| **E** | Into the real game | ways 1 and 2 of 9.7 | after the button for the copy |
+| **E** | Into the real game | way 1 of 9.7 (built); way 2 is still open | what is built with today |
 
 **Why A is the smallest that is worth something:** without the test drive over the hill it is a toy, and without storing nobody does it twice. Without sharing it still is what somebody has wished for. B follows directly, since the file is made for it from the start.
 

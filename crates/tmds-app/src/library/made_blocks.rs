@@ -866,17 +866,23 @@ fn rom_of(app: &TmdsApp) -> Result<&RomSource, String> {
 
 /// The way the road of a block goes: only the arrows of a boost need it. Where nobody has worked that out yet, it takes some hundredths of a second, once for each environment.
 fn way_of(kit: &BlockKit, rom: &RomSource, block: &MadeBlock) -> u8 {
-    if !block.is_painted() {
-        return 1;
+    match block.is_painted() {
+        true => way_through(kit, rom, block.base),
+        false => 1,
     }
-    let env = block.base.environment;
+}
+
+/// The same of a block of the game.
+pub fn way_through(kit: &BlockKit, rom: &RomSource, of: BlockName) -> u8 {
+    let env = of.environment;
     if kit.fits(env).is_none() {
         let fits = rom.with_views(|_, vfs| Fits::from_game(kit.library(), vfs, env));
         if let Ok(Ok(fits)) = fits {
             kit.set_fits(fits);
         }
     }
-    kit.ends_of(block).map_or(1, |e| e.turn())
+    let level = kit.to_change(of, "".into());
+    level.and_then(|b| kit.ends_of(&b)).map_or(1, |e| e.turn())
 }
 
 fn new_id() -> BlockId {
