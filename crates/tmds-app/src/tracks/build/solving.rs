@@ -10,9 +10,10 @@ use tmds_core::build::{Block, End, Puzzle};
 use tmds_core::pieces::Role;
 use tmds_core::tracks::{HudTime, Stock, Track, TrackKind, TrackLibrary, TrackSource};
 use tmds_session::build::{BestTime, BlockKit, BuiltTrack, Record, medal_of};
-use tmds_session::{BuildClear, BuildSolve, Caller, Does, DriveStop, TrackName, track_title};
+use tmds_session::{BuildClear, BuildSolve, Caller, Does, DriveStop, Fate, TrackName, track_title};
 
 use super::super::drive::{card, result, small};
+use super::super::finish_line::become_of;
 use super::super::ghost_ui::raw_time;
 use super::super::own::medal_grid;
 use super::super::{Opened, TracksView, scene};
@@ -211,10 +212,21 @@ impl TracksView {
     }
 
     /// A solution that is only looked at, in plain words.
-    pub(in crate::tracks) fn solution_about(&self, ui: &mut egui::Ui, o: &Opened, number: u32) {
-        self.built_heading(ui, number);
+    pub(in crate::tracks) fn solution_about(
+        &self,
+        ui: &mut egui::Ui,
+        o: &Opened,
+        number: Option<u32>,
+    ) {
         let t = &o.track;
         let Some(of) = t.source.puzzle() else { return };
+        if let Some(number) = number {
+            self.built_heading(ui, number);
+        } else {
+            ui.heading(track_title(&t.source));
+            ui.label("As it was laid out when this was driven. It is here to watch and to drive on, and not in the builder.");
+            self.solve_button(ui, of);
+        }
         let given = {
             let s = self.playback.state();
             let puzzle = s.building.kit().and_then(|k| k.puzzle(of));
@@ -342,12 +354,18 @@ impl TracksView {
             return false;
         };
         let is_short = self.playback.state().wants_short_countdown();
-        let (title, lines, again_key) = {
+        let (title, lines, again_key, stored) = {
             let s = self.playback.state();
             let Some(w) = s.drive.wheel() else {
                 return false;
             };
             let again = crate::keys::shown(ui.ctx(), &s.keys, Does::Restart);
+            // Nobody has to do anything for it, but whoever looks for the drive later has read what it is called.
+            let is_stored = s.at_finish().is_some() || s.stores_finished();
+            let stored = (is_stored && w.score().is_some()).then(|| {
+                let is_only_here = s.at_finish().is_some_and(|a| a.fate == Fate::OnlyHere);
+                (become_of(&s), is_only_here)
+            });
             let (title, lines) = match (w.score(), &s.race) {
                 (Some(score), Some(race)) => {
                     let time = HudTime::from_raw(score.time_raw).to_string();
@@ -364,7 +382,7 @@ impl TracksView {
                 }
                 _ => ("The drive ends here".to_owned(), [None, None]),
             };
-            (title, lines, again)
+            (title, lines, again, stored)
         };
         let next = next_puzzle(puzzle);
         let by_touch = crate::touch::is_used(ui.ctx());
@@ -398,6 +416,15 @@ impl TracksView {
                 }
             });
             ui.add_space(4.0);
+            match &stored {
+                Some((text, true)) => {
+                    ui.colored_label(ui.visuals().warn_fg_color, text);
+                }
+                Some((text, false)) => {
+                    ui.weak(text);
+                }
+                None => {}
+            }
             ui.weak("Your best time stays with this solution.");
         });
         true

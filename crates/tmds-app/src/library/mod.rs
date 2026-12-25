@@ -15,6 +15,7 @@ pub mod bundle;
 pub mod folder;
 pub mod ghost;
 pub mod index;
+pub mod laid_out;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub mod left;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]

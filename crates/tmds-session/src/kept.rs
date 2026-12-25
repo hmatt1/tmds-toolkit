@@ -5,7 +5,8 @@
 //! - Kept drives that Ctrl+Z has taken away can come back ([`State::undone`]), until the person lets them go.
 //! - Kept drives that are nowhere but here have to be named before they go ([`State::unsaved`]). When a game is closed they are set aside, and they are
 //!   back as soon as a game is open again.
-//! - A test drive on the track in the builder is none of all these ([`crate::build::TestDrive`]).
+//! - A test drive on the track in the builder is none of all these ([`crate::build::TestDrive`]), but for the finish of a puzzle where finished drives are
+//!   stored by themselves ([`Wheel::solves`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -277,9 +278,15 @@ impl State {
         self.kept_last.filter(there)
     }
 
+    /// Whether the finish of the drive at the wheel is stored by itself, or will be as soon as there is one.
+    pub fn stores_this_drive(&self) -> bool {
+        let w = self.drive.wheel();
+        self.stores_finished() && w.is_some_and(|w| w.counts() || w.solves())
+    }
+
     /// The person is at the wheel, has finished, and has not kept it.
     fn persons_finish(&self) -> Option<Score> {
-        persons_finish(self.drive.wheel()?)
+        persons_finish(self.drive.wheel()?, self.stores_finished())
     }
 }
 
@@ -308,16 +315,24 @@ pub(crate) fn hold(last: &mut Option<LastDrive>, earlier: &mut Vec<LastDrive>, n
     *last = earlier.pop();
 }
 
-fn persons_finish(w: &Wheel) -> Option<Score> {
+/// `are_stored`: finished drives are stored by themselves.
+fn persons_finish(w: &Wheel, are_stored: bool) -> Option<Score> {
     // Whoever tries their own track twenty times is not asked twenty times what is to become of it.
     // Nor does it go into the library: this is what everything asks that stores, holds or names a finished drive.
-    let open = w.counts() && !w.is_kept && !w.is_handed;
+    // A puzzle's goes there, but nobody is asked about it either.
+    let counts = w.counts() || are_stored && w.solves();
+    let open = counts && !w.is_kept && !w.is_handed;
     open.then(|| w.score()).flatten()
 }
 
-/// The person's finished drive, if it is not kept.
-fn finished(race: &Race, w: &Wheel, today: Option<u32>, declined: bool) -> Option<LastDrive> {
-    let score = persons_finish(w)?;
+/// The person's finished drive, if it is not kept. `score`: its finish.
+fn finished(
+    race: &Race,
+    w: &Wheel,
+    score: Score,
+    today: Option<u32>,
+    declined: bool,
+) -> Option<LastDrive> {
     // A finished drive can always be written.
     let file = file_of(w, today).ok()?;
     Some(LastDrive {
@@ -372,7 +387,8 @@ impl Session {
 
     pub(crate) fn finished(&self, declined: bool) -> Option<LastDrive> {
         let s = self.state();
-        finished(s.race.as_ref()?, s.drive.wheel()?, s.today, declined)
+        let score = s.persons_finish()?;
+        finished(s.race.as_ref()?, s.drive.wheel()?, score, s.today, declined)
     }
 
     /// Makes a ghost of the project out of what is driven, as an edit of its own.

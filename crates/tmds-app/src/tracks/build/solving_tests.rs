@@ -495,3 +495,36 @@ fn what_is_given_has_its_edges() {
         s.picture(&format!("solve-edges-{}", name.replace('/', "-")));
     }
 }
+
+/// Where finished drives are stored, the card says what this one is called, and that it is not stored if that is so.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_card_says_what_the_drive_is_called() {
+    use tmds_session::Fate;
+    let gpu = crate::test_gpu::gpu("the_card_says_what_the_drive_is_called");
+    for (size, how) in [(DESKTOP, "desktop"), (PHONE, "phone")] {
+        let mut s = Site::solving(Window::new(gpu.as_ref(), size), A1);
+        s.w.host.shell().session().store_finished(true);
+        s.build(&blocks_of(BUILT));
+        s.press("Drive");
+        s.drive_to_the_finish(&buttons_of(BUILT), None);
+        let id = {
+            let mut session = s.w.host.shell().session();
+            let all = session.take_finished();
+            assert_eq!(all.len(), 1);
+            all[0].id()
+        };
+        let tell = |s: &mut Site, fate| {
+            let mut session = s.w.host.shell().session();
+            session.tell_finish(id, "Drive 12", fate);
+            drop(session);
+            s.frames(3);
+        };
+        tell(&mut s, Fate::OnlyHere);
+        assert!(s.says("Drive 12 is not stored"), "{}", s.w.text);
+        tell(&mut s, Fate::Stored);
+        assert!(s.says("Stored as Drive 12"), "{}", s.w.text);
+        s.picture(&format!("solve-stored-{how}"));
+        assert_eq!(s.w.problems, Vec::<String>::new(), "{how}");
+    }
+}

@@ -147,7 +147,7 @@ for programs, or `tracks.get`, where they are `to_build_with`.
 
 ### 3.5 Solving them in the builder: the plan
 
-**Built** (2026-12-24): the functions 1 to 9, the names, the file and the commands; the window, and the solutions in the library (3.10). **Not yet:** sharing a solution, and what becomes of the builder's drive in the library ([hunting.md](hunting.md) 3.2). Names such as `Layout`, `Block`, `Rules`, `BlockKit` and `Record` are its own, and *4.6* and the like are the sections of its document, `track-builder.md`.
+**Built** (2026-12-24): the functions 1 to 9, the names, the file and the commands; the window, and the solutions in the library (3.10). The builder's drive on a solution is stored in the library ([hunting.md](hunting.md) 3.2). **Not yet:** sharing a solution. Names such as `Layout`, `Block`, `Rules`, `BlockKit` and `Record` are its own, and *4.6* and the like are the sections of its document, `track-builder.md`.
 
 **What a person does.** Beside a puzzle stands *Build the missing blocks*, and *Go on building* once there is something. The given blocks are there and cannot be picked. The bar has the puzzle's blocks and how many of each are left. *Drive* starts at the start block. At the finish the
 card has the time, the medal, *Back to building* and *Next puzzle*.

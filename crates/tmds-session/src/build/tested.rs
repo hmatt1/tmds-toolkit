@@ -2,6 +2,9 @@
 //!
 //! None of them is a drive like others: it is neither held nor offered, nobody is asked about it, and whoever stores finished drives gets none. Only
 //! the best time on each layout stays, with the buttons it was driven with, in the track itself.
+//!
+//! **On a solution of a puzzle it is more than a test:** in the game that drive is the puzzle. Where finished drives are stored by themselves, such a finish is
+//! stored as well ([`Wheel::solves`]). Otherwise it is as above.
 
 use serde_json::{Value as Json, json};
 use tmds_core::tracks::CustomSource;
@@ -16,6 +19,8 @@ use crate::session::{Session, State};
 pub(crate) struct Tested {
     pub number: u32,
     pub layout: [u8; 20],
+    /// The track is a solution of a puzzle, finished or not.
+    pub solves: bool,
 }
 
 /// A drive that has got to the finish.
@@ -128,17 +133,48 @@ impl State {
             Some(_) => on == kit.source(track, record),
             None => on.as_custom() == Some(CustomSource::Layout(layout)),
         };
-        is_it.then_some(Tested { number, layout })
+        let solves = record.solves().is_some();
+        is_it.then_some(Tested {
+            number,
+            layout,
+            solves,
+        })
+    }
+}
+
+impl State {
+    /// The solution that the person races on, outside of the builder, as it is laid out now. Of two that are alike the first one.
+    fn raced_solution(&self) -> Option<Tested> {
+        self.drive.wheel().filter(|w| w.counts())?;
+        let on = self.race.as_ref()?.source;
+        let layout = on.puzzle().and(on.layout)?;
+        let kit = self.building.kit()?;
+        let mut all = self.doc.all_built();
+        all.find_map(|(number, track)| {
+            let record = self.building.record(number)?;
+            let is_it = record.solves().is_some() && kit.source(track, record) == on;
+            is_it.then_some(Tested {
+                number,
+                layout,
+                solves: true,
+            })
+        })
     }
 }
 
 impl Session {
-    /// A test drive has got to the finish: its time stays with the track, if it is the best one on that layout. Once for each finish.
+    /// A test drive has got to the finish: its time stays with the track, if it is the best one on that layout. So does that of a race on the solution of a puzzle.
+    /// Once for each finish.
     pub(crate) fn note_test_drive(&mut self) {
+        let is_new = |w: &Wheel| w.finish_raw().is_some() && !w.is_noted;
+        if !self.state().drive.wheel().is_some_and(is_new) {
+            return;
+        }
+        let raced = self.state().raced_solution();
         let s = self.state_mut();
         let balloon = s.race.as_ref().map_or(0, |r| r.balloon);
         let Driving::At(w) = &mut s.drive else { return };
-        let (Some(t), Some(time)) = (w.tests, w.finish_raw()) else {
+        let (Some(t), Some(time)) = (w.tests.or(raced), w.finish_raw()) else {
             return;
         };
         if std::mem::replace(&mut w.is_noted, true) {

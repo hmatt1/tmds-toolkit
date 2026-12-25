@@ -290,6 +290,8 @@ impl TracksView {
             driven,
             save_card: _,
             my_block_seen: _,
+            // The track itself is taken along.
+            laid_out: _,
         } = self;
         let gpu = screen.gpu.as_ref().filter(|_| !screen.device_lost());
         let gpu = gpu.ok_or_else(|| {
