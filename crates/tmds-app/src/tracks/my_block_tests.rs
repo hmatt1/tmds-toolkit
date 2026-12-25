@@ -227,6 +227,23 @@ fn the_line_says_what_is_whose() {
     }
     // The road is where it was.
     assert!(!w.text.contains("You have moved the road"), "{}", w.text);
+    // The placed track says itself what it wears, and is the same track with the same ground.
+    let wearing = |v: &TracksView| {
+        let o = v.opened.as_ref().expect("a track");
+        let on = &o.track.placement;
+        assert_eq!(o.track.identity(), o.bare.identity());
+        assert_eq!(o.track.medals, o.bare.medals);
+        assert!(!on.has_own_ground());
+        let names = |t: &tmds_core::tracks::Track| -> Vec<_> {
+            let all = t.placement.pieces.iter();
+            all.map(|p| (p.collision_name.clone(), p.games_models().0.clone()))
+                .collect()
+        };
+        assert_eq!(names(&o.track), names(&o.bare));
+        let own = on.pieces.iter().filter_map(|p| on.own_part(p));
+        own.filter(|(_, part)| part.look.is_some()).count()
+    };
+    assert_eq!(wearing(&v), 1);
     w.click("Show the game's", |ui| v.ui(ui));
     settle_whole(&mut w, &mut v);
     assert!(
@@ -248,9 +265,17 @@ fn the_line_says_what_is_whose() {
         v.opened.as_ref().expect("a track").track.source.name(),
         track
     );
+    // Another balloon, which places the track anew, and it is still there.
+    assert_eq!(wearing(&v), 1);
+    v.options.balloon_variant = 1;
+    v.place(v.selected.expect("a track"), Some(v.time_of_day));
+    assert_eq!(wearing(&v), 1);
+    v.options.balloon_variant = 0;
+    v.place(v.selected.expect("a track"), Some(v.time_of_day));
     w.click("Take it away", |ui| v.ui(ui));
     settle_whole(&mut w, &mut v);
     assert!(!w.text.contains("Your block"), "{}", w.text);
+    assert_eq!(wearing(&v), 0);
 
     // The road is higher than cars drive.
     v.show_block(&block(lifted(&finish, 1.0)));
@@ -671,7 +696,7 @@ fn nobody_is_taken_away_for_nothing() {
     settle_whole(&mut w, &mut v);
     assert_eq!(v.orbit, second);
     // On another track, too.
-    let block_of = |v: &TracksView| on_the_card(v).stands_for.id;
+    let block_of = |v: &TracksView| on_the_card(v).block.stands_for;
     assert_eq!(block_of(&v), 0x89);
     let all: Vec<_> = match &v.state {
         DataState::Ready(data) => data.entries.iter().map(|e| e.source).collect(),

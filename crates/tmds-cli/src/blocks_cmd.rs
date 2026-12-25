@@ -12,14 +12,16 @@ use tmds_core::blocks::{
     HALF_HAVE, Licence, Look, MAX_FILE, MAX_LOOK, MOST_TRIANGLES, Origin, OwnBlock, Part, Shape,
     Thing, apart, findings, games_shapes, triangles_of,
 };
-use tmds_core::game_copy::{GameCopy, changes};
+use tmds_core::game_copy::{ForTheGame, GameCopy, changes};
 use tmds_core::hzc::SurfaceType;
 use tmds_core::pieces::Catalog;
 use tmds_core::rom::{Rom, SUPPORTED_SIZE};
 use tmds_core::tracks::TrackLibrary;
 use tmds_core::vfs::Vfs;
+use tmds_models::open::ds_looks;
 
-use crate::into_game_cmd::{OnTrack, on_tracks, room};
+use crate::block_looks::{Looks, looks_of, sentences, why_not};
+use crate::into_game_cmd::{OnTrack, medals, on_tracks, room};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -61,7 +63,7 @@ pub struct MakeArgs {
     /// How it looks raised.
     #[arg(long, value_name = "GLB")]
     raised_look: Option<PathBuf>,
-    /// How it looks in the distance, on the ground. Without it this program shows the near look there, too; the real game would show its own old block.
+    /// How it looks in the distance, on the ground. Without it the near look is shown there, too.
     #[arg(long, value_name = "GLB")]
     ground_far: Option<PathBuf>,
     /// How it looks in the distance, raised.
@@ -138,6 +140,8 @@ struct Beside {
     /// Whether there is room for it in the real game, and what is said about that.
     fits: bool,
     room: String,
+    /// Its looks as the real game needs them.
+    looks: Looks,
 }
 
 fn beside(rom: &Path, file: &BlockFile) -> Result<Beside> {
@@ -158,7 +162,12 @@ fn beside(rom: &Path, file: &BlockFile) -> Result<Beside> {
         apart(&triangles_of(shape.mesh()), &triangles_of(&there.1))
     });
     let blocks = [file.block.clone()];
-    let changed = changes(&blocks, catalog)?;
+    let looks = looks_of(&[file], &vfs, catalog)?.remove(0);
+    let ready = ForTheGame {
+        block: file.block.clone(),
+        looks: looks.as_ref().map(|l| ds_looks(l)).unwrap_or_default(),
+    };
+    let changed = changes(&[ready], &vfs, catalog)?;
     let (tracks, _) = on_tracks(&library, &vfs, &blocks, &changed)?;
     let copy = GameCopy::of(&rom, &changed);
     Ok(Beside {
@@ -168,6 +177,7 @@ fn beside(rom: &Path, file: &BlockFile) -> Result<Beside> {
         room: room(&copy, &tracks),
         fits: copy.is_ok(),
         tracks,
+        looks,
     })
 }
 
@@ -387,7 +397,7 @@ pub fn look(file: &BlockFile, rom: Option<&Path>) -> Result<Checked> {
     if !unknown.is_empty() {
         let _ = writeln!(
             t,
-            "Also in the file, from a newer version, and kept: {}",
+            "Also in the file, from a newer version or for a look that is no longer there, and kept: {}",
             unknown.join(", ")
         );
     }
@@ -403,6 +413,8 @@ pub fn look(file: &BlockFile, rom: Option<&Path>) -> Result<Checked> {
             "Without --game nobody has compared it with the game: neither whether there is a block {stands_for} of this size, nor what of the game's tracks would change."
         );
     }
+    let made = game.as_ref().and_then(|g| g.looks.as_ref().ok());
+    let said = made.map_or_else(Vec::new, |l| sentences(l));
     if let Some(g) = &game {
         let changed: Vec<&str> = g
             .tracks
@@ -426,19 +438,23 @@ pub fn look(file: &BlockFile, rom: Option<&Path>) -> Result<Checked> {
             ),
         };
         if !changed.is_empty() {
-            let _ = writeln!(
-                t,
-                "  Medals and ghosts no longer fit on those: they were driven on the game's block."
-            );
+            let _ = writeln!(t, "  {}", medals(&g.tracks));
         }
         if !changed.is_empty() || g.tracks.is_empty() {
             t += &g.room;
         }
         if file.looks().next().is_some() {
-            let _ = writeln!(
-                t,
-                "  Its look stays out of a copy of the game for now, and the game's own block is seen there: this version cannot write looks for a DS yet."
-            );
+            let _ = match &g.looks {
+                Ok(_) => writeln!(t, "  Its look comes along into a copy of the game."),
+                Err(no) => writeln!(
+                    t,
+                    "  It does not come into a copy of the game as it is: {}.",
+                    why_not(no)
+                ),
+            };
+            for s in &said {
+                let _ = writeln!(t, "  - {s}");
+            }
         }
     }
 
@@ -460,9 +476,10 @@ pub fn look(file: &BlockFile, rom: Option<&Path>) -> Result<Checked> {
         "compared_with_the_game": game.is_some(), "something_of_the_game": origin.answer().code(),
         "shape_copied_from": copied, "looks_made_from": looks, "looks_made_from_unknown": origin.looks_unknown, "says_made_from": says,
         "parts": parts, "names_in_looks": names, "names_in_looks_more": more, "looks_unread": unread, "unknown_entries": unknown,
-        "fits_into_the_game": game.as_ref().map(|g| g.fits), "looks_come_into_the_game": false,
+        "fits_into_the_game": game.as_ref().map(|g| g.fits), "looks_come_into_the_game": game.as_ref().map(|g| g.looks.as_ref().is_ok_and(|l| !l.is_empty())),
+        "looks_in_the_game": said, "looks_not_in_the_game": game.as_ref().and_then(|g| g.looks.as_ref().err()).map(why_not),
         "tracks_of_the_game": game.as_ref().map(|g| {
-            let one = |t: &OnTrack| json!({ "track": t.name, "would_change": t.is_changed, "memory_more_kb": t.more_kb });
+            let one = |t: &OnTrack| json!({ "track": t.name, "would_change": t.is_changed, "other_ground": t.is_other_ground, "memory_more_kb": t.more_kb });
             g.tracks.iter().map(one).collect::<Vec<_>>()
         }),
     });
@@ -665,14 +682,17 @@ pub fn today() -> Result<Day> {
         .ok_or_else(|| "the clock of this computer is wrong".into())
 }
 
-/// The game's blocks, and all their triangles.
-fn game_of(rom: &Path) -> Result<(Catalog, GamesShapes)> {
-    let data = read(rom, "the ROM", SUPPORTED_SIZE)?;
-    let rom = Rom::open(&data)?;
-    let vfs = Vfs::from_rom(&rom)?;
-    let catalog = Catalog::from_rom(&rom, &vfs)?;
-    let games = GamesShapes::read(&vfs, &catalog);
-    Ok((catalog, games))
+/// Its looks in the DS's own form go into the file, so that others need no writer for that. Those of other looks go out.
+fn keep_ready_looks(file: &mut BlockFile, vfs: &Vfs<'_>, catalog: &Catalog) -> Result<()> {
+    // What cannot be made is said by `look`. In the toolkit it is seen all the same.
+    let made = looks_of(&[file], vfs, catalog)?.remove(0);
+    for l in made.unwrap_or_default() {
+        // What is the game's own stays out: whoever has the game can make it again.
+        if !l.has_the_games_lamps {
+            file.set_ready_look(l.raised, l.far, l.writer, l.bytes);
+        }
+    }
+    Ok(())
 }
 
 /// The largest file with corners and triangles: 2048 of them take a hundredth of it.
@@ -727,7 +747,20 @@ pub fn make(args: &MakeArgs) -> Result<String> {
         all.ok_or("size is the block's size in cells, like [1, 1, 1]")
     });
     let size = size.transpose()?;
-    let game = args.game.as_deref().map(game_of).transpose()?;
+    let data = args.game.as_deref();
+    let data = data.map(|p| read(p, "the ROM", SUPPORTED_SIZE));
+    let data = data.transpose()?;
+    let rom = data.as_deref().map(Rom::open).transpose()?;
+    let vfs = rom.as_ref().map(Vfs::from_rom).transpose()?;
+    // The game's blocks, and all their triangles.
+    let game = match (&rom, &vfs) {
+        (Some(rom), Some(vfs)) => {
+            let catalog = Catalog::from_rom(rom, vfs)?;
+            let games = GamesShapes::read(vfs, &catalog);
+            Some((catalog, games))
+        }
+        _ => None,
+    };
 
     let before = args.new_version_of.as_ref().or(args.based_on.as_ref());
     let before = before.map(|p| open(p)).transpose()?;
@@ -842,8 +875,10 @@ pub fn make(args: &MakeArgs) -> Result<String> {
         }
     }
     file.block = Arc::new(block);
-    if let Some((catalog, _)) = &game {
+    file.remove_old_ready_looks();
+    if let (Some((catalog, _)), Some(vfs)) = (&game, &vfs) {
         file.fits(catalog)?;
+        keep_ready_looks(&mut file, vfs, catalog)?;
     }
     // Written by itself, so that nobody has to think of it. **Only ever more:** what a version before was made from stays said, also when nothing of it is found any more.
     let origin = file.origin(game.as_ref().map(|g| &g.1));

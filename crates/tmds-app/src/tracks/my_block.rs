@@ -1,16 +1,20 @@
 //! A block of the game that somebody has changed in Blender, on the track: theirs is drawn wherever it stands, in the track's own light. **Only its look:** the track
 //! stays the game's, and with it what cars drive on, medals, ghosts and times (`docs/studio/model-import.md` 13).
 //!
+//! **Which pieces wear it, the placed track says** (`Track::wearing` and `Placement::own_part`, own-blocks.md 2): nothing here decides that.
+//!
 //! The line above the picture and its buttons are in `my_block_ui.rs`: nothing here knows of a window.
 //!
-//! It belongs to the picture and not to the placed track. So a film has it as the window does, and it stays when the track is placed anew, as with another picture
+//! How it is drawn belongs to the picture. So a film has it as the window does, and it stays when the track is placed anew, as with another picture
 //! of the balloon.
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
+use std::sync::Arc;
 
-use tmds_core::pieces::Environment;
-use tmds_core::tracks::{PlacedPiece, Track};
+use tmds_core::blocks::{Look, OwnBlock, Part};
+use tmds_core::pieces::{Catalog, model_file};
+use tmds_core::tracks::{PlacedPiece, Placement, Track};
 use tmds_models::open::{Opened, Opening, StandsFor, Subject, box_of, onto, placed};
 use tmds_models::{Spec, Use, with_lamps};
 use tmds_render::presets::{RaceConfig, is_lamp_material};
@@ -56,6 +60,8 @@ struct GamesLamps {
 pub struct MyBlock {
     file: Rc<ChangedBlock>,
     pub stands_for: StandsFor,
+    /// What the track wears.
+    pub block: Arc<OwnBlock>,
     /// Else the game's is, for the moment.
     pub is_shown: bool,
     pub road_has_moved: bool,
@@ -71,8 +77,33 @@ pub struct MyBlock {
 }
 
 impl MyBlock {
-    pub fn new(file: Rc<ChangedBlock>, stands_for: StandsFor, road_has_moved: bool) -> Self {
+    pub fn new(
+        file: Rc<ChangedBlock>,
+        stands_for: StandsFor,
+        catalog: &Catalog,
+        road_has_moved: bool,
+    ) -> Self {
+        let (environment, id) = (stands_for.environment, stands_for.id);
+        let look = Part {
+            look: Some(Look::new(&file.bytes)),
+            ..Part::default()
+        };
+        let mut block = OwnBlock {
+            environment,
+            stands_for: id,
+            ground: Part::default(),
+            raised: Part::default(),
+        };
+        // Where the game has one for both heights, that is the one on the ground.
+        let piece = catalog.env(environment).pieces.get(&id);
+        let has_one = piece.is_none_or(|p| p.has_one_shape());
+        if saved_raised(&file.subject) && !has_one {
+            block.raised = look;
+        } else {
+            block.ground = look;
+        }
         Self {
+            block: Arc::new(block),
             triangles: file.opened.size(tmds_models::Layer::Seen).triangles,
             file,
             stands_for,
@@ -86,40 +117,29 @@ impl MyBlock {
         }
     }
 
-    /// **The one place that says which pieces have this look.** Once a placed track knows itself what its pieces wear (`Placement::own_look`, own-blocks.md 2), it is
-    /// asked here.
-    pub fn is_worn_by(&self, environment: Environment, p: &PlacedPiece) -> bool {
-        let model = tmds_core::pieces::model_file(&p.model);
-        let is_it = |m: &String| m.eq_ignore_ascii_case(&model);
-        (environment, p.id) == (self.stands_for.environment, self.stands_for.id)
-            && self.stands_for.models.iter().any(is_it)
+    /// Whether a piece has this look, as the placed track says it.
+    pub fn is_worn_by(&self, on: &Placement, p: &PlacedPiece) -> bool {
+        let own = on.own_part(p);
+        own.is_some_and(|(block, part)| Arc::ptr_eq(block, &self.block) && part.look.is_some())
     }
 
     /// Whether it was saved from above the ground.
     pub fn is_raised(&self) -> bool {
-        let raised = |s: &Subject| {
-            matches!(
-                s,
-                Subject::Block {
-                    raised: Some(_),
-                    ..
-                }
-            )
-        };
-        raised(&self.file.subject)
+        saved_raised(&self.file.subject)
     }
 
     /// Which of a plan's draws it is drawn for. Not those of pillars, which are parts of their own.
     pub fn places(&self, track: &Track, plan: &Plan) -> Vec<usize> {
-        let is_mine = |i: usize| {
+        let is_mine = |i: usize, path: &str| {
             let piece = track.placement.pieces.get(i);
-            piece.is_some_and(|p| self.is_worn_by(track.table.environment, p))
+            piece.is_some_and(|p| {
+                self.is_worn_by(&track.placement, p)
+                    && model_file(p.games_models().0).eq_ignore_ascii_case(path)
+            })
         };
         let all = plan.draws.iter().enumerate();
         let all = all.filter(|(_, d)| match d.order {
-            Order::Piece(i) => {
-                is_mine(i) && self.stands_for.models.contains(&plan.specs[d.spec].path)
-            }
+            Order::Piece(i) => is_mine(i, &plan.specs[d.spec].path),
             Order::Backdrop(_) => false,
         });
         all.map(|(i, _)| i).collect()
@@ -127,11 +147,12 @@ impl MyBlock {
 
     /// On how many places it stands, and on how many more there is the same block in its other form.
     pub fn count(&self, track: &Track) -> [usize; 2] {
-        let environment = track.table.environment;
-        let same = track.placement.pieces.iter();
-        let same = same
-            .filter(|p| (environment, p.id) == (self.stands_for.environment, self.stands_for.id));
-        let (mine, others): (Vec<_>, Vec<_>) = same.partition(|p| self.is_worn_by(environment, p));
+        let on = &track.placement;
+        let is_same = |p: &&PlacedPiece| {
+            (on.environment, p.id) == (self.block.environment, self.block.stands_for)
+        };
+        let same = on.pieces.iter().filter(is_same);
+        let (mine, others): (Vec<_>, Vec<_>) = same.partition(|p| self.is_worn_by(on, p));
         [mine.len(), others.len()]
     }
 
@@ -339,4 +360,15 @@ impl MyBlock {
         );
         true
     }
+}
+
+/// Whether it was saved from above the ground.
+fn saved_raised(s: &Subject) -> bool {
+    matches!(
+        s,
+        Subject::Block {
+            raised: Some(_),
+            ..
+        }
+    )
 }

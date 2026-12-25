@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use super::{Placement, TrackError};
-use crate::blocks::{Look, OwnBlock, Shape};
+use crate::blocks::{Look, OwnBlock, Part, Shape};
 use crate::pieces::{Environment, collision_file};
 
 /// Which pieces of a track wear which block of one's own.
@@ -310,6 +310,13 @@ impl Placement {
         });
         let is_it = |l: &Look| look_name(model, l).eq_ignore_ascii_case(model);
         looks.into_iter().find(|(_, l)| is_it(l))
+    }
+
+    /// The block of one's own that a piece wears, and its part for the height at which the piece stands: that can have a look, a shape, both or neither. **Whoever wants to know what is
+    /// somebody's own on a track asks here.**
+    pub fn own_part(&self, p: &super::PlacedPiece) -> Option<(&Arc<OwnBlock>, &Part)> {
+        let block = self.own.wears.block(p.wears?)?;
+        Some((block, block.part(p.is_on_raised_shape)))
     }
 
     /// Which of the game's three balloons a car can drive on here, 0 to 2: 0 where there is none, or where it has a shape of one's own.

@@ -138,8 +138,9 @@ pub fn plan(track: &Track, scene: &core::Scene, code: &CodeTables, no_cull: &NoC
         } else {
             Use::Model
         };
+        // A look of one's own is drawn in the place of this ([`super::my_block`]), which is there for its lamps, and if the other cannot be drawn.
         draws.push(Draw {
-            spec: spec(&p.model, usage),
+            spec: spec(p.games_models().0, usage),
             motion: Motion::Fixed(transform(&p.matrix)),
             order: Order::Piece(i),
         });

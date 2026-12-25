@@ -86,6 +86,180 @@ fn glb(json: &str) -> Vec<u8> {
     out
 }
 
+/// A red square of 32 x 32 m, 1 m above the ground, seen from above.
+fn red_square() -> Vec<u8> {
+    let corners: [[f32; 3]; 4] = [
+        [-16.0, 1.0, -16.0],
+        [-16.0, 1.0, 16.0],
+        [16.0, 1.0, 16.0],
+        [16.0, 1.0, -16.0],
+    ];
+    let mut bin: Vec<u8> = corners
+        .iter()
+        .flatten()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    bin.extend([0u16, 1, 2, 0, 2, 3].iter().flat_map(|v| v.to_le_bytes()));
+    let d = json!({
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+        "nodes": [{"name": "Square", "mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1, "material": 0}]}],
+        "materials": [{"name": "red", "pbrMetallicRoughness": {"baseColorFactor": [1, 0, 0, 1]}}],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": [-16, 1, -16], "max": [16, 1, 16]},
+            {"bufferView": 1, "componentType": 5123, "count": 6, "type": "SCALAR"},
+        ],
+        "bufferViews": [{"buffer": 0, "byteLength": 48}, {"buffer": 0, "byteOffset": 48, "byteLength": 12}],
+        "buffers": [{"byteLength": bin.len()}],
+    });
+    let mut text = d.to_string().into_bytes();
+    text.resize(text.len().next_multiple_of(4), b' ');
+    let mut out = b"glTF\x02\0\0\0".to_vec();
+    out.extend(((28 + text.len() + bin.len()) as u32).to_le_bytes());
+    for (kind, part) in [(b"JSON", &text), (b"BIN\0", &bin)] {
+        out.extend((part.len() as u32).to_le_bytes());
+        out.extend(kind);
+        out.extend(part);
+    }
+    out
+}
+
+/// A look comes along into a copy of the game, also alone, and the block's file has it ready.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn looks_come_into_a_copy_of_the_game() {
+    use tmds_core::{blocks::BlockFile, nsbmd::Nsbmd, rom::Rom, vfs::Vfs};
+    let (f, rom) = (Folder::new("looks"), rom());
+    let open = |path: &str| BlockFile::read(&std::fs::read(path).unwrap()).unwrap();
+    let look = f.file("red.glb", &red_square());
+    let into = |args: &[&str]| tmds(&[&["blocks", "into-game", "--game", &rom], args].concat());
+    let make = |v: &Value, out: &str, more: &[&str]| {
+        let shapes = f.file("x.json", v.to_string().as_bytes());
+        let out = f.path(out);
+        let first = ["blocks", "make", &shapes, "-o", &out];
+        good(&[&first, more].concat());
+        out
+    };
+    let with_game = ["--game", &rom, "--ground-look", &look];
+    let named = |name: &str| json!({ "stands_for": "sta/0x02", "name": name });
+    let red = make(&named("Red"), "red.tmdsblock", &with_game);
+
+    // A look alone: seen, and one drives as before.
+    let copy = f.path("red.nds");
+    let (code, text, err) = into(&[&red, "-o", &copy]);
+    assert_eq!((code, &err[..]), (0, ""), "{text}");
+    for part in [
+        "Driven on: the game's block, since yours is only a look\n",
+        "Seen: yours on the ground; the game's at the other height.",
+        "  - Its look on the ground: ",
+        "  - Its look on the ground, in the distance: Nothing in it is marked",
+        "\n18 of the game's 123 tracks change: sta/practice/2",
+        "their medals and ghosts still fit",
+    ] {
+        assert!(text.contains(part), "no {part:?} in {text}");
+    }
+    assert!(!text.contains("You drive over your shape"), "{text}");
+    let (game, bytes) = (std::fs::read(&rom).unwrap(), std::fs::read(&copy).unwrap());
+    let (game, there) = (
+        Rom::open(&game).unwrap(),
+        Rom::parse_unverified(&bytes).unwrap(),
+    );
+    let (game, there) = (
+        Vfs::from_rom(&game).unwrap(),
+        Vfs::from_rom(&there).unwrap(),
+    );
+    let file = open(&red);
+    for (path, is_far) in [("straightground", false), ("straightground_low", true)] {
+        let path = format!("graphics/tracks/sta/{path}.nsbmd");
+        let is = there.read_path(&path).unwrap();
+        // The same as the block's file has ready.
+        let (writer, ready) = file.ready_look(false, is_far).expect("a ready one");
+        assert!(writer > 0 && is[..] == ready[..], "{path}");
+        assert!(Nsbmd::parse(&is).unwrap().tex0.is_some());
+    }
+    for path in ["straightground.hzc", "straightair.nsbmd", "straightair.hzc"] {
+        let path = format!("graphics/tracks/sta/{path}");
+        assert!(
+            there.read_path(&path).unwrap() == game.read_path(&path).unwrap(),
+            "{path}"
+        );
+    }
+
+    // With a shape on both heights and the look on one of them.
+    let mut both = block(1.0);
+    both["name"] = "Both".into();
+    let both = make(&both, "both.tmdsblock", &with_game);
+    let (code, text, _) = into(&[&both]);
+    assert!(
+        code == 0
+            && text.contains("Driven on: yours\n")
+            && text.contains("but see the game's where yours has no look:")
+            && text.contains("no longer fit"),
+        "{text}"
+    );
+    let text = good(&["blocks", "check", &both, "--game", &rom]);
+    assert!(
+        text.contains(
+            "Its look comes along into a copy of the game.\n  - Its look on the ground: "
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("newer version"), "{text}");
+    let j = good(&["blocks", "check", &red, "--game", &rom, "--json"]);
+    let j: Value = serde_json::from_str(&j).unwrap();
+    assert_eq!(j["looks_come_into_the_game"], true);
+    let mut tracks = j["tracks_of_the_game"].as_array().unwrap().iter();
+    let track = tracks
+        .find(|t| t["would_change"] == true)
+        .expect("one that changes");
+    assert_eq!(
+        (&track["would_change"], &track["other_ground"]),
+        (&json!(true), &json!(false))
+    );
+    // Pictures are not compared yet: no patch.
+    let patch = f.path("red.bps");
+    let (code, _, err) = into(&[&red, "--patch", &patch]);
+    assert!(
+        code == 1 && err.contains("no patch with Red: nobody can say"),
+        "{err}"
+    );
+
+    // Another look without the game: the ready one of the old look is gone, and it is made on the way.
+    let mut blue = red_square();
+    let at = blue
+        .windows(9)
+        .position(|w| w == b"[1,0,0,1]")
+        .expect("the colour");
+    blue[at..at + 9].copy_from_slice(b"[0,0,1,1]");
+    let blue = f.file("blue.glb", &blue);
+    let version = ["--new-version-of", &red, "--ground-look", &blue];
+    let two = make(&json!({}), "two.tmdsblock", &version);
+    let file = open(&two);
+    assert!(file.ready_look(false, false).is_none() && !file.has_unknown());
+    assert_eq!(into(&[&two]).0, 0);
+
+    // One that cannot be made is refused, with the way out; `check` says it and refuses nothing.
+    let bad = f.file("bad.glb", &glb("{}"));
+    let bad = make(
+        &named("Bad"),
+        "bad.tmdsblock",
+        &["--game", &rom, "--raised-look", &bad],
+    );
+    let (code, _, err) = into(&[&bad, "-o", &f.path("bad.nds")]);
+    assert!(
+        code == 1
+            && err.contains("Bad: its look raised can't be put into the game: ")
+            && err.contains("--without raised-look")
+            && !Path::new(&f.path("bad.nds")).exists(),
+        "{err}"
+    );
+    let text = good(&["blocks", "check", &bad, "--game", &rom]);
+    assert!(
+        text.contains("does not come into a copy of the game as it is: its look raised"),
+        "{text}"
+    );
+}
+
 #[test]
 #[ignore = "needs TMDS_ROM"]
 fn a_block_is_made_checked_and_changed() {
@@ -106,7 +280,7 @@ fn a_block_is_made_checked_and_changed() {
     for part in [
         "Nothing of the game was found in it",
         "Small hill, version 1",
-        "Medals and ghosts no longer fit",
+        "no longer fit",
         "sta/0x02, 1 x 1 x 1 cells",
         "128 triangles",
         "Grass 64, Tarmac 64",
@@ -172,7 +346,7 @@ fn a_block_is_made_checked_and_changed() {
     assert!(
         text.contains("every drive on it stays valid")
             && !text.contains("Drives on the version before")
-            && text.contains("Its look stays out of a copy of the game for now")
+            && text.contains("does not come into a copy of the game as it is")
             && text.contains("QXHILL")
             && text.contains("C:/Users/jo/a.png"),
         "{text}"
@@ -905,18 +1079,17 @@ fn blocks_come_into_a_copy_of_the_game() {
         "{err}"
     );
 
-    // Two for one number; and what has a look goes into a copy without it, but into no patch.
+    // Two for one number; and what has a look goes into no patch.
     let (code, _, err) = into(&[&one, &made("Three", "sta/0x02", 2.0, &[])]);
     assert!(
         code == 1 && err.contains("One and Three both stand for sta/0x02"),
         "{err}"
     );
-    let look = f.file("look.glb", &glb("{}"));
+    let look = f.file("look.glb", &red_square());
     let four = made("Four", "sta/0x02", 1.0, &["--ground-look", &look]);
     let (code, text, _) = into(&[&four]);
     assert!(
-        code == 0
-            && text.contains("This version cannot bring the look of yours into the real game yet"),
+        code == 0 && text.contains("  Seen: yours on the ground"),
         "{text}"
     );
     let (code, _, err) = into(&[&four, "--patch", &other]);
@@ -926,19 +1099,6 @@ fn blocks_come_into_a_copy_of_the_game() {
             && !Path::new(&other).exists(),
         "{err}"
     );
-    let only = f.path("only.tmdsblock");
-    good(&[
-        "blocks",
-        "make",
-        "--new-version-of",
-        &four,
-        "--without",
-        "ground-shape",
-        "-o",
-        &only,
-    ]);
-    let (code, _, err) = into(&[&only]);
-    assert!(code == 1 && err.contains("has a look only"), "{err}");
 
     // The patch alone says what everybody has to know, too; in it stands what the block's file says, and nothing of this computer.
     let mine = json!({ "author": "Kim <k&k>", "licence": "ask" }).to_string();
@@ -1068,7 +1228,7 @@ fn blocks_come_into_a_copy_of_the_game() {
     let text = good(&["blocks", "check", &four, "--game", &rom]);
     assert!(
         text.contains("Room in the game: it fits")
-            && text.contains("Its look stays out of a copy of the game for now"),
+            && text.contains("Its look comes along into a copy of the game"),
         "{text}"
     );
 }

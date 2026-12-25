@@ -1,6 +1,6 @@
 # Blocks of one's own (M23, first part): the file, and driving on them
 
-**State: decided (6). Built: shapes, placing by kinds, `wearing`, the fingerprint and part 4, the file, `tmds blocks check` and `make`, driving and checking with `--block`, and a copy of the game with blocks replaced, and its patch (7). Next: the looks in that copy.** It covers steps 1 and 2 of [real-ds.md](real-ds.md) 6: own blocks in the toolkit, without a copy of the game. **What cannot be changed once a drive is stored:** the fingerprint (4.1), how neighbours are counted and how shapes are named and numbered (3.1).
+**State: decided (6). Built: shapes, placing by kinds, `wearing`, the fingerprint and part 4, the file, `tmds blocks check` and `make`, driving and checking with `--block`, and a copy of the game with blocks replaced, looks included, and its patch (7).** It covers steps 1 and 2 of [real-ds.md](real-ds.md) 6: own blocks in the toolkit, without a copy of the game. **What cannot be changed once a drive is stored:** the fingerprint (4.1), how neighbours are counted and how shapes are named and numbered (3.1).
 **(measured)** was counted for this page, **(read)** is from the code, **(?)** is a guess.
 
 ## In short
@@ -47,6 +47,7 @@ A plain zip file, not squeezed, laid out as strictly as the exported library (`l
 - **Room for the look in the DS's own form (M25), optional:** `ground.nsbmd`, `raised.nsbmd`, `ground-far.nsbmd` and `raised-far.nsbmd`. These names are taken for it. A reader from before skips and keeps them, which today's version does.
   - **So a ready one can be out of date:** somebody with an older version changes the look, and the `.nsbmd` of the old one stays in the file. Therefore `block.json` says for each what it was made of, by the SHA-1 of that `.glb`: `"ds": { "ground": { "from": "<40 digits>", "writer": 1 } }`. **One whose `from` is not the checksum of the look that counts there, or that has none, is not used** but made anew. *That counts there:* without a `.glb` for the distance that is the near one, so a `ground-far.nsbmd` made out of the near look names `ground.glb`.
   - **And by which writer:** `"writer": 1`, a whole number that goes up whenever a writer makes something else of the same `.glb`. One from an older writer than one's own is made anew, as long as the `.glb` is there. One from a newer writer is used.
+  - **As built:** `tmds blocks make --game` puts them in (`BlockFile::set_ready_look`), and `ready_look` gives one only if its `from` is right. **Whoever has the writer uses a ready one only if a newer writer made it,** and only if it is a whole file of the game's form: what the same writer would make is made anew, so nobody has to believe a stranger's file. One with lamps of the game's own block in it, which the game needs and the `.glb` does not have, is not put into the file.
 - **Names that are taken for a base of one's own:** `base/ground.hzc`, `base/raised.hzc`, `base/ground.glb`, `base/raised.glb`, `base/ground-far.glb` and `base/raised-far.glb`. A block that comes back from Blender and is then lifted needs what it was before that. The entries without `base/` are always what counts for driving and looking.
 - **A file that has only the recipe,** without shapes and looks, has `needs` 2. A version from today refuses it as newer. It would take *not there* for *the game's* otherwise.
 - **Names that are taken for the block editor** ([block-editor.md](block-editor.md) 8): `recipe.json`, what somebody has done to a block (`BlockFile::recipe`; one that this version understands is no unknown entry, and holds nothing of the game); and `pictures/`, the pictures it needs, called by number (`pictures/1.png`), **never by the name of the person's file.** `made` in the recipe holds the checksums of the shapes **and of the looks** that came out of it, so that a look changed elsewhere is noticed as a shape is.
@@ -110,6 +111,8 @@ match track.placement.shape_source(name) {
     ShapeSource::Own(shape) => shape.mesh(),               // an Hzc
     ShapeSource::Game(path) => read(path),                 // this file of the game
 }
+let own = track.placement.own_part(&piece);                // Option<(&Arc<OwnBlock>, &Part)>: what the piece wears, for its height
+let (model, low) = piece.games_models();                   // what the game has there, whatever look the piece wears
 ```
 
 - The name of a look holds a checksum of its contents, so whoever keeps loaded models by name never shows an old one. Shapes are named otherwise (3.1), and only within one track.
@@ -299,7 +302,7 @@ None of it is forbidden. The numbers are how many of the game's own 474 shapes f
 | `not_what_is_seen` | The block has no look of its own, and what is driven on is more than 5 cm from the game's ground, which is seen: how far at most, and where | |
 
 - **Which of the game's tracks change if this block takes the place of the game's:** those where it stands at a height for which the file has something. The medals and ghosts there no longer fit. The 24 blocks that no track has are said to be so.
-- **Whether it fits the real game** (7.2): room in the archive, and how much more memory a track needs. And that its look stays out of a copy for now.
+- **Whether it fits the real game** (7.2): room in the archive, and how much more memory a track needs. And whether its look can come into a copy, with what is different there (`looks_come_into_the_game`, `looks_in_the_game`, `looks_not_in_the_game`).
 - **Without the game** the cells are taken from `size`, all of them.
 - **Not yet:** whether what is driven on is what a `.glb` shows, and whether a look is small enough for the DS (polygons near and far, corners, textures). Both need the reader of the models' author (`tmds-models`); `apart` in `tmds-core` is ready for its triangles.
 
@@ -345,13 +348,14 @@ Saves elsewhere cannot be seen, so the sentence is always said: *Give the copy a
 ### 7.2 What it says first
 
 - **Which block takes the place of which,** at which height, by whom and under which licence. Two for one number are refused.
-- **That one drives over one's own shape and sees the game's,** and everything that `check` finds in the shapes, first of all triangles that the grid leaves out: a car falls through those.
-- **Which of the game's tracks change.** Medals and ghosts there no longer fit. If there are blocks with the same cells and no role that no track has, they are named.
+- **What one drives on and what one sees,** for both heights: where a shape has no look beside it, one sees the game's block and drives over one's own. And everything that `check` finds in the shapes, first of all triangles that the grid leaves out: a car falls through those.
+- **Which of the game's tracks change.** Medals and ghosts there no longer fit, unless only the look is another one: that changes no drive. If there are blocks with the same cells and no role that no track has, they are named.
 - **Room in the archive,** in KB, or how much is missing. About 147 KB packed; a shape of 128 triangles takes 2.
 - **Memory that each block takes,** always, also if no track of the game changes: for one height, for both, and for each neighbour that touches it. For tracks of one's own it comes on top, and the game's editor, where they have to be driven first, has 330 KB (Stadium), 414 (Desert) or 388 (Rally) less than a race.
 - **Memory on the game's tracks:** how much more a track needs with these blocks, beside what the fullest of the game's own races leaves: 150 KB in Stadium, 374 in Desert, 182 in Rally, measured in all 90 ([real-ds.md](real-ds.md) 3.3). Below 40 it warns.
   `Placement::game_memory` alone would promise too much there: it was made for tracks without ghosts, and in the game's races, with their three medal ghosts, it is 37 to 457 KB too high (compared with the measured ones).
-- **The look stays the game's for now.** There is no writer for `.nsbmd` here yet; `look_for_a_ds` in `game_copy/blocks.rs` is the one place for it. A block with a look only is refused, since nothing would change. Polygons and textures are checked once looks come along.
+- **The look comes along** ([model-import.md](model-import.md) 14): near, and in the distance wherever the game has a model for that; without one of its own for the distance the near one is there. `tmds_models::open::block_looks` makes them, and `changes` in `game_copy/blocks.rs` gets them as they are (`ForTheGame`), since `tmds-core` cannot make any.
+  What is different on a DS is said for each: fewer colours, too many triangles, pictures that a race has no room for. **A look that cannot be made is refused,** with the way out (`--without ground-look`), and never left out in silence. A block with a look only is fine.
 
 ### 7.3 The patch
 
@@ -374,7 +378,7 @@ Saves elsewhere cannot be seen, so the sentence is always said: *Give the copy a
 The toolkit takes the original only. A file with its size and its header, but another checksum, is called *a changed copy of the game, or a damaged one. Open the original.*
 **Times driven in a copy are no times of the game's tracks,** so it should get a copy of the save, too. The program says so.
 
-**Not yet:** the looks, adding a block instead of replacing one ([real-ds.md](real-ds.md) 4), a copy of 64 MB, and a button in the app.
+**Not yet:** adding a block instead of replacing one ([real-ds.md](real-ds.md) 4), a copy of 64 MB, and a button in the app.
 
 ### 7.6 For the merge with `main`
 

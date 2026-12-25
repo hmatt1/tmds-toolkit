@@ -234,6 +234,8 @@ pub struct PlacedPiece {
     pub model: String,
     /// `<model>_low`, when the caller's `model_exists` says it exists.
     pub low_model: Option<String>,
+    /// Both of them as the game has them, if one of them is a look of one's own ([`PlacedPiece::games_models`]).
+    pub instead_of: Option<(String, Option<String>)>,
     /// Model matrix: rotation about Y from the sine table, translation = position + model offset.
     pub matrix: Mtx43,
     /// Whether the piece had pillars when loaded, so `raceTrackFillGrid` wrote its pillar layers.
@@ -266,6 +268,12 @@ pub struct PlacedPiece {
 impl PlacedPiece {
     pub fn has_role(&self, r: Role) -> bool {
         self.roles.contains(&r)
+    }
+
+    /// The game's models of this piece, whatever look it wears.
+    pub fn games_models(&self) -> (&String, &Option<String>) {
+        let both = self.instead_of.as_ref();
+        both.map_or((&self.model, &self.low_model), |(m, low)| (m, low))
     }
 }
 
@@ -1013,7 +1021,9 @@ pub fn place_wearing(
             })
             .collect();
         // Last, since the names above are made of the game's.
+        let before = (l.body.model.clone(), l.body.low_model.clone());
         wear::dress(wears, &worn[i], &mut l.body.model, &mut l.body.low_model);
+        let is_same = (&before.0, &before.1) == (&l.body.model, &l.body.low_model);
         pieces.push(PlacedPiece {
             file_index: l.file_index,
             row: l.row,
@@ -1026,6 +1036,7 @@ pub fn place_wearing(
             raised: l.body.raised,
             model: l.body.model,
             low_model: l.body.low_model,
+            instead_of: (!is_same).then_some(before),
             matrix: l.body.matrix,
             pillar_layers,
             pillars,

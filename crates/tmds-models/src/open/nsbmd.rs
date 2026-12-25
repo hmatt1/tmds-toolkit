@@ -58,6 +58,8 @@ pub struct GameLook {
     pub picture_bytes: usize,
     /// What is different there, in sentences. **Names can be a stranger's.**
     pub said: Vec<String>,
+    /// Lamps of the game's own block are in it, which are not in the `.glb`. So it is not given away with that.
+    pub has_the_games_lamps: bool,
 }
 
 /// Makes the look of a block out of a `.glb`: one of ours that somebody has changed, or anybody's. **The same file gives the same bytes,** whatever it was called.
@@ -72,6 +74,17 @@ pub fn game_look(
     at: LookAt,
     game: &Game<'_>,
     own: OwnPictures,
+) -> Result<GameLook, String> {
+    game_look_of(glb, at, game, own, false)
+}
+
+/// `is_only_far`: the file is there for the distance alone, so nothing in it has to be marked as that.
+pub(super) fn game_look_of(
+    glb: &[u8],
+    at: LookAt,
+    game: &Game<'_>,
+    own: OwnPictures,
+    is_only_far: bool,
 ) -> Result<GameLook, String> {
     let block = Subject::Block {
         environment: at.environment,
@@ -97,14 +110,14 @@ pub fn game_look(
         return Err("nothing of it is large enough for the DS".into());
     }
     let [near_there, far_there] = &known.models;
-    add_lamps(&mut near, near_there.as_ref());
+    let mut has_lamps = add_lamps(&mut near, near_there.as_ref());
     let (model, is_all_of_it) = if at.far {
         let (mut far, more) = ds::layer(&o, Layer::Distance, &place, &known, own)?;
         if far.polygons() == 0 {
             (near, true)
         } else {
             said = more;
-            add_lamps(&mut far, far_there.as_ref());
+            has_lamps = add_lamps(&mut far, far_there.as_ref());
             let (far, has_new) = with_new_pictures(far, &near, &known);
             if has_new {
                 said.push(
@@ -117,7 +130,8 @@ pub fn game_look(
         (near, false)
     };
     let mut out = written(&model, &known, at)?;
-    if is_all_of_it {
+    out.has_the_games_lamps = has_lamps;
+    if is_all_of_it && !is_only_far {
         said.push(format!(
             "Nothing in it is marked as the simple model for the distance, so all of it is shown there: {} triangles or squares.",
             out.polygons
@@ -208,16 +222,16 @@ fn box_around<'a>(all: impl Iterator<Item = &'a DsMaterial>) -> Option<Bounds> {
 }
 
 /// A saved start holds only the red lamp. The game lights the other two by their names, so they have to be there. They go where the red one has gone, and whoever has
-/// taken that away wants none. The Desert's multilap block has an amber part and no red one: that stays where it is.
-fn add_lamps(mine: &mut DsModel, game: Option<&RenderModel>) {
-    let Some(game) = game else { return };
+/// taken that away wants none. The Desert's multilap block has an amber part and no red one: that stays where it is. Whether any were added.
+fn add_lamps(mine: &mut DsModel, game: Option<&RenderModel>) -> bool {
+    let Some(game) = game else { return false };
     let is = |m: &DsMaterial, name: &str| m.name.eq_ignore_ascii_case(name);
     let red = mine.materials.iter().filter(|m| is(m, "StartRed"));
     let old = of_the_game(game, |name| name.eq_ignore_ascii_case("StartRed"));
     let by = match (box_around(old.materials.iter()), box_around(red)) {
         (None, _) => ModelTransform::default(),
         (Some(old), Some(new)) => onto(old, new),
-        (Some(_), None) => return,
+        (Some(_), None) => return false,
     };
     let has = |name: &str| mine.materials.iter().any(|m| is(m, name));
     let missing = ["StartAmber", "StartGreen"].map(|n| (n, has(n)));
@@ -235,7 +249,9 @@ fn add_lamps(mine: &mut DsModel, game: Option<&RenderModel>) {
             .picture
             .map(|p| put(&mut mine.pictures, &more.pictures[p]));
     }
+    let has_any = !more.materials.is_empty();
     mine.materials.append(&mut more.materials);
+    has_any
 }
 
 fn put(all: &mut Vec<DsPicture>, p: &DsPicture) -> usize {
@@ -791,6 +807,7 @@ pub fn write(model: &DsModel, games: &[Nsbmd]) -> Result<GameLook, String> {
         corners,
         picture_bytes,
         said,
+        has_the_games_lamps: false,
     })
 }
 

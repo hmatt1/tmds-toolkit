@@ -10,7 +10,7 @@ mod blocks;
 pub mod bps;
 
 pub use beside::{Beside, beside};
-pub use blocks::{SAVE, TRIED, changes, size_with};
+pub use blocks::{DsLooks, ForTheGame, SAVE, TRIED, changes, size_with};
 
 use std::collections::BTreeMap;
 
@@ -330,7 +330,7 @@ impl GameCopy {
     }
 
     /// The difference to the original as a BPS file, for giving away. **All it has of its own are the blocks, numbers** (lengths, places and check values) **and a remark**
-    /// with what the blocks' files say of themselves. `blocks`: the files that this copy was made of.
+    /// with what the blocks' files say of themselves. `blocks`: the files that this copy was made of, each with its looks as they were put in.
     ///
     /// **This is the only way to a patch, so nobody has to think of asking:** each block has to be one of which [`BlockFile::origin`] says that nothing of the game was found in it.
     ///
@@ -339,11 +339,11 @@ impl GameCopy {
     pub fn patch(
         &self,
         original: &[u8],
-        blocks: &[BlockFile],
+        blocks: &[(BlockFile, DsLooks)],
         catalog: &Catalog,
         games: &GamesShapes,
     ) -> Result<Vec<u8>, CopyError> {
-        for file in blocks {
+        for (file, _) in blocks {
             let answer = file.origin(Some(games)).answer();
             if answer != FromTheGame::NothingFound {
                 return Err(CopyError::NotForAPatch {
@@ -352,12 +352,19 @@ impl GameCopy {
                 });
             }
         }
-        let own: Vec<_> = blocks.iter().map(|f| f.block.clone()).collect();
+        let own = blocks.iter().map(|(file, looks)| ForTheGame {
+            block: file.block.clone(),
+            looks: looks.clone(),
+        });
+        let own: Vec<_> = own.collect();
+        let rom = Rom::parse_unverified(original)?;
+        let vfs = Vfs::from_rom(&rom)?;
         // Whoever adds a block changes the game's own catalogue, and that would be in the patch.
-        if self.added > 0 || changes(&own, catalog)? != self.changes {
+        if self.added > 0 || changes(&own, &vfs, catalog)? != self.changes {
             return Err(CopyError::Wrong("it was made of other blocks"));
         }
-        self.patch_without_asking(original, &blocks::remark(blocks))
+        let files = blocks.iter().map(|b| &b.0);
+        self.patch_without_asking(original, &blocks::remark(files))
     }
 
     /// The same of any files, for tests. **Nobody looks at what is in it.**

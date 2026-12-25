@@ -3,18 +3,57 @@
 use std::sync::Arc;
 
 use super::{Change, CopyError};
-use crate::blocks::{BlockFile, BlockName, Licence, Look, OwnBlock};
+use crate::blocks::{BlockFile, BlockName, Licence, OwnBlock};
 use crate::pieces::{Catalog, collision_file, low_model, model_file};
 use crate::vfs::Vfs;
 
-/// The game's files that these blocks replace. What a block has nothing of its own for stays the game's.
+/// A block for a copy of the game.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForTheGame {
+    pub block: Arc<OwnBlock>,
+    pub looks: DsLooks,
+}
+
+/// The looks of a block in the DS's own form, as `.nsbmd` files: on the ground and raised, near and in the distance each. **Nothing here makes them:** `tmds_models` does.
+/// `None`: the game's stays.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct DsLooks(pub [[Option<Arc<[u8]>>; 2]; 2]);
+
+/// Not every byte.
+impl std::fmt::Debug for DsLooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let len = |l: &Option<Arc<[u8]>>| l.as_ref().map(|b| b.len());
+        let all = self.0.each_ref().map(|two| two.each_ref().map(len));
+        write!(f, "{all:?} bytes")
+    }
+}
+
+impl ForTheGame {
+    /// It is seen as the game's block, whatever look it has.
+    pub fn without_looks(block: Arc<OwnBlock>) -> Self {
+        let looks = DsLooks::default();
+        Self { block, looks }
+    }
+
+    pub(super) fn look(&self, is_raised: bool, is_far: bool) -> Option<Vec<u8>> {
+        let look = self.looks.0[usize::from(is_raised)][usize::from(is_far)].as_ref();
+        look.map(|b| b.to_vec())
+    }
+}
+
+/// The game's files that these blocks replace. What a block has nothing of its own for stays the game's, and where the game has no model for the distance there comes none.
 ///
 /// # Errors
 /// [`CopyError::NoSuchBlock`], and [`CopyError::SameBlock`]: two of them stand for one block of the game.
-pub fn changes(blocks: &[Arc<OwnBlock>], catalog: &Catalog) -> Result<Vec<Change>, CopyError> {
+pub fn changes(
+    blocks: &[ForTheGame],
+    vfs: &Vfs<'_>,
+    catalog: &Catalog,
+) -> Result<Vec<Change>, CopyError> {
     let mut out: Vec<Change> = Vec::new();
     let mut seen = Vec::new();
-    for block in blocks {
+    for one in blocks {
+        let block = &one.block;
         let (environment, id) = (block.environment, block.stands_for);
         let name = BlockName { environment, id };
         if seen.contains(&name) {
@@ -25,27 +64,21 @@ pub fn changes(blocks: &[Arc<OwnBlock>], catalog: &Catalog) -> Result<Vec<Change
         let piece = piece.ok_or(CopyError::NoSuchBlock(name))?;
         // One shape for both heights, and the balloon with its three: all of them are the one on the ground.
         let heights = if piece.has_one_shape() {
-            vec![(&block.ground, piece.models(environment))]
+            vec![(false, piece.models(environment))]
         } else {
             let ground = piece.ground_model(environment).into_iter().collect();
-            vec![
-                (&block.ground, ground),
-                (&block.raised, piece.raised_models(environment)),
-            ]
+            vec![(false, ground), (true, piece.raised_models(environment))]
         };
-        for (part, models) in heights {
+        for (is_raised, models) in heights {
+            let shape = block.part(is_raised).shape.as_ref();
             for model in models {
-                let far = part.far.as_ref().or(part.look.as_ref());
+                let low = model_file(&low_model(&model));
+                let far = one.look(is_raised, true);
+                let far = far.filter(|_| vfs.find(&low).is_some());
                 let files = [
-                    (
-                        collision_file(&model),
-                        part.shape.as_ref().map(|s| s.bytes().to_vec()),
-                    ),
-                    (
-                        model_file(&model),
-                        part.look.as_ref().and_then(look_for_a_ds),
-                    ),
-                    (model_file(&low_model(&model)), far.and_then(look_for_a_ds)),
+                    (collision_file(&model), shape.map(|s| s.bytes().to_vec())),
+                    (model_file(&model), one.look(is_raised, false)),
+                    (low, far),
                 ];
                 for (path, bytes) in files {
                     let is_new = !out.iter().any(|c| c.path.eq_ignore_ascii_case(&path));
@@ -57,12 +90,6 @@ pub fn changes(blocks: &[Arc<OwnBlock>], catalog: &Catalog) -> Result<Vec<Change
         }
     }
     Ok(out)
-}
-
-/// A look as the DS needs it, a `.nsbmd` file. **There is no writer for that yet: `None`, and the game's own look stays.** Whoever brings one puts it here; everything
-/// else that a copy needs is there.
-pub(super) fn look_for_a_ds(_: &Look) -> Option<Vec<u8>> {
-    None
 }
 
 /// How large a file is in a game with these changes, as [`crate::tracks::Placement::game_memory`] asks for it.
@@ -83,7 +110,7 @@ pub fn size_with<'a>(vfs: &'a Vfs<'_>, changes: &'a [Change]) -> impl Fn(&str) -
 }
 
 /// What stands in a patch for whoever finds it: each block as its own file names it, and what everybody has to know. Nothing else, and nothing of this computer.
-pub(super) fn remark(blocks: &[BlockFile]) -> String {
+pub(super) fn remark<'a>(blocks: impl Iterator<Item = &'a BlockFile>) -> String {
     let text = |s: &str| {
         let s = s.replace('&', "&amp;").replace('<', "&lt;");
         s.replace('>', "&gt;").replace('"', "&quot;")

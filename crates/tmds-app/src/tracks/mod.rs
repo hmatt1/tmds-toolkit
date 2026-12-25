@@ -180,8 +180,10 @@ enum DataState {
 
 /// The open track (whatever the time of day).
 struct Opened {
-    /// Shared with the job that checks its ghosts.
+    /// Shared with the job that checks its ghosts. It wears somebody's own block, if one is shown.
     track: Arc<Track>,
+    /// The same without that.
+    bare: Arc<Track>,
     bounds: Bounds,
     /// The corners of the cells the blocks fill, for framing.
     points: Vec<[f32; 3]>,
@@ -527,7 +529,9 @@ impl TracksView {
         };
         self.names_for = None;
         match loaded {
-            Ok((track, stock, own)) => {
+            Ok((bare, stock, own)) => {
+                let bare = Arc::new(bare);
+                let track = self.dressed(&bare);
                 self.env = track.table.environment;
                 let chosen = keep.or(self.time_chosen);
                 self.time_of_day = chosen.unwrap_or(track.table.time_of_day);
@@ -544,11 +548,11 @@ impl TracksView {
                 if source.as_custom().is_none() {
                     self.last_track = source.name();
                 }
-                let track = Arc::new(track);
                 let marked = (Arc::clone(&track), markers);
                 self.screen.picture.set_track(Some(marked));
                 self.opened = Some(Opened {
                     track,
+                    bare,
                     bounds,
                     points,
                     labels,
@@ -1461,7 +1465,7 @@ impl TracksView {
         let mut tod = self.time_of_day;
         let has_balloon = self.opened.as_ref().is_some_and(|o| {
             o.track.placement.pieces.iter().any(|p| {
-                let m = p.model.to_ascii_lowercase();
+                let m = p.games_models().0.to_ascii_lowercase();
                 p.raised && (m.contains("/balloon") || m.contains("/zeppelin"))
             })
         });

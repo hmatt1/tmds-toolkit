@@ -326,6 +326,7 @@ impl TracksView {
             v.screen.picture.set_track(Some(marked));
             v.opened = Some(Opened {
                 track,
+                bare: Arc::clone(&o.bare),
                 bounds: o.bounds,
                 points: o.points.clone(),
                 labels: o.labels.clone(),

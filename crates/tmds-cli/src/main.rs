@@ -22,6 +22,7 @@ mod ghosts_cmd;
 // M15.
 mod drive_cmd;
 // M23.
+mod block_looks;
 mod blocks_cmd;
 mod into_game_cmd;
 // A-core (M7).

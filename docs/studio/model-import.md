@@ -231,8 +231,8 @@ DsPicture  = Game { name, size } | Own { name, size, colours: Vec<Rgb5>, has_hol
 - **The next version keeps the view.** Change, drop, look: if the same block is shown on the open track already, **Show it on the track** changes only the block. It does not go there by itself, since the page beside the original comes first and says what is different.
 - **A quiet line above the picture:** *Your block is here 38 times. Only its look is yours.* **Show the game's** and **Back to your block** compare, and **Take it away** ends it. Only where somebody has moved what one drives on: *You have moved the road or a wall. Cars still drive where the game's was.* with **Collision shapes** beside it. All else comes to whoever points at it.
   On a phone of 390 x 760 the picture has 429 of 477 points left, and 385 with the second line. That the road has moved is measured (`Opened::road_has_moved`): places on the collision shape that had a surface within 0.5 m, and now have none that near, by 0.1 m.
-- **Only the look.** It is a matter of drawing: neither the placed track nor the simulation knows of it. The same buttons give the same drive with and without it, byte for byte, and the ghosts are in the same places (`a_changed_block_changes_no_drive`).
-- **One place says which pieces have the look** (`MyBlock::is_worn_by`). Once a placed track knows that itself (`Placement::own_look`, own-blocks.md), it is asked there.
+- **Only the look.** The placed track knows of it, the simulation does not. The same buttons give the same drive with and without it, byte for byte, and the ghosts are in the same places (`a_changed_block_changes_no_drive`).
+- **The placed track says which pieces have the look:** it is opened with `Track::wearing`, and `Placement::own_part` is asked (own-blocks.md 2). It stays the same track, with its name, medals and ghosts. The game's model of each piece is still known (`PlacedPiece::games_models`): it is loaded as well, for the start's lamps, for **Show the game's**, and if the other cannot be drawn.
 - **A block on the ground and the same above it** often are two models. Only the one that was saved is replaced, and the line says how many of the other there are. A balloon has three pictures, and a changed one stands for all of them. So it stays when another picture places the track anew.
 - **The start's lamps:** a saved start holds only the red one, so amber and green come from the game's block. They go where the red one has gone, and are stretched as it is, but not turned. Whoever takes the red one away has no lamps. The Desert's multilap block has an amber part above the ground and no red one: that stays where it is.
 - **A block is one model with one piece for each material** (`StandsFor::models`), however many objects it has: a picture holds 8,192 objects and 32,768 pieces, and each of a file's was one of them at every place. **What is still too much is counted before it is drawn:** then the game's block is there, the line says why, and the rest of the track is as it was. A film says the same. At another
@@ -264,7 +264,9 @@ pub fn game_look(glb: &[u8], at: LookAt, game: &Game, own: OwnPictures) -> Resul
 pub const LOOK_WRITER: u32 = 1;
 
 LookAt   { environment, id: u8, raised: bool, far: bool }          // where it is to go
-GameLook { bytes: Vec<u8>, replaces: Vec<String>, polygons, corners, picture_bytes, said: Vec<String> }
+GameLook { bytes: Vec<u8>, replaces: Vec<String>, polygons, corners, picture_bytes, said: Vec<String>, has_the_games_lamps: bool }
+
+pub fn block_looks(file: &BlockFile, game: &Game) -> Result<Vec<BlockLook>, NoLook>;   // all of a .tmdsblock, for `tmds blocks into-game`
 ```
 
 - **One call for each file of a block:** near and `far`, on the ground and `raised`. It takes the bytes of a `.glb`, ours or anybody's, and needs no notes in it. `replaces` names the game's files that it stands for, three for a balloon. It is empty where the game has no model for the distance.

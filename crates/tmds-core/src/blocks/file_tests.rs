@@ -100,6 +100,66 @@ fn the_file_is_written_like_this() {
     assert_eq!(sum, "b198275e79bd96681767a6e5cc13095da044560b");
 }
 
+/// A ready look counts only for the look that it was made of (own-blocks.md 1). An older version changes the one and keeps the other.
+#[test]
+fn a_ready_look_belongs_to_its_look() {
+    let mut file = hill();
+    let bytes = |s: &str| Arc::<[u8]>::from(s.as_bytes());
+    file.set_ready_look(false, false, 1, bytes("near"));
+    file.set_ready_look(false, true, 7, bytes("far"));
+    // The raised one has no look, so nothing can have been made of it.
+    file.set_ready_look(true, false, 1, bytes("none"));
+    let file = BlockFile::read(&file.write().unwrap()).unwrap();
+    assert_eq!(file.ready_look(false, false), Some((1, &bytes("near"))));
+    assert_eq!(file.ready_look(false, true), Some((7, &bytes("far"))));
+    assert_eq!(file.ready_look(true, false), None);
+    assert!(!file.has_unknown());
+    let near = crate::rom::sha1_hex(&glb("{}"));
+    let ds = format!(r#""ground":{{"from":"{near}","writer":1}}"#);
+    assert!(file.json().contains(&ds), "{}", file.json());
+
+    // Without a look for the distance the near one counts there.
+    let mut near_only = file.clone();
+    Arc::make_mut(&mut near_only.block).ground.far = None;
+    assert_eq!(near_only.ready_look(false, true), None);
+    near_only.set_ready_look(false, true, 1, bytes("near again"));
+    let json = near_only.json();
+    let from = format!(r#""ground-far":{{"from":"{near}","writer":1}}"#);
+    assert!(json.contains(&from), "{json}");
+
+    // Another look: the old one is kept as something that nobody knows, until somebody takes it out.
+    let mut other = file.clone();
+    Arc::make_mut(&mut other.block).ground.look = Look::read(&glb("[1]"));
+    assert_eq!(other.ready_look(false, false), None);
+    assert!(other.ready_look(false, true).is_some());
+    let unknown: Vec<&str> = other.unknown_entries().collect();
+    assert_eq!(unknown, ["ground.nsbmd"]);
+    assert!(other.has_unknown());
+    other.remove_old_ready_looks();
+    assert!(!other.has_unknown() && other.ready_look(false, true).is_some());
+    Arc::make_mut(&mut other.block).ground = Part::default();
+    other.remove_old_ready_looks();
+    assert!(!other.has_unknown() && !other.json().contains("\"ds\""));
+
+    // What is not as it should be is not used, and a field more is of a newer version.
+    for (from, to) in [
+        (r#""writer":1"#, r#""writer":0"#),
+        (r#""writer":1"#, r#""writer":4294967296"#),
+        (r#""writer":1"#, r#""writer":"1""#),
+        (&near[..], "00"),
+    ] {
+        let json = file.json().replace(from, to);
+        let more = [("ground.nsbmd", &b"near"[..]), ("ground-far.nsbmd", b"far")];
+        let bad = BlockFile::read(&with(&json, &more)).unwrap();
+        assert_eq!(bad.ready_look(false, false), None, "{to}");
+        assert!(bad.has_unknown());
+    }
+    let json = file.json().replace(r#""writer":1"#, r#""writer":1,"x":1"#);
+    let more = [("ground.nsbmd", &b"near"[..]), ("ground-far.nsbmd", b"far")];
+    let newer = BlockFile::read(&with(&json, &more)).unwrap();
+    assert!(newer.ready_look(false, false).is_some() && newer.has_unknown());
+}
+
 #[test]
 fn what_nobody_knows_is_kept() {
     let json = hill().json();

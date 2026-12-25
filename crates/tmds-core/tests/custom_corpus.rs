@@ -571,6 +571,18 @@ fn only_what_is_driven_on_makes_another_track() {
         (STRAIGHT, &b"glTF red"[..], &None)
     );
     assert!(!seen.models().iter().any(|m| m.contains("own-")));
+    // Which part each piece wears, and what the game has there.
+    for (p, was) in seen.placement.pieces.iter().zip(&race.placement.pieces) {
+        assert_eq!(p.games_models(), (&was.model, &was.low_model));
+        assert_eq!(race.placement.own_part(was), None);
+        let part = seen.placement.own_part(p).map(|(_, part)| part);
+        let is_it = p.id == STRAIGHT;
+        assert_eq!(part.is_some(), is_it);
+        // The look is only for the ground.
+        let has_look = part.is_some_and(|part| part.look.is_some());
+        assert_eq!(has_look, is_it && !p.is_on_raised_shape);
+        assert_eq!(p.instead_of.is_some(), has_look);
+    }
 
     // With the hill it is not that race any more: no medals, and a name by its layout. And with the game's blocks it is that race again.
     let driven = race.wearing(library(), &vfs, &[hill]).unwrap();

@@ -2,10 +2,8 @@
 //!
 //! **A copy made with this cannot become a patch** ([`super::GameCopy::patch`] refuses): the game's own catalogue and its pictures of the blocks are changed, and would be in it.
 
-use std::sync::Arc;
-
-use super::{Change, CopyError};
-use crate::blocks::{BlockName, OwnBlock, Part};
+use super::{Change, CopyError, ForTheGame};
+use crate::blocks::BlockName;
 use crate::graphics2d::{CellBank, Palette, block_icon_image, images, load_palette};
 use crate::pieces::{
     Catalog, Environment, PieceList, Row, collision_file, free_slot, low_model, model_file,
@@ -42,11 +40,12 @@ pub fn beside(
     rom: &Rom<'_>,
     vfs: &Vfs<'_>,
     catalog: &Catalog,
-    blocks: &[Arc<OwnBlock>],
+    blocks: &[ForTheGame],
 ) -> Result<Beside, CopyError> {
     let mut out = Beside::default();
     let mut catalog = catalog.clone();
-    for block in blocks {
+    for one in blocks {
+        let block = &one.block;
         let (environment, id) = (block.environment, block.stands_for);
         let name = BlockName { environment, id };
         let cannot = |why| CopyError::CannotAdd(name, why);
@@ -97,11 +96,8 @@ pub fn beside(
         let new_name = |raised: bool| format!("Own{number:02X}{}", if raised { "Air" } else { "" });
         let mut names = [String::new(), String::new()];
         let has_one = piece.has_one_shape();
-        let heights = [
-            (&ground, &block.ground, false),
-            (&raised.first().cloned(), &block.raised, true),
-        ];
-        for (model, part, is_raised) in heights {
+        let heights = [(&ground, false), (&raised.first().cloned(), true)];
+        for (model, is_raised) in heights {
             let Some(model) = model else { continue };
             // The one on the ground for both heights, as the game has it for such a block.
             if has_one && is_raised && ground.is_some() && piece.name1.is_some() {
@@ -114,7 +110,7 @@ pub fn beside(
             }
             names[i] = new_name(i == 1);
             let new = format!("{dir}{}", names[i]);
-            add_files(vfs, &mut out.added, model, &new, part)?;
+            add_files(vfs, &mut out.added, model, &new, (one, is_raised))?;
         }
 
         // The row, and with it the catalogue as the next block finds it.
@@ -220,25 +216,24 @@ fn add_files(
     added: &mut Vec<Change>,
     model: &str,
     new: &str,
-    part: &Part,
+    (one, is_raised): (&ForTheGame, bool),
 ) -> Result<(), CopyError> {
-    let far = part.far.as_ref().or(part.look.as_ref());
+    let shape = one.block.part(is_raised).shape.as_ref();
+    let low = model_file(&low_model(model));
+    let far = one.look(is_raised, true);
+    let far = far.filter(|_| vfs.find(&low).is_some());
     let own = [
         (
             collision_file(model),
             collision_file(new),
-            part.shape.as_ref().map(|s| s.bytes().to_vec()),
+            shape.map(|s| s.bytes().to_vec()),
         ),
         (
             model_file(model),
             model_file(new),
-            part.look.as_ref().and_then(super::blocks::look_for_a_ds),
+            one.look(is_raised, false),
         ),
-        (
-            model_file(&low_model(model)),
-            model_file(&low_model(new)),
-            far.and_then(super::blocks::look_for_a_ds),
-        ),
+        (low, model_file(&low_model(new)), far),
     ];
     for (games, path, own) in own {
         let bytes = match own {

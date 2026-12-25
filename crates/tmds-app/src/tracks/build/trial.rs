@@ -152,6 +152,8 @@ impl TracksView {
             place => place.flatten(),
         };
         self.time_of_day = track.table.time_of_day;
+        let bare = track;
+        let track = self.dressed(&bare);
         let (markers, labels) = scene::markers(&track);
         let marked = (Arc::clone(&track), markers);
         self.screen.picture.set_track(Some(marked));
@@ -162,6 +164,7 @@ impl TracksView {
             stock: None,
             own: None,
             track,
+            bare,
         });
         self.bring_cameras();
         // What the builder shows stays until this is complete. Nearly all of its models are there.

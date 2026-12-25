@@ -927,6 +927,7 @@ fn piece(roles: Vec<Role>) -> PlacedPiece {
         raised: false,
         model: String::new(),
         low_model: None,
+        instead_of: None,
         matrix: Mtx43::IDENTITY,
         pillar_layers: false,
         pillars: Vec::new(),

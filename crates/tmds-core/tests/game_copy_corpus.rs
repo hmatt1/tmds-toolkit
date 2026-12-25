@@ -4,7 +4,9 @@
 use std::sync::{Arc, OnceLock};
 
 use tmds_core::blocks::{BlockFile, BlockName, GamesShapes, OwnBlock, Part, Shape};
-use tmds_core::game_copy::{Change, CopyError, GameCopy, beside, bps, changes, size_with};
+use tmds_core::game_copy::{
+    Change, CopyError, DsLooks, ForTheGame, GameCopy, beside, bps, changes, size_with,
+};
 use tmds_core::graphics2d::BlockIcons;
 use tmds_core::pieces::{Catalog, Environment, FolderEntry, PieceList, collision_file, model_file};
 use tmds_core::rom::{Rom, RomError, SUPPORTED_HEADER_CRC, sha1_hex};
@@ -291,7 +293,10 @@ fn a_copy_has_the_ground_that_the_toolkit_drives_on() {
         }
     }
     assert_eq!(blocks.len(), 314);
-    let changed = changes(&blocks, &library.catalog).unwrap();
+    let bare = |all: &[Arc<OwnBlock>]| -> Vec<ForTheGame> {
+        all.iter().cloned().map(ForTheGame::without_looks).collect()
+    };
+    let changed = changes(&bare(&blocks), &vfs, &library.catalog).unwrap();
     let copy = GameCopy::make(game(), &changed).unwrap();
     eprintln!(
         "314 blocks, {} files, {} bytes left, {} files moved",
@@ -394,9 +399,60 @@ fn a_copy_has_the_ground_that_the_toolkit_drives_on() {
         id: blocks[3].stands_for,
     };
     assert_eq!(
-        changes(&twice, &library.catalog),
+        changes(&bare(&twice), &vfs, &library.catalog),
         Err(CopyError::SameBlock(name))
     );
+}
+
+/// A look goes where the game has a model, and nowhere else: not every block has one for the distance. A block without one of its own keeps the game's.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn looks_go_where_the_game_has_a_model() {
+    let rom = Rom::open(game()).unwrap();
+    let vfs = Vfs::from_rom(&rom).unwrap();
+    let catalog = Catalog::from_rom(&rom, &vfs).unwrap();
+    let (mut without_far, mut files) = (0, 0);
+    for environment in Environment::ALL {
+        for p in catalog.env(environment).pieces.values() {
+            let block = Arc::new(OwnBlock {
+                environment,
+                stands_for: p.id,
+                ground: Part::default(),
+                raised: Part::default(),
+            });
+            let bytes = |s: &str| Some(s.as_bytes().into());
+            let looks = DsLooks([
+                [bytes("ground"), bytes("ground far")],
+                [bytes("raised"), bytes("raised far")],
+            ]);
+            let all = changes(
+                &[ForTheGame {
+                    block: block.clone(),
+                    looks,
+                }],
+                &vfs,
+                &catalog,
+            );
+            let all = all.unwrap();
+            assert!(all.iter().all(|c| vfs.find(&c.path).is_some()));
+            for c in &all {
+                let is_far = c.path.ends_with("_low.nsbmd");
+                assert_eq!(c.bytes.ends_with(b"far"), is_far, "{}", c.path);
+                let is_ground = c.bytes.starts_with(b"ground");
+                let ground = p.ground_model(environment).unwrap_or_default();
+                let of = |m: &str| c.path.eq_ignore_ascii_case(&model_file(m));
+                let is_there = of(&ground) || of(&format!("{ground}_low"));
+                assert!(is_ground == (is_there || p.has_one_shape()), "{}", c.path);
+            }
+            let near = all.iter().filter(|c| !c.path.ends_with("_low.nsbmd"));
+            without_far += usize::from(2 * near.count() != all.len());
+            files += all.len();
+            let none = changes(&[ForTheGame::without_looks(block)], &vfs, &catalog);
+            assert_eq!(none.unwrap(), []);
+        }
+    }
+    eprintln!("{files} files, {without_far} blocks without a model for the distance somewhere");
+    assert!(files > 700 && without_far > 0);
 }
 
 /// Files that the game does not have. The archive, its index and the table of files keep their places and lengths, and with them the seals over header, programs, overlays and that table.
@@ -515,7 +571,8 @@ fn blocks_can_stand_beside_the_games() {
         own(s, 2, false),
         own(Environment::Desert, 2, false),
     ];
-    let all = beside(&rom, &vfs, &old, &blocks).unwrap();
+    let bare = blocks.clone().map(ForTheGame::without_looks);
+    let all = beside(&rom, &vfs, &old, &bare).unwrap();
     let copy = GameCopy::with_new(&rom, &all.changes, &all.added).unwrap();
     eprintln!(
         "{:?}: {} files, {} bytes left",
@@ -594,14 +651,20 @@ fn blocks_can_stand_beside_the_games() {
         }
     }
     // No patch, whatever is asked: the game's own files would be in it.
-    let files: Vec<BlockFile> = Vec::new();
+    let files: Vec<(BlockFile, DsLooks)> = Vec::new();
     assert!(matches!(
         copy.patch(game(), &files, &old, &GamesShapes::read(&vfs, &old)),
         Err(CopyError::Wrong(_))
     ));
     for (id, why) in [(4, "known to the program"), (0x2d, "")] {
         let e = if id == 4 { s } else { Environment::Rally };
-        let error = beside(&rom, &vfs, &old, &[own(e, id, false)]).unwrap_err();
+        let error = beside(
+            &rom,
+            &vfs,
+            &old,
+            &[ForTheGame::without_looks(own(e, id, false))],
+        )
+        .unwrap_err();
         assert!(
             matches!(error, CopyError::CannotAdd(..)) && error.to_string().contains(why),
             "{error}"

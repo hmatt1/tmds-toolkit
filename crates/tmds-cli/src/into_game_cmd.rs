@@ -8,12 +8,16 @@ use std::sync::Arc;
 use tmds_core::blocks::{
     BlockFile, BlockName, Finding, Footprint, GamesShapes, Licence, OwnBlock, Part, findings,
 };
-use tmds_core::game_copy::{Change, CopyError, GameCopy, SAVE, TRIED, changes, size_with};
+use tmds_core::game_copy::{
+    Change, CopyError, ForTheGame, GameCopy, SAVE, TRIED, changes, size_with,
+};
 use tmds_core::pieces::{Catalog, Environment, PieceList, collision_file, low_model, model_file};
 use tmds_core::rom::{Rom, SUPPORTED_SIZE};
 use tmds_core::tracks::{GameMemory, PlaceOptions, TrackLibrary, TrackSource, WARN_BELOW_KB};
 use tmds_core::vfs::Vfs;
+use tmds_models::open::ds_looks;
 
+use crate::block_looks::{looks_of, sentences, shown_long, why_not};
 use crate::blocks_cmd::{open, read, shown};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -43,6 +47,8 @@ pub struct OnTrack {
     pub name: String,
     /// It stands there at a height for which the block has something.
     pub is_changed: bool,
+    /// And one drives on something else there. Another look alone changes no drive.
+    pub is_other_ground: bool,
     pub environment: Environment,
     /// So many KB more than with the game's own blocks does the real game need there.
     pub more_kb: i32,
@@ -61,7 +67,7 @@ pub fn on_tracks(
         let track = library.load(vfs, &source, PlaceOptions::default())?;
         let p = &track.placement;
         let environment = p.environment;
-        let (mut is_there, mut is_changed) = (false, false);
+        let (mut is_there, mut is_changed, mut is_other_ground) = (false, false, false);
         for q in &p.pieces {
             let id = q.id;
             used.insert(BlockName { environment, id }.to_string());
@@ -69,19 +75,41 @@ pub fn on_tracks(
                 .iter()
                 .find(|b| (b.environment, b.stands_for) == (environment, id));
             is_there |= own.is_some();
-            is_changed |= own.is_some_and(|b| *b.part(q.is_on_raised_shape) != Part::default());
+            let part = own.map(|b| b.part(q.is_on_raised_shape));
+            is_changed |= part.is_some_and(|p| *p != Part::default());
+            is_other_ground |= part.is_some_and(|p| p.shape.is_some());
         }
         if is_there {
             let more_kb = p.game_memory(&was).left_kb - p.game_memory(&is).left_kb;
             tracks.push(OnTrack {
                 name: source.name(),
                 is_changed,
+                is_other_ground,
                 environment,
                 more_kb,
             });
         }
     }
     Ok((tracks, used))
+}
+
+/// What becomes of the medals and ghosts on the tracks that change.
+pub fn medals(tracks: &[OnTrack]) -> String {
+    let changed = || tracks.iter().filter(|t| t.is_changed);
+    let same: Vec<&str> = changed()
+        .filter(|t| !t.is_other_ground)
+        .map(|t| &t.name[..])
+        .collect();
+    if same.is_empty() {
+        "Their medals and ghosts were driven on the game's blocks and no longer fit.".into()
+    } else if same.len() == changed().count() {
+        "Only what is seen changes there: one drives as before, and their medals and ghosts still fit.".into()
+    } else {
+        format!(
+            "Their medals and ghosts were driven on the game's blocks and no longer fit, but for those where only what is seen changes: {}.",
+            same.join(", ")
+        )
+    }
 }
 
 /// Whether the real game has room for it, on its card and in its memory.
@@ -186,13 +214,50 @@ fn is_one_file(a: &Path, b: &Path) -> bool {
     place(a) == place(b)
 }
 
-/// Somebody else's words within a longer sentence of ours.
-fn shown_long(s: &str) -> String {
-    let never = tmds_core::names::is_never_in_a_name;
-    s.chars().map(|c| if never(c) { '?' } else { c }).collect()
+/// At which heights something is the block's own. `None`: at none.
+fn whose(ground: bool, raised: bool, has_one: bool) -> Option<&'static str> {
+    match (ground, raised) {
+        (false, false) => None,
+        (true, true) => Some("yours"),
+        (true, false) if has_one => Some("yours"),
+        (true, false) => Some("yours on the ground; the game's at the other height"),
+        (false, true) => Some("yours raised; the game's at the other height"),
+    }
 }
 
-/// What a block takes of the real game's memory, wherever it stands. Its look stays the game's, so that counts as it is there.
+/// What one sees, and whether that is what one drives on.
+fn seen(block: &OwnBlock, has_one: bool) -> String {
+    let parts = [&block.ground, &block.raised];
+    let [ground, raised] = parts.map(|p| p.look.is_some());
+    let not_both = "You drive over your shape, but see the game's";
+    let differ = "where they differ the car floats or sinks in.";
+    let mut t = match whose(ground, raised, has_one) {
+        None => format!(
+            "  Seen: the game's block, since yours has no look{}.",
+            if parts.iter().any(|p| p.far.is_some()) {
+                " but for the distance"
+            } else {
+                ""
+            }
+        ),
+        Some(w) => format!("  Seen: {w}."),
+    };
+    let is_bare = |p: &&&Part| p.shape.is_some() && p.look.is_none();
+    if parts.iter().any(|p| is_bare(&p)) {
+        let at = if ground || raised {
+            " where yours has no look"
+        } else {
+            ""
+        };
+        t += &format!(" {not_both}{at}: {differ}");
+    }
+    if parts.iter().any(|p| p.shape.is_none() && p.look.is_some()) {
+        t += " Where you see yours but drive on the game's, nobody has compared the two.";
+    }
+    t + "\n"
+}
+
+/// What a block takes of the real game's memory, wherever it stands, with its looks.
 fn needs(file: &BlockFile, catalog: &Catalog, vfs: &Vfs<'_>, changed: &[Change]) -> String {
     let name = file.stands_for();
     let Some(piece) = catalog.env(name.environment).pieces.get(&name.id) else {
@@ -273,13 +338,6 @@ pub fn into_game(args: &IntoGameArgs) -> Result<String> {
             )
             .into());
         }
-        if file.block.ground.shape.is_none() && file.block.raised.shape.is_none() {
-            return Err(format!(
-                "{} has a look only, and this version cannot bring looks into the real game yet: it would change nothing there",
-                shown(&file.name)
-            )
-            .into());
-        }
         files.push(file);
     }
     let blocks: Vec<Arc<OwnBlock>> = files.iter().map(|f| f.block.clone()).collect();
@@ -287,10 +345,34 @@ pub fn into_game(args: &IntoGameArgs) -> Result<String> {
         may_be_called(copy, &args.game)?;
     }
 
-    let changed = changes(&blocks, catalog)?;
+    let mut looks = Vec::new();
+    for (file, made) in
+        files
+            .iter()
+            .zip(looks_of(&files.iter().collect::<Vec<_>>(), &vfs, catalog)?)
+    {
+        looks.push(made.map_err(|no| {
+            let part = match (no.raised, no.far && file.block.part(no.raised).far.is_some()) {
+                (false, false) => "ground-look",
+                (true, false) => "raised-look",
+                (false, true) => "ground-far",
+                (true, true) => "raised-far",
+            };
+            format!(
+                "{}: {}. Make it simpler, or leave it out: `tmds blocks make --new-version-of` with `--without {part}`",
+                shown(&file.name),
+                why_not(&no)
+            )
+        })?);
+    }
+    let ready = blocks.iter().zip(&looks).map(|(block, looks)| ForTheGame {
+        block: block.clone(),
+        looks: ds_looks(looks),
+    });
+    let changed = changes(&ready.collect::<Vec<_>>(), &vfs, catalog)?;
     let (tracks, used) = on_tracks(&library, &vfs, &blocks, &changed)?;
     let mut t = String::new();
-    for file in &files {
+    for (file, looks) in files.iter().zip(&looks) {
         let name = file.stands_for();
         let by = file.author.as_deref().map(|a| format!(" by {}", shown(a)));
         let licence = file
@@ -304,38 +386,22 @@ pub fn into_game(args: &IntoGameArgs) -> Result<String> {
             file.revision,
             by.unwrap_or_default()
         );
-        let heights = [
-            (&file.block.ground, "on the ground"),
-            (&file.block.raised, "raised"),
-        ];
-        let has: Vec<&str> = heights
-            .iter()
-            .filter(|h| h.0.shape.is_some())
-            .map(|h| h.1)
-            .collect();
-        let is_both = catalog
+        let [ground, raised] = [&file.block.ground, &file.block.raised].map(|p| p.shape.is_some());
+        let has_one = catalog
             .env(name.environment)
             .pieces
             .get(&name.id)
             .is_some_and(|p| p.has_one_shape());
         let _ = writeln!(
             t,
-            "  Driven on: yours{}",
-            if is_both || has.len() == 2 {
-                String::new()
-            } else {
-                format!(" {}; the game's at the other height", has.join(", "))
-            }
+            "  Driven on: {}",
+            whose(ground, raised, has_one)
+                .unwrap_or("the game's block, since yours is only a look")
         );
-        let _ = writeln!(
-            t,
-            "  Seen: the game's block{} You drive over your shape, but see the game's: where they differ the car floats or sinks in.",
-            if file.looks().next().is_some() {
-                ". This version cannot bring the look of yours into the real game yet."
-            } else {
-                ", since yours has no look."
-            }
-        );
+        t += &seen(&file.block, has_one);
+        for s in sentences(looks) {
+            let _ = writeln!(t, "  - {s}");
+        }
         t += &needs(file, catalog, &vfs, &changed);
         t += &found(file, catalog);
         let free = unused_like(catalog, &used, &file.block);
@@ -366,10 +432,7 @@ pub fn into_game(args: &IntoGameArgs) -> Result<String> {
             names.len(),
             names.join(", ")
         );
-        let _ = writeln!(
-            t,
-            "  Their medals and ghosts were driven on the game's blocks and no longer fit."
-        );
+        let _ = writeln!(t, "  {}", medals(&tracks));
     }
     let _ = writeln!(
         t,
@@ -420,7 +483,8 @@ pub fn into_game(args: &IntoGameArgs) -> Result<String> {
     t.push('\n');
     if let Some(path) = &args.patch {
         let games = GamesShapes::read(&vfs, catalog);
-        let patch = copy.patch(rom.data(), &files, catalog, &games);
+        let all = files.iter().cloned().zip(looks.iter().map(|l| ds_looks(l)));
+        let patch = copy.patch(rom.data(), &all.collect::<Vec<_>>(), catalog, &games);
         let patch = patch.map_err(|e| match e {
             CopyError::NotForAPatch { .. } => format!(
                 "{}. A copy for yourself is possible: leave out --patch. `tmds blocks check` says more",
@@ -487,6 +551,7 @@ mod tests {
         let on = |environment, more_kb, is_changed| OnTrack {
             name: format!("{more_kb}"),
             is_changed,
+            is_other_ground: is_changed,
             environment,
             more_kb,
         };
@@ -510,6 +575,31 @@ mod tests {
         assert!(text.contains("7 bytes are missing"), "{text}");
         assert!(say(&[on(Stadium, -3, true)]).contains("no more than before"));
         assert!(!say(&[on(Stadium, 500, false)]).contains("Its memory"));
+    }
+
+    /// Another look alone changes no drive.
+    #[test]
+    fn medals_stay_where_only_the_look_changes() {
+        let on = |name: &str, is_changed, is_other_ground| OnTrack {
+            name: name.into(),
+            is_changed,
+            is_other_ground,
+            environment: Environment::Stadium,
+            more_kb: 0,
+        };
+        let (look, shape, none) = (
+            on("a", true, false),
+            on("b", true, true),
+            on("c", false, false),
+        );
+        assert!(medals(&[look, none]).contains("still fit"));
+        assert!(medals(&[shape]).ends_with("no longer fit."));
+        let both = medals(&[
+            on("a", true, false),
+            on("b", true, true),
+            on("c", false, false),
+        ]);
+        assert!(both.ends_with("only what is seen changes: a."), "{both}");
     }
 
     #[test]

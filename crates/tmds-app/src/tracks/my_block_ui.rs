@@ -1,9 +1,10 @@
 //! What the Tracks view does with a block of somebody's own ([`super::my_block`]): it finds a track that has it, goes there, and says above the picture whose look it is.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use eframe::egui;
-use tmds_core::tracks::{self as core, TrackSource};
+use tmds_core::tracks::{self as core, Track, TrackSource};
 use tmds_models::open::{Game, StandsFor};
 use tmds_models::race_colours;
 
@@ -45,8 +46,8 @@ impl TracksView {
             (a.environment, a.id, &a.models) == (b.environment, b.id, &b.models)
         };
         let was_shown = self.screen.picture.my_block.as_ref().is_some_and(is_same);
-        self.screen.picture.my_block = Some(MyBlock::new(file, stands_for, road_has_moved));
-        self.screen.render_needed = true;
+        let block = MyBlock::new(file, stands_for, catalog, road_has_moved);
+        self.wear(Some(block));
         if self.opened.is_none()
             && let Some(last) = TrackSource::parse(&self.last_track)
         {
@@ -62,6 +63,40 @@ impl TracksView {
             self.look_at_my_block(0);
         } else if others == 0 {
             self.go_to_my_block();
+        }
+    }
+
+    /// Shows this block on the open track and on every other that is opened, or none any more. Another look alone changes nothing that the session knows of a track,
+    /// so whoever drives drives on.
+    fn wear(&mut self, block: Option<MyBlock>) {
+        self.screen.picture.my_block = block;
+        if let Some(o) = &self.opened {
+            let track = self.dressed(&o.bare);
+            let (markers, _) = scene::markers(&track);
+            let marked = (Arc::clone(&track), markers);
+            self.screen.picture.set_track(Some(marked));
+            if let Some(o) = &mut self.opened {
+                o.track = track;
+            }
+        }
+        self.screen.render_needed = true;
+    }
+
+    /// A track with somebody's own block on it, wherever the game's stands.
+    pub(super) fn dressed(&self, bare: &Arc<Track>) -> Arc<Track> {
+        let block = self.screen.picture.my_block.as_ref().map(|b| &b.block);
+        let (Some(block), Some(rom), DataState::Ready(data)) = (block, &self.rom, &self.state)
+        else {
+            return Arc::clone(bare);
+        };
+        let blocks = [Arc::clone(block)];
+        let dressed = rom.with_views(|_, vfs| bare.wearing(&data.library, vfs, &blocks));
+        match dressed.map(|t| t.map_err(|e| e.to_string())) {
+            Ok(Ok(track)) => Arc::new(track),
+            Ok(Err(e)) | Err(e) => {
+                log::warn!("a block of somebody's own on the track: {e}");
+                Arc::clone(bare)
+            }
         }
     }
 
@@ -122,7 +157,8 @@ impl TracksView {
             return None;
         };
         let block = self.screen.picture.my_block.as_ref()?;
-        let here = Some(block.stands_for.environment);
+        let here = Some(block.block.environment);
+        let own = [Arc::clone(&block.block)];
         let has_it = |s: &TrackSource| {
             let track = self.rom.as_ref()?.with_views(|_, vfs| {
                 // The table is read much faster than a track is placed.
@@ -130,9 +166,9 @@ impl TracksView {
                 let bytes = vfs.read_path(&path).ok()?;
                 let table = core::evaluate_chunk(&path, &bytes).ok()?;
                 let table = core::read_track_table(&table, &path).ok()?;
-                let is_there = table.pieces.iter().any(|p| p.id == block.stands_for.id);
+                let is_there = table.pieces.iter().any(|p| p.id == block.block.stands_for);
                 let track = is_there.then(|| data.library.load(vfs, s, self.options));
-                track?.ok()
+                track?.ok()?.wearing(&data.library, vfs, &own).ok()
             });
             (block.count(&track.ok()??)[0] > 0).then_some(())
         };
@@ -147,9 +183,9 @@ impl TracksView {
         let (Some(o), Some(block)) = (&self.opened, &self.screen.picture.my_block) else {
             return;
         };
-        let environment = o.track.table.environment;
-        let pieces = o.track.placement.pieces.iter();
-        let mut mine = pieces.filter(|p| block.is_worn_by(environment, p));
+        let placement = &o.track.placement;
+        let pieces = placement.pieces.iter();
+        let mut mine = pieces.filter(|p| block.is_worn_by(placement, p));
         let Some(piece) = mine.nth(n) else { return };
         // The cells that it fills: it need not have been drawn yet.
         let at = scene::transform(&piece.matrix).translation;
@@ -316,7 +352,7 @@ impl TracksView {
             }
             Some(Click::Go) => self.go_to_my_block(),
             Some(Click::Shapes) => self.show[COLLISION] = !self.show[COLLISION],
-            Some(Click::Away) => self.screen.picture.my_block = None,
+            Some(Click::Away) => self.wear(None),
         }
         self.screen.render_needed |= click.is_some();
     }

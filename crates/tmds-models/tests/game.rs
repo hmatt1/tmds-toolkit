@@ -19,8 +19,8 @@ use tmds_core::tracks::{TrackLibrary, TrackSource};
 use tmds_core::vfs::Vfs;
 use tmds_models::adapter::model_kind;
 use tmds_models::open::{
-    ByName, DsLight, DsModel, DsPicture, LookAt, Opening, OwnPictures, Subject, for_the_ds,
-    game_look, open,
+    ByName, DsLight, DsModel, DsPicture, LOOK_WRITER, LookAt, Opening, OwnPictures, Subject,
+    block_looks, for_the_ds, game_look, open,
 };
 use tmds_models::wanted::{Refused, What, Wishes, make};
 use tmds_models::{Document, Layer, Light, Reading, Thing, bounds, read, things};
@@ -1464,6 +1464,112 @@ fn a_changed_look_is_written() {
     assert!(e.contains("more than 2048 triangles or squares"), "{e}");
     let e = game_look(&finish, LookAt { id: 0xfe, ..at }, &all, own).expect_err("no such block");
     assert!(e.contains("no such block"), "{e}");
+}
+
+/// The looks of a block's file. A ready one is taken only from a newer writer, and only if it is a file of the game's form.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_blocks_looks_are_made() {
+    use tmds_core::blocks::{BlockFile, BlockId, Look, OwnBlock, Part};
+    let g = game();
+    let read = |p: &str| read_file(g, p);
+    let all = whole_game(g, &read);
+    let saved = |environment, id: u8, raised: bool| {
+        let s = Subject::Block {
+            environment,
+            id,
+            turn: 0,
+            raised: raised.then_some(0),
+        };
+        save(&s.as_saved(&all, "race").expect("a block"), Light::Game).bytes
+    };
+    let file = |environment, id: u8, looks: [[Option<&[u8]>; 2]; 2]| {
+        let part = |[near, far]: [Option<&[u8]>; 2]| Part {
+            shape: None,
+            look: near.map(Look::new),
+            far: far.map(Look::new),
+        };
+        let block = OwnBlock {
+            environment,
+            stands_for: id,
+            ground: part(looks[0]),
+            raised: part(looks[1]),
+        };
+        BlockFile::new(block, BlockId([1; 8]), "Mine", [1; 3])
+    };
+    let sta = Environment::Stadium;
+    let (straight, finish) = (saved(sta, 0x02, false), saved(sta, 0x07, false));
+    let which = |f: &BlockFile| -> Vec<(bool, bool)> {
+        let all = block_looks(f, &all).expect("made");
+        all.iter().map(|l| (l.raised, l.far)).collect()
+    };
+    let near = file(sta, 0x02, [[Some(&straight), None], [None; 2]]);
+    assert_eq!(which(&near), [(false, false), (false, true)]);
+    let far = file(sta, 0x02, [[None; 2], [None, Some(&straight)]]);
+    assert_eq!(which(&far), [(true, true)]);
+    assert_eq!(which(&file(sta, 0x02, [[None; 2]; 2])), []);
+
+    // A file for the distance alone needs no mark in it.
+    let bare = with_description(&finish, |d| {
+        for n in d["nodes"].as_array_mut().into_iter().flatten() {
+            if n["extras"]["tmds"]["role"] == "distance" {
+                n.as_object_mut().expect("an object").remove("mesh");
+            }
+        }
+    });
+    let says = |f: &BlockFile| {
+        let all = block_looks(f, &all).expect("made");
+        all.iter().any(|l| {
+            l.said
+                .iter()
+                .any(|s| s.contains("so all of it is shown there"))
+        })
+    };
+    assert!(says(&file(sta, 0x07, [[Some(&bare), None], [None; 2]])));
+    assert!(!says(&file(
+        sta,
+        0x07,
+        [[Some(&bare), Some(&bare)], [None; 2]]
+    )));
+
+    // Whose ready one counts.
+    let made = block_looks(&near, &all).expect("made");
+    let other: std::sync::Arc<[u8]> =
+        block_looks(&file(sta, 0x07, [[Some(&finish), None], [None; 2]]), &all).expect("made")[0]
+            .bytes
+            .clone();
+    let with = |writer: u32, bytes: &std::sync::Arc<[u8]>| {
+        let mut f = near.clone();
+        f.set_ready_look(false, false, writer, bytes.clone());
+        block_looks(&f, &all).expect("made")
+    };
+    assert_eq!(with(LOOK_WRITER, &other), made, "nobody has to believe it");
+    let newer = with(LOOK_WRITER + 1, &other);
+    assert!(newer[0].bytes == other && newer[0].writer == LOOK_WRITER + 1);
+    assert_eq!(newer[1], made[1]);
+    let broken: std::sync::Arc<[u8]> = other[..other.len() - 9].into();
+    assert_eq!(with(LOOK_WRITER + 1, &broken), made);
+
+    // The Desert's raised multilap block has an amber lamp that is not in a file: that is the game's.
+    let des = Environment::Desert;
+    let mut with_lamps = Vec::new();
+    for id in g.library.catalog.env(des).pieces.keys() {
+        let piece = &g.library.catalog.env(des).pieces[id];
+        if piece.has_one_shape() {
+            continue;
+        }
+        let f = file(des, *id, [[None; 2], [Some(&straight), None]]);
+        let l = block_looks(&f, &all).expect("made");
+        if l.iter().any(|l| l.has_the_games_lamps) {
+            with_lamps.push(*id);
+        }
+    }
+    println!("SAY lamps: {with_lamps:02x?}");
+    assert_eq!(with_lamps.len(), 1);
+
+    let e = block_looks(&file(sta, 0x02, [[None; 2], [Some(b"glTF"), None]]), &all);
+    let e = e.expect_err("no file");
+    assert!(e.raised && !e.far && !e.why.is_empty(), "{e:?}");
 }
 
 /// A whole track that Blender has saved again is no block, whatever is in it.

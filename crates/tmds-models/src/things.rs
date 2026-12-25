@@ -538,14 +538,9 @@ pub fn track(
     for (i, p) in pieces {
         let of = block_name(on.table.environment, p.id);
         let number = p.file_index + 1;
-        let mut all = vec![(
-            &p.model,
-            &p.low_model,
-            &p.matrix,
-            &p.collision_name,
-            "Blocks",
-            number,
-        )];
+        // What is somebody's own is a file of its own already.
+        let (model, low) = p.games_models();
+        let mut all = vec![(model, low, &p.matrix, &p.collision_name, "Blocks", number)];
         for q in &p.pillars {
             pillars += 1;
             all.push((

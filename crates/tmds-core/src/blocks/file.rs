@@ -31,6 +31,12 @@ const JSON: &str = "block.json";
 const SHAPES: [&str; 2] = ["ground.hzc", "raised.hzc"];
 const LOOKS: [&str; 2] = ["ground.glb", "raised.glb"];
 const FAR: [&str; 2] = ["ground-far.glb", "raised-far.glb"];
+/// Looks in the DS's own form, on the ground and raised, near and far; and the field that says what each was made of.
+const READY: [[&str; 2]; 2] = [
+    ["ground.nsbmd", "ground-far.nsbmd"],
+    ["raised.nsbmd", "raised-far.nsbmd"],
+];
+const DS: &str = "ds";
 
 /// Why a file is no block, or cannot be used. The texts hold nothing of the file but the names of its entries.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -400,10 +406,75 @@ impl BlockFile {
         self.other.push((RECIPE.into(), recipe.write().into()));
     }
 
-    /// Names of entries that this version does not know. They are kept.
+    /// A look that is in the file in the DS's own form, and which writer made it. **`None` as well if it was made of another look than the one that counts there:** somebody with an
+    /// older version has changed that. Nobody has looked into it here, and what it says of itself can be wrong.
+    pub fn ready_look(&self, is_raised: bool, is_far: bool) -> Option<(u32, &Arc<[u8]>)> {
+        let name = READY[usize::from(is_raised)][usize::from(is_far)];
+        let look = self.block.look_at(is_raised, is_far)?;
+        let is = self.more.get(DS)?.get(ds_key(name))?;
+        let writer = u32::try_from(is.get("writer")?.as_u64()?).ok()?;
+        let is_of_it = is.get("from")?.as_str()? == hex(&look.sum());
+        let mut all = self.other.iter();
+        let entry = all.find(|(n, _)| n.eq_ignore_ascii_case(name))?;
+        (is_of_it && writer > 0).then_some((writer, &entry.1))
+    }
+
+    /// Puts one into the file that was made of the look that counts there, in place of the one that is there. Without such a look nothing happens.
+    pub fn set_ready_look(&mut self, is_raised: bool, is_far: bool, writer: u32, bytes: Arc<[u8]>) {
+        let name = READY[usize::from(is_raised)][usize::from(is_far)];
+        let Some(from) = self.block.look_at(is_raised, is_far).map(Look::sum) else {
+            return;
+        };
+        self.remove_ready_look(name);
+        self.other.push((name.into(), bytes));
+        let all = self.more.entry(DS).or_insert_with(|| json!({}));
+        if !all.is_object() {
+            *all = json!({});
+        }
+        all[ds_key(name)] = json!({ "from": hex(&from), "writer": writer });
+    }
+
+    /// Takes those out that were made of another look, after a look has changed.
+    pub fn remove_old_ready_looks(&mut self) {
+        for (is_raised, names) in [false, true].into_iter().zip(READY) {
+            for (is_far, name) in [false, true].into_iter().zip(names) {
+                if self.ready_look(is_raised, is_far).is_none() {
+                    self.remove_ready_look(name);
+                }
+            }
+        }
+    }
+
+    fn remove_ready_look(&mut self, name: &str) {
+        self.other.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+        if let Some(Value::Object(all)) = self.more.get_mut(DS) {
+            all.remove(ds_key(name));
+            if all.is_empty() {
+                self.more.remove(DS);
+            }
+        }
+    }
+
+    /// Whether the ready look of this name is one that this version understands.
+    fn knows_ready_look(&self, name: &str) -> bool {
+        let at = |i: usize, k: usize| self.ready_look(i == 1, k == 1).is_some();
+        (0..2).any(|i| (0..2).any(|k| READY[i][k] == name && at(i, k)))
+    }
+
+    /// Whether all that is said about ready looks is understood.
+    fn knows_ds(&self, v: &Value) -> bool {
+        let is_known = |(key, v): (&String, &Value)| {
+            let fields = v.as_object().map_or(0, Map::len);
+            fields == 2 && self.knows_ready_look(&format!("{key}.nsbmd"))
+        };
+        v.as_object().is_some_and(|all| all.iter().all(is_known))
+    }
+
+    /// Names of entries that this version does not know, or that belong to a look which is no longer there. They are kept.
     pub fn unknown_entries(&self) -> impl Iterator<Item = &str> {
         let is_known = |(name, bytes): &&(String, Arc<[u8]>)| {
-            name == RECIPE && Recipe::read(bytes).is_ok_and(|r| r.is_understood())
+            self.knows_ready_look(name)
+                || name == RECIPE && Recipe::read(bytes).is_ok_and(|r| r.is_understood())
         };
         let unknown = self.other.iter().filter(move |e| !is_known(e));
         unknown.map(|(name, _)| name.as_str())
@@ -411,7 +482,8 @@ impl BlockFile {
 
     /// Whether anything is in it that this version does not know: nobody can say here what that is.
     pub fn has_unknown(&self) -> bool {
-        self.unknown_entries().next().is_some() || !self.more.is_empty()
+        let mut more = self.more.iter();
+        self.unknown_entries().next().is_some() || more.any(|(k, v)| k != DS || !self.knows_ds(v))
     }
 
     /// The names of the entries of its looks, with the looks.
@@ -656,6 +728,15 @@ impl BlockFile {
         let lines: Vec<String> = lines.map(|(k, v)| format!("  {}: {v}", json!(k))).collect();
         format!("{{\n{}\n}}\n", lines.join(",\n"))
     }
+}
+
+/// What `ds` calls the entry `ground.nsbmd`.
+fn ds_key(name: &str) -> &str {
+    name.trim_end_matches(".nsbmd")
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Letters, figures, `.`, `_`, `-` and `/`: 1 to 64 of them. No part between two `/` is empty, `.` or `..`. No name is ever used as a path here, but whoever unpacks the file

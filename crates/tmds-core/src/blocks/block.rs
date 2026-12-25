@@ -8,9 +8,9 @@ use super::{Shape, Thing};
 use crate::pieces::Environment;
 use crate::rom::sha1;
 
-/// How something looks: the `.glb` as it came. Nothing of it is ever drawn here.
+/// How something looks: the `.glb` as it came. Nothing of it is ever drawn here. It keeps its checksum: every piece that wears it is called by that.
 #[derive(Clone, PartialEq, Eq)]
-pub struct Look(Arc<[u8]>);
+pub struct Look(Arc<[u8]>, [u8; 20]);
 
 /// Not megabytes.
 impl std::fmt::Debug for Look {
@@ -38,7 +38,7 @@ pub struct Words {
 
 impl Look {
     pub fn new(glb: &[u8]) -> Self {
-        Self(glb.into())
+        Self(glb.into(), sha1(glb))
     }
 
     /// Only one that says that it is a `.glb`, and is as long as it says.
@@ -54,7 +54,7 @@ impl Look {
     }
 
     pub fn sum(&self) -> [u8; 20] {
-        sha1(&self.0)
+        self.1
     }
 
     /// `None`: they cannot be read.
@@ -153,6 +153,13 @@ impl OwnBlock {
         } else {
             &self.ground
         }
+    }
+
+    /// The look that counts there. Without one for the distance that is the near one.
+    pub fn look_at(&self, is_raised: bool, is_far: bool) -> Option<&Look> {
+        let part = self.part(is_raised);
+        let far = part.far.as_ref().filter(|_| is_far);
+        far.or(part.look.as_ref())
     }
 }
 
