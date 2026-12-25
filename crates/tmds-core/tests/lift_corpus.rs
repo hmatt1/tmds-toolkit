@@ -544,6 +544,25 @@ fn every_block_can_have_holes() {
                     sums.extend(made.sum());
                     assert_eq!(made.missing_in_grid(), Some(0), "{form:?}");
                     let lift = Lift::new(cells, &level).unwrap();
+                    // Nothing reaches into a hole by more than the 2 cm that count as its line, and the rest is as much as before.
+                    let of_hole = |x: f64, z: f64| {
+                        let k = |p: f64, n: u8| {
+                            ((p / 4.0).floor().max(0.0) as usize).min(usize::from(n) * FIELDS - 1)
+                        };
+                        let x = k(x - 16.0 + 32.0 * f64::from(cells[0]), cells[0]);
+                        of[x * wide + k(z + 16.0, cells[1])]
+                    };
+                    let mesh = made.mesh();
+                    for t in &mesh.triangles {
+                        let c =
+                            t.map(|c| mesh.vertices[usize::from(c)].map(|v| f64::from(v) / 4096.0));
+                        let m = [0, 2].map(|k| (c[0][k] + c[1][k] + c[2][k]) / 3.0);
+                        let near = |p: f64| (p / 4.0 - (p / 4.0).round()).abs() * 4.0 < 0.021;
+                        assert!(
+                            near(m[0]) || near(m[1]) || !of_hole(m[0], m[1]),
+                            "{form:?} {c:?}"
+                        );
+                    }
                     assert!(crack_in(&made, &lift) <= 8, "{what}, {form:?}");
                     // The look has a rim of 30 cm, and nothing else is new in it.
                     let Ok(look) = read(&model_file(&form.model)) else {
@@ -565,6 +584,7 @@ fn every_block_can_have_holes() {
         }
         println!("holes, {what}: {forms_with} forms, {in_pillars} blocks with a pillar under them");
     }
+    assert!(nothing_left.is_empty());
     println!(
         "holes: nothing left of {nothing_left:?}, all of it {}",
         hex(&sha1(&sums))
@@ -572,6 +592,6 @@ fn every_block_can_have_holes() {
     // **Never changes.**
     assert_eq!(
         hex(&sha1(&sums)),
-        "464ffa78ea276a6e3ebed6bf69ac631c8020ee84"
+        "5e6274e5f6533821006711a276067e37a1ede029"
     );
 }

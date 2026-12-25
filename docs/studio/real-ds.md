@@ -158,7 +158,9 @@ so it counts twice, once in each model that has it. `Placement::game_memory` nee
 
 **How much could a new block take, then?** Near 120 polygons, far 50, one texture of 64 x 64 in 16 colours or those of the environment, 60 to 100 triangles to drive on. With that, a track with five to ten new kinds should be nothing special for the game (worked out from the above, not tried).
 
-## 4. Adding a block (only read)
+## 4. Adding a block (read before it was tried)
+
+**Tried since:** [own-blocks.md](own-blocks.md) 7.7, and whether to offer it in 7.8. What follows was read beforehand. It held, but for the index: it need not grow.
 
 **Most of it is data.** The program asks its catalog for everything about a block, and the catalog is a Lua file ([track-pieces.md](../formats/track-pieces.md) §1).
 

@@ -887,11 +887,6 @@ pub fn place_wearing(
     // What the game compares is the number. An own kind counts as one of its own.
     let numbers: Vec<(u8, u8)> = loaded.iter().zip(&kinds).map(|(l, k)| (l.id, *k)).collect();
 
-    let pillar_kinds: Vec<u8> = numbers
-        .iter()
-        .map(|n| wear::pillar_kind(&numbers, *n))
-        .collect();
-
     // The dup pass (raceTrackFillGrid's second loop, raceTrackFindNeighboursOfKind).
     let n = loaded.len();
     let mut dup_index = vec![0u8; n];
@@ -1013,10 +1008,10 @@ pub fn place_wearing(
             .pillars
             .into_iter()
             .map(|mut p| {
-                let name = wear::shape_name(&p.model, pillar_kinds[i]);
+                // Always the game's name, also below a block of one's own (wear.rs).
                 p.collision_name = collision_name
                     .as_ref()
-                    .map(|_| format!("{name}{}_dup", dup.index));
+                    .map(|_| format!("{}{}_dup", p.model, dup.index));
                 p
             })
             .collect();

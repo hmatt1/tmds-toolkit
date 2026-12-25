@@ -135,8 +135,8 @@ let (model, low) = piece.games_models();                   // what the game has 
 | What | On this track every `sta/0x02` is mine | `sta/0x02` and mine stand side by side |
 | Where | Any race or platform track, the game's or an own one | A track that was built here |
 | Kept where | Nowhere: chosen for the open track. The drive says which (4.2) | In the track's file: `needs` 2, a list `own` with `id`, `name`, `stands_for` and both checksums, and `["own/1", 8, 0, 16, 1]` in `blocks` |
-| On a real DS | M25 *replace*: exactly this, for all tracks | M25 *add*, not tried yet |
-| Proven | 34 drives in the real game | the parts are; the mixture is not (5) |
+| On a real DS | M25 *replace*: exactly this, for all tracks (7) | M25 *add*: possible, tried in an emulator, not offered yet (7.7, 7.8) |
+| Proven | 43 drives in the real game | 6 drives in the real game, beside the old block and alone (7.7) |
 | Waits for | nothing | the builder's merge |
 
 **Way 1 comes first.** It needs no other file and no other window, it is what the 34 drives have proven, and it is what somebody wants to do first: drive over it on a track they know. Way 2 is the same thing with a list instead of *every*.
@@ -156,11 +156,12 @@ These rules decide drives, so they are **as permanent as the fingerprint**, and 
   - Every plain straight replaced by the hill: all are one kind, the game counts one number. The same.
   - The hill beside the game's straight: two kinds here, and two numbers in a game to which the hill was added. The same.
 - **An own kind's shape is called as the game calls the block's, with `own-n-` in front** (`Tracks/Sta/own-1-StraightAir`), at both heights: also where it has no shape and the game's is used. So names are shared among one kind just as they are in the game, and never between two. If it had the game's own name where it has no shape, a raised hill and a raised straight beside it would share one mesh, and one of the two would lose its ground.
-- **Pillars keep the game's names if every piece of this number on the track is of one kind.** Only where kinds of one number are mixed (the own one beside the game's, or two own ones) those of an own kind have `own-n-` in front as well. Always with the variant of the block above them, and with the game's shapes.
-  - So a block that is replaced everywhere behaves as in a real copy. In Rally the numbers 0x2d, 0x38, 0x3f and 0x4c have the same pillars, and so have 0x5e and 0x5f: two raised ones near each other can take a pillar away from each other, in the game and here.
-  - Mixed kinds need their own: each is counted by itself, so a raised hill beside a raised block of its number can have the variant 0 like that one. With one name they would share a pillar's mesh, and the car would drive through one of the two.
+- **Pillars always keep the game's names,** whatever stands on them, with the variant of the block above them and with the game's shapes. So it is in the real game, for a replaced block and for an added one (7.7).
+  - **The catch:** blocks with the same pillars share their meshes, and a mesh can only be in one place. Each counts its own neighbours only, so where two raised ones stand side by side, both can have the variant 0, and **a car drives through one of the two pillars.** The game itself has that between 0x2d, 0x38, 0x3f and 0x4c, and between 0x5e and 0x5f, all in Rally.
+    It holds as well for the own block beside the game's, and for two own ones of one number. `check` says it for a block with pillars (`tmds_core::tracks::PILLARS_NOTE`), and the editor should where somebody puts two side by side.
+  - Decided on 2026-12-25. The first rule gave mixed kinds pillars of their own, which no copy of the game could have agreed with in every case.
 - **Kinds are numbered by their first use** in the order of the race, from 1.
-- A red and a blue hill with one shape are one kind here. As two *added* blocks in a game they would have two numbers and two meshes. That is a matter for M25.
+- A red and a blue hill with one shape are one kind here. As two *added* blocks in a game they have two numbers. That changes no drive but by pillars, so with pillars only one of them can be added (7.7).
 
 ## 4. The fingerprint
 
@@ -303,6 +304,7 @@ None of it is forbidden. The numbers are how many of the game's own 474 shapes f
 
 - **Which of the game's tracks change if this block takes the place of the game's:** those where it stands at a height for which the file has something. The medals and ghosts there no longer fit. The 24 blocks that no track has are said to be so.
 - **Whether it fits the real game** (7.2): room in the archive, and how much more memory a track needs. And whether its look can come into a copy, with what is different there (`looks_come_into_the_game`, `looks_in_the_game`, `looks_not_in_the_game`).
+- **That a raised block with pillars can lose one** beside another one that has the same (3.1), for some of Rally's.
 - **Without the game** the cells are taken from `size`, all of them.
 - **Not yet:** whether what is driven on is what a `.glb` shows, and whether a look is small enough for the DS (polygons near and far, corners, textures). Both need the reader of the models' author (`tmds-models`); `apart` in `tmds-core` is ready for its triangles.
 
@@ -378,7 +380,7 @@ Saves elsewhere cannot be seen, so the sentence is always said: *Give the copy a
 The toolkit takes the original only. A file with its size and its header, but another checksum, is called *a changed copy of the game, or a damaged one. Open the original.*
 **Times driven in a copy are no times of the game's tracks,** so it should get a copy of the save, too. The program says so.
 
-**Not yet:** adding a block instead of replacing one ([real-ds.md](real-ds.md) 4), a copy of 64 MB, and a button in the app.
+**Not yet:** adding a block instead of replacing one (7.7, 7.8), a copy of 64 MB, and a button in the app.
 
 ### 7.6 For the merge with `main`
 
@@ -395,15 +397,44 @@ The toolkit takes the original only. A file with its size and its header, but an
 - **The archive keeps its place and its size, and so do `vfs.bin` and `vfs.dat`,** so the table of files and the seals (7.1) stay whole. New entries need 12 bytes each in `vfs.bin`. They come from names that are the end of another name and are now stored once: 2931 bytes, enough for 60 files at least (tried), ten blocks.
 - **Never as a patch:** the game's own catalogue and its icons are changed and would be in it. `GameCopy::patch` refuses. What people pass on is the block's file.
 - **Not possible:** start, finish and checkpoints, balloons, and Rally's 0x2d and 0x39, which the program knows by their numbers.
+- **One with pillars needs a raised shape of its own,** which no other added one has. A second one that only looks different is the same kind in the toolkit, and another number in the game: their pillars would not agree.
 
-**What the game says about the rule of kinds (3.1), measured:**
+**What the game says about the rule of kinds (3.1).** It agrees in all four cases:
 
-| | The rule | The game |
+| | In both |
+|---|---|
+| The added block beside and touching the old one | two kinds, each counted for itself. 3 drives, 3631 steps, no difference |
+| Only the added block on the track | as if the old one were replaced. 3 drives, 3683 steps, no difference |
+| Rally, raised, beside *another* number with the same pillars | they share a pillar's mesh |
+| Rally, raised, beside the block it was made after | they share a pillar's mesh |
+
+The meshes were read out of the running game's memory in all four. Nobody has driven into a shared pillar in the emulator yet; in the game's own code and here such drives agree (24 727 updates with a pillar that stands where another kind of the same number has it, [oracle.md](../oracle.md)).
+
+**Still to be seen in the emulator:** the block taken from the editor's bar by hand, with its icon; near and far; **what a game without the block does with such a save;** a drive into a shared pillar.
+
+### 7.8 Is adding worth offering? (a proposal)
+
+**Yes, but second, and only with the two things below.** What most people want is there without it: a block for the real game replaces one of the 24 that no track of the game has (7.2). No track of the game changes, and a save with such a track still opens everywhere, only with the game's old block in it.
+
+| | In place of an unused block | Beside the game's |
 |---|---|---|
-| The added block beside and touching the old one | two kinds, each counted for itself | the same meshes for the same pieces; 3 drives, 3631 steps, no difference |
-| Only the added block on the track | as if the old one were replaced | the same; 3 drives, 3683 steps, no difference |
-| **Rally, raised, on the game's pillars,** beside *another* number with the same pillars | they share a pillar's mesh | the same |
-| **Rally, raised, on the game's pillars, beside the block it was made after** | **pillars of its own** | **not so: they share a pillar's mesh** |
+| The game's own tracks | stay | stay |
+| **A save with such a track in a game without the block** | opens, shows and drives on the old block | **the game stops (read: the catalogue gives nothing for an unknown number; not seen yet)** |
+| How many | 24, and only with the right footprint: Stadium 7, Desert 13, Rally 4, among them 4 that are checkpoints or a finish | ten and more, any footprint, no role |
+| To pass on | patch, or the block's file | the block's file only |
+| Which block a number means | always the same place | **whatever was added in that copy** |
 
-The last two were read out of the running game's memory, and nobody has driven there. What follows from a shared mesh is known from the game's code: it can only be in one place, so one of the two pillars is not there for a car ([collision.md](../formats/collision.md) 2.1).
-With pillars of its own, an added block would do the fourth as the rule says, but then not the third (read, not tried). **So with the rule as it is, no copy of the game agrees with it in both.**
+- **The last row is the real trouble, more than the crash.** A save knows only the number. If the next copy is made with other blocks, or in another order, 0xc6 is another block there, and every track with it is silently another track. The same goes for a friend's copy.
+  **So before it is offered, numbers have to stay:** a copy says which block has which number (in a small file of its own in the archive), and a new copy takes them over from an old one: `--like OLD-COPY.nds`. What is no longer there keeps its number free. Without that it should not be offered.
+- **And the save in a game without the block has to be seen once** before anybody is told what happens.
+
+**What a person has to be told,** in this order, before the first such copy is written:
+
+1. *Tracks with an added block only work in copies that have it. In your real game, and in anybody else's, such a save can stop the game. Never put it back there, and don't send such a track to a friend's game.*
+2. *Keep this copy's save apart from your real one.* (A copy of the same name is refused already, 7.)
+3. *When you make a new copy, give the old one with it, so that your tracks keep their blocks.*
+4. *To give a block away, give its file. A copy is for yourself, and there is no patch for added blocks.*
+5. *It looks like the block it was made after* until looks come into the copy, and its icon is the old one with a number.
+6. For Rally's blocks with pillars: the sentence of 3.1.
+
+**In the toolkit itself none of this is needed:** there a track carries its own blocks with it (2), and *beside* is what the builder offers anyway.
