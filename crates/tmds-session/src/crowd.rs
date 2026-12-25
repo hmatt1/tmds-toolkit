@@ -15,7 +15,7 @@ use tmds_core::cars::{CarParts, CarRig, PoseSource};
 use tmds_core::ghosts::Ghost;
 use tmds_sim::ghost::{Kind as RaceKind, Misfit, games_part};
 use tmds_sim::pack::{Pack, Row};
-use tmds_sim::{Drive, World};
+use tmds_sim::{Drive, SIM_VERSION, World};
 
 pub use commands::{TryIs, read_pack};
 pub use look::{CROWD_BY, CrowdBy, CrowdLook, CrowdTaste};
@@ -30,6 +30,10 @@ pub const USUAL_TRIES: usize = if IN_A_BROWSER { 1000 } else { 5000 };
 pub const MAX_TRIES_SHOWN: usize = if IN_A_BROWSER { 5000 } else { 10_000 };
 /// What the ways of all crowds may take in memory, in bytes.
 const MAX_WAYS: usize = if IN_A_BROWSER { 256 << 20 } else { 1 << 30 };
+/// Why none of them can be seen, although it is their track.
+const NONE_IS_THE_SAME: &str =
+    "None of these tries comes out as it did in the training, so none is shown.";
+const OF_ANOTHER_VERSION: &str = "These tries can't be shown: none of them comes out as it did in the training. They were made with another version of the toolkit.";
 /// The first ones to be seen are the best ones.
 const BEST_FIRST: usize = 50;
 /// Updates that are driven before anybody asks whether there is more time.
@@ -55,10 +59,12 @@ enum Try {
 pub struct CrowdCount {
     /// They can be seen.
     pub shown: usize,
-    /// Wanted, and still to be driven.
+    /// Wanted, and still to be driven. None while it is switched off.
     pub coming: usize,
     /// They did not come out as in the training, and are not shown.
     pub other: usize,
+    /// Wanted, and there is no room for them in memory.
+    pub no_room: usize,
     /// In the pack.
     pub all: usize,
 }
@@ -84,6 +90,8 @@ pub struct Crowd {
     /// The first of `order` that are in this part, as many as are wanted, and for each try whether it is one of them.
     chosen: Vec<u32>,
     is_chosen: Vec<bool>,
+    /// So many more are wanted, and have no room.
+    no_room: usize,
     /// How many of `chosen` have been looked at for whoever drives them.
     handed: usize,
     pub(crate) look: CrowdLook,
@@ -188,6 +196,7 @@ impl Crowd {
             part: [0, best.len() as u32],
             chosen: Vec::new(),
             is_chosen: vec![false; best.len()],
+            no_room: 0,
             handed: 0,
             look: CrowdLook::default(),
             colours: Arc::default(),
@@ -206,16 +215,30 @@ impl Crowd {
             shown: if self.on { self.ready } else { 0 },
             coming: match &self.world {
                 Some(Err(_)) => 0,
+                _ if !self.on => 0,
                 _ => self.chosen.len() - self.ready - self.other,
             },
             other: self.other,
+            no_room: self.no_room,
             all: self.tries.len(),
         }
     }
 
-    /// Why none of them can be shown, for the person.
+    /// Why none of them can be shown, for the person: it is another track, or all that were wanted came out otherwise.
     pub fn trouble(&self) -> Option<&str> {
-        self.world.as_ref()?.as_ref().err().map(String::as_str)
+        if let Err(why) = self.world.as_ref()? {
+            return Some(why);
+        }
+        let is_none_the_same = self.other > 0 && self.other == self.chosen.len();
+        is_none_the_same.then_some(match self.is_of_another_version() {
+            true => OF_ANOTHER_VERSION,
+            false => NONE_IS_THE_SAME,
+        })
+    }
+
+    /// Whether they were driven with another version of the physics than this one has. Then nobody knows before they are driven whether they come out the same.
+    pub fn is_of_another_version(&self) -> bool {
+        self.pack.common().sim_version != SIM_VERSION
     }
 
     /// How many are wanted. Fewer are shown if the pack or the memory has no room for all of them.
@@ -308,6 +331,7 @@ impl Crowd {
             .copied()
             .filter(|i| (from..to).contains(i));
         self.chosen = own.take(self.most).take_while(fits).collect();
+        self.no_room = self.most.min((to - from) as usize) - self.chosen.len();
         self.is_chosen.fill(false);
         for i in &self.chosen {
             self.is_chosen[*i as usize] = true;

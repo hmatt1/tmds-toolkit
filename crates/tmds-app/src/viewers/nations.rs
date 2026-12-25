@@ -145,6 +145,18 @@ fn part_in_words((n, p): (usize, &Part)) -> String {
     format!("{}: {}, {where_from}", n + 1, blocks(p.layout.len()))
 }
 
+/// The blocks that nobody gets, whichever part they open.
+fn in_no_part(c: &Converted) -> Option<String> {
+    let n = c.in_no_part;
+    let of_them = match c.parts.len() {
+        1 => "it",
+        _ => "any of them",
+    };
+    let is = if n == 1 { "is" } else { "are" };
+    let why = "too few of them have room together";
+    (n > 0).then(|| format!("{} {is} not in {of_them}: {why}.", blocks(n)))
+}
+
 /// What is worth knowing, a sentence or two each.
 fn notes(one: &FromNations, c: &Converted, part: &Part) -> Vec<String> {
     let mut all = Vec::new();
@@ -395,6 +407,9 @@ impl Viewer for NationsPage {
                             }
                         }
                     });
+                }
+                if let Some(text) = in_no_part(c) {
+                    wrapped(ui, text);
                 }
                 if !part.has_start {
                     wrapped(ui, "This part has no start. Put one there in the builder.");

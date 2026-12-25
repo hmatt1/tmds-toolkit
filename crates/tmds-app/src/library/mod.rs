@@ -76,6 +76,9 @@ pub struct Exported {
     pub lost: usize,
     /// Blocks with something of the game in them that the list did not know as that, by the names of their files. They are not in it.
     pub blocks_left_out: Vec<String>,
+    /// So many trainings that this version can't read, because a newer one has made them or they are damaged. They are not in it: nobody here knows whether the blocks of a puzzle are in them,
+    /// which are the game's ([`bundle`]).
+    pub packs_left_out: usize,
 }
 
 /// What came of a job.
@@ -622,7 +625,7 @@ fn exported(index: Index, files: Vec<Answer<Vec<u8>>>, is_for_oneself: bool) -> 
             && [index::BLOCK, index::OTHER].contains(&i.kind.as_str())
             && BlockFile::read(bytes).is_ok_and(|f| f.origin(None).answer() == FromTheGame::Yes)
     };
-    let mut blocks_left_out = Vec::new();
+    let (mut blocks_left_out, mut packs_left_out) = (Vec::new(), 0);
     let all = index.items.iter().zip(files);
     let whole = all.filter_map(|(i, bytes)| {
         let bytes = bytes.ok()?;
@@ -630,16 +633,21 @@ fn exported(index: Index, files: Vec<Answer<Vec<u8>>>, is_for_oneself: bool) -> 
             blocks_left_out.push(i.file.clone());
             return None;
         }
+        if tmds_sim::pack::is_pack(&bytes) && tmds_sim::pack::Pack::read(&bytes).is_err() {
+            packs_left_out += 1;
+            return None;
+        }
         Some((i.file.clone(), bytes))
     });
     let whole: Vec<(String, Vec<u8>)> = whole.collect();
-    let wanted = index.items.len() - blocks_left_out.len();
+    let wanted = index.items.len() - blocks_left_out.len() - packs_left_out;
     let index = index.only(|i| whole.iter().any(|(hash, _)| *hash == i.file));
     let done = Exported {
         zip: bundle::write(&index, &whole),
         kinds: index.items.iter().map(|i| i.kind.clone()).collect(),
         lost: wanted - index.items.len(),
         blocks_left_out,
+        packs_left_out,
     };
     Reply {
         done: Done::Exported(Box::new(done)),

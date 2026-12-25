@@ -56,8 +56,24 @@ fn before_more(all: usize, in_a_browser: bool) -> Option<String> {
     Some(out)
 }
 
-/// What the person has to know about how many are there.
-fn count_words(c: &CrowdCount) -> String {
+/// Under its name in the list.
+fn state_words(c: &Crowd) -> String {
+    let count = c.count();
+    match c.trouble() {
+        Some(why) => why.to_owned(),
+        None if !c.on => "training, switched off".to_owned(),
+        None if count.coming > 0 => {
+            format!("training, {} still to come", grouped(count.coming))
+        }
+        None if count.shown == 0 && count.no_room > 0 => {
+            "training, no room for it in memory".to_owned()
+        }
+        None => format!("training, {} finished", grouped(c.finished())),
+    }
+}
+
+/// What the person has to know about how many are there. `is_of_another`: it was made with another version of the physics.
+fn count_words(c: &CrowdCount, is_of_another: bool) -> String {
     let mut out = format!(
         "{} of {} tries are shown.",
         grouped(c.shown),
@@ -72,6 +88,15 @@ fn count_words(c: &CrowdCount) -> String {
             n => (format!("{} tries", grouped(n)), "are"),
         };
         out += &format!(" {are} did not come out as in the training, and {they} left out.");
+        if is_of_another {
+            out += " They were made with another version of the toolkit.";
+        }
+    }
+    if c.no_room > 0 {
+        out += &format!(
+            " There is no room in memory for {} more.",
+            grouped(c.no_room)
+        );
     }
     out
 }
@@ -161,14 +186,7 @@ impl TracksView {
                 }
                 w.ui.add(egui::Label::new(right).selectable(false));
             });
-            let small = match c.trouble() {
-                Some(why) => why.to_owned(),
-                None if count.coming > 0 => {
-                    format!("training, {} still to come", grouped(count.coming))
-                }
-                None => format!("training, {} finished", grouped(c.finished())),
-            };
-            let small = egui::RichText::new(small).size(11.0);
+            let small = egui::RichText::new(state_words(c)).size(11.0);
             let small = match c.trouble() {
                 Some(_) => small.color(ui.visuals().warn_fg_color),
                 None => small.weak(),
@@ -188,7 +206,8 @@ impl TracksView {
             return;
         };
         ui.add(egui::Label::new(egui::RichText::new(&*c.name).strong().size(15.0)).truncate());
-        ui.add(egui::Label::new(count_words(&c.count())).wrap());
+        let words = count_words(&c.count(), c.is_of_another_version());
+        ui.add(egui::Label::new(words).wrap());
         Self::crowd_looks(ui, &studio, c);
         Self::crowd_choice(ui, &studio, c);
         Self::crowd_best(ui, &studio, c);
@@ -346,13 +365,29 @@ mod tests {
             shown: 1200,
             coming: 3800,
             other: 1,
+            no_room: 0,
             all: 12_480,
         };
         assert_eq!(
-            count_words(&c),
+            count_words(&c, false),
             "1,200 of 12,480 tries are shown. 3,800 more are being driven. 1 try did not come out as in the training, and is left out."
         );
-        (c.coming, c.other) = (0, 0);
-        assert_eq!(count_words(&c), "1,200 of 12,480 tries are shown.");
+        c.coming = 0;
+        assert!(
+            count_words(&c, true)
+                .ends_with("left out. They were made with another version of the toolkit.")
+        );
+        c.other = 0;
+        for is_of_another in [false, true] {
+            assert_eq!(
+                count_words(&c, is_of_another),
+                "1,200 of 12,480 tries are shown."
+            );
+        }
+        c.no_room = 3800;
+        assert_eq!(
+            count_words(&c, false),
+            "1,200 of 12,480 tries are shown. There is no room in memory for 3,800 more."
+        );
     }
 }

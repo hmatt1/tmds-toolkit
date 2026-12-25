@@ -212,6 +212,82 @@ fn a_gap_is_closed_when_somebody_says_so() {
     assert_eq!(open(&mut s), (1, Some(1)));
 }
 
+/// In the middle of a row of gaps no road ends. What is offered there names all that has to be closed with it, and just that works.
+#[test]
+fn the_middle_of_a_row_of_gaps() {
+    let row = "srddtddtddrf";
+    let opened = || {
+        let mut s = session();
+        let from = file(&along(row));
+        ok(
+            &mut s,
+            "build.import_nations",
+            json!({ "from": from, "open": true }),
+        );
+        s
+    };
+    let list = |s: &mut Session| {
+        let g = ok(s, "build.gaps", json!({}));
+        g["gaps"].as_array().expect("a list").clone()
+    };
+    let all = list(&mut opened());
+    let with: Vec<usize> = all
+        .iter()
+        .map(|g| g["with"].as_array().expect("a list").len())
+        .collect();
+    // From both ends inwards.
+    assert_eq!(with, [0, 1, 2, 3, 3, 2, 1, 0]);
+    for (gap, others) in all.iter().zip(&with) {
+        assert!(!gap["nearest"].is_null(), "{gap}");
+        let mut s = opened();
+        // Alone it can't be closed, unless a road ends there; and that is said without the name of a command.
+        let alone = json!({ "blocks": [gap["block"]], "cells": [gap["cell"]] });
+        match (call(&mut s, "build.close_gaps", alone), others) {
+            (Ok(put), 0) => {
+                assert_eq!(put["put"][0]["block"], gap["nearest"]["block"]);
+                continue;
+            }
+            (Err(e), 1..) => {
+                assert_eq!(e.why(), Some("nothing_goes_on"));
+                assert!(!e.message.contains("build."), "{}", e.message);
+            }
+            (r, _) => panic!("{gap}: {r:?}"),
+        }
+        let mut cells = gap["with"].as_array().expect("a list").clone();
+        cells.push(gap["cell"].clone());
+        let these = json!({ "blocks": ["StadiumRoadDirt", "StadiumTrenchMain"], "cells": cells });
+        let put = ok(&mut s, "build.close_gaps", these);
+        let last = put["put"].as_array().expect("a list").iter();
+        let mut last = last.filter(|p| p["cell"] == gap["cell"]);
+        let last = last.next().expect("one goes there");
+        assert_eq!(
+            (&last["block"], &last["rotation"]),
+            (&gap["nearest"]["block"], &gap["nearest"]["rotation"])
+        );
+        assert_eq!(put["open"], json!(0));
+        assert_eq!(list(&mut s).len(), 8 - others - 1);
+    }
+    // All of one kind: the trenches between them stay, so two in the middle can't be reached.
+    let mut s = opened();
+    let state = s.state();
+    let (track, record) = (
+        state.doc.built(1).expect("it"),
+        state.building.record(1).expect("it"),
+    );
+    let kit = made_up_kit();
+    let gaps = kit.open_gaps(&track.layout, record);
+    let would = kit.would_close(&track.layout, &gaps, |g| g.name == "StadiumRoadDirt");
+    let put = ok(
+        &mut s,
+        "build.close_gaps",
+        json!({ "blocks": ["StadiumRoadDirt"] }),
+    );
+    assert_eq!(
+        (would, put["put"].as_array().map(Vec::len), &put["open"]),
+        (4, Some(4), &json!(2))
+    );
+}
+
 /// Where no road leads nothing is offered, and somebody who asks for it hears why.
 #[test]
 fn a_gap_beside_the_road_stays_open() {
@@ -279,6 +355,22 @@ fn a_track_that_is_too_large_comes_in_parts() {
         (&parts[0]["has_start"], &parts[0]["has_finish"]),
         (&json!(true), &json!(false))
     );
+    assert_eq!(p["in_no_part"], json!(0));
+    // Three blocks far away are too few for a part of their own, and that is said.
+    let mut far = along(&row);
+    far.blocks
+        .extend((0..3).map(|z| one("StadiumRoadMain", [31, 1, z])));
+    let p = ok(
+        &mut s,
+        "build.preview_nations",
+        json!({ "from": file(&far) }),
+    );
+    let blocks = p["parts"].as_array().expect("a list").iter();
+    let in_parts: u64 = blocks
+        .map(|b| b["blocks"].as_u64().expect("a number"))
+        .sum();
+    assert_eq!(p["driven_on"], json!(in_parts + 3));
+    assert_eq!(p["in_no_part"], json!(3));
     assert_eq!(
         (&parts[1]["has_start"], &parts[1]["has_finish"]),
         (&json!(false), &json!(true))

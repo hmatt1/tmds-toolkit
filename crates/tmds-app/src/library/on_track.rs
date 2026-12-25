@@ -944,6 +944,16 @@ impl TmdsApp {
         first.into_iter().collect()
     }
 
+    /// The track with this layout, if somebody has built it and it can be opened: the open one, one in the open saves, or one that is built here.
+    pub(super) fn built_with(&self, print: [u8; 20], kind: RaceKind) -> Option<TrackSource> {
+        let fits = Fits {
+            print: Some(Print(print)),
+            kind: Some(kind),
+            ..Fits::default()
+        };
+        self.places_of(&fits, None).first().copied()
+    }
+
     /// Whether a ghost of a track that nobody can open now says which one it is: one that somebody has built.
     pub(super) fn is_of_a_built_one(&self, file: &str, on: Option<&str>) -> bool {
         let fits = self.desk.links.places.get(file);

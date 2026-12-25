@@ -55,6 +55,8 @@ pub struct CrowdIs {
     pub tries_coming: usize,
     /// They did not come out as in the training.
     pub tries_left_out: usize,
+    /// Wanted, and there is no room for them in memory.
+    pub tries_without_room: usize,
     pub most: usize,
     pub part: [f64; 2],
     pub colour: CrowdBy,
@@ -113,6 +115,7 @@ impl Crowd {
             tries_shown: count.shown,
             tries_coming: count.coming,
             tries_left_out: count.other,
+            tries_without_room: count.no_room,
             most: self.most,
             part: self.part(),
             colour: self.look.by,

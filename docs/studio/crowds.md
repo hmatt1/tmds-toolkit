@@ -6,7 +6,9 @@ A training writes a pack ([ghost-pack.md](../formats/ghost-pack.md)): thousands 
 ## 1. In short
 
 - **A crowd is one thing.** Its tries are no ghosts of the list. So undo, the list, sounds and names do nothing for each of them.
-- **"n of m" is always known** (`Crowd::count`): how many can be seen, how many are still to come, how many did not come out as in the training, and how many there are. Nothing is left out silently.
+- **"n of m" is always known** (`Crowd::count`): how many can be seen, how many are still to come, how many did not come out as in the training, how many have no room in memory, and how many there are. Nothing is left out silently.
+- **From another version of the physics** (`sim_version` in the file) the tries are driven all the same, and those that come out the same to the last bit are shown. If none does, the reason is said: *They were made with another version of the toolkit.*
+- **Lines that have no room on the graphics card** are given up with a sentence above the picture, and tried again only when something else is wanted: fewer tries, other colours, or the lines off and on.
 - **Which first:** the 50 best ones, then the first and the last one of the training, then in turns the next best one and four that are spread evenly over it. So however many are wanted, it is a fair choice.
   The best one has finished in the least time, on a platform track with the fewest retries; of the others the one with the least way left, then with the most points.
 - **How many:** 5000 unless somebody wants others, 10 000 at most; in a browser 1000 and 5000 (4). Who asks for more than usual reads before what that takes. Their ways may take 1 GiB, in a browser 256 MiB; if that is not enough, fewer are shown.
@@ -28,7 +30,7 @@ A video has all that were wanted: it waits for those that were still to come, an
 taken off there or the window is closed. A track of the same name with other pieces is refused in words, and one that the game doesn't have is waited for.
 
 **In the library** a pack is a thing like any other ([library.md](library.md) 7.4, `pack`): it is stored when it is opened, if the box is on, and has its row under *Trainings* with *Watch it*. In the recycle bin it is not on its track either, and it is there again when it
-comes back. It goes along when the library is exported, one of a puzzle without the layout, as a single drive does (`pack::to_give_away`): the blocks that a puzzle gives are the game's. One can have 8 MB and all together 64, those in the bin included: that is about 10,000 tries of a minute in each. After a start none is open by itself: driving thousands of tries takes a while, and nobody has asked for it.
+comes back. It goes along when the library is exported, one of a puzzle without the layout, as a single drive does (`pack::to_give_away`): the blocks that a puzzle gives are the game's. One that this version can't read, from a newer one or damaged, stays here, and that is said: nobody could say what is in it. One can have 8 MB and all together 64, those in the bin included: that is about 10,000 tries of a minute in each. After a start none is open by itself: driving thousands of tries takes a while, and nobody has asked for it.
 
 **What stays** ([library.md](library.md) 7.6): the colours, the lines and how many are as they were for the last training. The part of the training is not.
 

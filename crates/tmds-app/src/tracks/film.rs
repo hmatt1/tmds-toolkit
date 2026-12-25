@@ -419,6 +419,7 @@ impl TracksView {
             &p.errors.overlay,
             &p.errors.render,
             &p.lines.error,
+            &p.strands.error,
             &p.over.error,
         ];
         let cars = p.garage.problems().map(str::to_owned);

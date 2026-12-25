@@ -213,7 +213,7 @@ Designed in [track-builder.md](track-builder.md) 5.3, which has the rules. **All
 | `build.clear` | E | | all blocks in one step; in a puzzle its own stay |
 | `build.preview_nations` | Q | `from` | what becomes of a `.Challenge.Gbx` of TrackMania Nations Forever: what fits, what is missing, how far the road goes, and its `parts` ([tmnf-import.md](tmnf-import.md) 8) |
 | `build.import_nations` | R | `from`, `part`?, `name`?, `open`? | a track of one's own out of it: `track`, `gaps`. No step, and never shared: `build.export` refuses it as `converted` |
-| `build.gaps` | Q | `track`? | the places where a block is still missing, each with the `nearest` one that would go on there |
+| `build.gaps` | Q | `track`? | the places where a block is still missing, each with the `nearest` one that would go on there, and in `with` the cells before it that have to be closed in the same call, if no road leads there yet |
 | `build.close_gaps` | E | `blocks`, `cells`?, `track`? | puts the nearest ones there, for the kinds that are named. `nothing_goes_on` if no road leads there |
 | `build.remove` | E | `blocks` | a block is meant by what it is and its cell: `{ "block": "sta/0x07", "cell": [12, 0, 6] }` |
 | `build.set` | E | `name`?, `laps`? | |

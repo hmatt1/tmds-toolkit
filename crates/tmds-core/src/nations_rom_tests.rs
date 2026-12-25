@@ -322,6 +322,7 @@ fn the_nearest_block_is_what_was_there() {
     // Gaps, offered, the same block again.
     let mut sum = [0usize; 3];
     let mut other: BTreeMap<String, usize> = BTreeMap::new();
+    let mut long = 0;
     for (n, (path, mut track)) in as_theirs(&library, &vfs, |id| id % 4)
         .into_iter()
         .enumerate()
@@ -341,6 +342,17 @@ fn the_nearest_block_is_what_was_there() {
         let part = &c.parts[0];
         let all = nearest(&rules, &fits, &part.layout, &part.gaps, |_| true);
         assert_eq!(all.len(), part.gaps.len());
+        // Wherever something goes on when all are closed, there is a row that leads there: closed alone it gives a block in each of its places.
+        let rows = super::rows(&rules, &fits, &part.layout, &part.gaps);
+        for (i, row) in rows.iter().enumerate() {
+            let cells: Vec<[u8; 3]> = row.iter().map(|k| part.gaps[*k].cell).collect();
+            let is_meant = |g: &Gap| cells.contains(&g.cell);
+            let put = nearest(&rules, &fits, &part.layout, &part.gaps, is_meant);
+            let put = put.iter().flatten().count();
+            let is_offered = !row.is_empty() && put == row.len();
+            assert_eq!(is_offered, all[i].is_some(), "{path}: {row:?}, {put} put");
+            long = long.max(row.len());
+        }
         let is = blocks_of(&whole.parts[0].layout, whole.parts[0].corner);
         for (gap, block) in part.gaps.iter().zip(all) {
             sum[0] += 1;
@@ -357,7 +369,8 @@ fn the_nearest_block_is_what_was_there() {
             }
         }
     }
-    println!("gaps, offered, right: {sum:?}");
+    println!("gaps, offered, right: {sum:?}; the longest row {long}");
+    assert!(long > 1);
     for (o, _) in other.iter().take(12) {
         println!("{o}");
     }

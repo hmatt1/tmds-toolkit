@@ -515,7 +515,7 @@ pub const HELP: &[Help] = &[
         row(
             "build.preview_nations",
             r#"{ "from": { "path": "ghosts/hills.Challenge.Gbx" } }"#,
-            "`name` and `author`, as the file has them; `blocks`: how many it has, without those that the game there puts down by itself; `fit`: how many of them there are here, `unsure` of these not for certain; `left` and `misplaced`: those that there are not, or not at that height, each `block` with its `kind` (`dirt`, `trench`, `scenery` and so on) and `count`; `road`: from the start over how many `blocks` and `jumps` it goes, whether it `reaches_finish`, whether that is `likely`, and what is `missing` where it stops; `size` in cells, `driven_on`: how many blocks, the `room` there is here, `has_room`; `parts`: what can be opened, each `part` with its `blocks`, how many of the road it `begins_after`, how many are `driven` one after the other, `has_start`, `has_finish`, `gaps`, and how many were left out as another block or its pillar is there (`crowded`); `unsure_ways`: blocks that may look another way here; `has_mod`; `tmunlimiter`: most of the track may be missing.",
+            "`name` and `author`, as the file has them; `blocks`: how many it has, without those that the game there puts down by itself; `fit`: how many of them there are here, `unsure` of these not for certain; `left` and `misplaced`: those that there are not, or not at that height, each `block` with its `kind` (`dirt`, `trench`, `scenery` and so on) and `count`; `road`: from the start over how many `blocks` and `jumps` it goes, whether it `reaches_finish`, whether that is `likely`, and what is `missing` where it stops; `size` in cells, `driven_on`: how many blocks, the `room` there is here, `has_room`; `parts`: what can be opened, each `part` with its `blocks`, how many of the road it `begins_after`, how many are `driven` one after the other, `has_start`, `has_finish`, `gaps`, and how many were left out as another block or its pillar is there (`crowded`); `in_no_part`: how many are in none of them; `unsure_ways`: blocks that may look another way here; `has_mod`; `tmunlimiter`: most of the track may be missing.",
         ),
     ),
     row(
@@ -526,7 +526,7 @@ pub const HELP: &[Help] = &[
     row(
         "build.gaps",
         r#"{ "track": "last" }"#,
-        "`track`; `gaps`: each `block` that is missing, by its name in the other game, with its `kind`, its `cell`, and `nearest`: the `block` and `rotation` that go on best there, or `null`; `closed`: how many there were besides.",
+        "`track`; `gaps`: each `block` that is missing, by its name in the other game, with its `kind`, its `cell`, and `nearest`: the `block` and `rotation` that go on best there, or `null`; and `with`: the cells of the gaps before it that have to be closed in the same call, because no road leads there yet; `closed`: how many there were besides.",
     ),
     row(
         "build.close_gaps",
@@ -588,7 +588,7 @@ pub const HELP: &[Help] = &[
         row(
             "crowds.list",
             r#"{ "best": 3 }"#,
-            "`crowds`: for each `crowd` its `name`, `shown`, `tries` in all, `finished` of them, `tries_shown`, `tries_coming` that are still to be driven, `tries_left_out` that did not come out as in the training, `most`, `part`, `colour`, `lines`, `why` none can be shown, and `best`: for each `try`, which is its number, `finish_time_s` and `finish_time_raw` (`null`: not finished), `to_finish_m`, `points`, `retries`, and whether it is `shown`.",
+            "`crowds`: for each `crowd` its `name`, `shown`, `tries` in all, `finished` of them, `tries_shown`, `tries_coming` that are still to be driven, `tries_left_out` that did not come out as in the training, `tries_without_room` that memory has no room for, `most`, `part`, `colour`, `lines`, `why` none can be shown, and `best`: for each `try`, which is its number, `finish_time_s` and `finish_time_raw` (`null`: not finished), `to_finish_m`, `points`, `retries`, and whether it is `shown`.",
         ),
     ),
     row(

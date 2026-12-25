@@ -141,6 +141,97 @@ fn a_track_of_theirs_is_built_on() {
     assert_eq!(a.gaps_left(), missing - same);
 }
 
+/// The button for this gap that begins so, as it is written.
+fn button(a: &App, begins: &str) -> Option<String> {
+    let mut all = a.w.places.iter().map(|(t, _)| t.trim());
+    all.find(|t| t.starts_with(begins)).map(str::to_owned)
+}
+
+/// The first number in it.
+fn number(text: &str) -> Option<usize> {
+    let mut words = text.split_whitespace();
+    words.find_map(|w| w.parse().ok())
+}
+
+/// Wherever in a row of gaps somebody looks: each button does what it says, whole.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn every_offer_for_a_gap_can_be_taken() {
+    let mut maker = with_game(&Memory::default());
+    let made = maker.theirs(|i, id| match (id, i % 9) {
+        (0x02, 0) => None,
+        (0x02, 3 | 6) => Some("StadiumTrenchMain"),
+        (0x02, _) => Some("StadiumRoadDirt"),
+        _ => None,
+    });
+    drop(maker);
+    let mut a = with_game(&Memory::default());
+    a.add_theirs("x.Challenge.Gbx", &made.file());
+    a.press("Open what fits");
+    a.rest();
+    let all = a.gaps_left();
+    a.press("Show the first gap");
+    a.rest();
+    let (mut with_others, mut some_of) = (0, 0);
+    for i in 1..=all {
+        a.says(&format!("Gap {i} of {all}:"));
+        if let Some(put) = button(&a, "Put plain road here") {
+            let before = match put.contains("the gap before it") {
+                true => 1,
+                false => number(&put).unwrap_or(0),
+            };
+            with_others += usize::from(before > 0);
+            a.press(&put);
+            a.rest();
+            assert_eq!(a.gaps_left(), all - before - 1, "gap {i}: {put}");
+            a.press("Undo");
+            a.rest();
+        }
+        if let Some(same) = button(&a, "In ").filter(|t| t.ends_with(" places")) {
+            let n = number(&same).expect("how many");
+            some_of += usize::from(!same.contains("all"));
+            a.press(&same);
+            a.rest();
+            assert_eq!(a.gaps_left(), all - n, "gap {i}: {same}");
+            a.press("Undo");
+            a.rest();
+        }
+        a.press("Next gap");
+        a.rest();
+    }
+    assert!(with_others > 2 && some_of > 0, "{with_others} {some_of}");
+}
+
+/// Whoever wants a gap as it is, is not asked about it again: neither by the line, nor by the mark, and the track is ready when no other is left.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_gap_can_be_left_open() {
+    let mut a = with_game(&Memory::default());
+    let mut beside = Made::default();
+    for x in [14, 16] {
+        let dirt = ("StadiumRoadDirt".to_owned(), 0, [x, 1, 7], 0);
+        beside.blocks.push(dirt);
+    }
+    a.add_theirs("x.Challenge.Gbx", &beside.file());
+    a.press("Open what fits");
+    a.rest();
+    assert!(!a.w.text.contains("Your track is ready."));
+    a.press("Show the first gap");
+    a.rest();
+    a.press("Leave it open");
+    a.rest();
+    a.says("Gap 1 of 1:");
+    a.press("Leave it open");
+    a.rest();
+    a.says("2 gaps are left open.");
+    a.says("Your track is ready.");
+    assert_eq!(a.gaps_left(), 2, "nothing was put there");
+    a.press("Show them again");
+    a.rest();
+    a.says("2 gaps:");
+    assert!(!a.w.text.contains("Your track is ready."));
+}
+
 /// A road from the start to the finish is ready, but not as long as something is missing beside it.
 #[test]
 #[ignore = "needs TMDS_ROM"]

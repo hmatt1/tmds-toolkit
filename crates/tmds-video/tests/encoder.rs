@@ -120,21 +120,28 @@ fn a_stuck_encoder_leaves_nothing() {
         let encoder = MediaFoundation::new(&s, &to, IfThere::Refuse).expect("an encoder");
         let sound = Some(Beeper { clock: s.clock() });
         let film = Film::new(&s, Painter::new(s.size), sound, Starved(encoder, 100), None);
-        // Twenty times as fast as it is.
+        // Twenty times as fast as it is, but only from when it stands still: until then Windows may take its time.
         let start = std::time::Instant::now();
-        let mut film = film
-            .expect("a film")
-            .with_time(move || 20 * start.elapsed());
+        let still = std::sync::Arc::new(std::sync::OnceLock::new());
+        let since = std::sync::Arc::clone(&still);
+        let time = move || {
+            let since = since.get();
+            since.map_or_else(Default::default, |s: &std::time::Instant| 20 * s.elapsed())
+        };
+        let mut film = film.expect("a film").with_time(time);
         let e = loop {
             match film.go(&mut || true) {
                 Ok(Turn::Done(_)) => panic!("a film without its pictures"),
                 Ok(_) => std::thread::sleep(std::time::Duration::from_millis(1)),
                 Err(e) => break e,
             }
+            if film.progress().pictures == s.clock().pictures() {
+                still.get_or_init(std::time::Instant::now);
+            }
             if is_cancelled && film.progress().warning.is_some() {
                 film.cancel().cancel();
             }
-            assert!(start.elapsed().as_secs() < 60, "it waits for ever");
+            assert!(start.elapsed().as_secs() < 120, "it waits for ever");
         };
         match e {
             Error::Cancelled => assert!(is_cancelled),

@@ -1140,7 +1140,7 @@ queries! {
     } optional {}
 
     /// Lists the places on a track where a block of Nations Forever is missing and nothing stands yet, each with the block that would go on best from the roads around it. If several of a
-    /// row are missing, each is worked out as if those before it were there.
+    /// row are missing, `with` names the cells before it that have to be closed in the same call, from the end of the road on.
     Query BuildGaps = "build.gaps" {} optional {
         /// Which track. The one in the builder, if it is left out.
         track: Option<TrackRef>,

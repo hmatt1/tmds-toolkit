@@ -340,6 +340,30 @@ fn a_training_is_seen() {
     assert!(has_lines(&log), "{log}");
     assert_ne!(before, red(&v), "only a few are seen");
     assert_eq!(v.screen.picture.strands.count(), (lines, points));
+    // They have no more room on the graphics card: that is said, and the picture comes to rest. Fewer of them are tried again.
+    v.screen.picture.strands.fail("no room");
+    w.host.shell().session().want_part_of(number, [0.0, 1.0]);
+    v.screen.picture.strands.fail("no room");
+    settle(&mut w, &mut v);
+    let uploads = |v: &TracksView| {
+        let gpu = v.screen.gpu.as_ref().expect("a device");
+        gpu.shared.renderer.borrow().uploads_made()
+    };
+    let before = uploads(&v);
+    for _ in 0..5 {
+        assert_eq!(frame(&mut w, &mut v, Vec::new()), Duration::MAX);
+    }
+    assert_eq!(uploads(&v), before);
+    assert!(
+        w.text
+            .contains("The lines of the tries cannot be shown: no room."),
+        "{}",
+        w.text
+    );
+    w.host.shell().session().want_part_of(number, [0.0, 0.5]);
+    settle(&mut w, &mut v);
+    assert!(v.screen.picture.strands.count().0 > 0);
+    assert!(!w.text.contains("cannot be shown"));
     w.host.shell().session().show_crowd(number, false);
     let log = drawn(&mut w, &mut v);
     assert!(

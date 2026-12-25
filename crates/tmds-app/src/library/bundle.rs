@@ -34,7 +34,7 @@ pub fn is_one(file: &[u8]) -> bool {
 type Packed<'a> = (String, Cow<'a, [u8]>);
 
 /// The list and the files as they can be given to somebody else: no drive on the solution of a puzzle has its layout in it ([`super::laid_out`]), nor has a pack
-/// of such drives.
+/// of such drives. A pack that this version can't read is not among them: whoever makes the file leaves it out, and says so.
 fn to_give_away<'a>(index: &Index, files: &'a [(String, Vec<u8>)]) -> (Index, Vec<Packed<'a>>) {
     let mut index = index.clone();
     let mut out = Vec::with_capacity(files.len());

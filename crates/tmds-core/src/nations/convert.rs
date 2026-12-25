@@ -32,6 +32,8 @@ pub struct Converted {
     pub parts: Vec<Part>,
     /// Everything that is driven on and has a partner is in the first part.
     pub has_room: bool,
+    /// So many blocks that are driven on and have a partner are in none of the parts: too few of them have room together, or they stand too high.
+    pub in_no_part: usize,
     /// Names of blocks on it of which nobody can say for certain which way they look here, and how many there are.
     pub unsure_ways: Vec<(String, usize)>,
     /// What stands where, seen from above, each square once.
@@ -118,10 +120,10 @@ pub fn convert(track: &Challenge, here: Here<'_>, ways: &Ways) -> Converted {
         let start = all.remove(i);
         all.insert(0, start);
     }
+    let driven_on = all.len();
     all.truncate(MOST_FOLLOWED);
     let order = in_order(&all, &missing, here);
     let grown = grow(&all, &order);
-    let has_room = grown.len() == 1;
     let is_offered = |(n, g): &(usize, Grown)| *n == 0 || g.blocks.len() >= LEAST_DRIVEN;
     let grown = grown.into_iter().enumerate().filter(is_offered);
     let grown: Vec<Grown> = grown.map(|(_, g)| g).take(MOST_PARTS).collect();
@@ -129,6 +131,8 @@ pub fn convert(track: &Challenge, here: Here<'_>, ways: &Ways) -> Converted {
     for (part, g) in grown.iter().enumerate() {
         g.blocks.iter().for_each(|i| part_of[*i] = Some(part));
     }
+    let in_no_part = driven_on - part_of.iter().flatten().count();
+    let has_room = grown.len() == 1 && in_no_part == 0;
     // A missing block belongs to what stands nearest to it.
     let missing: Vec<(&Placed, Kind, Option<usize>)> = missing
         .into_iter()
@@ -234,6 +238,7 @@ pub fn convert(track: &Challenge, here: Here<'_>, ways: &Ways) -> Converted {
         counted,
         parts,
         has_room,
+        in_no_part,
         unsure_ways: unsure,
         spots: spots
             .into_iter()

@@ -234,6 +234,13 @@ fn what_came(
             ),
             _ => writeln!(t, "  This is part {} of {many}, {what}.", args.part),
         };
+        if converted.in_no_part > 0 {
+            let n = plural(converted.in_no_part, "block is", "blocks are");
+            let _ = writeln!(
+                t,
+                "  {n} in none of the parts: too few of them have room together."
+            );
+        }
     }
     for (name, n) in closed {
         let _ = writeln!(

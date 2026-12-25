@@ -2,6 +2,8 @@
 //!
 //! **Nothing is put in by itself.** This only says what could go on from the roads that end there.
 
+use std::collections::VecDeque;
+
 use super::{Kind, PLAIN_ROAD};
 use crate::build::{Block, Cells, End, Fits, Layout, MAX_BLOCKS, Rules};
 
@@ -45,6 +47,55 @@ impl Gap {
     }
 }
 
+/// For each of these gaps the shortest row of them that begins where a road ends and leads to it: by their places in `gaps`, itself last. Only itself where a road leads there already, and
+/// empty where none could. Whether blocks go on along the whole row, only [`nearest`] with just these knows.
+pub fn rows(rules: &Rules<'_>, fits: &Fits, layout: &Layout, gaps: &[Gap]) -> Vec<Vec<usize>> {
+    let mut out: Vec<Vec<usize>> = vec![Vec::new(); gaps.len()];
+    let Ok(cells) = rules.cells(layout) else {
+        return out;
+    };
+    let ends = fits.ends(layout, rules);
+    let mut next: VecDeque<usize> = VecDeque::new();
+    for (i, gap) in gaps.iter().enumerate() {
+        let is_one = gap.is_open(&cells);
+        if is_one && find(rules, fits, (layout, &cells), &ends, gaps, gap).is_some() {
+            out[i] = vec![i];
+            next.push_back(i);
+        }
+    }
+    while let Some(i) = next.pop_front() {
+        let [x, y, z] = gaps[i].cell;
+        for (k, gap) in gaps.iter().enumerate() {
+            let beside = gap.cell[0].abs_diff(x) + gap.cell[2].abs_diff(z) == 1;
+            let is_near = beside && gap.cell[1].abs_diff(y) <= 1;
+            if is_near && out[k].is_empty() && gap.is_open(&cells) {
+                let row = out[i].iter().copied().chain([k]).collect();
+                out[k] = row;
+                next.push_back(k);
+            }
+        }
+    }
+    out
+}
+
+/// The best block for one gap, if a road leads there now.
+fn find(
+    rules: &Rules<'_>,
+    fits: &Fits,
+    (layout, cells): (&Layout, &Cells),
+    ends: &[End],
+    gaps: &[Gap],
+    gap: &Gap,
+) -> Option<(i32, Block)> {
+    let toward = |square: [i32; 2]| {
+        let is_it = |g: &&Gap| {
+            [g.cell[0], g.cell[2]].map(i32::from) == square && g.cell[1].abs_diff(gap.cell[1]) <= 1
+        };
+        gaps.iter().filter(is_it).any(|g| g.is_open(cells))
+    };
+    best(rules, fits, (layout, cells), ends, gap, toward)
+}
+
 /// For each of these gaps the block that goes on best from the roads around it, or `None` where none does. They are found one after the other, as if each were put down: so a row of gaps is
 /// closed from its end on. `is_meant`: the others stay open, and a road may lead there.
 pub fn nearest(
@@ -60,16 +111,8 @@ pub fn nearest(
         return out;
     };
     let mut ends = fits.ends(&layout, rules);
-    let is_open = |g: &Gap, cells: &Cells| g.is_open(cells);
     let find = |layout: &Layout, cells: &Cells, ends: &[End], gap: &Gap| {
-        let toward = |square: [i32; 2]| {
-            let is_it = |g: &&Gap| {
-                [g.cell[0], g.cell[2]].map(i32::from) == square
-                    && g.cell[1].abs_diff(gap.cell[1]) <= 1
-            };
-            gaps.iter().filter(is_it).any(|g| is_open(g, cells))
-        };
-        best(rules, fits, (layout, cells), ends, gap, toward)
+        find(rules, fits, (layout, cells), ends, gaps, gap)
     };
     let mut could: Vec<Option<(i32, Block)>> = gaps
         .iter()
