@@ -103,6 +103,17 @@ impl Grounds {
         self.all.iter().all(Option::is_none)
     }
 
+    /// Where the first field begins by an axis.
+    pub(super) fn begins(&self, axis: usize) -> i64 {
+        self.from[axis]
+    }
+
+    /// By the numbers of the fields; what is beyond the first or the last belongs to that one.
+    pub(super) fn nearest(&self, k: [i64; 2]) -> Option<Ground> {
+        let k = |axis: usize| k[axis].clamp(0, self.fields[axis] as i64 - 1) as usize;
+        self.field(k(0), k(1))
+    }
+
     fn field(&self, i: usize, j: usize) -> Option<Ground> {
         self.all[i * self.fields[1] + j]
     }

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use tmds_core::blocks::lift::{FIELDS, Kind, SMALL_STEP};
-use tmds_core::blocks::{OwnBlock, Part, lift_block};
+use tmds_core::blocks::{Change, OwnBlock, Part, change_block, lift_block};
 use tmds_core::cars::CarLibrary;
 use tmds_core::pieces::{Environment, PieceList};
 use tmds_core::rom::Rom;
@@ -194,6 +194,86 @@ fn a_ramp_goes_up_ahead() {
             }
         }
         assert_eq!(ways, 0b1111);
+    });
+}
+
+/// A hole across the whole road, one level up: the table in `block-editor.md` 2.5.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn over_a_hole() {
+    use Verdict::{Bumps, HitsHard as Hard, LandsWell as Flies, OffTheRoad as Falls, Rolls};
+    with_game(|game| {
+        for (env, block, expected) in [
+            (
+                Environment::Stadium,
+                2,
+                [
+                    [Rolls; 3],
+                    [Bumps, Hard, Flies],
+                    [Hard, Bumps, Hard],
+                    [Bumps, Bumps, Hard],
+                ],
+            ),
+            (
+                Environment::Desert,
+                2,
+                [
+                    [Rolls; 3],
+                    [Hard, Hard, Rolls],
+                    [Falls, Hard, Hard],
+                    [Falls, Falls, Hard],
+                ],
+            ),
+            (
+                Environment::Rally,
+                0x2d,
+                [
+                    [Rolls; 3],
+                    [Hard, Flies, Flies],
+                    [Hard, Bumps, Hard],
+                    [Falls, Bumps, Bumps],
+                ],
+            ),
+        ] {
+            let place = Course::find(game, env, block, true).expect("a road");
+            for (long, expected) in (1..).zip(expected) {
+                let from = (FIELDS - long) / 2;
+                let along = |n: usize| {
+                    if place.turn % 2 == 1 {
+                        n / FIELDS
+                    } else {
+                        n % FIELDS
+                    }
+                };
+                let holes = (0..FIELDS * FIELDS).map(|n| (from..from + long).contains(&along(n)));
+                let holes: Vec<bool> = holes.collect();
+                let change = Change {
+                    lift_rule: 1,
+                    cm: &[0; (FIELDS + 1) * (FIELDS + 1)],
+                    grounds: None,
+                    holes: Some((1, &holes)),
+                };
+                let read = |path: &str| match game.vfs.read_path(path) {
+                    Ok(b) => Ok(b.into_owned()),
+                    Err(e) => Err(e.to_string()),
+                };
+                let made = change_block(&change, &game.tracks.catalog, env, block, &read).unwrap();
+                let own = Arc::new(OwnBlock {
+                    environment: env,
+                    stands_for: block,
+                    ground: Part::default(),
+                    raised: Part {
+                        shape: made.raised,
+                        ..Part::default()
+                    },
+                });
+                let all = RUN_UPS.map(|run_up| {
+                    let course = Course::new(game, place, Some(&own), run_up);
+                    course.unwrap().drive().verdict()
+                });
+                assert_eq!(all, expected, "{env:?}, {} m", 4 * long);
+            }
+        }
     });
 }
 

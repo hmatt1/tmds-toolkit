@@ -98,3 +98,29 @@ fn what_a_hole_takes() {
     assert_eq!(made.0 * long, whole.0 * (long - 8 * 4096));
     assert!(made.1 == 0 && whole.1 > 0);
 }
+
+/// Each box is there with all four walls, or gone with all of them.
+#[test]
+fn walls_on_the_border_of_a_hole() {
+    let all = lifted::hole_cases();
+    let (_, base, lift, _, holes, ..) = all.into_iter().find(|c| c.0 == "boxes-on-lines").unwrap();
+    let fields = tmds_core::blocks::Fields {
+        grounds: None,
+        holes: Some(&holes),
+    };
+    let made = tmds_core::blocks::change_ground(&base, &lift, fields, false).unwrap();
+    let mesh = made.mesh();
+    // How long the walls of each box are, all together: they have a surface each, from 1 on.
+    let area = |surface: i16| {
+        let all = mesh.triangles.iter().zip(&mesh.surfaces);
+        let its = all.filter(|(_, s)| **s == surface);
+        let of = |t: &[u16; 3]| {
+            let [a, b, c] = t.map(|c| mesh.vertices[usize::from(c)].map(|v| i64::from(v) / 4096));
+            let along = |p: [i64; 3]| p[0] + p[2];
+            ((along(b) - along(a)) * (c[1] - a[1]) - (along(c) - along(a)) * (b[1] - a[1])).abs()
+        };
+        its.map(|(t, _)| of(t)).sum::<i64>() / 2
+    };
+    // Four walls of 4 x 2 m around the hole; nothing of the one in it, nor of the one in the other cell.
+    assert_eq!([1, 2, 3, 4, 5, 6].map(area), [32, 32, 32, 32, 0, 0]);
+}

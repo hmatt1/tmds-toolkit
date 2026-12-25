@@ -5,11 +5,13 @@
 //! - The block is cut along each line between a hole and what is none, all the way through it, after the lines of the lift and of the ground.
 //! - Then everything whose middle is in the field is taken out, at every height and whichever way it looks: road, kerb, what is under it and above it. What reaches beyond the
 //!   footprint belongs to the last field.
+//! - **An upright face on a line between two fields belongs to the one behind it,** on the side to which it does not look: so a box beside a hole keeps its wall towards the hole, and one
+//!   in the hole goes with all of its walls. On a line is what is no further from it than 2 cm; upright is what has no area seen from above.
 //! - **The rim gets no wall.** The game's own raised roads have none either, and a car that falls short by a little is lifted onto the road there; with a wall of 30 cm it
 //!   crashes with full speed instead. What is seen of a rim is only look.
 //! - **On the ground there are no holes:** the form that stands there stays as it was, since the game has a floor at 0.
 
-use super::{Ground, Grounds, LiftError, Piece};
+use super::{Corner, FIELD, Ground, Grounds, LiftError, NEAR, Piece, area, div, front};
 
 /// The rule that is written here.
 pub const HOLE_RULE: u32 = 1;
@@ -34,7 +36,24 @@ impl Holes {
     }
 
     pub(super) fn takes<const N: usize>(&self, p: &Piece<N>) -> bool {
-        self.0.at(p).is_some()
+        let flat = |c: &Corner<N>| [i64::from(c.at[0]), i64::from(c.at[2])];
+        let flat: Vec<[i64; 2]> = p.corners.iter().map(flat).collect();
+        if area(&flat) != 0 {
+            return self.0.at(p).is_some();
+        }
+        let looks = front(p);
+        let k = [0, 1].map(|axis| {
+            let sum = flat.iter().map(|c| c[axis]).sum();
+            let at = div(sum, flat.len() as i64) - self.0.begins(axis);
+            let line = div(at, FIELD);
+            let is_on_it = (at - line * FIELD).abs() <= NEAR;
+            match looks[2 * axis].signum() {
+                1 if is_on_it => line - 1,
+                -1 if is_on_it => line,
+                _ => at.div_euclid(FIELD),
+            }
+        });
+        self.0.nearest(k).is_some()
     }
 }
 
