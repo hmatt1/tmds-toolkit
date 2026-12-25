@@ -223,6 +223,13 @@ impl History {
         self.size
     }
 
+    /// Whether that is the sum of all steps there are. If it were not, taking one away could go below 0, and all steps would count as too many.
+    #[cfg(test)]
+    pub(crate) fn adds_up(&self) -> bool {
+        let all = self.steps.iter().chain(self.undone.values().flatten());
+        self.size == all.map(Step::size).sum::<usize>()
+    }
+
     /// The words of the steps, the newest last.
     pub fn words(&self) -> impl Iterator<Item = (Caller, &str)> {
         self.steps.iter().map(|s| (s.who, s.words.as_str()))
@@ -885,6 +892,7 @@ mod tests {
         fn clone_of(&self) -> Self {
             let mut h = History::new(self.h.limit);
             h.steps = self.h.steps.clone();
+            h.size = h.steps.iter().map(Step::size).sum();
             Self {
                 h,
                 doc: self.doc.clone(),
@@ -1170,10 +1178,12 @@ mod tests {
                     if of_both && b.undo(who).is_ok() && random(2) == 0 {
                         b.h.redo(&mut b.doc, who).expect("nobody was between");
                     }
+                    assert!(b.h.adds_up(), "{round}, {i}: undone");
                     continue;
                 }
                 used.insert(n);
                 b.drag(who, drag, edit);
+                assert!(b.h.adds_up(), "{round}, {i}");
                 if is_theirs {
                     alone.drag(who, drag, edit);
                 }
@@ -1195,6 +1205,7 @@ mod tests {
             let size: usize = all.map(Step::size).sum();
             assert_eq!(size, b.h.size());
             while b.undo(ME).expect("nothing in the way").is_some() {
+                assert!(b.h.adds_up(), "{round}: put back");
                 undone += 1;
             }
             for n in 1..=4 {

@@ -183,9 +183,12 @@ impl Session {
             Some(other) if other != who && method == "tracks.open" => return Err(driving()),
             _ => {}
         }
-        // Nor is anything opened, turned or driven under the hands of somebody who builds a track.
+        // Nor is anything opened, turned or driven under the hands of somebody who builds a track. A program with a track of its own in the builder, or one that it was
+        // let into, is in nobody's way.
         let is_theirs = self.state().drive.who() == Some(who);
-        if self.state().building.open().is_some()
+        let building = &self.state().building;
+        let open = building.open().and_then(|n| building.record(n));
+        if open.is_some_and(|track| !track.may_change(who))
             && !is_theirs
             && (is_in_the_way || kind == CommandKind::Drive)
         {

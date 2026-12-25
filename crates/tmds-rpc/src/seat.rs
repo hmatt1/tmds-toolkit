@@ -39,6 +39,11 @@ pub trait Host {
     /// The track's, or no game is open.
     fn open(&self, track: TrackSource, balloon: Option<u8>) -> Result<JobId, Error>;
 
+    /// Whether [`Host::open`] opens such a track.
+    fn can_open(&self, track: &TrackSource) -> bool {
+        can_drive(track)
+    }
+
     /// What cars drive on where the open track lies, with these balloons.
     ///
     /// # Errors
@@ -600,7 +605,7 @@ fn tracks_list(host: &dyn Host, p: &TracksList) -> Result<Json, Error> {
         let there = p.environment.is_none_or(|w| env.is_some_and(|e| w.is(e)));
         let fits = there && (has_ghosts || !p.with_ghosts);
         let env = env.map(environment);
-        fits.then(|| json!({ "track": t.name(), "name": track_title(&t), "environment": env, "kind": kind(t.kind), "has_ghosts": has_ghosts, "can_drive": can_drive(&t) }))
+        fits.then(|| json!({ "track": t.name(), "name": track_title(&t), "environment": env, "kind": kind(t.kind), "has_ghosts": has_ghosts, "can_drive": host.can_open(&t) }))
     });
     Ok(json!({ "tracks": all.collect::<Vec<_>>() }))
 }

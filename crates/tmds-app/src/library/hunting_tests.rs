@@ -668,6 +668,12 @@ fn the_list_knows_where_a_ghost_is_from() {
     call(&a, "drive.step", json!({ "steps": 300 }));
     call(&a, "drive.stop", json!({ "keep": true }));
     a.rest();
+    // It is stored when the person keeps it, and not by itself.
+    assert_eq!(from(&a).len(), 3);
+    let last = a.on_track().last().expect("its drive").0;
+    a.app.host.studio().wish(tmds_session::Wish::Keep(last));
+    a.rest();
+    assert_eq!(from(&a).len(), 4);
     assert_eq!(from(&a).last(), Some(&of("program")));
 }
 

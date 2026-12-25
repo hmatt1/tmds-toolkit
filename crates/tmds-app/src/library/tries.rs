@@ -177,6 +177,12 @@ impl TmdsApp {
         if self.host.goes.has_sent_tries() {
             self.desk.tries.given.clear();
         }
+        // By the names of those that were counted here, whatever track it is: one that were not found would be written again and again.
+        let here: Vec<TrackSource> = {
+            let studio = self.host.studio();
+            let s = studio.read();
+            s.tries_here().keys().copied().collect()
+        };
         let tries = &mut self.desk.tries;
         tries.on_the_way = false;
         tries.has_failed = answer.is_err();
@@ -184,8 +190,8 @@ impl TmdsApp {
         tries.since = None;
         if answer.is_ok() {
             for (track, n) in new {
-                if let Some(track) = TrackSource::parse(track) {
-                    *tries.written.entry(track).or_default() += n;
+                if let Some(track) = here.iter().find(|t| t.name() == *track) {
+                    *tries.written.entry(*track).or_default() += n;
                 }
             }
         }
