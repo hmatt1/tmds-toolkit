@@ -357,3 +357,39 @@ fn a_puzzle_is_rated_by_its_goals() {
     }
     h.no_problems();
 }
+
+/// A try from any block of a puzzle, in any direction, also over its finish: it has a test drive's rules and not the puzzle's, and nothing of it counts or stays.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn from_the_middle_of_a_puzzle_nothing_counts() {
+    let mut h = rom_hall(None);
+    h.select("puz/easy/0");
+    let cells: Vec<[u8; 3]> = {
+        let track = &h.v.opened.as_ref().expect("a puzzle").track;
+        track.table.pieces.iter().map(|p| p.cell).collect()
+    };
+    let mut furthest = 0;
+    for cell in cells {
+        for turn in 0..4 {
+            let place = json!({ "cell": cell, "rotation": turn });
+            h.call_person("drive.start", json!({ "place": place }));
+            h.wait("the car", |h| h.v.playback.state().drive.wheel().is_some());
+            h.call_person("drive.hold", json!({ "accelerate": true }));
+            h.call_person("drive.step", json!({ "steps": 200 }));
+            let nothing = h.wheel(|w| {
+                assert!(w.is_from_here());
+                assert_eq!(w.world().rules, tmds_sim::Rules::TestDrive);
+                (w.finish_raw(), w.score(), w.last_split())
+            });
+            assert_eq!(nothing, (None, None, None), "{cell:?} {turn}");
+            furthest = furthest.max(h.wheel(|w| w.kmh()));
+            h.call_person("drive.stop", json!({}));
+            h.frames(1);
+            let s = h.v.playback.state();
+            assert_eq!(s.held(), (None, None), "{cell:?} {turn}");
+            assert_eq!(s.unsaved(), Vec::<String>::new());
+        }
+    }
+    assert!(furthest > 50, "they do drive: {furthest}");
+    h.no_problems();
+}

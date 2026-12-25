@@ -68,7 +68,7 @@ fn wall(x: f32, kind: PrimitiveKind, change: impl Fn(&mut Vertex)) -> Primitive 
 }
 
 /// One wall for each thing that a file has to carry.
-fn model() -> RenderModel {
+pub fn model() -> RenderModel {
     let plain = Material {
         light_mask: 0xF,
         shininess_table: false,
@@ -168,6 +168,11 @@ fn scene() -> Scene {
     s
 }
 
+/// One of ours, with the game's light in its colours.
+pub fn a_file() -> Vec<u8> {
+    save(&model(), Light::Game, ModelTransform::default()).bytes
+}
+
 fn save(m: &RenderModel, light: Light, transform: ModelTransform) -> Written {
     let scene = scene();
     let parts = vec![Part {
@@ -183,6 +188,7 @@ fn save(m: &RenderModel, light: Light, transform: ModelTransform) -> Written {
         parts,
         light,
         scene: &scene,
+        lit_as: "race",
         note: Value::Null,
     };
     write(&e).expect("it can be saved")
@@ -342,6 +348,7 @@ fn parts_with_the_same_model_share_it() {
         parts: parts.collect(),
         light: Light::Game,
         scene: &scene,
+        lit_as: "race",
         note: Value::Null,
     };
     let w = write(&e).expect("saved");
@@ -394,6 +401,7 @@ fn a_file_has_groups_notes_and_other_scenes() {
         parts,
         light: Light::Game,
         scene: &scene,
+        lit_as: "race",
         note: json!({"role": "track", "track": "sta/easy/0"}),
     };
     let w = write(&e).expect("saved");
@@ -424,7 +432,7 @@ fn description(file: &[u8]) -> Value {
 }
 
 /// The file with another description.
-fn with_description(file: &[u8], change: impl FnOnce(&mut Value)) -> Vec<u8> {
+pub fn with_description(file: &[u8], change: impl FnOnce(&mut Value)) -> Vec<u8> {
     let long = u32::from_le_bytes(file[12..16].try_into().expect("four bytes")) as usize;
     let mut d = description(file);
     change(&mut d);
@@ -459,6 +467,7 @@ fn alone(m: &RenderModel, light: Light, turn: f32) -> Value {
         }],
         light,
         scene: &scene,
+        lit_as: "race",
         note: Value::Null,
     };
     description(&write(&e).expect("saved").bytes)

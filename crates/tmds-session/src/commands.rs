@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use tmds_core::ghosts::{Medal, Split, SplitPoint, split_difference};
 
-use crate::build::{BlockAt, Building, EndAt, NewBlock, TrackRef};
+use crate::build::{BlockAt, Building, EndAt, NewBlock, PlaceAt, TrackRef};
 use crate::cameras::{CameraChoice, CarCamera, Habits};
 use crate::clock::{Sight, WhenHidden};
 use crate::document::{Document, EditCx, StepId, Whose};
@@ -480,8 +480,11 @@ commands! {
     Drive DriveStart = "drive.start" {} optional {
         /// The car's paint, from 0 to 15, which the app shows as 1 to 16. One that no ghost here wears, if it is left out.
         skin: Option<i32>,
-        /// The ghost whose times are compared. The followed one, if it is left out.
+        /// The ghost whose times are compared. If it is left out, the followed one, and for the person in the app whom they have chosen to race.
         against: Option<GhostRef>,
+        /// Only to try something: the car is put down in this cell, or on the next block below it, and drives at once. **Nothing counts then:** there is no countdown,
+        /// no checkpoint, lap, retry or finish, and no ghost can be made of it.
+        place: Option<PlaceAt>,
     }
 
     /// Gets the caller to the wheel in the middle of a ghost's drive: everything before that moment is the ghost's. Only for a ghost whose

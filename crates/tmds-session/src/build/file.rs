@@ -106,7 +106,7 @@ fn hex<const N: usize>(text: &str) -> Option<[u8; N]> {
     plain.then_some(out)
 }
 
-fn to_hex(bytes: &[u8]) -> String {
+pub(super) fn to_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 

@@ -545,6 +545,24 @@ fn write_builder_touch_review_renders() {
             a.frame();
         }
         a.save(&format!("f2_{name}_finish"));
+        // From the middle of it: what counts there and what leads back, without the keys.
+        a.press("Back to building");
+        a.settle();
+        a.click_at(eframe::egui::pos2(
+            size[0] as f32 * 0.5,
+            size[1] as f32 * 0.45,
+        ));
+        a.settle();
+        a.tell("f3");
+        if a.w.find("Drive from here").is_some() {
+            a.finger("Drive from here", true);
+            a.finger("Drive from here", false);
+            a.press("Drive from here");
+            a.until(|a| a.step() >= Some(40));
+            a.finger("Gas", true);
+            a.finger("Gas", false);
+            a.save(&format!("f3_{name}_from_here"));
+        }
     }
 }
 
@@ -716,6 +734,13 @@ fn write_builder_review_renders() {
         a.click_at(middle);
         a.settle();
         a.save("g2_chosen");
+        if a.w.find("Drive from here").is_some() {
+            a.press("Drive from here");
+            a.until(|a| a.step() >= Some(40));
+            a.save("g5_from_here");
+            a.press("Back to building");
+            a.settle();
+        }
         if a.w.find("Move").is_some() {
             a.click("Move");
             let app = &mut a.app;

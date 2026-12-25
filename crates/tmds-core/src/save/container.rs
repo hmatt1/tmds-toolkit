@@ -79,6 +79,13 @@ pub(super) fn desmume_footer(old: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Whether an emulator or another program says in the file that it is a save, of whatever game.
+pub(super) fn is_an_emulators(file: &[u8]) -> bool {
+    file.starts_with(NOCASH_START)
+        || file.starts_with(ACTION_REPLAY_START)
+        || file.ends_with(DESMUME_COOKIE)
+}
+
 /// What is before the footer, if its version is 0 and its padded size is the size before it.
 fn desmume_data(file: &[u8]) -> Option<&[u8]> {
     let len = file

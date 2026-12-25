@@ -6,7 +6,8 @@
 
 Without windows, muted, with throwaway profiles, from 127.0.0.1 (`run.py`; the way is `builds`, `found` and `unticked` in `walk.js`). The page goes right
 after a change, before that is stored: the next page has to have it, and so has the browser when it is started again, twice, and always as one track. With
-the box unticked three visits leave nothing behind. Then the same with fingers, as a phone upright and on its side (`touch.py`), with both thumbs' fields.
+the box unticked three visits leave nothing behind. A test drive and a try from the middle are stored nowhere, a race on the same track is, and a storage
+that gives no answer holds up a change and loses nothing. Then the same with fingers, as a phone upright and on its side (`touch.py`), with both thumbs' fields.
 It also measures the longest frame when a block is picked for the first time, whose model has to be loaded. `--keep` keeps pictures of the phone in a
 folder. Nothing leaves this computer.
 """
@@ -35,7 +36,7 @@ def with_fingers(p, size, keep, name):
     p.ask("Page.navigate", url=f"http://127.0.0.1:{app.PORT}/store/index.html")
     p.until("Add your game")
     p.run(touch.ADD)
-    p.until("It is kept in this browser")
+    p.until("It is stored in this browser")
     p.tap("OK")
     if not any(t == "Build a track" for t, _ in p.seen()):
         p.tap("List")
@@ -63,7 +64,9 @@ def with_fingers(p, size, keep, name):
         p.up(1)
         p.down(1, p.place("Gas"))
         time.sleep(0.5)
-    p.until("Drive again")
+    texts = p.until("Drive again")
+    if any("Stored as" in t or "Against" in t or t == "Watch it" for t in texts):
+        raise RuntimeError(f"a test drive is no hunt: {texts}")
     p.up(1)
     p.shot(keep, f"{name}_finish")
     p.tap("Back to building")

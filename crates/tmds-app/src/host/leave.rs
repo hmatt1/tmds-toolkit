@@ -26,7 +26,7 @@ impl Leave {
             if asks.get() {
                 e.prevent_default();
                 // Older browsers go by this.
-                e.set_return_value("Something of yours is not kept yet.");
+                e.set_return_value("Something of yours is not stored yet.");
             }
         };
         let listener = Closure::<dyn FnMut(_)>::new(ask);

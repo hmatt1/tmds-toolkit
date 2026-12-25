@@ -28,6 +28,8 @@ pub struct Export<'a> {
     /// Its lights and its camera. The game's lights move with the camera, and so do reflections; in the file both stay as
     /// they are seen from here.
     pub scene: &'a Scene,
+    /// What this light is called in the file, for whoever compares it with the original: `race`, `neutral`, `car`.
+    pub lit_as: &'a str,
     /// What all of it is, for the object that has the name. See [`Part::note`].
     pub note: Value,
 }
@@ -97,6 +99,9 @@ pub enum Light {
     Program,
 }
 
+/// In place of [`Export::lit_as`] at what another program is to light.
+pub(crate) const LIT_BY_PROGRAM: &str = "program";
+
 /// A finished file.
 #[derive(Debug)]
 pub struct Written {
@@ -121,6 +126,9 @@ pub enum WriteError {
     #[error("it is too large for a .glb file")]
     TooLarge,
 }
+
+/// Which program has written a file.
+pub(crate) const GENERATOR: &str = "TrackMania DS toolkit";
 
 /// Whose models they are, in every file.
 // Also a model out of another DS game can be opened and saved.
@@ -187,7 +195,7 @@ pub fn write(e: &Export<'_>) -> Result<Written, WriteError> {
     let mut d = json!({
         "asset": {
             "version": "2.0",
-            "generator": "TrackMania DS toolkit",
+            "generator": GENERATOR,
             "copyright": COPYRIGHT,
             "extras": {"tmds": {"version": VERSION, "lost": lost}},
         },
@@ -631,6 +639,18 @@ impl<'a> Writer<'a> {
             // Blender keeps the notes at materials, but none at shapes.
             "colour": colour.name(),
         });
+        if colour == Colour::Light {
+            // Which light it is goes by these two. So a reader can tell it from what somebody has painted.
+            notes["lit_as"] = LIT_BY_PROGRAM.into();
+            if unlit {
+                let c = &self.e.scene.camera;
+                // Rounded, so that the same view gives the same file on every computer.
+                let from = normalize(sub(c.target, c.eye));
+                let from = from.map(|v| (f64::from(v) * 1e6).round() / 1e6);
+                notes["seen_from"] = from.to_vec().into();
+                notes["lit_as"] = self.e.lit_as.into();
+            }
+        }
         let mut base = json!({"metallicFactor": 0.0, "roughnessFactor": 1.0});
         if m.alpha < 31 {
             let alpha = f32::from(m.alpha) / 31.0;

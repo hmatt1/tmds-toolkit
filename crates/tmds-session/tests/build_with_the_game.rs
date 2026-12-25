@@ -309,16 +309,37 @@ fn every_track_of_the_game_can_be_built_on() {
         );
         let file = String::from_utf8(s.track_file(1).expect("a file").to_vec()).expect("text");
         let file: Json = serde_json::from_str(&file).expect("json");
-        assert_eq!(file["begun_from"], json!({ "track": name }));
+        assert_eq!(file["begun_from"]["track"], name);
         // Undo ends here. The first block that goes makes it another one, and the first undo the same again.
         assert!(!s.state().building.can_undo(), "{name}");
         let first = call(&mut s, "build.get", json!({}))["list"][0].clone();
         let first = json!({ "block": first["block"], "cell": first["cell"] });
-        call(&mut s, "build.remove", json!({ "blocks": [first] }));
+        call(&mut s, "build.remove", json!({ "blocks": [first.clone()] }));
         call(&mut s, "edit.undo", json!({}));
         let state = s.state();
         let kit = state.building.kit().expect("a game");
         assert_eq!(kit.fingerprint(state.doc.built(1).expect("a track")), ours);
+        // It is known as unchanged, and no longer once something is taken away: also in a later visit, out of its file.
+        let is_like = |s: &Session| {
+            let state = s.state();
+            let kit = state.building.kit().expect("a game");
+            let record = state.building.record(1).expect("its record");
+            record.is_like_the_games(kit, state.doc.built(1).expect("a track"))
+        };
+        assert!(is_like(&s), "{name}");
+        let unchanged = |s: &Session| s.state().untouched_copy(of, None);
+        assert_eq!(unchanged(&s), Some(1), "{name}");
+        let file = s.track_file(1).expect("a file");
+        let mut later = session();
+        later.bring_track(&file).expect("ours");
+        assert!(is_like(&later) && unchanged(&later) == Some(1), "{name}");
+        call(&mut s, "build.remove", json!({ "blocks": [first] }));
+        let file = s.track_file(1).expect("a file");
+        let mut later = session();
+        later.bring_track(&file).expect("ours");
+        assert!(!is_like(&s) && !is_like(&later), "{name}");
+        assert_eq!((unchanged(&s), unchanged(&later)), (None, None), "{name}");
+        call(&mut s, "edit.undo", json!({}));
         // A copy of the copy is as it is.
         call(&mut s, "build.copy", json!({ "track": "t1" }));
         let (a, b) = (s.state().building.record(1), s.state().building.record(2));

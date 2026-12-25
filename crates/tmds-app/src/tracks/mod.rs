@@ -34,6 +34,9 @@ mod film_card;
 mod film_making_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod film_tests;
+mod finish_line;
+#[cfg(test)]
+pub use finish_line::what_became_of_it;
 mod fit;
 mod foreground;
 mod garage;
@@ -98,7 +101,7 @@ use tmds_core::tracks::{
 };
 use tmds_render::Camera;
 use tmds_session::build::BlockKit;
-use tmds_session::{Audience, Behind, CarCamera, GhostKey, Picture, Placed, Studio, When};
+use tmds_session::{Against, Audience, Behind, CarCamera, GhostKey, Picture, Placed, Studio, When};
 use web_time::Duration;
 
 use crate::blocks::scene::{self as blocks, Texts};
@@ -112,6 +115,7 @@ use crate::stays::{LANGUAGES, Stays};
 use crate::viewers::{OpenSave, Panels, SaveRequest, SourceContext, SourceView};
 use crate::widgets::{self, Widgets};
 use camera::{Fly, Mode};
+pub use drive::{free_place, over_the_race};
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub use ghost_bar::box_id;
 use ghost_lines::GhostLines;
@@ -1721,6 +1725,17 @@ impl SourceView for TracksView {
         let mut hints = !self.driving.hint.off;
         s.flag("tracks.drive_hints", &mut hints, true);
         self.driving.hint.off = !hints;
+        let mut stores = p.state().wants_finished_stored();
+        s.flag("tracks.store_finished", &mut stores, true);
+        p.studio.want_finished_stored(stores);
+        let mut against = p.state().against();
+        const RACED: [(&str, Against); 3] = [
+            ("my_best", Against::MyBest),
+            ("gold", Against::Gold),
+            ("nobody", Against::Nobody),
+        ];
+        s.one_of("tracks.race", &mut against, Against::MyBest, &RACED);
+        p.studio.set_against(against);
         if matches!(p.versus, GhostKey::Medal(_)) {
             s.one_of("tracks.against", &mut p.versus, MEDALS[1].1, &MEDALS);
         } else {

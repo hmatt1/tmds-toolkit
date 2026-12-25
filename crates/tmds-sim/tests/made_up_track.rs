@@ -1751,3 +1751,32 @@ fn the_desert_car_hops_between_two_limits() {
         assert!(seen.contains_key(&limit), "never {limit:#x}: {seen:x?}");
     }
 }
+
+/// A test drive from the middle of the track: it drives at once and is put back there, no crossing counts, and there is nothing to make a ghost of.
+#[test]
+fn from_the_middle_nothing_is_left() {
+    let place = tmds_sim::Place {
+        cell: [8, 0, 8],
+        turn: 0,
+    };
+    let w = world().from_here(place);
+    assert_eq!((w.countdown(), w.laps()), (0, 1));
+    let mut d = Drive::new(w.clone(), RunStart::default());
+    let first = d.state().race.shown.position;
+    assert!(d.state().race.started, "without a countdown");
+    d.extend(&[Buttons::ACCELERATE; 900]).unwrap();
+    d.extend(&[Buttons::RESPAWN]).unwrap();
+    assert_eq!(d.advance(usize::MAX).driven, 901, "nothing ends it");
+    let near = d.state().race.shown.position;
+    assert!(
+        (0..3).all(|i| (near[i] - first[i]).abs() < 0x1000),
+        "{near:?}"
+    );
+    assert!(d.marks().iter().all(|m| {
+        let e = &m.events;
+        !e.started && (e.checkpoints, e.laps_ended, e.finish) == (0, 0, None)
+    }));
+    assert_eq!((d.finish_time(), d.record_count()), (None, 0));
+    let refused = tmds_sim::ghost::write_ghost(&d, &tmds_sim::ghost::About::default());
+    assert_eq!(refused, Err(tmds_sim::ghost::WriteError::NotStarted));
+}

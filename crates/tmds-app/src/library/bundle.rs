@@ -212,6 +212,9 @@ impl Bundle {
                             .or_else(|| tmds_core::tracks::TrackSource::parse_own(n))
                     })
                     .map(|t| t.name());
+                // Whoever reads it decides what that is worth.
+                let from = item.from.as_deref().filter(|_| new.kind == GHOST);
+                new.from = from.and_then(super::index::whence);
             }
             things.push(Thing { new, at });
         }

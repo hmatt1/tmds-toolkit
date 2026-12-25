@@ -17,6 +17,8 @@ use crate::library::store;
 use crate::sounds::panel::{WITH_CARD, button_with_card};
 use crate::widgets::{Scale, Widgets};
 
+/// See [`Act::FromHere`].
+const FROM_HERE: &str = "Shift+Enter. From the chosen block, or the one in the middle of the picture. Nothing counts then";
 /// The one large button.
 const DRIVE: egui::Color32 = egui::Color32::from_rgb(0, 96, 150);
 const NEEDS: egui::Color32 = egui::Color32::from_rgb(255, 196, 80);
@@ -46,6 +48,7 @@ impl TracksView {
         };
         let name = w.track.name.to_string();
         let env = w.env();
+        let moves = w.moved().is_some();
         ui.add_space(3.0);
         ui.horizontal(|ui| {
             let back = if is_narrow { "<" } else { "< Tracks" };
@@ -66,8 +69,13 @@ impl TracksView {
                 self.test_drive_button(&mut w, if is_narrow { 13.0 } else { 16.0 }, acts);
                 w.enabled = can_redo;
                 w.button(egui::Button::new("Redo"), "Ctrl+Y", || EditRedo {});
-                w.enabled = can_undo;
-                w.button(egui::Button::new("Undo"), "Ctrl+Z", || EditUndo {});
+                w.enabled = can_undo || moves;
+                let undo = egui::Button::new("Undo");
+                if !moves {
+                    w.button(undo, "Ctrl+Z", || EditUndo {});
+                } else if w.button_here(undo, "Ctrl+Z") {
+                    acts.push(Act::LetGo);
+                }
                 w.enabled = true;
                 w.menu(
                     "More",
@@ -165,6 +173,9 @@ impl TracksView {
             true => "As on every track: what you drive there can be kept, with its ghost",
             false => super::trial::NO_START,
         };
+        if w.button_here(egui::Button::new("Test drive from here"), FROM_HERE) {
+            self.builder.wants_from_here = true;
+        }
         if w.button_here(egui::Button::new("Race it"), hover) {
             self.builder.wants_race = true;
         }
@@ -184,7 +195,7 @@ impl TracksView {
         w.ui.separator();
         w.ui.strong("Go back to how it was before");
         if before.is_empty() {
-            let text = "Its state is kept here before the first change of each visit.";
+            let text = "Its state is stored here before the first change of each visit.";
             w.ui.vertical(|ui| ui.weak(text));
         }
         // Whoever goes back loses nothing of today: that is on this list then, too.

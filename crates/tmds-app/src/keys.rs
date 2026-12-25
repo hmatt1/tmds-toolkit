@@ -166,6 +166,10 @@ pub enum BuilderKey {
     Put,
     /// Enter.
     TestDrive,
+    /// The same with Shift.
+    FromHere,
+    /// Ctrl+Z while a block is being moved.
+    LetGo,
 }
 
 /// Whether any key is down, whatever it was pressed for.
@@ -174,12 +178,24 @@ pub fn is_any_down(ctx: &egui::Context) -> bool {
 }
 
 /// The builder's keys. Not while a text field, a button or a list has the keyboard.
-pub fn builder(ctx: &egui::Context, studio: &Studio, picture: egui::Id) -> Vec<BuilderKey> {
+///
+/// `moves`: a block that stands there is in the hand. Ctrl+Z lets go of that first.
+pub fn builder(
+    ctx: &egui::Context,
+    studio: &Studio,
+    picture: egui::Id,
+    mut moves: bool,
+) -> Vec<BuilderKey> {
     if ctx.text_edit_focused() {
         return Vec::new();
     }
+    let mut keys = Vec::new();
     // Only what was done to this track: nothing happens where nobody sees it.
     for undoes in undo_presses(ctx) {
+        if undoes && std::mem::take(&mut moves) {
+            keys.push(BuilderKey::LetGo);
+            continue;
+        }
         let (can_undo, can_redo) = {
             let s = studio.read();
             (s.building.can_undo(), s.building.can_redo())
@@ -192,9 +208,8 @@ pub fn builder(ctx: &egui::Context, studio: &Studio, picture: egui::Id) -> Vec<B
     }
     let focused = ctx.memory(|m| m.focused());
     if focused.is_some_and(|f| f != picture) || egui::Popup::is_any_open(ctx) {
-        return Vec::new();
+        return keys;
     }
-    let mut keys = Vec::new();
     ctx.input_mut(|i| {
         i.events.retain(|e| {
             let egui::Event::Key {
@@ -209,6 +224,12 @@ pub fn builder(ctx: &egui::Context, studio: &Studio, picture: egui::Id) -> Vec<B
             };
             if *key == Key::R && (m.is_none() || m.shift_only()) {
                 keys.push(BuilderKey::Turn { back: m.shift });
+                return false;
+            }
+            if *key == Key::Enter && m.shift_only() {
+                if !repeat {
+                    keys.push(BuilderKey::FromHere);
+                }
                 return false;
             }
             if !m.is_none() {

@@ -125,7 +125,8 @@ impl State {
             let is_over = w.shows_the_end();
             return Some(RaceDisplay {
                 clock: w.countdown().is_none().then(|| w.time_raw()),
-                is_clock_seen: is_over || finish.is_none_or(|(_, at)| is_seen(step - at)),
+                is_clock_seen: !w.is_from_here()
+                    && (is_over || finish.is_none_or(|(_, at)| is_seen(step - at))),
                 retries: w.retries().map(|_| w.respawns()),
                 kmh: w.kmh(),
                 lap: w.lap(),

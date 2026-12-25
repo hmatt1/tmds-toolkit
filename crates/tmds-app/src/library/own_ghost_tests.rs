@@ -436,7 +436,7 @@ fn a_track_from_a_save_is_built_on() {
     let mut a = with_game(&Memory::default());
     a.open(&file);
     a.rest();
-    for (n, track) in [(1, &mine), (2, &other), (3, &other)] {
+    for (n, track) in [(1, &mine), (2, &other), (2, &other)] {
         let mut views = a.app.source_views.iter_mut();
         assert!(views.any(|v| v.open_track(known_as(track))));
         a.rest();
@@ -458,6 +458,33 @@ fn a_track_from_a_save_is_built_on() {
         s.doc.all_built().map(|(_, t)| t.name.to_string()).collect()
     };
     let one = "Copy of a track from mine";
-    assert_eq!(names, [one, &format!("{one} 2"), &format!("{one} 3")]);
+    // The second time the copy was opened again that nobody has changed.
+    assert_eq!(names, [one, &format!("{one} 2")]);
     assert_eq!(std::fs::read(&file).expect("reads"), bytes);
+}
+
+/// From the middle of a track out of a save: a try, of which nothing stays. The next drive from its start is stored like any other.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_try_from_the_middle_of_an_own_track_leaves_nothing() {
+    let dir = Folder::new("own-from-here");
+    let mine = like("sta/easy/1", 1);
+    let mut a = with_game(&Memory::default());
+    a.open(&dir.file("mine.sav", &save(&[(3, &mine)])));
+    a.rest();
+    a.own_track(known_as(&mine));
+    let [_, turn, x, y, z] = mine.pieces[2];
+    let place = json!({ "cell": [x, y, z], "rotation": turn });
+    a.call("drive.start", json!({ "place": place }));
+    a.turn_until("the wheel", |a| {
+        a.app.host.studio().read().drive.wheel().is_some()
+    });
+    a.call("drive.hold", json!({ "accelerate": true }));
+    a.call("drive.step", json!({ "steps": 300 }));
+    a.call("drive.stop", json!({}));
+    a.rest();
+    assert_eq!(a.names_there(), Vec::<String>::new());
+    assert_eq!((a.items().len(), a.unsaved().len()), (0, 0));
+    a.drive(200);
+    assert_eq!(a.names_there(), ["Drive 1"]);
 }

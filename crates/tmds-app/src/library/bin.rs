@@ -142,10 +142,10 @@ fn by(item: &Item) -> &'static str {
     match item.how() {
         _ if item.is_by_program() => "by a program",
         how::MOVED => "moved here",
-        how::NOT_KEPT => "not kept",
+        how::NOT_KEPT => "not stored",
         how::UNDONE => "by Ctrl+Z",
-        how::CLOSED => "closed before it was kept",
-        how::REPLACED => "kept again with other buttons",
+        how::CLOSED => "closed before it was stored",
+        how::REPLACED => "stored again with other buttons",
         how::FOUND => "found again, without its name",
         how::UPDATED => "an older version, replaced by a newer one",
         how::TAKEN_BACK => "a newer version, taken back",
@@ -503,8 +503,10 @@ impl TmdsApp {
             };
             let fastest = match &fastest[..] {
                 [] => "",
-                [(t, _), ..] if best_on(&[*t]) == "best" => " None that you keep there is better.",
-                _ => " None that you keep there is faster.",
+                [(t, _), ..] if best_on(&[*t]) == "best" => {
+                    " None that you have stored there is better."
+                }
+                _ => " None that you have stored there is faster.",
             };
             return format!(
                 "Delete \"{}\" for good?{about}{fastest} Nobody can bring it back after that.",
@@ -536,14 +538,19 @@ impl TmdsApp {
         )
     }
 
-    /// Those of these ghosts that are the best of all that are kept on their track, one for each track: the fastest, on a platform track the one with the
-    /// fewest retries, and of two that are as good the earlier one. Where nobody knows the retries of one, none is said to be the best. `beside`: only
-    /// where there are others.
+    /// Those of these drives of one's own that are the best of all that are kept on their track, one for each track: the fastest, on a platform track the one
+    /// with the fewest retries, and of two that are as good the earlier one. Where nobody knows the retries of one, none is said to be the best. `beside`:
+    /// only where there are others.
     fn fastest_of(&self, items: &[Item], beside: bool) -> Vec<(TrackSource, String)> {
         let index = self.desk.library.index();
-        // Its track, whether it is one of these, and by what it is compared: less is better.
+        // Its track, whether it is one of these, and by what it is compared: less is better. Only one's own can be that, and only what can be driven like that.
         let finish = |i: &Item, is_this: bool| {
             let facts = i.ghost.as_ref()?;
+            let is_own = i.from.as_deref() == Some(DRIVE);
+            let is_one_go = self.is_one_go(i.own_file(), facts) != Some(false);
+            if !is_own || !is_one_go {
+                return None;
+            }
             let [t] = self.places(i.own_file(), i.on.as_deref())[..] else {
                 return None;
             };
@@ -872,8 +879,8 @@ impl TmdsApp {
         };
         text.push_str(&match closed.len() {
             0 => ".".to_owned(),
-            1 => ", and 1 ghost that was not kept is closed.".into(),
-            n => format!(", and {n} ghosts that were not kept are closed."),
+            1 => ", and 1 ghost that was not stored is closed.".into(),
+            n => format!(", and {n} ghosts that were not stored are closed."),
         });
         match (saves.len(), items.len()) {
             (0, _) => {}

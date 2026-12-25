@@ -342,6 +342,21 @@ impl Work {
         }
     }
 
+    /// On which block a test drive begins that is to begin here: the chosen one, else the one in the middle of the picture. And in which direction somebody
+    /// looks at it, x and z.
+    pub fn block_here(&self, aspect: f32) -> Option<(Block, [f32; 2])> {
+        let camera = self.orbit.camera_for(aspect);
+        let in_the_middle = || {
+            let eye = Eye::new(&camera, aspect);
+            let place = eye.block([0.0, 0.0], self.cells.as_ref()?)?;
+            self.track.layout.get(place)
+        };
+        let moved = self.hand.and_then(|h| h.from);
+        let block = self.chosen.or(moved).or_else(in_the_middle)?;
+        let ahead = [0, 2].map(|i| camera.target[i] - camera.eye[i]);
+        Some((block, ahead))
+    }
+
     pub fn is_from_above(&self) -> bool {
         self.turned.is_some()
     }
@@ -673,6 +688,7 @@ impl TracksView {
                     ..BuildMove::of(BlockAt::of(w.env(), old))
                 });
                 w.does = Some(Cue::Place);
+                w.left_from = Some(old);
             }
             // The next click picks it up again.
             (w.hand, w.seen, w.chosen, w.put_at) = (None, None, Some(block), now);
@@ -825,6 +841,7 @@ impl TracksView {
         let mut follows = !self.builder.stands_still;
         let mut only_used = self.builder.shows.only_used;
         let (is_from_above, has_ends) = (w.is_from_above(), w.ends.len() > 1);
+        let moves = w.moved().is_some();
         let place = rect.shrink(8.0);
         let right = egui::Layout::right_to_left(egui::Align::Min);
         let above = egui::UiBuilder::new().max_rect(place).layout(right);
@@ -853,6 +870,8 @@ impl TracksView {
                     "All blocks shows only those that are on the track",
                 );
             });
+            // What is being moved goes on from no end.
+            w.enabled = !moves;
             if has_ends && w.button_here(egui::Button::new("Next end"), "N: the next arrow") {
                 acts.push(Act::NextEnd);
             }
@@ -905,6 +924,11 @@ impl TracksView {
             }
             if can && w.button_here(egui::Button::new("Remove"), "Del") {
                 acts.push(Act::TakeAway);
+            }
+            let from_here = egui::Button::new("Drive from here");
+            let hover = "Shift+Enter. Puts the car down on it, without a countdown; nothing counts";
+            if can && work.has_start() && w.button_here(from_here, hover) {
+                acts.push(Act::FromHere);
             }
             return;
         }

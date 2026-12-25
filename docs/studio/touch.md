@@ -43,11 +43,19 @@ The game's clock and speed are in the lower corners of the picture, where the th
 - **On its side** the fields are left and right of it. On 844 x 390 that leaves 499 x 374 points for the picture: the shape of the DS screen, so nothing is missing that the game shows.
 - **Upright** they are below it.
 - **While somebody drives by touch** the rest of the app is gone: the row of views, the line at the bottom, the bar with its buttons. 
-While the race stands, in a pause or after the finish, the fields and buttons **stay where they are**; what does nothing then is paler, and *Resume* is where *Pause* was. A bar under the picture has *Stop* and *Sound*, with an arrow as wide as a thumb for the card in which each sound has a switch, the music first. A card that comes up under somebody's fingers does nothing until all of them are lifted. *Keys* and *Physics* are not there: they are for a keyboard and a large screen. The app's own bars come back if there is a problem to tell of.
+While the race stands, in a pause or after the finish, the fields and buttons **stay where they are**; what does nothing then is paler, and *Resume* is where *Pause* was. A bar under the picture has *Stop*, *Sound* with an arrow as wide as a thumb for the card in which each sound has a switch, the music first, and *Against*. A card that comes up under somebody's fingers does nothing until all of them are lifted. *Keys* and *Physics* are not there: they are for a keyboard and a large screen. The app's own bars come back if there is a problem to tell of.
+
+**After the finish** ([hunting.md](hunting.md) 3), when the drive is stored by itself:
+
+- Gas and brake do nothing any more, so their whole field is one large **Restart**: the thumb that was on the gas drives again. Only after a second, and only for a finger that comes down after that: whoever has just come over the line still means the gas, and taps it once more. It doesn't wait until the car stands, or quick tries would be slower.
+- **Watch it** is where *Pause* was, and *Stop* asks nothing.
+- What the app has to say (*1 finished drive is not stored*, *Ask my browser to keep them*) lies over the picture, above the clock, with buttons of 44 points. The app's bars don't come back for it, or the picture would move just when somebody has finished. On its side there is no room above the clock, so it lies over it there: the time is at the top, too.
+- The bar under the picture has *Against* as well, and in its list the switch *Store finished drives*, which is on the card *Keys* otherwise.
+
 
 Small buttons, at least 44 points high as Apple and Google ask for: *Restart*, *Back 2 s*, *Checkpoint*, *Pause*, *Camera* and *Horn*. *Restart*, *Back 2 s* and *Checkpoint* cost time, or on a platform track a retry and with it a medal, so they are never next to a field: there are *Pause*, *Camera* and *Horn*. **In a test drive** of a track that somebody builds ([track-builder.md](track-builder.md) 2.4) there is one more, *Back to building*, also in the row that is not next to a field. It is there all the time, and there is no *Stop* then.
 
-Where whoever has keys is told which one helps, after a crash, on the roof, in a fall or off the track, *Checkpoint* **lights up**.
+Where whoever has keys is told which one helps, after a crash, on the roof, in a fall or off the track, *Checkpoint* **lights up**. Not any more behind the finish: there *Restart* is what helps, and it is large.
 
 ## When they appear
 

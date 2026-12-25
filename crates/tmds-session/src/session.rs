@@ -136,6 +136,10 @@ pub struct State {
     pub(crate) earlier: Vec<LastDrive>,
     /// How many have been held in this window ([`LastDrive::id`]).
     pub(crate) held_so_far: u64,
+    /// Those that the host stores by itself.
+    pub(crate) finished: crate::finished::Finished,
+    /// Whom the person races, and their best.
+    pub(crate) rivals: crate::rival::Rivals,
     /// The kept drives that undo has taken away, the last one at the end. They are nowhere else.
     pub undone: Vec<LastDrive>,
     /// The numbers of kept drives, and which of them are nowhere but here.
@@ -155,6 +159,12 @@ pub struct State {
     pub(crate) brought: BTreeSet<u32>,
     /// The numbers of copies of ghosts, and whether anybody outside this session has the file ([`Session::set_copy_known`]).
     pub(crate) copies: BTreeMap<u32, bool>,
+    /// The numbers of kept drives and runs that a program has driven or put together, whoever has kept them.
+    pub(crate) by_program: BTreeSet<u32>,
+    /// Runs that were kept as they were copied: the bytes of the ghost whose drive they still are.
+    pub(crate) same_drive: BTreeMap<u32, std::sync::Arc<[u8]>>,
+    /// The ghost that the followed one is compared with, if the view has said so.
+    pub(crate) compared: Option<GhostKey>,
     /// See [`Session::drives_are_named`].
     pub(crate) named: u32,
     /// Ghosts of the open track that are only in the host's storage: there are too many to show them all.
@@ -519,7 +529,9 @@ impl Session {
     /// Something has changed: the list of ghosts follows the document, and the clock stays within what is left of the race.
     fn settle(&mut self) {
         self.tell_history();
+        let along = self.state.along();
         if let Some(race) = &mut self.state.race {
+            race.along = along;
             let (doc, clock) = (&self.state.doc, &mut self.state.stage.transport);
             race.sync(doc);
             let was = race.start(doc);
@@ -1097,10 +1109,16 @@ impl Session {
             let moved = w.advance(seconds, seen);
             w.smooth = self.state.stage.transport.smooth;
             let (step, to_go) = (w.step_shown(), w.to_go());
-            let moves = moved || w.smooth && w.is_running();
+            let goes_on = moved || w.smooth && w.is_running();
+            let is_done = w.finish_raw().is_some() && !w.is_running();
             self.state.stage.transport.follow(step, to_go);
             self.note_test_drive();
-            return moves;
+            self.note_best_before();
+            if is_done {
+                // It has rolled out, or stands behind the line: paused, or nobody looks. What is still to come of it is no loss.
+                self.hand_over();
+            }
+            return goes_on;
         }
         let State {
             doc,
@@ -1249,6 +1267,10 @@ impl Session {
         match start {
             Ok(Ok(world)) => {
                 self.jobs.end(p.job, JobState::Done);
+                let world = match p.from {
+                    Some(place) => world.from_here(place),
+                    None => world,
+                };
                 let wheel = Wheel::new(&p, tmds_sim::Driver::new(world), following);
                 self.sit_down(wheel);
             }
@@ -1267,6 +1289,15 @@ impl Session {
         };
         let run = run.filter(|n| self.state.doc.run(*n).is_some());
         wheel.run = run;
+        if let Driving::Preparing(Preparing {
+            over: Some((n, _)), ..
+        }) = self.state.drive
+        {
+            // What it goes on from may have been put together already.
+            let block = self.state.doc.file(n).and_then(|f| f.block());
+            let bits = block.and_then(tmds_sim::ghost::Block::not_in_one_go);
+            wheel.not_in_one_go |= bits.unwrap_or(0);
+        }
         self.state.ended = None;
         self.state.drive = Driving::At(Box::new(wheel));
         self.settle();
@@ -1379,7 +1410,8 @@ impl Session {
         by: By,
         over: Option<(u32, usize)>,
         skin: u8,
-        against: Option<GhostKey>,
+        (against, is_fixed): (Option<GhostKey>, bool),
+        from: Option<tmds_sim::Place>,
     ) -> JobId {
         self.leave_the_wheel(false);
         let tests = self.state.tested_by(by.who).filter(|_| over.is_none());
@@ -1389,10 +1421,12 @@ impl Session {
             who: by.who,
             skin,
             against,
+            is_fixed,
             over,
             begun: false,
             turns: 0,
             tests,
+            from,
         });
         self.settle();
         self.get_to_the_wheel();

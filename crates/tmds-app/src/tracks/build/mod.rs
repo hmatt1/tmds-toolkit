@@ -80,6 +80,10 @@ pub struct Builder {
     picked_at: f64,
     /// Somebody wants to drive on it, as soon as this frame is over.
     wants_trial: bool,
+    /// The menu's button for [`Act::FromHere`] was pressed.
+    wants_from_here: bool,
+    /// On which block it begins then, if not at the start, and in which direction somebody looks at it.
+    from: Option<(Block, [f32; 2])>,
     /// Or to race on it.
     wants_race: bool,
     /// The track that was opened as a race last: of two that are laid out alike it is this one.
@@ -113,6 +117,8 @@ struct Work {
     /// The place where the most blocks are close together, if it is worth a word; and whose somebody has looked at already.
     crowd: Option<Crowd>,
     crowd_seen: Option<[u8; 3]>,
+    /// The person has just taken it away from there, or moved it: perhaps out of the road.
+    left_from: Option<Block>,
     /// With the next change the road goes on from the end that is nearest to here, with something in the hand.
     goes_on_at: Option<[f32; 3]>,
     hand: Option<Hand>,
@@ -177,6 +183,8 @@ enum Act {
     TakeAway,
     /// Takes the chosen block into the hand.
     PickUp,
+    /// What was picked up is where it was: instead of an undo.
+    LetGo,
     Nothing,
     NextEnd,
     FromAbove,
@@ -184,6 +192,8 @@ enum Act {
     Pick(u8),
     Help(Help),
     TestDrive,
+    /// A test drive from the chosen block, or from the one in the middle of the picture.
+    FromHere,
 }
 
 impl From<BuilderKey> for Act {
@@ -199,6 +209,8 @@ impl From<BuilderKey> for Act {
             BuilderKey::ShowAll => Self::ShowAll,
             BuilderKey::Put => Self::Put,
             BuilderKey::TestDrive => Self::TestDrive,
+            BuilderKey::FromHere => Self::FromHere,
+            BuilderKey::LetGo => Self::LetGo,
         }
     }
 }
@@ -221,6 +233,7 @@ impl Work {
             sizes: RefCell::default(),
             crowd: None,
             crowd_seen: None,
+            left_from: None,
             goes_on_at: None,
             hand: None,
             was_emptied: false,
@@ -286,7 +299,7 @@ impl Work {
         let crowd = self.cells.as_ref().and_then(|c| fullest(l, c));
         self.crowd = crowd.filter(|c| c.places.len() >= WORTH_A_WORD);
         self.is_known = kit.fits(l.environment()).is_some();
-        self.ends = kit.ends(l).unwrap_or_default();
+        let old_ends = std::mem::replace(&mut self.ends, kit.ends(l).unwrap_or_default());
         self.chosen = self.chosen.filter(|c| l.blocks().any(|(_, b)| b == *c));
         let put = self.put.take();
         let put = put.filter(|(p, _)| l.blocks().any(|(_, b)| b == *p));
@@ -296,7 +309,17 @@ impl Work {
             ends.iter().any(own)
         };
         let goes_on_at = self.goes_on_at.take();
+        // Where the road has been opened. The ends of what was moved are none of it.
+        let opened = self.left_from.take().and_then(|b| {
+            let is_new = |e: &&End| find(&old_ends, e).is_none();
+            let is_its = |e: &&End| l.get(e.place).is_some_and(|b| Some(b) == self.chosen);
+            let new = ends.iter().filter(|e| is_new(e) && !is_its(e));
+            let new: Vec<End> = new.copied().collect();
+            let at = [0, 1, 2].map(|i| f32::from(b.cell[i]) * [32.0, 8.0, 32.0][i]);
+            nearest(&new, at)
+        });
         let end = match (put, self.end) {
+            _ if opened.is_some() => opened,
             (None, _) if goes_on_at.is_some() => goes_on_at.and_then(|at| nearest(ends, at)),
             // A tree beside the road is no reason to go on elsewhere.
             (Some((p, false)), Some(old)) if !has_own(p) => find(ends, &old),
@@ -357,7 +380,8 @@ impl Work {
             None => None,
         };
         self.was_emptied = self.hand.is_none() && (hand.is_some() || self.was_emptied);
-        if put.is_some() && was_whole && !self.ends.is_empty() {
+        let is_open = put.is_some() && was_whole && !self.ends.is_empty();
+        if is_open || opened.is_some() && self.missing.is_empty() {
             self.said = Some(words::OPEN_AGAIN.to_owned());
         }
     }
@@ -375,7 +399,9 @@ impl Work {
         self.end = end;
         let offers = end.and_then(|e| self.kit.offers(&self.track.layout, &e));
         self.offers = offers.unwrap_or_default();
-        self.row = end.map_or(0, |e| e.cell[1]);
+        if self.moved().is_none() {
+            self.row = end.map_or(0, |e| e.cell[1]);
+        }
         self.changes += 1;
         self.hand = self.next_hand(self.hand);
     }
@@ -404,11 +430,22 @@ impl Work {
         (self.goes_round, self.was_emptied) = (false, false);
     }
 
+    /// The block that is being moved, as it stands in the track.
+    fn moved(&self) -> Option<Block> {
+        self.hand.and_then(|h| h.from)
+    }
+
+    /// The hand lets go of it, and it is where it was.
+    fn let_go(&mut self) {
+        if let Some(b) = self.moved() {
+            (self.hand, self.chosen, self.said) = (None, Some(b), None);
+        }
+    }
+
     /// The track as it is seen: without the block that is being moved.
     fn without_the_moved(&self) -> Layout {
         let mut l = self.track.layout.clone();
-        let from = self.hand.and_then(|h| h.from);
-        if let Some(place) = from.and_then(|b| hand::place_of(&l, b)) {
+        if let Some(place) = self.moved().and_then(|b| hand::place_of(&l, b)) {
             l.take(place);
         }
         l
@@ -416,6 +453,10 @@ impl Work {
 
     /// The end after the chosen one.
     fn next_end(&mut self) {
+        if self.moved().is_some() {
+            // It goes on from none.
+            return;
+        }
         let at = self
             .end
             .and_then(|e| self.ends.iter().position(|x| *x == e));
@@ -524,12 +565,15 @@ impl Work {
         self.goes_round = false;
         h.turn = seen.block.turn;
         let row = (now + by).clamp(low.into(), high.into());
-        if row == now {
+        // One that the game has put lower than its editor does would rise by going down.
+        if row == now || (row > now) != (by > 0) {
             // The one moment in which that has to be said.
             self.said = Some(match (by > 0, high) {
                 (true, 0) => "This block only stands on the ground.".into(),
                 (true, _) => "This block can't stand any higher.".into(),
-                (false, _) if low > 0 => "This block only stands above the ground.".into(),
+                (false, _) if low > 0 && now > 0 => {
+                    "This block only stands above the ground.".into()
+                }
                 (false, _) => "It stands on the ground already.".into(),
             });
             return;
@@ -542,6 +586,8 @@ impl Work {
     /// Somebody has clicked on a picture: takes the block into the hand. The one that they have there goes back; one that has come there by itself is theirs
     /// from now on.
     fn pick(&mut self, id: u8) {
+        // One that is being moved is where it was, also if this is of the same kind.
+        self.hand = self.hand.filter(|h| h.from.is_none());
         self.chosen = None;
         self.was_emptied = false;
         match &mut self.hand {
@@ -752,7 +798,7 @@ impl TracksView {
             let is_untouched = {
                 let s = self.playback.state();
                 let record = s.building.record(number);
-                record.is_some_and(|r| r.is_like_the_games())
+                record.is_some_and(|r| r.is_like_the_games(&work.kit, &work.track))
             };
             if is_untouched {
                 // Those of the game are as they are.
@@ -859,7 +905,9 @@ impl TracksView {
         let mut acts = Vec::new();
         if let Some(id) = self.view_id {
             let studio = &self.playback.studio;
-            let keys = crate::keys::builder(ui.ctx(), studio, id);
+            let work = self.builder.work.as_ref();
+            let moves = work.is_some_and(|w| w.moved().is_some());
+            let keys = crate::keys::builder(ui.ctx(), studio, id, moves);
             acts.extend(keys.into_iter().map(Act::from));
             // The bar stays where it is, whatever is in the hand.
         }
@@ -880,6 +928,9 @@ impl TracksView {
         self.building_place(ui, acts);
         self.builder_sound_card(ui, rect);
         self.builder_heard(ui.ctx());
+        if std::mem::take(&mut self.builder.wants_from_here) {
+            self.act(Act::FromHere);
+        }
         if std::mem::take(&mut self.builder.wants_trial) {
             self.begin_test_drive(ui.ctx());
         }
@@ -920,12 +971,14 @@ impl TracksView {
                     w.pick_up(b, None);
                 }
             }
+            Act::LetGo => w.let_go(),
             Act::TakeAway => {
-                let moved = w.hand.and_then(|h| h.from);
+                let moved = w.moved();
                 if moved.is_some() {
                     w.hand = None;
                 }
                 if let Some(b) = w.chosen.take().or(moved) {
+                    w.left_from = Some(b);
                     let at = BlockAt::of(w.env(), b);
                     w.does = Some(Cue::Delete);
                     self.playback.studio.send(BuildRemove::of(vec![at]));
@@ -952,6 +1005,10 @@ impl TracksView {
             }
             Act::Help(help) => self.help(help),
             Act::TestDrive => self.builder.wants_trial = true,
+            Act::FromHere => match w.block_here(self.aspect) {
+                Some(block) => (self.builder.wants_trial, self.builder.from) = (true, Some(block)),
+                None => w.said = Some(words::NO_BLOCK_HERE.to_owned()),
+            },
         }
         self.screen.render_needed = true;
     }

@@ -305,9 +305,10 @@ impl Driver {
         self.drive.state()
     }
 
-    /// Where the race is, in the steps of a ghost: step *n* is what record *n* shows. Negative in the countdown.
+    /// Where the race is, in the steps of a ghost: step *n* is what record *n* shows. Negative in the countdown. A test drive from the middle of a track
+    /// ([`World::from_here`]) has none, and begins with 0.
     pub fn step(&self) -> i64 {
         let first = self.drive.attempt().first;
-        (self.drive.progress().driven - first) as i64 - COUNTDOWN as i64
+        (self.drive.progress().driven - first) as i64 - self.drive.world().countdown() as i64
     }
 }

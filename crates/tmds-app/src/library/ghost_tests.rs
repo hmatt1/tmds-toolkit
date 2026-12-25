@@ -292,6 +292,7 @@ fn a_race_is_known_by_its_start() {
             checkpoints: 2,
             start: [x, 0, 0],
             track: None,
+            going: None,
             retries: None,
             kind: None,
             more: serde_json::Map::new(),

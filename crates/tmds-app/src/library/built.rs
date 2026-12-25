@@ -368,6 +368,8 @@ impl TmdsApp {
             ghost: None,
             on: None,
             look: None,
+            from: None,
+            by_itself: false,
         };
         let mut links = self.desk.built.links.iter_mut();
         let Some(link) = links.find(|l| l.number == number) else {

@@ -106,6 +106,12 @@ impl Hint {
         self.is_there()
     }
 
+    /// As if somebody needed it.
+    #[cfg(test)]
+    pub fn is_there_now(&mut self) {
+        self.there = Some(self.step);
+    }
+
     /// Whether it is to be seen, as it was found last.
     pub fn is_there(&self) -> bool {
         self.there.is_some() && !self.off

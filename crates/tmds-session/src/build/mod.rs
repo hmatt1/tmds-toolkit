@@ -30,8 +30,9 @@ use tmds_core::tracks::{TimeOfDay, Track, TrackKind, TrackLibrary, TrackSource, 
 use crate::document::{Document, Part, Value};
 use crate::error::{Error, Kind};
 use crate::history::Caller;
+use crate::score::{Retries, Score};
 
-pub use commands::{BlockAt, EndAt, NewBlock, SideName, TrackRef};
+pub use commands::{BlockAt, EndAt, NewBlock, PlaceAt, SideName, TrackRef};
 pub use file::{MAX_TRACK_FILE, is_ours, name_of};
 pub(crate) use file::{read, write, write_to_store};
 pub use solve::medal_of;
@@ -180,10 +181,11 @@ impl Record {
         self.version
     }
 
-    /// Whether it was begun with a track of the game, and nobody has changed it in an earlier visit.
-    pub fn is_like_the_games(&self) -> bool {
-        let from = self.rest.get("begun_from").and_then(|f| f.get("track"));
-        self.before.is_empty() && from.is_some_and(Json::is_string)
+    /// Whether it is a copy of a track of the game that is still laid out as it was made.
+    pub fn is_like_the_games(&self, kit: &BlockKit, of: &BuiltTrack) -> bool {
+        let from = self.rest.get("begun_from");
+        let field = |name| from.and_then(|f| f.get(name)).and_then(Json::as_str);
+        field("track").is_some() && field("layout") == Some(&file::to_hex(&kit.fingerprint(of)))
     }
 
     /// The best time on a layout.
@@ -198,8 +200,14 @@ impl Record {
     pub fn add_time(&mut self, layout: [u8; 20], new: &Finished<'_>, spared: &[[u8; 20]]) -> bool {
         let kind = self.kind();
         let is_platform = kind == TrackKind::Platform;
+        // What is better is for [`Score`] to say, here as everywhere.
         let rank = |is_one_go: bool, retries: u32, time: u32| {
-            (!is_one_go, if is_platform { retries } else { 0 }, time)
+            let retries = match is_platform {
+                true => Retries::Known(retries),
+                false => Retries::DontCount,
+            };
+            let time_raw = i32::try_from(time).unwrap_or(i32::MAX);
+            (!is_one_go, Score { time_raw, retries }.rank())
         };
         let is_one_go = tmds_sim::ghost::is_one_go(new.not_in_one_go);
         let same = |t: &BestTime| (t.layout, t.kind) == (layout, kind);

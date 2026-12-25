@@ -237,7 +237,7 @@ def drive(p, size, keep, name):
     if canvas != [w * SHARP, h * SHARP]:
         raise RuntimeError(f"the canvas is {canvas}")
     p.run(ADD)
-    p.until("It is kept in this browser")
+    p.until("It is stored in this browser")
     p.tap("OK")
     p.tap("Drive")
     texts = p.until("Gas")
@@ -304,7 +304,7 @@ def drive(p, size, keep, name):
     p.up(1)
     p.shot(keep, f"{name}_stopped")
     p.tap("Keep it")
-    p.until("Drive 1 is kept on this device.")
+    p.until("Drive 1 is stored on this device.")
     p.until("Library")
     p.shot(keep, f"{name}_kept")
     # On its side there is no room for the list. So the phone is turned.

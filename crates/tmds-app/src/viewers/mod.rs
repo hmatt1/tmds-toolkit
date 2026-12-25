@@ -37,6 +37,8 @@ pub struct OpenContext<'a> {
     pub bytes: &'a [u8],
     /// The source the file comes from (to read related files).
     pub source: Option<Rc<dyn DataSource>>,
+    /// The game that is open beside a single file, for what the file is compared with.
+    pub game: Option<Rc<crate::rom_source::RomSource>>,
     /// The app's wgpu state (device, queue, egui renderer), if it runs on wgpu.
     pub render_state: Option<egui_wgpu::RenderState>,
 }
@@ -70,6 +72,11 @@ pub const REGISTRY: &[Registration] = &[
         name: "NitroSystem model (.nsbmd)",
         matches: crate::model_view::matches,
         open: Open::WithContext(crate::model_view::open),
+    },
+    Registration {
+        name: "3D model (.glb)",
+        matches: crate::model_view::glb_view::matches,
+        open: Open::WithContext(crate::model_view::glb_view::tabs),
     },
 ];
 
@@ -367,6 +374,7 @@ mod tests {
             path,
             bytes,
             source: None,
+            game: None,
             render_state: None,
         }
     }

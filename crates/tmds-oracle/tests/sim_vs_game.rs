@@ -1642,3 +1642,103 @@ fn read_by_the_game(files: &[(String, Vec<u8>)]) {
     }
     eprintln!("read by the game: {} files, {records} records", files.len());
 }
+
+/// A test drive from any place, as the track editor has it: on every track from cells with a block, above and beside it, in all four directions, driven with random buttons
+/// and put back again and again. Every number of the car, the near pieces and the race after every update.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_DECOMP_DIR"]
+fn from_any_place_agrees() {
+    use tmds_oracle::sim::GameEnd;
+    let mut g = open_game();
+    let mut n = Counts::default();
+    let mut rng = Rng(0x5EED_F00D);
+    let names: Vec<_> = tmds_core::tracks::TrackSource::with_track_table();
+    for (k, source) in names.iter().enumerate() {
+        for i in 0..8u64 {
+            let course = Course::new(source, 0);
+            let pieces = &course.track.placement.pieces;
+            let p = &pieces[rng.below(pieces.len() as u64) as usize];
+            let near = |v: u8, by: i32| (i32::from(v) + by).clamp(0, 19) as u8;
+            let [x, y, z] = p.grid_pos;
+            let cell = match i {
+                // Where somebody would point.
+                0..=3 => [x, y, z],
+                // Above it, and beside it, where perhaps nothing is.
+                4 | 5 => [x, near(y, rng.range(1, 6)), z],
+                6 => [near(x, rng.range(-2, 2)), y, near(z, rng.range(-2, 2))],
+                _ => std::array::from_fn(|_| rng.below(20) as u8),
+            };
+            let turn = rng.below(4) as u8;
+            let course = course.beginning_at(cell, turn);
+            let name = format!("{} from {cell:?}, {turn}", course.name);
+            let game = g.track(&course.game, 0).unwrap();
+            let mut s = course.world.start(Buttons::NONE);
+            if game == GameEnd::SixthPiece {
+                n.add("sixth pieces at the start");
+                continue;
+            }
+            same_test_state(&course, &s, &mut g)
+                .unwrap_or_else(|e| panic!("{name}: the start: {e}"));
+            n.add("starts");
+            assert!(s.race.started && !s.race.waiting_for_start);
+            if s.car.body.position[1] > 0x4000 {
+                n.add("starts above the ground");
+            }
+            let mut driver = Driver::new((k * 8) as u64 + i, Vec::new());
+            (driver.respawn_one_in, driver.restart_one_in) = (250, 400);
+            for u in 0..700 {
+                let raw = driver.next(&s);
+                let clean = Buttons::from_pad(raw, s.buttons_before);
+                let ours = tmds_sim::step(&course.world, &mut s, clean, &mut ());
+                let theirs = g.update(raw.0, 1).unwrap();
+                let events = match (ours, theirs) {
+                    (Ok(e), GameEnd::Done) => e,
+                    (Err(tmds_sim::Stop::SixthNearPiece { .. }), GameEnd::SixthPiece) => {
+                        n.add("sixth pieces");
+                        break;
+                    }
+                    other => panic!("{name}: update {u}: the ends differ: {other:?}"),
+                };
+                same_test_state(&course, &s, &mut g)
+                    .unwrap_or_else(|e| panic!("{name}: update {u}, buttons {raw:?}: {e}"));
+                n.add("updates");
+                if events.put_back.is_some() {
+                    n.add("put back");
+                }
+                let through = s.race.triggers(&course.world.track);
+                if events.put_back.is_none() && through.iter().any(|t| t.inside) {
+                    n.add("through a checkpoint or finish");
+                }
+                assert!(
+                    (
+                        events.checkpoints,
+                        events.laps_ended,
+                        events.finish,
+                        events.started
+                    ) == (0, 0, None, false),
+                    "{name}: nothing counts"
+                );
+            }
+        }
+    }
+    n.print("from any place:");
+    n.at_least(&[
+        ("starts", 900),
+        ("starts above the ground", 200),
+        ("updates", 500_000),
+        ("put back", 2_000),
+        ("through a checkpoint or finish", 100),
+    ]);
+}
+
+/// [`same_state`] without the respawn piece: there is none, and nobody reads it.
+fn same_test_state(
+    course: &Course,
+    s: &State,
+    g: &mut tmds_oracle::sim::SimGame<'_>,
+) -> Result<(), String> {
+    // `raceTrackIndexOf` says 0 for no piece.
+    let mut s = *s;
+    s.race.respawn_piece = 0;
+    same_state(&course.world, &s, g)
+}

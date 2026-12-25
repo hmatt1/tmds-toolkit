@@ -56,6 +56,21 @@ pub fn needs(missing: &[Missing]) -> (String, &'static str, Help) {
     (text.to_owned(), button, help)
 }
 
+/// Nobody can tell from where.
+pub const NO_BLOCK_HERE: &str =
+    "There is no block in the middle of the picture. Click on the one to drive from.";
+
+/// A hole, a pillar: the car would fall through, or stand on top.
+pub const NOT_ON_THIS_BLOCK: &str =
+    "There is no road in the middle of this block to put the car on. Take the block before it.";
+
+/// What a drive from the middle of the track is not. `between`: what is between the two sentences, a new line on a phone.
+pub fn from_here(has_laps: bool, is_platform: bool, between: &str) -> String {
+    let laps = if has_laps { "laps, " } else { "" };
+    let retries = if is_platform { "retries, " } else { "" };
+    format!("Just a try from here.{between}Nothing counts: checkpoints, {laps}{retries}the finish.")
+}
+
 /// From a track that is only looked at into the builder.
 pub const BUILD_ON: &str = "Build on it";
 /// From a track that is not one's own.

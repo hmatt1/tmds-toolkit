@@ -89,14 +89,14 @@ A save without the game waits, with one button: **Add your game…**.
 
 | What happens | What the user sees |
 |---|---|
-| Refused by the browser, or no folder to write to | Everything works. Things are marked *only open now*, with **Close** and without **Keep it** or **Move to the bin**. Library says why, and so does the start page, in place of the box, which could not keep its word. No message pops up |
-| Full | The file is open anyway. A message says that it could not be kept. A newer version of a save is then open beside the old one, which is still kept. Deleting works all the same: the bytes go first. Moving to the bin never does that: if the list can't be written, nothing has moved (§15.3) |
-| It never answers | After 10 s it counts as refused, and a message says so. If it does answer after all, what is still open is kept, and that is said; what was closed since is forgotten again |
-| Something has failed, and everything that was kept is gone | "What you had kept is not in this browser any more: another tab has forgotten everything, or the browser has cleared its storage." What is open stays open. It is said as well if the next thing works, because it finds a list as new as on a first visit |
+| Refused by the browser, or no folder to write to | Everything works. Things are marked *not stored*, with **Close** and without **Keep it** or **Move to the bin**. Library says why, and so does the start page, in place of the box, which could not keep its word. No message pops up |
+| Full | The file is open anyway. A message says that it could not be stored. A newer version of a save is then open beside the old one, which is still kept. Deleting works all the same: the bytes go first. Moving to the bin never does that: if the list can't be written, nothing has moved (§15.3) |
+| It never answers | In a browser each single answer has 8 s, and one more for each 2 MB, or 30 s for the first look at the list: then the change counts as not done, and is tried again later ([7.2](#72-limits-and-clearing)). Whatever takes longer than 10 s in all counts as refused, and a message says so. If it does answer after all, what is still open is kept, and that is said; what was closed since is forgotten again |
+| Something has failed, and everything that was kept is gone | "What you had stored is not in this browser any more: another tab has forgotten everything, or the browser has cleared its storage." What is open stays open. It is said as well if the next thing works, because it finds a list as new as on a first visit |
 | Another window holds it (desktop) | "What you have kept can't be read just now", with **Try again**. Never "nothing is kept" |
 | Something can't be read this time | "Your game couldn't be opened just now", with **Try again**. Only bytes that were read whole and are not what they were are called damaged |
 | Something can't be removed | "It is deleted from your library, but the copy is still on this device". Never only "deleted". The next start, or the next look at the window, tries again |
-| Our database is gone, and other things of the address are not | The start page says **You have kept files in this browser before, and they are not here any more.** A small mark beside the database (`tmds-toolkit.library-kept` in `localStorage`, there as long as something is kept) tells |
+| Our database is gone, and other things of the address are not | The start page says **You have stored files in this browser before, and they are not here any more.** A small mark beside the database (`tmds-toolkit.library-kept` in `localStorage`, there as long as something is kept) tells |
 | Slow | From 0.7 s on the window says what it waits for, after 4 s that it takes longer than usual. The start page is never shown before it is known that no game will come: it would look as if that were gone |
 | Cleared by the browser | **We can't know that.** A browser clears a whole address at once, the mark included, so it looks like a first visit. The start page therefore always has a small link, **Been here before, and your files are gone?**, which explains it and mentions an exported library |
 | A kept file is damaged | Its row says so, with **Delete for good…** (the game: **Forget**): nobody could put it back out of the bin. Adding the file again repairs it |
@@ -208,6 +208,8 @@ Single files   car.nsbmd                    Model · 38 KB · kept         [Open
 - The format has no check value. A wrong byte in the middle can leave a ghost that is as good as any, with a car a little beside its way.
 - **A ghost file that fits the open race** goes there at once. For another race there is **Watch it**: nobody is taken away from a track unasked.
 
+**Finished drives are stored by themselves** (`library/hunting.rs`, [hunting.md](hunting.md) 3), unless *Store finished drives* or the box is switched off. No message says so but the line under the finish; and as long as some can't be stored, one line in every view: *2 finished drives are only here: there is no room left on this device.* **Save them as a file** · **Empty the bin (38 MB)**.
+
 **Kept drives** (`library/on_track.rs`). A drive that somebody keeps is a ghost like the others:
 
 - It is stored at once, by the box and with the same words as a save, but under the picture and not in the bar above, so that it is said once. **Don't keep it** moves it to the recycle bin, and it stays on
@@ -310,6 +312,22 @@ Sources: [MDN](https://developer.mozilla.org/en-US/docs/Web/API/Storage_API/Stor
 - Clearing by the browser is rare according to Chrome's team (web.dev, same page), and costs the user two actions. That is why export is a
   button and not a reminder.
 
+**What "stored" means in a browser: it is on the disk,** as far as a browser can say that. We ask it to wait for the disk before it says so (`durability: "strict"`), as **Move to the bin**, **Put back** and **Undo** write the bytes anew under another name and delete the old ones in the same change: otherwise a power
+cut within the next seconds could take an older drive or save with it, and not only the newest. What was half on the disk all the same is noticed by its SHA-1, and said to be damaged. On the desktop a file is on the disk before anything is said, too (7.3).
+
+**Chrome's and Edge's storage can stop for good.** Seen in the tests (`store.html`), in Chrome in up to one of four visits and in Edge in one of twenty, more or fewer with how busy the computer is; in those visits never in Firefox. Always at the same place. (On a computer that was nearly full, Firefox did not answer either, in 6 of 10 visits: there it was the opening of a database after it had been deleted. That has not been looked into.) Measured in December 2026:
+
+- A page was closed in the middle of writing a file, some time later the database was deleted under the open page and made again, and then a file is stored. All requests of that transaction are answered, `complete` and `abort` never come, and `abort()` is refused (`InvalidStateError`): the browser is
+  writing already, and does not come to an end.
+- **From then on nothing at this address gets an answer:** no new connection, no other database, no other tab, and not after a reload either. It works again as soon as the whole browser was closed and opened (each time that was tried).
+- **The pages that are closed in the middle are what it takes:** without them it hung in none of 45 visits in Chrome and none of 40 in Edge.
+- **How we store makes no difference.** `strict` hung in 24 of 90 visits in Chrome and 8 of 90 in Edge, `relaxed` in 23 and 4; without any word about it it hangs as well. Nor does it help to pause before storing, not to empty the database before, or to ask for the databases' names instead of making one to see whether there is one.
+  A first count had none of 100 without `strict`. That was chance and timing: it needs many visits, side by side and on a quiet computer.
+- The same steps without any of our code have not brought it about in some thousand rounds, so there is no small page for a report to the browser's makers yet.
+
+So nobody waits for ever (`in_time` in `web.rs`). What gets no answer is taken back if that is still possible, counts as not stored, and is tried again on the usual occasions, each time with a new connection; one that opens too late is closed. If the first try was done after all, the next one finds it: the same bytes
+are never on the list twice. The line says what helps, and that a reload does not. A finished drive that only waits for the storage is in `localStorage` when the browser is closed ([hunting.md](hunting.md) 3.1), and the next visit stores it.
+
 ### 7.3 Desktop: a copy in our folder
 
 | System | Folder |
@@ -360,12 +378,14 @@ The same JSON on both sides, as `library.json` or as one record in the database:
   tabs are needed.
 - **`track`** is the kind of a track that is built here, with ids like `tf4` ([track-builder.md](track-builder.md) 4.2). Its `name` here is only what it is, like *A Stadium track, 12 blocks*: the name somebody has given it is in its file. It is the one thing that changes while it is kept: `Edit::Rewrite` stores the new bytes, then the list, and then the old bytes go, all under the same id. If another window has changed it meanwhile, that is refused (`Changed`), and both are kept. Versions that don't know it leave it alone; one that somebody opens there is filed under `other`, and this version finds it there.
 - **`ghost`** (only for ghosts): finish time, laps, checkpoints, where the car starts, the fingerprint of its track if it has one (`track`), and on a platform track its retries (`retries`), which decide there what the best one is: so the page need not read them all; and by which rules it was driven (`kind`: `race`, `platform`, `puzzle`), since a race that somebody has built can have a puzzle's fingerprint ([more-tracks.md](more-tracks.md) 3.7). It is read from the file again whenever that comes in. Fields in it that a version does not know stay, from 2026-12-24 on. Versions before that drop them, and with them `retries`: where a
-  drive on a platform track has none on the list, its file is read once, and the list gets them back (`Edit::Retries`).
+  drive on a platform track has none on the list, its file is read once, and the list gets them back (`Edit::Know`, which brings back how it was driven as well).
 - **`on`** (only for ghosts): the race it was driven on (`sta/extreme/4`), or that somebody has said it is of. It only decides between races that fit.
 - **`look`** (only for ghosts, and only if somebody has chosen anything): paint, colour, how solid, name tag, start, tags, lock, and whether its line is shown and its one colour ([ghost-list.md](ghost-list.md) 5). Each field is checked by itself when it is
   used, and what a newer version has written there stays. An exported library does not have it.
+- **`from`** (only for ghosts): `drive` if the person has driven it here, `file` if somebody has added it, `program` if a program has made it. Without it nobody knows: so it is with everything that was kept before there was this. `asked`: somebody was asked, and wants to say it one by one (a version before this one leaves it as it is). **Mine** on a ghost's card changes it. An exported library has it, too; whoever adds one is asked once for the whole file whose the drives in it are (`hunting.md` 6.1); until that is answered they are `asked`.
+- **`by_itself`** (only for ghosts): `true` as long as nobody has done anything with a drive that was stored by itself. Only those go when somebody makes room. In `ghost`, **`going`** is part 3 of the ghost's file: why it was not driven in one go, 0 if it was. Without it the file does not say, or an older version has written the list.
 - **`bin`** (only for things in the recycle bin, whose kind begins with `deleted_`): §15.2. **`put_back`**: when something came out of it.
-- **Kinds** later: `project`. Kinds and fields that this version doesn't know are kept as they are and not shown. At most 1,000 things are kept, and 5,000 with those in the bin (§15.5).
+- **Kinds** later: `project`. Kinds and fields that this version doesn't know are kept as they are and not shown. At most 1,000 things are kept, and 5,000 with those in the bin (§15.5). Drives that are stored by themselves stop at 950 things that are no tracks ([hunting.md](hunting.md) 3.1).
 - **Settings** are a record of their own (`settings.json`, or the entry `settings` beside the list), so that a damaged setting never costs a file. In it:
   - **`keep`**, whether anything is kept, written when somebody changes the box. It says nothing of anybody, so it is stored even if nothing else is, and outlives *Forget everything*: on a shared computer the box stays unticked. As long as it is
     not known, or if it is damaged, nothing is kept without a click.
@@ -437,7 +457,10 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | In the track builder: Follow the road | `tracks.build_follow` | yes |
 | What somebody has done there once, so that its hint goes | `tracks.build_knows_*` | yes: a hint that comes back is in the way |
 | Its list (Fits here, All blocks, one kind, Only blocks in use), the search, the block in the hand, the camera | | no: that is what somebody is doing |
+| Store finished drives | `tracks.store_finished` | yes |
 | Which medals' ghosts are shown | `medals.*` | yes |
+| Whom one races: my best, gold or nobody | `tracks.race` | yes. A followed ghost of somebody else's is raced besides, but not kept in mind |
+| Mine, on the card of a ghost | | yes, but with the ghost: `from` in the list (7.4) |
 | The medal that is compared with | `tracks.against` | yes. A ghost of one's own is another one on every track |
 | The ghost that is followed | | no: it is one of this race. Which one it is to be at first comes with hunting a track |
 | The gaps in race time, or on the timeline | `tracks.gaps_on_timeline` | yes |
@@ -456,6 +479,7 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | Save as video: size, pictures a second, quality, sound, the music in it, and what over the picture is in it | `tracks.video_*` | yes. The music only if it was chosen otherwise there than for listening |
 | Which part of the race the video has, its speed, the countdown in it, numbered pictures instead | | no: that is about one video |
 | Save as 3D model, in every view: the light, the collision shape, the simple models, the landscape | | no, only until the app is closed: with a choice from weeks ago somebody would get a dark file, and not know why |
+| An opened `.glb`: a car for its size, leave its colours as they are | | no: they belong to that file, which isn't kept either |
 | The physics lab: whether it is open, and what it draws into the picture | `physics.*` | yes. On a phone there is no room for it, and it stays as it was chosen elsewhere |
 | Whether its parts and formulas are unfolded | `tracks.physics_*` | yes: whoever wants them wants them for every step |
 | How the line of one ghost looks | | no: it is the project's |
@@ -496,47 +520,49 @@ One sentence says what happened, a second what it means or what to do. "Game", n
 |---|---|---|
 | Start | **Add your game…** · or drop the file anywhere on this page · ☑ Keep my game, saves, drives and settings for next time · Untick this on a shared computer. · You need the game file of TrackMania DS (USA). It usually ends in .nds. Everything stays on this device: nothing is uploaded. | |
 | Files gone | Browsers sometimes clear what pages have kept. Add your game and your saves again, or a library that you have exported: the button above takes all of them. | |
-| Game added | Your game is ready. It is kept in this browser and opens by itself next time. *(Desktop: on this computer)* | OK |
+| Game added | Your game is ready. It is stored in this browser and opens by itself next time. *(Desktop: on this computer)* | OK |
 | …not kept | Your game is ready. It is open until you close this tab. | Keep it · OK |
-| Save added | Your save is open, and kept on this device. It holds player names; anyone who uses this browser can see it. *(Desktop: this computer account)* | Don't keep it · OK |
-| …several | Your 3 saves are open, and kept on this device. They hold player names; anyone who uses this browser can see them. | Don't keep them · OK |
+| Save added | Your save is open, and stored on this device. It holds player names; anyone who uses this browser can see it. *(Desktop: this computer account)* | Don't keep it · OK |
+| …several | Your 3 saves are open, and stored on this device. They hold player names; anyone who uses this browser can see them. | Don't keep them · OK |
 | …with the box unticked | Your save is open until you close this tab. | Keep it · OK |
-| Don't keep it, in the message that has just added it | Your save is no longer kept. It is open until you close this tab. | Keep it · OK |
+| Don't keep it, in the message that has just added it | Your save is no longer stored. It is open until you close this tab. | Keep it · OK |
 | …later | Your save is in the recycle bin, and open until you close this tab. It holds player names there, too. | Keep it · OK |
 | …a ghost | Your ghost is in the recycle bin now. It is open until you close this tab. | Keep it · OK |
 | Save without the game | **Now add your game** · Your tracks are built from the blocks in it. | Add your game… |
 | Save updated | Your save was updated: 2 new tracks, 1 is different, 1 is gone. The version before it is in the recycle bin, with its player names. | Undo · OK |
-| …with the box unticked | … The new one is kept on this device, as the old one was. | Undo · Don't keep it · OK |
+| …with the box unticked | … The new one is stored on this device, as the old one was. | Undo · Don't keep it · OK |
 | …only open | Your save was updated: 1 new track. | Undo · OK |
 | …undone | Your save is as it was before. The newer version is in the recycle bin. | OK |
 | …too late | This can't be undone any more: another window has changed the save since. | OK |
 | …by another window | Another window has added a newer version of your save. | OK |
 | …without room | There is no room to keep the newer version of your save. It is open beside the old one until you close this tab. | Open the library · OK |
-| Single file kept | This file is kept. You find it again on the page Library. | OK |
+| Single file kept | This file is stored. You find it again on the page Library. | OK |
 | Unsure | Is this a newer version of a save you have? 1 track is the same, 6 are different. | Yes, update "My save" · No, it's another one |
 | Already here | You already have this file. | OK |
 | Another version of the game | This isn't the right game file. The toolkit works with TrackMania DS (USA) only, not with other versions or changed copies. | Which file do I need? · OK |
 | Packed | This file is packed (zip). Unpack it first, then add the file that is inside. | OK |
-| Something else | The toolkit can't open this file. It takes your game, saves and ghosts of it, and single models and scripts from it. | OK |
+| Something else | The toolkit can't open this file. It takes your game, saves and ghosts of it, and single models and scripts from it. It also takes 3D models as .glb files. | OK |
+| A 3D model in another form (`.blend`, `.obj`, `.fbx` and others) | The toolkit takes 3D models as .glb files. Open this one in Blender, and save it there with File, Export, glTF 2.0. | OK |
 | Refused | Your browser doesn't let this page keep files. Everything works until you close this tab. Its privacy settings may be the reason. | |
 | Full | There is no room to keep this file on this device. You can use it until you close this tab. | Open the library · OK |
-| Damaged | This file was damaged while it was kept. Delete it, or add it again. *(The game: Forget it, …)* | Delete for good… |
+| Damaged | This file was damaged while it was stored. Delete it, or add it again. *(The game: Forget it, …)* | Delete for good… |
 | Not readable now | Your game couldn't be opened just now. | Try again · OK |
-| In use | What you have kept can't be read just now. Another window or program may be using it. | Try again |
-| No answer | This browser's storage doesn't answer, so nothing can be kept now. Everything works until you close this tab. | OK |
+| In use | What you have stored can't be read just now. Another window or program may be using it. | Try again |
+| In use, in a browser | What you have stored can't be read just now: your browser's storage doesn't answer. If trying again doesn't help, close the whole browser and open it again. Loading the page again is not enough. | Try again |
+| No answer | This browser's storage doesn't answer, so nothing can be stored now. Everything works until you close this tab. If it stays so, save what you need as files, close the whole browser and open it again: loading the page again is not enough. | OK |
 | Not wholly deleted | It is deleted from your library, but the copy is still on this device, because another program is using it. The toolkit removes it as soon as it can. *(Or the other reasons: changed by another window, no room at all, library in use, not allowed.)* | Open the library · OK |
 | Forgotten, the game | Forgotten. Your own file is still where it was. | Undo · OK |
-| Closed, a ghost | Closed. It was not kept. *(Several: 2 ghosts are closed. They were not kept.)* | Undo · OK |
+| Closed, a ghost | Closed. It was not stored. *(Several: 2 ghosts are closed. They were not stored.)* | Undo · OK |
 | Forget everything | Forget the game, 1 save and 1 file, delete 2 ghosts in the recycle bin for good, and close everything? *(With kept ghosts also: Drives that you have not saved as files are gone for good then.)* | Yes, forget everything · Keep them |
-| Ghost added | Your ghost is kept on this device. It fits Stadium A1. *(Or: It was driven on Stadium A1. Or: It fits Stadium E4 or Stadium E5.)* | Don't keep it · Watch it · Open the library · OK |
-| …several | Your 3 ghosts are kept on this device. | Don't keep them · Open the library · OK |
+| Ghost added | Your ghost is stored on this device. It fits Stadium A1. *(Or: It was driven on Stadium A1. Or: It fits Stadium E4 or Stadium E5.)* | Don't keep it · Watch it · Open the library · OK |
+| …several | Your 3 ghosts are stored on this device. | Don't keep them · Open the library · OK |
 | …not kept | Your ghost is open until you close this tab. It fits Stadium A1. | Keep it · Watch it · OK |
 | …which one | This ghost fits more than one track: they begin alike. On which one was it driven? | Stadium E4 · Stadium E5 · OK |
-| Drive kept | **Drive 1 is kept on this device.** You find it on this track the next time, and in the library. *(In a browser also: But your browser may clear what it keeps: save a drive that you care about as a file.)* *(Under the picture)* | Watch it · Drive again · Save as a file · Don't keep it · OK |
+| Drive kept | **Drive 1 is stored on this device.** You find it on this track the next time, and in the library. *(In a browser also: But your browser may clear what it keeps: save a drive that you care about as a file.)* *(Under the picture)* | Watch it · Drive again · Save as a file · Don't keep it · OK |
 | …undone | **Drive 3 and Drive 2 were undone.** In the recycle bin. *(Under the picture. With the track, if it is another one)* | Bring them back · OK |
 | …undone, never stored | **Drive 3 was undone.** | Bring it back · Let it go |
-| …the window closes | Drive 1 is not kept on this device. It goes for good. *(Desktop; a browser asks in its own words)* | Close anyway · OK |
-| …not kept | **Drive 1 is a ghost now, and not kept on this device.** It stays until you close this page. Save it as a file: "Add file" opens it again. | Watch it · Drive again · Save as a file · Keep it on this device · OK |
+| …the window closes | Drive 1 is not stored on this device. It goes for good. *(Desktop; a browser asks in its own words)* | Close anyway · OK |
+| …not kept | **Drive 1 is a ghost now, and not stored on this device.** It stays until you close this page. Save it as a file: "Add file" opens it again. | Watch it · Drive again · Save as a file · Keep it on this device · OK |
 | Half a ghost | This ghost is damaged: its drive breaks off in the middle. | OK |
 | Exported | Saved as TMDS library 2026-12-22.zip. It has your saves in it, with the player names: give it only to people who may see them. | OK |
 | Imported | Your library is back: the game, 2 saves and 1 file. Saves hold player names; anyone who uses this browser can see them. | Open the library · OK |
@@ -700,7 +726,7 @@ Android and iOS, where the dialog may hide files with unknown endings.
 
 | Design | Built, and why |
 |---|---|
-| Ids `game-1`, `save-2` | `game1`, `s2`, `f3`, as in the session design, and `s1x` for what is only open now |
+| Ids `game-1`, `save-2` | `game1`, `s2`, `f3`, as in the session design, and `s1x` for what is not stored |
 | A save is kept after a question | At once, with **Don't keep it** (R1.8 has changed) |
 | The view **Files** | **Game files**, since the visitor's own files are in Library. `--view Files` still works |
 | Our database is deleted by *Forget everything* | Emptied only (§6.3) |
@@ -732,14 +758,14 @@ Things are ghosts, saves and single files. The game is no thing of the bin: it h
 | State | Where it is | What one sees |
 |---|---|---|
 | **kept** | in the list, as today | its row; a ghost also on its track |
-| **only open** | in this window | its row, *only open now*; a warning before it goes |
+| **only open** | in this window | its row, *not stored*; a warning before it goes |
 | **undone** | in this window: a drive that was never stored, taken away by Ctrl+Z | *Drive 3 was undone*, **Bring it back** |
 | **in the bin** | in the list, as another kind | the line *Recycle bin*, and its row there |
 | **gone** | nowhere | nothing |
 
 | From → to | By what | Who may |
 |---|---|---|
-| kept → in the bin | **Move to the bin** (in the library, on the track, several at once); **Don't keep it**; Ctrl+Z of keeping it; tidying up ([hunting.md](hunting.md)); something that was closed before its slow write came through; a run that is kept again with other buttons; the version of a save that a newer one replaces, and the newer one if that is undone | the person. *(Later: a program, with `library.forget` only)* |
+| kept → in the bin | **Move to the bin** (in the library, on the track, several at once); **Don't keep it**; Ctrl+Z of keeping it; tidying up ([hunting.md](hunting.md)); something that was closed before its slow write came through; a run that is stored again with other buttons; the version of a save that a newer one replaces, and the newer one if that is undone | the person. *(Later: a program, with `library.forget` only)* |
 | in the bin → kept | **Put back** (one, several, all); **Undo** in the message; Ctrl+Z right after; **Put it back** or **Bring it back** on the track; adding the same file again | the person. *(Later: a program, with `library.put_back`)* |
 | in the bin → gone | **Delete for good** on a row, **Empty the bin**, *Forget everything* | **only the person** |
 | kept → gone | **Delete for good** beside *Move to the bin*; *Forget everything*; **Don't keep it** on a save in the very message that has just added it | **only the person** |
@@ -779,8 +805,8 @@ Things are ghosts, saves and single files. The game is no thing of the bin: it h
 
 | In an old tab that has the ghost on its track | Only another kind | **Another kind and name** |
 |---|---|---|
-| It shows, before it looks at the list again \* | *kept on this device* | *kept on this device* |
-| …and after | still *kept on this device* | *not kept on this device*, **Keep it on this device**, **Remove it** |
+| It shows, before it looks at the list again \* | *stored on this device* | *stored on this device* |
+| …and after | still *stored on this device* | *not stored on this device*, **Keep it on this device**, **Remove it** |
 | **Forget it** on the track \* | **gone for good** | off its track there; still in the bin. If the tab had not looked yet: *Something in your library was damaged…*, once |
 | **Forget** on the page | **gone for good** | that message, once; still in the bin |
 | Ctrl+Z of keeping it \* | **gone for good** | *Drive 1 was undone*; still in the bin |
@@ -845,11 +871,11 @@ So it is at each moment in the library or in the bin. Several things together ar
 |---|---|---|
 | Library, only if something is in it | **Recycle bin** 1 save and 12 ghosts, 340 KB | Open the bin |
 | Its page | 1 save and 12 ghosts, 340 KB. They stay here until you delete them. *(100 rows, then:* 150 more are not shown. **Show more***)* | Back to the library · Put all back · Empty the bin… |
-| A row | **Drive 7** · 0:41.90 · Desert C3 · 20 KB · by Ctrl+Z 2 hours ago *(or: moved here · not kept · closed before it was kept · kept again with other buttons · an older version, replaced by a newer one · a newer version, taken back · found again, without its name · tidied up · by a program)* | Put back · Delete for good… |
+| A row | **Drive 7** · 0:41.90 · Desert C3 · 20 KB · by Ctrl+Z 2 hours ago *(or: moved here · not stored · closed before it was stored · stored again with other buttons · an older version, replaced by a newer one · a newer version, taken back · found again, without its name · tidied up · by a program)* | Put back · Delete for good… |
 | A thing in the library | | Move to the bin · *and in its menu* Delete for good… |
 | Moved | "Drive 7" is in the recycle bin. *(30 ghosts are in the recycle bin.)* Always about the last action; many at once are one | Undo · Open the recycle bin *(if there is more in it)* · OK |
-| …some of them only open | 2 ghosts are in the recycle bin, and 1 ghost that was not kept is closed. | Undo · OK |
-| Removed on the track, only open | Closed. It was not kept. | Undo · OK |
+| …some of them only open | 2 ghosts are in the recycle bin, and 1 ghost that was not stored is closed. | Undo · OK |
+| Removed on the track, only open | Closed. It was not stored. | Undo · OK |
 | …the fastest of several, or on a platform track the best | "Drive 7" is in the recycle bin. It was your fastest on Desert C3. *(It was your best on Platform A1.)* | Undo · OK |
 | …a save | "Summer" is in the recycle bin. **It still holds player names there.** | Undo · Delete for good… · OK |
 | On the track, off the library | **Drive 7 is in the recycle bin.** | Put it back |

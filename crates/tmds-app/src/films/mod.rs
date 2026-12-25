@@ -530,7 +530,7 @@ impl Inner {
                         End::Failed
                     },
                     text: if is_cancelled {
-                        "The video was cancelled. Nothing of it was kept.".into()
+                        "The video was cancelled. Nothing of it stays.".into()
                     } else {
                         format!("No video was saved. {}", sentence(&e.to_string()))
                     },

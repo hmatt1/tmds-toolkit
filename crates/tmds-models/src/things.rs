@@ -46,6 +46,11 @@ pub struct Shape {
     pub model: RenderModel,
 }
 
+/// What the game's lights are called in a file (`lit_as`).
+pub(crate) const LIT_AS_RACE: &str = "race";
+pub(crate) const LIT_AS_NEUTRAL: &str = "neutral";
+pub(crate) const LIT_AS_CAR: &str = "car";
+
 /// Something that can be saved.
 #[derive(Clone, Debug)]
 pub struct Thing {
@@ -172,13 +177,18 @@ impl Thing {
             parts: parts.collect(),
             light,
             scene: &self.scene(from),
+            lit_as: match self.preset {
+                Preset::Race(_) => LIT_AS_RACE,
+                Preset::Neutral => LIT_AS_NEUTRAL,
+                Preset::CarViewer => LIT_AS_CAR,
+            },
             note: self.note.clone(),
         })
     }
 }
 
 /// `Tracks/Sta/Road` is called `Road`.
-fn short(model: &str) -> &str {
+pub(crate) fn short(model: &str) -> &str {
     let name = model.rsplit(['/', '\\']).next().unwrap_or(model);
     name.strip_suffix(".nsbmd").unwrap_or(name)
 }
@@ -356,6 +366,11 @@ pub(crate) const LOOKS: [(&str, Look, &str); 4] = [
     ("choose", Look::SkinSelect, " (choosing a skin)"),
 ];
 
+/// What a car in a race is called.
+pub(crate) fn car_name(car: Environment, skin: u8) -> String {
+    format!("{} car, skin {}", car.name(), skin + 1)
+}
+
 /// Which of a car's models.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CarLook {
@@ -391,7 +406,7 @@ pub fn car(
     };
     let words = LOOKS.iter().find(|l| l.1 == look);
     let (word, _, ending) = words.ok_or("there is no such look")?;
-    let name = format!("{} car, skin {}{ending}", car.name(), skin + 1);
+    let name = format!("{}{ending}", car_name(car, skin));
     let which = format!("{}/{}", car.name().to_ascii_lowercase(), skin + 1);
     let note = |role: &str| json!({"role": role, "car": which, "look": word});
     let mut out = Thing::new(name.clone(), preset, note("car"));

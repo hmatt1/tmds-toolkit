@@ -2520,6 +2520,7 @@ fn sim_extracts() -> Vec<M3Extract> {
                 One("void raceTrackOnCheckpoint("),
                 One("void raceTrackOnFinishLine("),
                 One("BOOL raceTrackIsPieceNear("),
+                One("BOOL raceTrackSetCurrentPieceAt("),
                 One("TrackPiece* raceTrackSetCurrentPiece("),
                 One("void raceTrackUpdate("),
                 One("s32 raceTrackIndexOf("),

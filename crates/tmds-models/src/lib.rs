@@ -6,6 +6,7 @@
 //! - [`Thing::write`] takes what the renderer draws ([`tmds_render::RenderModel`]), so a file looks like the picture in the app.
 //! - [`read()`] reads such a file again, in one of two ways ([`Reading`]): with our own notes in it, which gives back what was
 //!   saved, or without them, as every other program does. It is strict and checks the format's rules on the way.
+//! - [`open()`](open::open) opens a file from anywhere, also one of ours that Blender has saved again, and says what is different.
 //!
 //! No file access and no graphics card: bytes in, bytes out, the same on the desktop, in the browser and on the command line.
 
@@ -15,6 +16,7 @@ mod convert;
 mod glb;
 #[cfg(test)]
 mod made_up_tests;
+pub mod open;
 mod place;
 mod png;
 mod read;
