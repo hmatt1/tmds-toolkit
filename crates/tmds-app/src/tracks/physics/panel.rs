@@ -12,6 +12,7 @@ use tmds_session::{
 };
 
 use super::super::TracksView;
+use super::super::finish_line::what_became_of_it;
 use super::{differs_from_the_display, slide_angle, stages_between};
 use crate::widgets::{Choice, Widgets};
 use tmds_session::Wheel;
@@ -227,7 +228,14 @@ impl TracksView {
                 w.button(egui::Button::new("To the end"), hover, || PhysicsStep {
                     steps,
                 });
-                let held = if has_finish {
+                let (is_stored, became) = {
+                    let s = self.playback.state();
+                    (s.stores_finished(), what_became_of_it(&s))
+                };
+                let of_it = format!(" {became}");
+                let held = if has_finish && is_stored {
+                    &of_it
+                } else if has_finish {
                     " You can still keep the finished drive: \"Keep the last drive\"."
                 } else {
                     ""

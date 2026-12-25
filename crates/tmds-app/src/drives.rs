@@ -14,6 +14,10 @@ fn list(names: &[String]) -> String {
     match names {
         [] => String::new(),
         [one] => one.clone(),
+        // More than anybody reads.
+        [first, second, third, rest @ ..] if rest.len() > 1 => {
+            format!("{first}, {second}, {third} and {} more", rest.len())
+        }
         [some @ .., last] => format!("{} and {last}", some.join(", ")),
     }
 }
@@ -38,11 +42,11 @@ fn question(names: &[String], for_good: bool) -> String {
     let first = letters.next().into_iter().flat_map(char::to_uppercase);
     let all: String = first.chain(letters).collect();
     if for_good {
-        return format!("{all} {are} not kept on this device. {they} for good.");
+        return format!("{all} {are} not stored on this device. {they} for good.");
     }
     let come = if names.len() == 1 { "comes" } else { "come" };
     format!(
-        "{all} {are} not kept on this device. {they} with the game, and {come} back if you open it again {END}."
+        "{all} {are} not stored on this device. {they} with the game, and {come} back if you open it again {END}."
     )
 }
 
@@ -66,11 +70,16 @@ impl TmdsApp {
         if !closes && !for_good && *act != Act::Remove(Thing::Game) {
             return false;
         }
-        let (unsaved, any) = {
+        // A finished drive is not the game's: it goes on being stored without it.
+        self.host.shell().session().hand_over();
+        let waiting = self.names_not_stored();
+        let (mut unsaved, any) = {
             let shell = self.host.shell();
             let session = shell.session();
-            (session.unsaved(), !session.drive_names().is_empty())
+            let names = session.goes_with_the_game();
+            (names, !session.drive_names().is_empty())
         };
+        unsaved.retain(|n| !waiting.contains(n));
         // Those that are only open stay so when the game is closed.
         let unsaved = if for_good {
             self.host.unsaved()
@@ -130,10 +139,35 @@ impl TmdsApp {
     /// asks (`host/leave.rs`).
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn asks_before_closing(&mut self, ctx: &egui::Context) {
-        if self.host.window_may_close || !ctx.input(|i| i.viewport().close_requested()) {
+        if self.can_close_now(ctx) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if !ctx.input(|i| i.viewport().close_requested()) {
             return;
         }
-        let question = question_of_the_window(&self.host.unsaved(), self.host.films);
+        // Before any question, and also after "Close anyway": that is no answer about a drive that is on its way.
+        if self.waits_for_finished(ctx) {
+            // Only for a moment: it closes by itself.
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            return ctx.request_repaint();
+        }
+        let film = self.host.films;
+        let mut unsaved = self.host.unsaved();
+        // One that has finished this very moment is on no other list yet.
+        for name in self.names_only_here() {
+            if !unsaved.contains(&name) {
+                unsaved.push(name);
+            }
+        }
+        // "Close anyway" was said of those that were named then, and of nothing that has come since.
+        if let Some((named, with_film)) = &self.host.window_may_close
+            && unsaved.iter().all(|n| named.contains(n))
+            && (*with_film || !film)
+        {
+            return;
+        }
+        let question = question_of_the_window(&unsaved, film);
+        self.host.asked_about = (unsaved, film);
         let Some(question) = question else { return };
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         // It can be closed from the taskbar as well, where nobody would see the question.
@@ -153,12 +187,12 @@ mod tests {
         let one = question(&names(&["your last drive"]), true);
         assert_eq!(
             one,
-            "Your last drive is not kept on this device. It goes for good."
+            "Your last drive is not stored on this device. It goes for good."
         );
         let some = question(&names(&["Drive 1", "Mine", "your last drive"]), false);
         assert!(
             some.starts_with(
-                "Drive 1, Mine and your last drive are not kept on this device. They go with the game"
+                "Drive 1, Mine and your last drive are not stored on this device. They go with the game"
             ),
             "{some}"
         );
@@ -168,6 +202,6 @@ mod tests {
         let video = "A video is still being saved. Close anyway and lose it?";
         assert_eq!(window(&[], true).as_deref(), Some(video));
         let both = window(&["Drive 1"], true).expect("a question");
-        assert!(both.starts_with("Drive 1 is not kept") && both.ends_with(video));
+        assert!(both.starts_with("Drive 1 is not stored") && both.ends_with(video));
     }
 }

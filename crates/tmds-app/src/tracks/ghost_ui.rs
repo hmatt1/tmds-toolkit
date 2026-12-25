@@ -130,6 +130,9 @@ impl TracksView {
 
     /// Without the bar.
     pub(super) fn ghost_keys(&mut self, ui: &mut egui::Ui) {
+        // It stays on its track as long as somebody looks at the two.
+        let versus = Some(self.playback.versus);
+        self.playback.studio.tell_compared(versus);
         if self.playback.has_race() {
             let timeline = if self.is_editing() {
                 super::editor::surface_id()

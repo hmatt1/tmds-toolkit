@@ -19,6 +19,8 @@ pub enum Kind {
     Zip,
     /// A table for a spreadsheet.
     Csv,
+    /// A 3D model.
+    Model,
 }
 
 impl Kind {
@@ -29,6 +31,7 @@ impl Kind {
             Self::Wav => "wav",
             Self::Zip => "zip",
             Self::Csv => "csv",
+            Self::Model => "glb",
         }
     }
 
@@ -40,6 +43,7 @@ impl Kind {
             Self::Wav => "WAV sound",
             Self::Zip => "Library of the toolkit",
             Self::Csv => "Table (CSV)",
+            Self::Model => "3D model (glTF)",
         }
     }
 
@@ -51,6 +55,7 @@ impl Kind {
             Self::Wav => "audio/wav",
             Self::Zip => "application/zip",
             Self::Csv => "text/csv",
+            Self::Model => "model/gltf-binary",
         }
     }
 }
@@ -80,6 +85,9 @@ pub struct Saver {
     message: Option<Result<String, String>>,
     #[cfg(test)]
     pub saved: Vec<(String, Vec<u8>)>,
+    /// As with a real dialog: nothing comes back before [`Saver::answers`].
+    #[cfg(test)]
+    pub asks: bool,
 }
 
 impl Saver {
@@ -88,7 +96,7 @@ impl Saver {
         let name = match kind {
             // No name of the game's or of a person: we have made it, with spaces.
             Kind::Zip => name.to_owned(),
-            Kind::Ghost | Kind::Png | Kind::Wav | Kind::Csv => safe_name(name),
+            Kind::Ghost | Kind::Png | Kind::Wav | Kind::Csv | Kind::Model => safe_name(name),
         };
         let file = format!("{name}.{}", kind.extension());
         self.message = None;
@@ -97,8 +105,16 @@ impl Saver {
 
     #[cfg(test)]
     fn deliver(&mut self, _ctx: &egui::Context, file: String, _kind: Kind, bytes: Vec<u8>) {
-        self.message = Some(Ok(format!("Saved as {file}.")));
+        self.busy = self.asks;
+        self.message = (!self.asks).then(|| Ok(format!("Saved as {file}.")));
         self.saved.push((file, bytes));
+    }
+
+    /// What somebody has done with the dialog. `None`: closed it.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub fn answers(&mut self, saved_as: Option<&str>) {
+        let told = self.channel.0.send(Ok(saved_as.map(str::to_owned)));
+        told.expect("somebody waits");
     }
 
     #[cfg(all(not(test), not(target_arch = "wasm32")))]
@@ -155,6 +171,11 @@ impl Saver {
     pub fn take_message(&mut self) -> Option<Result<String, String>> {
         self.poll();
         self.message.take()
+    }
+
+    /// Whether there is good news of the last file: it is written, or the browser has begun with it.
+    pub fn went_well(&self) -> bool {
+        matches!(self.message, Some(Ok(_)))
     }
 
     /// Whether the last file has arrived where it was to go, for certain: a browser only says that a download has begun.

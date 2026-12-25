@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 use tmds_session::choices::{self, Changes, Choices};
 
 pub use super::ghost::Facts;
+use super::ghost::Learnt;
 use super::store::Trouble;
 
 pub const FORMAT: &str = "tmds-library";
@@ -39,6 +40,20 @@ pub const MODEL: &str = "model";
 pub const SCRIPT: &str = "script";
 /// Something that was in the storage when the list was lost, and is none of these.
 pub const OTHER: &str = "other";
+/// Where a ghost is from ([`Item::from`]): the person has driven it here.
+pub const DRIVE: &str = "drive";
+/// Somebody has added its file.
+pub const FILE: &str = "file";
+/// A program has made it.
+pub const PROGRAM: &str = "program";
+/// Somebody was asked whose it is, and wants to say that another time.
+pub const ASKED: &str = "asked";
+
+/// One of these words, if somebody else has written it.
+pub fn whence(word: &str) -> Option<&'static str> {
+    let all = [DRIVE, FILE, PROGRAM, ASKED];
+    all.into_iter().find(|w| *w == word)
+}
 /// Before the kind of a thing that is in the recycle bin, whatever kind that is. Older versions know no such kind, and show it nowhere.
 const DELETED: &str = "deleted_";
 
@@ -100,6 +115,13 @@ pub struct Item {
     /// How a ghost looks on its track, if somebody has chosen anything (`docs/studio/ghost-list.md` 5). The session checks what is in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<Value>,
+    /// Where a ghost is from: [`DRIVE`], [`FILE`] or [`PROGRAM`]. Without it nobody knows, as with all that were kept before there was this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// It was stored by itself after its finish, and nobody has done anything with it since: only such drives go when somebody makes room
+    /// (`docs/studio/hunting.md` 7). Whatever a person does with it takes the mark away for good.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_itself: bool,
     /// Only in the recycle bin: when it got there (`since`), [`how`], by whom ([`by`]), and what its file was called (`was`). An older version of a save
     /// has the id of that save, too (`of`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -199,6 +221,10 @@ pub struct NewItem {
     pub on: Option<String>,
     /// As [`Item::look`].
     pub look: Option<Value>,
+    /// As [`Item::from`].
+    pub from: Option<&'static str>,
+    /// As [`Item::by_itself`].
+    pub by_itself: bool,
 }
 
 /// One change to the library. Things that are there are meant by their id **and** their bytes, so that a window that has not noticed
@@ -241,11 +267,18 @@ pub enum Edit {
     PutBack(Vec<Meant>),
     /// For good, out of the bin or out of the library. Whatever is not as it was meant stays.
     Delete(Vec<Meant>),
+    /// Where these ghosts are from ([`Item::from`]). What is not there any more is left out.
+    From {
+        items: Vec<Meant>,
+        /// `None`: nobody has said anything.
+        from: Option<&'static str>,
+    },
+    /// Somebody cares for these: they were not only stored by themselves.
+    Touch(Vec<Meant>),
     /// How ghosts look now, by the hash of their files. What is not there any more is left out.
     Look(Vec<(String, Option<Value>)>),
-    /// The retries of drives on platform tracks, as they are in the files with these hashes, where the list does not have them: an older version has
-    /// written it anew.
-    Retries(Vec<(String, u32)>),
+    /// What is in the files with these hashes and not on the list: an older version has written it anew.
+    Know(Vec<(String, Learnt)>),
 }
 
 impl Edit {
@@ -266,8 +299,10 @@ impl Edit {
             | Self::Move { .. }
             | Self::PutBack(_)
             | Self::Delete(_)
+            | Self::From { .. }
+            | Self::Touch(_)
             | Self::Look(_)
-            | Self::Retries(_) => None,
+            | Self::Know(_) => None,
         }
     }
 
@@ -737,6 +772,7 @@ impl Index {
         i.kind = i.own_kind().to_owned();
         i.bin = None;
         i.put_back = Some(now);
+        i.by_itself = false;
         let file = std::mem::replace(&mut i.file, was.clone());
         self.wants(&was);
         self.lets_go(&file);
@@ -807,11 +843,30 @@ impl Index {
                 self.changed(now);
             }
             Edit::Rename { id, file, name } => {
-                self.meant(id, file)?.name.clone_from(name);
+                let i = self.meant(id, file)?;
+                i.name.clone_from(name);
+                i.by_itself = false;
                 self.changed(now);
             }
             Edit::Place { id, file, on } => {
                 self.meant(id, file)?.on = Some(on.clone());
+                self.changed(now);
+            }
+            Edit::From { items, from } => {
+                for (id, file) in items {
+                    if let Ok(i) = self.meant(id, file) {
+                        i.from = from.map(str::to_owned);
+                        i.by_itself = false;
+                    }
+                }
+                self.changed(now);
+            }
+            Edit::Touch(items) => {
+                for (id, file) in items {
+                    if let Ok(i) = self.meant(id, file) {
+                        i.by_itself = false;
+                    }
+                }
                 self.changed(now);
             }
             Edit::Look(looks) => {
@@ -821,16 +876,18 @@ impl Index {
                     let id = id.map(|i| i.id.clone());
                     if let Some(i) = self.items.iter_mut().find(|i| Some(&i.id) == id.as_ref()) {
                         i.look.clone_from(look);
+                        i.by_itself = false;
                     }
                 }
                 self.changed(now);
             }
-            Edit::Retries(all) => {
+            Edit::Know(all) => {
                 for i in &mut self.items {
                     let known = all.iter().find(|(file, _)| file == i.own_file());
-                    let known = known.map(|(_, n)| *n);
-                    if let Some(facts) = i.ghost.as_mut().filter(|g| g.retries.is_none()) {
-                        facts.retries = known;
+                    let known = known.map(|(_, k)| *k);
+                    if let (Some(known), Some(facts)) = (known, i.ghost.as_mut()) {
+                        facts.retries = facts.retries.or(known.retries);
+                        facts.going = facts.going.or(known.going);
                     }
                 }
                 self.changed(now);
@@ -976,6 +1033,8 @@ impl Index {
             ghost: new.ghost.clone(),
             on: new.on.clone(),
             look: new.look.clone(),
+            from: new.from.map(str::to_owned),
+            by_itself: new.by_itself,
             bin: None,
             put_back: None,
             more: Map::new(),
@@ -1000,6 +1059,7 @@ impl Index {
             added: 0,
             updated: None,
             look: None,
+            by_itself: false,
             bin: None,
             put_back: None,
             more: Map::new(),
@@ -1041,6 +1101,8 @@ mod tests {
             ghost: None,
             on: None,
             look: None,
+            from: None,
+            by_itself: false,
         }
     }
 

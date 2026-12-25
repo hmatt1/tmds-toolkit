@@ -3,7 +3,7 @@
 use std::path::Path;
 
 /// How an egui widget or one of ours is written by which somebody chooses something.
-const CHOICES: [&str; 15] = [
+const CHOICES: [&str; 16] = [
     ".checkbox(",
     ".checkbox_with(",
     ".checkbox_here(",
@@ -17,25 +17,28 @@ const CHOICES: [&str; 15] = [
     ".slider(",
     "DragValue::new(",
     ".choice(",
+    ".choice_here(",
     ".switch(",
     "ComboBox::from",
 ];
 
 /// How many of them there are in each file, all of them decided on: `docs/studio/library.md` 7.6 says which stay, and why the others don't.
-const DECIDED: [(&str, usize); 23] = [
+const DECIDED: [(&str, usize); 25] = [
     ("app.rs", 1),
     ("blocks/mod.rs", 23),
     ("cars/mod.rs", 10),
     ("files.rs", 4),
     ("library/flow.rs", 1),
     ("library/pages.rs", 4),
+    ("model_view/glb_view.rs", 2),
     ("model_view/mod.rs", 11),
+    ("model_view/save_card.rs", 5),
     ("pictures/mod.rs", 15),
     ("sounds/mod.rs", 3),
     ("sounds/panel.rs", 7),
     ("texts/mod.rs", 6),
     ("tracks/camera_menu.rs", 2),
-    ("tracks/drive.rs", 3),
+    ("tracks/drive.rs", 6),
     ("tracks/editor/mod.rs", 4),
     ("tracks/film_card.rs", 9),
     ("tracks/ghost_bar.rs", 3),

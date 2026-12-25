@@ -10,6 +10,8 @@ use web_time::{Duration, Instant};
 use crate::keys::Hands;
 
 #[cfg(target_arch = "wasm32")]
+mod goes;
+#[cfg(target_arch = "wasm32")]
 mod leave;
 mod pace;
 pub mod pads;
@@ -44,9 +46,11 @@ pub struct Host {
     pub pads: pads::Pads,
     /// The person has been told which drives go with the game that is closed next.
     pub drives_may_go: bool,
-    /// The person has been told which drives go with the window.
+    /// What the question before the window closes has named: drives, and whether a video. And what the person has said may go.
     #[cfg(not(target_arch = "wasm32"))]
-    pub window_may_close: bool,
+    pub asked_about: (Vec<String>, bool),
+    #[cfg(not(target_arch = "wasm32"))]
+    pub window_may_close: Option<(Vec<String>, bool)>,
     /// Something is being written into the library, and would be lost with the page.
     pub keeping: bool,
     /// The names of drives that are only open, and on no track, so that the session does not know of them.
@@ -58,6 +62,9 @@ pub struct Host {
     /// Asks before the page is left.
     #[cfg(target_arch = "wasm32")]
     leave: leave::Leave,
+    /// Finished drives that are not written yet when the page goes.
+    #[cfg(target_arch = "wasm32")]
+    pub goes: goes::Goes,
     #[cfg(not(target_arch = "wasm32"))]
     door: door::Door,
 }
@@ -106,8 +113,11 @@ impl Host {
 
     #[cfg_attr(target_arch = "wasm32", expect(unused_variables))]
     fn with(runner: Runner, ctx: &egui::Context) -> Self {
+        let shell = Shell::default();
         Self {
-            shell: Shell::default(),
+            #[cfg(target_arch = "wasm32")]
+            goes: goes::Goes::new(shell.studio()),
+            shell,
             runner,
             last: None,
             pace: pace::Pace::default(),
@@ -115,7 +125,9 @@ impl Host {
             pads: pads::Pads::default(),
             drives_may_go: false,
             #[cfg(not(target_arch = "wasm32"))]
-            window_may_close: false,
+            asked_about: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            window_may_close: None,
             keeping: false,
             only_open: Vec::new(),
             looks_wait: false,
@@ -174,6 +186,8 @@ impl Host {
             if self.hands.turn(ctx, &mut session, &mut self.pads, seen) {
                 ctx.request_repaint_after(PAD);
             }
+            #[cfg(all(feature = "browser-tests", target_arch = "wasm32"))]
+            crate::browser_eyes::drive(&mut session);
             session.advance(seconds, seen);
             session.set_today(today());
             #[cfg(target_arch = "wasm32")]

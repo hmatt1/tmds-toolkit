@@ -48,12 +48,12 @@ window.tmdsRun = (async () => {
     const t = performance.now();
     drop(new File([game], 'PERSONAL NAME.nds'));
     out.open_ms = await since('opened the ROM', t);
-    out.kept_ms = await since('It is kept in this browser', t);
+    out.kept_ms = await since('It is stored in this browser', t);
     const save = await fetch('/save');
     if (save.ok) {
       const t = performance.now();
       drop(new File([await save.blob()], 'PERSONAL NAME.sav'));
-      out.save_ms = await since('Your save is open, and kept on this device', t);
+      out.save_ms = await since('Your save is open, and stored on this device', t);
     }
   } else if (run === 'next') {
     out.game_ms = await until('opened the game out of the library');

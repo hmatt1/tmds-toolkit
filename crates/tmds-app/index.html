@@ -156,13 +156,48 @@
 
     // Called when the graphics card is gone (src/app.rs): the canvas is empty then, so the app cannot say it itself. It is nobody's fault, least of all
     // that of what was open: no note for the next visit.
+    let is_gone = false;
     window.tmdsGraphicsLost = (message) => {
+      if (is_gone) return;
+      is_gone = true;
       showHome('The graphics card has stopped',
                'Phones and computers sometimes take it away from a page, for example while it is in the background. Reload the page to go on. What you ' +
-               'have kept on this device is still there; a drive that was not kept is lost.', message, true);
+               'have stored on this device is still there; a drive that was not stored is lost.', message, true);
       el('home_details').open = false;
       el('home_reload').hidden = false;
     };
+    // Now and then the app never hears of it, or paints no picture any more in which it could say so. So the page listens itself. And it asks: a card that
+    // has not finished anything for 20 seconds, while somebody looks and this page runs as usual, is as good as gone.
+    const NO_ANSWER = 20000, ASK = 2000;
+    const watch = (device) => {
+      let since = null, last = performance.now();
+      const timer = setInterval(() => {
+        const now = performance.now();
+        // It was hidden, or the computer has slept or is very busy: that says nothing about the card.
+        const is_usual = !document.hidden && now - last < 2 * ASK;
+        last = now;
+        if (since !== null) {
+          if (!is_usual) since = now;
+          else if (now - since > NO_ANSWER) { clearInterval(timer); window.tmdsGraphicsLost('The graphics card does not answer.'); }
+          return;
+        }
+        since = now;
+        const done = () => { since = null; };
+        device.queue.onSubmittedWorkDone().then(done, done);
+      }, ASK);
+      device.lost.then((why) => {
+        clearInterval(timer);
+        if (why.reason !== 'destroyed') window.tmdsGraphicsLost(why.message);
+      });
+    };
+    if ('GPUAdapter' in window) {
+      const { requestDevice } = GPUAdapter.prototype;
+      GPUAdapter.prototype.requestDevice = async function (...a) {
+        const device = await requestDevice.apply(this, a);
+        watch(device);
+        return device;
+      };
+    }
 
     async function webGpuProblem() {
       if (!('gpu' in navigator) || !navigator.gpu) {

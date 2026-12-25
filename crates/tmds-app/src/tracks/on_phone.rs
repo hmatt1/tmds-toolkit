@@ -159,11 +159,7 @@ impl TracksView {
 
     /// In a low window the line that says what became of a drive needs the room of the clock and what is beside it. It goes with *OK*.
     fn gives_way(&self, ui: &egui::Ui) -> bool {
-        let is_here = self.driving.kept.is_some_and(|k| {
-            let s = self.playback.state();
-            s.race.as_ref().is_some_and(|r| r.entry(k).is_some())
-        });
-        is_here && ui.ctx().content_rect().height() < 700.0
+        ui.ctx().content_rect().height() < 700.0 && self.has_line(ui.ctx())
     }
 
     fn below_the_picture(&self, ui: &mut egui::Ui, held: Held) {

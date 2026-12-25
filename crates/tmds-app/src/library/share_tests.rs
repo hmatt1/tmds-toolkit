@@ -368,7 +368,7 @@ fn ghosts_are_kept_and_listed() {
         .map(|(i, (drive, finish))| dir.file(&format!("Lap {i}.bin"), &ghost(drive, finish)))
         .collect();
         a.drop_files(&files);
-        a.says("Your 3 ghosts are kept on this device.");
+        a.says("Your 3 ghosts are stored on this device.");
         assert_eq!(a.app.desk.notices.len(), 1);
         assert!(a.app.desk.ghosts.is_empty(), "not in memory as well");
         a.open(&files[0]);
@@ -385,7 +385,7 @@ fn ghosts_are_kept_and_listed() {
         // One is moved to the bin, and comes back.
         a.press("Move to the bin");
         a.load();
-        a.says("\"Lap 2\" is in the recycle bin.");
+        a.says("\"Lap 0\" is in the recycle bin.");
         assert_eq!(a.kept().len(), 2);
         a.press("Undo");
         a.load();
@@ -430,7 +430,7 @@ fn ghosts_that_are_not_to_be_kept_are_not() {
     assert_eq!(a.app.desk.ghosts.len(), 1);
     a.press("Keep it");
     a.load();
-    a.says("Your ghost is kept on this device.");
+    a.says("Your ghost is stored on this device.");
     assert_eq!((a.kept().len(), a.app.desk.ghosts.len()), (1, 0));
 
     // Without the box, and where nothing can be kept.
@@ -471,7 +471,7 @@ fn nothing_personal_is_said_of_them() {
     a.w.ctx.enable_accesskit();
     let secret = [ghost(Drive::Circle, 300), HIDDEN[0].1.as_bytes().to_vec()].concat();
     a.open(&dir.file(&format!("{FILE}.bin"), &secret));
-    leaks.check(&a, "a ghost is kept", false);
+    leaks.check(&a, "a ghost is stored", false);
     a.press("Don't keep it");
     a.load();
     leaks.check(&a, "it is not", false);

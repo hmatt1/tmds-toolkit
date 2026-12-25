@@ -63,6 +63,22 @@ impl Layout {
         }
     }
 
+    /// Something else is in the place of this one. Where that is.
+    pub fn gives_up(&mut self, part: Part) -> Option<Rect> {
+        let found = self.parts.iter_mut().find(|(p, _)| *p == part)?;
+        found.0 = Part::Off;
+        Some(found.1)
+    }
+
+    /// Behind the finish: gas and brake do nothing any more, and all of their field drives again.
+    pub fn is_all_restart(&mut self) {
+        let is_pedal = |p: &Part| matches!(p, Part::Gas | Part::Brake);
+        let pedals = self.parts.extract_if(.., |(p, _)| is_pedal(p));
+        let field = pedals.map(|(_, r)| r).reduce(Rect::union);
+        let restart = field.map(|r| (Part::Button(Does::Restart), r));
+        self.parts.extend(restart);
+    }
+
     /// Beside the picture, which gets the shape of the game's screen if there is room for that.
     fn lying(all: Rect) -> Self {
         let side = ((all.width() - all.height() * 4.0 / 3.0) / 2.0).clamp(130.0, 210.0);
@@ -309,8 +325,10 @@ impl Fingers {
     /// None is there any more, as far as anybody knows.
     pub fn forget(&mut self, ctx: &egui::Context) {
         self.down.clear();
-        self.all.clear();
-        self.tell(ctx);
+        if !self.all.is_empty() {
+            self.all.clear();
+            self.tell(ctx);
+        }
     }
 
     fn tell(&self, ctx: &egui::Context) {
@@ -466,7 +484,14 @@ pub fn show(
             continue;
         }
         let (is_held, size) = match part {
-            Part::Button(d) => (d.button().is_some_and(|b| held.has(b)), 14.0),
+            Part::Button(d) => {
+                let size = if rect.height() > 2.0 * SMALL {
+                    24.0
+                } else {
+                    14.0
+                };
+                (d.button().is_some_and(|b| held.has(b)), size)
+            }
             Part::Brake => (held.has(Buttons::BRAKE), 20.0),
             _ => (held.has(Buttons::ACCELERATE), 20.0),
         };

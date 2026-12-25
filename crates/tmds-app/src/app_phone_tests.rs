@@ -98,6 +98,12 @@ impl App {
         }
     }
 
+    /// How often this is to be read, whole.
+    fn count(&self, text: &str) -> usize {
+        let all = self.w.places.iter();
+        all.filter(|(t, _)| t.trim() == text).count()
+    }
+
     fn close_lists(&mut self) {
         egui::Popup::close_all(&self.w.ctx);
         self.frames(3);
@@ -198,6 +204,181 @@ fn back_closes_what_is_open() {
     a.tap("Library");
     let ctx = a.w.ctx.clone();
     assert!(!a.app.back(&ctx, true));
+}
+
+/// Somebody hunts by thumbs. Behind the line nothing has to be decided and nothing is said twice, and "back" leaves the wheel, also while the car still rolls:
+/// the drive is stored all the same.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_finish_on_a_phone() {
+    for size in [UPRIGHT[0], UPRIGHT[1], LYING[0], LYING[2]] {
+        let mut a = App::on_a_phone(size);
+        a.game();
+        a.run(8);
+        let ctx = a.w.ctx.clone();
+        crate::touch::set_used(&ctx, true);
+        for (n, rolls_out) in [(1, false), (2, true)] {
+            a.tap("Drive");
+            let patience = crate::test_ui::Patience::new();
+            loop {
+                a.run(1);
+                let shell = a.app.host.shell();
+                if shell.session().state().drive.wheel().is_some() {
+                    break;
+                }
+                patience.check("the car");
+            }
+            let there = {
+                let shell = a.app.host.shell();
+                let mut s = shell.session();
+                crate::test_drive::to_the_line(&mut s, n, 0)
+            };
+            assert!(there);
+            a.run(3);
+            a.says(crate::test_drive::TIME);
+            if rolls_out {
+                let name = format!("Stored as Drive {n}");
+                let patience = crate::test_ui::Patience::new();
+                while !a.w.text.contains(&name) {
+                    a.run(1);
+                    patience.check("the end of the drive");
+                }
+                a.w.is_for_fingers("behind the finish");
+                assert!(a.count("Restart") == 2 && a.w.text.contains("Watch it"));
+            } else {
+                a.says("It is stored in a moment");
+            }
+            assert!(a.picture().height() > 90.0, "{size:?}: {:?}", a.picture());
+            assert!(a.app.back(&ctx, true), "{size:?}: leaves the wheel");
+            a.run(6);
+            assert!(
+                !a.w.text.contains("Watch it") && a.count("OK") <= 1,
+                "{}",
+                a.w.text
+            );
+            let name = format!("Drive {n}");
+            let patience = crate::test_ui::Patience::new();
+            while !a
+                .app
+                .desk
+                .library
+                .index()
+                .is_some_and(|i| i.items.iter().any(|i| i.name == name))
+            {
+                a.run(1);
+                patience.check("the library has it");
+            }
+            assert!(
+                !a.app.back(&ctx, false),
+                "{size:?}: nothing holds somebody back"
+            );
+        }
+    }
+}
+
+/// The app's message and what became of a drive, one after the other: together they would leave nothing of the picture.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn one_line_at_a_time() {
+    for size in UPRIGHT.into_iter().chain(LYING) {
+        let mut a = App::on_a_phone(size);
+        a.open(&rom_path());
+        a.says("Your game is ready.");
+        let call = |a: &mut App, name: &str, params: serde_json::Value| {
+            let shell = a.app.host.shell();
+            let done = shell
+                .session()
+                .call(tmds_session::Caller::Person, name, params);
+            done.unwrap_or_else(|e| panic!("{name}: {e}"));
+        };
+        call(&mut a, "drive.start", serde_json::json!({}));
+        let patience = crate::test_ui::Patience::new();
+        loop {
+            a.run(1);
+            let shell = a.app.host.shell();
+            if shell.session().state().drive.wheel().is_some() {
+                break;
+            }
+            patience.check("the car");
+        }
+        call(
+            &mut a,
+            "drive.hold",
+            serde_json::json!({ "accelerate": true }),
+        );
+        call(&mut a, "drive.step", serde_json::json!({ "steps": 300 }));
+        call(&mut a, "drive.stop", serde_json::json!({ "keep": true }));
+        a.run(60);
+        let mut said = 0;
+        while a.count("OK") > 0 {
+            assert_eq!(a.count("OK"), 1, "{size:?}:\n{}", a.w.text);
+            assert!(
+                a.picture().height() > 90.0,
+                "{size:?}, {said}: {:?}",
+                a.picture()
+            );
+            a.w.is_for_fingers("a line");
+            let is_games = a.w.text.contains("Your game is ready");
+            assert_ne!(
+                is_games,
+                a.w.text.contains("Drive 1 is stored on this device")
+            );
+            a.tap("OK");
+            a.run(4);
+            said += 1;
+        }
+        assert!(said >= 2, "{size:?}: {said}");
+    }
+}
+
+/// The card for a 3D model, and the page of one that was opened: both fit, and "back" leaves them.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_3d_model_on_a_phone() {
+    let dir = Folder::new("model-on-a-phone");
+    let glb = dir.file("mine.glb", &crate::model_view::made_up_glb());
+    for size in [UPRIGHT[0], LYING[0], LYING[2]] {
+        let mut a = App::on_a_phone(size);
+        a.game();
+        a.run(8);
+        let ctx = a.w.ctx.clone();
+        a.tap("Details");
+        a.tap("Track");
+        for text in ["More options", "Save as 3D model\u{2026}"] {
+            // In the sheet, below its tabs.
+            let tab = a.w.find("Ghosts (3)").expect("the tabs").center();
+            a.w.scroll_at(tab + egui::vec2(0.0, 90.0), text, |ui| {
+                eframe::App::ui(&mut a.app, ui, &mut eframe::Frame::_new_kittest());
+            });
+            a.tap(text);
+        }
+        a.says("Light as in the game");
+        a.w.is_for_fingers("the card for a 3D model");
+        let window =
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0] as f32, size[1] as f32));
+        let close = a.w.places.iter().rev().find(|(t, _)| t == "Close");
+        assert!(
+            close.is_some_and(|(_, r)| window.contains_rect(*r)),
+            "{size:?}: {close:?}"
+        );
+        assert!(a.app.back(&ctx, true));
+        a.run(3);
+        // The sheet below it is still there.
+        assert!(!a.w.text.contains("Light as in the game") && a.count("Close") == 1);
+        assert!(a.app.back(&ctx, true));
+        a.run(3);
+        assert!(!a.app.back(&ctx, false));
+
+        a.open(&glb);
+        assert!(a.app.desk.page == Page::Single);
+        a.says("Back to Tracks");
+        assert!(a.app.back(&ctx, true));
+        a.run(3);
+        assert_eq!(a.view(), "Tracks");
+        a.open(&glb);
+        a.tap("Back to Tracks");
+        assert_eq!(a.view(), "Tracks");
+    }
 }
 
 /// Somebody edits and turns the phone: what they have done is still there when it is upright again.

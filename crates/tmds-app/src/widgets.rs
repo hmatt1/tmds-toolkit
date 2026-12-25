@@ -393,6 +393,16 @@ impl<'a> Widgets<'a> {
         note(&r.on_hover_text(hover));
     }
 
+    /// One for something that only this window has. Whether it was chosen just now; the list closes then.
+    pub fn choice_here(&mut self, chosen: bool, text: &str) -> bool {
+        let r = self.ui.add(egui::Button::selectable(chosen, text));
+        note(&r);
+        if r.clicked() {
+            self.ui.close();
+        }
+        r.clicked()
+    }
+
     pub fn choice<C: Into<Command>>(&mut self, c: Choice<'_>, make: impl Fn() -> C) {
         let least = egui::vec2(crate::phone::at_least(self.ui, 0.0), 0.0);
         let button = egui::Button::selectable(c.chosen, c.text).min_size(least);
@@ -832,6 +842,11 @@ pub fn before_the_picture(ui: &egui::Ui, studio: &Studio) {
     if studio.apply_before_the_picture() {
         ui.ctx().request_repaint();
     }
+}
+
+/// egui's time, for what is over in a moment.
+pub fn time(ctx: &egui::Context) -> f64 {
+    ctx.input(|i| i.time)
 }
 
 /// Lies over everything that is in `ui`, so that nothing there can be pressed. It is not seen.

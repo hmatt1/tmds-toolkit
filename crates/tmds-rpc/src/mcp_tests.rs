@@ -4,6 +4,8 @@ use std::sync::Arc;
 
 use serde_json::{Value as Json, json};
 use tmds_core::tracks::TrackSource;
+use tmds_models::Thing;
+use tmds_models::wanted::{Refused, What, Wishes};
 use tmds_session::Error;
 use tmds_sim::World;
 
@@ -512,6 +514,9 @@ fn a_mistake_of_ours_ends_one_studio() {
             unreachable!()
         }
         fn world(&self, _: TrackSource, _: u8) -> Result<World, Error> {
+            unreachable!()
+        }
+        fn model(&self, _: &What, _: &Wishes) -> Result<Thing, Refused> {
             unreachable!()
         }
     }

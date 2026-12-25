@@ -370,6 +370,8 @@ pub struct Race {
     pub(crate) grounds: [Ground; 3],
     /// The ghost whose timeline is open, if it has buttons: they begin with the countdown, and so does the race then.
     pub(crate) countdown_of: Option<GhostKey>,
+    /// While somebody drives: who is on the track with them. Else everybody who is switched on.
+    pub(crate) along: Option<crate::rival::Along>,
 }
 
 /// Whether a track can be driven here, as far as its name says that: the game's races and platform tracks (`docs/studio/more-tracks.md`).
@@ -403,6 +405,7 @@ impl Race {
             countdown: false,
             grounds: Default::default(),
             countdown_of: None,
+            along: None,
         })
     }
 
@@ -464,9 +467,16 @@ impl Race {
         }
     }
 
-    /// The ghosts that are switched on, whether they can be shown or not.
+    /// The ghosts that are switched on, whether they can be shown or not. With somebody who drives, those that are on the track with them.
     pub fn on<'a>(&'a self, doc: &'a Document) -> impl Iterator<Item = &'a Entry> {
-        self.ghosts.iter().filter(|e| Self::is_on(doc, e.key))
+        self.ghosts.iter().filter(|e| self.is_there(doc, e))
+    }
+
+    fn is_there(&self, doc: &Document, e: &Entry) -> bool {
+        match &self.along {
+            Some(along) => along.has(e, doc),
+            None => Self::is_on(doc, e.key),
+        }
     }
 
     /// The ghosts that are on and can be shown, in the list's order.
@@ -528,7 +538,7 @@ impl Race {
 
     /// The next ghosts to read: the ones that are shown first, then the others, whose times are compared.
     pub fn waiting(&self, doc: &Document) -> Vec<GhostKey> {
-        let others = self.ghosts.iter().filter(|e| !Self::is_on(doc, e.key));
+        let others = self.ghosts.iter().filter(|e| !self.is_there(doc, e));
         self.on(doc)
             .chain(others)
             .filter(|e| matches!(e.recording, Recording::Waiting))

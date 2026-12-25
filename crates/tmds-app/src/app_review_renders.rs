@@ -276,7 +276,8 @@ fn write_phone_review_renders() {
         a.close();
         a.press("Library");
         a.look("11_library");
-        a.press("Show tracks");
+        a.app.desk.page = crate::app::Page::Views;
+        a.settle();
         a.call("playback.play", json!({ "go_behind": true }));
         for _ in 0..300 {
             a.frame();
@@ -311,6 +312,82 @@ fn write_phone_review_renders() {
             a.press("Save as video\u{2026}");
         }
         a.look("19_video");
+        a.press("Close");
+        a.press("Details");
+        a.press("Ghosts (4)");
+        a.look("20_against");
+        a.press("Against: My best");
+        a.look("21_rivals");
+        a.close();
+        a.press("Close");
+        let is_phone = crate::phone::held(&a.w.ctx) != crate::phone::Held::No;
+        a.press(if is_phone { "Stadium A2" } else { "List" });
+        a.press("Stadium A1");
+        a.hunt(1, 0);
+        a.look("22_finish_rolls");
+        for _ in 0..200 {
+            a.frame();
+        }
+        a.look("23_finish_stored");
+        a.press("Watch it");
+        a.look("24_watched");
+        if a.w.find("Checkpoints").is_none() && a.w.find("Ghosts (").is_none() {
+            a.press("Details");
+        }
+        a.press("Track");
+        a.reach("More options");
+        a.press("More options");
+        a.save_model();
+    }
+}
+
+impl App<'_> {
+    /// Drives to the finish by thumbs, as far as the app knows.
+    fn hunt(&mut self, n: usize, lifts: usize) {
+        crate::touch::set_used(&self.w.ctx, true);
+        self.at_the_wheel();
+        let done = {
+            let shell = self.app.host.shell();
+            let mut s = shell.session();
+            crate::test_drive::to_the_line(&mut s, n, lifts)
+        };
+        assert!(done, "gets there");
+        for _ in 0..3 {
+            self.frame();
+        }
+    }
+
+    fn reach(&mut self, text: &str) {
+        let app = &mut self.app;
+        let tab = self.w.find("Ghosts (").expect("the tabs").center();
+        self.w.scroll_at(tab + egui::vec2(0.0, 90.0), text, |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+    }
+
+    fn save_model(&mut self) {
+        self.reach("Save as 3D model\u{2026}");
+        self.press("Save as 3D model\u{2026}");
+        self.look("25_3d_model");
+        self.press("Save\u{2026}");
+        self.settle();
+        self.look("26_3d_saved");
+        self.press("Close");
+        let saved = crate::model_view::save_card::take_saved().pop();
+        let Some((name, bytes)) = saved else {
+            println!("no file");
+            return;
+        };
+        let file = folder().join(name);
+        std::fs::write(&file, bytes).expect("a file");
+        self.app.loader.load_path(&self.w.ctx, file);
+        let patience = Patience::new();
+        while self.app.loader.is_busy() {
+            self.frame();
+            patience.check("the model");
+        }
+        self.settle();
+        self.look("27_glb");
     }
 }
 

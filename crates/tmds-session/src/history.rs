@@ -360,6 +360,19 @@ impl History {
         self.take_out(&its);
     }
 
+    /// The same but for steps that have only switched it on or off.
+    pub(crate) fn is_about_more_than_a_tick(&self, thing: u32) -> bool {
+        let mut steps = self.steps.iter().chain(self.undone.values().flatten());
+        let is_it = |p: &Part| p.thing() == Some(thing) && *p != Part::Shown(thing);
+        steps.any(|s| s.changes.keys().any(is_it))
+    }
+
+    /// Whether any step is about this thing, also one that was undone and can be done again.
+    pub(crate) fn is_about(&self, thing: u32) -> bool {
+        let mut steps = self.steps.iter().chain(self.undone.values().flatten());
+        steps.any(|s| s.changes.keys().any(|p| p.thing() == Some(thing)))
+    }
+
     pub(crate) fn hands(&self, thing: u32) -> Hands {
         self.hands.get(&thing).copied().unwrap_or_default()
     }

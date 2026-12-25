@@ -417,7 +417,7 @@ fn track_limits_cover_the_rom() {
                     usage,
                 };
                 let c = converter
-                    .convert(&plan, &spec, &read)
+                    .convert(plan.colours(), &spec, &read)
                     .unwrap_or_else(|e| panic!("{e}"));
                 models += 1;
                 validate_model(&c.model).expect("valid").meshes
@@ -687,7 +687,7 @@ fn models_are_shared_between_tracks_with_the_same_colours() {
         }
         kept
     };
-    assert!(kept > 4, "only {kept} models kept");
+    assert!(kept > 4, "only {kept} models stored");
     // ... and the rest is freed.
     drop(old);
     let alive = weak.iter().filter(|w| w.strong_count() > 0).count();
@@ -1022,7 +1022,7 @@ fn shoot(
     let mut converter = scene::Converter::default();
     for (spec, slot) in stage.plan.specs.iter().zip(&mut stage.models) {
         let c = converter
-            .convert(&stage.plan, spec, &read)
+            .convert(stage.plan.colours(), spec, &read)
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         let old = slot.as_ref().expect("loaded");
         *slot = Some(Rc::new(Loaded {

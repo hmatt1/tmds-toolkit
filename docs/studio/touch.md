@@ -43,11 +43,19 @@ The game's clock and speed are in the lower corners of the picture, where the th
 - **On its side** the fields are left and right of it. On 844 x 390 that leaves 499 x 374 points for the picture: the shape of the DS screen, so nothing is missing that the game shows.
 - **Upright** they are below it.
 - **While somebody drives by touch** the rest of the app is gone: the row of views, the line at the bottom, the bar with its buttons. 
-While the race stands, in a pause or after the finish, the fields and buttons **stay where they are**; what does nothing then is paler, and *Resume* is where *Pause* was. A bar under the picture has *Stop* and *Sound*, with an arrow as wide as a thumb for the card in which each sound has a switch, the music first. A card that comes up under somebody's fingers does nothing until all of them are lifted. *Keys* and *Physics* are not there: they are for a keyboard and a large screen. The app's own bars come back if there is a problem to tell of.
+While the race stands, in a pause or after the finish, the fields and buttons **stay where they are**; what does nothing then is paler, and *Resume* is where *Pause* was. A bar under the picture has *Stop*, *Sound* with an arrow as wide as a thumb for the card in which each sound has a switch, the music first, and *Against*. A card that comes up under somebody's fingers does nothing until all of them are lifted. *Keys* and *Physics* are not there: they are for a keyboard and a large screen. The app's own bars come back if there is a problem to tell of.
+
+**After the finish** ([hunting.md](hunting.md) 3), when the drive is stored by itself:
+
+- Gas and brake do nothing any more, so their whole field is one large **Restart**: the thumb that was on the gas drives again. Only after a second, and only for a finger that comes down after that: whoever has just come over the line still means the gas, and taps it once more. It doesn't wait until the car stands, or quick tries would be slower.
+- **Watch it** is where *Pause* was, and *Stop* asks nothing. The phone's "back" does the same as *Stop*, also while the car still rolls: there is nothing to pause any more, and the drive is stored all the same. The next "back" leaves the page, and the browser asks as long as a drive is not stored.
+- What the app has to say (*1 finished drive is not stored*, *Ask my browser to keep them*) lies over the picture, above the clock, with buttons of 44 points. The app's bars don't come back for it, or the picture would move just when somebody has finished. On its side there is no room above the clock, so it lies over it there: the time is at the top, too.
+- The bar under the picture has *Against* as well, and in its list the switch *Store finished drives*, which is on the card *Keys* otherwise.
+
 
 Small buttons, at least 44 points high as Apple and Google ask for: *Restart*, *Back 2 s*, *Checkpoint*, *Pause*, *Camera* and *Horn*. *Restart*, *Back 2 s* and *Checkpoint* cost time, or on a platform track a retry and with it a medal, so they are never next to a field: there are *Pause*, *Camera* and *Horn*.
 
-Where whoever has keys is told which one helps, after a crash, on the roof, in a fall or off the track, *Checkpoint* **lights up**.
+Where whoever has keys is told which one helps, after a crash, on the roof, in a fall or off the track, *Checkpoint* **lights up**. Not any more behind the finish: there *Restart* is what helps, and it is large.
 
 ## When they appear
 
@@ -63,7 +71,7 @@ With the first touch, wherever in the app. On a laptop whose screen can be touch
 | Full screen | Android: possible after a tap, and then the picture can be held sideways, too (step 3). [No iPhone can do it](https://bugs.webkit.org/show_bug.cgi?id=328773) for a page |
 | Focus | a page gets it only when a finger is lifted. So fingers count without it, unlike keys |
 | How soon a finger counts | eframe tells of it one picture later than of a key: it runs the app at `pointerdown`, before `touchstart` has said which finger it was. So `touch_web.rs` listens to `pointerdown` itself, before eframe |
-| The graphics card | phones take it away from pages in the background. The canvas is white then, whatever the app draws, so the page itself says it, with a button to reload |
+| The graphics card | phones take it away from pages in the background. The canvas is white then, whatever the app draws, so the page itself says it, with a button to reload. It listens for that beside the app, and also says it if the card has finished nothing for 20 seconds while somebody looks (`index.html`): now and then nobody was told |
 | Making the page larger | eframe keeps two fingers for the app, which zooms the track with them. For people who see badly the way is the phone's own magnifier for now; larger text in the app would be a choice of its own |
 
 ## The rest of the app on a phone
@@ -86,6 +94,9 @@ With a mouse a low window keeps the usual layout with everything in it, as a lap
 - **Large enough for a finger** (44 points) is everything in Tracks, the library and the first page, also on a tablet. Whether nobody has a mouse there is what the browser says (`pointer: coarse`), so a laptop whose screen can be touched stays as it is.
 - **The first page** says what happens after *Add your game*: the phone shows its files. A `.zip` has to be opened there first. The page for a browser without WebGPU says what an iPhone and what an Android phone need.
 - **Not on a phone:** *Fly around*, which needs keys; the physics lab; the editor of buttons on its side, below 640 points of height. Upright it is there, and small. Whoever turns the phone while editing is asked to turn it back, and nothing is lost. *More* says so in one sentence. The line at the bottom is there only if it has something to say.
+- **One message at a time:** first what the app has to say, a question before the rest, else the newest, which is about what somebody has just done; then what became of a drive, and last what can wait (whose the ghosts are). Each goes with *OK*, and the next one comes. Together they would leave nothing of the picture.
+- ***Against*** is in the sheet of the ghosts, and under the picture while the race stands: without the name where there is no room for it. *Save as 3D model* is in the details; its card scrolls, with *Save* and *Close* always in sight.
+- **A single file**, as a `.glb`, is left by *Back to…* or the phone's "back". On its side the picture has the room, and the file's facts are beside its bytes.
 - **What two fingers and a double tap do** is said in the picture until somebody has dragged there.
 
 What is only said when the mouse points at something is still never said.
@@ -114,9 +125,9 @@ Nobody has measured it yet; that needs a phone.
 | | |
 |---|---|
 | `cargo test -p tmds-app touch` | places in many window sizes; fingers that slide, leave, are cancelled, tap within one picture; a whole race on a made-up track by touch, whose buttons give exactly that drive |
-| `cargo test -p tmds-app -- --include-ignored phone_tests` | with a ROM: phones and small tablets of many sizes, with and without browser bars, with a message and with the line about a kept drive; how much is left for the picture, that everything is large enough, that whatever opens fits into the window or scrolls, that a list never takes all of the picture, *back*, turning, also while editing; and that a tap counts however slow the device is |
+| `cargo test -p tmds-app -- --include-ignored phone_tests` | with a ROM: phones and small tablets of many sizes, with and without browser bars, with a message and with the line about a stored drive, one after the other; the finish; a 3D model; how much is left for the picture, that everything is large enough, that whatever opens fits into the window or scrolls, that a list never takes all of the picture, *back*, turning, also while editing; and that a tap counts however slow the device is |
 | `write_phone_review_renders` | with a ROM: pictures of the whole way at 360 x 640, 390 x 844, 844 x 390, 640 x 300, 960 x 520 and on a tablet, and what is too small in them |
-| `tests/browser/touch.py` | real Chrome and Edge as two phones, one on its side, a tablet and a small one: touches that the browser itself makes. A race is looked for in the list, driven with both thumbs, interrupted, paused by *back*, kept and driven again. It stops after some seconds; the whole race is in the first test |
+| `tests/browser/touch.py` | real Chrome and Edge as two phones, one on its side, a tablet and a small one: touches that the browser itself makes. A race is looked for in the list, driven with both thumbs, interrupted, paused by *back*, stored and driven again. It stops after some seconds; the whole race is in the first test |
 
 ## To try on a phone
 
@@ -124,7 +135,7 @@ Nobody has measured it yet; that needs a phone.
 2. Turn the phone with the gas held: the car rolls on, and does not brake.
 3. With the gas held go to another app for ten seconds, and back: *Paused*, and no field is lit.
 4. Rename a drive (**Details**, **Ghosts**): the phone's keyboard comes, the field is still in sight above it, and what is typed is there.
-5. Go *back* by the phone's own gesture or button: with a list open, with the list of the races, in the library, with the card for the sound, while the race runs (*Paused*), and then with nothing open, which leaves. Also as an installed app.
+5. Go *back* by the phone's own gesture or button: with a list open, with the list of the races, in the library, with the card for the sound, while the race runs (*Paused*), behind the finish, which leaves the wheel, and then with nothing open, which leaves the page. Also as an installed app.
 
 Only a person with a phone can tell, too: whether the thumbs find the fields without looking, whether 26 points are right, whether the brake is better above or beside the gas, the swipe on an iPhone, heat, and how it feels.
 
@@ -132,9 +143,8 @@ Only a person with a phone can tell, too: whether the thumbs find the fields wit
 
 What other branches bring that phones need to know of. Nothing of it is built here.
 
-- *A new version is ready* has to count in `has_something_to_say` (`app.rs`), or nobody on a phone ever sees it. So do hunting's lines about drives that are not stored.
+- *A new version is ready* has to count in `has_something_to_say` (`app.rs`), or be one of the messages that lie over the race: else nobody on a phone sees it.
 - `SourceView::beside` leaves out building, as it does driving and editing: the builder has a layout of its own.
 - The builder's upper row at 360 points, now that buttons are wider for fingers.
-- Hunting's lines above the bar: one at a time, or nothing is left of the picture. The clock already gives way to one (`gives_way`).
-- *Against* and *Save as 3D model* belong under *More* or into the details, not into a row.
-- What opens over the rest has to be known to *back* (`tracks/back.rs`).
+- What opens over the rest has to be known to *back*: a card of the race in `tracks/back.rs`, any other in `back` of `app.rs`.
+- A new line above the bar takes its turn in `kept_line` (`tracks/drive.rs`), and tells `has_line` that it is there: the clock gives way to it.

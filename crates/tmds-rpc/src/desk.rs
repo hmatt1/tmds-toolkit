@@ -6,10 +6,13 @@ use std::path::PathBuf;
 
 use serde_json::{Value as Json, json};
 use tmds_core::tracks::TrackSource;
+use tmds_models::Light;
+use tmds_models::wanted::{self, Refused, Wishes};
 use tmds_session::{
     Answer, AppHello, Caller, CommandKind, CommandsGet, CommandsList, Error, EventName,
-    EventsSubscribe, JobState, JobsWait, Kind, MAX_NAME, Needs, Options, Spec, TracksGet,
-    TracksList, TracksOpen, can_drive, from_base64, read, spec, specs, to_base64, track_title,
+    EventsSubscribe, JobState, JobsWait, Kind, MAX_NAME, ModelLight, ModelsExport, Needs, Options,
+    Spec, TracksGet, TracksList, TracksOpen, can_drive, from_base64, read, spec, specs, to_base64,
+    track_title,
 };
 
 use crate::folders::{self, Folder};
@@ -164,7 +167,7 @@ impl Desk {
             return Err(called_off());
         }
         if spec.of_the_host {
-            return self.of_the_host(spec, params, options, cancelled);
+            return self.of_the_host((spec, &needs), params, options, cancelled);
         }
         if let Some(path) = &needs.reads_file {
             params["from"] = bytes_of(&folders::read(
@@ -191,22 +194,7 @@ impl Desk {
             }
         }
         // Everything is known before anything is worked out for it.
-        let place = match &needs.writes_file {
-            Some(path) => {
-                let game = self.host.tracks.as_deref().and_then(|t| t.file());
-                params["to"] = "return".into();
-                Some((
-                    path.clone(),
-                    folders::place(
-                        &self.rights.write,
-                        (path, ending(method, &params)),
-                        needs.overwrites,
-                        game,
-                    )?,
-                ))
-            }
-            None => None,
-        };
+        let place = self.place(method, &mut params, &needs)?;
         let began = self
             .host
             .session()
@@ -219,16 +207,10 @@ impl Desk {
                 done.unwrap_or_else(|| Err(called_off().with("job", w.job.to_string())))?
             }
         };
-        if let Some((path, place)) = place {
+        if let Some(to) = place {
             let bytes = file_of(&mut answer)?;
-            answer["path"] = path.into();
-            answer["size"] = bytes.len().into();
-            if options.dry_run {
-                answer["dry_run"] = true.into();
-                answer["would_replace"] = place.replaces.into();
-            } else {
-                answer["replaced"] = place.replaces.into();
-                place.write(&bytes)?;
+            put(to, &bytes, &mut answer, options)?;
+            if !options.dry_run {
                 self.is_saved(&answer);
             }
         }
@@ -236,6 +218,18 @@ impl Desk {
             leave_out_names(method, &mut answer);
         }
         Ok(answer)
+    }
+
+    /// Where the result goes, if that is a file. The command itself is told to give it back.
+    fn place(&self, method: &str, params: &mut Json, needs: &Needs) -> Result<Option<To>, Error> {
+        let Some(path) = &needs.writes_file else {
+            return Ok(None);
+        };
+        let game = self.host.tracks.as_deref().and_then(|t| t.file());
+        params["to"] = "return".into();
+        let what = (path.as_str(), ending(method, params));
+        let place = folders::place(&self.rights.write, what, needs.overwrites, game)?;
+        Ok(Some((path.clone(), place)))
     }
 
     /// Runs a query and writes its result: a ghost or a table as such, everything else as JSON.
@@ -387,7 +381,7 @@ impl Desk {
 
     fn of_the_host(
         &mut self,
-        spec: &Spec,
+        (spec, needs): (&Spec, &Needs),
         params: Json,
         options: &Options,
         cancelled: &dyn Fn() -> bool,
@@ -421,6 +415,7 @@ impl Desk {
             "tracks.get" => self.tracks_get(&read(params)?),
             "tracks.open" => self.tracks_open(&read(params)?, options, cancelled),
             "library.list" => self.library_list(options),
+            "models.export" => self.models_export(params, needs, options),
             "video.get_plan" | "video.export" => {
                 let text = "a video is drawn by the app, and this studio has no window: use Save as video there";
                 Err(Error::unavailable("needs_app", text))
@@ -528,6 +523,51 @@ impl Desk {
         )
     }
 
+    fn models_export(
+        &self,
+        mut params: Json,
+        needs: &Needs,
+        options: &Options,
+    ) -> Result<Json, Error> {
+        let place = self.place("models.export", &mut params, needs)?;
+        let p: ModelsExport = read(params)?;
+        let what = crate::what(&p.what);
+        let what = what.ok_or_else(|| {
+            Error::invalid(format!("what: name {}", wanted::EXAMPLES)).with("field", "what")
+        })?;
+        let wishes = Wishes {
+            raised: p.raised,
+            distance: p.distance,
+            collision: p.collision,
+            landscape: p.landscape,
+            time_of_day: p.time_of_day.map(Into::into),
+        };
+        let failed = |why: String| Error::new(Kind::Failed, why).with("why", "cannot_read");
+        let made = self.host.tracks()?.model(&what, &wishes);
+        let made = made.map_err(|e| match e {
+            Refused::NotFound(why) => Error::new(Kind::NotFound, why),
+            Refused::Wish(why) => Error::invalid(why),
+            Refused::Unreadable(why) => failed(why),
+        })?;
+        // Never a file with something missing that nobody was told of.
+        if let Some(problem) = made.problems.first() {
+            return Err(failed(problem.clone()));
+        }
+        let light = match p.light {
+            ModelLight::Game => Light::Game,
+            ModelLight::Program => Light::Program,
+        };
+        let file = made.write(light, made.first_look());
+        let file = file.map_err(|e| failed(e.to_string()))?;
+        let mut answer =
+            json!({ "name": made.name, "triangles": file.triangles, "lost": file.lost });
+        match place {
+            Some(to) => put(to, &file.bytes, &mut answer, options)?,
+            None => answer["bytes"] = to_base64(&file.bytes).into(),
+        }
+        Ok(answer)
+    }
+
     fn library_list(&self, options: &Options) -> Result<Json, Error> {
         let needs = Needs {
             reads_stored: Some(String::new()),
@@ -563,6 +603,7 @@ fn ending(method: &str, params: &Json) -> &'static str {
         "ghosts.import" | "ghosts.export" => "ghost",
         "video.export" if params["kind"] == "pictures" => "",
         "video.export" => "mp4",
+        "models.export" => "glb",
         _ => "csv",
     }
 }
@@ -577,6 +618,22 @@ fn called_off() -> Error {
 
 fn bytes_of(file: &[u8]) -> Json {
     json!({ "bytes": to_base64(file) })
+}
+
+/// A place for a file, and how the caller has written it.
+type To = (String, folders::Place);
+
+/// Writes the file, or says what would happen.
+fn put((path, place): To, bytes: &[u8], answer: &mut Json, options: &Options) -> Result<(), Error> {
+    answer["path"] = path.into();
+    answer["size"] = bytes.len().into();
+    if options.dry_run {
+        answer["dry_run"] = true.into();
+        answer["would_replace"] = place.replaces.into();
+        return Ok(());
+    }
+    answer["replaced"] = place.replaces.into();
+    place.write(bytes)
 }
 
 /// Takes the file out of an answer that was made for `return`.

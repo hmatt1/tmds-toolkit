@@ -19,7 +19,8 @@ use tmds_session::{
 };
 
 use super::*;
-use crate::library::ghost::{self, Facts, Look, Print, Prints};
+use crate::library::ghost::{self, Facts, Learnt, Look, Print, Prints};
+use crate::library::index::{DRIVE, PROGRAM, whence};
 
 /// Ghosts out of the library that are on their track when it is opened: the newest. More would fill it, and the bar under the picture, which has
 /// two buttons for each.
@@ -61,7 +62,7 @@ pub struct Links {
     waiting: Vec<(u32, String)>,
     watch: Option<Watch>,
     /// Which races a ghost can be of, by the hash of its file.
-    places: HashMap<String, Vec<TrackSource>>,
+    pub places: HashMap<String, Vec<TrackSource>>,
     /// Files that do not belong on their track after all.
     misfits: HashSet<String>,
     /// Ghosts of which the person has the file: nothing is lost with ours.
@@ -78,15 +79,22 @@ pub struct Links {
     undone: BTreeMap<u32, String>,
     /// The list in which it is known where all ghosts belong ([`crate::library::Library::lists`]).
     places_in: Option<u64>,
-    /// The retries of drives on platform tracks whose files were read for them, by the files' hashes; `None`: the file does not say it.
-    retries: HashMap<String, Option<u32>>,
+    /// What the files of drives say that is not on the list, by their hashes, as far as they were read: their retries, and how they were driven.
+    pub known: HashMap<String, Learnt>,
     /// The name of the stored file that is being read for that, and the list in which all are known or were asked for.
     reads: Option<String>,
-    retries_in: Option<u64>,
+    known_in: Option<u64>,
     /// Looks that were not stored yet when the game was closed, by the ghosts' files.
     late_looks: BTreeMap<String, Option<serde_json::Value>>,
     /// The hashes of the files of copies, by their numbers.
     copies: HashMap<u32, String>,
+    /// Where ghosts are from that have come in this window, by the hashes of their files ([`Item::from`]).
+    from: HashMap<String, &'static str>,
+    /// Whether a ghost was driven in one go, of those whose files somebody has looked into.
+    pub going: HashMap<String, bool>,
+    /// What the person has switched on or off themselves, for when it comes again.
+    pub ticked: HashMap<String, bool>,
+    pub here: best::Here,
 }
 
 /// What the person has done with ghosts on the track, for the library to follow: all of one frame together.
@@ -117,7 +125,7 @@ impl Links {
         self.waiting.extend(there.map(|l| (l.number, l.file)));
         self.places.clear();
         self.places_in = None;
-        self.retries_in = None;
+        self.known_in = None;
         self.watch = None;
     }
 
@@ -129,6 +137,52 @@ impl Links {
     /// Whether looks wait that could not be stored.
     pub fn looks_wait(&self) -> bool {
         self.looks_again.is_some() || !self.late_looks.is_empty()
+    }
+
+    /// Where this file is from. What was said first counts: the same drive can come once more by another way.
+    pub fn is_from(&mut self, file: &str, from: &'static str) {
+        self.from.entry(file.to_owned()).or_insert(from);
+    }
+
+    /// The same of one that was driven on this track.
+    pub fn is_of(&mut self, file: &str, on: TrackSource, from: &'static str) {
+        self.is_from(file, from);
+        self.places
+            .entry(file.to_owned())
+            .or_insert_with(|| vec![on]);
+    }
+
+    /// The person says so, whatever was said before. `None`: they take back what they have said.
+    pub fn is_really_from(&mut self, file: &str, from: Option<&'static str>) {
+        match from {
+            Some(from) => self.from.insert(file.to_owned(), from),
+            None => self.from.remove(file),
+        };
+        self.here = best::Here::default();
+    }
+
+    /// Something has been read that the list may lack.
+    pub fn look_again(&mut self) {
+        self.known_in = None;
+    }
+
+    /// The numbers and files of those that are on the track.
+    pub fn there(&self) -> impl Iterator<Item = (u32, &str)> {
+        let there = self.all.iter().filter(|l| !l.gone && l.number != REPLACED);
+        there.map(|l| (l.number, l.file.as_str()))
+    }
+
+    pub fn number_of(&self, file: &str) -> Option<u32> {
+        self.there().find(|(_, f)| *f == file).map(|(n, _)| n)
+    }
+
+    /// Somebody wants to see it on its track.
+    pub fn is_watched(&self, file: &str) -> bool {
+        self.watch.as_ref().is_some_and(|w| w.file == file)
+    }
+
+    pub fn whence(&self, file: &str) -> Option<&'static str> {
+        self.from.get(file).copied()
     }
 
     /// Whether what has happened to this file has been said elsewhere.
@@ -188,6 +242,24 @@ struct Known {
     file: String,
     /// Its id in the library.
     stored: Option<String>,
+    /// It was stored by itself, and nobody has touched it since.
+    is_drive: bool,
+}
+
+/// Which of these, the oldest first, are older than the newest `most` of their sort. One's own drives take no place from any ghost that somebody cares about.
+fn older(all: &[Known], most: usize) -> Vec<bool> {
+    let mut count = [0, 0];
+    let mut old: Vec<bool> = all
+        .iter()
+        .rev()
+        .map(|k| {
+            let count = &mut count[usize::from(k.is_drive)];
+            *count += 1;
+            *count > most
+        })
+        .collect();
+    old.reverse();
+    old
 }
 
 impl TmdsApp {
@@ -235,7 +307,9 @@ impl TmdsApp {
         let is_only_open = |file: &str| {
             let links = &desk.links;
             let has_link = links.of(file).is_some_and(|l| !l.gone);
-            let waits = links.waiting.iter().any(|w| w.1 == file);
+            // Of those that were on their track when the game was closed the session has only what it has set aside.
+            let mut waits = links.waiting.iter().filter(|w| w.1 == file);
+            let waits = waits.any(|w| self.host.shell().session().is_parked(w.0));
             // Kept, or in the recycle bin.
             let library = &desk.library;
             let is_stored = library
@@ -259,7 +333,7 @@ impl TmdsApp {
         }
         self.name_drives();
         self.know_places();
-        self.know_retries();
+        self.know_drives();
         self.take_kept_drives();
         let mut follows = Follows::default();
         for i in 0..self.desk.links.all.len() {
@@ -280,6 +354,7 @@ impl TmdsApp {
         }
         self.put_back(follows.back, true);
         self.tell_of_others(others);
+        self.follow_best();
         self.bring_ghosts();
         self.watch_on();
     }
@@ -313,7 +388,7 @@ impl TmdsApp {
     }
 
     /// The next drive gets a number that none has yet, here or in the library.
-    fn name_drives(&mut self) {
+    pub(super) fn name_drives(&mut self) {
         let open = self.desk.ghosts.iter().map(|g| g.held.name.as_str());
         let highest = open.filter_map(drive_number).max().unwrap_or(0);
         let highest = highest.max(self.desk.library.highest_drive());
@@ -343,30 +418,34 @@ impl TmdsApp {
         }
     }
 
-    /// Which platform drives are on the list without their retries: a version that does not know these has written it, today or some time. One of them, and
-    /// nobody could say what the best drive of its track is. So each file is read once, one after the other, and then the list gets them all in one change.
-    fn know_retries(&mut self) {
+    /// Which drives are on the list without what counts: on a platform track their retries, and of those that were stored by themselves how they were driven.
+    /// A version that does not know these has written it, today or some time. One of them, and nobody could say what the best drive of its track is. So each
+    /// file is read once, one after the other, for both, and then the list gets all of it in one change.
+    fn know_drives(&mut self) {
         let desk = &self.desk;
         let (library, links) = (&desk.library, &desk.links);
         let lists = library.lists;
-        if links.retries_in == Some(lists) || links.reads.is_some() || library.is_changing() {
+        if links.known_in == Some(lists) || links.reads.is_some() || library.is_changing() {
             return;
         }
-        let lacks = |i: &&Item| {
-            let facts = i.ghost.as_ref();
-            let is_ours = facts.is_some_and(|g| g.track.is_some() && g.retries.is_none());
-            let places = is_ours.then(|| links.places.get(i.own_file())).flatten();
+        let lacks = |i: &Item, facts: &Facts| {
+            let lacks_retries = facts.track.is_some() && facts.retries.is_none();
+            let places = lacks_retries.then(|| links.places.get(i.own_file()));
+            let places = places.flatten();
             let is_platform =
                 places.is_some_and(|p| p.iter().any(|t| t.kind == TrackKind::Platform));
-            is_platform && !desk.unread.contains_key(&i.id)
+            let is_unclear = is_platform || i.by_itself && facts.going.is_none();
+            is_unclear && !desk.unread.contains_key(&i.id)
         };
         let items = library.index().into_iter().flat_map(|i| &i.items);
+        let items = items.filter_map(|i| Some((i, i.ghost.as_ref()?)));
         let (mut known, mut next) = (Vec::new(), None);
-        for i in items.filter(lacks) {
-            match links.retries.get(i.own_file()) {
-                Some(Some(n)) => known.push((i.own_file().to_owned(), *n)),
-                Some(None) => {}
-                None => next = next.or(Some(i.clone())),
+        for (i, facts) in items {
+            match links.known.get(i.own_file()) {
+                Some(k) if k.is_more_than(facts) => known.push((i.own_file().to_owned(), *k)),
+                Some(_) => {}
+                None if lacks(i, facts) => next = next.or(Some(i.clone())),
+                None => {}
             }
         }
         let desk = &mut self.desk;
@@ -375,26 +454,34 @@ impl TmdsApp {
             desk.library.read(&i);
             return;
         }
-        desk.links.retries_in = Some(lists);
+        desk.links.known_in = Some(lists);
         if !known.is_empty() {
-            desk.library.change(Edit::Retries(known), None);
+            desk.library.change(Edit::Know(known), None);
         }
     }
 
-    /// A file out of the library is there. Whether it was read for its retries alone: then nobody else waits for it, and nothing is said if it could not be.
-    pub(super) fn learns_retries(&mut self, item: &Item, bytes: &Answer<Vec<u8>>) -> bool {
+    /// A file out of the library is there. Whether it was read for that alone: then nobody else waits for it, and nothing is said if it could not be.
+    pub(super) fn learns_of_a_drive(&mut self, item: &Item, bytes: &Answer<Vec<u8>>) -> bool {
         let desk = &mut self.desk;
         if desk.links.reads.as_ref() != Some(&item.file) {
             return false;
         }
         desk.links.reads = None;
-        let facts = bytes.as_ref().ok().map(|b| ghost::look(b));
-        let retries = match facts {
-            Some(Look::Ghost(f)) => f.retries,
-            _ => None,
+        let known = match bytes {
+            Ok(bytes) => match ghost::look(bytes) {
+                Look::Ghost(f) => Some(f.known()),
+                _ => Some(Learnt::default()),
+            },
+            Err(Trouble::Damaged) => Some(Learnt::default()),
+            // Nobody knows what it says. That is not the same as a file that does not say it.
+            Err(why) => {
+                desk.unread.insert(item.id.clone(), *why);
+                None
+            }
         };
-        let file = item.own_file().to_owned();
-        desk.links.retries.insert(file, retries);
+        if let Some(known) = known {
+            desk.links.known.insert(item.own_file().to_owned(), known);
+        }
         !desk.wanted.iter().any(|(id, _)| *id == item.id)
     }
 
@@ -451,7 +538,7 @@ impl TmdsApp {
             let name = self.name_on_track(number);
             let Some(whole) = whole_ghost(&name, file.bytes.to_vec()) else {
                 // It stays a drive that is nowhere else, and is spoken of as such.
-                log::warn!("a kept drive is no ghost that the library takes");
+                log::warn!("a stored drive is no ghost that the library takes");
                 continue;
             };
             // A run can be kept again with other buttons. What it was kept as before goes, if undo has not seen to that yet, and if no program has done it.
@@ -464,6 +551,27 @@ impl TmdsApp {
             }
             let is_done = |l: &Link| l.gone || l.file == whole.sha1;
             all.retain(|l| l.number != number && !(l.number == REPLACED && is_done(l)));
+            // Only what comes this way was driven or put together here. Who has kept it does not matter.
+            let (by_program, original) = {
+                let shell = self.host.shell();
+                let session = shell.session();
+                let s = session.state();
+                (s.is_by_program(number), s.same_drive_as(number).cloned())
+            };
+            let from = match original {
+                _ if by_program => Some(PROGRAM),
+                // A run that nobody has changed is the drive of whoever drove its original.
+                Some(bytes) => {
+                    let hash = sha1_smol::Sha1::from(&bytes[..]).digest().to_string();
+                    self.whence(&hash).and_then(whence)
+                }
+                None => Some(DRIVE),
+            };
+            if let Some(from) = from {
+                self.desk.links.is_from(&whole.sha1, from);
+            }
+            let is_one_go = best::is_in_one_go(&whole.bytes);
+            self.desk.links.going.insert(whole.sha1.clone(), is_one_go);
             self.link_and_store(number, whole, name, file.track);
         }
     }
@@ -514,7 +622,7 @@ impl TmdsApp {
         self.desk.library.keeps_new() && !self.desk.library.is_full()
     }
 
-    fn keep_quietly(&mut self, file: &str, id: u32) {
+    pub(super) fn keep_quietly(&mut self, file: &str, id: u32) {
         self.desk.links.quiet.insert(file.to_owned());
         self.keep(&Thing::Ghost(id));
     }
@@ -528,6 +636,10 @@ impl TmdsApp {
                 self.desk.links.all_of = self.open_race();
                 return;
             }
+            Wish::Watch => return self.desk.hunt.watch(),
+            Wish::Mine(n, yes) => return self.is_mine(n, yes),
+            Wish::AllMine(yes) => return self.are_mine(yes),
+            Wish::Touched(n) => return self.touch(n),
         };
         let link = self.desk.links.all.iter().find(|l| l.number == number);
         let Some(file) = link.map(|l| l.file.clone()) else {
@@ -839,7 +951,7 @@ impl TmdsApp {
             .is_none()
         {
             let text =
-                "How your ghosts look could not be kept just now. The toolkit goes on trying.";
+                "How your ghosts look could not be stored just now. The toolkit goes on trying.";
             self.warn(text.into(), None);
         }
     }
@@ -911,12 +1023,14 @@ impl TmdsApp {
         let stored = stored.map(|i| Known {
             file: i.file.clone(),
             stored: Some(i.id.clone()),
+            is_drive: i.is_untouched_drive(),
         });
         let open = desk.ghosts.iter();
         let open = open.filter(|g| is_here(&g.held.file.sha1, g.held.on.as_deref()));
         let open = open.map(|g| Known {
             file: g.held.file.sha1.clone(),
             stored: None,
+            is_drive: self.desk.hunt.waits(&g.held.file.sha1),
         });
         stored.chain(open).collect()
     }
@@ -925,33 +1039,58 @@ impl TmdsApp {
     fn bring_ghosts(&mut self) {
         let is_driving = self.host.shell().session().state().drive.is_on();
         // Drives that the session has not told of yet would be there twice.
-        let Some(track) = self.open_race().filter(|_| !is_driving && self.can_add()) else {
+        let Some(track) = self.open_race().filter(|_| self.can_add()) else {
             return;
         };
+        if is_driving {
+            // Only whom one races from the next start on.
+            return self.bring_the_best(track);
+        }
         let all = self.ghosts_of(track);
+        self.send_older_back(track, &all);
         let links = &self.desk.links;
-        let is_wanted = |k: &Known| links.watch.as_ref().is_some_and(|w| w.file == k.file);
+        let best = links.here.best.as_ref().map(|b| b.0.as_str());
+        let is_wanted = |k: &Known| links.is_watched(&k.file) || best == Some(&k.file);
         let is_left_out = |k: &Known| links.misfits.contains(&k.file);
-        let from_end = |i: usize| all.len() - i;
         let most = match links.all_of == Some(track) {
             true => MAX_SHOWN,
             false => HERE_AT_MOST,
         };
+        let is_old = older(&all, most);
         let mut next = None;
         let mut older = 0;
         for (i, k) in all.iter().enumerate() {
             if links.of(&k.file).is_some() || is_left_out(k) {
                 continue;
             }
-            if from_end(i) > most && !is_wanted(k) {
+            if is_old[i] && !is_wanted(k) {
                 older += 1;
             } else {
                 next = next.or(Some(i));
             }
         }
         self.host.shell().session().set_older(older);
-        let Some(i) = next else { return };
-        let k = &all[i];
+        if let Some(i) = next {
+            self.bring_one(&all[i]);
+        }
+    }
+
+    /// While somebody drives.
+    fn bring_the_best(&mut self, track: TrackSource) {
+        let links = &self.desk.links;
+        let Some((file, _)) = links.here.best.as_ref() else {
+            return;
+        };
+        if links.of(file).is_some() || links.misfits.contains(file) {
+            return;
+        }
+        let file = file.clone();
+        if let Some(k) = self.ghosts_of(track).into_iter().find(|k| k.file == file) {
+            self.bring_one(&k);
+        }
+    }
+
+    fn bring_one(&mut self, k: &Known) {
         match &k.stored {
             Some(id) => {
                 let is_wanted = self.desk.wanted.iter().any(|(w, _)| w == id);
@@ -967,6 +1106,36 @@ impl TmdsApp {
                 }
             }
         }
+    }
+
+    /// Of those that were brought here, only the newest stay when newer ones come. **That is no removing:** nothing happens to them in the library, and nobody
+    /// has done it. So the link goes with it, or the next look at both would take it for that. Only one goes that is written there as it is here, and
+    /// that nobody has anything to do with ([`tmds_session::Session::send_back`]).
+    fn send_older_back(&mut self, track: TrackSource, all: &[Known]) {
+        let links = &self.desk.links;
+        if links.all_of == Some(track) || all.len() <= HERE_AT_MOST {
+            return;
+        }
+        let is_old = older(all, HERE_AT_MOST);
+        let old = all.iter().zip(is_old).filter(|(k, old)| *old && k.is_drive);
+        let mut session = self.host.shell().session();
+        let mut gone = Vec::new();
+        for (k, _) in old.filter(|(k, _)| k.stored.is_some()) {
+            let is_wanted = links.is_watched(&k.file);
+            let Some(l) = links.of(&k.file).filter(|l| !l.gone && !is_wanted) else {
+                continue;
+            };
+            let item = self.desk.library.with_file(&k.file);
+            let look = session.state().look_of(l.number);
+            let is_same = item.is_some_and(|i| i.name == l.names[1])
+                && l.look.as_ref().is_some_and(|there| *there == look)
+                && !links.late_looks.contains_key(&k.file);
+            if is_same && session.send_back(l.number) {
+                gone.push(l.number);
+            }
+        }
+        drop(session);
+        self.desk.links.all.retain(|l| !gone.contains(&l.number));
     }
 
     /// Its bytes are there.
@@ -1002,6 +1171,10 @@ impl TmdsApp {
                     by_program: false,
                     look: is_kept.then_some(look),
                 });
+                if self.desk.links.all_of == here && !self.desk.links.is_watched(&file.sha1) {
+                    // All of them at once would hide the track.
+                    self.host.shell().session().tick_brought(number, false);
+                }
             }
             Err(e) => {
                 self.desk.links.misfits.insert(file.sha1.clone());
@@ -1084,6 +1257,10 @@ impl TmdsApp {
             return;
         };
         let play = w.play;
+        if let GhostKey::Number(n) = key {
+            // Following one that is switched off is a step, and Ctrl+Z would switch it off again.
+            self.host.shell().session().tick_brought(n, true);
+        }
         self.desk.links.watch = None;
         let studio = self.host.studio();
         studio.send(GhostsFollow::of(key));
@@ -1103,5 +1280,21 @@ impl TmdsApp {
     /// The person has this one as a file.
     pub(super) fn has_file(&mut self, file: &str) {
         self.desk.links.have_files.insert(file.to_owned());
+        self.is_cared_for(file);
+    }
+
+    /// Whoever saves a ghost as a file wants it, whatever becomes of that file.
+    fn touch(&mut self, number: u32) {
+        let file = self.desk.links.there().find(|(n, _)| *n == number);
+        if let Some(file) = file.map(|(_, f)| f.to_owned()) {
+            self.is_cared_for(&file);
+        }
+    }
+
+    fn is_cared_for(&mut self, file: &str) {
+        let item = self.desk.library.with_file(file).filter(|i| i.by_itself);
+        if let Some(item) = item.map(Item::meant) {
+            self.desk.library.change(Edit::Touch(vec![item]), None);
+        }
     }
 }

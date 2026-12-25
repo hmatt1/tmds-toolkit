@@ -470,7 +470,7 @@ commands! {
     Drive DriveStart = "drive.start" {} optional {
         /// The car's paint, from 0 to 15, which the app shows as 1 to 16. One that no ghost here wears, if it is left out.
         skin: Option<i32>,
-        /// The ghost whose times are compared. The followed one, if it is left out.
+        /// The ghost whose times are compared. If it is left out, the followed one, and for the person in the app whom they have chosen to race.
         against: Option<GhostRef>,
     }
 
@@ -950,6 +950,31 @@ of_the_host! {
         balloon: Option<u32>,
     }
 
+    /// Saves something of the game as a 3D model for Blender and other programs: a model, a block, a car or a whole track, as one `.glb` file (glTF 2.0). One
+    /// unit is a metre, up is Y. Light and reflections stand still, as seen from in front of it. The models belong to the makers of the game.
+    Query ModelsExport = "models.export" {
+        /// What: a block like `sta/0x07`, a car like `desert/3` or `desert/3/shop` (its skin from 1 to 16; then `race`, `others`, `shop` or `choose`), a track
+        /// like `sta/easy/0` or `Stadium B1`, or the path of a model like `graphics/tracks/sta/road.nsbmd`.
+        what: String,
+        /// Where it goes: a file ending in `.glb`. With `return` the answer has the `bytes`, in base64; a track can have a megabyte.
+        to: Target,
+    } optional {
+        /// Whose light it has. `game`, if it is left out.
+        light: ModelLight,
+        /// A block or a track: also what cars really drive on, in a scene of its own, which most programs don't show at first.
+        collision: bool,
+        /// Also the simpler models that the game shows from far away, in a scene of their own. Not every block has one; of cars only the one of a race.
+        distance: bool,
+        /// A track: also its ground, its sky and what stands around it. They are far larger than the track.
+        landscape: bool,
+        /// A block as it is above the ground.
+        raised: bool,
+        /// Only for a track. Its own, if it is left out.
+        time_of_day: Option<TimeOfDayName>,
+        /// Whether a file that is there already is replaced.
+        overwrite: Overwrite,
+    }
+
     /// Tells about a video of the race as it is on the screen now, without making it: how long and about how big it gets, and whether this computer can make it.
     Query VideoGetPlan = "video.get_plan" {} optional {
         /// The first step in it. If it is left out, the start of the first ghost, or of the countdown if that is wanted, which is from -181 on.
@@ -1032,6 +1057,36 @@ impl<'de> Deserialize<'de> for CallId {
 impl crate::shape::Shape for CallId {
     fn schema() -> Json {
         serde_json::json!({ "type": ["string", "integer"] })
+    }
+}
+
+/// Whose light a saved model has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelLight {
+    /// The game's, in the colours: it looks as in the game everywhere.
+    #[default]
+    Game,
+    /// That of the program that opens it, for a scene with lamps of its own.
+    Program,
+}
+
+/// A time of day, as the game's files call it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeOfDayName {
+    Rise,
+    Day,
+    Set,
+}
+
+impl From<TimeOfDayName> for tmds_core::tracks::TimeOfDay {
+    fn from(t: TimeOfDayName) -> Self {
+        match t {
+            TimeOfDayName::Rise => Self::Rise,
+            TimeOfDayName::Day => Self::Day,
+            TimeOfDayName::Set => Self::Set,
+        }
     }
 }
 

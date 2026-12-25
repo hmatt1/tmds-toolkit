@@ -21,7 +21,7 @@ pub mod typed;
 
 pub use desk::{API, Desk, Event, Rights, never};
 pub use folders::Folder;
-pub use headless::{Game, Headless, Opened, Tracks};
+pub use headless::{Game, Headless, Opened, Tracks, what};
 pub use mcp::Mcp;
 pub use picture::Look;
 pub use stored::place as library_place;

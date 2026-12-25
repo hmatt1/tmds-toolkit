@@ -539,7 +539,7 @@ impl TmdsApp {
             }
             return true;
         }
-        if self.leaves_page(does) {
+        if crate::model_view::save_card::back(ctx, does) || self.leaves_page(does) {
             return true;
         }
         let shown = self.mode.and_then(|i| self.source_views.get_mut(i));
@@ -705,7 +705,10 @@ impl eframe::App for TmdsApp {
             Some(stands) => lost.is_none() && !(stands && self.has_something_to_say()),
             None => false,
         };
-        if !is_raced {
+        if is_raced {
+            // Over the picture: with the bars it would get smaller just when somebody has finished.
+            self.over_the_race(ui);
+        } else {
             self.bars(ui);
         }
         self.hide_others();

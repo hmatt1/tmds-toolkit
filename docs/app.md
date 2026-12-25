@@ -128,6 +128,8 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `library/bin.rs` | A part of `flow.rs`: the recycle bin. Only the person at the window deletes for good, after a question. |
 | `library/on_track.rs` | A part of `flow.rs`: one ghost in two places. Compares the library with the session in every frame, stores what is driven, and puts stored ghosts on their track. |
 | `library/mod.rs` | `Library`: gives jobs to the store, away from the UI, and has the last known list.        |
+| `library/hunting.rs` | A part of `flow.rs`: finished drives that go into the library by themselves, and the line that says how many are not stored. |
+| `library/best.rs` | A part of `flow.rs`: the person's best drive on the open track, whose the ghosts are, which of them are switched on, and which drives can go when the library is full. |
 | `library/remembered.rs` | A part of `flow.rs`: what somebody has chosen comes out of the library, and goes into it shortly after a change. |
 | `films/` | The video that is being made while the app goes on: `mod.rs` the turns and the line at the bottom, `making.rs` the encoder and the files, `offers.rs` what this computer can do, `command.rs` the commands, `at_start.rs` `--film`. Design: [studio/video.md](studio/video.md). |
 | `tracks/film.rs`, `film_card.rs` | The race on the screen as pictures and sound of a film; the card **Save as video**. |
@@ -149,15 +151,18 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `host.rs`        | The session's link to the world: real time, a thread for its jobs, calls from other threads.   |
 | `tracks/editor/`  | The input editor under the picture: a ghost's buttons on a timeline ([design](studio/editor.md)). |
 | `host/pace.rs`   | Even time out of the trembling moments at which pictures are asked for.                      |
-| `host/leave.rs`  | Web: the browser's question before a page is left with drives that are kept nowhere, or while something is being kept. |
-| `drives.rs`      | A part of `app.rs`: drives that are kept nowhere are named before a game is closed or forgotten, and before the desktop's window closes. |
+| `host/goes.rs`, `library/left.rs` | Web: a tab that is hidden or closed puts finished drives that are not written yet into `localStorage`; the next visit stores them. |
+| `host/leave.rs`  | Web: the browser's question before a page is left with drives that are stored nowhere, or while something is being stored. |
+| `drives.rs`      | A part of `app.rs`: drives that are stored nowhere are named before a game is closed or forgotten, and before the desktop's window closes. |
 | `host/pads.rs`   | Gamepads: the browser's interface, `gilrs` on Windows and macOS, none on Linux.             |
 | `widgets.rs`, `keys.rs` | The widgets and keys of views that have moved to the session: each sends a command. The keys for driving go to the session directly. |
 | `hex_view.rs`    | The virtualized hex view.                                                                 |
 | `viewers/mod.rs` | The viewer registries: per file (`Viewer`, `REGISTRY`, `viewers_for`) and whole-ROM (`SourceView`, `SOURCE_VIEWS`). |
 | `viewers/lua.rs` | The Lua chunk viewer: value tree and disassembly (tmds-core `lua`).                       |
 | `model_view/mod.rs` | The model viewer (`.nsbmd`): load context, presets, orbit view, side panel, gallery.   |
-| `model_view/adapter.rs` | tmds-core `nsbmd` → tmds-render input (draw list, materials, textures, game edits). |
+| `../../tmds-models/` | tmds-core's models as tmds-render's input (`adapter.rs`), put together as blocks, cars and tracks, and written as `.glb` files ([design](studio/models.md)). Shared with `tmds`. |
+| `model_view/save_card.rs` | **Save as 3D model…**: the button and its card. Each view has a `save_model` that says what it shows (`blocks/`, `cars/`, `tracks/save_model.rs`). |
+| `model_view/glb_view.rs` | An opened `.glb`: a changed block or car beside its original, or any model beside a car ([design](studio/model-import.md)). |
 | `model_view/library.rs` | The game's files by their names, and a model with the files it is loaded with. No egui. |
 | `model_view/camera.rs` | The orbit camera, and the mouse and touch input over a 3D view.                      |
 | `model_view/rom_tests.rs` | ROM tests: all models through the adapter, headless renders, review PNGs.        |
@@ -310,24 +315,24 @@ file are open side by side. **The game, saves and ghosts are kept, a single file
   file: a save waits there for the game.
 - **Next visit.** The list and the game are read while the window is made, and Tracks opens; the saves follow. Until then the window is empty
   rather than showing the start page, which would look as if the game were gone. After 0.7 s it says what it waits for, after 4 s that this takes longer than usual.
-  The game is usable a moment before it is kept (about 0.1 s): who leaves the page in that moment has to add it again. The message comes when it is on the disk.
+  The game is usable a moment before it is kept (about 0.1 s): who leaves the page in that moment has to add it again. The message comes when it is stored: on the desktop it is on the disk then, in a browser the browser has taken it ([library.md](studio/library.md#72-limits-and-clearing)).
 - **When something is missing,** the log says what was found: `read the library: 3 things`, `there was none before` (another browser, another profile, `localhost` in place of
-  `127.0.0.1`, or cleared by the browser), or `it is empty, although something was kept here`.
-- **A save** is kept at once, and a message says so, with **Don't keep it**. One that has the same file name as an open one, and at least as many
+  `127.0.0.1`, or cleared by the browser), or `it is empty, although something was stored here`.
+- **A save** is stored at once, and a message says so, with **Don't keep it**. One that has the same file name as an open one, and at least as many
   unchanged tracks as different and missing ones, is a newer version and takes its place, with **Undo**; the version before goes into the recycle bin; where only something points to that, the app asks, with
   the numbers (`rules::verdict`).
-- **Library** lists what is open and what is kept. **Move to the bin** is for what is kept (with **Undo** for the last action; the game has **Forget**), **Close** and **Keep it** for what is only
-  open now, **Rename** for saves and kept files. **Forget everything** asks first, and closes everything. *Where are my files* says where they are and
+- **Library** lists what is open and what is stored, ghosts with the newest first; **Add a file…**, **Export my library…** and the box are above the list. **Move to the bin** is for what is stored (with **Undo** for the last action; the game has **Forget**), **Close** and **Keep it** for what is only
+  open now, **Rename** for saves and stored files. **Forget everything** asks first, and closes everything. *Where are my files* says where they are and
   for how long. In a browser it can also ask for lasting storage, which is never done without that click.
 - **The recycle bin** ([library.md](studio/library.md#15-the-recycle-bin)) has everything but the game that has left the library, whichever way, until the person deletes it: name, looks and place come back with **Put back**. Nothing empties it by itself, and no command can.
 - **Ghosts** are listed with their finish time and, with the game open, their race. **Watch it** opens that race and plays the ghost. Its race is known by the fingerprint of the track, if the file has
   our block, and else by laps, checkpoints and the starting place; of Stadium E4 and E5, which begin alike, the app asks which. One that fits the open race is put there at once.
-- **Kept drives** (`library/on_track.rs`) go into the library as soon as they are kept, by the same box, and the line under the picture says so, with **Don't keep it**. When their track is opened, the newest
+- **Kept drives** (`library/on_track.rs`) go into the library as soon as somebody keeps them, by the same box, and the line under the picture says so, with **Don't keep it**. When their track is opened, the newest
   five are there, with name, paint and time; the older ones stay in the library until **Watch it**. A new name, Ctrl+Z, **Bring it back** and **Move to the bin** are the same in both places, if the person does it; what a program does stays on the track.
   Finding out whose track it is takes about 30 ms once for a game, and then half a millisecond for each race.
-- **Export my library…** makes one zip file of what is kept, the saves only if they are ticked (they are), the game only if it is (it is not). Added like any other file, it
-  brings back what is not here already; nothing is replaced. Nothing is kept against the box. What it may look like is strict ([library.md](studio/library.md#51-export-and-import-r19)).
-- **When nothing can be kept** (refused, a folder that cannot be written to, a newer version's library, storage that does not answer for 10 s)
+- **Export my library…** makes one zip file of what is stored, the saves only if they are ticked (they are), the game only if it is (it is not). Added like any other file, it
+  brings back what is not here already; nothing is replaced. Nothing is stored against the box. Where a ghost is from is in the file, too, and one question for the whole file asks whose its drives are: they can be a friend's. What it may look like is strict ([library.md](studio/library.md#51-export-and-import-r19)).
+- **When nothing can be stored** (refused, a folder that cannot be written to, a newer version's library, storage that does not answer for 10 s)
   everything else works. The start page and Library say why. A full disk or quota is said when it happens.
 - **The box** is on the Library page, too, and is remembered in a record of its own, which also outlives **Forget everything**. Until it is known, nothing is
   kept without a click.
@@ -604,20 +609,22 @@ trigger positions are in a collapsed **Technical details** section.
   The race waits until everything is loaded, so nothing is loaded on the way.
   - **Keys:** arrows or A and D steer; Up, W or X accelerates; Down, S or C is the console's B: it brakes and reverses, and in the air it slows the car. V is the console's Down, which slows
     the car in the air only, for landing without braking; nothing the console can do is missing. Backspace goes back to the last checkpoint, R restarts, B goes back 2 seconds, Esc or P
-    pauses, H or Space is the horn. They are shown with every drive until a driving key has been used, and each can be changed; the choice is kept on the device, or, if nothing can be stored or the box is unticked, lasts as long as the page or program, and the card says which.
+    pauses, H or Space is the horn. They are shown with every drive until a driving key has been used, and each can be changed; the choice is stored on the device, or, if nothing can be stored or the box is unticked, lasts as long as the page or program, and the card says which.
     Steering is left, none or right, as in the game. Letters go by their place, so W, A, S and D lie together on every keyboard; the card shows what is printed on a
     key once it has been pressed. Ctrl, Alt and Cmd cannot be chosen. Ctrl, Alt and Cmd with a key are left alone, and a text field keeps its keys. While the list of cameras or a card is open, Esc closes only that, the list first.
   - **Gamepad:** the left stick (from 40 % on) or the cross steers, A or the right trigger accelerates, B, X or the left trigger brakes, cross down is the air brake, Y the checkpoint, cross up the horn,
     View (Select) the next camera as on the console, RB restarts, LB goes back 2 seconds, Menu (Start) pauses. If the one that is driven with is unplugged or goes to sleep, that pauses, too, and never goes on. In a browser a pad is known once one of its buttons has been pressed. On Windows and macOS [`gilrs`](https://gitlab.com/gilrs-project/gilrs)
     0.11 (Apache-2.0 or MIT). **Not on Linux:** there it needs libudev's development files for every build.
+  - **A finished drive is stored by itself** (`tracks/finish_line.rs`, [studio/hunting.md](studio/hunting.md) 3): a line says the time, what it is beside one's own best (*New best, 0:00.42 faster*), and *Stored as Drive 42*, and R goes on at once. **Watch it** is in the place of **Pause** then; a click there counts only after half a second, since somebody may have meant the other one. One that can't be stored is tried again after the next finish, and named in one line until then (*1 finished drive is not stored: your library is full.*, with **Make room…**, which offers the 100 oldest drives that nobody has touched for the bin). That line and all messages lie over the picture while somebody drives, which so never changes its size; what can wait comes when the car stands. The switch *Store finished drives* is on the card **Keys**, and by touch in the list *Against*. Without it, with the box unticked, and for a drive that was taken over from a run (*It is also stored as Drive 12*), there is the card:
+  - **Against** in the bar, or on the card **Keys** where it is narrow: *My best*, *Gold* or *Nobody*, on every track (`rival.rs` in the session; which of two drives is better, and the words for it, are in `score.rs` alone). Until there is a best it is gold. A ghost of somebody else's that is followed is raced instead, until another is chosen. While somebody drives, only the raced one and those that are ticked are on the track; drives that were stored by themselves come without a tick. **Mine** on a ghost's card says whose it is; older ones are asked about once on each track.
   - **At the end** a card says the time, the medal it would have won (faster than its time, not as fast, as in the game) and what was missing. **Keep it** makes a ghost with its buttons, **Watch it** keeps it, too, and
-    plays it. A kept drive is in the library from then on and on its track the next time ([above](#files-and-the-library)); the line above the bar says so, or that it is only here. **Save as a file** is beside it (`.ghost`: the game's format with the buttons behind it, the paint and the
+    plays it. A kept drive is in the library from then on and on its track the next time ([above](#files-and-the-library)); the line above the bar says so, or that it is not stored. **Save as a file** is beside it (`.ghost`: the game's format with the buttons behind it, the paint and the
     day in UTC, but no name; the details say so).
   - **The keys are on the buttons**, as somebody has chosen them and as they are printed on their keyboard, or the pad's if that was used last. As many as fit without another row. **Checkpoint** is the game's X (*To the start* until there is one).
     Restart works at any time while a drive is open, also on the card at the finish and in a pause.
   - **A quiet line** says which key helps (`tracks/drive_hint.rs`, with the limits and how often): after 1.5 seconds without getting anywhere, one on the roof, four in the air or off the track. Whoever is stuck tries keys, so those do not take it away: going back to the checkpoint, restarting and going back in time do, and driving on after three seconds. It is not there while the physics lab is open. **Remind me of the keys after a crash** in **Keys**.
-  - **Nothing is lost by mistake.** After R, **Drive again**, another track or **Leave** the last finished drive can still be kept: **Keep the last drive** in both bars, and **Keep the fastest drive** if an earlier one was faster. That holds for each track by itself. The newest finish is always the last one, also after **Leave**; but nobody is asked about one that they have left on purpose. Ctrl+Z takes a kept drive away, once however long it
-    is held. All that were undone, of any track, are named until **Bring them back** or **Let them go**, and count as kept nowhere, unless they are in the recycle bin. Before the game is closed or forgotten, drives that are kept nowhere are named; they are back when it is opened again. In a browser the page asks before it is left with such a drive, or while something is being written (on
+  - **Nothing is lost by mistake.** Where drives are not stored by themselves: after R, **Drive again**, another track or **Leave** the last finished drive can still be kept: **Keep the last drive** in both bars, and **Keep the fastest drive** if an earlier one was faster. That holds for each track by itself. The newest finish is always the last one, also after **Leave**; but nobody is asked about one that they have left on purpose. Ctrl+Z takes a kept drive away, once however long it
+    is held. All that were undone, of any track, are named until **Bring them back** or **Let them go**, and count as stored nowhere, unless they are in the recycle bin. Before the game is closed or forgotten, drives that are stored nowhere are named; they are back when it is opened again. In a browser the page asks before it is left with such a drive, or while something is being written (on
     the desktop the window stays open and asks, but only for such a drive). A save that is dropped on the window waits until nobody drives.
   - **Above the details**, when such a ghost is followed: whether its buttons give exactly this drive, **Save as a file**, **Rename**, **Don't keep it**, **Move to the bin**, and **Drive from here**, which takes the wheel at the moment shown, if that is before the finish.
   - Where the simulation cannot go on ([studio/driving.md](studio/driving.md) 2), it says so and offers **Go back 2 seconds**.
@@ -904,6 +911,10 @@ M12, step 4 and ghosts: wasm 6,730,942 B raw, 2,763,168 B gzip.
 The music: wasm 9,554,178 B raw, 3,904,096 B gzip; without it, the same day, 9,503,191 B and 3,880,382 B. So it adds 24 KB to the download. In Chrome and Edge
 (headless, WebGPU, muted) a piece played in real time past its end, and its 501 parts lay end to end; the four saved files were byte for byte those of the
 native `tmds sounds export`.
+
+M22 (models as files): wasm 10,068,555 B raw, 4,125,170 B gzip; without it, the same day, 9,896,485 B and 4,053,722 B. So it adds 71 KB to the download.
+
+M22 (models in): wasm 10,433,032 B raw, 4,286,968 B gzip; before it, the same day, 10,027,665 B and 4,110,075 B. So it adds 177 KB to the download, 60 KB of them for reading PNG and JPEG. After its review: 10,525,338 B raw, 4,315,511 B gzip, 29 KB more.
 
 ## Known limits
 

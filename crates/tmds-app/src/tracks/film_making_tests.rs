@@ -214,7 +214,10 @@ fn a_film_goes_on_while_the_car_stands() {
         let s = v.playback.state();
         s.drive.wheel().expect("somebody drives").status()
     };
-    for (n, want) in [Status::Paused, Status::Over].into_iter().enumerate() {
+    // Behind the line with the card, and with the line that is there instead when finished drives are stored by themselves.
+    let ways = [Status::Paused, Status::Over, Status::Over];
+    for (n, want) in ways.into_iter().enumerate() {
+        w.host.shell().session().store_finished(n == 2);
         let to = place.0.join(n.to_string());
         begin(&w, &v, &films, small(), path(&to));
         at_the_wheel(&mut w, &mut v);
@@ -229,6 +232,8 @@ fn a_film_goes_on_while_the_car_stands() {
             call(&w, "drive.step", json!({ "steps": 10_800 }));
         }
         assert_eq!(status(&v), want);
+        w.frame(Vec::new(), |ui| assert!(v.drive_ui(ui)));
+        assert_eq!(v.has_finish_line(), n == 2);
         let patience = Patience::new();
         while films.is_busy() {
             films.turn(&w.ctx, &w.host);

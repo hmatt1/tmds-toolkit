@@ -63,12 +63,33 @@ pub fn is_too_low_to_edit(ctx: &egui::Context) -> bool {
     held(ctx) == Held::Lying && ctx.content_rect().height() < FOR_THE_EDITOR
 }
 
+fn said_id() -> egui::Id {
+    egui::Id::unique("a phone has said something")
+}
+
+/// On a phone messages come one after the other, or nothing is left of the picture. This one is there in this turn.
+pub fn says(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(said_id(), pass));
+}
+
+/// Whether another message has the place in this turn. Never where there is room for all of them.
+pub fn has_said(ctx: &egui::Context) -> bool {
+    let last: Option<u64> = ctx.data(|d| d.get_temp(said_id()));
+    held(ctx) != Held::No && last == Some(ctx.cumulative_pass_nr())
+}
+
 /// What opens over the rest, as high as the window lets it be: the rest of it scrolls. With a mouse nothing is so high.
 pub fn scrolls<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    scrolls_above(ui, 0.0, add)
+}
+
+/// The same, with so much below it that is always seen.
+pub fn scrolls_above<R>(ui: &mut egui::Ui, below: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     if !is_for_fingers(ui.ctx()) {
         return add(ui);
     }
-    let most = ui.ctx().content_rect().height() - 32.0;
+    let most = (ui.ctx().content_rect().height() - 32.0 - below).max(60.0);
     let mut area = egui::ScrollArea::vertical().max_height(most);
     // It begins at the top each time it opens.
     let id = ui.scope_id().with("open since");

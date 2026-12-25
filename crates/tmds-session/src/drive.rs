@@ -64,6 +64,8 @@ pub struct Preparing {
     pub who: Caller,
     pub skin: u8,
     pub against: Option<GhostKey>,
+    /// Whoever has asked for the wheel has said against whom.
+    pub(crate) is_fixed: bool,
     /// The ghost that is taken over, and the update from which on.
     pub(crate) over: Option<(u32, usize)>,
     /// Somebody works on it already.
@@ -176,6 +178,14 @@ pub struct Wheel {
     waits: bool,
     /// What it has come to so far is a ghost already.
     pub is_kept: bool,
+    /// Its finish is on its way to the host ([`Session::hand_over`]).
+    pub(crate) is_handed: bool,
+    /// Why this attempt is not driven in one go, as [`tmds_sim::ghost::Block::not_in_one_go`] has it.
+    pub(crate) not_in_one_go: u32,
+    /// It stays against that one, also after a restart.
+    pub(crate) is_fixed: bool,
+    /// See [`State::verdict`].
+    pub(crate) best_before: Option<crate::rival::Before>,
     /// The run it was taken over from: kept, it becomes that one.
     pub run: Option<u32>,
     /// How many updates of the ghost that was taken over are still in it.
@@ -271,6 +281,10 @@ impl Wheel {
             began: p.who != Caller::Person,
             waits: false,
             is_kept: false,
+            is_handed: false,
+            not_in_one_go: 0,
+            is_fixed: p.is_fixed,
+            best_before: None,
             run: None,
             of_the_ghost: 0,
             smooth: false,
@@ -305,6 +319,14 @@ impl Wheel {
             self.sim.resume();
             self.jumped();
             self.just_resumed = true;
+        }
+    }
+
+    /// It is about to stand still, if it goes on: the file says that somebody has paused in the middle of the race.
+    fn is_paused_now(&mut self) {
+        let is_racing = self.step_now() > 0 && self.finish_raw().is_none();
+        if self.is_running() && is_racing {
+            self.not_in_one_go |= tmds_sim::ghost::WAS_PAUSED;
         }
     }
 
@@ -368,6 +390,10 @@ impl Wheel {
         let now = seen(drive.world(), before, self.sim.state(), e, held);
         self.looks.push(&now);
         self.was = e.put_back.is_none().then_some(was);
+        if e.put_back == Some(PutBack::Start) {
+            // Another attempt, and only that one is in its file.
+            self.not_in_one_go = 0;
+        }
         let next = next(self.sim.drive(), &self.following, self.here(), e);
         self.past.push(next);
         self.updates += 1;
@@ -394,6 +420,7 @@ impl Wheel {
         }
         if is_person && (seen.picture != Some(Picture::Shown) || seconds > AWAY) {
             self.let_go();
+            self.is_paused_now();
             self.sim.pause();
         }
         if std::mem::take(&mut self.just_resumed) {
@@ -470,6 +497,7 @@ impl Wheel {
 
     pub(crate) fn pause(&mut self) {
         self.waits |= !self.began;
+        self.is_paused_now();
         self.sim.pause();
         self.jumped();
     }
@@ -487,6 +515,8 @@ impl Wheel {
         self.looks = Looks::new(self.world().car.car);
         self.late = [0; 2];
         self.is_kept = false;
+        self.is_handed = false;
+        self.not_in_one_go = 0;
         self.of_the_ghost = 0;
         self.jumped();
         if !ran {
@@ -506,12 +536,16 @@ impl Wheel {
             return -self.back(steps.unsigned_abs() as usize);
         }
         let mut driven = 0;
+        let was_over = self.finish_raw().is_some();
         while driven < steps {
             let was = self.pose();
             let before = *self.state();
             let Ok(e) = self.sim.update() else { break };
             self.remember(was, &before, &e);
             driven += 1;
+        }
+        if driven > 0 && self.step_now() > 0 && !was_over {
+            self.not_in_one_go |= tmds_sim::ghost::STEPPED;
         }
         self.noise.doing = doing(&self.sim);
         self.jumped();
@@ -531,6 +565,7 @@ impl Wheel {
         let state = drive.state_at(driven - back);
         let gone = || Error::new(Kind::NotFound, "this drive has no such step");
         let state = state.ok_or_else(gone)?;
+        self.is_paused_now();
         self.sim.pause();
         self.jumped();
         self.look = (back > 0).then(|| {
@@ -572,6 +607,14 @@ impl Wheel {
             .truncate(left, self.sim.state().car.body.position);
         self.past.truncate(driven + 1);
         self.is_kept = false;
+        self.is_handed &= self.finish_raw().is_some();
+        self.best_before = self.best_before.filter(|_| self.finish_raw().is_some());
+        if self.step_now() > 0 {
+            self.not_in_one_go |= tmds_sim::ghost::WENT_BACK;
+        } else {
+            // In the countdown nothing has been driven yet.
+            self.not_in_one_go &= tmds_sim::ghost::FROM_ANOTHER;
+        }
         self.of_the_ghost = self.of_the_ghost.min(driven);
         self.jumped();
         i32::try_from(before - driven).unwrap_or(i32::MAX)
@@ -1068,6 +1111,7 @@ impl Rest {
         w.began = true;
         w.sim.pause();
         w.of_the_ghost = w.sim.drive().progress().driven;
+        w.not_in_one_go = tmds_sim::ghost::FROM_ANOTHER;
         w
     }
 }
@@ -1205,7 +1249,8 @@ pub(crate) fn file_of(w: &Wheel, today: Option<u32>) -> Result<Vec<u8>, Error> {
         date_utc: today,
         ..About::default()
     };
-    tmds_sim::ghost::write_ghost(w.drive(), &about).map_err(|e| match e {
+    let driven = Some(w.not_in_one_go);
+    tmds_sim::ghost::write_ghost_driven(w.drive(), &about, driven).map_err(|e| match e {
         WriteError::NotStarted => {
             Error::not_now("not_started", "there is nothing to keep before the start")
         }
@@ -1320,18 +1365,23 @@ impl DriveStart {
         let state = s.state();
         let race = state.race.as_ref();
         let race = race.ok_or_else(|| Error::needs("track", "no race is open"))?;
-        let worn = |skin: &u8| race.ghosts.iter().any(|e| e.skin == *skin);
+        // Only by the medals: with each drive that is stored there would be another paint, or none left.
+        let medals = || race.ghosts.iter().filter(|e| e.key.medal().is_some());
+        let worn = |skin: &u8| medals().any(|e| e.skin == *skin);
         // As in the game, which gives the medal ghosts paints that the player's car does not wear.
         let free = || (0..SKINS).find(|skin| !worn(skin)).unwrap_or(0);
         let skin = match self.skin {
             None => free(),
             Some(v) => within("skin", f64::from(v), (0.0, f64::from(SKINS - 1)))? as u8,
         };
+        let is_fixed = self.against.is_some() || by.who != Caller::Person;
         let against = match self.against {
             Some(g) => Some(resolve(&state.sight(), g)?),
+            None if by.who == Caller::Person => state.rival(),
             None => state.focus().map(|(k, _)| k),
         };
-        let job = s.wants_to_drive(by, None, skin, against).to_string();
+        let job = s.wants_to_drive(by, None, skin, (against, is_fixed));
+        let job = job.to_string();
         Ok(Getting { job })
     }
 }
@@ -1363,7 +1413,7 @@ impl DriveTakeOver {
         }
         let step = within("the step of this ghost", step, (from, last))?;
         let (until, skin) = ((step - from) as usize, entry.skin);
-        let job = s.wants_to_drive(by, Some((n, until)), skin, Some(key));
+        let job = s.wants_to_drive(by, Some((n, until)), skin, (Some(key), true));
         let job = job.to_string();
         Ok(Getting { job })
     }
@@ -1484,7 +1534,10 @@ impl DriveRestart {
         at_the_wheel(s, by)?;
         let ghost = self.keep.then(|| s.keep(by, None)).transpose()?;
         s.hold_finished(false);
-        at_the_wheel(s, by)?.restart();
+        let rival = s.state().rival();
+        let w = at_the_wheel(s, by)?;
+        w.restart();
+        w.begin_against(rival);
         s.turned();
         let ghost = ghost.map(|g| g.to_string());
         Ok(Kept { ghost })

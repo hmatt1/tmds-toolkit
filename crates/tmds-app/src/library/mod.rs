@@ -14,6 +14,8 @@ pub mod bundle;
 pub mod folder;
 pub mod ghost;
 pub mod index;
+#[cfg(any(test, target_arch = "wasm32"))]
+pub mod left;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod live;
 pub mod pages;
@@ -378,6 +380,16 @@ impl Library {
     /// The list could not be read, though there is one: another window is holding it.
     pub fn is_unread(&self) -> bool {
         self.index.is_none() && self.trouble().is_none() && !self.is_busy()
+    }
+
+    /// There is no list, and there will be none: nothing can be stored here.
+    pub fn has_no_place(&self) -> bool {
+        self.index.is_none() && !self.silent && self.trouble == Some(Trouble::Refused)
+    }
+
+    /// Nobody knows yet what is stored, nor whether anything is to be: the list has not come, or could not be read just now.
+    pub fn is_unknown(&self) -> bool {
+        self.index.is_none() && (self.silent || self.trouble.is_none())
     }
 
     /// The list as it was last seen. `None`: it has not been read, or cannot be.

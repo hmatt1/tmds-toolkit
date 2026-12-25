@@ -28,6 +28,25 @@ const PART_HEAD: usize = 6;
 const MUST_UNDERSTAND: u16 = 0x8000;
 /// The part with the track's layout.
 const LAYOUT_PART: u16 = 1;
+/// The part that says why a drive was not driven in one go: a u32 of these bits, 0 if it was. Whoever does not know a bit keeps it. Without the part nobody
+/// knows ([`Block::not_in_one_go`]).
+const GOING_PART: u16 = 3;
+/// Somebody has gone back in time in it.
+pub const WENT_BACK: u32 = 1;
+/// It goes on from another drive.
+pub const FROM_ANOTHER: u32 = 2;
+/// Its buttons were changed by hand.
+pub const BY_HAND: u32 = 4;
+/// Somebody has paused in the middle of it and gone on. That can be done in the game, too, so it is still one go.
+pub const WAS_PAUSED: u32 = 8;
+/// It was driven step by step, or a part of it.
+pub const STEPPED: u32 = 16;
+
+/// Whether these bits say that it was driven in one go. A bit that nobody knows here says no.
+pub fn is_one_go(bits: u32) -> bool {
+    bits & !WAS_PAUSED == 0
+}
+
 /// What [`Extra::Damaged`] says of a file that was sent or saved as text.
 pub const TEXT_TRANSFER: &str = "a text transfer changed it; it has to be sent as a binary file";
 const MAX_TRACK_NAME: usize = 32;
@@ -221,6 +240,15 @@ pub fn write_plain(drive: &Drive) -> Result<Vec<u8>, WriteError> {
 
 /// The whole file: the game's part and our block, for the last attempt as far as it is driven. It was read back when this returns.
 pub fn write_ghost(drive: &Drive, about: &About) -> Result<Vec<u8>, WriteError> {
+    write_ghost_driven(drive, about, None)
+}
+
+/// The same, and how it was driven: [`WENT_BACK`] and the like, 0 for in one go. `None`: nobody knows, and the file does not say.
+pub fn write_ghost_driven(
+    drive: &Drive,
+    about: &About,
+    not_in_one_go: Option<u32>,
+) -> Result<Vec<u8>, WriteError> {
     let plain = write_plain(drive)?;
     let world = drive.world();
     let TrackId {
@@ -248,7 +276,7 @@ pub fn write_ghost(drive: &Drive, about: &About) -> Result<Vec<u8>, WriteError> 
         respawns: drive.state().race.respawn_count,
         interval: INTERVAL as u16,
         checks: drive.checks(INTERVAL),
-        other_parts: Vec::new(),
+        other_parts: not_in_one_go.map(going_part).into_iter().collect(),
     };
     block.behind(plain)
 }
@@ -273,7 +301,21 @@ pub fn write_again(file: &[u8], about: &About) -> Option<Result<Vec<u8>, WriteEr
     Some(block.behind(plain))
 }
 
+fn going_part(bits: u32) -> Part {
+    Part {
+        number: GOING_PART,
+        data: bits.to_le_bytes().to_vec(),
+    }
+}
+
 impl Block {
+    /// Why it was not driven in one go, in bits such as [`WENT_BACK`]; 0 if it was. `None`: the file does not say, so nobody knows. It is only what the
+    /// file says: anybody can write that.
+    pub fn not_in_one_go(&self) -> Option<u32> {
+        let part = self.other_parts.iter().find(|p| p.number == GOING_PART)?;
+        Some(u32::from_le_bytes(part.data[..].try_into().ok()?))
+    }
+
     /// The game's part with this block behind it, read back.
     fn behind(&self, mut out: Vec<u8>) -> Result<Vec<u8>, WriteError> {
         let bad = |what| Err(WriteError::About(what));

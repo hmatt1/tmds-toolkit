@@ -26,7 +26,7 @@ way the game itself reads it. With it you can:
 - **look at everything in the game**: tracks, blocks, cars, pictures, sounds, music and texts, and **the tracks you built yourself**, from your save file;
 - **let a program or an AI assistant** drive, compare and search for faster lines.
 
-It never changes your game file or your save. Medals and best times in the game stay as they are, too: your drives are kept by the toolkit.
+It never changes your game file or your save. Medals and best times in the game stay as they are, too: your drives are stored by the toolkit.
 
 ## How to use it
 
@@ -37,13 +37,13 @@ It never changes your game file or your save. Medals and best times in the game 
    everything as you left it. Untick the box if you don't want it to keep your files and settings.
 3. **Tracks** opens first. Pick a race on the left, then press **Play** to watch its ghosts, or **Drive** to race them yourself.
 
-Browsers sometimes clear what they keep, so save the drives you care about as files. **Library** shows all that is kept: your game, saves and drives.
+Browsers sometimes clear what they keep, so save the drives you care about as files. **Library** shows all that is stored: your game, saves and drives, the newest first.
 **Move to the bin** takes something out, and **Put back** in the recycle bin brings it back. Nothing leaves the bin for good before you delete it there.
-**Export my library…** puts all that is kept into one file, for another computer.
+**Export my library…** puts all that is stored into one file, for another computer.
 
 ## How to drive
 
-Open a race in **Tracks** and press **Drive**. The first time, a card shows the keys. After the countdown, off you go, with the gold ghost beside you.
+Open a race in **Tracks** and press **Drive**. The first time, a card shows the keys. After the countdown, off you go, with the gold ghost beside you. From your second time on you race your own best drive instead; **Against** chooses gold, your best or nobody.
 
 | Key | Gamepad | What it does |
 |---|---|---|
@@ -61,8 +61,8 @@ Open a race in **Tracks** and press **Drive**. The first time, a card shows the 
 The keys are on the buttons under the picture, too, and you can change every one of them under **Keys**. Gamepads don't work in the desktop program on Linux yet. On a
 phone you drive with your thumbs: the left one steers, and slides from side to side; the right one has gas and brake. That is new, and has been tried on few phones so far: [tell us](https://github.com/hmatt1/tmds-toolkit/issues) how it goes on yours. A keyboard or gamepad that is connected to it works, too.
 
-**At the finish** a card tells your time and which medal it is worth. **Keep it** turns the drive into a ghost: watch it from any side, drive against it, or take the wheel in the
-middle of it with **Drive from here** and do the rest better. If you go on without keeping it, your last and your fastest finish can still be kept for a while.
+**At the finish** you see your time and which medal it is worth, and **the drive is stored by itself**: press **R** and go again. Each one is a ghost: watch it from any side, drive against it, or take the
+wheel in the middle of it with **Drive from here** and do the rest better. If you would rather be asked every time, switch off *Store finished drives* under **Keys**.
 
 **To share a drive,** click **Save as a file** and send the file to a friend. They drop it on the toolkit and click **Watch it**: it opens
 on the right track, and they can race it, with their own copy of the game. The file holds the day of the drive, but no name. It also holds the
@@ -122,6 +122,17 @@ Why did it slide there? **Physics**, under **More options** or in the bar while 
 car, what each wheel touches, how much grip there is and how much the car needs. Beside it the same is said in sentences, and if you want to know it exactly, with the game's
 formulas and this step's numbers. The invisible shapes that the car really drives on can be shown, too. It isn't there on a phone.
 
+## Take a model into Blender
+
+**Save as 3D model…** is beside every block and car, with a track under **More options**, and beside the models under **Game files**. It saves a `.glb` file. We have tried it with Blender, Godot and three.js. It looks as in the game right away, or you choose
+**Light of the other program** and set up lamps of your own. A track comes with each block as an object of its own, and a car with wheels you can turn. If you tick them, you also get the shapes that
+cars really drive on, the game's simple models for the distance, and a track's sky, ground and surroundings.
+
+**And back again:** change a block or a car in Blender, save it as `.glb`, and drop it on the toolkit. It stands beside the original in the game's light, and you read what has changed. Tick **Custom Properties** when you save in Blender, under *Include*: then the
+light goes along when you turn the view. Other `.glb` models open, too, with a car beside them to show how large they are. You can't keep them or put them on a track yet.
+
+The models belong to the makers of the game.
+
 ## For programs and AI assistants
 
 With the command-line tool `tmds`, a script, a program or an AI assistant can drive, compare and edit ghosts, and try thousands of variants of a drive in a second or two. The guide,
@@ -159,11 +170,11 @@ The details are in [docs/oracle.md](docs/oracle.md#m10-driving).
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/drive-finish.png" alt="The red finish of a Stadium track, and over it a card: Gold medal, the time 0:16.71, how much slower than the author it was, and the buttons Keep it, Drive again, Watch it and Leave"></td>
+<td width="50%"><img src="docs/images/drive-finish.png" alt="The red finish of a Stadium track, and over it two lines: Your first time here, 0:16.70, gold medal, and Stored as Drive 1. Below are the buttons Watch it, Restart and others"></td>
 <td width="50%"><img src="docs/images/library.png" alt="The Library page, with the game, a save and three drives, each with its time, its track and buttons such as Watch it, Rename and Move to the bin, and the way into the recycle bin at the top"></td>
 </tr>
 <tr>
-<td align="center">The <b>finish</b>. One click keeps the drive.</td>
+<td align="center">The <b>finish</b>. The drive is stored already.</td>
 <td align="center">The <b>Library</b>: your drives and what else the toolkit keeps for you, with a recycle bin. The save is made up.</td>
 </tr>
 <tr>

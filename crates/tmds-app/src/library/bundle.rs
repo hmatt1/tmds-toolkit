@@ -207,6 +207,9 @@ impl Bundle {
                 // Nothing but the name of a race.
                 let on = item.on.as_deref().filter(|_| new.kind == GHOST);
                 new.on = on.and_then(super::ghost::race).map(|t| t.name());
+                // Whoever reads it decides what that is worth.
+                let from = item.from.as_deref().filter(|_| new.kind == GHOST);
+                new.from = from.and_then(super::index::whence);
             }
             things.push(Thing { new, at });
         }

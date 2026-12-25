@@ -311,7 +311,7 @@ def drive(p, size, keep, name):
     if canvas != [w * SHARP, h * SHARP]:
         raise RuntimeError(f"the canvas is {canvas}")
     p.run(ADD)
-    p.until("It is kept in this browser")
+    p.until("It is stored in this browser")
     p.tap("OK")
     p.shot(keep, f"{name}_race")
     choose(p, size, keep, name)
@@ -383,7 +383,7 @@ def drive(p, size, keep, name):
     p.up(1)
     p.shot(keep, f"{name}_stopped")
     p.tap("Keep it")
-    p.until("Drive 1 is kept on this device.")
+    p.until("Drive 1 is stored on this device.")
     p.until("Library")
     p.shot(keep, f"{name}_kept")
     p.tap("Details")
@@ -399,6 +399,8 @@ def drive(p, size, keep, name):
     if not all(trusted for _, trusted, _ in touches) or most != 2 or not all_lifted:
         raise RuntimeError(f"{kinds}, up to {most} fingers")
     lose_the_card(p, keep, name)
+    if name.endswith("_small"):
+        no_answer(p)
     return f"{kinds}, up to {most} fingers"
 
 
@@ -423,6 +425,20 @@ def lose_the_card(p, keep, name):
     # The game and the drive are still there.
     p.until("Drive")
     p.until("of 4")
+
+
+def no_answer(p):
+    """A card that says nothing any more, not even that it is gone: the page has asked it for a while then."""
+    p.run("GPUQueue.prototype.onSubmittedWorkDone = () => new Promise(() => {})")
+    gone = "document.getElementById('home_reload').offsetParent !== null"
+    time.sleep(12)
+    if p.run(gone):
+        raise RuntimeError("the page gives up too soon")
+    end = time.time() + 40
+    while not p.run(gone):
+        if time.time() > end:
+            raise RuntimeError("nobody says that the graphics card doesn't answer")
+        time.sleep(0.5)
 
 
 # The app holds the race if no picture came for so long (`AWAY` in tmds-session's drive.rs), and lets go of everything. On a machine that is so busy

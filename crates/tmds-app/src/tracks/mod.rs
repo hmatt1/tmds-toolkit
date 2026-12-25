@@ -35,6 +35,9 @@ mod film_card;
 mod film_making_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod film_tests;
+mod finish_line;
+#[cfg(test)]
+pub use finish_line::what_became_of_it;
 mod fit;
 mod foreground;
 mod garage;
@@ -69,6 +72,7 @@ mod race_display;
 mod race_display_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod rom_tests;
+mod save_model;
 pub mod scene;
 mod screen;
 mod smoke;
@@ -98,7 +102,7 @@ use tmds_core::tracks::{
     self as core, DropSurface, PlaceOptions, TimeOfDay, Track, TrackKind, TrackLibrary, TrackSource,
 };
 use tmds_render::Camera;
-use tmds_session::{Audience, Behind, CarCamera, GhostKey, Picture, Placed, Studio, When};
+use tmds_session::{Against, Audience, Behind, CarCamera, GhostKey, Picture, Placed, Studio, When};
 use web_time::Duration;
 
 use crate::blocks::scene::{self as blocks, Texts};
@@ -113,6 +117,7 @@ use crate::stays::{LANGUAGES, Stays};
 use crate::viewers::{OpenSave, Panels, SaveRequest, SourceContext, SourceView};
 use crate::widgets::{self, Widgets};
 use camera::{Fly, Mode};
+pub use drive::{free_place, over_the_race};
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub use ghost_bar::box_id;
 use ghost_lines::GhostLines;
@@ -269,6 +274,7 @@ struct TracksView {
     audience: Audience,
     films: Films,
     film_card: film_card::FilmCard,
+    save_card: crate::model_view::save_card::SaveCard,
 }
 
 impl TracksView {
@@ -361,6 +367,7 @@ impl TracksView {
             audience: Audience::Person,
             films: Films::default(),
             film_card: film_card::FilmCard::default(),
+            save_card: Default::default(),
         }
     }
 
@@ -1443,11 +1450,12 @@ impl TracksView {
                     ui.horizontal(|ui| {
                         ui.label("Balloon picture");
                         for v in 0..3u8 {
-                            ui.selectable_value(
-                                &mut options.balloon_variant,
-                                v,
-                                (v + 1).to_string(),
-                            );
+                            let on = options.balloon_variant == v;
+                            let least = egui::vec2(crate::phone::at_least(ui, 0.0), 0.0);
+                            let button = egui::Button::selectable(on, (v + 1).to_string());
+                            if ui.add(button.min_size(least)).clicked() {
+                                options.balloon_variant = v;
+                            }
                         }
                     })
                     .response
@@ -1456,6 +1464,7 @@ impl TracksView {
                          picks one at random.",
                     );
                 }
+                self.save_model(ui);
             });
         if tod != self.time_of_day {
             let own = self.opened.as_ref().map(|o| o.track.table.time_of_day);
@@ -1747,6 +1756,17 @@ impl SourceView for TracksView {
         let mut hints = !self.driving.hint.off;
         s.flag("tracks.drive_hints", &mut hints, true);
         self.driving.hint.off = !hints;
+        let mut stores = p.state().wants_finished_stored();
+        s.flag("tracks.store_finished", &mut stores, true);
+        p.studio.want_finished_stored(stores);
+        let mut against = p.state().against();
+        const RACED: [(&str, Against); 3] = [
+            ("my_best", Against::MyBest),
+            ("gold", Against::Gold),
+            ("nobody", Against::Nobody),
+        ];
+        s.one_of("tracks.race", &mut against, Against::MyBest, &RACED);
+        p.studio.set_against(against);
         if matches!(p.versus, GhostKey::Medal(_)) {
             s.one_of("tracks.against", &mut p.versus, MEDALS[1].1, &MEDALS);
         } else {

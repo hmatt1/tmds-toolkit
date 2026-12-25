@@ -38,6 +38,11 @@ mod sounds;
 mod stays;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod stays_tests;
+#[cfg(any(
+    all(test, not(target_arch = "wasm32")),
+    all(feature = "browser-tests", target_arch = "wasm32")
+))]
+mod test_drive;
 /// The one GPU device the ROM tests share (see there for why).
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "../../tmds-render/tests/common/mod.rs"]
