@@ -56,6 +56,8 @@ pub struct OpenPack {
     pub name: String,
     pub sha1: String,
     pub pack: std::sync::Arc<tmds_sim::pack::Pack>,
+    /// The file as it is, to store it.
+    pub bytes: Vec<u8>,
 }
 
 /// How packed files begin: zip (also an empty or a split one), 7z, RAR, gzip.
@@ -123,10 +125,11 @@ pub fn sort(file: LoadedFile) -> Intake {
     if tmds_sim::pack::is_pack(file.bytes()) || extension(file.label()) == PACK_ENDING {
         return match tmds_session::read_pack(file.bytes()) {
             Ok(pack) => {
-                let (name, _, sha1) = file.into_parts();
+                let (name, bytes, sha1) = file.into_parts();
                 Intake::Pack(Box::new(OpenPack {
                     name,
                     sha1,
+                    bytes,
                     pack: std::sync::Arc::new(pack),
                 }))
             }

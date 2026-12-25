@@ -84,8 +84,8 @@ pub use chase::{Chase, View, Watched, turn};
 pub use clock::{SPEEDS, Transport, WhenHidden};
 pub use commands::*;
 pub use crowd::{
-    CROWD_BY, CarPlace, Crowd, CrowdBy, CrowdCount, CrowdLook, MAX_TRIES_SHOWN, Portion, TryIs,
-    USUAL_TRIES, Way as TryWay, read_pack,
+    CROWD_BY, CarPlace, Crowd, CrowdBy, CrowdCount, CrowdLook, CrowdTaste, MAX_TRIES_SHOWN,
+    Portion, TryIs, USUAL_TRIES, Way as TryWay, read_pack,
 };
 pub use csv::{CsvChange, CsvPreview, CsvRow, without_names};
 pub use document::{Document, EditCx, Part, Value, Whose};

@@ -391,7 +391,7 @@ commands! {
     } optional {
         /// Whether its tries are seen.
         shown: Option<bool>,
-        /// How many of them, from 1 to 10000 (2000 in a browser). Fewer are shown if there are no more, or no memory for them.
+        /// How many of them, from 1 to 10000 (5000 in a browser). Fewer are shown if there are no more, or no memory for them.
         most: Option<u32>,
         /// Only tries from one share of the training to another, both from 0 to 1: `[0, 0.1]` is its first tenth.
         part: Option<[f64; 2]>,

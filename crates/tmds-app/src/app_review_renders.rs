@@ -2043,7 +2043,10 @@ fn write_sharing_review_renders() {
     }
 }
 
-/// A training on its track, on a desktop and on phones: the row, its card, colours and lines. `PACK`: the file of one that was driven on a track of the game.
+/// A screen as many people have it.
+const LARGE: [u32; 2] = [1920, 1080];
+
+/// A training on its track, on a desktop and on phones: the row, its card, colours and lines, and its row in the library. `PACK`: the file of one that was driven on a track of the game.
 #[test]
 #[ignore = "needs TMDS_ROM and PACK, writes PNGs into TMDS_RENDER_DIR"]
 fn write_training_review_renders() {
@@ -2055,9 +2058,9 @@ fn write_training_review_renders() {
         return;
     };
     let dir = folder();
-    for size in [DESKTOP, PHONE, LYING] {
+    for size in [LARGE, DESKTOP, PHONE, LYING] {
         let mut a = App::new(&shared, size, &dir);
-        if size != DESKTOP {
+        if size == PHONE || size == LYING {
             crate::phone::has_no_mouse(&a.w.ctx);
         }
         a.add_the_game();
@@ -2089,6 +2092,14 @@ fn write_training_review_renders() {
             session.state().crowds()[0].name.to_string()
         };
         a.click(&name);
+        if size == LARGE {
+            a.call(
+                "crowds.set",
+                json!({ "crowd": 1, "colour": "training", "part": [0, 1] }),
+            );
+            a.call("playback.seek", json!({ "at": { "step": 1000 } }));
+            a.settle();
+        }
         a.save("t2_card");
         a.tell("t2_card");
         a.call(
@@ -2098,5 +2109,8 @@ fn write_training_review_renders() {
         a.call("playback.seek", json!({ "at": { "step": 700 } }));
         a.settle();
         a.save("t3_early");
+        a.app.desk.page = Page::Library;
+        a.settle();
+        a.save("t4_library");
     }
 }

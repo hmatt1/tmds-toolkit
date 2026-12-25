@@ -6,7 +6,7 @@
 use eframe::egui;
 use tmds_session::{
     CROWD_BY, Crowd, CrowdBy, CrowdCount, CrowdsKeep, CrowdsRemove, CrowdsSet, MAX_TRIES_SHOWN,
-    TryIs,
+    TryIs, USUAL_TRIES,
 };
 
 use super::TracksView;
@@ -29,6 +29,31 @@ pub fn grouped(n: usize) -> String {
         out.push(d);
     }
     out
+}
+
+/// What to know before asking for more than usual of so many tries. `None`: there are no more.
+fn before_more(all: usize, in_a_browser: bool) -> Option<String> {
+    if all <= USUAL_TRIES {
+        return None;
+    }
+    let mut out = match in_a_browser {
+        true => format!(
+            "In a browser more than {} take a while to come in, on a slow computer minutes.",
+            grouped(USUAL_TRIES)
+        ),
+        false => format!(
+            "More than {} need a fast graphics card to move smoothly.",
+            grouped(USUAL_TRIES)
+        ),
+    };
+    if all > MAX_TRIES_SHOWN {
+        out += &format!(" No more than {} can be shown", grouped(MAX_TRIES_SHOWN));
+        out += match in_a_browser {
+            true => " here. The app for Windows shows up to 10,000, and is much quicker.",
+            false => ".",
+        };
+    }
+    Some(out)
 }
 
 /// What the person has to know about how many are there.
@@ -212,6 +237,9 @@ impl TracksView {
         let mut offered: Vec<usize> = MANY.into_iter().filter(|n| *n < most).collect();
         offered.push(most);
         if offered.len() > 1 {
+            if let Some(text) = before_more(all, cfg!(target_arch = "wasm32")) {
+                ui.add(egui::Label::new(egui::RichText::new(text).size(11.0).weak()).wrap());
+            }
             ui.horizontal_wrapped(|ui| {
                 let label = ui.add(egui::Label::new("How many").selectable(false));
                 label.on_hover_text(
@@ -293,6 +321,23 @@ mod tests {
         ] {
             assert_eq!(grouped(n), text);
         }
+    }
+
+    #[test]
+    fn whoever_wants_more_knows_before() {
+        assert_eq!(before_more(USUAL_TRIES, false), None);
+        assert_eq!(before_more(USUAL_TRIES, true), None);
+        let all = [USUAL_TRIES + 1, MAX_TRIES_SHOWN + 1];
+        let [some, most] = all.map(|n| before_more(n, false).expect("a word"));
+        assert_eq!(
+            some,
+            "More than 5,000 need a fast graphics card to move smoothly."
+        );
+        assert!(most.starts_with(&some) && most.ends_with("No more than 10,000 can be shown."));
+        let here = before_more(MAX_TRIES_SHOWN + 1, true).expect("a word");
+        assert!(here.ends_with(
+            "can be shown here. The app for Windows shows up to 10,000, and is much quicker."
+        ));
     }
 
     #[test]

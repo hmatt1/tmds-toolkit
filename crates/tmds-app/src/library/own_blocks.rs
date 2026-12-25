@@ -133,6 +133,7 @@ impl TmdsApp {
             source: None,
             ghost: None,
             block: Some(self.facts_of_block(file)),
+            pack: None,
             on: None,
             look: None,
             from: None,

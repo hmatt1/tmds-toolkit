@@ -54,6 +54,7 @@ pub fn thing(kind: &'static str, bytes: &[u8]) -> NewItem {
         source: None,
         ghost: None,
         block: None,
+        pack: None,
         on: None,
         look: None,
         from: None,

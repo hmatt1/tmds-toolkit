@@ -27,6 +27,9 @@ mod joined_tests;
 /// One ghost in the library and on its track.
 #[path = "library/on_track_tests.rs"]
 pub(super) mod on_track_tests;
+/// The tries of trainings.
+#[path = "library/pack_tests.rs"]
+mod pack_tests;
 /// Phones and small tablets.
 #[path = "app_phone_tests.rs"]
 mod phone_tests;

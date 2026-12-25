@@ -599,7 +599,7 @@ impl TmdsApp {
             if share.with_author {
                 let field = egui::TextEdit::singleline(&mut share.author);
                 let field = field.char_limit(MAX_NAME).hint_text("What you want to be called");
-                ui.add(field.desired_width(240.0));
+                ui.add(crate::widgets::in_the_middle(ui, field.desired_width(240.0)));
             }
             if !share.own.is_empty() {
                 ui.add_space(8.0);

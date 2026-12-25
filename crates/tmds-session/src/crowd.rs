@@ -18,7 +18,7 @@ use tmds_sim::pack::{Pack, Row};
 use tmds_sim::{Drive, World};
 
 pub use commands::{TryIs, read_pack};
-pub use look::{CROWD_BY, CrowdBy, CrowdLook};
+pub use look::{CROWD_BY, CrowdBy, CrowdLook, CrowdTaste};
 pub use way::{CarPlace, Way};
 
 use crate::error::{Error, Kind};
@@ -27,9 +27,9 @@ use crate::session::{Session, State};
 const IN_A_BROWSER: bool = cfg!(target_arch = "wasm32");
 /// So many tries of a crowd are shown unless somebody wants others, and at most.
 pub const USUAL_TRIES: usize = if IN_A_BROWSER { 1000 } else { 5000 };
-pub const MAX_TRIES_SHOWN: usize = if IN_A_BROWSER { 2000 } else { 10_000 };
+pub const MAX_TRIES_SHOWN: usize = if IN_A_BROWSER { 5000 } else { 10_000 };
 /// What the ways of all crowds may take in memory, in bytes.
-const MAX_WAYS: usize = if IN_A_BROWSER { 128 << 20 } else { 1 << 30 };
+const MAX_WAYS: usize = if IN_A_BROWSER { 256 << 20 } else { 1 << 30 };
 /// The first ones to be seen are the best ones.
 const BEST_FIRST: usize = 50;
 /// Updates that are driven before anybody asks whether there is more time.
@@ -559,11 +559,21 @@ impl Session {
         }
         let number = self.next_crowd();
         let mut crowd = Crowd::new(number, name, pack);
-        crowd.set_look(CrowdLook::default());
+        let taste = self.state().stage.crowds;
+        crowd.most = taste.most.unwrap_or(USUAL_TRIES);
+        crowd.set_look(taste.look);
         crowd.choose(self.room_for_ways(number));
         self.state_mut().crowds.push(crowd);
         self.settle();
         Ok(number)
+    }
+
+    /// It is called something else.
+    pub fn name_crowd(&mut self, number: u32, name: &str) {
+        if let Some(c) = self.crowd_mut(number) {
+            c.name = name.into();
+        }
+        self.state_mut().revision += 1;
     }
 
     /// Takes a crowd off the track.

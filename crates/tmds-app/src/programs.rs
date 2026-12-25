@@ -65,6 +65,7 @@ fn about<'a>(choices: impl Iterator<Item = &'a str>) -> String {
             "physics" => "the physics lab",
             "effects" => "effects",
             "lines" => "the lines",
+            "crowds" => "how trainings are shown",
             _ => "other settings",
         };
         if !all.contains(&word) {

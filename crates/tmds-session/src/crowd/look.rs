@@ -41,6 +41,14 @@ pub struct CrowdLook {
     pub lines: bool,
 }
 
+/// How the person likes trainings to be shown: the next one that is opened begins like this. Their own, whatever is open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CrowdTaste {
+    pub look: CrowdLook,
+    /// How many tries; `None`: the usual number, also after somebody has chosen all of a small training.
+    pub most: Option<usize>,
+}
+
 /// From 0 for the lowest value to 1 for the highest. The outermost ones share their colours, or a single try that is far off would take them from all others.
 fn shares(values: &[Option<f64>]) -> Vec<Option<f32>> {
     let mut there: Vec<f64> = values.iter().flatten().copied().collect();

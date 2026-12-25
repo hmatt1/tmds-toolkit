@@ -6,13 +6,13 @@ use serde::Serialize;
 use tmds_sim::ghost::{About, write_ghost_of_program};
 use tmds_sim::pack::{FINISHED, MAX_FILE, Pack, ReadError};
 
-use super::{Crowd, CrowdBy, CrowdLook, MAX_TRIES_SHOWN};
+use super::{Crowd, CrowdBy, CrowdLook, MAX_TRIES_SHOWN, USUAL_TRIES};
 use crate::commands::{
     CrowdsKeep, CrowdsList, CrowdsOpen, CrowdsRemove, CrowdsSet, Done, GhostsImport, Importing,
     within,
 };
 use crate::error::{Error, Kind};
-use crate::history::By;
+use crate::history::{By, Caller};
 use crate::own::{FileFrom, MAX_NAME, clean_name, clean_text};
 use crate::session::Session;
 
@@ -185,10 +185,10 @@ impl CrowdsList {
 }
 
 impl CrowdsSet {
-    pub(crate) fn run(self, s: &mut Session, _: By) -> Result<Done, Error> {
+    pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Done, Error> {
         let number = self.crowd;
         let c = s.crowd_mut(number).ok_or_else(no_crowd)?;
-        let (look, part) = (c.look(), c.part());
+        let (look, part, all) = (c.look(), c.part(), c.count().all);
         // All of it is looked at before anything changes.
         if let Some(most) = self.most {
             let limits = (1.0, MAX_TRIES_SHOWN as f64);
@@ -218,6 +218,17 @@ impl CrowdsSet {
         };
         if new != look {
             s.dress_crowd(number, new);
+        }
+        // What a program chooses is for this one, and not how the person likes them.
+        if by.who == Caller::Person {
+            let taste = &mut s.state_mut().stage.crowds;
+            taste.look.by = self.colour.unwrap_or(taste.look.by);
+            taste.look.lines = self.lines.unwrap_or(taste.look.lines);
+            if let Some(most) = self.most.map(|n| n as usize) {
+                // All of a small one is no wish for few of a large one.
+                let is_usual = most == USUAL_TRIES || most >= all && all <= USUAL_TRIES;
+                taste.most = (!is_usual).then_some(most);
+            }
         }
         Ok(Done {})
     }

@@ -180,7 +180,7 @@ impl TmdsApp {
             Thing::Save(id) => index.item(&desk.save(*id)?.kept.as_ref()?.0),
             Thing::Single => desk.kept_single(),
             Thing::Stored(id) => index.item(id),
-            Thing::Ghost(_) => None,
+            Thing::Ghost(_) | Thing::Pack(_) => None,
         }
     }
 
@@ -300,6 +300,7 @@ impl TmdsApp {
             self.desk.single = None;
         }
         self.take_off_track(file);
+        self.put_pack_away(file);
     }
 
     fn is_shown(&self, file: &str) -> bool {
@@ -308,6 +309,7 @@ impl TmdsApp {
         desk.saves.iter().any(|s| s.sha1 == file)
             || single.is_some_and(|f| f.sha1_hex() == file)
             || desk.ghosts.iter().any(|g| g.held.file.sha1 == file)
+            || desk.packs.has(file)
     }
 
     // --- out of it ------------------------------------------------------------------------------------------
@@ -1050,6 +1052,7 @@ impl TmdsApp {
                 MODEL => format!("Model · {}", rules::size(i.len)),
                 BLOCK => format!("Block · {}", rules::size(i.len)),
                 SCRIPT => format!("Script · {}", rules::size(i.len)),
+                PACK => Self::binned_pack_text(i),
                 _ => format!("File · {}", rules::size(i.len)),
             };
             let since = ago(i.binned_at(), now);

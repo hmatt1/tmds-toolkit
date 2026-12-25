@@ -313,6 +313,7 @@ fn a_full_library_holds_what_comes() {
         source: None,
         ghost: None,
         block: None,
+        pack: None,
         on: None,
         look: None,
         from: None,
@@ -967,6 +968,7 @@ fn many_drives(memory: &Memory, n: usize) {
             len: 5,
             source: None,
             block: None,
+            pack: None,
             ghost: Some(crate::library::ghost::Facts {
                 time: match i {
                     0..3 => 300_000 - i as u32,
@@ -1264,6 +1266,7 @@ fn the_line_says_what_is_so_now() {
             source: None,
             ghost: Some(file.facts.clone()),
             block: None,
+            pack: None,
             on: some("sta/practice/0"),
             look: None,
             from: Some(DRIVE),
@@ -2074,6 +2077,7 @@ fn the_fewest_retries_win_everywhere() {
                 len: 5,
                 source: None,
                 block: None,
+                pack: None,
                 ghost: Some(crate::library::ghost::Facts {
                     time: 90_000 - 100 * i,
                     // Nobody knows those of the last one.

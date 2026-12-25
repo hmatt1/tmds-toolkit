@@ -523,6 +523,35 @@ pub fn a_larger_pack(
     Pack::read(&writer.to_file().expect("a file")).expect("it was just written")
 }
 
+/// Writes packs for `tests/browser/crowds.py` into `TMDS_RENDER_DIR`: `CROWDS` says with how many tries, made from those in `PACK`.
+#[test]
+#[ignore = "needs TMDS_ROM, PACK and TMDS_RENDER_DIR, writes files"]
+fn write_larger_packs() {
+    use tmds_sim::pack::{Pack, Writer};
+
+    let read = std::fs::read(std::env::var_os("PACK").expect("PACK")).expect("the file");
+    let pack = Pack::read(&read).expect("a pack");
+    let dir = std::path::PathBuf::from(std::env::var_os("TMDS_RENDER_DIR").expect("a folder"));
+    let w = Window::new(None, [900, 700]);
+    let mut v = rom_view(&w);
+    let name = pack.common().track.name.clone();
+    v.select(&name.expect("one of the game's"))
+        .expect("selects");
+    let world = w.host.shell().world(pack.common().balloon);
+    let world = world.expect("its ground");
+    let sizes = std::env::var("CROWDS").expect("CROWDS");
+    for n in sizes.split(',').filter_map(|n| n.parse().ok()) {
+        let large = a_larger_pack(&pack, &world, n);
+        let mut writer = Writer::new(large.common().clone()).expect("a pack");
+        for (i, row) in large.rows().iter().enumerate() {
+            writer.push(*row, large.presses(i)).expect("a try");
+        }
+        let file = writer.to_file().expect("a file");
+        println!("{n} tries: {} bytes", file.len());
+        std::fs::write(dir.join(format!("{n}.ghostpack")), file).expect("writes");
+    }
+}
+
 /// Prints how soon the tries of a pack are there and how long a picture takes with them. `PACK`: the file of one that was driven on one of the game's tracks;
 /// `CROWDS`: also with so many tries made from it. In a quiet moment, with `--release -- --ignored --nocapture what_a_training_costs`.
 #[test]

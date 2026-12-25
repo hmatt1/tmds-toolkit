@@ -16,6 +16,7 @@ use tmds_session::choices::{self, Changes, Choices};
 pub use super::block_facts::BlockFacts;
 pub use super::ghost::Facts;
 use super::ghost::Learnt;
+pub use super::pack_facts::PackFacts;
 use super::store::Trouble;
 
 pub const FORMAT: &str = "tmds-library";
@@ -38,6 +39,9 @@ pub const MAX_SAVES: usize = 20;
 /// The largest block that is kept, and all of them together, those in the bin included.
 pub const MAX_BLOCK: u64 = 8 << 20;
 pub const MAX_BLOCKS: u64 = 64 << 20;
+/// The same of packs with the tries of trainings.
+pub const MAX_PACK: u64 = tmds_sim::pack::MAX_FILE as u64;
+pub const MAX_PACKS: u64 = 64 << 20;
 
 /// [`Item::kind`] of the game. The kinds of a newer version are kept as they are, and only counted.
 pub const GAME: &str = "game";
@@ -49,6 +53,8 @@ pub const SCRIPT: &str = "script";
 pub const TRACK: &str = "track";
 /// A block of one's own, as a `.tmdsblock` (`docs/studio/own-blocks.md` 8.4).
 pub const BLOCK: &str = "block";
+/// The tries of a training, as a `.ghostpack` (`docs/studio/crowds.md` 2.1).
+pub const PACK: &str = "pack";
 /// Something that was in the storage when the list was lost, and is none of these.
 pub const OTHER: &str = "other";
 /// Where a ghost is from ([`Item::from`]): the person has driven it here.
@@ -128,6 +134,13 @@ pub struct Item {
         deserialize_with = "super::block_facts::if_known"
     )]
     pub block: Option<BlockFacts>,
+    /// The same about a pack, for its row.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::block_facts::if_known"
+    )]
+    pub pack: Option<PackFacts>,
     /// The race a ghost is on, by its name in the files (`sta/easy/0`), if that is known. It only decides between races that fit
     /// ([`super::ghost::Races::places`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -239,6 +252,8 @@ pub struct NewItem {
     pub ghost: Option<Facts>,
     /// As [`Item::block`].
     pub block: Option<BlockFacts>,
+    /// As [`Item::pack`].
+    pub pack: Option<PackFacts>,
     /// As [`Item::on`].
     pub on: Option<String>,
     /// As [`Item::look`].
@@ -282,6 +297,14 @@ pub enum Edit {
         kind: &'static str,
         name: String,
         block: BlockFacts,
+    },
+    /// The same for a thing of the kind [`OTHER`] that is a pack.
+    RecognisePack {
+        id: String,
+        file: String,
+        name: String,
+        pack: PackFacts,
+        on: Option<String>,
     },
     /// A ghost belongs on this race: somebody has said so.
     Place {
@@ -335,6 +358,7 @@ impl Edit {
             Self::Keep(new) | Self::Replace { new, .. } | Self::Rewrite { new, .. } => Some(new),
             Self::Rename { .. }
             | Self::Recognise { .. }
+            | Self::RecognisePack { .. }
             | Self::Place { .. }
             | Self::Forget { .. }
             | Self::Move { .. }
@@ -669,15 +693,31 @@ impl Index {
         there.and_then(Value::as_u64).unwrap_or(0)
     }
 
-    /// Whether this block may be stored: it is not too large, and neither are all together then. What is there already needs no room.
-    pub fn has_room_for_block(&self, new: &NewItem) -> bool {
+    /// How large one of this kind can be, how large all together, and what it is called if that is too much.
+    fn room_of(kind: &str) -> Option<(u64, u64, Trouble)> {
+        match kind {
+            BLOCK => Some((MAX_BLOCK, MAX_BLOCKS, Trouble::NoRoomForBlocks)),
+            PACK => Some((MAX_PACK, MAX_PACKS, Trouble::NoRoomForPacks)),
+            _ => None,
+        }
+    }
+
+    /// Whether this block or pack may be stored: it is not too large, and neither are all together then. What is there already needs no room.
+    pub fn has_room_for(&self, new: &NewItem) -> bool {
         let is_there = self.with_file(&new.file).is_some() || self.binned_with(&new.file).is_some();
-        is_there || new.len <= MAX_BLOCK && self.blocks_len() + new.len <= MAX_BLOCKS
+        let Some((one, all, _)) = Self::room_of(new.kind) else {
+            return true;
+        };
+        is_there || new.len <= one && self.len_of_kind(new.kind) + new.len <= all
     }
 
     /// How many bytes all blocks have, wherever they are.
     pub fn blocks_len(&self) -> u64 {
-        Self::len_of(self.items.iter().filter(|i| i.own_kind() == BLOCK))
+        self.len_of_kind(BLOCK)
+    }
+
+    fn len_of_kind(&self, kind: &str) -> u64 {
+        Self::len_of(self.items.iter().filter(|i| i.own_kind() == kind))
     }
 
     /// Whether nothing more can be kept, as far as the number tells.
@@ -797,7 +837,7 @@ impl Index {
     /// beside the one they have: **they have to have both before this list is stored.** Of what is in [`Index::gone`] nothing goes before that either.
     ///
     /// # Errors
-    /// As [`Index::apply`], and [`Trouble::TooMany`]; [`Trouble::NoRoomForBlocks`]; [`Trouble::Damaged`] if nothing is left of the change. This list is of no use then.
+    /// As [`Index::apply`], and [`Trouble::TooMany`]; [`Trouble::NoRoomForBlocks`]; [`Trouble::NoRoomForPacks`]; [`Trouble::Damaged`] if nothing is left of the change. This list is of no use then.
     pub fn make_with(
         &mut self,
         edit: &Edit,
@@ -806,7 +846,10 @@ impl Index {
     ) -> Result<Vec<(String, String)>, Trouble> {
         let edit = &edit.without(damaged).ok_or(Trouble::Damaged)?;
         let edit = &*self.as_made(edit);
-        let blocks = self.blocks_len();
+        let room = edit.new_item().and_then(|n| {
+            let (one, all, why) = Self::room_of(n.kind)?;
+            Some((n.len > one, all, why, n.kind, self.len_of_kind(n.kind)))
+        });
         let had: HashMap<String, String> = {
             let all = self.files_by_id().into_iter();
             all.map(|(id, file)| (id.to_owned(), file.to_owned()))
@@ -834,10 +877,10 @@ impl Index {
             Edit::Replace { file, .. } => names.push((file.clone(), bin_name(file))),
             _ => {}
         }
-        if let Some(new) = edit.new_item().filter(|n| n.kind == BLOCK) {
-            let now = self.blocks_len();
-            if now > blocks && (new.len > MAX_BLOCK || now > MAX_BLOCKS) {
-                return Err(Trouble::NoRoomForBlocks);
+        if let Some((is_large, all, why, kind, before)) = room {
+            let now = self.len_of_kind(kind);
+            if now > before && (is_large || now > all) {
+                return Err(why);
             }
         }
         let now_kept = self.kept().count();
@@ -1051,6 +1094,23 @@ impl Index {
                     self.changed(now);
                 }
             }
+            Edit::RecognisePack {
+                id,
+                file,
+                name,
+                pack,
+                on,
+            } => {
+                let i = self.meant(id, file)?;
+                if i.kind == OTHER {
+                    i.kind = PACK.into();
+                    if super::rules::is_nobodys_name(&i.name) {
+                        i.name.clone_from(name);
+                    }
+                    (i.pack, i.on) = (Some(pack.clone()), on.clone());
+                    self.changed(now);
+                }
+            }
             Edit::Place { id, file, on } => {
                 self.meant(id, file)?.on = Some(on.clone());
                 self.changed(now);
@@ -1244,6 +1304,7 @@ impl Index {
             // The same for a track.
             TRACK => format!("tf{number}"),
             BLOCK => format!("bf{number}"),
+            PACK => format!("pf{number}"),
             _ => format!("f{number}"),
         };
         self.made = Some(id.clone());
@@ -1258,6 +1319,7 @@ impl Index {
             source: new.source.clone(),
             ghost: new.ghost.clone(),
             block: new.block.clone(),
+            pack: new.pack.clone(),
             on: new.on.clone(),
             look: new.look.clone(),
             from: new.from.map(str::to_owned),
@@ -1279,7 +1341,7 @@ impl Index {
     }
 
     /// A list of these things only, for a file that may be passed on: it does not say when anything was added or changed,
-    /// nor what a newer version has written there, whatever that is. What there is to say of a block is in its file, and is read from there again.
+    /// nor what a newer version has written there, whatever that is. What there is to say of a block or a pack is in its file, and is read from there again.
     pub fn only(&self, wanted: impl Fn(&Item) -> bool) -> Self {
         let items = self.items.iter().filter(|i| wanted(i));
         let items = items.map(|i| Item {
@@ -1287,6 +1349,7 @@ impl Index {
             updated: None,
             look: None,
             block: None,
+            pack: None,
             by_itself: false,
             bin: None,
             put_back: None,
@@ -1329,6 +1392,7 @@ mod tests {
             source: None,
             ghost: None,
             block: None,
+            pack: None,
             on: None,
             look: None,
             from: None,
@@ -1559,32 +1623,109 @@ mod tests {
             ..block(digit, "11")
         };
         let mut i = Index::default();
-        assert!(!i.has_room_for_block(&of('f', MAX_BLOCK + 1)));
+        assert!(!i.has_room_for(&of('f', MAX_BLOCK + 1)));
         assert_eq!(
             i.clone().make(&Edit::Keep(of('f', MAX_BLOCK + 1)), 1),
             Err(Trouble::NoRoomForBlocks)
         );
         for d in '0'..='7' {
-            assert!(i.has_room_for_block(&of(d, MAX_BLOCK)));
+            assert!(i.has_room_for(&of(d, MAX_BLOCK)));
             i.make(&Edit::Keep(of(d, MAX_BLOCK)), 1)
                 .unwrap_or_else(|e| panic!("{e:?}"));
         }
         let items = vec![i.items[0].meant()];
         let (how, by) = (how::MOVED, by::PERSON);
         i.make(&Edit::Move { items, how, by }, 2).expect("moved");
-        assert!(!i.has_room_for_block(&of('f', 1)));
+        assert!(!i.has_room_for(&of('f', 1)));
         assert_eq!(
             i.clone().make(&Edit::Keep(of('f', 1)), 1),
             Err(Trouble::NoRoomForBlocks)
         );
         // What is there already, in the bin or not, comes back, and anything else has room.
         for d in ['0', '1'] {
-            assert!(i.has_room_for_block(&of(d, MAX_BLOCK)));
+            assert!(i.has_room_for(&of(d, MAX_BLOCK)));
             i.make(&Edit::Keep(of(d, MAX_BLOCK)), 3)
                 .unwrap_or_else(|e| panic!("{e:?}"));
         }
         i.make(&Edit::Keep(new(MODEL, 'e')), 3).expect("no block");
         assert_eq!(i.kept().count(), 9);
+    }
+
+    /// Packs have their own room beside that of the blocks, and as much.
+    #[test]
+    fn packs_have_their_room() {
+        let of = |digit: char, len: u64| NewItem {
+            len,
+            ..new(PACK, digit)
+        };
+        let mut i = Index::default();
+        let refused = |i: &Index, new: NewItem| {
+            assert!(!i.has_room_for(&new));
+            i.clone().make(&Edit::Keep(new), 1).err()
+        };
+        let no_room = Some(Trouble::NoRoomForPacks);
+        assert_eq!(refused(&i, of('f', MAX_PACK + 1)), no_room);
+        for d in '0'..='7' {
+            i.make(&Edit::Keep(of(d, MAX_PACK)), 1)
+                .unwrap_or_else(|e| panic!("{e:?}"));
+        }
+        assert_eq!(i.items[0].id, "pf1");
+        let items = vec![i.items[0].meant()];
+        let (how, by) = (how::MOVED, by::PERSON);
+        i.make(&Edit::Move { items, how, by }, 2).expect("moved");
+        assert_eq!(refused(&i, of('f', 1)), no_room, "the bin counts as well");
+        i.make(&Edit::Keep(block('e', "11")), 3)
+            .expect("blocks have their own");
+        i.make(&Edit::Keep(of('0', MAX_PACK)), 3)
+            .expect("it is there already");
+    }
+
+    /// The version before packs opens the list, says that there are things it does not know, changes something else and writes the list: the packs are still there,
+    /// in the library and in the bin, with all that is said of them.
+    #[test]
+    fn an_older_version_loses_no_pack() {
+        use super::super::live;
+        let pack = |digit: char| NewItem {
+            pack: Some(PackFacts {
+                tries: 2469,
+                finished: 1005,
+                more: Map::new(),
+            }),
+            on: Some("sta/easy/0".into()),
+            ..new(PACK, digit)
+        };
+        let mut i = Index::default();
+        i.make(&Edit::Keep(new(MODEL, 'c')), 1).expect("kept");
+        i.make(&Edit::Keep(pack('a')), 1).expect("kept");
+        i.make(&Edit::Keep(pack('b')), 2).expect("kept");
+        let items = vec![i.items[2].meant()];
+        let (how, by) = (how::MOVED, by::PERSON);
+        i.make(&Edit::Move { items, how, by }, 3).expect("moved");
+        let of = |i: &Index| -> Vec<_> {
+            let packs = i.items.iter().filter(|i| i.own_kind() == PACK);
+            packs
+                .map(|i| (i.meant(), i.kind.clone(), i.pack.clone(), i.on.clone()))
+                .collect()
+        };
+        let before = of(&i);
+        assert_eq!(before.len(), 2);
+        let old = live::index::Index::parse(&i.to_json());
+        let mut old = old.unwrap_or_else(|e| panic!("{e:?}"));
+        // It counts what it has no word for, and touches none of it.
+        let known = [live::index::GAME, live::index::MODEL, live::index::OTHER];
+        let others = old
+            .items
+            .iter()
+            .filter(|i| !known.contains(&i.kind.as_str()));
+        assert_eq!(others.count(), 2);
+        let (id, file) = i.items[0].meant();
+        let name = "My car".into();
+        let edit = live::index::Edit::Rename { id, file, name };
+        old.apply(&edit, 4).unwrap_or_else(|e| panic!("{e:?}"));
+        let back = Index::parse(&old.to_json()).unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(of(&back), before);
+        assert_eq!(back.items[0].name, "My car");
+        assert!(back.items[2].can_come_back());
     }
 
     /// A block that was filed as "A file" gets its own name, and one that somebody has named keeps that.

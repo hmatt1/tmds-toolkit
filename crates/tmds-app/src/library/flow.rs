@@ -22,8 +22,8 @@ use crate::intake::{self, Intake, WholeGhost};
 use crate::library::bundle::{self, Bundle};
 use crate::library::ghost::{Facts, Races, names, race_name};
 use crate::library::index::{
-    ASKED, BLOCK, DRIVE, Edit, FILE, GAME, GHOST, Index, Item, MAX_BLOCK, MAX_BLOCKS, MAX_SAVES,
-    MODEL, Meant, NewItem, OTHER, SAVE, SCRIPT, Setting, TRACK, how,
+    ASKED, BLOCK, DRIVE, Edit, FILE, GAME, GHOST, Index, Item, MAX_BLOCK, MAX_BLOCKS, MAX_PACK,
+    MAX_PACKS, MAX_SAVES, MODEL, Meant, NewItem, OTHER, PACK, SAVE, SCRIPT, Setting, TRACK, how,
 };
 use crate::library::laid_out;
 use crate::library::pages::{self, Act, Export, HERE, Place, Promise, Saves, State, Thing};
@@ -235,6 +235,8 @@ struct Importing {
     no_room: usize,
     /// Blocks that are too large, or too many.
     large_blocks: usize,
+    /// The same of packs.
+    large_packs: usize,
     /// Models and scripts where nothing is kept: only one of them can be open.
     not_opened: usize,
     stopped: Option<Trouble>,
@@ -676,6 +678,7 @@ impl Desk {
     fn is_bare(&self) -> bool {
         let kept = self.library.index().is_some_and(|i| !i.items.is_empty());
         let open = !self.saves.is_empty() || !self.waiting.is_empty() || !self.ghosts.is_empty();
+        let open = open || !self.packs.is_empty();
         self.game.is_none() && !open && self.single.is_none() && !kept
     }
 
@@ -742,6 +745,7 @@ fn item_of(name: &str, v: &Version) -> NewItem {
         source: v.source.clone(),
         ghost: None,
         block: None,
+        pack: None,
         on: None,
         look: None,
         from: None,
@@ -885,6 +889,7 @@ impl TmdsApp {
                     source: None,
                     ghost: None,
                     block: None,
+                    pack: None,
                     on: None,
                     look: None,
                     from: None,
@@ -908,6 +913,7 @@ impl TmdsApp {
                         source: None,
                         ghost: Some(file.facts.clone()),
                         block: None,
+                        pack: None,
                         on: on.clone(),
                         look: look.clone(),
                         from: self.desk.links.whence(&file.sha1),
@@ -915,6 +921,10 @@ impl TmdsApp {
                     };
                     (new, bytes_to_keep(&file.bytes))
                 }
+                None => return,
+            },
+            Thing::Pack(file) => match self.pack_to_keep(file) {
+                Some(new) => new,
                 None => return,
             },
             Thing::Stored(_) => return,
@@ -931,6 +941,7 @@ impl TmdsApp {
             GAME => desk.game.is_some(),
             SAVE => desk.saves.iter().any(|s| s.sha1 == new.file),
             GHOST => desk.ghosts.iter().any(|g| g.held.file.sha1 == new.file),
+            PACK => desk.packs.has(&new.file),
             _ => {
                 let file = desk.single.as_ref().and_then(|s| s.file.as_ref());
                 file.is_some_and(|f| f.sha1_hex() == new.file)
@@ -980,6 +991,7 @@ impl TmdsApp {
         }
         match new.kind {
             GAME => self.tell(HERE.game_kept().into(), None),
+            PACK => self.tell_of_pack(&new.file),
             SAVE => {
                 let save = self.desk.saves.iter().find(|s| s.sha1 == new.file);
                 if let Some(id) = save.map(|s| s.id) {
@@ -1007,6 +1019,7 @@ impl TmdsApp {
             Trouble::Full => self.no_room(HERE.full()),
             Trouble::TooMany => self.list_is_full(),
             Trouble::NoRoomForBlocks => self.warn(own_blocks::no_room(), Some(Do::OpenBin)),
+            Trouble::NoRoomForPacks => self.warn(packs::no_room(), Some(Do::OpenBin)),
             Trouble::Refused | Trouble::Newer => self.library_trouble(why),
             // With the list that comes it is tried again.
             _ if new.kind == BLOCK && self.is_made_here(&new.file) => {
@@ -1019,6 +1032,7 @@ impl TmdsApp {
                 let ghost = ghosts.iter().find(|g| g.held.file.sha1 == new.file);
                 let thing = match (new.kind, save, ghost) {
                     (GAME, ..) => Thing::Game,
+                    (PACK, ..) => Thing::Pack(new.file.clone()),
                     (_, Some(s), _) => Thing::Save(s.id),
                     (_, _, Some(g)) => Thing::Ghost(g.id),
                     _ => Thing::Single,
@@ -1421,12 +1435,15 @@ impl TmdsApp {
                 self.desk.importing = Some(im);
                 continue;
             }
-            if new.kind == BLOCK && im.keep {
-                if index.is_some_and(|i| !i.has_room_for_block(&new)) {
-                    im.large_blocks += 1;
-                    self.desk.importing = Some(im);
-                    continue;
+            if im.keep && index.is_some_and(|i| !i.has_room_for(&new)) {
+                match new.kind {
+                    PACK => im.large_packs += 1,
+                    _ => im.large_blocks += 1,
                 }
+                self.desk.importing = Some(im);
+                continue;
+            }
+            if new.kind == BLOCK && im.keep {
                 let file = tmds_core::blocks::BlockFile::read(im.bundle.bytes(thing));
                 new.block = file.ok().map(|f| self.facts_of_block(&f));
             }
@@ -1521,6 +1538,7 @@ impl TmdsApp {
                 });
                 true
             }
+            PACK => self.only_open_pack(new, bytes),
             _ => false,
         }
     }
@@ -1545,6 +1563,10 @@ impl TmdsApp {
             // Another window has stored one meanwhile.
             Err(Trouble::NoRoomForBlocks) => {
                 im.large_blocks += 1;
+                self.import_next();
+            }
+            Err(Trouble::NoRoomForPacks) => {
+                im.large_packs += 1;
                 self.import_next();
             }
             Err(why) => self.stop_importing(why),
@@ -1602,6 +1624,15 @@ impl TmdsApp {
                 rules::size(MAX_BLOCKS)
             ));
         }
+        if im.large_packs > 0 {
+            text.push_str(&format!(
+                " {} {} left out: one can have {}, and all together {}, those in the recycle bin included.",
+                im.large_packs,
+                if im.large_packs == 1 { "training was" } else { "trainings were" },
+                rules::size(MAX_PACK),
+                rules::size(MAX_PACKS)
+            ));
+        }
         if im.not_opened > 0 {
             text.push_str(&format!(
                 " {} {} left out: models, scripts and blocks of a library can only be added where they can be stored.",
@@ -1618,7 +1649,7 @@ impl TmdsApp {
                 _ => " Then the library could not be written any more, and the rest was left out.",
             });
         }
-        let left_out = im.no_room + im.large_blocks + im.not_opened + out;
+        let left_out = im.no_room + im.large_blocks + im.large_packs + im.not_opened + out;
         let is_fine = im.stopped.is_none() && left_out == 0;
         let what = Some(Do::OpenLibrary);
         self.notice(text, !is_fine, what);
@@ -1712,6 +1743,7 @@ impl TmdsApp {
                 keep: number >= self.desk.by_hand_from && self.desk.library.keeps_new(),
                 no_room: 0,
                 large_blocks: 0,
+                large_packs: 0,
                 not_opened: 0,
                 stopped: None,
                 was_empty: index.is_none_or(|i| i.items.is_empty()),
@@ -1731,7 +1763,7 @@ impl TmdsApp {
             GAME => what.game,
             SAVE => what.saves,
             BLOCK => is_for_oneself || !is_the_games(i),
-            GHOST | MODEL | SCRIPT | OTHER | TRACK => true,
+            GHOST | MODEL | SCRIPT | OTHER | TRACK | PACK => true,
             _ => false,
         });
         self.desk.is_for_oneself = is_for_oneself;
@@ -2458,7 +2490,7 @@ impl TmdsApp {
                 self.show_file(Rc::new(file), &name);
             }
             Intake::Ghost(file) => self.desk.ghosts_waiting.push_back((*file, number)),
-            Intake::Pack(pack) => self.open_pack(*pack),
+            Intake::Pack(pack) => self.desk.packs.push(*pack, number),
             Intake::Library(library) => self.desk.bundles.push_back((*library, number)),
             Intake::WrongGame(why) => self.warn(why, Some(Do::WhichFile)),
             Intake::Refused(why) => self.warn(why, None),
@@ -2495,6 +2527,7 @@ impl TmdsApp {
         self.desk.had_focus = focus && !has_to_wait;
         self.keep_added_game();
         self.take_ghosts();
+        self.take_packs();
         self.take_bundles();
         self.save_exported(ctx);
         self.follow_finished(ctx);
@@ -2562,6 +2595,7 @@ impl TmdsApp {
         !desk.library.is_busy()
             && !is_adding
             && desk.ghosts_waiting.is_empty()
+            && !desk.packs.is_waiting()
             && desk.exported.is_none()
             && self.next_read().is_none()
     }
@@ -2800,8 +2834,9 @@ impl TmdsApp {
             }
             (Edit::Rename { .. }, Ok(())) => say("renamed something"),
             (Edit::Recognise { .. }, Ok(())) => say("found a block among the other files"),
+            (Edit::RecognisePack { .. }, Ok(())) => say("found a training among the other files"),
             // The next time.
-            (Edit::Recognise { .. }, Err(_)) => {}
+            (Edit::Recognise { .. } | Edit::RecognisePack { .. }, Err(_)) => {}
             (Edit::Place { .. }, Ok(())) => say("remembered which track a ghost is on"),
             (Edit::Look(looks), Ok(())) => self.has_kept_looks(&looks),
             (Edit::From { .. }, Ok(())) => say("remembered whose ghosts are"),
@@ -2881,6 +2916,7 @@ impl TmdsApp {
             (_, None) => {}
             (_, Some(Want::Share)) => self.read_to_share(&item.file, Some(bytes)),
             (GHOST, Some(want)) => self.ghost_out_of_library(item, bytes, want),
+            (PACK, Some(_)) => self.pack_out_of_library(item, bytes),
             (BLOCK, Some(Want::Use)) => self.block_out_of_library(item, &bytes),
             (BLOCK, Some(Want::Change)) => self.go_on_with(item, &bytes),
             (_, Some(_)) => {
@@ -3087,7 +3123,7 @@ impl TmdsApp {
                 let taken: Vec<&str> = others.map(|i| i.name.as_str()).collect();
                 (item, rules::accepted(&typed, &taken))
             }
-            Thing::Game => return,
+            Thing::Game | Thing::Pack(_) => return,
         };
         let Some(name) = name else { return };
         match (item, thing) {
@@ -3140,6 +3176,7 @@ impl TmdsApp {
                 match item.map(|i| (i.kind.as_str(), i.file.clone())) {
                     Some((GHOST, file)) => self.watch(&file),
                     Some((TRACK, _)) => self.show_track(id),
+                    Some((PACK, file)) => self.show_stored_pack(id, &file),
                     _ => self.want(id.clone(), Want::Show),
                 }
             }
@@ -3149,6 +3186,7 @@ impl TmdsApp {
                     self.watch(&file);
                 }
             }
+            Act::Show(Thing::Pack(file)) => self.watch_pack(file),
             Act::Keep(thing) => self.keep_as_it_is(thing),
             Act::Remove(thing) => self.remove(thing),
             Act::Delete(thing) => self.ask_delete_thing(thing),
@@ -3160,6 +3198,7 @@ impl TmdsApp {
             Act::Close(Thing::Game) => self.close_game(),
             Act::Close(Thing::Save(id)) => self.close_save(*id),
             Act::Close(Thing::Ghost(id)) => self.close_ghost(*id),
+            Act::Close(Thing::Pack(file)) => self.close_pack(file),
             Act::Close(_) => self.desk.single = None,
             Act::Rename(thing) => self.rename(thing),
             Act::TryAgain => self.try_again(),
@@ -3730,12 +3769,13 @@ impl TmdsApp {
             })
             .chain(open)
             .rev();
-        let known = [GAME, SAVE, GHOST, MODEL, SCRIPT, OTHER, TRACK, BLOCK];
+        let known = [GAME, SAVE, GHOST, MODEL, SCRIPT, OTHER, TRACK, BLOCK, PACK];
         let mut page = pages::Shown {
             place: HERE,
             game,
             saves: saves.collect(),
             ghosts: ghosts.collect(),
+            packs: self.pack_rows(),
             singles: single.into_iter().chain(singles).collect(),
             kept: index.map(|i| Index::len_of(i.items.iter())),
             bin: desk.library.bin().filter(|b| !b.all.is_empty()),
