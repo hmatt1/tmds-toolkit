@@ -40,6 +40,9 @@ impl TracksView {
         // that restarts: a field takes what begins on it.
         let too_soon = self.has_just_finished(ui.ctx());
         let is_stored = needs_no_card(&self.playback.state());
+        if self.playback.gas_by_itself.get() {
+            layout.has_gas_by_itself(!finished);
+        }
         let mut watch = None;
         if is_stored {
             watch = layout.gives_up(Part::Button(Does::Pause));

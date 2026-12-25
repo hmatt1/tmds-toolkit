@@ -493,6 +493,61 @@ fn building_on_a_phone() {
     }
 }
 
+/// *Gas by itself* is off until somebody switches it on, with the reason beside the switch. Then there is no pedal for it, and the next time it is as it was.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_switch_for_the_gas() {
+    const WHY: &str = "Off at first: it is easier, but slower, because fast drives let go of the gas again and again.";
+    for size in [UPRIGHT[0], UPRIGHT[2], LYING[0], LYING[2]] {
+        let mut a = App::on_a_phone(size);
+        a.game();
+        a.run(8);
+        let ctx = a.w.ctx.clone();
+        crate::touch::set_used(&ctx, true);
+        let told = |a: &mut App| {
+            let mut s = crate::stays::Stays::default();
+            a.app.source_views[0].choices(&mut s);
+            s.told
+        };
+        assert!(!told(&mut a).contains_key("tracks.gas_by_itself"));
+        a.tap("Drive");
+        a.at_the_wheel();
+        a.run(2);
+        assert_eq!((a.count("Gas"), a.count("Brake")), (1, 1), "{size:?}");
+        {
+            let shell = a.app.host.shell();
+            let away = serde_json::json!({ "keep": false });
+            let mut s = shell.session();
+            s.call(tmds_session::Caller::Person, "drive.stop", away)
+                .expect("stopped");
+        }
+        a.run(4);
+        a.tap("More");
+        a.w.is_for_fingers("the switch");
+        for text in ["Gas by itself", WHY] {
+            a.w.scroll_until(text, |ui| {
+                eframe::App::ui(&mut a.app, ui, &mut eframe::Frame::_new_kittest());
+            });
+        }
+        a.says(WHY);
+        a.tap("Gas by itself");
+        a.close_lists();
+        let stored = told(&mut a);
+        assert_eq!(stored.get("tracks.gas_by_itself"), Some(&true.into()));
+        a.tap("Drive");
+        a.at_the_wheel();
+        a.run(2);
+        assert_eq!((a.count("Gas"), a.count("Brake")), (0, 2), "{size:?}");
+        // Another visit.
+        let mut b = App::on_a_phone(size);
+        b.game();
+        assert!(!told(&mut b).contains_key("tracks.gas_by_itself"));
+        let new = stored.into_iter().map(|(k, v)| (k, Some(v))).collect();
+        b.app.source_views[0].choices(&mut crate::stays::Stays::take(&new));
+        assert!(told(&mut b).contains_key("tracks.gas_by_itself"));
+    }
+}
+
 /// On its side a line of its own for a new version would take a third of the picture: there it is in the menu.
 #[test]
 #[ignore = "needs TMDS_ROM"]

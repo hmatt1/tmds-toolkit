@@ -32,6 +32,14 @@ pub enum Part {
     Steer,
     Gas,
     Brake,
+    /// With the gas by itself: steers to the left, or to the right.
+    Side {
+        right: bool,
+    },
+    /// The brake above it.
+    SideBrake {
+        right: bool,
+    },
     Button(Does),
     /// The bar's *Stop*, or *Back to building* in a test drive. egui presses its buttons with one finger only.
     Stop,
@@ -39,11 +47,20 @@ pub enum Part {
     Off,
 }
 
+impl Part {
+    /// A large one, which a thumb means that lands beside it.
+    fn is_field(self) -> bool {
+        !matches!(self, Self::Button(_) | Self::Stop | Self::Off)
+    }
+}
+
 /// Where the picture and all parts are. None lies over another, nor over the picture: the game's clock and speed are in its corners.
 #[derive(Clone, Debug)]
 pub struct Layout {
     pub picture: Rect,
     pub parts: Vec<(Part, Rect)>,
+    /// Whether the car has the gas by itself now.
+    gives_gas: bool,
 }
 
 /// The row above, and the one next to the fields. What costs time, or on a platform track a medal, is above: a thumb lands too high now and then.
@@ -81,11 +98,40 @@ impl Layout {
 
     /// Behind the finish: gas and brake do nothing any more, and all of their field drives again.
     pub fn is_all_restart(&mut self) {
-        let is_pedal = |p: &Part| matches!(p, Part::Gas | Part::Brake);
+        let is_pedal = |p: &Part| {
+            matches!(
+                p,
+                Part::Gas
+                    | Part::Brake
+                    | Part::Side { right: true }
+                    | Part::SideBrake { right: true }
+            )
+        };
         let pedals = self.parts.extract_if(.., |(p, _)| is_pedal(p));
         let field = pedals.map(|(_, r)| r).reduce(Rect::union);
         let restart = field.map(|r| (Part::Button(Does::Restart), r));
         self.parts.extend(restart);
+    }
+
+    /// *Gas by itself*: a field for each thumb, with the brake above it. `gives_gas`: not behind the finish.
+    pub fn has_gas_by_itself(&mut self, gives_gas: bool) {
+        self.gives_gas = gives_gas;
+        for right in [false, true] {
+            let is_here = |p: &Part| match p {
+                Part::Steer => !right,
+                Part::Gas | Part::Brake => right,
+                _ => false,
+            };
+            let old = self.parts.extract_if(.., |(p, _)| is_here(p));
+            let Some(field) = old.map(|(_, r)| r).reduce(Rect::union) else {
+                continue;
+            };
+            let border = field.top() + field.height() * BRAKES;
+            let brake = Part::SideBrake { right };
+            self.parts.push((brake, field.with_max_y(border)));
+            self.parts
+                .push((Part::Side { right }, field.with_min_y(border)));
+        }
     }
 
     /// Beside the picture, which gets the shape of the game's screen if there is room for that.
@@ -126,7 +172,11 @@ impl Layout {
             );
         }
         fields(&mut parts, field[0], field[1]);
-        Self { picture, parts }
+        Self {
+            picture,
+            parts,
+            gives_gas: false,
+        }
     }
 
     /// Below it.
@@ -157,13 +207,20 @@ impl Layout {
         steer.min.x += EDGE;
         fields(&mut parts, steer, field.with_min_x(middle + GAP));
         let picture = all.with_max_y(buttons - GAP);
-        Self { picture, parts }
+        Self {
+            picture,
+            parts,
+            gives_gas: false,
+        }
     }
 }
 
+/// The brake's share of its field.
+const BRAKES: f32 = 0.4;
+
 /// The large ones. The gas has most of its side, and is where the thumb rests.
 fn fields(parts: &mut Vec<(Part, Rect)>, steer: Rect, pedals: Rect) {
-    let border = pedals.top() + pedals.height() * 0.4;
+    let border = pedals.top() + pedals.height() * BRAKES;
     parts.push((Part::Steer, steer));
     parts.push((Part::Brake, pedals.with_max_y(border)));
     parts.push((Part::Gas, pedals.with_min_y(border)));
@@ -178,6 +235,12 @@ enum Role {
     },
     /// `border`: above it is the brake.
     Pedals {
+        border: f32,
+        brakes: bool,
+    },
+    /// One of the two that steer when the gas is by itself. The same border.
+    Side {
+        right: bool,
         border: f32,
         brakes: bool,
     },
@@ -199,6 +262,16 @@ impl Role {
                 border: rect.bottom(),
                 brakes: true,
             },
+            Part::Side { right } => Self::Side {
+                right,
+                border: rect.top(),
+                brakes: false,
+            },
+            Part::SideBrake { right } => Self::Side {
+                right,
+                border: rect.bottom(),
+                brakes: true,
+            },
             Part::Button(d) => Self::Holds(d.button()?),
             Part::Stop | Part::Off => return None,
         };
@@ -215,7 +288,7 @@ impl Role {
                     *right = at.x > *border;
                 }
             }
-            Self::Pedals { border, brakes } => {
+            Self::Pedals { border, brakes } | Self::Side { border, brakes, .. } => {
                 let over = if *brakes { OVER } else { -OVER };
                 *brakes = at.y < *border + over;
             }
@@ -228,7 +301,9 @@ impl Role {
             Self::Steers { right: false, .. } => Buttons::LEFT,
             Self::Steers { right: true, .. } => Buttons::RIGHT,
             Self::Pedals { brakes: false, .. } => Buttons::ACCELERATE,
-            Self::Pedals { brakes: true, .. } => Buttons::BRAKE,
+            Self::Pedals { brakes: true, .. } | Self::Side { brakes: true, .. } => Buttons::BRAKE,
+            Self::Side { right: false, .. } => Buttons::LEFT,
+            Self::Side { right: true, .. } => Buttons::RIGHT,
             Self::Holds(b) => b,
         }
     }
@@ -314,7 +389,7 @@ impl Fingers {
                 (TouchPhase::Move, Some(k)) => self.down[k].1.moves(pos),
                 // Taken away by the system counts as lifted.
                 (TouchPhase::End | TouchPhase::Cancel, Some(k)) => {
-                    self.down.swap_remove(k);
+                    self.down.remove(k);
                 }
                 _ => {}
             }
@@ -341,6 +416,11 @@ impl Fingers {
         }
         self.tell(ctx);
         touched.holds = self.holds();
+        // The game knows only its own buttons, so this is the gas as a thumb would hold it. Never with the brake.
+        let gives_gas = placed.is_some_and(|p| p.gives_gas) && is_used(ctx);
+        if gives_gas && !touched.holds.has(Buttons::BRAKE) && !self.lets_go() {
+            touched.holds = touched.holds | Buttons::ACCELERATE;
+        }
         touched.is_here |= !self.down.is_empty();
         touched
     }
@@ -362,8 +442,34 @@ impl Fingers {
     }
 
     fn holds(&self) -> Buttons {
-        let all = self.down.iter().map(|(_, r)| r.buttons());
+        let steers = self.sides().next();
+        let all = self.down.iter().map(|(_, r)| match r {
+            // The first one steers on while the second one lets go of the gas.
+            Role::Side {
+                right,
+                brakes: false,
+                ..
+            } if Some(*right) != steers => Buttons::NONE,
+            r => r.buttons(),
+        });
         all.fold(Buttons::NONE, |a, b| a | b)
+    }
+
+    /// With the gas by itself: the sides of the thumbs that steer, the first one first.
+    fn sides(&self) -> impl Iterator<Item = bool> {
+        self.down.iter().filter_map(|(_, r)| match r {
+            Role::Side {
+                right,
+                brakes: false,
+                ..
+            } => Some(*right),
+            _ => None,
+        })
+    }
+
+    /// Whether there is a thumb on either side.
+    fn lets_go(&self) -> bool {
+        self.sides().any(|r| r) && self.sides().any(|r| !r)
     }
 }
 
@@ -431,6 +537,7 @@ struct There {
     picture: Rect,
     parts: Vec<(Part, Rect)>,
     stands: bool,
+    gives_gas: bool,
 }
 
 impl There {
@@ -444,9 +551,8 @@ impl There {
             let all = self.parts.iter().filter(|(p, _)| *p != Part::Stop);
             let far = |r: &Rect| r.distance_to_pos(at);
             let (part, rect) = all.min_by(|a, b| far(&a.1).total_cmp(&far(&b.1)))?;
-            let is_field = matches!(part, Part::Steer | Part::Gas | Part::Brake);
             let is_near = far(rect) <= BESIDE && !self.picture.contains(at);
-            (is_field && is_near).then_some((*part, *rect))
+            (part.is_field() && is_near).then_some((*part, *rect))
         })
     }
 }
@@ -491,13 +597,19 @@ pub fn show(
 ) {
     let p = ui.painter();
     let mut there: Vec<_> = stop.map(|r| (Part::Stop, r)).into_iter().collect();
+    // A thumb on either side.
+    let lets_go = layout.gives_gas
+        && !stands
+        && [Buttons::ACCELERATE, Buttons::BRAKE]
+            .iter()
+            .all(|b| !held.has(*b));
     for (part, rect) in layout.parts {
         let (word, now) = match part {
             Part::Button(d) => word(d),
             Part::Gas => ("Gas", Now::Usual),
-            Part::Brake => ("Brake", Now::Usual),
+            Part::Brake | Part::SideBrake { .. } => ("Brake", Now::Usual),
             Part::Stop => (LEAVES, Now::Usual),
-            Part::Steer | Part::Off => ("", Now::Usual),
+            Part::Side { .. } | Part::Steer | Part::Off => ("", Now::Usual),
         };
         let is_on = now != Now::Pale;
         there.push((if is_on { part } else { Part::Off }, rect));
@@ -513,6 +625,24 @@ pub fn show(
             }
             continue;
         }
+        if let Part::Side { right } = part {
+            let steers = held.has(if right { Buttons::RIGHT } else { Buttons::LEFT });
+            let seen = rect.with_min_y(rect.top() + 1.0);
+            p.rect_filled(seen, 10.0, ground(steers || lets_go));
+            if lets_go && !steers {
+                let font = FontId::proportional(14.0);
+                p.text(
+                    seen.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "No gas",
+                    font,
+                    text,
+                );
+            } else {
+                arrow(p, seen.center(), right, text);
+            }
+            continue;
+        }
         let (is_held, size) = match part {
             Part::Button(d) => {
                 let size = if rect.height() > 2.0 * SMALL {
@@ -523,12 +653,12 @@ pub fn show(
                 (d.button().is_some_and(|b| held.has(b)), size)
             }
             Part::Stop => (false, 14.0),
-            Part::Brake => (held.has(Buttons::BRAKE), 20.0),
+            Part::Brake | Part::SideBrake { .. } => (held.has(Buttons::BRAKE), 20.0),
             _ => (held.has(Buttons::ACCELERATE), 20.0),
         };
         // They touch each other, for a thumb that slides.
         let seen = match part {
-            Part::Brake => rect.with_max_y(rect.bottom() - 1.0),
+            Part::Brake | Part::SideBrake { .. } => rect.with_max_y(rect.bottom() - 1.0),
             Part::Gas => rect.with_min_y(rect.top() + 1.0),
             _ => rect,
         };
@@ -557,6 +687,7 @@ pub fn show(
         picture: layout.picture,
         parts: there,
         stands,
+        gives_gas: layout.gives_gas,
     });
     ui.ctx()
         .data_mut(|d| d.insert_temp(placed_id(), (pass, placed)));
@@ -846,6 +977,47 @@ mod tests {
             let above = restart.center_top() - vec2(0.0, 2.0);
             assert_eq!(lands(above), (Buttons::NONE, none), "{w} x {h}");
         }
+    }
+
+    /// *Gas by itself*: a thumb for each side. The first one steers on while the second one lets go of the gas, and the brake is above both.
+    #[test]
+    fn the_gas_by_itself() {
+        const GAS: Buttons = Buttons::ACCELERATE;
+        let mut p = Phone::new();
+        p.layout.has_gas_by_itself(true);
+        p.turn(&[]);
+        let [left, right] = [false, true].map(|right| p.at(Part::Side { right }));
+        let [brake, other_brake] = [false, true].map(|right| p.at(Part::SideBrake { right }));
+        // Nobody touches anything. Nothing was pressed, so a race that waits is not begun by that.
+        let t = p.turn(&[]);
+        assert_eq!((t.holds, t.pressed, t.is_here), (GAS, Buttons::NONE, false));
+        let t = p.turn(&[(1, Start, left)]);
+        assert_eq!((t.holds, t.pressed), (GAS | Buttons::LEFT, Buttons::LEFT));
+        // The second one lets go of the gas in the middle of a corner.
+        assert_eq!(p.turn(&[(2, Start, right)]).holds, Buttons::LEFT);
+        assert_eq!(p.turn(&[(2, End, right)]).holds, GAS | Buttons::LEFT);
+        // From one side to the other: they overlap for a moment, and that brakes nothing.
+        assert_eq!(p.turn(&[(3, Start, right)]).holds, Buttons::LEFT);
+        assert_eq!(p.turn(&[(1, End, left)]).holds, GAS | Buttons::RIGHT);
+        // Braking in a corner, then up to the brake with the same thumb: never with the gas.
+        assert_eq!(
+            p.turn(&[(4, Start, brake)]).holds,
+            Buttons::BRAKE | Buttons::RIGHT
+        );
+        assert_eq!(p.turn(&[(3, Move, other_brake)]).holds, Buttons::BRAKE);
+        assert_eq!(p.turn(&[(4, End, brake)]).holds, Buttons::BRAKE);
+        assert_eq!(p.turn(&[(3, Move, right)]).holds, GAS | Buttons::RIGHT);
+        // Two fingers on one side are one thumb.
+        assert_eq!(p.turn(&[(5, Start, right)]).holds, GAS | Buttons::RIGHT);
+        let t = p.turn(&[(3, Cancel, right), (5, Cancel, right)]);
+        assert_eq!(t.holds, GAS);
+        // Keys have their own gas.
+        set_used(&p.ctx, false);
+        assert_eq!(p.turn(&[]).holds, Buttons::NONE);
+        // Behind the finish there is none.
+        p.layout.gives_gas = false;
+        p.turn(&[(6, Start, left)]);
+        assert_eq!(p.turn(&[]).holds, Buttons::LEFT);
     }
 
     /// Where a button does nothing now, a thumb does not mean the field beside it.

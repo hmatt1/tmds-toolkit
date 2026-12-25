@@ -530,6 +530,37 @@ fn write_phone_building_renders() {
         a.look("43_tries_at_the_wheel");
         a.press_last("Stop");
         a.look("44_after");
+        // *Gas by itself*: the switch, both thumbs' fields, and a thumb on each.
+        a.click_if_there("Close");
+        a.settle();
+        a.press_last("More");
+        a.reach_in_list("Gas by itself");
+        a.look("50_gas_by_itself");
+        a.press_last("Gas by itself");
+        a.close();
+        a.at_the_wheel();
+        for _ in 0..260 {
+            a.frame();
+        }
+        a.look("51_at_the_wheel");
+        a.call("drive.stop", json!({ "keep": false }));
+        a.settle();
+        a.press_last("More");
+        a.reach_in_list("Gas by itself");
+        a.press_last("Gas by itself");
+        a.close();
+        // All of it, as it opens to be changed.
+        a.call(
+            "build.copy",
+            json!({ "of": "sta/practice/0", "open": true }),
+        );
+        a.settle();
+        a.look("49_all_of_it");
+        a.call("build.close", json!({}));
+        a.app.source_views[0]
+            .select("sta/practice/0")
+            .expect("a race");
+        a.settle();
         a.press_last("Details");
         a.press_last("Track");
         a.look("45_tries_in_details");
@@ -581,6 +612,14 @@ impl App<'_> {
         let app = &mut self.app;
         let tab = self.w.find("Ghosts (").expect("the tabs").center();
         self.w.scroll_at(tab + egui::vec2(0.0, 90.0), text, |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+    }
+
+    /// In a list that has opened.
+    fn reach_in_list(&mut self, text: &str) {
+        let app = &mut self.app;
+        self.w.scroll_until(text, |ui| {
             eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
         });
     }

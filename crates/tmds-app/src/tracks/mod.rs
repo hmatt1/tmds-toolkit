@@ -1826,6 +1826,9 @@ impl SourceView for TracksView {
         let mut stores = p.state().wants_finished_stored();
         s.flag("tracks.store_finished", &mut stores, true);
         p.studio.want_finished_stored(stores);
+        let mut gas = p.gas_by_itself.get();
+        s.flag("tracks.gas_by_itself", &mut gas, false);
+        p.gas_by_itself.set(gas);
         let mut is_short = p.state().wants_short_countdown();
         s.flag("tracks.short_countdown", &mut is_short, true);
         p.studio.want_short_countdown(is_short);

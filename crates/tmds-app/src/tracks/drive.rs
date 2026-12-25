@@ -521,7 +521,22 @@ fn rivals(p: &Playback, w: &mut Widgets<'_>) {
         w.ui.separator();
         countdown_switch(p, w);
         store_switch(p, w);
+        gas_switch(p, w);
     }
+}
+
+/// *Gas by itself*, with what it does and why it is off at first: on a phone nothing can be read beside a mouse.
+pub(super) fn gas_switch(p: &Playback, w: &mut Widgets<'_>) {
+    const DOES: &str = "Each thumb steers to its side, and the brake is above. A second thumb lets go of the gas for as long as it is down.";
+    const WHY: &str = "Off at first: it is easier, but slower, because fast drives let go of the gas again and again.";
+    let mut on = p.gas_by_itself.get();
+    w.checkbox_here(&mut on, "Gas by itself", DOES);
+    p.gas_by_itself.set(on);
+    w.ui.set_max_width(260.0);
+    w.ui.vertical(|ui| {
+        ui.weak(DOES);
+        ui.weak(WHY);
+    });
 }
 
 /// Whether a restart has only the last second of the countdown.
@@ -1097,7 +1112,13 @@ impl TracksView {
         {
             // A program lets the time go by itself, and no key of the person's does anything for it.
             let (title, more) = if w.who == tmds_session::Caller::Person {
-                ("Paused", GOES_ON)
+                let is_by_itself =
+                    crate::touch::is_used(ui.ctx()) && self.playback.gas_by_itself.get();
+                let goes_on = match is_by_itself {
+                    true => "Steer or brake to go on.",
+                    false => GOES_ON,
+                };
+                ("Paused", goes_on)
             } else {
                 ("A program is at the wheel", "It drives step by step.")
             };

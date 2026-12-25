@@ -463,6 +463,7 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | Its list (Fits here, All blocks, one kind, Only blocks in use), the search, the block in the hand, the camera | | no: that is what somebody is doing |
 | One's own solution, in the list below its puzzle | `tracks.built` | yes: it opens something, as a track does: what was open last comes back, also in the builder |
 | Store finished drives | `tracks.store_finished` | yes |
+| Gas by itself, for whoever drives with fingers | `tracks.gas_by_itself` | yes |
 | A short countdown after a restart | `tracks.short_countdown` | yes |
 | Which medals' ghosts are shown | `medals.*` | yes |
 | Whom one races: my best, gold or nobody | `tracks.race` | yes. A followed ghost of somebody else's is raced besides, but not kept in mind |

@@ -246,6 +246,7 @@ impl TracksView {
                 }
             });
             if !crate::phone::has_mouse(w.ui.ctx()) {
+                super::drive::gas_switch(&self.playback, w);
                 let mut here = "On a computer there is more: flying around the track, and what the physics does.".to_owned();
                 if crate::phone::is_too_low_to_edit(w.ui.ctx()) {
                     here += " Buttons are edited with the phone upright.";

@@ -84,7 +84,10 @@ impl Phone {
     fn at(&self, part: Part) -> Pos2 {
         let [w, h] = self.w.size.map(|v| v as f32);
         let all = egui::Rect::from_min_max(pos2(8.0, 8.0), pos2(w - 8.0, h - 8.0));
-        let layout = Layout::of(all);
+        let mut layout = Layout::of(all);
+        if self.v.playback.gas_by_itself.get() {
+            layout.has_gas_by_itself(true);
+        }
         let mut parts = layout.parts.iter();
         parts.find(|(p, _)| *p == part).expect("there").1.center()
     }
@@ -182,6 +185,101 @@ fn a_whole_race_with_two_thumbs() {
         );
         assert!(!p.v.is_driving() && has_the_window(&p.w.ctx).is_none());
     }
+}
+
+/// *Gas by itself*, from the start over the finish: the drive has the game's own buttons, so a ghost of it gives exactly this drive. And one can stand still,
+/// which the brake alone does not allow, since it goes backwards then.
+#[test]
+fn a_whole_race_with_the_gas_by_itself() {
+    const GAS: Buttons = Buttons::ACCELERATE;
+    for size in [UPRIGHT, LYING] {
+        let mut p = Phone::new(size);
+        p.v.playback.gas_by_itself.set(true);
+        p.drive();
+        assert!(p.w.find("Gas").is_none(), "{}", p.w.text);
+        let [left, right] = [false, true].map(|right| p.at(Part::Side { right }));
+        let brake = p.at(Part::SideBrake { right: true });
+        // Nobody has touched anything since *Drive*.
+        p.wait("the way", |p| p.wheel(|w| w.kmh()) > 60);
+        assert_eq!(p.held(), GAS);
+        p.frame(vec![touch(2, TouchPhase::Start, left)]);
+        assert_eq!(p.held(), GAS | Buttons::LEFT);
+        p.frames(4);
+        p.frame(vec![touch(3, TouchPhase::Start, right)]);
+        assert_eq!(p.held(), Buttons::LEFT, "the second one lets go");
+        p.frame(Vec::new());
+        assert!(p.w.find("No gas").is_some());
+        p.frame(vec![touch(2, TouchPhase::End, left)]);
+        assert_eq!(p.held(), GAS | Buttons::RIGHT);
+        p.frames(4);
+        // Stands still, for as long as somebody likes.
+        p.frame(vec![touch(3, TouchPhase::Move, brake)]);
+        assert_eq!(p.held(), Buttons::BRAKE);
+        p.wait("standing", |p| p.wheel(|w| w.kmh()) == 0);
+        p.frame(vec![
+            touch(3, TouchPhase::Move, right),
+            touch(4, TouchPhase::Start, left),
+        ]);
+        p.frames(30);
+        let there = p.wheel(Wheel::position);
+        p.frames(120);
+        let now = p.wheel(Wheel::position);
+        let far = (0..3)
+            .map(|k| (there[k] - now[k]).abs())
+            .fold(0.0, f32::max);
+        assert!(far < 0.5, "{size:?}: {far}");
+        // A pause is not ended by a gas that nobody has pressed.
+        p.frame(vec![
+            touch(3, TouchPhase::End, right),
+            touch(4, TouchPhase::End, left),
+        ]);
+        p.tap_a_button(Does::Pause);
+        p.frames(30);
+        assert_eq!(p.status(), Status::Paused);
+        assert!(
+            p.w.find("Steer or brake to go on.").is_some(),
+            "{}",
+            p.w.text
+        );
+        p.frame(vec![touch(5, TouchPhase::Start, left)]);
+        p.frame(vec![touch(5, TouchPhase::End, left)]);
+        assert_eq!((p.status(), p.held()), (Status::Driving, GAS));
+        p.wait("the finish", |p| p.wheel(Wheel::finish_raw).is_some());
+        p.frames(2);
+        assert_eq!(p.held(), Buttons::NONE, "nothing is held behind the line");
+        p.wait("the end", |p| p.wheel(Wheel::status) == Status::Over);
+        p.frames(2);
+        p.tap("Keep it");
+        p.wait("the check", |p| {
+            let s = p.v.playback.state();
+            matches!(s.checks.get(&1), Some(c) if !matches!(c, Check::Checking(_)))
+        });
+        let check = p.v.playback.state().checks.get(&1).cloned();
+        assert_eq!(check, Some(Check::Same), "{size:?}");
+    }
+}
+
+/// Keys and pads have a gas of their own, whatever is chosen for fingers.
+#[test]
+fn a_key_takes_the_gas_back() {
+    let mut p = Phone::new(LYING);
+    p.v.playback.gas_by_itself.set(true);
+    p.drive();
+    p.wait("some way", |p| p.wheel(Wheel::step_now) > 60);
+    assert_eq!(p.held(), Buttons::ACCELERATE);
+    let key = |pressed| Event::Key {
+        key: egui::Key::ArrowLeft,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    p.frame(vec![key(true)]);
+    p.frames(2);
+    assert_eq!(p.held(), Buttons::LEFT);
+    p.frame(vec![key(false)]);
+    p.frames(2);
+    assert_eq!(p.held(), Buttons::NONE);
 }
 
 impl Phone {

@@ -30,7 +30,7 @@ Three ways, tried with those drives and a made-up thumb that needs 5 steps to go
 The thumb's numbers are guesses. With others (4 or 7 steps) the order stays the same. A slider with half steering makes no sense: the game has none.
 
 - **The usual way:** the left thumb steers in one field. It lands on the left or right half, and that is the side. From then on the border follows it at 26 points, so 26 points back are the other side, wherever the thumb is. Lifted, the car goes straight. The right thumb has the gas, and the brake above it; it slides between them.
-- **The one choice** (step 3), *Gas by itself*: a thumb for each side, both together brake. It is easier, and slower: every good drive lets go of the gas.
+- **The one choice**, *Gas by itself*: a thumb for each side, and the brake above both. The first thumb steers on, and a second one lets go of the gas for as long as it is down. It does not brake: thumbs overlap 4 to 5 times a minute when they change sides, and a brake that is held at a standstill goes backwards. So a thumb on each side is also how one stands still, as the platform tracks want it. It is **off at first**: easier, but slower, since every good drive lets go of the gas. A drive has the game's own buttons, with the gas as a thumb would hold it, and nothing else is stored. Keys and pads keep their own gas, behind the finish there is none, and a pause is not ended by it.
 
 A thumb that lands up to 48 points beside a field means it: nobody looks where it lands. In the picture nothing is meant, and a small button has to be hit.
 
@@ -119,7 +119,7 @@ Nobody has measured it yet; that needs a phone.
 
 1. **Built:** both fields, the small buttons, both layouts, the browser's gestures, coming and going.
 2. **Built:** the rest of the app, from the first page to the start line.
-3. *Gas by itself*, full screen and holding the picture sideways on Android.
+3. **Built:** *Gas by itself*. Still to come: full screen and holding the picture sideways on Android.
 4. Fewer pixels when it is too slow.
 
 ## Tests

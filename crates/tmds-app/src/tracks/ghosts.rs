@@ -1,7 +1,7 @@
 //! What the Tracks view reads of the race in the session, and the ghosts' options that are still the view's own. The clock, the
 //! ghosts and the cameras behind them are in `tmds-session`.
 
-use std::cell::{Ref, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::sync::Arc;
 
 use tmds_core::cars::CarRig;
@@ -26,6 +26,8 @@ pub struct Playback {
     pub names: bool,
     /// Whether two ghosts that do not start together are compared as they are seen, and not each from its own start.
     pub on_the_timeline: bool,
+    /// Who drives with fingers only steers and brakes (`docs/studio/touch.md`).
+    pub gas_by_itself: Cell<bool>,
     /// The camera behind the car of the race with this serial number.
     chase: RefCell<Option<(u64, Chase)>>,
 }
@@ -39,6 +41,7 @@ impl Playback {
             detailed: true,
             names: true,
             on_the_timeline: false,
+            gas_by_itself: Cell::new(false),
             chase: RefCell::new(None),
         }
     }
@@ -53,6 +56,7 @@ impl Playback {
             detailed,
             names,
             on_the_timeline,
+            gas_by_itself: _,
             chase: _,
         } = other;
         self.versus = *versus;
