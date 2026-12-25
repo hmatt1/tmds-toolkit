@@ -8,6 +8,9 @@ mod commands;
 mod file;
 #[cfg(any(test, feature = "made-up"))]
 pub mod made_up;
+mod own;
+#[cfg(test)]
+mod own_tests;
 mod share;
 mod solve;
 #[cfg(test)]
@@ -24,7 +27,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value as Json};
 use tmds_core::build::shared::GameTrack;
 use tmds_core::build::{Block, End, Fits, Layout, Offer, Puzzle, Rules};
-use tmds_core::custom::{Missing, PackedTrack, missing};
+use tmds_core::custom::{Missing, PackedTrack, WornTrack, missing};
 use tmds_core::ghosts::TrackLayout;
 use tmds_core::pieces::{Environment, Role};
 use tmds_core::tracks::{TimeOfDay, Track, TrackKind, TrackLibrary, TrackSource, env_short};
@@ -37,6 +40,7 @@ use crate::score::{Retries, Score};
 pub use commands::{BlockAt, EndAt, NewBlock, PlaceAt, SideName, TrackRef};
 pub use file::{MAX_TRACK_FILE, is_ours, name_of};
 pub(crate) use file::{read, write, write_to_store};
+pub use own::{OwnRef, ReadFile};
 pub use share::{
     GamesPart, GoesAlong, MAX_SHARED_FILE, MAX_SHARED_GHOSTS, SharedTrack, TrackFromFile,
     can_be_read, is_a_track, missing_in_words,
@@ -72,7 +76,9 @@ impl fmt::Debug for BuiltTrack {
 
 impl BuiltTrack {
     pub(crate) fn size(&self) -> usize {
-        self.name.len() + size_of::<Self>() + tmds_core::build::MAX_BLOCKS * size_of::<Block>()
+        let own: usize = self.layout.own().iter().map(|(o, _)| o.size()).sum();
+        let blocks = tmds_core::build::MAX_BLOCKS * size_of::<Block>();
+        self.name.len() + size_of::<Self>() + blocks + own
     }
 
     /// The laps a race on it has: one without a multilap start.
@@ -155,6 +161,8 @@ pub struct Record {
     /// Times and states from before that this version can't read, as they were: a newer one may.
     other_times: Vec<Json>,
     other_before: Vec<Json>,
+    /// The blocks of one's own as they were in the file, if there is such a state: it names them by their places in this list.
+    other_own: Vec<Json>,
     /// The state at the beginning of this visit is among those from before, or there was none.
     pub(crate) is_state_kept: bool,
     /// Who has made it in this project. `None`: it came from the person's library or a file of theirs.
@@ -313,6 +321,8 @@ pub struct BlockKit {
     puzzles: BTreeMap<TrackSource, Arc<Puzzle>>,
     /// The game's own tracks, to tell what of another one is theirs.
     games: OnceLock<Vec<GameTrack>>,
+    /// What blocks of one's own are made with, and those that were made.
+    shapes: own::Shapes,
 }
 
 /// [`Fits::from_game`] of an environment, for whoever has the game's files.
@@ -330,6 +340,7 @@ impl BlockKit {
             read_track: None,
             puzzles: BTreeMap::new(),
             games: OnceLock::new(),
+            shapes: own::Shapes::default(),
         }
     }
 
@@ -412,8 +423,8 @@ impl BlockKit {
 
     /// Whether a block looks the same in both places. Without the game's own shapes nobody knows.
     pub fn is_alike(&self, env: Environment, a: Block, b: Block) -> bool {
-        self.fits(env)
-            .is_some_and(|f| f.is_alike(a, b, &self.rules()))
+        let fits = self.fits(env).filter(|_| a.own == b.own);
+        fits.is_some_and(|f| f.is_alike(a, b, &self.rules()))
     }
 
     /// Whether the start of a track is its finish, too: the first start or multilap block counts.
@@ -425,11 +436,31 @@ impl BlockKit {
         start.is_some_and(|id| is(Role::Multilap, id))
     }
 
-    /// The track to place and to drive on.
+    /// The track to place and to drive on, with its own blocks.
     ///
     /// # Errors
-    /// None that a track could cause.
+    /// One of its own blocks can't be made with this game.
+    pub fn to_place(&self, of: &BuiltTrack, record: &Record) -> Result<WornTrack, Error> {
+        Ok(WornTrack {
+            packed: self.with_the_games(of, record)?,
+            wears: of.layout.wears(&|own| self.shapes_of(own))?,
+        })
+    }
+
+    /// The track for whatever has room for the game's blocks only, as a save.
+    ///
+    /// # Errors
+    /// `why`: `own_blocks` if it has others. Nobody gets it without them.
     pub fn packed(&self, of: &BuiltTrack, record: &Record) -> Result<PackedTrack, Error> {
+        if of.layout.has_own() {
+            return Err(own::only_the_games(
+                "it has blocks of your own, so it can't go into the real game yet",
+            ));
+        }
+        self.with_the_games(of, record)
+    }
+
+    fn with_the_games(&self, of: &BuiltTrack, record: &Record) -> Result<PackedTrack, Error> {
         let packed = of
             .layout
             .to_track(of.laps_driven(self), record.is_platform());
@@ -450,8 +481,8 @@ impl BlockKit {
 
     /// Which track it is for a ghost.
     pub fn fingerprint(&self, of: &BuiltTrack) -> [u8; 20] {
-        let blocks = of.layout.blocks().map(|(_, b)| b);
-        TrackLayout::of_blocks(of.layout.environment(), of.laps_driven(self), blocks).fingerprint()
+        let (laps, catalog) = (of.laps_driven(self), &self.library.catalog);
+        TrackLayout::of_layout(&of.layout, laps, catalog).fingerprint()
     }
 
     /// The layouts to which somebody can go back at any time: the present one, and those of the states from before.
@@ -471,13 +502,13 @@ impl BlockKit {
         self.at_hand(of, record).into_iter().chain(driven).collect()
     }
 
-    /// Whether this game has every block, each where it can be.
+    /// Whether this game has every block, each where it can be, and can make those of one's own.
     ///
     /// # Errors
     /// `refused_file` with the block's name.
     pub fn check(&self, layout: &Layout) -> Result<(), Error> {
         let Err((place, why)) = self.rules().cells(layout) else {
-            return Ok(());
+            return self.can_make_all(layout);
         };
         let block = layout.get(place).map(|b| b.id).unwrap_or_default();
         let name = block_name(layout.environment(), block);
@@ -494,7 +525,7 @@ pub fn block_name(env: Environment, id: u8) -> String {
     format!("{}/0x{id:02x}", env_short(env))
 }
 
-/// The block of a name like `sta/0x07`. Nothing else is one: blocks of one's own will have other names.
+/// The block of a name like `sta/0x07`. Nothing else is one. What stands there of one's own is said beside it ([`OwnRef`]).
 pub fn parse_block_name(name: &str) -> Option<(Environment, u8)> {
     let (env, id) = name.split_once("/0x")?;
     let env = Environment::ALL.into_iter().find(|e| env_short(*e) == env);

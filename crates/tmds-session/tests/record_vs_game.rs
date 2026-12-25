@@ -77,6 +77,7 @@ impl Game<'_> {
                     id: n(&p["id"]),
                     cell: [0, 1, 2].map(|i| n(&p["cell"][i])),
                     turn: n(&p["rotation"]),
+                    own: None,
                 };
                 layout.put(block).expect("few enough");
             }

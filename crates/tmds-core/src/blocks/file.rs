@@ -321,6 +321,76 @@ pub struct Before {
     more: Map<String, Value>,
 }
 
+impl Before {
+    pub(crate) fn json(&self) -> Value {
+        let mut o = self.more.clone();
+        o.insert("id".into(), self.id.to_string().into());
+        o.insert("revision".into(), self.revision.into());
+        o.insert("name".into(), json!(self.name));
+        o.insert("author".into(), json!(self.author));
+        let licence = self.licence.as_ref().map(Licence::name);
+        o.insert("licence".into(), json!(licence));
+        Value::Object(o)
+    }
+
+    /// What this version doesn't know.
+    pub(crate) fn forget_unknown(&mut self) {
+        self.more.clear();
+    }
+}
+
+/// What a file says about a block in words. A track that carries one says it in the same ones ([`crate::build::Carried`]).
+pub(crate) mod about {
+    use super::{Before, BlockId, FileError, Licence, MAX_BEFORE, Value, is_name};
+
+    /// `None` where nothing is said.
+    pub fn text(v: Option<&Value>, key: &'static str) -> Result<Option<String>, FileError> {
+        match v {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) if is_name(s) => Ok(Some(s.clone())),
+            _ => Err(FileError::Field(key)),
+        }
+    }
+
+    pub fn id(v: Option<&Value>) -> Option<BlockId> {
+        v.and_then(Value::as_str).and_then(BlockId::parse)
+    }
+
+    pub fn licence(l: String) -> Licence {
+        Licence::parse(&l).unwrap_or(Licence::Other(l))
+    }
+
+    pub fn based_on(v: Option<Value>) -> Result<Vec<Before>, FileError> {
+        let wrong = || FileError::Field("based_on");
+        let all = match v {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(all)) if all.len() <= MAX_BEFORE => all,
+            _ => return Err(wrong()),
+        };
+        let before = |v: Value| -> Result<Before, FileError> {
+            let Value::Object(mut o) = v else {
+                return Err(wrong());
+            };
+            let revision = o.remove("revision").as_ref().and_then(Value::as_u64);
+            let revision = revision.and_then(|r| u32::try_from(r).ok());
+            let id = id(o.remove("id").as_ref());
+            let is_right = id.zip(revision.filter(|r| *r > 0));
+            let (id, revision) = is_right.ok_or_else(wrong)?;
+            let mut said = |key| text(o.remove(key).as_ref(), key).map_err(|_| wrong());
+            let (name, author, licence) = (said("name")?, said("author")?, said("licence")?);
+            Ok(Before {
+                id,
+                revision,
+                name,
+                author,
+                licence: licence.map(self::licence),
+                more: o,
+            })
+        };
+        all.into_iter().map(before).collect()
+    }
+}
+
 /// A block with what its file says about it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BlockFile {
@@ -572,20 +642,14 @@ impl BlockFile {
             return Err(FileError::Nothing);
         }
 
-        let text = |json: &mut Map<String, Value>, key: &'static str| match json.remove(key) {
-            None | Some(Value::Null) => Ok(None),
-            Some(Value::String(s)) if is_name(&s) => Ok(Some(s)),
-            _ => Err(FileError::Field(key)),
+        let text = |json: &mut Map<String, Value>, key: &'static str| {
+            about::text(json.remove(key).as_ref(), key)
         };
         let json = &mut json;
         let block = |json: &mut Map<String, Value>, key: &'static str| {
             let name = json.remove(key);
             let name = name.as_ref().and_then(Value::as_str);
             name.and_then(BlockName::parse).ok_or(FileError::Field(key))
-        };
-        let id = |json: &mut Map<String, Value>| {
-            let id = json.remove("id");
-            id.as_ref().and_then(Value::as_str).and_then(BlockId::parse)
         };
         let stands_for = block(json, "stands_for")?;
         let size = json.remove("size");
@@ -598,48 +662,22 @@ impl BlockFile {
             let all: Option<Vec<u8>> = a.iter().map(one).collect();
             <[u8; 3]>::try_from(all?).ok()
         });
-        let licence_of = |l: String| Licence::parse(&l).unwrap_or(Licence::Other(l));
         let made_from = MadeFrom::read(json.remove("made_from"));
-        let wrong = || FileError::Field("based_on");
-        let based_on = match json.remove("based_on") {
-            None | Some(Value::Null) => Vec::new(),
-            Some(Value::Array(all)) if all.len() <= MAX_BEFORE => all,
-            _ => return Err(wrong()),
-        };
-        let before = |v: Value| -> Result<Before, FileError> {
-            let Value::Object(mut o) = v else {
-                return Err(wrong());
-            };
-            let revision = o.remove("revision").as_ref().and_then(Value::as_u64);
-            let revision = revision.and_then(|r| u32::try_from(r).ok());
-            let is_right = id(&mut o).zip(revision.filter(|r| *r > 0));
-            let (id, revision) = is_right.ok_or_else(wrong)?;
-            let mut said = |key| text(&mut o, key).map_err(|_| wrong());
-            let (name, author, licence) = (said("name")?, said("author")?, said("licence")?);
-            Ok(Before {
-                id,
-                revision,
-                name,
-                author,
-                licence: licence.map(licence_of),
-                more: o,
-            })
-        };
-        let based_on: Result<Vec<Before>, FileError> = based_on.into_iter().map(before).collect();
+        let based_on = about::based_on(json.remove("based_on"))?;
         let licence = text(json, "licence")?;
         let changed =
             text(json, "changed")?.map(|d| Day::parse(&d).ok_or(FileError::Field("changed")));
         let [ground, raised] = parts;
         Ok(Self {
-            id: id(json).ok_or(FileError::Field("id"))?,
+            id: about::id(json.remove("id").as_ref()).ok_or(FileError::Field("id"))?,
             revision,
             name: text(json, "name")?.ok_or(FileError::Field("name"))?,
             author: text(json, "author")?,
-            licence: licence.map(licence_of),
+            licence: licence.map(about::licence),
             changed: changed.transpose()?,
             size: size.ok_or(FileError::Field("size"))?,
             made_from,
-            based_on: based_on?,
+            based_on,
             block: Arc::new(OwnBlock {
                 environment: stands_for.environment,
                 stands_for: stands_for.id,
@@ -696,17 +734,7 @@ impl BlockFile {
 
     /// `block.json`: one field on each line, those that nobody knows at the end.
     fn json(&self) -> String {
-        let before = |b: &Before| {
-            let mut o = b.more.clone();
-            o.insert("id".into(), b.id.to_string().into());
-            o.insert("revision".into(), b.revision.into());
-            o.insert("name".into(), json!(b.name));
-            o.insert("author".into(), json!(b.author));
-            let licence = b.licence.as_ref().map(Licence::name);
-            o.insert("licence".into(), json!(licence));
-            Value::Object(o)
-        };
-        let based_on: Vec<Value> = self.based_on.iter().map(before).collect();
+        let based_on: Vec<Value> = self.based_on.iter().map(Before::json).collect();
         let based_on = Some(based_on).filter(|b| !b.is_empty());
         let known = [
             ("format", json!(FORMAT)),

@@ -3,12 +3,13 @@
 use std::sync::Arc;
 
 use crate::blocks::OwnBlock;
-use crate::build::Block;
+use crate::build::{Block, Layout};
 use crate::custom::{CustomError, MIN_PACKED_LEN, PackedPiece, PackedTrack};
-use crate::pieces::Environment;
+use crate::pieces::{Catalog, Environment};
 use crate::rom::sha1;
 use crate::tracks::{
-    GHOST_VERSION, GRID_SIZE, KindSums, MAX_PIECES, RALLY_FIRST_ID, TimeOfDay, Track, Wears,
+    GHOST_VERSION, GRID_SIZE, Kind, KindSums, MAX_PIECES, RALLY_FIRST_ID, TimeOfDay, Track, Wears,
+    Worn, kinds_by_sums,
 };
 
 /// `recordingBufferSize`: the game's recorder has this many bytes.
@@ -102,25 +103,64 @@ impl TrackLayout {
             id: p.id,
             cell: p.cell,
             turn: p.rotation,
+            own: None,
         });
         let mut layout =
             Self::of_blocks(track.placement.environment, track.table.lap_count, pieces);
-        let own = track.placement.own.kinds();
-        if !own.is_empty() {
-            let bytes = &mut layout.0;
-            bytes[..Self::HEAD_2.len()].copy_from_slice(Self::HEAD_2);
-            // At most one for each piece.
-            bytes.push(own.len() as u8);
-            for kind in own {
-                bytes.extend_from_slice(&kind.sums().to_bytes());
-            }
-            // A placed track has its pieces in the order of the race already.
-            bytes.extend(track.placement.pieces.iter().map(|p| p.kind));
-        }
+        let own = track.placement.own.kinds().iter().map(Kind::sums);
+        // A placed track has its pieces in the order of the race already.
+        layout.add_own(own, track.placement.pieces.iter().map(|p| p.kind));
         layout
     }
 
-    /// The same of blocks in the order of a [`crate::build::Layout`], which is not placed for it. They are the game's.
+    /// The second form, if there are any own kinds. `of`: the kind of each piece, in the order of the race.
+    fn add_own(
+        &mut self,
+        kinds: impl ExactSizeIterator<Item = KindSums>,
+        of: impl Iterator<Item = u8>,
+    ) {
+        if kinds.len() == 0 {
+            return;
+        }
+        let bytes = &mut self.0;
+        bytes[..Self::HEAD_2.len()].copy_from_slice(Self::HEAD_2);
+        // At most one for each piece.
+        bytes.push(kinds.len() as u8);
+        for kind in kinds {
+            bytes.extend_from_slice(&kind.to_bytes());
+        }
+        bytes.extend(of);
+    }
+
+    /// The same of a track that is being built, which is not placed for it. Its own blocks need not be made: their checksums say what is driven on.
+    pub fn of_layout(layout: &Layout, laps: u8, catalog: &Catalog) -> Self {
+        let environment = layout.environment();
+        let is_first = |b: &Block| environment == Environment::Rally && b.id == RALLY_FIRST_ID;
+        let (mut blocks, rest): (Vec<Block>, Vec<Block>) =
+            layout.blocks().map(|(_, b)| b).partition(is_first);
+        blocks.extend(rest);
+        let mut out = Self::of_blocks(environment, laps, blocks.iter().copied());
+        if !layout.has_own() {
+            return out;
+        }
+        let (shapes, of) = layout.shapes_of(blocks.iter().copied());
+        let sums: Vec<KindSums> = shapes.into_iter().map(|(s, _)| s).collect();
+        // As `place` has it.
+        let is_raised = |b: &Block| {
+            let piece = catalog.env(environment).pieces.get(&b.id);
+            b.cell[1] > 0 && piece.is_some_and(|p| p.name2.is_some() && !p.has_one_shape())
+        };
+        let pieces = blocks.iter().zip(of);
+        let pieces = pieces.map(|(b, block)| Worn {
+            block,
+            raised: is_raised(b),
+        });
+        let (kinds, of) = kinds_by_sums(&sums, &pieces.collect::<Vec<_>>());
+        out.add_own(kinds.into_iter(), of.into_iter());
+        out
+    }
+
+    /// The same of blocks in the order of a [`crate::build::Layout`], which is not placed for it, all as the game's ([`TrackLayout::of_layout`]).
     pub fn of_blocks(
         environment: Environment,
         laps: u8,

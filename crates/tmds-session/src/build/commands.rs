@@ -5,13 +5,14 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
 use tmds_core::build::{Block, Cannot, End, Layout, MAX_BLOCKS};
-use tmds_core::custom::{Missing, PackedTrack};
+use tmds_core::custom::{CustomError, Missing, WornTrack};
 use tmds_core::ghosts::TrackLayout;
 use tmds_core::pieces::Environment;
 use tmds_core::tracks::{
-    DupOutcome, GRID_SIZE, PlaceOptions, Track, TrackKind, TrackSource, place,
+    DupOutcome, GRID_SIZE, PlaceOptions, Track, TrackKind, TrackSource, place_wearing,
 };
 
+use super::own::{OwnRef, only_the_games, tidy};
 use super::{
     BlockKit, Building, BuiltTrack, LAPS, MAX_TRACKS, Record, block_name, parse_block_name,
     track_key,
@@ -65,6 +66,9 @@ pub struct NewBlock {
     pub cell: [i32; 3],
     #[serde(default)]
     pub rotation: i32,
+    /// A block of one's own in place of the game's.
+    #[serde(default)]
+    pub own: Option<OwnRef>,
 }
 
 impl NewBlock {
@@ -73,14 +77,19 @@ impl NewBlock {
             block: block_name(env, b.id),
             cell: b.cell.map(i32::from),
             rotation: b.turn.into(),
+            own: b.own.map(OwnRef::Key),
         }
     }
 
-    fn read(&self, env: Environment) -> Result<Block, Error> {
+    /// `layout`: gets the block of one's own that it names.
+    fn read(&self, kit: &BlockKit, layout: &mut Layout) -> Result<Block, Error> {
+        let own = self.own.as_ref().map(|o| kit.own_of(layout, o));
+        let own = own.transpose()?;
         Ok(Block {
-            id: known_name(env, &self.block)?,
+            id: known_name(layout.environment(), &self.block)?,
             cell: read_cell(self.cell)?,
             turn: read_rotation(self.rotation)?,
+            own,
         })
     }
 }
@@ -89,7 +98,7 @@ impl Shape for NewBlock {
     fn schema() -> Json {
         let rotation = json!({ "type": "integer", "minimum": 0, "maximum": 3, "description": "Quarter turns; 0 if it is left out." });
         object(
-            &json!({ "block": block_schema(), "cell": cell_schema(), "rotation": rotation }),
+            &json!({ "block": block_schema(), "cell": cell_schema(), "rotation": rotation, "own": OwnRef::schema() }),
             &["block", "cell"],
         )
     }
@@ -111,7 +120,7 @@ impl BlockAt {
         }
     }
 
-    fn find(&self, layout: &Layout) -> Result<usize, Error> {
+    pub(super) fn find(&self, layout: &Layout) -> Result<usize, Error> {
         let id = known_name(layout.environment(), &self.block)?;
         let cell = read_cell(self.cell)?;
         let mut all = layout.blocks();
@@ -242,6 +251,7 @@ pub(super) fn cannot(why: Cannot) -> Error {
         Cannot::TooHigh(_) => "too_high",
         Cannot::OnlyGround => "only_ground",
         Cannot::OnlyRaised => "only_raised",
+        Cannot::NotCarried => "stands_for_another",
     };
     Error::invalid(why.to_string()).with("why", word)
 }
@@ -254,35 +264,37 @@ pub(super) fn kit(b: &Building) -> Result<&Arc<BlockKit>, Error> {
 impl Session {
     /// A track that somebody has built, for whoever wants it as it is: `t4`, `last`, or the one that is open or built here by the name it has when it is open,
     /// `own/race/stadium/...`. `None`: this names no such track.
-    pub fn own_track(&self, name: &str, who: Caller) -> Option<Result<PackedTrack, Error>> {
+    pub fn own_track(&self, name: &str, who: Caller) -> Option<Result<WornTrack, Error>> {
         let s = self.state();
         let packed = |number: u32| {
             let record = s.building.record(number);
             let track = s.doc.built(number).zip(record);
             let track = track.ok_or_else(|| Error::new(Kind::Internal, "a track is gone"));
-            track.and_then(|(t, record)| kit(&s.building)?.packed(t, record))
+            track.and_then(|(t, record)| kit(&s.building)?.to_place(t, record))
         };
         if let Ok(track) = serde_json::from_value::<TrackRef>(json!(name)) {
             let number = s.building.number(&s.doc, Some(track), who);
             return Some(number.and_then(packed));
         }
         let is = TrackSource::parse_own(name)?;
+        let found = s.built_as(is).map(|(n, _)| n);
         let open = s.race.as_ref().and_then(|r| r.track.as_ref());
-        if let Some(open) = open.filter(|t| t.identity() == is) {
+        // One with blocks of one's own that is built here has all that they are made of.
+        let has_own = |t: &Track| t.placement.has_own_ground();
+        let open = open.filter(|t| t.identity() == is && (found.is_none() || !has_own(t)));
+        if let Some(open) = open {
             let layout = TrackLayout::of(open);
             let track = layout.to_track(is.kind == TrackKind::Platform);
             let track = track.map(|mut t| {
                 t.header.time_of_day = Some(open.table.time_of_day);
-                t
+                WornTrack::from(t)
             });
-            return Some(track.map_err(|e| Error::new(Kind::Internal, e.to_string())));
+            return Some(track.map_err(|e| match e {
+                CustomError::OwnBlocks => only_the_games(&e.to_string()),
+                e => Error::new(Kind::Internal, e.to_string()),
+            }));
         }
-        let is_it = |(n, t): &(u32, &Arc<BuiltTrack>)| {
-            let known = s.building.kit().zip(s.building.record(*n));
-            known.is_some_and(|(kit, record)| kit.source(t, record) == is)
-        };
-        let found = s.doc.all_built().find(is_it);
-        let found = found.and_then(|(n, _)| packed(n).ok());
+        let found = found.and_then(|n| packed(n).ok());
         let text = "that track is not open here, and none that is built here is laid out like it";
         Some(found.ok_or_else(|| Error::new(Kind::NotFound, text)))
     }
@@ -340,6 +352,7 @@ pub(super) fn change(
     if let Some(puzzle) = puzzle {
         kit.is_solution(puzzle, &new.layout)?;
     }
+    tidy(&mut new.layout)?;
     if new != *old {
         cx.set(Part::Track(number), Some(Value::Track(Arc::new(new))));
     }
@@ -354,15 +367,18 @@ impl BlockKit {
             .to_track(1, false)
             .and_then(|t| t.table("built", None));
         let library = self.library();
-        let placed = table.ok().and_then(|t| {
+        // They count by what is driven on there.
+        let wears = layout.wears(&|own| self.shapes_of(own));
+        let placed = table.ok().zip(wears.ok()).and_then(|(t, wears)| {
             let options = PlaceOptions::default();
-            place(
+            place_wearing(
                 "built",
                 &t,
                 &library.catalog,
                 &library.code,
                 options,
                 &|_| false,
+                &wears,
             )
             .ok()
         });
@@ -395,17 +411,27 @@ impl BlockKit {
             };
             return Err(Error::new(Kind::Occupied, text).with("by", by));
         }
-        if self.has_too_many_alike(&new) && !self.has_too_many_alike(layout) {
+        self.is_loaded_as_before(layout, &new)?;
+        Ok((new, gone))
+    }
+
+    /// Whether the game can load a changed track, if it could do so before.
+    pub(super) fn is_loaded_as_before(&self, was: &Layout, new: &Layout) -> Result<(), Error> {
+        if self.has_too_many_alike(new) && !self.has_too_many_alike(was) {
             let text = "the game can't load a block with so many of its own kind around it";
             return Err(Error::invalid(text).with("why", "too_many_alike"));
         }
-        Ok((new, gone))
+        Ok(())
     }
 }
 
 /// A block in an answer.
 fn told(env: Environment, b: Block) -> Json {
-    json!({ "block": block_name(env, b.id), "cell": b.cell, "rotation": b.turn })
+    let mut out = json!({ "block": block_name(env, b.id), "cell": b.cell, "rotation": b.turn });
+    if let Some(own) = b.own {
+        out["own"] = own.to_string().into();
+    }
+    out
 }
 
 fn count(n: usize, what: &str) -> String {
@@ -439,7 +465,7 @@ impl Edit for BuildPlace {
             let env = t.layout.environment();
             let puzzle = kit.puzzle_of(record)?.map(|p| &**p);
             for b in &self.blocks {
-                let b = b.read(env)?;
+                let b = b.read(kit, &mut t.layout)?;
                 let (new, gone) = kit.put_in(puzzle, &t.layout, b, None, self.replace)?;
                 t.layout = new;
                 replaced.extend(gone.into_iter().map(|b| told(env, b)));
@@ -644,6 +670,7 @@ impl BuildNew {
             id,
             cell: [8, 0, 17],
             turn: 0,
+            own: None,
         });
         if let Some(start) = start {
             layout = kit.put(&layout, start, None, false)?.0;
@@ -708,6 +735,14 @@ fn begin_with(
     of: TrackSource,
 ) -> Result<(BuiltTrack, String, Map<String, Json>), Error> {
     let kit = kit(&state.building)?;
+    // One with blocks of one's own knows what they are made of only where it is built.
+    if let Some((number, built)) = state.built_as(of).filter(|(_, t)| t.layout.has_own()) {
+        let rest = state.building.record(number).into_iter();
+        let rest = rest.flat_map(|r| &r.rest);
+        let rest = rest.filter(|(k, _)| STAYS.contains(&k.as_str()));
+        let rest = rest.map(|(k, v)| (k.clone(), v.clone())).collect();
+        return Ok(((**built).clone(), "Copy of a track".to_owned(), rest));
+    }
     let open = state.race.as_ref().and_then(|r| r.track.as_ref());
     let mut open = state.building.shown.iter().chain(open);
     let is_it = |t: &&Arc<Track>| t.source == of || t.identity() == of;
@@ -722,10 +757,15 @@ fn begin_with(
             &read
         }
     };
+    if track.placement.has_own_ground() {
+        let text = "this track has blocks of somebody's own, which a copy of it can't keep";
+        return Err(only_the_games(text).with("field", "of"));
+    }
     let blocks = track.table.pieces.iter().map(|p| Block {
         id: p.id,
         cell: p.cell,
         turn: p.rotation,
+        own: None,
     });
     let blocks: Vec<Block> = blocks.collect();
     let layout = Layout::from_blocks(track.table.environment, &blocks);
@@ -763,6 +803,16 @@ fn begin_with(
 }
 
 impl State {
+    /// The first track built here that is this one, for whoever drives on it.
+    fn built_as(&self, is: TrackSource) -> Option<(u32, &Arc<BuiltTrack>)> {
+        let kit = self.building.kit()?;
+        let is_it = |(n, t): &(u32, &Arc<BuiltTrack>)| {
+            let record = self.building.record(*n);
+            record.is_some_and(|r| kit.source(t, r) == is)
+        };
+        self.doc.all_built().find(is_it)
+    }
+
     /// The first copy of this track that is still as it was made, its name included: whoever wants to build on that track once more goes on there. `name`: what
     /// copies of it are called, if not as `build.copy` calls them.
     pub fn untouched_copy(&self, of: TrackSource, name: Option<&str>) -> Option<u32> {
@@ -861,6 +911,9 @@ pub struct TrackIs {
     pub line: TrackLine,
     /// In the game's order.
     pub list: Vec<Json>,
+    /// Those of one's own that stand on it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub own: Vec<Json>,
     pub most_blocks: usize,
     /// How often one drives round it: 1 without a multilap start.
     pub laps: u8,
@@ -914,6 +967,7 @@ impl BuildGet {
         Ok(TrackIs {
             line: line(s, number, t, self.names),
             list: t.layout.blocks().map(|(_, b)| told(env, b)).collect(),
+            own: super::own::told(&t.layout, self.names),
             most_blocks: tmds_core::build::MAX_BLOCKS,
             laps: t.laps_driven(kit),
             missing: record

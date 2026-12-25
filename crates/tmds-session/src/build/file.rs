@@ -2,12 +2,16 @@
 //!
 //! What this version does not know is kept and written back. What it knows is checked like anything from a stranger.
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
-use tmds_core::build::{Block, Layout, MAX_BLOCKS};
+use tmds_core::build::{Block, Carried, Layout, MAX_BLOCKS, MAX_OWN, NotCarried, OwnKey};
 use tmds_core::pieces::Environment;
 use tmds_core::tracks::{GRID_SIZE, TimeOfDay, TrackKind};
 
+use super::own::cannot_be_read;
 use super::{
     Before, BestTime, BuiltTrack, DRIVE, MAX_BEFORE, MAX_TIMES, Record, block_name,
     parse_block_name,
@@ -16,18 +20,30 @@ use crate::error::{Error, Kind};
 use crate::own::{MAX_NAME, clean_text};
 
 pub(super) const FORMAT: &str = "tmds-track";
-/// What this version writes, but for a solution. For others there is another form ([`super::share`]).
+/// What this version writes, but for a solution and a track with blocks of one's own. For others there is another form ([`super::share`]).
 const VERSION: u32 = 1;
-/// What a solution of a puzzle needs, and the newest of this form that this version can read. One that does not know them would let somebody move the puzzle's own blocks, and keep
+/// What a solution of a puzzle needs. A version that does not know them would let somebody move the puzzle's own blocks, and keep
 /// a time as a race's.
-pub(super) const WITH_PUZZLES: u32 = 2;
+const WITH_PUZZLES: u32 = 2;
+/// What a track with blocks of one's own needs, now or in a state from before, and the newest that this version can read. One that does not know them would show the game's blocks
+/// there, and let somebody drive on those.
+pub(super) const WITH_OWN: u32 = 4;
+/// Where the blocks of one's own are in the file, and which places of `blocks` wear them.
+const OWN: &str = "own";
+const WEARS: &str = "wears";
 /// Of a file. With five states from before and fifty times one takes about 30 KB.
 pub const MAX_TRACK_FILE: usize = 256 << 10;
 /// What a track is called whose name nobody can read.
 const NO_NAME: &str = "Track";
 
-/// Name of the block, x, y, z, rotation.
+/// Name of the block, x, y, z, rotation. **Always the game's block:** what stands there of one's own is in `wears`.
 type Row = (String, u8, u8, u8, u8);
+
+/// From which place in `blocks`, how many, and which of `own`.
+type Run = (usize, usize, usize);
+
+/// The blocks of one's own in a file, those among them that can't be read.
+type OwnRead = Vec<Result<Arc<Carried>, NotCarried>>;
 
 #[derive(Serialize, Deserialize)]
 struct Written {
@@ -43,6 +59,11 @@ struct Written {
     environment: String,
     laps: u8,
     blocks: Vec<Row>,
+    /// Only written here: what an older version has kept under that name is none of this.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    wears: Option<Vec<Run>>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    own: Option<Vec<Json>>,
     #[serde(default)]
     times: Vec<Json>,
     #[serde(default)]
@@ -67,6 +88,9 @@ struct WrittenBefore {
     when: u64,
     laps: u8,
     blocks: Vec<Row>,
+    /// As in the track itself, and out of the same list.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    wears: Option<Vec<Run>>,
     #[serde(flatten)]
     more: Map<String, Json>,
 }
@@ -111,9 +135,32 @@ pub(super) fn to_hex(bytes: &[u8]) -> String {
 }
 
 /// The blocks of a list. Whether a game has them, and where they can be, is [`super::BlockKit::check`]'s to say.
-fn layout_of(env: Environment, rows: &[Row]) -> Result<Layout, Error> {
+fn layout_of(
+    env: Environment,
+    rows: &[Row],
+    wears: Option<&Json>,
+    own: &OwnRead,
+) -> Result<Layout, Error> {
+    let damaged = || refused("damaged", "this track is damaged");
+    let runs = match wears {
+        None | Some(Json::Null) => Vec::new(),
+        Some(runs) => Vec::<Run>::deserialize(runs).map_err(|_| damaged())?,
+    };
+    let mut worn: Vec<Option<&Arc<Carried>>> = vec![None; rows.len()];
+    for (first, count, which) in runs {
+        let which = own.get(which).ok_or_else(damaged)?;
+        let which = which.as_ref().map_err(cannot_be_read)?;
+        let end = first.checked_add(count).filter(|_| count > 0);
+        let places = end.and_then(|end| worn.get_mut(first..end));
+        for place in places.ok_or_else(damaged)? {
+            // Nobody writes one place twice.
+            if place.replace(which).is_some() {
+                return Err(damaged());
+            }
+        }
+    }
     let mut blocks = Vec::with_capacity(rows.len().min(MAX_BLOCKS));
-    for (name, x, y, z, turn) in rows {
+    for ((name, x, y, z, turn), worn) in rows.iter().zip(&worn) {
         let id = parse_block_name(name)
             .filter(|(e, _)| *e == env)
             .map(|(_, id)| id);
@@ -131,10 +178,21 @@ fn layout_of(env: Environment, rows: &[Row]) -> Result<Layout, Error> {
             id,
             cell: [*x, *y, *z],
             turn: *turn,
+            own: worn.map(|o| o.key()),
         });
     }
-    let too_many = || refused("block", format!("a track has at most {MAX_BLOCKS} blocks"));
-    Layout::from_blocks(env, &blocks).ok_or_else(too_many)
+    if blocks.len() > MAX_BLOCKS {
+        let text = format!("a track has at most {MAX_BLOCKS} blocks");
+        return Err(refused("block", text));
+    }
+    let own = worn.into_iter().flatten().map(Arc::clone);
+    // One of them stands for another block than the one that it is worn by.
+    let layout = Layout::with_own(env, &blocks, own).ok_or_else(damaged)?;
+    if layout.own().len() > MAX_OWN {
+        let text = format!("a track has at most {MAX_OWN} different blocks of one's own");
+        return Err(refused("own_block", text));
+    }
+    Ok(layout)
 }
 
 fn rows_of(layout: &Layout) -> Vec<Row> {
@@ -144,6 +202,43 @@ fn rows_of(layout: &Layout) -> Vec<Row> {
         (block_name(env, b.id), x, y, z, b.turn)
     };
     layout.blocks().map(|(_, b)| row(b)).collect()
+}
+
+/// The blocks of one's own that are being written, each once.
+#[derive(Default)]
+struct OwnWritten {
+    all: Vec<Json>,
+    at: BTreeMap<OwnKey, usize>,
+}
+
+impl OwnWritten {
+    /// `kept`: a list that somebody else counts on, place by place.
+    fn new(kept: &[Json]) -> Self {
+        let read = kept.iter().enumerate();
+        let read = read.filter_map(|(i, j)| Some((Carried::read(j).ok()?.key(), i)));
+        Self {
+            at: read.collect(),
+            all: kept.to_vec(),
+        }
+    }
+
+    fn wears(&mut self, layout: &Layout) -> Option<Vec<Run>> {
+        let mut runs: Vec<Run> = Vec::new();
+        for (i, (_, b)) in layout.blocks().enumerate() {
+            let Some(own) = b.own.and_then(|key| layout.carried(key)) else {
+                continue;
+            };
+            let which = *self.at.entry(own.key()).or_insert_with(|| {
+                self.all.push(own.json().clone());
+                self.all.len() - 1
+            });
+            match runs.last_mut() {
+                Some((first, count, of)) if *of == which && *first + *count == i => *count += 1,
+                _ => runs.push((i, 1, which)),
+            }
+        }
+        Some(runs).filter(|r| !r.is_empty())
+    }
 }
 
 /// What a track is called, out of its file.
@@ -190,15 +285,32 @@ pub(crate) fn read(bytes: &[u8]) -> Result<(BuiltTrack, Record), Error> {
         let text = "this is a track that was made for others: add it as a file, and it is put together with your game";
         return Err(refused("shared", text));
     }
-    if needs > u64::from(WITH_PUZZLES) {
+    if needs > u64::from(WITH_OWN) {
         return Err(is_newer());
     }
-    let w: Written = serde_json::from_value(json).map_err(|_| damaged())?;
+    let mut w: Written = serde_json::from_value(json).map_err(|_| damaged())?;
+    // Before that nobody has written any, so what has this name is something else, and stays.
+    let has_own = needs >= u64::from(WITH_OWN);
+    let own = w.rest.get(OWN).filter(|_| has_own).cloned();
+    let own_list = match own {
+        None | Some(Json::Null) => Vec::new(),
+        Some(Json::Array(all)) => all,
+        Some(_) => return Err(damaged()),
+    };
+    let own: OwnRead = own_list
+        .iter()
+        .map(|j| Carried::read(j).map(Arc::new))
+        .collect();
+    let wears = w.rest.get(WEARS).filter(|_| has_own).cloned();
+    if has_own {
+        w.rest.remove(OWN);
+        w.rest.remove(WEARS);
+    }
     let env = Environment::ALL
         .into_iter()
         .find(|e| env_word(*e) == w.environment)
         .ok_or_else(damaged)?;
-    let layout = layout_of(env, &w.blocks)?;
+    let layout = layout_of(env, &w.blocks, wears.as_ref(), &own)?;
     let name: String = clean_text(&w.name).chars().take(MAX_NAME).collect();
     let name = clean_text(&name);
     let name = if name.is_empty() { NO_NAME } else { &name };
@@ -229,11 +341,15 @@ pub(crate) fn read(bytes: &[u8]) -> Result<(BuiltTrack, Record), Error> {
     times.drain(..times.len().saturating_sub(MAX_TIMES));
     other_times.drain(..other_times.len().saturating_sub(MAX_TIMES));
     let state = |b: &Json| {
-        let b: WrittenBefore = serde_json::from_value(b.clone()).ok()?;
+        let mut b: WrittenBefore = serde_json::from_value(b.clone()).ok()?;
+        let wears = b.more.get(WEARS).filter(|_| has_own).cloned();
+        if has_own {
+            b.more.remove(WEARS);
+        }
         Some(Before {
             when: b.when,
             laps: b.laps,
-            layout: layout_of(env, &b.blocks).ok()?,
+            layout: layout_of(env, &b.blocks, wears.as_ref(), &own).ok()?,
             more: b.more,
         })
     };
@@ -246,6 +362,10 @@ pub(crate) fn read(bytes: &[u8]) -> Result<(BuiltTrack, Record), Error> {
     }
     before.drain(..before.len().saturating_sub(MAX_BEFORE));
     other_before.drain(..other_before.len().saturating_sub(MAX_BEFORE));
+    let other_own = match other_before.is_empty() {
+        true => Vec::new(),
+        false => own_list,
+    };
     let record = Record {
         id: w.id.as_deref().and_then(hex),
         changed: w.changed,
@@ -254,6 +374,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<(BuiltTrack, Record), Error> {
         rest: w.rest,
         other_times,
         other_before,
+        other_own,
         ..Record::default()
     };
     Ok((track, record))
@@ -318,10 +439,20 @@ pub(crate) fn write(track: &BuiltTrack, record: &Record) -> Vec<u8> {
     ] {
         rest.entry(name).or_insert(usual);
     }
+    let mut own = OwnWritten::new(&record.other_own);
+    let wears = own.wears(&track.layout);
+    let before = record.before.iter();
+    let before: Vec<_> = before.map(|b| (b, own.wears(&b.layout))).collect();
+    let own = Some(own.all).filter(|all| !all.is_empty());
     let version = match record.solves() {
+        _ if own.is_some() => WITH_OWN,
         Some(_) => WITH_PUZZLES,
         None => VERSION,
     };
+    if own.is_some() {
+        rest.remove(OWN);
+        rest.remove(WEARS);
+    }
     let w = Written {
         format: FORMAT.to_owned(),
         version,
@@ -332,6 +463,8 @@ pub(crate) fn write(track: &BuiltTrack, record: &Record) -> Vec<u8> {
         environment: env_word(track.layout.environment()),
         laps: track.laps,
         blocks: rows_of(&track.layout),
+        wears,
+        own,
         times: record
             .times
             .iter()
@@ -346,15 +479,19 @@ pub(crate) fn write(track: &BuiltTrack, record: &Record) -> Vec<u8> {
             })
             .chain(record.other_times.iter().cloned())
             .collect(),
-        before: record
-            .before
-            .iter()
-            .map(|b| {
+        before: before
+            .into_iter()
+            .map(|(b, wears)| {
+                let mut more = b.more.clone();
+                if version == WITH_OWN {
+                    more.remove(WEARS);
+                }
                 json_of(&WrittenBefore {
                     when: b.when,
                     laps: b.laps,
                     blocks: rows_of(&b.layout),
-                    more: b.more.clone(),
+                    wears,
+                    more,
                 })
             })
             .chain(record.other_before.iter().cloned())

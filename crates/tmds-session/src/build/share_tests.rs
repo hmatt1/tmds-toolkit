@@ -33,7 +33,12 @@ fn ok(s: &mut Session, name: &str, params: Json) -> Json {
 
 fn at(id: u8, x: u8, y: u8, z: u8) -> Block {
     let cell = [x, y, z];
-    Block { id, cell, turn: 0 }
+    Block {
+        id,
+        cell,
+        turn: 0,
+        own: None,
+    }
 }
 
 /// The game's track one cell further, without its finish, with a road of one's own of `own` blocks.

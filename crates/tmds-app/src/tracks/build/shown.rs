@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 use tmds_core::build::{Block, Layout};
-use tmds_core::custom::{CustomTrack, PackedTrack};
+use tmds_core::custom::{CustomTrack, WornTrack};
 use tmds_core::ghosts::TrackLayout;
 use tmds_core::tracks::{CustomSource, TimeOfDay, Track, TrackKind, TrackLibrary, TrackSource};
 
@@ -22,12 +22,12 @@ use crate::widgets::Widgets;
 
 impl TracksView {
     /// The first track built here that is this one: its number, and what is placed of it. A solution of a puzzle is no race with the same blocks.
-    fn built_as(&self, track: TrackSource) -> Option<(u32, PackedTrack)> {
+    fn built_as(&self, track: TrackSource) -> Option<(u32, WornTrack)> {
         let s = self.playback.state();
         let kit = s.building.kit()?;
         let is_it = |(number, t): (u32, &Arc<BuiltTrack>)| {
             let record = s.building.record(number)?;
-            let packed = || Some((number, kit.packed(t, record).ok()?));
+            let packed = || Some((number, kit.to_place(t, record).ok()?));
             (kit.source(t, record) == track).then(packed)?
         };
         // A copy is laid out like the other one until somebody changes it.
@@ -138,10 +138,9 @@ impl TracksView {
             return self.place_laid_out(library, rom, track, layout);
         }
         let (number, packed) = found.ok_or("it has been changed since, or is gone")?;
-        let time = keep.or(packed.header.time_of_day);
-        let placed = rom.with_views(|_, vfs| {
-            CustomTrack::load(library, vfs, from, &packed, time, self.options)
-        })?;
+        let time = keep.or(packed.packed.header.time_of_day);
+        let placed =
+            rom.with_views(|_, vfs| packed.load(library, vfs, from, time, self.options))?;
         let placed = placed.map_err(|e| e.to_string())?;
         let (mut track, mut own) = OwnTrack::of(placed, library, Vec::new());
         own.built_here(number);
@@ -186,6 +185,7 @@ impl TracksView {
                 id: p.id,
                 cell: p.cell,
                 turn: p.rotation,
+                own: None,
             })
             .collect();
         let blocks = Layout::from_blocks(env, &blocks).ok_or("too many blocks")?;

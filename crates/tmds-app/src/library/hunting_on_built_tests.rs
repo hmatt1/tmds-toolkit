@@ -11,6 +11,9 @@ use crate::library::index::TRACK;
 /// Tracks for others, and from them.
 #[path = "give_tests.rs"]
 mod give_tests;
+/// Blocks of one's own on them.
+#[path = "own_on_built_tests.rs"]
+mod own_on_built_tests;
 /// Solutions of puzzles.
 #[path = "solution_tests.rs"]
 mod solution_tests;

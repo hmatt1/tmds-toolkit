@@ -293,13 +293,13 @@ In the list of tracks, *Built here* is a part of **Your tracks**, above *Built i
   "begun_from": null, "source": null }
 ```
 
-- **`blocks`:** name, cell x, y, z, `rotation`, in the game's order. The name is the one of [commands.md](commands.md) 2, `sta/0x07`, so that blocks of one's own (M23) can have names of another kind. **No model, picture or anything else of the game.**
+- **`blocks`:** name, cell x, y, z, `rotation`, in the game's order. The name is the one of [commands.md](commands.md) 2, `sta/0x07`, always of the game's block. What stands there of one's own is in `wears` and `own` (9.3). **No model, picture or anything else of the game.**
 - **`id`** is random and made once. With it a track is the same one after any change, and two new tracks with the same content are two. A copy gets a new one, and a shared file has none (4.6).
 - **`times`:** the best of each layout and kind, by the fingerprint of the layout (5.4). So undo, or going back, finds the time again. 50 at most, the latest ones; those of the present layout and of the states in `before` are spared. **`not_in_one_go`** is there if it was not driven in one go: the bits of hunting's part 3 (1 went back, 16 step by step); one that nobody knows counts as such. **`drive`** is how it was driven: which buttons were held, and for how many updates. With the physics of version `sim` they give the whole drive again, to the last bit; a ghost's file is many times as large. Step 4 makes the author's ghost of it. If a file gets too large, these go first, the oldest before the others, then times, then earlier states. What was driven with another version of the physics is driven again when there is a new time on that layout, and stays only if it still gives its time.
 - **`goals`**, **`difficulty`**, **`changed`**, **`author`:** what the game's own form has ([custom-tracks.md](../formats/custom-tracks.md) 1.2), from the start, so that no track has to be guessed at later. `goals` as null are the author's time + 2, + 5, + 10 s. The app only writes `author` when somebody types one.
 - **`author`** and **`source`** (where a converted track is from, M24) are reserved: kept if they are there, never made up.
-- **Newer and older versions** as for projects ([session.md](session.md) 10): `needs` above ours is refused and said so; **fields that this version doesn't know are written back.** `needs` 2 is a solution of a puzzle, and 3 the form for sharing (4.6), which is never stored. A grid larger than 20 x 20 x 20, more than 126 blocks, and blocks of one's own get the next numbers, as they are built. **A file says the lowest number that can read it,** and not the version that wrote it: a plain track stays at 1.
-- **Blocks of one's own** will need another fingerprint, `tmds-layout-2`, that has a checksum of each such block: the same name with another shape is another track to drive on. Today's `tmds-layout-1` ([studio-ghost.md](../formats/studio-ghost.md) 2.5) stays for tracks of the game's blocks only.
+- **Newer and older versions** as for projects ([session.md](session.md) 10): `needs` above ours is refused and said so; **fields that this version doesn't know are written back.** `needs` 2 is a solution of a puzzle, 3 the form for sharing (4.6), which is never stored, and 4 a track with blocks of one's own on it or in a state from before (9.3). A grid larger than 20 x 20 x 20 and more than 126 blocks get the next numbers, as they are built. **A file says the lowest number that can read it,** and not the version that wrote it: a plain track stays at 1.
+- **Blocks of one's own** have another fingerprint, `tmds-layout-2`, that has a checksum of each such block: the same name with another shape is another track to drive on. `tmds-layout-1` ([studio-ghost.md](../formats/studio-ghost.md) 2.5) stays for tracks of the game's blocks only.
 - **Read like anything from a stranger:** 256 KB at most, then every value within its limits, then the blocks against the person's own game; what is wrong refuses the file and names the block. Names go through the library's `rules::clean`.
 
 ### 4.6 Sharing: one file for a friend
@@ -420,6 +420,7 @@ Everything a hand can do, as [commands.md](commands.md) 1 wants it. `build` is w
 | `build.get` | Q | `track`? | blocks, laps, what is missing, how many of 126 |
 | `build.place` | E | `blocks`, `replace`?, `track`? | puts them one after the other, all or none. Without `replace` an overlap is the error `occupied`, which names what is there. The app's click sends it |
 | `build.move` | E | `block`, `cell`?, `rotation`?, `replace`?, `track`? | |
+| `build.wear` | E | `blocks`, `own`?, `track`? | a block of one's own in place of the game's, all or none; without `own` the game's again (9) |
 | `build.remove` | E | `blocks`, `track`? | all or none |
 | `build.clear` | E | `track`? | all of them; in a puzzle its own stay |
 | `build.set` | E | `name`?, `laps`?, `track`? | later `kind`, `time_of_day`, `difficulty`, `goals` |
@@ -429,9 +430,9 @@ Everything a hand can do, as [commands.md](commands.md) 1 wants it. `build` is w
 | `build.import` | R | `from`, `name`?, `open`?, `with_ghosts`? | a track out of such a file: `track`, `is_new`, `goes_on_from`, `ghosts`, `left_out`. No step |
 | `build.fits` | Q | `end`, `limit`?, `track`? | the blocks that go on there, with cell and rotation, the most likely first |
 
-- **A block to put** is `{ "block": "sta/0x07", "cell": [12, 0, 6], "rotation": 0 }`.
+- **A block to put** is `{ "block": "sta/0x07", "cell": [12, 0, 6], "rotation": 0 }`, with `own` if one's own is to stand there: its name in `build.get`, or all of it as a track's file has it.
 - **A block that is there** is named by what it is and its cell, `{ "block": "sta/0x07", "cell": [12, 0, 6] }`, never by its place in the list, which changes. If another one is there by now, or none, it is `not_found`, and nothing happens.
-- Reasons are fixed words beside the sentence (`invalid`, `why`): `outside`, `too_high`, `only_ground`, `only_raised`, `too_many_alike`; and `too_large` for the 127th. In a puzzle also `given`, `on_given`, `used_up`, `not_in_stock`.
+- Reasons are fixed words beside the sentence (`invalid`, `why`): `outside`, `too_high`, `only_ground`, `only_raised`, `too_many_alike`; and `too_large` for the 127th. In a puzzle also `given`, `on_given`, `used_up`, `not_in_stock`. With blocks of one's own `stands_for_another`, `own_block` (this game can't make it) and `own_blocks` (only the game's have room there).
 - `occupied` is a new kind of error, code 1017, exit 7: `exists` is about files. Its `by` lists the blocks.
 - Test drive is `drive.start`, as on every track; from here is the same with `place`: `{ "cell": [8, 0, 11], "rotation": 0 }`.
 - **No command deletes a track.** That is the library's, and the person's.
@@ -501,7 +502,7 @@ So nothing is loaded ahead. (`how_long_a_new_block_takes` in `builder_tests.rs`,
 | **4** | **Goals and tries** | the author's time and medals as in the game (+2, +5, +10 s); platform as a kind; time of day; ghosts of older versions | hunting on a track of one's own |
 | **5** | **Share** (built) | a file in the form of 4.6 | others drive it |
 | **6** | **Into the game** | a copy of a save with the track in it, tried in an emulator | the real console |
-| **7** | **Blocks of one's own** (a plan, 9) | build with a hill out of the block editor | what nobody else has |
+| **7** | **Blocks of one's own** (9; begun) | build with a hill out of the block editor | what nobody else has |
 
 Puzzles with their stock of blocks (`more-tracks.md` 3) can follow after step 2.
 
@@ -525,9 +526,12 @@ Puzzles with their stock of blocks (`more-tracks.md` 3) can follow after step 2.
 
 **After the review,** before anything was built on it: undo goes back to a state, whoever made it (5.2); a way back over visits already in step 1 (4.4); two windows, and programs on a copy (4.3); ids of three kinds (5.4); a block is named by what it is and its cell (5.3); names like `sta/0x07`, `rotation`, `occupied`, lists (5.3); times as a list, and all of the game's own fields in the file from the start (4.5); sharing compares with the game's tracks and never believes a file (4.6).
 
-## 9. Blocks of one's own in the builder (a plan; nothing of it is built)
+## 9. Blocks of one's own in the builder (decided; of step A everything but the window is built)
 
 *I made a hill, now I want to build with it.* It is way 2 of [own-blocks.md](own-blocks.md) 3: beside the game's block, at other places of the same track. The blocks come from the block editor (`block-editor.md`, on its own branch). **(read)** is from the code or those pages, **(?)** is a guess.
+
+**Built** (step A without the window): what a track carries (`tmds-core/src/build/own.rs`), which block stands where (`Block::own`, `Layout`), the fingerprint out of the checksums (`TrackLayout::of_layout`), the file with `needs` 4, states from before, undo, the
+commands (`build.wear`, `own` in `build.place` and `build.get`), and the app's test drive, race and *Watch it* over the track's own blocks. **Not built:** everything one sees. The builder's picture still has the game's block there, and nothing in the window puts a hill down.
 
 **In short**
 
@@ -575,8 +579,11 @@ Puzzles with their stock of blocks (`more-tracks.md` 3) can follow after step 2.
             "id": "5f0c9a1be2d34477", "revision": 7, "name": "Small hill", "author": null, "licence": null, "based_on": null }] }
 ```
 
-- **`wears`:** from which place in `blocks`, how many, which of `own`. **`blocks` stays as it is,** with the game's names. [own-blocks.md](own-blocks.md) 3 has `["own/1", 8, 0, 16, 1]` instead. That would do here, but not in a shared file: there most blocks are runs of a game track, and a hill in a run would have to say its place, which is the game's (9.6). One form for both is better.
-- **Each state in `before` has its own `wears`.** `own` has all versions that the track or one of its states still needs. What none needs goes with the next writing.
+- **`wears`:** from which place in `blocks`, how many, which of `own`. **`blocks` stays as it is,** with the game's names. `["own/1", 8, 0, 16, 1]` instead would do here, but not in a shared file: there most blocks are runs of a game track, and a hill in a run would have to say its place, which is the game's (9.6). One form for both is better.
+- **Each state in `before` has its own `wears`.** `own` has all versions that the track or one of its states still needs. What none needs goes with the next writing. **A state that this version can't read names its blocks by their places in `own`:** as long as there is one, the whole list stays as it was, and new ones come behind it.
+- **In the program a block is known by a checksum of all that is carried,** and not by a number: so it is the same one in each state and each track, and undo, comparing and copying need no rule of their own.
+- **Two with the same shapes are one kind** wherever a car is concerned, whatever they are called: a new name makes no other track.
+- **32 different ones at most** on a track. One whose checksums this game doesn't reach, or that a newer version has written, refuses the track, and nothing is written over it.
 - **`needs` 4 only as long as something is in `own`.** Without any, the file is as today, and older versions read it.
 - **Who made it goes along:** author, licence and `based_on` are for sharing (9.6).
 - **The look** is the game's block, lifted by the recipe: `LiftedBase` makes it, and nothing has to be stored. Blocks with a look or a shape from Blender have no such recipe; they come in step C, with the shape in the file and its look out of the library.
@@ -634,7 +641,9 @@ Puzzles with their stock of blocks (`more-tracks.md` 3) can follow after step 2.
 
 **Why A is the smallest that is worth something:** without the test drive over the hill it is a toy, and without storing nobody does it twice. Without sharing it still is what somebody has wished for. B follows directly, since the file is made for it from the start.
 
-**What A needs here:** `Block` gets a small number, 0 for the game's, into the track's list of own blocks. With it undo, comparing and *is it still there* are right by themselves. Then `BlockKit::packed`, `fingerprint`, `source`, the check for nine alike, the file, and the picture and hand in the builder. `find` of 4.6 has to compare without the number from the first day on, though it is only asked in B.
+**What A needs here** (built, but for the picture and the hand): `Block` says which of the track's own blocks stands there. With it undo, comparing and *is it still there* are right by themselves. Then `BlockKit::packed`, `fingerprint`, `source`, the check for nine alike, the file, and the picture and hand in the builder. `find` of 4.6 has to compare without the number from the first day on, though it is only asked in B.
+
+**Measured** (`tests/own_in_a_track.rs`; every race and platform track of the game with blocks changed by chance, 874 of them): the fingerprint out of the checksums is always that of the placed track; making a block takes 0.7 ms, and 8 ms at most; the largest one is 8 KB in the file.
 
 **Checked by:** the same track placed by `wearing` in place of all and by the builder has the same fingerprint; a drive on hill and straight side by side against the traces of 7.7; undo to nothing by the random test, with own blocks in it; a damaged or strange recipe in a file; a walk at 1280 and at 390 points: straight, *Change this block*, *Hill*, *Back*, *Test drive*.
 
@@ -656,7 +665,7 @@ Puzzles with their stock of blocks (`more-tracks.md` 3) can follow after step 2.
 
 **Not needed:** a list of which tracks use which block, and any rule about old versions in the library because of tracks.
 
-### 9.10 Questions
+### 9.10 Questions (all three decided as proposed)
 
 | | Question | Proposed |
 |---|---|---|

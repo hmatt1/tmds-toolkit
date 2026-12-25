@@ -442,6 +442,8 @@ impl TracksView {
             Ok((library, no_cull, entries, puzzles, games)) => {
                 let library = Arc::new(library);
                 let kit = BlockKit::new(Arc::clone(&library)).with_puzzles(puzzles);
+                let files = rom.files();
+                let kit = kit.with_files(Box::new(move |path| files.read(path)));
                 kit.set_games_tracks(games);
                 self.playback.studio.bring_blocks(Some(Arc::new(kit)));
                 DataState::Ready(Box::new(Data {

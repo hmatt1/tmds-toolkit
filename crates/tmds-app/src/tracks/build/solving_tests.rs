@@ -345,6 +345,7 @@ fn what_is_given_stays_where_it_is() {
             id: 1,
             cell: [2 + i, 0, 2],
             turn: 0,
+            own: None,
         })
         .collect();
     s.build(&row[..7]);

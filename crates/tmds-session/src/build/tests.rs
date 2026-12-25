@@ -453,7 +453,7 @@ fn a_file_from_a_stranger_is_refused_or_put_right() {
     );
     // The form for others is never stored, and is said to be what it is.
     assert_eq!(why(&|j| j["needs"] = 3.into()), refused("shared"));
-    assert_eq!(why(&|j| j["needs"] = 4.into()), refused("newer"));
+    assert_eq!(why(&|j| j["needs"] = 5.into()), refused("newer"));
     assert_eq!(why(&|j| j["needs"] = Json::Null), refused("damaged"));
     assert_eq!(why(&|j| j["laps"] = 300.into()), refused("damaged"));
     assert_eq!(
@@ -532,6 +532,7 @@ fn the_longest_track_fits_its_limit() {
             id: 0x7f,
             cell: [19, i / 7, 10 + i % 7],
             turn: 3,
+            own: None,
         })
         .collect();
     let layout = Layout::from_blocks(Environment::Stadium, &blocks).unwrap();
@@ -612,6 +613,7 @@ fn trying_and_sending() {
             id: 1,
             cell: [1, 0, 1],
             turn: 1,
+            own: None,
         },
     );
     let place: Command = crate::BuildPlace::of(vec![b]).into();

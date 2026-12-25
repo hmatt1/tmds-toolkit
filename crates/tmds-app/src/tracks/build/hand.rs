@@ -172,6 +172,7 @@ pub fn around(
         id: hand.id,
         cell: [u8::try_from(x).ok()?, row.max(low), u8::try_from(z).ok()?],
         turn: hand.turn,
+        own: None,
     })
 }
 
@@ -254,6 +255,9 @@ pub fn see(
             (instead(kit, layout, hand, over?).unwrap_or(free), false)
         }
     };
+    // What is moved stays what it is, also if it is one of somebody's own.
+    let own = hand.from.and_then(|b| b.own);
+    let block = Block { own, ..block };
     // Where it was it can always stay. In two tracks of the game a block stands on the ground that the editor only lets stand above it.
     if let Some(from) = hand.from {
         let is_there =
@@ -453,6 +457,7 @@ mod tests {
             id: 4,
             cell: [8, 0, 12],
             turn: 0,
+            own: None,
         });
         (kit, l)
     }
@@ -477,6 +482,7 @@ mod tests {
             id: 1,
             cell: [8, 0, 11],
             turn: 0,
+            own: None,
         };
         // Also while the pointer is over the list.
         assert_eq!(see(&hand, None, 0), Some((next, true)));
@@ -509,6 +515,7 @@ mod tests {
                 id,
                 cell: [8, 0, z],
                 turn: 0,
+                own: None,
             };
             l.put(b);
             b
@@ -583,6 +590,7 @@ mod tests {
                 id: 1,
                 cell: [8, 0, z],
                 turn: 0,
+                own: None,
             });
         }
         let cells = kit.rules().cells(&l).expect("whole");

@@ -87,7 +87,7 @@ fn a_track_that_is_built_becomes_a_model() {
         let s = d.host().session();
         let own = s.own_track(&key, tmds_session::Caller::Connection(1));
         let own = own.expect("a track's name").expect("there");
-        own.identity().expect("an environment").name()
+        own.packed.identity().expect("an environment").name()
     };
     for what in [key.as_str(), "last", named.as_str()] {
         let one = json!({ "what": what, "to": "return" });
@@ -627,7 +627,7 @@ fn without_rights_there_are_no_files() {
             }
         }
     }
-    assert_eq!(tried, 3 * 2 + 4 + 4, "three from, four to, four overwrite");
+    assert_eq!(tried, 4 * 2 + 5 + 5, "four from, five to, five overwrite");
     let e = call(&mut d, "library.list", json!({})).expect_err("not allowed");
     assert_eq!(e.why(), Some("no_right"));
     // The rest of it works.
@@ -1200,7 +1200,7 @@ fn a_track_of_ones_own_is_a_model_like_the_games() {
     };
     d.host().open_own(&packed, 0).expect("opens");
     assert!(d.host().finish(&never));
-    let open = packed.identity().expect("a layout").name();
+    let open = packed.packed.identity().expect("a layout").name();
     for what in [&copy, &open] {
         let own = export(&mut d, what);
         assert_eq!(own["name"], "Desert track", "{what}");
@@ -1319,7 +1319,7 @@ fn a_layout_can_be_opened_without_a_window() {
     let mut packed = layout.to_track(false).expect("a track");
     // As an editor has it: nobody has chosen a time of day.
     packed.header.time_of_day = None;
-    h.open_own(&packed, 1).expect("opens");
+    h.open_own(&packed.clone().into(), 1).expect("opens");
     assert_eq!(drive(&mut h), want);
     let source = h.session().state().race.as_ref().expect("a race").source;
     assert_eq!(source.layout, Some(layout.fingerprint()));
@@ -1338,7 +1338,7 @@ fn a_layout_can_be_opened_without_a_window() {
     // No start: it says so, and what was open stays.
     let start = usize::from(h.world(0).expect("a world").track.start);
     packed.pieces.remove(start);
-    let e = h.open_own(&packed, 1).expect_err("no start");
+    let e = h.open_own(&packed.into(), 1).expect_err("no start");
     assert!(e.message.contains("no start"), "{e}");
     assert_eq!(
         h.session().state().race.as_ref().map(|r| r.source),

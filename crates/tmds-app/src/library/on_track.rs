@@ -682,7 +682,9 @@ impl TmdsApp {
 
     /// Why a ghost of a track that somebody has built cannot be watched now.
     pub(in crate::app) fn why_not_here(&self, facts: &Facts, on: Option<&str>) -> String {
-        if let Some(why) = self.why_no_block(facts) {
+        if self.had_layout(facts, on).is_none()
+            && let Some(why) = self.why_no_block(facts)
+        {
             return format!("It was driven {why}.");
         }
         match (self.solution_of(facts, on), self.had_layout(facts, on)) {
@@ -933,6 +935,7 @@ impl TmdsApp {
     pub(super) fn place_name(&self, t: &TrackSource) -> String {
         let mut on_blocks = self.desk.links.places.values().filter(|f| f.own.is_some());
         if t.layout.is_some()
+            && !self.desk.links.built.iter().any(|b| b.is == *t)
             && let Some(name) = on_blocks.find(|f| f.has_layout_of(*t))
             && let Some(name) = self.on_which_block(name)
         {
@@ -1862,7 +1865,9 @@ impl TmdsApp {
         self.mode = view_named(&titles, FIRST_VIEW);
         self.desk.page = Page::Views;
         let is_driving = self.host.shell().session().state().drive.is_on();
-        if self.open_race() != Some(on) && self.watch_with_block(file, on) {
+        // A track that is built here has its own blocks with it.
+        let is_built = self.desk.links.built.iter().any(|b| b.is == on);
+        if self.open_race() != Some(on) && !is_built && self.watch_with_block(file, on) {
             return;
         }
         if self.open_race() != Some(on) && self.watch_laid_out(file, on) {

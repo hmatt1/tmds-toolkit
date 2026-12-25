@@ -131,6 +131,23 @@ impl CustomTrack {
         time_of_day: Option<TimeOfDay>,
         options: PlaceOptions,
     ) -> Result<Self, CustomError> {
+        let none = Wears::default();
+        Self::load_worn(lib, vfs, source, packed, &none, time_of_day, options)
+    }
+
+    /// The same with blocks of one's own on some of its pieces. `wears` has them in the order of `packed`.
+    ///
+    /// # Errors
+    /// As [`CustomTrack::load`], and for a piece that wears a block which stands for another one.
+    pub fn load_worn(
+        lib: &TrackLibrary,
+        vfs: &Vfs<'_>,
+        source: CustomSource,
+        packed: &PackedTrack,
+        wears: &Wears,
+        time_of_day: Option<TimeOfDay>,
+        options: PlaceOptions,
+    ) -> Result<Self, CustomError> {
         Self::load_wearing(
             lib,
             source,
@@ -139,7 +156,7 @@ impl CustomTrack {
             options,
             &vfs_model_exists(vfs),
             &|p, b| crate::tracks::read_collision(vfs, p, b),
-            &Wears::default(),
+            wears,
         )
     }
 
@@ -260,6 +277,41 @@ impl CustomTrack {
     /// Whether nothing is [`CustomTrack::missing`] for a race to the end.
     pub fn is_raceable(&self) -> bool {
         self.missing.is_empty()
+    }
+}
+
+/// A track that somebody has built, before it is placed: what a save can hold of it, and what it can't.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WornTrack {
+    /// With the game's blocks everywhere.
+    pub packed: PackedTrack,
+    /// Those of one's own, in the order of its pieces.
+    pub wears: Wears,
+}
+
+impl WornTrack {
+    /// See [`CustomTrack::load_worn`].
+    ///
+    /// # Errors
+    /// Those of [`CustomTrack::load_worn`].
+    pub fn load(
+        &self,
+        lib: &TrackLibrary,
+        vfs: &Vfs<'_>,
+        source: CustomSource,
+        time_of_day: Option<TimeOfDay>,
+        options: PlaceOptions,
+    ) -> Result<CustomTrack, CustomError> {
+        let (packed, wears) = (&self.packed, &self.wears);
+        CustomTrack::load_worn(lib, vfs, source, packed, wears, time_of_day, options)
+    }
+}
+
+/// With the game's blocks only.
+impl From<PackedTrack> for WornTrack {
+    fn from(packed: PackedTrack) -> Self {
+        let wears = Wears::default();
+        Self { packed, wears }
     }
 }
 

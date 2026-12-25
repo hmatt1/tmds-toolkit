@@ -3,8 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use tmds_core::blocks::lift::points;
+use tmds_core::blocks::{BlockFile, BlockId, BlockName, OwnBlock, Part as BlockPart, Recipe};
 use tmds_core::build::shared::GameTrack;
-use tmds_core::build::{Block, Fits, Layout, Puzzle};
+use tmds_core::build::{Block, Carried, Fits, Layout, Puzzle};
 use tmds_core::hzc::Hzc;
 use tmds_core::pieces::{
     Catalog, CodeTables, EnvCatalog, Environment, Piece, PieceList, RoleSets, Shape, Trigger,
@@ -14,7 +16,7 @@ use tmds_core::tracks::{Medals, Stock, TimeOfDay, TrackCode, TrackLibrary, Track
 use super::BlockKit;
 
 /// A road 16 u wide, straight along z from one border of its cell to the other.
-fn road() -> Hzc {
+fn road() -> Vec<u8> {
     let mut bytes = Vec::new();
     let numbers = |bytes: &mut Vec<u8>, all: &[u16]| {
         all.iter().for_each(|n| bytes.extend(n.to_le_bytes()));
@@ -27,7 +29,36 @@ fn road() -> Hzc {
         }
     }
     numbers(&mut bytes, &[0, 2, 1, 1, 2, 3, 0, 0]);
-    Hzc::parse(&bytes).expect("a mesh")
+    bytes
+}
+
+/// Block `id` of an environment with a hill in the middle, so many centimetres high.
+pub fn hill(name: &str, env: Environment, id: u8, cm: i16) -> Arc<Carried> {
+    let base = BlockName {
+        environment: env,
+        id,
+    };
+    let mut heights = vec![0; points([1, 1])];
+    heights[40] = cm;
+    let mut recipe = Recipe::new(base, [1, 1], heights);
+    let kit = kit();
+    let read = |_: &str| Ok(road());
+    let made = recipe.make(&kit.library().catalog, &read);
+    let made = made.expect("something to drive on");
+    recipe.note(&made);
+    let part = |shape| BlockPart {
+        shape,
+        ..BlockPart::default()
+    };
+    let own = OwnBlock {
+        environment: env,
+        stands_for: id,
+        ground: part(made.ground),
+        raised: part(made.raised),
+    };
+    let mut file = BlockFile::new(own, BlockId([id; 8]), name, [1; 3]);
+    file.set_recipe(&recipe);
+    Arc::new(Carried::of(&file).expect("all of it is in its recipe"))
 }
 
 /// `puz/easy/0`: a start and a finish eleven cells from each other, with a checkpoint beside the way. To build with: three times block 1, once block 2.
@@ -36,6 +67,7 @@ fn puzzle() -> Puzzle {
         id,
         cell: [x, 0, z],
         turn: 0,
+        own: None,
     };
     let stock = |(slot, (id, count))| Stock { id, count, slot };
     Puzzle {
@@ -58,6 +90,7 @@ pub fn games_track() -> GameTrack {
         id,
         cell: [x, 0, z],
         turn,
+        own: None,
     };
     let along = (0..9).map(|n| block(1 + n % 2, 3, 15 - n, 0));
     let across = (0..9).map(|n| block(2 - n % 2, 3 + n, 6, 1));
@@ -144,7 +177,8 @@ pub fn kit() -> BlockKit {
     let layout = Layout::from_blocks(given.environment, &given.given).expect("few");
     let source = given.source;
     kit.set_games_tracks(vec![games_track(), GameTrack { source, layout }]);
-    let road = Arc::new(road());
+    let kit = kit.with_files(Box::new(|_| Ok(road())));
+    let road = Arc::new(Hzc::parse(&road()).expect("a mesh"));
     for env in Environment::ALL {
         let mesh = |_: &str| Ok(Arc::clone(&road));
         let fits = Fits::new(&library.catalog, &library.code, env, &mesh);

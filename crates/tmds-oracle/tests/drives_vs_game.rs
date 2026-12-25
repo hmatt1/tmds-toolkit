@@ -35,7 +35,12 @@ fn block(text: &str) -> Block {
         panic!("no block {text}");
     };
     let cell = [x, y, z];
-    Block { id, cell, turn }
+    Block {
+        id,
+        cell,
+        turn,
+        own: None,
+    }
 }
 
 /// The track in the first line, the blocks that are placed there, and what is held in each update from the first of the countdown on.

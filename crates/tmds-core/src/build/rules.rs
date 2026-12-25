@@ -31,6 +31,8 @@ pub enum Cannot {
     OnlyRaised,
     #[error("the game takes no more than {MAX_BLOCKS} blocks")]
     Full,
+    #[error("the track doesn't have this block of your own, or it stands for another one")]
+    NotCarried,
 }
 
 /// What came of putting a block somewhere.
@@ -270,6 +272,9 @@ impl<'a> Rules<'a> {
         moved: Option<usize>,
     ) -> Result<(Layout, Placed), Cannot> {
         self.can_stand(layout.environment(), block)?;
+        if !layout.has_own_of(block) {
+            return Err(Cannot::NotCarried);
+        }
         let mut new = layout.clone();
         let mut replaced = Vec::new();
         // Each time anew: when a 57 goes, the 45 above it gets longer pillars, which can be in the way as well.
