@@ -21,7 +21,7 @@ impl App {
         all.filter(|i| i.own_kind() == PACK).cloned().collect()
     }
 
-    fn page(&mut self) {
+    fn opens_the_library(&mut self) {
         self.app.desk.notices.clear();
         self.app.desk.page = Page::Library;
         self.frames(2);
@@ -55,13 +55,22 @@ fn a_training_is_stored() {
 
     let mut a = App::with(SIZE, Box::new(memory.clone()));
     a.load();
-    a.page();
+    a.opens_the_library();
     a.says("Trainings");
     a.says("Made up");
     a.says("Training, 12 tries");
     let item = a.packs().remove(0);
     let facts = item.pack.clone().expect("facts");
     assert_eq!((facts.tries, item.len), (12, file.len() as u64));
+    // For somebody else, as it came: out of the library, and one that is open by now.
+    for _ in 0..2 {
+        a.press("Save as a file");
+        a.load();
+        let saved = a.app.desk.ghost_saver.saved.pop().expect("a file");
+        assert!(saved == ("Made_up.ghostpack".to_owned(), file.clone()));
+        a.says("Saved as Made_up.ghostpack.");
+    }
+    a.opens_the_library();
     a.press("Move to the bin");
     a.load();
     a.says("\"Made up\" is in the recycle bin.");
@@ -71,7 +80,7 @@ fn a_training_is_stored() {
     let back = a.packs().remove(0).unmarked();
     assert!(back == item, "it is as it was");
     // For good.
-    a.page();
+    a.opens_the_library();
     a.press("Move to the bin");
     a.load();
     a.press("Open the bin");
@@ -104,7 +113,7 @@ fn without_the_box_a_training_is_only_open() {
 
     // And another one is closed again, from the page.
     a.open(&dir.file("day.ghostpack", &some(9)));
-    a.page();
+    a.opens_the_library();
     a.says("Training, 9 tries");
     a.says("not stored");
     a.press("Close");
@@ -119,7 +128,7 @@ fn a_training_goes_with_the_library() {
     let dir = Folder::new("pack-export");
     let mut a = App::with(SIZE, Box::new(Memory::default()));
     a.open(&dir.file("night.ghostpack", &some(12)));
-    a.page();
+    a.opens_the_library();
     a.press("Export my library…");
     a.frames(2);
     a.says("Older versions of the toolkit leave your trainings out. Keep this file.");
@@ -141,7 +150,7 @@ fn a_training_goes_with_the_library() {
     c.open(&zip);
     c.says("Out of the library: 1 training.");
     assert!(c.packs().is_empty());
-    c.page();
+    c.opens_the_library();
     c.says("Training, 12 tries");
 }
 
@@ -223,7 +232,7 @@ fn there_is_room_for_so_many_trainings() {
     a.says("There is no room to store this training: one can have 8 MB, and all together 64 MB, those in the recycle bin included.");
     assert_eq!(a.packs().len(), 8);
     // It is open all the same.
-    a.page();
+    a.opens_the_library();
     a.says("Training, 12 tries");
 
     let hash = sha1_smol::Sha1::from(&file).digest().to_string();
@@ -299,7 +308,7 @@ fn a_stored_training_is_on_its_track() {
         .change(Edit::Rename { id, file, name }, None);
     settle(&mut a);
     assert_eq!(a.packs_there(), ["Night run"]);
-    a.page();
+    a.opens_the_library();
     a.app
         .act(&pages::Act::Remove(pages::Thing::Stored(item.id)), &a.w.ctx);
     settle(&mut a);
@@ -319,7 +328,7 @@ fn a_stored_training_is_on_its_track() {
         v.open_track(other);
     }
     settle(&mut a);
-    a.page();
+    a.opens_the_library();
     a.says("Training, 12 tries on Stadium A1");
     a.app.act(
         &pages::Act::Show(pages::Thing::Stored(a.packs()[0].id.clone())),

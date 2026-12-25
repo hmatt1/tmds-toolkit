@@ -24,6 +24,9 @@ pub const HERE: Place = if cfg!(target_arch = "wasm32") {
     Place::Computer
 };
 
+/// What that page is called.
+pub const PROGRAMS: &str = "Programs and AI";
+
 /// What a row is about.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Thing {
@@ -45,6 +48,11 @@ pub enum Thing {
 pub enum Act {
     Add,
     Show(Thing),
+    /// A ghost, as a file of one's own.
+    SaveFile(Thing),
+    /// A block in the library: on in the block editor, or onto a track.
+    Change(String),
+    UseBlock(String),
     Keep(Thing),
     /// Into the recycle bin; the game is forgotten.
     Remove(Thing),
@@ -68,6 +76,8 @@ pub enum Act {
     OpenBin,
     /// The page Library.
     OpenLibrary,
+    /// The page Programs and AI.
+    OpenPrograms,
     /// Out of the recycle bin again.
     PutBack(Vec<Meant>),
     /// The same as [`Act::Delete`], for things in the bin.
@@ -293,10 +303,10 @@ impl Place {
     pub fn stopped(self) -> &'static str {
         match self {
             Self::Browser => {
-                "This page stopped the last time, soon after it had opened what you were looking at. So it begins with the first track now."
+                "This page stopped the last time, soon after it had opened what you were looking at. So \"Go on\" leads to the first track now."
             }
             Self::Computer => {
-                "The toolkit stopped the last time, soon after it had opened what you were looking at. So it begins with the first track now."
+                "The toolkit stopped the last time, soon after it had opened what you were looking at. So \"Go on\" leads to the first track now."
             }
         }
     }
@@ -550,6 +560,10 @@ pub fn start(ui: &mut egui::Ui, s: &mut Start<'_>) -> Option<Act> {
             }
             licences(ui, s.place);
             ui.add_space(12.0);
+            // They can join before there is a game, and only on a computer.
+            if s.place == Place::Computer && ui.link(PROGRAMS).clicked() {
+                act = Some(Act::OpenPrograms);
+            }
             ways_out(ui);
             ui.weak(format!("Version {}", crate::site::version(ui.ctx())));
             ui.add_space(12.0);
@@ -762,13 +776,17 @@ impl Row<'_> {
                 Thing::Single | Thing::Ghost(_) | Thing::Stored(_)
             );
             let (label, hover) = if self.is_ghost {
-                ("Watch it", "Opens its track, where it drives")
+                ("Watch", "Opens its track, where it drives")
             } else if is_file {
                 ("Open", "Look at it")
             } else {
                 ("Show tracks", "Go to its tracks")
             };
             all.push((label, hover, Act::Show(thing()), false));
+        }
+        if is_whole && self.is_ghost {
+            let hover = "To keep it elsewhere, or to give it to a friend, who adds it here or drops it on the window";
+            all.push(("Save as a file", hover, Act::SaveFile(thing()), false));
         }
         if self.state == State::Unread {
             all.push(("Try again", "Read it once more", Act::TryAgain, false));
@@ -811,6 +829,37 @@ impl Row<'_> {
     }
 }
 
+/// What the page *Replays* shows.
+pub struct Replays<'a> {
+    pub ghosts: Vec<Row<'a>>,
+    pub can_keep: bool,
+    pub keep: bool,
+    pub changing: bool,
+    pub renaming: &'a mut Option<(Thing, String)>,
+}
+
+/// The ghosts, each with what can be done with it.
+pub fn replays(ui: &mut egui::Ui, s: &mut Replays<'_>) -> Option<Act> {
+    page(ui, "replays", |ui| {
+        let act = ghosts(ui, s);
+        ui.add_space(12.0);
+        act
+    })
+}
+
+/// The same in a page that has more.
+pub fn ghosts(ui: &mut egui::Ui, s: &mut Replays<'_>) -> Option<Act> {
+    let mut act = None;
+    for (i, row) in s.ghosts.iter().enumerate() {
+        let clicked = ui.push_id(("replay", i), |ui| {
+            // To watch it, and to give it away: what somebody comes for.
+            item(ui, row, (s.can_keep, s.keep, 2), s.changing, s.renaming)
+        });
+        act = act.or(clicked.inner);
+    }
+    act
+}
+
 /// A name with what there is to say about it, and buttons beside it, or below it on a phone.
 fn row(
     ui: &mut egui::Ui,
@@ -844,11 +893,11 @@ fn row(
     }
 }
 
-/// One thing of the library. `keep`: the box is ticked.
+/// One thing of the library. `keep`: the box is ticked. `most`: so many of its buttons are beside it, and the others under *More*.
 fn item(
     ui: &mut egui::Ui,
     of: &Row<'_>,
-    (can_keep, keep): (bool, bool),
+    (can_keep, keep, most): (bool, bool, usize),
     changing: bool,
     renaming: &mut Option<(Thing, String)>,
 ) -> Option<Act> {
@@ -894,10 +943,11 @@ fn item(
             .iter()
             .position(|b| matches!(&b.2, Act::Remove(t) if *t != Thing::Game));
         let delete = (DELETE, DELETE_HOVER, Act::Delete(of.thing.clone()), true);
-        let more = goes.is_some() && keep;
         if let Some(at) = goes.filter(|_| !keep) {
             buttons.insert(at, delete.clone());
         }
+        let mut rest = buttons.split_off(most.min(buttons.len()));
+        rest.extend((goes.is_some() && keep).then_some(delete));
         let mut button =
             |ui: &mut egui::Ui, (label, hover, a, changes): &(&str, &str, Act, bool)| {
                 let button = ui.add_enabled(!(*changes && changing), egui::Button::new(*label));
@@ -906,17 +956,20 @@ fn item(
                 }
             };
         row(ui, of.name, of.about(), |ui, from_the_end| {
-            let menu = |ui: &mut egui::Ui, button: &mut dyn FnMut(&mut egui::Ui)| {
-                if more {
-                    ui.menu_button("More", |ui| button(ui));
+            let menu = |ui: &mut egui::Ui, button: &mut dyn FnMut(&mut egui::Ui, usize)| {
+                if !rest.is_empty() {
+                    ui.menu_button("More", |ui| {
+                        crate::phone::dress_list(ui);
+                        (0..rest.len()).for_each(|i| button(ui, i));
+                    });
                 }
             };
             if from_the_end {
-                menu(ui, &mut |ui| button(ui, &delete));
+                menu(ui, &mut |ui, i| button(ui, &rest[i]));
                 buttons.iter().rev().for_each(|b| button(ui, b));
             } else {
                 buttons.iter().for_each(|b| button(ui, b));
-                menu(ui, &mut |ui| button(ui, &delete));
+                menu(ui, &mut |ui, i| button(ui, &rest[i]));
             }
         });
     });
@@ -938,7 +991,7 @@ pub fn library(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
 }
 
 /// Whose work is in the website. The page is made when it is published (`tools/licences.py`), so a build of one's own has none.
-fn licences(ui: &mut egui::Ui, place: Place) {
+pub fn licences(ui: &mut egui::Ui, place: Place) {
     if place == Place::Browser {
         let text = egui::RichText::new("Libraries and fonts in the toolkit").weak();
         // In a tab of its own: nobody leaves what is open here for that.
@@ -1026,9 +1079,6 @@ fn bin_contents(ui: &mut egui::Ui, s: &BinShown<'_>) -> Option<Act> {
         ));
     }
     ui.horizontal_wrapped(|ui| {
-        if ui.button("Back to the library").clicked() {
-            act = Some(Act::OpenLibrary);
-        }
         if is_empty {
             return;
         }
@@ -1142,7 +1192,13 @@ fn contents(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
         }
         for (i, row) in rows.iter().enumerate() {
             let clicked = ui.push_id((title, i), |ui| {
-                item(ui, row, (can_keep, *s.keep), s.changing, s.renaming)
+                item(
+                    ui,
+                    row,
+                    (can_keep, *s.keep, usize::MAX),
+                    s.changing,
+                    s.renaming,
+                )
             });
             act = act.or(clicked.inner);
         }
@@ -1161,7 +1217,7 @@ fn contents(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
 }
 
 /// To the guide, and to where a mistake can be reported: beside each other, and in the middle where everything is.
-fn ways_out(ui: &mut egui::Ui) {
+pub fn ways_out(ui: &mut egui::Ui) {
     use crate::site::Page;
     use crate::widgets::link;
     // A finger sees no words under it, and has to know it, too.
@@ -1193,7 +1249,7 @@ fn ways_out(ui: &mut egui::Ui) {
 }
 
 /// So that whoever reports a mistake can say where.
-fn about(ui: &mut egui::Ui, place: Place) {
+pub fn about(ui: &mut egui::Ui, place: Place) {
     let version = crate::site::version(ui.ctx());
     ui.weak(match place {
         // The page is always the newest one, or says that there is one.

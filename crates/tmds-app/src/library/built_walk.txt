@@ -1,15 +1,14 @@
 ## desktop
 # Build a track
-+Library
-++ Add file
++Home
 +Tracks
-+Blocks
-+Cars
-+Pictures
-+Sounds
-+Texts
-+Game files
++Replays
++Build
 +Programs and AI
++Library
++Explore the game
+++ Add file
++Settings
 +< Tracks
 +Test drive
 +Redo
@@ -143,16 +142,15 @@
 +Click on a block: move it, or take it away
 +View
 # the next time
-+Library
-++ Add file
++Home
 +Tracks
-+Blocks
-+Cars
-+Pictures
-+Sounds
-+Texts
-+Game files
++Replays
++Build
 +Programs and AI
++Library
++Explore the game
+++ Add file
++Settings
 +< Tracks
 +Test drive
 +Redo
@@ -182,9 +180,6 @@
 # a click on it
 ## phone
 # Build a track
-+Library
-++
-+Tracks
 +<
 +Test drive
 +Redo
@@ -292,9 +287,6 @@
 +Tap a block that stands there to move it or take it away
 +View
 # the next time
-+Library
-++
-+Tracks
 +<
 +Test drive
 +Redo

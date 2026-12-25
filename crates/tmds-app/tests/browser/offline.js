@@ -37,6 +37,10 @@ const add_game = async () => {
   await click('OK');
 };
 const begin_drive = async () => {
+  // The app begins on Home, unless somebody has gone on from there already.
+  await until(() => texts().includes('Go on with') || texts().includes('Restart'));
+  if (texts().includes('Go on with')) await click('Go on with');
+  await until('Restart');
   await click('Drive');
   await until('How to drive').catch(() => {});
   key('keydown', 'ArrowUp');

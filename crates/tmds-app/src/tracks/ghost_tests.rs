@@ -2012,21 +2012,27 @@ fn side_panels_open_and_close_in_a_small_window() {
     w.size = [390, 700];
     v.panels = None;
     full_settle_without_gpu(&mut w, &mut v);
+    w.frame(Vec::new(), |ui| crate::test_ui::with_its_ways(&mut v, ui));
+    w.frame(Vec::new(), |ui| crate::test_ui::with_its_ways(&mut v, ui));
     // On a phone the race goes on beside the details: some of the picture is still there.
     v.playback.toggle();
-    w.click("Details", |ui| v.ui(ui));
+    w.click("Details", |ui| crate::test_ui::with_its_ways(&mut v, ui));
     let at = v.playback.ticks();
     for _ in 0..30 {
         full_frame(&mut w, &mut v);
     }
     assert!(v.playback.ticks() > at);
     v.playback.toggle();
+    w.frame(Vec::new(), |ui| crate::test_ui::with_its_ways(&mut v, ui));
+    w.frame(Vec::new(), |ui| crate::test_ui::with_its_ways(&mut v, ui));
     // A track that is chosen from the list is shown.
-    w.click("Stadium B1", |ui| v.ui(ui));
-    w.click("Stadium A1", |ui| v.ui(ui));
-    w.click("Stadium A1", |ui| v.ui(ui));
-    w.click("Stadium A2", |ui| v.ui(ui));
+    w.click("Stadium B1", |ui| crate::test_ui::with_its_ways(&mut v, ui));
+    w.click("Stadium A1", |ui| crate::test_ui::with_its_ways(&mut v, ui));
+    w.click("Stadium A1", |ui| crate::test_ui::with_its_ways(&mut v, ui));
+    w.click("Stadium A2", |ui| crate::test_ui::with_its_ways(&mut v, ui));
     full_settle_without_gpu(&mut w, &mut v);
+    w.frame(Vec::new(), |ui| crate::test_ui::with_its_ways(&mut v, ui));
+    w.frame(Vec::new(), |ui| crate::test_ui::with_its_ways(&mut v, ui));
     assert_eq!(v.selected, TrackSource::parse("sta/practice/1"));
     assert!(w.find("Overview").is_some(), "{}", w.text);
 }

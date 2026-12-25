@@ -297,6 +297,26 @@ impl Own {
         self.save(self.current).map(|l| l.open.name.as_str())
     }
 
+    /// Every track of every open save that can be shown: the save's id, which track, its name, and what is said of it.
+    pub fn all_shown(&self) -> Vec<(u32, TrackSource, String, String)> {
+        let of = |l: &Listed| {
+            let rows = l.rows.iter().flatten().filter(|r| r.mark.is_shown());
+            let row = |r: &Row| (l.open.id, r.source, r.name.clone(), r.small.clone());
+            rows.map(row).collect::<Vec<_>>()
+        };
+        self.saves.iter().flat_map(of).collect()
+    }
+
+    /// The save that the open track is from.
+    pub fn current(&self) -> u32 {
+        self.current
+    }
+
+    /// The track that is opened next is from this one.
+    pub fn go_to(&mut self, save: u32) {
+        (self.current, self.listed) = (save, true);
+    }
+
     /// The rows of the save that the open track is from.
     fn rows_beside(&self) -> impl Iterator<Item = &Row> {
         let save = self.save(self.current);
@@ -328,10 +348,23 @@ impl Own {
         keep: Option<TimeOfDay>,
         options: PlaceOptions,
     ) -> Result<(Track, OwnTrack), String> {
+        self.place_in(self.current, library, rom, from, keep, options)
+    }
+
+    /// The same of the save with this id, whichever is shown.
+    pub fn place_in(
+        &self,
+        save: u32,
+        library: &TrackLibrary,
+        rom: &RomSource,
+        from: CustomSource,
+        keep: Option<TimeOfDay>,
+        options: PlaceOptions,
+    ) -> Result<(Track, OwnTrack), String> {
         let CustomSource::Slot(n) = from else {
             return Err("it is not in a save".into());
         };
-        let save = &self.save(self.current).ok_or("no save is open")?.open.save;
+        let save = &self.save(save).ok_or("no save is open")?.open.save;
         let packed = save.track(n).map_err(|e| e.to_string())?;
         let time = keep.or(packed.header.time_of_day).or(Some(TimeOfDay::Day));
         let placed = rom
@@ -471,7 +504,7 @@ impl TracksView {
         self.close_own();
     }
 
-    fn make_rows(&mut self) {
+    pub(super) fn make_rows(&mut self) {
         let DataState::Ready(data) = &self.state else {
             return;
         };

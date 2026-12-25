@@ -39,6 +39,7 @@ INPUTS = ["TMDS_ROM", "TMDS_DECOMP_DIR", "TMDS_EMULATOR_TRACES", "TMDS_OWN_BLOCK
 LEFT_OUT = {
     "a_film_from_elsewhere": "looks at a film that somebody names",
     "tracks::film_making_tests::write_the_browsers_film": "writes the film that tests/browser/films.py compares with",
+    "app::save_tests::on_track_tests::hunting_tests::on_built::nations_tests::write_files_for_browser_visits": "writes the files that tests/browser/visits.py brings along",
     "tracks::film_making_tests::write_a_training_to_show": "writes a film of a training to look at",
     "tracks::walk_tests::times::write_larger_packs": "writes packs for measuring",
     "app::save_tests::on_track_tests::hunting_tests::on_built::nations_tests::write_files_for_browser_visits": "writes files for tests/browser/visits.py",

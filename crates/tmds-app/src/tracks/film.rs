@@ -298,6 +298,7 @@ impl TracksView {
             laid_out: _,
             // On the stage already.
             looks: _,
+            pick: _,
         } = self;
         let gpu = screen.gpu.as_ref().filter(|_| !screen.device_lost());
         let gpu = gpu.ok_or_else(|| {

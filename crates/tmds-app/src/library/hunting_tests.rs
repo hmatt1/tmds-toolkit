@@ -111,14 +111,14 @@ fn a_finish_is_stored_without_a_click() {
         a.says(TIME);
         a.says("gold medal");
         a.says("It is stored in a moment");
-        assert!(a.sees("Watch it") && !a.sees("Pause"), "{}", a.w.text);
+        assert!(a.sees("Watch") && !a.sees("Pause"), "{}", a.w.text);
         a.roll_out();
         a.says("Stored as Drive 1");
         assert!(a.is_driving() && a.app.desk.notices.is_empty());
         for never in ["Keep it", "Drive again", "Leave", ONLY, "not stored"] {
             assert!(!a.w.text.contains(never), "{never}: {}", a.w.text);
         }
-        for button in ["Restart", "Watch it", "Back 2 s", "Stop", "Keys", "Sound"] {
+        for button in ["Restart", "Watch", "Back 2 s", "Stop", "Keys", "Sound"] {
             let place = a.w.places.iter().rfind(|p| p.0 == button);
             let place = place.unwrap_or_else(|| panic!("{width}: no {button}")).1;
             assert!(place.left() >= 0.0 && place.right() <= width as f32);
@@ -138,7 +138,7 @@ fn a_finish_is_stored_without_a_click() {
         // Ctrl+Z has nothing to take back.
         a.undo_key();
         assert_eq!(a.names_kept(), ["Drive 1"]);
-        a.press("Watch it");
+        a.press("Watch");
         a.rest();
         assert_eq!(a.watched().as_deref(), Some("Drive 1"));
         assert!(!a.is_driving() && a.app.host.studio().read().stage.transport.playing);
@@ -162,10 +162,10 @@ fn every_way_out_stores_it() {
             a.rest();
             assert!(!a.is_driving(), "it asks nothing");
         }),
-        ("Watch it", |a| {
+        ("Watch", |a| {
             // Not in the first half second.
             a.frames(40);
-            a.press("Watch it");
+            a.press("Watch");
             a.rest();
             assert_eq!(a.watched().as_deref(), Some("Drive 1"));
         }),
@@ -174,7 +174,7 @@ fn every_way_out_stores_it() {
             a.app.host.drives_may_go = true;
             a.app.act(&pages::Act::Close(pages::Thing::Game), &a.w.ctx);
         }),
-        ("another view", |a| a.press("Cars")),
+        ("another view", |a| a.visit("Cars")),
         ("a hidden page", |a| {
             let left = a.app.host.studio().before_it_goes().expect("free");
             assert_eq!(
@@ -435,7 +435,7 @@ fn without_it_everything_is_as_before() {
         a.app.desk.notices.clear();
         a.finish(1, 0);
         a.roll_out();
-        for button in ["Keep it", "Drive again", "Watch it", "Leave"] {
+        for button in ["Keep it", "Drive again", "Watch", "Leave"] {
             assert!(a.sees(button), "{how}: {button}\n{}", a.w.text);
         }
         assert!(!a.w.text.contains("Stored as") && a.names_kept().is_empty());
@@ -1056,7 +1056,7 @@ fn a_full_library_makes_room() {
     );
 }
 
-/// Whoever clicks on **Pause** in the moment of the finish has not meant "Watch it", which is there now.
+/// Whoever clicks on **Pause** in the moment of the finish has not meant "Watch", which is there now.
 #[test]
 #[ignore = "needs TMDS_ROM"]
 fn a_click_on_pause_comes_too_late() {
@@ -1064,12 +1064,12 @@ fn a_click_on_pause_comes_too_late() {
     let mut a = with_game(&memory);
     a.finish(1, 0);
     a.turns(1);
-    a.press("Watch it");
+    a.press("Watch");
     a.turns(2);
     assert!(a.is_driving());
     a.frames(40);
     a.turns(1);
-    a.press("Watch it");
+    a.press("Watch");
     a.rest();
     assert!(!a.is_driving());
 }
@@ -2036,6 +2036,8 @@ fn the_fewest_retries_win_everywhere() {
         kept.takes = std::time::Duration::from_millis(400);
     }
     let mut a = App::with([1280, 1000], Box::new(memory.clone()));
+    // Straight to the track, as with a link.
+    a.app.desk.page = Page::Views;
     a.turn_until("the best", |a| {
         let studio = a.app.host.studio();
         let score = studio.read().my_best().map(|b| b.score.retries);
@@ -2182,7 +2184,7 @@ fn a_phone_says_all_of_it() {
         a.says("1 finished drive is not stored: there is no room left on this device.");
         assert!(a.sees("Save it as a file"));
         assert_eq!(camera(&a), was);
-        for text in ["Watch it", "Stop", "Restart", "Sound"] {
+        for text in ["Watch", "Stop", "Restart", "Sound"] {
             let place = a.w.find(text).unwrap_or_else(|| panic!("{size:?}: {text}"));
             assert!(place.left() >= 0.0 && place.right() <= size[0] as f32);
         }
@@ -2365,7 +2367,7 @@ fn hunting_goes_on_without_a_list() {
             a.roll_out();
             a.says("is not stored");
             a.claims_nothing();
-            assert!(a.sees("Watch it") && !a.sees("Keep it"));
+            assert!(a.sees("Watch") && !a.sees("Keep it"));
         }
         a.says("3 finished drives are not stored");
         let became = a.what_became_of_it();

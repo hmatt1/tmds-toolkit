@@ -77,20 +77,6 @@ impl App {
         self.frames(8);
     }
 
-    /// Opens the list of views, whose button is the first with that name.
-    fn open_views(&mut self) {
-        let shown = self.view().to_owned();
-        let mut all = self.w.places.iter();
-        let at = all
-            .find(|(t, _)| t.trim() == shown)
-            .map(|(_, r)| r.center());
-        let app = &mut self.app;
-        self.w.click_at(at.expect("the menu"), |ui| {
-            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
-        });
-        self.frames(8);
-    }
-
     /// Where the race is seen: the largest thing that can be dragged.
     fn picture(&self) -> egui::Rect {
         self.w.ctx.viewport(|v| {
@@ -156,11 +142,7 @@ fn every_list_can_be_reached() {
             }
             let what = |list: &str| format!("{list}, message: {has_message}");
             a.w.is_for_fingers(&what("the race"));
-            for (list, last) in [
-                ("Tracks", "Game files"),
-                ("Overview", "Above the car"),
-                ("More", "on"),
-            ] {
+            for (list, last) in [("Overview", "Above the car"), ("More", "on")] {
                 a.tap(list);
                 a.w.is_for_fingers(&what(list));
                 a.w.scroll_until(last, |ui| {
@@ -169,13 +151,34 @@ fn every_list_can_be_reached() {
                 a.close_lists();
             }
         }
-        // Another view, and back.
-        a.open_views();
-        a.tap("Blocks");
-        assert_eq!(a.view(), "Blocks");
-        a.open_views();
-        a.tap("Tracks");
-        assert_eq!(a.view(), "Tracks");
+        // Every place and each part of the game can be got to, by what is seen there.
+        for part in [
+            "Blocks",
+            "Cars",
+            "Pictures",
+            "Sounds",
+            "Texts",
+            "Game files",
+        ] {
+            a.visit(part);
+            assert_eq!(a.view(), part, "{size:?}");
+        }
+        for (name, page) in [
+            ("Tracks", Page::Tracks),
+            ("Replays", Page::Replays),
+            ("Build", Page::Build),
+            ("Programs and AI", Page::Ai),
+            ("Library", Page::Library),
+            ("Explore the game", Page::Explore),
+            ("Settings", Page::Settings),
+            ("Home", Page::Home),
+        ] {
+            a.visit(name);
+            assert_eq!(a.app.desk.page, page, "{size:?}");
+            if page != Page::Library {
+                a.w.is_for_fingers(name);
+            }
+        }
     }
 }
 
@@ -193,7 +196,9 @@ fn back_closes_what_is_open() {
             a.run(4);
             did
         };
-        assert!(!back(&mut a), "{size:?}: nothing is open");
+        // Only the way out of the track is left.
+        let is_bare = |a: &mut App| a.view() == "Tracks" && a.app.back_deep(&ctx) == 1;
+        assert!(is_bare(&mut a), "{size:?}: nothing is open");
         // A list over the rest, on a sheet, on another page: the last one first.
         a.tap("Stadium A1");
         a.tap("Overview");
@@ -201,42 +206,55 @@ fn back_closes_what_is_open() {
         assert!(back(&mut a));
         assert!(!egui::Popup::is_any_open(&ctx) && a.w.text.contains("Desert"));
         assert!(back(&mut a));
-        assert!(!a.w.text.contains("Desert") && !back(&mut a), "{size:?}");
+        assert!(!a.w.text.contains("Desert") && is_bare(&mut a), "{size:?}");
+        assert!(back(&mut a) && a.app.desk.page == Page::Home);
+        a.tap("More");
         a.tap("Library");
-        assert_eq!(a.app.back_deep(&ctx), 1);
+        assert_eq!(a.app.back_deep(&ctx), 2);
         // The recycle bin was opened from there: one more.
         a.app.desk.page = Page::Bin;
-        assert_eq!(a.app.back_deep(&ctx), 2);
-        assert!(a.app.back(&ctx, true) && a.app.desk.page == Page::Library);
-        assert!(back(&mut a));
-        assert_eq!(a.view(), "Tracks");
+        assert_eq!(a.app.back_deep(&ctx), 3);
+        for to in [Page::Library, Page::More, Page::Home] {
+            assert!(back(&mut a) && a.app.desk.page == to, "{size:?}: {to:?}");
+        }
         assert!(!back(&mut a) && a.app.back_deep(&ctx) == 0);
+        // A track leads back to the place where it was opened.
+        a.visit("Tracks");
+        a.tap("Stadium A2");
+        assert!(a.view() == "Tracks" && a.app.back_deep(&ctx) == 2);
+        assert!(back(&mut a) && a.app.desk.page == Page::Tracks);
+        assert!(back(&mut a) && a.app.desk.page == Page::Home);
+        a.opens_the_track();
         // A card.
         a.tap("More");
         a.tap("Save as video\u{2026}");
         assert!(a.w.text.contains("Save video"), "{}", a.w.text);
         assert!(back(&mut a));
-        assert!(!a.w.text.contains("Save video") && !back(&mut a));
+        assert!(!a.w.text.contains("Save video") && is_bare(&mut a));
         // A race that runs is paused, and then one can leave.
         crate::touch::set_used(&ctx, true);
         a.tap("Drive");
         let patience = crate::test_ui::Patience::new();
-        while !a.app.back(&ctx, false) {
+        while a.app.back_deep(&ctx) == 1 {
             a.run(1);
             patience.check("the race");
         }
         assert!(back(&mut a));
-        assert!(a.w.text.contains("Resume") && !back(&mut a), "{}", a.w.text);
+        assert!(
+            a.w.text.contains("Resume") && is_bare(&mut a),
+            "{}",
+            a.w.text
+        );
         // Stop asks what becomes of the drive: "back" takes the question away.
         a.tap("Stop");
         assert!(a.w.text.contains("Leave") && back(&mut a));
-        assert!(!a.w.text.contains("Leave") && !back(&mut a));
+        assert!(!a.w.text.contains("Leave") && is_bare(&mut a));
     }
     // With a mouse there is a button for each of these, and "back" is the browser's.
     let mut a = App::new([1280, 800]);
     a.game();
     a.frames(8);
-    a.tap("Library");
+    a.visit("Library");
     let ctx = a.w.ctx.clone();
     assert!(!a.app.back(&ctx, true));
 }
@@ -279,7 +297,7 @@ fn the_finish_on_a_phone() {
                     patience.check("the end of the drive");
                 }
                 a.w.is_for_fingers("behind the finish");
-                assert!(a.count("Restart") == 2 && a.w.text.contains("Watch it"));
+                assert!(a.count("Restart") == 2 && a.w.text.contains("Watch"));
             } else {
                 a.says("It is stored in a moment");
             }
@@ -287,7 +305,7 @@ fn the_finish_on_a_phone() {
             assert!(a.app.back(&ctx, true), "{size:?}: leaves the wheel");
             a.run(6);
             assert!(
-                !a.w.text.contains("Watch it") && a.count("OK") <= 1,
+                !a.w.text.contains("Watch") && a.count("OK") <= 1,
                 "{}",
                 a.w.text
             );
@@ -303,8 +321,10 @@ fn the_finish_on_a_phone() {
                 a.run(1);
                 patience.check("the library has it");
             }
-            assert!(
-                !a.app.back(&ctx, false),
+            // Only the way out of the track is left.
+            assert_eq!(
+                a.app.back_deep(&ctx),
+                1,
                 "{size:?}: nothing holds somebody back"
             );
         }
@@ -463,7 +483,8 @@ fn building_on_a_phone() {
             a.tap("Stadium A1");
         }
         let below = a.app.back_deep(&ctx);
-        assert_eq!(below, 1, "{size:?}");
+        // The list, and the way out of the track.
+        assert_eq!(below, 2, "{size:?}");
         a.tap("Build a track");
         a.run(40);
         assert_eq!(a.app.back_deep(&ctx), below + 1, "{size:?}");
@@ -517,8 +538,7 @@ fn changing_a_block_on_a_phone() {
         a.run(8);
         let ctx = a.w.ctx.clone();
         crate::touch::set_used(&ctx, true);
-        a.open_views();
-        a.tap("Blocks");
+        a.visit("Blocks");
         let blocks = a.app.mode.expect("a view");
         a.app.source_views[blocks]
             .select("sta/0x02")
@@ -527,13 +547,14 @@ fn changing_a_block_on_a_phone() {
         a.tap("Change this block");
         a.run(20);
         assert_eq!(a.view(), "Tracks", "{size:?}");
-        assert_eq!(a.app.back_deep(&ctx), 1, "{size:?}");
+        // Out of the editor, and then as many steps as from the blocks.
+        let around = a.app.back_deep(&ctx) - 1;
         a.w.is_large_enough("a block in the editor");
         a.tap("Ground");
         a.run(4);
         a.w.is_large_enough("its grounds");
         assert!(a.picture().height() > 90.0, "{size:?}: {:?}", a.picture());
-        assert_eq!(a.app.back_deep(&ctx), 2, "{size:?}");
+        assert_eq!(a.app.back_deep(&ctx), 2 + around, "{size:?}");
         a.tap("Test drive");
         a.at_the_wheel();
         a.run(4);
@@ -541,16 +562,17 @@ fn changing_a_block_on_a_phone() {
         let how = "At full speed: steer, accelerate or brake, and it is yours";
         assert!(a.w.find(how).is_some(), "{size:?}: cut off\n{}", a.w.text);
         for left in [2, 1, 0] {
-            assert_eq!(a.app.back_deep(&ctx), left + 1, "{size:?}");
+            assert_eq!(a.app.back_deep(&ctx), left + 1 + around, "{size:?}");
             assert!(a.app.back(&ctx, true));
             a.run(10);
         }
-        assert_eq!(a.app.back_deep(&ctx), 0, "{size:?}");
+        assert_eq!(a.app.back_deep(&ctx), around, "{size:?}");
         assert_eq!(a.view(), "Blocks", "{size:?}");
         // From a page of the library it goes on through that.
         a.tap("Change this block");
         a.run(20);
         a.app.block_from = Some((CameFrom::Page(Page::Library), true));
+        a.app.desk.by_more = false;
         assert_eq!(a.app.back_deep(&ctx), 2, "{size:?}");
         assert!(a.app.back(&ctx, true));
         a.run(10);
@@ -748,16 +770,16 @@ fn a_3d_model_on_a_phone() {
         assert!(!a.w.text.contains("Light as in the game") && a.count("Close") == 1);
         assert!(a.app.back(&ctx, true));
         a.run(3);
-        assert!(!a.app.back(&ctx, false));
+        assert_eq!(a.app.back_deep(&ctx), 1);
 
         a.open(&glb);
         assert!(a.app.desk.page == Page::Single);
-        a.says("Back to Tracks");
+        a.says("    Stadium A1");
         assert!(a.app.back(&ctx, true));
         a.run(3);
         assert_eq!(a.view(), "Tracks");
         a.open(&glb);
-        a.tap("Back to Tracks");
+        a.goes_back("Stadium A1");
         assert_eq!(a.view(), "Tracks");
     }
 }
@@ -798,7 +820,7 @@ fn turning_the_phone_loses_no_edit() {
         a.w.size = size;
         a.run(6);
         a.w.is_for_fingers("a drive is kept");
-        for said in ["Drive 1 is ", "Watch it", "Save as a file", "Drive again"] {
+        for said in ["Drive 1 is ", "Watch", "Save as a file", "Drive again"] {
             assert!(a.w.text.contains(said), "{size:?}: {said}\n{}", a.w.text);
         }
         let picture = a.picture();

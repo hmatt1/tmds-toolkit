@@ -183,7 +183,7 @@ fn the_bin_has_a_page() {
         a.says("\"Dash\" is deleted.");
         assert_eq!((a.binned().len(), stored(&memory).1.len()), (0, 3));
         a.move_named("Lap");
-        a.press("Back to the library");
+        a.goes_back("Library");
         a.frames(2);
         assert_eq!(a.buttons("Open the bin"), 1);
     }
@@ -1051,7 +1051,7 @@ fn a_program_changes_nothing_that_is_stored() {
     assert!(a.on_track().is_empty() && a.names_kept().len() == 2);
     // There again in the library, for the person.
     a.go_to_library();
-    a.press("Watch it");
+    a.press("Watch");
     a.rest();
     assert_eq!(a.on_track().len(), 1);
     drop(a);

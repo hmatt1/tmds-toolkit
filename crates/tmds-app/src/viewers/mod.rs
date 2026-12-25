@@ -13,12 +13,15 @@ pub mod nations;
 pub mod nations_made_up;
 pub mod track;
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use eframe::egui;
 use eframe::egui_wgpu;
 use tmds_core::blocks::BlockFile;
 use tmds_core::save::SaveFile;
+use tmds_core::tracks::TrackSource;
+use tmds_session::Score;
 use tmds_session::build::TrackFromFile;
 
 use crate::data_source::DataSource;
@@ -201,6 +204,32 @@ pub trait SourceView {
     ) -> bool {
         false
     }
+    /// Draws the page on which somebody picks a track, if it is a view of tracks. `medals`: to watch the medal ghosts, which only races have. Whether one was
+    /// opened.
+    fn pick_a_track(&mut self, _ui: &mut egui::Ui, _medals: bool) -> bool {
+        false
+    }
+    /// Draws what holds everywhere, for the page *Settings*.
+    fn settings(&mut self, _ui: &mut egui::Ui) {}
+    /// Draws the list of the tracks that somebody has built, with the way to begin one, if it is a view of tracks. Whether one was opened: in the builder, or
+    /// `false` to be looked at.
+    fn your_tracks(&mut self, _ui: &mut egui::Ui) -> Option<bool> {
+        None
+    }
+    /// From which place the builder was opened, by its name; `None`: from a track, which is there again behind it. Whether somebody has just left it for that place.
+    fn is_behind_the_builder(&mut self, _place: Option<&str>) -> bool {
+        false
+    }
+    /// The best that the person has driven on each track, as far as the library knows.
+    fn best_ones(&mut self, _all: &Rc<HashMap<TrackSource, Score>>) {}
+    /// What the open track is called, if it is a view of tracks. `None` as well while somebody builds: the builder has a bar of its own, and its own way back.
+    fn is_about(&self) -> Option<String> {
+        None
+    }
+    /// What somebody goes on with who opens this view.
+    fn goes_on(&mut self, _ctx: &egui::Context) -> Option<GoesOn> {
+        None
+    }
     /// These saves are open now. `arrived`: one that is to be shown. Whether this view shows the tracks in them.
     fn set_saves(&mut self, _saves: &[OpenSave], _arrived: Option<u32>) -> bool {
         false
@@ -239,10 +268,18 @@ pub trait SourceView {
     fn back_deep(&mut self) -> usize {
         usize::from(self.back(false))
     }
-    /// On a phone that lies on its side the app's menu is beside the view, with room below it for the view's own ways.
+    /// On a phone the view's own ways, to other tracks and cameras, are in the app's bar beside the way back; on its side below that.
     fn beside(&mut self, _ui: &mut egui::Ui) {}
     /// Draw the whole view (it fills the window below the menu bar, above the status bar).
     fn ui(&mut self, ui: &mut egui::Ui);
+}
+
+/// What somebody was at the last time. No `Debug`: names are personal.
+pub struct GoesOn {
+    /// "Go on with", "Go on building".
+    pub what: &'static str,
+    pub name: String,
+    pub picture: Option<egui::TextureHandle>,
 }
 
 /// A save that is open. No `Debug`: names are personal.

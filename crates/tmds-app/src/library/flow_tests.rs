@@ -92,6 +92,7 @@ impl App {
         for i in 0..20_000 {
             self.frames(1);
             if self.app.desk.game.is_some() {
+                self.goes_on();
                 self.frames(3);
                 return painted;
             }
@@ -177,10 +178,12 @@ fn two_actions_the_first_time_and_none_after_that() {
             assert!(a.app.desk.notices.is_empty() && a.w.text.contains("Overview"));
             // On a phone there is room only for what is wanted there.
             if size[0] > 560 {
-                a.says("Your game came out of the library in");
-                assert!(a.sees("Game files"));
+                assert!(a.sees("Explore the game") && a.sees("Settings"));
             }
-            assert!(a.sees("Library") && a.w.text.contains("Tracks"));
+            // From an open track there is a way back, and that leads on to the library.
+            assert!(a.w.text.contains("Home"));
+            a.visit("Library");
+            assert!(a.app.desk.page == Page::Library);
         }
     }
 }
@@ -244,7 +247,7 @@ fn a_game_that_is_not_to_be_kept_is_not() {
         "more was stored than the choice"
     );
     a.press("OK");
-    a.press("Library");
+    a.visit("Library");
     a.frames(1);
     assert!(
         a.sees("32 MB · not stored") && !a.sees("Forget"),
@@ -277,14 +280,14 @@ fn a_game_that_is_not_to_be_kept_is_not() {
 fn everything_is_forgotten_at_once() {
     let place = Place::new("everything");
     let dir = Folder::new("everything-files");
-    let mut a = App::with([390, 900], place.open());
+    let mut a = App::with([390, 1000], place.open());
     a.open(&rom_path());
     a.open(&dir.file("my.sav", &one_track("FIRST")));
     a.open(&dir.file("car.nsbmd", &synth::Spec::new(1).build()));
     // Something that is not ours.
     std::fs::write(place.path().join("diary.txt"), b"mine").expect("writes");
     a.app.desk.notices.clear();
-    a.press("Library");
+    a.visit("Library");
     a.frames(1);
     a.click("Forget everything…");
     a.frames(1);
@@ -314,11 +317,12 @@ fn a_single_file_opens_on_top() {
     a.app.desk.notices.clear();
     let game = Rc::as_ptr(a.app.desk.game.as_ref().expect("the game"));
     for view in ["Cars", "Game files", "Tracks"] {
-        a.click(view);
+        a.shows(view);
         a.frames(2);
         a.open(&dir.file("car.nsbmd", &synth::Spec::new(1).build()));
         assert!(a.sees("Reset view") && a.sees("car.nsbmd"));
-        a.click(&format!("Back to {view}"));
+        // A track has a name.
+        a.goes_back(if view == "Tracks" { "FIRST" } else { view });
         a.frames(2);
         assert_eq!(a.view(), view);
     }
@@ -327,7 +331,7 @@ fn a_single_file_opens_on_top() {
     assert!(std::ptr::eq(game, now) && a.app.desk.saves.len() == 1);
     // A view's own button leads away from it as well.
     a.open(&dir.file("car.nsbmd", &synth::Spec::new(1).build()));
-    a.click("Blocks");
+    a.visit("Blocks");
     a.frames(2);
     assert_eq!(a.view(), "Blocks");
 }
@@ -404,7 +408,7 @@ fn without_storage_everything_works_until_the_window_is_closed() {
         a.open(&dir.file("my.sav", &one_track("FIRST")));
         a.open(&dir.file("car.nsbmd", &synth::Spec::new(1).build()));
         a.app.desk.notices.clear();
-        a.press("Library");
+        a.visit("Library");
         a.frames(1);
         a.says("The toolkit can't keep files on this computer");
         assert!(!a.w.text.contains("Forget") && !a.w.text.contains("Keep it"));
@@ -468,7 +472,7 @@ fn a_damaged_game_is_explained_and_repaired() {
     a.load();
     a.says("Your game was damaged while it was stored. Forget it, or add it again.");
     assert!(a.sees("Add your game…") && a.app.desk.game.is_none());
-    a.press("Library");
+    a.visit("Library");
     a.frames(1);
     a.says("This file was damaged while it was stored.");
     // Added again, it is whole, also with the box unticked: it is kept already.
@@ -564,7 +568,7 @@ fn a_save_can_be_open_without_being_kept() {
     a.load();
     a.says(KEPT);
     assert_eq!(a.saves(), ["s2 Summer kept"]);
-    a.press("Library");
+    a.visit("Library");
     a.frames(1);
     a.press("Move to the bin");
     a.load();
@@ -815,7 +819,7 @@ fn the_box_is_remembered() {
     a.open(&dir.file("a.sav", &with_tracks(&["ONE"])));
     a.says("Your save is open until you close this window.");
     // On the Library page, too. What is open is not kept by that.
-    a.press("Library");
+    a.visit("Library");
     a.frames(1);
     a.says("Files that are stored already stay until you delete them, and so does what is in the recycle bin.");
     a.click(BOX);
@@ -922,7 +926,7 @@ fn a_save_gets_another_name() {
     a.drop_files(&files);
     let rename = |a: &mut App, name: &str| {
         a.app.desk.notices.clear();
-        a.press("Library");
+        a.visit("Library");
         a.frames(2);
         // The last one is that of "b".
         a.press("Rename");
@@ -990,10 +994,12 @@ fn twenty_saves_come_back() {
     a.open(&dir.file("save 0.sav", &with_tracks(&newer)));
     a.tells("Your save was updated: 1 new track.");
     assert_eq!(a.saves(), all);
-    a.w.size = [390, 2600];
-    a.press("Library");
+    a.w.size = [390, 2800];
     a.frames(2);
-    assert_eq!(a.w.text.matches("1 track · stored").count(), 19);
+    a.visit("Library");
+    a.frames(2);
+    let stored = a.w.text.matches("1 track · stored").count();
+    assert_eq!(stored, 19, "{}", a.w.text);
     a.says("Forget everything…");
 }
 
@@ -1089,7 +1095,7 @@ fn a_single_file_is_kept_on_demand() {
     let mut a = App::with([390, 900], place.open());
     a.load();
     assert!(a.app.desk.single.is_none(), "nobody has asked for it");
-    a.press("Library");
+    a.visit("Library");
     a.frames(1);
     a.says("Model · 472 bytes · stored");
     a.press("Rename");
@@ -1100,14 +1106,14 @@ fn a_single_file_is_kept_on_demand() {
     a.press("Open");
     a.load();
     assert!(a.sees("My car") && a.sees("Reset view"), "{}", a.w.text);
-    a.press("Back to the library");
+    a.goes_back("Library");
     a.frames(1);
     assert!(!a.sees("Close"));
     // Moved to the bin while it is not even open, it can still come back.
     drop(a);
     let mut a = App::with([390, 900], place.open());
     a.load();
-    a.press("Library");
+    a.visit("Library");
     a.frames(1);
     a.press("Move to the bin");
     a.load();
@@ -1165,7 +1171,12 @@ fn the_open_track_follows_its_save() {
     assert!(a.w.text.contains("ONE"));
 
     // While a race of the game plays, it goes on.
-    a.click("Stadium");
+    // In the list beside the track, which has it before the details do.
+    let at = a.w.places.iter().find(|(t, _)| t == "Stadium");
+    let at = at.expect("the list").1.center();
+    a.w.click_at(at, |ui| {
+        eframe::App::ui(&mut a.app, ui, &mut eframe::Frame::_new_kittest());
+    });
     a.click("Stadium A2");
     let studio = a.app.host.studio();
     for i in 0.. {
@@ -1286,7 +1297,7 @@ fn a_game_that_cannot_be_read_is_not_called_damaged() {
         a.load();
         a.says("Your game couldn't be opened just now.");
         assert!(!a.w.text.contains("damaged") && !a.w.text.contains("Forget"));
-        a.press("Library");
+        a.visit("Library");
         a.frames(1);
         a.says("It couldn't be opened just now.");
         // It has not become better, and it is not said twice.
@@ -1511,7 +1522,7 @@ fn a_library_in_use_is_not_called_empty() {
     a.says(IN_USE);
     assert!(a.sees("Add your game…") && !a.w.text.contains("for next time"));
     a.open(&dir.file("car.nsbmd", &synth::Spec::new(1).build()));
-    a.press("Library");
+    a.visit("Library");
     a.frames(1);
     a.says(IN_USE);
     assert!(!a.w.text.contains("Nothing is stored"), "{}", a.w.text);
@@ -1560,11 +1571,11 @@ fn two_windows_see_each_others_changes() {
     assert!(b.app.desk.game.is_some() && b.is_kept());
     assert_eq!(b.view(), "Tracks");
     // Forgotten there, it stays open here, and says that it is only open.
-    a.press("Library");
+    a.visit("Library");
     a.frames(1);
     a.press("Forget");
     a.load();
-    b.click("Library");
+    b.visit("Library");
     b.comes_back();
     assert!(b.app.desk.game.is_some() && !b.is_kept());
     assert!(b.sees("32 MB · not stored"), "{}", b.w.text);
@@ -1694,7 +1705,7 @@ fn nothing_personal_is_stored_or_shown_elsewhere() {
     a.open(&game);
     assert!(a.is_kept());
     leaks.check(&a, "the game", false);
-    a.click("Game files");
+    a.visit("Game files");
     a.frames(2);
     leaks.check(&a, "the game's files", false);
     // What is open is written a moment later.
@@ -1731,7 +1742,7 @@ fn nothing_personal_is_stored_or_shown_elsewhere() {
     };
     a.frames(1);
     named(&mut leaks, &a, "a single file");
-    a.press("Library");
+    a.visit("Library");
     a.frames(2);
     named(&mut leaks, &a, "the library");
     assert!(!a.w.text.contains(TRACK) && !a.w.text.contains(AUTHOR));
@@ -1758,13 +1769,13 @@ fn nothing_personal_is_stored_or_shown_elsewhere() {
         "Texts",
         "Game files",
     ] {
-        a.click(view);
+        a.visit(view);
         a.frames(2);
         leaks.check(&a, view, false);
     }
 
     // After "Forget everything" nothing is left, and what was painted is gone.
-    a.press("Library");
+    a.visit("Library");
     a.frames(1);
     a.click("Forget everything…");
     a.frames(1);

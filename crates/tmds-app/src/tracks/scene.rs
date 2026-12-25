@@ -537,7 +537,7 @@ pub fn time_text(raw: i32) -> String {
 }
 
 /// The medals' colours, and the author's.
-const AUTHOR: [u8; 3] = [90, 200, 120];
+pub const AUTHOR: [u8; 3] = [90, 200, 120];
 pub const GOLD: [u8; 3] = [240, 200, 60];
 pub const SILVER: [u8; 3] = [190, 195, 205];
 pub const BRONZE: [u8; 3] = [205, 135, 80];

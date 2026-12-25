@@ -652,7 +652,10 @@ impl TmdsApp {
         self.host
             .studio()
             .send(BuildOpen::of(build::TrackRef::Number(number)));
+        // From an open track the way out leads back to that.
+        let is_from_a_place = !self.is_at_tracks();
         self.show_first_view();
+        self.desk.for_building = is_from_a_place;
     }
 
     // --- what the view asks for, and is told ------------------------------------------------------------------

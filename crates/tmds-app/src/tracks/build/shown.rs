@@ -1,4 +1,4 @@
-//! A track that is built here, shown like any other race: with the ghosts that were driven on it, and with the game's cameras. *Watch it* in the library
+//! A track that is built here, shown like any other race: with the ghosts that were driven on it, and with the game's cameras. *Watch* in the library
 //! leads here (`docs/studio/more-tracks.md` 6). Back into the builder leads one button.
 
 #![forbid(clippy::disallowed_methods)]

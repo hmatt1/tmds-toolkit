@@ -15,7 +15,7 @@ use tmds_core::tracks::TrackSource;
 use tmds_session::build;
 use web_time::{Duration, Instant};
 
-use super::{TmdsApp, mode_buttons, say, view_named};
+use super::{TmdsApp, say, view_named};
 use crate::data_source::{DataSource, LoadedFile};
 use crate::files::Files;
 use crate::intake::{self, Intake, WholeGhost};
@@ -122,7 +122,20 @@ pub const FILES_VIEW: &str = "Game files";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
-    /// The game's views and files; without a game the page that asks for it.
+    /// Where the app begins, and from where everything is reached; without a game the page that asks for it.
+    Home,
+    /// Where somebody picks a track.
+    Tracks,
+    Replays,
+    Build,
+    Ai,
+    /// What leads to the views that look into the game.
+    Explore,
+    /// What holds everywhere.
+    Settings,
+    /// On a phone: the places for which its bar has no room.
+    More,
+    /// One of the game's views, as an open track, or its files.
     Views,
     Library,
     /// The recycle bin, which is part of the library.
@@ -204,7 +217,7 @@ pub struct Held {
 
 /// A ghost that is only open now: not kept, or not yet.
 pub struct OpenGhost {
-    id: u32,
+    pub(super) id: u32,
     pub held: Held,
 }
 
@@ -340,7 +353,7 @@ impl Do {
                 return format!("Yes, update \"{}\"{how}", s.name);
             }
             Self::IsNew(_) => "No, it's another one",
-            Self::Watch(_) => "Watch it",
+            Self::Watch(_) => "Watch",
             Self::WatchTries(_) => "Watch them",
             Self::OnTrack(_, t) => return race_name(t),
             Self::TryAgain => "Try again",
@@ -501,6 +514,8 @@ pub enum Want {
     Change,
     /// A ghost, for the layout in it: a drive on the same solution is to be watched.
     LayOut,
+    /// As a file of one's own, to give it away.
+    Save,
 }
 
 /// What is open, what is kept, and which page is shown.
@@ -508,7 +523,17 @@ pub struct Desk {
     pub library: Library,
     pub page: Page,
     /// Where "Back" leads from a single file.
-    back: Page,
+    pub(super) back: Page,
+    /// The same from a view: the place where it was opened.
+    pub(super) from: Page,
+    /// The page of the last turn.
+    pub(super) was_on: Page,
+    /// Somebody has gone from there straight into the builder: the way out of it leads there again.
+    pub(super) for_building: bool,
+    /// Somebody has come by *More*, on a phone.
+    pub(super) by_more: bool,
+    /// Which ghosts are on the page *Replays*.
+    pub(super) replays: super::places::Whose,
     pub game: Option<Rc<RomSource>>,
     /// In the order of the lists: the command line's first, then as they are in the library.
     pub saves: Vec<OpenSave>,
@@ -551,6 +576,10 @@ pub struct Desk {
     /// The file that is ready to be saved: its name, its bytes, and what else is to be said about it.
     exported: Option<(String, Vec<u8>)>,
     remark: String,
+    /// A ghost, or a training, that is ready to be saved as a file: its name and its bytes.
+    pub(super) leaves: Option<(String, Kind, Vec<u8>)>,
+    /// What saves it. One for itself: what comes of a library is said in other words.
+    pub(super) ghost_saver: Saver,
     pub saver: Saver,
     /// Saves that were closed, by their hash, and the first request after that: an older one does not bring them back.
     closed: Vec<(String, u64)>,
@@ -598,8 +627,13 @@ impl Desk {
         library.attach(ctx);
         Self {
             library,
-            page: Page::Views,
-            back: Page::Views,
+            page: Page::Home,
+            back: Page::Home,
+            from: Page::Home,
+            was_on: Page::Home,
+            for_building: false,
+            by_more: false,
+            replays: Default::default(),
             game: None,
             saves: Vec::new(),
             last_save: 0,
@@ -628,6 +662,8 @@ impl Desk {
             is_exporting: false,
             exported: None,
             remark: String::new(),
+            leaves: None,
+            ghost_saver: Saver::default(),
             saver: Saver::default(),
             closed: Vec::new(),
             single: None,
@@ -799,12 +835,14 @@ impl TmdsApp {
     /// A game out of a file that somebody has chosen.
     fn add_game(&mut self, rom: RomSource, by_hand: bool) {
         let fresh = self.desk.game.is_none();
+        let mut arrived = false;
         if fresh {
             say(&format!("opened the ROM: {}", rom.summary()));
             if by_hand && self.desk.arrived.is_none() {
                 // "Now add your game", said the page, for the tracks in the save.
                 self.desk.arrived = self.desk.saves.last().map(|s| s.id);
             }
+            arrived = self.desk.arrived.is_some();
             self.show_game(Rc::new(rom));
         }
         // Whoever looks at a 3D model has added the game for it: now its original stands beside it. The same for a block, which can be used now, and a track, which can be opened.
@@ -815,7 +853,8 @@ impl TmdsApp {
             )
         };
         if self.desk.page != Page::Single || !self.desk.single.as_ref().is_some_and(is_glb) {
-            self.desk.page = Page::Views;
+            // With the tracks of a save that has waited for it, else where everything begins.
+            self.desk.page = if arrived { Page::Views } else { Page::Home };
         }
         if by_hand {
             self.desk.added = Some(!fresh);
@@ -1367,7 +1406,25 @@ impl TmdsApp {
     }
 
     /// What the page says about a ghost: its time, the race it is on, if the game is open, and what is known of its buttons.
-    fn ghost_text(&self, file: &str, facts: Option<&Facts>, on: Option<&str>, len: u64) -> String {
+    /// Where it was driven, and how fast: the track and the time.
+    pub(super) fn told_of_ghost(&self, i: &Item) -> String {
+        let places = self.places(&i.file, i.on.as_deref());
+        let place = match &places[..] {
+            [one] => Some(self.place_name(one)),
+            _ => None,
+        };
+        let time = i.ghost.as_ref().map(Facts::time_text);
+        let all: Vec<String> = place.into_iter().chain(time).collect();
+        all.join(" \u{b7} ")
+    }
+
+    pub(super) fn ghost_text(
+        &self,
+        file: &str,
+        facts: Option<&Facts>,
+        on: Option<&str>,
+        len: u64,
+    ) -> String {
         let Some(facts) = facts else {
             return format!("Ghost · {}", rules::size(len));
         };
@@ -2171,8 +2228,15 @@ impl TmdsApp {
         } else {
             SingleKind::Script
         };
-        if self.desk.page != Page::Single {
-            self.desk.back = self.desk.page;
+        match self.desk.page {
+            Page::Single => {}
+            // That page goes with what it is about: it would lead back here, and this there.
+            Page::IntoGame => {
+                if self.behind(Page::IntoGame) != Some(Page::Single) {
+                    self.desk.back = Page::Views;
+                }
+            }
+            page => self.desk.back = page,
         }
         // The old one's GPU resources first.
         self.desk.single = None;
@@ -2199,19 +2263,6 @@ impl TmdsApp {
             let source: Rc<dyn DataSource> = file.clone();
             single.files = Files::beside(source, game, self.render_state.clone());
         }
-    }
-
-    /// What "Back" calls the place it leads to.
-    fn back_to(&self) -> String {
-        if self.desk.back == Page::Library {
-            return "Back to the library".into();
-        }
-        if self.desk.game.is_none() {
-            let save = !self.desk.saves.is_empty();
-            return if save { "Back to your save" } else { "Back" }.into();
-        }
-        let view = self.mode.and_then(|i| self.source_views.get(i));
-        format!("Back to {}", view.map_or(FILES_VIEW, |v| v.title()))
     }
 
     // --- messages -------------------------------------------------------------------------------------------
@@ -2452,6 +2503,7 @@ impl TmdsApp {
         }
         self.poll_library(ctx);
         self.after_loading(ctx);
+        self.follow_ghost_file(ctx);
     }
 
     /// Applies the startup options once the last of the files is there, or has been given up.
@@ -2925,6 +2977,9 @@ impl TmdsApp {
             (_, None) => {}
             (_, Some(Want::Share)) => self.read_to_share(&item.file, Some(bytes)),
             (GHOST, Some(want)) => self.ghost_out_of_library(item, bytes, want),
+            (PACK, Some(Want::Save)) => {
+                self.desk.leaves = Some((item.name.clone(), Kind::Pack, bytes));
+            }
             (PACK, Some(_)) => self.pack_out_of_library(item, bytes),
             (BLOCK, Some(Want::Use)) => self.block_out_of_library(item, &bytes),
             (BLOCK, Some(Want::Change)) => self.go_on_with(item, &bytes),
@@ -2964,6 +3019,10 @@ impl TmdsApp {
             }
             Want::Track => self.put_on_track(&held),
             Want::LayOut => self.lay_out(&held.file.bytes),
+            Want::Save => {
+                let bytes = held.file.bytes.to_vec();
+                self.desk.leaves = Some((held.name.clone(), Kind::Ghost, bytes));
+            }
             Want::Show | Want::Use | Want::Share | Want::Change => {}
         }
     }
@@ -3081,13 +3140,15 @@ impl TmdsApp {
         desk.exported = None;
         desk.lost = false;
         desk.saver.forget();
+        desk.leaves = None;
+        desk.ghost_saver.forget();
         desk.parting.clear();
         desk.coming.clear();
         desk.renaming = None;
         desk.notices.clear();
         desk.keeping.clear();
         desk.added = None;
-        desk.page = Page::Views;
+        desk.page = Page::Home;
         // Nor what is still being read.
         desk.asked_from = self.loader.next_number();
         self.last_load = None;
@@ -3195,6 +3256,9 @@ impl TmdsApp {
                     self.watch(&file);
                 }
             }
+            Act::SaveFile(thing) => self.save_ghost(thing),
+            Act::Change(id) => self.want(id.clone(), Want::Change),
+            Act::UseBlock(id) => self.want(id.clone(), Want::Use),
             Act::Show(Thing::Pack(file)) => self.watch_pack(file),
             Act::Keep(thing) => self.keep_as_it_is(thing),
             Act::Remove(thing) => self.remove(thing),
@@ -3203,6 +3267,7 @@ impl TmdsApp {
             Act::AskDelete(items) => self.ask_delete(items),
             Act::OpenBin => self.desk.page = Page::Bin,
             Act::OpenLibrary => self.desk.page = Page::Library,
+            Act::OpenPrograms => self.desk.page = Page::Ai,
             Act::MoreOfBin => self.show_more_of_bin(),
             Act::Close(Thing::Game) => self.close_game(),
             Act::Close(Thing::Save(id)) => self.close_save(*id),
@@ -3257,27 +3322,40 @@ impl TmdsApp {
                 Page::Library | Page::Bin | Page::Share | Page::IntoGame
             ) && self.desk.is_bare()
         {
-            self.desk.page = Page::Views;
+            self.desk.page = Page::Home;
         }
-        if self.desk.page != Page::Library {
+        // What is in the library can be seen without a game.
+        let needs_a_game = matches!(
+            self.desk.page,
+            Page::Tracks | Page::Replays | Page::Build | Page::Explore
+        );
+        if needs_a_game && self.desk.game.is_none() {
+            self.desk.page = Page::Home;
+        }
+        self.follow_page();
+        if !matches!(self.desk.page, Page::Library | Page::Replays | Page::Ai) {
             self.desk.renaming = None;
         }
         // At the start it comes with the game, or not at all.
-        let starting = self.desk.is_starting() && self.desk.page == Page::Views;
+        let is_first = matches!(self.desk.page, Page::Home | Page::Views);
+        let starting = self.desk.is_starting() && is_first;
         if !self.desk.is_bare() && !starting {
             match phone::held(ui.ctx()) {
                 phone::Held::No => {
-                    egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+                    egui::Panel::top("menu").show(ui, |ui| self.places_bar(ui));
                 }
-                phone::Held::Upright => {
-                    let row = egui::Panel::top("menu");
-                    row.show(ui, |ui| ui.horizontal(|ui| self.small_menu(ui)));
-                }
+                phone::Held::Upright => {}
                 phone::Held::Lying => {
                     let beside = egui::Panel::left("menu_beside").exact_size(BESIDE);
                     beside.resizable(false).show(ui, |ui| self.menu_beside(ui));
                 }
             }
+        }
+        if !starting && !self.desk.is_bare() && self.has_places_below(ui.ctx()) {
+            egui::Panel::bottom("places").show(ui, |ui| self.places_below(ui));
+        }
+        if self.has_head() && phone::held(ui.ctx()) != phone::Held::Lying {
+            egui::Panel::top("head").show(ui, |ui| self.head(ui));
         }
         if self.desk.page == Page::Single {
             egui::Panel::top("single").show(ui, |ui| self.single_bar(ui));
@@ -3314,24 +3392,20 @@ impl TmdsApp {
         )
     }
 
-    /// How many pages somebody has opened from another one, as the recycle bin from the library: each has its own "back".
+    /// How many pages lie one behind the other, each with its own "back".
     #[cfg(any(target_arch = "wasm32", test))]
     pub(super) fn pages_deep(&self, page: Page) -> usize {
-        let of = |page| match page {
-            Page::Views => 0,
-            Page::Library | Page::Single | Page::Share | Page::IntoGame => 1,
-            Page::Bin => 2,
-        };
         let card = usize::from(page == Page::Library && self.desk.room.is_some());
-        let behind = self.desk.into_game.as_ref().map(|i| i.back());
-        match page {
-            Page::IntoGame if behind == Some(Page::Single) => 2 + of(self.desk.back),
-            Page::Single => 1 + of(self.desk.back),
-            page => of(page) + card,
+        let mut deep = card;
+        let mut now = page;
+        // Never in a circle: a file that was opened over a view leads there, and that to its place.
+        while let Some(to) = self.behind(now).filter(|_| deep < 8) {
+            (now, deep) = (to, deep + 1);
         }
+        deep
     }
 
-    /// From the library, or from a single file, to where one came from. Whether there is such a page. `does`: do it.
+    /// To where one came from. Whether there is such a page. `does`: do it.
     #[cfg(any(target_arch = "wasm32", test))]
     pub(super) fn leaves_page(&mut self, does: bool) -> bool {
         // The card with what would go into the bin.
@@ -3341,12 +3415,8 @@ impl TmdsApp {
             }
             return true;
         }
-        let to = match self.desk.page {
-            Page::Views => return false,
-            Page::Library | Page::Share => Page::Views,
-            Page::IntoGame => (self.desk.into_game.as_ref()).map_or(Page::Views, |i| i.back()),
-            Page::Bin => Page::Library,
-            Page::Single => self.desk.back,
+        let Some(to) = self.leads_back() else {
+            return false;
         };
         if does {
             self.desk.page = to;
@@ -3354,35 +3424,7 @@ impl TmdsApp {
         true
     }
 
-    /// For a phone: the views are in a list, so that all of it is one row.
-    fn small_menu(&mut self, ui: &mut egui::Ui) {
-        self.library_buttons(ui);
-        if self.source_views.is_empty() {
-            return;
-        }
-        let shown = (self.desk.page == Page::Views).then_some(self.mode);
-        let title = |mode: Option<usize>| match mode.and_then(|i| self.source_views.get(i)) {
-            Some(v) => v.title(),
-            None => FILES_VIEW,
-        };
-        let now = shown.map_or("Go to", title);
-        let titles = self.source_views.iter().map(|v| v.title());
-        let mut chosen = shown;
-        let wide = ui.available_width();
-        let button = crate::widgets::opens(ui, now, shown.is_some(), wide);
-        let list = egui::Popup::menu(&button).show(|ui| {
-            phone::dress_list(ui);
-            phone::scrolls(ui, |ui| mode_buttons(ui, &mut chosen, titles))
-        });
-        if list.is_some_and(|l| l.inner)
-            && let Some(mode) = chosen
-        {
-            self.mode = mode;
-            self.desk.page = Page::Views;
-        }
-    }
-
-    /// The same on its side, and below it what belongs to the view.
+    /// A phone on its side has the places in a column beside the page, and with a track open the way back and what belongs to that.
     fn menu_beside(&mut self, ui: &mut egui::Ui) {
         let layout = egui::Layout::top_down_justified(egui::Align::Center);
         let area = egui::ScrollArea::vertical().id_salt("menu_beside");
@@ -3391,10 +3433,16 @@ impl TmdsApp {
                 // The names of tracks need all of the width.
                 ui.spacing_mut().button_padding.x = 6.0;
                 self.news(ui);
-                self.small_menu(ui);
-                if self.desk.page == Page::Views
-                    && let Some(view) = self.mode.and_then(|i| self.source_views.get_mut(i))
-                {
+                if self.desk.page != Page::Views {
+                    // One that lies behind a place, as the recycle bin.
+                    if self.leads_back().is_some_and(|to| to != Page::Home) {
+                        self.back_beside(ui);
+                        ui.separator();
+                    }
+                    return self.places_beside(ui);
+                }
+                self.back_beside(ui);
+                if let Some(view) = self.mode.and_then(|i| self.source_views.get_mut(i)) {
                     ui.separator();
                     view.beside(ui);
                 }
@@ -3404,10 +3452,7 @@ impl TmdsApp {
 
     /// Somebody drives, and sees it.
     fn is_at_the_race(&self) -> bool {
-        let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
-        let tracks = view_named(&titles, FIRST_VIEW);
-        let is_seen = tracks.is_some() && self.mode == tracks && self.desk.page == Page::Views;
-        is_seen && self.host.shell().session().state().drive.is_on()
+        self.is_at_tracks() && self.host.shell().session().state().drive.is_on()
     }
 
     /// **Nothing that comes by itself changes the size of the picture while somebody drives.** So messages lie over it, and those that can wait come as soon as
@@ -3461,39 +3506,10 @@ impl TmdsApp {
             });
     }
 
-    fn menu_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            self.library_buttons(ui);
-            if self.source_views.is_empty() {
-                return;
-            }
-            ui.separator();
-            let mut shown = (self.desk.page == Page::Views).then_some(self.mode);
-            let titles = self.source_views.iter().map(|v| v.title());
-            if mode_buttons(ui, &mut shown, titles)
-                && let Some(mode) = shown
-            {
-                self.mode = mode;
-                self.desk.page = Page::Views;
-            }
-        });
-    }
-
-    fn library_buttons(&mut self, ui: &mut egui::Ui) {
-        let is_there = matches!(self.desk.page, Page::Library | Page::Bin);
-        let library = ui.selectable_label(is_there, "Library");
-        let hover = "Your game, your saves, and what is stored on this device";
-        if library.on_hover_text(hover).clicked() {
-            self.desk.page = Page::Library;
-        }
-        let text = if viewers::on_a_phone(ui) {
-            " + "
-        } else {
-            "+ Add file"
-        };
+    pub(super) fn add_button(&mut self, ui: &mut egui::Ui) {
         let enabled = !self.loader.is_busy();
         let least = egui::vec2(phone::at_least(ui, 0.0), 0.0);
-        let add = ui.add_enabled(enabled, egui::Button::new(text).min_size(least));
+        let add = ui.add_enabled(enabled, egui::Button::new("+ Add file").min_size(least));
         add.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Add a file"));
         let hover = "Add a file: your game, a save or a ghost of it, a single model or script, a track from a friend, an exported library. Or drop it anywhere.";
         if add.on_hover_text(hover).clicked() {
@@ -3502,7 +3518,7 @@ impl TmdsApp {
     }
 
     fn single_bar(&mut self, ui: &mut egui::Ui) {
-        let back = self.back_to();
+        let back = self.name_behind();
         let Some(single) = &self.desk.single else {
             return;
         };
@@ -3512,7 +3528,7 @@ impl TmdsApp {
         let changing = self.desk.library.is_changing();
         let (leave, keep) = ui
             .horizontal_wrapped(|ui| {
-                let leave = ui.button(back).clicked();
+                let leave = super::places::back_button(ui, &back);
                 ui.strong(&single.name);
                 let what = match single.kind {
                     SingleKind::Model => "model",
@@ -3581,9 +3597,41 @@ impl TmdsApp {
                 let page = egui::CentralPanel::default();
                 act = page.show(ui, |ui| self.bin_page(ui)).inner;
             }
-            Page::Views if self.desk.game.is_none() => {
+            Page::Views | Page::Home if self.desk.game.is_none() => {
                 let page = egui::CentralPanel::default();
                 act = page.show(ui, |ui| self.start_page(ui)).inner;
+            }
+            Page::Home => {
+                let page = egui::CentralPanel::default();
+                act = page.show(ui, |ui| self.home_page(ui)).inner;
+            }
+            Page::Tracks => {
+                let page = egui::CentralPanel::default();
+                page.show(ui, |ui| self.tracks_page(ui));
+            }
+            Page::Explore => {
+                let page = egui::CentralPanel::default();
+                page.show(ui, |ui| self.explore_page(ui));
+            }
+            Page::Settings => {
+                let page = egui::CentralPanel::default();
+                act = page.show(ui, |ui| self.settings_page(ui)).inner;
+            }
+            Page::More => {
+                let page = egui::CentralPanel::default();
+                page.show(ui, |ui| self.more_page(ui));
+            }
+            Page::Replays => {
+                let page = egui::CentralPanel::default();
+                act = page.show(ui, |ui| self.replays_page(ui)).inner;
+            }
+            Page::Build => {
+                let page = egui::CentralPanel::default();
+                act = page.show(ui, |ui| self.build_page(ui)).inner;
+            }
+            Page::Ai => {
+                let page = egui::CentralPanel::default();
+                act = page.show(ui, |ui| self.ai_page(ui)).inner;
             }
             Page::Views => match self.mode.and_then(|i| self.source_views.get_mut(i)) {
                 Some(view) => {
@@ -3596,6 +3644,7 @@ impl TmdsApp {
                 }
             },
         }
+        self.follow_the_way_out(&ctx);
         // What the views have asked for.
         let asked = self.source_views.iter_mut().find_map(|v| v.save_request());
         if asked == Some(SaveRequest::Open) && !self.loader.is_busy() {

@@ -40,10 +40,9 @@ def with_fingers(p, size, keep, name):
     p.run(touch.ADD)
     p.until("It is stored in this browser")
     p.tap("OK")
-    if not any(t == "Build a track" for t, _ in p.seen()):
-        # On a phone the name of what is open leads to the others.
-        p.tap("Stadium A1")
-    p.tap("Build a track")
+    touch.go(p, "Build")
+    p.until("New track:")
+    p.tap("Stadium")
     for n in (2, 3):
         time.sleep(0.6)
         p.tap("Put it here")
@@ -56,7 +55,7 @@ def with_fingers(p, size, keep, name):
     p.tap("Test drive")
     # While the car is got ready the rest of the window is still there.
     texts = p.until(lambda all: "Gas" in all and "Getting the car ready." not in all)
-    if any("keyboard" in t or "accelerate" in t for t in texts) or "Library" in texts:
+    if any("keyboard" in t or "accelerate" in t for t in texts) or "Details" in texts:
         raise RuntimeError(f"it is not alone: {texts}")
     p.down(1, p.place("Gas"))
     # A browser that gets no turn for a second pauses the drive, as for a tab that was hidden, and a finger that is still there does not go on with it.
@@ -68,7 +67,7 @@ def with_fingers(p, size, keep, name):
         p.down(1, p.place("Gas"))
         time.sleep(0.5)
     texts = p.until("Drive again")
-    if any("Stored as" in t or "Against" in t or t == "Watch it" for t in texts):
+    if any("Stored as" in t or "Against" in t or t == "Watch" for t in texts):
         raise RuntimeError(f"a test drive is no hunt: {texts}")
     p.up(1)
     p.shot(keep, f"{name}_finish")
@@ -84,7 +83,7 @@ def with_fingers(p, size, keep, name):
     p.until("Fits here")
     p.up(1)
     p.until("4 of 126")
-    # So does the phone's own "back". Once more without a touch in between, and it leads out of the builder to the list, and not away from the page.
+    # So does the phone's own "back". Once more without a touch in between, and it leads out of the builder to where somebody came from, and not away from the page.
     # The track is stored by itself.
     p.tap("Test drive")
     p.until("Gas")
@@ -92,29 +91,21 @@ def with_fingers(p, size, keep, name):
     p.until("Fits here")
     p.until("4 of 126")
     touch.back(p, "the builder")
-    p.until("Your tracks (1)")
-    p.until(lambda all: "Fits here" not in all)
+    p.until("New track:")
+    p.until(lambda all: "Fits here" not in all and any(t.startswith("My track") for t in all))
     solve(p, keep, name)
     return "built, driven, and a puzzle begun, with fingers"
 
 
 def solve(p, keep, name):
-    """From the list, which is where the builder was left, to the first puzzle, and its missing blocks."""
-    # The first one: the other makes a new track.
-    p.down(9, next(at for t, at in p.seen() if t == "Stadium"))
-    time.sleep(0.06)
-    p.up(9)
-    p.until("Races: Practice")
-
-    def puzzles(texts):
-        """The rows below that heading."""
-        return [t for t in texts[texts.index("Puzzles") + 1:] if "\n" in t] if "Puzzles" in texts else []
-
-    # Two, so that the first one is seen whole.
-    touch.reach(p, lambda all: len(puzzles(all)) > 1, "Stadium A2")
-    time.sleep(0.5)
+    """From the page with all tracks to the first puzzle, and its missing blocks."""
+    touch.go(p, "Tracks")
+    p.until("Everywhere")
+    p.tap("Puzzles")
+    # The filter, and what is listed under it.
+    texts = p.until(lambda all: all.count("Puzzles") > 1 and "Races" in all and not any("Races:" in t for t in all))
     p.shot(keep, f"{name}_puzzles")
-    puzzle = puzzles([t for t, _ in p.seen()])[0].split("\n")[0]
+    puzzle = texts[len(texts) - texts[::-1].index("Puzzles")]
     p.tap(puzzle)
     p.tap("Build the missing blocks")
     left = re.compile(r"(\d+) of (\d+) left")

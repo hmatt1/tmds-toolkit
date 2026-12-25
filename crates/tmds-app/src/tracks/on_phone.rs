@@ -33,10 +33,6 @@ fn sheet(ui: &mut egui::Ui, held: Held, id: &'static str, add: impl FnOnce(&mut 
 impl TracksView {
     pub(super) fn on_phone(&mut self, ui: &mut egui::Ui, held: Held) {
         let panels = Panels::begin_on_phone(&mut self.panels, &mut self.width, ui);
-        if held == Held::Upright {
-            let row = egui::Panel::top("tracks_controls");
-            row.show(ui, |ui| ui.horizontal(|ui| self.ways(ui)));
-        }
         if panels.list {
             let mut is_chosen = false;
             sheet(ui, held, "tracks_list_sheet", |ui| {

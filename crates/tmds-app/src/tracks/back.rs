@@ -88,7 +88,7 @@ impl TracksView {
             is_shaping,
             is_building && self.builder.moves_a_block(),
             is_building,
-            is_building && has_list,
+            is_building && has_list && !self.builder.leads_out(),
         ];
         steps.into_iter().filter(|is| *is).count()
     }

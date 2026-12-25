@@ -541,7 +541,7 @@ fn write_phone_review_renders() {
             a.frame();
         }
         a.look("23_finish_stored");
-        a.press_last("Watch it");
+        a.press_last("Watch");
         a.look("24_watched");
         if a.w.find("Checkpoints").is_none() && a.w.ghosts_tab().is_none() {
             a.press_last("Details");
@@ -1037,6 +1037,63 @@ fn write_app_review_renders() {
         a.click_if_there("Sounds");
         a.click_if_there("Stadium race music");
         a.save("11_music");
+    }
+}
+
+/// The places (`docs/studio/layout.md`): with a drive that is stored, on a computer and on a phone.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
+fn write_layout_renders() {
+    let dir = folder();
+    let Some(shared) = gpu("write_layout_renders") else {
+        return;
+    };
+    let only = std::env::var("TMDS_RENDER_ONLY").unwrap_or_default();
+    for size in [DESKTOP, PHONE, LYING] {
+        if !only.is_empty() && size[0].to_string() != only {
+            continue;
+        }
+        let is_phone = size != DESKTOP;
+        let mut a = App::new(&shared, size, &dir);
+        if is_phone {
+            crate::phone::has_no_mouse(&a.w.ctx);
+        }
+        a.add_the_game();
+        a.click_if_there("OK");
+        a.save("80_home_first");
+        a.go(Page::Tracks);
+        a.save("81_tracks_first");
+        a.tell("81_tracks_first");
+        a.click("Stadium A1");
+        assert_eq!(a.app.desk.page, Page::Views);
+        a.save("82_track");
+        a.hunt(1, 0);
+        a.call("drive.stop", json!({}));
+        a.settle();
+        a.go(Page::Tracks);
+        a.save("83_tracks");
+        a.go(Page::Home);
+        a.save("84_home");
+        a.tell("84_home");
+        a.go(Page::Explore);
+        a.save("85_explore");
+        a.go(Page::More);
+        a.save("86_more");
+        a.go(Page::Replays);
+        a.save("87_replays");
+        a.go(Page::Build);
+        a.save("88_build");
+        a.go(Page::Ai);
+        a.save("89_ai");
+        a.go(Page::Settings);
+        a.save("90_settings");
+    }
+}
+
+impl App<'_> {
+    fn go(&mut self, page: Page) {
+        self.app.desk.page = page;
+        self.settle();
     }
 }
 

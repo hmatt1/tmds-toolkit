@@ -265,17 +265,9 @@ def with_the_game(p):
     p.ok()
 
 
-def go_to(p, view):
-    """Another view: on a computer they are beside each other, on a phone in a list whose button has the name of the open one."""
-    if not p.all(view):
-        now = next(v for v in ("Tracks", "Blocks", "Go to") if p.all(v))
-        p.tap(now, 0)
-    p.tap(view, 0)
-
-
 def straight(p):
     """The page *Blocks* with a plain straight."""
-    go_to(p, "Blocks")
+    touch.go(p, "Blocks")
     p.until(lambda all: "List" in all or "All blocks" in all)
     if not p.all("All blocks"):
         p.tap("List")
@@ -317,7 +309,7 @@ def stored(p):
 def test_drive(p, keep, name):
     p.tap("Test drive")
     if p.by_finger:
-        p.until(lambda all: "Gas" in all and "Library" not in all)
+        p.until(lambda all: "Gas" in all and "Details" not in all)
     else:
         p.until("Esc: back to the block")
     p.until("At full speed")
@@ -395,7 +387,7 @@ def block(p, keep, name):
 
     # The page is loaded again: this block of the game was changed before, and that one goes on.
     p.load_again()
-    p.until(lambda all: any(v in all for v in ("Tracks", "Blocks")), 90)
+    p.until(lambda all: "Home" in all, 90)
     p.ok()
     straight(p)
     p.tap("Change this block")
@@ -424,7 +416,7 @@ def block(p, keep, name):
     if now == was:
         raise RuntimeError(f"the point is still {now} high")
     p.close_the_tab()
-    p.until(lambda all: any(v in all for v in ("Tracks", "Blocks")), 90)
+    p.until(lambda all: "Home" in all, 90)
     p.ok()
     p.fine("the tab before has left it, and it is stored now")
     straight(p)
@@ -447,7 +439,7 @@ def block(p, keep, name):
     else:
         p.tap("< Back")
     p.until("Change this block")
-    p.tap("Library")
+    touch.go(p, "Library")
     show_in_the_library(p, "My block")
     p.until("Use it on a track")
     p.shot(keep, f"{name}_its_page")
@@ -495,9 +487,9 @@ def in_the_library(p, name, does):
 
 
 def begin_a_track(p):
-    if not p.all("Build a track"):
-        p.tap("Stadium A1")
-    p.tap("Build a track")
+    touch.go(p, "Build")
+    p.until("New track:")
+    p.tap("Stadium")
     p.until("1 of 126")
 
 
@@ -574,7 +566,7 @@ def over_the_track(p, keep, name):
     """A test drive from the start over the finish."""
     p.tap("Test drive")
     if p.by_finger:
-        p.until(lambda all: "Gas" in all and "Library" not in all)
+        p.until(lambda all: "Gas" in all and "Details" not in all)
     else:
         p.until("Back to building")
     p.pedal(True)
@@ -646,6 +638,7 @@ def hill(p, keep, name):
 
     # The next day somebody goes on there, and the hills are on the track.
     p.load_again()
+    touch.go_on(p)
     p.until("6 of 126", 90)
     p.ok()
     p.without("has changed since", "nobody has changed it")
@@ -654,9 +647,9 @@ def hill(p, keep, name):
 
     # In the library it becomes another one. The track asks.
     empty_the_hand(p)
-    p.tap("< Tracks" if p.all("< Tracks") else "<")
+    p.tap("< Home" if p.all("< Home") else "<")
     p.until(lambda all: not any("of 126" in t for t in all))
-    p.tap("Library")
+    touch.go(p, "Library")
     show_in_the_library(p, "My block")
     p.tap("Change this block")
     p.until("Hill")
@@ -666,7 +659,6 @@ def hill(p, keep, name):
     out_of_the_editor(p)
     p.until("Your game")
     p.fine("the jump is stored")
-    go_to(p, "Tracks")
     open_my_track(p)
     p.until("My block has changed since. Use the new one here? It is in 2 places.")
     p.shot(keep, f"{name}_asks")
@@ -680,16 +672,16 @@ def hill(p, keep, name):
     over_the_track(p, keep, f"{name}_drives_again")
 
     # It is deleted, and the track keeps it, also on the next day.
-    p.tap("Library")
+    touch.go(p, "Library")
     in_the_library(p, "My block", "Move to the bin")
     p.until("recycle bin")
     p.ok()
     p.fine("it is in the bin")
-    go_to(p, "Tracks")
-    p.until("6 of 126")
+    open_my_track(p)
     p.tap("All blocks")
     p.until("You have none yet.")
     p.load_again()
+    touch.go_on(p)
     p.until("6 of 126", 90)
     p.ok()
     choose_a_block(p, lambda: is_own(p))
@@ -702,10 +694,8 @@ def hill(p, keep, name):
 
 def open_my_track(p):
     """From the list of the tracks that somebody has built."""
-    if not p.says("Your tracks ("):
-        p.tap(next(t for t, at in p.seen() if t.startswith("Stadium A1")))
-    if not p.all("My track"):
-        p.tap("Your tracks (1)")
+    touch.go(p, "Build")
+    p.until("New track:")
     p.tap("My track")
     p.until("6 of 126")
 
@@ -760,7 +750,7 @@ def take(p, file, keep, name):
 
     p.tap("Drive")
     if p.by_finger:
-        p.until(lambda all: "Gas" in all and "Library" not in all)
+        p.until(lambda all: "Gas" in all and "Details" not in all)
     else:
         p.until("How to drive")
         p.pedal(True)
@@ -773,9 +763,9 @@ def take(p, file, keep, name):
     p.fine("the drive is stored")
     # The next day both are there.
     p.load_again()
-    p.until(lambda all: "Library" in all, 90)
+    p.until(lambda all: "Home" in all, 90)
     p.ok()
-    p.tap("Library")
+    touch.go(p, "Library")
     p.until("Your game")
     if p.by_finger:
         touch.reach(p, "Drive 1", "Your game")

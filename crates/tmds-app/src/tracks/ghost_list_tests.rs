@@ -740,13 +740,13 @@ fn on_a_phone_the_list_is_below_the_picture() {
     let settle = |d: &mut Desk| {
         for _ in 0..8 {
             let v = &mut d.v;
-            d.w.frame(Vec::new(), |u| v.ui(u));
+            d.w.frame(Vec::new(), |u| crate::test_ui::with_its_ways(v, u));
         }
     };
     settle(&mut d);
     let click = |d: &mut Desk, text: &str| {
         let v = &mut d.v;
-        d.w.click(text, |u| v.ui(u));
+        d.w.click(text, |u| crate::test_ui::with_its_ways(v, u));
         settle(d);
     };
     d.call("ghosts.duplicate", json!({ "ghosts": ["gold", "silver"] }));

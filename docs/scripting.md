@@ -243,7 +243,7 @@ It has a studio of its own: it does not see what you do in the app, and changes 
 
 A script or an assistant can join the app that you have open. You see everything it does, and you can stop it at any time. This is for the app on your computer, not for the page in a browser.
 
-**1. Switch it on.** In the app press **Programs and AI**, at the bottom left, and tick **Let programs join**. It is off each time the app starts, and nobody can join before you have done this. While
+**1. Switch it on.** In the app choose **Programs and AI**, at the top, and tick **Let programs join**. It is off each time the app starts, and nobody can join before you have done this. While
 it is on, a line at the top of the window says so, and who has joined.
 
 **2. Add `--join`** to `tmds call`, `run`, `rpc` or `mcp`. It takes the place of `--game`, since the app has the game already. This works on Windows. On macOS and Linux it is built the same way, but nobody has

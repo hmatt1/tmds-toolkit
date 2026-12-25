@@ -64,12 +64,16 @@ impl TracksView {
                 // All of them side by side on the narrowest phone.
                 ui.spacing_mut().button_padding.x = 7.0;
             }
-            let back = if is_narrow { "<" } else { "< Tracks" };
+            let behind = self.builder.behind.as_deref().unwrap_or("Tracks");
+            let back = match is_narrow {
+                true => "<".to_owned(),
+                false => format!("< {behind}"),
+            };
             let hover = match kept {
                 Some(TrackKept::Open) => {
-                    "Back to the tracks. This one is not stored: it goes with this window"
+                    "Out of the builder. This track is not stored: it goes with this window"
                 }
-                _ => "Back to the tracks. This one is stored by itself",
+                _ => "Out of the builder. This track is stored by itself",
             };
             let least = egui::vec2(crate::phone::at_least(ui, 0.0), 0.0);
             let back = egui::Button::new(back).min_size(least);

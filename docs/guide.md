@@ -52,7 +52,7 @@ It never changes your game file or your save. Medals and best times in the game 
 2. Click **Add your game…** (or drag your ROM onto the page). You need your own copy of **TrackMania DS (USA)**. The
    toolkit doesn't include the game. It remembers yours in your browser, on your device only, so next time it opens by itself, with your drives and
    everything as you left it. Untick the box if you don't want it to keep your files and settings.
-3. **Tracks** opens first. Pick a race on the left, then press **Play** to watch its ghosts, or **Drive** to race them yourself.
+3. **Home** opens first. Choose **Drive**, pick a track, then press **Play** to watch its ghosts, or **Drive** to race them yourself. The next time **Go on** leads straight to where you were. At the top left is always the way back.
 
 After the first visit it also works without a network.
 
@@ -62,7 +62,7 @@ Browsers sometimes clear what they keep, so save the drives you care about as fi
 
 ## How to drive
 
-Open a race in **Tracks** and press **Drive**. The first time, a card shows the keys. After the countdown, off you go, with the gold ghost beside you. From your second time on you race your own best drive instead; **Against** chooses gold, your best or nobody.
+Pick a race in **Tracks** and press **Drive**. The first time, a card shows the keys. After the countdown, off you go, with the gold ghost beside you. From your second time on you race your own best drive instead; **Against** chooses gold, your best or nobody.
 
 | Key | Gamepad | What it does |
 |---|---|---|
@@ -83,7 +83,7 @@ phone you drive with your thumbs: the left one steers, and slides from side to s
 **At the finish** you see your time and which medal it is worth, and **the drive is stored by itself**: press **R** and go again. Each one is a ghost: watch it from any side, drive against it, or take the
 wheel in the middle of it with **Drive from here** and do the rest better. If you would rather be asked every time, switch off *Store finished drives* under **Keys**.
 
-**To share a drive,** click **Save as a file** and send the file to a friend. They drop it on the toolkit and click **Watch it**: it opens
+**To share a drive,** click **Save as a file** and send the file to a friend. They drop it on the toolkit and click **Watch**: it opens
 on the right track, and they can race it, with their own copy of the game. The file holds the day of the drive, but no name. It also holds the
 buttons you pressed, so the toolkit can drive it again and say whether **its buttons give exactly this drive**.
 
@@ -143,7 +143,7 @@ formulas and this step's numbers. The invisible shapes that the car really drive
 
 ## Build a track
 
-In **Tracks** click **Build a track**: the next block is in your hand already, a click puts it down, and **Test drive** takes you onto your track and back to the same place. Or begin with a track you know: **Build on this track** makes a copy of any track of the game, or of one from your save, that is yours to change.
+In **Build** choose where your new track is to be, Stadium, Desert or Rally: the next block is in your hand already, a click puts it down, and **Test drive** takes you onto your track and back to the same place. Or begin with a track you know: **Build on this track** makes a copy of any track of the game, or of one from your save, that is yours to change.
 
 **To race on it,** with ghosts and videos as on every other track, press **Race it** after a test drive, or under **More**. A test drive only keeps your best time.
 
@@ -190,7 +190,7 @@ First it says which tracks change and whether there is room. Your hill and your 
 
 ## Take a model into Blender
 
-**Save as 3D model…** is beside every block and car, with a track under **More options**, and beside the models under **Game files**. It saves a `.glb` file. We have tried it with Blender, Godot and three.js. It looks as in the game right away, or you choose
+**Save as 3D model…** is beside every block and car, with a track under **More options**, and beside the models under **Explore the game**, **Game files**. It saves a `.glb` file. We have tried it with Blender, Godot and three.js. It looks as in the game right away, or you choose
 **Light of the other program** and set up lamps of your own. A track comes with each block as an object of its own, and a car with wheels you can turn. If you tick them, you also get the shapes that
 cars really drive on, the game's simple models for the distance, and a track's sky, ground and surroundings.
 
@@ -204,7 +204,7 @@ The models belong to the makers of the game.
 | View | What it shows |
 |---|---|
 | **Tracks** | All 123 built-in tracks in 3D: 90 races, 15 platform tracks, 15 puzzles and the 3 starter tracks of the editor, with start, checkpoints, finish, laps and medal goals, at sunrise, by day or at sunset |
-| **Your tracks** | The tracks you built yourself, inside **Tracks**. Add your **save file** with **+ Add file**: emulators keep it beside the ROM or in a folder called Battery or Saves, as `.sav` or `.dsv`. It is only read, never changed. You can drive on them, and what you keep is there again the next time. Saves hold player names, so click **Don't keep it** on a shared computer |
+| **Your tracks** | The tracks you built yourself, in **Tracks** and in **Build**. Add your **save file** with **+ Add file**: emulators keep it beside the ROM or in a folder called Battery or Saves, as `.sav` or `.dsv`. It is only read, never changed. You can drive on them, and what you keep is there again the next time. Saves hold player names, so click **Don't keep it** on a shared computer |
 | **Blocks** | All 402 track blocks, with the space they take, their collision shape, checkpoint lines, shop price and name in each language |
 | **Cars** | The Stadium, Desert and Rally cars with all 16 skins each, with prices, top speed, acceleration, braking and grip |
 | **Pictures** | The game's menus, icons, editor art and fonts, and pictures you never see in the game. Write your own words in the game's fonts, and save any picture |
@@ -266,7 +266,7 @@ With the command-line tool `tmds`, a script, a program or an AI assistant can dr
 - **`tmds rpc`** talks with a program in any language.
 - **`tmds mcp`** is for AI assistants that can use tools by the Model Context Protocol.
 
-They work on their own, without a window, and reach only the folders you allow. Or they work in the app that you have open: press **Programs and AI** at the bottom, let programs join, and start them with
+They work on their own, without a window, and reach only the folders you allow. Or they work in the app that you have open: choose **Programs and AI** at the top, let programs join, and start them with
 `--join`. You see everything they do, **Stop** sends them away, **Put back** undoes what they have changed of yours, and nothing they make reaches your library unless you keep it. That is for the app on your computer, not for the page in a
 browser; it is tried on Windows, and not yet on macOS and Linux.
 

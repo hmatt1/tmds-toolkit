@@ -110,7 +110,7 @@ fn a_track_goes_to_a_friend() {
         plain.len(),
         whole.len()
     );
-    a.press("Back");
+    a.goes_back("The builder");
     a.rest();
     assert_eq!(a.view(), "Tracks");
     drop(a);
@@ -195,7 +195,7 @@ fn what_cant_be_shared_or_opened_is_said() {
     );
     a.rest();
     a.says("Another name");
-    a.press("Back");
+    a.goes_back("The builder");
     let newer = br#"{ "format": "tmds-track", "version": 9, "needs": 9, "blocks": "folded" }"#;
     a.add_file("a.tmdstrack", newer);
     a.says("This track was made with a newer version of TMDS Studio");

@@ -32,7 +32,7 @@ everything automatic (screenshots, timing), or that uses your own library.
 The startup options (native only, `app::Startup`) apply once the file has loaded, or the kept game, and the save, if one is given beside the ROM (in
 either order): `--open` selects an entry in the
 file list, `--tab N` picks the selected file's tab (0-based; the hex view comes last), and `--view` switches to a
-whole-ROM view (`Files` for the game's files). Without options the supported ROM opens on **Tracks**; `--open` and
+whole-ROM view (`Files` for the game's files). Without options the supported ROM opens on **Home**; `--open` and
 `--tab` without `--view` mean the file browser. `--select <name>` (with `--view`) then picks an item of that view
 (`SourceView::select`): in **Tracks** a track by its name in the game's files (`sta/easy/0`, `pla/hard/2`,
 `puz/easy/1`, `tracks/prebuild0`; a puzzle's `-Layout` shows its puzzle) or a track of an open save by its slot, 0 to 59 (`save/3`: of the save that was given, or else of the first one; `s2/3`: of the one with this id), in **Blocks** a block by environment and id
@@ -51,7 +51,7 @@ On Windows and Linux the app first tries Vulkan alone, on a real graphics card (
 Windows that is Vulkan, DX12 and OpenGL. Set `WGPU_BACKEND=dx12` (or `vulkan`, `gl`) to force one; then, and with `WGPU_POWER_PREF` or `WGPU_ADAPTER_NAME`, Vulkan is not tried first.
 Until the game was open it took 560 to 740 ms with Vulkan, 910 to 1,170 ms with everything at once, and 730 to 910 ms without Vulkan (five starts each in turn, on a computer that was not quite idle).
 There is no window before that is done. Normally that is about a second; while another program keeps the graphics card busy (a CUDA experiment, many programs that start at once)
-it has taken more than a minute. After 3 s the terminal therefore says "Starting the graphics…". The active backend is shown in the status bar and printed to stderr at start
+it has taken more than a minute. After 3 s the terminal therefore says "Starting the graphics…". The active backend is shown in **Settings** and printed to stderr at start
 (`tmds-app: wgpu backend Vulkan (...)`).
 
 Linux needs no extra dev packages to build: winit loads X11 and Wayland libraries at run time.
@@ -109,10 +109,12 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 
 ## Layout
 
-- **Top bar:** **Library**, **+ Add file** (only `+` on a phone; the native file dialog / the browser's file picker via `rfd`), and with
-  the game **Game files** and the whole-ROM views (**Tracks**, which it opens on, **Blocks**, **Cars**, **Pictures**, **Sounds** and **Texts**). Files can
-  also be dropped anywhere on the window, a ROM and a save together (at most 4 at a time; more are counted, not read). A new visitor sees no bar
-  yet, only the start page.
+- **Top bar** ([studio/layout.md](studio/layout.md)): the places **Home**, on which a game opens, **Tracks**, **Replays**, **Build**, **Programs and AI**, **Library** and
+  **Explore the game**, which leads to the other whole-ROM views (**Blocks**, **Cars**, **Pictures**, **Sounds**, **Texts**) and to **Game files**; then **+ Add file** (the native file
+  dialog / the browser's file picker via `rfd`) and **Settings**. On a phone they are at the bottom, some of them behind **More**, and not there while a track is open; on its side they are in a
+  column at the left. Files can also be dropped anywhere on the window, a ROM and a save together (at most 4 at a time; more are counted, not read). A new visitor sees no bar yet, only the
+  start page.
+- **Under the bar,** on every page but Home: the way back, with where it leads, and the name of the page.
 - **Below it:** for a single file a line with the way back, and messages, each until it is dismissed: what was done with a file, or why it was not
   opened, with a button for what can be done about it.
 - **Left** (in Game files, and for a single file): the entries of the current `DataSource`, as a directory tree. Typing in the filter box switches to
@@ -122,8 +124,8 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
   format-specific viewers the registry picks for the file (below), and **Hex** for every file. On a
   phone the information lines (which get 30 % of the height at most), long names and the details of a model scroll in their own area,
   and the model viewer's side panel is behind **Details**, in the picture's place.
-- **Bottom:** the status bar shows the renderer and the **active wgpu backend** (`WebGPU`, `Vulkan`, `DX12`,
-  `Metal`, `OpenGL`; hover for the adapter name), plus load progress and the timings of the last load. A GPU error nothing
+- **Bottom:** a line only while there is something to say: load progress, a video that is being made, a new version. The **active wgpu backend** (`WebGPU`, `Vulkan`, `DX12`,
+  `Metal`, `OpenGL`), the adapter and the timings of the last load are in **Settings**, under *About*. A GPU error nothing
   else caught shows there in one line (hover for the whole text) until it is dismissed.
 
 ## Code map (`crates/tmds-app/src`)
@@ -134,6 +136,7 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `app.rs`         | `TmdsApp` (the window, startup options, status bar) and the wgpu setup (`wgpu_options`). |
 | `files.rs`       | The file browser: tree, filter, information, tabs. One for the game, one for a single file. |
 | `library/flow.rs` | A part of `app.rs`: what happens with files that come in, the bars, pages and messages.  |
+| `places.rs`      | A part of `app.rs`: the bar with the places, the way back, and the pages *Home*, *Replays*, *Build*, *Programs and AI*, *Explore the game*, *Settings* and *More*. |
 | `library/pages.rs` | The start page and the Library page. They draw, and say what was clicked.               |
 | `library/bin.rs` | A part of `flow.rs`: the recycle bin. Only the person at the window deletes for good, after a question. |
 | `library/on_track.rs` | A part of `flow.rs`: one ghost in two places. Compares the library with the session in every frame, stores what is driven, and puts stored ghosts on their track. |
@@ -195,6 +198,9 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `tracks/scene.rs` | Its view model without a GPU: models and draws, overlays, labels, texts, puzzle stock.     |
 | `tracks/order.rs` | The order the pieces are drawn in, which shows where see-through surfaces overlap.          |
 | `tracks/camera.rs` | Overview framing, free flight and the start camera.                                       |
+| `tracks/pick.rs` | The page *Tracks*: all tracks in one list, with search, medals and the person's best. |
+| `tracks/from_above.rs` | The small pictures of tracks there, drawn out of the shapes that cars drive on. |
+| `tracks/settings.rs` | What of *Settings* belongs to driving and watching. |
 | `tracks/camera_menu.rs` | The list of the game's cameras behind "Behind the car", and what they do by themselves ([formats/cameras.md](formats/cameras.md)). |
 | `tracks/ghosts.rs` | What the view reads of the race in the session, and the ghosts' options that are still its own. |
 | `tracks/ghost_bar.rs` | The bar: play, the timeline, which ghosts. It only reads the session and sends commands.       |
@@ -344,10 +350,10 @@ file are open side by side. **The game, saves and ghosts are kept, a single file
   open now, **Rename** for saves and stored files. **Forget everything** asks first, and closes everything. *Where are my files* says where they are and
   for how long. In a browser it can also ask for lasting storage, which is never done without that click.
 - **The recycle bin** ([library.md](studio/library.md#15-the-recycle-bin)) has everything but the game that has left the library, whichever way, until the person deletes it: name, looks and place come back with **Put back**. Nothing empties it by itself, and no command can.
-- **Ghosts** are listed with their finish time and, with the game open, their race. **Watch it** opens that race and plays the ghost. Its race is known by the fingerprint of the track, if the file has
+- **Ghosts** are listed with their finish time and, with the game open, their race. **Watch** opens that race and plays the ghost. Its race is known by the fingerprint of the track, if the file has
   our block, and else by laps, checkpoints and the starting place; of Stadium E4 and E5, which begin alike, the app asks which. One that fits the open race is put there at once.
 - **Kept drives** (`library/on_track.rs`) go into the library as soon as somebody keeps them, by the same box, and the line under the picture says so, with **Don't keep it**. When their track is opened, the newest
-  five are there, with name, paint and time; the older ones stay in the library until **Watch it**. A new name, Ctrl+Z, **Bring it back** and **Move to the bin** are the same in both places, if the person does it; what a program does stays on the track.
+  five are there, with name, paint and time; the older ones stay in the library until **Watch**. A new name, Ctrl+Z, **Bring it back** and **Move to the bin** are the same in both places, if the person does it; what a program does stays on the track.
   Finding out whose track it is takes about 30 ms once for a game, and then half a millisecond for each race.
 - **Export my library…** makes one zip file of what is stored, the saves only if they are ticked (they are), the game only if it is (it is not). Added like any other file, it
   brings back what is not here already; nothing is replaced. Nothing is stored against the box. Where a ghost is from is in the file, too, and one question for the whole file asks whose its drives are: they can be a friend's. What it may look like is strict ([library.md](studio/library.md#51-export-and-import-r19)).
@@ -637,9 +643,9 @@ trigger positions are in a collapsed **Technical details** section.
   - **Gamepad:** the left stick (from 40 % on) or the cross steers, A or the right trigger accelerates, B, X or the left trigger brakes, cross down is the air brake, Y the checkpoint, cross up the horn,
     View (Select) the next camera as on the console, RB restarts, LB goes back 2 seconds, Menu (Start) pauses. If the one that is driven with is unplugged or goes to sleep, that pauses, too, and never goes on. In a browser a pad is known once one of its buttons has been pressed. On Windows and macOS [`gilrs`](https://gitlab.com/gilrs-project/gilrs)
     0.11 (Apache-2.0 or MIT). **Not on Linux:** there it needs libudev's development files for every build.
-  - **A finished drive is stored by itself** (`tracks/finish_line.rs`, [studio/hunting.md](studio/hunting.md) 3): a line says the time, what it is beside one's own best (*New best, 0:00.42 faster*), and *Stored as Drive 42*, and R goes on at once. **Watch it** is in the place of **Pause** then; a click there counts only after half a second, since somebody may have meant the other one. One that can't be stored is tried again after the next finish, and named in one line until then (*1 finished drive is not stored: your library is full.*, with **Make room…**, which offers the 100 oldest drives that nobody has touched for the bin). That line and all messages lie over the picture while somebody drives, which so never changes its size; what can wait comes when the car stands. The switch *Store finished drives* is on the card **Keys**, and by touch in the list *Against*. Without it, with the box unticked, and for a drive that was taken over from a run (*It is also stored as Drive 12*), there is the card:
+  - **A finished drive is stored by itself** (`tracks/finish_line.rs`, [studio/hunting.md](studio/hunting.md) 3): a line says the time, what it is beside one's own best (*New best, 0:00.42 faster*), and *Stored as Drive 42*, and R goes on at once. **Watch** is in the place of **Pause** then; a click there counts only after half a second, since somebody may have meant the other one. One that can't be stored is tried again after the next finish, and named in one line until then (*1 finished drive is not stored: your library is full.*, with **Make room…**, which offers the 100 oldest drives that nobody has touched for the bin). That line and all messages lie over the picture while somebody drives, which so never changes its size; what can wait comes when the car stands. The switch *Store finished drives* is on the card **Keys**, and by touch in the list *Against*. Without it, with the box unticked, and for a drive that was taken over from a run (*It is also stored as Drive 12*), there is the card:
   - **Against** in the bar, or on the card **Keys** where it is narrow: *My best*, *Gold* or *Nobody*, on every track (`rival.rs` in the session; which of two drives is better, and the words for it, are in `score.rs` alone). Until there is a best it is gold. A ghost of somebody else's that is followed is raced instead, until another is chosen. While somebody drives, only the raced one and those that are ticked are on the track; drives that were stored by themselves come without a tick. **Mine** on a ghost's card says whose it is; older ones are asked about once on each track.
-  - **At the end** a card says the time, the medal it would have won (faster than its time, not as fast, as in the game) and what was missing. **Keep it** makes a ghost with its buttons, **Watch it** keeps it, too, and
+  - **At the end** a card says the time, the medal it would have won (faster than its time, not as fast, as in the game) and what was missing. **Keep it** makes a ghost with its buttons, **Watch** keeps it, too, and
     plays it. A kept drive is in the library from then on and on its track the next time ([above](#files-and-the-library)); the line above the bar says so, or that it is not stored. **Save as a file** is beside it (`.ghost`: the game's format with the buttons behind it, the paint and the
     day in UTC, but no name; the details say so).
   - **The keys are on the buttons**, as somebody has chosen them and as they are printed on their keyboard, or the pad's if that was used last. As many as fit without another row. **Checkpoint** is the game's X (*To the start* until there is one).

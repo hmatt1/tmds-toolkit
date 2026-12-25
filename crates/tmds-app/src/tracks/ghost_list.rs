@@ -902,7 +902,7 @@ impl TracksView {
                 *asks = !yes && !no;
                 return;
             }
-            let hover = "They are put into this list, switched off. \"Watch it\" in the library brings a single one.";
+            let hover = "They are put into this list, switched off. \"Watch\" in the library brings a single one.";
             if w.button_here(egui::Button::new(text), hover) {
                 if older < MANY {
                     studio.wish(tmds_session::Wish::Older);

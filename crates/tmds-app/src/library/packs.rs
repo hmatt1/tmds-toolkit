@@ -192,6 +192,12 @@ impl TmdsApp {
         true
     }
 
+    /// One that is open, as a file: its name and its bytes.
+    pub(in crate::app) fn pack_as_file(&self, file: &str) -> Option<(String, Vec<u8>)> {
+        let held = self.desk.packs.get(file)?;
+        Some((held.title(), held.of.bytes.clone()))
+    }
+
     /// What is to be stored of it.
     pub(super) fn pack_to_keep(&self, file: &str) -> Option<(NewItem, crate::library::Bytes)> {
         let held = self.desk.packs.get(file)?;

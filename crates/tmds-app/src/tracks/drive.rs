@@ -554,7 +554,7 @@ pub(super) fn gas_switch(p: &Playback, w: &mut Widgets<'_>) {
 }
 
 /// Whether a restart has only the last second of the countdown.
-fn countdown_switch(p: &Playback, w: &mut Widgets<'_>) {
+pub(super) fn countdown_switch(p: &Playback, w: &mut Widgets<'_>) {
     let was_short = p.state().wants_short_countdown();
     let mut is_short = was_short;
     let hover = "One second instead of three. Steering counts from that second on: if you like to turn the wheels for longer before the start, switch it \
@@ -565,8 +565,91 @@ fn countdown_switch(p: &Playback, w: &mut Widgets<'_>) {
     }
 }
 
+pub(super) const SMOOTH: &str = "The car glides from step to step on screens that show more than 60 pictures a second. You see it a sixtieth of a second later \
+                                 then. The drive itself stays the same.";
+pub(super) const REMIND: &str = "Remind me of the keys after a crash";
+pub(super) const REMINDS: &str = "One quiet line after a crash, on the roof, in a fall or off the track: which key brings you back. Once in a try, and not any more \
+                                  when you have used the one for the last checkpoint.";
+
+/// Which key does what, each with the way to another one. `changing`: for what a key is waited for; `refused_key`: that one could not be taken.
+fn keys_grid(
+    ui: &mut egui::Ui,
+    studio: &tmds_session::Studio,
+    (changing, refused_key): (&mut Option<Does>, &mut bool),
+    is_narrow: bool,
+) {
+    if let Some(d) = *changing {
+        match crate::keys::chosen(ui.ctx()) {
+            Chosen::NotYet => {}
+            Chosen::System => *refused_key = true,
+            Chosen::Never => *changing = None,
+            Chosen::Key(key) => {
+                studio.send(DriveSetKeys::of(d, vec![key]));
+                *changing = None;
+            }
+        }
+    }
+    if changing.is_none() {
+        *refused_key = false;
+    }
+    let keys = studio.read().keys.clone();
+    egui::Grid::new("tracks_keys_grid")
+        .num_columns(if is_narrow { 1 } else { 3 })
+        .striped(true)
+        .show(ui, |ui| {
+            for d in Does::ALL {
+                let (what, more) = words(d);
+                let name = |ui: &mut egui::Ui| {
+                    let label = ui.label(what);
+                    if !more.is_empty() {
+                        label.on_hover_text(more);
+                    }
+                };
+                let of: Vec<String> = keys
+                    .of(d)
+                    .iter()
+                    .map(|k| crate::keys::label(ui.ctx(), k))
+                    .collect();
+                let text = match *changing == Some(d) {
+                    true if *refused_key => "not that one, press another".into(),
+                    true => "press a key".to_owned(),
+                    false if of.is_empty() => "none".to_owned(),
+                    false => of.join("  or  "),
+                };
+                let its_keys = |ui: &mut egui::Ui| {
+                    ui.strong(text);
+                    let w = &mut Widgets::new(ui, studio);
+                    let button = egui::Button::new("Change").small();
+                    if w.button_here(button, "Then press the key you want for this") {
+                        *changing = Some(d);
+                    }
+                };
+                if is_narrow {
+                    ui.vertical(|ui| {
+                        name(ui);
+                        ui.horizontal_wrapped(its_keys);
+                    });
+                } else {
+                    name(ui);
+                    its_keys(ui);
+                }
+                ui.end_row();
+            }
+        });
+}
+
+/// If any is another one than in the beginning.
+fn usual_keys(w: &mut Widgets<'_>) {
+    if w.studio().read().keys == tmds_session::Keys::default() {
+        return;
+    }
+    let usual = Does::ALL.map(|d| DriveSetKeys::of(d, Change::Reset).into());
+    let hover = "Every key as it was in the beginning";
+    w.button_for_all(egui::Button::new("Usual keys"), hover, usual);
+}
+
 /// Whether finished drives are stored by themselves. Grey where nothing can be stored.
-fn store_switch(p: &Playback, w: &mut Widgets<'_>) {
+pub(super) fn store_switch(p: &Playback, w: &mut Widgets<'_>) {
     let was_stored = p.state().wants_finished_stored();
     let can_store = p.state().can_store_finished();
     let mut store = was_stored && can_store;
@@ -913,7 +996,7 @@ impl TracksView {
             w.enabled = began && !over;
             if is_stored {
                 w.enabled = true;
-                self.watch_it(w, fit.button("Watch it", None), too_soon);
+                self.watch_it(w, fit.button("Watch", None), too_soon);
             } else if paused {
                 w.button(fit.button(pause, key(0)), "Drive on", || DriveResume {});
             } else {
@@ -1359,7 +1442,7 @@ impl TracksView {
                     PlaybackSeek::of(Moment::Step(start)).into(),
                     crate::keys::play().into(),
                 ];
-                w.button_for_all(button("Watch it"), hover, watch);
+                w.button_for_all(button("Watch"), hover, watch);
                 w.enabled = true;
                 if can_go_on {
                     go_on = w.button_here(button("Drive on"), "It was not meant that way");
@@ -1374,27 +1457,12 @@ impl TracksView {
 
     /// Which keys do what. It comes up with the first drive, and the race waits for it.
     fn keys_card(&mut self, ui: &egui::Ui, rect: egui::Rect) {
-        let keys = self.playback.state().keys.clone();
         let smooth = self.playback.state().stage.transport.smooth;
         let keys_last = self.playback.state().keys_last;
         let playback = &self.playback;
         let changing = &mut self.driving.changing;
         let refused_key = &mut self.driving.refused_key;
         let studio = &self.playback.studio;
-        if let Some(d) = *changing {
-            match crate::keys::chosen(ui.ctx()) {
-                Chosen::NotYet => {}
-                Chosen::System => *refused_key = true,
-                Chosen::Never => *changing = None,
-                Chosen::Key(key) => {
-                    studio.send(DriveSetKeys::of(d, vec![key]));
-                    *changing = None;
-                }
-            }
-        }
-        if changing.is_none() {
-            *refused_key = false;
-        }
         let begins = {
             let s = self.playback.state();
             s.drive.wheel().is_none_or(|w| !w.has_begun())
@@ -1424,50 +1492,7 @@ impl TracksView {
             egui::ScrollArea::vertical()
                 .max_height((rect.height() - around).max(60.0))
                 .show(ui, |ui| {
-                    egui::Grid::new("tracks_keys_grid")
-                        .num_columns(if is_narrow { 1 } else { 3 })
-                        .striped(true)
-                        .show(ui, |ui| {
-                            for d in Does::ALL {
-                                let (what, more) = words(d);
-                                let name = |ui: &mut egui::Ui| {
-                                    let label = ui.label(what);
-                                    if !more.is_empty() {
-                                        label.on_hover_text(more);
-                                    }
-                                };
-                                let of: Vec<String> = keys
-                                    .of(d)
-                                    .iter()
-                                    .map(|k| crate::keys::label(ui.ctx(), k))
-                                    .collect();
-                                let text = match *changing == Some(d) {
-                                    true if *refused_key => "not that one, press another".into(),
-                                    true => "press a key".to_owned(),
-                                    false if of.is_empty() => "none".to_owned(),
-                                    false => of.join("  or  "),
-                                };
-                                let its_keys = |ui: &mut egui::Ui| {
-                                    ui.strong(text);
-                                    let w = &mut Widgets::new(ui, studio);
-                                    let button = egui::Button::new("Change").small();
-                                    if w.button_here(button, "Then press the key you want for this")
-                                    {
-                                        *changing = Some(d);
-                                    }
-                                };
-                                if is_narrow {
-                                    ui.vertical(|ui| {
-                                        name(ui);
-                                        ui.horizontal_wrapped(its_keys);
-                                    });
-                                } else {
-                                    name(ui);
-                                    its_keys(ui);
-                                }
-                                ui.end_row();
-                            }
-                        });
+                    keys_grid(ui, studio, (&mut *changing, &mut *refused_key), is_narrow);
                     let last = if keys_last {
                         "Keys you choose are stored on this device."
                     } else {
@@ -1477,13 +1502,13 @@ impl TracksView {
                     ui.weak(format!("{PAD}{PAD_LIMIT}"));
                 });
             // Always in sight, however long the list is.
-            let hover = "The car glides from step to step on screens that show more than 60 pictures a second. You see it a sixtieth of a second later \
-                         then. The drive itself stays the same.";
             ui.horizontal_wrapped(|ui| {
                 let w = &mut Widgets::new(ui, studio);
-                w.checkbox_with(smooth, "Smoother picture".into(), hover, |on| PlaybackSet {
-                    smooth: Some(on),
-                    ..PlaybackSet::of()
+                w.checkbox_with(smooth, "Smoother picture".into(), SMOOTH, |on| {
+                    PlaybackSet {
+                        smooth: Some(on),
+                        ..PlaybackSet::of()
+                    }
                 });
                 ui.separator();
                 ui.label("Camera");
@@ -1493,10 +1518,8 @@ impl TracksView {
                     against_list(playback, &mut Widgets::new(ui, studio), 0.0);
                 }
             });
-            let hover = "One quiet line after a crash, on the roof, in a fall or off the track: which key brings you back. Once in a try, and not any more \
-                         when you have used the one for the last checkpoint.";
             let w = &mut Widgets::new(ui, studio);
-            w.checkbox_here(&mut remind, "Remind me of the keys after a crash", hover);
+            w.checkbox_here(&mut remind, REMIND, REMINDS);
             countdown_switch(playback, w);
             store_switch(playback, w);
             ui.add_space(6.0);
@@ -1506,11 +1529,7 @@ impl TracksView {
                 let text = egui::RichText::new(text).size(16.0).strong();
                 let button = egui::Button::new(text).min_size(egui::vec2(96.0, 32.0));
                 close = w.button_here(button, "Or steer, accelerate or brake");
-                if keys != tmds_session::Keys::default() {
-                    let usual = Does::ALL.map(|d| DriveSetKeys::of(d, Change::Reset).into());
-                    let hover = "Every key as it was in the beginning";
-                    w.button_for_all(egui::Button::new("Usual keys"), hover, usual);
-                }
+                usual_keys(w);
                 if begins {
                     w.button(
                         egui::Button::new("Not now"),
@@ -1525,6 +1544,20 @@ impl TracksView {
             self.driving.keys_open = false;
             self.driving.changing = None;
         }
+    }
+
+    /// The same on the page *Settings*.
+    pub(super) fn keys_part(&mut self, ui: &mut egui::Ui) {
+        let d = &mut self.driving;
+        let studio = &self.playback.studio;
+        let is_narrow = ui.available_width() < NARROW;
+        ui.scope(|ui| {
+            crate::phone::dress_usual(ui);
+            keys_grid(ui, studio, (&mut d.changing, &mut d.refused_key), is_narrow);
+            usual_keys(&mut Widgets::new(ui, studio));
+            ui.weak("Letters go by their place on the keyboard.");
+            ui.weak(format!("{PAD}{PAD_LIMIT}"));
+        });
     }
 
     // --- afterwards -----------------------------------------------------------------------------------------
@@ -1626,7 +1659,7 @@ impl TracksView {
                     PlaybackSeek::of(Moment::Step(start)).into(),
                     crate::keys::play().into(),
                 ];
-                w.button_for_all(egui::Button::new("Watch it"), "From the start", watch);
+                w.button_for_all(egui::Button::new("Watch"), "From the start", watch);
                 w.button(egui::Button::new("Drive again"), "", || DriveStart {
                     against: Some(key.into()),
                     ..DriveStart::of()

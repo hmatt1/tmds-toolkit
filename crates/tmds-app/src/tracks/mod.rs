@@ -45,6 +45,7 @@ mod finish_line;
 pub use finish_line::what_became_of_it;
 mod fit;
 mod foreground;
+mod from_above;
 mod garage;
 mod ghost_bar;
 pub mod ghost_lines;
@@ -84,6 +85,7 @@ mod own_block_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub use own::tests::saved;
 mod physics;
+pub mod pick;
 mod picture;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod picture_tests;
@@ -95,6 +97,7 @@ mod rom_tests;
 mod save_model;
 pub mod scene;
 mod screen;
+mod settings;
 pub mod shape;
 mod smoke;
 mod sound;
@@ -138,11 +141,15 @@ use crate::phone::Held;
 use crate::rom_source::RomSource;
 use crate::sounds::race::RaceSound;
 use crate::stays::{LANGUAGES, Stays};
-use crate::viewers::{OpenSave, Panels, SaveRequest, SourceContext, SourceView, YourBlock};
+use crate::viewers::{GoesOn, OpenSave, Panels, SaveRequest, SourceContext, SourceView, YourBlock};
 use crate::widgets::{self, Widgets};
 pub use build::{DRIVE, plain_name};
 use camera::{Fly, Mode};
 pub use drive::{free_place, over_the_race};
+pub use settings::part;
+
+/// What Home says of a track that is in the builder.
+pub const GO_ON_BUILDING: &str = "Go on building";
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub use ghost_bar::box_id;
 use ghost_lines::GhostLines;
@@ -259,6 +266,7 @@ struct TracksView {
     screen: Screen,
     /// The models of the blocks of one's own that tracks carry.
     looks: hills::Looks,
+    pick: pick::Pick,
     mode: Mode,
     orbit: Orbit,
     /// Whether the overview is still as opened (it then follows the window's shape).
@@ -359,6 +367,7 @@ impl TracksView {
             rom,
             screen: Screen::new(gpu, library.clone()),
             looks: hills::Looks::default(),
+            pick: pick::Pick::default(),
             library,
             state: DataState::NotRead,
             language: blocks::default_language(),
@@ -2040,6 +2049,36 @@ impl SourceView for TracksView {
         layout: &tmds_core::ghosts::TrackLayout,
     ) -> bool {
         self.show_laid_out(track, layout)
+    }
+
+    fn pick_a_track(&mut self, ui: &mut egui::Ui, medals: bool) -> bool {
+        self.pick_page(ui, medals)
+    }
+
+    fn settings(&mut self, ui: &mut egui::Ui) {
+        self.settings_part(ui);
+    }
+
+    fn is_behind_the_builder(&mut self, place: Option<&str>) -> bool {
+        self.builder.set_behind(place);
+        self.builder.has_been_left()
+    }
+
+    fn your_tracks(&mut self, ui: &mut egui::Ui) -> Option<bool> {
+        self.your_tracks_part(ui)
+    }
+
+    fn best_ones(&mut self, all: &Rc<std::collections::HashMap<TrackSource, tmds_session::Score>>) {
+        self.take_best_ones(all);
+    }
+
+    fn is_about(&self) -> Option<String> {
+        let is_building = self.builder.is_open() || self.shaper.is_open();
+        self.open_name().filter(|_| !is_building)
+    }
+
+    fn goes_on(&mut self, ctx: &egui::Context) -> Option<GoesOn> {
+        self.goes_on_with(ctx)
     }
 
     fn set_saves(&mut self, saves: &[OpenSave], arrived: Option<u32>) -> bool {

@@ -82,7 +82,7 @@ fn the_builders_drive_on_a_solution_is_stored() {
     a.drive_in_the_builder();
     a.says("Stored as Drive 1");
     a.says("Next puzzle");
-    for never in ["Against", "Watch it", "your best", "Keep it"] {
+    for never in ["Against", "Watch", "your best", "Keep it"] {
         assert!(!a.w.text.contains(never), "{never}: {}", a.w.text);
     }
     a.press("Back to building");
@@ -548,7 +548,7 @@ fn a_ghost_without_its_solution_says_which_puzzle() {
     b.open(&dir.file("Anna.ghost", &ghost));
     b.rest();
     b.says("It was driven on a solution of Puzzle A1 that isn't here.");
-    assert!(!b.sees("Watch it"));
+    assert!(!b.sees("Watch"));
     b.go_to_library();
     b.says("on a solution of Puzzle A1 that isn't here");
     // As with a library in a file.
@@ -575,7 +575,7 @@ fn a_programs_solution_is_one() {
     a.go_to_library();
     a.says("Solution of Puzzle A1 \u{b7}");
     a.on_built(track);
-    a.press("Tracks");
+    a.opens_the_track();
     // The list glides there.
     a.seconds(1.0);
     // On the list below its puzzle, and nobody takes it for the person's own.
