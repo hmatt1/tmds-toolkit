@@ -5,7 +5,7 @@
 //! drives, the film waits: that needs the computer. It goes on while their race is paused or over.
 
 #[cfg(not(target_arch = "wasm32"))]
-mod command;
+pub mod command;
 mod making;
 mod offers;
 
@@ -154,6 +154,12 @@ pub enum To {
     },
 }
 
+/// There is one at a time.
+pub fn busy() -> Error {
+    let text = "a video is being saved already: wait for it, or cancel it";
+    Error::new(Kind::Busy, text).with("why", "video")
+}
+
 /// Whether a file is called like a video.
 #[cfg(not(target_arch = "wasm32"))]
 fn is_mp4(path: &std::path::Path) -> bool {
@@ -168,8 +174,28 @@ enum End {
     Failed,
 }
 
+/// For whom a film is.
+#[derive(Clone, Debug, Default)]
+pub struct Whose {
+    /// Of whoever has asked for it by a command.
+    pub job: Option<JobId>,
+    /// The name of a program that works in the app. `None`: the person.
+    pub program: Option<String>,
+}
+
+impl Whose {
+    /// A program's is called by its name wherever the person reads of it.
+    fn words(&self, text: String) -> String {
+        match &self.program {
+            Some(name) => format!("{name}: {text}"),
+            None => text,
+        }
+    }
+}
+
 /// What became of the last film.
 struct Told {
+    is_programs: bool,
     text: String,
     end: End,
     made: Vec<Made>,
@@ -180,7 +206,28 @@ struct Told {
 struct Wanted {
     race: RaceFilm,
     order: Order,
-    job: Option<JobId>,
+    whose: Whose,
+}
+
+/// The film that is being made.
+struct Current {
+    making: Making,
+    whose: Whose,
+}
+
+/// A program's film that has been put aside: the person's comes first.
+enum Aside {
+    Wanted(Wanted, To),
+    Making(Box<Current>),
+}
+
+impl Aside {
+    fn whose(&self) -> &Whose {
+        match self {
+            Self::Wanted(w, _) => &w.whose,
+            Self::Making(c) => &c.whose,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -191,13 +238,19 @@ struct Inner {
     asking: Option<(Wanted, std::sync::mpsc::Receiver<Option<making::Chosen>>)>,
     /// One that has its place, until it is known whether it can be made.
     waiting: Option<(Wanted, To)>,
-    making: Option<(Making, Option<JobId>)>,
+    making: Option<Current>,
+    aside: Option<Aside>,
+    /// Jobs of films that were called off before they had begun.
+    given_up: Vec<JobId>,
     waits_for_a_drive: bool,
     /// What became of the last one, and of those before it that somebody still has to download.
     told: Vec<Told>,
     /// For tests, where no dialog opens: what somebody would choose there.
     #[cfg(all(test, not(target_arch = "wasm32")))]
     chosen: Option<std::path::PathBuf>,
+    /// For tests: tracks are still being built.
+    #[cfg(all(test, windows))]
+    track_is_late: bool,
 }
 
 /// The film that is being made, if there is one. The app and the view with the race have the same.
@@ -212,7 +265,20 @@ impl Films {
         let asks = s.asking.is_some();
         #[cfg(target_arch = "wasm32")]
         let asks = false;
-        asks || s.waiting.is_some() || s.making.is_some()
+        asks || s.waiting.is_some() || s.making.is_some() || s.aside.is_some()
+    }
+
+    /// The same, but a program's does not count: it waits until the person's is done.
+    pub fn is_busy_for_the_person(&self) -> bool {
+        let s = self.0.borrow();
+        let is_theirs = |w: Option<&Whose>| w.is_some_and(|w| w.program.is_some());
+        let first = s.waiting.as_ref().map(|(w, _)| &w.whose);
+        let first = first.or(s.making.as_ref().map(|c| &c.whose));
+        #[cfg(not(target_arch = "wasm32"))]
+        if s.asking.is_some() {
+            return true;
+        }
+        first.is_some() && !is_theirs(first)
     }
 
     /// Whether something would be lost with the window or the page: a film on its way, or a file that nobody has downloaded yet.
@@ -243,12 +309,15 @@ impl Films {
         ctx: &egui::Context,
         order: Order,
         to: To,
-        job: Option<JobId>,
+        whose: Whose,
         make: impl FnOnce(&FilmOrder) -> Result<RaceFilm, Error>,
     ) -> Result<(), Error> {
-        if self.is_busy() {
-            let text = "a video is being saved already: wait for it, or cancel it";
-            return Err(Error::new(Kind::Busy, text));
+        let is_busy = match whose.program {
+            Some(_) => self.is_busy(),
+            None => self.is_busy_for_the_person(),
+        };
+        if is_busy {
+            return Err(busy());
         }
         order.check()?;
         // Or a command could replace any file, whatever it is.
@@ -266,7 +335,8 @@ impl Films {
             To::Ask(name) if !order.as_pictures => To::Ask(format!("{name}.mp4")),
             to => to,
         };
-        let wanted = Wanted { race, order, job };
+        s.put_aside();
+        let wanted = Wanted { race, order, whose };
         #[cfg(not(target_arch = "wasm32"))]
         if let To::Ask(name) = to {
             #[cfg(test)]
@@ -299,24 +369,37 @@ impl Films {
         self.0.borrow_mut().offers.late = yes;
     }
 
+    /// Every track is still being built, or now they are there.
+    #[cfg(all(test, windows))]
+    pub fn the_track_is_late(&self, yes: bool) {
+        self.0.borrow_mut().track_is_late = yes;
+    }
+
     /// Ends the film. Nothing of it stays.
     pub fn cancel(&self) {
-        let s = self.0.borrow();
-        if let Some((m, _)) = &s.making {
-            m.cancel();
-        }
-        drop(s);
-        // One that has not begun just does not.
         let mut s = self.0.borrow_mut();
-        s.waiting = None;
+        if let Some(c) = &s.making {
+            c.making.cancel();
+        }
+        // One that has not begun just does not.
+        let waited = s.waiting.take();
+        let job = waited.and_then(|(w, _)| w.whose.job);
+        s.given_up.extend(job);
+    }
+
+    /// Ends the one that was put aside.
+    fn cancel_aside(&self) {
+        self.0.borrow_mut().cancel_aside();
     }
 
     /// Goes on with the film. Once before every pass of the UI, and also while the window is hidden.
     pub fn turn(&self, ctx: &egui::Context, host: &Host) {
         let mut s = self.0.borrow_mut();
         s.offers.poll();
+        s.end_what_is_off(host);
+        s.take_up_again();
         s.begin_what_waits(ctx, host);
-        let Some((making, _)) = &mut s.making else {
+        let Some(Current { making, whose }) = &mut s.making else {
             return;
         };
         let drives = match &host.studio().read().drive {
@@ -353,6 +436,13 @@ impl Films {
             Ok(Turn::Done(made)) => Some(Ok(made)),
             Err(e) => Some(Err(e)),
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(job) = whose.job {
+            let (done, of) = making.pictures();
+            host.shell().session().film_goes_on(job, done, of);
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = whose;
         s.waits_for_a_drive = false;
         ctx.request_repaint();
         if let Some(end) = end {
@@ -365,7 +455,7 @@ impl Films {
     pub fn step(&self) -> String {
         let s = self.0.borrow();
         match &s.making {
-            Some((m, _)) => m.step(),
+            Some(c) => c.making.step(),
             None => format!("asks {}, waits {}", s.asking.is_some(), s.waiting.is_some()),
         }
     }
@@ -373,14 +463,14 @@ impl Films {
     /// Whether there is one ([`Films::line`]).
     pub fn has_a_line(&self) -> bool {
         let s = self.0.borrow();
-        s.making.is_some() || s.waiting.is_some() || !s.told.is_empty()
+        s.making.is_some() || s.waiting.is_some() || s.aside.is_some() || !s.told.is_empty()
     }
 
     /// The lines about films at the bottom of every page. Nothing without one. The buttons come first: the words are too long for a phone.
     pub fn line(&self, ui: &mut egui::Ui) {
-        let mut cancels = false;
+        let (mut cancels, mut cancels_aside) = (false, false);
         let mut s = self.0.borrow_mut();
-        if let Some((making, _)) = &s.making {
+        if let Some(Current { making, whose }) = &s.making {
             ui.horizontal_wrapped(|ui| {
                 ui.spinner();
                 let hover = if making.has_the_film() {
@@ -389,11 +479,11 @@ impl Films {
                     "Stop saving this video. Nothing of it stays."
                 };
                 cancels = button_here(ui, "Cancel", hover);
-                ui.label(if s.waits_for_a_drive {
+                ui.label(whose.words(if s.waits_for_a_drive {
                     "The video waits while you drive.".to_owned()
                 } else {
                     making.words()
-                });
+                }));
                 if let Some(w) = making.warning() {
                     ui.colored_label(ui.visuals().warn_fg_color, w);
                 }
@@ -401,17 +491,31 @@ impl Films {
                     ui.weak("Keep this tab in front.");
                 }
             });
-        } else if s.waiting.is_some() {
+        } else if let Some((wanted, _)) = &s.waiting {
             ui.horizontal_wrapped(|ui| {
                 ui.spinner();
                 cancels = button_here(ui, "Cancel", "Do not save this video");
-                ui.label("Getting ready to save the video\u{2026}");
+                let text = "Getting ready to save the video\u{2026}".to_owned();
+                ui.label(wanted.whose.words(text));
+            });
+        }
+        if let Some(aside) = &s.aside {
+            ui.horizontal_wrapped(|ui| {
+                let hover = "Stop saving this video. Nothing of it stays.";
+                cancels_aside = ui
+                    .push_id("aside", |ui| button_here(ui, "Cancel", hover))
+                    .inner;
+                let text = "This video waits until yours is saved.".to_owned();
+                ui.label(aside.whose().words(text));
             });
         }
         s.told.retain_mut(|t| !t.show(ui));
         drop(s);
         if cancels {
             self.cancel();
+        }
+        if cancels_aside {
+            self.cancel_aside();
         }
     }
 
@@ -451,11 +555,86 @@ impl Films {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn quiet(&self) -> Duration {
         let s = self.0.borrow();
-        s.making.as_ref().map_or(Duration::ZERO, |m| m.0.quiet())
+        s.making
+            .as_ref()
+            .map_or(Duration::ZERO, |c| c.making.quiet())
     }
 }
 
 impl Inner {
+    /// The person wants to save one: a program's waits from now on.
+    fn put_aside(&mut self) {
+        let is_programs = |w: &Whose| w.program.is_some();
+        if self.making.as_ref().is_some_and(|c| is_programs(&c.whose)) {
+            self.aside = self.making.take().map(|c| Aside::Making(Box::new(c)));
+        } else if (self.waiting.as_ref()).is_some_and(|(w, _)| is_programs(&w.whose)) {
+            self.aside = self.waiting.take().map(|(w, to)| Aside::Wanted(w, to));
+        }
+    }
+
+    /// The person's is done, or they have changed their mind.
+    fn take_up_again(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.asking.is_some() {
+            return;
+        }
+        if self.waiting.is_some() || self.making.is_some() {
+            return;
+        }
+        match self.aside.take() {
+            None => {}
+            Some(Aside::Wanted(w, to)) => self.waiting = Some((w, to)),
+            Some(Aside::Making(c)) => self.making = Some(*c),
+        }
+    }
+
+    fn cancel_aside(&mut self) {
+        match self.aside.take() {
+            None => {}
+            Some(Aside::Wanted(w, _)) => self.given_up.extend(w.whose.job),
+            Some(Aside::Making(c)) => {
+                c.making.cancel();
+                self.aside = Some(Aside::Making(c));
+            }
+        }
+    }
+
+    /// Ends what nobody wants any more: whoever has asked for it has called it off, or is gone.
+    fn end_what_is_off(&mut self, host: &Host) {
+        let is_off = |w: &Whose| {
+            let session = host.shell().session();
+            w.job.is_some_and(|j| session.is_called_off(j))
+        };
+        if let Some(c) = self.making.as_ref().filter(|c| is_off(&c.whose)) {
+            c.making.cancel();
+        }
+        if self.waiting.as_ref().is_some_and(|(w, _)| is_off(&w.whose)) {
+            let waited = self.waiting.take();
+            self.given_up.extend(waited.and_then(|(w, _)| w.whose.job));
+        }
+        if self.aside.as_ref().is_some_and(|a| is_off(a.whose())) {
+            self.cancel_aside();
+        }
+        // One that was put aside takes away what there is of it, without waiting for its turn.
+        if let Some(Aside::Making(c)) = &mut self.aside
+            && c.making.is_cancelled()
+        {
+            let end = match c.making.go(&mut || false) {
+                Ok(Turn::Working | Turn::Waiting) => None,
+                Ok(Turn::Done(made)) => Some(Ok(made)),
+                Err(e) => Some(Err(e)),
+            };
+            if let (Some(end), whose) = (end, c.whose.clone()) {
+                self.aside = None;
+                self.tell(host, whose, end);
+            }
+        }
+        for job in std::mem::take(&mut self.given_up) {
+            let e = as_command_error(&tmds_video::Error::Cancelled);
+            host.shell().session().end_job(job, Err(e));
+        }
+    }
+
     /// A place has been chosen, or it is known now what this computer can do.
     fn begin_what_waits(&mut self, ctx: &egui::Context, host: &Host) {
         #[cfg(not(target_arch = "wasm32"))]
@@ -491,41 +670,50 @@ impl Inner {
         let Some((wanted, to)) = self.waiting.take() else {
             return;
         };
-        let job = wanted.job;
+        let whose = wanted.whose;
         match Making::new(wanted.race, &wanted.order, found, to) {
-            Ok(m) => {
-                self.forget_what_is_done();
-                self.making = Some((m, job));
+            Ok(making) => {
+                self.forget_what_is_done(whose.program.is_some());
+                self.making = Some(Current { making, whose });
                 ctx.request_repaint();
             }
-            Err(e) => self.tell(host, job, Err(e)),
+            Err(e) => self.tell(host, whose, Err(e)),
         }
     }
 
     /// Of the films before stays only what somebody still has to download, such as the sound of a silent one. Not the film beside it: a browser can have all of that in
-    /// its memory.
-    fn forget_what_is_done(&mut self) {
-        for t in &mut self.told {
+    /// its memory. What became of a program's film pushes out nothing about the person's, nor the other way round.
+    fn forget_what_is_done(&mut self, of_programs: bool) {
+        for t in self
+            .told
+            .iter_mut()
+            .filter(|t| t.is_programs == of_programs)
+        {
             t.made.retain(Made::waits);
             if let Some(m) = t.made.first() {
                 t.text = format!("From an earlier video: {}", m.words());
             }
         }
-        self.told.retain(Told::waits);
+        self.told
+            .retain(|t| t.waits() || t.is_programs != of_programs);
     }
 
     fn has_ended(&mut self, host: &Host, end: Result<Finished, tmds_video::Error>) {
-        let job = self.making.take().and_then(|(_, job)| job);
-        self.tell(host, job, end);
+        let whose = self.making.take().map(|c| c.whose);
+        self.tell(host, whose.unwrap_or_default(), end);
     }
 
-    fn tell(&mut self, host: &Host, job: Option<JobId>, end: Result<Finished, tmds_video::Error>) {
-        if let Some(job) = job {
+    fn tell(&mut self, host: &Host, whose: Whose, end: Result<Finished, tmds_video::Error>) {
+        if let Some(job) = whose.job {
             let mut session = host.shell().session();
             match &end {
                 #[cfg(not(target_arch = "wasm32"))]
                 Ok(Finished { made, .. }) if !made.is_empty() => {
-                    session.end_film(job, made[0].path.clone());
+                    let made = tmds_session::FilmMade {
+                        film: made[0].file(),
+                        sound: made.get(1).map(Made::file),
+                    };
+                    session.end_film(job, made);
                 }
                 end => session.end_job(job, end.as_ref().map(|_| ()).map_err(as_command_error)),
             }
@@ -534,12 +722,14 @@ impl Inner {
         if let Err(e) = &end {
             log::info!("no video: {e:?}");
         }
-        self.forget_what_is_done();
-        self.told.push(match end {
+        let is_programs = whose.program.is_some();
+        self.forget_what_is_done(is_programs);
+        let mut told = match end {
             Ok(made) => Told::done(made),
             Err(e) => {
                 let is_cancelled = matches!(e, tmds_video::Error::Cancelled);
                 Told {
+                    is_programs,
                     end: if is_cancelled {
                         End::Cancelled
                     } else {
@@ -555,7 +745,10 @@ impl Inner {
                     left: Vec::new(),
                 }
             }
-        });
+        };
+        told.is_programs = is_programs;
+        told.text = whose.words(told.text);
+        self.told.push(told);
     }
 }
 
@@ -568,13 +761,34 @@ fn as_command_error(e: &tmds_video::Error) -> Error {
         tmds_video::Error::File(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Kind::Exists,
         _ => Kind::Failed,
     };
-    Error::new(kind, e.to_string())
+    let said = Error::new(kind, e.to_string());
+    match why_in_a_word(e) {
+        Some(why) => said.with("why", why),
+        None => said,
+    }
+}
+
+/// For whoever goes by it and not by the sentence.
+fn why_in_a_word(e: &tmds_video::Error) -> Option<&'static str> {
+    use std::io::ErrorKind as K;
+    Some(match e {
+        tmds_video::Error::NoEncoder(_) => "no_encoder",
+        tmds_video::Error::NoRoom { .. } => "storage_full",
+        tmds_video::Error::File(e) => match e.kind() {
+            K::StorageFull | K::QuotaExceeded => "storage_full",
+            K::NotFound | K::NotADirectory => "folder_gone",
+            K::PermissionDenied | K::ReadOnlyFilesystem => "cannot_write",
+            _ => return None,
+        },
+        _ => return None,
+    })
 }
 
 impl Told {
     fn done(Finished { made, trouble }: Finished) -> Self {
         let text: Vec<String> = made.iter().map(Made::words).chain(trouble).collect();
         Self {
+            is_programs: false,
             text: text.join(" "),
             end: End::Saved,
             #[cfg(windows)]
@@ -658,10 +872,10 @@ mod tests {
         let host = Host::here(&ctx);
         let films = Films::default();
         let film = |n: u32| {
-            let mut sound = Made::new(format!("{n}.wav").into(), None);
+            let mut sound = Made::new(format!("{n}.wav").into(), None, None);
             sound.waits = true;
             Finished {
-                made: vec![Made::new(format!("{n}.mp4").into(), None), sound],
+                made: vec![Made::new(format!("{n}.mp4").into(), None, None), sound],
                 trouble: None,
             }
         };
@@ -674,7 +888,8 @@ mod tests {
             s.told.iter().map(names).collect()
         };
         for n in 1..=3 {
-            films.0.borrow_mut().tell(&host, None, Ok(film(n)));
+            let mut s = films.0.borrow_mut();
+            s.tell(&host, Whose::default(), Ok(film(n)));
         }
         // The films before are gone, and with them what a browser had in its memory.
         let want = [vec!["1.wav"], vec!["2.wav"], vec!["3.mp4", "3.wav"]];
@@ -690,11 +905,32 @@ mod tests {
         }
         // One that is cancelled takes nothing with it.
         let cancelled = Err(tmds_video::Error::Cancelled);
-        films.0.borrow_mut().tell(&host, None, cancelled);
+        let nobodys = Whose::default();
+        films.0.borrow_mut().tell(&host, nobodys, cancelled);
         assert_eq!(kept(), [vec!["2.wav"], vec![]]);
         assert!(films.would_be_lost());
         films.0.borrow_mut().told[0].made[0].waits = false;
         assert!(!films.would_be_lost());
+    }
+
+    /// A program goes by a word, whatever the sentence is.
+    #[test]
+    fn what_a_disk_says_has_a_word() {
+        use std::io::ErrorKind as K;
+        let why = |e: &tmds_video::Error| as_command_error(e).why().map(str::to_owned);
+        for (kind, word) in [
+            (K::StorageFull, "storage_full"),
+            (K::NotFound, "folder_gone"),
+            (K::PermissionDenied, "cannot_write"),
+        ] {
+            let e = tmds_video::Error::File(kind.into());
+            assert_eq!(why(&e).as_deref(), Some(word), "{e}");
+            assert_eq!(as_command_error(&e).kind, Kind::Failed);
+        }
+        let no_room = tmds_video::Error::NoRoom { needed: 9, free: 1 };
+        assert_eq!(why(&no_room).as_deref(), Some("storage_full"));
+        let cancelled = as_command_error(&tmds_video::Error::Cancelled);
+        assert_eq!((cancelled.kind, cancelled.why()), (Kind::Cancelled, None));
     }
 
     #[test]

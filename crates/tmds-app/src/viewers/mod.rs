@@ -151,6 +151,9 @@ pub trait SourceView {
         let text = "no race is on the screen";
         Err(tmds_session::Error::needs("track", text))
     }
+    /// Goes on with whatever a film needs and is only there once the view has been drawn for a while: also in a window that nobody sees.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn load_unseen(&mut self) {}
     /// Goes through what somebody can choose here, one line for each choice ([`Stays`]): it is as it was the next time.
     fn choices(&mut self, s: &mut Stays<'_>);
     /// Another view is shown (called in every frame while it is): let go of what only the shown picture needs.

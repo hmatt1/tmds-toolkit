@@ -19,6 +19,8 @@ mod goes_tracks;
 mod leave;
 mod pace;
 pub mod pads;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod videos;
 
 /// Time for the session's work in one turn between two frames.
 const JOBS_BUDGET: Duration = Duration::from_millis(4);

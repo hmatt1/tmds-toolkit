@@ -1880,6 +1880,11 @@ impl SourceView for TracksView {
         self.race_film(ctx, order)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn load_unseen(&mut self) {
+        self.screen.load(LOAD_BUDGET);
+    }
+
     fn show_block(&mut self, block: &Rc<my_block::ChangedBlock>) {
         self.show_my_block(Rc::clone(block));
     }

@@ -18,7 +18,7 @@ use crate::films::To;
 pub struct Task {
     pub path: PathBuf,
     pub overwrite: bool,
-    /// The parameters of `video.export`, but for `to` and `overwrite`.
+    /// The parameters of `video.get_plan`.
     pub with: Json,
 }
 

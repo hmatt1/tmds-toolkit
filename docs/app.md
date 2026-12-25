@@ -57,7 +57,7 @@ it has taken more than a minute. After 3 s the terminal therefore says "Starting
 Linux needs no extra dev packages to build: winit loads X11 and Wayland libraries at run time.
 
 `--film <file>` (with `--view Tracks --select`) saves the race that the other options show as a video and closes the app: the exit code is 0 if it is there, 1 if not, with a line that says why, and 3 if it is there under another name, such as `race 2.mp4` because the old one is open in a player. If a track or ghost was not found, nothing is filmed.
-`--film-with '{ "size_px": [1280, 720], "rate": 30 }'` takes the parameters of the command `video.export` (`tmds commands video.export`), but for `to`. The file has to end in `.mp4`, or be a new folder with `"kind": "pictures"`. One that is there stays, unless they have `"overwrite": true`.
+`--film-with '{ "size_px": [1280, 720], "rate": 30 }'` takes the parameters of the command `video.get_plan` (`tmds commands video.get_plan`). The file has to end in `.mp4`, or be a new folder with `"kind": "pictures"`. One that is there stays, unless they have `"overwrite": true`.
 What does not go on for five minutes is given up. Drives that are kept nowhere are asked about before the window closes, as always.
 
 ## Run in the browser
@@ -214,7 +214,7 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `tracks/draw_log.rs` | Tests: every frame that is handed to the renderer, as text.                            |
 | `tracks/picture_tests.rs` | The picture without a view or a window: any size, a hundred cars, and what it must not know. |
 | `tracks/trial_tests.rs` | What the session's trial had to show: the same frame, hidden windows, two callers, no widget without a command. |
-| `host/door.rs`, `programs.rs` | Programs that have joined: their calls between two frames; the switch, the line at the top, **Stop**, **Put back** ([scripting.md](studio/scripting.md) 8). Not on the web. |
+| `host/door.rs`, `host/videos.rs`, `programs.rs` | Programs that have joined: their calls between two frames; the switch, the line at the top, **Stop**, **Put back**; the folder for their videos and how much they may write ([scripting.md](studio/scripting.md) 8). Not on the web. |
 | `joined_tests.rs` | A second process joins the app through the real pipe; with a ROM the examples of [scripting.md](scripting.md) as written, with the real `tmds`. |
 | `tracks/rom_tests.rs` | ROM tests: every track built and validated, the UI in two languages and on the GPU, renders, PNGs. |
 | `tracks/view_tests.rs` | The view's loading, drawing and input on a made-up scene, without a ROM.              |

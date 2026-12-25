@@ -210,6 +210,13 @@ impl Making {
         self.made.is_some()
     }
 
+    /// How many of its pictures there are, and of how many.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn pictures(&self) -> (u64, u64) {
+        let p = self.film.progress();
+        (p.pictures, p.of)
+    }
+
     pub fn words(&self) -> String {
         if self.made.is_some() {
             return "The video is saved. Saving its sound as a file of its own".into();
@@ -323,7 +330,7 @@ mod native {
                         let _ = std::fs::remove_file(&path);
                         return Err(e.into());
                     }
-                    return Ok(Made::new(path, None));
+                    return Ok(Made::new(path, None, Some(file.len() as u64)));
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 100 => n += 1,
                 Err(e) => return Err(e.into()),
@@ -360,6 +367,8 @@ mod native {
         pub path: PathBuf,
         /// Why it has another name than the one that was asked for.
         why: Option<String>,
+        /// In bytes. Nobody has counted those of a folder.
+        size: Option<u64>,
         /// For tests: as in a browser, where somebody still has to download it.
         #[cfg(test)]
         pub waits: bool,
@@ -377,7 +386,7 @@ mod native {
             };
             let shelf = Folder::new(&path)?;
             let series = Series::new(self.settings, shelf);
-            self.with(series, |path| Made::new(path, None))
+            self.with(series, |path| Made::new(path, None, None))
         }
 
         #[cfg(windows)]
@@ -390,7 +399,7 @@ mod native {
                 may_be_replaced(&path)?;
             }
             let encoder = MediaFoundation::new(self.settings, &path, if_there)?;
-            self.with(encoder, |saved| Made::new(saved.path, saved.why))
+            self.with(encoder, |s| Made::new(s.path, s.why, Some(s.bytes)))
         }
 
         #[cfg(not(windows))]
@@ -400,12 +409,20 @@ mod native {
     }
 
     impl Made {
-        pub fn new(path: PathBuf, why: Option<String>) -> Self {
+        pub fn new(path: PathBuf, why: Option<String>, size: Option<u64>) -> Self {
             Self {
                 path,
                 why,
+                size,
                 #[cfg(test)]
                 waits: false,
+            }
+        }
+
+        pub fn file(&self) -> tmds_session::FilmFile {
+            tmds_session::FilmFile {
+                path: self.path.clone(),
+                size: self.size,
             }
         }
 

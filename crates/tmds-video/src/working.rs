@@ -31,6 +31,8 @@ pub struct Saved {
     pub path: PathBuf,
     /// For the visitor, if it is not where it was asked for.
     pub why: Option<String>,
+    /// How many it has.
+    pub bytes: u64,
 }
 
 /// A file of ours that is not finished. It goes when this goes.
@@ -73,11 +75,28 @@ impl Part {
             return Ok(Saved {
                 path: to.into(),
                 why: None,
+                bytes,
             });
         }
         for n in 1..1000 {
             let path = numbered(to, n);
-            // An empty file of our own first: renaming would replace whatever is there.
+            let why = (n > 1).then(|| {
+                let (old, new) = (words(to), words(&path));
+                format!(
+                    "There is another file called {old}, or it is open in another program. The video was saved as {new}."
+                )
+            });
+            // The whole film gets this name in one go, or nothing does: whoever ends the program in this moment finds no empty file. That never replaces anything.
+            match std::fs::hard_link(&self.path, &path) {
+                Ok(()) if is_there(&path, bytes) => {
+                    let _ = std::fs::remove_file(&self.path);
+                    return Ok(Saved { path, why, bytes });
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                // Not every disk has a second name for a file, as those of most USB sticks.
+                _ => {}
+            }
+            // There an empty file of our own is first: renaming would replace whatever is there.
             let place = OpenOptions::new().write(true).create_new(true).open(&path);
             match place {
                 Ok(f) => drop(f),
@@ -94,13 +113,7 @@ impl Part {
                 Err(_) => break,
             }
             if self.moves_to(&path, bytes) {
-                let why = (n > 1).then(|| {
-                    let (old, new) = (words(to), words(&path));
-                    format!(
-                        "There is another file called {old}, or it is open in another program. The video was saved as {new}."
-                    )
-                });
-                return Ok(Saved { path, why });
+                return Ok(Saved { path, why, bytes });
             }
             if std::fs::metadata(&path).is_ok_and(|m| m.len() == 0) {
                 let _ = std::fs::remove_file(&path);
@@ -117,6 +130,7 @@ impl Part {
             why: Some(format!(
                 "The video is finished, but Windows did not let it have its name. It is called {name} now. Give it a name that ends in .mp4."
             )),
+            bytes,
         })
     }
 

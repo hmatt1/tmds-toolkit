@@ -32,9 +32,13 @@ const PRINTED: &str = "keyboard.printed";
 /// That somebody has been told once that the page can be installed. A nag would come again.
 pub(super) const INSTALL_TOLD: &str = "app.install_told";
 
+/// Where programs that have joined may have their videos put. It is a permission and no taste: "Usual settings" leaves it, and it holds in the window it was given in.
+const VIDEOS: &str = "programs.videos";
+
 /// Where somebody was and what they have, not how they like it: "Usual settings" leaves it, and another window does not take it over.
 fn is_place(name: &str) -> bool {
-    [VIEW, TRACK, BUILT, PRINTED, INSTALL_TOLD].contains(&name) || name.starts_with("window.")
+    [VIEW, TRACK, BUILT, PRINTED, INSTALL_TOLD, VIDEOS].contains(&name)
+        || name.starts_with("window.")
 }
 
 /// Whether the session knows it.
@@ -237,6 +241,23 @@ impl Remembered {
 }
 
 impl TmdsApp {
+    /// The folder that the person has chosen for programs' videos.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn videos_folder(&self) -> Option<std::path::PathBuf> {
+        let folder = self.desk.remembered.views.get(VIDEOS)?.as_str()?;
+        Some(std::path::PathBuf::from(folder)).filter(|f| f.is_absolute())
+    }
+
+    /// `None`: programs save no videos any more.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn choose_videos_folder(&mut self, folder: Option<String>) {
+        let views = &mut self.desk.remembered.views;
+        match folder {
+            Some(f) => views.insert(VIDEOS.into(), f.into()),
+            None => views.remove(VIDEOS),
+        };
+    }
+
     /// The views of a game that has just been opened look as they did the last time. The one to begin with.
     pub(super) fn views_as_before(&mut self) -> Option<usize> {
         self.note_opening();

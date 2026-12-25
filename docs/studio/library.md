@@ -440,6 +440,7 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | List and Details | `tracks.list`, `tracks.details`, `blocks.list`, `blocks.details`, `cars.list`, `cars.details`, `pictures.list`, `pictures.details`, `sounds.list`, `sounds.details`, `texts.details` | yes, as they are where both fit beside the picture. On a phone one is opened for a moment |
 | How wide a panel is, which sections are unfolded ("More options"), how far a list is scrolled | | no: it goes with what is shown just now |
 | Let programs join (desktop) | | no: it is off at each start, so that nobody is let in by a choice of long ago. Nor does anything stay that a program has chosen, until the person chooses it ([scripting.md](scripting.md) 8.1) |
+| Where programs that have joined may save videos (desktop) | `programs.videos` | yes, but it counts only while joining is on. It is a permission and no taste: *Usual settings* leaves it, and another open window does not take it over. *Forget everything* takes it away ([scripting.md](scripting.md) 8.7) |
 | **Tracks and ghosts** | | |
 | The open track | `tracks.track` | yes, a built-in one. One of your own out of a save depends on that, and it may be gone |
 | The track in the track builder, if the app is closed while somebody builds | `tracks.built` | yes, by its random id: the next time they go on there. Whoever has left the builder before finds the open track |

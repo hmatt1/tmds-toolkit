@@ -16,7 +16,7 @@ use super::film_tests::{pixels, settle_whole};
 #[cfg(windows)]
 use super::ghost_tests::rom_view;
 use super::ghost_tests::{frame, settle, view};
-use crate::films::{Films, To};
+use crate::films::{Ends, Films, Order, To, Whose};
 use crate::sounds::output::output;
 use crate::sounds::race::RaceSound;
 use crate::test_gpu::Gpu;
@@ -367,6 +367,92 @@ fn a_cancelled_film_leaves_nothing() {
     drop((v, films));
     wait_for_the_files();
     assert_eq!(place.names(), Vec::<String>::new());
+}
+
+/// The person's film comes first: a program's waits meanwhile, goes on after it, and can be stopped while it waits.
+#[test]
+fn the_persons_film_comes_before_a_programs() {
+    let Some(gpu) = gpu("the_persons_film_comes_before_a_programs") else {
+        return;
+    };
+    let place = Place::new("first");
+    let (mut w, mut v, films) = made_up(&gpu);
+    let order = |v: &TracksView, to: i64| Order {
+        from: 20,
+        to,
+        size: (96, 64),
+        rate: tmds_video::Ratio { num: 60, den: 1 },
+        as_pictures: true,
+        ..Order::usual(Ends::of(&v.playback.state()))
+    };
+    let begin = |w: &Window, v: &TracksView, name: &str, to: i64, program: Option<&str>| {
+        let job = w.host.shell().session().begin_film(Caller::Connection(1));
+        let whose = Whose {
+            job: Some(job),
+            program: program.map(str::to_owned),
+        };
+        let film = |o: &crate::tracks::film::FilmOrder| v.race_film(&w.ctx, o);
+        let to_there = path(&place.0.join(name));
+        (
+            films.begin(&w.ctx, order(v, to), to_there, whose, film),
+            job,
+        )
+    };
+    let state = |w: &Window, job| w.host.shell().session().job(job).cloned();
+    for stops in [false, true] {
+        let [theirs, mine] = [format!("theirs {stops}"), format!("mine {stops}")];
+        let (begun, theirs_job) = begin(&w, &v, &theirs, 300, Some("a program"));
+        begun.expect("begins");
+        let patience = Patience::new();
+        while !place.0.join(&theirs).exists() {
+            turn(&mut w, &mut v, &films);
+            patience.check_steps("its first picture", films.step());
+        }
+        assert!(films.is_busy() && !films.is_busy_for_the_person());
+        let (busy, _) = begin(&w, &v, "another", 40, Some("another program"));
+        assert_eq!(busy.expect_err("one at a time").kind, Kind::Busy);
+        let (begun, mine_job) = begin(&w, &v, &mine, 40, None);
+        begun.expect("comes first");
+        assert!(films.is_busy_for_the_person());
+        w.frame(Vec::new(), |ui| films.line(ui));
+        assert!(
+            w.text
+                .contains("a program: This video waits until yours is saved.")
+        );
+        if stops {
+            w.host.shell().session().call_off_film(theirs_job);
+        }
+        let patience = Patience::new();
+        while state(&w, mine_job) == Some(JobState::Running) {
+            turn(&mut w, &mut v, &films);
+            patience.check_steps("mine", films.step());
+        }
+        assert_eq!(state(&w, mine_job), Some(JobState::Done));
+        if !stops {
+            assert_eq!(state(&w, theirs_job), Some(JobState::Running));
+        }
+        let (text, _) = finish(&mut w, &mut v, &films);
+        wait_for_the_files();
+        assert_eq!(
+            names(&place.0.join(&mine)).len(),
+            22,
+            "21 pictures and the sound"
+        );
+        match state(&w, theirs_job) {
+            Some(JobState::Done) if !stops => {
+                assert_eq!(text, format!("a program: Saved as {theirs}."));
+                assert_eq!(names(&place.0.join(&theirs)).len(), 282);
+            }
+            Some(JobState::Failed(e)) if stops => {
+                assert_eq!(e.kind, Kind::Cancelled);
+                assert!(!place.0.join(&theirs).exists());
+            }
+            other => panic!("{other:?}"),
+        }
+        // What became of mine is still said beside it.
+        w.frame(Vec::new(), |ui| films.line(ui));
+        assert!(w.text.contains(&format!("Saved as {mine}.")), "{}", w.text);
+    }
 }
 
 #[test]

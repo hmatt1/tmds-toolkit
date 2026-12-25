@@ -1,17 +1,20 @@
-//! `video.get_plan` and `video.export`, for whoever answers the host's commands in the app. **Files are theirs to allow:** they take `to` and `overwrite`
-//! out of the parameters, look at what the caller may do, and give the path. With `dry_run` they ask for the plan: a film is long work, and nothing of it
-//! is worth writing twice.
+//! `video.get_plan` and `video.export` in the app: for programs that have joined ([`Films::look_at`], [`Films::begin_later`]), and for `--film` ([`Films::export`]), which gives a path of
+//! its own. **A program names no path:** its film goes into the folder that the person has chosen, under a name that is free.
+
+use std::path::{Path, PathBuf};
 
 use eframe::egui;
 use serde_json::{Value as Json, json};
+use tmds_core::tracks::TrackSource;
 use tmds_session::{
-    Effect, Error, Kind, Studio, VideoGetPlan, VideoKind, VideoOver, VideoQuality, read,
+    Caller, Effect, Error, JobId, Kind, Shell, Studio, VideoExport, VideoGetPlan, VideoKind,
+    VideoOver, VideoQuality, read,
 };
-use tmds_video::{Offer, Quality, Ratio};
+use tmds_video::{IfThere, Offer, Quality, Ratio};
 
-use super::{Ends, Films, Order, To};
+use super::{Ends, Films, Order, To, Whose, busy};
 use crate::host::Host;
-use crate::tracks::film::Shown;
+use crate::tracks::film::{FilmOrder, Shown};
 use crate::viewers::SourceView;
 
 /// The usual film: as large as most screens, and as smooth.
@@ -116,8 +119,8 @@ fn order(studio: &Studio, p: &VideoGetPlan) -> Result<Order, Error> {
     Ok(o)
 }
 
-/// What a film comes to, for the caller.
-fn plan(o: &Order, offer: &Offer) -> Json {
+/// What a film comes to, for the caller, as far as nobody has to be asked.
+fn outline(o: &Order) -> Json {
     let settings = o.settings();
     let clock = settings.clock();
     json!({
@@ -129,11 +132,67 @@ fn plan(o: &Order, offer: &Offer) -> Json {
         "size_px": [o.size.0, o.size.1],
         // Of numbered pictures nobody knows before the first ones.
         "about_bytes": (!o.as_pictures).then(|| settings.about_bytes()),
-        "possible": offer.video,
-        "sound": offer.sound && o.sound,
-        "music": offer.sound && o.sound && o.music,
-        "why": offer.why,
     })
+}
+
+/// The same, with what this computer can do.
+fn plan(o: &Order, offer: &Offer) -> Json {
+    let mut plan = outline(o);
+    plan["possible"] = offer.video.into();
+    plan["sound"] = (offer.sound && o.sound).into();
+    plan["music"] = (offer.sound && o.sound && o.music).into();
+    plan["why"] = offer.why.clone().into();
+    plan
+}
+
+/// No video can be made here.
+fn no_encoder(offer: Offer) -> Error {
+    let why = offer.why.unwrap_or_default();
+    Error::unavailable("no_encoder", why)
+}
+
+/// A size for a sentence.
+fn gb(bytes: u64) -> String {
+    format!("{:.1} GB", bytes as f64 / 1e9)
+}
+
+/// A program's film that can begin as soon as its track is built.
+pub struct Later {
+    race: Option<TrackSource>,
+    order: Order,
+    path: PathBuf,
+    program: String,
+    /// How many bytes it may have.
+    pub at_most: u64,
+}
+
+/// A program that wants a film, and what the person allows it.
+pub struct ByProgram<'a> {
+    /// As the person sees it.
+    pub name: &'a str,
+    pub folder: &'a Path,
+    /// How much may still be written, and how much that is each time.
+    pub left: u64,
+    pub at_once: u64,
+}
+
+impl ByProgram<'_> {
+    /// Whether there is room for a film of this size.
+    fn has_room(&self, about: u64) -> Result<(), Error> {
+        if about <= self.left {
+            return Ok(());
+        }
+        let text = format!(
+            "this video may need up to {}, and programs may write only {} more: they have {} each time the person lets them join. Make it shorter or smaller, or ask the \
+             person to allow more, under Programs in the app",
+            gb(about),
+            gb(self.left),
+            gb(self.at_once)
+        );
+        let e = Error::new(Kind::NotAllowed, text).with("why", "used_up");
+        let e = e.with("right", "app.write");
+        Err(e.with("needed", about).with("left", self.left))
+    }
 }
 
 impl Films {
@@ -174,13 +233,15 @@ impl Films {
         let o = order(&host.studio(), &read(params)?)?;
         let offer = self.offer_now(ctx, &o)?;
         if !offer.video {
-            let why = offer.why.unwrap_or_default();
-            let e = Error::unavailable("no_encoder", why);
-            return Err(e.with("instead", "kind: pictures"));
+            return Err(no_encoder(offer).with("instead", "kind: pictures"));
         }
         let mut answer = plan(&o, &offer);
-        let job = host.shell().session().begin_film();
-        let begun = self.begin(ctx, o, to, Some(job), |order| view.film(ctx, order));
+        let job = host.shell().session().begin_film(Caller::Start);
+        let whose = Whose {
+            job: Some(job),
+            program: None,
+        };
+        let begun = self.begin(ctx, o, to, whose, |order| view.film(ctx, order));
         if let Err(e) = begun {
             host.shell().session().end_job(job, Err(e.clone()));
             return Err(e);
@@ -188,5 +249,93 @@ impl Films {
         answer["job"] = job.to_string().into();
         answer["state"] = "running".into();
         Ok(answer)
+    }
+
+    /// Answers `video.export` for a program that has joined, as far as it can be answered at once: what the film comes to, and all that it takes to begin with it.
+    ///
+    /// # Errors
+    /// The command's.
+    pub fn look_at(
+        &self,
+        ctx: &egui::Context,
+        shell: &Shell,
+        by: &ByProgram<'_>,
+        mut params: Json,
+    ) -> Result<(Json, Later), Error> {
+        let VideoExport { to, .. } = read(params.clone())?;
+        let name = tmds_rpc::video_name(&to.app)?;
+        if let Some(p) = params.as_object_mut() {
+            p.remove("to");
+        }
+        let studio = shell.studio();
+        let order = order(&studio, &read(params)?)?;
+        if order.as_pictures {
+            let text = "programs can save .mp4 videos, and no numbered pictures";
+            return Err(Error::invalid(text).with("field", "kind"));
+        }
+        let at_most = order.settings().about_bytes();
+        by.has_room(at_most)?;
+        // If that is not known yet, it is found out before the film begins.
+        if let Some(offer) = self.offer(ctx, &order).filter(|o| !o.video) {
+            return Err(no_encoder(offer));
+        }
+        if self.is_busy() {
+            return Err(busy());
+        }
+        let race = studio.read().race.as_ref().map(|r| r.source);
+        let later = Later {
+            race,
+            at_most,
+            path: by.folder.join(name),
+            program: by.name.to_owned(),
+            order,
+        };
+        Ok((outline(&later.order), later))
+    }
+
+    /// Begins with it. The race is taken as it is now; if the encoder does not work here, or the folder is gone, the job says so.
+    ///
+    /// # Errors
+    /// `not_ready` while its track is still being built, and `busy` while the person saves one: it is tried again. All else is for good.
+    pub fn begin_later(
+        &self,
+        ctx: &egui::Context,
+        shell: &Shell,
+        views: &[Box<dyn SourceView>],
+        later: &Later,
+        job: JobId,
+    ) -> Result<(), Error> {
+        let now = shell.studio().read().race.as_ref().map(|r| r.source);
+        if now != later.race {
+            let text = "another track was opened before the video could begin";
+            return Err(Error::new(Kind::Conflict, text).with("why", "track"));
+        }
+        #[cfg(all(test, windows))]
+        if self.0.borrow().track_is_late {
+            return Err(Error::new(Kind::NotReady, "a test says so"));
+        }
+        let to = To::Path {
+            path: later.path.clone(),
+            // Whatever is there stays, and whatever comes there meanwhile.
+            if_there: IfThere::TakeNext,
+        };
+        let whose = Whose {
+            job: Some(job),
+            program: Some(later.program.clone()),
+        };
+        self.begin(ctx, later.order.clone(), to, whose, |order: &FilmOrder| {
+            // One of the views has the race. The others say only that they have none.
+            let mut said = None;
+            for v in views {
+                match v.film(ctx, order) {
+                    Ok(race) => return Ok(race),
+                    Err(e) if e.why() == Some("no_track") => {
+                        said.get_or_insert(e);
+                    }
+                    Err(e) => said = Some(e),
+                }
+            }
+            Err(said.unwrap_or_else(|| Error::needs("game", "no game is open in the app")))
+        })
     }
 }

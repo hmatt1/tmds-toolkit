@@ -7,7 +7,7 @@ use serde_json::{Map, Value as Json, json};
 use crate::clock::WhenHidden;
 use crate::commands::{ModelLight, Target, TimeOfDayName, When, WhichCamera, WhichCar};
 use crate::error::{Error, Kind};
-use crate::film::{VideoKind, VideoOver, VideoQuality, VideoSize};
+use crate::film::{InTheApp, VideoKind, VideoOver, VideoQuality, VideoSize};
 use crate::ghost_looks::{GapsBy, SelectHow};
 use crate::jobs::JobId;
 use crate::keys::Does;
@@ -26,6 +26,8 @@ pub struct Needs {
     /// The thing out of the person's library.
     pub reads_stored: Option<String>,
     pub writes_file: Option<String>,
+    /// A file that the app writes itself, by the name it is to have: the person allows that there.
+    pub writes_app: Option<String>,
     /// A file that is there already may be replaced.
     pub overwrites: bool,
 }
@@ -125,6 +127,18 @@ impl Shape for Target {
         if let Some(path) = only(value, "path") {
             seen.needs.writes_file = Some(path);
         }
+    }
+}
+
+impl Shape for InTheApp {
+    fn schema() -> Json {
+        json!({ "type": "object", "properties": { "app": { "type": "string", "maxLength": 100,
+            "description": "Its name, like `race.mp4`, and no path: the person has chosen the folder. `rights.app` in `app.hello` says whether they have." } },
+          "required": ["app"], "additionalProperties": false })
+    }
+
+    fn visit(value: &mut Json, seen: &mut Visit) {
+        seen.needs.writes_app = only(value, "app");
     }
 }
 
@@ -494,7 +508,7 @@ words! {
     StageName: "input" "surface" "engine" "push" "grip" "move" "air" "contacts" "springs" "result";
     RunButton: "left" "right" "accelerate" "brake" "down" "up" "respawn" "horn";
     Does: "left" "right" "accelerate" "brake" "air_brake" "respawn" "horn" "restart" "back" "pause" "camera";
-    EventName: "document.changed" "track.opened" "playback.changed" "jobs.finished";
+    EventName: "document.changed" "track.opened" "playback.changed" "jobs.changed" "jobs.finished" "rights.changed";
     EnvironmentName: "stadium" "desert" "rally";
     ModelLight: "game" "program";
     TimeOfDayName: "rise" "day" "set";
@@ -558,8 +572,12 @@ pub enum EventName {
     Track,
     #[serde(rename = "playback.changed")]
     Playback,
+    #[serde(rename = "jobs.changed")]
+    Progress,
     #[serde(rename = "jobs.finished")]
     Jobs,
+    #[serde(rename = "rights.changed")]
+    Rights,
 }
 
 impl EventName {
@@ -568,7 +586,9 @@ impl EventName {
             Self::Document => "document.changed",
             Self::Track => "track.opened",
             Self::Playback => "playback.changed",
+            Self::Progress => "jobs.changed",
             Self::Jobs => "jobs.finished",
+            Self::Rights => "rights.changed",
         }
     }
 }
@@ -638,7 +658,14 @@ mod tests {
     #[test]
     fn words_in_schemas_are_the_ones_that_are_read() {
         all_words_are_read();
-        for e in [EventName::Document, EventName::Track, EventName::Playback] {
+        for e in [
+            EventName::Document,
+            EventName::Track,
+            EventName::Playback,
+            EventName::Progress,
+            EventName::Jobs,
+            EventName::Rights,
+        ] {
             let word = serde_json::from_value::<EventName>(e.name().into());
             assert_eq!(word.expect("its own name"), e);
         }
@@ -666,6 +693,10 @@ mod tests {
         assert_eq!(stored.reads_stored.as_deref(), Some("gf7"));
         let writes = see(Target::visit, json!({ "path": "out/b.csv" }));
         assert_eq!(writes.writes_file.as_deref(), Some("out/b.csv"));
+        let in_the_app = see(InTheApp::visit, json!({ "app": "race.mp4" }));
+        assert_eq!(in_the_app.writes_app.as_deref(), Some("race.mp4"));
+        // Of a path the app wants to know nothing.
+        assert!(see(InTheApp::visit, json!({ "path": "out/race.mp4" })).is_nothing());
         assert!(see(Overwrite::visit, json!(true)).overwrites);
         for nothing in [
             json!("return"),

@@ -1,7 +1,7 @@
 //! The state, and the one place where it changes.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::Value as Json;
@@ -18,6 +18,7 @@ use crate::commands::{
 use crate::document::{Document, EditCx, Part, Value, Whose};
 use crate::drive::{Check, Driving, Ended, Preparing, UpTo, Wheel};
 use crate::error::{Error, Kind};
+use crate::film::FilmMade;
 use crate::history::{By, Caller, Hands, History};
 use crate::jobs::{Ask, Import, JobId, JobState, Jobs, Outcome, Over, Slice, Target, What, gone};
 use crate::kept::{Drives, LastDrive, Stored};
@@ -558,8 +559,41 @@ impl Session {
         self.jobs.drive()
     }
 
-    pub(crate) fn film_job(&mut self) -> JobId {
-        self.jobs.film()
+    pub(crate) fn film_job(&mut self, who: Caller) -> JobId {
+        self.jobs.film(who)
+    }
+
+    /// How many of its pictures a film has, and of how many.
+    pub fn film_goes_on(&mut self, job: JobId, done: u64, of: u64) {
+        if let Some(f) = self.jobs.film_job_mut(job) {
+            f.progress = Some((done, of));
+        }
+    }
+
+    pub fn film_progress(&self, job: JobId) -> Option<(u64, u64)> {
+        self.jobs.film_job(job)?.progress
+    }
+
+    pub fn film_made(&self, job: JobId) -> Option<&FilmMade> {
+        self.jobs.film_job(job)?.made.as_ref()
+    }
+
+    /// The films that are being made for this caller.
+    pub fn films_of(&self, who: Caller) -> Vec<JobId> {
+        let theirs = self.jobs.films().filter(|(_, w)| *w == who);
+        theirs.map(|(id, _)| id).collect()
+    }
+
+    /// Nobody wants this film any more. It is being made until whoever makes it has ended it ([`Session::end_job`]).
+    pub fn call_off_film(&mut self, job: JobId) {
+        if let Some(f) = self.jobs.film_job_mut(job) {
+            f.is_off = true;
+        }
+    }
+
+    pub fn is_called_off(&self, job: JobId) -> bool {
+        let runs = matches!(self.job(job), Some(JobState::Running));
+        runs && self.jobs.film_job(job).is_some_and(|f| f.is_off)
     }
 
     pub fn end_job(&mut self, job: JobId, result: Result<(), Error>) {
@@ -569,9 +603,9 @@ impl Session {
         );
     }
 
-    /// The film of this job is there. `file`: where it really is, which can be another name than the one that was asked for.
-    pub fn end_film(&mut self, job: JobId, file: PathBuf) {
-        self.jobs.film_is_in(job, file);
+    /// The film of this job is there.
+    pub fn end_film(&mut self, job: JobId, made: FilmMade) {
+        self.jobs.film_is_there(job, made);
     }
 
     /// Something has changed: the list of ghosts follows the document, and the clock stays within what is left of the race.
@@ -816,6 +850,7 @@ impl Session {
             GhostKey::Medal(_) => None,
         });
         self.jobs.last_import(who).is_some()
+            || !self.films_of(who).is_empty()
             || unread.any(|n| is_theirs(&n))
             || self.unchecked().iter().any(is_theirs)
             || matches!(self.state.drive, Driving::Preparing(p) if p.who == who)
@@ -1779,7 +1814,7 @@ impl Session {
     /// The file or folder that a job has made, for the host. The folders in it can have the person's name: other programs are told only the last part, as they know the
     /// folder themselves.
     pub fn made_file(&self, id: JobId) -> Option<&Path> {
-        self.jobs.file(id)
+        Some(&self.film_made(id)?.film.path)
     }
 
     /// Whether anything is still being worked on, or waits for that.

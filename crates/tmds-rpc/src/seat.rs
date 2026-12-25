@@ -5,7 +5,7 @@
 //! app does so once in a turn, a studio without a window works until it is done.
 
 use std::cell::RefMut;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value as Json, json};
@@ -15,8 +15,8 @@ use tmds_models::wanted::{self, Refused, Wishes};
 use tmds_session::{
     Answer, AppHello, Caller, CommandKind, CommandsGet, CommandsList, Error, EventName,
     EventsSubscribe, JobId, JobState, JobsCancel, JobsWait, Kind, ModelLight, ModelsExport, Moment,
-    Options, Session, Spec, TracksGet, TracksList, TracksLook, TracksOpen, Waiting, can_drive,
-    clean_text, read, spec, specs, to_base64, track_title,
+    Options, Session, Spec, TracksGet, TracksList, TracksLook, TracksOpen, VideoExport, Waiting,
+    can_drive, clean_text, read, spec, specs, to_base64, track_title,
 };
 
 use crate::desk::{API, Rights};
@@ -55,6 +55,25 @@ pub trait Host {
     /// # Errors
     /// The command's. Only the app can draw one.
     fn video_plan(&self, _params: &Json) -> Result<Json, Error> {
+        Err(needs_app())
+    }
+
+    /// What the person has allowed programs in the app, for `rights.app` of `app.hello`. `null`: this is no app.
+    fn rights(&self) -> Json {
+        Json::Null
+    }
+
+    /// Begins with a video for a caller, as `video.export` says it: what it comes to, and its job. `dry`: only looks whether it could be, and there is no job.
+    ///
+    /// # Errors
+    /// The command's. Only the app can draw one.
+    fn video_export(
+        &self,
+        _who: Caller,
+        _name: &str,
+        _params: Json,
+        _dry: bool,
+    ) -> Result<(Json, Option<JobId>), Error> {
         Err(needs_app())
     }
 }
@@ -112,13 +131,17 @@ enum On {
     All,
     /// What a video would come to, until that is known. With the parameters.
     Plan(Json),
+    /// A video, with what it comes to.
+    Film(JobId, Json),
+    /// Until a job that was called off is over.
+    Off(JobId),
 }
 
 impl Waits {
     pub fn job(&self) -> Option<JobId> {
         match &self.on {
             On::Call(w) => Some(w.job),
-            On::Track(id, _) | On::Job(id) => Some(*id),
+            On::Track(id, _) | On::Job(id) | On::Film(id, _) | On::Off(id) => Some(*id),
             On::All | On::Plan(_) => None,
         }
     }
@@ -148,6 +171,8 @@ pub struct Seat {
     told: Option<Instant>,
     /// Jobs of this caller that nobody has waited for.
     jobs: Vec<JobId>,
+    /// How far this caller's videos were when that was told last.
+    films: BTreeMap<JobId, ((u64, u64), Instant)>,
     events: Vec<Event>,
 }
 
@@ -161,6 +186,7 @@ impl Seat {
             seen: Seen::of(session),
             told: None,
             jobs: Vec::new(),
+            films: BTreeMap::new(),
             events: Vec::new(),
         }
     }
@@ -254,15 +280,20 @@ impl Seat {
             On::All if session.has_window() && self.has_work(&session) => return None,
             On::All if !session.has_window() && session.is_busy() => return None,
             On::All | On::Plan(_) => Ok(json!({ "state": "done" })),
-            On::Job(id) | On::Track(id, _) => match session.job(*id) {
+            On::Off(id) => match session.job(*id) {
+                Some(JobState::Running) => return None,
+                state => Ok(called_off_job(*id, state)),
+            },
+            On::Job(id) | On::Track(id, _) | On::Film(id, _) => match session.job(*id) {
                 Some(JobState::Running) => return None,
                 Some(JobState::Failed(e)) => Err(e.clone().with("job", id.to_string())),
                 Some(JobState::Done) | None => Ok(match &w.on {
                     On::Track(_, track) => opened(&session, *id, *track),
+                    On::Film(_, plan) => filmed(&session, *id, plan.clone()),
                     _ => {
                         let made = session.made(*id).map(|g| g.to_string());
-                        let file = session.made_file(*id).and_then(tmds_session::last_part);
-                        json!({ "job": id.to_string(), "state": "done", "ghost": made, "file": file })
+                        let answer = json!({ "ghost": made, "file": null });
+                        filmed(&session, *id, answer)
                     }
                 }),
             },
@@ -316,6 +347,22 @@ impl Seat {
                 );
             }
         }
+        // At most four times a second, and the last one, as with the clock.
+        let running = session.films_of(self.who);
+        self.films.retain(|id, _| running.contains(id));
+        for id in running {
+            let Some(now) = session.film_progress(id) else {
+                continue;
+            };
+            let was = self.films.get(&id);
+            if was.is_none_or(|(was, told)| *was != now && told.elapsed() >= RUNNING) {
+                self.films.insert(id, (now, Instant::now()));
+                tell(
+                    EventName::Progress,
+                    json!({ "job": id.to_string(), "done": now.0, "of": now.1 }),
+                );
+            }
+        }
         self.jobs.retain(|id| {
             let state = session.job(*id);
             if matches!(state, Some(JobState::Running)) {
@@ -332,6 +379,16 @@ impl Seat {
         self.seen = now;
     }
 
+    /// The person has allowed something in the app, or does not any more.
+    pub fn rights_changed(&mut self, rights: &Json) {
+        if self.wanted.contains(&EventName::Rights) {
+            self.events.push(Event {
+                method: EventName::Rights.name().into(),
+                params: json!({ "app": rights }),
+            });
+        }
+    }
+
     // --- what needs more than a session ---------------------------------------------------------------------
 
     fn of_the_host(
@@ -341,7 +398,7 @@ impl Seat {
         params: Json,
         options: &Options,
     ) -> Result<Begun, Error> {
-        if options.dry_run && spec.kind != CommandKind::Query {
+        if options.dry_run && !spec.has_dry_run() && spec.kind != CommandKind::Query {
             let text = "only edits and what writes a file can say what they would do";
             return Err(Error::unavailable("no_dry_run", text));
         }
@@ -382,8 +439,31 @@ impl Seat {
                 let JobsCancel { job } = read(params)?;
                 let mut session = host.session();
                 session.cancel_job(self.who, job)?;
-                let state = session.job(job).map_or("done", word);
-                Ok(json!({ "job": job.to_string(), "state": state }))
+                // A video is over when nothing of it is left; or it was finished in this moment, and is there.
+                let state = session.job(job);
+                if options.waits() && matches!(state, Some(JobState::Running)) {
+                    return waits(On::Off(job));
+                }
+                Ok(called_off_job(job, state))
+            }
+            "video.export" => {
+                // What is wrong in any case is said before any right is asked for.
+                let VideoExport { to, .. } = read(params.clone())?;
+                folders::video_name(&to.app)?;
+                let name = self.name().unwrap_or("A program");
+                let begun = host.video_export(self.who, name, params, options.dry_run)?;
+                match begun {
+                    (mut plan, None) => {
+                        plan["dry_run"] = true.into();
+                        Ok(plan)
+                    }
+                    (plan, Some(job)) if options.waits() => return waits(On::Film(job, plan)),
+                    (plan, Some(job)) => {
+                        let answer = filmed(&host.session(), job, plan);
+                        self.remember(&answer);
+                        Ok(answer)
+                    }
+                }
             }
             "video.get_plan" => {
                 let plan = host.video_plan(&params);
@@ -453,7 +533,7 @@ impl Seat {
             "revision": session.revision(),
             "changes_by_others": session.changes_by_others(self.who),
             "driver": driver,
-            "rights": { "read": [], "write": [], "overwrite": false, "library": false },
+            "rights": { "read": [], "write": [], "overwrite": false, "library": false, "app": host.rights() },
         }))
     }
 }
@@ -498,8 +578,7 @@ fn is_not_ready(answer: &Result<Json, Error>) -> bool {
 }
 
 fn needs_app() -> Error {
-    let text =
-        "a video is drawn by the app, and this studio has no window: use Save as video there";
+    let text = "a video is drawn by the app, and this studio has no window: join the app, or use Save as video there";
     Error::unavailable("needs_app", text)
 }
 
@@ -516,9 +595,6 @@ pub(crate) fn not_for_programs(method: &str, params: &Json, joined: bool) -> Res
         };
     }
     let text = match method {
-        "video.export" => {
-            "programs cannot save videos yet: ask the person to press Save as video in the app, which saves what is on the screen"
-        }
         "models.export" => {
             "programs cannot save 3D models out of the app yet: do it in a studio of your own, without joining, or ask the person to press Save as 3D model"
         }
@@ -594,6 +670,24 @@ pub(crate) fn known(method: &str) -> Result<&'static Spec, Error> {
 
 pub(crate) fn called_off() -> Error {
     Error::new(Kind::Cancelled, "this call was called off")
+}
+
+fn called_off_job(job: JobId, state: Option<&JobState>) -> Json {
+    json!({ "job": job.to_string(), "state": state.map_or("done", word) })
+}
+
+/// What is known of a video besides `about`: its job, and once it is there its file. Never where that is.
+fn filmed(session: &Session, job: JobId, mut about: Json) -> Json {
+    about["job"] = job.to_string().into();
+    about["state"] = session.job(job).map_or("done", word).into();
+    if let Some(made) = session.film_made(job) {
+        about["file"] = tmds_session::last_part(&made.film.path).into();
+        about["size"] = made.film.size.into();
+        if let Some(sound) = &made.sound {
+            about["sound_file"] = tmds_session::last_part(&sound.path).into();
+        }
+    }
+    about
 }
 
 fn opened(session: &Session, job: JobId, track: TrackSource) -> Json {

@@ -55,13 +55,13 @@ The last column says where it is now: a button of the app, or a command of `tmds
 | `app.state` | Q | | open files, view, track, playback, jobs, revisions, graphics in use | status bar |
 | `commands.list` | Q | `group`?, `find`? | **Built.** names, what each `changes` (`nothing`, `view`, `project`), whether `edit.undo` takes it back, one sentence each | |
 | `commands.get` | Q | `method` | **Built.** documentation, schemas, example | |
-| `events.subscribe` | V | `events` | **Built** for three of them (§4). In place of those chosen before; an empty list ends it | |
+| `events.subscribe` | V | `events` | **Built** for six of them (§4). In place of those chosen before; an empty list ends it | |
 | `calls.cancel` | V | `id`, `batch`? | **Built.** Asks calls to stop, `asked_to_stop`: how many. One that has not begun does not run; one that is running may be done before it notices | |
 | `notices.list` | Q | | what the app has to say: refused files, GPU errors | lines under the bar |
 | `notices.dismiss` | V | `notice`? | one, or all | **OK**, **Dismiss** |
 | `jobs.list`, `jobs.get` | Q | `job` | state, progress, result or error | |
 | `jobs.wait` | Q | `job`? | **Built.** its result; without `job` waits for everything that the caller has begun. Holds up only the caller | |
-| `jobs.cancel` | V | `job` | **Built** for programs: a job of the caller's own, so far an import, also while the person drives. Answers with its `state` then. Of others' jobs `not_allowed` (`not_yours`) | **Cancel** |
+| `jobs.cancel` | V | `job` | **Built** for programs: a job of the caller's own, an import or a video, also while the person drives. Answers with its `state` then. Of others' jobs `not_allowed` (`not_yours`) | **Cancel** |
 
 ### Files
 
@@ -326,7 +326,7 @@ built.** Steps are the run's own, with the countdown from -181 on.
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
 | `video.get_plan` | Q  | as `video.export`, without `to` | **Built** in the app ([video.md](video.md)). Length, pictures, size in bytes at most, whether it is possible here and has sound. A program waits while the encoder is tried; with `wait: false` it is `not_ready`. `busy` while the person drives |
-| `video.export` | J  | `to`, `from_step`?, `to_step`?, `countdown`?, `size_px`?, `rate`?, `quality`?, `speed`?, `sound`?, `music`?, `without`? (`race_display`, `names`, `lines`, `markers`), `kind`? (`mp4`, `pictures`), `overwrite`? | **Built** in the app. A copy of the race on the screen, so whatever changes meanwhile is not in it. `to` ends in `.mp4`; for `pictures` it is a new folder. The job then has the `file`'s real name. Without a window `unavailable` (`needs_app`) |
+| `video.export` | J  | `to`: `{ "app": NAME }`, `from_step`?, `to_step`?, `countdown`?, `size_px`?, `rate`?, `quality`?, `speed`?, `sound`?, `music`?, `without`? (`race_display`, `names`, `lines`, `markers`), `kind`? (`mp4`) | **Built** in the app, for programs that have joined ([scripting.md](scripting.md) 8.7). A copy of the race on the screen, so whatever changes meanwhile is not in it. It goes into the folder that the person has chosen, under a name that is free: `file` has the real one. 20 GB each time joining is switched on. Without a window `unavailable` (`needs_app`) |
 
 ### R8 Lines (M13)
 
@@ -374,7 +374,8 @@ An event says that something changed, not what everything is now. Each has the s
 | `playback.changed` | play, pause, seek, speed, end reached, begins or ends waiting | state, step |
 | `playback.position` | while playing, at most ten per second | step, race time |
 | `files.changed`, `library.changed`, `project.changed` | | ids |
-| `jobs.progress`, `jobs.finished` | at most ten per second and job | job, share done, words; result or error |
+| `jobs.changed`, `jobs.finished` | **Built.** the first for videos, at most four times a second | `job`, `done`, `of`; `job`, `state`, `ghost` |
+| `rights.changed` | **Built.** the person has allowed something in the app, or taken it back | `app`, as in `app.hello` |
 | `notices.added` | | notice |
 | `drive.checkpoint`, `drive.finished` | M15 | step, race time |
 | `events.missed` | the reader was too slow | how many |
