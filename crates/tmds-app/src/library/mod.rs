@@ -32,6 +32,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
+use tmds_core::blocks::{BlockFile, FromTheGame};
 use web_time::{Duration, Instant};
 
 use index::{Edit, Index, Item, Meant, Setting, Settings};
@@ -56,8 +57,8 @@ enum Job {
     /// The bytes are there when it has some to store.
     Change(Edit, Option<Bytes>),
     Choose(Setting),
-    /// This list with all its files as one.
-    Export(Index),
+    /// This list with all its files as one. `true`: it is for oneself, and blocks with something of the game in them come along.
+    Export(Index, bool),
     Clear,
 }
 
@@ -69,6 +70,8 @@ pub struct Exported {
     pub kinds: Vec<String>,
     /// How many things could not be read.
     pub lost: usize,
+    /// Blocks with something of the game in them that the list did not know as that, by the names of their files. They are not in it.
+    pub blocks_left_out: Vec<String>,
 }
 
 /// What came of a job.
@@ -341,9 +344,9 @@ impl Library {
         self.ask(Job::Clear);
     }
 
-    /// Makes one file of these things.
-    pub fn export(&mut self, index: Index) {
-        self.ask(Job::Export(index));
+    /// Makes one file of these things. `is_for_oneself`: also blocks with something of the game in them.
+    pub fn export(&mut self, index: Index, is_for_oneself: bool) {
+        self.ask(Job::Export(index, is_for_oneself));
     }
 
     /// Whether games and saves are to be kept: the box. It counts at once.
@@ -585,10 +588,10 @@ fn work(store: &mut dyn store::Store, job: Job) -> Reply {
             let answer = store.choose(&choice);
             chosen(choice, answer)
         }
-        Job::Export(index) => {
+        Job::Export(index, is_for_oneself) => {
             let read = |i: &Item| store.read(&i.file, i.len);
             let files = index.items.iter().map(read).collect();
-            exported(index, files)
+            exported(index, files, is_for_oneself)
         }
         Job::Clear => changed(store.clear().map(|()| Index::default()), Done::Cleared),
     }
@@ -607,17 +610,32 @@ fn loaded(found: Answer<Found>) -> Reply {
     }
 }
 
-/// `files`: what came of reading each item.
-fn exported(index: Index, files: Vec<Answer<Vec<u8>>>) -> Reply {
+/// `files`: what came of reading each item. **What a block says of itself counts here once more, whatever the list calls it:** an older version may have made that anew, and without the game
+/// nobody has looked at the block since.
+fn exported(index: Index, files: Vec<Answer<Vec<u8>>>, is_for_oneself: bool) -> Reply {
+    let is_the_games = |i: &Item, bytes: &[u8]| {
+        !is_for_oneself
+            && [index::BLOCK, index::OTHER].contains(&i.kind.as_str())
+            && BlockFile::read(bytes).is_ok_and(|f| f.origin(None).answer() == FromTheGame::Yes)
+    };
+    let mut blocks_left_out = Vec::new();
     let all = index.items.iter().zip(files);
-    let whole = all.filter_map(|(i, bytes)| Some((i.file.clone(), bytes.ok()?)));
+    let whole = all.filter_map(|(i, bytes)| {
+        let bytes = bytes.ok()?;
+        if is_the_games(i, &bytes) {
+            blocks_left_out.push(i.file.clone());
+            return None;
+        }
+        Some((i.file.clone(), bytes))
+    });
     let whole: Vec<(String, Vec<u8>)> = whole.collect();
-    let wanted = index.items.len();
+    let wanted = index.items.len() - blocks_left_out.len();
     let index = index.only(|i| whole.iter().any(|(hash, _)| *hash == i.file));
     let done = Exported {
         zip: bundle::write(&index, &whole),
         kinds: index.items.iter().map(|i| i.kind.clone()).collect(),
         lost: wanted - index.items.len(),
+        blocks_left_out,
     };
     Reply {
         done: Done::Exported(Box::new(done)),

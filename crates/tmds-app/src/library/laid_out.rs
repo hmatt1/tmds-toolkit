@@ -17,8 +17,13 @@ const GIVEN_AWAY: &str = "given_away";
 pub fn note(facts: &mut Facts, file: &[u8]) {
     if let Some(other) = to_give_away(file) {
         let hash = sha1_smol::Sha1::from(&other).digest().to_string();
-        facts.more.insert(GIVEN_AWAY.to_owned(), hash.into());
+        know(facts, &hash);
     }
+}
+
+/// The same where it was found out before.
+pub fn know(facts: &mut Facts, hash: &str) {
+    facts.more.insert(GIVEN_AWAY.to_owned(), hash.into());
 }
 
 /// The layout is not in the file any more.

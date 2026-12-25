@@ -13,6 +13,7 @@ use tmds_session::{Retries, Score};
 use tmds_sim::ghost::{Extra, read_extra};
 
 use super::block_facts::{BlockFacts, OnBlocks};
+use super::laid_out::given_away;
 
 /// Four times as much as the longest drive that anything of ours records (30 minutes).
 const MAX_LEN: usize = 8 << 20;
@@ -275,6 +276,8 @@ pub struct Learnt {
     pub kind: Option<RaceKind>,
     /// As [`Facts::own`].
     pub own: Option<OnBlocks>,
+    /// As [`super::laid_out::given_away`].
+    pub given_away: Option<String>,
 }
 
 impl Learnt {
@@ -284,6 +287,7 @@ impl Learnt {
             || facts.going.is_none() && self.going.is_some()
             || facts.kind.is_none() && self.kind.is_some()
             || facts.own.is_none() && self.own.is_some()
+            || given_away(facts).is_none() && self.given_away.is_some()
     }
 }
 
@@ -294,6 +298,7 @@ impl Facts {
             going: self.going,
             kind: self.kind,
             own: self.own.clone(),
+            given_away: given_away(self).map(str::to_owned),
         }
     }
 

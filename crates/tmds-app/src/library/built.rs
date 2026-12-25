@@ -198,6 +198,11 @@ impl Built {
         self.refused.get(id).map(String::as_str)
     }
 
+    /// Whether it is known that this is neither a track nor a block.
+    pub fn has_looked_at(&self, i: &Item) -> bool {
+        self.not_ours.contains(&i.file)
+    }
+
     /// Whether this may be a track that has to be read. An older version files a track that somebody has opened there among the others.
     fn is_wanted(&self, i: &Item) -> bool {
         // Or a block of one's own, which is larger.

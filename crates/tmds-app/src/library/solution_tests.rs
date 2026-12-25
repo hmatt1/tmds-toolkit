@@ -439,6 +439,27 @@ fn no_layout_of_a_solution_leaves_the_library() {
     a.rest();
     assert_eq!(a.items().len(), 1);
     assert_eq!(a.items()[0].file, item.file);
+    // The first published version of the library renames it, and drops that there is a layout. The next visit reads it once, and the drive is known again when it comes back.
+    drop(a);
+    {
+        use crate::library::live::index as old;
+        let mut kept = memory.0.lock().expect("the memory");
+        let index = kept.index.as_mut().expect("a list");
+        let list = old::Index::parse(&index.to_json());
+        let mut list = list.unwrap_or_else(|e| panic!("{e:?}"));
+        let (id, file) = item.meant();
+        let name = "Mine".into();
+        list.apply(&old::Edit::Rename { id, file, name }, 3)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        *index = Index::parse(&list.to_json()).unwrap_or_else(|e| panic!("{e:?}"));
+    }
+    let mut a = with_game(&memory);
+    a.rest();
+    assert_eq!(a.items()[0].ghost, item.ghost, "with all that it had");
+    a.open(&dir.file("Once more.ghost", &file));
+    a.rest();
+    a.says("You already have this file.");
+    assert_eq!(a.items().len(), 1);
     // Elsewhere the drive is there with all but that.
     let mut b = with_game(&Memory::default());
     b.open(&dir.file("all.zip", &zip));
