@@ -18,6 +18,7 @@ from gymnasium.vector.utils import batch_space
 from . import _native
 from .arrays import Numpy
 from .core import ENDS, OWN_ENDS, TOLD, Batch, Core, Layout
+from .pack import Recorder
 from .parts import Part, Start, Tracks
 from .task import BEGINNER, Task, button_names, outside, read
 
@@ -90,7 +91,7 @@ class RaceVectorEnv(gym.vector.VectorEnv):
     metadata = {"render_modes": [], "autoreset_mode": AutoresetMode.NEXT_STEP}
 
     # So that closing works also when making it has failed.
-    _cars = core = None
+    _cars = core = _recorder = None
 
     def __init__(
         self,
@@ -213,6 +214,8 @@ class RaceVectorEnv(gym.vector.VectorEnv):
             raise ValueError(f"an action is needed for each of {self.num_envs} cars, not {tuple(actions.shape)}")
         core.actions[...] = actions
         some = core.decide()
+        if self._recorder is not None:
+            self._recorder._step(core, core.terminated | core.truncated, self.mode is not AutoresetMode.SAME_STEP)
         # New ones in every step, so what was handed out stays as it is.
         terminated, truncated = xp.copy(core.terminated), xp.copy(core.truncated)
         infos = {"paid": self._terms(core.paid), "took_s": xp.copy(core.took_s)}
@@ -236,6 +239,9 @@ class RaceVectorEnv(gym.vector.VectorEnv):
         return self._shown(core.seen, self.layout, self._copy), xp.copy(core.reward), terminated, truncated, infos
 
     def close_extras(self, **kwargs):
+        if self._recorder is not None:
+            self._recorder.save()
+            self._recorder = None
         if hasattr(self._cars, "close"):
             self._cars.close()
         self._cars = self.core = None
@@ -378,6 +384,35 @@ class RaceVectorEnv(gym.vector.VectorEnv):
         """Writes `ghost()` into a file. The app plays it: drop it there."""
         with open(path, "wb") as f:
             f.write(self.ghost(car, **about))
+
+    def record(
+        self,
+        path: str | os.PathLike,
+        *,
+        tries: int = 1000,
+        mb: float = 4.0,
+        name: str | None = None,
+        driver: str | None = None,
+        go_on: bool = False,
+        decisions: int = 0,
+    ) -> Recorder:
+        """From now on tries are kept in one file, a ghost pack, which the app shows together: buttons only, about 0.5 kB for a minute of driving.
+
+        tries, mb   at most so many, in at most so many MB. When it is full some go, so that the rest lie evenly over the training; the first, the
+                    last and the best ones stay
+        name        what you call this training, at most 40 characters. It is in the file, and so is a random number, but nothing of your computer
+        driver      who drives, as the app shows it
+        go_on       True: if the file is there, it is added to. `decisions`: how many the training had made before
+
+        `step` hands over the tries that end. Call `save()` on what you get now and then; `close` does it as well."""
+        if type(self._cars) is not _native.NativeCars:
+            raise ValueError('only cars on the processor can be recorded: backend="cpu"')
+        if self._recorder is not None:
+            self._recorder.save()
+        self._recorder = Recorder(
+            self._cars, path, tries=tries, mb=mb, name=name, driver=driver, go_on=go_on, decisions=decisions
+        )
+        return self._recorder
 
     def _key(self):
         return self.task.but(seed=0), self.track["fingerprint"], self.mode

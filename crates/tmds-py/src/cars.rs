@@ -4,9 +4,11 @@
 use rayon::prelude::*;
 use tmds_sim::Buttons;
 use tmds_sim::ghost::About;
+use tmds_sim::pack::{Common, Row, Training};
 
 use crate::episode::updates;
 pub use crate::episode::{Began, Car, Given, ROWS, Told};
+use crate::keep::{Keeper, drive_on};
 pub use crate::kit::ACTIONS;
 use crate::kit::Kit;
 pub use crate::kit::{Asked, End, Picked};
@@ -81,6 +83,19 @@ impl Which {
         }
         Ok(told)
     }
+}
+
+/// What the car itself does not know of a try that has ended.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ended {
+    pub car: usize,
+    pub which: Which,
+    /// Decisions of the whole training up to here.
+    pub decisions: u64,
+    pub points: f32,
+    pub to_finish_m: f32,
+    /// As in `infos["end"]`: it may be an end of the user's own.
+    pub end: u8,
 }
 
 /// A car with everything that belongs to it, the buttons that led there included.
@@ -210,6 +225,45 @@ impl Cars {
         let (told, buttons) = self.told(car, which)?;
         self.setup
             .ghost(self.list[car].began, &told, &buttons, about)
+    }
+
+    /// What the pack of a training with these cars begins with.
+    pub fn common(&self, about: About, training: Training) -> Result<Common, String> {
+        let (world, before) = (&self.setup.course.world, self.setup.before.clone());
+        Common::of_training(world, before, about, training).map_err(|e| e.to_string())
+    }
+
+    /// Hands tries that have ended to a pack.
+    pub fn keep(&self, keeper: &mut Keeper, ended: &[Ended]) -> Result<(), String> {
+        let world = &self.setup.course.world;
+        for e in ended {
+            let told = e.which.of(self.car(e.car)?)?;
+            let row = &self.held[e.car][told.row as usize][..told.entries as usize];
+            let mut presses: Vec<_> = row.iter().map(|e| (Buttons(*e as u16), e >> 16)).collect();
+            let state = match told.last.stopped {
+                None => told.last,
+                Some(_) => {
+                    // The update that could not be driven is held as well, and is no part of the drive; the state is the one before it.
+                    if let Some(last) = presses.last_mut() {
+                        last.1 -= 1;
+                    }
+                    drive_on(world, self.setup.first.state, &presses).map_err(|e| e.to_string())?
+                }
+            };
+            let row = Row {
+                decisions: e.decisions,
+                number: 0,
+                updates: told.updates,
+                finish_time: told.finish_time,
+                to_finish_m: Some(e.to_finish_m).filter(|m| m.is_finite()),
+                points: e.points,
+                end: e.end,
+                respawns: Row::respawns_of(&state),
+                check: world.check_v1(&state),
+            };
+            keeper.add(row, presses).map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     /// Everything that belongs to a car, to go back to it at any time.

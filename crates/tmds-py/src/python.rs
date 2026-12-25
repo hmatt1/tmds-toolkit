@@ -11,16 +11,18 @@ use pyo3::exceptions::{PyIndexError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 use rayon::prelude::*;
-use tmds_sim::ghost::About;
+use tmds_sim::ghost::{About, write_ghost_of_program};
 use tmds_sim::math::to_f64;
+use tmds_sim::pack::{MAX_FILE, MAX_TRIES, Pack, Row, Training, is_training_name};
 use tmds_sim::{
-    Buttons, CAR_WORDS, CARS_A_THREAD, Events, MAX_SHAPES, PutBack, RACE_WORDS, SIM_VERSION, State,
-    Stop, World, Worlds, step_batch,
+    Buttons, CAR_WORDS, CARS_A_THREAD, Drive, Events, MAX_SHAPES, PutBack, RACE_WORDS, SIM_VERSION,
+    State, Stop, World, Worlds, step_batch,
 };
 
-use crate::cars::{Cars, Moment, Out, Which, fingerprint, pool, spread};
+use crate::cars::{Cars, Ended, Moment, Out, Which, fingerprint, pool, spread};
 use crate::course::{Course, track_name};
 use crate::episode::{next, shown_before};
+use crate::keep::{FEWEST, Keeper};
 use crate::kit::{
     Asked, CATALOGUE, ENDS, End, Group, KIT_VERSION, Kit, LIMIT, OWN_ENDS, Picked, UPDATES_PER_S,
 };
@@ -257,6 +259,39 @@ impl NativeCars {
         Ok(out.into_pyarray(py).reshape([cars, each])?.into_any())
     }
 
+    /// Hands the tries that have ended to a pack: these cars, whether each is still in that try, and what is told of it.
+    #[allow(clippy::too_many_arguments)]
+    fn keep(
+        &self,
+        py: Python<'_>,
+        pack: &mut NativeKeeper,
+        cars: Vec<usize>,
+        current: Vec<bool>,
+        decisions: u64,
+        points: Vec<f32>,
+        to_finish_m: Vec<f32>,
+        ends: Vec<u8>,
+    ) -> PyResult<()> {
+        let n = cars.len();
+        if [current.len(), points.len(), to_finish_m.len(), ends.len()] != [n; 4] {
+            return Err(bad("one of everything is needed for each try"));
+        }
+        let one = |i: usize| Ended {
+            car: cars[i],
+            which: if current[i] {
+                Which::Current
+            } else {
+                Which::Ended
+            },
+            decisions,
+            points: points[i],
+            to_finish_m: to_finish_m[i],
+            end: ends[i],
+        };
+        let ended: Vec<Ended> = (0..n).map(one).collect();
+        py.detach(|| self.0.keep(&mut pack.0, &ended)).map_err(bad)
+    }
+
     /// A number for all that is in each car, for the comparison with other backends.
     fn fingerprints(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let all: Vec<u64> = py.detach(|| self.0.list.par_iter().map(fingerprint).collect());
@@ -345,6 +380,158 @@ impl NativeCars {
     }
 }
 
+/// [`Keeper`].
+#[pyclass(module = "tmds_py._native")]
+struct NativeKeeper(Keeper);
+
+#[pymethods]
+impl NativeKeeper {
+    /// A new pack for these cars, or, with `file`, one that goes on.
+    #[new]
+    #[pyo3(signature = (cars, *, most, most_bytes, number, name, driver, date_utc, file))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        cars: &NativeCars,
+        most: usize,
+        most_bytes: usize,
+        number: u64,
+        name: Option<String>,
+        driver: Option<String>,
+        date_utc: Option<u32>,
+        file: Option<&[u8]>,
+    ) -> PyResult<Self> {
+        let about = About {
+            driver,
+            date_utc,
+            ..About::default()
+        };
+        let common = cars.0.common(about, Training { number, name });
+        let common = common.map_err(bad)?;
+        let Some(file) = file else {
+            return Keeper::new(common, most, most_bytes).map(Self).map_err(bad);
+        };
+        let pack = Pack::read(file).map_err(bad)?;
+        let there = pack.common();
+        let is_of_these = there.fits(&cars.0.setup.course.world).is_ok()
+            && there.sim_version == SIM_VERSION
+            && there.beginning == common.beginning;
+        if !is_of_these {
+            return Err(bad(
+                "this pack is of another track, another start or another version of the simulation: it can't go on here",
+            ));
+        }
+        Ok(Self(Keeper::go_on(&pack, most, most_bytes)))
+    }
+
+    /// How many are kept, and of how many.
+    fn count(&self) -> (usize, u32) {
+        self.0.count()
+    }
+
+    fn file<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        let file = py.detach(|| self.0.file()).map_err(bad)?;
+        Ok(PyBytes::new(py, &file))
+    }
+}
+
+/// A pack that was read.
+#[pyclass(module = "tmds_py._native", frozen)]
+struct NativePack(Pack);
+
+#[pymethods]
+impl NativePack {
+    #[new]
+    fn new(py: Python<'_>, file: &[u8]) -> PyResult<Self> {
+        py.detach(|| Pack::read(file)).map(Self).map_err(bad)
+    }
+
+    /// The track's name, if the file has one, its fingerprint, the training's number and name, and who drove.
+    fn about(&self) -> (Option<String>, String, u64, Option<String>, Option<String>) {
+        let c = self.0.common();
+        let hex = c.track.fingerprint.iter().map(|b| format!("{b:02x}"));
+        (
+            c.track.name.clone(),
+            hex.collect(),
+            c.training.number,
+            c.training.name.clone(),
+            c.about.driver.clone(),
+        )
+    }
+
+    /// The numbers of all tries, by their names.
+    fn rows<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let rows = self.0.rows();
+        let out = PyDict::new(py);
+        macro_rules! column {
+            ($name:literal, $of:expr) => {
+                let all: Vec<_> = rows.iter().map($of).collect();
+                out.set_item($name, all.into_pyarray(py))?;
+            };
+        }
+        column!("number", |r: &Row| r.number);
+        column!("decisions", |r: &Row| r.decisions);
+        column!("finish_time_s", |r: &Row| r
+            .finish_time
+            .map_or(f32::NAN, |t| to_f64(t) as f32));
+        column!("to_finish_m", |r: &Row| r.to_finish_m.unwrap_or(f32::NAN));
+        column!("points", |r: &Row| r.points);
+        column!("end", |r: &Row| r.end);
+        column!("respawns", |r: &Row| r.respawns);
+        column!("updates", |r: &Row| r.updates);
+        Ok(out)
+    }
+
+    /// Drives a try again: its ghost, or an error if it does not come out the same.
+    fn ghost<'py>(
+        &self,
+        py: Python<'py>,
+        i: usize,
+        track: &str,
+        rom: Option<PathBuf>,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        if i >= self.0.rows().len() {
+            return Err(PyIndexError::new_err(format!("there is no try {i}")));
+        }
+        let file = py.detach(|| -> Result<Vec<u8>, String> {
+            let course = Course::load(track, rom.as_deref())?;
+            let drive = self.driven(i, &course.world)?;
+            let about = About {
+                driver: self.0.common().about.driver.clone(),
+                ..About::default()
+            };
+            write_ghost_of_program(&drive, &about).map_err(|e| e.to_string())
+        });
+        Ok(PyBytes::new(py, &file.map_err(bad)?))
+    }
+
+    /// How many tries come out the same when they are driven again.
+    fn check(&self, py: Python<'_>, track: &str, rom: Option<PathBuf>) -> PyResult<usize> {
+        py.detach(|| -> Result<usize, String> {
+            let course = Course::load(track, rom.as_deref())?;
+            let all = (0..self.0.rows().len()).into_par_iter();
+            Ok(all
+                .filter(|i| self.driven(*i, &course.world).is_ok())
+                .count())
+        })
+        .map_err(bad)
+    }
+}
+
+impl NativePack {
+    fn driven(&self, i: usize, world: &World) -> Result<Drive, String> {
+        if self.0.common().fits(world).is_err() {
+            return Err("this pack was driven on another track".into());
+        }
+        let drive = self.0.drive(i, world.clone());
+        let mut drive = drive.map_err(|e| e.to_string())?;
+        drive.advance(usize::MAX);
+        match self.0.is_same(i, &drive) {
+            true => Ok(drive),
+            false => Err("this try does not come out the same when it is driven again".into()),
+        }
+    }
+}
+
 /// Of a track: its name, its fingerprint, the medals' seconds, how the way to the finish was found, and what is doubtful about it.
 #[pyfunction]
 fn track_report<'py>(
@@ -380,6 +567,12 @@ fn is_kept_back(track: &str, rom: Option<PathBuf>, share: f64) -> PyResult<bool>
     Ok(Course::load(track, rom.as_deref())
         .map_err(bad)?
         .is_kept_back(share))
+}
+
+/// Whether a training can be called so.
+#[pyfunction]
+fn is_name_of_training(name: &str) -> bool {
+    is_training_name(name)
 }
 
 #[pyfunction(name = "track_name")]
@@ -619,12 +812,18 @@ impl NativeSim {
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<NativeCars>()?;
     m.add_class::<NativeMoments>()?;
+    m.add_class::<NativeKeeper>()?;
+    m.add_class::<NativePack>()?;
     m.add_class::<NativeSim>()?;
     m.add_class::<NativeSaved>()?;
     m.add_function(wrap_pyfunction!(track_report, m)?)?;
     m.add_function(wrap_pyfunction!(is_kept_back, m)?)?;
     m.add_function(wrap_pyfunction!(track_name_of, m)?)?;
     m.add_function(wrap_pyfunction!(catalogue, m)?)?;
+    m.add_function(wrap_pyfunction!(is_name_of_training, m)?)?;
+    m.add("PACK_BYTES", MAX_FILE)?;
+    m.add("PACK_TRIES", MAX_TRIES)?;
+    m.add("PACK_FEWEST", FEWEST)?;
     m.add("LIMIT", LIMIT)?;
     m.add("KIT_VERSION", KIT_VERSION)?;
     m.add("SIM_VERSION", SIM_VERSION)?;

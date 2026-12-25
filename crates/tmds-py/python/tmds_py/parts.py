@@ -9,6 +9,7 @@ import hashlib
 import importlib
 import os
 import pickle
+import re
 from collections.abc import Callable
 
 import numpy as np
@@ -159,15 +160,13 @@ class Group:
         return "\n".join(lines)
 
     def read(self, given) -> list[Part]:
-        """What a user has written: parts, or their names."""
+        """What a user has written: parts, their names, or names with settings as `print` shows them: "lidar(rays=32, far_m=80)"."""
         if isinstance(given, (str, Part)) or not hasattr(given, "__iter__"):
             given = [given]
         out = []
         for p in given:
             if isinstance(p, str):
-                if p not in self._parts:
-                    raise ValueError(f'there is no {self._one} "{p}"{meant(p, self._parts)}')
-                p = self._parts[p]
+                p = self._said(p)
             if not isinstance(p, Part):
                 raise TypeError(
                     f"{self._group} takes parts such as {self._group}.{next(iter(self._parts))}(), not {p!r}; for a function of your own put @{self._group}.part above it"
@@ -178,6 +177,27 @@ class Group:
                 raise ValueError(f'{self._group}: "{p.name}" is there twice')
             out.append(p)
         return out
+
+    def _said(self, text: str) -> Part:
+        """A part from a text."""
+        said = re.fullmatch(r"\s*([^\s()]+)\s*(?:\((.*)\))?\s*", text)
+        name, settings = said.groups() if said else (text, None)
+        if name not in self._parts:
+            raise ValueError(f'there is no {self._one} "{name}"{meant(name, self._parts)}')
+        first, named = [], {}
+        for one in filter(None, (s.strip() for s in (settings or "").split(","))):
+            key, equals, value = (s.strip() for s in one.rpartition("="))
+            try:
+                value = float(value)
+            except ValueError:
+                raise ValueError(f'"{text}": {value!r} is no number') from None
+            if equals:
+                named[key] = value
+            elif named or first:
+                raise ValueError(f'"{text}": only the first setting can do without its name')
+            else:
+                first.append(value)
+        return self._parts[name](*first, **named) if first or named else self._parts[name]
 
     def _own(self, function, **about) -> Part:
         name = function.__name__

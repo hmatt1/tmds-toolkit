@@ -1140,6 +1140,131 @@ def test_no_bad_habit_pays_more_than_finishing(preset):
     assert (discounted[0] > discounted[1:]).all(), discounted.round(2)
 
 
+def test_parts_from_the_command_line():
+    """What `print` shows can be written again."""
+    a = make(num_envs=1, sees=["car", "lidar(rays=5, far_m=80)", " compass ( last=2 ) "], pays=["closer", "finish(20)"])
+    b = make(
+        num_envs=1,
+        sees=[sees.car(), sees.lidar(rays=5, far_m=80), sees.compass(last=2)],
+        pays=["closer", pays.finish(20)],
+    )
+    assert a.task == b.task
+    assert make(num_envs=1, sees=[str(p) for p in a.task.sees], pays=[str(p) for p in a.task.pays]).task == a.task
+    for text, says in [
+        ("lidr(rays=5)", 'no sense "lidr"; did you mean "lidar"'),
+        ("lidar(ray=5)", 'no setting "ray"; did you mean "rays"'),
+        ("lidar(rays=many)", "'many' is no number"),
+        ("lidar(rays=5, 80)", "only the first setting"),
+        ("lidar(", "there is no sense"),
+    ]:
+        with pytest.raises(ValueError, match=says):
+            make(num_envs=1, sees=[text])
+
+
+# ---- ghost packs ----
+
+
+def some_tries(envs, steps, seed=0):
+    """Drives for a while: some go by the distances, the others hold something for a moment."""
+    envs.reset(seed=seed)
+    rng, n = np.random.default_rng(seed), envs.num_envs
+    held, told = np.zeros(n, int), []
+    for _ in range(steps):
+        held = np.where(rng.random(n) < 0.2, rng.integers(0, 9, n), held)
+        actions = np.where(np.arange(n) % 2, held, follow(envs._cars, 18.0))
+        _, _, terminated, truncated, infos = envs.step(actions)
+        over = terminated | truncated
+        for i in np.flatnonzero(over):
+            told.append(tuple(float(infos[k][i]) for k in ("finish_time_s", "to_finish_m", "end")))
+        if envs.mode is AutoresetMode.DISABLED and over.any():
+            envs.reset(options={"reset_mask": over})
+    return told
+
+
+@ends.part
+def slow(cars):
+    return (cars.try_s > 6) & (cars.speed_m_per_s < 3)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_training_becomes_a_pack(tmp_path, mode):
+    path = tmp_path / "all.ghostpack"
+    envs = make(num_envs=16, autoreset_mode=mode, ends=[ends.stuck(3), ends.time_limit(30), slow])
+    recorder = envs.record(path, name="Kim's first", driver="PPO")
+    assert not recorder.save() and not path.exists(), "nothing has ended yet"
+    told = some_tries(envs, 700)
+    assert recorder.kept == recorder.ended == len(told) > 30
+    assert str(recorder) == f"{len(told)} of {len(told)} tries"
+    envs.close()
+    pack = tmds_py.Pack(path)
+    assert (pack.name, pack.driver, pack.track, len(pack)) == ("Kim's first", "PPO", None, len(told))
+    assert pack.fingerprint == tmds_py.track_report("made-up", None, 1)["fingerprint"]
+    got = pack.rows
+    np.testing.assert_array_equal(got["finish_time_s"], np.float32([t[0] for t in told]))
+    np.testing.assert_array_equal(got["to_finish_m"], np.float32([t[1] for t in told]))
+    np.testing.assert_array_equal(got["end"], [t[2] for t in told])
+    assert {1, 3, 100} <= set(got["end"].tolist())
+    assert (np.diff(got["decisions"].astype(int)) >= 0).all() and got["decisions"][-1] <= 700 * 16
+    # Whoever has finished has the points of the whole way and ten more.
+    done = np.isfinite(got["finish_time_s"])
+    assert got["points"][done].min() > got["points"][~done].max()
+    # They all come out the same, and one of them is a ghost like any other.
+    assert pack.check() == len(pack)
+    best = int(np.nanargmin(got["finish_time_s"]))
+    (tmp_path / "best.ghost").write_bytes(pack.ghost(best))
+    again = make(num_envs=1, starts=starts.run(tmp_path / "best.ghost", at_s=1.0))
+    again.close()
+    with pytest.raises(IndexError):
+        pack.ghost(len(pack))
+
+
+def test_a_pack_has_limits_and_goes_on(tmp_path):
+    path = tmp_path / "p.ghostpack"
+    envs = make(num_envs=32, ends=[ends.stuck(1), ends.time_limit(6)])
+    recorder = envs.record(path, tries=60)
+    all_ = len(some_tries(envs, 500))
+    assert 30 <= recorder.kept <= 60 < all_ == recorder.ended
+    assert recorder.save() and not recorder.save(), "nothing new the second time"
+    first = tmds_py.Pack(path)
+    envs.close()
+    assert not list(tmp_path.glob("*.new"))
+
+    # The same training again, in another program, say.
+    envs = make(num_envs=32, ends=[ends.stuck(1), ends.time_limit(6)])
+    with pytest.raises(FileExistsError, match="go_on=True"):
+        envs.record(path)
+    recorder = envs.record(path, tries=60, go_on=True, decisions=500 * 32)
+    more = len(some_tries(envs, 500, seed=99))
+    assert recorder.ended == all_ + more
+    # A smaller file, too.
+    recorder = envs.record(path, tries=60, mb=0.003, go_on=True)
+    some_tries(envs, 200, seed=7)
+    envs.close()
+    pack = tmds_py.Pack(path)
+    assert path.stat().st_size <= 0.003 * 2**20
+    assert pack.training == first.training and pack.rows["number"][0] == 1
+    assert pack.rows["number"][-1] > all_ + more and pack.check() == len(pack)
+
+    other = make(num_envs=1, starts=starts.countdown(), tracks="made-up")
+    for wrong, says in [
+        ({"tries": 5}, "from 10 to 20000 tries"),
+        ({"mb": 9}, "at most 8 MB"),
+        ({"name": "C:\\me"}, "no / or"),
+        ({"name": "x" * 41}, "1 to 40 characters"),
+    ]:
+        with pytest.raises(ValueError, match=says):
+            other.record(tmp_path / "other.ghostpack", **wrong)
+    # Another beginning is another pack.
+    ghost = tmp_path / "g.ghost"
+    ghost.write_bytes(pack.ghost(0))
+    within = make(num_envs=1, starts=starts.run(ghost, at_s=0.5))
+    with pytest.raises(ValueError, match="another start"):
+        within.record(path, go_on=True)
+    (tmp_path / "bad.ghostpack").write_bytes(path.read_bytes()[:-1])
+    with pytest.raises(ValueError, match="damaged"):
+        tmds_py.Pack(tmp_path / "bad.ghostpack")
+
+
 def test_kept_back_tracks():
     share = next(k / 100 for k in range(1, 100) if tmds_py.is_kept_back("made-up", None, k / 100))
     # Another track by its name alone does not get round the rule.

@@ -7,21 +7,32 @@
 #   - the network builds itself from what the environment shows, `envs.layout`; the critic has its own senses if the environment has them
 #   - the discount follows from how many seconds ahead the environment wants an agent to look, `envs.gamma`
 #   - the statistics of the episodes are kept where the network is, and with them how many finish and what each term of the reward gave;
-#     also as a table, progress.csv
+#     as a table, progress.csv, and with `--tensorboard` as curves, too
 #   - at the end the best finished episode as a ghost, which the app plays, the agent itself, the environment as a file, and the test that
 #     all agents take, `envs.test`: test.toml
+#   - the tries of the training in one file, a ghost pack, which the app shows together
+#   - Ctrl+C ends it after the round it is in, and `--resume` goes on; what it writes has a limit, which is said at the beginning
 #   - no Weights and Biases, no video; the numbers under "Algorithm specific arguments" fit many cars on a processor
 #
-#   python examples/ppo.py                                  the made-up track, no game needed
-#   python examples/ppo.py --track "Stadium B1"             a race of your own ROM, named by TMDS_ROM
-#   python examples/ppo.py --env my-school.toml             an environment of your own, written by envs.save
+#   tmds-train                                              the made-up track, no game needed
+#   tmds-train --track "Stadium B1"                         a race of your own ROM, named by TMDS_ROM
+#   tmds-train --sees car "lidar(rays=32)" --pays closer    what it sees, is paid for (--pays) and when a try ends (--ends)
+#   tmds-train --env my-school.toml                         an environment of your own, written by envs.save
+#   tmds-train --resume runs/NAME                           goes on with a training that was stopped
+#
+# A copy of your own: tmds-train --copy mine.py, then python mine.py with the same switches.
 import csv
+import dataclasses
+import io
 import os
 import random
+import signal
+import socket
+import sys
 import time
 import warnings
 from dataclasses import dataclass
-from typing import Literal, Optional
+from typing import List, Literal, Optional
 
 import numpy as np
 import torch
@@ -29,9 +40,9 @@ import torch.nn as nn
 import torch.optim as optim
 import tyro
 from torch.distributions.categorical import Categorical
-from torch.utils.tensorboard import SummaryWriter
 
 import tmds_py
+from tmds_py.pack import MOST_MB, MOST_TRIES, write_whole
 
 
 @dataclass
@@ -46,16 +57,36 @@ class Args:
     """if toggled, everything runs on the graphics card, if there is one that can"""
     backend: Optional[Literal["cuda", "cpu"]] = None
     """where the cars drive, if not chosen by --cuda and what there is"""
-    torch_threads: int = 8
+    torch_threads: int = min(8, os.cpu_count() or 1)
     """threads for the network, on the processor"""
-    env_threads: int = 8
+    env_threads: int = min(8, os.cpu_count() or 1)
     """threads for the cars, on the processor"""
+
+    # What is kept
+    name: Optional[str] = None
+    """what you call this training, at most 40 characters: the app shows it"""
+    ghosts: int = 1000
+    """how many tries of the training go into tries.ghostpack at most, up to 20000; 0 for none"""
+    ghosts_mb: float = 4.0
+    """how large that file gets at most, up to 8"""
+    save_every_s: float = 60.0
+    """how often everything is saved that it takes to go on after a crash, in seconds"""
+    tensorboard: bool = False
+    """write curves for TensorBoard as well: pip install tensorboard"""
+    resume: Optional[str] = None
+    """the folder of a training that was stopped, such as runs/NAME: it goes on. More --total-timesteps make it longer"""
 
     # Algorithm specific arguments
     env: str = tmds_py.PRESETS["tmds/Beginner-v1"].preset
     """the environment: tmds/Beginner-v1, tmds/SensorsOnly-v1, tmds/KnowsEverything-v1, or a .toml file"""
     track: Optional[str] = None
     """the track, such as "Stadium B1"; without it the environment's own, which is a made-up one"""
+    sees: Optional[List[str]] = None
+    """what the agent sees, instead of the environment's own: names, also with settings, such as car "lidar(rays=32)"; tmds-train --list tells them"""
+    pays: Optional[List[str]] = None
+    """what it is paid for, such as closer "finish(10)" "time(-0.2)" """
+    ends: Optional[List[str]] = None
+    """when a try ends besides at the finish, such as "stuck(seconds=5)" "time_limit(120)" """
     load: Optional[str] = None
     """the agent.pt of an earlier run to begin with; with --total-timesteps 0 it only takes the test"""
     total_timesteps: int = 2_000_000
@@ -212,9 +243,9 @@ def new_run(name):
     raise SystemExit(f"there are too many runs called {name}")
 
 
-def save_agent(path, agent, envs, args):
-    """The weights, and what they belong to: plain values, so that nobody has to trust the file to open it."""
-    torch.save(
+def save_agent(path, agent, envs, args, **more):
+    """The weights, and what they belong to: plain values, so that nobody has to trust the file to open it. `more`: what it takes to go on."""
+    save_whole(
         {
             "format": FORMAT,
             "interface": envs.interface(),
@@ -222,9 +253,106 @@ def save_agent(path, agent, envs, args):
             "gamma": args.gamma,
             "seed": args.seed,
             "weights": agent.state_dict(),
+            **more,
         },
         path,
     )
+
+
+#: What a training that goes on can't have otherwise than before. The rest can be said anew with --resume.
+FIXED = ("exp_name", "seed", "env", "track", "sees", "pays", "ends", "load", "gamma", "num_envs", "num_steps")
+#: So many rounds are written into the curves at most; of a longer training only every n-th.
+MOST_ROUNDS = 5000
+#: What a round takes there, and a ghost of the longest usual try. Measured, and rounded up.
+ROUND_BYTES, GHOST_BYTES = 2000, 200_000
+
+
+def save_whole(what, path):
+    """`torch.save`, but nobody ever finds half a file, also after a crash."""
+    kept = io.BytesIO()
+    torch.save(what, kept)
+    write_whole(path, kept.getvalue())
+
+
+class NoCurves:
+    """In the place of TensorBoard's writer when nobody has asked for it."""
+
+    def add_scalar(self, *_):
+        pass
+
+    add_text = close = add_scalar
+
+
+def curves(folder, wanted, purge_step):
+    if not wanted:
+        return NoCurves()
+    try:
+        from torch.utils.tensorboard import SummaryWriter
+    except ImportError as e:
+        raise SystemExit("--tensorboard needs it: pip install tensorboard") from e
+    # It asks for the computer's name once, to put it into the name of its file. That is nobody's business who gets the folder.
+    real = socket.gethostname
+    socket.gethostname = lambda: "training"
+    try:
+        return SummaryWriter(folder, purge_step=purge_step)
+    finally:
+        socket.gethostname = real
+
+
+def switches(args):
+    """What was asked for, to be kept: of files only their names, not the folders where they lie."""
+    told = {k: v for k, v in dataclasses.asdict(args).items() if k != "resume"}
+    return {**told, **{k: os.path.basename(told[k]) for k in ("load",) if told[k]}, "env": env_name(args.env)}
+
+
+def env_name(env):
+    return os.path.basename(env) if env.endswith(".toml") else env
+
+
+class Stop:
+    """Ctrl+C: the round that is running is finished and everything is saved. The second time it ends at once."""
+
+    def __init__(self):
+        self.asked = False
+        self.before = {}
+        for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
+            if hasattr(signal, name):
+                self.before[name] = signal.signal(getattr(signal, name), self)
+
+    def __call__(self, number, frame):
+        if self.asked:
+            raise KeyboardInterrupt
+        self.asked = True
+        print("stopping after this round, then everything is saved. Once more ends it at once", flush=True)
+
+    def over(self):
+        """From here on Ctrl+C does what it always does."""
+        for name, handler in self.before.items():
+            signal.signal(getattr(signal, name), handler)
+
+
+def arguments():
+    """The switches. With --resume those of the training that goes on, unless they are said anew."""
+    args = tyro.cli(Args)
+    if args.resume is None:
+        return args, None
+    folder = args.resume
+    path = os.path.join(folder, "training.pt")
+    if not os.path.exists(path):
+        raise SystemExit(
+            f"{path} is not there: --resume wants the folder of a training that was stopped, such as runs/NAME"
+        )
+    kept = read_agent(path)
+    known = {f.name for f in dataclasses.fields(Args)}
+    before = {k: v for k, v in kept["switches"].items() if k in known}
+    args = tyro.cli(Args, default=Args(**before))
+    other = [f"--{k.replace('_', '-')}" for k in FIXED if getattr(args, k) != before[k]]
+    if other:
+        raise SystemExit(
+            f"a training goes on as it was: {', '.join(other)} can't be changed. For a new one with the same agent: --load {folder}/agent.pt"
+        )
+    args.resume = folder
+    return args, kept
 
 
 def read_agent(path):
@@ -232,7 +360,7 @@ def read_agent(path):
     (CVE-2025-32434, CVE-2026-24747). It is a guard, no guarantee: open agents of people you trust."""
     if tuple(int(n) for n in torch.__version__.split("+")[0].split(".")[:2]) < (2, 10):
         raise SystemExit(
-            f"--load needs PyTorch 2.10 or newer: in {torch.__version__} opening somebody's file is not safe"
+            f"--load and --resume need PyTorch 2.10 or newer: in {torch.__version__} opening somebody's file is not safe"
         )
     kept = torch.load(path, map_location="cpu", weights_only=True)
     if not isinstance(kept, dict) or kept.get("format") != FORMAT:
@@ -249,7 +377,13 @@ def load_agent(kept, agent, envs):
 
 
 if __name__ == "__main__":
-    args = tyro.cli(Args)
+    if sys.argv[1:] == ["--list"]:
+        for title, group in (("--sees", tmds_py.sees), ("--pays", tmds_py.pays), ("--ends", tmds_py.ends)):
+            print(f"{title}\n{group}\n")
+        raise SystemExit
+    args, before = arguments()
+    if args.ghosts and not 10 <= args.ghosts <= MOST_TRIES or not 0 < args.ghosts_mb <= MOST_MB:
+        raise SystemExit(f"--ghosts is 0, or from 10 to {MOST_TRIES}; --ghosts-mb at most {MOST_MB:g}")
     args.batch_size = int(args.num_envs * args.num_steps)
     args.minibatch_size = int(args.batch_size // args.num_minibatches)
     args.num_iterations = args.total_timesteps // args.batch_size
@@ -262,25 +396,31 @@ if __name__ == "__main__":
             f"everything runs on the graphics card, {card}: the cars, what they see and earn, the network and the learning"
         )
     elif card:
-        print(f"the network and the learning run on the graphics card, {card}; the cars on the processor ({why})")
+        print(f"the network and the learning run on the graphics card, {card}; the cars on the processor")
     else:
         print("everything runs on the processor")
 
     # env setup
-    kept = read_agent(args.load) if args.load else None
+    kept = before or (read_agent(args.load) if args.load else None)
     if kept and not args.track and not args.env.endswith(".toml"):
         # Where it has learned, unless somebody says otherwise.
         args.track = kept["track"]
-    envs = tmds_py.make(
-        what=args.env,
-        tracks=args.track,
-        num_envs=args.num_envs,
-        # One row of numbers for each car, which fits the storage below; the network takes it apart again.
-        flat=True,
-        autoreset_mode="SameStep",
-        threads=args.env_threads,
-        backend=backend,
-    )
+    try:
+        envs = tmds_py.make(
+            what=os.path.join(args.resume, "environment.toml") if args.resume else args.env,
+            # The file of a training that goes on knows its track, and whether it is still the same.
+            tracks=None if args.resume else args.track,
+            **{k: v for k in ("sees", "pays", "ends") if (v := getattr(args, k)) is not None and not args.resume},
+            num_envs=args.num_envs,
+            # One row of numbers for each car, which fits the storage below; the network takes it apart again.
+            flat=True,
+            autoreset_mode="SameStep",
+            threads=args.env_threads,
+            backend=backend,
+        )
+    except ValueError as e:
+        # A track, a part or a game file that is not there: one sentence, not where in the program it was noticed.
+        raise SystemExit(f"{e}") from None
     # Without --seed: what the environment's file says, or 1.
     args.seed = args.seed if args.seed is not None else envs.task.seed
     args.seed = args.seed if args.seed is not None else 1
@@ -289,27 +429,35 @@ if __name__ == "__main__":
         .replace("/", "-")
         .replace(" ", "")
     )
-    run_name = new_run(f"{where}__{args.exp_name}__{args.seed}__{int(time.time())}")
+    if args.resume:
+        run = args.resume.replace("\\", "/").rstrip("/")
+    else:
+        run = "runs/" + new_run(f"{where}__{args.exp_name}__{args.seed}__{int(time.time())}")
+    # How many times it was stopped: every part has chances of its own.
+    part = before["part"] + 1 if before else 0
 
     # TRY NOT TO MODIFY: seeding
-    random.seed(args.seed)
-    np.random.seed(args.seed)
-    torch.manual_seed(args.seed)
+    random.seed(args.seed + 1_000_003 * part)
+    np.random.seed((args.seed + 1_000_003 * part) % 2**32)
+    torch.manual_seed(args.seed + 1_000_003 * part)
     torch.backends.cudnn.deterministic = args.torch_deterministic
     torch.set_num_threads(args.torch_threads)
 
     # With the seed that is used, whoever has named it.
-    envs.task.but(seed=args.seed).save(f"runs/{run_name}/environment.toml", envs.track["fingerprint"])
+    if not args.resume:
+        envs.task.but(seed=args.seed).save(f"{run}/environment.toml", envs.track["fingerprint"])
     if args.gamma is not None and any(p.name == "closer" and p.settings.get("shaped") for p in envs.task.pays):
         raise SystemExit(
             "closer(shaped=1) has the discount in it, which is the environment's: set look_ahead_s there, not --gamma"
         )
     args.gamma = args.gamma if args.gamma is not None else envs.gamma
     # Here and not earlier, so that the seed and the discount are the ones that are used.
-    writer = SummaryWriter(f"runs/{run_name}")
+    global_step = before["global_step"] if before else 0
+    # Everything from this step on is driven again, and forgotten there.
+    writer = curves(run, args.tensorboard, global_step + 1 if before else None)
     writer.add_text(
         "hyperparameters",
-        "|param|value|\n|-|-|\n%s" % ("\n".join([f"|{key}|{value}|" for key, value in vars(args).items()])),
+        "|param|value|\n|-|-|\n%s" % ("\n".join([f"|{key}|{value}|" for key, value in switches(args).items()])),
     )
     # Whether the critic has senses of its own, instead of the actor's.
     critic = bool(envs.critic_layout)
@@ -318,6 +466,28 @@ if __name__ == "__main__":
     if kept:
         load_agent(kept, agent, envs)
     optimizer = optim.Adam(agent.parameters(), lr=args.learning_rate, eps=1e-5)
+    if before:
+        optimizer.load_state_dict(before["optimizer"])
+
+    # What it writes, and no more than that.
+    every = 1 + (args.num_iterations - 1) // MOST_ROUNDS
+    weights = sum(p.numel() * p.element_size() for p in agent.parameters())
+    pack = None
+    if args.ghosts and backend == "cuda":
+        print("no tries.ghostpack: only cars on the processor can be recorded (--backend cpu)")
+    elif args.ghosts:
+        pack = envs.record(
+            f"{run}/tries.ghostpack",
+            tries=args.ghosts,
+            mb=args.ghosts_mb,
+            name=args.name,
+            driver="PPO",
+            go_on=bool(before),
+            decisions=global_step,
+        )
+    most_bytes = min(args.num_iterations, MOST_ROUNDS) * ROUND_BYTES + 5 * weights + 2 * GHOST_BYTES + 100_000
+    most_mb = most_bytes / 2**20 + (args.ghosts_mb if pack else 0)
+    print(f"it writes at most {most_mb:.0f} MB, all of it into {run}", flush=True)
 
     # ALGO Logic: Storage setup
     obs = torch.zeros((args.num_steps, args.num_envs) + envs.single_observation_space.shape).to(device)
@@ -332,23 +502,48 @@ if __name__ == "__main__":
     ended = torch.zeros((args.num_steps, args.num_envs), dtype=torch.bool).to(device)
     told = torch.zeros((args.num_steps, args.num_envs, 2 + len(terms))).to(device)
 
-    table = open(f"runs/{run_name}/progress.csv", "w", newline="")
+    head = ["global_step", "seconds", "episodes", "finished", "episodic_return", "to_finish_m", "finish_time_s", *terms]
+    old = []
+    if before and os.path.exists(f"{run}/progress.csv"):
+        # After a crash it may have rounds that are driven again.
+        with open(f"{run}/progress.csv", newline="") as f:
+            old = [row for row in list(csv.reader(f))[1:] if row and int(row[0]) <= global_step]
+    table = open(f"{run}/progress.csv", "w", newline="")
     rows = csv.writer(table)
-    rows.writerow(
-        ["global_step", "seconds", "episodes", "finished", "episodic_return", "to_finish_m", "finish_time_s", *terms]
-    )
-    best_time_s = float("inf")
+    rows.writerows([head, *old])
+    table.flush()
+    best_time_s = before["best_time_s"] if before else float("inf")
+
+    def save():
+        """The agent, and all that it takes to go on. The pack first: it may know more than the rest, but not less."""
+        if pack:
+            pack.save()
+        save_agent(f"{run}/agent.pt", agent, envs, args)
+        save_agent(
+            f"{run}/training.pt",
+            agent,
+            envs,
+            args,
+            switches=switches(args),
+            optimizer=optimizer.state_dict(),
+            global_step=global_step,
+            seconds=before_s + time.time() - start_time,
+            best_time_s=float(best_time_s),
+            part=part,
+        )
 
     # TRY NOT TO MODIFY: start the game
-    global_step = 0
-    start_time = time.time()
+    before_s = before["seconds"] if before else 0.0
+    start_time = saved_at = time.time()
+    begun_at = global_step
+    stop = Stop()
     # Car i begins with the seed + i, so the seeds of two runs must lie further apart than there are cars.
-    next_obs, infos = envs.reset(seed=args.seed * args.num_envs)
+    next_obs, infos = envs.reset(seed=args.seed * args.num_envs + part * 2**32)
     next_obs = torch.as_tensor(next_obs, device=device)
     next_more = torch.as_tensor(infos["critic"], device=device) if critic else next_obs
     next_done = torch.zeros(args.num_envs).to(device)
 
-    for iteration in range(1, args.num_iterations + 1):
+    for iteration in range(global_step // args.batch_size + 1, args.num_iterations + 1):
         # Annealing the rate if instructed to do so.
         if args.anneal_lr:
             frac = 1.0 - (iteration - 1.0) / args.num_iterations
@@ -484,42 +679,57 @@ if __name__ == "__main__":
         best_times = torch.as_tensor(envs.get("best_time_s")).cpu().numpy()
         if np.nanmin(best_times, initial=np.inf) < best_time_s:
             best_time_s = np.nanmin(best_times)
-            envs.save_ghost(f"runs/{run_name}/best.ghost", int(np.nanargmin(best_times)), fastest=True, name="PPO")
+            write_whole(f"{run}/best.ghost", envs.ghost(int(np.nanargmin(best_times)), fastest=True, name="PPO"))
 
         # TRY NOT TO MODIFY: record rewards for plotting purposes
-        writer.add_scalar("charts/learning_rate", optimizer.param_groups[0]["lr"], global_step)
-        writer.add_scalar("losses/value_loss", v_loss.item(), global_step)
-        writer.add_scalar("losses/policy_loss", pg_loss.item(), global_step)
-        writer.add_scalar("losses/entropy", entropy_loss.item(), global_step)
-        writer.add_scalar("losses/old_approx_kl", old_approx_kl.item(), global_step)
-        writer.add_scalar("losses/approx_kl", approx_kl.item(), global_step)
-        writer.add_scalar("losses/clipfrac", torch.stack(clipfracs).mean().item(), global_step)
-        writer.add_scalar("losses/explained_variance", explained_var, global_step)
-        writer.add_scalar("charts/SPS", int(global_step / (time.time() - start_time)), global_step)
+        is_logged = iteration % every == 0 or iteration == args.num_iterations
+        if is_logged:
+            writer.add_scalar("charts/learning_rate", optimizer.param_groups[0]["lr"], global_step)
+            writer.add_scalar("losses/value_loss", v_loss.item(), global_step)
+            writer.add_scalar("losses/policy_loss", pg_loss.item(), global_step)
+            writer.add_scalar("losses/entropy", entropy_loss.item(), global_step)
+            writer.add_scalar("losses/old_approx_kl", old_approx_kl.item(), global_step)
+            writer.add_scalar("losses/approx_kl", approx_kl.item(), global_step)
+            writer.add_scalar("losses/clipfrac", torch.stack(clipfracs).mean().item(), global_step)
+            writer.add_scalar("losses/explained_variance", explained_var, global_step)
+            writer.add_scalar("charts/SPS", int((global_step - begun_at) / (time.time() - start_time)), global_step)
         if len(episodes):
             to_go, times, earned = episodes[:, 0], episodes[:, 1], episodes[:, 2:].mean(0)
             finished = np.isfinite(times)
             middle = float(np.median(times[finished])) if finished.any() else float("nan")
-            seconds = time.time() - start_time
+            seconds = before_s + time.time() - start_time
             line = [len(episodes), finished.mean(), earned.sum(), to_go.mean(), middle, *earned]
-            rows.writerow([global_step, f"{seconds:.1f}", line[0], *(f"{v:.3f}" for v in line[1:])])
-            table.flush()
-            writer.add_scalar("charts/episodic_return", earned.sum(), global_step)
-            for term, points in zip(terms, earned):
-                writer.add_scalar(f"earned/{term}", points, global_step)
-            writer.add_scalar("charts/finished", finished.mean(), global_step)
-            if finished.any():
-                writer.add_scalar("charts/finish_time_s", middle, global_step)
+            if is_logged:
+                rows.writerow([global_step, f"{seconds:.1f}", line[0], *(f"{v:.3f}" for v in line[1:])])
+                table.flush()
+                writer.add_scalar("charts/episodic_return", earned.sum(), global_step)
+                for term, points in zip(terms, earned):
+                    writer.add_scalar(f"earned/{term}", points, global_step)
+                writer.add_scalar("charts/finished", finished.mean(), global_step)
+                if finished.any():
+                    writer.add_scalar("charts/finish_time_s", middle, global_step)
             within = f", half of the finished within {middle:.2f} s" if finished.any() else ""
             print(
-                f"step {global_step:>9,}  {seconds:4.0f} s  {len(episodes):4} episodes, {finished.mean():4.0%} finished, "
-                f"{to_go.mean():5.0f} m short of the finish on average{within}"
+                f"step {global_step:>9,} {iteration / args.num_iterations:4.0%}  {seconds:4.0f} s  {len(episodes):4} episodes, "
+                f"{finished.mean():4.0%} finished, {to_go.mean():5.0f} m short of the finish on average{within}",
+                flush=True,
             )
+        if stop.asked:
+            break
+        if time.time() - saved_at >= args.save_every_s:
+            save()
+            saved_at = time.time()
 
-    save_agent(f"runs/{run_name}/agent.pt", agent, envs, args)
+    save()
+    stop.over()
     best = f"the fastest took {best_time_s:.2f} s" if best_time_s < float("inf") else "no car has finished yet"
     print(f"training, all episodes: {best}")
-    if args.test_episodes > 0:
+    if pack:
+        print(f"{run}/tries.ghostpack has {pack}: open it in the toolkit to see them drive together")
+    if stop.asked:
+        program = "tmds-train" if sys.argv[0] == "tmds-train" else f"python {sys.argv[0]}"
+        print(f"stopped at step {global_step:,} of {args.total_timesteps:,}. To go on: {program} --resume {run}")
+    elif args.test_episodes > 0:
         table_of_test = envs.test(
             agent.policy(backend),
             tries=args.test_episodes,
@@ -527,17 +737,17 @@ if __name__ == "__main__":
             # The starts and the time are the test's own, the same for every agent and every seed.
             about={
                 "method": f"PPO ({os.path.basename(__file__)})",
-                "steps": args.num_iterations * args.batch_size,
+                "steps": global_step,
                 "seeds": [args.seed],
                 "learned_from": "its own tries" + (f", after {os.path.basename(args.load)}" if args.load else ""),
                 "gamma": round(args.gamma, 6),
             },
         )
-        table_of_test.save(f"runs/{run_name}/test.toml")
+        table_of_test.save(f"{run}/test.toml")
         if table_of_test.ghost:
-            table_of_test.save_ghost(f"runs/{run_name}/test.ghost")
+            table_of_test.save_ghost(f"{run}/test.ghost")
         print(f"test, nothing learned from it:\n{table_of_test}")
-    print(f"everything is in runs/{run_name}")
+    print(f"everything is in {run}")
     table.close()
     envs.close()
     writer.close()

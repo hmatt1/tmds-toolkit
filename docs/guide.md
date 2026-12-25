@@ -16,6 +16,7 @@ How to use the [TrackMania DS toolkit](https://hmatt1.github.io/tmds-toolkit/), 
 - [Take a model into Blender](#take-a-model-into-blender)
 - [What else you can look at](#what-else-you-can-look-at)
 - [For programs and AI assistants](#for-programs-and-ai-assistants)
+- [Teach a computer to drive](#teach-a-computer-to-drive)
 - [What is exact, and what is not](#what-is-exact-and-what-is-not)
 - [You bring the game](#you-bring-the-game)
 - [Words you might meet](#words-you-might-meet)
@@ -255,6 +256,12 @@ With the command-line tool `tmds`, a script, a program or an AI assistant can dr
 They work on their own, without a window, and reach only the folders you allow. Or they work in the app that you have open: press **Programs and AI** at the bottom, let programs join, and start them with
 `--join`. You see everything they do, **Stop** sends them away, **Put back** undoes what they have changed of yours, and nothing they make reaches your library unless you keep it. That is for the app on your computer, not for the page in a
 browser; it is tried on Windows, and not yet on macOS and Linux.
+
+## Teach a computer to drive
+
+With Python you can train a small AI that learns a race by itself, without a ghost to copy: 256 cars try at once, with the game's exact physics. On Stadium B1 the first ones finish after some seconds, and after a minute or so about two of three tries do. Then you open the file with its tries here and see them all drive. Loops and many other tracks still defeat it.
+
+You pick what it sees, what it is paid for and when a try ends. **[training.md](training.md)** begins with three steps that fit on one page.
 
 ## What is exact, and what is not
 

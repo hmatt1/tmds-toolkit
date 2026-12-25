@@ -1,13 +1,15 @@
 //! The kit (`docs/studio/training-environment.md`) on the made-up track. None of it needs Python or the game.
 
 use tmds_core::ghosts::Ghost;
-use tmds_py::cars::{ACTIONS, Asked, Began, Cars, End, Out, Picked, Which, fingerprint};
+use tmds_py::cars::{ACTIONS, Asked, Began, Cars, End, Ended, Out, Picked, Which, fingerprint};
 use tmds_py::course::MADE_UP;
 use tmds_py::episode::Given;
+use tmds_py::keep::Keeper;
 use tmds_py::kit::{CATALOGUE, Group, KIT_VERSION, Kit, LIMIT, UPDATES_PER_S};
 use tmds_py::setup::{Setup, Start};
 use tmds_py::tree::{add, dot, plain, times};
 use tmds_sim::ghost::{About, Extra, Verdict, read_extra};
+use tmds_sim::pack::{MAX_FILE, Pack, Training};
 use tmds_sim::{Buttons, State};
 
 const CLOSER: usize = 0;
@@ -214,6 +216,75 @@ fn whoever_goes_by_the_distance_finishes_and_is_paid_for_the_way() {
         b.cars.ghost(0, Which::Ended, &About::default()).unwrap(),
         file
     );
+}
+
+/// A training's tries in one file, handed over while they are still current and after the next one has begun. Every one drives the same again.
+#[test]
+fn tries_go_into_a_pack_and_come_back() {
+    let mut a = asked();
+    a.vary_s = 0.7;
+    a.ends = vec![ends("stuck", 2.0), ends("time_limit", 40.0)];
+    let n = 24;
+    let mut b = Batch::new(n, &a, 0);
+    let training = Training {
+        number: 9,
+        name: None,
+    };
+    let common = b.cars.common(About::default(), training).unwrap();
+    let mut keeper = Keeper::new(common, 1000, MAX_FILE).unwrap();
+    let mut begin = vec![false; n];
+    let mut ended = 0;
+    for k in 0..900i64 {
+        let actions: Vec<i64> = (0..n)
+            .map(|i| match i % 3 {
+                0 => follow(&b, i, 15.0 + i as f32 * 0.2),
+                _ => (k / 7 + i as i64) % 9,
+            })
+            .collect();
+        b.decide(&actions, &begin);
+        let mut told: Vec<Ended> = (0..n)
+            .filter(|&i| b.ends[i] != 0 && !begin[i])
+            .map(|i| Ended {
+                car: i,
+                which: Which::Current,
+                decisions: k as u64 * n as u64,
+                points: b.paid[i],
+                to_finish_m: b.cars.list[i].to_finish_m,
+                end: b.ends[i],
+            })
+            .collect();
+        ended += told.len();
+        if k % 2 == 0 {
+            b.cars.keep(&mut keeper, &told).unwrap();
+            begin = b.ends.iter().map(|&e| e != 0).collect();
+        } else {
+            let mask: Vec<bool> = b.ends.iter().map(|&e| e != 0).collect();
+            b.reset(&mask);
+            told.iter_mut().for_each(|t| t.which = Which::Ended);
+            b.cars.keep(&mut keeper, &told).unwrap();
+            begin = vec![false; n];
+        }
+    }
+    assert_eq!(keeper.count(), (ended, ended as u32));
+    let file = keeper.file().unwrap();
+    let pack = Pack::read(&file).unwrap();
+    let world = b.given().world;
+    assert_eq!(pack.common().fits(world), Ok(()));
+    let mut finished = 0;
+    for (i, row) in pack.rows().iter().enumerate() {
+        let mut drive = pack.drive(i, world.clone()).unwrap();
+        drive.advance(usize::MAX);
+        assert!(pack.is_same(i, &drive), "{row:?}");
+        finished += usize::from(row.finish_time.is_some());
+    }
+    assert!(
+        finished > 5 && ended > finished + 20,
+        "{finished} of {ended}"
+    );
+    // A second's worth of buttons is a few bytes.
+    let seconds: u32 = pack.rows().iter().map(|r| r.updates / 60).sum();
+    let bytes = file.len() - 44 * ended;
+    assert!(bytes < 16 * seconds as usize, "{bytes} for {seconds} s");
 }
 
 /// Each try is driven again and has to come to the same state, however it ended; and the fastest is kept.

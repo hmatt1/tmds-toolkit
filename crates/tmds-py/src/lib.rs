@@ -6,6 +6,7 @@
 pub mod cars;
 pub mod course;
 pub mod episode;
+pub mod keep;
 pub mod kit;
 pub mod made_up;
 pub mod observe;

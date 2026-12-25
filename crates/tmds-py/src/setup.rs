@@ -33,7 +33,7 @@ pub struct Setup {
     pub first: Car,
     pub lead: Vec<Buttons>,
     /// The buttons from before the countdown up to `first`: they belong to every ghost.
-    before: Vec<Buttons>,
+    pub(crate) before: Vec<Buttons>,
     distances: u32,
 }
 

@@ -96,6 +96,11 @@ We are no lawyers. The ways, as we see them:
 2. **Leave Wayland out** for Linux (`eframe` without `wayland`, no `winit` features for it). The window then goes through XWayland, which nearly every Wayland desktop has; text can be less sharp on screens with a scale such as 125 %. The question is gone, and so is `sctk-adwaita` with its font.
 3. **Ask the makers** of `winit` or `wayland-rs` to make that part optional. The best for everybody, and it can take long.
 
+## The Python package
+
+`tools/wheel.py` builds `tmds_py-0.1.0-cp311-abi3-….whl` for Windows and Linux, 1.2 MB each, with the same care: no path of a computer, no library that is not everywhere, everybody's licences in it. One file does for every Python from 3.11 on. The workflow *Python* builds both and keeps them for 14 days, for people with an account at GitHub.
+**They are not in the draft of a release yet.** With them a beginner would need neither Git nor Rust ([training.md](../training.md)). None of the libraries in them has an open question like the one above.
+
 ## Version numbers
 
 `0.0.0` today. **Proposed:** `0.1.0` for the first download. After that the middle number goes up with every new download, the last one if it only mends the one before. `1.0.0` when the owner says so. The number says nothing about commands: what those keep is in [scripting.md](scripting.md). **About what is kept on somebody's disk there is a promise,** from the first download on: that version stays out there for ever, and shares the library with every later one. What later ones have to keep to is in

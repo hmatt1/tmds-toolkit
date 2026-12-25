@@ -196,7 +196,7 @@ one `RaceVectorEnv` uses all cores by itself.
 
 **Arrays.** They are allocated once and filled in Rust with the GIL released. `copy=True`, the default, gives a copy of what is seen, as Gymnasium's own do and its checker demands; `copy=False` gives the buffer itself, which the next step overwrites.
 
-**CleanRL needs an environment of its own first:** it pins Gymnasium 0.29.1, `tmds-py` needs 1.1 or newer, and one Python environment cannot have both. The example is its `ppo.py` for Gymnasium 1, with the changes named at its top. It is under CleanRL's MIT licence, whose text is beside it in `LICENSE-CleanRL`.
+**CleanRL needs an environment of its own first:** it pins Gymnasium 0.29.1, `tmds-py` needs 1.1 or newer, and one Python environment cannot have both. The example is its `ppo.py` for Gymnasium 1, with the changes named at its top. It is under CleanRL's MIT licence, whose text is beside it in `LICENSE-CleanRL`. It is in the package, `python/tmds_py/example/ppo.py`, and `tmds-train` runs it.
 
 **`step` has a core,** `envs.core.decide()`: it works in memory that stays where it is (`core.actions`, `.seen`, `.final_obs`, `.reward`, `.terminated`, `.truncated`, `.paid` and others), and only what is around it checks and copies. What that is for: 12.
 
@@ -206,6 +206,27 @@ Every car keeps its try's buttons, as pairs of what was held and for how many up
 drives the buttons again from the countdown on, `ghost::write_ghost_of_program` writes them. So the file is one like the app's own, with its check values, and opens there with **Add file**.
 It is written only if driving again gives exactly the state that the agent's car was in, also for a try that did not finish. The file says that **a program drove**
 ([studio-ghost.md](../formats/studio-ghost.md) 2.3, part 2), always: `tmds_sim::ghost::Block::driven_by_program`. Ghosts of the made-up track can be written and checked, but the app cannot show them: it has no such track.
+
+### Packs: the tries of a whole training
+
+`envs.record(path, tries=1000, mb=4, name=)` keeps tries as they end, in the ghost pack of [ghost-pack.md](../formats/ghost-pack.md): `Cars::keep` hands over the presses that a car has anyway, with the check value of its last state, so nothing is driven again for it. Only a try that ended because the simulation stopped is, as its last update is no part of a drive.
+`tmds_py.Pack` reads one.
+
+- **Which stay** (`keep.rs`): the first, the last, those that were the best when they ended, and of all others every n-th. When it is full n doubles. So the file lies evenly over the training, however long that becomes. The best ones get a quarter of the room: in a test in which every try was a little better than the last they had left no room for the others.
+- **Nothing beside the file is needed to go on** with it: n, the best and the count are found from what is in it.
+- **Every try that has ended counts,** not every one begun. Over a whole training that is the same.
+- **With `backend="cuda"`** there are none: to see whether a try has ended, the processor would have to wait for the card in every step.
+
+`stadium-b1`, seed 1: all 2469 tries of 2 million decisions are 1.2 MB. Driven again, all are the same, in 0.6 s on 16 cores.
+
+### Stop and go on
+
+`ppo.py` writes `training.pt` every minute, at Ctrl+C and at the end: weights, the optimiser's state, the count, the switches. `--resume` goes on in the same folder, with the same table, curves and pack. **It is not the same training as one without a stop:** all cars begin new tries, and chance begins anew, by the seed and the number of the part.
+What decides a training can't be changed on the way (`FIXED`); its length, threads and limits can.
+
+**What it writes is limited** and said beforehand: the pack, at most 5000 rounds in table and curves (of a longer training every n-th), and files of a fixed size. **Of the computer nothing is in it:** no folder, no name. TensorBoard would put the computer's name into the name of its file; it is told another one while it makes it.
+
+**The same seed gives the same agent only with the same number of threads for PyTorch.** Found on `sta/easy/0`: with seed 1, 68.4 % with 8 threads and 76.2 % with 4.
 
 ## 7. The made-up track
 
@@ -221,7 +242,7 @@ sees the state's layout, only named fields. What decides whether one is worth it
 
 ### With the kit, without any ghost
 
-`examples/ppo.py` on the processor, 256 cars, 2 million decisions, the network with two layers of 64, `Beginner` unless said otherwise. Each value is one training; the test (version 1, see 4) is 256 tries, and the best is that of both ways to choose.
+`tmds-train` on the processor, 256 cars, 2 million decisions, the network with two layers of 64, `Beginner` unless said otherwise. Each value is one training; the test (version 1, see 4) is 256 tries, and the best is that of both ways to choose.
 
 | Track | Finish, with chance | Finish, the likeliest | Best of the test | Gold |
 |---|---|---|---|---|
@@ -270,7 +291,7 @@ programs took 40 to 50 % of it, so these are lower bounds.
 - **Python's own part** of a step is 5 to 8 microseconds for one car, more than half of the time, and about 50 for 4096 cars, 2 to 3 %. Most of the latter is the copy of the observations.
 - One car alone is driven by the caller itself: handing it to another thread made it ten times slower.
 
-**Learning,** `examples/ppo.py` with 256 cars, five seeds each, measured again on the same day after `stuck` had become an end of the task and running out of time was no longer counted as one. Two things are measured:
+**Learning,** `ppo.py` with 256 cars, five seeds each, measured again on the same day after `stuck` had become an end of the task and running out of time was no longer counted as one. Two things are measured:
 
 - **In the training** the agent still tries things out, and learns. *Finish* counts the last tenth of it. *Best* is the fastest of all its tries, about 8000 and 5400, on the track it trained on: also a matter of luck.
 - **In the test** the finished agent drives 256 tries that it does not learn from, from other random starts (`test.csv`): once **with chance** in its actions, as in the training, and once always taking **the likeliest**.
@@ -323,10 +344,12 @@ lidar of the kit has a way of its own (4).
 
 ## 10. Later
 
-Watching agents learn in the app (11); a second algorithm (R10.5); several tracks in one batch and starts in the middle of a track (R10.4); tracks of
-your own from a save; pixels; wheels for people without Rust.
+Watching agents learn while they do (11); a second algorithm (R10.5); several tracks in one batch and starts in the middle of a track (R10.4); tracks of
+your own from a save; pixels.
 
-## 11. Watching agents learn (R10.6): a design, nothing of it is built
+## 11. Watching agents learn (R10.6)
+
+**Built since:** a finished training, or one that goes on, as one file (6), which the app reads. **This design is older,** and its folder with a file for each try has been given up for that: thousands of files, and a hundred times as large. What it says about the slider and the colours stays a plan.
 
 **What one sees.** The track with up to 100 cars at once, all from the "go": tries of one *round* of the training (32 768 decisions, about 45 tries on `sta/easy/0`). Each car has the colour of its reward, on one scale for the whole training, so that the picture
 changes colour as the agent gets better; a legend says what the colours mean. The best of the round is solid, with its name and its driven line; the others are see-through. A car whose try has ended stays where it is and fades: that is where
@@ -388,7 +411,7 @@ stream counts: the one of the library that takes the data. Gymnasium's statistic
 | The network, the learning, the rollout's storage | card | card | processor |
 | The log (once in an iteration), writing ghosts, the files | processor | processor | processor |
 
-`examples/ppo.py` says at its start which one it is. Within an iteration it never waits for the card: with PyTorch's `set_sync_debug_mode("error")` all parts of the kit run through. PyTorch says itself that this mode does not see every wait yet.
+`ppo.py` says at its start which one it is. Within an iteration it never waits for the card: with PyTorch's `set_sync_debug_mode("error")` all parts of the kit run through. PyTorch says itself that this mode does not see every wait yet.
 
 **Compared with the processor,** same seeds and actions, after every step (`tests/compare_cuda.py`): what is seen with every sense of the kit switched on, each term of the reward, both kinds of end, `infos`, the last things seen, what a critic sees, and all that is in each car. Every fourth track begins within a run (`starts.run`), every fifth is paid with `closer(shaped=1)`, and decisions last
 4, 7 or 1 steps. At the end cars are copied, and the buttons that came along have to give the same ghosts.

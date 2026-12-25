@@ -12,15 +12,26 @@ dynamic = ["version"]
 dependencies = ["gymnasium>=1.1,<2", "numpy>=1.26"]
 
 [project.optional-dependencies]
-# For examples/ppo.py.
+# For tmds-train.
 # Before 2.10.0 a prepared agent.pt could run code on the computer that opens it, also with weights_only=True (CVE-2026-24747).
-examples = ["torch>=2.10", "tyro>=0.9", "tensorboard>=2.17"]
-tests = ["pytest>=8"]
+train = ["torch>=2.10", "tyro>=0.9"]
+tests = ["pytest>=8", "tensorboard>=2.17"]
+
+[project.scripts]
+tmds-train = "tmds_py.train:main"
+
+[project.urls]
+Repository = "https://github.com/hmatt1/tmds-toolkit"
+Guide = "https://github.com/hmatt1/tmds-toolkit/blob/main/docs/training.md"
 
 [tool.maturin]
 module-name = "tmds_py._native"
 python-source = "python"
 features = ["python"]
+
+# Its list of parts would have the path of the folder in it where the wheel was built. What is in it: licences/Libraries.txt, by tools/wheel.py.
+[tool.maturin.sbom]
+rust = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -34,4 +45,4 @@ select = ["E", "F", "I", "B", "UP"]
 ignore = ["E501"]
 isort.known-first-party = ["tmds_py"]
 # As in CleanRL, so that the two can be compared line by line.
-per-file-ignores = { "examples/ppo.py" = ["B", "UP"] }
+per-file-ignores = { "python/tmds_py/example/ppo.py" = ["B", "UP"] }

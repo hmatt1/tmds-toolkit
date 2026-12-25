@@ -95,8 +95,8 @@ never panics. They run in CI.
 ## The Python package
 
 `crates/tmds-py` builds and is tested without Python like the other crates. Its Python side ([training.md](training.md)) has checks of its own, which CI does
-not run. The workflow *Python* (`.github/workflows/python.yml`) runs them on Linux without the game, when files of `tmds-py` or `tmds-sim` change or by hand, and trains an agent on
-the made-up track. By hand, in `crates/tmds-py`, with an environment that has `maturin`, `pytest` and `ruff`:
+not run. The workflow *Python* (`.github/workflows/python.yml`) runs them on Linux and Windows without the game, when files of `tmds-py` or `tmds-sim` change or by hand, trains an agent on
+the made-up track as the guide says it, and builds the wheels for both. By hand, in `crates/tmds-py`, with an environment that has `maturin`, `pytest` and `ruff`:
 
 ```sh
 maturin develop --release
@@ -104,6 +104,10 @@ pytest                      # with TMDS_ROM set, a race of the game too
 ruff check . && ruff format --check .
 cargo clippy -p tmds-py --features python --all-targets -- -D warnings
 ```
+
+`python tools/wheel.py --try`, from the top, builds the wheel for the system it runs on: with everybody's licences, looked through for paths of this computer, installed elsewhere and tried. It is in `dist`. The workflow keeps its two for 14 days; nothing is published.
+
+`tmds-train` runs `python/tmds_py/example/ppo.py`. That file has a folder of its own: Python looks into the folder of the file it starts first, and our `cuda.py` would hide what PyTorch calls so.
 
 ## Parallel builds
 

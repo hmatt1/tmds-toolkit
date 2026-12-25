@@ -1,5 +1,5 @@
 # The Python side of tmds-py: lints, its tests, and the example that trains an agent on the made-up track. No ROM and no graphics card. Apart
-# from CI, which stays without Python. Runs by hand (Actions > Python > Run workflow) and when tmds-py or something below it changes.
+# from CI, which stays without Python. And the wheel, built, looked into, installed elsewhere and tried (tools/wheel.py). Runs by hand (Actions > Python > Run workflow) and when tmds-py or something below it changes.
 name: Python
 
 on:
@@ -14,6 +14,9 @@ on:
       - "rust-toolchain.toml"
       # The guide's own steps are a test (tests/test_ppo.py).
       - "docs/training.md"
+      - "tools/wheel.py"
+      - "tools/licences.py"
+      - "tools/downloads/pack.py"
       - ".github/workflows/python.yml"
   pull_request:
     paths:
@@ -25,6 +28,9 @@ on:
       - "rust-toolchain.toml"
       # The guide's own steps are a test (tests/test_ppo.py).
       - "docs/training.md"
+      - "tools/wheel.py"
+      - "tools/licences.py"
+      - "tools/downloads/pack.py"
       - ".github/workflows/python.yml"
 
 permissions:
@@ -71,7 +77,7 @@ jobs:
 
       # Gymnasium's version is the one that tests/test_envs.py names.
       - name: Build and install the package
-        run: python -m pip install ".[examples,tests]" "gymnasium==1.4.0" "ruff==0.17.8"
+        run: python -m pip install ".[train,tests]" "gymnasium==1.4.0" "ruff==0.17.8"
 
       - name: Lints
         run: ruff check . && ruff format --check .
@@ -81,11 +87,63 @@ jobs:
       - name: Tests
         run: python -m pytest -rs
 
-      # The whole example with its usual settings. Then the finished agent drives 256 tries: most must reach the finish. Only those with
-      # chance in the actions count, as in the training.
+      # What the guide tells a beginner to type, without a game: about a minute. Then the finished agent drives 256 tries, and most must reach the finish. Only those
+      # with chance in the actions count, as in the training. Of its pack every try is driven again.
       - name: Train an agent on the made-up track
         run: |
-          python examples/ppo.py --torch-threads 4 --env-threads 4
+          mkdir ../../first && cd ../../first
+          tmds-train --name "CI"
           test -s runs/*/best.ghost
           cat runs/*/test.toml
-          python -c "import glob, tomllib; r = tomllib.load(open(glob.glob('runs/*/test.toml')[0], 'rb'))['results'][0]; assert r['actions'] == 'with chance' and r['finished'] >= 0.8 * r['tries'], r"
+          python - <<'EOF'
+          import glob, tomllib, tmds_py
+          (run,) = glob.glob("runs/*")
+          result = tomllib.load(open(f"{run}/test.toml", "rb"))["results"][0]
+          assert result["actions"] == "with chance" and result["finished"] >= 0.8 * result["tries"], result
+          pack = tmds_py.Pack(f"{run}/tries.ghostpack")
+          assert pack.check() == len(pack) > 200 and (pack.rows["end"] == 1).any(), len(pack)
+          EOF
+
+  # One file for `pip install`, for whoever has neither Git nor Rust. It is kept with the run for some days, for people with an account at GitHub; nothing is published.
+  wheel-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install && rustup show
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install maturin==1.17.0
+      - run: python tools/wheel.py --out out --try
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheel-windows
+          path: out
+          if-no-files-found: error
+          retention-days: 14
+
+  # On an old system, so that it runs on old ones as well: glibc 2.28, as in downloads.yml.
+  wheel-linux:
+    runs-on: ubuntu-latest
+    container: almalinux:8
+    timeout-minutes: 30
+    steps:
+      - run: dnf -y install gcc git binutils python3.12
+      - uses: actions/checkout@v4
+      - run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          rustup toolchain install && rustup show
+      - run: |
+          python3.12 -m venv /tmp/build
+          /tmp/build/bin/pip install maturin==1.17.0
+          /tmp/build/bin/python tools/wheel.py --out out --try
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheel-linux
+          path: out
+          if-no-files-found: error
+          retention-days: 14

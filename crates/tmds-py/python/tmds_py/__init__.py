@@ -14,6 +14,7 @@ from ._native import DISTANCES, KIT_VERSION, SIM_VERSION, is_kept_back, track_na
 from .core import ENDS, Batch, Layout
 from .envs import BACKENDS, BEGAN, Moments, RaceEnv, RaceVectorEnv, make
 from .fairtest import TEST_VERSION, Table, fair_test
+from .pack import Pack, Recorder
 from .parts import Tracks, ends, pays, sees, starts
 from .sim import Buttons, Sim
 from .task import ACTIONS, PRESETS, Task
@@ -32,8 +33,10 @@ __all__ = [
     "Buttons",
     "Layout",
     "Moments",
+    "Pack",
     "RaceEnv",
     "RaceVectorEnv",
+    "Recorder",
     "Sim",
     "Table",
     "Task",
