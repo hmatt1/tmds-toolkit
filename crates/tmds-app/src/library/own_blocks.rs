@@ -3,25 +3,48 @@
 
 use std::rc::Rc;
 
-use tmds_core::blocks::{BlockFile, BlockName};
-use tmds_core::tracks::{CustomSource, TrackSource};
+use tmds_core::blocks::{BlockFile, BlockName, GamesShapes, MAX_FILE};
+use tmds_core::ghosts::TrackLayout;
+use tmds_core::pieces::Catalog;
+use tmds_core::tracks::{CustomSource, PlaceOptions, TrackLibrary, TrackSource};
 
 use super::on_track::Fits;
 use super::{Do, TmdsApp, Want, view_named};
-use crate::library::block_facts::{BlockFacts, DrivenOn, OnBlocks};
+use crate::library::block_facts::{BlockFacts, OnBlocks};
 use crate::library::bytes_to_keep;
 use crate::library::ghost::{Facts, RaceKind, race_name};
 use crate::library::index::{
     BLOCK, Edit, GHOST, Index, Item, MAX_BLOCK, MAX_BLOCKS, Meant, NewItem, OTHER, how,
 };
+use crate::library::pages::BlocksToExport;
 use crate::library::rules;
 
 /// A drive that is to be watched as soon as its block has come out of the library.
 pub struct Awaited {
+    /// The block, by its id: another one that comes meanwhile is for a drive that nobody wants to see any more.
+    pub block: String,
     file: String,
     /// The track as it was driven on, and the same one with the game's blocks.
     on: TrackSource,
     plain: TrackSource,
+}
+
+/// What the drives in this window have shown of the blocks in the library, and what of the game that takes.
+#[derive(Default)]
+pub struct Known {
+    /// The shapes of the open game, once somebody has asked.
+    shapes: std::cell::OnceCell<Option<GamesShapes>>,
+    /// Blocks that have the shapes that a drive names, and do not give its track: by the track's fingerprint and the block's file.
+    not_on: std::collections::HashSet<([u8; 20], String)>,
+}
+
+/// Why a block is not stored.
+pub fn no_room() -> String {
+    format!(
+        "There is no room for this block: one can have {}, and all together {}, those in the recycle bin included. Delete one there for good.",
+        rules::size(MAX_BLOCK),
+        rules::size(MAX_BLOCKS)
+    )
 }
 
 const SEVERAL: &str = "with several blocks of somebody's own. This version of the toolkit can only put one at a time on a track";
@@ -42,7 +65,8 @@ impl TmdsApp {
         used.is_ok()
     }
 
-    /// Stores it. `before`: the thing in the library of which this is the next version. What came of it is said when it has come, as with every single file.
+    /// Stores it, and says what the library calls it then: a name that somebody has given it there stays, unless the block itself is called otherwise since. `before`: the thing in the
+    /// library of which this is the next version. What came of it is said when it has come, as with every single file.
     ///
     /// # Errors
     /// Why it can't be stored, for the person.
@@ -50,7 +74,7 @@ impl TmdsApp {
         &mut self,
         file: &BlockFile,
         before: Option<&Meant>,
-    ) -> Result<(), String> {
+    ) -> Result<String, String> {
         let bytes = file.write().map_err(|e| e.to_string())?;
         let len = bytes.len() as u64;
         if len > MAX_BLOCK {
@@ -64,10 +88,7 @@ impl TmdsApp {
         let old = before.and_then(|(id, file)| index?.item(id).filter(|i| i.file == *file));
         let there = index.map_or(0, Index::blocks_len);
         if there + len > MAX_BLOCKS + old.map_or(0, |i| i.len) {
-            return Err(format!(
-                "There is no room for this block: all blocks together can have {}, those in the recycle bin included. Delete one there for good.",
-                rules::size(MAX_BLOCKS)
-            ));
+            return Err(no_room());
         }
         let items = index.into_iter().flat_map(Index::kept);
         let others = items.filter(|i| old.is_none_or(|o| o.id != i.id));
@@ -79,7 +100,7 @@ impl TmdsApp {
             len,
             source: None,
             ghost: None,
-            block: Some(BlockFacts::of(file)),
+            block: Some(self.facts_of_block(file)),
             on: None,
             look: None,
             from: None,
@@ -89,10 +110,10 @@ impl TmdsApp {
             None => Edit::Keep(new),
             Some(old) => {
                 let (id, file) = old.meant();
-                // A stored drive on a shape that only the old one has still needs it (own-blocks.md 4.4).
-                match self.drives_on_block(old, new.block.as_ref()) {
-                    0 => Edit::Rewrite { id, file, new },
-                    _ => Edit::Replace {
+                // A drive on a shape that only the old one has still needs it (own-blocks.md 4.4). For those that are stored the list sees to it, when it is written.
+                match self.is_needed_here(old, new.block.as_ref()) {
+                    false => Edit::Rewrite { id, file, new },
+                    true => Edit::Replace {
                         id,
                         file,
                         new,
@@ -101,31 +122,93 @@ impl TmdsApp {
                 }
             }
         };
+        let name = index.and_then(|i| i.name_after(&edit));
+        let name = name.unwrap_or_else(|| file.name.clone());
         self.desk.library.change(edit, Some(bytes_to_keep(&bytes)));
-        Ok(())
+        Ok(name)
     }
 
-    /// How many of the stored drives were made on a shape of this block. `but`: a block that has the shapes of these drives as well, so that they don't count.
-    pub(super) fn drives_on_block(&self, item: &Item, but: Option<&BlockFacts>) -> usize {
-        let Some(block) = &item.block else { return 0 };
-        let index = self.desk.library.index();
-        let drives = index.into_iter().flat_map(Index::kept);
-        let drives = drives.filter(|i| i.kind == GHOST);
-        let on = drives.filter_map(|i| i.ghost.as_ref()?.own.as_ref());
-        let needs = |on: &&OnBlocks| {
-            let is_it = |k: &DrivenOn| block.is_of(k) && !but.is_some_and(|b| b.is_of(k));
-            on.blocks.iter().any(is_it)
+    /// What the list says of a block, compared with the open game.
+    pub(super) fn facts_of_block(&self, file: &BlockFile) -> BlockFacts {
+        let shapes = || {
+            let rom = self.desk.game.as_ref()?;
+            let read = rom.with_views(|rom, vfs| {
+                let catalog = Catalog::from_rom(rom, vfs).ok()?;
+                Some(GamesShapes::read(vfs, &catalog))
+            });
+            read.ok()?
         };
-        on.filter(needs).count()
+        let shapes = self.desk.links.blocks.shapes.get_or_init(shapes);
+        BlockFacts::of(file, shapes.as_ref())
     }
 
-    /// What becomes of the drives on these blocks when they go for good.
+    /// Whether a drive that is only in this window, and on no list, can need this version of a block: open, undone, or going on just now.
+    fn is_needed_here(&self, old: &Item, new: Option<&BlockFacts>) -> bool {
+        let Some(block) = &old.block else { return true };
+        if !block.has_shape() || new.is_some_and(|n| n.has_same_shapes(block)) {
+            return false;
+        }
+        let mut open = self.desk.ghosts.iter();
+        if open.any(|g| g.held.file.facts.may_need(block)) {
+            return true;
+        }
+        let session = self.host.shell().session();
+        let s = session.state();
+        let on_it = |b: &tmds_sim::ghost::Block| {
+            let on = OnBlocks::of(b);
+            on.is_some_and(|on| on.blocks.iter().any(|k| block.is_of(k)))
+        };
+        let mut own = s.doc.own_ghosts().filter_map(|(_, f)| f.block());
+        // Of these two the kinds are not at hand: any track that is not the game's could be on it.
+        s.drive.is_on() && s.race.as_ref().is_some_and(|r| r.source.layout.is_some())
+            || s.undone.iter().any(|u| u.track.layout.is_some())
+            || own.any(on_it)
+    }
+
+    /// What becomes of the drives on these blocks when they go for good. Nothing, if there is another block with the same shapes that stays.
     pub(super) fn driven_on_these(&self, items: &[Item]) -> String {
+        let index = self.desk.library.index();
+        let stays = |i: &&Item| !items.iter().any(|gone| gone.id == i.id);
+        let others = || index.into_iter().flat_map(|i| &i.items).filter(stays);
+        let same = |b: &BlockFacts| {
+            let mut blocks = others().filter_map(|i| i.block.as_ref());
+            blocks.any(|o| o.has_same_shapes(b))
+        };
         let blocks = items.iter().filter(|i| i.own_kind() == BLOCK);
-        match blocks.map(|i| self.drives_on_block(i, None)).sum::<usize>() {
-            0 => String::new(),
-            1 => " 1 drive was made on it. It stays in your library, but can't be watched without that block.".into(),
-            n => format!(" {n} drives were made on it. They stay in your library, but can't be watched without that block."),
+        let lost: Vec<&BlockFacts> = blocks
+            .filter_map(|i| i.block.as_ref())
+            .filter(|b| !same(b))
+            .collect();
+        if lost.is_empty() {
+            return String::new();
+        }
+        let is_on = |i: &&Item| {
+            let own = i.ghost.as_ref().and_then(|g| g.own.as_ref());
+            own.is_some_and(|own| own.blocks.iter().any(|k| lost.iter().any(|b| b.is_of(k))))
+        };
+        let drives: Vec<&Item> = others()
+            .filter(|i| i.own_kind() == GHOST)
+            .filter(is_on)
+            .collect();
+        let binned = drives.iter().filter(|i| i.is_in_bin()).count();
+        let (it, that) = match items.len() {
+            1 => ("it", "that block"),
+            _ => ("the blocks among them", "those blocks"),
+        };
+        let but = format!("but can't be watched without {that}.");
+        match (drives.len(), binned) {
+            (0, _) => String::new(),
+            (1, 0) => format!(" 1 drive was made on {it}. It stays in your library, {but}"),
+            (n, 0) => format!(" {n} drives were made on {it}. They stay in your library, {but}"),
+            (1, _) => {
+                format!(" 1 drive in the recycle bin was made on {it}. It stays there, {but}")
+            }
+            (n, b) if n == b => {
+                format!(" {n} drives in the recycle bin were made on {it}. They stay there, {but}")
+            }
+            (n, b) => format!(
+                " {n} drives were made on {it}, {b} of them in the recycle bin. They stay, {but}"
+            ),
         }
     }
 
@@ -134,17 +217,22 @@ impl TmdsApp {
         let Ok(file) = BlockFile::read(bytes) else {
             return false;
         };
-        let (id, bytes) = item.meant();
-        self.desk.library.change(
-            Edit::Recognise {
-                id,
-                file: bytes,
-                kind: BLOCK,
-                name: file.name.clone(),
-                block: BlockFacts::of(&file),
-            },
-            None,
-        );
+        let index = self.desk.library.index();
+        let others = index.into_iter().flat_map(Index::kept);
+        let others = others.filter(|i| i.id != item.id);
+        let taken: Vec<&str> = others.map(|i| i.name.as_str()).collect();
+        let name = rules::accepted(&file.name, &taken).unwrap_or_else(|| "A block".into());
+        let block = self.facts_of_block(&file);
+        let (id, file) = item.meant();
+        let kind = BLOCK;
+        let edit = Edit::Recognise {
+            id,
+            file,
+            kind,
+            name,
+            block,
+        };
+        self.desk.library.change(edit, None);
         true
     }
 
@@ -157,14 +245,34 @@ impl TmdsApp {
         races.with_print(own.plain, facts)
     }
 
-    /// The block in the library that such a drive was made on, and the track of the game that it stands on.
+    /// The block in the library that such a drive was made on, and the track of the game that it stands on. Of several that can be it the first that is not known to be another one, and before
+    /// all others those that leave no doubt ([`BlockFacts::is_exactly`]).
     fn block_of(&self, fits: &Fits) -> Option<(&Item, TrackSource)> {
         let own = fits.own.as_ref()?;
         let [kind] = &own.blocks[..] else { return None };
-        let plain = fits.plain?;
-        let mut all = self.desk.library.index()?.kept();
-        let is_it = |i: &&Item| i.block.as_ref().is_some_and(|b| b.is_of(kind));
-        all.find(is_it).map(|i| (i, plain))
+        let (plain, print) = (fits.plain?, fits.print?);
+        let not_on = &self.desk.links.blocks.not_on;
+        let can_be = |i: &&Item| {
+            i.block.as_ref().is_some_and(|b| b.is_of(kind))
+                && !not_on.contains(&(print.0, i.file.clone()))
+        };
+        let is_sure = |i: &&Item| i.block.as_ref().is_some_and(|b| b.is_exactly(kind));
+        let all = self.desk.library.index()?.kept().filter(can_be);
+        // The first of the best ones.
+        all.min_by_key(|i| !is_sure(i)).map(|i| (i, plain))
+    }
+
+    /// The fingerprint of a track of the game with this block on it.
+    fn layout_with(&self, plain: TrackSource, file: &BlockFile) -> Option<[u8; 20]> {
+        let rom = self.desk.game.as_ref()?;
+        let print = rom.with_views(|rom, vfs| {
+            let library = TrackLibrary::from_rom(rom, vfs).ok()?;
+            let track = library.load(vfs, &plain, PlaceOptions::default()).ok()?;
+            let own = [std::sync::Arc::clone(&file.block)];
+            let track = track.wearing(&library, vfs, &own).ok()?;
+            Some(TrackLayout::of(&track).fingerprint())
+        });
+        print.ok()?
     }
 
     /// The track that such a drive was made on, if its block is in the library.
@@ -224,19 +332,35 @@ impl TmdsApp {
             return false;
         };
         let file = file.to_owned();
-        self.desk.links.awaited = Some(Awaited { file, on, plain });
+        let block = id.clone();
+        self.desk.links.awaited = Some(Awaited {
+            block,
+            file,
+            on,
+            plain,
+        });
         self.want(id, Want::Use);
         true
     }
 
     /// That block is there.
-    pub(super) fn block_out_of_library(&mut self, bytes: &[u8]) {
-        let Some(w) = self.desk.links.awaited.take() else {
+    pub(super) fn block_out_of_library(&mut self, item: &Item, bytes: &[u8]) {
+        let awaited = &mut self.desk.links.awaited;
+        let Some(w) = awaited.take_if(|w| w.block == item.id) else {
             return;
         };
         let Ok(file) = BlockFile::read(bytes) else {
             return self.warn("This block is damaged.".into(), Some(Do::OpenLibrary));
         };
+        if self.layout_with(w.plain, &file) != w.on.layout {
+            // It has the shapes that the drive names, and more that would be driven on here. Perhaps there is another one.
+            let known = &mut self.desk.links.blocks.not_on;
+            known.extend(w.on.layout.map(|l| (l, item.file.clone())));
+            if !self.watch_with_block(&w.file, w.on) {
+                self.watch(&w.file);
+            }
+            return;
+        }
         // First the track: a block goes to one that has it, if the open one has none.
         for v in &mut self.source_views {
             v.open_track(w.plain);
@@ -253,7 +377,31 @@ impl TmdsApp {
     }
 
     /// Whether something in the library may be a block that is on the list as something else.
+    /// Or one that nobody has compared with the game yet. What is larger than a block that is stored today can still be one: from before there was a limit, or from a newer version.
     pub(super) fn may_be_a_block(i: &Item) -> bool {
-        i.kind == OTHER && i.len <= MAX_BLOCK
+        let is_compared = |b: &BlockFacts| b.of_the_game.is_some();
+        i.kind == OTHER && i.len <= MAX_FILE as u64
+            || i.kind == BLOCK && !i.block.as_ref().is_some_and(is_compared)
+    }
+
+    // --- giving away ----------------------------------------------------------------------------------------
+
+    /// What there is to say of the blocks before a library becomes a file.
+    pub(super) fn blocks_to_export(&self) -> BlocksToExport<'_> {
+        let index = self.desk.library.index();
+        let mut out = BlocksToExport::default();
+        for i in index.into_iter().flat_map(Index::kept) {
+            if i.kind != BLOCK {
+                continue;
+            }
+            out.count += 1;
+            out.have_looks |= i.block.as_ref().is_some_and(|b| b.has_look);
+            match &i.block {
+                Some(b) if b.is_the_games() => out.of_the_game += 1,
+                Some(b) if b.is_nothing_of_the_game() => {}
+                _ => out.unsure.push(&i.name),
+            }
+        }
+        out
     }
 }

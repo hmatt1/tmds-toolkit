@@ -58,4 +58,30 @@ impl TracksView {
         }
         true
     }
+
+    /// How many times there is something to close. In the builder each step leads to another one: out of a test drive, a block that is being moved, the builder,
+    /// and the list below it, which upright is there after each track but a puzzle (`leave_the_builder`).
+    pub(super) fn closes_one_after_the_other(&mut self) -> usize {
+        let is_any = usize::from(self.closes_the_last(false));
+        if !self.builder.is_open() {
+            return is_any;
+        }
+        let is_testing = self.is_driving() && self.is_testing();
+        let d = &self.driving;
+        let has_card = self.sound_open.get()
+            || self.film_card.is_open.get() && !is_testing
+            || is_testing && (d.keys_open || d.stopping);
+        let has_list = match self.width < Panels::ONE {
+            true => !self.builder.is_solving(),
+            false => self.panels.is_some_and(|p| p.list || p.info),
+        };
+        let steps = [
+            has_card,
+            is_testing,
+            self.builder.moves_a_block(),
+            true,
+            has_list,
+        ];
+        steps.into_iter().filter(|is| *is).count()
+    }
 }

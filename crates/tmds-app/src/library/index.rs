@@ -6,6 +6,7 @@
 //!
 //! No type here has `Debug`: names can be personal, and nothing may print them by accident.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -262,6 +263,7 @@ pub enum Edit {
         how: &'static str,
     },
     /// Newer bytes of a track, which changes all the time. What it was goes at once: its file has the states that somebody can go back to.
+    /// The same of a block, but only if no drive on the list can need what it was. Else it is an [`Edit::Replace`] ([`Index::as_made`]).
     Rewrite {
         id: String,
         file: String,
@@ -272,7 +274,8 @@ pub enum Edit {
         file: String,
         name: String,
     },
-    /// A thing of the kind [`OTHER`] is a block: an older version has made the list anew, and did not know what that is.
+    /// A thing of the kind [`OTHER`] is a block: an older version has made the list anew, and did not know what that is. Its name counts only if nobody has given it another one.
+    /// Of a block that is known as one, what the list says of it.
     Recognise {
         id: String,
         file: String,
@@ -666,6 +669,12 @@ impl Index {
         there.and_then(Value::as_u64).unwrap_or(0)
     }
 
+    /// Whether this block may be stored: it is not too large, and neither are all together then. What is there already needs no room.
+    pub fn has_room_for_block(&self, new: &NewItem) -> bool {
+        let is_there = self.with_file(&new.file).is_some() || self.binned_with(&new.file).is_some();
+        is_there || new.len <= MAX_BLOCK && self.blocks_len() + new.len <= MAX_BLOCKS
+    }
+
     /// How many bytes all blocks have, wherever they are.
     pub fn blocks_len(&self) -> u64 {
         Self::len_of(self.items.iter().filter(|i| i.own_kind() == BLOCK))
@@ -704,8 +713,61 @@ impl Index {
         self.generation = (self.generation + 1).max(now.saturating_mul(1000));
     }
 
+    /// Whether a drive on the list, in the recycle bin or not, can need this version of a block once there is only the new one. In doubt it does.
+    fn is_needed(&self, old: &Item, new: &NewItem) -> bool {
+        let Some(block) = &old.block else { return true };
+        let is_same = |new: &BlockFacts| new.has_same_shapes(block);
+        if !block.has_shape() || new.block.as_ref().is_some_and(is_same) {
+            return false;
+        }
+        let mut drives = self.items.iter().filter(|i| i.own_kind() == GHOST);
+        drives.any(|i| i.ghost.as_ref().is_none_or(|g| g.may_need(block)))
+    }
+
+    /// What a block is called when its next version is stored. **Its name in the library stays,** as somebody may have given it that there, unless the block itself has got another one since.
+    fn next_name(old: &Item, new: &NewItem) -> String {
+        let name = |b: &Option<BlockFacts>| b.as_ref().and_then(|b| b.name.clone());
+        match (name(&old.block), name(&new.block)) {
+            (Some(was), Some(is)) if was != is => new.name.clone(),
+            _ => old.name.clone(),
+        }
+    }
+
+    /// What this change calls the thing that it stores, as far as this list knows.
+    pub fn name_after(&self, edit: &Edit) -> Option<String> {
+        let new = edit.new_item()?;
+        let old = match edit {
+            Edit::Rewrite { id, .. } | Edit::Replace { id, .. } if new.kind == BLOCK => {
+                return self.item(id).map(|old| Self::next_name(old, new));
+            }
+            Edit::Keep(_) => self.with_file(&new.file).or(self.binned_with(&new.file)),
+            _ => None,
+        };
+        Some(old.map_or(&new.name, |i| &i.name).clone())
+    }
+
+    /// The next version of a block takes the place of the last one only where no drive needs that. **This list knows it, and not the one of a window,** which may not have seen yet what
+    /// another one has stored.
+    fn as_made<'e>(&self, edit: &'e Edit) -> Cow<'e, Edit> {
+        if let Edit::Rewrite { id, file, new } = edit
+            && new.kind == BLOCK
+            && new.file != *file
+            && let Some(old) = self.item(id).filter(|i| i.file == *file)
+            && self.is_needed(old, new)
+        {
+            return Cow::Owned(Edit::Replace {
+                id: id.clone(),
+                file: file.clone(),
+                new: new.clone(),
+                how: how::UPDATED,
+            });
+        }
+        Cow::Borrowed(edit)
+    }
+
     /// The files on this list that would get another name by a change. Whoever makes it looks first whether they are whole.
     pub fn renamed_by(&self, edit: &Edit) -> Vec<String> {
+        let edit = &*self.as_made(edit);
         let files: HashMap<&str, &str> = self.files_by_id();
         let is_there = |id: &str, file: &str| files.get(id) == Some(&file);
         let mut all: Vec<String> = match edit {
@@ -735,7 +797,7 @@ impl Index {
     /// beside the one they have: **they have to have both before this list is stored.** Of what is in [`Index::gone`] nothing goes before that either.
     ///
     /// # Errors
-    /// As [`Index::apply`], and [`Trouble::TooMany`]; [`Trouble::Damaged`] if nothing is left of the change. This list is of no use then.
+    /// As [`Index::apply`], and [`Trouble::TooMany`]; [`Trouble::NoRoomForBlocks`]; [`Trouble::Damaged`] if nothing is left of the change. This list is of no use then.
     pub fn make_with(
         &mut self,
         edit: &Edit,
@@ -743,6 +805,8 @@ impl Index {
         damaged: &[String],
     ) -> Result<Vec<(String, String)>, Trouble> {
         let edit = &edit.without(damaged).ok_or(Trouble::Damaged)?;
+        let edit = &*self.as_made(edit);
+        let blocks = self.blocks_len();
         let had: HashMap<String, String> = {
             let all = self.files_by_id().into_iter();
             all.map(|(id, file)| (id.to_owned(), file.to_owned()))
@@ -769,6 +833,12 @@ impl Index {
             }
             Edit::Replace { file, .. } => names.push((file.clone(), bin_name(file))),
             _ => {}
+        }
+        if let Some(new) = edit.new_item().filter(|n| n.kind == BLOCK) {
+            let now = self.blocks_len();
+            if now > blocks && (new.len > MAX_BLOCK || now > MAX_BLOCKS) {
+                return Err(Trouble::NoRoomForBlocks);
+            }
         }
         let now_kept = self.kept().count();
         let is_one_more = matches!(edit, Edit::Keep(_)) && now_kept > kept;
@@ -881,6 +951,9 @@ impl Index {
                 let number = self.next;
                 let item = self.meant(id, file)?;
                 let mut old = item.clone();
+                if new.kind == BLOCK {
+                    item.name = Self::next_name(&old, new);
+                }
                 item.file.clone_from(&new.file);
                 item.len = new.len;
                 item.source.clone_from(&new.source);
@@ -913,8 +986,11 @@ impl Index {
                     return Err(Trouble::Changed);
                 }
                 let item = self.meant(id, file)?;
+                item.name = match new.kind {
+                    BLOCK => Self::next_name(item, new),
+                    _ => new.name.clone(),
+                };
                 item.kind = new.kind.into();
-                item.name.clone_from(&new.name);
                 item.file.clone_from(&new.file);
                 item.len = new.len;
                 item.block.clone_from(&new.block);
@@ -937,10 +1013,19 @@ impl Index {
                 block,
             } => {
                 let i = self.meant(id, file)?;
-                if i.kind == OTHER {
+                let is_other = i.kind == OTHER;
+                if is_other {
                     i.kind = (*kind).into();
-                    i.name.clone_from(name);
-                    i.block = Some(block.clone());
+                    if super::rules::is_nobodys_name(&i.name) {
+                        i.name.clone_from(name);
+                    }
+                }
+                if i.kind == *kind {
+                    let more = i.block.take().map(|b| b.more).unwrap_or_default();
+                    i.block = Some(BlockFacts {
+                        more,
+                        ..block.clone()
+                    });
                     self.changed(now);
                 }
             }
@@ -980,10 +1065,11 @@ impl Index {
             Edit::Know(all) => {
                 for i in &mut self.items {
                     let known = all.iter().find(|(file, _)| file == i.own_file());
-                    let known = known.map(|(_, k)| *k);
-                    if let (Some(known), Some(facts)) = (known, i.ghost.as_mut()) {
+                    if let (Some((_, known)), Some(facts)) = (known, i.ghost.as_mut()) {
                         facts.retries = facts.retries.or(known.retries);
                         facts.going = facts.going.or(known.going);
+                        facts.kind = facts.kind.or(known.kind);
+                        facts.own = facts.own.take().or_else(|| known.own.clone());
                     }
                 }
                 self.changed(now);
@@ -1166,13 +1252,14 @@ impl Index {
     }
 
     /// A list of these things only, for a file that may be passed on: it does not say when anything was added or changed,
-    /// nor what a newer version has written there, whatever that is.
+    /// nor what a newer version has written there, whatever that is. What there is to say of a block is in its file, and is read from there again.
     pub fn only(&self, wanted: impl Fn(&Item) -> bool) -> Self {
         let items = self.items.iter().filter(|i| wanted(i));
         let items = items.map(|i| Item {
             added: 0,
             updated: None,
             look: None,
+            block: None,
             by_itself: false,
             bin: None,
             put_back: None,
@@ -1272,6 +1359,237 @@ mod tests {
         assert_eq!(of(&i.only(|_| true)), (0, 0));
         i.forget_all(4);
         assert_eq!(of(&i), (0, 0));
+    }
+
+    fn block(digit: char, shape: &str) -> NewItem {
+        let facts = serde_json::json!({ "id": "1", "revision": 1, "stands_for": "sta/0x02", "ground": shape, "of_the_game": "yes" });
+        NewItem {
+            block: serde_json::from_value(facts).ok(),
+            ..new(BLOCK, digit)
+        }
+    }
+
+    /// A drive in the toolkit. `on`: the shape of the block it was made on, if the list says it; `kind`: by which rules.
+    fn drive(digit: char, on: Option<&str>, kind: Option<&str>) -> NewItem {
+        let own = on.map(|s| {
+            serde_json::json!({ "plain": "ab".repeat(20), "blocks": [{ "stands_for": "sta/0x02", "ground": s }] })
+        });
+        let facts = serde_json::json!({ "time": 9, "laps": 1, "checkpoints": 1, "start": [0, 0, 0], "track": "cd".repeat(20), "kind": kind, "own": own });
+        NewItem {
+            ghost: Some(serde_json::from_value(facts).expect("facts")),
+            ..new(GHOST, digit)
+        }
+    }
+
+    /// The next version of a block destroys the last one only if no drive can need that: not one in the bin either, nor one of which an older version has dropped what it was made on.
+    #[test]
+    fn the_next_version_of_a_block_destroys_nothing_that_is_needed() {
+        let next = |old: &NewItem, new: NewItem, drive: Option<NewItem>, is_binned: bool| {
+            let mut i = Index::default();
+            i.make(&Edit::Keep(old.clone()), 1).expect("kept");
+            if let Some(d) = drive {
+                i.make(&Edit::Keep(d), 1).expect("kept");
+                if is_binned {
+                    let items = vec![i.items[1].meant()];
+                    let (how, by) = (how::MOVED, by::PERSON);
+                    i.make(&Edit::Move { items, how, by }, 2).expect("moved");
+                }
+            }
+            let (id, file) = i.items[0].meant();
+            let edit = Edit::Rewrite { id, file, new };
+            let renamed = i.renamed_by(&edit);
+            let names = i.make(&edit, 3).unwrap_or_else(|e| panic!("{e:?}"));
+            assert_eq!(
+                renamed.len(),
+                names.len(),
+                "whoever stores it knows it before"
+            );
+            let blocks: Vec<bool> = i
+                .items
+                .iter()
+                .filter(|i| i.own_kind() == BLOCK)
+                .map(Item::is_in_bin)
+                .collect();
+            assert!(!blocks[0], "the new one is there");
+            // Its bytes go exactly when it is not in the bin.
+            assert_eq!(
+                i.gone.contains(&old.file) && names.is_empty(),
+                blocks.len() == 1
+            );
+            blocks.len() == 2
+        };
+        let old = block('a', "11");
+        let race = Some("race");
+        for (what, new, drive, is_kept) in [
+            ("nobody drove on it", block('b', "22"), None, false),
+            (
+                "another block",
+                block('b', "22"),
+                Some(drive('d', Some("33"), race)),
+                false,
+            ),
+            (
+                "the game's own",
+                block('b', "22"),
+                Some(drive('d', None, race)),
+                false,
+            ),
+            (
+                "driven on",
+                block('b', "22"),
+                Some(drive('d', Some("11"), race)),
+                true,
+            ),
+            (
+                "the same shapes",
+                block('b', "11"),
+                Some(drive('d', Some("11"), race)),
+                false,
+            ),
+            (
+                "nobody can say",
+                block('b', "22"),
+                Some(drive('d', None, None)),
+                true,
+            ),
+        ] {
+            for is_binned in [false, true] {
+                assert_eq!(
+                    next(&old, new.clone(), drive.clone(), is_binned),
+                    is_kept,
+                    "{what} {is_binned}"
+                );
+            }
+        }
+        // The list has lost what the block is.
+        let bare = new(BLOCK, 'a');
+        assert!(next(&bare, block('b', "22"), None, false));
+    }
+
+    /// A name that somebody has given in the library stays when the next version comes, however that is stored. If the block itself is called otherwise since, that counts.
+    #[test]
+    fn a_blocks_name_in_the_library_stays() {
+        let called = |digit, own: Option<&str>, name: &str| {
+            let mut new = block(digit, "11");
+            new.name = name.into();
+            new.block.as_mut().expect("facts").name = own.map(str::to_owned);
+            new
+        };
+        for (was, renamed, is, then) in [
+            (Some("Hill"), Some("My ramp"), "Hill", "My ramp"),
+            (Some("Hill"), Some("My ramp"), "Dune", "Dune"),
+            (Some("Hill"), None, "Dune", "Dune"),
+            // It was the second of that name.
+            (Some("Hill"), Some("Hill 2"), "Hill", "Hill 2"),
+            // The editor calls it now what the library does.
+            (Some("Hill"), Some("My ramp"), "My ramp", "My ramp"),
+            // Nobody knows what it was called in its file.
+            (None, Some("My ramp"), "Hill", "My ramp"),
+        ] {
+            for is_replaced in [false, true] {
+                let mut i = Index::default();
+                i.make(&Edit::Keep(called('a', was, "Hill")), 1)
+                    .expect("kept");
+                let (id, file) = i.items[0].meant();
+                if let Some(name) = renamed {
+                    let (id, file, name) = (id.clone(), file.clone(), name.into());
+                    i.make(&Edit::Rename { id, file, name }, 2)
+                        .expect("renamed");
+                }
+                let new = called('b', Some(is), is);
+                let edit = match is_replaced {
+                    true => Edit::Replace {
+                        id,
+                        file,
+                        new,
+                        how: how::UPDATED,
+                    },
+                    false => Edit::Rewrite { id, file, new },
+                };
+                let said = i.name_after(&edit);
+                i.make(&edit, 3).unwrap_or_else(|e| panic!("{e:?}"));
+                assert_eq!(
+                    (i.items[0].name.as_str(), said.as_deref()),
+                    (then, Some(then))
+                );
+            }
+        }
+    }
+
+    /// What the list says of a block does not go into a file for others: that is read from the block itself.
+    #[test]
+    fn an_exported_list_says_nothing_of_blocks() {
+        let mut i = Index::default();
+        i.make(&Edit::Keep(block('a', "11")), 1).expect("kept");
+        assert!(i.items[0].block.is_some() && i.only(|_| true).items[0].block.is_none());
+    }
+
+    /// One can have 8 MB, all together 64, with those in the bin; whoever stores them.
+    #[test]
+    fn blocks_have_their_room() {
+        let of = |digit: char, len: u64| NewItem {
+            len,
+            ..block(digit, "11")
+        };
+        let mut i = Index::default();
+        assert!(!i.has_room_for_block(&of('f', MAX_BLOCK + 1)));
+        assert_eq!(
+            i.clone().make(&Edit::Keep(of('f', MAX_BLOCK + 1)), 1),
+            Err(Trouble::NoRoomForBlocks)
+        );
+        for d in '0'..='7' {
+            assert!(i.has_room_for_block(&of(d, MAX_BLOCK)));
+            i.make(&Edit::Keep(of(d, MAX_BLOCK)), 1)
+                .unwrap_or_else(|e| panic!("{e:?}"));
+        }
+        let items = vec![i.items[0].meant()];
+        let (how, by) = (how::MOVED, by::PERSON);
+        i.make(&Edit::Move { items, how, by }, 2).expect("moved");
+        assert!(!i.has_room_for_block(&of('f', 1)));
+        assert_eq!(
+            i.clone().make(&Edit::Keep(of('f', 1)), 1),
+            Err(Trouble::NoRoomForBlocks)
+        );
+        // What is there already, in the bin or not, comes back, and anything else has room.
+        for d in ['0', '1'] {
+            assert!(i.has_room_for_block(&of(d, MAX_BLOCK)));
+            i.make(&Edit::Keep(of(d, MAX_BLOCK)), 3)
+                .unwrap_or_else(|e| panic!("{e:?}"));
+        }
+        i.make(&Edit::Keep(new(MODEL, 'e')), 3).expect("no block");
+        assert_eq!(i.kept().count(), 9);
+    }
+
+    /// A block that was filed as "A file" gets its own name, and one that somebody has named keeps that.
+    #[test]
+    fn a_given_name_stays() {
+        for (was, is) in [
+            ("A file", "Hill"),
+            ("A file 3", "Hill"),
+            ("My ramp", "My ramp"),
+            ("A file of mine", "A file of mine"),
+        ] {
+            let mut i = Index::default();
+            let other = NewItem {
+                name: was.into(),
+                ..new(OTHER, 'a')
+            };
+            i.make(&Edit::Keep(other), 1).expect("kept");
+            let (id, file) = i.items[0].meant();
+            let block = block('a', "11").block.expect("facts");
+            let edit = Edit::Recognise {
+                id,
+                file,
+                kind: BLOCK,
+                name: "Hill".into(),
+                block,
+            };
+            i.make(&edit, 2).expect("known");
+            assert_eq!(
+                (i.items[0].name.as_str(), i.items[0].kind.as_str()),
+                (is, BLOCK)
+            );
+        }
     }
 
     /// A drive on the solution of a puzzle, and one that was moved to the bin to make room: the version that is live knows neither such a name nor a bin. It opens the

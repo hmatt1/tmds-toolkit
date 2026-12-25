@@ -104,6 +104,16 @@ impl Builder {
     pub(in crate::tracks) fn is_open(&self) -> bool {
         self.work.is_some()
     }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(in crate::tracks) fn is_solving(&self) -> bool {
+        self.work.as_ref().is_some_and(|w| w.solves.is_some())
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(in crate::tracks) fn moves_a_block(&self) -> bool {
+        self.work.as_ref().is_some_and(|w| w.moved().is_some())
+    }
 }
 
 /// The track in the builder, and what somebody is doing with it.
@@ -829,8 +839,8 @@ impl TracksView {
         }
         self.builder.left = None;
         let Some((kit, (number, track))) = found else {
-            if self.builder.work.take().is_some() {
-                self.leave_the_builder();
+            if let Some(w) = self.builder.work.take() {
+                self.leave_the_builder(w.solves.is_some());
             }
             return false;
         };
@@ -934,17 +944,18 @@ impl TracksView {
     }
 
     /// Back to what was there before.
-    fn leave_the_builder(&mut self) {
+    fn leave_the_builder(&mut self, solved: bool) {
         self.nobody_builds_heard();
         self.builder.last.clear();
         self.screen.picture.close();
         self.builder.icons = None;
-        self.own.listed = true;
+        // A solution is on the list below its puzzle.
+        self.own.listed = !solved;
         self.view_id = None;
-        // Where the list has the window to itself, it is what one goes back to.
+        // Where the list has the window to itself, it is what one goes back to. A puzzle itself has the way to go on with it.
         if self.width < crate::viewers::Panels::ONE {
             self.panels = Some(crate::viewers::Panels {
-                list: true,
+                list: !solved,
                 info: false,
             });
         }

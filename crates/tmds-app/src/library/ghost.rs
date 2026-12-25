@@ -12,7 +12,7 @@ use tmds_core::vfs::Vfs;
 use tmds_session::{Retries, Score};
 use tmds_sim::ghost::{Extra, read_extra};
 
-use super::block_facts::OnBlocks;
+use super::block_facts::{BlockFacts, OnBlocks};
 
 /// Four times as much as the longest drive that anything of ours records (30 minutes).
 const MAX_LEN: usize = 8 << 20;
@@ -147,7 +147,7 @@ fn unreadable(file: &[u8], ghost: &Ghost) -> Option<&'static str> {
 
 /// What the list says about a ghost. All of it can be read from its file again.
 ///
-/// Versions from before platform tracks could be driven write back only what they know of this: with them the retries go, and how it was driven. [`super::index::Edit::Know`] brings both back.
+/// Versions from before platform tracks could be driven write back only what they know of this: with them the retries go, how it was driven, by which rules and on which blocks. [`super::index::Edit::Know`] brings all of that back.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Facts {
     /// The finish time, raw. 0: it does not finish.
@@ -265,26 +265,50 @@ pub fn look(file: &[u8]) -> Look {
 }
 
 /// What only our own part of a ghost's file says. A version that does not know it leaves it out of the list.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Learnt {
     /// As [`Facts::retries`].
     pub retries: Option<u32>,
     /// As [`Facts::going`].
     pub going: Option<u32>,
+    /// As [`Facts::kind`].
+    pub kind: Option<RaceKind>,
+    /// As [`Facts::own`].
+    pub own: Option<OnBlocks>,
 }
 
 impl Learnt {
     /// Whether the list can learn something from it.
-    pub fn is_more_than(self, facts: &Facts) -> bool {
+    pub fn is_more_than(&self, facts: &Facts) -> bool {
         facts.retries.is_none() && self.retries.is_some()
             || facts.going.is_none() && self.going.is_some()
+            || facts.kind.is_none() && self.kind.is_some()
+            || facts.own.is_none() && self.own.is_some()
     }
 }
 
 impl Facts {
     pub fn known(&self) -> Learnt {
-        let (retries, going) = (self.retries, self.going);
-        Learnt { retries, going }
+        Learnt {
+            retries: self.retries,
+            going: self.going,
+            kind: self.kind,
+            own: self.own.clone(),
+        }
+    }
+
+    /// It was driven in the toolkit, and by which rules is not on the list: a version that does not know that has written it, and with the rules the blocks are gone, too.
+    pub fn lacks_kind(&self) -> bool {
+        self.track.is_some() && self.kind.is_none()
+    }
+
+    /// Whether this drive needs the block to be watched, or nobody can say that from the list.
+    pub fn may_need(&self, block: &BlockFacts) -> bool {
+        let is_unreadable = [BROKEN, NEWER].iter().any(|k| self.more.contains_key(*k));
+        match &self.own {
+            Some(on) => on.blocks.iter().any(|k| block.is_of(k)),
+            None => self.lacks_kind() || is_unreadable,
+        }
     }
 
     /// Its finish, if it has one, by which it is compared with others on this track ([`Score::rank`]).
