@@ -159,6 +159,8 @@ pub struct Kept {
     pub silent: std::collections::BTreeSet<String>,
     pub on_keep: Option<Trouble>,
     pub on_forget: Option<Trouble>,
+    /// There is room for files of so many bytes, and not for larger ones.
+    pub most: Option<usize>,
     /// Or storing what somebody has chosen.
     pub on_choose: Option<Trouble>,
     /// How long every call takes.
@@ -249,6 +251,9 @@ impl Store for Memory {
             kept.on_forget
         };
         fails.map_or(Ok(()), Err)?;
+        if kept.most.is_some_and(|most| bytes.len() > most) {
+            return Err(Trouble::Full);
+        }
         let mut index = kept.index.clone().unwrap_or_default();
         let mut damaged = index.renamed_by(edit);
         damaged.retain(|name| {

@@ -640,11 +640,7 @@ fn without_rights_there_are_no_files() {
             }
         }
     }
-    assert_eq!(
-        tried,
-        3 * 2 + 3 + 3,
-        "three from, three to, three overwrite"
-    );
+    assert_eq!(tried, 4 * 2 + 4 + 4, "four from, four to, four overwrite");
     let e = call(&mut d, "library.list", json!({})).expect_err("not allowed");
     assert_eq!(e.why(), Some("no_right"));
     // The rest of it works.

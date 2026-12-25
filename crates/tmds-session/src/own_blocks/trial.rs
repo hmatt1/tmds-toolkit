@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use tmds_core::blocks::lift::{Told, lift_block};
-use tmds_core::blocks::{BlockName, OwnBlock, Part, Recipe};
+use tmds_core::blocks::{BlockName, Look, OwnBlock, Part, Recipe};
 use tmds_core::pieces::Catalog;
 use tmds_core::vfs::Vfs;
 use tmds_sim::trial::{Course, Game, Place, RUN_UPS, Trial};
@@ -24,6 +24,7 @@ pub struct TriedOut {
 }
 
 /// A changed block, made out of the game.
+#[derive(Clone)]
 pub struct Made {
     /// As a track wears it.
     pub own: Arc<OwnBlock>,
@@ -31,6 +32,21 @@ pub struct Made {
     pub recipe: Recipe,
     /// What there is to know about its shape.
     pub told: Told,
+}
+
+impl Made {
+    /// With its looks on the ground and raised, as they came out of this very recipe. Where it has no shape there is nothing of its own to be seen either.
+    #[must_use]
+    pub fn with_looks(mut self, looks: [Option<Look>; 2]) -> Self {
+        let mut own = OwnBlock::clone(&self.own);
+        let parts = [(false, &mut own.ground), (true, &mut own.raised)];
+        for ((is_raised, part), look) in parts.into_iter().zip(looks) {
+            part.look = look.filter(|_| part.shape.is_some());
+            self.recipe.note_look(is_raised, part.look.as_ref());
+        }
+        self.own = Arc::new(own);
+        self
+    }
 }
 
 /// [`try_out`] for whoever has the game's files: a block, whether it stands one level up, and the way of its road ([`super::Ends::way`]).

@@ -280,12 +280,13 @@ The rule is there ([own-blocks.md](own-blocks.md) 4): a drive belongs to the che
 
 ## 5. The real game, in one line
 
-Below on the right, small and grey, always there: *Real DS: fine*, or *Real DS: may stutter*. **Until the look is written into the file (7.4) each block that is not as the game has it says *Real DS: not yet*,** and a click says why: a copy shows the game's block, and one drives on theirs. **Grey as well if it is the second:** the first hill of 1 m has 132 triangles already, and nobody who only plays here has done anything wrong. Yellow is for whoever makes a copy of the game. A click says what that means and has the numbers: near, far, triangles to drive on. (Built so; pictures and room in the memory come with *Paint*.) The numbers stood in the line at first, *132 of about 100 triangles*, and said nothing to a beginner.
+Below on the right, small and grey, always there: *Real DS: fine*, or *Real DS: may stutter*. **It goes by the stored file, since a copy of the game is made of that** (7.4): with its look in there it counts what a DS gets, polygons and corners, at the worse of the two heights. *Real DS: not yet* stands there if a copy would show the game's block, and a click says why: stored before there were looks, no room for one, or not stored at all. In the second before a change is stored it counts what is seen here. **Grey as well if it is the second:** the first hill of 1 m has 132 triangles already, and nobody who only plays here has done anything wrong. Yellow is for whoever makes a copy of the game. A click says what that means and has the numbers: near, far, triangles to drive on. (Built so; pictures and room in the memory come with *Paint*.) The numbers stood in the line at first, *132 of about 100 triangles*, and said nothing to a beginner.
 
 | | Good | More than the game itself has |
 |---|---|---|
 | Polygons near | 120 | 366, 542, 354 (Stadium, Desert, Rally) |
 | Polygons far | 50 | 132, 282, 181 |
+| Corners near, far (measured) | 330, 140 | half of Stadium's have up to 328, 138; the most in a block of one cell: 898, 1248, 999 and 372, 824, 525 |
 | Triangles to drive on | 100 | 360, 372, 197 |
 | Pictures of its own | 1 of 64 x 64 in 16 colours | |
 
@@ -374,7 +375,7 @@ Four sketches were drawn by a script, with a road of our own and with the ways t
 11. **It is stored by itself** (`tmds-app/src/library/made_blocks.rs`): a second after the last change, at once when somebody leaves the editor, and before the game or the window is closed. *Stored on this device* or *Not stored* stands beside the name, and why not below the picture. Each time it is the next `revision` of the same thing in the library. A block that is as the game has it is nobody's work and is not stored, unless it was stored before: then it is flat there, too, with the game's own shape made by rule 1 in its file (on a track that is another ground than the game's, so without medals).
     - **One version at a time is on its way,** as the library takes the next one only in place of the one it has. If the game is closed meanwhile, the last version waits for its turn without it (`Aside`), and the window asks if that is never stored.
     - **What could not be stored** is tried again with the next change, when the library was read again (somebody has made room), when somebody leaves the editor, and once before the window closes. A closing game or window names it, and there it goes for good: nothing brings it back.
-    - **A phone's tab that goes** leaves what is not stored in the browser's short storage, as with tracks (`library/left_blocks.rs`): the last file and the recipe, since no game is at hand in that moment. The next visit stores it, whatever page it begins on.
+    - **A phone's tab that goes** leaves what is not stored in the browser's short storage, as with tracks (`library/left_blocks.rs`): the last file and the recipe, since no game is at hand in that moment. Without looks, which would take many times the room; the next visit makes them again. It stores all of it, whatever page it begins on.
     - **Deleted in the library:** out of the project, or, if it is in the editor, *Not stored* until the next change. **Changed in another window, too:** what is changed here becomes a block of its own, with another `id`, and that is said.
     - **What comes back out of the recycle bin** beside the newer version is called *My block (older)*, and becomes a block of its own when somebody changes it.
     - *More, Remove this block* takes it out of the project, and undo brings it back.
@@ -390,7 +391,7 @@ Four sketches were drawn by a script, with a road of our own and with the ways t
 - ***As it was* has a sign and no picture:** our *Road* is not always what was there, and the top of Stadium's picture of it has advertisements.
 - **The three cars** say how fast they are two blocks behind a painted one. The whole plain straight as a boost, in km/h for the three speeds: Stadium 199, 229, 293 become 236, 260, 336; Desert 236, 263, 311 become 280, 297, 318; Rally 228, 245, 252 become 248, 251, 252, where the fastest gains nothing. Grass takes 3 to 10 of them.
 - **Each of the 174 blocks that the editor offers takes both grounds** (`paint_on_every_block`).
-- **Real DS** says *not yet*, as for a hill (5).
+- **Real DS** counts the paint as well, as a copy would have it (5).
 - **On a phone on its side** the tabs are above, beside the name: each row next to the picture counts there.
 
 **The plan, and what is known for it:**
@@ -422,7 +423,7 @@ Four sketches were drawn by a script, with a road of our own and with the ways t
 
 **Decided:** *Boost* in the first step, and no *Road* in Rally.
 
-### 7.4 The look into the file, and so into the real game (a plan; built is only step 1)
+### 7.4 The look into the file, and so into the real game (built; not seen in the real game yet)
 
 **The way is there already, only nobody goes it.** `LiftedBase::model` makes the look, `Thing::write` a `.glb` of it, and `block_looks` ([model-import.md](model-import.md) 14) makes of that what the DS reads. **(tried)** by a test that was thrown away: all 262 forms that the editor offers, as they are, with a hill of 1 m, and with a row of grass on it, near and far. Each came through, and all corners have directions and none a fixed colour, so the light should be the game's at each time of day.
 
@@ -459,13 +460,19 @@ Ten such straights in one picture are 1600 corners more, and a race in Stadium h
 
 1. **Built: the editor can open a file with such a look,** so that an old tab does not refuse what the next version stores. A look that `made` names is no reason to refuse (`Recipe::has_made_look`), and it is left out when the block is stored again. Shapes are compared as before, looks by their checksum only.
 2. **The first step: `tmds blocks lift` writes the look,** by one function in `tmds_models::lifted`. No window, nothing in `open/`. Tests: all forms through `block_looks`; a level block is the game's, corner by corner; and the look drawn from the DS's form is the one in the window, at each time of day.
-3. **The window writes it** with each version that it stores. If a browser takes too long for that, only when somebody leaves the editor. What a closing tab leaves (7.2, 11) stays without one: no game is at hand there. The DS line says *fine* or *may stutter* again.
+3. **Built: the window writes it** with each version that it stores (`library/made_looks.rs`), so there is one version for each change and not one more for its look.
+   - **One height for each picture,** after the second of rest. A change in between begins anew: a look is held against its recipe, never against a block's number. At once only where there is no next picture: the window closes, or the game does.
+   - **Measured** over all 262 forms, a hill with a row of grass, in WebAssembly under Node (V8, the engine of Chrome; not in a browser, on a fast computer): for each height half take 14 ms, the most 27; without paint 10 and 25. Counting for the DS line takes 4 ms more, 10 at most. A phone may take some five times as long (?).
+   - **For the count no other block is searched** (`lifted::drawn_on_the_ds`): what a copy gets is found by looking through all pictures of the environment, 125 ms for each look. The numbers were the same for all 262.
+   - **Room:** the library does not pack, so a block of two heights is some 140 KB instead of 8, and 64 MB hold about 450. **If there is no room for a look the block is stored without,** without a message, and the DS line says it. Nobody loses their work for a look.
+   - A block from before gets its look when it is changed next. Only opening it stores nothing, as always.
+   - *Share* stays closed: *it was made from something of the game*. The page of such a block does not list the names inside of its look, since they are the game's.
 
 **For part 4** (`open/`, `into-game`), as wishes: take the landscape's pictures as known ones; say corners as well as polygons. (`into-game` refuses paint that the file has no look for: built.)
 
 **To be seen in the emulator, before any of this is called ready:** a hill, near and far, and the moment one takes over from the other; two of them side by side, and one beside the game's own straight; grass and boost in each environment, each picture right and the landscape's still there; the same at sunset and by night; one level up; in the game's editor as well; and a track with ten hills, whether anything is missing in the picture.
 
-**To decide:** the look in the file (proposed), or made out of the recipe only when a copy is made. The second keeps files small and the game's pictures out of them. But then every program that shows a block has to know the recipe, and one that doesn't shows the flat block. 8 says already that looks are always written out.
+**Decided: the look is in the file.** The other way was: made out of the recipe only when a copy is made. The second keeps files small and the game's pictures out of them. But then every program that shows a block has to know the recipe, and one that doesn't shows the flat block. 8 says already that looks are always written out.
 ## 8. Where it is kept, and whom one can give it to
 
 **Built:** `blocks/recipe.rs`: reading, writing and making it (`Recipe`); `BlockFile::recipe` and `set_recipe`.

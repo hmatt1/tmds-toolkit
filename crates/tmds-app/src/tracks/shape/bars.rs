@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Color32};
 use tmds_core::blocks::lift::{FIELDS, Kind, LENGTH_STEP, Ready};
-use tmds_session::own_blocks::{BlockKept, MAX_WIDTH};
+use tmds_session::own_blocks::{BlockKept, MAX_WIDTH, OnTheDs};
 use tmds_session::{EditRedo, EditUndo, OwnClose, OwnDelete, OwnSet, Studio};
 
 use super::place::{CARS, is_bad};
@@ -528,9 +528,18 @@ impl TracksView {
             _ => ("Getting the block…".to_owned(), GOOD),
         };
         let (counts, is_level) = (w.counts, w.block.is_level());
-        let name = {
+        let (name, on_the_ds) = {
             let s = self.playback.state();
-            Arc::clone(s.block_name(w.number).unwrap_or(&w.block.name))
+            let name = Arc::clone(s.block_name(w.number).unwrap_or(&w.block.name));
+            (name, s.on_the_ds(w.number).cloned())
+        };
+        // A copy of the game is made out of the stored file.
+        let copy = match &on_the_ds {
+            _ if is_level => words::InACopy::AsItIs,
+            _ if trouble.is_some() => words::InACopy::NotSeen(words::NOT_IN_A_FILE),
+            None => words::InACopy::AsItIs,
+            Some(OnTheDs::Seen(all)) => words::InACopy::Seen(*all),
+            Some(OnTheDs::NotSeen(why)) => words::InACopy::NotSeen(why),
         };
         // On its side a phone has no room for a second row, and needs none.
         let is_above = crate::viewers::on_a_phone(ui);
@@ -542,7 +551,7 @@ impl TracksView {
             let right = egui::Layout::right_to_left(egui::Align::Center);
             ui.with_layout(right, |ui| {
                 if let Some(counts) = counts {
-                    let text = words::real_ds(counts, is_level);
+                    let text = words::real_ds(counts, &copy);
                     let hover = "Only if you want to put the block into a copy of the real game. Here it makes no difference";
                     let before = ui.visuals().override_text_color;
                     let weak = ui.visuals().weak_text_color();
@@ -553,10 +562,10 @@ impl TracksView {
                         w.ui.visuals_mut().override_text_color = None;
                         w.ui.set_max_width(280.0);
                         w.ui.vertical(|ui| {
-                            if !is_level {
-                                ui.strong(words::NOT_YET);
+                            if let Some(first) = words::real_ds_first(&copy) {
+                                ui.strong(first);
                             }
-                            for line in words::real_ds_more(counts) {
+                            for line in words::real_ds_more(counts, &copy) {
                                 ui.label(line);
                             }
                         });
