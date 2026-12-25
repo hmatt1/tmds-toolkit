@@ -16,7 +16,7 @@ use tmds_render::{Camera, LineOverlay};
 use tmds_session::build::{BlockAt, BlockKit, NewBlock};
 use tmds_session::{BuildMove, BuildPlace};
 
-use super::super::camera::{keep_above_ground, overview};
+use super::super::camera::{OVERVIEW_PITCH, Part, keep_above_ground, overview_in};
 use super::super::held_lines::{LineDraw, LineId};
 use super::super::over::project;
 use super::super::picture::Frame;
@@ -53,6 +53,10 @@ const BUTTON: f32 = 34.0;
 const RESTS: f32 = 12.0;
 /// How near and how far the camera goes.
 const DISTANCE: (f32, f32) = (40.0, 1500.0);
+/// With all of it in view the track fills so much of the room.
+const FILLS: f32 = 0.92;
+/// From so many radians above the horizon a finger may see all of it: from higher up the far blocks are larger, but slopes can't be seen any more.
+const STEEPER: [f32; 4] = [OVERVIEW_PITCH, 0.8, 0.95, 1.1];
 /// So long the camera needs for most of its way.
 const GLIDE: f32 = 0.12;
 
@@ -305,31 +309,81 @@ impl Work {
             o.target = [ahead(0, on[0]), at[1], ahead(2, on[1])];
             o.yaw = (-on[0] as f32).atan2(-on[1] as f32);
         } else {
-            self.frame(&mut o, 1.5);
+            let view = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0));
+            self.frame(&mut o, view, &[view], false);
         }
         o
     }
 
-    /// All blocks in view.
-    fn frame(&self, o: &mut Orbit, aspect: f32) {
-        if let Ok(t) = placed(self, None, TimeOfDay::Day) {
-            // A view that is higher than wide shows as much of the width as a square one (`Orbit::camera_for`).
-            let all = overview(
-                scene::track_bounds(&t),
-                &scene::track_points(&t),
-                aspect.max(1.0),
-            );
+    /// The box around the track, and the corners of every cell that it fills.
+    pub fn extent(&self) -> Option<(scene::Bounds, Vec<[f32; 3]>)> {
+        let t = placed(self, None, TimeOfDay::Day).ok()?;
+        Some((scene::track_bounds(&t), scene::track_points(&t)))
+    }
+
+    /// All blocks in one of these parts of the view: in that where the farthest of them is largest.
+    fn frame(&self, o: &mut Orbit, view: egui::Rect, parts: &[egui::Rect], by_finger: bool) {
+        let Some((bounds, points)) = self.extent() else {
+            return;
+        };
+        // How far a point (of the window) goes aside, one unit ahead of the eye (`Orbit::camera_for`).
+        let least = view.width().min(view.height()).max(1.0);
+        let point = (Orbit::default().fov_y * 0.5).tan() * 2.0 / least;
+        let best_from = |pitch: f32| {
+            let all = parts.iter().map(|r| {
+                let r = r.scale_from_center(FILLS);
+                let (from, to) = (r.min - view.center(), r.max - view.center());
+                let part = Part {
+                    left: -from.x * point,
+                    right: to.x * point,
+                    up: -from.y * point,
+                    down: to.y * point,
+                };
+                let o = overview_in(bounds, &points, pitch, part);
+                (o, least_height(&o, &points) / point)
+            });
+            all.max_by(|a, b| a.1.total_cmp(&b.1))
+        };
+        let from = if by_finger {
+            &STEEPER[..]
+        } else {
+            &STEEPER[..1]
+        };
+        // As low as it can be: from there it looks as in the game.
+        let mut best = None;
+        for (all, high) in from.iter().filter_map(|p| best_from(*p)) {
+            best = Some(all);
+            if high >= crate::phone::FINGER {
+                break;
+            }
+        }
+        if let Some(all) = best {
             *o = Orbit {
                 radius: 100.0,
-                distance: all.distance.clamp(DISTANCE.0 * 3.0, DISTANCE.1),
+                distance: all.distance.max(DISTANCE.0 * 3.0),
                 ..all
             };
         }
     }
 
-    pub fn show_all(&mut self, aspect: f32) {
+    /// All of it in what is free of the picture: `corner` has the buttons for the camera, and `below` is as high as what is at the lower edge.
+    fn show_all(&mut self, view: egui::Rect, corner: egui::Rect, below: f32, by_finger: bool) {
+        let mut all = view;
+        all.max.y -= below;
+        // Below the buttons, or beside them.
+        let (mut under, mut beside) = (all, all);
+        under.min.y = corner.bottom();
+        beside.max.x = corner.left();
+        // One that lies wholly to a side would show the track from there.
+        let has_room = |r: &egui::Rect| r.scale_from_center(FILLS).contains(view.center());
+        let parts: Vec<_> = [under, beside].into_iter().filter(has_room).collect();
+        let parts = if parts.is_empty() {
+            &[view][..]
+        } else {
+            &parts
+        };
         let mut o = self.orbit;
-        self.frame(&mut o, aspect);
+        self.frame(&mut o, view, parts, by_finger);
         (self.orbit, self.turned, self.glides_to) = (o, None, None);
     }
 
@@ -397,7 +451,8 @@ impl Work {
                 eye.ground(p, o.target[1])
             });
             o.zoom(over.zoom);
-            o.distance = o.distance.clamp(DISTANCE.0, DISTANCE.1);
+            // In a small picture all of a large track is farther away than that.
+            o.distance = o.distance.clamp(DISTANCE.0, DISTANCE.1.max(before));
             // What is under the pointer stays there.
             if let Some(p) = ground {
                 let share = 1.0 - o.distance / before;
@@ -486,6 +541,19 @@ impl Work {
     }
 }
 
+/// How high the ground of a block looks at the farthest of these places, one unit ahead of the eye.
+fn least_height(o: &Orbit, points: &[[f32; 3]]) -> f32 {
+    let eye = o.eye();
+    let from = |p: &[f32; 3]| -> [f32; 3] { std::array::from_fn(|i| p[i] - eye[i]) };
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let ahead = from(&o.target).map(|v| v / o.distance);
+    let high = points.iter().map(|p| {
+        let d = from(p);
+        CELL[2] * d[1].abs() / dot(d, d).sqrt() / dot(d, ahead).max(1.0)
+    });
+    high.fold(f32::MAX, f32::min)
+}
+
 /// The camera stays above the ground and near the grid.
 fn keep_inside(o: &mut Orbit) {
     for i in [0, 2] {
@@ -536,7 +604,24 @@ impl TracksView {
         self.tell_picture();
         self.say_over(ui, rect, has_buttons);
         // What they do is seen in the next frame.
-        self.buttons_over(ui, rect, has_buttons);
+        let corner = self.buttons_over(ui, rect, has_buttons);
+        if let Some(w) = self.builder.work.as_mut()
+            && std::mem::take(&mut w.shows_all)
+        {
+            let by_finger = has_buttons || crate::phone::is_for_fingers(ui.ctx());
+            // With nothing in the hand there is one row as soon as a block is chosen, and a line until then.
+            let is_lying = crate::phone::held(ui.ctx()) == crate::phone::Held::Lying;
+            let rows = if w.hand.is_some() && has_buttons && !is_lying {
+                2.0
+            } else {
+                1.0
+            };
+            let row = crate::phone::at_least(ui, BUTTON);
+            let below = 8.0 + rows * (row + ui.spacing().item_spacing.y);
+            w.show_all(rect, corner, below, by_finger);
+            self.screen.render_needed = true;
+            ui.ctx().request_repaint();
+        }
         focus_ring(ui, rect, &over.response);
     }
 
@@ -850,10 +935,17 @@ impl TracksView {
         self.screen.show(ui, rect, &frame, |_| None);
     }
 
-    /// The buttons over the picture: what the camera does, and on a phone what the keys do.
-    fn buttons_over(&mut self, ui: &mut egui::Ui, rect: egui::Rect, has_buttons: bool) {
+    /// The buttons over the picture: what the camera does, and on a phone what the keys do. Where those for the camera are.
+    fn buttons_over(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: egui::Rect,
+        has_buttons: bool,
+    ) -> egui::Rect {
         let studio = self.playback.studio.clone();
-        let Some(w) = &self.builder.work else { return };
+        let Some(w) = &self.builder.work else {
+            return egui::Rect::from_min_size(rect.right_top(), egui::Vec2::ZERO);
+        };
         let mut acts = Vec::new();
         let mut follows = !self.builder.stands_still;
         let mut only_used = self.builder.shows.only_used;
@@ -865,7 +957,7 @@ impl TracksView {
         let row = egui::Rect::from_min_size(place.min, row);
         let right = egui::Layout::right_to_left(egui::Align::Center);
         let above = egui::UiBuilder::new().max_rect(row).layout(right);
-        ui.scope_builder(above, |ui| {
+        let corner = ui.scope_builder(above, |ui| {
             let mut w = Widgets::new(ui, &studio);
             w.menu("View", "What the camera does", |w| {
                 let text = if is_from_above {
@@ -897,6 +989,7 @@ impl TracksView {
             if has_ends && w.button_here(egui::Button::new("Next end"), "N: the next arrow") {
                 acts.push(Act::NextEnd);
             }
+            ui.min_rect()
         });
         self.builder.stands_still = !follows;
         self.builder.shows.only_used = only_used;
@@ -929,6 +1022,7 @@ impl TracksView {
         if puts && self.can_put_now() {
             self.put_it_down();
         }
+        corner.inner
     }
 
     fn can_put_now(&self) -> bool {

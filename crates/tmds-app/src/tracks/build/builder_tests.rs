@@ -533,13 +533,71 @@ fn a_finger_gets_at_both_ends_of_a_road() {
         s.tap_block(last);
         s.tap_on("View");
         s.tap_on("Show all of it");
-        // The first tap beside a menu only closes it. The second chooses nothing: in a low picture the buttons of the last block are over the first.
+        // The first tap beside a menu only closes it.
         let aside = s.middle() - vec2(150.0, 0.0);
         s.tap(aside);
-        s.tap(aside);
-        assert_eq!(s.work().chosen, None);
-        s.tap_block(0);
-        s.tap_block(last);
+        // Each time the buttons of the one before are there, and over none of them.
+        for i in 0..=last {
+            s.tap_block(i);
+        }
+    }
+}
+
+/// All of a long road, and of the game's own tracks when they are opened to be changed: nothing of it is under a button, wherever that is.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn all_of_it_is_beside_the_buttons() {
+    let tablet = [820, 1180];
+    for size in [PHONE, [360, 560], [844, 390], [640, 300], tablet, DESKTOP] {
+        for track in [None, Some("ral/hard/1")] {
+            let w = Window::new(None, size);
+            let is_phone = size != DESKTOP;
+            if is_phone {
+                crate::phone::has_no_mouse(&w.ctx);
+                crate::touch::set_used(&w.ctx, true);
+            }
+            let mut s = Site::with(w);
+            if let Some(track) = track {
+                s.v.open_track(tmds_core::tracks::TrackSource::parse(track).expect("a track"));
+                s.frames(5);
+                s.call("build.copy", json!({ "of": track, "open": true }));
+                s.frames(4);
+            } else {
+                for _ in 0..14 {
+                    s.wait();
+                    s.v.put_it_down();
+                }
+                s.wait();
+                s.v.act(super::Act::Nothing);
+                s.v.act(super::Act::ShowAll);
+                s.frames(3);
+            }
+            let all = s.blocks();
+            assert!(all.len() > 5, "{track:?}: {}", all.len());
+            // With one chosen, all buttons are there.
+            let first = s.work().track.layout.blocks().next().map(|(_, b)| b);
+            s.work_mut().chosen = first;
+            s.frames(2);
+            let names = ["View", "Next end", "Move", "Remove", "Drive from here"];
+            let buttons: Vec<_> = names.iter().filter_map(|n| s.w.find(n)).collect();
+            assert!(buttons.len() >= 3, "{size:?} {track:?}: {}", s.w.text);
+            let id = s.v.view_id.expect("a picture");
+            let picture = s.w.ctx.read_response(id).expect("drawn").rect;
+            let points = s.work().extent().expect("placed").1;
+            for p in points {
+                let at = s.place(p);
+                assert!(picture.contains(at), "{size:?} {track:?}: {at} is outside");
+                // The text with the room around it.
+                let on = buttons
+                    .iter()
+                    .find(|b| b.expand2(vec2(8.0, 14.0)).contains(at));
+                assert_eq!(on, None, "{size:?} {track:?}: {at}");
+            }
+            let o = s.work().orbit;
+            // Large blocks need nothing, and a mouse hits small ones as well.
+            let is_steeper = o.pitch > super::super::camera::OVERVIEW_PITCH;
+            assert!(is_steeper == is_phone, "{size:?} {track:?}");
+        }
     }
 }
 

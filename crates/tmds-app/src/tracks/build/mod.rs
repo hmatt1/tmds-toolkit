@@ -170,6 +170,8 @@ struct Work {
     turned: Option<(f32, f32)>,
     /// Where the camera glides to.
     glides_to: Option<[f32; 3]>,
+    /// All of it is to be in view as soon as it is known what lies over the picture.
+    shows_all: bool,
     staged: Option<Staged>,
     marks: Option<Marks>,
     /// The edges around the blocks of its puzzle are drawn.
@@ -276,6 +278,7 @@ impl Work {
             orbit: Orbit::default(),
             turned: None,
             glides_to: None,
+            shows_all: false,
             staged: None,
             marks: None,
             has_edges: false,
@@ -854,9 +857,7 @@ impl TracksView {
                 puzzle.map(Arc::clone)
             };
             let mut work = Work::new(number, kit, track, puzzle);
-            if work.missing.is_empty() {
-                work.show_all(self.aspect);
-            }
+            work.shows_all = work.missing.is_empty();
             let is_untouched = {
                 let s = self.playback.state();
                 let record = s.building.record(number);
@@ -1077,9 +1078,7 @@ impl TracksView {
             }
             Act::NextEnd => w.next_end(),
             Act::FromAbove => w.look_down(),
-            Act::ShowAll => {
-                w.show_all(self.aspect);
-            }
+            Act::ShowAll => w.shows_all = true,
             Act::Pick(id) => {
                 // A double click on a picture does not put it back.
                 if self.builder.now - self.builder.picked_at >= PAUSE {

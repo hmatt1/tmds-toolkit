@@ -123,7 +123,7 @@ impl Mode {
 /// alone would leave room for the empty air above most of the track).
 pub fn overview(bounds: Bounds, points: &[[f32; 3]], aspect: f32) -> Orbit {
     let mut o = Orbit::fitted(Some(bounds));
-    o.pitch = 0.62;
+    o.pitch = OVERVIEW_PITCH;
     let back = math::normalize(math::sub(o.eye(), o.target));
     let right = math::normalize(math::cross([0.0, 1.0, 0.0], back));
     let up = math::cross(back, right);
@@ -166,6 +166,53 @@ pub fn overview(bounds: Bounds, points: &[[f32; 3]], aspect: f32) -> Orbit {
         }
     }
     o.distance = distance(o.target).max(o.radius * 0.1);
+    o
+}
+
+/// Radians above the horizon.
+pub const OVERVIEW_PITCH: f32 = 0.62;
+
+/// A part of a view, as far as its edges are from the middle of the view, one unit ahead of the eye. The middle is in it.
+#[derive(Clone, Copy, Debug)]
+pub struct Part {
+    pub left: f32,
+    pub right: f32,
+    pub up: f32,
+    pub down: f32,
+}
+
+/// An orbit from so many radians above the horizon, as near as it can be with all of `points` in a part of the view.
+pub fn overview_in(bounds: Bounds, points: &[[f32; 3]], pitch: f32, part: Part) -> Orbit {
+    let mut o = Orbit::fitted(Some(bounds));
+    o.pitch = pitch;
+    let back = math::normalize(math::sub(o.eye(), o.target));
+    let right = math::normalize(math::cross([0.0, 1.0, 0.0], back));
+    let up = math::cross(back, right);
+    // A point is in view if it is no farther aside from the eye than its depth times the edge: r - eye_r <= edge * (eye_b - b). So each edge says how much
+    // eye_r and eye_b have to be together, and each two of them how far back the eye is at least.
+    let most = |along: [f32; 3], edge: f32| {
+        let each = points.iter();
+        each.map(|p| math::dot(*p, along) + edge * math::dot(*p, back))
+            .fold(f32::NEG_INFINITY, f32::max)
+    };
+    let two = |axis: [f32; 3], [plus, minus]: [f32; 2]| {
+        let (a, b) = (most(axis, plus), most(axis.map(|v| -v), minus));
+        let least = (a + b) / (plus + minus);
+        // Once it is known how far back it is: as much room on both sides.
+        let place = move |far: f32| ((a - plus * far) + (minus * far - b)) * 0.5;
+        (least, place)
+    };
+    let (by_width, aside) = two(right, [part.right, part.left]);
+    let (by_height, above) = two(up, [part.up, part.down]);
+    let far = by_width.max(by_height);
+    if !far.is_finite() {
+        return o;
+    }
+    let (r, u) = (aside(far), above(far));
+    let eye: [f32; 3] = std::array::from_fn(|i| right[i] * r + up[i] * u + back[i] * far);
+    // It turns around what it looks at, at half the height of the track.
+    o.distance = ((eye[1] - o.target[1]) / back[1]).max(1.0);
+    o.target = std::array::from_fn(|i| eye[i] - back[i] * o.distance);
     o
 }
 
@@ -594,6 +641,40 @@ mod tests {
         }
         // Nothing to frame: still a usable camera.
         let o = overview(([0.0; 3], [600.0, 8.0, 600.0]), &[], 1.5);
+        assert!(o.distance.is_finite() && o.distance > 0.0);
+    }
+
+    #[test]
+    fn a_track_fills_a_part_of_the_view() {
+        let [left, right, up, down] = [0.4, 0.05, 0.1, 0.3];
+        let part = Part {
+            left,
+            right,
+            up,
+            down,
+        };
+        for b in [
+            ([0.0, 0.0, 0.0], [640.0, 16.0, 640.0]),
+            ([240.0, 8.0, 0.0], [272.0, 16.0, 640.0]),
+            ([100.0, 0.0, 100.0], [180.0, 150.0, 200.0]),
+        ] {
+            for pitch in [OVERVIEW_PITCH, 1.1] {
+                let c = overview_in(b, &corners(b), pitch, part).camera();
+                let view = math::look_at(c.eye, c.target, c.up);
+                // How near the edge that each is nearest to: 1 is on it.
+                let mut most = [0.0f32; 2];
+                for p in corners(b) {
+                    let q = math::transform_point(p, &view);
+                    let (x, y) = (q[0] / -q[2], q[1] / -q[2]);
+                    assert!(q[2] < 0.0, "{b:?}: behind the camera");
+                    most[0] = most[0].max(x / right).max(-x / left);
+                    most[1] = most[1].max(y / up).max(-y / down);
+                }
+                let reach = most[0].max(most[1]);
+                assert!((0.999..1.001).contains(&reach), "{b:?} {pitch}: {most:?}");
+            }
+        }
+        let o = overview_in(([0.0; 3], [600.0, 8.0, 600.0]), &[], 1.1, part);
         assert!(o.distance.is_finite() && o.distance > 0.0);
     }
 }

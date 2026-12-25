@@ -95,6 +95,7 @@ Pictures of a first sketch were made with the real renderer and the real block p
 - At 390 points the pictures are one row below the track, and **Turn**, **Higher**, **Lower** and **Put it here** are buttons above it. The rest is the same.
 - **The hint at the bottom is there only until somebody has done each thing once** (first *Click*, *R* and *Drag*, then the others)**:** what they have done goes, and with the last one the line. It comes back with the next visit only as long as something was never done.
 - **View** is one menu with *Follow the road*, *From above*, *Show all of it*, and *Only blocks in use* for the list.
+- **Show all of it** fits the track into what is free of the picture: nothing of it is under the buttons for the camera or for a chosen block. So is a finished track shown when it is opened. For a finger it looks from higher up where the far blocks would be small: they are about twice as high then.
 - A new track opens with its start block a little below the middle, looking along the road.
 
 **The first minute.** Somebody who has never built anything has a start, a curve and a finish, and drives them, without reading:
