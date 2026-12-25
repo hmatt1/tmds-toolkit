@@ -18,6 +18,7 @@ What 1.0.0 does not have. Nobody is working on *Later* and nobody has promised i
 - Graphs over a whole drive in the physics lab. [physics-lab.md](studio/physics-lab.md) 8
 - *Save as a file* beside every drive in the library. [finding-things.md](studio/finding-things.md) 2, number 4
 - Pictures side by side with the game in an emulator. [verification.md](verification.md)
+- A video whose encoder stood still begins again by itself; today it is given up after two minutes, and says so. [video.md](studio/video.md)
 
 **Building**
 - Copying, turning or mirroring a part of a track. [track-builder.md](studio/track-builder.md)
@@ -30,6 +31,7 @@ What 1.0.0 does not have. Nobody is working on *Later* and nobody has promised i
 
 **Programs**
 - Commands for looking at blocks, cars, pictures, sounds, texts and files, and for the library. [without-commands.md](studio/api/without-commands.md)
+- Linux only: an app that starts at the same moment as another could take the other's socket for a dead one and delete it. Then no program could join that one. [scripting.md](studio/scripting.md) 8.4
 
 **Training** ([training-plan.md](studio/training-plan.md))
 - *Improve this part:* one section of your own drive gets faster. Starting inside a drive works; choosing the section and the search are missing.
@@ -43,6 +45,10 @@ What 1.0.0 does not have. Nobody is working on *Later* and nobody has promised i
 - Linux: one licence is to be settled, and it has no sound, no gamepads and no `.mp4` there. [downloads.md](studio/downloads.md)
 - A Mac: it takes a paid account, and somebody who tries it. [downloads.md](studio/downloads.md)
 - A signature, so that Windows does not warn. [downloads.md](studio/downloads.md)
+
+**Tests** ([development.md](development.md))
+- `the_cameras_are_where_the_games_are` takes up to 6 minutes, and should be quicker.
+- The few tests with `--features unicorn` run only by hand, and should be in `full`.
 
 ## Dropped
 

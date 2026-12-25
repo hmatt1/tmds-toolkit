@@ -1,7 +1,7 @@
 # Ready-made downloads
 
 For people who don't build programs. **State: decided for 1.0.0, Windows only and unsigned; nothing is published yet.** What is still for the owner is [below](#what-the-owner-decides). The Windows archive was built and tried on one
-computer; the Linux one and the workflow have never run. **Windows comes first:** Linux is only built for practice, and nothing of it is kept, until [one licence](#linux-and-one-licence) is settled.
+computer, and the Python package on GitHub; the app for Linux and the workflow *Downloads* have never run. **Windows comes first:** Linux is only built for practice, and nothing of it is kept, until [one licence](#linux-and-one-licence) is settled.
 
 The website stays the first thing that anybody is sent to: it needs no download and is always the newest. A download is for whoever wants videos as `.mp4` with Windows' encoder, files on the disk rather than in a browser, or `tmds`.
 
@@ -52,7 +52,7 @@ reputation" for programs that people start. So it may say no to a young project.
 4. **The owner is asked.** Then the draft, with the checksum and the text from `tools/downloads/notes.md`. It stops if there is a draft of this version already.
 5. Only if somebody has asked for it: **the owner is asked again,** when the draft has been tried, and then GitHub vouches for the file.
 
-**Before the first run,** in *Settings*, *Environments*: one called `downloads`, with the owner as *required reviewer*. The workflow looks whether it is there and stops if not, as GitHub would make one that asks nobody.
+**Before the first run,** in *Settings*, *Environments*: one called `downloads`, with the owner as *required reviewer*, and *Prevent self-review* off: whoever starts the run could not approve it otherwise. The workflow looks whether it is there and stops if not, as GitHub would make one that asks nobody.
 
 **What one job can do to another.** All jobs of a run share the place where files are passed on, so one that has been tampered with could swap the archive. Therefore each job that builds says the SHA-256 of its files itself, and the two that follow compare. Those two run nothing that was built, and each has only the right that it needs. The actions in this workflow are
 GitHub's own, named by their commits, as a tag can be moved. The tests use two by others (`Swatinem/rust-cache`, `taiki-e/install-action`); they have no rights, and what is built for the download uses neither them nor any cache.
@@ -66,7 +66,7 @@ GitHub's own, named by their commits, as a tag can be moved. The tests use two b
 - a package has a licence that nobody has read, brings a font that nobody has looked at, has no text of the licence that was chosen, or brings one that it does not name;
 - the programs from the finished archive, unpacked elsewhere, don't say their version.
 
-**Size and time,** on a desktop with 4 jobs, on 2026-12-24. **On 2026-12-25, with the block editor, own tracks into the game and trainings merged:** the app 36.1 MB, `tmds` 14.8 MB, the archive 19.4 MB; built in 9 min with 8 jobs beside other work. Everything that `pack.py` looks for was in order.
+**Size and time,** on a desktop with 4 jobs, on 2026-12-24. **On 2026-12-25, with the block editor, own tracks into the game and trainings merged:** the app 36.1 MB, `tmds` 14.8 MB, the archive 19.4 MB; built in 9 min with 8 jobs beside other work, and in 3.6 min with nothing beside it. Everything that `pack.py` looks for was in order.
 
 | | App | `tmds` | Archive | Build |
 |---|---|---|---|---|
@@ -74,6 +74,22 @@ GitHub's own, named by their commits, as a tag can be moved. The tests use two b
 | with LTO (`fat`, one unit), measured before | 24.2 instead of 26.5 MB | 7.9 instead of 8.2 MB | 13.0 instead of 13.4 MB | 7.4 min |
 
 So there is no LTO: 3 % is not worth another program than the one that is tested with `--release`. Most of the rest are Rust's own licences (1.5 MB).
+
+## Before *Publish* is pressed
+
+The run ends with a draft, under *Releases*, that only the owners see. **The run may be red and the draft still good:** nobody waits for the job `linux`, which is for practice. All others have to be green.
+
+1. **The draft:** its title and tag have the right version, and *Target* is the commit that you meant.
+2. **Four files and no other:** `tmds-toolkit-VERSION-windows-x64.zip` (about 19 MB), two `tmds_py-VERSION-….whl` (`win_amd64` and `manylinux`, about 1 MB each), `SHA256SUMS.txt`. GitHub adds the source by itself when it is published.
+3. **The sums:** download all four with the browser into an empty folder, and in PowerShell there:
+   `Get-Content SHA256SUMS.txt | % { $h, $n = $_ -split ' [ *]', 2; "$((Get-FileHash $n).Hash -eq $h)  $n" }`. Three times `True`.
+4. **The app, as a stranger would:** *Extract All…*, double-click **TMDS toolkit**, *More info*, *Run anyway*. The start page says `Version VERSION (commit)`, with the commit of the draft and **without the word "changed"**. Your own library is there. Drive a moment, with sound, close it, and start it again.
+5. **`READ ME.txt`** begins with the same version, and what it says about starting is what you have just seen. **Command line** opens and lists what `tmds` can do.
+6. **The Python package:** the [three steps](../training.md) with the `win_amd64` file, until the car drives.
+7. **The text of the draft:** no `{` and no `<!--` is left in it. Click every link once. "GitHub vouches for that" stands there only if you have ticked *vouch*; then approve that last step first, or take the sentence out.
+8. *Set as the latest release* is ticked. If releases are to be immutable, that setting is on before: afterwards neither files nor tag can be changed.
+
+**After it:** open the page of the releases in a private window, where you are nobody, and download the archive once more. The tag `vVERSION` is on the commit of the draft. If something is wrong before *Publish*: delete the draft, mend it, and run the workflow again; the number can stay.
 
 ## Licences
 
