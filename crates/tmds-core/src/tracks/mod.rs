@@ -75,7 +75,7 @@ pub use table::{
     AUTHOR_NAME_LEN, GRID_SIZE, MAX_PIECES, MAX_ROW_SLOTS, MAX_ROWS, PieceRow, RowType, TrackTable,
     read_track_table,
 };
-pub use wear::{Kind, KindSums, OwnPieces, ShapeSource, Wears};
+pub use wear::{Kind, KindSums, OwnPieces, PILLARS_NOTE, ShapeSource, Wears};
 
 use crate::hzc::{Hzc, HzcError};
 use crate::lua::{self, Evaluated, LuaError};

@@ -55,7 +55,10 @@ fn files_with(env: Environment, names: &[(String, String)]) -> Option<TrackFiles
     }
     for (from, to) in names {
         let file = |name: &str| format!("graphics/Tracks/{}/{name}.hzc", env.short_name());
-        if let Ok(bytes) = vfs().read_path(&file(from)) {
+        // Unless it is one of the game's names: then the game has the file.
+        if let Ok(bytes) = vfs().read_path(&file(from))
+            && vfs().find(&file(to)).is_none()
+        {
             files.push((file(to), Some(bytes.into_owned())));
         }
     }
@@ -93,7 +96,7 @@ struct Three {
     /// Ground and raised model of the first.
     models: [String; 2],
     names: [[String; 2]; 3],
-    /// The models of the four pillar parts, in Rally: each block has parts of its own there.
+    /// The models of the four pillar parts, in Rally. In the game most blocks have parts of their own there.
     parts: [Vec<String>; 3],
 }
 
@@ -182,12 +185,12 @@ fn threes_of(env: Environment, blocks: &[&'static Piece], least: usize) -> Vec<T
 }
 
 impl Three {
-    /// The game with the second and the third as own kinds 1 and 2 of the first. **Each has pillars of its own.**
+    /// The game with the second and the third as own kinds 1 and 2 of the first, **on the same pillars as that,** as a block has that is added to the real game
+    /// (`tmds_core::game_copy::beside`).
     fn added(&self) -> Option<TrackFiles> {
         let pillars = [1, 2].map(|n: usize| {
             let theirs = self.parts[n].iter().cloned();
-            let own = self.parts[0].iter().map(move |p| format!("own-{n}-{p}"));
-            theirs.zip(own)
+            theirs.zip(self.parts[0].iter().cloned())
         });
         let names = [1, 2].map(|n: usize| {
             [0, 1].map(|h| {
@@ -207,7 +210,7 @@ impl Three {
 
     fn renamed(&self, names: impl Iterator<Item = (String, String)>) -> Option<TrackFiles> {
         let mut all: Vec<(String, String)> = Vec::new();
-        for (from, to) in names {
+        for (from, to) in names.filter(|n| !n.0.eq_ignore_ascii_case(&n.1)) {
             // One model for both heights is there once.
             match all.iter().find(|n| n.0.eq_ignore_ascii_case(&from)) {
                 Some(n) if n.1.eq_ignore_ascii_case(&to) => {}
@@ -297,7 +300,7 @@ fn blocks(env: Environment, id: u8, rng: &mut Rng) -> Vec<Arc<OwnBlock>> {
 
 /// Many blocks close together: a start, then this many of `ids` and of any others.
 ///
-/// `added`: in the game's catalog of [`Three::added`], where the pillars of the three have other names. Some of the game's other numbers have the same ones and are left out.
+/// `added`: in the game's catalog of [`Three::added`], where the pillars of the second and the third are others. Some of the game's other numbers have the same ones and are left out.
 fn crowd(three: &Three, ids: &[u8], count: usize, added: bool, rng: &mut Rng) -> Vec<[u8; 5]> {
     let env = three.env;
     let catalog = tracks().catalog.env(env);
@@ -315,11 +318,8 @@ fn crowd(three: &Three, ids: &[u8], count: usize, added: bool, rng: &mut Rng) ->
         let part = &catalog.pieces[id];
         let mut names = [&part.name1, &part.name2].into_iter().flatten();
         names.any(|n| {
-            three
-                .parts
-                .iter()
-                .flatten()
-                .any(|p| p.eq_ignore_ascii_case(n))
+            let is_it = |p: &String| p.eq_ignore_ascii_case(n);
+            three.parts[1..].iter().flatten().any(is_it) && !three.parts[0].iter().any(is_it)
         })
     };
     others.retain(|p| !(added && p.combo_parts.iter().flatten().any(is_renamed)));
@@ -398,8 +398,6 @@ fn same_pieces(
 ) {
     let game = g.pieces().unwrap();
     assert_eq!(game.len(), p.pieces.len(), "{what}");
-    // Pillars may be called otherwise on the two sides. What counts is which of them have one mesh.
-    let mut meshes = [HashMap::new(), HashMap::new()];
     for (i, (a, b)) in game.iter().zip(&p.pieces).enumerate() {
         let at = format!("{what}: piece {i}, id {}, kind {}", b.id, b.kind);
         assert_eq!(a.id, i32::from(ids(b.id, b.kind)), "{at}");
@@ -412,22 +410,14 @@ fn same_pieces(
         assert_eq!(a.pillars.len(), b.pillars.len(), "{at}: pillars");
         for (x, y) in a.pillars.iter().zip(&b.pillars) {
             assert_eq!((x.position, x.matrix), (y.position, y.matrix.m), "{at}");
-            // The model of an own kind's pillar is the game's. Only its shape has a name of its own.
-            let own = format!("own-{}-", b.kind);
-            let theirs = x.model.to_ascii_lowercase().replace(&own, "");
-            assert_eq!(theirs, y.model.to_ascii_lowercase(), "{at}");
-            let ours = y.collision_name.as_deref().map(name_id);
-            let theirs = x.collision_name.clone();
-            let [to_ours, to_theirs] = &mut meshes;
-            let both = (
-                to_ours.entry(theirs.clone()).or_insert(ours.clone()),
-                to_theirs.entry(ours.clone()).or_insert(theirs.clone()),
-            );
+            // The game's in every way, below a block of one's own, too.
             assert_eq!(
-                both,
-                (&mut ours.clone(), &mut theirs.clone()),
-                "{at}: whose mesh a pillar has"
+                x.model.to_ascii_lowercase(),
+                y.model.to_ascii_lowercase(),
+                "{at}"
             );
+            let ours = y.collision_name.as_deref().map(name_id);
+            assert_eq!(x.collision_name, ours, "{at}: whose mesh a pillar has");
             n.pillar_parts += 1;
         }
         n.pieces += 1;
@@ -460,21 +450,20 @@ fn would_share(p: &Placement) -> usize {
     n
 }
 
-/// A mesh is in one place at a time, so two pieces may share one only as those of one number do in the game: never two kinds, and that goes for pillars, too. (Some of the game's
-/// own numbers do share their pillars.)
+/// A mesh is in one place at a time, so two pieces may share the one of their shape only as those of one number do in the game: never two kinds.
 fn each_kind_has_its_meshes(what: &str, p: &Placement) {
     let mut of: HashMap<String, (u8, u8)> = HashMap::new();
     for piece in &p.pieces {
-        let names = piece.pillars.iter().map(|l| &l.collision_name);
-        for name in names.chain([&piece.collision_name]).flatten() {
-            let me = (piece.id, piece.kind);
-            let first = *of.entry(name.to_ascii_lowercase()).or_insert(me);
-            let are_the_games = (first.1, me.1) == (0, 0);
-            assert!(
-                first == me || are_the_games,
-                "{first:?} {me:?} {what}: (number, kind) of two pieces with the mesh {name}"
-            );
-        }
+        let Some(name) = &piece.collision_name else {
+            continue;
+        };
+        let me = (piece.id, piece.kind);
+        let first = *of.entry(name.to_ascii_lowercase()).or_insert(me);
+        let are_the_games = (first.1, me.1) == (0, 0);
+        assert!(
+            first == me || are_the_games,
+            "{first:?} {me:?} {what}: (number, kind) of two pieces with the mesh {name}"
+        );
     }
 }
 
@@ -524,7 +513,7 @@ fn one_replaced_number_is_one_kind() {
 const SAME_PILLARS: [&[u8]; 2] = [&[0x2D, 0x38, 0x3F, 0x4C], &[0x5E, 0x5F]];
 const CROSSOVER: u8 = 0x39;
 
-/// Two pieces near each other, one of them of an own kind and the other of another number, whose pillars have a mesh in common.
+/// Two pieces near each other, one of them of an own kind and the other of another number or of another kind, whose pillars have a mesh in common.
 fn pairs_on_one_pillar(p: &Placement) -> Vec<(usize, usize)> {
     let names = |i: usize| -> Vec<&str> {
         let pillars = p.pieces[i].pillars.iter();
@@ -534,7 +523,8 @@ fn pairs_on_one_pillar(p: &Placement) -> Vec<(usize, usize)> {
     };
     let mut out = Vec::new();
     for (i, a) in p.pieces.iter().enumerate().filter(|a| a.1.kind != 0) {
-        for (j, b) in p.pieces.iter().enumerate().filter(|b| b.1.id != a.id) {
+        let is_other = |b: &tmds_core::tracks::PlacedPiece| (b.id, b.kind) != (a.id, a.kind);
+        for (j, b) in p.pieces.iter().enumerate().filter(|b| is_other(b.1)) {
             let is_near = [0, 2]
                 .iter()
                 .all(|k| a.grid_pos[*k].abs_diff(b.grid_pos[*k]) <= 2);
@@ -779,6 +769,7 @@ fn two_numbers_are_two_kinds() {
     let mut rng = Rng(0x2_04B1D);
     let mut n = Compared::default();
     let (mut blocks_tried, mut by_kinds, mut otherwise, mut share) = (0, [0; 3], 0, 0);
+    let mut on_one_pillar = 0;
     for env in Environment::ALL {
         let special = threes_of(env, &special_blocks(env), 3);
         for three in threes(env).iter().take(3).chain(&special) {
@@ -808,6 +799,7 @@ fn two_numbers_are_two_kinds() {
                     continue;
                 }
                 share += would_share(p);
+                on_one_pillar += pairs_on_one_pillar(p).len();
                 each_kind_has_its_meshes(&format!("{env:?} {made}"), p);
                 known_by_its_layout(&track, &all);
                 // Nothing but the number of a kind goes over to the game.
@@ -844,10 +836,10 @@ fn two_numbers_are_two_kinds() {
         "{blocks_tried} blocks with others beside them: {n:?}; tracks with 0, 1, 2 own kinds: {by_kinds:?}"
     );
     eprintln!(
-        "counted by the number alone {otherwise} tracks come out otherwise; {share} times a mesh would be shared by the game's name"
+        "counted by the number alone {otherwise} tracks come out otherwise; {share} times a mesh would be shared by the game's name; {on_one_pillar} times two kinds have one pillar's mesh"
     );
     assert!(blocks_tried >= 6 && n.tracks > 800 && by_kinds[1] > 200 && by_kinds[2] > 300);
-    assert!(otherwise > 100 && share > 20 && n.pillar_parts > 500);
+    assert!(otherwise > 100 && share > 20 && n.pillar_parts > 500 && on_one_pillar > 500);
 }
 
 /// Own shapes under the start and under checkpoints: where the car is put at first, and where it is put back to. **Both are a drop onto the shape,** which the
@@ -1049,6 +1041,10 @@ fn drives_over_own_kinds_agree() {
         ("updates", 1_500_000),
         ("updates on an own kind", 300_000),
         ("updates on two kinds or on one and the game's", 5000),
+        (
+            "updates with a pillar that is where another kind's is",
+            10_000,
+        ),
         ("tracks with 2 own kinds", 100),
     ]);
 }
@@ -1070,6 +1066,19 @@ fn drive(
             map: &course.world.track,
             pieces: Vec::new(),
         };
+        // A pillar's mesh that lies where a block of the same number but of another kind has it.
+        let map = &course.world.track;
+        let of = |b: u16| {
+            let piece = &placed[usize::from(map.bodies[usize::from(b)].piece)];
+            (piece.id, piece.kind)
+        };
+        let is_taken = s.near.shapes().iter().any(|m| {
+            let (a, b) = (of(m.body), of(m.placed_as));
+            a.0 == b.0 && a.1 != b.1
+        });
+        if is_taken {
+            n.add("updates with a pillar that is where another kind's is");
+        }
         match step_both(course, s, raw, g, &mut on) {
             Ok(true) => {}
             Ok(false) => {

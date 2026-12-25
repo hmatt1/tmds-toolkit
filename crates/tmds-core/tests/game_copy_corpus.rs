@@ -599,7 +599,22 @@ fn blocks_can_stand_beside_the_games() {
         copy.patch(game(), &files, &old, &GamesShapes::read(&vfs, &old)),
         Err(CopyError::Wrong(_))
     ));
-    for (id, why) in [(4, "known to the program"), (0x2d, "")] {
+    // With pillars: a raised shape of its own, and not one that another has. Then its pillars are those of the old one.
+    let r = Environment::Rally;
+    let turbo = own(r, 0x4c, true);
+    let two = [turbo.clone(), own(r, 0x4c, false)];
+    for some in [&two[1..], &[turbo.clone(), turbo.clone()], &two] {
+        let error = beside(&rom, &vfs, &old, some).unwrap_err().to_string();
+        assert!(error.contains("a raised shape of its own"), "{error}");
+    }
+    let all = beside(&rom, &vfs, &old, &two[..1]).unwrap();
+    let copy = GameCopy::with_new(&rom, &all.changes, &all.added).unwrap();
+    let there = Rom::parse_unverified(copy.bytes()).unwrap();
+    let new = Catalog::from_rom(&there, &Vfs::from_rom(&there).unwrap()).unwrap();
+    let parts = |c: &Catalog, id: u8| c.env(r).pieces[&id].combo_parts;
+    assert!(parts(&old, 0x4c).is_some());
+    assert_eq!(parts(&new, all.names[0].id), parts(&old, 0x4c));
+    for (id, why) in [(4, "known to the program"), (0x2d, "by its number")] {
         let e = if id == 4 { s } else { Environment::Rally };
         let error = beside(&rom, &vfs, &old, &[own(e, id, false)]).unwrap_err();
         assert!(

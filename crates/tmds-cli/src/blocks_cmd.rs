@@ -16,7 +16,7 @@ use tmds_core::game_copy::{GameCopy, changes};
 use tmds_core::hzc::SurfaceType;
 use tmds_core::pieces::Catalog;
 use tmds_core::rom::{Rom, SUPPORTED_SIZE};
-use tmds_core::tracks::TrackLibrary;
+use tmds_core::tracks::{PILLARS_NOTE, TrackLibrary};
 use tmds_core::vfs::Vfs;
 
 use crate::into_game_cmd::{OnTrack, on_tracks, room};
@@ -133,6 +133,8 @@ struct Beside {
     on: Option<Footprint>,
     /// For each height with a shape but without a look of its own: how far it is from the game's, which is seen there.
     apart: [Option<(i32, [i32; 3])>; 2],
+    /// Some of Rally's: the game puts pillars below it.
+    has_pillars: bool,
     /// The game's tracks with this block.
     tracks: Vec<OnTrack>,
     /// Whether there is room for it in the real game, and what is said about that.
@@ -167,6 +169,7 @@ fn beside(rom: &Path, file: &BlockFile) -> Result<Beside> {
         apart,
         room: room(&copy, &tracks),
         fits: copy.is_ok(),
+        has_pillars: piece.combo_parts.is_some(),
         tracks,
     })
 }
@@ -434,6 +437,9 @@ pub fn look(file: &BlockFile, rom: Option<&Path>) -> Result<Checked> {
         if !changed.is_empty() || g.tracks.is_empty() {
             t += &g.room;
         }
+        if g.has_pillars {
+            let _ = writeln!(t, "{PILLARS_NOTE}");
+        }
         if file.looks().next().is_some() {
             let _ = writeln!(
                 t,
@@ -460,7 +466,7 @@ pub fn look(file: &BlockFile, rom: Option<&Path>) -> Result<Checked> {
         "compared_with_the_game": game.is_some(), "something_of_the_game": origin.answer().code(),
         "shape_copied_from": copied, "looks_made_from": looks, "looks_made_from_unknown": origin.looks_unknown, "says_made_from": says,
         "parts": parts, "names_in_looks": names, "names_in_looks_more": more, "looks_unread": unread, "unknown_entries": unknown,
-        "fits_into_the_game": game.as_ref().map(|g| g.fits), "looks_come_into_the_game": false,
+        "fits_into_the_game": game.as_ref().map(|g| g.fits), "looks_come_into_the_game": false, "has_pillars": game.as_ref().map(|g| g.has_pillars),
         "tracks_of_the_game": game.as_ref().map(|g| {
             let one = |t: &OnTrack| json!({ "track": t.name, "would_change": t.is_changed, "memory_more_kb": t.more_kb });
             g.tracks.iter().map(one).collect::<Vec<_>>()

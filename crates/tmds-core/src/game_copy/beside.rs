@@ -37,7 +37,7 @@ fn is_known_to_the_program(environment: Environment, id: u8, catalog: &Catalog) 
 /// time what the game has.
 ///
 /// # Errors
-/// [`CopyError::CannotAdd`]: the block has a role or pillars, or there is no room in its folder, or no number left.
+/// [`CopyError::CannotAdd`]: the block has a role, or pillars and no raised shape of its own, or there is no room in its folder, or no number left.
 pub fn beside(
     rom: &Rom<'_>,
     vfs: &Vfs<'_>,
@@ -46,7 +46,7 @@ pub fn beside(
 ) -> Result<Beside, CopyError> {
     let mut out = Beside::default();
     let mut catalog = catalog.clone();
-    for block in blocks {
+    for (nth, block) in blocks.iter().enumerate() {
         let (environment, id) = (block.environment, block.stands_for);
         let name = BlockName { environment, id };
         let cannot = |why| CopyError::CannotAdd(name, why);
@@ -64,6 +64,17 @@ pub fn beside(
         // Rally's 0x2d has other pillars above a 0x39, which is loaded before all others: by these numbers.
         if environment == Environment::Rally && [0x2d, 0x39].contains(&id) {
             return Err(cannot("the program knows it by its number"));
+        }
+        // Two blocks with one shape are one kind on a track of the toolkit, and count as neighbours there. In the game they are two numbers. Only pillars could tell.
+        let is_like = |b: &Arc<OwnBlock>| {
+            (b.environment, b.stands_for, &b.raised.shape) == (environment, id, &block.raised.shape)
+        };
+        if piece.combo_parts.is_some()
+            && (block.raised.shape.is_none() || blocks[..nth].iter().any(is_like))
+        {
+            return Err(cannot(
+                "one with pillars needs a raised shape of its own, which no other one has",
+            ));
         }
         let ground = piece.ground_model(environment);
         let raised = piece.raised_models(environment);

@@ -877,6 +877,31 @@ fn blocks_come_into_a_copy_of_the_game() {
         assert_eq!(sum(&format!("graphics/tracks/sta/{path}.hzc")), shape(&two));
     }
 
+    // A block of Rally on pillars: what everybody should know who has raised ones beside each other.
+    let turbo = f.file(
+        "turbo.json",
+        json!({ "stands_for": "ral/0x4c", "name": "Turbo", "unit": "m", "raised": hill(1.0) })
+            .to_string()
+            .as_bytes(),
+    );
+    let turbo_block = f.path("turbo.tmdsblock");
+    let text = good(&["blocks", "make", &turbo, "--game", &rom, "-o", &turbo_block]);
+    let note = "one of them can lose a pillar, and a car drives through it";
+    assert!(
+        text.contains(note) && !good(&["blocks", "check", &one, "--game", &rom]).contains(note),
+        "{text}"
+    );
+    let j: Value = serde_json::from_str(&good(&[
+        "blocks",
+        "check",
+        &turbo_block,
+        "--game",
+        &rom,
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(j["has_pillars"], true);
+
     // Never over anything, and then the other one is not written either.
     let other = f.path("other.bps");
     let (code, _, err) = into(&[&one, "-o", &copy, "--patch", &other]);

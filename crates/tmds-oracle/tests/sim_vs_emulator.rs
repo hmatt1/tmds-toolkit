@@ -1730,6 +1730,21 @@ fn added_blocks_agree_with_the_real_game() {
         let game = Reader::read(&read("meshes.json")).unwrap();
         assert!(same_meshes(&track, &game), "{tracks}");
     }
+    // Rally's 0x4C added as 0x7F, raised: beside a 0x2D, which has the same pillars, beside its own old one, and beside itself. Nobody drives here; it is about whose mesh a pillar has.
+    let turbo = blocks_of_a_copy(&folder.join("shapes").join("p2-turbo"));
+    for tracks in ["r-alone", "r-mixed", "r-twice"] {
+        let at = folder.join("beside");
+        let own = std::fs::read(at.join(format!("{tracks}.bin"))).unwrap();
+        let track = track_beside(&own, 0x7f, &turbo[0]).unwrap();
+        let game = std::fs::read_to_string(at.join(format!("{tracks}-meshes.json"))).unwrap();
+        let game = Reader::read(&game).unwrap();
+        assert!(same_meshes(&track, &game), "{tracks}");
+        let raised: Vec<_> = track.placement.pieces.iter().filter(|p| p.raised).collect();
+        assert_eq!((raised.len(), raised[0].pillars.len()), (2, 2), "{tracks}");
+        // One pillar for both, but for two of one kind: those have variants.
+        let is_one = raised[0].pillars[0].collision_name == raised[1].pillars[0].collision_name;
+        assert_eq!(is_one, tracks != "r-twice");
+    }
     assert!(wrong.is_empty(), "{wrong:#?}");
     assert!(drives > 0);
 }
