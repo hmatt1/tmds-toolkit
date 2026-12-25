@@ -11,6 +11,7 @@ use std::sync::Arc;
 use custom::Image;
 use serde_json::{Value as Json, json};
 use tmds_core::blocks::{BlockFile, BlockId, BlockName, OwnBlock, Part, Recipe};
+use tmds_core::build::shared::GameTrack;
 use tmds_core::build::{Block, Carried, Layout};
 use tmds_core::cars::CarLibrary;
 use tmds_core::pieces::Environment;
@@ -18,7 +19,8 @@ use tmds_core::rom::Rom;
 use tmds_core::save::SaveFile;
 use tmds_core::tracks::{CustomSource, PlaceOptions, TrackLibrary};
 use tmds_core::vfs::Vfs;
-use tmds_session::build::{BlockKit, BuiltTrack, DrivenHere, GameFiles};
+use tmds_session::build::{BlockKit, BuiltTrack, DrivenHere, GameFiles, GoesAlong};
+use tmds_session::{Caller, Session};
 use tmds_sim::{Buttons, Drive, NO_PIECE, RunStart, SIM_VERSION, World};
 
 /// Of the track in the test. Nobody but its owner has to know it.
@@ -310,6 +312,39 @@ fn a_track_of_the_builder_goes_into_a_copy_with_its_time() {
             "{says}"
         );
     }
+    // A solution of a puzzle, as it is stored, and as a friend shares it: that file has only what differs from the puzzle.
+    let library = Arc::new(TrackLibrary::from_rom(&game, &vfs).expect("tracks"));
+    let puzzles = library.puzzles(&vfs);
+    let short = puzzles[0].source.name();
+    let with_all = BlockKit::new(library).with_puzzles(puzzles);
+    with_all.set_games_tracks(GameTrack::all(&vfs).expect("its tracks"));
+    let mut s = Session::default();
+    s.set_blocks(Some(Arc::new(with_all)));
+    let solve = json!({ "puzzle": short, "open": true });
+    s.call(Caller::Person, "build.solve", solve)
+        .expect("a puzzle");
+    // One block of its own, where there is room.
+    let got = s
+        .call(Caller::Person, "build.get", json!({}))
+        .expect("it is open");
+    let block = got["puzzle"]["to_build_with"][0]["block"].clone();
+    let mut cells = (0..400).map(|n| [n % 20, 0, n / 20]);
+    let is_put = cells.any(|cell| {
+        let blocks = json!([{ "block": block, "cell": cell, "rotation": 0 }]);
+        let put = json!({ "blocks": blocks });
+        s.call(Caller::Person, "build.place", put).is_ok()
+    });
+    assert!(is_put);
+    let shared = s.share_track(1, &GoesAlong::default()).expect("a file");
+    let stored = s.track_to_store(1).expect("a file");
+    for file in [stored, shared.bytes] {
+        let file: Json = serde_json::from_slice(&file).expect("JSON");
+        assert_eq!(file["solves"], short);
+        let (code, says, header) = try_it(&file, &["--name", "ON!"]);
+        assert!(code == Some(1) && header.is_none(), "{says}");
+        assert!(says.contains("a solution of a puzzle"), "{says}");
+    }
+
     let nameless = json!("\u{65E5}\u{672C}");
     let mut odd = good.json.clone();
     odd["name"] = nameless;
