@@ -1,18 +1,16 @@
 # Roadmap
 
-Read-only viewing and rendering first. Each milestone ships something you can open in the desktop app and in the
+It began with viewing and rendering, read-only. Each milestone ships something you can open in the desktop app and in the
 browser. Every format goes through a spec gate first: its spec is written from the game's code and reviewed
 against that code before any decoder is written (see [docs/verification.md](docs/verification.md)).
 
-**Status, December 2026:** M0 to M9 are done, and so is a good part of [TMDS Studio](#m10-to-m20-tmds-studio): driving, keeping and
-sharing drives, many ghosts at once, the race as the game shows and sounds it, editing a drive, the physics lab, videos, and scripts and AI assistants, also in the desktop app that is open. So is a good part of [your own tracks and blocks](#m21-to-m25-build-your-own-tracks-and-blocks). You can try nearly all of it [in your browser](https://hmatt1.github.io/tmds-toolkit/).
-What is still open:
+**Status, December 2026:** M0 to M9 are done, and nearly all of [TMDS Studio](#m10-to-m20-tmds-studio) and of [your own tracks and blocks](#m21-to-m25-build-your-own-tracks-and-blocks) is there: driving, ghosts, editing a drive, the physics lab, videos, building tracks and blocks and putting them into copies of
+your own game, tracks of Nations Forever, scripts, and training an AI. You can try nearly all of it [in your browser](https://hmatt1.github.io/tmds-toolkit/).
+**This is 1.0.0:** [what one can do with it](CHANGELOG.md). What may come later and what we have dropped: [docs/backlog.md](docs/backlog.md). Never compared so far:
 
-- **Side-by-side comparison of the pictures** with the game running in an emulator. The driving has been compared that way, with 206 recorded
-  drives; what is drawn, only in part.
-- **A save from a real console:** the code that reads your tracks agrees with the game's own save code, and a track built in the game's editor, in an
-  emulator, was read and drives the same. Saves that somebody has filled over the years have not been tried.
-- **The music on a real DS:** it is compared with recordings of the game in an emulator, note by note and sample by sample, but not with the console.
+- **What is drawn,** side by side with the game in an emulator: only in part. The driving has been compared that way, with 206 recorded drives.
+- **A save that somebody has filled over the years.** The code that reads your tracks agrees with the game's own, and a track built in the game's editor, in an emulator, was read and drives the same.
+- **A real DS.** The music is compared with recordings of the game in an emulator, note by note and sample by sample, and copies of the game were played there, but not on a console.
 
 ## M0: Project and app shell
 - Cargo workspace, CI (format, lint, unit tests, WebAssembly build).
@@ -76,17 +74,16 @@ What is still open:
 - Save a race as a video, with its sound, on Windows and in the browser (M19).
 - Hunt for a time: every finished drive is stored by itself, and you race your own best.
 - Scripts, programs and AI assistants can drive, compare and edit ghosts with the command-line tool, or join the desktop app that is open and work there while you watch (M18; tried on Windows).
-- Training an AI in Python: a kit to pick what it sees and is paid for, one fair test, and an example that learns a race by itself (the first part of M20).
+- Training an AI in Python: a kit to pick what it sees and is paid for, one fair test, and an example that learns a race by itself. Then you open its tries in the app: thousands at once, with a slider through the training (the first part of M20).
 
-**Still plans:** AI drivers that you can watch while they learn, on any track ([the plan](docs/studio/training-plan.md)). What each step contains and in which order: [docs/studio/requirements.md](docs/studio/requirements.md).
+**Later:** more ways to train, and on any track ([the plan](docs/studio/training-plan.md)); graphs in the physics lab. What was wished for at the beginning: [docs/studio/requirements.md](docs/studio/requirements.md).
 
 ## M21 to M25: build your own tracks and blocks
-A track builder, 3D models out and in, a block editor, a converter for tracks from other TrackMania games, and all of it on a real DS.
-**There today:** the track builder, with test drives, copies of the game's tracks and the missing blocks of its puzzles ([docs/studio/track-builder.md](docs/studio/track-builder.md)), and a track into a copy of your save for the real game, with the
-command-line tool ([docs/studio/into-the-game.md](docs/studio/into-the-game.md)); 3D models of blocks, cars and tracks for Blender, and back to look at; and blocks of your own, made with the command-line tool, to drive on
-and to put into a copy of the game ([docs/studio/own-blocks.md](docs/studio/own-blocks.md)). For tracks of TrackMania Nations Forever `tmds gbx check` counts how much of them there is here ([docs/studio/tmnf-import.md](docs/studio/tmnf-import.md)); it doesn't convert them yet. The rest is planned: [docs/studio/tracks-and-blocks.md](docs/studio/tracks-and-blocks.md).
+**There today:**
+- The track builder, with test drives, copies of the game's tracks and the missing blocks of its puzzles; your tracks as small files for friends ([track-builder.md](docs/studio/track-builder.md)).
+- The block editor: hills, ramps, jumps and other ground in one of the game's blocks, to drive on at once and to build with ([block-editor.md](docs/studio/block-editor.md)).
+- Tracks of TrackMania Nations Forever: what fits becomes a track of yours, and each gap is marked ([tmnf-import.md](docs/studio/tmnf-import.md)). Tried with made-up files so far.
+- 3D models of blocks, cars and tracks for Blender, and back to look at.
+- Into the real game: a copy of your save with your track in it, and a copy of your game with your blocks ([into-the-game.md](docs/studio/into-the-game.md)). Tried in emulators, not on a console.
 
-## Later
-Tools that write: track export and editing, save editing, conversions. These come with their own safety rules
-(never edit in place, refuse rather than clamp, keep every unknown byte) and an in-game check of everything they
-produce.
+**Later:** larger blocks, starts and checkpoints of your own to build with; blocks beside the game's instead of in their place. The plan it began with: [tracks-and-blocks.md](docs/studio/tracks-and-blocks.md).

@@ -1,6 +1,6 @@
 TrackMania DS toolkit {VERSION}
 
-Drive on the tracks in your own copy of TrackMania DS, edit your drives, and look at everything that is in the game.
+Drive on the tracks in your own copy of TrackMania DS, build tracks and blocks of your own, edit your drives, and look at everything that is in the game.
 
 
 How to start

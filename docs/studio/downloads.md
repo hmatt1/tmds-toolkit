@@ -1,6 +1,6 @@
 # Ready-made downloads
 
-For people who don't build programs. **State: prepared, and nothing is published.** Whether and when is for the owner to decide ([below](#what-the-owner-decides)). The Windows archive was built and tried on one
+For people who don't build programs. **State: decided for 1.0.0, Windows only and unsigned; nothing is published yet.** What is still for the owner is [below](#what-the-owner-decides). The Windows archive was built and tried on one
 computer; the Linux one and the workflow have never run. **Windows comes first:** Linux is only built for practice, and nothing of it is kept, until [one licence](#linux-and-one-licence) is settled.
 
 The website stays the first thing that anybody is sent to: it needs no download and is always the newest. A download is for whoever wants videos as `.mp4` with Windows' encoder, files on the disk rather than in a browser, or `tmds`.
@@ -9,7 +9,7 @@ The website stays the first thing that anybody is sent to: it needs no download 
 
 | | Windows (x64) | Linux (x86_64) | Mac |
 |---|---|---|---|
-| File | `tmds-toolkit-0.1.0-windows-x64.zip`, 13.4 MB (36 MB unpacked) | `tmds-toolkit-0.1.0-linux-x86_64.tar.gz` | none |
+| File | `tmds-toolkit-1.0.0-windows-x64.zip`, 19.4 MB (53 MB unpacked) | `tmds-toolkit-1.0.0-linux-x86_64.tar.gz`, not published | none |
 | Start | unpack, double-click **TMDS toolkit** | unpack, double-click `tmds-toolkit` | |
 | Needs | Windows 10 or 11, a graphics card with Vulkan, DirectX 12 or OpenGL. No Visual C++ files: they are built in | glibc 2.28 (2018) or newer, Vulkan or OpenGL, X11 or Wayland; xdg-desktop-portal for choosing files | |
 | Missing | | a licence to be settled; sound, gamepads, `.mp4` (as in every Linux build, [app.md](../app.md)) | |
@@ -66,7 +66,7 @@ GitHub's own, named by their commits, as a tag can be moved. The tests use two b
 - a package has a licence that nobody has read, brings a font that nobody has looked at, has no text of the licence that was chosen, or brings one that it does not name;
 - the programs from the finished archive, unpacked elsewhere, don't say their version.
 
-**Size and time,** on a desktop with 4 jobs:
+**Size and time,** on a desktop with 4 jobs, on 2026-12-24. **On 2026-12-25, with the block editor, own tracks into the game and trainings merged:** the app 36.1 MB, `tmds` 14.8 MB, the archive 19.4 MB; built in 9 min with 8 jobs beside other work. Everything that `pack.py` looks for was in order.
 
 | | App | `tmds` | Archive | Build |
 |---|---|---|---|---|
@@ -77,7 +77,7 @@ So there is no LTO: 3 % is not worth another program than the one that is tested
 
 ## Licences
 
-178 libraries are in the Windows programs. All allow it, and nearly all want their text to come along (`MIT`: "The above copyright notice and this permission notice shall be included in all copies"). `tools/licences.py` collects them, out of the packages themselves, for the archive (`Licences/Libraries and fonts.txt`) and for the website
+183 libraries are in the Windows programs. All allow it, and nearly all want their text to come along (`MIT`: "The above copyright notice and this permission notice shall be included in all copies"). `tools/licences.py` collects them, out of the packages themselves, for the archive (`Licences/Libraries and fonts.txt`) and for the website
 ([app.md](../app.md), "Licences"). Where a package leaves the choice, one licence is chosen and named, its text has to be there, and those of the others are left out.
 
 **Why no ready tool.** [cargo-about](https://github.com/EmbarkStudios/cargo-about) (MIT or Apache-2.0) is the usual one and good. But it goes by what a package says of itself, and the fonts show where that ends: `sctk-adwaita` (Linux) says MIT and brings the font *Cantarell*, which is under the OFL. `epaint_default_fonts` has the texts of Ubuntu, Hack, Noto Emoji
@@ -103,12 +103,12 @@ We are no lawyers. The ways, as we see them:
 
 ## Version numbers
 
-`0.0.0` today. **Proposed:** `0.1.0` for the first download. After that the middle number goes up with every new download, the last one if it only mends the one before. `1.0.0` when the owner says so. The number says nothing about commands: what those keep is in [scripting.md](scripting.md). **About what is kept on somebody's disk there is a promise,** from the first download on: that version stays out there for ever, and shares the library with every later one. What later ones have to keep to is in
+**`1.0.0`, decided by the owner on 2026-12-25,** for the first download. After that the middle number goes up with every new download, the last one if it only mends the one before. What is new for people stands in [CHANGELOG.md](../../CHANGELOG.md). The number says nothing about commands: what those keep is in [scripting.md](scripting.md). **About what is kept on somebody's disk there is a promise,** from the first download on: that version stays out there for ever, and shares the library with every later one. What later ones have to keep to is in
 [library.md](library.md) 7.4, "What every later version has to keep to".
 
 It stands in one place, `Cargo.toml`, and is changed in a commit of its own (with `Cargo.lock`, which `cargo check` writes). The workflow takes no other. Between two downloads the number stays, and the commit tells them apart.
 
-**Where it is seen:** `Version 0.1.0 (1a2b3c4)`, small, at the end of the page *Library* and of the start page; `tmds --version`; `READ ME.txt`; under *Properties* of the `.exe`. The commit comes from `TMDS_COMMIT` while it is built. Without that it says *own build*.
+**Where it is seen:** `Version 1.0.0 (1a2b3c4)`, small, at the end of the page *Library* and of the start page; `tmds --version`; `READ ME.txt`; under *Properties* of the `.exe`. The commit comes from `TMDS_COMMIT` while it is built. Without that it says *own build*.
 
 **The website says another word in brackets:** the first letters of the version that `worker.py` makes out of the contents of all files. Were the commit in the program, every commit, also one that only changes a test, would be a new version of the site: 4 MB for everybody, and "A new version is ready" for nothing. `version.txt` beside the page has the version and
 the commit of what is there now; the log of the workflow *Pages* has them for older ones.
@@ -126,20 +126,10 @@ the commit of what is there now; the log of the workflow *Pages* has them for ol
 
 ## What the owner decides
 
-1. **Whether there are downloads at all,** and when. Everything can wait: the files do nothing until somebody runs the workflow.
-2. **The numbers:** is `0.1.0` right, and the rule above?
+1. **Whether there are downloads at all. Decided:** yes, for Windows, with 1.0.0.
+2. **The numbers. Decided:** 1.0.0.
 3. **The environment** `downloads` in the settings, with themselves as reviewer. Nothing runs before that.
 4. **The public log:** vouch for the first real download? A trial never does.
-5. **A signature:** ask SignPath Foundation, now or after the first downloads? Until then some computers with Windows 11 cannot start it at all.
+5. **A signature. Decided:** 1.0.0 has none. Asking SignPath Foundation is in the [backlog](../backlog.md). Until then some computers with Windows 11 cannot start it at all.
 6. **Immutable releases** in the settings of the repository: yes is recommended.
-7. **Linux:** [which way with that licence](#linux-and-one-licence)? And publish it without sound, or wait? (Sound needs ALSA's files while building. In a container of our own that is easy; the ordinary build and CI would stay as they are.)
-
-## Text for the README
-
-For when there is something to download. It goes to the beginning of *Run it on your computer*, and what stands there now follows under *Build it yourself*.
-
-> **[Download the toolkit](https://github.com/hmatt1/tmds-toolkit/releases/latest)** for Windows. Unpack it, open the folder, and double-click **TMDS toolkit**. Nothing is installed, and you need your own copy of the game.
->
-> Windows says "Windows protected your PC", as of every program without a paid signature. If you have it from that page, click **More info**, then **Run anyway**. If your computer doesn't offer that, use the [version in your browser](https://hmatt1.github.io/tmds-toolkit/), which can do nearly everything. If Windows says that it has *found* something, don't start it, and tell us.
->
-> The toolkit doesn't look for new versions by itself. For Linux and Mac there is no download yet; the version in the browser runs there.
+7. **Linux. Decided:** not with 1.0.0. Later: [which way with that licence](#linux-and-one-licence)? And publish it without sound, or wait? (Sound needs ALSA's files while building. In a container of our own that is easy; the ordinary build and CI would stay as they are.)

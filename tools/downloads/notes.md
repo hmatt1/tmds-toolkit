@@ -1,4 +1,11 @@
-Drive on the tracks in your own copy of TrackMania DS, edit your drives, and look at everything that is in the game. You need your own copy of **TrackMania DS (USA)**; there is no game in this download.
+You need your own copy of **TrackMania DS (USA)**; there is no game in this download. With it you can
+
+- **drive** all races, platform tracks and puzzles, with exactly the game's physics, against the medals, your own best and your friends;
+- **mend one bad corner** of a drive afterwards, see why the car slid, and save a race as a video;
+- **build tracks and blocks** of your own, share them, and put them into copies of your save and your game for an emulator;
+- **look at everything in the game,** and teach a computer to drive.
+
+[All that is new](https://github.com/hmatt1/tmds-toolkit/blob/main/CHANGELOG.md), and [the guide](https://github.com/hmatt1/tmds-toolkit/blob/main/docs/guide.md).
 
 **The quickest way needs no download at all: [the toolkit in your browser](https://hmatt1.github.io/tmds-toolkit/).** It also runs on Linux and on a Mac, for which there is no download yet.
 
