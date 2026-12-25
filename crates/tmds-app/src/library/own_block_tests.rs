@@ -96,7 +96,7 @@ fn red_square() -> Vec<u8> {
 
 impl App {
     /// As somebody drops it.
-    fn add(&mut self, name: &str, bytes: &[u8]) {
+    pub(super) fn add(&mut self, name: &str, bytes: &[u8]) {
         let folder = Folder::new("own-blocks");
         let path = folder.0.join(name);
         std::fs::write(&path, bytes).expect("a temporary file");
@@ -111,7 +111,7 @@ impl App {
     }
 
     /// Drives on it, and leaves the game's track open.
-    fn drive_on(&mut self, file: &BlockFile, steps: usize) -> Item {
+    pub(super) fn drive_on(&mut self, file: &BlockFile, steps: usize) -> Item {
         let before = self.items().len();
         self.use_it(file);
         self.drive(steps);
@@ -152,7 +152,7 @@ impl App {
         text
     }
 
-    fn use_it(&mut self, file: &BlockFile) {
+    pub(super) fn use_it(&mut self, file: &BlockFile) {
         self.add("a.tmdsblock", &file.write().expect("a file"));
         self.press("Use it on a track");
         self.rest();
@@ -262,9 +262,9 @@ fn somebody_drives_on_a_shape_of_their_own() {
     a.app.watch(&on_the_hill[0].file);
     a.turns(3);
     a.says(
-        "It was driven on Stadium A1 with a block in place of sta/0x02 that is in the recycle bin.",
+        "It was driven on Stadium A1 with your block \"Small hill\", which is in the recycle bin.",
     );
-    assert!(a.sees("Open the recycle bin"));
+    assert!(a.sees("Put it back and watch"));
     // For good: the drives on it are named.
     let block = a.blocks()[0].clone();
     a.app.act(
@@ -613,6 +613,8 @@ fn blocks_made_from_the_games_are_not_exported() {
     a.add("x.tmdsblock", &looks.write().expect("a file"));
     a.says("Names inside of its look, which everybody can read who gets the file: Square, red.");
     a.says("a photo often says where and when it was taken");
+    // And before anybody drives: what is seen is a metre above the road.
+    a.says("On the ground: the car sinks up to 1.0 m into what is seen");
     a.says("Nobody can say here whether something of the game is in it.");
     a.keep_it();
     let said: Vec<_> = a

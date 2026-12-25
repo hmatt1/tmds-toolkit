@@ -11,7 +11,7 @@ use crate::clock::{Sight, WhenHidden};
 use crate::document::{Document, EditCx, StepId, Whose};
 use crate::drive::{COUNTDOWN, Driving, why_no_buttons};
 use crate::error::{Error, Kind};
-use crate::film::{VideoKind, VideoOver, VideoQuality, VideoSize};
+use crate::film::{InTheApp, VideoKind, VideoOver, VideoQuality, VideoSize};
 use crate::ghost_looks::{GapsBy, GhostKind, SelectHow};
 use crate::history::{By, Caller};
 use crate::jobs::{Import, JobId, JobState, Jobs};
@@ -21,6 +21,7 @@ use crate::names::{
     Change, GhostKey, GhostRef, Ghosts, Moment, TrackName, Which, seconds, steps_of,
 };
 use crate::own::{FileFrom, MAX_FILE, MAX_GHOSTS, MAX_MEMORY, clean_name};
+use crate::own_blocks::{BlockRef, FieldAt, GroundName, PointAt, ShapeName};
 use crate::physics::StageName;
 use crate::race::{Driver, Race, Recording};
 use crate::registry::{Spec, commands, of_the_host, queries};
@@ -491,6 +492,9 @@ commands! {
         place: Option<PlaceAt>,
         /// Begins with the last second of the countdown, as in `drive.restart`.
         short: bool,
+        /// Only to try something, like a block at full speed: so many steps are driven at once, from the countdown on, with the accelerator held and nothing else. Then the caller
+        /// has the wheel, and it waits, paused. **Nothing counts then,** and `drive.restart` leads back to that moment. From 1 to 10800; the countdown has 181 of them.
+        run_up_steps: Option<i32>,
     }
 
     /// Gets the caller to the wheel in the middle of a ghost's drive: everything before that moment is the ghost's. Only for a ghost whose
@@ -865,6 +869,86 @@ commands! {
         track: Option<TrackRef>,
     }
 
+    /// Takes a block of the game to change it: how high it is at each point. The game's own stays as it is. The answer has its name, like `b2`. The app
+    /// stores it once it is changed; elsewhere it goes with the project. Undo does not take it away.
+    Run OwnNew = "own.new" {
+        /// Which one, like `sta/0x02`.
+        of: String,
+    } optional {
+        /// What it is called, in 1 to 64 letters. `My block`, if it is left out.
+        name: Option<String>,
+        /// Whether it goes into the editor; the app's own button asks for it.
+        open: bool,
+    }
+
+    /// Puts a changed block into the editor.
+    View OwnOpen = "own.open" {
+        /// Which one, like `b2`.
+        block: BlockRef,
+    } optional {}
+
+    /// Leaves the block editor. The block stays as it is.
+    View OwnClose = "own.close" {} optional {}
+
+    /// Gives a block a ready shape, in place of the one that it has. Where a road ends it stays as high as it is, so that it meets the next block.
+    Edit OwnShape = "own.shape" {
+        /// `hill`, `ramp`, `jump`, `waves`, `table`, `bank`, `dip` or `flat`. A dip is only there one level up: on the ground it is flat, and a block that is the same at
+        /// both heights can have none (`why`: `below_the_ground`).
+        kind: ShapeName,
+    } optional {
+        /// How high, or how deep for a dip: up to 11 m, a dip up to 5. If it is left out, as high as every car gets over it well on a plain road.
+        height_m: Option<f64>,
+        /// How long, in steps of 8 m up to the whole block; of waves each one.
+        length_m: Option<i32>,
+        /// The way a car goes over it in the block's own directions, from 0 to 3: towards less z, more x, more z, less x. The road's own way, if it is left out.
+        turn: Option<i32>,
+        /// Which block. The one in the editor, if it is left out.
+        block: Option<BlockRef>,
+    }
+
+    /// Pulls points of a block up or down, and their neighbours a part of the way; or sets the height of every point. There is one every 4 m, and it can be from 0 to 11 m
+    /// high, one level up also down to -5 m. Points where a road ends stay where they are: `why` is `end_is_shut` for those.
+    Edit OwnLift = "own.lift" {} optional {
+        /// Which points, each as `[x, z]` from `[0, 0]` on, in the block's own directions. A block of one cell has 9 x 9.
+        points: Option<Vec<PointAt>>,
+        /// How far, in metres; below 0 is down.
+        by_m: Option<f64>,
+        /// Or to which height.
+        to_m: Option<f64>,
+        /// How wide what is pulled gets, down to its foot on both sides: from 8, for the point alone, to 64 m. 16, if it is left out.
+        width_m: Option<i32>,
+        /// Instead of all that: the height of every point in whole centimetres, one row of z after the other by x, as `own.get` has them.
+        heights_cm: Option<Vec<i32>>,
+        /// Which block. The one in the editor, if it is left out.
+        block: Option<BlockRef>,
+    }
+
+    /// Paints fields of a block, each 4 x 4 m, with what they look like and how they drive. On grass a car has 30 % of its grip. A boost gives full throttle and more, as soon as one wheel is on
+    /// it. Both heights of the block are painted at once, and every road above another one in that field.
+    Edit OwnGround = "own.ground" {
+        /// `grass`, `boost`, or `as_it_was`: what the game has there.
+        ground: GroundName,
+    } optional {
+        /// Which fields, each as `[x, z]` from `[0, 0]` on, in the block's own directions. A block of one cell has 8 x 8. All of them, if it is left out.
+        fields: Option<Vec<FieldAt>>,
+        /// Which block. The one in the editor, if it is left out.
+        block: Option<BlockRef>,
+    }
+
+    /// Changes what a block is called.
+    Edit OwnSet = "own.set" {} optional {
+        /// In 1 to 64 letters.
+        name: Option<String>,
+        /// Which block. The one in the editor, if it is left out.
+        block: Option<BlockRef>,
+    }
+
+    /// Takes a changed block out of the project. Undo brings it back. What the app has stored of it stays in its library.
+    Run OwnDelete = "own.delete" {} optional {
+        /// Which block. The one in the editor, if it is left out.
+        block: Option<BlockRef>,
+    }
+
     /// Takes back the caller's own last edit. If somebody else has changed the same thing since, nothing happens. Only the person's undo in a track that
     /// is built here goes back to how it was before, whoever has changed it since; `also` says what else that has taken back. Whoever joins the app is somebody new each
     /// time: what a program has done that is gone, the person takes back there.
@@ -993,6 +1077,23 @@ queries! {
         ghosts_of_others: bool,
         /// Whether a file that is there already is replaced.
         overwrite: Overwrite,
+    }
+
+    /// Tells about a block that is changed here: its heights, which ready shape that is, and which of its points stay where they are because a road ends there.
+    Query OwnGet = "own.get" {} optional {
+        /// Which one. The one in the editor, if it is left out.
+        block: Option<BlockRef>,
+        /// Whether its name is told, too. It can be personal.
+        names: bool,
+    }
+
+    /// Drives over a changed block with three trial cars, on a small track made for it: straight on, with the accelerator held, at three speeds. Tells what
+    /// becomes of each. They do not steer, so there are none for a block through which no road goes straight.
+    Query OwnTry = "own.try" {} optional {
+        /// Which one. The one in the editor, if it is left out.
+        block: Option<BlockRef>,
+        /// Whether it stands one level up. On the ground, if it is left out.
+        raised: bool,
     }
 
     /// Tells which sounds of the race are on, whose they are, and how sure they are for the followed ghost: `exact`, `worked_out` from where
@@ -1128,8 +1229,8 @@ of_the_host! {
         job: Option<JobId>,
     }
 
-    /// Stops a job of yours, such as an import that you have not waited for. Nothing comes of it, and whoever waits for it gets the error `cancelled`. If it is
-    /// done already, it stays done: `state` tells.
+    /// Stops a job of yours, such as a video, or an import that you have not waited for. Nothing comes of it, and whoever waits for it gets the error `cancelled`.
+    /// If it is done already, it stays done: `state` tells.
     View JobsCancel = "jobs.cancel" {
         /// Which one, like `j7`.
         job: JobId,
@@ -1241,10 +1342,11 @@ of_the_host! {
     }
 
     /// Saves the race as it is on the screen now as a video: the same track, ghosts, looks, lines, effects and camera, with its sound. Whatever changes meanwhile
-    /// is not in it. It is done when the file is there; `jobs.wait` waits for it.
+    /// is not in it. It goes into the folder that the person has chosen for videos in the app, and never over a file that is there. It is done when the file is
+    /// there; `jobs.get` tells how far it is, and `jobs.cancel` stops it.
     Job VideoExport = "video.export" {
-        /// The file, ending in `.mp4`; for `pictures` a folder that is not there yet.
-        to: Target,
+        /// What it is to be called. If there is a file of this name already, it gets the next free one, like `race 2.mp4`: `file` in the answer is its real name.
+        to: InTheApp,
     } optional {
         /// The first step in it. If it is left out, the start of the first ghost, or of the countdown if that is wanted, which is from -181 on.
         from_step: Option<i32>,
@@ -1268,10 +1370,8 @@ of_the_host! {
         music: Option<bool>,
         /// What of the things over the picture is left out, even if it is on the screen.
         without: Vec<VideoOver>,
-        /// `pictures`: numbered PNG files and a WAV file in a new folder, where no .mp4 can be made. `mp4`, if it is left out.
+        /// `mp4`, if it is left out. The `pictures` of `video.get_plan` are not for programs.
         kind: Option<VideoKind>,
-        /// Whether a file that is there already is replaced.
-        overwrite: Overwrite,
     }
 
     /// Lists the ghosts that the person keeps in their library, for `{ "stored": "gf7" }` in `ghosts.import`. Nothing can be changed there.
@@ -2457,6 +2557,20 @@ pub struct JobIs {
     pub ghost: Option<String>,
     /// The name of the video's file, or of the folder with its pictures. It is in the folder that was asked for, but can have another name there.
     pub file: Option<String>,
+    /// How many bytes that file has.
+    pub size: Option<u64>,
+    /// The sound of a video, where that had to be a file of its own beside it.
+    pub sound_file: Option<String>,
+    /// How many pictures of a video are done.
+    pub done: Option<u64>,
+    /// And how many it will have.
+    pub of: Option<u64>,
+    /// What holds it back while it is `running`: the person's `drive`, their own `video`, or its `track`, which is still being built.
+    pub waits_for: Option<&'static str>,
+    /// Where the sound of a video that is there is: `inside`, a `file` beside it, or `none`.
+    pub sound: Option<&'static str>,
+    /// What of it is not as it was wanted.
+    pub warning: Option<String>,
     pub error: Option<Error>,
 }
 
@@ -2467,14 +2581,26 @@ pub fn last_part(path: &std::path::Path) -> Option<String> {
 
 impl JobsGet {
     fn get(self, s: &Session) -> Result<JobIs, Error> {
-        let state = s.job(self.job);
+        let state = s
+            .job(self.job)
+            .filter(|_| !s.is_anothers_film(self.job, s.asker()));
         let state = state.ok_or_else(|| Error::new(Kind::NotFound, "there is no such job"))?;
         let (state, error) = match state {
             JobState::Running => ("running", None),
             JobState::Done => ("done", None),
             JobState::Failed(e) => ("failed", Some(e.clone())),
         };
+        let made = s.film_made(self.job);
+        let sound = made.and_then(|m| m.sound.as_ref());
+        let progress = s.film_progress(self.job);
         Ok(JobIs {
+            size: made.and_then(|m| m.film.size),
+            sound_file: sound.and_then(|f| last_part(&f.path)),
+            done: progress.map(|p| p.0),
+            of: progress.map(|p| p.1),
+            waits_for: s.film_waits_for(self.job),
+            sound: made.map(crate::film::FilmMade::sound_is),
+            warning: made.and_then(|m| m.warning.clone()),
             job: self.job.to_string(),
             state,
             ghost: s.made(self.job).map(|k| k.to_string()),

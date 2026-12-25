@@ -61,6 +61,9 @@ pub struct Finished {
     pub made: Vec<Made>,
     /// Why that sound is not there, though the film is.
     pub trouble: Option<String>,
+    /// Whether the film has its sound in it.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub is_heard: bool,
 }
 
 /// How long a film will still take. Only the time counts in which it was worked on: it waits while somebody drives.
@@ -100,6 +103,7 @@ pub struct Making {
     /// The film, once it is there and only its sound is not.
     made: Option<Made>,
     beside: Option<Beside>,
+    is_heard: bool,
     /// That sound on its way to the disk.
     writing: Option<Writing>,
     cancel: Cancel,
@@ -142,6 +146,7 @@ impl Making {
             film,
             made: None,
             beside,
+            is_heard: settings.sound,
             writing: None,
             since: Instant::now(),
             pace: Pace::default(),
@@ -184,7 +189,11 @@ impl Making {
                 trouble = Some(format!("Its sound could not be saved. {why}"));
             }
         }
-        Ok(Turn::Done(Finished { made, trouble }))
+        Ok(Turn::Done(Finished {
+            made,
+            trouble,
+            is_heard: self.is_heard,
+        }))
     }
 
     /// Goes on with the sound that is a file of its own. `None`: it is not there yet, or there is none.
@@ -208,6 +217,13 @@ impl Making {
     /// Whether the film is there, and only its sound is still being saved.
     pub fn has_the_film(&self) -> bool {
         self.made.is_some()
+    }
+
+    /// How many of its pictures there are, and of how many.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn pictures(&self) -> (u64, u64) {
+        let p = self.film.progress();
+        (p.pictures, p.of)
     }
 
     pub fn words(&self) -> String {
@@ -265,7 +281,7 @@ mod native {
     use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
     use tmds_video::IfThere;
-    use tmds_video::beside::{beside, settle};
+    use tmds_video::beside::beside;
     use tmds_video::series::Folder;
 
     use super::super::is_mp4;
@@ -305,30 +321,17 @@ mod native {
         }
     }
 
-    /// Under the film's name. What is there already stays.
+    /// Under the film's name. What is there already stays, and nothing half done has such a name.
+    #[cfg(windows)]
     fn write_beside(film: &Path, file: &[u8]) -> Result<Made, Error> {
-        use std::io::Write as _;
-        let mut n = 1;
-        loop {
-            let mut new = film.file_stem().unwrap_or_default().to_owned();
-            if n > 1 {
-                new.push(format!(" {n}"));
-            }
-            new.push(".wav");
-            let path = film.with_file_name(new);
-            match std::fs::File::create_new(&path) {
-                Ok(mut f) => {
-                    if let Err(e) = f.write_all(file).and_then(|()| settle(&f)) {
-                        drop(f);
-                        let _ = std::fs::remove_file(&path);
-                        return Err(e.into());
-                    }
-                    return Ok(Made::new(path, None));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 100 => n += 1,
-                Err(e) => return Err(e.into()),
-            }
-        }
+        let saved = tmds_video::working::save_sound(film, file)?;
+        Ok(Made::new(saved.path, None, Some(saved.bytes)))
+    }
+
+    /// Where there is no video there is none without its sound.
+    #[cfg(not(windows))]
+    fn write_beside(_: &Path, _: &[u8]) -> Result<Made, Error> {
+        Err(Error::NoEncoder("not on this system yet".into()))
     }
 
     /// Whoever has said yes to replacing a file has said it to a name, and not to losing a game.
@@ -360,6 +363,11 @@ mod native {
         pub path: PathBuf,
         /// Why it has another name than the one that was asked for.
         why: Option<String>,
+        /// In bytes. Nobody has counted those of a folder.
+        size: Option<u64>,
+        /// What an earlier film has left in the same folder.
+        #[cfg(windows)]
+        pub left: Vec<tmds_video::working::Leftover>,
         /// For tests: as in a browser, where somebody still has to download it.
         #[cfg(test)]
         pub waits: bool,
@@ -370,6 +378,19 @@ mod native {
             .map_or_else(|| "The file".into(), |n| n.to_string_lossy().into_owned())
     }
 
+    /// The person has chosen it some time ago. Since then it can have become another one under the same name.
+    #[cfg(windows)]
+    fn is_still_that_folder(folder: &tmds_rpc::VideosFolder) -> Result<(), Error> {
+        use tmds_rpc::NotThatFolder;
+        folder.check().map_err(|why| match why {
+            NotThatFolder::Gone => std::io::Error::from(std::io::ErrorKind::NotFound).into(),
+            NotThatFolder::Another => Error::Place(
+                "under the name of the folder for videos there is another one now. Ask the person to choose it again, under Programs and AI in the app"
+                    .into(),
+            ),
+        })
+    }
+
     impl Parts<'_> {
         pub fn pictures(self, to: To) -> Result<Box<dyn Goes>, Error> {
             let To::Path { path, .. } = to else {
@@ -377,20 +398,29 @@ mod native {
             };
             let shelf = Folder::new(&path)?;
             let series = Series::new(self.settings, shelf);
-            self.with(series, |path| Made::new(path, None))
+            self.with(series, |path| Made::new(path, None, None))
         }
 
         #[cfg(windows)]
         pub fn video(self, _: &Found, to: To) -> Result<Box<dyn Goes>, Error> {
             use tmds_video::media_foundation::MediaFoundation;
-            let To::Path { path, if_there } = to else {
+            let To::Path {
+                path,
+                if_there,
+                folder,
+            } = to
+            else {
                 return Err(Error::Source("nobody has said where it goes".into()));
             };
             if if_there == IfThere::Replace {
                 may_be_replaced(&path)?;
             }
-            let encoder = MediaFoundation::new(self.settings, &path, if_there)?;
-            self.with(encoder, |saved| Made::new(saved.path, saved.why))
+            let look = move || folder.as_ref().map_or(Ok(()), is_still_that_folder);
+            let encoder = MediaFoundation::after(self.settings, &path, if_there, look)?;
+            self.with(encoder, |s| Made {
+                left: s.left,
+                ..Made::new(s.path, s.why, Some(s.bytes))
+            })
         }
 
         #[cfg(not(windows))]
@@ -400,12 +430,22 @@ mod native {
     }
 
     impl Made {
-        pub fn new(path: PathBuf, why: Option<String>) -> Self {
+        pub fn new(path: PathBuf, why: Option<String>, size: Option<u64>) -> Self {
             Self {
                 path,
                 why,
+                size,
+                #[cfg(windows)]
+                left: Vec::new(),
                 #[cfg(test)]
                 waits: false,
+            }
+        }
+
+        pub fn file(&self) -> tmds_session::FilmFile {
+            tmds_session::FilmFile {
+                path: self.path.clone(),
+                size: self.size,
             }
         }
 
@@ -438,15 +478,6 @@ mod native {
         #[cfg(test)]
         pub fn waits(&self) -> bool {
             self.waits
-        }
-
-        #[cfg(windows)]
-        pub fn left_beside_it(&self) -> Vec<tmds_video::working::Leftover> {
-            let folder = self.path.parent().map(tmds_video::working::leftovers);
-            let mut all = folder.and_then(Result::ok).unwrap_or_default();
-            // A whole film is somebody's.
-            all.retain(|l| !l.is_film);
-            all
         }
 
         pub fn button(&self, ui: &mut egui::Ui, is_first: bool) {

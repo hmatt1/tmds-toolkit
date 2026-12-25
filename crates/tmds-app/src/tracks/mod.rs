@@ -24,12 +24,13 @@ mod camera_tests;
 mod car_effects_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod draw_log;
-mod drive;
+pub(crate) mod drive;
 mod drive_hint;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) mod drive_tests;
 mod editor;
 mod fade;
+mod fewer;
 pub mod film;
 mod film_card;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -89,6 +90,7 @@ mod rom_tests;
 mod save_model;
 pub mod scene;
 mod screen;
+pub mod shape;
 mod smoke;
 mod sound;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -279,6 +281,7 @@ struct TracksView {
     list: ghost_list::GhostList,
     editor: editor::Editor,
     builder: build::Builder,
+    shaper: shape::Shaper,
     /// The solution that was opened last by the layout in a drive's file, since it is not here any more.
     laid_out: Option<(TrackSource, tmds_core::ghosts::TrackLayout)>,
     lab: physics::LabView,
@@ -291,6 +294,8 @@ struct TracksView {
     /// What of the session the last picture showed, and how often playing had begun by then.
     drawn: (u64, u64, u8),
     went_behind: u64,
+    /// For [`TracksView::keep_up`]: whether the race ran in the last picture, and the step of who drives.
+    kept_up: (bool, i64),
     /// The camera is on the bumper of its car, which is not drawn then.
     on_board: bool,
     /// Somebody has dragged in the picture ([`TracksView::mouse_help`]).
@@ -387,6 +392,7 @@ impl TracksView {
             list: ghost_list::GhostList::default(),
             editor: editor::Editor::default(),
             builder: build::Builder::default(),
+            shaper: shape::Shaper::default(),
             laid_out: None,
             lab: physics::LabView::default(),
             foreground,
@@ -394,6 +400,7 @@ impl TracksView {
             above: camera::above(),
             drawn: (0, 0, 0),
             went_behind,
+            kept_up: (false, 0),
             on_board: false,
             has_dragged: false,
             view_id: None,
@@ -1230,6 +1237,7 @@ impl TracksView {
         }
         widgets::before_the_picture(ui, &self.playback.studio);
         self.follow_the_session();
+        self.keep_up(ui.ctx());
         self.renew_lines();
         if self.moving_sky {
             self.screen.turn_sky(ui);
@@ -1287,6 +1295,44 @@ impl TracksView {
         self.drawn = key;
     }
 
+    /// Whether the race can do with all pixels, by how long the pictures take.
+    fn keep_up(&mut self, ctx: &egui::Context) {
+        let before = self.screen.fewer.share();
+        let now = {
+            let s = self.playback.state();
+            let t = &s.stage.transport;
+            let (runs, step) = match s.drive.wheel() {
+                Some(w) => (w.is_running() && w.has_begun(), w.step_now()),
+                None => (t.playing, 0),
+            };
+            let is_driving = s.drive.wheel().is_some();
+            // In the countdown, or where somebody begins to watch.
+            let begins = match is_driving {
+                true => step <= 0 && self.kept_up.1 > 0,
+                false => runs && !self.kept_up.0,
+            };
+            self.kept_up = (runs, step);
+            fewer::Now {
+                is_on: is_driving || runs,
+                runs: runs && self.screen.picture.loading.is_none(),
+                begins,
+            }
+        };
+        if self.playback.fewer_pixels.get() {
+            let passed = ctx.input(|i| i.unstable_dt);
+            self.screen.fewer.turn(f64::from(passed), now);
+        } else {
+            self.screen.fewer = fewer::Fewer::default();
+        }
+        let share = self.screen.fewer.share();
+        if share != before {
+            // The lines are as wide as before.
+            let pixels = &self.lines.pixels;
+            pixels.set(pixels.get() * share / before);
+            self.screen.render_needed = true;
+        }
+    }
+
     /// How far the sky has turned: with the race, or by itself for whoever wants that.
     fn sky_angle(&self) -> Option<i32> {
         if self.moving_sky {
@@ -1341,6 +1387,7 @@ impl TracksView {
             },
             smoke: &smoke,
             over: &over,
+            share: Some(self.screen.fewer.share()).filter(|s| *s < 1.0),
             ..Frame::default()
         };
         let (rigs, playback) = (&self.rigs, &self.playback);
@@ -1854,6 +1901,9 @@ impl SourceView for TracksView {
         let mut gas = p.gas_by_itself.get();
         s.flag("tracks.gas_by_itself", &mut gas, false);
         p.gas_by_itself.set(gas);
+        let mut fewer = p.fewer_pixels.get();
+        s.flag("tracks.fewer_pixels", &mut fewer, true);
+        p.fewer_pixels.set(fewer);
         let mut is_short = p.state().wants_short_countdown();
         s.flag("tracks.short_countdown", &mut is_short, true);
         p.studio.want_short_countdown(is_short);
@@ -1893,12 +1943,49 @@ impl SourceView for TracksView {
         self.race_film(ctx, order)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn load_unseen(&mut self) {
+        self.screen.load(LOAD_BUDGET);
+    }
+
     fn show_block(&mut self, block: &Rc<my_block::ChangedBlock>) {
         self.show_my_block(Rc::clone(block));
     }
 
+    fn change_block(&mut self, block: tmds_core::blocks::BlockName) {
+        if matches!(self.state, DataState::NotRead | DataState::Reading) {
+            self.read_data();
+        }
+        let command = shape::change(&self.playback.state(), block);
+        self.playback.studio.send(command);
+    }
+
+    fn worn_block(&self) -> Option<Rc<tmds_core::blocks::BlockFile>> {
+        let worn = self.screen.picture.my_block.as_ref();
+        worn.filter(|b| b.has_shape())?.file.clone()
+    }
+
+    fn wear_next(&mut self, file: &Rc<tmds_core::blocks::BlockFile>) -> bool {
+        self.wear_next_version(file)
+    }
+
+    fn wants_to_go_on(&mut self) -> Option<String> {
+        self.shaper.goes_on.take()
+    }
+
+    fn edit_block(
+        &mut self,
+        file: &Rc<tmds_core::blocks::BlockFile>,
+        item: Option<crate::library::index::Meant>,
+    ) -> Result<(), String> {
+        self.edit_own_block(file, item)
+    }
+
     fn use_block(&mut self, file: &Rc<tmds_core::blocks::BlockFile>) -> Result<(), String> {
-        self.use_own_block(file)
+        self.use_own_block(file)?;
+        // It is seen on a track, and not behind the block editor.
+        self.leave_the_shaper_for_another();
+        Ok(())
     }
 
     fn open_track(&mut self, track: TrackSource) -> bool {
@@ -1951,7 +2038,7 @@ impl SourceView for TracksView {
     fn beside(&mut self, ui: &mut egui::Ui) {
         let is_shown = matches!(self.state, DataState::Ready(_));
         // The builder has a layout of its own.
-        let is_building = self.builder.is_open();
+        let is_building = self.builder.is_open() || self.shaper.is_open();
         if is_shown && !self.is_driving() && !self.is_editing() && !is_building {
             self.ways(ui);
         }
@@ -1983,7 +2070,7 @@ impl SourceView for TracksView {
             return;
         }
         self.open_the_last_built();
-        if self.builder_ui(ui) {
+        if self.shaper_ui(ui) || self.builder_ui(ui) {
             return;
         }
         self.leave_the_film_card(ui.ctx());

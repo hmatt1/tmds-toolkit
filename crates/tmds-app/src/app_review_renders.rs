@@ -339,6 +339,90 @@ fn write_film_review_renders() {
     }
 }
 
+/// The card of *Programs and AI* while a program saves a video, and after one was refused.
+#[cfg(windows)]
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
+fn write_programs_video_review_renders() {
+    let dir = folder();
+    let Some(shared) = gpu("write_programs_video_review_renders") else {
+        return;
+    };
+    let videos = dir.join("Videos of programs");
+    std::fs::create_dir_all(&videos).expect("a folder");
+    for size in [DESKTOP, PHONE] {
+        let mut a = App::with_the_game(&shared, size, &dir);
+        a.click_if_there("OK");
+        // As it is chosen in a dialog, without the long form of a path.
+        let shown = videos
+            .to_str()
+            .expect("plain")
+            .trim_start_matches(r"\\?\")
+            .to_owned();
+        let chosen = tmds_rpc::VideosFolder::choose(shown.as_ref()).expect("a good one");
+        a.app.choose_videos_folder(Some(&chosen));
+        a.app.host.door.folder = Some(dir.join("join"));
+        a.app.host.door.let_in().expect("on");
+        let mut program = a.app.host.caller();
+        let film = json!({ "to": { "app": "race" }, "size_px": [1280, 720], "speed": 0.25 });
+        let asks = |mut p: crate::host::door::Remote, film: serde_json::Value| {
+            std::thread::spawn(move || (p.ask("video.export", film).map(drop), p))
+        };
+        let hello = std::thread::spawn(move || {
+            let name = json!({ "name": "Film maker" });
+            program.ask("app.hello", name).expect("hello");
+            program
+        });
+        let turn = |a: &mut App<'_>| {
+            let ctx = a.w.ctx.clone();
+            a.app.serve_programs(&ctx);
+            a.frame();
+        };
+        let patience = Patience::new();
+        while !hello.is_finished() {
+            turn(&mut a);
+            patience.check("hello");
+        }
+        let work = asks(hello.join().expect("no panic"), film.clone());
+        let is_at = |a: &App<'_>| {
+            let all = a.app.host.door.guests(&a.app.host.shell().session());
+            all.first().and_then(|g| g.films)
+        };
+        while is_at(&a) < Some(12) {
+            turn(&mut a);
+            patience.check("a part of it");
+        }
+        let app = &mut a.app;
+        a.w.click("More\u{2026}", |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+        for _ in 0..40 {
+            turn(&mut a);
+        }
+        a.save("programs_1_video");
+        a.tell("programs_1_video");
+        a.press_only("Cancel the video");
+        while !work.is_finished() {
+            turn(&mut a);
+            patience.check("the end of it");
+        }
+        a.app.host.door.videos().has_written(19_999_000_000);
+        let work = asks(work.join().expect("no panic").1, film);
+        while !work.is_finished() {
+            turn(&mut a);
+            patience.check("the refusal");
+        }
+        for _ in 0..5 {
+            turn(&mut a);
+        }
+        a.save("programs_2_refused");
+        a.tell("programs_2_refused");
+        a.app.stop_programs();
+    }
+    let _ = std::fs::remove_dir_all(&videos);
+    let _ = std::fs::remove_dir_all(dir.join("join"));
+}
+
 /// The way to a race on a phone, upright and on its side, and on a tablet: from the first page to the finish and what comes after it. What can be pressed
 /// there and is smaller than a finger is written down.
 #[test]
@@ -375,7 +459,7 @@ fn write_phone_review_renders() {
         a.close();
         a.press_last("Details");
         a.look("08_details");
-        a.press_last("Ghosts (3)");
+        a.press_ghosts();
         a.look("09_ghosts");
         a.press_last("Details");
         a.press_last("Tracks");
@@ -421,7 +505,7 @@ fn write_phone_review_renders() {
         a.look("19_video");
         a.press_last("Close");
         a.press_last("Details");
-        a.press_last("Ghosts (4)");
+        a.press_ghosts();
         a.look("20_against");
         a.press_last("Against: My best");
         a.look("21_rivals");
@@ -438,13 +522,144 @@ fn write_phone_review_renders() {
         a.look("23_finish_stored");
         a.press_last("Watch it");
         a.look("24_watched");
-        if a.w.find("Checkpoints").is_none() && a.w.find("Ghosts (").is_none() {
+        if a.w.find("Checkpoints").is_none() && a.w.ghosts_tab().is_none() {
             a.press_last("Details");
         }
         a.press_last("Track");
         a.reach("More options");
         a.press_last("More options");
         a.save_model();
+    }
+}
+
+/// The block editor: from the page *Blocks* into it, a hill, one that is too steep, a point that is pulled, one level up, and the test drive.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
+fn write_block_editor_renders() {
+    let dir = folder();
+    let Some(shared) = gpu("write_block_editor_renders") else {
+        return;
+    };
+    let only = std::env::var("TMDS_RENDER_ONLY").unwrap_or_default();
+    for size in [DESKTOP, PHONE, LYING] {
+        if !only.is_empty() && only != size[0].to_string() {
+            continue;
+        }
+        let is_phone = size != DESKTOP;
+        let mut a = App::new(&shared, size, &dir);
+        if is_phone {
+            crate::phone::has_no_mouse(&a.w.ctx);
+            crate::touch::set_used(&a.w.ctx, true);
+            a.settle();
+        }
+        a.add_the_game();
+        a.click_if_there("OK");
+        let page = |a: &mut App| {
+            let titles: Vec<&str> = a.app.source_views.iter().map(|v| v.title()).collect();
+            let blocks = view_named(&titles, "Blocks").expect("the page");
+            a.app.mode = Some(blocks);
+            a.app.desk.page = Page::Views;
+            a.settle();
+            a.app.source_views[blocks]
+                .select("sta/0x02")
+                .expect("a block");
+            a.settle();
+        };
+        page(&mut a);
+        a.save("60_page");
+        a.click("Change this block");
+        a.settle();
+        a.save("61_new");
+        a.click("Hill");
+        a.save("62_hill");
+        // A second later it is stored.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        a.settle();
+        a.save("62_just_stored");
+        a.click_if_there("OK");
+        a.settle();
+        a.save("62_stored");
+        a.call("own.shape", json!({ "kind": "hill", "height_m": 3 }));
+        a.settle();
+        a.save("63_steep");
+        a.click("Make it 1 m");
+        a.call("own.lift", json!({ "points": [[5, 3]], "by_m": 2 }));
+        a.settle();
+        a.save("64_pulled");
+        a.click("Jump");
+        a.click("One level up");
+        a.save("65_raised");
+        let short = json!({ "kind": "hill", "height_m": 3, "length_m": 8 });
+        a.call("own.shape", short);
+        a.settle();
+        a.save("65_short");
+        a.call("own.shape", json!({ "kind": "dip", "height_m": 5 }));
+        a.settle();
+        a.save("65_serious");
+        a.click("Waves");
+        a.click("On the ground");
+        a.press_only("Test drive");
+        a.until(|a| a.step().is_some());
+        for _ in 0..40 {
+            a.frame();
+        }
+        a.save("66_test_drive");
+        a.hold(eframe::egui::Key::ArrowUp, true);
+        for _ in 0..75 {
+            a.frame();
+        }
+        a.hold(eframe::egui::Key::ArrowUp, false);
+        a.save("67_over_it");
+        a.call("drive.stop", json!({}));
+        a.settle();
+        a.save("68_back");
+        a.tell("68_back");
+
+        // Its ground: a strip of grass, and a boost behind it.
+        a.call("own.shape", json!({ "kind": "hill" }));
+        a.settle();
+        a.click("Ground");
+        a.settle();
+        a.save("68_ground");
+        let row = |x: i32| (0..8).map(move |z| [x, z]);
+        let grass: Vec<[i32; 2]> = row(2).chain(row(3)).collect();
+        a.call("own.ground", json!({ "ground": "grass", "fields": grass }));
+        a.settle();
+        a.save("69_grass");
+        let boost: Vec<[i32; 2]> = row(5).collect();
+        a.call("own.ground", json!({ "ground": "boost", "fields": boost }));
+        a.settle();
+        a.save("69_boost");
+        a.click("Shape");
+        a.settle();
+        // It is in the library, with a page of its own. Another day, the same block of the game: go on, or begin anew.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        a.settle();
+        a.call("own.delete", json!({}));
+        a.settle();
+        let id = {
+            let index = a.app.desk.library.index().expect("a list");
+            let block = index.kept().find(|i| i.block.is_some());
+            block.expect("the block").id.clone()
+        };
+        let ctx = a.w.ctx.clone();
+        let thing = crate::library::pages::Thing::Stored(id);
+        let show = crate::library::pages::Act::Show(thing);
+        a.app.act(&show, &ctx);
+        a.settle();
+        a.save("70_its_page");
+        page(&mut a);
+        a.click("Change this block");
+        a.settle();
+        a.save("71_question");
+        page(&mut a);
+        let titles: Vec<&str> = a.app.source_views.iter().map(|v| v.title()).collect();
+        let blocks = view_named(&titles, "Blocks").expect("the page");
+        a.app.source_views[blocks]
+            .select("sta/0x04")
+            .expect("a start");
+        a.settle();
+        a.save("72_grey");
     }
 }
 
@@ -610,7 +825,7 @@ impl App<'_> {
 
     fn reach(&mut self, text: &str) {
         let app = &mut self.app;
-        let tab = self.w.find("Ghosts (").expect("the tabs").center();
+        let tab = self.w.ghosts_tab().expect("the tabs").1.center();
         self.w.scroll_at(tab + egui::vec2(0.0, 90.0), text, |ui| {
             eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
         });
@@ -652,6 +867,12 @@ impl App<'_> {
 
 impl App<'_> {
     /// Presses the last of these: what lies on top is painted last.
+    fn press_ghosts(&mut self) {
+        let (_, tab) = self.w.ghosts_tab().expect("the tabs");
+        self.click_at(tab.center());
+        self.settle();
+    }
+
     fn press_last(&mut self, text: &str) {
         let all = self.w.places.iter().rev();
         let is_it = |t: &str| t.lines().next() == Some(text);
@@ -771,7 +992,7 @@ fn write_app_review_renders() {
         a.click_if_there("OK");
         a.call("ghosts.set", json!({ "ghosts": "g1", "opacity": 0.5 }));
         a.click_if_there("Details");
-        a.click_if_there("Ghosts (4)");
+        a.press_ghosts();
         a.save("9_list");
         // On a phone the list has all of the window.
         a.click_if_there("Details");
@@ -819,7 +1040,7 @@ fn write_programs_review_renders() {
         a.settle();
         a.click_if_there("OK");
         a.save("programs_1_as_ever");
-        a.click("Programs");
+        a.click("Programs and AI");
         a.save("programs_2_off");
         a.click("Let programs join");
         a.save("programs_3_on");
@@ -862,7 +1083,7 @@ fn write_programs_review_renders() {
         ask(&mut a, "lines.set", json!({ "shown": true }));
         a.settle();
         a.save("programs_4_joined");
-        a.click("Programs");
+        a.click("Programs and AI");
         a.save("programs_5_line");
         ask(&mut a, "drive.start", json!({}));
         ask(&mut a, "drive.hold", json!({ "accelerate": true }));
@@ -983,6 +1204,74 @@ fn write_builder_touch_review_renders() {
             a.finger("Gas", false);
             a.save(&format!("f3_{name}_from_here"));
         }
+    }
+}
+
+/// What makes things easier to find (`docs/studio/finding-things.md`): the ways to the guide, the page with ghosts and lines, the way from a test drive to a race, and the card for
+/// programs.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
+fn write_finding_review_renders() {
+    let dir = folder();
+    let Some(shared) = gpu("write_finding_review_renders") else {
+        return;
+    };
+    for size in [DESKTOP, PHONE, SMALL_TABLET] {
+        let is_phone = size == PHONE;
+        let mut a = App::new(&shared, size, &dir);
+        if size != DESKTOP {
+            crate::phone::has_no_mouse(&a.w.ctx);
+            a.settle();
+        }
+        a.save("find_1_start");
+        a.add_the_game();
+        a.click_if_there("OK");
+        a.save("find_2_race");
+        if a.w.ghosts_tab().is_none() {
+            a.press_last("Details");
+        }
+        a.press_ghosts();
+        a.save("find_3_ghosts");
+        a.tell("find_3_ghosts");
+        if size != DESKTOP {
+            a.press_last("Close");
+        } else {
+            a.click("Programs and AI");
+            a.save("find_4_programs");
+            a.click("Programs and AI");
+        }
+        if size == SMALL_TABLET {
+            continue;
+        }
+        a.call(
+            "build.new",
+            json!({ "environment": "stadium", "open": true }),
+        );
+        a.settle();
+        a.put(is_phone);
+        a.put(is_phone);
+        a.click("Show finish blocks");
+        a.put(is_phone);
+        a.press_only("Test drive");
+        a.until(|a| a.step() >= Some(-100));
+        a.hold(eframe::egui::Key::ArrowUp, true);
+        a.until(|a| a.w.text.contains("Drive again") || a.step() >= Some(1500));
+        a.hold(eframe::egui::Key::ArrowUp, false);
+        // Its card comes up slowly.
+        for _ in 0..60 {
+            a.frame();
+        }
+        a.save("find_5_test_drive");
+        a.click("Race it");
+        a.save("find_6_race_it");
+        a.press_last("Library");
+        a.save("find_7_library");
+        let middle = eframe::egui::vec2(size[0] as f32 / 2.0, size[1] as f32 / 2.0);
+        let app = &mut a.app;
+        a.w.scroll_at(middle.to_pos2(), "How to use it", |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+        a.save("find_8_library_below");
     }
 }
 

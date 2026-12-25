@@ -403,7 +403,7 @@ pub trait Work: Send { fn go(&mut self, more: &mut dyn FnMut() -> bool) -> Progr
 - Work of the host, such as uploading a track's models, is reported as a job as well. `view.export_picture` waits for it, so a script never
   gets a half-built track.
 
-Outside, a job is its id, `jobs.get`, `jobs.wait`, `jobs.cancel`, and the events `jobs.progress` (at most ten per second) and `jobs.finished`.
+Outside, a job is its id, `jobs.get`, `jobs.wait`, `jobs.cancel`, and the events `jobs.changed` (at most four times a second) and `jobs.finished`.
 
 ## 8. From the state to a picture
 

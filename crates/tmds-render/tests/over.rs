@@ -42,6 +42,43 @@ fn draw(r: &mut Renderer, size: [u32; 2], part: Option<[u32; 4]>) -> (RgbaImage,
     (after, ground.pixel(0, 0).expect("a pixel"))
 }
 
+/// A frame that is drawn with fewer pixels than it is shown with: what lies over it is the same to the last pixel, and the frame reaches every edge.
+#[test]
+fn what_lies_over_a_smaller_frame_keeps_its_pixels() {
+    let Some(shared) = gpu("what_lies_over_a_smaller_frame_keeps_its_pixels") else {
+        return;
+    };
+    let mut r = Renderer::new(&shared.device, &shared.queue);
+    let shown = [780, 585];
+    let (all, ground) = draw(&mut r, shown, None);
+    let empty = r.upload(&RenderModel::default()).expect("empty model");
+    let image = r.upload_texture(&picture()).expect("upload");
+    let over = OverDraw::new(&image, [100, 50]);
+    let scene = presets::neutral(Camera::default());
+    for size in [[585, 439], [390, 293], [1, 1], shown] {
+        let target = r.create_target_shown(size, shown).expect("target");
+        assert_eq!([target.width(), target.height()], size);
+        assert_eq!(target.shown_size(), shown);
+        r.render(&target, &empty, &scene).expect("render");
+        // Without anything over it as well, and not on top of the last one.
+        r.draw_over(&target, &[over]).expect("draws");
+        r.draw_over(&target, &[]).expect("nothing over it");
+        let bare = pollster::block_on(r.read_rgba(&target)).expect("readback");
+        if size != shown {
+            assert!(bare.is_uniform(), "{size:?}");
+            assert_eq!(bare.pixel(0, 0), Some(ground), "{size:?}");
+        }
+        r.render(&target, &empty, &scene).expect("render");
+        r.draw_over(&target, &[over]).expect("draws");
+        assert_eq!((r.take_error(), target.frame().error()), (None, None));
+        let now = pollster::block_on(r.read_rgba(&target)).expect("readback");
+        assert_eq!([now.width, now.height], shown);
+        assert!(now.rgba == all.rgba, "{size:?}: another picture");
+    }
+    let e = r.create_target_shown([10, 10], [0, 10]);
+    assert!(matches!(e, Err(RenderError::TargetSize { .. })));
+}
+
 /// The colour in the middle of a pixel of the DS screen.
 fn at(image: &RgbaImage, x: f32, y: f32) -> [u8; 4] {
     let f = OverFit::new([image.width, image.height], [0.5, 0.5]);

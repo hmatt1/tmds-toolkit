@@ -77,6 +77,8 @@ pub struct Frame<'a> {
     pub smoke: &'a [PuffDraw],
     /// Over all of it, the last one on top. [`HeldOver`] has them.
     pub over: &'a [PictureDraw],
+    /// Drawn with this share of the pixels in each direction, all but what is over it (`fewer.rs`). `None`: with all.
+    pub share: Option<f32>,
 }
 
 /// What went wrong with the overlays and the frame. The lines have their own ([`HeldLines::error`]).
@@ -205,13 +207,13 @@ impl TrackPicture {
 
     /// Models that were made here, in place of the game's at some pieces, instead of those from before. Whoever places the track anew has to say anew which pieces those are, and at
     /// another time of day they have to be made anew.
-    #[cfg_attr(
-        not(all(test, not(target_arch = "wasm32"))),
-        allow(dead_code, reason = "the block editor's window comes next")
-    )]
     pub fn wear(&mut self, worn: Vec<Worn>) {
         self.worn = worn;
         self.errors.worn = None;
+    }
+
+    pub fn worn(&self) -> &[Worn] {
+        &self.worn
     }
 
     /// No track is shown.

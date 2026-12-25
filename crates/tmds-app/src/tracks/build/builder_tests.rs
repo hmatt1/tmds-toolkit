@@ -2046,6 +2046,59 @@ fn race_it_and_back() {
     assert!(s.v.builder.work.is_some() && !s.v.playback.has_race());
 }
 
+/// The card after a test drive leads to the race as well, where drives stay with their ghosts. The best time of the test drive is not lost by that, and nothing drives any more.
+#[test]
+#[ignore = "needs TMDS_ROM and a graphics card"]
+fn from_the_test_drive_to_a_race() {
+    let gpu = crate::test_gpu::gpu("from_the_test_drive_to_a_race");
+    for size in [DESKTOP, PHONE] {
+        let mut s = Site::with(Window::new(gpu.as_ref(), size));
+        for _ in 0..3 {
+            s.v.builder.now += 1.0;
+            s.v.put_it_down();
+            s.frames(2);
+        }
+        s.press("Show finish blocks");
+        s.v.put_it_down();
+        s.wait();
+        let number = s.work().number;
+        s.down(Key::Enter, true, false);
+        s.down(Key::Enter, false, false);
+        s.until_step(-120);
+        assert!(!s.says("Race it"), "{}", s.w.text);
+        s.down(Key::ArrowUp, true, false);
+        for _ in 0..5000 {
+            if s.says("Drive again") {
+                break;
+            }
+            s.frames(1);
+        }
+        s.down(Key::ArrowUp, false, false);
+        s.wait();
+        let at = s.w.find("Race it").expect("the way to a race");
+        assert!(at.right() < size[0] as f32 && at.bottom() < size[1] as f32);
+        s.press("Race it");
+        s.frames(5);
+        assert!(!s.drives() && !s.v.is_testing() && s.v.builder.work.is_none());
+        assert!(s.v.playback.has_race(), "{}", s.w.text);
+        assert_eq!(s.v.shown_built(), Some(number));
+        assert!(s.says("Drive") && !s.says("Fits here"), "{}", s.w.text);
+        let has_best = {
+            let state = s.v.playback.state();
+            let kit = state.building.kit().expect("a game");
+            let track = state.doc.built(number).expect("the track");
+            let record = state.building.record(number).expect("its record");
+            record.best(kit.fingerprint(track)).is_some()
+        };
+        assert!(has_best, "its best time stays with the track");
+        // Going there once is once: back in the builder it stays open.
+        s.call("build.open", json!({ "track": format!("t{number}") }));
+        s.frames(5);
+        assert_eq!(s.work().number, number);
+        assert_eq!(s.w.problems, Vec::<String>::new());
+    }
+}
+
 /// Beside a track of the game is the button that makes a copy of it, and the way back from there leads to that track.
 #[test]
 #[ignore = "needs TMDS_ROM"]

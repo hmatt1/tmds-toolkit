@@ -73,6 +73,8 @@ pub fn from_here(has_laps: bool, is_platform: bool, between: &str) -> String {
 
 /// From a track that is only looked at into the builder.
 pub const BUILD_ON: &str = "Build on it";
+/// What **Race it** does.
+pub const RACE_IT: &str = "As on every track: what you drive there can be kept, with its ghost";
 /// From a track that is not one's own.
 pub const BUILD_ON_A_COPY: &str = "Build on this track";
 /// The same beside a puzzle, whose blocks and goals the copy does not go by.

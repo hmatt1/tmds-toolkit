@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::Hash;
 
 use tmds_render::math::transform_dir;
+use tmds_render::presets::NO_SPECULAR;
 use tmds_render::{Material, MaterialTexture, ModelTransform, RenderModel, Rgb5, RgbaTexture};
 
 use super::compare::is_same;
@@ -77,7 +78,7 @@ impl DsModel {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DsMaterial {
-    /// The game's block's own, or a new one that begins with `own_`. At most 16 letters, and each only once in a model.
+    /// The game's block's own, or a new one that begins with `own_`, or one of the names by which the game knows what does not shine. At most 16 letters, and each only once in a model.
     pub name: String,
     /// It is one of the game's block's. What is not here can be taken from there: which palette, how it reflects.
     pub is_the_games: bool,
@@ -209,6 +210,12 @@ impl Known {
         }
         let mut all = o.document.models.iter().flat_map(|m| &m.textures);
         if all.any(|t| known.picture(t).is_none()) {
+            // The landscape's ground is loaded before any block, and stays (`trackSceneLoad`): whoever has its picture on a block gets it for nothing.
+            let ground = tmds_core::tracks::ground_name(environment);
+            let ground = tmds_core::pieces::model_file(&format!("misc/{ground}/{ground}"));
+            if let Ok(model) = read(&ground.to_ascii_lowercase()) {
+                add(&mut known, model.textures);
+            }
             // One of another block of the environment costs nothing, either.
             let others = game.catalog.env(environment).pieces.values();
             let others = others.flat_map(|p| {
@@ -257,6 +264,8 @@ struct Work<'a> {
     smaller: BTreeSet<String>,
     fewer_colours: BTreeSet<String>,
     thin: BTreeSet<String>,
+    /// They do not shine here, and there is no name left by which the game would know that.
+    shines: BTreeSet<String>,
     too_small: usize,
 }
 
@@ -300,6 +309,7 @@ pub(super) fn layer(
         smaller: BTreeSet::new(),
         fewer_colours: BTreeSet::new(),
         thin: BTreeSet::new(),
+        shines: BTreeSet::new(),
         too_small: 0,
     };
     let model = w.model(layer, saved_at)?;
@@ -315,6 +325,7 @@ pub(super) fn layer(
         "The game gives materials its own colours, so these colours are in pictures now",
     );
     say(&w.glows, "These do not glow there");
+    say(&w.shines, "These shine a little there");
     say(&w.smaller, "These pictures are smaller there");
     say(&w.fewer_colours, "These pictures have fewer colours there");
     say(
@@ -424,16 +435,31 @@ impl Work<'_> {
                 names.insert(k.name.to_ascii_lowercase());
             }
         }
+        // Which materials do not shine the game knows by their names alone, so a new one made of such a one gets another name of these.
+        let is_dull = |name: &str| NO_SPECULAR.iter().any(|n| n.eq_ignore_ascii_case(name));
+        let theirs = self.known.materials.iter().map(|n| n.to_ascii_lowercase());
+        names.extend(theirs.filter(|n| is_dull(n)));
+        let shines = &mut self.shines;
         let mut given = BTreeSet::new();
         let materials = kinds.into_iter().map(|(k, triangles)| {
             // One of the game's in two looks: only one can have the name.
             let is_the_games =
                 self.known.materials.contains(&k.name) && given.insert(k.name.clone());
             DsMaterial {
-                name: if is_the_games {
-                    k.name
-                } else {
-                    own_name(&k.name, &mut names)
+                name: match is_the_games {
+                    true => k.name,
+                    false => {
+                        let mut free = NO_SPECULAR.iter().filter(|_| is_dull(&k.name));
+                        match free.find(|n| names.insert(n.to_ascii_lowercase())) {
+                            Some(n) => (*n).to_owned(),
+                            None => {
+                                if is_dull(&k.name) {
+                                    shines.insert(k.name.clone());
+                                }
+                                own_name(&k.name, &mut names)
+                            }
+                        }
+                    }
                 },
                 is_the_games,
                 polygon_attr: k.polygon_attr,

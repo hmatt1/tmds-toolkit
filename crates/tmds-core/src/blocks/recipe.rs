@@ -11,7 +11,7 @@ use super::file::is_clear;
 use super::lift::{
     Change, FIELDS, Ground, LIFT_RULE, Lift, LiftError, Lifted, change_block, forms,
 };
-use super::{BlockName, Shape};
+use super::{BlockName, Look, Shape};
 use crate::pieces::Catalog;
 
 /// The entry in the file.
@@ -68,7 +68,7 @@ pub enum Base {
     File,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recipe {
     pub base: Base,
     /// The footprint by x and by z.
@@ -89,6 +89,8 @@ pub struct Recipe {
 
 /// The entries of the shapes, on the ground and raised.
 const SHAPES: [&str; 2] = ["ground.hzc", "raised.hzc"];
+/// The same of the looks.
+const LOOKS: [&str; 2] = ["ground.glb", "raised.glb"];
 
 impl Recipe {
     pub fn new(base: BlockName, cells: [u8; 2], heights: Vec<i16>) -> Self {
@@ -113,6 +115,12 @@ impl Recipe {
     /// Whether everything in it is known here. Only then the shapes can be made anew.
     pub fn is_understood(&self) -> bool {
         self.more.is_empty()
+    }
+
+    /// Whether somebody has given some of its fields another ground.
+    pub fn is_painted(&self) -> bool {
+        let mut fields = self.grounds.iter().flat_map(|g| &g.1);
+        fields.any(Option::is_some)
     }
 
     /// # Errors
@@ -349,6 +357,20 @@ impl Recipe {
         self.made.get(SHAPES[usize::from(is_raised)]) == Some(&sum(shape))
     }
 
+    /// The same of a look. One that is not named here was changed elsewhere, and is what is to be seen; else the recipe is.
+    pub fn has_made_look(&self, is_raised: bool, look: &Look) -> bool {
+        self.made.get(LOOKS[usize::from(is_raised)]) == Some(&hex(&look.sum()))
+    }
+
+    /// Notes the look that came out for one form. `None`: there is none.
+    pub fn note_look(&mut self, is_raised: bool, look: Option<&Look>) {
+        let name = LOOKS[usize::from(is_raised)];
+        match look {
+            Some(look) => self.made.insert(name.into(), hex(&look.sum())),
+            None => self.made.remove(name),
+        };
+    }
+
     /// Notes what came out, so that a change made elsewhere is seen, and whoever gets only the recipe can compare.
     pub fn note(&mut self, lifted: &Lifted) {
         for (name, shape) in SHAPES.into_iter().zip([&lifted.ground, &lifted.raised]) {
@@ -361,7 +383,11 @@ impl Recipe {
 }
 
 fn sum(shape: &Shape) -> String {
-    shape.sum().iter().map(|b| format!("{b:02x}")).collect()
+    hex(&shape.sum())
+}
+
+fn hex(sum: &[u8]) -> String {
+    sum.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn number(v: Option<&Value>, key: &'static str) -> Result<u64, RecipeError> {

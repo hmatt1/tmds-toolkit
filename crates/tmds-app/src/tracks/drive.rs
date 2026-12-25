@@ -282,7 +282,7 @@ const PAD_LIMIT: &str = if cfg!(target_arch = "wasm32") {
 };
 
 /// "2026-12-23", from days since 1970-01-01 ([the rule](https://howardhinnant.github.io/date_algorithms.html#civil_from_days)).
-fn date(days: u32) -> String {
+pub fn date(days: u32) -> String {
     let z = u64::from(days) + 719_468;
     let (era, of_era) = (z / 146_097, z % 146_097);
     let year = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
@@ -522,6 +522,20 @@ fn rivals(p: &Playback, w: &mut Widgets<'_>) {
         countdown_switch(p, w);
         store_switch(p, w);
         gas_switch(p, w);
+        pixels_switch(p, w, true);
+    }
+}
+
+/// Whether a race that cannot keep up has a picture with fewer pixels. `says`: also what that is, where nobody can rest a mouse on it.
+pub(super) fn pixels_switch(p: &Playback, w: &mut Widgets<'_>, says: bool) {
+    const DOES: &str =
+        "Only while a race can't keep up. Clock, buttons and saved videos stay sharp.";
+    let mut on = p.fewer_pixels.get();
+    w.checkbox_here(&mut on, "Fewer pixels when it is slow", DOES);
+    p.fewer_pixels.set(on);
+    if says {
+        w.ui.set_max_width(260.0);
+        w.ui.vertical(|ui| ui.weak(DOES));
     }
 }
 
@@ -865,7 +879,11 @@ impl TracksView {
         let key = |i: usize| of[i].1.as_deref().map(|k| (of[i].0, k));
         let word = TO_THE[usize::from(!to_start)];
         let pause = if paused { "Resume" } else { "Pause" };
-        let stops = if is_test { BACK } else { "Stop" };
+        let stops = match (self.shaper.drive.is_some(), is_test) {
+            (true, _) => super::shape::trial::BACK,
+            (_, true) => BACK,
+            _ => "Stop",
+        };
         let stops_with = is_test.then_some((Does::Pause, "Esc"));
         // Everything in the bar, with the longer word where there are two: nothing moves away under the pointer.
         let mut row = vec![
@@ -1071,7 +1089,8 @@ impl TracksView {
             let text = drive_hint::text(w, |d| crate::keys::shown(ui.ctx(), &s.keys, d));
             let taken = self.lower_edge(ui.ctx(), rect);
             // Above what is said of a slow computer, and above what else is said.
-            let lift = if w.late() > TOO_LATE { 26.0 } else { 0.0 };
+            let says = w.late() > TOO_LATE || self.screen.fewer.is_news();
+            let lift = if says { 26.0 } else { 0.0 };
             let lift = lift + over_the_race_height(ui.ctx());
             drive_hint::paint(&ui.painter().with_clip_rect(rect), rect, text, taken, lift);
         }
@@ -1108,6 +1127,8 @@ impl TracksView {
             && !self.sound_open.get()
             // The arrows are there.
             && !self.has_lab()
+            // Nothing lies over the block that somebody is about to drive over, and the line below says how.
+            && !(self.shaper.drive.is_some() && !w.has_been_driven())
             && w.refused().is_none()
         {
             // A program lets the time go by itself, and no key of the person's does anything for it.
@@ -1145,6 +1166,10 @@ impl TracksView {
             let at = egui::pos2(rect.center().x, below);
             let slow = "This computer is busy: the race runs slower.";
             say(&p, at, Align2::CENTER_BOTTOM, slow, 14.0, Color32::WHITE);
+        } else if self.screen.fewer.is_news() {
+            let at = egui::pos2(rect.center().x, below);
+            let fewer = "The picture has fewer pixels now, to keep up.";
+            say(&p, at, Align2::CENTER_BOTTOM, fewer, 14.0, Color32::WHITE);
         }
     }
 

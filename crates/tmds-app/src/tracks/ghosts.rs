@@ -28,6 +28,8 @@ pub struct Playback {
     pub on_the_timeline: bool,
     /// Who drives with fingers only steers and brakes (`docs/studio/touch.md`).
     pub gas_by_itself: Cell<bool>,
+    /// A race that cannot keep up may have a picture with fewer pixels (`fewer.rs`).
+    pub fewer_pixels: Cell<bool>,
     /// The camera behind the car of the race with this serial number.
     chase: RefCell<Option<(u64, Chase)>>,
 }
@@ -42,6 +44,7 @@ impl Playback {
             names: true,
             on_the_timeline: false,
             gas_by_itself: Cell::new(false),
+            fewer_pixels: Cell::new(true),
             chase: RefCell::new(None),
         }
     }
@@ -57,6 +60,7 @@ impl Playback {
             names,
             on_the_timeline,
             gas_by_itself: _,
+            fewer_pixels: _,
             chase: _,
         } = other;
         self.versus = *versus;

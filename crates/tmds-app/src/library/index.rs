@@ -894,12 +894,34 @@ impl Index {
         self.lets_go(&was);
     }
 
+    /// What it is called then. An older version of a block comes back beside the one that has its name: nobody could tell the two apart.
+    fn name_out_of_bin(&self, at: usize) -> String {
+        const OLDER: &str = " (older)";
+        let i = &self.items[at];
+        let taken: Vec<&str> = self.kept().map(|i| i.name.as_str()).collect();
+        let accepted = |name: &str| super::rules::accepted(name, &taken);
+        if i.own_kind() != BLOCK || accepted(&i.name).as_deref() == Some(i.name.as_str()) {
+            return i.name.clone();
+        }
+        let name = match i.version_of() {
+            Some(_) if !i.name.ends_with(OLDER) => {
+                let room = super::rules::MAX_NAME - OLDER.len();
+                let start: String = i.name.chars().take(room).collect();
+                format!("{}{OLDER}", start.trim_end())
+            }
+            _ => i.name.clone(),
+        };
+        accepted(&name).unwrap_or(name)
+    }
+
     /// Takes it out again. It has everything that it had, and its place on the list.
     fn out_of_bin(&mut self, at: usize, now: u64) {
+        let name = self.name_out_of_bin(at);
         let i = &mut self.items[at];
         let Some(was) = i.was().map(str::to_owned) else {
             return;
         };
+        i.name = name;
         i.kind = i.own_kind().to_owned();
         i.bin = None;
         i.put_back = Some(now);

@@ -246,6 +246,11 @@ fn every_from_and_to_is_seen() {
     for s in specs() {
         for f in s.fields {
             let is_file = matches!(f.name, "from" | "to");
+            // The app writes videos itself, where the person has said: of a path nobody there wants to know anything.
+            let in_the_app = s.needs(&mut json!({ f.name: { "app": "a" } })).writes_app;
+            let is_video = f.name == "to" && s.name == "video.export";
+            assert_eq!(in_the_app.is_some(), is_video, "{} {}", s.name, f.name);
+            let is_file = is_file && !is_video;
             let mut params = json!({ f.name: { "path": "a/b" } });
             let needs = s.needs(&mut params);
             let found = needs.reads_file.is_some() || needs.writes_file.is_some();
@@ -260,8 +265,8 @@ fn every_from_and_to_is_seen() {
         }
     }
     assert_eq!(
-        seen, 9,
-        "ghosts.import, build.import, two for tables, five for writing"
+        seen, 8,
+        "ghosts.import, build.import, two for tables, four for writing"
     );
 }
 
@@ -498,6 +503,7 @@ fn limits_are_as_the_schemas_say() {
         "build.new",
         json!({ "environment": "rally", "open": true }),
     );
+    call(&mut s, "own.new", json!({ "of": "ral/0x01", "open": true }));
     // Those of the host's commands are tried where the host is.
     let is_ours = |method: &str| spec(method).is_some_and(|s| !s.of_the_host);
     for (method, field, min, max) in LIMITS.iter().filter(|l| is_ours(l.0)) {
@@ -515,6 +521,8 @@ fn limits_are_as_the_schemas_say() {
             "runs.insert_steps" => json!({ "run": "g2", "at_step": 0, "steps": 1 }),
             "runs.delete_steps" => json!({ "run": "g2", "from_step": 0, "to_step": 10 }),
             "runs.try" => json!({ "run": "g2", "variants": [] }),
+            "own.shape" => json!({ "kind": "hill" }),
+            "own.lift" => json!({ "points": [[4, 4]] }),
             "build.move" => json!({ "block": { "block": "ral/0x04", "cell": [8, 0, 17] } }),
             "build.fits" => json!({ "end": { "cell": [8, 0, 17], "side": "-z" } }),
             _ => json!({}),

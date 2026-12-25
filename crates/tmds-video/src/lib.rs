@@ -158,6 +158,9 @@ pub enum Error {
         in_words(*.free)
     )]
     NoRoom { needed: u64, free: u64 },
+    /// The place is not what it was when it was chosen. In the words of whoever has looked.
+    #[error("The video could not be written: {0}")]
+    Place(String),
     #[error("The video was cancelled")]
     Cancelled,
 }

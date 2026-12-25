@@ -241,6 +241,8 @@ pub enum Do {
     Undo(Back),
     /// Out of the recycle bin again. With them ghosts that were only open, and that somebody has taken off their track at the same time.
     PutBack(Vec<Meant>, Vec<Held>),
+    /// A block, and then the drive that was made on it is to be watched.
+    PutBackAndWatch(Meant, String),
     /// Into it again: they have just been put back.
     MoveBack(Vec<Meant>),
     /// Asks whether these are to be deleted for good.
@@ -291,6 +293,7 @@ impl Do {
     fn label(&self, saves: &[OpenSave], many: bool) -> String {
         let label = match self {
             Self::Undo(_) | Self::PutBack(..) | Self::MoveBack(_) | Self::NotYours(..) => "Undo",
+            Self::PutBackAndWatch(..) => "Put it back and watch",
             Self::AskDelete(_) => "Delete for good…",
             Self::Delete(all) if all.len() > 1 => "Delete them for good",
             Self::Delete(_) | Self::DeleteTrack(_) => "Delete it for good",
@@ -472,6 +475,8 @@ pub enum Want {
     Use,
     /// To go along with a track.
     Share,
+    /// A block, to go on changing it.
+    Change,
     /// A ghost, for the layout in it: a drive on the same solution is to be watched.
     LayOut,
 }
@@ -635,7 +640,7 @@ impl Desk {
     }
 
     /// The single file that is open, as the list has it, if it is kept.
-    fn kept_single(&self) -> Option<&Item> {
+    pub(super) fn kept_single(&self) -> Option<&Item> {
         let file = self.single.as_ref()?.file.as_ref()?;
         self.library.with_file(file.sha1_hex())
     }
@@ -933,6 +938,10 @@ impl TmdsApp {
                 return;
             }
         }
+        if new.kind == BLOCK && self.is_made_here(&new.file) {
+            // The editor says it, and nobody has asked.
+            return say("stored a block");
+        }
         match new.kind {
             GAME => self.tell(HERE.game_kept().into(), None),
             SAVE => {
@@ -959,6 +968,11 @@ impl TmdsApp {
             Trouble::TooMany => self.list_is_full(),
             Trouble::NoRoomForBlocks => self.warn(own_blocks::no_room(), Some(Do::OpenBin)),
             Trouble::Refused | Trouble::Newer => self.library_trouble(why),
+            // With the list that comes it is tried again.
+            _ if new.kind == BLOCK && self.is_made_here(&new.file) => {
+                let text = "Your changed block could not be stored just now. It is still open.";
+                self.warn(text.into(), Some(Do::TryAgain));
+            }
             _ => {
                 let save = self.desk.saves.iter().find(|s| s.sha1 == new.file);
                 let ghosts = &self.desk.ghosts;
@@ -2264,6 +2278,10 @@ impl TmdsApp {
                 self.put_back(items, !closed.is_empty());
                 self.bring_ghosts_back(closed);
             }
+            Some(Do::PutBackAndWatch(block, file)) => {
+                self.desk.links.when_back = Some((block.0.clone(), file));
+                self.put_back(vec![block], true);
+            }
             Some(Do::MoveBack(items)) => self.move_back(&items),
             Some(Do::AskDelete(items)) => self.ask_delete(&items),
             Some(Do::Delete(items)) => self.delete(items),
@@ -2816,6 +2834,7 @@ impl TmdsApp {
             (_, Some(Want::Share)) => self.read_to_share(&item.file, Some(bytes)),
             (GHOST, Some(want)) => self.ghost_out_of_library(item, bytes, want),
             (BLOCK, Some(Want::Use)) => self.block_out_of_library(item, &bytes),
+            (BLOCK, Some(Want::Change)) => self.go_on_with(item, &bytes),
             (_, Some(_)) => {
                 // The store has compared the bytes with this hash.
                 let file = LoadedFile::new(item.name.clone(), bytes, item.file.clone());
@@ -2852,7 +2871,7 @@ impl TmdsApp {
             }
             Want::Track => self.put_on_track(&held),
             Want::LayOut => self.lay_out(&held.file.bytes),
-            Want::Show | Want::Use | Want::Share => {}
+            Want::Show | Want::Use | Want::Share | Want::Change => {}
         }
     }
 
@@ -3197,14 +3216,14 @@ impl TmdsApp {
 
     /// How many pages somebody has opened from another one, as the recycle bin from the library: each has its own "back".
     #[cfg(any(target_arch = "wasm32", test))]
-    pub(super) fn pages_deep(&self) -> usize {
+    pub(super) fn pages_deep(&self, page: Page) -> usize {
         let of = |page| match page {
             Page::Views => 0,
             Page::Library | Page::Single | Page::Share => 1,
             Page::Bin => 2,
         };
-        let card = usize::from(self.desk.page == Page::Library && self.desk.room.is_some());
-        match self.desk.page {
+        let card = usize::from(page == Page::Library && self.desk.room.is_some());
+        match page {
             Page::Single => 1 + of(self.desk.back),
             page => of(page) + card,
         }

@@ -31,6 +31,8 @@ const TWO_ROWS: f32 = 640.0;
 /// The room for the speed, whichever it is: on a phone and elsewhere. And for the box that shows a ghost.
 const SPEED: [f32; 2] = [40.0, 46.0];
 const SWITCH: f32 = 20.0;
+/// How wide **Play** is for a finger, which is also **Pause**.
+pub(super) const PLAY_FOR_FINGERS: f32 = 84.0;
 /// The room at the right end of the ghosts' line for **Edit**.
 const EDIT: f32 = 72.0;
 /// The timeline's height; higher where the bar is as narrow as on a phone, for a finger.
@@ -172,7 +174,7 @@ impl TracksView {
         let text = egui::RichText::new(format!("{room}{text}")).size(size);
         // As wide as the longer word needs it with the room that a finger gets.
         let wide = match crate::phone::is_for_fingers(w.ui.ctx()) {
-            true => f32::max(wide, 84.0),
+            true => f32::max(wide, PLAY_FOR_FINGERS),
             false => wide,
         };
         let play = egui::Button::new(text.strong()).min_size(egui::vec2(wide, 30.0));

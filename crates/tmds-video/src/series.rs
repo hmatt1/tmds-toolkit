@@ -193,6 +193,12 @@ impl Wav {
         }
     }
 
+    /// How many bytes that file will have, exactly.
+    #[must_use]
+    pub fn bytes(clock: &Clock) -> u64 {
+        44 + 4 * clock.samples()
+    }
+
     /// Goes on for as long as `more` says so. The file, when it is done.
     ///
     /// # Errors

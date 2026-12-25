@@ -9,7 +9,7 @@
 +Sounds
 +Texts
 +Game files
-+Programs
++Programs and AI
 +< Tracks
 +Test drive
 +Redo
@@ -27,8 +27,10 @@
 +Click: put it here     R: turn     Drag: look around
 +View
 # two clicks
+-Stadium
 -1 of 126 blocks
 -Click: put it here     R: turn     Drag: look around
++Stadium · Stored on this device
 +3 of 126 blocks
 +R: turn     Drag: look around
 # a curve, and another
@@ -37,13 +39,11 @@
 # Show finish blocks
 +Finish
 # a click
--Stadium
 -5 of 126 blocks
 -To be raced it still needs a finish.
 -Show finish blocks
 -Finish
 -R: turn     Drag: look around
-+Stadium · Stored on this device
 +6 of 126 blocks
 +All it needs is there. Drive it to the finish.
 +Search: curve, jump, checkpoint
@@ -98,7 +98,8 @@
 +Esc
 +Drive again
 +R
-+Only your best time stays, with the track.
++Race it
++Only your best time stays, with the track. Race it, and your drives stay, too, with their ghosts.
 # Back to building
 -Pause
 -P
@@ -117,7 +118,8 @@
 -Esc
 -Drive again
 -R
--Only your best time stays, with the track.
+-Race it
+-Only your best time stays, with the track. Race it, and your drives stay, too, with their ghosts.
 +< Tracks
 +Test drive
 +Redo
@@ -150,7 +152,7 @@
 +Sounds
 +Texts
 +Game files
-+Programs
++Programs and AI
 +< Tracks
 +Test drive
 +Redo
@@ -258,7 +260,8 @@
 +Esc
 +Drive again
 +R
-+Only your best time stays, with the track.
++Race it
++Only your best time stays, with the track. Race it, and your drives stay, too, with their ghosts.
 # Back to building
 -Pause
 -Restart
@@ -273,7 +276,8 @@
 -Esc
 -Drive again
 -R
--Only your best time stays, with the track.
+-Race it
+-Only your best time stays, with the track. Race it, and your drives stay, too, with their ghosts.
 +<
 +Test drive
 +Redo

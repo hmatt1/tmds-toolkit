@@ -18,7 +18,7 @@ use crate::films::To;
 pub struct Task {
     pub path: PathBuf,
     pub overwrite: bool,
-    /// The parameters of `video.export`, but for `to` and `overwrite`.
+    /// The parameters of `video.get_plan`.
     pub with: Json,
 }
 
@@ -139,6 +139,7 @@ impl TmdsApp {
                     } else {
                         IfThere::Refuse
                     },
+                    folder: None,
                 };
                 let view = self.mode.and_then(|i| self.source_views.get(i));
                 let begun = match view {

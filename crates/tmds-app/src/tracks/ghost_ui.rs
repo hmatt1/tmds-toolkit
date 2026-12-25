@@ -382,6 +382,8 @@ impl TracksView {
             "For screens that show more than 60 pictures a second. The game shows each recorded moment as it is; the pictures between them \
              are this viewer's addition.",
         );
+        let w = &mut crate::widgets::Widgets::new(ui, &self.playback.studio);
+        super::drive::pixels_switch(&self.playback, w, false);
         let p = &mut self.playback;
         let before = (p.hide_overlaps, p.names);
         ui.checkbox(&mut p.hide_overlaps, "Hide ghosts that overlap")

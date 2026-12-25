@@ -19,6 +19,7 @@ use tmds_core::save::SaveFile;
 use tmds_session::build::TrackFromFile;
 
 use crate::data_source::DataSource;
+use crate::library::index::Meant;
 use crate::stays::Stays;
 use crate::tracks::my_block::ChangedBlock;
 
@@ -36,6 +37,10 @@ pub trait Viewer {
     }
     /// A track that somebody wants to have, since the last call.
     fn wants_track(&mut self) -> Option<Rc<TrackFromFile>> {
+        None
+    }
+    /// The same for one that they want to change in the block editor.
+    fn wants_change(&mut self) -> Option<Rc<BlockFile>> {
         None
     }
     /// A changed block that somebody wants to see on a track, since the last call.
@@ -135,8 +140,33 @@ pub trait SourceView {
     fn use_block(&mut self, _file: &Rc<BlockFile>) -> Result<(), String> {
         Ok(())
     }
+    /// The block with a shape of its own that the tracks of this view have now: a drive that is made there needs it.
+    fn worn_block(&self) -> Option<Rc<BlockFile>> {
+        None
+    }
+    /// The next version of a block: where the tracks have an earlier one, they get it. `false`: not now, as somebody drives there.
+    fn wear_next(&mut self, _file: &Rc<BlockFile>) -> bool {
+        true
+    }
     /// Shows this block in place of the game's, if it is a view of tracks.
     fn show_block(&mut self, _block: &Rc<ChangedBlock>) {}
+    /// A block of the game that somebody wants to change, since the last call.
+    fn wants_to_change(&mut self) -> Option<tmds_core::blocks::BlockName> {
+        None
+    }
+    /// The id of a block in the library with which somebody goes on, instead of beginning a new one, since the last call.
+    fn wants_to_go_on(&mut self) -> Option<String> {
+        None
+    }
+    /// Takes this block of the game into the block editor, if it has one, reading what it needs at once.
+    fn change_block(&mut self, _block: tmds_core::blocks::BlockName) {}
+    /// Takes a whole block out of its file into the block editor, if it has one. `item`: its thing in the library, whose next version it becomes.
+    ///
+    /// # Errors
+    /// Why this version can't change it, in words.
+    fn edit_block(&mut self, _file: &Rc<BlockFile>, _item: Option<Meant>) -> Result<(), String> {
+        Ok(())
+    }
     /// Opens this track, if it is a view of tracks, reading what it needs at once.
     fn open_track(&mut self, _track: tmds_core::tracks::TrackSource) -> bool {
         false
@@ -170,6 +200,9 @@ pub trait SourceView {
         let text = "no race is on the screen";
         Err(tmds_session::Error::needs("track", text))
     }
+    /// Goes on with whatever a film needs and is only there once the view has been drawn for a while: also in a window that nobody sees.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn load_unseen(&mut self) {}
     /// Goes through what somebody can choose here, one line for each choice ([`Stays`]): it is as it was the next time.
     fn choices(&mut self, s: &mut Stays<'_>);
     /// Another view is shown (called in every frame while it is): let go of what only the shown picture needs.

@@ -125,6 +125,27 @@ fn cover(part: [u32; 4]) -> [OverVertex; 6] {
     [a, b, c, c, b, d]
 }
 
+/// Two triangles with a frame of this size over all of a larger one, with colours in between where the pixels don't meet. From the middles of its outermost
+/// pixels on: outside of them there is nothing to go over to.
+pub(crate) fn enlarged([width, height]: [u32; 2]) -> [OverVertex; 6] {
+    let [width, height] = [width as f32, height as f32];
+    let corner = |right: bool, down: bool| OverVertex {
+        pos: [
+            if right { 1.0 } else { -1.0 },
+            if down { -1.0 } else { 1.0 },
+        ],
+        at: [
+            if right { width - 0.5 } else { 0.5 },
+            if down { height - 0.5 } else { 0.5 },
+        ],
+        part: [0.0, 0.0, width, height],
+        scale: 1.0,
+    };
+    let (a, b) = (corner(false, false), corner(true, false));
+    let (c, d) = (corner(false, true), corner(true, true));
+    [a, b, c, c, b, d]
+}
+
 /// The corners of all draws, six for each.
 ///
 /// # Errors

@@ -5,11 +5,16 @@ use std::rc::Rc;
 
 use eframe::egui;
 use tmds_core::blocks::{
-    BlockFile, Footprint, FromTheGame, GamesShapes, Licence, Part, Thing, findings,
+    BlockFile, Finding, Footprint, FromTheGame, GamesShapes, Licence, Part, Thing, findings,
 };
+use tmds_core::cars::CarLibrary;
 use tmds_core::pieces::Catalog;
+use tmds_core::vfs::Vfs;
+use tmds_models::open::{Game, not_as_seen};
+use tmds_models::race_colours;
 
 use super::{OpenContext, Tabs, Viewer, extension};
+use crate::tracks::shape::can_be_changed;
 
 /// How a block's file ends.
 pub const ENDING: &str = "tmdsblock";
@@ -31,6 +36,9 @@ struct BlockPage {
     /// There is a game, and the block stands for one of its blocks.
     can_use: bool,
     wanted: bool,
+    /// Or why the block editor can't change it.
+    can_change: Result<(), String>,
+    wants_change: bool,
 }
 
 /// `The game's block sta/0x02`, as every command calls it.
@@ -41,11 +49,11 @@ fn thing(t: &Thing) -> String {
     }
 }
 
-/// What a file has for one height.
+/// What a file has for one height. `is_lifted`: what is seen came out of its recipe.
 fn part(p: &Part, is_lifted: bool) -> String {
     let seen = match (&p.look, is_lifted) {
-        (Some(_), _) => "a look of its own",
-        (None, true) => "the game's block, lifted",
+        (_, true) => "the game's block, lifted",
+        (Some(_), false) => "a look of its own",
         (None, false) => "the game's block",
     };
     match &p.shape {
@@ -104,6 +112,23 @@ fn names_inside(file: &BlockFile) -> Vec<String> {
     said
 }
 
+/// What is seen of its looks against what is driven on, for each height. Nothing where that cannot be compared.
+fn seen_and_driven(file: &BlockFile, vfs: &Vfs<'_>, catalog: &Catalog) -> [Vec<Finding>; 2] {
+    let read = |p: &str| vfs.read_path(p).ok().map(|b| b.into_owned());
+    let seen = || {
+        // Without a look there is nothing new to be seen, and the rest is not read for that.
+        file.looks().next()?;
+        let game = Game {
+            catalog,
+            cars: &CarLibrary::from_vfs(vfs).ok()?,
+            colours: &race_colours(&read).ok()?,
+            read: &read,
+        };
+        Some(not_as_seen(file, &game).map(|s| s.and_then(Result::ok).unwrap_or_default()))
+    };
+    seen().unwrap_or_default()
+}
+
 impl BlockPage {
     fn new(cx: &OpenContext<'_>) -> Self {
         let mut page = Self {
@@ -114,13 +139,18 @@ impl BlockPage {
             said: Vec::new(),
             can_use: false,
             wanted: false,
+            can_change: Ok(()),
+            wants_change: false,
         };
         let Ok(file) = &page.file else { return page };
         let from_game = cx.game.as_ref().and_then(|rom| {
             let both = rom.with_views(|rom, vfs| {
                 let catalog = Catalog::from_rom(rom, vfs).ok()?;
                 let games = GamesShapes::read(vfs, &catalog);
-                Some((catalog, games))
+                let is_one = BlockFile::fits(file, &catalog).is_ok();
+                let seen = is_one.then(|| seen_and_driven(file, vfs, &catalog));
+                let can_change = can_be_changed(file, &catalog, vfs);
+                Some((catalog, games, seen.unwrap_or_default(), can_change))
             });
             both.ok()?
         });
@@ -130,9 +160,10 @@ impl BlockPage {
             None => page
                 .said
                 .push("Add your game, and you can use this block on its tracks.".into()),
-            Some((catalog, _)) => match file.fits(catalog) {
+            Some((catalog, .., can_change)) => match file.fits(catalog) {
                 Ok(()) => {
                     page.can_use = true;
+                    page.can_change.clone_from(can_change);
                     let piece = catalog.env(name.environment).pieces.get(&name.id);
                     on = piece.and_then(|p| Footprint::of(catalog, p)).unwrap_or(on);
                 }
@@ -163,15 +194,21 @@ impl BlockPage {
             }
             let made = |r: &tmds_core::blocks::Recipe| {
                 let shape = p.shape.as_ref();
-                r.is_understood() && shape.is_some_and(|s| r.has_made(is_raised, s))
+                let look = p.look.as_ref();
+                r.is_understood()
+                    && shape.is_some_and(|s| r.has_made(is_raised, s))
+                    && look.is_none_or(|l| r.has_made_look(is_raised, l))
             };
             let is_lifted = recipe.as_ref().is_some_and(made);
             page.rows.push((height, part(p, is_lifted)));
-            for f in p
-                .shape
-                .iter()
-                .flat_map(|s| findings(s, &on, name.environment))
-            {
+            let of_shape = p.shape.iter();
+            let of_shape = of_shape.flat_map(|s| findings(s, &on, name.environment));
+            let seen = from_game.iter().flat_map(|g| &g.2[usize::from(is_raised)]);
+            for f in of_shape.chain(seen.cloned()) {
+                // Corners beside each other are no gap in what the lifting rule has made: over all blocks it was 1 mm at most (block-editor.md 2.2).
+                if is_lifted && matches!(f, Finding::Cracks { .. }) {
+                    continue;
+                }
                 page.said.push(format!("{height}: {f}."));
             }
         }
@@ -219,6 +256,11 @@ impl Viewer for BlockPage {
         std::mem::take(&mut self.wanted).then(|| Rc::clone(file))
     }
 
+    fn wants_change(&mut self) -> Option<Rc<BlockFile>> {
+        let file = self.file.as_ref().ok()?;
+        std::mem::take(&mut self.wants_change).then(|| Rc::clone(file))
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _bytes: &[u8]) {
         let file = match &self.file {
             Ok(file) => file,
@@ -240,10 +282,26 @@ impl Viewer for BlockPage {
                     false => "Another look for one of the game's blocks. You drive on it as before.",
                 });
                 ui.add_space(4.0);
-                let button = egui::Button::new("Use it on a track");
-                let hover = "In place of the game's block, on the open track and on every other that you open, until you take it away";
-                let button = ui.add_enabled(self.can_use, button).on_hover_text(hover);
-                self.wanted |= button.clicked();
+                ui.horizontal_wrapped(|ui| {
+                    let least = egui::vec2(0.0, crate::phone::at_least(ui, 0.0));
+                    let button = egui::Button::new("Use it on a track").min_size(least);
+                    let hover = "In place of the game's block, on the open track and on every other that you open, until you take it away";
+                    let button = ui.add_enabled(self.can_use, button).on_hover_text(hover);
+                    self.wanted |= button.clicked();
+                    let can = self.can_use && self.can_change.is_ok();
+                    let button = egui::Button::new("Change this block").min_size(least);
+                    let is_theirs = file.author.is_some() || file.licence.is_some();
+                    let hover = match is_theirs {
+                        true => "Make it higher, or give it another shape. Yours becomes a block of its own, and this one stays",
+                        false => "Make it higher, or give it another shape",
+                    };
+                    let button = ui.add_enabled(can, button).on_hover_text(hover);
+                    self.wants_change |= button.clicked();
+                });
+                if let (true, Err(why)) = (self.can_use, &self.can_change) {
+                    let text = format!("This block can't be changed: {why}.");
+                    ui.add(egui::Label::new(egui::RichText::new(text).weak()).wrap());
+                }
                 ui.add_space(6.0);
                 egui::Grid::new("own_block_rows")
                     .num_columns(2)

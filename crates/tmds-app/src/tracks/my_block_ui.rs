@@ -4,7 +4,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use eframe::egui;
-use tmds_core::blocks::{BlockFile, Recipe};
+use tmds_core::blocks::{BlockFile, BlockName, Look, Recipe};
+use tmds_core::build::Fits;
 use tmds_core::tracks::TrackKind;
 use tmds_core::tracks::{self as core, Track, TrackSource};
 use tmds_models::open::{Game, LookAt, Opening, StandsFor, Subject, look_stands_for, open};
@@ -71,10 +72,18 @@ impl TracksView {
         let is_of_it =
             |r: &Recipe| r.is_understood() && r.base == tmds_core::blocks::Base::Game(name);
         let recipe = recipe.filter(is_of_it).map(Rc::new);
+        let is_painted = recipe.as_ref().is_some_and(|r| r.grounds.is_some());
+        let turn = if is_painted { self.way_of(name) } else { 1 };
         let mut seen = [None, None];
         for (is_raised, seen) in [false, true].into_iter().zip(&mut seen) {
             let part = file.block.part(is_raised);
-            if let Some(look) = &part.look {
+            // A look that came out of the recipe is in the file for others. Here the recipe counts: it is seen in the light of each time of day.
+            let is_ours = |l: &Look| {
+                recipe
+                    .as_ref()
+                    .is_some_and(|r| r.has_made_look(is_raised, l))
+            };
+            if let Some(look) = part.look.as_ref().filter(|l| !is_ours(l)) {
                 let opened = open(look.bytes(), &Opening::default());
                 let opened = opened.map_err(|e| format!("its look can't be opened: {e}"))?;
                 let at = LookAt {
@@ -106,11 +115,30 @@ impl TracksView {
                     name,
                     is_raised,
                     recipe: Rc::clone(recipe),
+                    turn,
                     library: Arc::clone(&data.library),
                 });
             }
         }
         Ok(MyBlock::of_file(Rc::clone(file), seen))
+    }
+
+    /// The way the road of a block of the game goes. Where nobody has worked it out yet, that takes a few hundredths of a second, once for each environment.
+    fn way_of(&self, name: BlockName) -> u8 {
+        let kit = self.playback.state().building.kit().cloned();
+        let (Some(kit), Some(rom), DataState::Ready(data)) = (kit, &self.rom, &self.state) else {
+            return 1;
+        };
+        if kit.fits(name.environment).is_none() {
+            let fits =
+                rom.with_views(|_, vfs| Fits::from_game(&data.library, vfs, name.environment));
+            if let Ok(Ok(fits)) = fits {
+                kit.set_fits(fits);
+            }
+        }
+        let block = kit.to_change(name, "".into());
+        let ends = block.and_then(|b| kit.ends_of(&b));
+        ends.map_or(1, |e| e.turn())
     }
 
     fn show_wherever_it_stands(&mut self, block: MyBlock) {
@@ -158,6 +186,27 @@ impl TracksView {
             }
         }
         self.screen.render_needed = true;
+    }
+
+    /// Somebody has changed the block that the tracks wear, or made one of their own out of it: from now on it is the new one. `false`: not while somebody drives, or the ground would change under
+    /// them.
+    pub(super) fn wear_next_version(&mut self, file: &Rc<BlockFile>) -> bool {
+        let worn = self.screen.picture.my_block.as_ref();
+        let Some(worn) = worn.and_then(|b| b.file.as_ref()) else {
+            return true;
+        };
+        let is_made_of_it = file.based_on.first().is_some_and(|b| b.id == worn.id);
+        if worn.id != file.id && !is_made_of_it || worn.block == file.block {
+            return true;
+        }
+        if self.is_driving() {
+            return false;
+        }
+        match self.block_of(file) {
+            Ok(block) => self.wear(Some(block)),
+            Err(e) => log::warn!("the next version of a block on the track: {e}"),
+        }
+        true
     }
 
     /// The same, unless one would drive on it.
@@ -222,7 +271,7 @@ impl TracksView {
     }
 
     /// What of the game a `.glb` is held against.
-    fn with_game<T>(&self, f: impl FnOnce(&Game<'_>) -> T) -> Option<T> {
+    pub(super) fn with_game<T>(&self, f: impl FnOnce(&Game<'_>) -> T) -> Option<T> {
         let DataState::Ready(data) = &self.state else {
             return None;
         };

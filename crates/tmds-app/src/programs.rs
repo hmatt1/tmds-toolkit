@@ -3,10 +3,15 @@
 //!
 //! While it is on, a line at the top of the window says so, whatever page or view is shown.
 
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+
 use eframe::egui;
 
 use super::TmdsApp;
 use crate::host::door::{Around, Shown};
+use crate::host::videos::AT_ONCE;
+use tmds_rpc::VideosFolder;
 use tmds_session::{Doings, LeftToAsk};
 
 /// The card with the switch, and what it says.
@@ -19,6 +24,31 @@ pub(super) struct Programs {
     line: Option<egui::Rect>,
     /// Whether something may go for good is being asked.
     asks: bool,
+    /// A folder for their videos is being chosen.
+    choosing: Option<Receiver<Chosen>>,
+    /// Why it cannot be that one.
+    no_folder: Option<String>,
+    /// For tests, where no dialog opens: what somebody would choose there.
+    #[cfg(test)]
+    pub chooses: Option<PathBuf>,
+}
+
+/// What came of asking for a folder. `None`: they have changed their mind.
+type Chosen = Option<Result<VideosFolder, String>>;
+
+/// Asks on a thread of its own, so that the app goes on. A drive that does not answer is waited for there as well.
+fn ask_for_a_folder(
+    ctx: &egui::Context,
+    dialog: impl FnOnce() -> Option<PathBuf> + Send + 'static,
+) -> Receiver<Chosen> {
+    let (to, answer) = channel();
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let chosen = dialog().map(|f| VideosFolder::choose(&f));
+        let _ = to.send(chosen);
+        ctx.request_repaint();
+    });
+    answer
 }
 
 /// "speed, camera, lines": what the names of choices are about, each once.
@@ -92,6 +122,7 @@ fn who(all: &[Shown], last: Option<&(String, Vec<String>)>) -> String {
             Some((name, did)) => format!("{name} was here and {}.", lately(did)),
         },
         [one] if one.drives => format!("{} is driving.", one.name),
+        [one] if let Some(n) = one.films => format!("{} is saving a video: {n} %.", one.name),
         [one] if one.did.is_empty() => format!("{} is here, and only looks so far.", one.name),
         [one] => format!("{} is here, and {}.", one.name, lately(&one.did)),
         more => {
@@ -101,7 +132,10 @@ fn who(all: &[Shown], last: Option<&(String, Vec<String>)>) -> String {
             }
             let driver = more.iter().find(|s| s.drives);
             let driver = driver.map(|s| format!(", and {} is driving", s.name));
-            format!("{} are here{}.", list(&here), driver.unwrap_or_default())
+            let films = more.iter().find_map(|s| Some((s, s.films?)));
+            let films = films.map(|(s, n)| format!(", and {} is saving a video: {n} %", s.name));
+            let also = driver.or(films).unwrap_or_default();
+            format!("{} are here{also}.", list(&here))
         }
     }
 }
@@ -129,10 +163,12 @@ fn changed(d: &Doings) -> String {
 impl TmdsApp {
     /// The programs' turn, after the session's own: what is finished is told before anything new begins.
     pub(super) fn serve_programs(&mut self, ctx: &egui::Context) {
+        let videos = self.videos_folder();
         let around = Around {
             views: &mut self.source_views,
             game: self.desk.game.as_ref(),
             films: Some(&self.films),
+            videos,
         };
         match self.host.serve(ctx, around) {
             // Where the person was is still where they are the next time.
@@ -149,7 +185,7 @@ impl TmdsApp {
     pub(super) fn programs_button(&mut self, ui: &mut egui::Ui) {
         let is_on = self.host.door.is_open();
         let hover = "Let scripts and AI assistants work in this window beside you";
-        let button = ui.selectable_label(is_on || self.programs.is_open, "Programs");
+        let button = ui.selectable_label(is_on || self.programs.is_open, "Programs and AI");
         if button.on_hover_text(hover).clicked() {
             self.programs.is_open = !self.programs.is_open;
         }
@@ -178,6 +214,9 @@ impl TmdsApp {
         };
         if is_on && plays_unseen {
             said += " It plays where you cannot see it now.";
+        }
+        if is_on && self.host.door.videos().was_refused() {
+            said += " A video was refused, as there was no more room for it: More\u{2026} lets you allow it.";
         }
         let changed = changed(&doings);
         let fill = ui.visuals().selection.bg_fill.gamma_multiply(0.35);
@@ -330,6 +369,9 @@ impl TmdsApp {
             "A script or an AI assistant on this computer can then work in this window: open tracks, play, drive, change ghosts and compare them. You see all of it, and \
              you can stop it at any time.",
         );
+        let hover = "It begins at the beginning, and says how to get the program tmds. It opens in your browser.";
+        let page = crate::site::Page::ForPrograms;
+        crate::widgets::link(ui, "The guide for scripts and AI assistants", page, hover);
         ui.add_space(4.0);
         ui.label(
             "They cannot delete a ghost from your library or change anything there, nor read a file through the toolkit. While you drive, they can only look at your race.",
@@ -343,6 +385,7 @@ impl TmdsApp {
         ui.label(
             "With a track that they open come your stored ghosts of it, as with one that you open. Programs can read their names and tags, too.",
         );
+        self.videos_part(ui, is_on);
         ui.separator();
         if !is_on {
             ui.weak("It is off. Nobody can join before you switch it on.");
@@ -358,7 +401,7 @@ impl TmdsApp {
             code(ui, "tmds call ghosts.list --join");
             ui.label("An AI assistant's program starts this, as one of its servers:");
             code(ui, "tmds mcp --join");
-            ui.weak("The page docs/scripting.md says how to get the program tmds.");
+            ui.weak("The guide above says how to get the program tmds.");
         }
         for s in &all {
             ui.horizontal_wrapped(|ui| {
@@ -369,11 +412,114 @@ impl TmdsApp {
             });
             let did = match &s.did[..] {
                 _ if s.drives => "Is driving now.".to_owned(),
+                _ if let Some(n) = s.films => {
+                    format!("Is saving a video: {n} %.")
+                }
                 [] => "Has only looked so far.".into(),
                 did => format!("Has {}.", list(did)),
             };
-            ui.indent(("program", s.name.as_str(), s.process), |ui| ui.label(did));
+            ui.indent(("program", s.name.as_str(), s.process), |ui| {
+                ui.label(did);
+                // The line at the bottom has it as well, but this card can lie over that.
+                let hover = "Nothing of it stays";
+                if s.films.is_some() && ui.button("Cancel the video").on_hover_text(hover).clicked()
+                {
+                    let mut session = self.host.shell().session();
+                    self.host.door.cancel_films(&mut session);
+                }
+            });
         }
+    }
+}
+
+/// "1.5 GB"
+fn gb(bytes: u64) -> String {
+    format!("{:.1} GB", bytes as f64 / 1e9)
+}
+
+impl TmdsApp {
+    /// Whether programs can save videos, and where. It is there as well while nobody can join.
+    fn videos_part(&mut self, ui: &mut egui::Ui, is_on: bool) {
+        ui.separator();
+        if let Some(asked) = &self.programs.choosing {
+            match asked.try_recv() {
+                Err(TryRecvError::Empty) => {}
+                Ok(Some(Ok(folder))) => {
+                    self.choose_videos_folder(Some(&folder));
+                    (self.programs.choosing, self.programs.no_folder) = (None, None);
+                }
+                Ok(Some(Err(why))) => {
+                    self.programs.no_folder = Some(crate::films::sentence(&why));
+                    self.programs.choosing = None;
+                }
+                Ok(None) | Err(TryRecvError::Disconnected) => self.programs.choosing = None,
+            }
+        }
+        let folder = self.videos_folder();
+        let choose = match &folder {
+            None => {
+                ui.label(
+                    "They cannot save videos. If you choose a folder for that, they can save what is on the screen into it, always as a new file.",
+                );
+                "Choose a folder for videos\u{2026}"
+            }
+            Some(folder) => {
+                ui.label("They can save videos into this folder, always as a new file:");
+                ui.monospace(folder.chosen.display().to_string());
+                "Another folder\u{2026}"
+            }
+        };
+        let is_free = self.programs.choosing.is_none();
+        let mut takes_away = false;
+        ui.horizontal(|ui| {
+            if ui.add_enabled(is_free, egui::Button::new(choose)).clicked() {
+                #[cfg(test)]
+                let dialog = {
+                    let folder = self.programs.chooses.clone();
+                    move || folder
+                };
+                #[cfg(not(test))]
+                let dialog = || rfd::FileDialog::new().pick_folder();
+                self.programs.choosing = Some(ask_for_a_folder(ui.ctx(), dialog));
+            }
+            if folder.is_some() {
+                let hover = "Programs save no videos from now on, and one that is on its way ends. What is there stays.";
+                takes_away = ui.button("No more videos").on_hover_text(hover).clicked();
+            }
+        });
+        if takes_away {
+            self.choose_videos_folder(None);
+        }
+        if let Some(why) = &self.programs.no_folder {
+            ui.colored_label(ui.visuals().warn_fg_color, why);
+        }
+        let videos = self.host.door.videos();
+        if !is_on || folder.is_none() || takes_away {
+            return;
+        }
+        let (written, allowed) = videos.used();
+        ui.weak(format!(
+            "They have written {} of the {} that they may while joining is on.",
+            gb(written),
+            gb(allowed)
+        ));
+        if !videos.is_short() {
+            return;
+        }
+        let was_refused = videos.was_refused();
+        if was_refused {
+            let text = "A video was refused, as there was not enough room left for it.";
+            ui.colored_label(ui.visuals().warn_fg_color, text);
+        }
+        ui.horizontal(|ui| {
+            if ui.button(format!("Allow {} more", gb(AT_ONCE))).clicked() {
+                videos.allow_more();
+            }
+            let hover = "It stays at that. Smaller videos can still fit.";
+            if was_refused && ui.button("No").on_hover_text(hover).clicked() {
+                videos.allow_no_more();
+            }
+        });
     }
 }
 
@@ -412,6 +558,7 @@ mod tests {
             process: Some(7),
             did: did.iter().map(|d| (*d).to_owned()).collect(),
             drives,
+            films: None,
         };
         assert_eq!(who(&[], None), "Programs can join. Nobody has yet.");
         let was = |did: &[&str]| {
@@ -430,6 +577,15 @@ mod tests {
         );
         assert_eq!(mcp(false, &[]), "tmds mcp is here, and only looks so far.");
         assert_eq!(mcp(true, &["drove"]), "tmds mcp is driving.");
+        let mut films = one("tmds mcp", false, &["started a video"]);
+        films.films = Some(40);
+        assert_eq!(who(&[films], None), "tmds mcp is saving a video: 40 %.");
+        let mut two = ["a", "b"].map(|n| one(n, false, &[]));
+        two[1].films = Some(7);
+        assert_eq!(
+            who(&two, None),
+            "a and b are here, and b is saving a video: 7 %."
+        );
         let all = ["a", "b", "c", "d"].map(|n| one(n, n == "b", &[]));
         assert_eq!(who(&all[..2], None), "a and b are here, and b is driving.");
         assert_eq!(

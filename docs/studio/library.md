@@ -441,6 +441,7 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | List and Details | `tracks.list`, `tracks.details`, `blocks.list`, `blocks.details`, `cars.list`, `cars.details`, `pictures.list`, `pictures.details`, `sounds.list`, `sounds.details`, `texts.details` | yes, as they are where both fit beside the picture. On a phone one is opened for a moment |
 | How wide a panel is, which sections are unfolded ("More options"), how far a list is scrolled | | no: it goes with what is shown just now |
 | Let programs join (desktop) | | no: it is off at each start, so that nobody is let in by a choice of long ago. Nor does anything stay that a program has chosen, until the person chooses it ([scripting.md](scripting.md) 8.1) |
+| Where programs that have joined may save videos (desktop) | `programs.videos` | yes, but it counts only while joining is on. It is a permission and no taste: *Usual settings* leaves it, and another open window does not take it over. *Forget everything* takes it away ([scripting.md](scripting.md) 8.7) |
 | **Tracks and ghosts** | | |
 | The open track | `tracks.track` | yes, a built-in one. One of your own out of a save depends on that, and it may be gone |
 | The track in the track builder, if the app is closed while somebody builds | `tracks.built` | yes, by its random id: the next time they go on there. Whoever has left the builder before finds the open track |
@@ -462,9 +463,11 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | In the track builder: Follow the road | `tracks.build_follow` | yes |
 | What somebody has done there once, so that its hint goes | `tracks.build_knows_*` | yes: a hint that comes back is in the way |
 | Its list (Fits here, All blocks, one kind, Only blocks in use), the search, the block in the hand, the camera | | no: that is what somebody is doing |
+| In the block editor: at which height the block stands, how far points take their neighbours along, the tool and the ground that is painted next, the trial car whose place somebody takes | | no: that belongs to the block they are at ([block-editor.md](block-editor.md)) |
 | One's own solution, in the list below its puzzle | `tracks.built` | yes: it opens something, as a track does: what was open last comes back, also in the builder |
 | Store finished drives | `tracks.store_finished` | yes |
 | Gas by itself, for whoever drives with fingers | `tracks.gas_by_itself` | yes |
+| Fewer pixels when it is slow | `tracks.fewer_pixels` | yes. Whether it is slow is found out anew each time |
 | A short countdown after a restart | `tracks.short_countdown` | yes |
 | Which medals' ghosts are shown | `medals.*` | yes |
 | Whom one races: my best, gold or nobody | `tracks.race` | yes. A followed ghost of somebody else's is raced besides, but not kept in mind |

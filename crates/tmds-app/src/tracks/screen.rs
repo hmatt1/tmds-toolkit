@@ -6,6 +6,7 @@ use eframe::egui;
 use tmds_render::Renderer;
 use web_time::Duration;
 
+use super::fewer::Fewer;
 use super::held_lines::LineId;
 use super::held_over::PictureId;
 use super::physics::held::Layer;
@@ -46,6 +47,8 @@ pub struct Screen {
     pub gpu: Option<GpuView>,
     pub picture: TrackPicture,
     sky: Sky,
+    /// Whether the race has to do with fewer pixels.
+    pub fewer: Fewer,
     /// Something has changed since the last frame was drawn.
     pub render_needed: bool,
 }
@@ -56,6 +59,7 @@ impl Screen {
             gpu,
             picture: TrackPicture::new(library),
             sky: Sky::default(),
+            fewer: Fewer::default(),
             render_needed: true,
         }
     }
@@ -67,6 +71,8 @@ impl Screen {
             gpu: _,
             picture,
             sky,
+            // A film has all of them, however long that takes.
+            fewer: _,
             render_needed: _,
         } = self;
         let Sky { angle, clock: _ } = sky;
@@ -77,6 +83,7 @@ impl Screen {
                 angle: *angle,
                 clock: 0.0,
             },
+            fewer: Fewer::default(),
             render_needed: true,
         })
     }
@@ -223,7 +230,12 @@ impl Screen {
             .upload_overlays(&mut gpu.shared.renderer.borrow_mut(), frame.overlays);
         let ppp = ui.ctx().pixels_per_point();
         let max_side = MAX_VIEW_SIDE.min(gpu.shared.rs.device.limits().max_texture_dimension_2d);
-        let resized = gpu.prepare(target_size(rect.size(), ppp, max_side), ui.ctx());
+        let shown = target_size(rect.size(), ppp, max_side);
+        let size = match frame.share {
+            Some(share) => shown.map(|v| ((v as f32 * share).round() as u32).max(1)),
+            None => shown,
+        };
+        let resized = gpu.prepare_shown(size, shown, ui.ctx());
         self.render_needed |= uploaded || resized;
         if self.picture.drop_failed() {
             self.render_needed = true;

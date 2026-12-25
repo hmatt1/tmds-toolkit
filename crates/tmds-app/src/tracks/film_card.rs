@@ -10,7 +10,7 @@ use super::TracksView;
 use super::camera::Mode;
 use super::drive::card;
 use super::film::Shown;
-use crate::films::{Ends, Order, To, length, sentence};
+use crate::films::{Ends, Order, To, Whose, length, sentence};
 use crate::stays::Stays;
 use crate::widgets::Widgets;
 
@@ -402,7 +402,7 @@ impl TracksView {
                 }
             }
         }
-        if self.films.is_busy() {
+        if self.films.is_busy_for_the_person() {
             can = false;
             ui.label("Another video is being saved. The line at the bottom says how far it is.");
         }
@@ -438,7 +438,7 @@ impl TracksView {
         let name = self.playback.race().map(|r| track_title(&r.source));
         let to = To::Ask(name.unwrap_or_else(|| "Race".into()));
         let make = |o: &super::film::FilmOrder| self.race_film(ctx, o);
-        match self.films.begin(ctx, order, to, None, make) {
+        match self.films.begin(ctx, order, to, Whose::default(), make) {
             Ok(()) => {
                 self.film_card.trouble = None;
                 self.film_card.is_open.set(false);

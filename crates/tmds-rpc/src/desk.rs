@@ -263,11 +263,7 @@ impl Desk {
             return self.library_list(params, options, cancelled);
         }
         if let Some(path) = &needs.reads_file {
-            params["from"] = bytes_of(&folders::read(
-                &self.rights.read,
-                path,
-                ending(method, &params),
-            )?);
+            params["from"] = bytes_of(&folders::read(&self.rights.read, path, ending(method))?);
         }
         if let Some(id) = &needs.reads_stored {
             let (item, bytes) = stored::read(self.library(), id)?;
@@ -285,13 +281,18 @@ impl Desk {
         let Some(path) = &needs.writes_file else {
             let mut answer = self.behind().call(method, params, options, cancelled)?;
             if method == "app.hello" {
+                // Those of the app are the person's word there. They are beside our own, and never mixed with them.
+                let app = answer["rights"]["app"].take();
                 answer["rights"] = self.rights_in_words();
+                if !app.is_null() {
+                    answer["rights"]["app"] = app;
+                }
             }
             return Ok(answer);
         };
         let place = folders::place(
             &self.rights.write,
-            (path, ending(method, &params)),
+            (path, ending(method)),
             needs.overwrites,
             self.game(),
         )?;
@@ -482,13 +483,11 @@ impl Calls for Desk {
     }
 }
 
-/// What the files of a command end in. Nothing: it makes a new folder.
-fn ending(method: &str, params: &Json) -> &'static str {
+/// What the files of a command end in.
+fn ending(method: &str) -> &'static str {
     match method {
         "ghosts.import" | "ghosts.export" => "ghost",
         "build.import" | "build.export" => "tmdstrack",
-        "video.export" if params["kind"] == "pictures" => "",
-        "video.export" => "mp4",
         "models.export" => "glb",
         _ => "csv",
     }

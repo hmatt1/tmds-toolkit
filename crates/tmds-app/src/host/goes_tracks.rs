@@ -1,5 +1,5 @@
 //! A tab that is hidden or closed: tracks that are built here and are not in the library as they are now are put where a browser keeps them at once.
-//! No frame comes any more then, and the database answers too late. Finished drives have the same for themselves.
+//! No frame comes any more then, and the database answers too late. The same for blocks that are changed here. Finished drives have the same for themselves.
 //!
 //! What is put where, and when it goes, is in `library/left_tracks.rs`. Here is only the browser.
 
@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use tmds_session::Studio;
+use tmds_session::own_blocks::LeftBlock;
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen::closure::Closure;
 
@@ -40,7 +41,10 @@ impl Shelf for web_sys::Storage {
 }
 
 pub struct Goes {
-    places: Rc<RefCell<Places>>,
+    places: Rc<RefCell<Places<LeftTrack>>>,
+    block_places: Rc<RefCell<Places<LeftBlock>>>,
+    /// Blocks of a game that is closed, on their way into the library.
+    blocks_aside: Rc<RefCell<Vec<LeftBlock>>>,
     /// What the library has of each track.
     bases: Rc<RefCell<Bases>>,
     /// The person wants this browser to keep their files.
@@ -53,6 +57,8 @@ impl Goes {
         let number = (web_sys::js_sys::Math::random() * 1e15) as u64;
         let mut goes = Self {
             places: Rc::new(RefCell::new(Places::new(number))),
+            block_places: Rc::new(RefCell::new(Places::new(number))),
+            blocks_aside: Rc::default(),
             bases: Rc::default(),
             may_keep: Rc::default(),
             listener: None,
@@ -66,6 +72,8 @@ impl Goes {
         let page = document.clone();
         let (places, bases) = (Rc::clone(&goes.places), Rc::clone(&goes.bases));
         let may_keep = Rc::clone(&goes.may_keep);
+        let block_places = Rc::clone(&goes.block_places);
+        let blocks_aside = Rc::clone(&goes.blocks_aside);
         let listener = Closure::<dyn FnMut(web_sys::Event)>::new(move |e: web_sys::Event| {
             // The same for a tab that is shown again: then there is nothing to do. One that goes need not have been hidden before.
             if e.type_() == "visibilitychange" && !page.hidden() {
@@ -87,7 +95,15 @@ impl Goes {
             let Some(mut storage) = storage() else {
                 return;
             };
-            if !places.leave(&mut storage, &all) {
+            let mut blocks = studio.blocks_to_put_aside();
+            if let Ok(aside) = blocks_aside.try_borrow() {
+                blocks.extend(aside.iter().cloned());
+            }
+            let has_room = match block_places.try_borrow_mut() {
+                Ok(mut places) => places.leave(&mut storage, &blocks),
+                Err(_) => blocks.is_empty(),
+            };
+            if !places.leave(&mut storage, &all) || !has_room {
                 log::warn!("the browser does not keep what is not stored yet");
             }
         });
@@ -119,9 +135,28 @@ impl Goes {
         storage.map_or_else(Vec::new, |s| self.places.borrow_mut().left_by_others(&s))
     }
 
+    pub fn tell_blocks_aside(&mut self, all: Vec<LeftBlock>) {
+        self.blocks_aside.replace(all);
+    }
+
+    pub fn no_block_is_left(&mut self) {
+        if let Some(mut storage) = storage() {
+            self.block_places.borrow_mut().nothing_is_left(&mut storage);
+        }
+    }
+
+    pub fn blocks_left_by_others(&mut self) -> Vec<LeftBlock> {
+        let storage = storage();
+        storage.map_or_else(Vec::new, |s| {
+            self.block_places.borrow_mut().left_by_others(&s)
+        })
+    }
+
     pub fn forget(&mut self) {
+        self.blocks_aside.borrow_mut().clear();
         if let Some(mut storage) = storage() {
             self.places.borrow_mut().forget(&mut storage);
+            self.block_places.borrow_mut().forget(&mut storage);
         }
     }
 }

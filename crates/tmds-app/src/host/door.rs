@@ -17,13 +17,15 @@ use serde_json::Value as Json;
 use tmds_core::cars::CarLibrary;
 use tmds_core::tracks::{PlaceOptions, TrackKind, TrackLibrary, TrackSource};
 use tmds_rpc::join::{Events, Guest, Server};
-use tmds_rpc::{Begun, Calls, Event, Seat, Tracks, Waits};
+use tmds_rpc::{Begun, Calls, Event, Seat, Tracks, VideosFolder, Waits};
 use tmds_session::{
-    Caller, CommandKind, Error, JobId, JobState, Kind, Options, Session, Shell, Spec, can_drive,
-    spec, track_title,
+    Caller, CommandKind, Error, JobId, JobState, Kind, OffBy, Options, Session, Shell, Spec,
+    can_drive, spec, track_title,
 };
 
+use super::videos::{AT_ONCE, Videos};
 use crate::films::Films;
+use crate::films::command::{ByProgram, Later};
 use crate::rom_source::RomSource;
 use crate::viewers::SourceView;
 
@@ -262,6 +264,8 @@ pub struct Around<'a> {
     pub views: &'a mut [Box<dyn SourceView>],
     pub game: Option<&'a Rc<RomSource>>,
     pub films: Option<&'a Films>,
+    /// Where programs may have their videos put.
+    pub videos: Option<VideosFolder>,
 }
 
 /// The session as a seat needs it.
@@ -274,6 +278,9 @@ struct Here<'a> {
     /// Tracks that are being opened, with their jobs.
     opening: &'a RefCell<Vec<(JobId, TrackSource)>>,
     opened: Cell<bool>,
+    videos: &'a RefCell<Videos>,
+    /// Videos that begin as soon as their track is built, with their jobs.
+    later: &'a RefCell<Vec<(JobId, Later)>>,
 }
 
 impl tmds_rpc::Host for Here<'_> {
@@ -336,6 +343,111 @@ impl tmds_rpc::Host for Here<'_> {
             .ok_or_else(|| Error::needs("track", "no track is open"))?;
         films.get_plan(self.ctx, &self.shell.studio(), params.clone())
     }
+
+    fn rights(&self) -> Json {
+        self.videos.borrow().rights()
+    }
+
+    fn video_export(
+        &self,
+        who: Caller,
+        name: &str,
+        params: Json,
+        dry: bool,
+    ) -> Result<(Json, Option<JobId>), Error> {
+        let mut videos = self.videos.borrow_mut();
+        let Some(folder) = videos.folder().cloned() else {
+            let text = "the person has not chosen a folder for programs' videos: ask them to do so under Programs and AI in the app";
+            let e = Error::new(Kind::NotAllowed, text).with("why", "no_right");
+            return Err(e.with("right", "app.write"));
+        };
+        let films = self
+            .films
+            .ok_or_else(|| Error::needs("track", "no track is open"))?;
+        let by = ByProgram {
+            name,
+            folder: &folder,
+            left: videos.left(),
+            at_once: AT_ONCE,
+        };
+        if !self.later.borrow().is_empty() {
+            return Err(crate::films::busy());
+        }
+        let looked = films.look_at(self.ctx, self.shell, &by, params);
+        let (plan, later) = looked.inspect_err(|e| {
+            // Whoever only asks bothers nobody.
+            if e.why() == Some("used_up") && !dry {
+                videos.refuse();
+            }
+        })?;
+        if dry {
+            return Ok((plan, None));
+        }
+        let job = {
+            let mut session = self.session();
+            let job = session.begin_film(who);
+            // So it is told of from the start, also as long as it waits.
+            session.film_goes_on(job, 0, plan["pictures"].as_u64().unwrap_or(0));
+            job
+        };
+        videos.has_begun(job, later.at_most);
+        self.later.borrow_mut().push((job, later));
+        drop(videos);
+        // Most begin at once, and what cannot be is the call's own error. That includes a drive: whoever drives themselves and waits for this answer would wait for ever.
+        self.begin_films(true)?;
+        Ok((plan, Some(job)))
+    }
+}
+
+impl Here<'_> {
+    /// Begins with the videos whose track is there by now. A track that was opened where nobody looks is built for that. `is_new`: the last one was asked for in this
+    /// moment.
+    ///
+    /// # Errors
+    /// What has ended the last job that nothing comes of.
+    fn begin_films(&self, is_new: bool) -> Result<(), Error> {
+        let Some(films) = self.films else {
+            return Ok(());
+        };
+        let mut last = Ok(());
+        self.later.borrow_mut().retain_mut(|(job, later)| {
+            let e = match self.begin_film(films, *job, later) {
+                Ok(()) => {
+                    self.shell.session().film_waits(*job, None);
+                    return false;
+                }
+                Err(e) => e,
+            };
+            let waits_for = Later::waits_for(&e).filter(|w| !(is_new && *w == "drive"));
+            let waited = waits_for.map(|w| later.has_waited(w, films.patience()));
+            let e = match waited {
+                Some(Ok(())) => {
+                    self.shell.session().film_waits(*job, waits_for);
+                    self.ctx.request_repaint();
+                    return true;
+                }
+                Some(Err(too_long)) => too_long,
+                None => e,
+            };
+            self.shell.session().end_job(*job, Err(e.clone()));
+            last = Err(e);
+            false
+        });
+        last
+    }
+
+    fn begin_film(&self, films: &Films, job: JobId, later: &Later) -> Result<(), Error> {
+        let off = self.shell.session().called_off_by(job);
+        if off.is_some() {
+            return Err(crate::films::cancelled(off));
+        }
+        let mut views = self.views.borrow_mut();
+        // Not under the hands of somebody who drives: that needs the computer.
+        if !self.shell.session().state().drive.is_on() {
+            views.iter_mut().for_each(|v| v.load_unseen());
+        }
+        films.begin_later(self.ctx, self.shell, &views, later, job)
+    }
 }
 
 /// A program that has joined.
@@ -355,6 +467,8 @@ pub struct Shown {
     pub process: Option<u32>,
     pub did: Vec<String>,
     pub drives: bool,
+    /// How much of a video of theirs is done, in percent.
+    pub films: Option<u64>,
 }
 
 /// How long calls may take of this turn.
@@ -388,13 +502,14 @@ fn deed(s: &Spec) -> Option<&'static str> {
         return None;
     }
     Some(match s.name {
-        "calls.cancel" | "jobs.cancel" | "events.subscribe" | "video.export" => return None,
+        "calls.cancel" | "jobs.cancel" | "events.subscribe" => return None,
+        "video.export" => "started a video",
         "edit.undo" => "took something back",
         "edit.redo" => "did something again",
         "ghosts.follow" => "chose what to watch",
         "tracks.open" => "opened a track",
         name => match name.split('.').next()? {
-            "build" => "built",
+            "build" | "own" => "built",
             "camera" => "moved the camera",
             "drive" => "drove",
             "effects" => "changed effects",
@@ -416,6 +531,8 @@ pub struct Door {
     server: Option<Server>,
     all: Vec<Joined>,
     opening: RefCell<Vec<(JobId, TrackSource)>>,
+    videos: RefCell<Videos>,
+    later: RefCell<Vec<(JobId, Later)>>,
     /// Who was here last and said their name, and what they did.
     last: Option<(String, Vec<String>)>,
     game: Option<Game>,
@@ -443,6 +560,8 @@ impl Door {
             server: None,
             all: Vec::new(),
             opening: RefCell::default(),
+            videos: RefCell::default(),
+            later: RefCell::default(),
             last: None,
             game: None,
             #[cfg(test)]
@@ -482,6 +601,7 @@ impl Door {
         let folder = self.folder.as_deref();
         let folder = folder.ok_or("There is no place on this computer for the toolkit's data.")?;
         self.last = None;
+        self.videos.get_mut().begin_anew();
         self.entrance.round += 1;
         let entrance = self.entrance.clone();
         let server = Server::new(folder, move |process| entrance.welcome(process));
@@ -510,8 +630,26 @@ impl Door {
             process: g.process,
             did: g.did.clone(),
             drives: driver == Some(g.seat.who()),
+            films: session.films_of(g.seat.who()).first().map(|job| {
+                let (done, of) = session.film_progress(*job).unwrap_or((0, 1));
+                100 * done / of.max(1)
+            }),
         };
         self.all.iter().map(one).collect()
+    }
+
+    /// The person wants none of the videos that are being made for programs.
+    pub fn cancel_films(&self, session: &mut Session) {
+        for g in &self.all {
+            for job in session.films_of(g.seat.who()) {
+                session.call_off_film(job, OffBy::Person);
+            }
+        }
+    }
+
+    /// What they may write.
+    pub fn videos(&mut self) -> &mut Videos {
+        self.videos.get_mut()
     }
 
     /// Who was here last, and what they did. Not whoever never said a name: that may have been anybody who has knocked.
@@ -569,6 +707,16 @@ impl Door {
             });
         }
         end_openings(&self.opening, shell);
+        {
+            let videos = self.videos.get_mut();
+            videos.count(&shell.session());
+            videos.choose(around.videos, &mut shell.session());
+            if let Some(rights) = videos.take_news() {
+                for g in &mut self.all {
+                    g.seat.rights_changed(&rights);
+                }
+            }
+        }
         let here = Here {
             shell,
             ctx: &self.entrance.ctx,
@@ -577,7 +725,11 @@ impl Door {
             views: RefCell::new(around.views),
             opening: &self.opening,
             opened: Cell::new(false),
+            videos: &self.videos,
+            later: &self.later,
         };
+        // Whoever waits for one is told by its job.
+        let _ = here.begin_films(false);
         // What was done since the last turn is answered first.
         for g in &mut self.all {
             g.answer_waiting(&here);
@@ -705,7 +857,8 @@ impl Joined {
                 "the toolkit has made a mistake; the app goes on, and you have to join again";
             Begun::Done(Err(Error::new(Kind::Internal, text)))
         });
-        let is_done = !matches!(begun, Begun::Done(Err(_)));
+        // Whoever only asks what would happen has done nothing.
+        let is_done = !matches!(begun, Begun::Done(Err(_))) && !call.options.dry_run;
         if is_done && let Some(d) = spec(&call.method).and_then(deed) {
             let opened = here.opening.borrow().last().map(|(_, track)| *track);
             let opened = opened.filter(|_| call.method == "tracks.open");
@@ -745,7 +898,8 @@ mod tests {
     fn every_change_has_words() {
         for s in tmds_session::specs() {
             let said = deed(s);
-            let is_nothing = s.changes() == "nothing";
+            // A video is none in the project, and the person wants to know of it all the same.
+            let is_nothing = s.changes() == "nothing" && s.name != "video.export";
             let changes = s.kind != CommandKind::Query && !is_nothing;
             assert_eq!(said.is_some(), changes, "{}", s.name);
             assert!(said.is_none_or(|w| !w.contains('.')), "{}", s.name);

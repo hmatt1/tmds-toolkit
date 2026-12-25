@@ -22,6 +22,7 @@
 +-0:00.99
 +A ghost holds where the car was, how it leaned and how it was steered. It doesn't hold which buttons were pressed.
 +Glide between the recorded moments
++Fewer pixels when it is slow
 +Hide ghosts that overlap
 +Names over the ghosts
 +Play

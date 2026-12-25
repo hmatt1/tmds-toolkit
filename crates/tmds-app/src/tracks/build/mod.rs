@@ -20,7 +20,7 @@ mod solving;
 mod trial;
 mod words;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -90,7 +90,7 @@ pub struct Builder {
     /// On which block it begins then, if not at the start, and in which direction somebody looks at it.
     from: Option<(Block, [f32; 2])>,
     /// Or to race on it.
-    wants_race: bool,
+    wants_race: Cell<bool>,
     /// The track that was opened as a race last: of two that are laid out alike it is this one.
     raced: Option<u32>,
     trial: Option<Trial>,
@@ -104,6 +104,13 @@ impl Builder {
     /// Whether a track is being built now.
     pub(in crate::tracks) fn is_open(&self) -> bool {
         self.work.is_some()
+    }
+
+    /// Something else has had the picture meanwhile: it has to be made again.
+    pub(in crate::tracks) fn shows_again(&mut self) {
+        if let Some(w) = &mut self.work {
+            (w.staged, w.marks, w.has_edges) = (None, None, false);
+        }
     }
 
     #[cfg(any(target_arch = "wasm32", test))]
@@ -795,7 +802,7 @@ impl TracksView {
     }
 
     /// Works out what goes with what, for the environment of the track in the builder first. A few hundredths of a second for each, once.
-    fn work_out_fits(&mut self) {
+    pub(in crate::tracks) fn work_out_fits(&mut self) {
         let (DataState::Ready(data), Some(rom)) = (&self.state, &self.rom) else {
             return;
         };
@@ -805,7 +812,10 @@ impl TracksView {
                 return;
             };
             let env = |n: u32| s.doc.built(n).map(|t| t.layout.environment());
-            let open = s.building.open().and_then(env);
+            // Where the roads of a changed block end is known from the same.
+            let block = s.building.blocks.open().and_then(|n| s.doc.own_block(n));
+            let block = block.map(|b| b.base.environment);
+            let open = block.or(s.building.open().and_then(env));
             let all = s.doc.all_built().map(|(_, t)| t.layout.environment());
             let broken = &self.builder.broken;
             let is_new = |e: &Environment| broken[e.index()].is_none() && kit.fits(*e).is_none();
@@ -933,6 +943,7 @@ impl TracksView {
 
     /// Another track is opened from elsewhere, as by *Watch* in the library: nobody builds any more, nor drives there. What was built is stored as always.
     pub(super) fn leave_the_builder_for_another(&mut self) {
+        self.leave_the_shaper_for_another();
         let Some(w) = self.builder.work.take() else {
             return;
         };
@@ -1017,7 +1028,7 @@ impl TracksView {
         if std::mem::take(&mut self.builder.wants_trial) {
             self.begin_test_drive(ui.ctx());
         }
-        if std::mem::take(&mut self.builder.wants_race) {
+        if self.builder.wants_race.take() {
             self.race_it();
         }
         true

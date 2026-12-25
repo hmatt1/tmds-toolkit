@@ -19,6 +19,9 @@ impl TracksView {
     pub(super) fn drive_by_touch(&mut self, ui: &mut egui::Ui) {
         let is_test = self.is_testing();
         let mut layout = Layout::with(ui.available_rect_before_wrap(), is_test);
+        if self.shaper.drive.is_some() {
+            layout.leaves = "Back to\nthe block";
+        }
         let (stands, status, held, to_start, finished, refused) = {
             let s = self.playback.state();
             let w = s.drive.wheel();

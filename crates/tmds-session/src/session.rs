@@ -1,8 +1,9 @@
 //! The state, and the one place where it changes.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::Value as Json;
 use tmds_core::ghosts::{Medal, MedalGhost};
@@ -18,6 +19,7 @@ use crate::commands::{
 use crate::document::{Document, EditCx, Part, Value, Whose};
 use crate::drive::{Check, Driving, Ended, Preparing, UpTo, Wheel};
 use crate::error::{Error, Kind};
+use crate::film::{FilmMade, OffBy};
 use crate::history::{By, Caller, Hands, History};
 use crate::jobs::{Ask, Import, JobId, JobState, Jobs, Outcome, Over, Slice, Target, What, gone};
 use crate::kept::{Drives, LastDrive, Stored};
@@ -581,8 +583,66 @@ impl Session {
         self.jobs.drive()
     }
 
-    pub(crate) fn film_job(&mut self) -> JobId {
-        self.jobs.film()
+    pub(crate) fn film_job(&mut self, who: Caller) -> JobId {
+        self.jobs.film(who)
+    }
+
+    /// How many of its pictures a film has, and of how many.
+    pub fn film_goes_on(&mut self, job: JobId, done: u64, of: u64) {
+        if let Some(f) = self.jobs.film_job_mut(job) {
+            f.progress = Some((done, of));
+        }
+    }
+
+    pub fn film_progress(&self, job: JobId) -> Option<(u64, u64)> {
+        self.jobs.film_job(job)?.progress
+    }
+
+    pub fn film_made(&self, job: JobId) -> Option<&FilmMade> {
+        self.jobs.film_job(job)?.made.as_ref()
+    }
+
+    /// The films that are being made for this caller.
+    pub fn films_of(&self, who: Caller) -> Vec<JobId> {
+        let theirs = self.jobs.films().filter(|(_, w)| *w == who);
+        theirs.map(|(id, _)| id).collect()
+    }
+
+    /// Nobody wants this film any more. It is being made until whoever makes it has ended it ([`Session::end_job`]).
+    pub fn call_off_film(&mut self, job: JobId, by: OffBy) {
+        if let Some(f) = self.jobs.film_job_mut(job)
+            && f.off != Some(OffBy::Person)
+        {
+            f.off = Some(by);
+        }
+    }
+
+    pub fn is_called_off(&self, job: JobId) -> bool {
+        self.called_off_by(job).is_some()
+    }
+
+    /// Who does not want it any more. If the person is one of them, it is they: whoever has asked for it is not to begin again.
+    pub fn called_off_by(&self, job: JobId) -> Option<OffBy> {
+        let runs = matches!(self.job(job), Some(JobState::Running));
+        self.jobs.film_job(job).filter(|_| runs)?.off
+    }
+
+    /// Whether this is a film of somebody else: they are not told that there is one. The person is.
+    pub fn is_anothers_film(&self, job: JobId, who: Caller) -> bool {
+        let whose = self.jobs.whose_film(job);
+        whose.is_some_and(|w| w != who) && who != Caller::Person
+    }
+
+    /// What holds a film back: `drive`, `video`, `track`. `None`: it goes on.
+    pub fn film_waits(&mut self, job: JobId, what_for: Option<&'static str>) {
+        if let Some(f) = self.jobs.film_job_mut(job) {
+            f.waits_for = what_for;
+        }
+    }
+
+    pub fn film_waits_for(&self, job: JobId) -> Option<&'static str> {
+        let runs = matches!(self.job(job), Some(JobState::Running));
+        self.jobs.film_job(job).filter(|_| runs)?.waits_for
     }
 
     pub fn end_job(&mut self, job: JobId, result: Result<(), Error>) {
@@ -592,9 +652,9 @@ impl Session {
         );
     }
 
-    /// The film of this job is there. `file`: where it really is, which can be another name than the one that was asked for.
-    pub fn end_film(&mut self, job: JobId, file: PathBuf) {
-        self.jobs.film_is_in(job, file);
+    /// The film of this job is there.
+    pub fn end_film(&mut self, job: JobId, made: FilmMade) {
+        self.jobs.film_is_there(job, made);
     }
 
     /// Something has changed: the list of ghosts follows the document, and the clock stays within what is left of the race.
@@ -839,6 +899,7 @@ impl Session {
             GhostKey::Medal(_) => None,
         });
         self.jobs.last_import(who).is_some()
+            || !self.films_of(who).is_empty()
             || unread.any(|n| is_theirs(&n))
             || self.unchecked().iter().any(is_theirs)
             || matches!(self.state.drive, Driving::Preparing(p) if p.who == who)
@@ -860,6 +921,9 @@ impl Session {
         let open = self.state.building.open.map(Part::Track);
         let building = &mut self.state.building;
         (building.can_undo, building.can_redo) = open.map_or((false, false), about);
+        let blocks = &mut building.blocks;
+        let open = blocks.open.map(Part::Block);
+        (blocks.can_undo, blocks.can_redo) = open.map_or((false, false), about);
     }
 
     /// Who has begun this import, if it is one.
@@ -1180,6 +1244,12 @@ impl Session {
         self.settle();
     }
 
+    /// No step is about this block any longer, and it is not in the document.
+    pub(crate) fn forget_block(&mut self, number: u32) {
+        self.history.forget_part(Part::Block(number));
+        self.state.doc.put(Part::Block(number), None);
+    }
+
     /// The person has let a program into a track of theirs. The state it has now can be gone back to.
     pub fn let_into_track(&mut self, number: u32, who: Caller) {
         let was = self.state.doc.clone();
@@ -1249,6 +1319,13 @@ impl Session {
     pub fn track_of_last_step(&self) -> Option<u32> {
         let mut all = self.state.building.records.keys().copied();
         all.find(|n| self.history.is_last_about(Caller::Person, Part::Track(*n)))
+    }
+
+    /// The same for a block that is changed here.
+    pub fn block_of_last_step(&self) -> Option<u32> {
+        // One that was removed can't be shown, only brought back.
+        let mut all = self.state.doc.own_blocks().map(|(n, _)| n);
+        all.find(|n| self.history.is_last_about(Caller::Person, Part::Block(*n)))
     }
 
     /// What the person's last undo has taken back of others, for the app to say. Once.
@@ -1357,6 +1434,14 @@ impl Session {
             coming,
         };
         stage.transport.advance(sight, seen, seconds)
+    }
+
+    /// While the race runs: so much time has to go by until a picture can show something else. `None`: there is something with every picture.
+    pub fn rests(&self) -> Option<Duration> {
+        match self.state.drive.wheel() {
+            Some(w) => w.rests(),
+            None => self.state.stage.transport.rests(),
+        }
     }
 
     /// Whether the clock runs, if the next turn finds things as `seen`.
@@ -1477,7 +1562,16 @@ impl Session {
             .map_err(|e| Error::new(Kind::Failed, format!("This track cannot be driven: {e}.")));
         let driven = p.over.and_then(|(n, _)| self.state.driven(n));
         let start = start.and_then(|world| match (p.over, block) {
-            (None, _) => Ok(Ok(world)),
+            (None, _) => match p.run_up {
+                None => Ok(Ok(world)),
+                Some(steps) => {
+                    let mut drive = tmds_sim::Drive::new(world, tmds_sim::RunStart::default());
+                    let gas = vec![tmds_sim::Buttons::ACCELERATE; steps];
+                    let driven = drive.extend(&gas);
+                    driven.map_err(|e| Error::new(Kind::Failed, format!("{e}.")))?;
+                    Ok(Err(UpTo::of(drive, steps, following)))
+                }
+            },
             (Some((_, until)), _) if driven.is_some() => {
                 let drive = driven.map(Driven::again);
                 let drive = drive.ok_or_else(|| gone("the run has been removed"))?;
@@ -1634,7 +1728,7 @@ impl Session {
         over: Option<(u32, usize)>,
         skin: u8,
         (against, is_fixed): (Option<GhostKey>, bool),
-        from: Option<tmds_sim::Place>,
+        (from, run_up): (Option<tmds_sim::Place>, Option<usize>),
         is_short: bool,
     ) -> JobId {
         self.leave_the_wheel(false);
@@ -1652,6 +1746,7 @@ impl Session {
             turns: 0,
             tests,
             from,
+            run_up,
         });
         self.settle();
         self.get_to_the_wheel();
@@ -1821,7 +1916,7 @@ impl Session {
     /// The file or folder that a job has made, for the host. The folders in it can have the person's name: other programs are told only the last part, as they know the
     /// folder themselves.
     pub fn made_file(&self, id: JobId) -> Option<&Path> {
-        self.jobs.file(id)
+        Some(&self.film_made(id)?.film.path)
     }
 
     /// Whether anything is still being worked on, or waits for that.

@@ -10,7 +10,7 @@ use tmds_core::cars::CarLibrary;
 use tmds_core::custom::CustomTrack;
 use tmds_core::ghosts::TrackLayout;
 use tmds_core::pieces::Environment;
-use tmds_core::tracks::{PlaceOptions, TrackLibrary};
+use tmds_core::tracks::{PlaceOptions, RALLY_FIRST_ID, Track, TrackLibrary};
 use tmds_core::vfs::Vfs;
 
 use crate::math::Vec3;
@@ -89,10 +89,28 @@ pub struct Place {
     pub road: Road,
 }
 
+impl Place {
+    /// For a block through which no road goes straight, only to show it and to drive there by hand: beside the plain road of its environment.
+    pub fn beside_the_plain_road(environment: Environment, block: u8, is_raised: bool) -> Self {
+        let road = roads(environment)[0];
+        Self {
+            environment,
+            block,
+            turn: road.turn,
+            is_raised,
+            road,
+        }
+    }
+}
+
 /// A track with a start, a road, the block and a road behind it.
 #[derive(Debug, Clone)]
 pub struct Course {
     pub world: World,
+    /// It, placed: for whoever shows it, or lets somebody drive there.
+    pub track: Arc<Track>,
+    /// The place of the block among the track's pieces ([`tmds_core::tracks::Placement::pieces`]).
+    pub piece: usize,
     /// How far the block begins behind the start, along the road.
     from: i32,
     level: i32,
@@ -230,15 +248,25 @@ impl Course {
         let mut bytes = b"tmds-layout-1\0".to_vec();
         bytes.extend([place.environment.index() as u8, 1]);
         bytes.extend((row as u16).to_le_bytes());
-        for n in 0..row as u8 {
-            let (id, turn) = match n {
-                0 => (place.road.start, 0),
-                n if n == run_up + 1 => (place.block, place.turn),
-                _ => (place.road.straight, place.road.turn),
+        let is_it = |n: u8| n == run_up + 1;
+        let id = |n: u8| match n {
+            0 => place.road.start,
+            n if is_it(n) => place.block,
+            _ => place.road.straight,
+        };
+        // The game loads every one of these before all others, and a layout has the order of the race.
+        let is_first = |n: &u8| place.environment == Environment::Rally && id(*n) == RALLY_FIRST_ID;
+        let mut order: Vec<u8> = (0..row as u8).collect();
+        order.sort_by_key(|n| !is_first(n));
+        for n in &order {
+            let turn = match *n {
+                0 => 0,
+                n if is_it(n) => place.turn,
+                _ => place.road.turn,
             };
-            let z = FIRST.checked_sub(n);
+            let z = FIRST.checked_sub(*n);
             let z = z.ok_or_else(|| SetupError::Track("the way to it is too long".into()))?;
-            bytes.extend([id, ACROSS, level, z, turn]);
+            bytes.extend([id(*n), ACROSS, level, z, turn]);
         }
         let track = |e: String| SetupError::Track(e);
         // Only the one piece wears it: where it stands for the plain straight, all of the road would be hills otherwise. So the layout says who wears what.
@@ -257,7 +285,7 @@ impl Course {
             bytes.splice(..b"tmds-layout-1".len(), *b"tmds-layout-2");
             bytes.extend([1, place.block]);
             bytes.extend(sums.as_flattened());
-            bytes.extend((0..row).map(|n| u8::from(n == usize::from(run_up) + 1)));
+            bytes.extend(order.iter().map(|n| u8::from(is_it(*n))));
         }
         let layout = TrackLayout::parse(&bytes);
         let layout = layout.ok_or_else(|| track("it does not fit there".into()))?;
@@ -271,8 +299,14 @@ impl Course {
         );
         let made = made.map_err(|e| track(e.to_string()))?.track;
         let car = game.cars.params(place.environment);
+        let nth = order.iter().position(|n| is_it(*n)).unwrap_or_default();
+        let piece = made.placement.pieces.iter();
+        let piece = piece.enumerate().find(|(_, p)| p.file_index == nth);
+        let (piece, _) = piece.ok_or_else(|| track("the block is not on it".into()))?;
         Ok(Self {
             world: World::load(game.vfs, game.tracks, game.cars, &made)?,
+            track: Arc::new(made),
+            piece,
             from: i32::from(run_up) * CELL,
             level: i32::from(level) * 8 * ONE,
             nose: car.chassis_right_front[2],
@@ -288,8 +322,22 @@ impl Course {
         block: u8,
         is_raised: bool,
     ) -> Option<Place> {
+        Self::find_along(game, environment, block, is_raised, None)
+    }
+
+    /// The same for whoever knows which way the road goes (as [`Place::turn`]): that is tried first. A car gets across some blocks as well.
+    pub fn find_along(
+        game: Game<'_>,
+        environment: Environment,
+        block: u8,
+        is_raised: bool,
+        way: Option<u8>,
+    ) -> Option<Place> {
         let turns = |road: &Road| {
-            [road.turn, road.turn + 1, road.turn + 2, road.turn + 3].map(|t| (*road, t % 4))
+            let all = [road.turn, road.turn + 1, road.turn + 2, road.turn + 3].map(|t| t % 4);
+            let others = all.into_iter().filter(move |t| Some(*t) != way);
+            let road = *road;
+            way.into_iter().chain(others).map(move |t| (road, t))
         };
         let mut ways = roads(environment).iter().flat_map(turns);
         ways.find_map(|(road, turn)| {
@@ -404,11 +452,8 @@ impl Course {
         out
     }
 
-    /// The test drive: the trial car has driven up to one second before the block, and the person has the wheel from there on. It waits ([`Driver::resume`]).
-    ///
-    /// # Errors
-    /// As [`Driver::take_over`].
-    pub fn take_the_wheel(&self) -> Result<Driver, DriveError> {
+    /// So many updates the trial car drives, the countdown among them, until it is one second before the block.
+    pub fn updates_before(&self) -> usize {
         const A_SECOND: usize = 60;
         let mut state = self.world.start(Buttons::NONE);
         let mut updates = 0;
@@ -418,8 +463,16 @@ impl Course {
             }
             updates += 1;
         }
+        updates.saturating_sub(A_SECOND)
+    }
+
+    /// The test drive: the trial car has driven up to one second before the block, and the person has the wheel from there on. It waits ([`Driver::resume`]).
+    ///
+    /// # Errors
+    /// As [`Driver::take_over`].
+    pub fn take_the_wheel(&self) -> Result<Driver, DriveError> {
+        let before = self.updates_before();
         let mut drive = Drive::new(self.world.clone(), RunStart::default());
-        let before = updates.saturating_sub(A_SECOND);
         drive.extend(&vec![Buttons::ACCELERATE; before])?;
         Driver::take_over(drive, before)
     }

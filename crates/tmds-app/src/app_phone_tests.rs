@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::phone::{self, Held, held};
+use std::time::Duration;
 
 /// With the bars of a browser and, as an installed app, without them.
 const UPRIGHT: [[u32; 2]; 3] = [[360, 560], [360, 640], [430, 932]];
@@ -496,6 +497,54 @@ fn building_on_a_phone() {
     }
 }
 
+/// Out of the block editor "back" leads step by step as well, and each step has its entry: out of the test drive, off the grounds, to where somebody came from.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn changing_a_block_on_a_phone() {
+    for size in [UPRIGHT[1], LYING[2]] {
+        let mut a = App::on_a_phone(size);
+        a.game();
+        a.run(8);
+        let ctx = a.w.ctx.clone();
+        crate::touch::set_used(&ctx, true);
+        a.open_views();
+        a.tap("Blocks");
+        let blocks = a.app.mode.expect("a view");
+        a.app.source_views[blocks]
+            .select("sta/0x02")
+            .expect("a block");
+        a.run(10);
+        a.tap("Change this block");
+        a.run(20);
+        assert_eq!(a.view(), "Tracks", "{size:?}");
+        assert_eq!(a.app.back_deep(&ctx), 1, "{size:?}");
+        a.w.is_large_enough("a block in the editor");
+        a.tap("Ground");
+        a.run(4);
+        a.w.is_large_enough("its grounds");
+        assert!(a.picture().height() > 90.0, "{size:?}: {:?}", a.picture());
+        assert_eq!(a.app.back_deep(&ctx), 2, "{size:?}");
+        a.tap("Test drive");
+        a.at_the_wheel();
+        a.run(4);
+        for left in [2, 1, 0] {
+            assert_eq!(a.app.back_deep(&ctx), left + 1, "{size:?}");
+            assert!(a.app.back(&ctx, true));
+            a.run(10);
+        }
+        assert_eq!(a.app.back_deep(&ctx), 0, "{size:?}");
+        assert_eq!(a.view(), "Blocks", "{size:?}");
+        // From a page of the library it goes on through that.
+        a.tap("Change this block");
+        a.run(20);
+        a.app.block_from = Some((CameFrom::Page(Page::Library), true));
+        assert_eq!(a.app.back_deep(&ctx), 2, "{size:?}");
+        assert!(a.app.back(&ctx, true));
+        a.run(10);
+        assert!(a.app.desk.page == Page::Library && a.app.back_deep(&ctx) == 1);
+    }
+}
+
 /// *Gas by itself* is off until somebody switches it on, with the reason beside the switch. Then there is no pedal for it, and the next time it is as it was.
 #[test]
 #[ignore = "needs TMDS_ROM"]
@@ -551,6 +600,76 @@ fn the_switch_for_the_gas() {
     }
 }
 
+/// Where nothing moves no picture is painted, which keeps a phone cool; and between two steps of a race there is none on phones, however many their screen has.
+/// With a mouse there is one whenever the screen has one, as before.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn nothing_is_painted_while_nothing_moves() {
+    let next = |a: &mut App, seconds: f64| {
+        a.app.host.turn_by(&a.w.ctx, seconds);
+        let app = &mut a.app;
+        a.w.frame(Vec::new(), |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        })
+    };
+    let call = |a: &App, name: &str, params: serde_json::Value| {
+        let shell = a.app.host.shell();
+        let done = shell
+            .session()
+            .call(tmds_session::Caller::Person, name, params);
+        done.unwrap_or_else(|e| panic!("{name}: {e}"));
+    };
+    for size in [UPRIGHT[0], LYING[2], [1280, 800]] {
+        let is_phone = size[0] < 1000;
+        let mut a = App::new(size);
+        if is_phone {
+            phone::has_no_mouse(&a.w.ctx);
+        }
+        a.game();
+        a.run(60);
+        let rests = |a: &mut App, what: &str| {
+            a.run(30);
+            for _ in 0..10 {
+                let rest = next(a, 1.0 / 60.0);
+                assert!(rest > Duration::from_secs(1), "{size:?} {what}: {rest:?}");
+            }
+        };
+        rests(&mut a, "the whole track");
+        // A screen with 120 pictures a second.
+        let runs = |a: &mut App, what: &str| {
+            let all: Vec<_> = (0..240).map(|_| next(a, 1.0 / 120.0)).collect();
+            let rested = all.iter().filter(|r| !r.is_zero()).count();
+            let longest = all.iter().max().expect("some");
+            assert!(*longest < Duration::from_millis(17), "{what}: {longest:?}");
+            let is_right = if is_phone { rested > 200 } else { rested == 0 };
+            assert!(is_right, "{size:?} {what}: {rested}");
+        };
+        call(&a, "playback.play", serde_json::json!({}));
+        a.run(10);
+        runs(&mut a, "a race that somebody watches");
+        call(&a, "playback.pause", serde_json::json!({}));
+        rests(&mut a, "one that stands");
+        if !is_phone {
+            // The card with the keys comes first.
+            continue;
+        }
+        crate::touch::set_used(&a.w.ctx, true);
+        call(&a, "drive.start", serde_json::json!({}));
+        a.at_the_wheel();
+        a.run(10);
+        runs(&mut a, "a drive");
+        call(&a, "drive.pause", serde_json::json!({}));
+        rests(&mut a, "a drive that waits");
+        call(&a, "drive.resume", serde_json::json!({}));
+        assert!(
+            next(&mut a, 1.0 / 60.0) < Duration::from_millis(17),
+            "at once"
+        );
+        call(&a, "drive.stop", serde_json::json!({ "keep": false }));
+        rests(&mut a, "after the drive");
+    }
+}
+
 /// On its side a line of its own for a new version would take a third of the picture: there it is in the menu.
 #[test]
 #[ignore = "needs TMDS_ROM"]
@@ -595,7 +714,7 @@ fn a_3d_model_on_a_phone() {
         a.tap("Track");
         for text in ["More options", "Save as 3D model\u{2026}"] {
             // In the sheet, below its tabs.
-            let tab = a.w.find("Ghosts (3)").expect("the tabs").center();
+            let tab = a.w.ghosts_tab().expect("the tabs").1.center();
             a.w.scroll_at(tab + egui::vec2(0.0, 90.0), text, |ui| {
                 eframe::App::ui(&mut a.app, ui, &mut eframe::Frame::_new_kittest());
             });

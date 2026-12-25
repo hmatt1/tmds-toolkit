@@ -74,6 +74,9 @@ impl TmdsApp {
         if !closes && !for_good && *act != Act::Remove(Thing::Game) {
             return false;
         }
+        if !for_good {
+            self.store_blocks_now();
+        }
         // A finished drive is not the game's: it goes on being stored without it.
         self.host.shell().session().hand_over();
         let waiting = self.names_not_stored();
@@ -85,14 +88,19 @@ impl TmdsApp {
         };
         unsaved.retain(|n| !waiting.contains(n));
         // Those that are only open stay so when the game is closed. Tracks go with it.
-        let unsaved = if for_good {
-            self.host.unsaved()
+        // Changed blocks do as well, and nothing brings them back.
+        let (unsaved, gone) = if for_good {
+            (Vec::new(), self.host.unsaved())
         } else {
             let tracks = self.host.open_tracks.iter().cloned();
-            unsaved.into_iter().chain(tracks).collect()
+            let come_back: Vec<String> = unsaved.into_iter().chain(tracks).collect();
+            (come_back, self.blocks_that_go())
         };
-        if !unsaved.is_empty() && !std::mem::take(&mut self.host.drives_may_go) {
-            let text = question(&unsaved, for_good);
+        let both = [(&unsaved, false), (&gone, true)];
+        let both = both.into_iter().filter(|(all, _)| !all.is_empty());
+        let text: Vec<String> = both.map(|(all, gone)| question(all, gone)).collect();
+        if !text.is_empty() && !std::mem::take(&mut self.host.drives_may_go) {
+            let text = text.join(" ");
             #[cfg(not(target_arch = "wasm32"))]
             self.programs_ask_later();
             self.notice(text, true, Some(Do::Anyway(act.clone())));
@@ -152,7 +160,8 @@ impl TmdsApp {
     /// The window stays for what is still being stored: somebody has clicked on its cross, and would wonder. Over everything, so that nothing moves.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn closing_line(&self, ctx: &egui::Context) {
-        if !self.desk.hunt.is_closing() && self.desk.built.closing.is_none() {
+        let waits = [self.desk.built.closing, self.made_blocks.closing];
+        if !self.desk.hunt.is_closing() && waits == [None, None] {
             return;
         }
         egui::Area::new(egui::Id::unique("closing"))
@@ -168,12 +177,12 @@ impl TmdsApp {
     /// asks (`host/leave.rs`).
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn asks_before_closing(&mut self, ctx: &egui::Context) {
-        // Both that wait go on in passes in which nobody asks: the drives first, then the tracks. Then it asks itself to close.
+        // All that wait go on in passes in which nobody asks: the drives first, then the tracks, then the blocks. Then it asks itself to close.
         if self.can_close_now(ctx) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         let is_asked = ctx.input(|i| i.viewport().close_requested());
-        let was_asked = self.desk.built.closing.is_some();
+        let was_asked = self.desk.built.closing.is_some() || self.made_blocks.closing.is_some();
         if !is_asked && !was_asked {
             return;
         }
@@ -193,6 +202,9 @@ impl TmdsApp {
         let may_tracks_go = self.host.tracks_may_go.as_ref() == Some(&versions);
         let were_tried = is_asked && self.host.tracks_tried.take() == Some(versions);
         if !were_tried && self.stores_before_closing(ctx) {
+            return stay(ctx);
+        }
+        if self.blocks_before_closing(ctx) {
             return stay(ctx);
         }
         let film = self.host.films;

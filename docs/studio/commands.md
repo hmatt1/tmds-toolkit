@@ -55,13 +55,13 @@ The last column says where it is now: a button of the app, or a command of `tmds
 | `app.state` | Q | | open files, view, track, playback, jobs, revisions, graphics in use | status bar |
 | `commands.list` | Q | `group`?, `find`? | **Built.** names, what each `changes` (`nothing`, `view`, `project`), whether `edit.undo` takes it back, one sentence each | |
 | `commands.get` | Q | `method` | **Built.** documentation, schemas, example | |
-| `events.subscribe` | V | `events` | **Built** for three of them (§4). In place of those chosen before; an empty list ends it | |
+| `events.subscribe` | V | `events` | **Built** for six of them (§4). In place of those chosen before; an empty list ends it | |
 | `calls.cancel` | V | `id`, `batch`? | **Built.** Asks calls to stop, `asked_to_stop`: how many. One that has not begun does not run; one that is running may be done before it notices | |
 | `notices.list` | Q | | what the app has to say: refused files, GPU errors | lines under the bar |
 | `notices.dismiss` | V | `notice`? | one, or all | **OK**, **Dismiss** |
 | `jobs.list`, `jobs.get` | Q | `job` | state, progress, result or error | |
 | `jobs.wait` | Q | `job`? | **Built.** its result; without `job` waits for everything that the caller has begun. Holds up only the caller | |
-| `jobs.cancel` | V | `job` | **Built** for programs: a job of the caller's own, so far an import, also while the person drives. Answers with its `state` then. Of others' jobs `not_allowed` (`not_yours`) | **Cancel** |
+| `jobs.cancel` | V | `job` | **Built** for programs: a job of the caller's own, an import or a video, also while the person drives. Answers with its `state` then. Of others' jobs `not_allowed` (`not_yours`) | **Cancel** |
 
 ### Files
 
@@ -216,6 +216,22 @@ Designed in [track-builder.md](track-builder.md) 5.3, which has the rules. **All
 | `build.go_back` | E | `when` | a state from before an earlier visit |
 | `build.ends`, `build.fits` | Q | `end`, `limit`? | open ends, and what goes on there |
 
+### The block editor (M23)
+
+Designed in [block-editor.md](block-editor.md) 9. **All of it is built;** what is there has no ground, holes or paint yet. A block is named `b2`, or `last`; without `block` the one in the editor is meant. It goes with the project: nothing stores it yet. In the app all of them are the person's, as those of the builder.
+
+| Command | Kind | Parameters | Notes |
+|---|---|---|---|
+| `own.new` | R | `of`, `name`?, `open`? | a block of the game to change: the block's name. No step, as `build.new` |
+| `own.open`, `own.close` | V | `block` | |
+| `own.shape` | E | `kind`, `height_m`?, `length_m`?, `turn`? | a ready shape in place of the one that is there. `below_the_ground` for a dip where there can be none |
+| `own.lift` | E | `points` with `by_m` or `to_m`, `width_m`?; or `heights_cm` | points and their neighbours, or all heights at once. `end_is_shut` where a road ends |
+| `own.ground` | E | `ground`, `fields`? | `grass`, `boost` or `as_it_was` for these fields of 4 x 4 m, or for all of them |
+| `own.set` | E | `name`? | |
+| `own.delete` | R | `block`? | out of the project; undo brings it back. What the app has stored of it stays |
+| `own.get` | Q | `names`? | heights, ready shape, the points that stay, the grounds if anything is painted |
+| `own.try` | Q | `raised`? | three trial cars. In the app only the editor has them: `unavailable` (`no_trial`) |
+
 ### R1 Library (M12)
 
 Designed in M12's `library.md` §9. It and this page agree on names and kinds.
@@ -259,7 +275,7 @@ Designed in M12's `library.md` §9. It and this page agree on names and kinds.
 
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
-| `drive.start` | V | `skin`?, `against`?, `short`?, `place`? (a try from any cell, in which nothing counts) | **All of this group but `ghosts.check` is built**, for the 90 races, the 15 platform tracks, the 15 puzzles as they are given and, in the app, tracks that somebody has built. The track's own car at the countdown; the shown ghosts drive along. Answers with the `job` that makes the ground. A person's drive begins when the picture is there; a program's waits, paused, for `drive.resume` or `drive.step`. Until the job is done the caller's other calls are `not_ready`. Meanwhile others' `playback.play`, `.seek`, `.step` and `drive.*` are `busy` (`why`: `driving`), the driver's own `.play` and `.seek` `not_now`. The person at the app can always take the wheel or stop. `skin`: one that no ghost here wears, if left out. `short`: as in `drive.restart` |
+| `drive.start` | V | `skin`?, `against`?, `short`?, `place`? (a try from any cell, in which nothing counts), `run_up_steps`? (a try at full speed: so many steps are driven before with the accelerator held; nothing counts, and a restart leads back there) | **All of this group but `ghosts.check` is built**, for the 90 races, the 15 platform tracks, the 15 puzzles as they are given and, in the app, tracks that somebody has built. The track's own car at the countdown; the shown ghosts drive along. Answers with the `job` that makes the ground. A person's drive begins when the picture is there; a program's waits, paused, for `drive.resume` or `drive.step`. Until the job is done the caller's other calls are `not_ready`. Meanwhile others' `playback.play`, `.seek`, `.step` and `drive.*` are `busy` (`why`: `driving`), the driver's own `.play` and `.seek` `not_now`. The person at the app can always take the wheel or stop. `skin`: one that no ghost here wears, if left out. `short`: as in `drive.restart` |
 | `drive.hold` | V | any of `left`, `right`, `accelerate`, `brake`, `down`, `up`, `respawn`, `restart`, `horn`: true or false | held until changed, for one step at least |
 | `drive.step` | V | `steps` | exactly so many updates with the buttons that are held, or back; at most 10 800. It counts from the drive's end, also while the physics lab looks back. Going back over the finish holds the person's drive, as `drive.back` does. The answer has `driven`, which can be fewer, and `state` as in `drive.get` |
 | `drive.pause`, `drive.resume` | V | | |
@@ -321,15 +337,15 @@ built.** Steps are the run's own, with the countdown from -181 on.
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
 | `connections.list` | Q | | Not built, and perhaps never: who has joined is shown in the app, to the person |
-| `connections.set` | V | `on`? | **only the person**: the switch in the card **Programs** |
+| `connections.set` | V | `on`? | **only the person**: the switch in the card of **Programs and AI** |
 | `connections.stop` | V | `connection` | **only the person**: the button **Stop** |
 
 ### R7 Video (M19)
 
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
-| `video.get_plan` | Q  | as `video.export`, without `to` | **Built** in the app ([video.md](video.md)). Length, pictures, size in bytes at most, whether it is possible here and has sound. A program waits while the encoder is tried; with `wait: false` it is `not_ready`. `busy` while the person drives |
-| `video.export` | J  | `to`, `from_step`?, `to_step`?, `countdown`?, `size_px`?, `rate`?, `quality`?, `speed`?, `sound`?, `music`?, `without`? (`race_display`, `names`, `lines`, `markers`), `kind`? (`mp4`, `pictures`), `overwrite`? | **Built** in the app. A copy of the race on the screen, so whatever changes meanwhile is not in it. `to` ends in `.mp4`; for `pictures` it is a new folder. The job then has the `file`'s real name. Without a window `unavailable` (`needs_app`) |
+| `video.get_plan` | Q  | as `video.export`, without `to` | **Built** in the app ([video.md](video.md)). Length, pictures, about how many bytes (mostly fewer, and at times a little more), whether it is possible here and has sound. A program waits while the encoder is tried; with `wait: false` it is `not_ready`. `busy` while the person drives |
+| `video.export` | J  | `to`: `{ "app": NAME }`, `from_step`?, `to_step`?, `countdown`?, `size_px`?, `rate`?, `quality`?, `speed`?, `sound`?, `music`?, `without`? (`race_display`, `names`, `lines`, `markers`), `kind`? (`mp4`) | **Built** in the app, for programs that have joined ([scripting.md](scripting.md) 8.7). A copy of the race on the screen, so whatever changes meanwhile is not in it. It goes into the folder that the person has chosen, under a name that is free: `file` has the real one. 20 GB each time joining is switched on. When it is there `sound` says whether that is `inside`, a `file` beside it or `none`, and `warning` what of it is not as it was wanted. Without a window `unavailable` (`needs_app`) |
 
 ### R8 Lines (M13)
 
@@ -377,7 +393,8 @@ An event says that something changed, not what everything is now. Each has the s
 | `playback.changed` | play, pause, seek, speed, end reached, begins or ends waiting | state, step |
 | `playback.position` | while playing, at most ten per second | step, race time |
 | `files.changed`, `library.changed`, `project.changed` | | ids |
-| `jobs.progress`, `jobs.finished` | at most ten per second and job | job, share done, words; result or error |
+| `jobs.changed`, `jobs.finished` | **Built.** the first for videos, at most four times a second, and at once when something holds it back or does not any more | `job`, `done`, `of`, `waits_for`; `job`, `state`, `ghost` |
+| `rights.changed` | **Built.** the person has allowed something in the app, or taken it back | `app`, as in `app.hello` |
 | `notices.added` | | notice |
 | `drive.checkpoint`, `drive.finished` | M15 | step, race time |
 | `events.missed` | the reader was too slow | how many |

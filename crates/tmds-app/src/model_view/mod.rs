@@ -137,15 +137,20 @@ fn shared_gpu_with(
 }
 
 /// A waker that requests a repaint: polling the renderer's error scopes with it means a scope resolving later
-/// (on the web, a frame or so after the GPU calls) wakes the UI to show the error.
+/// (on the web, a frame or so after the GPU calls) wakes the UI to show the error. Not at once: that would be a picture more, or two, for each one of a race
+/// that runs, whose next one comes sooner than this.
 struct RepaintWaker(egui::Context);
+
+impl RepaintWaker {
+    const SOON: Duration = Duration::from_millis(20);
+}
 
 impl std::task::Wake for RepaintWaker {
     fn wake(self: Arc<Self>) {
-        self.0.request_repaint();
+        self.0.request_repaint_after(Self::SOON);
     }
     fn wake_by_ref(self: &Arc<Self>) {
-        self.0.request_repaint();
+        self.0.request_repaint_after(Self::SOON);
     }
 }
 
@@ -267,11 +272,22 @@ impl GpuView {
     /// which an invalid texture makes invalid as a whole. Natively a failure is known at once, on the web a frame or so
     /// later. The same size is not tried again until [`GpuView::retry_target`].
     pub(crate) fn prepare(&mut self, size: [u32; 2], ctx: &egui::Context) -> bool {
+        self.prepare_shown(size, size, ctx)
+    }
+
+    /// The same for a frame that is drawn with fewer pixels than it is shown with ([`tr::Renderer::create_target_shown`]).
+    pub(crate) fn prepare_shown(
+        &mut self,
+        size: [u32; 2],
+        shown: [u32; 2],
+        ctx: &egui::Context,
+    ) -> bool {
         let waker = repaint_waker(ctx);
         self.shared.renderer.borrow_mut().poll_errors(&waker);
         self.settle_target();
-        let has = self.target.as_ref().map(|t| [t.width(), t.height()]);
-        if has == Some(size) || self.failed_size == Some(size) {
+        let has = self.target.as_ref();
+        let has = has.map(|t| ([t.width(), t.height()], t.shown_size()));
+        if has == Some((size, shown)) || self.failed_size == Some(size) {
             return self.frame_failed();
         }
         // Free the old target before making the new one. egui's texture is not painted until it shows the new one.
@@ -282,7 +298,7 @@ impl GpuView {
             .shared
             .renderer
             .borrow_mut()
-            .create_target(size[0], size[1]);
+            .create_target_shown(size, shown);
         match made {
             Ok(t) => self.target = Some(t),
             Err(e) => self.fail_target(size, &e.to_string()),

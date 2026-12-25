@@ -243,7 +243,7 @@ It has a studio of its own: it does not see what you do in the app, and changes 
 
 A script or an assistant can join the app that you have open. You see everything it does, and you can stop it at any time. This is for the app on your computer, not for the page in a browser.
 
-**1. Switch it on.** In the app press **Programs**, at the bottom left, and tick **Let programs join**. It is off each time the app starts, and nobody can join before you have done this. While
+**1. Switch it on.** In the app press **Programs and AI**, at the bottom left, and tick **Let programs join**. It is off each time the app starts, and nobody can join before you have done this. While
 it is on, a line at the top of the window says so, and who has joined.
 
 **2. Add `--join`** to `tmds call`, `run`, `rpc` or `mcp`. It takes the place of `--game`, since the app has the game already. This works on Windows. On macOS and Linux it is built the same way, but nobody has
@@ -350,7 +350,22 @@ It looks for the app when it opens its studio, so the order in which you start t
 - **Your drive.** While you drive, a program can look, but it cannot touch the clock, the camera, the track or the ghost that you race against. It is told `busy` and tries again later. The same holds while you build a track.
 - **What a program makes** is on the track and only open, also after the game was closed and opened again. Choose **Keep it on this device** if you want to have it the next time.
 - **What it can see.** With a track that it opens come your stored ghosts of it, as when you open it yourself, and it can ask for their names and tags.
-- **Your files.** The app reads and writes none for a program. `--allow-read`, `--allow-write` and `--library` count for `tmds` itself, as in the other sections.
+- **Your files.** The app reads none for a program, and writes only videos into the folder that you have chosen for them (below). `--allow-read`, `--allow-write` and `--library` count for `tmds` itself, as in the other sections.
+
+**Videos**
+
+A program can save what is on the screen as a video. First you say where: in the app press **Programs and AI**, then **Choose a folder for videos**. All of them go there, always as new files, and nothing in it is ever replaced. **No more videos** ends it.
+
+```text
+tmds call video.export to.app=race.mp4 --join
+```
+
+- `to.app` is a name and no path. If there is a `race.mp4` already, it becomes `race 2.mp4`: `file` in the answer has the real name.
+- Everything that `tmds commands video.export` lists can be chosen: `from_step`, `to_step`, `size_px`, `rate`, `quality`, `speed` and more. `video.get_plan` says before how long and how large it gets, and whether this computer can make it.
+- It takes a while. `events.subscribe` with `jobs.changed` tells how far it is. With `"wait": false` you get its `job` at once: ask `jobs.get`, or stop it with `jobs.cancel`. Then your program has to stay until it is done: a video ends with whoever wanted it.
+- While it is `running`, `waits_for` in `jobs.get` says what holds it back: your `drive`, a `video` of your own, or the `track`, which is still being built. When it is there, `sound` says whether that is `inside`, a `file` beside it or `none`, and `warning` whether something went wrong with it.
+- You see it in the app, and can cancel it at the bottom of the window. The program is told `cancelled` with `why: the_persons` then, and should not begin it again by itself. If you save a video yourself, yours comes first. While you drive, theirs waits.
+- Programs may write 20 GB each time you let them join. After that they are refused, and the card asks you: **Allow 20.0 GB more**, or **No**.
 
 **Worth knowing**
 
@@ -364,8 +379,7 @@ It looks for the app when it opens its studio, so the order in which you start t
 - If two apps are open and both let programs join, `--join 1234` says which one, by the number of its process.
 - `jobs.wait` without a job waits for what you have begun, not for what others are doing. While the person drives, what takes long, like `runs.try` or `tracks.look`, is `busy` as well.
 - Building tracks, solving puzzles and saving 3D models is yours in the app for now. A program can do all of that in a studio of its own, without `--join`.
-- Programs cannot save videos yet. Ask the person to press **Save as video**; it saves what is on the screen. `video.get_plan` says how long and how large one would be, and whether this computer can make it.
-- `jobs.cancel` stops an import that you have begun with `"wait": false`.
+- `jobs.cancel` stops an import or a video that you have begun with `"wait": false`.
 - `playback.play` answers with `shown`: whether the race is on the screen.
 
 ## When something does not work
@@ -378,11 +392,14 @@ It looks for the app when it opens its studio, so the order in which you start t
 | `... begins like JSON and is none` | Your shell has taken the quotation marks away. Write the fields one by one, `at.step=60`, or use `--params @file` |
 | `no folder was allowed for writing` | `--allow-write` and a folder |
 | `... has the name of the toolkit's own data` | Your ghosts are safe from scripts by the names `tmds-toolkit`, `tmds-toolkit-library` and `tmds-toolkit-join`: no folder with such a name, or inside one, can be allowed. Take one outside of it |
-| `no app can be joined` | Open the app, press **Programs**, and tick **Let programs join**. It is off after each start |
+| `no app can be joined` | Open the app, press **Programs and AI**, and tick **Let programs join**. It is off after each start |
 | `the app and this tmds do not fit together` | One of the two is older, and it says which. Take both from the same version of the toolkit |
 | `what answers there is not the app` | Press **Stop** in the app and switch it on again. If it stays so, another program pretends to be the app: `tmds` has told it nothing |
 | `the app has let go` | It was closed, or you have pressed **Stop**. Switch it on again, and start the script again |
 | `The toolkit runs as administrator` | Start the app as usual, without *Run as administrator* |
+| `the person has not chosen a folder` | In the app: **Programs and AI**, then **Choose a folder for videos** |
+| `under the name of the folder for videos there is another one now` | The folder was moved, or replaced by another one. Choose it again under **Programs and AI** |
+| `this video may need up to ...` | Make it shorter or smaller, or press **Allow 20.0 GB more** under **Programs and AI** |
 | `this path does not work` | A path begins with the folder's own name and has only `/`: `ghosts/first.ghost` |
 
 **Exit codes** of `tmds call` and `tmds run`: 0 it worked, 1 the system said no, 2 wrong parameters or no such command, 3 not found, 4 not now, 5 the ghost has no buttons, 6 a refused or too large file, 7 conflict,

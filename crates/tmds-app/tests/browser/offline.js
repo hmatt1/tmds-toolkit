@@ -64,6 +64,17 @@ const SITE = 'tmds-toolkit.site./tmds-toolkit/.';
 // How often another worker has taken this page over. The old one is not to be asked again and again until it does: a browser waits until it has nothing to do.
 let changes = 0;
 navigator.serviceWorker?.addEventListener('controllerchange', () => changes++);
+// Whether the page's `register` is through. Only from then on does the page look every hour.
+let is_registered = false;
+const container = window.ServiceWorkerContainer?.prototype;
+if (container) {
+  const { register } = container;
+  container.register = async function (...a) {
+    const kept = await register.apply(this, a);
+    is_registered = true;
+    return kept;
+  };
+}
 const site_caches = async () => (window.caches ? (await caches.keys()).filter((k) => k.startsWith(SITE)) : []);
 const is_there = (id) => !document.getElementById('home').hidden && !document.getElementById(id).hidden;
 // As if the page had found out long ago that there is something newer.

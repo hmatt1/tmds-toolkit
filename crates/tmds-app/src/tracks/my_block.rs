@@ -65,6 +65,8 @@ pub enum Source {
         name: BlockName,
         is_raised: bool,
         recipe: Rc<Recipe>,
+        /// The way its road goes, for the arrows of a boost.
+        turn: u8,
         library: Arc<TrackLibrary>,
     },
 }
@@ -350,9 +352,11 @@ impl Seen {
                 name,
                 is_raised,
                 recipe,
+                turn,
                 library,
             } => {
-                let base = LiftedBase::new(*name, *is_raised, &library.catalog, colours, read)?;
+                let mut base = LiftedBase::new(*name, *is_raised, &library.catalog, colours, read)?;
+                base.turn = *turn;
                 // All of the game's lamps are in it.
                 return Held::new(colours.0, &[base.model(recipe, read)?], None, renderer);
             }

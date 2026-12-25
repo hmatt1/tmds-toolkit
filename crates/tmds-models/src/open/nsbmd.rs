@@ -23,13 +23,15 @@ use crate::write::Layer;
 
 /// **Goes up whenever the same file gives other bytes than before:** a look that is kept ready says which writer made it (own-blocks.md 1). A test holds bytes that
 /// must not change without that.
-pub const LOOK_WRITER: u32 = 1;
+pub const LOOK_WRITER: u32 = 2;
 
 /// What one picture of the DS holds, for everything in it.
 const POLYGONS: usize = 2048;
 const CORNERS: usize = 6144;
 /// The most polygons that a block of the game has, near and in the distance, by environment (real-ds.md 3.1).
 const LARGEST: [[usize; 2]; 3] = [[366, 132], [542, 282], [354, 181]];
+/// The same of the corners that are sent, by the numbers in their files.
+const MOST_CORNERS: [[usize; 2]; 3] = [[912, 480], [1288, 1053], [1226, 540]];
 /// About how many bytes of pictures are left in a race, for all new blocks of a track (real-ds.md 3.2).
 const ROOM: [usize; 3] = [34_800, 47_920, 17_392];
 
@@ -143,6 +145,13 @@ pub(super) fn game_look_of(
         said.push(format!(
             "It has {} triangles or squares. The largest of the game's here has {largest}, and a picture holds {POLYGONS} for all that is in it.",
             out.polygons
+        ));
+    }
+    let most = MOST_CORNERS[e][usize::from(at.far)];
+    if out.corners > most {
+        said.push(format!(
+            "It has {} corners. The most that one of the game's here has are {most}, and a picture holds {CORNERS} for all that is in it.",
+            out.corners
         ));
     }
     if out.picture_bytes > ROOM[e] {

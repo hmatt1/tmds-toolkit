@@ -376,13 +376,13 @@ fn which_blocks_are_good_to_begin_with() {
             let expected = match env {
                 Environment::Stadium => [124, 80, 20, 20, 16],
                 Environment::Desert => [104, 73, 40, 40, 35],
-                Environment::Rally => [86, 59, 43, 40, 33],
+                Environment::Rally => [86, 59, 45, 42, 35],
             };
             // On nearly all of them a first click makes something that drives well.
             let well = match env {
                 Environment::Stadium => [16, 16, 14, 16, 16, 16, 8, 16],
                 Environment::Desert => [35, 35, 33, 35, 35, 35, 13, 35],
-                Environment::Rally => [31, 32, 32, 32, 31, 31, 11, 33],
+                Environment::Rally => [33, 34, 34, 34, 33, 33, 12, 35],
             };
             assert_eq!(ready.map(|r| r[0]), well);
             assert_eq!(counts, expected);

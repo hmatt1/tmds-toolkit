@@ -545,6 +545,7 @@ pub fn start(ui: &mut egui::Ui, s: &mut Start<'_>) -> Option<Act> {
             }
             licences(ui, s.place);
             ui.add_space(12.0);
+            ways_out(ui);
             ui.weak(format!("Version {}", crate::site::version(ui.ctx())));
             ui.add_space(12.0);
         });
@@ -1145,9 +1146,42 @@ fn contents(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
         act = act.or(storage(ui, s));
     }
     ui.add_space(12.0);
+    ways_out(ui);
     about(ui, s.place);
     ui.add_space(12.0);
     act
+}
+
+/// To the guide, and to where a mistake can be reported: beside each other, and in the middle where everything is.
+fn ways_out(ui: &mut egui::Ui) {
+    use crate::site::Page;
+    use crate::widgets::link;
+    // A finger sees no words under it, and has to know it, too.
+    let wrong = match crate::phone::is_for_fingers(ui.ctx()) {
+        true => "Something wrong? (public page)",
+        false => "Something wrong?",
+    };
+    const HOW: &str = "How to use it";
+    const BETWEEN: f32 = 18.0;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let wide = |text: &str| {
+        let text = text.to_owned();
+        let text = ui
+            .painter()
+            .layout_no_wrap(text, font.clone(), egui::Color32::WHITE);
+        text.size().x
+    };
+    let high = crate::phone::at_least(ui, ui.spacing().interact_size.y);
+    let size = egui::vec2(wide(HOW) + BETWEEN + wide(wrong), high);
+    let row = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(size, row, |ui| {
+        ui.spacing_mut().item_spacing.x = BETWEEN;
+        ui.spacing_mut().button_padding.x = 0.0;
+        let hover = "The guide, in plain words. It opens in your browser.";
+        link(ui, HOW, Page::Guide, hover);
+        let hover = "Tell us: this opens the project's page for that on GitHub, in your browser. What you write there is public, so everybody can read it. Nothing is sent by itself.";
+        link(ui, wrong, Page::Issues, hover);
+    });
 }
 
 /// So that whoever reports a mistake can say where.

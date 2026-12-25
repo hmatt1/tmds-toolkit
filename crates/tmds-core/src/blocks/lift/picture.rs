@@ -184,6 +184,7 @@ mod tests {
                 let (one, other) = (of(4, 0, 1), of(-4, 0, 3));
                 assert_eq!(one, other);
                 assert_eq!(of(0, -4, 0), of(4, 0, 1));
+                assert_eq!(of(0, 4, 2), of(4, 0, 1));
             }
         }
         // An arrow goes with the car: to the right on its picture, or up.

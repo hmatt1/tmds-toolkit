@@ -71,7 +71,9 @@ which then comes from the network, each time, until storing works again. What th
 
 **With the box unticked** the game is not kept, and the line says so before: whoever reloads has to add it again.
 
-If a drive begins in the first seconds after the page was opened, Chrome looks for a new version only when it is over. And it changes the worker only when the old one has had nothing to do for a moment.
+**A browser that has just been started** may let all of this wait: its own look, and that of the page, which begins to count its hour only then. Edge does so until it has come to rest, but for three minutes at most (measured: 180 s). That happens when a drive begins at once, and now and then although nobody does anything. So the word of a new version comes up to three minutes later, and nothing else is different. In a browser that has been open for longer nothing waits.
+
+Chrome and Edge change the worker only when the old one has had nothing to do for a moment.
 
 **Two tabs.** The old one goes on with its old program, which is in its memory. Reloaded, it is new. That the two share one library is nothing new ([library.md](library.md) 6): an older version leaves alone what it does not know, and says so if the library has become too new for it.
 
@@ -166,7 +168,7 @@ Safari may clear the library that stays behind after a week without a visit. So 
 | A private window | has a worker as long as it is open, and nothing is left of it |
 | The builds for the other tests | have no worker |
 
-In Firefox the app cannot be shown without a window, so there the page and the worker are tested without it. A full disk is a worker whose `put` fails as a full one does.
+The browsers are started again and again here, so the check waits up to 200 s for the worker each time (see "A browser that has just been started"). In Firefox the app cannot be shown without a window, so there the page and the worker are tested without it. A full disk is a worker whose `put` fails as a full one does.
 
 **Only by hand:** iPhone, Android, an installed window on a computer, a disk that is really full, Safari.
 

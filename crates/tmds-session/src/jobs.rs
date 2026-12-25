@@ -6,7 +6,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer};
@@ -18,6 +17,7 @@ use tmds_sim::{Drive, World};
 use crate::document::StepId;
 use crate::drive::{Check, Rest, UpTo};
 use crate::error::{Error, Kind};
+use crate::film::{FilmMade, OffBy};
 use crate::heard::Motion;
 use crate::history::{By, Caller};
 use crate::names::GhostKey;
@@ -94,7 +94,8 @@ pub(crate) enum What {
     /// Makes what cars drive on, with these balloons.
     Ground(u8),
     /// The host makes a film. It has all it needs, whatever is opened meanwhile.
-    Film,
+    /// For whom.
+    Film(Caller),
 }
 
 impl What {
@@ -107,7 +108,7 @@ impl What {
             Self::Drive => 2,
             Self::Sounds(..) => 3,
             Self::Ground(_) => 4,
-            Self::Film => 5,
+            Self::Film(_) => 5,
         }
     }
 }
@@ -121,13 +122,24 @@ pub(crate) enum Over {
     Game,
 }
 
+/// What is known of a film.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct FilmJob {
+    /// How many of its pictures are in it, and of how many.
+    pub progress: Option<(u64, u64)>,
+    /// Nobody wants it any more. Whoever makes it ends it: a film that has just been finished is there all the same.
+    pub off: Option<OffBy>,
+    /// What it is held back by: `drive`, `video`, `track`.
+    pub waits_for: Option<&'static str>,
+    pub made: Option<FilmMade>,
+}
+
 struct Job {
     what: What,
     state: JobState,
     /// What it has made.
     made: Option<GhostKey>,
-    /// The file or folder that a film is in.
-    file: Option<PathBuf>,
+    film: FilmJob,
 }
 
 impl Job {
@@ -348,7 +360,7 @@ impl Jobs {
             what,
             state: JobState::Running,
             made: None,
-            file: None,
+            film: FilmJob::default(),
         };
         let is_import = job.import().is_some();
         let kept = if is_import { KEPT_IMPORTS } else { KEPT_READS };
@@ -449,8 +461,34 @@ impl Jobs {
     }
 
     /// The host makes a film, and says when it is done.
-    pub fn film(&mut self) -> JobId {
-        self.add(What::Film)
+    pub fn film(&mut self, who: Caller) -> JobId {
+        self.add(What::Film(who))
+    }
+
+    /// The films that are being made, and for whom.
+    pub fn films(&self) -> impl Iterator<Item = (JobId, Caller)> {
+        self.open
+            .iter()
+            .filter_map(|id| match self.list.get(id)?.what {
+                What::Film(who) => Some((*id, who)),
+                _ => None,
+            })
+    }
+
+    /// For whom a film is or was, if it is one.
+    pub fn whose_film(&self, id: JobId) -> Option<Caller> {
+        match self.list.get(&id)?.what {
+            What::Film(who) => Some(who),
+            _ => None,
+        }
+    }
+
+    pub fn film_job(&self, id: JobId) -> Option<&FilmJob> {
+        Some(&self.list.get(&id)?.film)
+    }
+
+    pub fn film_job_mut(&mut self, id: JobId) -> Option<&mut FilmJob> {
+        Some(&mut self.list.get_mut(&id)?.film)
     }
 
     /// The work for [`Jobs::drive`] that takes over a ghost. Before all others: somebody waits for it.
@@ -526,15 +564,11 @@ impl Jobs {
     }
 
     /// A film is there.
-    pub fn film_is_in(&mut self, id: JobId, file: PathBuf) {
+    pub fn film_is_there(&mut self, id: JobId, made: FilmMade) {
         self.end(id, JobState::Done);
-        if let Some(j) = self.list.get_mut(&id) {
-            j.file = Some(file);
+        if let Some(j) = self.film_job_mut(id) {
+            j.made = Some(made);
         }
-    }
-
-    pub fn file(&self, id: JobId) -> Option<&Path> {
-        self.list.get(&id)?.file.as_deref()
     }
 
     pub fn state(&self, id: JobId) -> Option<&JobState> {
@@ -626,7 +660,7 @@ impl Jobs {
     pub fn give_up(&mut self, over: Over) {
         let ends = |id: &&JobId| {
             let job = self.list.get(id);
-            let is_film = job.is_some_and(|j| matches!(j.what, What::Film));
+            let is_film = job.is_some_and(|j| matches!(j.what, What::Film(_)));
             let import = job.and_then(Job::import);
             !is_film && (over == Over::Game || import.is_none())
         };

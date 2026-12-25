@@ -66,7 +66,7 @@ With the first touch, wherever in the app. On a laptop whose screen can be touch
 | | |
 |---|---|
 | Double tap, pinch, pull to refresh, text selection, long press | switched off over the app (`touch-action`, `overscroll-behavior`, `user-select`) |
-| *Back*: Android's gesture and button, the iPhone's swipe from the edge | **no page can switch it off.** So while something is open the app has an entry of its own in the browser's history (`back_web.rs`), and "back" closes the last thing that has opened: a list, a card, a sheet, another page; and it pauses a race that runs. With nothing open there is no entry, and "back" leaves, as everywhere. A page that was opened from another one, as the recycle bin from the library, has an entry more; so has a test drive over the builder, and the builder over the list. A browser jumps over an entry that a page adds without a touch, so it is added only after one: twice "back" without touching anything in between can leave the page. **It asks first in the middle of a race**, and if a drive is not stored; so it does when the page is loaded again. Safari on the iPhone probably never asks: Apple doesn't promise it, and nobody has tried. On an iPhone there is an entry only if there is a page before this one, since else nobody can swipe back at all. The steering keeps 20 points more away from the edge when the phone is held upright; on its side Safari's own distance for the notch has to do |
+| *Back*: Android's gesture and button, the iPhone's swipe from the edge | **no page can switch it off.** So while something is open the app has an entry of its own in the browser's history (`back_web.rs`), and "back" closes the last thing that has opened: a list, a card, a sheet, another page; and it pauses a race that runs. With nothing open there is no entry, and "back" leaves, as everywhere. A page that was opened from another one, as the recycle bin from the library, has an entry more; so has a test drive over the builder, and the builder over the list, and in the block editor the test drive, the tab *Ground* or a chosen point, and the editor itself. A browser jumps over an entry that a page adds without a touch, so it is added only after one: twice "back" without touching anything in between can leave the page. **It asks first in the middle of a race**, and if a drive is not stored; so it does when the page is loaded again. Safari on the iPhone probably never asks: Apple doesn't promise it, and nobody has tried. On an iPhone there is an entry only if there is a page before this one, since else nobody can swipe back at all. The steering keeps 20 points more away from the edge when the phone is held upright; on its side Safari's own distance for the notch has to do |
 | Notch and rounded corners | Safari keeps the page out of them by itself as long as nobody asks for them (`viewport-fit`), and we don't |
 | Full screen | Android: possible after a tap, and then the picture can be held sideways, too (step 3). [No iPhone can do it](https://bugs.webkit.org/show_bug.cgi?id=328773) for a page |
 | Focus | a page gets it only when a finger is lifted. So fingers count without it, unlike keys |
@@ -108,8 +108,12 @@ What is only said when the mouse points at something is still never said.
 Nobody has measured it yet; that needs a phone.
 
 - **WebGPU:** iPhones and iPads from Safari 26 on; Android from version 12 on in Chrome, with graphics from Qualcomm or ARM, on others not yet everywhere. The page says so where it is missing.
-- **A phone has two or three pixels in a point.** The picture is then up to 1500 x 1120 pixels for a game made for 256 x 192. *Step 4:* if the race runs late for two seconds, the picture gets 3/4 of the pixels each way, then 1/2, and it is said once: "This phone is busy: the picture has fewer pixels now." It does not go up again in the same drive, or it would flicker. The physics always runs at the game's rate, whatever the picture does.
-- **Heat:** the picture is drawn only as often as something changes, and stands while paused. *Smoother picture* is off as usual.
+- **A phone has two or three pixels in a point.** The picture is then up to 1500 x 1120 pixels for a game made for 256 x 192. So a race that cannot keep up gets fewer (`tracks/fewer.rs`): 3/4 of the pixels each way, then 1/2. Only the track is drawn with fewer. What lies over it, the game's clock and speed as well, has all of them, and so have saved videos.
+  - **Down quickly:** after a second in which most of the time went into pictures of more than 22 ms. It goes by that and not by the steps that came too late: the race makes those good, so a phone with 25 pictures a second has none.
+  - **Up slowly:** only where a try begins, and after 20 fast seconds; if that was in vain, after 40, and so on.
+  - **Not for nothing:** a slow picture can have other reasons, as a battery that is spared or a slow processor. If a picture does not get faster by a tenth, all pixels come back, and it is left at that for a minute, then two, and so on.
+  - It is said once, and only if it has helped. *Fewer pixels when it is slow* switches it off, and that is remembered. The drive is the same to the last byte either way.
+- **Heat:** nothing is painted while nothing moves: a track that is looked at, a race that waits, the library. Phones often have 90 or 120 pictures a second, and the game has 60 steps. So on a device without a mouse the next picture waits for the next step (`goes_on` in `host.rs`), which should leave about 65 a second. Measured in Chrome with 240 pictures a second: 80 to 100, and the processor busy 12 % of the time instead of 16 to 20. A touch is answered at once all the same.
 
 ## How it is built
 
@@ -120,7 +124,7 @@ Nobody has measured it yet; that needs a phone.
 1. **Built:** both fields, the small buttons, both layouts, the browser's gestures, coming and going.
 2. **Built:** the rest of the app, from the first page to the start line.
 3. **Built:** *Gas by itself*. Still to come: full screen and holding the picture sideways on Android.
-4. Fewer pixels when it is too slow.
+4. **Built:** fewer pixels when it is too slow, and no pictures between two steps.
 
 ## Tests
 
@@ -136,7 +140,7 @@ Nobody has measured it yet; that needs a phone.
 1. Hold the gas and tap the steering twenty times: *Gas* stays lit.
 2. Turn the phone with the gas held: the car rolls on, and does not brake.
 3. With the gas held go to another app for ten seconds, and back: *Paused*, and no field is lit.
-4. Rename a drive (**Details**, **Ghosts**): the phone's keyboard comes, the field is still in sight above it, and what is typed is there.
+4. Rename a drive (**Details**, **Ghosts and lines**): the phone's keyboard comes, the field is still in sight above it, and what is typed is there.
 5. Go *back* by the phone's own gesture or button: with a list open, with the list of the races, in the library, with the card for the sound, while the race runs (*Paused*), behind the finish, which leaves the wheel, and then with nothing open, which leaves the page. Also as an installed app.
 6. Android, installed: with nothing open and a drive that is not stored (*Store finished drives* off, under *Against*), and in the middle of a race that is paused: does "back" ask before the app is gone?
 7. Open the page from a chat app, in the browser that it has inside: does *Add your game* find the file, and does "back" close a list?

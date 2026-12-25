@@ -15,9 +15,11 @@ use tmds_core::pieces::{Catalog, Environment, PieceList, collision_file, low_mod
 use tmds_core::rom::{Rom, SUPPORTED_SIZE};
 use tmds_core::tracks::{GameMemory, PlaceOptions, TrackLibrary, TrackSource, WARN_BELOW_KB};
 use tmds_core::vfs::Vfs;
-use tmds_models::open::ds_looks;
+use tmds_models::open::{ds_looks, is_lifted};
 
-use crate::block_looks::{looks_of, sentences, shown_long, why_not};
+use crate::block_looks::{
+    looks_of, on_the_ds, other_ground_of, seen_of, sentences, shown_long, unseen_paint, why_not,
+};
 use crate::blocks_cmd::{open, read, shown};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -226,7 +228,12 @@ fn whose(ground: bool, raised: bool, has_one: bool) -> Option<&'static str> {
 }
 
 /// What one sees, and whether that is what one drives on.
-fn seen(block: &OwnBlock, has_one: bool) -> String {
+fn seen(file: &BlockFile, has_one: bool) -> String {
+    let block = &file.block;
+    // The toolkit's window shows such a block lifted, so nobody would expect it.
+    let has_heights = file.recipe().and_then(|r| r.ok());
+    let has_heights = has_heights.is_some_and(|r| r.heights.iter().any(|h| *h != 0));
+    let is_flat = has_heights && [false, true].iter().any(|r| is_lifted(file, *r));
     let parts = [&block.ground, &block.raised];
     let [ground, raised] = parts.map(|p| p.look.is_some());
     let not_both = "You drive over your shape, but see the game's";
@@ -249,10 +256,15 @@ fn seen(block: &OwnBlock, has_one: bool) -> String {
         } else {
             ""
         };
-        t += &format!(" {not_both}{at}: {differ}");
+        t += &match is_flat {
+            true => format!(
+                " The real game does not show what you have lifted{at}: one sees its own block as it was, and the car drives over your hill as if through the air."
+            ),
+            false => format!(" {not_both}{at}: {differ}"),
+        };
     }
     if parts.iter().any(|p| p.shape.is_none() && p.look.is_some()) {
-        t += " Where you see yours but drive on the game's, nobody has compared the two.";
+        t += " Where you see yours but drive on the game's, the two were compared: what they differ in is below.";
     }
     t + "\n"
 }
@@ -295,26 +307,33 @@ fn needs(file: &BlockFile, catalog: &Catalog, vfs: &Vfs<'_>, changed: &[Change])
     )
 }
 
-/// What `check` finds in its shapes. Nobody should have to ask for it twice: a car can fall through.
-fn found(file: &BlockFile, catalog: &Catalog) -> String {
+/// What `check` finds in its shapes, and between what is seen and driven on. Nobody should have to ask for it twice: a car can fall through.
+fn found(file: &BlockFile, vfs: &Vfs<'_>, catalog: &Catalog) -> Result<String> {
     let name = file.stands_for();
     let piece = catalog.env(name.environment).pieces.get(&name.id);
     let on = piece.and_then(|p| Footprint::of(catalog, p));
     let on = on.unwrap_or_else(|| Footprint::of_size(file.size));
     let mut out = String::new();
-    for (part, height) in [
-        (&file.block.ground, "On the ground"),
-        (&file.block.raised, "Raised"),
+    let seen = seen_of(file, vfs, catalog)?;
+    let mut other = other_ground_of(file, vfs, catalog).into_iter();
+    for (part, height, seen) in [
+        (&file.block.ground, "On the ground", &seen[0]),
+        (&file.block.raised, "Raised", &seen[1]),
     ] {
         let shape = part.shape.as_ref();
         let mut all = shape.map_or_else(Vec::new, |s| findings(s, &on, name.environment));
+        // The look alone: whoever only lifted a block sees the game's there, and that is said above.
+        if let Some(Ok(more)) = seen.as_ref().filter(|_| part.look.is_some()) {
+            all.extend(more.iter().cloned());
+        }
+        all.extend(other.next().flatten());
         // First what a car falls through.
         all.sort_by_key(|f| !matches!(f, Finding::NotInGrid { .. }));
         for f in &all {
             out += &format!("  - {height}: {f}.\n");
         }
     }
-    out
+    Ok(out)
 }
 
 pub fn into_game(args: &IntoGameArgs) -> Result<String> {
@@ -365,6 +384,12 @@ pub fn into_game(args: &IntoGameArgs) -> Result<String> {
             )
         })?);
     }
+    for file in &files {
+        let other = other_ground_of(file, &vfs, catalog);
+        if let Some(why) = unseen_paint(file, &other) {
+            return Err(format!("{}: {why}", shown(&file.name)).into());
+        }
+    }
     let ready = blocks.iter().zip(&looks).map(|(block, looks)| ForTheGame {
         block: block.clone(),
         looks: ds_looks(looks),
@@ -398,12 +423,15 @@ pub fn into_game(args: &IntoGameArgs) -> Result<String> {
             whose(ground, raised, has_one)
                 .unwrap_or("the game's block, since yours is only a look")
         );
-        t += &seen(&file.block, has_one);
+        t += &seen(file, has_one);
+        if let Some(what) = on_the_ds(looks) {
+            let _ = writeln!(t, "  - A DS draws {what}.");
+        }
         for s in sentences(looks) {
             let _ = writeln!(t, "  - {s}");
         }
         t += &needs(file, catalog, &vfs, &changed);
-        t += &found(file, catalog);
+        t += &found(file, &vfs, catalog)?;
         let free = unused_like(catalog, &used, &file.block);
         if !used.contains(&name.to_string()) {
             let _ = writeln!(

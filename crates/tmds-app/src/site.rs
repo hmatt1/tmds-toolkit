@@ -37,6 +37,29 @@ pub struct Site {
     pub install: Install,
 }
 
+/// What the project says about the toolkit, for everybody to read.
+const PROJECT: &str = "https://github.com/hmatt1/tmds-toolkit";
+
+/// Pages of the project. The app opens them only when somebody clicks, and sends nothing along.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Guide,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    ForPrograms,
+    Issues,
+}
+
+impl Page {
+    pub fn url(self) -> String {
+        let page = match self {
+            Self::Guide => "blob/main/docs/guide.md",
+            Self::ForPrograms => "blob/main/docs/scripting.md",
+            Self::Issues => "issues",
+        };
+        format!("{PROJECT}/{page}")
+    }
+}
+
 fn id() -> egui::Id {
     egui::Id::unique("site")
 }

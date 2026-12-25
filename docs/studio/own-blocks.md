@@ -84,12 +84,29 @@ A plain zip file, not squeezed, laid out as strictly as the exported library, by
 |---|---|
 | `yes` | Found by comparing, said by a note in a look, or said by the file |
 | `nothing_found` | **All of it was compared,** and nothing was found |
-| `nobody_can_say` | Nothing was found, but not all could be compared: a shape without the game at hand; a look, since pictures cannot be compared yet; an entry or a field that only a newer version knows |
+| `nobody_can_say` | Nothing was found, but not all could be compared: a shape without the game at hand; a look, also where it was compared and nothing was found; an entry or a field that only a newer version knows |
 
-- **It is not believed, but compared:** with a game open, how many triangles have all three corners exactly where one of the game's blocks has them. `tmds blocks check` says it in its first line: *212 of 270 triangles are exactly those of the game's block sta/0x02.* Without a game it says what the file says of itself, and that nobody has compared it. **A look** is known by our notes in the `.glb`, if they are still there; whether a picture is one of the game's is not compared yet. Of a note only names like `sta/0x02` and `rally/3` are ever shown; anything else is *something unknown of the game*, since a stranger can write there what they like.
+- **It is not believed, but compared:** with a game open, how many triangles have all three corners exactly where one of the game's blocks has them. `tmds blocks check` says it in its first line: *212 of 270 triangles are exactly those of the game's block sta/0x02.* Without a game it says what the file says of itself, and that nobody has compared it. **A look** is known by our notes in the `.glb`, if they are still there, and by comparing (1.2). Of a note only names like `sta/0x02` and `rally/3` are ever shown; anything else is *something unknown of the game*, since a stranger can write there what they like.
 - **From 4 equal triangles on it is *made from* (measured).** The game's corners lie on no round numbers: shapes made of corners on whole metres, flat fields and hills have 2 in common with one of its blocks at most, and all 560 shapes of the game with at least 4 triangles are told as what they are. Which way a triangle faces does not matter. **A shape that somebody has moved or turned as a whole is not found,** and `check` says so.
 - **A lifted block of the game is found as well,** though hardly a triangle of it is left: a hill keeps the corners of the block it was made of, seen from above, also where its triangles were folded. From 8 such places on, if they are half of those where the block has corners, it is *made from* it. Measured with the game's own shapes, every corner lifted and every triangle cut into four: 528 of 560 are told. Of 1120 made-up shapes none is: dense fields meet up to 10 places by chance, but never more than a sixth of a block's.
 - **A block with something of the game in it is for one's own computer.** The page about models (model-import.md 9) says so already: it cannot be shared. The file may exist, the toolkit marks it, and *Share* refuses it. **Later** it can be shared as a difference: only the changed corners, put together from the other person's own game, as the builder does with tracks.
+
+### 1.2 A look beside the game's
+
+Notes get lost on the way through another program. So `tmds blocks check --game` compares what is in a look with all 1747 models of the game (`tmds_models::open::GamesLooks`; about two seconds, once for all looks):
+
+- **Pictures,** each one in the file, also those that nothing in it shows. **The same pixels: it is the game's,** and the answer is `yes`. One that only looks like it is said by name, with the one of the game, and changes no answer.
+- **Shapes,** as the DS gets them: 4 triangles with the very corners of a model, or half of its corners and at least 8. Then the answer is `yes`, too. Corners on whole quarters of a metre do not count: whoever builds something level has them where the game does.
+- For programs it is in `looks_compared`, one entry for each look: `pictures`, `pictures_not_read`, `pictures_of_the_game` (`picture`, `of`, `games_picture`, `is_the_same`), `shapes`, `shape_copied_from`.
+
+| Measured | |
+|---|---|
+| The game's models by their shapes, without any note | 1720 of 1747; with every triangle cut in two 1700; a quarter of each 1590. The others are little more than a square |
+| Made-up shapes, flat ones and hills on nets of 1 to 32 m | 0 of 288. Before corners on round numbers were left out, flat ones were taken for the game's |
+| The game's 244 pictures: how alike they are to themselves, made twice as large; with every pixel up to 20 lighter or darker; as grey ones. From 0.98 on it is said | half of them 1.000; 1.000; 0.997. The worst tenth 1.000; 0.992; 0.974 |
+| Made-up pictures (spots, stripes, squares, frames, runs of light) beside all of the game's | 0.961 at most, but 0.984 for plain discs. So *alike* proves nothing |
+
+**What is not found can be there all the same:** a picture that was cut out, put together from several or painted over; one from the game's menus (158 files, which are no models); a shape that was moved, turned, raised or made larger. Therefore a look in which nothing was found is still `nobody_can_say`, and `check` says why.
 
 ## 2. How the toolkit gets at them
 
@@ -306,7 +323,28 @@ None of it is forbidden. The numbers are how many of the game's own 474 shapes f
 - **Whether it fits the real game** (7.2): room in the archive, and how much more memory a track needs. And whether its look can come into a copy, with what is different there (`looks_come_into_the_game`, `looks_in_the_game`, `looks_not_in_the_game`).
 - **That a raised block with pillars can lose one** beside another one that has the same (3.1), for some of Rally's.
 - **Without the game** the cells are taken from `size`, all of them.
-- **Not yet:** whether what is driven on is what a `.glb` shows, and whether a look is small enough for the DS (polygons near and far, corners, textures). Both need the reader of the models' author (`tmds-models`); `apart` in `tmds-core` is ready for its triangles.
+- **Whether a look is small enough for the DS** is among what `looks_in_the_game` says.
+
+### 5.2 Whether one sees what one drives on
+
+For each height with a look of its own, and for a block that has only a recipe: its look, or the game's lifted, against its shape, or the game's (`tmds_models::open::not_as_seen`, `tmds_core::blocks::seen`). It needs the game. The block's page in the window says the same.
+
+| `code` | | Of the game's own 470 forms |
+|---|---|---|
+| `floats` | The car is above what is seen, by half a metre and more | 31 |
+| `sinks_in` | It is below it | 28 |
+| `unseen_ground` | One drives on something, and nothing is seen within a metre | 19 |
+| `no_ground` | A road that is seen and driven on goes on, and there is nothing to drive on | 35 |
+| `unseen_wall` | A wall that a car can hit, and nothing is seen within a metre | 56 |
+
+- **Each with the place,** the size of the largest one in square metres, how many there are, and how far the two are apart at most. For programs: `at_raw`, `area`, `places`, `apart_raw`.
+- **How:** both from above, on a net of points half a metre apart; for each point of the ground the nearest height that is seen, up to 4 m away. What is within half a metre in any direction is right, so a steep slope that lies a little beside is not taken for a high one. Places below 8 square metres are not said.
+- **363 of the game's 470 forms have nothing of it.** The others are mostly signs, rocks, gates and loops. **What the game's own block has at the same place, and not less of it, is left out:** all 469 of its looks, saved and used as somebody's own, get no word, and a metre higher 438 of them do.
+- **On the ground** the game's own floor is always there at height 0, so a look that lies on it needs no ground of its own.
+- **Not said:** what is seen and can be driven through, like a bush; the look in the distance; and what a film or the camera would show.
+- **If it cannot be compared,** `seen_not_compared` says why: the look can't be made ready for the game, or it has so many large triangles that it would take too long.
+- **`other_ground_than_seen`:** a shape without a look has another ground than the game's block at the same place, 8 square metres of it and more. In the real game one would drive on grass and see road. Dirt, wood, stone and kerbs drive like a road and are not told apart.
+- **`not_what_is_seen` stays** for a shape without a look: in a copy of the game the game's block is seen there.
 
 ## 6. Decided in the review
 
@@ -357,15 +395,24 @@ Saves elsewhere cannot be seen, so the sentence is always said: *Give the copy a
 - **Memory on the game's tracks:** how much more a track needs with these blocks, beside what the fullest of the game's own races leaves: 150 KB in Stadium, 374 in Desert, 182 in Rally, measured in all 90 ([real-ds.md](real-ds.md) 3.3). Below 40 it warns.
   `Placement::game_memory` alone would promise too much there: it was made for tracks without ghosts, and in the game's races, with their three medal ghosts, it is 37 to 457 KB too high (compared with the measured ones).
 - **The look comes along** ([model-import.md](model-import.md) 14): near, and in the distance wherever the game has a model for that; without one of its own for the distance the near one is there. `tmds_models::open::block_looks` makes them, and `changes` in `game_copy/blocks.rs` gets them as they are (`ForTheGame`), since `tmds-core` cannot make any.
+  **A block that somebody has painted in the block editor is refused without a look that shows it:** it would drive like grass or boost and look like road. A hill without a look is not refused, and it is said that the real game shows its own block as it was. A shape made by hand with another ground than the game's gets the finding of 5.2 and is not refused.
   What is different on a DS is said for each: fewer colours, too many triangles, pictures that a race has no room for. **A look that cannot be made is refused,** with the way out (`--without ground-look`), and never left out in silence. A block with a look only is fine.
 
 ### 7.3 The patch
 
 **BPS,** with check values of the original, the copy and itself. It has the new files in it, and places and lengths: 8.6 KB for two blocks with 128 triangles at both heights. Applied by a second program that shares nothing with ours it gives the same copy.
 
-- **Only blocks of which `check` says *nothing found* come into a patch** (1.1), so none with a look yet. **`GameCopy::patch` asks that itself** and takes the blocks' files, so a button in the app cannot forget it. The copy itself is a whole game and is for nobody else.
+- **Only blocks of which `check` says *nothing found* come into a patch** (1.1), so none with a look yet. What is missing for that is below. **`GameCopy::patch` asks that itself** and takes the blocks' files, so a button in the app cannot forget it. The copy itself is a whole game and is for nobody else.
 - **In its remark** (a small XML, as the form wants it) are name, version, author and licence of each block, as its file says them; that nothing of the game was found in them; that no console has tried it; and the sentence about the save. Nothing of the computer it was made on.
 - **A block without a licence, with `ask`, or with one that nobody knows** is not refused, but named: *If it isn't yours, ask ... before you give the patch to anybody.*
+
+**What is still missing before a look may go into a patch.** Comparing (1.2) is there; this is not:
+
+1. **What is enough. Decided on 2026-12-25, not built:** nothing found, no picture that is alike, *and* the person says that they have made all of it themselves. That stands in the patch's remark with their name. Nothing found alone is no proof.
+2. **The game's other pictures:** those of its menus and its fonts are not compared.
+3. **What really goes into the patch is the file for the DS,** and not the `.glb`. Two kinds have to be refused for good, or compared themselves: one with lamps of the game's block in it (`has_the_games_lamps`), and a ready one of a newer writer, whose own pictures nobody here has looked at.
+4. **The one place that asks:** `GameCopy::patch` asks each block by itself, so that no button can forget it, and `tmds-core` opens no look. It has to get what was compared together with the checksums of exactly those looks, and refuse any other.
+5. **A test for each way around it:** a picture of the game that was made larger, cut out, or lies unused in the file.
 
 ### 7.4 Tried in the real game (melonDS)
 
@@ -464,6 +511,33 @@ The meshes were read out of the running game's memory in all four. Nobody has dr
 - **The other way,** a track that was built in a copy's own editor: whoever reads its save needs that copy beside it, to know what the numbers mean. Not built either. Until then `saves track` says that there is no such block, *piece id 198 is not in the Stadium catalog*. `saves show` needs no game and cannot know it.
 - **Two copies of one person that were both made like a third** are two lines from then on. Each keeps the numbers of the third, but what came later can meet. A save belongs to its own line.
 
+### 7.10 The look of a lifted block
+
+**`tmds blocks lift` writes it into the file:** `ground.glb` and `raised.glb`, one for each form with a shape of its own, near and in the distance in the same file, with the paint, and their checksums in the recipe's `made`. So a hill is seen in a copy of the game, and by every program that knows no recipe.
+
+- **It is for one's own computer.** The game's shape and pictures are in it: `made_from` says `"look": true`, `something_of_the_game` is `yes`, and neither *Share* nor a patch takes it.
+- **The arrows of a boost** go the way of the road (`LiftedBase::turn`), as far as the trial car knows one there.
+- **Paint without a look is refused** by `into-game`, as before. The way out for a file from before: `tmds blocks lift` with the `recipe.json` out of it.
+- **What a DS has to draw** is said for each look, by `check` and `into-game`: triangles and squares, and corners. For programs `looks_on_the_ds` has `polygons`, `corners` and `bytes`. Beyond the most that one of the game's blocks has it is said, too.
+
+**Tried with all 469 forms of the editor's blocks,** level, and as a hill of 1 m with a stripe of each ground:
+
+| | |
+|---|---|
+| Through to the DS's form | all of them, near, and the 450 that have a model for the distance |
+| A level one beside the game's own look | the same polygons in all, the same corners in 466, two more or less in 3 |
+| Light | No corner has a colour of its own, unless the game's block has some, so the light is the game's at each time of day |
+| The lamps of a start | all in the file |
+| Pictures that the DS's file only names | each is loaded before the first block, with its colours: in the environment's `textureBatch`, or as the landscape's ground |
+| Drawn from the DS's form beside the window's picture, five blocks at three times of day (640 x 480) | 1312 pixels clearly different at most, single ones at edges |
+
+**Two things came out of that,** and hold for every look, not only for lifted ones ([model-import.md](model-import.md) 14):
+
+- **The landscape's ground costs nothing:** the game loads `misc/<ground>` before the blocks and keeps it (read, `trackSceneLoad`). So grass in the Stadium and sand in the Desert take no room for pictures, and keep their size.
+- **Gloss goes by the material's name:** the game has a list of eleven that do not shine, `DirtRoad` and `RallyGrass` among them. A second material made from such a one was called `own_...` and shone. It gets another name of that list now.
+
+**Not seen yet in the real game** (the emulator is off): any of this. What to look at first: a hill, near and far, and the moment one takes over from the other; two side by side; grass and boost in each environment, with the landscape's grass still there; the same at sunset and one level up; in the game's editor; and a track with ten hills.
+
 ## 8. In the window
 
 A `.tmdsblock` is opened like any file: dropped, picked, or out of the library. Its page says what it is, and **Use it on a track** puts it in place of the game's block, on the open track and on each one that is opened after it, until somebody takes it away or closes the window.
@@ -474,17 +548,18 @@ A `.tmdsblock` is opened like any file: dropped, picked, or out of the library. 
 |---|---|---|
 | `tmds_models::lifted::LiftedBase::new(BlockName, is_raised, catalog, colours, read)` | One form of a block of the game, ready to be lifted: once for each form and time of day | here, **for both** |
 | `LiftedBase::model(&self, &Recipe, read) -> Result<RenderModel, String>` | Its look by a recipe, grounds and holes included: as often as somebody pulls at a point | here, **for both** |
+| `tmds_models::lifted::look_file(BlockName, is_raised, &Recipe, turn, &Game) -> Result<Vec<u8>, String>` | That look as a `.glb`, near and in the distance, for the block's file (7.10). 35 ms at most. Then `Recipe::note_look`, and `made_from` with `look: true` | here, **for both** |
 | `SourceView::use_block(&mut self, &Rc<BlockFile>) -> Result<(), String>` | *Use it on a track.* The view goes to a track that has the block, if the open one has none | here |
 | `TracksView::wear(Option<MyBlock>)` | The one place that puts a block on the tracks of the window, or takes it away | here |
+| `TmdsApp::edit_block(&Rc<BlockFile>, Option<&Meant>) -> bool` | *Change this block:* shows it in the editor, which gives the `Meant` back to `keep_block`, or says why this version can't change it. Through `SourceView::edit_block(...) -> Result<(), String>` | the editor's, **built,** with the button on the page of a block |
 | `TmdsApp::keep_block(&BlockFile, before: Option<&Meant>) -> Result<String, String>` | Stores it, and gives back what the library calls it then (8.4), or says why it can't. `before`: the thing in the library of which this is the next version | here; the editor calls it a second after the last change |
-| `SourceView::edit_block(&mut self, &Rc<BlockFile>, Option<Meant>) -> bool` | *Change this block:* opens it in the editor, which gives the `Meant` back to `keep_block` | **the editor's to fill.** Until then there is no such button |
 
 - **What goes back and forth is always a whole `BlockFile`,** with shapes and recipe: whatever a newer version has written into it stays.
 - **The editor's own track in the picture** goes through `TrackPicture::wear`, and this through `MyBlock`: both can be there, and the first that wants a place has it.
 
 ### 8.2 On the track
 
-- **Seen:** its look, for the ground and for raised. **A block of the editor has no look in its file, only shapes and a recipe:** then the game's block is shown, lifted by that recipe, if the shapes are still those that came out of it (`made`). Else one sees the game's block and drives on the shape, and the line above the picture says so.
+- **Seen:** its look, for the ground and for raised. **A block that was lifted is shown by its recipe,** as the game's block in the light of each time of day, if the shapes are still those that came out of it (`made`), and the look as well if the file has one. A look that `made` does not name was changed elsewhere, and is what is seen. Else one sees the game's block and drives on the shape, and the line above the picture says so.
 - **Driven on:** the track is placed with `Track::wearing`. With a shape of its own it is another track, known by its layout (4.3): no medals and no ghosts of the game, and its own best times. With a look alone nothing of that changes.
 - **A puzzle** can't have another ground yet: the game's block stays, and that is said.
 - **In the builder** a test drive has the game's block, if yours has a shape: with another ground it would be another track than the one that is being built. With a look alone it is there.
@@ -494,7 +569,7 @@ A `.tmdsblock` is opened like any file: dropped, picked, or out of the library. 
 ### 8.3 Drives
 
 - **A drive on it is stored like any other,** under the name of its layout, and never as one on the game's track. The list of the library knows from part 4 (4.2) which track of the game that is with which shapes.
-- ***Watch it*** opens that track with the block out of the library. If the block is not there, it says which one is missing, and if it is in the recycle bin, that.
+- ***Watch it*** opens that track with the block out of the library. If the block is not there, it says which one is missing. If it is in the recycle bin, it says that with its name, and one button does both: *Put it back and watch*.
 - **Only the layout of the whole track says which block it was.** Where the drive names no raised shape, that can mean two things (3.1): nobody drives on a raised piece there, or it was the game's own. So a block that has the shapes a drive names is put on the track first, unseen, and the fingerprints are compared. If they differ, the next one is tried, and if none is right, the block counts as missing.
 - **An old tab beside a new one** (a version from before there were blocks) writes the list anew, and leaves out on which blocks a drive was made and by which rules. The next version that knows them reads each such drive once and puts both back (`Edit::Know`, `Learnt`). It is known by that: a drive from the toolkit whose rules are missing.
 - **A drive that was *added* by the version before blocks** has its rules on the list, and nothing of its block. So one that was made on none of the tracks that are here is read as well, once in each visit.

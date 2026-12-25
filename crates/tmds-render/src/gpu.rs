@@ -470,15 +470,29 @@ pub struct OffscreenTarget {
     depth: wgpu::Texture,
     depth_view: wgpu::TextureView,
     frame_bind_group: wgpu::BindGroup,
+    /// Where the frame is shown larger than it is drawn.
+    sheet: Option<Sheet>,
     work: GpuWork,
     /// The last frame drawn into it.
     frame: RefCell<GpuWork>,
+}
+
+/// A larger picture of a frame, with the pictures over it in their full sharpness ([`Renderer::draw_over`]).
+struct Sheet {
+    size: [u32; 2],
+    color: wgpu::Texture,
+    view: wgpu::TextureView,
+    /// The frame, to be read.
+    from: wgpu::BindGroup,
 }
 
 impl Drop for OffscreenTarget {
     fn drop(&mut self) {
         for t in [&self.color, &self.w, &self.w_copy, &self.depth] {
             t.destroy();
+        }
+        if let Some(s) = &self.sheet {
+            s.color.destroy();
         }
     }
 }
@@ -508,16 +522,23 @@ impl OffscreenTarget {
         self.height
     }
 
-    /// The colour texture ([`COLOR_FORMAT`], usable as a texture binding and copy source).
+    /// The size in which it is shown: larger than it is drawn if it was made so ([`Renderer::create_target_shown`]).
     #[must_use]
-    pub fn color_texture(&self) -> &wgpu::Texture {
-        &self.color
+    pub fn shown_size(&self) -> [u32; 2] {
+        let sheet = self.sheet.as_ref();
+        sheet.map_or([self.width, self.height], |s| s.size)
     }
 
-    /// A view of the colour texture.
+    /// The colour texture that is shown ([`COLOR_FORMAT`], usable as a texture binding and copy source).
+    #[must_use]
+    pub fn color_texture(&self) -> &wgpu::Texture {
+        self.sheet.as_ref().map_or(&self.color, |s| &s.color)
+    }
+
+    /// A view of the colour texture that is shown.
     #[must_use]
     pub fn color_view(&self) -> &wgpu::TextureView {
-        &self.color_view
+        self.sheet.as_ref().map_or(&self.color_view, |s| &s.view)
     }
 }
 
@@ -938,19 +959,70 @@ impl Renderer {
         width: u32,
         height: u32,
     ) -> Result<OffscreenTarget, RenderError> {
+        self.create_target_shown([width, height], [width, height])
+    }
+
+    /// One that is drawn with the pixels of `size` and shown with those of `shown`: for a device that is too slow for all of them. Each frame has to end with
+    /// [`Renderer::draw_over`], also without a picture over it.
+    ///
+    /// # Errors
+    /// As [`Renderer::create_target`], for both sizes.
+    pub fn create_target_shown(
+        &mut self,
+        size: [u32; 2],
+        shown: [u32; 2],
+    ) -> Result<OffscreenTarget, RenderError> {
         let max = self
             .device
             .limits()
             .max_texture_dimension_2d
             .min(MAX_TARGET_SIDE);
-        if width == 0 || height == 0 || width > max || height > max {
-            return Err(RenderError::TargetSize { width, height, max });
+        for [width, height] in [size, shown] {
+            if width == 0 || height == 0 || width > max || height > max {
+                return Err(RenderError::TargetSize { width, height, max });
+            }
         }
         let scopes = ErrorScopes::push(&self.device);
-        let mut target = self.create_target_unscoped(width, height);
+        let mut target = self.create_target_unscoped(size[0], size[1]);
+        if shown != size {
+            target.sheet = Some(self.create_sheet(&target, shown));
+        }
         target.work = scopes.pop(&mut self.errors);
         self.targets_made += 1;
         Ok(target)
+    }
+
+    fn create_sheet(&self, target: &OffscreenTarget, size: [u32; 2]) -> Sheet {
+        let color = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("tmds-render shown colour"),
+            size: wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: COLOR_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let from = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("tmds-render frame to be shown"),
+            layout: &self.texture_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&target.color_view),
+            }],
+        });
+        Sheet {
+            size,
+            view: color.create_view(&wgpu::TextureViewDescriptor::default()),
+            color,
+            from,
+        }
     }
 
     fn create_target_unscoped(&self, width: u32, height: u32) -> OffscreenTarget {
@@ -1023,6 +1095,7 @@ impl Renderer {
             depth,
             depth_view,
             frame_bind_group,
+            sheet: None,
             work: GpuWork::default(),
             frame: RefCell::default(),
         }
@@ -1973,7 +2046,8 @@ impl Renderer {
     }
 
     /// Draws pictures over the frame that is in `target`, in the DS's pixels ([`OverDraw`]), the last one on top. To be called after
-    /// [`Renderer::render_scene`]; what goes wrong on the GPU is the frame's ([`OffscreenTarget::frame`]).
+    /// [`Renderer::render_scene`]; what goes wrong on the GPU is the frame's ([`OffscreenTarget::frame`]). A frame that is shown larger than it is drawn is
+    /// enlarged first, so the pictures over it have all the pixels.
     ///
     /// # Errors
     /// [`RenderError::TooLarge`] past [`crate::over::limits::MAX_OVER_DRAWS`].
@@ -1982,10 +2056,15 @@ impl Renderer {
         target: &OffscreenTarget,
         draws: &[OverDraw<'_>],
     ) -> Result<(), RenderError> {
-        if draws.is_empty() {
+        let sheet = target.sheet.as_ref();
+        if draws.is_empty() && sheet.is_none() {
             return Ok(());
         }
-        let corners = crate::over::vertices([target.width, target.height], draws)?;
+        let mut corners = Vec::new();
+        if sheet.is_some() {
+            corners.extend(crate::over::enlarged([target.width, target.height]));
+        }
+        corners.extend(crate::over::vertices(target.shown_size(), draws)?);
         let scopes = ErrorScopes::push(&self.device);
         let (device, layout) = (&self.device, &self.texture_layout);
         let over = self
@@ -2001,11 +2080,15 @@ impl Renderer {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("tmds-render pass D (over)"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target.color_view,
+                    view: target.color_view(),
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
+                        load: match sheet {
+                            // All of it is painted anew.
+                            Some(_) => wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            None => wgpu::LoadOp::Load,
+                        },
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -2014,7 +2097,9 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            over.draw(&mut pass, draws.iter().map(|d| &d.image.texture.bind_group));
+            let frame = sheet.map(|s| &s.from).into_iter();
+            let images = draws.iter().map(|d| &d.image.texture.bind_group);
+            over.draw(&mut pass, frame.chain(images));
         }
         self.queue.submit([encoder.finish()]);
         scopes.pop_for(&mut self.errors, &target.frame.borrow());
@@ -2028,15 +2113,16 @@ impl Renderer {
     /// when the image does not fit the device's buffer limit, and natively, where this blocks,
     /// [`RenderError::GpuTimeout`] when the GPU takes longer than [`READBACK_TIMEOUT`].
     pub async fn read_rgba(&self, target: &OffscreenTarget) -> Result<RgbaImage, RenderError> {
-        let unpadded = u64::from(target.width) * 4;
+        let [width, height] = target.shown_size();
+        let unpadded = u64::from(width) * 4;
         let padded = align_up(unpadded, u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT));
         let size = buffer_bytes(
             "readback buffer",
-            target.height as usize,
+            height as usize,
             padded,
             self.device.limits().max_buffer_size,
         )?;
-        let image_len = usize::try_from(unpadded * u64::from(target.height))
+        let image_len = usize::try_from(unpadded * u64::from(height))
             .map_err(|_| RenderError::Readback("image larger than the address space".into()))?;
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("tmds-render readback"),
@@ -2050,18 +2136,18 @@ impl Renderer {
                 label: Some("tmds-render readback"),
             });
         encoder.copy_texture_to_buffer(
-            target.color.as_image_copy(),
+            target.color_texture().as_image_copy(),
             wgpu::TexelCopyBufferInfo {
                 buffer: &buffer,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(padded as u32),
-                    rows_per_image: Some(target.height),
+                    rows_per_image: Some(height),
                 },
             },
             wgpu::Extent3d {
-                width: target.width,
-                height: target.height,
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
         );
@@ -2104,14 +2190,14 @@ impl Renderer {
                 .slice(..)
                 .get_mapped_range()
                 .map_err(|e| RenderError::Readback(e.to_string()))?;
-            for row in view.chunks(padded as usize).take(target.height as usize) {
+            for row in view.chunks(padded as usize).take(height as usize) {
                 rgba.extend_from_slice(&row[..unpadded as usize]);
             }
         }
         buffer.destroy();
         Ok(RgbaImage {
-            width: target.width,
-            height: target.height,
+            width,
+            height,
             rgba,
         })
     }

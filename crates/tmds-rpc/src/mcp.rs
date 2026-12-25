@@ -159,7 +159,8 @@ this one. With a track, like sta/easy/0, that track is opened in front of the pe
 same, and `refused` says why. If you were sent away, ask the person before you come again.";
 const RUN_JOINED: &str = "The person sees all of it at once. edit.undo takes back your own last change, and nobody else's. The clock is that of the person's window: playback.play \
 lets it run and says whether anybody sees it, drive.resume lets the car you drive go on in real time, and drive.step in one jump. While the person drives you can only look, and the \
-answer to all else is busy. others_changed says that the person or another program has changed something since your last answer: look again before you go on.";
+answer to all else is busy. video.export saves what is on the screen, if rights.app.write says that the person allows it: it answers at once with its job, jobs.get tells how \
+far it is, and jobs.cancel stops it. others_changed says that the person or another program has changed something since your last answer: look again before you go on.";
 
 /// The same, in a studio where a person works.
 const JOINED: &str = "The person's own TMDS Studio, open on their screen: you work in it beside them, and they see all that you do and can stop you at any time. It is about races of \
@@ -176,7 +177,7 @@ fn all_names(joined: bool, fits: impl Fn(CommandKind) -> bool) -> String {
     let mut out = String::new();
     let mut group = "";
     let mut all: Vec<_> = specs()
-        .filter(|s| fits(s.kind) && !is_not_for_tools(s.name))
+        .filter(|s| fits(s.kind) && !is_not_for_tools(s.name, joined))
         .filter(|s| !joined || is_refused(s.name).is_none())
         .collect();
     all.sort_by_key(|s| s.name.split('.').next());
@@ -193,23 +194,26 @@ fn all_names(joined: bool, fits: impl Fn(CommandKind) -> bool) -> String {
     out
 }
 
-/// What means nothing here: whoever calls a tool waits for it, and is told of nothing meanwhile.
-fn is_not_for_tools(method: &str) -> bool {
-    matches!(
-        method,
-        "calls.cancel"
+/// What means nothing here: whoever calls a tool waits for it, and is told of nothing meanwhile. Only a video is not waited for ([`never_waits`]), and there is
+/// none without the app.
+fn is_not_for_tools(method: &str, joined: bool) -> bool {
+    let is_about_videos = matches!(method, "jobs.cancel" | "video.get_plan" | "video.export");
+    is_about_videos && !joined
+        || matches!(
+            method,
+            "calls.cancel"
             | "events.subscribe"
             | "app.hello"
             | "commands.list"
             | "commands.get"
             // That is the tool look.
             | "tracks.look"
-            // Whoever calls a tool waits for it, so there is no job left to stop.
-            | "jobs.cancel"
-            // Saving is not for programs yet, and a plan alone is of no use here.
-            | "video.get_plan"
-            | "video.export"
-    )
+        )
+}
+
+/// A video takes minutes, and hardly any assistant waits so long for a tool: it gets the job, and asks how far that is.
+fn never_waits(method: &str) -> bool {
+    method == "video.export"
 }
 
 fn object(properties: Json, required: &[&str]) -> Json {
@@ -716,6 +720,10 @@ impl Mcp {
                         let e = Error::too_large("bytes of ghosts in all studios", MEMORY);
                         return Err(e.with("why", "memory"));
                     }
+                    let options = Options {
+                        wait: never_waits(&c.method).then_some(false),
+                        ..options
+                    };
                     s.desk.call(&c.method, std::mem::take(&mut c.params), &options, cancelled)
                 };
                 let r = run(s);
@@ -809,7 +817,7 @@ fn may(desk: &mut Desk, c: &mut One, only_reads: bool) -> Result<(), Error> {
         )
     };
     not_for_programs(&c.method, &c.params, desk.is_joined())?;
-    if is_not_for_tools(&c.method) {
+    if is_not_for_tools(&c.method, desk.is_joined()) {
         return Err(none());
     }
     let s = spec(&c.method);
@@ -872,11 +880,12 @@ fn describe(desk: &mut Desk, methods: &[String]) -> Result<Told, Error> {
 
 /// The tool that runs a command, by what is said about it.
 fn tool_for(about: &Json) -> &'static str {
-    if about["changes"] == "nothing" {
-        "query"
-    } else {
-        "run"
-    }
+    // As `may` has it: a video changes nothing in the studio, and is no question.
+    let known = about["method"].as_str().and_then(spec);
+    let is_query = known.map_or(about["changes"] == "nothing", |s| {
+        s.kind == CommandKind::Query
+    });
+    if is_query { "query" } else { "run" }
 }
 
 fn find(desk: &mut Desk, words: &str) -> Result<Told, Error> {
@@ -886,7 +895,8 @@ fn find(desk: &mut Desk, words: &str) -> Result<Told, Error> {
         Json::Array(all) => all,
         _ => Vec::new(),
     };
-    let is_one = |c: &Json| !is_not_for_tools(c["method"].as_str().unwrap_or_default());
+    let joined = desk.is_joined();
+    let is_one = |c: &Json| !is_not_for_tools(c["method"].as_str().unwrap_or_default(), joined);
     let found: Vec<Json> = found.into_iter().filter(is_one).collect();
     if (1..=FEW).contains(&found.len()) {
         let names = found.iter().filter_map(|c| c["method"].as_str());

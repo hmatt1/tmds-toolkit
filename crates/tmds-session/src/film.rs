@@ -2,11 +2,13 @@
 //! film. Its clock never runs: whoever makes the film puts it where the next picture is.
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 
 use serde::Deserialize;
 
 use crate::drive::Check;
 use crate::error::{Error, Kind};
+use crate::history::Caller;
 use crate::jobs::JobId;
 use crate::names::GhostKey;
 use crate::race::{Ground, Race, Recording};
@@ -37,6 +39,57 @@ pub enum VideoKind {
     Pictures,
 }
 
+/// Where a program's video goes: into the folder that the person has chosen in the app. Only its name is said, and never a path.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InTheApp {
+    pub app: String,
+}
+
+/// A file that was made. `size`: in bytes; `None` for a folder with pictures.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilmFile {
+    pub path: PathBuf,
+    pub size: Option<u64>,
+}
+
+/// A film that is there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilmMade {
+    /// Where it really is, which can be another name than the one that was asked for.
+    pub film: FilmFile,
+    /// Its sound, where that had to be a file of its own.
+    pub sound: Option<FilmFile>,
+    /// Whether it has its sound in it.
+    pub is_heard: bool,
+    /// What of it is not as it was wanted, for whoever has asked for it.
+    pub warning: Option<String>,
+}
+
+/// Who does not want a film any more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OffBy {
+    /// Whoever has asked for it, or they are gone.
+    Caller,
+    Person,
+}
+
+impl FilmMade {
+    /// Where its sound is: `inside`, a `file` beside it, or `none`.
+    pub fn sound_is(&self) -> &'static str {
+        match (self.is_heard, &self.sound) {
+            (true, _) => "inside",
+            (false, Some(_)) => "file",
+            (false, None) => "none",
+        }
+    }
+
+    pub fn bytes(&self) -> u64 {
+        let all = [Some(&self.film), self.sound.as_ref()];
+        all.into_iter().flatten().filter_map(|f| f.size).sum()
+    }
+}
+
 /// What lies over the picture of the race.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -51,8 +104,8 @@ pub enum VideoOver {
 
 impl Session {
     /// A job for a film. It goes on whatever is opened meanwhile, and holds up nobody. It ends with [`Session::end_film`], or with [`Session::end_job`] if nothing comes of it.
-    pub fn begin_film(&mut self) -> JobId {
-        self.film_job()
+    pub fn begin_film(&mut self, who: Caller) -> JobId {
+        self.film_job(who)
     }
 
     /// A session with the open race as it is now, for a film. `countdown`: whether its timeline begins with that.
@@ -288,12 +341,24 @@ mod tests {
     #[test]
     fn a_films_job_is_its_own() {
         let mut p = playback();
-        let job = p.0.begin_film();
+        let job = p.0.begin_film(Caller::Person);
         p.0.open_race(Some(made_up::race()));
         p.0.close_game();
         assert_eq!(p.0.job(job), Some(&JobState::Running));
         let file = std::path::Path::new("someone").join("race 2.mp4");
-        p.0.end_film(job, file.clone());
+        let film = FilmFile {
+            path: file.clone(),
+            size: Some(7),
+        };
+        p.0.end_film(
+            job,
+            FilmMade {
+                film,
+                sound: None,
+                is_heard: true,
+                warning: None,
+            },
+        );
         assert_eq!(p.0.job(job), Some(&JobState::Done));
         assert_eq!(p.0.made_file(job), Some(file.as_path()));
         // Other programs are not told whose folder it is.
@@ -304,8 +369,78 @@ mod tests {
                 serde_json::json!({ "job": job.to_string() }),
             )
             .expect("known");
-        assert_eq!(told["file"], "race 2.mp4");
+        assert_eq!(
+            (&told["file"], &told["size"]),
+            (&"race 2.mp4".into(), &7.into())
+        );
         assert!(!p.0.is_busy());
+    }
+
+    /// Whoever wants it says that they do not any more, or is gone. Whoever makes it ends it, and until then it is still being made.
+    #[test]
+    fn a_film_is_called_off_by_whoever_wants_it() {
+        let (one, other) = (Caller::Connection(1), Caller::Connection(2));
+        let mut p = playback();
+        let [mine, theirs, last] = [Caller::Person, one, one].map(|who| p.0.begin_film(who));
+        for (who, job) in [(one, mine), (other, theirs)] {
+            let e = p.0.cancel_job(who, job).expect_err("not theirs");
+            assert_eq!((e.kind, e.why()), (Kind::NotAllowed, Some("not_yours")));
+        }
+        assert!(p.0.works_for(one) && !p.0.works_for(other));
+        p.0.film_goes_on(theirs, 3, 90);
+        let is = |s: &mut Session, job: JobId| {
+            let params = serde_json::json!({ "job": job.to_string() });
+            s.call(one, "jobs.get", params).expect("known")
+        };
+        // Nobody else is told of it, not even that there is one; the person is.
+        let ask = |s: &mut Session, who| {
+            let params = serde_json::json!({ "job": theirs.to_string() });
+            s.call(who, "jobs.get", params).map(|j| j["state"].clone())
+        };
+        let e = ask(&mut p.0, other).expect_err("another one's");
+        assert_eq!(e.kind, Kind::NotFound);
+        assert_eq!(ask(&mut p.0, Caller::Person).expect("known"), "running");
+        p.0.film_waits(theirs, Some("drive"));
+        assert_eq!(is(&mut p.0, theirs)["waits_for"], "drive");
+        p.0.film_waits(theirs, None);
+        let now = is(&mut p.0, theirs);
+        assert!(now["waits_for"].is_null());
+        assert_eq!(
+            [&now["state"], &now["done"], &now["of"]],
+            ["running".into(), 3.into(), serde_json::Value::from(90)].each_ref()
+        );
+        p.0.cancel_job(one, theirs).expect("their own");
+        let off = |s: &Session| [mine, theirs, last].map(|j| s.is_called_off(j));
+        assert_eq!(off(&p.0), [false, true, false]);
+        assert_eq!(is(&mut p.0, theirs)["state"], "running");
+        assert_eq!(p.0.called_off_by(theirs), Some(OffBy::Caller));
+        p.0.call_off_film(theirs, OffBy::Person);
+        assert_eq!(p.0.called_off_by(theirs), Some(OffBy::Person));
+        p.0.caller_left(one);
+        assert_eq!(off(&p.0), [false, true, true]);
+        // Of one that is over nothing is said any more.
+        let film = FilmFile {
+            path: "a.mp4".into(),
+            size: Some(5),
+        };
+        let sound = FilmFile {
+            path: "a.wav".into(),
+            size: Some(2),
+        };
+        let made = FilmMade {
+            film,
+            sound: Some(sound),
+            is_heard: false,
+            warning: None,
+        };
+        p.0.end_film(theirs, made);
+        assert_eq!(p.0.film_made(theirs).map(FilmMade::bytes), Some(7));
+        let over = is(&mut p.0, theirs);
+        assert_eq!(
+            (&over["sound_file"], &over["sound"]),
+            (&"a.wav".into(), &"file".into())
+        );
+        assert_eq!(off(&p.0), [false, false, true]);
     }
 
     /// What the ghosts show is worked out again for the film where the visitor's session is not done with it.

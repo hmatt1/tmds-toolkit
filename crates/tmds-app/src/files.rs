@@ -189,6 +189,12 @@ impl Files {
         viewers.filter_map(|v| v.wants_track()).next()
     }
 
+    /// See [`Viewer::wants_change`].
+    pub fn wants_change(&mut self) -> Option<Rc<BlockFile>> {
+        let viewers = self.selected.iter_mut().flat_map(|s| &mut s.viewers);
+        viewers.filter_map(|v| v.wants_change()).next()
+    }
+
     /// See [`Viewer::wants_on_track`].
     pub fn wants_on_track(&mut self) -> Option<Rc<ChangedBlock>> {
         let viewers = self.selected.iter_mut().flat_map(|s| &mut s.viewers);

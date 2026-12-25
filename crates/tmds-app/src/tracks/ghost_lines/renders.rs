@@ -699,7 +699,7 @@ fn write_list_review_renders() {
         });
         a.settle();
     };
-    click(&mut a, "Ghosts (3)");
+    click(&mut a, "Ghosts and lines (3)");
     both(&mut a, "medals");
     drive(&mut a, "Mine", 420);
     drive(&mut a, "Later brake", 440);

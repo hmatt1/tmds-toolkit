@@ -55,6 +55,7 @@ impl TmdsApp {
         let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
         self.mode = view_named(&titles, super::FIRST_VIEW);
         self.desk.page = super::Page::Views;
+        self.a_block_is_chosen();
         let mut used = Ok(());
         for v in &mut self.source_views {
             used = used.and(v.use_block(file));
@@ -129,7 +130,7 @@ impl TmdsApp {
     }
 
     /// What the list says of a block, compared with the open game.
-    pub(super) fn facts_of_block(&self, file: &BlockFile) -> BlockFacts {
+    pub(in crate::app) fn facts_of_block(&self, file: &BlockFile) -> BlockFacts {
         let shapes = || {
             let rom = self.desk.game.as_ref()?;
             let read = rom.with_views(|rom, vfs| {
@@ -142,7 +143,7 @@ impl TmdsApp {
         BlockFacts::of(file, shapes.as_ref())
     }
 
-    /// Whether a drive that is only in this window, and on no list, can need this version of a block: open, undone, or going on just now.
+    /// Whether a drive that is only in this window, and on no list, can need this version of a block: open, undone, going on just now, or still to be made on a track that has it.
     pub(in crate::app) fn is_needed_here(&self, old: &Item, new: Option<&BlockFacts>) -> bool {
         let Some(block) = &old.block else { return true };
         if !block.has_shape() || new.is_some_and(|n| n.has_same_shapes(block)) {
@@ -167,6 +168,11 @@ impl TmdsApp {
         }
         let mut open = self.desk.ghosts.iter();
         if open.any(|g| g.held.file.facts.may_need(block)) {
+            return true;
+        }
+        // A track has it: whoever finishes a drive there in a moment needs it then.
+        let mut worn = self.source_views.iter().filter_map(|v| v.worn_block());
+        if worn.any(|w| BlockFacts::of(&w, None).has_same_shapes(block)) {
             return true;
         }
         let session = self.host.shell().session();
@@ -315,13 +321,20 @@ impl TmdsApp {
         })
     }
 
-    /// Whether the block of a drive is in the recycle bin.
-    pub(super) fn is_its_block_binned(&self, facts: &Facts) -> bool {
-        let Some(own) = &facts.own else { return false };
-        let index = self.desk.library.index();
-        let binned = index.into_iter().flat_map(Index::binned);
-        let mut blocks = binned.filter_map(|i| i.block.as_ref());
-        blocks.any(|b| own.blocks.iter().any(|k| b.is_of(k)))
+    /// The block of a drive, if it is in the recycle bin. Of several the one that leaves no doubt, and none that is known to be another one.
+    pub(super) fn binned_block_of(&self, facts: &Facts) -> Option<&Item> {
+        let [kind] = &facts.own.as_ref()?.blocks[..] else {
+            return None;
+        };
+        let not_on = &self.desk.links.blocks.not_on;
+        let is_known = |i: &Item| {
+            let print = facts.track.as_ref();
+            print.is_some_and(|p| not_on.contains(&(p.0, i.own_file().to_owned())))
+        };
+        let can_be = |i: &&Item| i.block.as_ref().is_some_and(|b| b.is_of(kind)) && !is_known(i);
+        let is_sure = |i: &&Item| i.block.as_ref().is_some_and(|b| b.is_exactly(kind));
+        let binned = self.desk.library.index()?.binned().filter(can_be);
+        binned.min_by_key(|i| !is_sure(i))
     }
 
     /// Why a drive on a block of one's own can't be watched now: `on ...`, for a line, and as a whole sentence.
@@ -333,11 +346,14 @@ impl TmdsApp {
             return Some(format!("on {track} {SEVERAL}"));
         };
         let what = &kind.stands_for;
-        Some(match self.is_its_block_binned(facts) {
-            true => {
-                format!("on {track} with a block in place of {what} that is in the recycle bin")
+        Some(match self.binned_block_of(facts) {
+            Some(i) => {
+                format!(
+                    "on {track} with your block \"{}\", which is in the recycle bin",
+                    i.name
+                )
             }
-            false => {
+            None => {
                 format!("on {track} with a block in place of {what} that isn't in your library")
             }
         })

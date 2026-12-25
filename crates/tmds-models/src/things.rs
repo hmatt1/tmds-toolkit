@@ -99,6 +99,32 @@ impl Thing {
         self.put(name, self.shapes.len() - 1, at, ("", layer), note);
     }
 
+    /// Adds a layer of a block, called after the thing. `raised`: which of its models above the ground.
+    fn add_block(
+        &mut self,
+        (env, id): (Environment, u8),
+        raised: Option<usize>,
+        at: ModelTransform,
+        layer: Layer,
+        model: RenderModel,
+    ) {
+        let role = if layer == Layer::Seen {
+            "block"
+        } else {
+            layer.role()
+        };
+        let mut note = json!({"role": role, "block": block_name(env, id), "turn": turn(&at)});
+        if let Some(i) = raised {
+            note["raised"] = i.into();
+        }
+        let name = format!("{}{}", self.name, layer.ending());
+        let shape = Shape {
+            name: name.clone(),
+            model,
+        };
+        self.add(name, shape, at, layer, note);
+    }
+
     fn put(
         &mut self,
         name: String,
@@ -279,21 +305,7 @@ pub fn block(
     let name = short(&base);
     let mut out = Thing::new(name.to_owned(), preset, Value::Null);
     let mut add = |layer: Layer, model: RenderModel| {
-        let role = if layer == Layer::Seen {
-            "block"
-        } else {
-            layer.role()
-        };
-        let mut note = json!({"role": role, "block": block_name(env, id), "turn": turn(&at)});
-        if let Some(i) = above {
-            note["raised"] = i.into();
-        }
-        let name = format!("{name}{}", layer.ending());
-        let shape = Shape {
-            name: name.clone(),
-            model,
-        };
-        out.add(name, shape, at, layer, note);
+        out.add_block((env, id), above, at, layer, model);
     };
     let path = model_file(&base).to_ascii_lowercase();
     let seen = convert(&path, &preset, LampRule::ByKind, read)?;
@@ -307,6 +319,23 @@ pub fn block(
         add(Layer::Distance, simple);
     }
     Ok(out)
+}
+
+/// A block that somebody has changed here: as [`block`], but with these models, near and in the distance. `model`: the game's that it was, by name.
+pub(crate) fn changed_block(
+    of: (Environment, u8),
+    (model, raised): (&str, Option<usize>),
+    at: ModelTransform,
+    preset: Preset,
+    [near, far]: [Option<RenderModel>; 2],
+) -> Thing {
+    let mut out = Thing::new(short(model).to_owned(), preset, Value::Null);
+    for (layer, model) in [(Layer::Seen, near), (Layer::Distance, far)] {
+        if let Some(model) = model {
+            out.add_block(of, raised, at, layer, model);
+        }
+    }
+    out
 }
 
 /// The shape that cars drive on, for the model with this name. Its colours say what a car feels there; they are ours.
