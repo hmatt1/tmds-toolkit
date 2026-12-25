@@ -187,7 +187,7 @@ fn a_training_of_a_newer_version_stays_here() {
     let mut a = App::with(SIZE, Box::new(memory));
     a.load();
     assert_eq!(a.packs().len(), 2);
-    a.page();
+    a.opens_the_library();
     a.press("Export my library\u{2026}");
     a.frames(2);
     a.press("Save the file\u{2026}");
