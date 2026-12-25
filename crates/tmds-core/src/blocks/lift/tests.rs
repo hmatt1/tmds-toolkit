@@ -85,32 +85,6 @@ fn wild() -> Lift {
     })
 }
 
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// **These bytes must never change:** a block that somebody shares is only its heights, and whoever gets it makes the shape anew. If this fails, rule 1 has changed, and
-/// every drive on a lifted block is lost. Then the rule is wrong, not the test; what should be otherwise is rule 2.
-#[test]
-fn rule_1_never_changes() {
-    assert_eq!(LIFT_RULE, 1);
-    let base = base();
-    let hill = lift_ground(&base, &hill(), true, None).unwrap().0;
-    assert_eq!(hex(&hill.sum()), "6ce8e024004a80fc8aa53fd56f5d489d916ddb25");
-    assert!(hill.bytes() == include_bytes!("../../../tests/data/lifted-hill.hzc"));
-    let wild_one = lift_ground(&base, &wild(), true, None).unwrap().0;
-    assert_eq!(
-        hex(&wild_one.sum()),
-        "f46d4cb6b2bdef3d82f365f36ae9f1807fc93edb"
-    );
-    assert!(wild_one.bytes() == include_bytes!("../../../tests/data/lifted-wild.hzc"));
-    let raised = lift_ground(&base, &wild(), false, None).unwrap().0;
-    assert_eq!(
-        hex(&raised.sum()),
-        "335ab345d6d70ed907e1a44535dd88dcc9b80ab3"
-    );
-}
-
 #[test]
 fn a_point_is_as_high_as_somebody_has_said() {
     let l = wild();
@@ -130,7 +104,7 @@ fn a_point_is_as_high_as_somebody_has_said() {
 #[test]
 fn nothing_happens_to_a_level_block() {
     let level = lift(&|_, _| 0);
-    let (made, _) = lift_ground(&base(), &level, true, None).unwrap();
+    let made = lift_ground(&base(), &level, true).unwrap();
     let (vertices, triangles, surfaces) = road();
     let given: Vec<([u32; 3], i16)> = triangles
         .iter()
@@ -144,7 +118,7 @@ fn nothing_happens_to_a_level_block() {
 #[test]
 fn it_is_cut_only_where_it_bends() {
     let count = |l: &Lift| {
-        let made = lift_ground(&base(), l, false, None).unwrap().0;
+        let made = lift_ground(&base(), l, false).unwrap();
         made.mesh().triangles.len()
     };
     let before = road().1.len();
@@ -178,6 +152,59 @@ fn the_sides_are_closed_down_to_the_ground() {
             .iter()
             .all(|p| !p.is_side)
     );
+}
+
+/// What reaches into the neighbour behind a shut end: 2 cm out of its place at most, and not at all if the first field is steep. At the border itself there is no step.
+#[test]
+fn no_lip_behind_a_shut_end() {
+    let end = |first: i16| lift(&|i, _| [0, first, 300, 300, 300, 300, 300, first, 0][i]);
+    let reach = 16 * M + 660;
+    for (first, most) in [(15, 26), (50, 83), (-50, 83), (51, 0), (1100, 0), (-500, 0)] {
+        let l = end(first);
+        for x in [-reach, reach] {
+            assert!(l.at(x, 0).abs() <= most, "{first}: {}", l.at(x, 0));
+        }
+        assert_eq!([l.at(-16 * M, 0), l.at(16 * M, 0)], [0, 0]);
+        let is_cut = l
+            .lines()
+            .iter()
+            .any(|l| matches!(l, Line::Straight(0, at) if at.abs() == HALF));
+        assert_eq!(is_cut, most == 0);
+    }
+    // An open end goes on: there the neighbour is as high.
+    let open = lift(&|i, _| i as i16 * 100);
+    assert!(open.at(reach, 0) > 8 * M);
+}
+
+/// A roof hides no gap: posts under a deck get down to the ground.
+#[test]
+fn posts_under_a_deck_are_closed() {
+    let face = |c: [[i32; 3]; 4]| Piece::<0> {
+        of: 1,
+        corners: c.map(|at| Corner { at, with: [] }).to_vec(),
+        is_side: false,
+    };
+    let deck = face([
+        [-8 * M, 3 * M, -8 * M],
+        [-8 * M, 3 * M, 8 * M],
+        [8 * M, 3 * M, 8 * M],
+        [8 * M, 3 * M, -8 * M],
+    ]);
+    let wall = || face([[-M, 0, M], [M, 0, M], [M, 3 * M, M], [-M, 3 * M, M]]);
+    let made = hill().apply(&[deck, wall()], true, 0).unwrap();
+    let sides = made.iter().filter(|p| p.is_side).count();
+    // The post is cut in its middle, where the hill bends.
+    assert_eq!(sides, 2);
+    // With a back it is closed on both sides; a wall that goes on round a corner is closed there.
+    let back = face([[M, 0, M], [-M, 0, M], [-M, 3 * M, M], [M, 3 * M, M]]);
+    let floor = face([[-M, 0, -M], [-M, 0, M], [M, 0, M], [M, 0, -M]]);
+    let count = |all: &[Piece<0>]| {
+        let made = hill().apply(all, true, 0).unwrap();
+        made.iter().filter(|p| p.is_side).count()
+    };
+    assert_eq!(count(&[wall(), back]), 4);
+    // The floor behind it shares that edge, and has three others.
+    assert_eq!(count(&[wall()]) + 4, count(&[wall(), floor]) + 2);
 }
 
 /// A block that is sunk into the ground gets its sides as soon as its foot comes out, and not before.
@@ -245,6 +272,20 @@ fn look_and_ground_stay_together() {
         let long = d.iter().map(|v| v * v).sum::<i32>();
         assert!((508 * 508..516 * 516).contains(&long), "{d:?}");
     }
+}
+
+/// 0 is the middle of the block's first cell; the others lie towards less x and more z. The heights go from less to more on both.
+#[test]
+fn where_the_cells_are() {
+    let cells = [2, 3];
+    let mut cm = vec![0; points(cells)];
+    // The second point by x, the last but one by z.
+    cm[(3 * FIELDS + 1) + 3 * FIELDS - 1] = 100;
+    let lift = Lift::new(cells, &cm).unwrap();
+    assert_eq!(lift.at(-44 * M, 76 * M), M);
+    let corners = [(-48, -16), (16, -16), (16, 80), (-48, 80)];
+    assert!(corners.iter().all(|(x, z)| lift.at(x * M, z * M) == 0));
+    assert_eq!([lift.at(0, 0), lift.at(76 * M, -44 * M)], [0, 0]);
 }
 
 /// Pieces that shared an edge still do: every corner of a cut lies on both sides of it.

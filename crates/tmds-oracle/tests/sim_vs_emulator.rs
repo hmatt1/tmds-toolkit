@@ -18,9 +18,9 @@ mod sim;
 use std::sync::Arc;
 
 use sim::*;
-use tmds_core::blocks::{Lift, OwnBlock, Part, Shape, lift_ground};
+use tmds_core::blocks::{OwnBlock, Part, Shape, lift_block};
 use tmds_core::hzc::{Hzc, Parts, write};
-use tmds_core::pieces::{Environment, collision_file};
+use tmds_core::pieces::Environment;
 use tmds_core::tracks::Track;
 use tmds_sim::math::div;
 use tmds_sim::trace::VelocityCause;
@@ -1601,12 +1601,16 @@ fn lifted_blocks_agree_with_the_real_game() {
         cm,
     } in lifted_straights()
     {
-        let straight = &tracks().catalog.env(environment).pieces[&2];
+        // The whole way, as for heights that somebody has passed on.
+        let read = |path: &str| match vfs().read_path(path) {
+            Ok(b) => Ok(b.into_owned()),
+            Err(e) => Err(e.to_string()),
+        };
+        let catalog = &tracks().catalog;
+        let made = lift_block(1, catalog, environment, 2, cm.as_flattened(), &read).unwrap();
+        let shape = made.ground.unwrap();
+        let straight = &catalog.env(environment).pieces[&2];
         let model = straight.ground_model(environment).unwrap();
-        let base = vfs().read_path(&collision_file(&model)).unwrap();
-        let base = Hzc::parse(&base).unwrap();
-        let lift = Lift::new([1, 1], cm.as_flattened()).unwrap();
-        let (shape, _) = lift_ground(&base, &lift, true, None).unwrap();
         let env = environment.short_name().to_ascii_lowercase();
         let file = format!("{env}-{}.hzc", model.rsplit('/').next().unwrap());
         let driven_on = folder.join("shapes").join(copy).join(file);

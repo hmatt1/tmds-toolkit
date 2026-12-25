@@ -18,15 +18,21 @@ use crate::{Buttons, Drive, DriveError, Driver, RunStart, SetupError, Stop, Worl
 
 /// How many straights are before the block, for each of the three speeds.
 pub const RUN_UPS: [u8; 3] = [1, 3, 9];
-/// Straights behind it.
-const BEHIND: u8 = 4;
+/// Straights behind it: enough for the longest flight.
+const BEHIND: u8 = 6;
 /// Where the start stands, by z; the road goes on towards 0.
 const FIRST: u8 = 18;
 const ACROSS: u8 = 8;
 const ONE: i32 = 4096;
 const CELL: i32 = 32 * ONE;
-/// Behind the block it is watched for so long: two blocks.
+/// Behind the block it is watched for two blocks, and on until it stands on its wheels again.
 const WATCHED: i32 = 2 * CELL;
+/// So many updates on the ground, a fifth of a second: it has landed.
+const LANDED: u32 = 12;
+/// So many on its roof, a second: it stays there.
+const ON_ITS_ROOF: u32 = 60;
+/// Grass, gravel, sand: what lies beside a road, and what a block can have itself.
+const SOFT: std::ops::RangeInclusive<i16> = 1..=3;
 /// Long enough for the slowest one, about 50 seconds.
 const MOST: usize = 3000;
 /// So many updates, a fifth of a second, are a flight. Shorter ones nobody notices.
@@ -52,11 +58,17 @@ const fn road(start: u8, straight: u8) -> Road {
     }
 }
 
-/// The plain road first, then others on which blocks go on: Desert's in the tunnel, Rally's high one and the one of wood.
+/// The plain road first, then others on which blocks go on: Desert's in the tunnel, Rally's high one, the one of wood and the
+/// one of the castle.
 fn roads(environment: Environment) -> &'static [Road] {
     const STADIUM: [Road; 1] = [road(4, 2)];
     const DESERT: [Road; 2] = [road(4, 2), road(4, 0x65)];
-    const RALLY: [Road; 3] = [road(0x3a, 2), road(0x2a, 0x14), road(0x2a, 0x22)];
+    const RALLY: [Road; 4] = [
+        road(0x3a, 2),
+        road(0x2a, 0x14),
+        road(0x2a, 0x22),
+        road(0x2a, 0x2d),
+    ];
     match environment {
         Environment::Stadium => &STADIUM,
         Environment::Desert => &DESERT,
@@ -84,6 +96,10 @@ pub struct Course {
     /// How far the block begins behind the start, along the road.
     from: i32,
     level: i32,
+    /// How far the car's body reaches before its middle: from there on what happens is the block's doing.
+    nose: i32,
+    /// The block has grass, gravel or sand itself.
+    is_soft: bool,
 }
 
 /// What it needs of the game.
@@ -120,6 +136,8 @@ pub enum End {
     Stuck,
     /// It left the road, or fell from it.
     OffTheRoad,
+    /// It lies there with its wheels up.
+    OnItsRoof,
     /// Here the simulation can't go on.
     Stopped(Stop),
 }
@@ -127,13 +145,13 @@ pub enum End {
 /// What became of the car.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trial {
-    /// Where the block begins, and two blocks behind it, u/s x 4096.
+    /// When its nose reaches the block, and two blocks behind it, u/s x 4096.
     pub speed_before: i32,
     pub speed_behind: i32,
     /// Updates in the air, all together and the longest time.
     pub in_the_air: u32,
     pub longest_flight: u32,
-    /// Updates with a wheel on grass, gravel or sand between where the block begins and where it ends: it may be beside the road there.
+    /// Updates with a wheel on grass, gravel or sand that is not the block's own: beside the road.
     pub on_soft_ground: u32,
     pub hits: Vec<Hit>,
     pub end: End,
@@ -149,7 +167,10 @@ pub enum Verdict {
     /// It hits the road with its body, but not hard.
     Bumps,
     HitsHard,
+    /// It gets on the grass or the sand beside the road.
+    BesideTheRoad,
     OffTheRoad,
+    OnItsRoof,
     Stuck,
     /// Nobody can say.
     Unknown,
@@ -163,7 +184,9 @@ impl Verdict {
             Verdict::LandsWell => "flies, lands well",
             Verdict::Bumps => "bumps on the road",
             Verdict::HitsHard => "hits the road hard",
+            Verdict::BesideTheRoad => "gets beside the road",
             Verdict::OffTheRoad => "leaves the road",
+            Verdict::OnItsRoof => "ends on its roof",
             Verdict::Stuck => "gets stuck",
             Verdict::Unknown => "can't be tried here",
         }
@@ -175,7 +198,9 @@ impl Trial {
         match self.end {
             End::Stuck => Verdict::Stuck,
             End::OffTheRoad => Verdict::OffTheRoad,
+            End::OnItsRoof => Verdict::OnItsRoof,
             End::Stopped(_) => Verdict::Unknown,
+            End::Through if self.on_soft_ground > 0 => Verdict::BesideTheRoad,
             End::Through if self.hits.iter().any(|h| h.speed >= HARD) => Verdict::HitsHard,
             End::Through if !self.hits.is_empty() => Verdict::Bumps,
             End::Through if self.longest_flight >= A_FLIGHT => Verdict::LandsWell,
@@ -220,6 +245,8 @@ impl Course {
         let catalog = &game.tracks.catalog.env(place.environment).pieces;
         let has_one = catalog.get(&place.block).is_some_and(|p| p.has_one_shape());
         let own = own.map(|own| (own, own.part(place.is_raised && !has_one).shape.as_ref()));
+        let shape = own.and_then(|o| o.1);
+        let is_soft = shape.is_some_and(|s| s.mesh().surfaces.iter().any(|s| SOFT.contains(s)));
         if let Some((_, Some(shape))) = own {
             let sums = [shape.sum(), [0; 20]];
             let sums = if place.is_raised && !has_one {
@@ -243,10 +270,13 @@ impl Course {
             &own.map(|o| Arc::clone(o.0)).into_iter().collect::<Vec<_>>(),
         );
         let made = made.map_err(|e| track(e.to_string()))?.track;
+        let car = game.cars.params(place.environment);
         Ok(Self {
             world: World::load(game.vfs, game.tracks, game.cars, &made)?,
             from: i32::from(run_up) * CELL,
             level: i32::from(level) * 8 * ONE,
+            nose: car.chassis_right_front[2],
+            is_soft,
         })
     }
 
@@ -274,7 +304,7 @@ impl Course {
                 let course = Self::new(game, place, None, *run_up);
                 course.is_ok_and(|c| {
                     let trial = c.drive();
-                    trial.verdict() <= Verdict::LandsWell && trial.on_soft_ground == 0
+                    trial.verdict() <= Verdict::LandsWell
                 })
             });
             is_good.then_some(place)
@@ -303,7 +333,9 @@ impl Course {
             end: End::Stuck,
             way: Vec::new(),
         };
-        let (mut flight, mut since_hit, mut is_over) = (0, APART, false);
+        let (mut flight, mut on_ground, mut on_its_roof) = (0, 0, 0);
+        let mut since_hit = APART;
+        let mut last = -CELL;
         for _ in 0..MOST {
             let events = match step(&self.world, &mut state, Buttons::ACCELERATE, &mut ()) {
                 Ok(events) => events,
@@ -321,17 +353,31 @@ impl Course {
                 at,
                 is_in_the_air: !car.on_ground,
             });
-            if at[0] < 0 && !is_over {
-                continue;
-            }
-            if !std::mem::replace(&mut is_over, true) {
+            let before = last;
+            last = last.max(at[0]);
+            let passes = |place: i32| before < place && last >= place;
+            if passes(-self.nose) {
                 out.speed_before = car.speed;
             }
-            flight = if car.on_ground { 0 } else { flight + 1 };
+            if passes(CELL + WATCHED) {
+                out.speed_behind = car.speed;
+            }
+            if last < -self.nose {
+                continue;
+            }
+            (flight, on_ground) = if car.on_ground {
+                (0, on_ground + 1)
+            } else {
+                (flight + 1, 0)
+            };
             out.in_the_air += u32::from(!car.on_ground);
             out.longest_flight = out.longest_flight.max(flight);
-            let is_soft = |w: &crate::Wheel| w.touches && (1..=3).contains(&w.surface);
-            out.on_soft_ground += u32::from(at[0] < CELL && car.wheels.iter().any(is_soft));
+            on_its_roof = if car.upside_down { on_its_roof + 1 } else { 0 };
+            let is_soft = |w: &crate::Wheel| {
+                w.touches && i16::try_from(w.surface).is_ok_and(|s| SOFT.contains(&s))
+            };
+            let is_its_own = self.is_soft && (-self.nose..CELL + self.nose).contains(&at[0]);
+            out.on_soft_ground += u32::from(!is_its_own && car.wheels.iter().any(is_soft));
             since_hit += 1;
             if events.step.corner_hits > 0 {
                 let speed = events.step.hardest_hit;
@@ -342,16 +388,19 @@ impl Course {
                 since_hit = 0;
             }
             // Beside the road, or a level below it.
-            if at[2].abs() > CELL / 2 || at[1] < -4 * ONE {
+            if at[2].abs() > CELL / 2 || at[1] < -6 * ONE {
                 out.end = End::OffTheRoad;
                 break;
             }
-            if at[0] >= CELL + WATCHED {
+            if on_its_roof >= ON_ITS_ROOF {
+                out.end = End::OnItsRoof;
+                break;
+            }
+            if at[0] >= CELL + WATCHED && on_ground >= LANDED {
                 out.end = End::Through;
                 break;
             }
         }
-        out.speed_behind = state.car.speed;
         out
     }
 
@@ -406,6 +455,7 @@ mod tests {
         assert_eq!(trial(End::Through, 30, &[2, 9]), Verdict::HitsHard);
         assert_eq!(trial(End::Stuck, 0, &[]), Verdict::Stuck);
         assert_eq!(trial(End::OffTheRoad, 90, &[]), Verdict::OffTheRoad);
+        assert_eq!(trial(End::OnItsRoof, 90, &[9]), Verdict::OnItsRoof);
         let stop = Stop::SixthNearPiece { piece: 3 };
         assert_eq!(trial(End::Stopped(stop), 0, &[]), Verdict::Unknown);
         // From good to bad: the worst of three speeds is the largest.

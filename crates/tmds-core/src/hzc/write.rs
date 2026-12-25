@@ -87,7 +87,7 @@ fn wide(v: i32, by: i64) -> i64 {
 }
 
 impl Grid {
-    /// The grid that the game makes of a mesh, with so many cells along x, y and z.
+    /// The grid that the game makes of a mesh, with so many cells along x, y and z. **Part of `Shape::by_writer_1`:** what it makes never changes.
     ///
     /// # Errors
     /// [`GridError`], also where the game would write outside its own memory.

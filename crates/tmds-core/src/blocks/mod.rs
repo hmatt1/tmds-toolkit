@@ -9,5 +9,5 @@ pub mod lift;
 mod shape;
 
 pub use block::{Look, OwnBlock, Part};
-pub use lift::{LIFT_RULE, Lift, LiftError, lift_ground, lift_look};
-pub use shape::{LeftOut, MAX_BYTES, MAX_REACH, MAX_TRIANGLES, Shape, ShapeError};
+pub use lift::{LIFT_RULE, Lift, LiftError, lift_block, lift_ground, lift_look};
+pub use shape::{LeftOut, MAX_BYTES, MAX_REACH, MAX_TRIANGLES, SHAPE_WRITER, Shape, ShapeError};

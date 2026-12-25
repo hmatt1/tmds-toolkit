@@ -9,7 +9,7 @@ l2-hill-3m tap2 1377 replay b3367e2fb06d5d6d5f4339519aac2b94be48453a
 l3-bank-and-bump full 666 replay 7680ff00ea3471b47f32ea7239743898b2f13406
 l3-bank-and-bump tap1 695 replay a3cd253317563c30c8b971e87dee5e76718a2e95
 l3-bank-and-bump tap2 683 race bc59304e914e7bb80dbe9d7e4e1f0038aa5ae3db
-l4-desert-2m full 642 replay 7e8eaf33ca7eaf7bc5e8b74d9d3006a8235c5290
-l4-desert-2m tap1 1348 replay c5f692522e7a22d4b16ce0cccce0e4267665a7c1
+l4-desert-2m full 642 replay f7f59a4d05f9d075b726e6bd9941894198dd99a5
+l4-desert-2m tap1 1348 replay 7d029416cedc79bdc44737aebbd5b0ed5da93496
 l5-rally-2m full 592 replay 7c962cad9ebd13954a145382c814cc5613138a83
 l5-rally-2m tap1 1347 replay 0c2438060bbca3ebdde30f63c8ae0d377067b314

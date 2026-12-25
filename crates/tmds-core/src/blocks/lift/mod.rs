@@ -4,17 +4,22 @@
 //! **Rule 1 is permanent.** Whoever gets only the heights makes the shape anew out of their own game, and it has to be the same file to the byte: every stored drive on
 //! it hangs on that. So there are only whole numbers here, everything has one fixed order, and `tests/data/lifted-*.hzc` never change. Whatever should come out
 //! otherwise is rule 2, beside this one.
+//!
+//! Permanent are: all of this file, `block.rs` (which file of the game is the base, and in which form it stands) and [`Shape::by_writer_1`]. **The look goes through this
+//! file as well, so its pieces are as permanent;** what `look.rs` does with them may get better, as no drive hangs on it.
 
+mod block;
 mod look;
 #[cfg(test)]
 mod tests;
 
 use std::collections::BTreeSet;
 
-use super::{LeftOut, MAX_TRIANGLES, Shape, ShapeError};
+use super::{MAX_TRIANGLES, Shape, ShapeError};
 use crate::hzc::Hzc;
 use crate::tracks::fx::isqrt_u64;
 
+pub use block::*;
 pub use look::*;
 
 /// The rule that is written here.
@@ -28,6 +33,8 @@ pub const HIGHEST: i16 = 1100;
 const ONE: i64 = 4096;
 /// Half a cell: 16 m.
 const HALF: i64 = 16 * ONE;
+/// The size of a field.
+const FIELD: i64 = 2 * HALF / FIELDS as i64;
 /// The longest side of a footprint in the game, in cells.
 const LONGEST: u8 = 7;
 /// What is nearer to a line counts as on it: 2 cm. Otherwise there would be pieces nobody can see, or hit.
@@ -36,9 +43,8 @@ const NEAR: i64 = 82;
 const FLAT: i64 = 8;
 /// An edge is a foot, with which the block stands on the ground or in it, if it is no higher than 5 cm. Many are sunk into it by 25 cm.
 const FOOT: i32 = 205;
-/// The look is not folded in a field that is out of its plane by no more than 5 cm in the middle: that costs polygons, and nobody sees it. In centimetres, for all four
-/// corners together.
-const UNSEEN: i64 = 20;
+/// The first field behind a shut end is steep if it goes up or down by more than half a metre. Then the block is cut at its border, and what reaches beyond stays as it was.
+const STEEP: i16 = 50;
 /// The most pieces a block is cut into. A shape has fewer; and a small file of a stranger can't ask for millions.
 const MOST: usize = 4 * MAX_TRIANGLES;
 
@@ -56,6 +62,16 @@ pub enum LiftError {
     Points { cells: [u8; 2], found: usize },
     #[error("it would have more than {MOST} pieces: lift it more evenly, or take a plainer block")]
     TooMany,
+    /// Its number.
+    #[error(
+        "it was lifted by rule {0}, and this version only knows rule 1: a newer toolkit can make it"
+    )]
+    Rule(u32),
+    #[error("there is no block {0:#04x} there")]
+    NoSuchBlock(u8),
+    /// The game's file, and why.
+    #[error("{0}: {1}")]
+    File(String, String),
     #[error(transparent)]
     Shape(#[from] ShapeError),
 }
@@ -136,14 +152,17 @@ impl Lift {
             None => Ok(Self {
                 fields: cells.map(|c| usize::from(c) * FIELDS),
                 from: [HALF - 2 * HALF * i64::from(cells[0]), -HALF],
-                step: 2 * HALF / FIELDS as i64,
+                step: FIELD,
                 cm: cm.to_vec(),
             }),
         }
     }
 
-    /// For the form that stands on the ground: nothing is below it, since the game has a floor there.
-    fn on_the_ground(&self) -> Self {
+    /// As a form of the block has it: one that stands on the ground has nothing below it, since the game has a floor there.
+    fn for_form(&self, is_on_the_ground: bool) -> Self {
+        if !is_on_the_ground {
+            return self.clone();
+        }
         Self {
             cm: self.cm.iter().map(|h| (*h).max(0)).collect(),
             ..*self
@@ -185,13 +204,33 @@ impl Lift {
     }
 
     /// In which field a place is, by one axis, and how far in. What reaches beyond the footprint belongs to the last field, and is further in than that is long, or less
-    /// than 0: many blocks reach 16 cm into their neighbours.
+    /// than 0: many blocks reach 16 cm into their neighbours. Behind a shut end with a steep field it counts as on the border.
     fn field(&self, axis: usize, p: i64) -> (usize, i64) {
-        let p = p - self.from[axis];
-        let i = p
-            .div_euclid(self.step)
-            .clamp(0, self.fields[axis] as i64 - 1);
+        let (n, p) = (self.fields[axis], p - self.from[axis]);
+        let end = n as i64 * self.step;
+        let p = match p {
+            p if p < 0 && self.is_steep_beside(axis, 0) => 0,
+            p if p > end && self.is_steep_beside(axis, n) => end,
+            p => p,
+        };
+        let i = p.div_euclid(self.step).clamp(0, n as i64 - 1);
         (i as usize, p - i * self.step)
+    }
+
+    /// A height by one axis, `k`, and the other one.
+    fn along(&self, axis: usize, k: usize, beside: usize) -> i16 {
+        let (i, j) = if axis == 0 { (k, beside) } else { (beside, k) };
+        self.point(i, j)
+    }
+
+    /// Whether a border (0 or the last line) is shut, all of it level with the road behind it, and the field before it goes up or down steeply. What reaches beyond it would
+    /// become a lip or a notch, up to 44 cm; a gentle slope makes 2 cm at most, and is not worth a cut. Nor is it in the distance.
+    fn is_steep_beside(&self, axis: usize, border: usize) -> bool {
+        let next = if border == 0 { 1 } else { border - 1 };
+        let mut all = 0..=self.fields[1 - axis];
+        self.step == FIELD
+            && all.clone().all(|m| self.along(axis, border, m) == 0)
+            && all.any(|m| self.along(axis, next, m).abs() > STEEP)
     }
 
     /// How much a place is lifted, in 1/4096 m.
@@ -221,17 +260,11 @@ impl Lift {
         let (u, v) = (u.clamp(0, self.step), v.clamp(0, self.step));
         let one = |axis: usize, i: usize, j: usize| {
             let (n, beside) = (self.fields[axis], self.fields[1 - axis]);
-            let p = |k: usize| -> i64 {
-                let (i, j) = if axis == 0 { (k, j) } else { (i, k) };
-                self.point(i, j).into()
-            };
-            let k = [i, j][axis];
+            let (k, other) = if axis == 0 { (i, j) } else { (j, i) };
+            let p = |k: usize| i64::from(self.along(axis, k, other));
             // At a border that is level, the road behind it is level too.
-            let is_level = (0..beside).all(|m| {
-                let q = |m| if axis == 0 { (k, m) } else { (m, k) };
-                let ((a, b), (c, d)) = (q(m), q(m + 1));
-                self.point(a, b) == self.point(c, d)
-            });
+            let is_level =
+                (0..beside).all(|m| self.along(axis, k, m) == self.along(axis, k, m + 1));
             let (from, to) = (k.saturating_sub(1), (k + 1).min(n));
             match to - from {
                 1 if is_level => 0,
@@ -251,12 +284,13 @@ impl Lift {
     fn lines(&self) -> Vec<Line> {
         let mut out = Vec::new();
         for axis in 0..2 {
-            let beside = self.fields[1 - axis];
-            for k in 1..self.fields[axis] {
-                let p = |a: usize, b: usize| -> i64 {
-                    let (i, j) = if axis == 0 { (a, b) } else { (b, a) };
-                    self.point(i, j).into()
-                };
+            let (n, beside) = (self.fields[axis], self.fields[1 - axis]);
+            let at = |k: usize| Line::Straight(axis, self.from[axis] + k as i64 * self.step);
+            if self.is_steep_beside(axis, 0) {
+                out.push(at(0));
+            }
+            for k in 1..n {
+                let p = |a: usize, b: usize| i64::from(self.along(axis, a, b));
                 let bends = (0..=beside).any(|m| p(k - 1, m) + p(k + 1, m) != 2 * p(k, m));
                 let is_folded = (0..beside).any(|m| {
                     let fold = |a: usize| {
@@ -266,8 +300,11 @@ impl Lift {
                     fold(k - 1) || fold(k)
                 });
                 if bends || is_folded {
-                    out.push(Line::Straight(axis, self.from[axis] + k as i64 * self.step));
+                    out.push(at(k));
                 }
+            }
+            if self.is_steep_beside(axis, n) {
+                out.push(at(n));
             }
         }
         out
@@ -282,7 +319,7 @@ impl Lift {
         unseen: i64,
     ) -> Result<Vec<Piece<N>>, LiftError> {
         if is_on_the_ground && self.cm.iter().any(|h| *h < 0) {
-            return self.on_the_ground().apply(pieces, true, unseen);
+            return self.for_form(true).apply(pieces, true, unseen);
         }
         if self.is_level() {
             return Ok(pieces.to_vec());
@@ -343,7 +380,7 @@ impl Lift {
                 let stands = a.at[1] <= FOOT && b.at[1] <= FOOT;
                 // What is still in the ground shows no gap.
                 let is_out = a.at[1] + high_a > 0 || b.at[1] + high_b > 0;
-                if !stands || !is_out || high_a <= 0 && high_b <= 0 || is_beside(p, a, b, pieces) {
+                if !stands || !is_out || high_a <= 0 && high_b <= 0 || is_closed(p, a, b, pieces) {
                     continue;
                 }
                 // The same edge of two pieces, one behind the other.
@@ -375,8 +412,53 @@ impl Lift {
     }
 }
 
-/// Whether something of the block is beside this edge of a piece, seen from above and 10 cm away from it.
-fn is_beside<const N: usize>(p: &Piece<N>, a: &Corner<N>, b: &Corner<N>, all: &[Piece<N>]) -> bool {
+/// Which way a piece looks, not of any length.
+fn front<const N: usize>(p: &Piece<N>) -> [i64; 3] {
+    let at = |k: usize| p.corners[k].at.map(i64::from);
+    let mut sum = [0; 3];
+    for k in 1..p.corners.len().saturating_sub(1) {
+        let one = across(at(0), at(k), at(k + 1));
+        for (to, by) in sum.iter_mut().zip(one) {
+            *to += by;
+        }
+    }
+    sum
+}
+
+/// Whether the block goes on at this edge of a piece: another one shares it. The back of a sign shares all of its edges and is no going on.
+fn goes_on<const N: usize>(p: &Piece<N>, a: &Corner<N>, b: &Corner<N>, q: &Piece<N>) -> bool {
+    let n = q.corners.len();
+    let shares = (0..n).any(|k| {
+        let (c, d) = (q.corners[k].at, q.corners[(k + 1) % n].at);
+        (c, d) == (b.at, a.at) || (c, d) == (a.at, b.at)
+    });
+    if !shares || std::ptr::eq(p, q) {
+        return false;
+    }
+    let (u, v) = (front(p), front(q));
+    let (along, long) = (dot(u, v), dot(u, u).saturating_mul(dot(v, v)));
+    // Back to back, or twice the same one.
+    let is_same_plane = along.saturating_mul(along).saturating_mul(50) >= long.saturating_mul(49);
+    !(is_same_plane && along < 0)
+}
+
+fn dot(a: [i64; 3], b: [i64; 3]) -> i128 {
+    let each = (0..3).map(|k| i128::from(a[k]) * i128::from(b[k]));
+    each.sum()
+}
+
+fn across(a: [i64; 3], b: [i64; 3], c: [i64; 3]) -> [i64; 3] {
+    let [u, v]: [[i64; 3]; 2] = [b, c].map(|p| std::array::from_fn(|k| p[k] - a[k]));
+    std::array::from_fn(|k| {
+        let (l, m) = ((k + 1) % 3, (k + 2) % 3);
+        // Up to 2^21 for each corner, so there is room.
+        (u[l] * v[m] - u[m] * v[l]) >> 8
+    })
+}
+
+/// Whether this foot of a piece is closed already: the block goes on there, or something else of it is beside, seen from above and 10 cm away, that comes down to the ground
+/// as well. A roof above it hides no gap.
+fn is_closed<const N: usize>(p: &Piece<N>, a: &Corner<N>, b: &Corner<N>, all: &[Piece<N>]) -> bool {
     let flat = |c: &Corner<N>| [i64::from(c.at[0]), i64::from(c.at[2])];
     let (from, to) = (flat(a), flat(b));
     let along = [to[0] - from[0], to[1] - from[1]];
@@ -390,6 +472,12 @@ fn is_beside<const N: usize>(p: &Piece<N>, a: &Corner<N>, b: &Corner<N>, all: &[
     let out = [along[1] * sign, -along[0] * sign];
     let at = [0, 1].map(|k| div(from[k] + to[k], 2) + div(out[k] * ONE / 10, long.into()));
     all.iter().any(|q| {
+        if goes_on(p, a, b, q) {
+            return true;
+        }
+        if q.corners.iter().all(|c| c.at[1] > FOOT) {
+            return false;
+        }
         // Most are somewhere else.
         let is_far = |k: usize| {
             let from = |c: &Corner<N>| i64::from(c.at[2 * k]) - at[k];
@@ -494,23 +582,7 @@ fn square<const N: usize>(p: &Piece<N>, q: &Piece<N>) -> Option<Piece<N>> {
     let mut corners = a.clone();
     corners.insert(e + 1, b[(f + 2) % 3]);
     let at = |k: usize| corners[k % 4].at.map(i64::from);
-    let across = |a: [i64; 3], b: [i64; 3], c: [i64; 3]| -> [i64; 3] {
-        let (u, v): ([i64; 3], [i64; 3]) = (
-            std::array::from_fn(|k| b[k] - a[k]),
-            std::array::from_fn(|k| c[k] - a[k]),
-        );
-        std::array::from_fn(|k| {
-            let (l, m) = ((k + 1) % 3, (k + 2) % 3);
-            // Up to 2^18 for each corner, so there is room.
-            (u[l] * v[m] - u[m] * v[l]) >> 8
-        })
-    };
-    let dot = |a: [i64; 3], b: [i64; 3]| {
-        (0..3)
-            .map(|k| i128::from(a[k]) * i128::from(b[k]))
-            .sum::<i128>()
-    };
-    let front = across(
+    let front: [i64; 3] = across(
         a[0].at.map(i64::from),
         a[1].at.map(i64::from),
         a[2].at.map(i64::from),
@@ -563,16 +635,12 @@ fn pieces_of(base: &Hzc) -> Vec<Piece<0>> {
         .collect()
 }
 
-/// What is driven on, lifted by rule 1. `base`: the game's shape for this height.
+/// What is driven on, lifted by rule 1, as [`Shape::by_writer_1`] writes it: nothing but these three things decides what comes out. `base`: the shape as it was.
+/// [`lift_block`] knows which one that is, and in which form it stands.
 ///
 /// # Errors
-/// [`LiftError::Shape`], if what comes out of it is no shape: too many triangles, for one.
-pub fn lift_ground(
-    base: &Hzc,
-    lift: &Lift,
-    is_on_the_ground: bool,
-    last: Option<&Shape>,
-) -> Result<(Shape, LeftOut), LiftError> {
+/// [`LiftError::Shape`], if what comes out of it is no shape: too many triangles, for one; and [`LiftError::TooMany`].
+pub fn lift_ground(base: &Hzc, lift: &Lift, is_on_the_ground: bool) -> Result<Shape, LiftError> {
     let lifted = lift.apply(&pieces_of(base), is_on_the_ground, 0)?;
     let (mut corners, mut all) = (Vec::new(), Vec::new());
     for p in &lifted {
@@ -582,5 +650,5 @@ pub fn lift_ground(
             all.push(([n, n + 1, n + 2], p.of as i16 - 1));
         }
     }
-    Ok(Shape::build(&corners, &all, last)?)
+    Ok(Shape::by_writer_1(&corners, &all)?.0)
 }

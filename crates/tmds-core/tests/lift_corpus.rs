@@ -3,40 +3,45 @@
 
 use std::path::PathBuf;
 
-use tmds_core::blocks::lift::{Corner, FIELDS, LookPiece, Piece, look_pieces, points};
-use tmds_core::blocks::{Lift, MAX_TRIANGLES, lift_ground, lift_look};
-use tmds_core::hzc::Hzc;
+use tmds_core::blocks::lift::{Corner, FIELDS, Lifted, Piece, forms, look_pieces};
+use tmds_core::blocks::{Lift, LiftError, Shape, ShapeError, lift_block, lift_look};
 use tmds_core::nsbmd::Nsbmd;
-use tmds_core::pieces::{Environment, PieceList, collision_file, low_model, model_file};
+use tmds_core::pieces::{Environment, PieceList, low_model, model_file};
 use tmds_core::rom::{Rom, sha1};
 use tmds_core::tracks::TrackLibrary;
 use tmds_core::vfs::Vfs;
 
-/// Heights by where a point is, 0 to 1 along each side of the footprint.
-fn lift(cells: [u8; 2], cm: &dyn Fn(f64, f64) -> f64) -> Lift {
-    let n = cells.map(|c| usize::from(c) * FIELDS);
-    let at = |k: usize, n: usize| k as f64 / n as f64;
-    let all = (0..=n[0]).flat_map(|i| (0..=n[1]).map(move |j| (i, j)));
-    let all: Vec<i16> = all
-        .map(|(i, j)| cm(at(i, n[0]), at(j, n[1])).round() as i16)
-        .collect();
-    assert_eq!(all.len(), points(cells));
-    Lift::new(cells, &all).unwrap()
+/// By which point of how many it is along x and along z, in centimetres. Whole numbers, so that it is the same everywhere.
+type Heights = fn([i32; 2], [i32; 2]) -> i32;
+
+fn heights(cells: [u8; 2], cm: Heights) -> Vec<i16> {
+    let n = cells.map(|c| i32::from(c) * FIELDS as i32);
+    let all = (0..=n[0]).flat_map(|i| (0..=n[1]).map(move |j| [i, j]));
+    all.map(|at| cm(at, n) as i16).collect()
 }
 
-fn round(t: f64) -> f64 {
-    0.5 - 0.5 * (2.0 * std::f64::consts::PI * t).cos()
+/// 0 at both ends, 1000 in the middle, and level at all three.
+fn round(k: i32, n: i32) -> i32 {
+    let t = k.min(n - k) * 2;
+    1000 * t / n * t / n * (3 * n - 2 * t) / n
 }
 
-type Heights = fn(f64, f64) -> f64;
-/// Along each of the two ways, in both ways at once, and one side up.
-const LIFTS: [(&str, Heights); 4] = [
-    ("hill along x, 1 m", |x, _| 100.0 * round(x)),
-    ("hill along z, 3 m", |_, z| 300.0 * round(z)),
-    ("round hill, 2 m", |x, z| 200.0 * round(x) * round(z)),
-    ("bank, 2 m", |x, z| {
-        (25.0 * round(x)).round() * 8.0 * (z * 8.0).floor() / 8.0
+const STEEP: &str = "steep, -5 to 11 m";
+
+/// Rounded to the nearest one: then the way up is as even as the way down.
+fn near(v: i32, by: i32) -> i32 {
+    (v + by / 2) / by
+}
+
+/// Along each of the two ways, in both ways at once, one side up, and as steep as can be with one side below the ground.
+const LIFTS: [(&str, Heights); 5] = [
+    ("hill along x, 1 m", |k, n| near(round(k[0], n[0]), 10)),
+    ("hill along z, 3 m", |k, n| near(round(k[1], n[1]) * 3, 10)),
+    ("round hill, 2 m", |k, n| {
+        near(round(k[0], n[0]) * round(k[1], n[1]), 5000)
     }),
+    ("bank, 2 m", |k, n| near(round(k[0], n[0]), 5 * n[1]) * k[1]),
+    (STEEP, |k, n| if k[0] < n[0] / 2 { 1100 } else { -500 }),
 ];
 
 /// How far a corner is from the edge on which it lay before the block was lifted, in 1/4096 m: how wide a crack is at most.
@@ -87,120 +92,199 @@ fn widest_crack<const N: usize>(pieces: &[Piece<N>], lift: &Lift) -> i64 {
     worst
 }
 
-#[derive(Default)]
-struct Numbers {
-    done: usize,
-    refused: Vec<String>,
-    cracks: Vec<(i64, String)>,
-    triangles: Vec<(usize, String)>,
-    polygons: Vec<usize>,
-    far: Vec<usize>,
-    missing: usize,
-    /// In what is driven on.
-    ground: Vec<(i64, String)>,
+/// The highest crack among the triangles of a shape.
+fn crack_in(shape: &Shape, lift: &Lift) -> i64 {
+    let mesh = shape.mesh();
+    let corner = |c: &u16| Corner {
+        at: mesh.vertices[usize::from(*c)],
+        with: [],
+    };
+    let pieces = mesh.triangles.iter().map(|t| Piece::<0> {
+        of: 0,
+        corners: t.iter().map(corner).collect(),
+        is_side: false,
+    });
+    widest_crack(&pieces.collect::<Vec<_>>(), lift)
+}
+
+fn largest(v: &[usize]) -> usize {
+    v.iter().copied().max().unwrap_or(0)
+}
+
+/// Half of them have no more.
+fn half(v: &mut [usize]) -> usize {
+    v.sort_unstable();
+    v.get(v.len() / 2).copied().unwrap_or(0)
 }
 
 #[test]
 #[ignore = "needs TMDS_ROM"]
 fn every_block_can_be_lifted() {
-    let path = std::env::var_os("TMDS_ROM")
-        .map(PathBuf::from)
-        .expect("TMDS_ROM is not set");
-    let bytes = std::fs::read(path).expect("reading TMDS_ROM");
+    let path = std::env::var_os("TMDS_ROM").map(PathBuf::from);
+    let bytes = std::fs::read(path.expect("TMDS_ROM is not set")).expect("reading TMDS_ROM");
     let rom = Rom::open(&bytes).expect("the supported ROM");
     let vfs = Vfs::from_rom(&rom).expect("VFS");
     let library = TrackLibrary::from_rom(&rom, &vfs).expect("library");
-    let read = |name: &str| vfs.read_path(name).ok();
+    let catalog = &library.catalog;
+    let read = |name: &str| match vfs.read_path(name) {
+        Ok(b) => Ok(b.into_owned()),
+        Err(e) => Err(e.to_string()),
+    };
     let mut sums = Vec::new();
-    for (what, heights) in LIFTS {
+    let mut refused = Vec::new();
+    for (what, cm) in LIFTS {
+        let (mut done, mut few) = (0, 0);
+        let (mut too_high, mut in_pillars, mut worst) = (0, 0, 0);
         for env in Environment::ALL {
-            let mut n = Numbers::default();
-            let mut blocks = 0;
-            let all = library.catalog.env(env).pieces_in_walk_order();
-            for p in all.into_iter().filter(|p| p.list == PieceList::TopFolder) {
-                blocks += 1;
-                let shape = library.catalog.shape(p).expect("a footprint");
-                let full = lift([shape.sx(), shape.sz()], &heights);
-                let ground = p.ground_model(env).map(|m| (m, true));
-                let raised = p.raised_models(env).into_iter().map(|m| (m, false));
-                for (m, stands) in ground.into_iter().chain(raised) {
-                    let name = format!("{:#04x} {m}", p.id);
-                    if let Some(b) = read(&collision_file(&m)) {
-                        let base = Hzc::parse(&b).unwrap();
-                        match lift_ground(&base, &full, stands, None) {
-                            Ok((made, _)) => {
-                                sums.extend(made.sum());
-                                let mesh = made.mesh();
-                                let corner = |c: &u16| Corner {
-                                    at: mesh.vertices[usize::from(*c)],
-                                    with: [],
-                                };
-                                let pieces = mesh.triangles.iter().map(|t| Piece::<0> {
-                                    of: 0,
-                                    corners: t.iter().map(corner).collect(),
-                                    is_side: false,
-                                });
-                                let pieces: Vec<_> = pieces.collect();
-                                n.ground.push((widest_crack(&pieces, &full), name.clone()));
-                                n.missing += made.missing_in_grid().unwrap_or(usize::MAX);
-                                n.triangles
-                                    .push((made.mesh().triangles.len(), name.clone()));
+            let (mut triangles, mut near, mut far) = (Vec::new(), Vec::new(), Vec::new());
+            let all = catalog.env(env).pieces_in_walk_order().into_iter();
+            for p in all.filter(|p| p.list == PieceList::TopFolder) {
+                let shape = catalog.shape(p).expect("a footprint");
+                let cells = [shape.sx(), shape.sz()];
+                let cm = heights(cells, cm);
+                let full = Lift::new(cells, &cm).expect("heights");
+                let forms = forms(env, p);
+                match lift_block(1, catalog, env, p.id, &cm, &read) {
+                    Ok(made) => {
+                        done += 1;
+                        too_high += usize::from(made.told.is_too_high);
+                        in_pillars += usize::from(made.told.is_in_its_pillar);
+                        let shapes = [&made.ground, &made.raised];
+                        for (shape, form) in shapes.into_iter().zip(&forms) {
+                            assert_eq!(shape.is_some(), form.is_some());
+                            let (Some(shape), Some(form)) = (shape, form) else {
+                                continue;
+                            };
+                            sums.extend(shape.sum());
+                            triangles.push(shape.mesh().triangles.len());
+                            // Nothing is missing where a wheel looks for it, and there is no crack through which it could look: 1.2 mm.
+                            assert_eq!(shape.missing_in_grid(), Some(0), "{form:?}");
+                            // Heights that were cut at the ground can't be told back.
+                            if cm.iter().all(|h| *h >= 0) || !form.is_on_the_ground {
+                                let crack = crack_in(shape, &full);
+                                worst = worst.max(crack);
+                                assert!(crack <= 8, "{what}, {form:?}: {crack}");
                             }
-                            Err(e) => n.refused.push(format!("{name}: {e}")),
                         }
                     }
-                    let look = |m: &str, lift: &Lift| -> Option<Vec<LookPiece>> {
-                        let file = Nsbmd::parse(&read(&model_file(m))?).unwrap();
-                        let before = look_pieces(&file).unwrap_or_else(|e| panic!("{m}: {e}"));
-                        Some(lift_look(&before, lift, stands).expect("few enough"))
-                    };
-                    let near = look(&m, &full).expect("its model");
-                    n.cracks.push((widest_crack(&near, &full), name.clone()));
-                    n.polygons.push(near.len());
-                    if let Some(far) = look(&low_model(&m), &full.for_the_distance()) {
-                        n.far.push(far.len());
+                    Err(LiftError::Shape(ShapeError::TooManyTriangles(_)) | LiftError::TooMany) => {
+                        refused.push(format!("{what}: {env:?} {:#04x}", p.id));
                     }
-                    n.done += 1;
+                    Err(e) => panic!("{what}, {env:?} {:#04x}: {e}", p.id),
+                }
+                for form in forms.into_iter().flatten() {
+                    let look = |m: &str, lift: &Lift| {
+                        let file = Nsbmd::parse(&read(&model_file(m)).ok()?).unwrap();
+                        let before = look_pieces(&file).unwrap_or_else(|e| panic!("{m}: {e}"));
+                        lift_look(&before, lift, form.is_on_the_ground).ok()
+                    };
+                    let Some(pieces) = look(&form.model, &full) else {
+                        continue;
+                    };
+                    // Where a fold is left out that nobody sees, 5 cm at most.
+                    if cm.iter().all(|h| *h >= 0) || !form.is_on_the_ground {
+                        assert!(
+                            widest_crack(&pieces, &full) <= if what == STEEP { 600 } else { 205 },
+                            "{what}, {form:?}"
+                        );
+                    }
+                    near.push(pieces.len());
+                    few += usize::from(pieces.len() <= 120);
+                    let low = look(&low_model(&form.model), &full.for_the_distance());
+                    far.extend(low.map(|l| l.len()));
                 }
             }
-            for v in [&mut n.polygons, &mut n.far] {
-                v.sort_unstable();
-            }
-            n.triangles.sort();
-            n.cracks.sort();
-            n.ground.sort();
-            let half = |v: &[usize]| v[v.len() / 2];
-            let few = |most: usize| n.triangles.iter().filter(|t| t.0 <= most).count();
-            // What is driven on has no crack through which a wheel could look, and nothing is missing where a wheel looks for it. The look may have some of 5 cm, where a fold is
-            // left out that nobody sees.
-            assert!(n.ground.last().unwrap().0 <= 8 && n.missing == 0, "{what}");
-            assert!(n.cracks.last().unwrap().0 <= 205, "{what}");
             println!(
-                "{what}, {env:?}: {blocks} blocks, {} forms; refused {}",
-                n.done,
-                n.refused.len()
-            );
-            println!(
-                "  to drive on: half have up to {}, most {:?}; up to 372: {}, up to {MAX_TRIANGLES}: {}; missing in the grid {}",
-                n.triangles[n.triangles.len() / 2].0,
-                n.triangles.last().unwrap(),
-                few(372),
-                few(MAX_TRIANGLES),
-                n.missing
-            );
-            println!(
-                "  seen: half {}, most {}; up to 120: {}; far: half {}, most {}; widest cracks, 1/4096 m: {:?}, in the ground {:?}",
-                half(&n.polygons),
-                n.polygons.last().unwrap(),
-                n.polygons.iter().filter(|p| **p <= 120).count(),
-                half(&n.far),
-                n.far.last().unwrap(),
-                &n.cracks[n.cracks.len() - 3..],
-                &n.ground[n.ground.len() - 4..]
+                "{what}, {env:?}: triangles half {}, most {}; seen half {}, most {}; far half {}, most {}",
+                half(&mut triangles),
+                largest(&triangles),
+                half(&mut near),
+                largest(&near),
+                half(&mut far),
+                largest(&far)
             );
         }
+        println!(
+            "{what}: {done} blocks; {few} forms with up to 120 polygons; too high {too_high}, in their pillars {in_pillars}; widest crack in the ground {worst}"
+        );
     }
+    // Which ones have more than 2048 triangles then, or more pieces than anybody may ask for. Of the simple hills none.
+    let count = |what: &str| refused.iter().filter(|r| r.starts_with(what)).count();
+    let counts = LIFTS.map(|(what, _)| count(what));
+    println!("refused {counts:?}, all of it: {}", hex(&sha1(&sums)));
+    assert_eq!(counts, [0, 0, 60, 54, 0]);
+    let names = hex(&sha1(refused.join("\n").as_bytes()));
+    assert_eq!(names, "93243f75d585a5b5a9e7cd2d6a713539bc57443c");
     // **Never changes,** as the files in `tests/data` do not: all shapes of all blocks, one behind the other.
-    let sum: String = sha1(&sums).iter().map(|b| format!("{b:02x}")).collect();
-    assert_eq!(sum, "6661d246fdc886956ba65ac695d699503a16252f");
+    assert_eq!(
+        hex(&sha1(&sums)),
+        "e71cceae575c3aaebf133e5296241648d3870e30"
+    );
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The way from what somebody has passed on, and what the person is told.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn what_is_told_and_what_is_refused() {
+    let path = std::env::var_os("TMDS_ROM").map(PathBuf::from);
+    let bytes = std::fs::read(path.expect("TMDS_ROM is not set")).expect("reading TMDS_ROM");
+    let rom = Rom::open(&bytes).expect("the supported ROM");
+    let vfs = Vfs::from_rom(&rom).expect("VFS");
+    let library = TrackLibrary::from_rom(&rom, &vfs).expect("library");
+    let read = |name: &str| match vfs.read_path(name) {
+        Ok(b) => Ok(b.into_owned()),
+        Err(e) => Err(e.to_string()),
+    };
+    use Environment::{Desert, Rally, Stadium};
+    let lifted = |rule, env, id, cells, cm| {
+        let cm = heights(cells, cm);
+        lift_block(rule, &library.catalog, env, id, &cm, &read)
+    };
+    let hill: Heights = |k, n| round(k[0], n[0]) / 10;
+    let told = |env, id, cells, cm| lifted(1, env, id, cells, cm).unwrap().told;
+    // Two forms, one that is the same at both heights, and one that is always raised.
+    let has = |env, id| {
+        let made = lifted(1, env, id, [1, 1], hill).unwrap();
+        (made.ground.is_some(), made.raised.is_some())
+    };
+    assert_eq!(
+        [has(Stadium, 2), has(Rally, 2)],
+        [(true, true), (true, false)]
+    );
+    // The straight lies at 0, with kerbs of 1.15 m. At 11 m it is low enough for the game by itself, and its kerbs are not.
+    let t = told(Stadium, 2, [1, 1], |k, n| round(k[0], n[0]));
+    assert_eq!((t.highest, t.lowest, t.is_too_high), (1115, 0, false));
+    let t = told(Stadium, 2, [1, 1], |k, n| round(k[0], n[0]) * 11 / 10);
+    assert!(t.is_too_high && t.highest == 1215);
+    // A dip is there one level up only. Rally's castle road is 3 m above its pillar.
+    let t = told(Stadium, 2, [1, 1], |k, n| -round(k[0], n[0]) / 5);
+    assert_eq!((t.lowest, t.is_in_its_pillar), (-200, false));
+    let castle = |deep: Heights| told(Rally, 0x2d, [1, 1], deep).is_in_its_pillar;
+    assert!(!castle(|k, n| -round(k[0], n[0]) / 5) && castle(|k, n| -round(k[0], n[0]) / 2));
+    // What it does not know, and what does not fit.
+    let refused = |r: Result<_, LiftError>| r.map(|_: Lifted| ()).unwrap_err();
+    assert_eq!(
+        refused(lifted(2, Stadium, 2, [1, 1], hill)),
+        LiftError::Rule(2)
+    );
+    assert_eq!(
+        refused(lifted(0, Desert, 2, [1, 1], hill)),
+        LiftError::Rule(0)
+    );
+    assert_eq!(
+        refused(lifted(1, Stadium, 254, [1, 1], hill)),
+        LiftError::NoSuchBlock(254)
+    );
+    let of_two = refused(lifted(1, Stadium, 2, [2, 1], hill));
+    assert_eq!(
+        of_two,
+        LiftError::Points {
+            cells: [1, 1],
+            found: 153
+        }
+    );
 }

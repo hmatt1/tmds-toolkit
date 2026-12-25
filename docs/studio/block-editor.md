@@ -48,14 +48,14 @@ Make a block of your own without Blender, drive over it a second later, and in t
 
 **How high, then?** The plain straight of each environment, lifted at these points to a round hill 32 m long, with its own car (`trial_corpus.rs`). *Bumps*: the body touches the road; *hard*: with 5 m/s or more.
 
-| Hill | Stadium 143, 182, 259 km/h | Desert 166, 215, 296 km/h | Rally 166, 210, 251 km/h |
+| Hill | Stadium 140, 181, 259 km/h | Desert 164, 213, 295 km/h | Rally 164, 208, 251 km/h |
 |---|---|---|---|
 | 0.5 m | rolls, rolls, flies | rolls, rolls, flies | rolls, rolls, flies |
 | **1 m** | rolls, flies, flies | rolls, flies, flies | rolls, flies, flies |
 | 1.5 m | flies, flies, **hard** | flies, flies, bumps | flies, flies, flies |
-| 2 m | flies, flies, **hard** | flies, flies, flies | flies, flies, flies |
-| 3 m | bumps, **hard, hard** | flies, bumps, flies | flies, **hard, hard** |
-| 4 m | **hard, hard, hard** | flies, **hard, hard** | flies, **hard, hard** |
+| 2 m | flies, flies, **hard** | flies, flies, **hard** | flies, flies, flies |
+| 3 m | bumps, **hard, hard** | flies, bumps, **hard** | flies, **hard, hard** |
+| 4 m | **hard, hard, hard** | flies, **hard, hard** | flies, bumps, **hard** |
 
 *Flies* lands well. One level up it is nearly the same. A landing is a delicate thing: a little faster or higher, and it comes out otherwise, so a table is no rule; the trial car is (4.1).
 
@@ -91,32 +91,42 @@ It does so with what is seen, with what is driven on, and with both again for th
 - **The lines go through all of the block.** Cut on one side of an edge only, there would be cracks. A line along which nothing bends anywhere is no line: a ramp is not cut at all.
 - **Two triangles of one plane are cut as one square.** Stadium's straight with a hill has 112 polygons so, sides included, and 176 triangles to drive on.
 - **On the ground nothing is below 0** (1.1); that is part of the rule and not left to whoever calls it.
-- **The sides:** each edge that lay on the ground or in it (most of Desert's blocks are sunk by 25 cm), has nothing beside it and now sticks out, gets a wall down to where it was. It has the colours of that edge. *First only edges at the ground itself had one, and Desert's hill floated; a picture showed it.*
-- **What reaches beyond the footprint** goes on with the last slope. So a shut end crosses its neighbour exactly at the border.
+- **The sides:** each edge that lay on the ground or in it (most of Desert's blocks are sunk by 25 cm) and now sticks out gets a wall down to where it was, unless the block goes on there (another face shares the edge), or something that comes down to the ground itself is beside it. A roof above it hides
+  no gap: so the posts of Desert's guard rail get down to the ground, and nobody drives under a lifted pillar. The wall has the colours of that edge.
+- **What reaches beyond the footprint** (16 cm for most blocks) goes on with the last slope, 2 cm out of its place at most. Behind a shut end whose first field goes up or down by more than half a metre that would be a lip or a notch of up to 44 cm. There the block is cut at its border, and what is beyond stays as it was.
+  Always cutting would cost the straight 24 polygons; leaving it uncut and level would open cracks. At the border itself there is never a step.
 - **The light:** the directions at the corners turn with the slope, evenly from point to point, so a round hill looks round.
 
-**Rule 1 is permanent (`LIFT_RULE`).** Whoever gets only the lifts makes the shape anew out of their own game, and it has to be the same `.hzc` to the byte, or the fingerprints differ and every drive on it is lost. So:
+**Rule 1 is permanent (`LIFT_RULE`).** Whoever gets only the lifts makes the shape anew out of their own game, and it has to be the same `.hzc` to the byte, or the fingerprints differ and every drive on it is lost. So all of the way is part of it:
 
-- whole numbers only, and one fixed order for everything, from the game's file to the last triangle;
-- `tests/data/lifted-hill.hzc` and `lifted-wild.hzc`, made of a road that is made up, never change; nor does one checksum over the shapes of all 314 blocks in four lifts (`lift_corpus.rs`);
-- whatever should come out otherwise is rule 2, beside this one, and a recipe names its rule. **That holds for *Ground*, holes and *Put on* as well,** as soon as they change what is driven on: they get a rule of their own, with a file that never changes, before anybody can use them.
-- The look has no such promise: it decides no drive. What comes out for the look may get better.
+- **`lift_block`** takes a block, the heights and the number of the rule, and does the rest itself: which file of the game is the base, and in which form it stands (`forms`). A block that is the same at both heights counts as standing on the ground; one that has no model for the ground is always raised; of the balloon it is the first of the three. An
+  unknown number of a rule is an error of its own: *it was lifted by rule 2, and this version only knows rule 1*.
+- **`Lift::apply`** and all that it calls. **The look goes through the same code, so its pieces are as permanent.** What `look.rs` does with them may get better: the light, and which folds are left out.
+- **Writer 1** (`Shape::by_writer_1`): the order of corners and triangles, the cells of the grid, the grid itself, the name of the material, and what is refused. A better writer comes beside it, and rule 1 stays with this one. It never gives back an older file, as `Shape::build` does for a block that somebody goes on working on.
+- **Eleven files in `tests/data/lifted-*.hzc`** never change, on roads that are made up: a hill; something else at each point; -5 to 11 m from one point to the next, raised and cut at the ground; half of it below the ground; a sunk block; corners just nearer and just further than 2 cm from a line; posts under a deck; two cells, and 2 x 3 with a bump in one corner alone. The same runs in WebAssembly for every
+  push. With the game: one checksum over the shapes of all 314 blocks in five lifts, and which of them are refused (`lift_corpus.rs`).
+- Whole numbers only, and one fixed order for everything.
+- Whatever should come out otherwise is rule 2, beside this one, and a recipe names its rule. **That holds for *Ground*, holes and *Put on* as well,** as soon as they change what is driven on: they get a rule of their own, with files that never change, before anybody can use them.
+
+**What the person is told** (`Told`); none of it is refused, or a later version could take the ground from drives:
+
+- **the highest and the lowest place of the road,** since a block can be 8 m high itself and reach 19 m then. **Too high** is what was low enough before and is more than 3.5 m above its last layer now: 11.5 m for a block of one layer. The game looks in the layer of the car, one above and one below;
+- **into its own pillar.** Only Rally has pillars, and they reach up to the level of the block. But the road of the castle is 3 m higher than that, so a dip of up to 3 m is all right there, and only a deeper one is told.
 
 ### 2.2 Which blocks
 
-**All 314 blocks of the editor can be lifted,** 554 forms on the ground and one level up, each with its look near and far (measured):
+**All 314 blocks of the editor can be lifted,** each in its forms, with its look near and far (measured):
 
-| | A hill along the road | A round hill, or a bank |
-|---|---|---|
-| Refused, with more than 2048 triangles | none | 80 and 27 of 554: large curves, sculptures |
-| Triangles to drive on, half have up to | 180, 228, 150 (Stadium, Desert, Rally) | 556 to 640 |
-| Polygons near, half have up to | 290, 242, 182 | 404 to 700 |
-| Of 554 no more than the good 120 | 88 | 13 and 14 |
-| Widest crack in what is driven on | 0.3 mm | 1.2 mm |
-| Widest crack in the look | 1 mm | 2.2 cm, where a fold is left out |
-| Triangles that the grid would lose | none | none |
+| | A hill along the road | A round hill, or a bank | From 11 to -5 m |
+|---|---|---|---|
+| Refused, with more than 2048 triangles | none | 60 and 54: large curves, sculptures | none |
+| Triangles to drive on, half have up to | 200, 224, 172 (Stadium, Desert, Rally) | 556 to 626 | 113 to 129 |
+| Polygons near, half have up to | 294, 237, 193 | 416 to 670 | 137 to 200 |
+| Widest crack in what is driven on | 0.3 mm | 0.8 mm | 1 mm |
+| Widest crack in the look | below 5 cm, where a fold is left out | the same | |
+| Triangles that the grid would lose | none | none | none |
 
-**Where it makes sense is another matter.** A tree, a zeppelin or a loop can be lifted, and nobody wants it. The list to begin with has the blocks of one cell without a role that have a road straight through (4.1), and on which a hill of 1 m drives well at each speed. That is found by driving, not by a list of ours: **8 in Stadium, 20 in Desert, 21 in Rally** (straights, T, crossings, boosts, some with rocks beside them). Starts, checkpoints and finishes work too, but one of Desert's throws the car: later. Larger blocks and curves as soon as the builder can put a road to them (step 4).
+**Where it makes sense is another matter.** A tree, a zeppelin or a loop can be lifted, and nobody wants it. The list to begin with has the blocks of one cell without a role that have a road straight through (4.1), and on which a hill of 1 m drives well at each speed. That is found by driving, not by a list of ours: **8 in Stadium, 20 in Desert, 22 in Rally** (straights, T, crossings, boosts, some with rocks beside them). Starts, checkpoints and finishes work too, but one of Desert's throws the car: later. Larger blocks and curves as soon as the builder can put a road to them (step 4).
 
 ### 2.3 In the real game
 
@@ -125,8 +135,7 @@ Five copies of the game with a lifted straight, made by this rule and `Shape::bu
 **It looks right there too:** kerbs, pictures and light go along, near and far, and there is no gap at the ends. What one sees when one looks for it:
 
 - **On Stadium's pale road a hill is hard to see** when one drives towards it: the light alone makes it. In the editor the points and lines show it.
-- **Desert's guard rail** goes up with the road, and its short posts end in the air.
-- The closed sides have streaks, as they repeat the colours of the edge.
+- The closed sides have streaks, as they repeat the colours of the edge. They look like concrete, boards and grass, and stay for now; that is only the look, so it can get better at any time.
 
 ## 3. Joins
 
@@ -145,7 +154,7 @@ Five copies of the game with a lifted straight, made by this rule and `Shape::bu
 
 ### 4.1 The trial car
 
-**After each change a car drives over the block three times,** starting 1, 3 and 9 blocks before it: with about 140, 180 and 260 km/h in Stadium, a little more in Desert and less in Rally. It holds the accelerator and does not steer. Its way is drawn on the block, dashed where it flies, with a red mark where the body hits. Beside it, one sentence for each speed: *rolls over it; flies, lands well; bumps on the road; hits the road hard; leaves the road; gets stuck.*
+**After each change a car drives over the block three times,** starting 1, 3 and 9 blocks before it: with about 140, 180 and 260 km/h in Stadium, a little more in Desert and less in Rally. It holds the accelerator and does not steer. Its way is drawn on the block, dashed where it flies, with a red mark where the body hits. Beside it, one sentence for each speed: *rolls over it; flies, lands well; bumps on the road; hits the road hard; gets beside the road; leaves the road; ends on its roof; gets stuck.* It is watched from when its nose reaches the block until it is two blocks further and stands on its wheels again.
 
 | (tried, on this project's computer) | 128 triangles | 512 triangles |
 |---|---|---|
@@ -279,7 +288,7 @@ Four sketches were drawn by a script, with a road of our own and with the ways t
 **What has to stay as it is for ever,** for the author of the file:
 
 1. **`rule`:** which lifting rule. Beside `version`, which is about the form of the recipe.
-2. **`heights`:** whole centimetres, -500 to 1100; a row for each point by x, in it one for each point by z, both from the lower side on; 8 for each cell and one more; in the block's own directions, not turned. `cells` is the footprint by x and z.
+2. **`heights`:** whole centimetres, -500 to 1100; a row for each point by x, in it one for each point by z, both from the lower side on; 8 for each cell and one more; in the block's own directions, not turned. `cells` is the footprint by x and z. **0 is the middle of the block's first cell:** the others lie towards less x and more z, so 5 x 5 cells go from -144 to 16 m in x and from -16 to 144 m in z, and the first height is the one at the lowest x and z.
 3. **One recipe for both forms.** On the ground everything below 0 counts as 0: rule 1 does that, the file has the heights as they were made.
 4. **`base`:** a block of the game by name, or `"file"`: then the base is not the game's but out of Blender (6), and **has to be in the file as well**, as what is in `ground.hzc` is already lifted. Names for that, kept free from now on: `base/ground.hzc`, `base/raised.hzc`, `base/ground.glb`, `base/raised.glb`, and `base/ground-far.glb`, `base/raised-far.glb`.
 5. **A field in `recipe.json` that somebody doesn't know:** they keep it, and may show and use the block by its shapes, but **never make the shapes anew.** Passed over, it would become another ground: a hole that is missing, for one.

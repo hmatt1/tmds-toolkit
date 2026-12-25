@@ -16,7 +16,9 @@ pub const MAX_REACH: i32 = 256 << 12;
 const LEAST_CELL: i64 = 8;
 /// Thinner ones that are not flat are refused: the game makes no margin around them, and would write behind the last cell of its grid.
 const LEAST_EXTENT: i32 = 51;
-/// The one material's name.
+/// The writer that is here: [`Shape::by_writer_1`].
+pub const SHAPE_WRITER: u32 = 1;
+/// The one material's name. Part of writer 1.
 const MATERIAL: &[u8] = b"own";
 const ONE: i32 = 4096;
 
@@ -158,13 +160,28 @@ impl Shape {
         triangles: &[([u32; 3], i16)],
         last: Option<&Self>,
     ) -> Result<(Self, LeftOut), ShapeError> {
-        let (sorted, left_out) = sort(corners, triangles)?;
-        if let Some(last) = last
-            && last.sorted()? == sorted
-        {
-            return Ok((last.clone(), left_out));
+        if let Some(last) = last {
+            let (sorted, left_out) = sort(corners, triangles)?;
+            if last.sorted()? == sorted {
+                return Ok((last.clone(), left_out));
+            }
         }
-        let (vertices, triangles, surfaces) = sorted;
+        Self::by_writer_1(corners, triangles)
+    }
+
+    /// The same without a version from before: **the same corners, triangles and surfaces give the same file, to the byte, for good.** A block that somebody passes on as
+    /// heights alone is made anew with it (`blocks::lift`), and its drives hang on that file.
+    ///
+    /// So these stay as they are, and a better way to write is writer 2, beside this one: the order (`sort`), how many cells the grid has (`cells`), the grid itself
+    /// ([`Grid::build`], which is the game's own), the name of the material, [`write`], and what is refused.
+    ///
+    /// # Errors
+    /// As [`Shape::build`].
+    pub fn by_writer_1(
+        corners: &[[i32; 3]],
+        triangles: &[([u32; 3], i16)],
+    ) -> Result<(Self, LeftOut), ShapeError> {
+        let ((vertices, triangles, surfaces), left_out) = sort(corners, triangles)?;
         let grid = Grid::build(&vertices, &triangles, cells(&vertices));
         let grid = grid.map_err(|e| match e {
             GridError::TooThin => ShapeError::TooThin,
@@ -244,7 +261,7 @@ fn extent(vertices: &[[i32; 3]]) -> [i32; 3] {
     })
 }
 
-/// As the game's own files have them: 6 for every 32 m along x and z, 2 for every 16 m of height, rounded.
+/// Part of writer 1. As the game's own files have them: 6 for every 32 m along x and z, 2 for every 16 m of height, rounded.
 fn cells(vertices: &[[i32; 3]]) -> [u32; 3] {
     let extent = extent(vertices);
     std::array::from_fn(|k| {
@@ -317,6 +334,7 @@ fn sorted(m: &Hzc) -> Result<(Sorted, LeftOut), ShapeError> {
     sort(&m.vertices, &triangles)
 }
 
+/// Part of writer 1: each corner and each triangle once, in one order.
 fn sort(
     corners: &[[i32; 3]],
     triangles: &[([u32; 3], i16)],

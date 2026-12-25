@@ -1,10 +1,13 @@
 //! The look of a block, lifted by the same rule as what is driven on.
 
-use super::{Corner, Lift, LiftError, ONE, Piece, UNSEEN, div};
+use super::{Corner, Lift, LiftError, ONE, Piece, div};
 use crate::nsbmd::gx::{ColorSource, PrimitiveKind, Vertex};
 use crate::nsbmd::{MatrixOp, Model, Nsbmd, NsbmdError};
 use crate::tracks::fx::isqrt_u64;
 
+/// The look is not folded in a field that is out of its plane by no more than 5 cm in the middle: that costs polygons, and nobody sees it. In centimetres, for all four
+/// corners together.
+const UNSEEN: i64 = 20;
 /// Where in [`Corner::with`] its direction is, 512 for 1, as the game writes it: three numbers.
 pub const DIRECTION: usize = 0;
 /// Its colour, 0 to 31, 16 times as large: three numbers.
