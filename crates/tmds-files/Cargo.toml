@@ -11,5 +11,10 @@ tmds-core = { path = "../tmds-core" }
 # Typed error enums without boilerplate.
 thiserror = "2.0"
 
+# Gives a file its name where nothing is, also on a disk that has no second names for files (MIT or Apache-2.0). In the tree for the app anyway. Everything used here is from the Windows
+# Runtime, whose functions the crate declares as safe.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Foundation", "Storage", "Storage_Streams"] }
+
 [lints]
 workspace = true

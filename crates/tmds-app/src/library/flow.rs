@@ -288,6 +288,8 @@ pub enum Do {
     Watch(String),
     /// Shows the tries of a training on their track.
     WatchTries(TrackSource),
+    /// To the page with what has become of the copies for the real game.
+    ShowCopies,
     /// It belongs on this one of several.
     OnTrack(String, TrackSource),
     /// Kept drives go with it (`drives.rs`).
@@ -342,6 +344,7 @@ impl Do {
             Self::IsNew(_) => "No, it's another one",
             Self::Watch(_) => "Watch it",
             Self::WatchTries(_) => "Watch them",
+            Self::ShowCopies => "Show it",
             Self::OnTrack(_, t) => return race_name(t),
             Self::TryAgain => "Try again",
             Self::WhichFile => "Which file do I need?",
@@ -371,6 +374,7 @@ impl Do {
                 | Self::Install
                 | Self::Watch(_)
                 | Self::WatchTries(_)
+                | Self::ShowCopies
         )
     }
 
@@ -412,6 +416,11 @@ impl Notice {
     /// It has something that is open nowhere else, so it stays until it is answered.
     fn is_question(&self) -> bool {
         self.what.iter().any(Do::is_answer)
+    }
+
+    /// It leads to copies for the real game that nobody has seen.
+    fn shows_copies(&self) -> bool {
+        self.what.iter().any(|d| matches!(d, Do::ShowCopies))
     }
 
     /// Somebody has begun something that goes on only when they have answered.
@@ -2262,7 +2271,8 @@ impl TmdsApp {
 
     /// Something new begins. Questions stay, and so do ghosts that can come back: what they are about is open nowhere else. And what nobody has seen yet.
     pub(super) fn clear_notices(&mut self) {
-        let stays = |n: &Notice| n.is_question() || n.holds_ghosts() || !n.seen.get();
+        let holds = |n: &Notice| n.holds_ghosts() || n.shows_copies();
+        let stays = |n: &Notice| n.is_question() || holds(n) || !n.seen.get();
         self.desk.notices.retain(stays);
     }
 
@@ -2365,6 +2375,7 @@ impl TmdsApp {
             }
             Some(Do::Watch(file)) => self.watch(&file),
             Some(Do::WatchTries(on)) => self.watch_tries(on),
+            Some(Do::ShowCopies) => self.desk.page = Page::IntoGame,
             Some(Do::OnTrack(file, on)) => self.place(&file, on),
             Some(Do::ForgetGame) => self.forget_game(),
             Some(Do::Anyway(act)) => {

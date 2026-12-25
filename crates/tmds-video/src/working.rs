@@ -6,10 +6,12 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
 use std::os::windows::fs::OpenOptionsExt;
-use std::path::{Component, Path, PathBuf, Prefix};
+use std::path::{Path, PathBuf};
 
+pub(crate) use tmds_files::naming::plain;
+use tmds_files::naming::{self, is_there};
 use windows::Foundation::IPropertyValue;
-use windows::Storage::{NameCollisionOption, StorageFile, StorageFolder};
+use windows::Storage::StorageFolder;
 use windows::core::{HSTRING, Interface};
 
 use crate::beside::settle;
@@ -136,23 +138,13 @@ impl Part {
                     "There is another file called {old}, or it is open in another program. The video was saved as {new}."
                 )
             });
-            // The whole film gets this name in one go, or nothing does: whoever ends the program in this moment finds no empty file. That never replaces anything.
-            match link(&self.path, &path) {
-                Ok(()) if is_there(&path, bytes) => {
-                    let _ = std::fs::remove_file(&self.path);
-                    return Ok(Saved::at(path, why, bytes));
-                }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                // Not every disk has a second name for a file, as those of most USB sticks.
-                _ => {}
-            }
-            if self.moves_where_nothing_is(&path, bytes) {
-                return Ok(Saved::at(path, why, bytes));
-            }
-            // Something is there, or has come there in this moment: the next one. Else the drive does not answer, and asking a thousand times would take as long as that
-            // a thousand times.
-            if std::fs::symlink_metadata(&path).is_err() {
-                break;
+            // That never replaces anything.
+            match naming::name_with(&self.path, &path, bytes, &link) {
+                Ok(()) => return Ok(Saved::at(path, why, bytes)),
+                // Something is there, or has come there in this moment: the next one.
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                // The drive does not answer, and asking a thousand times would take as long as that a thousand times.
+                Err(_) => break,
             }
         }
         if !is_there(&self.path, bytes) {
@@ -166,34 +158,11 @@ impl Part {
         Ok(Saved::at(self.path.clone(), Some(why), bytes))
     }
 
-    /// Moves it, but never over something. `std::fs::rename` replaces whatever is there. Windows' `StorageFile.RenameAsync` with `FailIfExists` does not: it is an error
-    /// "if the file or folder already exists" (Microsoft's page about `NameCollisionOption`).
-    fn moves_where_nothing_is(&self, path: &Path, bytes: u64) -> bool {
-        // It only gives another name, and leaves the file in its folder.
-        if path.parent() != self.path.parent() {
-            return false;
-        }
-        let go = || -> windows::core::Result<()> {
-            let from = HSTRING::from(self.path.as_path());
-            let name = HSTRING::from(path.file_name().unwrap_or_default());
-            let file = StorageFile::GetFileFromPathAsync(&from)?.join()?;
-            file.RenameAsync(&name, NameCollisionOption::FailIfExists)?
-                .join()
-        };
-        let _ = go();
-        is_there(path, bytes) && matches!(self.path.try_exists(), Ok(false))
-    }
-
     /// Moves it. What counts is what is there afterwards, and not what the system says: a drive in a network can do it and lose the answer, or go away with it.
     fn moves_to(&self, path: &Path, bytes: u64) -> bool {
         let _ = std::fs::rename(&self.path, path);
         is_there(path, bytes) && matches!(self.path.try_exists(), Ok(false))
     }
-}
-
-/// Whether there is a file with all of its bytes.
-fn is_there(path: &Path, bytes: u64) -> bool {
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == bytes)
 }
 
 impl Drop for Part {
@@ -202,29 +171,6 @@ impl Drop for Part {
             let _ = std::fs::remove_file(&self.path);
         }
     }
-}
-
-/// The same path without the long form (`\\?\C:\film.mp4`), which other programs and `fs::canonicalize` give, and which this part of Windows does not know.
-pub(crate) fn plain(path: PathBuf) -> PathBuf {
-    let mut parts = path.components();
-    let Some(Component::Prefix(p)) = parts.next() else {
-        return path;
-    };
-    let mut plain = std::ffi::OsString::new();
-    match p.kind() {
-        Prefix::VerbatimDisk(letter) => plain.push(format!("{}:\\", letter as char)),
-        Prefix::VerbatimUNC(server, share) => {
-            plain.push("\\\\");
-            plain.push(server);
-            plain.push("\\");
-            plain.push(share);
-            plain.push("\\");
-        }
-        _ => return path,
-    }
-    let mut plain = PathBuf::from(plain);
-    plain.extend(parts.filter(|c| !matches!(c, Component::RootDir)));
-    plain
 }
 
 /// `film.mp4`, `film 2.mp4`, `film 3.mp4` ...
@@ -556,16 +502,6 @@ mod tests {
         rest[1].remove().expect("removed");
         drop(used);
         assert_eq!(f.names().len(), others.len() + 4);
-    }
-
-    #[test]
-    fn paths_lose_their_long_form() {
-        let is = |long: &str, short: &str| assert_eq!(plain(long.into()), PathBuf::from(short));
-        is(r"\\?\C:\a b\film.mp4", r"C:\a b\film.mp4");
-        is(r"\\?\UNC\server\share\film.mp4", r"\\server\share\film.mp4");
-        for same in [r"C:\film.mp4", r"\\server\share\film.mp4", "film.mp4"] {
-            is(same, same);
-        }
     }
 
     #[test]

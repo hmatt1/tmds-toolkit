@@ -28,8 +28,50 @@ impl App {
         self.looked_at();
     }
 
+    /// The same from a builder that is open, without waiting.
+    fn press_the_menu(&mut self) {
+        let mut all = self.w.places.iter();
+        let more = all.find(|(t, _)| t.trim() == "More");
+        let more = more.map(|(t, _)| t.clone());
+        self.press(&more.expect("the menu"));
+        self.press("Into the real game");
+        self.turns(2);
+    }
+
+    /// A track with a hill in some places on the page, and a save that is picked: only the hill is still to be chosen.
+    fn a_track_with_hills(&mut self, dir: &Folder) -> std::path::PathBuf {
+        self.call(
+            "build.copy",
+            json!({ "of": OF, "name": NAME, "open": true }),
+        );
+        self.rest();
+        self.wear(&hill("Low one", 1, 80), 0, 3);
+        self.open_the_page();
+        let mine = dir.file("TrackMania.sav", &with_tracks(&["ONE"]));
+        self.pick_save(&mine);
+        mine
+    }
+
+    /// One pass of the window, in which somebody closes it or not. What was asked of the system.
+    fn closing_pass(&mut self, closes: bool) -> Vec<egui::ViewportCommand> {
+        self.w.closes = closes;
+        let app = &mut self.app;
+        self.w.frame(Vec::new(), |ui| {
+            let ctx = ui.ctx().clone();
+            app.asks_before_closing(&ctx);
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+        self.w.asked.clone()
+    }
+
     fn page_files(&self) -> &crate::app::flow::into_game::Files {
         &self.app.desk.into_game.as_ref().expect("the page").files
+    }
+
+    /// The copies are on their way, for as long as the test says.
+    fn is_writing(&mut self) {
+        let page = self.app.desk.into_game.as_mut().expect("the page");
+        page.files.is_writing = true;
     }
 
     /// Until nothing is still to be found out, picked or written.
@@ -415,6 +457,210 @@ fn a_block_goes_into_a_copy_of_the_game() {
     a.press("Into the real game");
     a.looked_at();
     a.says("In the game you see the game's block there and drive on yours");
+}
+
+/// Closing the window waits until both copies are whole and have their names. If that goes wrong it stays, and says so.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn closing_waits_for_the_copies() {
+    use egui::ViewportCommand::{CancelClose, Close};
+    let mut a = with_game(&Memory::default());
+    let dir = Folder::new("closing");
+    let mine = a.a_track_with_hills(&dir);
+    a.press("\"Low one\", now in 3 places");
+    a.turns(2);
+    a.looked_at();
+    // The track is stored first: after that the window would go at once.
+    let patience = crate::test_ui::Patience::new();
+    while a.closing_pass(true).contains(&CancelClose) {
+        patience.check("the track is stored");
+    }
+    // The disk needs so long as the test says.
+    a.is_writing();
+    assert!(a.closing_pass(true).contains(&CancelClose));
+    a.closing_pass(false);
+    a.says("Storing what is not stored yet. Then the window closes by itself.");
+    assert!(!a.closing_pass(false).contains(&Close));
+    a.page_files().has_stored(Err("the disk is full"));
+    assert!(
+        !a.closing_pass(false).contains(&Close),
+        "somebody has to know"
+    );
+    a.turns(2);
+    a.says("There is no copy. The disk is full. Your own files were not changed.");
+    assert!(!a.sees("Then the window closes by itself"));
+
+    // With a real disk: when the window goes, both are there, and nothing else.
+    a.press("Make both copies");
+    let mut asked = a.closing_pass(true);
+    let patience = crate::test_ui::Patience::new();
+    while asked.contains(&CancelClose) || a.page_files().is_writing {
+        patience.check("the window goes by itself");
+        asked = a.closing_pass(false);
+        let is_closed = asked.contains(&Close);
+        assert!(!is_closed || !a.page_files().is_writing);
+    }
+    let ours = "trackmania-ds with my track";
+    let want = [
+        "TrackMania.sav".to_owned(),
+        format!("{ours}.nds"),
+        format!("{ours}.sav"),
+    ];
+    assert_eq!(App::there(&dir), want);
+    assert_eq!(names_in(&save_in(&dir, &want[2])).len(), 2);
+    let game = dir.0.join(&want[1]).metadata().expect("the copy").len();
+    assert_eq!(game, rom_path().metadata().expect("the game").len());
+    assert_eq!(names_in(&save_in(&dir, "TrackMania.sav")).len(), 1);
+    drop(mine);
+}
+
+/// Whoever has left the page is told what has become of the copies, and finds the page as it was.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn what_nobody_has_seen_is_kept() {
+    let mut a = with_game(&Memory::default());
+    let dir = Folder::new("unseen");
+    a.a_track_with_hills(&dir);
+    a.press("\"Low one\", now in 3 places");
+    a.turns(2);
+    a.looked_at();
+    for (result, says, then) in [
+        (
+            Err("the disk is full"),
+            "The copies for the real game could not be made. The disk is full. Your own files were not changed.",
+            "There is no copy. The disk is full.",
+        ),
+        (
+            Ok(()),
+            "The copies for the real game are ready.",
+            "are ready",
+        ),
+    ] {
+        a.is_writing();
+        a.press("Back");
+        a.turns(3);
+        assert_eq!(a.app.desk.page, Page::Views);
+        // Somebody wants the same once more: first comes what is on its way.
+        a.press_the_menu();
+        assert_eq!(a.app.desk.page, Page::IntoGame);
+        a.press("Back");
+        a.page_files().has_stored(result);
+        a.turns(3);
+        a.says(says);
+        // Something new begins, and it is still there.
+        a.app.clear_notices();
+        a.turns(3);
+        a.press("Show it");
+        a.turns(2);
+        assert_eq!(a.app.desk.page, Page::IntoGame);
+        a.says(then);
+        assert!(!a.sees("Show it") && a.app.desk.notices.is_empty());
+    }
+    // It was seen, and the next time the page begins anew.
+    a.press("Back");
+    a.turns(3);
+    assert!(a.app.desk.into_game.is_none());
+}
+
+/// Beside the picked save are copies of before, with which somebody plays: the new one gets none of their names, wherever it goes. Nor does the old one.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_copy_gets_no_name_that_is_in_use() {
+    let mut a = with_game(&Memory::default());
+    a.call(
+        "build.copy",
+        json!({ "of": OF, "name": NAME, "open": true }),
+    );
+    a.rest();
+    a.open_the_page();
+    let (dir, other) = (Folder::new("in use"), Folder::new("elsewhere"));
+    a.page_files().picked_folder(&other.0);
+    a.turns(3);
+    a.says("You get \"trackmania-ds with my track.sav\".");
+    let save = with_tracks(&["ONE"]);
+    for name in [
+        "trackmania-ds with my track.srm",
+        "trackmania-ds with my track 2.nds",
+        "Mine old.srm",
+        "Mine old 2.nds",
+    ] {
+        dir.file(name, b"somebody plays with it");
+    }
+    // RetroArch's ending, which it looks for.
+    a.pick_save(&dir.file("Mine.srm", &save));
+    a.says("You get \"trackmania-ds with my track 3.srm\".");
+    assert!(!a.sees("as saves of this kind do"));
+    a.type_into(
+        "trackmania-ds with my track 3",
+        "trackmania-ds with my track",
+    );
+    a.says("Beside your own save there is a game or a save of this name already.");
+    a.type_into("trackmania-ds with my track", "good");
+    a.press("Make the copy");
+    a.looked_at();
+    a.says("Rename your old save \"Mine.srm\" to \"Mine old 3.srm\", and keep it.");
+    a.says("Rename the new one, \"good.srm\", to \"Mine.srm\"");
+    a.says("Close the game. If you have played since, make the copy again.");
+    assert_eq!(App::there(&other), ["good.srm"]);
+    a.press("Back");
+    a.rest();
+
+    // An ending that no emulator looks for, and two saves of one game.
+    a.open_the_page();
+    a.pick_save(&dir.file("Mine.bak", &save));
+    a.says("Your save ends in .bak, but the new one ends in .sav, as saves of this kind do.");
+    let two = Folder::new("two of them");
+    let ago = |path: &std::path::Path, hours: u64| {
+        let date = std::time::SystemTime::now() - std::time::Duration::from_secs(hours * 3600 + 60);
+        let file = std::fs::File::options().write(true).open(path);
+        file.and_then(|f| f.set_modified(date)).expect("a date");
+    };
+    let (sav, dsv) = (two.file("Two.sav", &save), two.file("Two.dsv", &save));
+    ago(&sav, 72);
+    ago(&dsv, 5);
+    a.pick_save(&sav);
+    a.says("It was last written 3 days ago.");
+    a.says("There are two saves of this name here: this one and \"Two.dsv\". The other one is newer: it was last written 5 hours ago.");
+    a.pick_save(&dsv);
+    a.says("This one is newer: the other one was last written 3 days ago.");
+}
+
+/// In a browser the two files come one after the other: what they have in common stays as it is until both are there, or somebody begins anew.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_second_file_fits_the_first() {
+    let mut a = with_game(&Memory::default());
+    let dir = Folder::new("half way");
+    let mine = a.a_track_with_hills(&dir);
+    a.press("\"Low one\", now in 3 places");
+    a.turns(2);
+    a.looked_at();
+    let changes = "of the game's own 123 tracks have such blocks";
+    a.says(changes);
+    let page = a.app.desk.into_game.as_mut().expect("the page");
+    page.has_downloaded_the_game();
+    a.turns(3);
+    a.says("One of the two files is on its way. The other one is still missing.");
+    a.press("The game's own block, now in 3 places");
+    a.turns(3);
+    a.says(changes);
+    assert!(!a.sees("being made ready"));
+    let ours = "You get \"trackmania-ds with my track.nds\"";
+    a.type_into("trackmania-ds with my track", "another");
+    a.says(ours);
+    // Another save fits as well.
+    a.pick_save(&mine);
+    a.says("One of the two files is on its way.");
+    a.says(ours);
+    a.press("Begin anew");
+    a.turns(3);
+    assert!(!a.sees("on its way"));
+    a.press("The game's own block, now in 3 places");
+    a.turns(3);
+    a.looked_at();
+    assert!(!a.sees(changes));
+    a.type_into("trackmania-ds with my track", "another");
+    a.says("You get \"another.sav\".");
 }
 
 /// Not a check: the way through the app whose copies were played in the real game (`docs/studio/into-the-game.md` 7). A straight track with two hills, once as nobody has driven it, and once

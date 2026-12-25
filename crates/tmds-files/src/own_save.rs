@@ -5,7 +5,9 @@ use std::time::{Duration, SystemTime};
 
 use tmds_core::save::{CopyError, MAX_FILE_LEN, SaveCopy};
 
-use crate::new_file::{NewFile, NewFileError, create_new, fill};
+use std::fs::File;
+
+use crate::new_file::{Left, NewFile, NewFileError, Whole, prepare_in};
 use crate::read::{ReadError, read};
 
 /// So long after a save was written somebody may still be playing.
@@ -71,20 +73,35 @@ impl OwnSave {
     /// Stores the finished copy in a new file.
     ///
     /// # Errors
-    /// [`StoreError::Changed`] if somebody has written the save meanwhile. If that happened while the new file was being written, it is
+    /// [`StoreError::Changed`] if somebody has written the save meanwhile. If something of the new file is left then, it is
     /// [`NewFileError::NoGood`].
     pub fn store(&self, out: &Path) -> Result<(), StoreError> {
-        self.store_in(|| create_new(out))
+        Ok(self.prepare(out)?.name()?)
     }
 
-    fn store_in<F: NewFile>(
+    /// The same without giving it its name yet.
+    ///
+    /// # Errors
+    /// As [`OwnSave::store`].
+    pub fn prepare(&self, out: &Path) -> Result<Whole, StoreError> {
+        self.prepare_in(out, |file| file)
+    }
+
+    fn prepare_in<F: NewFile>(
         &self,
-        make: impl FnOnce() -> Result<F, NewFileError>,
-    ) -> Result<(), StoreError> {
+        out: &Path,
+        wrap: impl FnOnce(File) -> F,
+    ) -> Result<Whole, StoreError> {
         let file = self.copy.finish()?;
         self.is_unchanged()?;
         let still = || self.is_unchanged().map_err(|e| e.to_string());
-        Ok(fill(&mut make()?, &file, &still)?)
+        let made = prepare_in(out, &file, &still, wrap);
+        if let Err(NewFileError::NoGood { left, .. }) = &made
+            && *left == Left::Nothing
+        {
+            self.is_unchanged()?;
+        }
+        Ok(made?)
     }
 
     fn is_unchanged(&self) -> Result<(), StoreError> {
@@ -108,9 +125,7 @@ fn how_long_ago(date: SystemTime, now: SystemTime) -> Written {
 mod tests {
     use super::*;
     use crate::made_up::{Image, Packed};
-    use crate::new_file::Left;
     use crate::new_file::tests::folder;
-    use std::fs::File;
     use std::io::{Read, Seek, Write};
 
     /// Somebody who plays on while the copy is written: when the new file is on the disk, the save is another one.
@@ -201,7 +216,7 @@ mod tests {
     }
 
     #[test]
-    fn a_save_that_changes_while_the_copy_is_written_leaves_an_empty_file() {
+    fn a_save_that_changes_while_the_copy_is_written_gives_none() {
         let dir = folder("meanwhile");
         let path = dir.join("a.sav");
         let (before, after) = saves();
@@ -213,20 +228,15 @@ mod tests {
             let mut save = OwnSave::open(&path).expect("a save");
             save.copy.remove(0).expect("a track");
             let out = dir.join(format!("new{n}.sav"));
-            let make = || {
-                Ok(Meanwhile {
-                    file: create_new(&out)?,
-                    save: &path,
-                    becomes,
-                })
+            let plays_on = |file| Meanwhile {
+                file,
+                save: &path,
+                becomes,
             };
-            let error = save.store_in(make).expect_err("no copy");
-            let StoreError::NewFile(NewFileError::NoGood { why, left }) = &error else {
-                panic!("{error}");
-            };
-            assert!(why.starts_with(says), "{why}");
-            assert_eq!(*left, Left::Emptied);
-            assert_eq!(std::fs::metadata(&out).expect("it is there").len(), 0);
+            let error = save.prepare_in(&out, plays_on).expect_err("no copy");
+            assert!(error.to_string().starts_with(says), "{error}");
+            let there = std::fs::read_dir(&dir).expect("the folder").count();
+            assert_eq!(there, usize::from(becomes.is_some()), "nothing is left");
             // What the game has written meanwhile is not ours to touch.
             assert!(std::fs::read(&path).ok().as_deref() == becomes);
         }
