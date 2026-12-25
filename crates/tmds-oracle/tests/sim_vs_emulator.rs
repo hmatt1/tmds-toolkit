@@ -18,7 +18,8 @@ mod sim;
 use std::sync::Arc;
 
 use sim::*;
-use tmds_core::blocks::{OwnBlock, Part, Shape, lift_block};
+use tmds_core::blocks::lift::forms;
+use tmds_core::blocks::{Base, Change, Ground, OwnBlock, Part, Recipe, Shape, change_block};
 use tmds_core::build::{Block, Layout, Puzzle, Rules};
 use tmds_core::hzc::{Hzc, Parts, write};
 use tmds_core::pieces::Environment;
@@ -954,6 +955,12 @@ fn compare_on(course: &Course, steps: &[Json], with_replay: bool) -> Result<Agre
         before = Some(all);
         // The car's, the race's, the buttons now and before, the pad's three.
         a.numbers = row.len() + race.len() + 5 + more.len() + constants.len();
+        let on = |surface: i32| {
+            car.wheels
+                .iter()
+                .filter(|w| w.touches && w.surface == surface)
+                .count()
+        };
         for (on, what) in [
             (frames != 1, "steps for more than one picture"),
             (watch.put_back.is_some(), "steps that put the car back"),
@@ -970,6 +977,9 @@ fn compare_on(course: &Course, steps: &[Json], with_replay: bool) -> Result<Agre
             (watch.sums.values[6] != 0, "steps on a boost"),
             (watch.sums.values[7] != 0, "steps on a loop"),
             (car.on_trap, "steps under a speed trap"),
+            (on(1) > 2, "steps with most wheels on grass"),
+            (on(2) > 2, "steps with most wheels on gravel"),
+            (on(3) > 2, "steps with most wheels on sand"),
             (car.lost_grip > 0, "steps with lost grip"),
             (race[1] != 0, "steps after the finish"),
         ] {
@@ -1594,14 +1604,15 @@ fn own_blocks_agree_with_the_real_game() {
     assert_eq!((drives, otherwise, on_pillars), (40, 40, 6));
 }
 
-/// A copy of the game with a lifted straight: its name, whose straight, and the heights for the lifting rule by x, then by z, in centimetres.
+/// A copy of the game with a lifted straight: its name, whose straight, the heights for the lifting rule by x, then by z, in centimetres, and the ground of each field.
 struct Lifted {
     copy: &'static str,
     environment: Environment,
     cm: [[i16; 9]; 9],
+    fields: Option<[[Option<Ground>; 8]; 8]>,
 }
 
-fn lifted_straights() -> [Lifted; 5] {
+fn lifted_straights() -> [Lifted; 11] {
     use Environment::{Desert, Rally, Stadium};
     const ROUND: [i32; 9] = [0, 146, 500, 854, 1000, 854, 500, 146, 0];
     const BANK: [i32; 9] = [0, 4, 12, 21, 25, 21, 12, 4, 0];
@@ -1617,6 +1628,29 @@ fn lifted_straights() -> [Lifted; 5] {
         copy,
         environment,
         cm,
+        fields: None,
+    };
+    // The engine off by one half of the road, then grass, gravel, sand, grass on every other field, and a boost, which lets it run again.
+    let grounds = [
+        [None; 8],
+        std::array::from_fn(|j| (j < 4).then_some(Ground::EngineOff)),
+        [Some(Ground::Grass); 8],
+        [Some(Ground::Gravel); 8],
+        [Some(Ground::Sand); 8],
+        std::array::from_fn(|j| (j % 2 == 1).then_some(Ground::Grass)),
+        [Some(Ground::Boost); 8],
+        [None; 8],
+    ];
+    // Nothing but gravel and sand, and level: the car drives over it for long.
+    let gravel = |copy, environment| Lifted {
+        fields: Some(std::array::from_fn(|i| {
+            [Some(if i < 5 { Ground::Gravel } else { Ground::Sand }); 8]
+        })),
+        ..of(copy, environment, hill(0))
+    };
+    let with_grounds = |copy, environment| Lifted {
+        fields: Some(grounds),
+        ..of(copy, environment, hill(100))
     };
     [
         of("l1-hill-1m", Stadium, hill(100)),
@@ -1624,6 +1658,12 @@ fn lifted_straights() -> [Lifted; 5] {
         of("l3-bank-and-bump", Stadium, both),
         of("l4-desert-2m", Desert, hill(200)),
         of("l5-rally-2m", Rally, hill(200)),
+        with_grounds("l6-grounds-stadium", Stadium),
+        with_grounds("l7-grounds-desert", Desert),
+        with_grounds("l8-grounds-rally", Rally),
+        gravel("m1-gravel-stadium", Stadium),
+        gravel("m2-gravel-desert", Desert),
+        gravel("m3-gravel-rally", Rally),
     ]
 }
 
@@ -1639,10 +1679,12 @@ fn lifted_blocks_agree_with_the_real_game() {
     let (mut drives, mut steps, mut numbers) = (0, 0, 0);
     let mut counts = Counts::default();
     let mut wrong = Vec::new();
+    let mut dressed: Vec<(String, Vec<Arc<OwnBlock>>)> = Vec::new();
     for Lifted {
         copy,
         environment,
         cm,
+        fields,
     } in lifted_straights()
     {
         // The whole way, as for heights that somebody has passed on.
@@ -1651,7 +1693,13 @@ fn lifted_blocks_agree_with_the_real_game() {
             Err(e) => Err(e.to_string()),
         };
         let catalog = &tracks().catalog;
-        let made = lift_block(1, catalog, environment, 2, cm.as_flattened(), &read).unwrap();
+        let change = Change {
+            lift_rule: 1,
+            cm: cm.as_flattened(),
+            grounds: fields.as_ref().map(|f| (1, f.as_flattened())),
+            holes: None,
+        };
+        let made = change_block(&change, catalog, environment, 2, &read).unwrap();
         let shape = made.ground.unwrap();
         let straight = &catalog.env(environment).pieces[&2];
         let model = straight.ground_model(environment).unwrap();
@@ -1672,7 +1720,51 @@ fn lifted_blocks_agree_with_the_real_game() {
             },
             raised: Part::default(),
         });
-        for line in list.iter().filter(|l| l.starts_with(copy)) {
+        dressed.push((copy.to_owned(), vec![block]));
+    }
+    // Several blocks at once on a track made for them, out of nothing but their recipes: a dip one level up, two of them side by side, a block of two cells, a steep end that is
+    // shut, an outer wall, and an end 8 m up with a road joined to it; and then holes in place of the dips.
+    for copy in ["n1-six-cases", "n2-holes"] {
+        let shapes = folder.join("shapes").join(copy);
+        let read = |path: &str| match vfs().read_path(path) {
+            Ok(b) => Ok(b.into_owned()),
+            Err(e) => Err(e.to_string()),
+        };
+        let catalog = &tracks().catalog;
+        let mut blocks = Vec::new();
+        for id in [0x02, 0x06, 0x5b, 0x08, 0x1f] {
+            let recipe = std::fs::read(shapes.join(format!("{id:02x}-recipe.json"))).unwrap();
+            let recipe = Recipe::read(&recipe).unwrap();
+            let Base::Game(name) = recipe.base else {
+                panic!("a block of the game");
+            };
+            assert_eq!(name.id, id);
+            // What is in the recipe is compared there, and here with what was put into the copy.
+            let made = recipe.make(catalog, &read).unwrap();
+            let piece = &catalog.env(name.environment).pieces[&id];
+            let all = [&made.ground, &made.raised].into_iter();
+            for (shape, form) in all.zip(forms(name.environment, piece)) {
+                let (Some(shape), Some(form)) = (shape, form) else {
+                    continue;
+                };
+                let file = format!("{}.hzc", form.model.rsplit('/').next().unwrap());
+                assert!(shape.bytes() == std::fs::read(shapes.join(file)).unwrap());
+            }
+            let part = |shape| Part {
+                shape,
+                ..Part::default()
+            };
+            blocks.push(Arc::new(OwnBlock {
+                environment: name.environment,
+                stands_for: id,
+                ground: part(made.ground),
+                raised: part(made.raised),
+            }));
+        }
+        dressed.push((copy.to_owned(), blocks));
+    }
+    for (copy, blocks) in dressed {
+        for line in list.iter().filter(|l| l.starts_with(&copy)) {
             let [_, drive, promised, until, sha1] = line.split(' ').collect::<Vec<_>>()[..] else {
                 panic!("lifted_block_traces.txt: {line:?}");
             };
@@ -1680,8 +1772,7 @@ fn lifted_blocks_agree_with_the_real_game() {
             let path = folder.join("traces").join(format!("{name}.jsonl"));
             let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!(sha1_smol::Sha1::from(&text).digest().to_string(), sha1);
-            let blocks = std::slice::from_ref(&block);
-            let a = match compare_wearing(&text, blocks, until == "replay", &|t| t) {
+            let a = match compare_wearing(&text, &blocks, until == "replay", &|t| t) {
                 Ok(a) if a.outcome.steps.to_string() == promised => a,
                 Ok(a) => {
                     wrong.push(format!("{name}: {} steps, not {promised}", a.outcome.steps));
@@ -1706,6 +1797,16 @@ fn lifted_blocks_agree_with_the_real_game() {
         "{drives} drives over lifted straights: {steps} steps, {numbers} numbers"
     ));
     assert!(wrong.is_empty(), "{wrong:#?}");
+    // They were on each ground.
+    for what in [
+        "steps on a boost",
+        "steps under a speed trap",
+        "steps with most wheels on grass",
+        "steps with most wheels on gravel",
+        "steps with most wheels on sand",
+    ] {
+        assert!(counts.0.get(what).is_some_and(|n| *n > 50), "{what}");
+    }
     assert_eq!(drives, list.len());
 }
 
