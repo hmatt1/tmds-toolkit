@@ -239,8 +239,12 @@ mod system {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
+    use std::time::Duration;
 
     use super::Ends;
+
+    /// What is younger than this is left alone, however dead it looks ([`tidy`]).
+    const YOUNG: Duration = Duration::from_secs(10);
 
     pub struct Line(UnixStream);
 
@@ -294,17 +298,31 @@ mod system {
             .is_ok_and(|m| m.is_dir() && m.uid() == me && m.permissions().mode() & 0o077 == 0)
     }
 
+    /// Takes away the sockets of apps that were killed: nobody listens there any more. **But none that is `young`:** a socket has its name a moment before anybody listens to it, and looks
+    /// just as dead then. So an app that began at the same time would lose its own. The same goes for the files of [`me`].
+    fn tidy(folder: &Path, young: Duration) -> io::Result<()> {
+        for old in std::fs::read_dir(folder)?.flatten() {
+            let made = old.metadata().and_then(|m| m.modified()).ok();
+            let age = made.and_then(|t| t.elapsed().ok());
+            if age.is_none_or(|a| a < young) {
+                continue;
+            }
+            let is_dead = UnixStream::connect(old.path())
+                .is_err_and(|e| e.kind() == ErrorKind::ConnectionRefused);
+            if is_dead {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        Ok(())
+    }
+
     impl Listener {
         pub fn new(random: &str) -> io::Result<Self> {
-            let folder = folder()?;
-            // Those of apps that were killed: nobody listens there any more.
-            for old in std::fs::read_dir(&folder)?.flatten() {
-                let is_dead = UnixStream::connect(old.path())
-                    .is_err_and(|e| e.kind() == ErrorKind::ConnectionRefused);
-                if is_dead {
-                    let _ = std::fs::remove_file(old.path());
-                }
-            }
+            Self::within(&folder()?, random)
+        }
+
+        fn within(folder: &Path, random: &str) -> io::Result<Self> {
+            tidy(folder, YOUNG)?;
             let at = folder.join(&random[..12]);
             Self::named(at.to_string_lossy().into_owned())
         }
@@ -345,5 +363,58 @@ mod system {
 
     pub fn has_too_many_rights() -> bool {
         me(&std::env::temp_dir()).is_ok_and(|uid| uid == 0)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// A folder with a short path, for these sockets alone: whoever looks into the real one knocks at the apps of other tests.
+        struct Short(PathBuf);
+
+        impl Short {
+            fn new(name: &str) -> Self {
+                let at = std::env::temp_dir().join(format!("{name}{}", std::process::id()));
+                std::fs::create_dir(&at).expect("a folder");
+                Self(at)
+            }
+        }
+
+        impl Drop for Short {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        /// Nobody listens to a socket that has just got its name. That is no reason to delete it; later it is.
+        #[test]
+        fn a_young_socket_is_left_alone() {
+            let folder = Short::new("ty");
+            let dead = folder.0.join("dead");
+            drop(UnixListener::bind(&dead).expect("binds"));
+            assert!(dead.exists(), "its file stays");
+            let lives = Listener::within(&folder.0, &crate::folders::random()).expect("a pipe");
+            assert!(dead.exists(), "it may be about to begin");
+            tidy(&folder.0, Duration::ZERO).expect("looks");
+            assert!(!dead.exists(), "nobody listens there");
+            assert!(Path::new(&lives.name).exists());
+        }
+
+        /// Many apps that begin at the same moment: each of them has its socket, and it can be reached.
+        #[test]
+        fn those_that_begin_together_do_not_harm_each_other() {
+            let folder = Short::new("tt");
+            std::thread::scope(|threads| {
+                for _ in 0..8 {
+                    threads.spawn(|| {
+                        for _ in 0..100 {
+                            let one = Listener::within(&folder.0, &crate::folders::random());
+                            let one = one.expect("a pipe");
+                            UnixStream::connect(&one.name).expect("somebody listens");
+                        }
+                    });
+                }
+            });
+        }
     }
 }
