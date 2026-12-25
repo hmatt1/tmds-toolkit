@@ -448,6 +448,119 @@ fn write_phone_review_renders() {
     }
 }
 
+/// What the builder, the puzzles and hunting have beside a race, on phones: building, a puzzle, the tries, a changed block, a new version.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
+fn write_phone_building_renders() {
+    let dir = folder();
+    let Some(shared) = gpu("write_phone_building_renders") else {
+        return;
+    };
+    let only = std::env::var("TMDS_RENDER_ONLY").unwrap_or_default();
+    for size in [SMALL_PHONE, LYING, LOWEST] {
+        if !only.is_empty() && only != size[0].to_string() {
+            continue;
+        }
+        let mut a = App::new(&shared, size, &dir);
+        crate::phone::has_no_mouse(&a.w.ctx);
+        crate::touch::set_used(&a.w.ctx, true);
+        a.settle();
+        a.add_the_game();
+        a.click_if_there("OK");
+        a.press_last("Stadium A1");
+        a.press_last("Your tracks");
+        a.look("30_your_tracks");
+        let mut all = a.w.places.iter();
+        let of_the_game = all
+            .find(|(t, _)| t.trim() == "Stadium")
+            .map(|(_, r)| r.center());
+        a.click_at(of_the_game.expect("the kinds of tracks"));
+        a.settle();
+        a.look("31_list");
+        a.press_last("Build a track");
+        a.look("32_new");
+        a.put(true);
+        a.put(true);
+        a.look("33_two");
+        a.press_last("Put back");
+        a.click_at(eframe::egui::pos2(
+            size[0] as f32 * 0.6,
+            size[1] as f32 * 0.45,
+        ));
+        a.settle();
+        a.look("34_a_block");
+        a.press_last("More");
+        a.look("35_more");
+        a.close();
+        a.press_last("View");
+        a.look("36_view");
+        a.close();
+        a.press_last("All blocks");
+        a.look("37_all");
+        a.press_last("Fits here");
+        a.press_last("Show finish blocks");
+        a.put(true);
+        a.look("38_ready");
+        a.call("build.close", json!({}));
+        a.settle();
+        a.look("39_closed");
+        // The first puzzle.
+        a.app.source_views[0]
+            .select("puz/easy/0")
+            .expect("a puzzle");
+        a.settle();
+        a.look("40_puzzle");
+        a.press_last("Details");
+        a.look("41_puzzle_details");
+        a.press_last("Close");
+        a.look("41b_puzzle_alone");
+        a.press_last("Build the missing blocks");
+        a.look("42_solving");
+        a.call("build.close", json!({}));
+        a.settle();
+        // A race that somebody has tried three times.
+        a.app.source_views[0]
+            .select("sta/practice/0")
+            .expect("a race");
+        a.settle();
+        a.hunt(1, 0);
+        for _ in 0..200 {
+            a.frame();
+        }
+        a.look("43_tries_at_the_wheel");
+        a.press_last("Stop");
+        a.look("44_after");
+        a.press_last("Details");
+        a.press_last("Track");
+        a.look("45_tries_in_details");
+        a.press_last("Close");
+        let news = crate::site::Site {
+            news: News::Ready,
+            ..Default::default()
+        };
+        crate::site::tell(&a.w.ctx, news);
+        a.settle();
+        a.look("46_new_version");
+        crate::site::tell(&a.w.ctx, crate::site::Site::default());
+        // A changed block.
+        let rom = a.app.desk.game.clone().expect("the game");
+        let t = crate::model_view::glb_view_tests::thing(&rom, "sta/0x07");
+        let bytes = t.write(tmds_models::Light::Game, t.first_look());
+        let file = dir.join("changed.glb");
+        std::fs::write(&file, bytes.expect("saved").bytes).expect("a file");
+        a.app.loader.load_path(&a.w.ctx, file);
+        let patience = Patience::new();
+        while a.app.loader.is_busy() {
+            a.frame();
+            patience.check("the block");
+        }
+        a.settle();
+        a.look("47_changed_block");
+        a.press_last("Show it on the track");
+        a.look("48_on_the_track");
+    }
+}
+
 impl App<'_> {
     /// Drives to the finish by thumbs, as far as the app knows.
     fn hunt(&mut self, n: usize, lifts: usize) {

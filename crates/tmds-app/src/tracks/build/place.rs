@@ -859,8 +859,11 @@ impl TracksView {
         let (is_from_above, has_ends) = (w.is_from_above(), w.ends.len() > 1);
         let (moves, solves) = (w.moved().is_some(), w.solves.is_some());
         let place = rect.shrink(8.0);
-        let right = egui::Layout::right_to_left(egui::Align::Min);
-        let above = egui::UiBuilder::new().max_rect(place).layout(right);
+        // One row, in which the words are in the middle of their buttons.
+        let row = egui::vec2(place.width(), ui.spacing().interact_size.y);
+        let row = egui::Rect::from_min_size(place.min, row);
+        let right = egui::Layout::right_to_left(egui::Align::Center);
+        let above = egui::UiBuilder::new().max_rect(row).layout(right);
         ui.scope_builder(above, |ui| {
             let mut w = Widgets::new(ui, &studio);
             w.menu("View", "What the camera does", |w| {
@@ -900,7 +903,17 @@ impl TracksView {
         let below = egui::Layout::bottom_up(egui::Align::Min);
         let below = egui::UiBuilder::new().max_rect(place).layout(below);
         ui.scope_builder(below, |ui| {
-            ui.spacing_mut().interact_size.y = BUTTON;
+            ui.spacing_mut().interact_size.y = crate::phone::at_least(ui, BUTTON);
+            if crate::phone::held(ui.ctx()) == crate::phone::Held::Lying {
+                // One row, or nothing would be left of the block that somebody puts down.
+                ui.spacing_mut().button_padding.x = 4.0;
+                ui.horizontal(|ui| {
+                    for is_first in [true, false] {
+                        self.hand_buttons(ui, &studio, (has_buttons, is_first), &mut acts);
+                    }
+                });
+                return;
+            }
             // What puts it down is nearest to the thumb, and what turns it above.
             for is_first in [true, false] {
                 ui.horizontal(|ui| {
@@ -954,7 +967,10 @@ impl TracksView {
         if !has_buttons {
             return;
         }
-        let small = egui::vec2(0.0, BUTTON);
+        let small = egui::vec2(
+            crate::phone::at_least(w.ui, 0.0),
+            crate::phone::at_least(w.ui, BUTTON),
+        );
         if !is_first {
             for (text, act) in [
                 ("Turn", Act::Turn { back: false }),

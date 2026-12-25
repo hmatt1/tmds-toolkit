@@ -96,6 +96,8 @@ With a mouse a low window keeps the usual layout with everything in it, as a lap
 - **Not on a phone:** *Fly around*, which needs keys; the physics lab; the editor of buttons on its side, below 640 points of height. Upright it is there, and small. Whoever turns the phone while editing is asked to turn it back, and nothing is lost. *More* says so in one sentence. The line at the bottom is there only if it has something to say.
 - **One message at a time:** first a question, then what did not work, then what is not stored, then the newest of the rest, which is about what somebody has just done; after those what became of a drive, and last what can wait (whose the ghosts are). Each goes with *OK*, and the next one comes; *1 of 3* says that there are more. What nobody has seen yet is not cleared away when something new begins. Together they would leave nothing of the picture.
 - ***Against*** is in the sheet of the ghosts, and under the picture while the race stands: without the name where there is no room for it. *Save as 3D model* is in the details; its card scrolls, with *Save* and *Close* always in sight.
+- **The track builder** has the blocks in a row below the picture, and on its side in a column of two beside it; what the hand does is over the picture, there in one row. *Back* puts down a block that is being moved, leads from a test drive back to building, and then out of the builder: the track is stored by itself.
+- **A new version** is told of in a line at the bottom, and on its side in the menu, where it takes nothing from the picture.
 - **A single file**, as a `.glb`, is left by *Back to…* or the phone's "back". On its side the picture has the room, and the file's facts are beside its bytes.
 - **What two fingers and a double tap do** is said in the picture until somebody has dragged there.
 
@@ -146,8 +148,5 @@ Only a person with a phone can tell, too: whether the thumbs find the fields wit
 
 What other branches bring that phones need to know of. Nothing of it is built here.
 
-- *A new version is ready* has to count in `has_something_to_say` (`app.rs`), or be one of the messages that lie over the race: else nobody on a phone sees it.
-- `SourceView::beside` leaves out building, as it does driving and editing: the builder has a layout of its own.
-- The builder's upper row at 360 points, now that buttons are wider for fingers.
 - What opens over the rest has to be known to *back*: a card of the race in `tracks/back.rs`, any other in `back` of `app.rs`.
 - A new line above the bar takes its turn in `kept_line` (`tracks/drive.rs`), and tells `has_line` that it is there: the clock gives way to it.

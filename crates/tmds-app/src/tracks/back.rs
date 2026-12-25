@@ -24,6 +24,15 @@ impl TracksView {
             self.driving.keys_open = !does;
         } else if is_driving && self.driving.stopping {
             self.driving.stopping = !does;
+        } else if is_driving && self.is_testing() {
+            // Out of the builder: nothing counts there, and it leads back to where somebody has built.
+            if does {
+                studio.send(DriveStop::of());
+            }
+        } else if !is_driving && self.builder.is_open() {
+            if does {
+                self.builder_goes_back();
+            }
         } else if is_stored {
             // Behind the finish there is nothing to pause, also while the car still rolls: as *Stop*, which asks nothing there.
             if does {

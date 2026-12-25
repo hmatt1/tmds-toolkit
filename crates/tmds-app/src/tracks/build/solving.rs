@@ -256,7 +256,8 @@ impl TracksView {
         let Some(solves) = &work.solves else { return };
         let studio = &self.playback.studio;
         let (left, all) = solves.left_of_all();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            crate::phone::dress_text(ui);
             ui.strong("Blocks of this puzzle");
             ui.weak(words::left(left, all));
         });

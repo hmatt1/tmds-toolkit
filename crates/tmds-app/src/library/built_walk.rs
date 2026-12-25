@@ -82,7 +82,9 @@ impl Walk {
         let is_ready = of("Your track is ready.").is_some();
         let list = of("All blocks").filter(|_| !is_ready).map(|(_, r)| r);
         let line = places.iter().find(|(t, _)| t.contains(" of 126"));
-        let bottom = line.map_or(f32::MAX, |(_, r)| r.top() - 12.0);
+        // On a phone the sentence with what is still missing stands above that line, which has a button as high as a finger.
+        let above = if self.is_phone { 36.0 } else { 12.0 };
+        let bottom = line.map_or(f32::MAX, |(_, r)| r.top() - above);
         let is_block = |r: &egui::Rect| {
             list.is_some_and(|l| {
                 let is_beside = self.is_phone || r.left() < 334.0;
@@ -145,7 +147,8 @@ fn walk(size: [u32; 2], shared: &crate::test_gpu::Gpu, is_phone: bool) -> String
     };
     w.settle();
     if is_phone {
-        w.click("List");
+        // The button with the name of the open track leads to the others, and to building.
+        w.click("Stadium A1");
         w.settle();
     }
     w.click("Build a track");

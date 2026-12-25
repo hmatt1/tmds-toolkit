@@ -190,18 +190,42 @@ impl TracksView {
         }
         let mut click = None;
         let mut button = |ui: &mut egui::Ui, text: &str, hover: &str, what: Click| {
-            if ui.small_button(text).on_hover_text(hover).clicked() {
+            let is_large = crate::phone::is_for_fingers(ui.ctx());
+            let shown = egui::Button::new(text);
+            let shown = if is_large { shown } else { shown.small() };
+            if ui.add(shown).on_hover_text(hover).clicked() {
                 click = Some(what);
             }
         };
+        let held = crate::phone::held(ui.ctx());
+        let is = match is_shown {
+            true => format!(
+                "Your block is here {}. Only its look is yours.",
+                times(here)
+            ),
+            false => format!("The game's block is here {}. Yours is hidden.", times(here)),
+        };
+        let is_above = held == crate::phone::Held::Upright && here > 0 && error.is_none();
+        const MOVED: &str =
+            "You have moved the road or a wall. Cars still drive where the game's was.";
+        let has_shapes = is_drawn && road_has_moved;
+        let is_on = self.show[COLLISION];
+        if is_above {
+            ui.label(&is);
+            if has_shapes {
+                // In one line.
+                ui.label("Cars still drive where the game's road was.");
+            }
+        }
+        let mut shapes_too = false;
         ui.horizontal_wrapped(|ui| {
+            if is_above {
+                // All of them in one row.
+                ui.spacing_mut().button_padding.x = 7.0;
+            }
             if let Some(e) = &error {
                 ui.colored_label(ui.visuals().warn_fg_color, e);
             } else if here > 0 {
-                let is = match is_shown {
-                    true => format!("Your block is here {}. Only its look is yours.", times(here)),
-                    false => format!("The game's block is here {}. Yours is hidden.", times(here)),
-                };
                 let mut more =
                     "Cars drive on the game's block. Times, medals and ghosts stay as they are."
                         .to_owned();
@@ -212,7 +236,12 @@ impl TracksView {
                         times(others)
                     ));
                 }
-                ui.label(is).on_hover_text(more);
+                // On its side all of it has one row: the page of the block says the rest.
+                let first = is.split_inclusive('.').next().unwrap_or(&is);
+                let is = if held == crate::phone::Held::Lying { first } else { &is };
+                if !is_above {
+                    ui.label(is).on_hover_text(more);
+                }
                 let (text, hover) = match is_shown {
                     true => ("Show the game's", "Show the game's own block again, to compare"),
                     false => ("Back to your block", "Show yours again"),
@@ -241,17 +270,21 @@ impl TracksView {
                 }
             }
             button(ui, "Take it away", "Show the game's own blocks only", Click::Away);
+            let shapes = egui::Button::new("Collision shapes").selected(is_on);
+            shapes_too = is_above && has_shapes && ui.add(shapes).clicked();
         });
+        if shapes_too {
+            click = Some(Click::Shapes);
+        }
         // Also while it is hidden: the picture below is not to jump.
-        if is_drawn && road_has_moved {
+        if has_shapes && !is_above {
             ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    "You have moved the road or a wall. Cars still drive where the game's was.",
-                )
-                .on_hover_text(
+                ui.label(MOVED).on_hover_text(
                     "The game's road is not drawn there. Cars go through whatever you have added.",
                 );
-                let shapes = egui::Button::new("Collision shapes").small();
+                let shapes = egui::Button::new("Collision shapes");
+                let is_large = crate::phone::is_for_fingers(ui.ctx());
+                let shapes = if is_large { shapes } else { shapes.small() };
                 let shapes = ui.add(shapes.selected(self.show[COLLISION]));
                 let hover = "Show or hide what cars really drive on and bump into";
                 if shapes.on_hover_text(hover).clicked() {

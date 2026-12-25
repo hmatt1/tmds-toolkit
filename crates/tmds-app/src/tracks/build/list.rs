@@ -313,7 +313,9 @@ impl TracksView {
             };
             w.track.layout.blocks().any(|(_, b)| is_finish(b.id))
         };
-        let is_beside = ui.layout().is_vertical();
+        // On its side a phone has no height for words that also stand below the picture.
+        let is_lying = crate::phone::held(ui.ctx()) == crate::phone::Held::Lying;
+        let is_beside = ui.layout().is_vertical() && !is_lying;
         if is_beside {
             ui.add_space(8.0);
             ui.label(
@@ -345,7 +347,14 @@ impl TracksView {
 
     /// What is shown, and the search.
     fn pages(&self, ui: &mut egui::Ui, studio: &Studio, s: &mut Shows, in_a_row: bool) {
-        ui.horizontal(|ui| {
+        // On its side a phone has a narrow column, and little height: there the search comes with all blocks.
+        let is_lying = crate::phone::held(ui.ctx()) == crate::phone::Held::Lying;
+        let wraps = egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(is_lying);
+        let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+        ui.allocate_ui_with_layout(row, wraps, |ui| {
+            if is_lying {
+                ui.spacing_mut().button_padding.x = 7.0;
+            }
             let mut w = Widgets::new(ui, studio);
             for (page, text, hover) in [
                 (
@@ -382,12 +391,12 @@ impl TracksView {
                     (s.group, s.is_help) = (g, false);
                 }
             }
-            if in_a_row {
-                let width = (ui.available_width() - 12.0).max(50.0);
+            if in_a_row || is_lying && s.page == Page::All {
+                let width = (ui.max_rect().right() - ui.cursor().left() - 12.0).max(50.0);
                 self.search(ui, studio, s, width, "Search");
             }
         });
-        if !in_a_row {
+        if !in_a_row && !is_lying {
             let width = ui.available_width() - 12.0;
             self.search(ui, studio, s, width, "Search: curve, jump, checkpoint");
         }
@@ -410,7 +419,9 @@ impl TracksView {
             ui.weak(self.nothing(w, true));
             return;
         }
-        ui.weak("The game's own tracks go on like this most often:");
+        if crate::phone::held(ui.ctx()) != crate::phone::Held::Lying {
+            ui.weak("The game's own tracks go on like this most often:");
+        }
         let blocks = with_used(blocks, &w.used);
         let (first, more) = blocks.split_at(blocks.len().min(FIRST));
         tiles.many(ui, first);

@@ -542,8 +542,9 @@ fn with_a_finger() {
     s.tap_on("Put back");
     assert!(s.work().hand.is_none());
     assert!(s.says("Tap a block that stands there to move it or take it away"));
-    let last = s.blocks()[6].1.map(f32::from);
-    let on_it = s.place([last[0] * 32.0, 1.0, last[2] * 32.0]);
+    // One in the middle of the picture: over the farthest ones are the buttons for the camera, which are as high as a finger.
+    let near = s.blocks()[1].1.map(f32::from);
+    let on_it = s.place([near[0] * 32.0, 1.0, near[2] * 32.0]);
     s.tap(on_it);
     s.tap_on("Remove");
     s.frames(1);

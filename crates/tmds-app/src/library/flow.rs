@@ -3139,6 +3139,7 @@ impl TmdsApp {
             ui.with_layout(layout, |ui| {
                 // The names of tracks need all of the width.
                 ui.spacing_mut().button_padding.x = 6.0;
+                self.news(ui);
                 self.small_menu(ui);
                 if self.desk.page == Page::Views
                     && let Some(view) = self.mode.and_then(|i| self.source_views.get_mut(i))

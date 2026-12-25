@@ -19,6 +19,8 @@ use crate::widgets::{Scale, Widgets};
 
 /// See [`Act::FromHere`].
 const FROM_HERE: &str = "Shift+Enter. From the chosen block, or the one in the middle of the picture. Nothing counts then";
+/// How wide the switch of the sound and its arrow are for a finger.
+const FOR_FINGERS: f32 = 112.0;
 /// The one large button.
 pub const DRIVE: egui::Color32 = egui::Color32::from_rgb(0, 96, 150);
 const NEEDS: egui::Color32 = egui::Color32::from_rgb(255, 196, 80);
@@ -57,6 +59,10 @@ impl TracksView {
         let moves = w.moved().is_some();
         ui.add_space(3.0);
         ui.horizontal(|ui| {
+            if is_narrow {
+                // All of them side by side on the narrowest phone.
+                ui.spacing_mut().button_padding.x = 7.0;
+            }
             let back = if is_narrow { "<" } else { "< Tracks" };
             let hover = match kept {
                 Some(TrackKept::Open) => {
@@ -64,7 +70,9 @@ impl TracksView {
                 }
                 _ => "Back to the tracks. This one is stored by itself",
             };
-            Widgets::new(ui, &studio).button(egui::Button::new(back), hover, || BuildClose {});
+            let least = egui::vec2(crate::phone::at_least(ui, 0.0), 0.0);
+            let back = egui::Button::new(back).min_size(least);
+            Widgets::new(ui, &studio).button(back, hover, || BuildClose {});
             if !is_narrow {
                 ui.separator();
             }
@@ -100,6 +108,10 @@ impl TracksView {
                         self.rename(&mut Widgets::new(ui, &studio), &name);
                         return;
                     }
+                    if is_narrow && ui.available_width() < 48.0 {
+                        // Less than a word of it says nothing. It is in the list under *More*.
+                        return;
+                    }
                     let title = egui::RichText::new(&name).strong().size(17.0);
                     let title = egui::Label::new(title).truncate().selectable(false);
                     ui.add(title);
@@ -129,7 +141,13 @@ impl TracksView {
         let studio = &self.playback.studio;
         // From the right to the left the arrow would come first.
         let row = egui::Layout::left_to_right(egui::Align::Center);
-        let size = egui::vec2(WITH_CARD, high);
+        // For a finger the arrow is as wide as it is high, and the switch has more room around its word.
+        let wide = if high < crate::touch::SMALL {
+            WITH_CARD
+        } else {
+            FOR_FINGERS
+        };
+        let size = egui::vec2(wide, high);
         let pressed = w.ui.allocate_ui_with_layout(size, row, |ui| {
             button_with_card(&mut Widgets::new(ui, studio), studio, is_open, high)
         });
@@ -291,7 +309,8 @@ impl TracksView {
         if let Some(memory) = memory.and_then(|m| m.warning(is_driven)) {
             ui.weak(memory);
         }
-        let is_narrow = crate::viewers::on_a_phone(ui);
+        let held = crate::phone::held(ui.ctx());
+        let is_narrow = crate::viewers::on_a_phone(ui) || held != crate::phone::Held::No;
         let count = if w.solves.is_some() {
             // What counts there is what is left, and that stands with the blocks.
             String::new()
@@ -300,8 +319,41 @@ impl TracksView {
         } else {
             format!("{n} of {MAX_BLOCKS} blocks")
         };
+        let can_go_back = is_dead_end && can_undo;
+        let has_button = !has_said && help != Help::Drive;
+        if held == crate::phone::Held::Upright && (can_go_back || has_button) {
+            // The sentence above: beside large buttons its lines would be far apart, and the count needs no row of its own.
+            ui.colored_label(color, &text);
+            text = String::new();
+        }
         // From the right, so that the sentence and its button have what is left, in two lines if need be.
         ui.horizontal(|ui| {
+            if held != crate::phone::Held::No {
+                if text.is_empty() {
+                    ui.spacing_mut().interact_size.y = crate::phone::FINGER;
+                }
+                let middle = egui::Layout::right_to_left(egui::Align::Center);
+                ui.with_layout(middle, |ui| {
+                    ui.weak(count);
+                    if kept == Some(TrackKept::Open) {
+                        ui.colored_label(ui.visuals().warn_fg_color, "Not stored");
+                    }
+                    let left = egui::Layout::left_to_right(egui::Align::Center);
+                    ui.with_layout(left, |ui| {
+                        let mut w = Widgets::new(ui, &studio);
+                        if can_go_back {
+                            w.button(egui::Button::new("Undo it"), "Ctrl+Z", || EditUndo {});
+                        }
+                        if has_button && w.button_here(egui::Button::new(button), "") {
+                            acts.push(Act::Help(help));
+                        }
+                        if !text.is_empty() {
+                            ui.add(egui::Label::new(egui::RichText::new(text).color(color)).wrap());
+                        }
+                    });
+                });
+                return;
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                 ui.weak(count);
                 // Beside the name there is no room for it on a phone.
@@ -313,10 +365,9 @@ impl TracksView {
                     ui.colored_label(color, text);
                     let mut w = Widgets::new(ui, &studio);
                     // Test drive is above.
-                    if is_dead_end && can_undo {
+                    if can_go_back {
                         w.button(egui::Button::new("Undo it"), "Ctrl+Z", || EditUndo {});
                     }
-                    let has_button = !has_said && help != Help::Drive;
                     if has_button && w.button_here(egui::Button::new(button), "") {
                         acts.push(Act::Help(help));
                     }

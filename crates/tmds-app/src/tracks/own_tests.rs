@@ -315,7 +315,8 @@ fn without_a_save_it_says_what_to_do() {
 
 #[test]
 fn a_save_arrives_on_your_tracks() {
-    for size in [[1280, 800], [390, 1000]] {
+    // On a phone the list is below a part of the picture, and has the tracks built here above those: in a lower window it scrolls.
+    for size in [[1280, 800], [390, 1800]] {
         let mut w = Window::new(None, size);
         let mut v = view_without_rom();
         frames(&mut w, &mut v, 3);

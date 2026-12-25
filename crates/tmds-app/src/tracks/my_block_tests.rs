@@ -703,8 +703,9 @@ fn the_picture_has_room_on_a_phone() {
     let before = high(&v);
     let road = saved(&v, (Environment::Stadium, 0x89), Some(0), false);
     for (file, most, what) in [
-        (road.clone(), 48.0, "as it was"),
-        (lifted(&road, 1.0), 104.0, "moved"),
+        // A line of text, and one of buttons that a finger can hit; then one more of each: this block is here several times, so there are four buttons.
+        (road.clone(), 70.0, "as it was"),
+        (lifted(&road, 1.0), 135.0, "moved"),
     ] {
         v.show_block(&block(file));
         settle_whole(&mut w, &mut v);

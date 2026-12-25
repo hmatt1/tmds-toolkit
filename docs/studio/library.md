@@ -461,6 +461,7 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | In the track builder: Follow the road | `tracks.build_follow` | yes |
 | What somebody has done there once, so that its hint goes | `tracks.build_knows_*` | yes: a hint that comes back is in the way |
 | Its list (Fits here, All blocks, one kind, Only blocks in use), the search, the block in the hand, the camera | | no: that is what somebody is doing |
+| One's own solution, in the list below its puzzle | `tracks.built` | yes: it opens something, as a track does: what was open last comes back, also in the builder |
 | Store finished drives | `tracks.store_finished` | yes |
 | A short countdown after a restart | `tracks.short_countdown` | yes |
 | Which medals' ghosts are shown | `medals.*` | yes |

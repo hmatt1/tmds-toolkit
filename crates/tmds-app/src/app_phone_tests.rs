@@ -13,6 +13,19 @@ impl crate::test_ui::Window {
     /// Everything that can be pressed and is seen whole is as large as a finger, and nothing lies beyond the window: neither a text, nor a list or a card
     /// that has opened. What does not fit has to scroll.
     pub fn is_for_fingers(&self, when: &str) {
+        self.is_large_enough(when);
+        let w = self.size[0] as f32;
+        let outside = self.painted.iter().filter(|r| r.right() > w + 1.0);
+        assert_eq!(
+            outside.count(),
+            0,
+            "{:?}, {when}: beyond the edge",
+            self.size
+        );
+    }
+
+    /// The same where a row is moved sideways, as that of the blocks in the builder.
+    pub fn is_large_enough(&self, when: &str) {
         let [w, h] = self.size.map(|v| v as f32);
         let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h)).expand(1.0);
         let layers: Vec<egui::LayerId> = self.ctx.viewport(|v| {
@@ -39,8 +52,6 @@ impl crate::test_ui::Window {
             let fits = at.is_none_or(|r| window.contains_rect(r));
             assert!(fits, "{w} x {h}, {when}: what has opened is at {at:?}");
         }
-        let outside = self.painted.iter().filter(|r| r.right() > w + 1.0);
-        assert_eq!(outside.count(), 0, "{w} x {h}, {when}: beyond the edge");
     }
 }
 
@@ -415,6 +426,99 @@ fn what_matters_most_comes_first() {
         a.tap("OK");
         a.run(4);
         is_first(&a, "It worked, too.");
+    }
+}
+
+/// Building: each button is what it says and nothing lies over it, there is a picture to build in, and "back" leads out step by step.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn building_on_a_phone() {
+    const TABLET: [u32; 2] = [820, 1180];
+    for size in [
+        UPRIGHT[0],
+        UPRIGHT[1],
+        LYING[0],
+        LYING[2],
+        SMALL_TABLETS[0],
+        TABLET,
+    ] {
+        let mut a = App::on_a_phone(size);
+        a.game();
+        a.run(8);
+        let ctx = a.w.ctx.clone();
+        crate::touch::set_used(&ctx, true);
+        let call = |a: &mut App, name: &str, params: serde_json::Value| {
+            let shell = a.app.host.shell();
+            let done = shell
+                .session()
+                .call(tmds_session::Caller::Person, name, params);
+            done.unwrap_or_else(|e| panic!("{name}: {e}"));
+        };
+        let new = serde_json::json!({ "environment": "stadium", "open": true });
+        call(&mut a, "build.new", new);
+        a.run(40);
+        a.w.is_large_enough("building");
+        let is_building = |a: &App| a.w.text.contains("Fits here");
+        assert!(is_building(&a), "{size:?}:\n{}", a.w.text);
+        assert!(a.picture().height() > 90.0, "{size:?}: {:?}", a.picture());
+        // The arrow beside *Sound* has lain over it.
+        a.tap("More");
+        a.says("Make a copy");
+        assert!(!a.w.text.contains("What you hear and see"), "{size:?}");
+        assert!(a.app.back(&ctx, true));
+        a.run(4);
+        assert!(!a.w.text.contains("Make a copy") && is_building(&a));
+        a.tap("View");
+        a.says("Show all of it");
+        a.w.is_large_enough("what the camera does");
+        assert!(a.app.back(&ctx, true));
+        a.run(30);
+        a.tap("Put it here");
+        a.run(30);
+        // A drive to try it, and back to building: nothing counts there, so nothing is asked.
+        a.tap("Test drive");
+        a.at_the_wheel();
+        a.run(4);
+        assert!(!is_building(&a));
+        assert!(a.app.back(&ctx, true));
+        a.run(10);
+        assert!(is_building(&a), "{size:?}: back at building\n{}", a.w.text);
+        assert!(a.app.back(&ctx, true));
+        a.run(10);
+        assert!(
+            !is_building(&a) && a.view() == "Tracks",
+            "{size:?}\n{}",
+            a.w.text
+        );
+    }
+}
+
+/// On its side a line of its own for a new version would take a third of the picture: there it is in the menu.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_new_version_on_a_phone() {
+    for size in [UPRIGHT[0], LYING[0], LYING[2]] {
+        let mut a = App::on_a_phone(size);
+        a.game();
+        a.run(8);
+        let before = a.picture().height();
+        let site = crate::site::Site {
+            news: News::Ready,
+            ..Default::default()
+        };
+        crate::site::tell(&a.w.ctx, site);
+        a.run(4);
+        a.says("ew version");
+        a.w.is_for_fingers("a new version");
+        let window =
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0] as f32, size[1] as f32));
+        let reload = a.w.find("Reload").expect("the way to it");
+        assert!(window.contains_rect(reload), "{size:?}: {reload:?}");
+        let now = a.picture().height();
+        assert!(
+            now > 90.0 && (size[0] < 560 || now == before),
+            "{size:?}: {before} {now}"
+        );
     }
 }
 

@@ -1619,8 +1619,8 @@ fn alone_and_on_a_phone() {
 fn the_keys_fit_a_phone() {
     for width in [340, 390, 519, 560, 1000] {
         let mut h = Hall::made_up();
-        // In a lower one the list of keys scrolls.
-        h.w.size = [width, 880];
+        // In a lower one the list of keys scrolls, and sooner in a phone's: its buttons are as high as a finger needs them.
+        h.w.size = [width, if width < 560 { 1300 } else { 880 }];
         h.frames(3);
         h.click("Drive");
         h.wait("the keys", |h| h.w.text.contains("How to drive"));

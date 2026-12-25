@@ -974,11 +974,19 @@ impl TracksView {
             // The bar stays where it is, whatever is in the hand.
         }
         let is_narrow = crate::viewers::on_a_phone(ui);
-        egui::Panel::top("builder_top").show(ui, |ui| self.builder_top(ui, is_narrow, &mut acts));
+        // On its side a phone has a column for the blocks, two of them wide, and no more room than upright for the buttons above.
+        let is_lying = crate::phone::held(ui.ctx()) == crate::phone::Held::Lying;
+        let is_small = is_narrow || is_lying;
+        egui::Panel::top("builder_top").show(ui, |ui| self.builder_top(ui, is_small, &mut acts));
         egui::Panel::bottom("builder_line").show(ui, |ui| self.builder_line(ui, &mut acts));
         if is_narrow {
             egui::Panel::bottom("builder_blocks_below")
                 .show(ui, |ui| self.block_list(ui, true, &mut acts));
+        } else if is_lying {
+            egui::Panel::left("builder_blocks_beside")
+                .resizable(false)
+                .exact_size(194.0)
+                .show(ui, |ui| self.block_list(ui, false, &mut acts));
         } else {
             egui::Panel::left("builder_blocks")
                 .resizable(true)
@@ -1000,6 +1008,16 @@ impl TracksView {
             self.race_it();
         }
         true
+    }
+
+    /// A phone's "back": a block that is being moved is where it was before. Else the way out, which loses nothing: the track is stored by itself.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(in crate::tracks) fn builder_goes_back(&mut self) {
+        match self.builder.work.as_mut().filter(|w| w.moved().is_some()) {
+            Some(w) => w.let_go(),
+            None => self.playback.studio.send(BuildClose {}),
+        }
+        self.screen.render_needed = true;
     }
 
     /// Everything but putting a block down, for which [`TracksView::building_place`] knows where.

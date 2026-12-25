@@ -14,7 +14,7 @@ use crate::widgets::{Choice, Widgets};
 /// What a list takes of the height, upright.
 const BELOW: f32 = 0.62;
 /// How wide it is on its side, at most this share of the width.
-const BESIDE: f32 = 320.0;
+const BESIDE: f32 = 340.0;
 const MOST_BESIDE: f32 = 0.62;
 /// How wide the buttons beside the picture are.
 const COLUMN: f32 = 124.0;

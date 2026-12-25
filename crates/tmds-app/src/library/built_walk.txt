@@ -9,6 +9,7 @@
 +Sounds
 +Texts
 +Game files
++Programs
 +< Tracks
 +Test drive
 +Redo
@@ -149,6 +150,7 @@
 +Sounds
 +Texts
 +Game files
++Programs
 +< Tracks
 +Test drive
 +Redo
@@ -181,20 +183,14 @@
 +Library
 ++
 +Tracks
-+Blocks
-+Cars
-+Pictures
-+Sounds
-+Texts
-+Game files
 +<
 +Test drive
 +Redo
 +Undo
 +More
 +My track
-+1 of 126
 +To be raced it still needs a finish.
++1 of 126
 +Show finish blocks
 +Fits here
 +All blocks
@@ -214,8 +210,8 @@
 # Show finish blocks
 +Finish
 # a click
--5 of 126
 -To be raced it still needs a finish.
+-5 of 126
 -Show finish blocks
 -Finish
 -Put it here
@@ -241,14 +237,11 @@
 -Tap a block that stands there to move it or take it away
 -View
 +Pause
-+P
 +Restart
 +R
 +To the start
 +Back 2 s
-+B
 +Back to building
-+Esc
 +Keys
 +Sound
 +Up arrow: accelerate
@@ -268,14 +261,11 @@
 +Only your best time stays, with the track.
 # Back to building
 -Pause
--P
 -Restart
 -R
 -To the start
 -Back 2 s
--B
 -Back to building
--Esc
 -Keys
 -Sound
 -0:14.82
@@ -301,12 +291,6 @@
 +Library
 ++
 +Tracks
-+Blocks
-+Cars
-+Pictures
-+Sounds
-+Texts
-+Game files
 +<
 +Test drive
 +Redo

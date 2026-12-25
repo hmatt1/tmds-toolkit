@@ -279,7 +279,12 @@ impl TracksView {
             let race = s.race.as_ref();
             let waiting = race.is_some_and(|r| r.on(&s.doc).next().is_some());
             let failed = waiting && s.is_ready();
-            ui.weak(if race.is_some_and(|r| r.ghosts.is_empty()) {
+            let is_phone = crate::phone::held(ui.ctx()) != crate::phone::Held::No;
+            let nobody = race.is_some_and(|r| r.ghosts.is_empty());
+            ui.weak(if nobody && is_phone {
+                // The rest would be cut off, and *Drive* is beside it.
+                "Nobody has driven here yet."
+            } else if nobody {
                 "Nobody has driven here yet. Drive this track yourself, or add a ghost."
             } else if failed {
                 "This ghost cannot be read. Technical details say why."

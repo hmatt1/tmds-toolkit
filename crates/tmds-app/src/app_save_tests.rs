@@ -1304,13 +1304,16 @@ fn a_failed_save_beside_a_good_rom_is_said() {
 #[ignore = "needs TMDS_ROM"]
 fn your_tracks_work_on_a_phone() {
     let dir = Folder::new("phone");
-    let mut a = App::new([390, 700]);
+    // So high that nothing of the list has to be scrolled: above it is what is built here.
+    let mut a = App::new([390, 1400]);
     a.open(&dir.file("my.sav", &one_track("FIRST")));
     a.game();
     a.frames(4);
     for said in ["Your tracks", "FIRST", "not finished yet", "Add a save…"] {
         assert!(a.w.find(said).is_some(), "{said}\n{}", a.w.text);
     }
+    a.w.size = [390, 700];
+    a.frames(4);
     // The only track is open behind the list already. A tap on it shows it all the same.
     a.click("FIRST");
     a.frames(1);

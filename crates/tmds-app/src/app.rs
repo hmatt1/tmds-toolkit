@@ -626,8 +626,9 @@ impl TmdsApp {
         }
     }
 
-    fn status_bar(&mut self, ui: &mut egui::Ui) {
-        self.films.line(ui);
+    /// That there is a new version, and the way to it. It stays until somebody has taken it, so on a phone's side it is in the column of the menu: a line of
+    /// its own would take a third of the picture there.
+    fn news(&self, ui: &mut egui::Ui) {
         let news = crate::site::now(ui.ctx()).news;
         if news != News::No && self.host.is_at_ease() {
             ui.horizontal_wrapped(|ui| {
@@ -636,7 +637,12 @@ impl TmdsApp {
                     News::NoNetwork => ("That did not work. Is there a network?", "Fetch it anew"),
                     _ => ("A new version is ready.", "Reload"),
                 };
-                ui.label(text);
+                let is_column = crate::phone::held(ui.ctx()) == Held::Lying;
+                ui.label(match news {
+                    News::NoNetwork if is_column => "No network?",
+                    _ if is_column => "New version:",
+                    _ => text,
+                });
                 let is_clicked = ui.button(button).clicked();
                 // Whoever has unticked the box begins from the start.
                 if self.files.is_some() && !self.desk.library.keeps() {
@@ -648,6 +654,13 @@ impl TmdsApp {
                     _ => flow::reload(),
                 }
             });
+        }
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        self.films.line(ui);
+        if crate::phone::held(ui.ctx()) != Held::Lying {
+            self.news(ui);
         }
         ui.horizontal(|ui| {
             let progress = self.loader.progress();
@@ -813,7 +826,9 @@ impl eframe::App for TmdsApp {
         }
         self.hide_others();
         // On a phone the line is only there if it says something: a new version, too.
-        let has_news = crate::site::now(&ctx).news != News::No && self.host.is_at_ease();
+        let is_below = crate::phone::held(&ctx) != Held::Lying;
+        let has_news =
+            is_below && crate::site::now(&ctx).news != News::No && self.host.is_at_ease();
         let says = has_news || self.has_something_to_say();
         if !is_raced && (says || crate::phone::held(&ctx) == Held::No) {
             egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
