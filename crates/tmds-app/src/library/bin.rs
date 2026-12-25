@@ -326,7 +326,7 @@ impl TmdsApp {
     pub(super) fn has_put_back(&mut self, items: &[Meant]) {
         let mut back = Vec::new();
         let (mut twice, mut no_room, mut damaged) = (0, Vec::new(), Vec::new());
-        let mut versions = 0;
+        let mut versions = Vec::new();
         let mut missing = 0;
         let index = self.desk.library.index();
         let all = index.into_iter().flat_map(|i| &i.items);
@@ -355,7 +355,7 @@ impl TmdsApp {
                     && let Some(of) = item.version_of()
                     && there.contains(of)
                 {
-                    versions += 1;
+                    versions.push(item.own_kind().to_owned());
                 } else if is_full || has_all_saves && item.own_kind() == SAVE {
                     no_room.push(item);
                 } else {
@@ -391,15 +391,22 @@ impl TmdsApp {
                 of(n, "that one stays", "those stay"),
             )),
         }
-        if versions > 0 {
-            text.push_str(&format!(
-                " {versions} {} in the recycle bin.",
-                of(
-                    versions,
-                    "other version of a save stays",
-                    "other versions of saves stay"
-                ),
-            ));
+        let blocks = versions.iter().filter(|k| *k == BLOCK).count();
+        for (n, one, many) in [
+            (
+                versions.len() - blocks,
+                "other version of a save stays",
+                "other versions of saves stay",
+            ),
+            (
+                blocks,
+                "older version of a block stays",
+                "older versions of blocks stay",
+            ),
+        ] {
+            if n > 0 {
+                text.push_str(&format!(" {n} {} in the recycle bin.", of(n, one, many)));
+            }
         }
         let names = |of: &[Item]| named(&of.iter().map(|i| i.name.clone()).collect::<Vec<_>>());
         if !no_room.is_empty() {
@@ -536,6 +543,7 @@ impl TmdsApp {
         let made_on = self.made_on_these(items);
         let made_on = made_on.replace(" made on it.", " made on the tracks among them.");
         let made_on = made_on.replace("without that track", "without them");
+        let made_on = made_on + &self.driven_on_these(items);
         format!(
             "Delete {} for good?{from}{made_on}{fastest} Nobody can bring them back after that.",
             rules::list_of(&kinds(items))

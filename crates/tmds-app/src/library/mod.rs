@@ -19,7 +19,7 @@ pub mod index;
 pub mod left;
 pub mod left_tracks;
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod live;
+pub mod live;
 pub mod pages;
 pub mod rules;
 pub mod store;

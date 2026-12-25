@@ -21,8 +21,8 @@ use crate::intake::{self, Intake, WholeGhost};
 use crate::library::bundle::{self, Bundle};
 use crate::library::ghost::{Facts, Races, names, race_name};
 use crate::library::index::{
-    ASKED, BLOCK, DRIVE, Edit, FILE, GAME, GHOST, Index, Item, MAX_SAVES, MODEL, Meant, NewItem,
-    OTHER, SAVE, SCRIPT, Setting, TRACK, how,
+    ASKED, BLOCK, DRIVE, Edit, FILE, GAME, GHOST, Index, Item, MAX_BLOCK, MAX_BLOCKS, MAX_SAVES,
+    MODEL, Meant, NewItem, OTHER, SAVE, SCRIPT, Setting, TRACK, how,
 };
 use crate::library::pages::{self, Act, Export, HERE, Place, Promise, Saves, State, Thing};
 use crate::library::store::{Answer, Before, Trouble, now};
@@ -207,6 +207,8 @@ struct Importing {
     keep: bool,
     /// Beyond what can be open or kept.
     no_room: usize,
+    /// Blocks that are too large, or too many.
+    large_blocks: usize,
     /// Models and scripts where nothing is kept: only one of them can be open.
     not_opened: usize,
     stopped: Option<Trouble>,
@@ -494,6 +496,8 @@ pub struct Desk {
     /// Drives that would go into the bin, while somebody looks at them.
     room: Option<Vec<Meant>>,
     pub remembered: Remembered,
+    /// What is said of the blocks when that is done.
+    about_blocks: String,
     /// What is to be exported, while that is being chosen.
     export: Option<Export>,
     /// The library is being made into a file.
@@ -569,6 +573,7 @@ impl Desk {
             tries: Tries::default(),
             room: None,
             remembered: Remembered::default(),
+            about_blocks: String::new(),
             export: None,
             is_exporting: false,
             exported: None,
@@ -931,6 +936,7 @@ impl TmdsApp {
         match why {
             Trouble::Full => self.no_room(HERE.full()),
             Trouble::TooMany => self.list_is_full(),
+            Trouble::NoRoomForBlocks => self.warn(own_blocks::no_room(), Some(Do::OpenBin)),
             Trouble::Refused | Trouble::Newer => self.library_trouble(why),
             _ => {
                 let save = self.desk.saves.iter().find(|s| s.sha1 == new.file);
@@ -1338,6 +1344,15 @@ impl TmdsApp {
                 self.desk.importing = Some(im);
                 continue;
             }
+            if new.kind == BLOCK && im.keep {
+                if index.is_some_and(|i| !i.has_room_for_block(&new)) {
+                    im.large_blocks += 1;
+                    self.desk.importing = Some(im);
+                    continue;
+                }
+                let file = tmds_core::blocks::BlockFile::read(im.bundle.bytes(thing));
+                new.block = file.ok().map(|f| self.facts_of_block(&f));
+            }
             if new.kind != GAME {
                 let all = index.into_iter().flat_map(Index::kept);
                 let same_kind = all.filter(|i| (i.kind == SAVE) == (new.kind == SAVE));
@@ -1450,6 +1465,11 @@ impl TmdsApp {
                 }
                 self.import_next();
             }
+            // Another window has stored one meanwhile.
+            Err(Trouble::NoRoomForBlocks) => {
+                im.large_blocks += 1;
+                self.import_next();
+            }
             Err(why) => self.stop_importing(why),
         }
         true
@@ -1496,6 +1516,15 @@ impl TmdsApp {
                 bundle::MAX_THINGS
             ));
         }
+        if im.large_blocks > 0 {
+            text.push_str(&format!(
+                " {} {} left out: a block can have {}, and all together {}, those in the recycle bin included.",
+                im.large_blocks,
+                if im.large_blocks == 1 { "block was" } else { "blocks were" },
+                rules::size(MAX_BLOCK),
+                rules::size(MAX_BLOCKS)
+            ));
+        }
         if im.not_opened > 0 {
             text.push_str(&format!(
                 " {} {} left out: models, scripts and blocks of a library can only be added where they can be stored.",
@@ -1512,7 +1541,8 @@ impl TmdsApp {
                 _ => " Then the library could not be written any more, and the rest was left out.",
             });
         }
-        let is_fine = im.stopped.is_none() && im.no_room + im.not_opened + out == 0;
+        let left_out = im.no_room + im.large_blocks + im.not_opened + out;
+        let is_fine = im.stopped.is_none() && left_out == 0;
         let what = Some(Do::OpenLibrary);
         self.notice(text, !is_fine, what);
         self.ask_whose(im);
@@ -1604,6 +1634,7 @@ impl TmdsApp {
                 here: 0,
                 keep: number >= self.desk.by_hand_from && self.desk.library.keeps_new(),
                 no_room: 0,
+                large_blocks: 0,
                 not_opened: 0,
                 stopped: None,
                 was_empty: index.is_none_or(|i| i.items.is_empty()),
@@ -1616,13 +1647,17 @@ impl TmdsApp {
         let Some(index) = self.desk.library.index() else {
             return;
         };
+        let is_for_oneself = what.game || what.blocks;
+        let is_the_games = |i: &Item| i.block.as_ref().is_some_and(|b| b.is_the_games());
         // What this version does not know can hold anything, and nobody could say what is passed on.
         let index = index.only(|i| match i.kind.as_str() {
             GAME => what.game,
             SAVE => what.saves,
-            GHOST | MODEL | SCRIPT | OTHER | TRACK | BLOCK => true,
+            BLOCK => is_for_oneself || !is_the_games(i),
+            GHOST | MODEL | SCRIPT | OTHER | TRACK => true,
             _ => false,
         });
+        self.desk.about_blocks = self.blocks_to_export().after(is_for_oneself);
         self.desk.is_exporting = true;
         self.desk.library.export(index);
     }
@@ -1633,7 +1668,7 @@ impl TmdsApp {
             let text = "Your library has more than 256 MB or 1,000 things, more than one file can hold. Leave the game out, or move something to the recycle bin.";
             return self.warn(text.into(), None);
         };
-        let mut remark = String::new();
+        let mut remark = std::mem::take(&mut self.desk.about_blocks);
         if done.kinds.iter().any(|k| k == SAVE) {
             remark.push_str(" It has your saves in it, with the player names: give it only to people who may see them.");
         }
@@ -2680,7 +2715,12 @@ impl TmdsApp {
                 let text = "Whose these ghosts are could not be stored just now.";
                 self.warn(text.into(), None);
             }
-            (Edit::Know(_), Ok(())) => say("remembered what is in the files of drives"),
+            (Edit::Know(all), Ok(())) => {
+                say("remembered what is in the files of drives");
+                self.desk
+                    .links
+                    .are_known_better(all.iter().map(|k| k.0.as_str()));
+            }
             // The next time.
             (Edit::Know(_), Err(_)) => {}
             (Edit::Tries(new), answer) => self.has_written_tries(&new, answer),
@@ -2732,10 +2772,10 @@ impl TmdsApp {
         match (item.kind.as_str(), want) {
             (GAME, _) => self.game_out_of_library(item, bytes, took),
             (SAVE, _) => self.save_out_of_library(item, bytes),
-            (TRACK, _) | (OTHER, None) => self.track_out_of_library(item, &bytes),
+            (TRACK, _) | (OTHER | BLOCK, None) => self.track_out_of_library(item, &bytes),
             (_, None) => {}
             (GHOST, Some(want)) => self.ghost_out_of_library(item, bytes, want),
-            (BLOCK, Some(Want::Use)) => self.block_out_of_library(&bytes),
+            (BLOCK, Some(Want::Use)) => self.block_out_of_library(item, &bytes),
             (_, Some(_)) => {
                 // The store has compared the bytes with this hash.
                 let file = LoadedFile::new(item.name.clone(), bytes, item.file.clone());
@@ -2754,7 +2794,8 @@ impl TmdsApp {
         self.desk.links.going.insert(file.sha1.clone(), is_one_go);
         // Read once is enough, whatever for: what the list lacks of it comes with the next change.
         let known = file.facts.known();
-        if self.desk.links.known.insert(file.sha1.clone(), known) != Some(known) {
+        let before = self.desk.links.known.insert(file.sha1.clone(), known);
+        if before.as_ref() != self.desk.links.known.get(&file.sha1) {
             self.desk.links.look_again();
         }
         let held = Held {
@@ -2777,6 +2818,7 @@ impl TmdsApp {
     /// Only what has been read whole and is not what it was is called damaged. Everything else may be better the next time.
     fn has_not_read(&mut self, item: &Item, why: Trouble) {
         self.desk.unread.insert(item.id.clone(), why);
+        self.desk.links.awaited.take_if(|w| w.block == item.id);
         let is_game = item.kind == GAME;
         if why == Trouble::Damaged {
             let (text, what) = if is_game {
@@ -3572,7 +3614,7 @@ impl TmdsApp {
             kept: index.map(|i| Index::len_of(i.items.iter())),
             bin: desk.library.bin().filter(|b| !b.all.is_empty()),
             left: index.is_some_and(|i| !i.gone.is_empty()),
-            has_blocks: items().any(|i| i.kind == BLOCK),
+            blocks: self.blocks_to_export(),
             choices: desk.library.has_choices(),
             own_settings: self.has_own_settings(),
             others: items()

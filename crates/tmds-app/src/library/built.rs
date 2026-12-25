@@ -18,7 +18,7 @@ use web_time::{Duration, Instant};
 use super::bin::Leaving;
 use super::{Do, HERE, Page, TmdsApp, say};
 use crate::library::bytes_to_keep;
-use crate::library::index::{Edit, Item, Meant, NewItem, OTHER, TRACK, how};
+use crate::library::index::{Edit, Item, Meant, NewItem, TRACK, how};
 use crate::library::left_tracks::LeftTrack;
 use crate::library::store::{Answer, Trouble};
 
@@ -510,11 +510,10 @@ impl TmdsApp {
     }
 
     pub(super) fn track_out_of_library(&mut self, item: &Item, bytes: &[u8]) {
-        if item.kind == OTHER && !build::is_ours(bytes) {
-            if self.is_a_block(item, bytes) {
-                return;
-            }
+        if item.kind != TRACK && !build::is_ours(bytes) {
+            // Once is enough for this visit, whatever comes of it.
             self.desk.built.not_ours.insert(item.file.clone());
+            self.is_a_block(item, bytes);
             return;
         }
         let links = &self.desk.built.links;

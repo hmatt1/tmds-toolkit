@@ -1018,5 +1018,6 @@ fn knows(retries: u32) -> crate::library::ghost::Learnt {
     crate::library::ghost::Learnt {
         retries: Some(retries),
         going: Some(retries),
+        ..Default::default()
     }
 }

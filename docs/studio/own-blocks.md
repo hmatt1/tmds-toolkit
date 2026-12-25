@@ -134,7 +134,7 @@ let (model, low) = piece.games_models();                   // what the game has 
 |---|---|---|
 | What | On this track every `sta/0x02` is mine | `sta/0x02` and mine stand side by side |
 | Where | Any race or platform track, the game's or an own one | A track that was built here |
-| Kept where | Nowhere: chosen for the open track. The drive says which (4.2) | In the track's file: `needs` 2, a list `own` with `id`, `name`, `stands_for` and both checksums, and `["own/1", 8, 0, 16, 1]` in `blocks` |
+| Kept where | Nowhere: chosen for the open track. The drive says which (4.2) | In the track's file: `needs` 4 (2 is for solutions of puzzles, 3 for the shared track file), a list `own` with `id`, `name`, `stands_for` and both checksums, and `["own/1", 8, 0, 16, 1]` in `blocks` |
 | On a real DS | M25 *replace*: exactly this, for all tracks (7) | M25 *add*: possible, tried in an emulator, not offered yet (7.7, 7.8) |
 | Proven | 43 drives in the real game | 6 drives in the real game, beside the old block and alone (7.7) |
 | Waits for | nothing | the builder's merge |
@@ -476,7 +476,7 @@ A `.tmdsblock` is opened like any file: dropped, picked, or out of the library. 
 | `LiftedBase::model(&self, &Recipe, read) -> Result<RenderModel, String>` | Its look by a recipe, grounds and holes included: as often as somebody pulls at a point | here, **for both** |
 | `SourceView::use_block(&mut self, &Rc<BlockFile>) -> Result<(), String>` | *Use it on a track.* The view goes to a track that has the block, if the open one has none | here |
 | `TracksView::wear(Option<MyBlock>)` | The one place that puts a block on the tracks of the window, or takes it away | here |
-| `TmdsApp::keep_block(&BlockFile, before: Option<&Meant>) -> Result<(), String>` | Stores it, or says why it can't. `before`: the thing in the library of which this is the next version | here; the editor calls it a second after the last change |
+| `TmdsApp::keep_block(&BlockFile, before: Option<&Meant>) -> Result<String, String>` | Stores it, and gives back what the library calls it then (8.4), or says why it can't. `before`: the thing in the library of which this is the next version | here; the editor calls it a second after the last change |
 | `SourceView::edit_block(&mut self, &Rc<BlockFile>, Option<Meant>) -> bool` | *Change this block:* opens it in the editor, which gives the `Meant` back to `keep_block` | **the editor's to fill.** Until then there is no such button |
 
 - **What goes back and forth is always a whole `BlockFile`,** with shapes and recipe: whatever a newer version has written into it stays.
@@ -495,12 +495,17 @@ A `.tmdsblock` is opened like any file: dropped, picked, or out of the library. 
 
 - **A drive on it is stored like any other,** under the name of its layout, and never as one on the game's track. The list of the library knows from part 4 (4.2) which track of the game that is with which shapes.
 - ***Watch it*** opens that track with the block out of the library. If the block is not there, it says which one is missing, and if it is in the recycle bin, that.
+- **Only the layout of the whole track says which block it was.** Where the drive names no raised shape, that can mean two things (3.1): nobody drives on a raised piece there, or it was the game's own. So a block that has the shapes a drive names is put on the track first, unseen, and the fingerprints are compared. If they differ, the next one is tried, and if none is right, the block counts as missing.
+- **An old tab beside a new one** (a version from before there were blocks) writes the list anew, and leaves out on which blocks a drive was made and by which rules. The next version that knows them reads each such drive once and puts both back (`Edit::Know`, `Learnt`). It is known by that: a drive from the toolkit whose rules are missing.
 
 ### 8.4 In the library
 
 - **An ordinary thing of the kind `"block"`.** An older version shows it under *other things*, keeps it, and leaves it out of what it exports. Whoever exports blocks is told so. The form of an exported library stays as it is.
-- **8 MB each, 64 MB for all blocks together, the recycle bin included.** A larger one can be opened and driven on, and is not stored.
-- The list has beside it which block of the game it stands for, and the checksums of its shapes, so that a drive finds its block without reading all of them.
-- **A block of the kind** *other* is recognised by its contents, and is a block again: an older version may have made the list anew.
+- **8 MB each, 64 MB for all blocks together, the recycle bin included.** A larger one can be opened and driven on, and is not stored. The list itself holds to that (`Index::make_with`), so it counts for a library that is added as well, and its message says how many blocks were left out.
+- The list has beside it which block of the game it stands for, and the checksums of its shapes, so that a drive finds its block without reading all of them. Also what it is called in its file, whether it has a look, and **whether something of the game is in it** (1.1), as soon as it was compared with the game. None of that goes into an exported list.
+- **A block of the kind** *other* is recognised by its contents, and is a block again: an older version may have made the list anew. If somebody has given it a name there, it keeps that.
 - **Whoever drops the next version of a block as a file gets a second thing** beside the first, `Hill 2`. *Is this a newer version of Hill?* is not asked yet.
-- **A next version takes the place of the last one** (`keep_block` with `before`). If a stored drive was made on a shape that is only in the last one, that goes into the recycle bin instead of going for good (4.4).
+- **A next version takes the place of the last one** (`keep_block` with `before`). **The last one only goes for good if it is certain that no drive needs it** (4.4): none in the library or in its recycle bin, none that is only open, undone or going on in this window, and none of which the list does not say on what it was driven. In doubt it goes into the recycle bin. The list decides that when it is written (`Index::as_made`), so what another window has stored counts, too. *A drive that is only open in another window cannot be seen.*
+- **Its name in the library stays then,** as somebody may have given it that there. Only if the block itself is called otherwise than when it was stored last, that name counts. `keep_block` gives back which one holds.
+- **Before a block goes for good** it is said how many drives lose it, also for several at once, and also those in the recycle bin. Not if another block with the same shapes stays.
+- **In an exported library blocks with something of the game in them are left out** (6, number 5), unless somebody ticks *Blocks with something of the game in them* or *The game, too*: then the file is for oneself. How many are left out, and why, is said before and after. Blocks of which nobody can say it, today all with a look, come along and are named. And it is said that a look has names in it; which ones is on the page of the block.

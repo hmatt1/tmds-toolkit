@@ -231,6 +231,15 @@ impl News {
     }
 }
 
+/// What a file is called that no version of the list could tell, until somebody gives it a name.
+const NOBODYS: &str = "A file";
+
+/// Whether this is such a name, also with the number of a second one behind it.
+pub fn is_nobodys_name(name: &str) -> bool {
+    let rest = name.strip_prefix(NOBODYS).map(str::trim_start);
+    rest.is_some_and(|r| r.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// What a stored file is, for a list that has to be made again. Its name went with the list.
 pub fn recognise(file: &str, bytes: &[u8]) -> NewItem {
     let game = game();
@@ -253,7 +262,7 @@ pub fn recognise(file: &str, bytes: &[u8]) -> NewItem {
     } else if tmds_session::build::is_ours(bytes) {
         (TRACK, "A track")
     } else {
-        (OTHER, "A file")
+        (OTHER, NOBODYS)
     };
     NewItem {
         kind,
@@ -262,7 +271,7 @@ pub fn recognise(file: &str, bytes: &[u8]) -> NewItem {
         len: bytes.len() as u64,
         source: None,
         ghost: facts,
-        block: own.as_ref().map(BlockFacts::of),
+        block: own.as_ref().map(|f| BlockFacts::of(f, None)),
         on: None,
         look: None,
         from: None,

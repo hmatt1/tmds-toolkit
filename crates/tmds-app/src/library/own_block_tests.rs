@@ -7,7 +7,9 @@ use tmds_core::blocks::{BlockFile, BlockId, BlockName, Look, OwnBlock, Part, Rec
 use tmds_core::pieces::{Catalog, Environment};
 
 use super::*;
-use crate::library::index::{BLOCK, Index, MAX_BLOCK, MAX_BLOCKS, OTHER};
+use crate::library::bundle::{self, Bundle};
+use crate::library::index::{BLOCK, Index, MAX_BLOCK, OTHER};
+use crate::library::rules;
 
 /// The plain straight, lifted to a hill so high, as the block editor hands it over: shapes and recipe, and no look.
 pub fn hill(name: &str, id: u8, centimetres: i16) -> BlockFile {
@@ -99,6 +101,54 @@ impl App {
         std::fs::write(&path, bytes).expect("a temporary file");
         self.open(&path);
         self.rest();
+    }
+
+    fn keep_block(&mut self, file: &BlockFile) {
+        self.app.keep_block(file, None).expect("room");
+        self.rest();
+        self.app.desk.notices.clear();
+    }
+
+    /// Drives on it, and leaves the game's track open.
+    fn drive_on(&mut self, file: &BlockFile, steps: usize) -> Item {
+        let before = self.items().len();
+        self.use_it(file);
+        self.drive(steps);
+        self.press("Take it away");
+        self.rest();
+        assert_eq!(self.items().len(), before + 1);
+        self.app.desk.notices.clear();
+        self.items().pop().expect("a drive")
+    }
+
+    fn old_blocks(&self) -> Vec<Item> {
+        self.blocks().into_iter().filter(Item::is_in_bin).collect()
+    }
+
+    fn move_away(&mut self, id: &str) {
+        let thing = pages::Thing::Stored(id.to_owned());
+        self.app
+            .act(&pages::Act::Remove(thing), &self.w.ctx.clone());
+        self.rest();
+        self.app.desk.notices.clear();
+    }
+
+    /// The question before these go for good. It is not answered.
+    fn asked(&mut self, items: &[&Item]) -> String {
+        let all = items.iter().map(|i| i.meant()).collect();
+        self.app
+            .act(&pages::Act::AskDelete(all), &self.w.ctx.clone());
+        self.turns(2);
+        let text = self
+            .app
+            .desk
+            .notices
+            .last()
+            .expect("a question")
+            .text
+            .clone();
+        self.app.desk.notices.clear();
+        text
     }
 
     fn use_it(&mut self, file: &BlockFile) {
@@ -356,10 +406,18 @@ fn blocks_are_stored_like_everything_else() {
         new
     };
     let second = next(&first, 130);
+    let (id, file) = a.blocks()[0].meant();
+    let name = "Mine".to_owned();
+    a.app
+        .desk
+        .library
+        .change(Edit::Rename { id, file, name }, None);
+    a.rest();
     let meant = a.blocks()[0].meant();
-    a.app.keep_block(&second, Some(&meant)).expect("room");
+    let called = a.app.keep_block(&second, Some(&meant)).expect("room");
     a.rest();
     let all = a.blocks();
+    assert_eq!((called.as_str(), all[0].name.as_str()), ("Mine", "Mine"));
     assert_eq!(all.len(), 2);
     assert_eq!(
         (
@@ -404,7 +462,7 @@ fn blocks_are_stored_like_everything_else() {
     assert!(why.contains("up to 8 MB can be stored"), "{why}");
 }
 
-/// An older version has made the list anew and calls it a file; the list says too little of it; and with all blocks together it is too much.
+/// An older version has made the list anew and calls it a file, or the list says too little of it.
 #[test]
 #[ignore = "needs TMDS_ROM"]
 fn a_block_is_known_by_its_contents() {
@@ -444,27 +502,6 @@ fn a_block_is_known_by_its_contents() {
     change(&|i| i["block"] = json!([7]));
     let a = with_game(&memory);
     assert_eq!(a.blocks().len(), 1);
-
-    let mut index = Index::default();
-    for n in 0..9 {
-        let new = crate::library::index::NewItem {
-            kind: BLOCK,
-            name: format!("{n}"),
-            file: format!("{n}").repeat(40),
-            len: MAX_BLOCK,
-            source: None,
-            ghost: None,
-            block: None,
-            on: None,
-            look: None,
-            from: None,
-            by_itself: false,
-        };
-        index
-            .make(&Edit::Keep(new), 1)
-            .unwrap_or_else(|e| panic!("{e:?}"));
-    }
-    assert!(index.blocks_len() > MAX_BLOCKS);
 }
 
 /// The fingerprint in a drive's file is the one that the track has by its layout.
@@ -497,4 +534,337 @@ fn a_friends_drive_finds_the_block_too() {
     b.rest();
     assert_eq!(b.open_race(), own);
     assert_eq!(b.names_there().len(), 1);
+}
+
+/// A flat square with a hole, made up: nothing of the game is in it.
+fn made_up(name: &str, id: u8) -> BlockFile {
+    let corners: Vec<[i32; 3]> = (0..9)
+        .map(|n| [n / 3 * 40_000 - 40_000, 100 * n, n % 3 * 40_000 - 40_000])
+        .collect();
+    let quads = [0u32, 1, 3, 4].into_iter();
+    let triangles: Vec<([u32; 3], i16)> = quads
+        .flat_map(|a| [([a, a + 1, a + 4], 0), ([a, a + 4, a + 3], 0)])
+        .collect();
+    let (shape, _) = tmds_core::blocks::Shape::build(&corners, &triangles, None).expect("a shape");
+    let own = OwnBlock {
+        environment: Environment::Stadium,
+        stands_for: 0x02,
+        ground: Part {
+            shape: Some(shape),
+            ..Part::default()
+        },
+        raised: Part::default(),
+    };
+    BlockFile::new(own, BlockId([id; 8]), name, [1; 3])
+}
+
+/// The version that is live, as an old tab, writes the list anew: it knows neither blocks nor rules of a drive. The next visit reads that out of the drives' files again.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn an_old_tab_costs_no_drive_its_block() {
+    use crate::library::live::index as old;
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    let file = hill("Hill", 1, 100);
+    a.keep_block(&file);
+    let drive = a.drive_on(&file, 250);
+    let own = drive.on.clone().expect("its track");
+    drop(a);
+    {
+        let mut m = memory.0.lock().expect("the memory");
+        let index = m.index.as_mut().expect("a list");
+        let list = old::Index::parse(&index.to_json());
+        let mut list = list.unwrap_or_else(|e| panic!("{e:?}"));
+        let (id, file) = drive.meant();
+        let name = "Mine".into();
+        list.apply(&old::Edit::Rename { id, file, name }, 3)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        *index = Index::parse(&list.to_json()).unwrap_or_else(|e| panic!("{e:?}"));
+        let facts = index
+            .items
+            .iter()
+            .find_map(|i| i.ghost.as_ref())
+            .expect("facts");
+        assert!(facts.own.is_none() && facts.kind.is_none() && facts.track.is_some());
+    }
+    let mut a = with_game(&memory);
+    a.rest();
+    let now = a.items()[0].clone();
+    assert_eq!((now.name.as_str(), &now.ghost), ("Mine", &drive.ghost));
+    let block = a.blocks()[0].clone();
+    let asked = a.asked(&[&block]);
+    assert!(asked.contains("1 drive was made on it."), "{asked}");
+    a.app.watch(&drive.file);
+    a.rest();
+    assert_eq!((a.open_race(), a.watched().as_deref()), (own, Some("Mine")));
+}
+
+/// What of the game is in a block does not leave by itself in a file for others, and what nobody can say is named. The names inside of a look are on the block's page.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn blocks_made_from_the_games_are_not_exported() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.keep_block(&hill("Theirs", 1, 100));
+    a.keep_block(&made_up("Mine", 2));
+    let mut looks = made_up("Unsure", 3);
+    Arc::make_mut(&mut looks.block).ground.look = Some(Look::new(&red_square()));
+    a.add("x.tmdsblock", &looks.write().expect("a file"));
+    a.says("Names inside of its look, which everybody can read who gets the file: Square, red.");
+    a.says("a photo often says where and when it was taken");
+    a.says("Nobody can say here whether something of the game is in it.");
+    a.keep_it();
+    let said: Vec<_> = a
+        .blocks()
+        .into_iter()
+        .map(|i| i.block.and_then(|b| b.of_the_game))
+        .collect();
+    assert_eq!(
+        said.iter().flatten().collect::<Vec<_>>(),
+        ["yes", "nothing_found", "nobody_can_say"]
+    );
+    let export = |a: &mut App, game, blocks| {
+        a.app.desk.notices.clear();
+        let what = pages::Export {
+            saves: true,
+            game,
+            blocks,
+        };
+        a.app.act(&pages::Act::Export(what), &a.w.ctx.clone());
+        a.turn_until("the file", |a| !a.app.desk.saver.saved.is_empty());
+        let (_, zip) = a.app.desk.saver.saved.pop().expect("a file");
+        let back = Bundle::read(zip).unwrap_or_else(|e| panic!("{e:?}"));
+        let things = back.things.iter().filter(|t| t.new.kind == BLOCK);
+        things.map(|t| t.new.name.clone()).collect::<Vec<_>>()
+    };
+    a.go_to_library();
+    a.press("Export my library…");
+    a.turns(3);
+    for says in [
+        "1 block is left out: something of the game is in it, and that must not be passed on.",
+        "Nobody can say whether something of the game is in \"Unsure\".",
+        "names that somebody has given to objects",
+    ] {
+        a.says(says);
+    }
+    a.press("Blocks with something of the game in them");
+    a.turns(3);
+    a.says("For yourself only: they must not be passed on.");
+    a.press("Not now");
+    assert_eq!(export(&mut a, false, false), ["Mine", "Unsure"]);
+    a.turns(3);
+    a.says("1 block is left out");
+    assert_eq!(export(&mut a, false, true), ["Theirs", "Mine", "Unsure"]);
+    assert_eq!(export(&mut a, true, false).len(), 3);
+
+    // A list that does not say it: that is found out as soon as the game is there.
+    drop(a);
+    {
+        let mut m = memory.0.lock().expect("the memory");
+        let index = m.index.as_mut().expect("a list");
+        for i in &mut index.items {
+            if let Some(b) = &mut i.block {
+                b.of_the_game = None;
+            }
+        }
+    }
+    let mut a = with_game(&memory);
+    a.rest();
+    assert_eq!(export(&mut a, false, false), ["Mine", "Unsure"]);
+}
+
+/// A library that comes as a file keeps to the same room as everything else, and says what it has left out. A large one that is there already is known for what it is.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn large_blocks_do_not_come_in_by_a_library() {
+    let mut large = hill("Large", 9, 100);
+    let mut glb = b"glTF\x02\0\0\0".to_vec();
+    glb.resize(MAX_BLOCK as usize, 0);
+    let len = (glb.len() as u32).to_le_bytes();
+    glb[8..12].copy_from_slice(&len);
+    Arc::make_mut(&mut large.block).ground.look = Look::read(&glb);
+    let (large, small) = (
+        large.write().expect("a file"),
+        hill("Small", 1, 100).write().expect("a file"),
+    );
+    let mut index = Index::default();
+    let mut files = Vec::new();
+    for bytes in [&large, &small] {
+        let file = sha1_smol::Sha1::from(bytes).digest().to_string();
+        let mut new = rules::recognise(&file, bytes);
+        // The list is a stranger's: nobody has asked for the room there.
+        let len = std::mem::replace(&mut new.len, 5);
+        index
+            .make(&Edit::Keep(new), 1)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        index.items.last_mut().expect("it").len = len;
+        files.push((file, bytes.clone()));
+    }
+    let zip = bundle::write(&index, &files).expect("it fits");
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.add("library.zip", &zip);
+    a.says("1 block was left out: a block can have 8 MB, and all together 64 MB, those in the recycle bin included.");
+    assert_eq!(a.blocks().len(), 1);
+    drop(a);
+
+    // An older version has made the list anew, with the large one in it.
+    {
+        let mut m = memory.0.lock().expect("the memory");
+        let list = m.index.as_mut().expect("a list");
+        let mut item = index.items[0].clone();
+        (item.id, item.kind, item.name, item.block) =
+            ("f99".into(), OTHER.into(), "A file".into(), None);
+        list.items.push(item);
+        m.files.insert(files[0].0.clone(), large);
+    }
+    let mut a = with_game(&memory);
+    a.rest();
+    assert_eq!(a.blocks().len(), 2);
+}
+
+/// Before blocks go for good it is said which drives lose them: also for several at once, also for drives in the bin, and not if another block has the same shapes.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn whoever_deletes_blocks_hears_of_their_drives() {
+    let mut a = with_game(&Memory::default());
+    let (one, two) = (hill("One", 1, 100), hill("Two", 2, 200));
+    a.keep_block(&one);
+    a.keep_block(&two);
+    a.keep_block(&hill("Three", 3, 300));
+    a.drive_on(&one, 200);
+    a.drive_on(&one, 230);
+    let third = a.drive_on(&two, 200);
+    a.move_away(&third.id);
+    let b = a.blocks();
+    let binned = a
+        .app
+        .desk
+        .library
+        .index()
+        .expect("a list")
+        .entry(&third.id)
+        .expect("it")
+        .clone();
+    for (items, says) in [
+        (
+            vec![&b[0]],
+            " 2 drives were made on it. They stay in your library, but can't be watched without that block.",
+        ),
+        (
+            vec![&b[1]],
+            " 1 drive in the recycle bin was made on it. It stays there, but can't be watched without that block.",
+        ),
+        (
+            vec![&b[0], &b[1]],
+            " 3 drives were made on the blocks among them, 1 of them in the recycle bin. They stay, but can't be watched without those blocks.",
+        ),
+        // It goes with it.
+        (vec![&b[1], &binned], ""),
+        (vec![&b[2]], ""),
+    ] {
+        let asked = a.asked(&items);
+        assert_eq!(asked.contains("made on"), !says.is_empty(), "{asked}");
+        assert!(asked.contains(says), "{asked}");
+    }
+    // The same shapes under another name.
+    a.keep_block(&hill("One again", 4, 100));
+    let asked = a.asked(&[&b[0]]);
+    assert!(!asked.contains("made on"), "{asked}");
+}
+
+/// A drive that names no raised shape was not made on any block with this ground: with a raised one it is another track where raised ones stand.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn only_the_layout_tells_which_block_it_was() {
+    let mut a = with_game(&Memory::default());
+    let both = hill("Both", 1, 100);
+    let mut ground = both.clone();
+    (ground.id, ground.name) = (BlockId([2; 8]), "Ground only".into());
+    Arc::make_mut(&mut ground.block).raised = Part::default();
+    // Here it stands on the ground and raised.
+    a.track("sta/practice/2");
+    let drive = a.drive_on(&ground, 250);
+    let own = drive.on.clone().expect("its track");
+    a.keep_block(&both);
+    a.app.watch(&drive.file);
+    a.rest();
+    assert_eq!(a.open_race(), "sta/practice/2", "never on another ground");
+    a.says(
+        "It was driven on Stadium A3 with a block in place of sta/0x02 that isn't in your library.",
+    );
+    a.app.desk.notices.clear();
+    a.keep_block(&ground);
+    a.app.watch(&drive.file);
+    a.rest();
+    assert_eq!(a.open_race(), own);
+    a.says("With \"Ground only\" in place of sta/0x02");
+}
+
+/// The next version of a block, while drives on the last one are in the bin, or only open. And what "Put all back" calls the last one.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_last_version_stays_as_long_as_a_drive_needs_it() {
+    let next = |n: u32, by: i16| {
+        let mut new = hill("Hill", 1, by);
+        new.revision = n;
+        new
+    };
+    for is_open in [false, true] {
+        let memory = Memory::default();
+        let mut a = match is_open {
+            // Drives are only open there.
+            true => without_the_box(&memory),
+            false => with_game(&memory),
+        };
+        let first = next(1, 100);
+        a.keep_block(&first);
+        if is_open {
+            a.use_it(&first);
+            a.drive(200);
+            a.press("Take it away");
+            a.rest();
+            assert!(a.items().is_empty(), "on no list");
+        } else {
+            let drive = a.drive_on(&first, 200);
+            a.move_away(&drive.id);
+        }
+        let meant = a.blocks()[0].meant();
+        a.app.keep_block(&next(2, 120), Some(&meant)).expect("room");
+        a.rest();
+        assert_eq!(a.old_blocks().len(), 1, "open: {is_open}");
+        if is_open {
+            continue;
+        }
+        a.app.act(&pages::Act::OpenBin, &a.w.ctx.clone());
+        a.turns(2);
+        a.press("Put all back");
+        a.rest();
+        a.says("1 older version of a block stays in the recycle bin.");
+        assert!(!a.w.text.contains("version of a save"));
+    }
+}
+
+/// Two clicks, one right after the other: the second counts, and its drive is on its own block.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_last_click_counts() {
+    let mut a = with_game(&Memory::default());
+    let (one, two) = (hill("One", 1, 100), hill("Two", 2, 200));
+    a.keep_block(&one);
+    a.keep_block(&two);
+    let drives = [a.drive_on(&one, 200), a.drive_on(&two, 200)];
+    for [first, second] in [[0, 1], [1, 0]] {
+        a.app.watch(&drives[first].file);
+        a.app.watch(&drives[second].file);
+        a.rest();
+        assert_eq!(Some(a.open_race()), drives[second].on);
+        a.says(&format!(
+            "With \"{}\" in place of sta/0x02",
+            ["One", "Two"][second]
+        ));
+        a.press("Take it away");
+        a.rest();
+        a.app.desk.notices.clear();
+    }
 }
