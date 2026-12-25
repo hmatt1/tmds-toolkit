@@ -103,6 +103,29 @@ pub fn free_place(ctx: &egui::Context) -> Option<egui::Rect> {
     last.rect.filter(|_| is_now)
 }
 
+fn picture_id() -> egui::Id {
+    egui::Id::unique("the picture under messages")
+}
+
+/// Where messages lie while nobody drives: over the picture of the open track, of the builder or of the block editor. `None`: none of them is shown.
+pub fn picture_place(ctx: &egui::Context) -> Option<egui::Rect> {
+    let last = ctx.data(|d| d.get_temp::<FreePlace>(picture_id()))?;
+    let is_now = ctx.cumulative_pass_nr() <= last.pass + 1;
+    last.rect.filter(|_| is_now)
+}
+
+/// `has_row`: at its upper edge are buttons, and messages lie below those.
+pub(super) fn tell_picture_place(ui: &egui::Ui, mut rect: egui::Rect, has_row: bool) {
+    if has_row {
+        *rect.top_mut() += 8.0 + ui.spacing().interact_size.y;
+    }
+    let place = FreePlace {
+        pass: ui.ctx().cumulative_pass_nr(),
+        rect: Some(rect),
+    };
+    ui.ctx().data_mut(|d| d.insert_temp(picture_id(), place));
+}
+
 /// What lies there.
 pub fn over_the_race() -> egui::Id {
     egui::Id::unique("over_the_race")

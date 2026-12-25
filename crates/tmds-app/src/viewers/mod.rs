@@ -217,11 +217,19 @@ pub trait SourceView {
         None
     }
     /// From which place the builder was opened, by its name; `None`: from a track, which is there again behind it. Whether somebody has just left it for that place.
-    fn is_behind_the_builder(&mut self, _place: Option<&str>) -> bool {
+    fn is_behind_the_builder(&mut self, _place: &str, _for_building: bool) -> bool {
         false
     }
     /// The best that the person has driven on each track, as far as the library knows.
     fn best_ones(&mut self, _all: &Rc<HashMap<TrackSource, Score>>) {}
+    /// The small picture of a track from above, if it is a view of tracks and has made it already.
+    fn picture_of(&self, _track: &TrackSource) -> Option<egui::TextureHandle> {
+        None
+    }
+    /// Makes the first one of these that is still missing. Whether there was one.
+    fn make_a_picture(&mut self, _ctx: &egui::Context, _of: &[TrackSource]) -> bool {
+        false
+    }
     /// What the open track is called, if it is a view of tracks. `None` as well while somebody builds: the builder has a bar of its own, and its own way back.
     fn is_about(&self) -> Option<String> {
         None

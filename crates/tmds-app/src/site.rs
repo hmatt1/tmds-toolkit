@@ -46,6 +46,10 @@ pub enum Page {
     Guide,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     ForPrograms,
+    /// How a computer learns to drive.
+    Training,
+    /// What is new in each version.
+    Changes,
     Issues,
 }
 
@@ -54,6 +58,8 @@ impl Page {
         let page = match self {
             Self::Guide => "blob/main/docs/guide.md",
             Self::ForPrograms => "blob/main/docs/scripting.md",
+            Self::Training => "blob/main/docs/training.md",
+            Self::Changes => "blob/main/CHANGELOG.md",
             Self::Issues => "issues",
         };
         format!("{PROJECT}/{page}")

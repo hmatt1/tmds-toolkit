@@ -101,6 +101,15 @@ fn said_at(split: Option<&Split>, ticks: f64, has_offset: bool) -> String {
     }
 }
 
+/// How many tries of trainings are shown. `None`: none.
+pub fn tries_in_words(s: &tmds_session::State) -> Option<String> {
+    match s.crowds().iter().map(|c| c.count().shown).sum() {
+        0 => None,
+        1 => Some("1 try".to_owned()),
+        n => Some(format!("{} tries", super::crowd_rows::grouped(n))),
+    }
+}
+
 impl TracksView {
     /// Under the picture: play, the timeline, and which ghosts are shown. Its height and the places of its buttons depend on
     /// the width alone, or a click would miss the button that has just moved, and the picture would change its size.
@@ -441,7 +450,10 @@ impl TracksView {
         let mut line = place(ui, rest, egui::Layout::left_to_right(egui::Align::Center));
         let list = self.playback.list();
         let on = list.iter().filter(|k| self.playback.is_on(**k)).count();
-        let text = format!("Ghosts: {on} of {} shown", list.len());
+        let text = match tries_in_words(&self.playback.state()) {
+            Some(tries) => format!("Ghosts: {on} of {} and {tries}", list.len()),
+            None => format!("Ghosts: {on} of {} shown", list.len()),
+        };
         // The square and the name say it, where there is no room for the word.
         let has_room = line.available_width() > 290.0;
         let w = &mut Widgets::new(&mut line, &self.playback.studio);

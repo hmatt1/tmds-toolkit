@@ -32,12 +32,17 @@ const PRINTED: &str = "keyboard.printed";
 /// That somebody has been told once that the page can be installed. A nag would come again.
 pub(super) const INSTALL_TOLD: &str = "app.install_told";
 
+/// The version whose news somebody has seen, or with which they have begun.
+const NEWS_SEEN: &str = "app.news_seen";
+/// The last version that has a page of news: not each one is worth a line.
+pub(in crate::app) const NEWS_OF: &str = "1.0.0";
+
 /// Where programs that have joined may have their videos put. It is a permission and no taste: "Usual settings" leaves it, and it holds in the window it was given in.
 const VIDEOS: &str = "programs.videos";
 
 /// Where somebody was and what they have, not how they like it: "Usual settings" leaves it, and another window does not take it over.
 fn is_place(name: &str) -> bool {
-    [VIEW, TRACK, BUILT, PRINTED, INSTALL_TOLD, VIDEOS].contains(&name)
+    [VIEW, TRACK, BUILT, PRINTED, INSTALL_TOLD, NEWS_SEEN, VIDEOS].contains(&name)
         || name.starts_with("window.")
 }
 
@@ -241,6 +246,23 @@ impl Remembered {
 }
 
 impl TmdsApp {
+    /// Whether Home says that there is something new: in the first visit with this version, to whoever was here before.
+    pub(in crate::app) fn has_news(&mut self) -> bool {
+        if let Some(known) = self.desk.news {
+            return known;
+        }
+        // Until the settings are there nobody knows.
+        if self.desk.remembered.read == 0 {
+            return false;
+        }
+        let views = &mut self.desk.remembered.views;
+        let seen = views.insert(NEWS_SEEN.into(), NEWS_OF.into());
+        let is_seen = seen.is_some_and(|v| v == NEWS_OF);
+        // Whoever brings their game just now is new here, and to them all of it is.
+        let was_here = self.desk.from_library.is_some();
+        *self.desk.news.insert(was_here && !is_seen)
+    }
+
     /// The folder that the person has chosen for programs' videos. What is remembered without its real place is no choice: it could be any folder by now.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn videos_folder(&self) -> Option<tmds_rpc::VideosFolder> {

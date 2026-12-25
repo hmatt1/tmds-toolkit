@@ -9,19 +9,19 @@ How the app is arranged, and where everything is. **State: built, but for sectio
 ```
 Home
 |- Tracks ........... all races, platform tracks, puzzles and your tracks -> an open track
-|- Replays .......... your drives, those of friends, the medal ghosts    -> an open track
+|- Replays .......... your drives, those of friends, trainings, medals   -> an open track
 |- Build ............ your tracks | your blocks                          -> the builder, the block editor
-|- Programs and AI .. programs that join; ghosts that a program has made
+|- Programs and AI .. programs that join; teaching a computer; ghosts that a program has made
 |- Library .......... everything that is stored; the recycle bin; export and import
 |- Explore the game . Blocks, Cars, Pictures, Sounds, Texts, Game files
 '- Settings ......... what holds everywhere
 ```
 
-- **Home.** At the top *Go on*: the track, or the page of the game, where somebody was the last time. Below it large tiles: *Drive*, *Watch ghosts*, *Build*; smaller ones for the rest. Then what is new in the library, a click from being seen.
+- **Home.** At the top *Go on*: the track, or the page of the game, where somebody was the last time. Below it large tiles: *Drive*, *Watch ghosts*, *Build*; smaller ones for the rest. Then what is new in the library, a click from being seen. Whoever comes from an older version has one line there in one visit, *What is new in 1.0.0*, which leads to the list of changes.
 - **Tracks.** One list with a search, a picture of each track from above, the medal somebody has there and their best time. Filters: *All, Races, Platform, Puzzles, Yours*, and the environment.
-- **Replays.** Every ghost that is stored, the newest first, with the track and the time: *Watch* (there *Save as video* is beside *Drive*), *Save as a file*. The game's medal ghosts are a filter of the same page.
+- **Replays.** Every ghost that is stored, the newest first, with a picture of the track from above, its name and the time: *Watch* (there *Save as video* is beside *Drive*), *Save as a file*. Trainings are below them, and have a filter. The game's medal ghosts are a filter of the same page, and a button below the list leads there.
 - **Build.** Tracks and own blocks side by side, on a phone below each other. Each half has one way to begin something new.
-- **Programs and AI.** The switch that lets programs join, and the ghosts that were made or trained elsewhere. It says plainly what does not work in a browser. It has the name that the owner has decided, which the guide and the answers of commands use as well; *AI* only where there is no room.
+- **Programs and AI.** The switch that lets programs join, how to teach a computer to drive, with the trainings that are stored, and the ghosts that programs have made. It says plainly what does not work in a browser. It has the name that the owner has decided, which the guide and the answers of commands use as well; *AI* only where there is no room.
 - **An open track** is what the view *Tracks* was: the picture, the list of tracks beside it, ghosts, details. It belongs to the place it was opened from.
 
 **Why the place is called *Tracks* and not *Drive*:** an open track has the button **Drive**, which puts somebody at the wheel. With a place of the same name in the bar above it, one word would do two things on one screen. On Home, where there is no such button, the tile says *Drive*.
@@ -40,6 +40,7 @@ Home
 
 - **At the top left of every page but Home, below the bar:** an arrow with the name of where it leads (*< Tracks*), and beside it the name of the page.
 - It leads **to where one came from**: from a track opened on Home to Home, from a track opened in Replays to Replays. From a place itself it leads to Home.
+- **Out of the builder** it is the same: to the track that was open before, or, where none was, to the place.
 - A phone's own "back" does the same, after it has closed what lies over the page ([touch.md](touch.md)).
 
 ## 4. Rules for every page
@@ -50,6 +51,8 @@ Home
 4. An empty list says what will be in it, and has the button that fills it.
 5. What a finger needs to know is on the button and not under the pointer.
 6. Something is set where it is seen, if it is about one picture (camera, time of day, markers), and in *Settings*, if it holds everywhere. What whoever drives needs at once (keys, sound, whom one races) is in the cards over the race as well: it is the same switch, and not another one.
+
+7. **A message moves nothing on an open track, in the builder and in the block editor:** it lies over the picture, since many come a moment after what they are about. On the other pages it is above the page.
 
 ## 5. Words
 
@@ -103,17 +106,15 @@ Checked against each row of [finding-things.md](finding-things.md) 1. **Open tra
 
 **What must not change:** links (`#track=`), `--view` with its names (`Tracks` is the open track, `Files` the game's files), all commands and their names, and what is remembered. A link, `--view` or a file that is dropped leads straight to its page, past Home. What was remembered as the last view is what *Go on* leads to.
 
-### What comes with the next merge
-
-It is built elsewhere at the same time, and its places are decided already:
+### What came with the merge for 1.0.0
 
 | What | Where |
 |---|---|
 | **Trainings**: one row above the ghosts of a track, with a card (colours, lines, a slider, *Keep this one*) | open track, *Ghosts and lines*; in the lists of **Replays** and **Programs and AI** a row of their own, *Watch* opens the track with them |
-| opening a `.ghostpack`; packs that are stored | **Replays** and **Programs and AI**, *Add a ghost*, which takes both, or drop it; **Library** as a kind of its own |
+| opening a `.ghostpack`; packs that are stored | **Replays**, *Add a ghost*, which takes both; **Programs and AI**, *Add a training*; or drop it; **Library** as a kind of its own |
 | how to train one (`docs/training.md`: a program for Python) | **Programs and AI**, a link beside that to the guide for scripts |
 | the page of a track of Nations Forever | a page of its own like that of any file that is opened; its track is then among *Your tracks* |
-| ***Into the real game*** from a track, and from a block | where *Share it* is: in the builder under *More*; **Build**, beside *Open*; the page of a block |
+| ***Into the real game*** from a track, and from a block | where *Share it* is: in the builder under *More*; the page of a block |
 
 ## 7. How it was built
 
@@ -121,7 +122,8 @@ In one go, since the bar needs all of its places at once: the open track is the 
 
 ## 8. Later
 
-- **Pictures in *Replays*,** and a filter by track.
+- **A filter by track** in *Replays*.
+- ***Into the real game* on *Build*,** beside *Open*: today it is a click further, in the builder.
 - **The list beside an open track** repeats *Tracks*, with *Build a track*, *Your tracks* and *Names in*. With *Tracks* it could be shorter, or closed at first.
 - **What is new** on Home without what somebody has seen already.
 - **After leaving the builder** *Go on* leads to the track that was open before, not to the one that was built.

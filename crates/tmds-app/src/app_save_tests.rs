@@ -849,7 +849,11 @@ fn a_single_file_on_a_phone() {
                 assert!(a.sees(said), "{size:?}: {said}\n{}", a.w.text);
             }
             assert!(!a.sees("List") && !a.sees("Filter paths"));
-            // Its lines scroll by themselves: the hash is wider than the smallest phone, and the rest stays where it is.
+            // What it is comes first; its size and its hash are beside its bytes.
+            assert!(!a.sees("SHA-1"));
+            a.click("Hex");
+            a.frames(2);
+            // Those lines scroll by themselves: the hash is wider than the smallest phone, and the rest stays where it is.
             let (hash, tab) = (a.w.find("SHA-1"), a.w.middle_of("Hex"));
             assert!(hash.is_some() && tab.is_some());
             if again && size[0] == 320 {
@@ -857,6 +861,8 @@ fn a_single_file_on_a_phone() {
                 assert_ne!(a.w.find("SHA-1"), hash, "scrolls");
                 assert_eq!(a.w.middle_of("Hex"), tab);
             }
+            a.click("Model");
+            a.frames(2);
             a.goes_back("Your save");
             a.frames(2);
             assert!(a.w.find("Now add your game").is_some() && !a.sees("Hex"));

@@ -231,6 +231,7 @@ impl TracksView {
         let by_finger = self.shaper.by_finger;
         self.points_over(ui, rect, by_finger);
         self.shaper_buttons(ui, rect, by_finger);
+        super::super::drive::tell_picture_place(ui, rect, true);
         focus_ring(ui, rect, &over.response);
     }
 

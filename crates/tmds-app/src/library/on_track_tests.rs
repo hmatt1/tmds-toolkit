@@ -82,7 +82,7 @@ impl App {
         });
     }
 
-    fn call(&self, name: &str, params: Json) -> Json {
+    pub(super) fn call(&self, name: &str, params: Json) -> Json {
         let r = self
             .app
             .host
@@ -909,6 +909,7 @@ fn undone_drives_wait_for_an_answer() {
         assert_eq!(a.names_there().len(), 3);
 
         // Until somebody lets it go.
+        a.app.desk.notices.clear();
         a.undo_key();
         let before = a.unsaved().len();
         a.press(if is_kept { "OK" } else { "Let it go" });
@@ -2582,8 +2583,11 @@ fn what_crashes_is_not_opened_again() {
     a.rest();
     let left = stored(&memory).expect("settings");
     assert_eq!(
-        (left.get("app"), &left["tracks"]),
-        (None, &json!({ "markers": false }))
+        (&left["app"], &left["tracks"]),
+        (
+            &json!({ "news_seen": "1.0.0" }),
+            &json!({ "markers": false })
+        )
     );
     drop(a);
     // Whoever comes back finds no note of it, and is not taken there again.

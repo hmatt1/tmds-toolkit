@@ -130,6 +130,11 @@ impl Builder {
         self.behind.is_some()
     }
 
+    /// A track is in it, and none was open before.
+    pub(in crate::tracks) fn is_first(&self) -> bool {
+        self.work.is_some() && self.came_from.is_none()
+    }
+
     pub(in crate::tracks) fn set_behind(&mut self, place: Option<&str>) {
         if self.behind.as_deref() != place {
             self.behind = place.map(str::to_owned);

@@ -832,6 +832,10 @@ impl Row<'_> {
 /// What the page *Replays* shows.
 pub struct Replays<'a> {
     pub ghosts: Vec<Row<'a>>,
+    /// The track of each from above, as far as it is made: its place is kept. Empty: a list without any.
+    pub pictures: Vec<Option<egui::TextureHandle>>,
+    /// The way to those of the game, below the others: whether it was pressed.
+    pub medals: Option<&'a mut bool>,
     pub can_keep: bool,
     pub keep: bool,
     pub changing: bool,
@@ -842,6 +846,11 @@ pub struct Replays<'a> {
 pub fn replays(ui: &mut egui::Ui, s: &mut Replays<'_>) -> Option<Act> {
     page(ui, "replays", |ui| {
         let act = ghosts(ui, s);
+        if let Some(pressed) = &mut s.medals {
+            ui.add_space(12.0);
+            **pressed = ui.button("Watch the medal ghosts").clicked();
+            ui.weak("Gold, silver and bronze, on each of the game's 90 races.");
+        }
         ui.add_space(12.0);
         act
     })
@@ -853,11 +862,22 @@ pub fn ghosts(ui: &mut egui::Ui, s: &mut Replays<'_>) -> Option<Act> {
     for (i, row) in s.ghosts.iter().enumerate() {
         let clicked = ui.push_id(("replay", i), |ui| {
             // To watch it, and to give it away: what somebody comes for.
-            item(ui, row, (s.can_keep, s.keep, 2), s.changing, s.renaming)
+            let look = Look {
+                most: 2,
+                picture: s.pictures.get(i).map(Option::as_ref),
+            };
+            item(ui, row, (s.can_keep, s.keep), look, s.changing, s.renaming)
         });
         act = act.or(clicked.inner);
     }
     act
+}
+
+/// How a thing is shown. `most`: so many of its buttons are beside it, and the others under *More*. `picture`: `Some(None)` is one that is still to be made.
+#[derive(Clone, Copy)]
+struct Look<'a> {
+    most: usize,
+    picture: Option<Option<&'a egui::TextureHandle>>,
 }
 
 /// A name with what there is to say about it, and buttons beside it, or below it on a phone.
@@ -865,9 +885,20 @@ fn row(
     ui: &mut egui::Ui,
     name: &str,
     (about, warn): (String, bool),
+    picture: Option<Option<&egui::TextureHandle>>,
     buttons: impl FnOnce(&mut egui::Ui, bool),
 ) {
     let text = |ui: &mut egui::Ui| {
+        if let Some(picture) = picture {
+            let (at, _) = ui.allocate_exact_size(egui::vec2(66.0, 40.0), egui::Sense::hover());
+            match picture {
+                Some(t) => egui::Image::new(t).corner_radius(3.0).paint_at(ui, at),
+                None => {
+                    let ground = ui.visuals().faint_bg_color;
+                    ui.painter().rect_filled(at, 3.0, ground);
+                }
+            }
+        }
         ui.vertical(|ui| {
             let name = egui::RichText::new(name).strong().size(15.0);
             ui.add(egui::Label::new(name).truncate());
@@ -879,7 +910,10 @@ fn row(
         });
     };
     if ui.available_width() < 480.0 {
-        text(ui);
+        match picture {
+            Some(_) => drop(ui.horizontal(text)),
+            None => text(ui),
+        }
         ui.horizontal_wrapped(|ui| buttons(ui, false));
     } else {
         // As high as its two lines, not as all that is left of the page.
@@ -893,11 +927,12 @@ fn row(
     }
 }
 
-/// One thing of the library. `keep`: the box is ticked. `most`: so many of its buttons are beside it, and the others under *More*.
+/// One thing of the library. `keep`: the box is ticked.
 fn item(
     ui: &mut egui::Ui,
     of: &Row<'_>,
-    (can_keep, keep, most): (bool, bool, usize),
+    (can_keep, keep): (bool, bool),
+    Look { most, picture }: Look<'_>,
     changing: bool,
     renaming: &mut Option<(Thing, String)>,
 ) -> Option<Act> {
@@ -955,7 +990,7 @@ fn item(
                     act = Some(a.clone());
                 }
             };
-        row(ui, of.name, of.about(), |ui, from_the_end| {
+        row(ui, of.name, of.about(), picture, |ui, from_the_end| {
             let menu = |ui: &mut egui::Ui, button: &mut dyn FnMut(&mut egui::Ui, usize)| {
                 if !rest.is_empty() {
                     ui.menu_button("More", |ui| {
@@ -1110,14 +1145,20 @@ fn bin_contents(ui: &mut egui::Ui, s: &BinShown<'_>) -> Option<Act> {
         ui.push_id(&r.meant.0, |ui| {
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                row(ui, r.name, (r.what.clone(), false), |ui, from_the_end| {
-                    let both = if from_the_end {
-                        [delete, back]
-                    } else {
-                        [back, delete]
-                    };
-                    both.into_iter().for_each(|b| button(ui, b));
-                });
+                row(
+                    ui,
+                    r.name,
+                    (r.what.clone(), false),
+                    None,
+                    |ui, from_the_end| {
+                        let both = if from_the_end {
+                            [delete, back]
+                        } else {
+                            [back, delete]
+                        };
+                        both.into_iter().for_each(|b| button(ui, b));
+                    },
+                );
             });
         });
     }
@@ -1195,7 +1236,11 @@ fn contents(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
                 item(
                     ui,
                     row,
-                    (can_keep, *s.keep, usize::MAX),
+                    (can_keep, *s.keep),
+                    Look {
+                        most: usize::MAX,
+                        picture: None,
+                    },
                     s.changing,
                     s.renaming,
                 )
