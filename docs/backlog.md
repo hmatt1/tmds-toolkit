@@ -36,7 +36,7 @@ What 1.0.0 does not have. Nobody is working on *Later* and nobody has promised i
 **Training** ([training-plan.md](studio/training-plan.md))
 - *Improve this part:* one section of your own drive gets faster. Starting inside a drive works; choosing the section and the search are missing.
 - *Any track:* one agent for many tracks. The sense `road` is the groundwork; training on several tracks at once is missing.
-- *The hard tracks:* loops, steep walls and platform. The way to the finish that the kit works out is still wrong in places.
+- *The hard tracks:* loops, steep banks, narrow high roads and platform tracks. On two of the five that fail, the way that the kit shows still turned back behind the first checkpoint: start there.
 - *Starting further along:* tried, and by itself it hardly helped. Again once those ways are right.
 - Packs of tries with the cars on the graphics card.
 - More ways to learn, and watching while it still trains.
