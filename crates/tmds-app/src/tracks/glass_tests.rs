@@ -57,7 +57,7 @@ impl Show {
             ..Camera::default()
         };
         let cars = far_first(cars, eye);
-        self.garage.prepare(light, true, &cars);
+        self.garage.prepare(light, true, &cars, &[]);
         let draws = self.garage.draws(Some(self.env), light, true, (&cars, eye));
         let floor = ModelTransform {
             rotation: math::IDENTITY3,
@@ -170,7 +170,7 @@ fn only_the_car_itself_hides_the_lines() {
     let light = RaceConfig::default();
     let eye = [0.0, 2.0, -7.0];
     let hiding = |s: &mut Show, car: Car| {
-        s.garage.prepare(light, true, &[car]);
+        s.garage.prepare(light, true, &[car], &[]);
         let all = s
             .garage
             .draws(Some(Environment::Stadium), light, true, (&[car], eye));
@@ -251,7 +251,7 @@ fn see_through_cars_shine_through_each_other_and_have_lamps() {
         let mut draws = |lamps: [u8; 2]| {
             let car = [s.car([0.0; 2], 50, Some(lamps))];
             let light = RaceConfig::default();
-            s.garage.prepare(light, true, &car);
+            s.garage.prepare(light, true, &car, &[]);
             let all = s.garage.draws(Some(env), light, true, (&car, eye));
             all.len()
         };

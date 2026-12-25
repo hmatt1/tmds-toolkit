@@ -69,6 +69,10 @@ that is what `tmds-models` and `tmds` need.
   `texture: Some((k, &image))` draws a separately uploaded `GpuImage` in place of the model's texture `k`, of any size
   (coordinates are in texels): a car's 16 skins are one model and 16 images. `shadow: true` draws the model as a shadow
   volume (below).
+  **Crowds:** `render_crowd` takes `Crowd { model, places, materials, texture, before }` as well: one model at up to 65 536 places
+  (`limits::MAX_CROWD_PLACES`), each turned, moved and, if wanted, tinted, in as many draws as the model has meshes. A place is 52 bytes in one
+  vertex buffer, and the shader does with it what `plan_instance` does for the others. No scale, no billboards, no shadow volumes, and translucent
+  pixels come mesh by mesh. `tests/crowd.rs` compares it with the same models one by one.
   `Scene::model` is not used: overlays are drawn in world space (`p · draw.matrix · view · projection`). **The
   caller decides the order; nothing is sorted**: opaque pixels are drawn first and translucent ones after them, both in
   list order. Where two translucent pixels with the same polygon ID overlap, the first in the list shows (deviation 21),

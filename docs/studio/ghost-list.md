@@ -125,8 +125,17 @@ was done. **60 pictures a second leave 16.7 ms.** Names over the cars were on, a
 
 - **On a busier computer**, the same day with three emulators running and the changes of the review in: 101 cars 2.5 to 2.7 ms (95 % under 3.4 ms), see-through 2.8 to 3.7 ms (4.5 ms), 501 cars 9.1 to 9.5 ms (11.3 ms), see-through 13.3 to 15.3 ms (17.8 ms), and 500 ghosts changed in every picture
   17.4 to 18.4 ms, which is more than there is. The picture alone, which the review has not touched, was slower by the same share.
-- So there are **no simpler cars far away**: 100 detailed ones take a sixth of the time there is. **Detailed cars** switches to the simple ones by hand.
+- **Since 2026-12-25** only the 200 nearest cars are drawn one by one with all their parts and shadows, and besides them those whose lamps or smoke are shown. All others are the game's simple cars without shadows, drawn together
+  (`garage.rs`, `NEAREST`). Up to 200 cars nothing is different. **Detailed cars** still switches to the simple ones by hand.
 - The list paints only the rows that can be seen, and works out its order once for each change.
 - The commands alone, for 500 ghosts at once: a change of all 1.3 ms, starts in a row 0.7 ms, a new order 0.7 ms, undo 0.6 ms, the table out 0.6 ms and its preview 1.5 ms.
 
-To repeat: `a_crowd_with_its_list_takes`, `a_crowd_of_ghosts_takes` and, in `tmds-session`, `what_five_hundred_cost`.
+**Before and after that,** the same computer at 27 to 99 % load, ghosts that all differ a little, the picture without the page, detailed cars, behind the car, median (with more ghosts than can be shown today; the limits were raised for it):
+
+| Ghosts | Before | After | After, with all lines |
+|---|---|---|---|
+| 500 | 7 ms | 2.6 ms | 4.6 ms |
+| 1000 | 14 to 16 ms | 3.3 to 3.6 ms | 8.7 ms |
+| 5000 | 73 to 92 ms | 12 ms | 44 ms |
+
+To repeat: `what_a_crowd_costs`, `a_crowd_with_its_list_takes`, `a_crowd_of_ghosts_takes` and, in `tmds-session`, `what_five_hundred_cost`.

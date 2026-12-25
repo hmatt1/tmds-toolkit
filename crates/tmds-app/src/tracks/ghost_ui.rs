@@ -240,7 +240,19 @@ impl TracksView {
             self.rigs = Some(library.map(|l| Environment::ALL.map(|e| l.rig(e))));
             return true;
         }
-        self.screen.load_car(env, self.playback.detailed, skins)
+        if self
+            .screen
+            .load_car(env, self.playback.detailed, skins.iter().copied())
+        {
+            return true;
+        }
+        // Those that are drawn together are always the simple ones.
+        let is_crowd = {
+            let s = self.playback.state();
+            let shown = s.race.iter().flat_map(|r| r.shown(&s.doc));
+            shown.count() > super::garage::NEAREST
+        };
+        is_crowd && self.screen.load_car(env, false, skins)
     }
 
     pub(super) fn rig(&self) -> Option<&CarRig> {

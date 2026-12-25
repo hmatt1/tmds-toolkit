@@ -51,8 +51,8 @@ pub mod track;
 pub use check::{ModelStats, validate_model};
 #[cfg(feature = "gpu")]
 pub use gpu::{
-    COLOR_FORMAT, DEPTH_EQUAL_TOLERANCE, DrawInstance, GpuImage, GpuModel, GpuWork,
-    MAX_TARGET_SIDE, OffscreenTarget, Renderer, RgbaImage, SceneStats, png_rgba,
+    COLOR_FORMAT, Crowd, CrowdPlace, DEPTH_EQUAL_TOLERANCE, DrawInstance, GpuImage, GpuModel,
+    GpuWork, MAX_TARGET_SIDE, OffscreenTarget, Renderer, RgbaImage, SceneStats, png_rgba,
     validate_instances,
 };
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]

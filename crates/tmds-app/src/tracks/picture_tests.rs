@@ -147,7 +147,9 @@ fn all_ghosts_that_can_be_shown_are_drawn_with_their_lines() {
     p.start(stage(&[A], 10, TimeOfDay::Day), false);
     while p.load(Some(&mut r), Duration::ZERO) {}
     let env = Environment::Stadium;
-    while p.load_car(Some(&mut r), env, true, 0..5) {}
+    for detailed in [true, false] {
+        while p.load_car(Some(&mut r), env, detailed, 0..5) {}
+    }
     let lines: Vec<LineDraw> = (0..MOST)
         .map(|i| {
             let mut l = LineOverlay::new();
@@ -177,8 +179,43 @@ fn all_ghosts_that_can_be_shown_are_drawn_with_their_lines() {
     assert_eq!((&p.errors.render, &p.lines.error), (&None, &None));
     assert_eq!((r.take_error(), p.drop_failed()), (None, false));
     let log = draw_log::take();
-    assert!(log[0].contains(&format!(" {MOST} shadows")), "{log:?}");
+    // The nearest one by one, and the others together: nobody is missing.
+    let far = MOST - super::garage::NEAREST;
+    let want = format!(" {} shadows {far} in crowds", super::garage::NEAREST);
+    assert!(log[0].contains(&want), "{log:?}");
     assert_eq!(log[0].matches(" 1t").count(), MOST);
+}
+
+/// Which cars are drawn one by one. A few are drawn as ever, in their order.
+#[test]
+fn the_nearest_cars_are_drawn_one_by_one() {
+    use super::garage::{NEAREST, alike, near_and_many};
+    let eye = [320.0, 5.0, 320.0];
+    let at = |c: &Car| c.parts.body.m[3];
+    let far = |c: &Car| -> f64 {
+        let d = |k: usize| f64::from(at(c)[k]) / 4096.0 - f64::from(eye[k]);
+        (0..3).map(|k| d(k).powi(2)).sum()
+    };
+    let few = cars(NEAREST);
+    let (near, many) = near_and_many(&few, eye);
+    assert!(many.is_empty() && near.iter().map(at).eq(few.iter().map(at)));
+
+    let mut all = cars(NEAREST + 300);
+    // The last one is the farthest, and has its lamps lit.
+    let lit = all.len() - 1;
+    all[lit].lamps = Some([31, 0]);
+    all[lit].parts.body.m[3][0] += 4096 * 5000;
+    all[7].solid = 50;
+    let (near, many) = near_and_many(&all, eye);
+    assert_eq!((near.len(), many.len()), (NEAREST, 300));
+    assert_eq!(near.iter().filter(|c| c.lamps.is_some()).count(), 1);
+    let farthest = near.iter().filter(|c| c.lamps.is_none()).map(far);
+    let farthest = farthest.fold(0.0, f64::max);
+    assert!(many.iter().all(|c| far(c) >= farthest));
+    assert!(many.is_sorted_by(|a, b| far(a) <= far(b) + 1e-3));
+
+    // Five paints, and the one that can be seen through by itself.
+    assert_eq!(alike(&all).len(), 6);
 }
 
 /// The code of a file, without its comments and its tests.

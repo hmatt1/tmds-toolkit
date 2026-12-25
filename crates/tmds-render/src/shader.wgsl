@@ -15,6 +15,7 @@ struct Frame {
     fog_params: vec4<f32>,             // enabled, offset, step, depth units per view unit
     wire_color: vec4<f32>,             // 0-1
     misc: vec4<u32>,                   // view mode, toon shading (0 toon, 1 highlight)
+    view: mat4x4<f32>,                 // for crowds: the others have it in their own matrices
 };
 
 struct Draw {
@@ -36,6 +37,7 @@ const FLAG_TEXTURED: u32 = 4u;
 const FLAG_DEPTH_EQUAL: u32 = 8u;
 const FLAG_FOG: u32 = 16u;
 const FLAG_TRANSLUCENT_PASS: u32 = 32u;
+const FLAG_ENVMAP: u32 = 64u;  // only in crowds: the texture matrix still wants the normal in view space
 
 const MODE_MODULATE: u32 = 0u;
 const MODE_DECAL: u32 = 1u;
@@ -66,6 +68,23 @@ struct VsOut {
     @location(1) st: vec2<f32>,
     @location(2) w: f32,
     @location(3) nview: vec3<f32>,
+};
+
+// One of many, all of the same model.
+struct VsPlace {
+    @location(5) x: vec4<f32>,     // where the model's x axis goes; its place, x
+    @location(6) y: vec4<f32>,
+    @location(7) z: vec4<f32>,
+    @location(8) tint: vec4<f32>,  // colour, and how much of it
+};
+
+struct VsOutMany {
+    @builtin(position) @invariant pos: vec4<f32>,
+    @location(0) color: vec3<f32>,
+    @location(1) st: vec2<f32>,
+    @location(2) w: f32,
+    @location(3) nview: vec3<f32>,
+    @location(4) @interpolate(flat) tint: vec4<f32>,
 };
 
 struct FsOut {
@@ -137,14 +156,42 @@ fn vs_wire(in: VsIn) -> VsOut {
     return out;
 }
 
+fn many(in: VsIn, p: VsPlace) -> VsOutMany {
+    // In a crowd the draw's matrices only go as far as the model.
+    let at = (d.model_view * vec4<f32>(in.pos, 1.0)).xyz;
+    let n = (d.normal_view * vec4<f32>(in.normal, 0.0)).xyz;
+    let world = p.x.xyz * at.x + p.y.xyz * at.y + p.z.xyz * at.z + vec3<f32>(p.x.w, p.y.w, p.z.w);
+    let turned = p.x.xyz * n.x + p.y.xyz * n.y + p.z.xyz * n.z;
+    let nv = (f.view * vec4<f32>(turned, 0.0)).xyz;
+    let is_mirror = (d.p0.y & FLAG_ENVMAP) != 0u;
+    let v = lit_vertex(in, f.view * vec4<f32>(world, 1.0), nv, select(in.normal, nv, is_mirror));
+    return VsOutMany(v.pos, v.color, v.st, v.w, v.nview, p.tint);
+}
+
+@vertex
+fn vs_many(in: VsIn, p: VsPlace) -> VsOutMany {
+    return many(in, p);
+}
+
+@vertex
+fn vs_wire_many(in: VsIn, p: VsPlace) -> VsOutMany {
+    var out = many(in, p);
+    out.pos.z = max(out.pos.z - 0.0005 * out.pos.w, 0.0);
+    return out;
+}
+
 fn vertex(in: VsIn) -> VsOut {
+    let nv = (d.normal_view * vec4<f32>(in.normal, 0.0)).xyz;
+    return lit_vertex(in, d.model_view * vec4<f32>(in.pos, 1.0), nv, in.normal);
+}
+
+// `pv`, `nv`: the vertex and its normal as the camera sees them. `tn`: the normal that the texture goes by.
+fn lit_vertex(in: VsIn, pv: vec4<f32>, nv: vec3<f32>, tn: vec3<f32>) -> VsOut {
     var out: VsOut;
-    let pv = d.model_view * vec4<f32>(in.pos, 1.0);
     out.pos = f.proj * pv;
     out.w = -pv.z;
     let has_normal = (in.vflags & 8u) != 0u;
     let lit = (in.vflags & 1u) != 0u;
-    let nv = (d.normal_view * vec4<f32>(in.normal, 0.0)).xyz;
     out.nview = select(vec3<f32>(0.0), nv, has_normal);
 
     var vc: vec3<f32>;
@@ -163,7 +210,7 @@ fn vertex(in: VsIn) -> VsOut {
     out.color = vc;
 
     let st0 = select(d.p2.xy, in.st, (in.vflags & 4u) != 0u);
-    out.st = texgen(in.pos, in.normal, has_normal, st0);
+    out.st = texgen(in.pos, tn, has_normal, st0);
     return out;
 }
 
@@ -274,6 +321,21 @@ fn debug_color(in: VsOut, textured: bool) -> vec3<f32> {
 
 @fragment
 fn fs_main(in: VsOut) -> FsOut {
+    return pixel(in, vec4<f32>(0.0));
+}
+
+@fragment
+fn fs_many(in: VsOutMany) -> FsOut {
+    return pixel(VsOut(in.pos, in.color, in.st, in.w, in.nview), in.tint);
+}
+
+// A tint keeps light and shade: it takes the place of the colour, not of how bright it is.
+fn tinted(c6: vec3<f32>, tint: vec4<f32>) -> vec3<f32> {
+    let bright = dot(c6, vec3<f32>(0.299, 0.587, 0.114)) / 63.0;
+    return mix(c6, tint.rgb * 63.0 * (0.35 + 0.65 * bright), tint.a);
+}
+
+fn pixel(in: VsOut, tint: vec4<f32>) -> FsOut {
     var out: FsOut;
     out.w = in.w;
     let flags = d.p0.y;
@@ -319,6 +381,9 @@ fn fs_main(in: VsOut) -> FsOut {
         discard;
     }
     var c6 = px.rgb;
+    if (tint.a > 0.0) {
+        c6 = tinted(c6, tint);
+    }
     if (f.fog_params.x != 0.0 && (flags & FLAG_FOG) != 0u) {
         c6 = apply_fog(c6, in.w);
     }

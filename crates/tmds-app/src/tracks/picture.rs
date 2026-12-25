@@ -25,7 +25,7 @@ use tmds_render::{
 use web_time::Duration;
 
 use super::fit::{Fit, fit};
-use super::garage::{Car, Garage, far_first};
+use super::garage::{Car, Garage, alike, far_first, near_and_many};
 use super::held_lines::{HeldLines, LineDraw};
 use super::held_over::{HeldOver, PictureDraw};
 use super::in_place::{InPlace, Stand, Worn};
@@ -400,8 +400,10 @@ impl TrackPicture {
         let draws: Vec<_> = overlays.chain(self.lines.draws(f.lines)).collect();
         let c = f.cars;
         let light = stage.plan.config;
-        let sorted = far_first(c.cars, f.camera.eye);
-        self.garage.prepare(light, c.detailed, &sorted);
+        let (near, many) = near_and_many(c.cars, f.camera.eye);
+        let (sorted, many) = (far_first(&near, f.camera.eye), alike(&many));
+        self.garage.prepare(light, c.detailed, &sorted, &many);
+        let crowds = self.garage.crowds(c.env, light, &many);
         let seen = (&sorted, f.camera.eye);
         let mut cars = self.garage.draws(c.env, light, c.detailed, seen);
         cars.extend(self.smoke.draws(&f.camera, f.smoke));
@@ -418,8 +420,8 @@ impl TrackPicture {
             instances = stage.instances(&f.camera, f.sky_angle, fit.sky, cars, &[]);
         }
         #[cfg(all(test, not(target_arch = "wasm32")))]
-        super::draw_log::note(target, &instances, &s, &draws, f.over);
-        let drawn = renderer.render_scene(target, &instances, &s, &draws);
+        super::draw_log::note(target, (&instances, &crowds), &s, &draws, f.over);
+        let drawn = renderer.render_crowd(target, &instances, &crowds, &s, &draws);
         let drawn = drawn.and_then(|_| renderer.draw_over(target, &self.over.draws(f.over)));
         self.errors.render = drawn
             .err()
