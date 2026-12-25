@@ -284,6 +284,15 @@ fn it_waits_while_nobody_can_drive() {
     assert_eq!(held, Buttons::NONE, "typing somewhere: it rolls on");
     s.let_go(true);
     assert_eq!(wheel(&s).status(), Status::Paused);
+    // Somebody is in the middle of it: a page asks before it is left. Not in the countdown, where nothing is lost.
+    let mut s = driving();
+    call(&mut s, ME, "drive.restart", json!({}));
+    call(&mut s, ME, "drive.resume", json!({}));
+    assert!(!s.state().is_on_the_way());
+    until(&mut s, 5);
+    assert!(s.state().is_on_the_way());
+    s.let_go(true);
+    assert!(s.state().is_on_the_way(), "also while it is paused");
     // Whoever drives by commands needs no picture.
     let mut s = session();
     call(&mut s, SCRIPT, "drive.start", json!({}));

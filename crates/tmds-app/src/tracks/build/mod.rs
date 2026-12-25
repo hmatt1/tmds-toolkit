@@ -99,6 +99,13 @@ pub struct Builder {
     heard: Vec<Cue>,
 }
 
+impl Builder {
+    /// Whether a track is being built now.
+    pub(in crate::tracks) fn is_open(&self) -> bool {
+        self.work.is_some()
+    }
+}
+
 /// The track in the builder, and what somebody is doing with it.
 struct Work {
     number: u32,

@@ -97,6 +97,27 @@ impl Mode {
     }
 }
 
+impl Mode {
+    /// The same for whoever has no mouse.
+    pub fn help_for_fingers(self) -> &'static str {
+        match self {
+            Mode::Overview => {
+                "Drag to turn, two fingers to move and zoom, tap twice to see the whole track again."
+            }
+            Mode::Fly => "Drag to look around.",
+            Mode::Start => {
+                "The game's own camera at the start line. Drag to look around from here."
+            }
+            Mode::Follow => {
+                "Drag to look at the car from another side, two fingers to go closer or farther, tap twice to go back behind it."
+            }
+            Mode::Above => {
+                "Drag to turn, two fingers to zoom, tap twice to look straight down again."
+            }
+        }
+    }
+}
+
 /// An orbit framing a track from above, in a view `aspect` times as wide as high: centred on the blocks and as close
 /// as they allow with a margin. `bounds` is the track's box, `points` the corners of what must be in view (the box
 /// alone would leave room for the empty air above most of the track).

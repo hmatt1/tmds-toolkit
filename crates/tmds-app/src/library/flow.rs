@@ -28,6 +28,7 @@ use crate::library::pages::{self, Act, Export, HERE, Place, Promise, Saves, Stat
 use crate::library::store::{Answer, Before, Trouble, now};
 use crate::library::{Done, Exported, Library, bytes_to_keep, rules};
 use crate::loader::{LoadEvent, LoadTimings};
+use crate::phone;
 use crate::rom_source::RomSource;
 use crate::save::{Kind, Saver};
 use crate::viewers::{self, OpenSave, SaveRequest, SourceContext, extension};
@@ -73,6 +74,8 @@ const MAX_OFFERED: usize = 3;
 const SAY_AGAIN_AFTER: Duration = Duration::from_secs(4);
 /// From then on the empty window says that something is being done.
 const SAY_AFTER: Duration = Duration::from_millis(700);
+/// How wide the menu is beside a view, on a phone that lies on its side.
+const BESIDE: f32 = 112.0;
 /// How often the empty window looks at the clock.
 const LOOK_EVERY: Duration = Duration::from_millis(250);
 /// A save that comes is compared with those that are kept. It waits for them, but not for ever.
@@ -341,6 +344,8 @@ pub struct Notice {
     saves: Option<(Saves, Vec<u32>)>,
     /// The same for ghosts that are only open, and whether they were kept before.
     ghosts: Option<(bool, Vec<u32>)>,
+    /// It has been on the screen. On a phone they come one after the other.
+    seen: std::cell::Cell<bool>,
 }
 
 impl Notice {
@@ -353,6 +358,7 @@ impl Notice {
             what,
             saves: None,
             ghosts: None,
+            seen: Default::default(),
         }
     }
 
@@ -2071,9 +2077,9 @@ impl TmdsApp {
         });
     }
 
-    /// Something new begins. Questions stay, and so do ghosts that can come back: what they are about is open nowhere else.
-    fn clear_notices(&mut self) {
-        let stays = |n: &Notice| n.is_question() || n.holds_ghosts();
+    /// Something new begins. Questions stay, and so do ghosts that can come back: what they are about is open nowhere else. And what nobody has seen yet.
+    pub(super) fn clear_notices(&mut self) {
+        let stays = |n: &Notice| n.is_question() || n.holds_ghosts() || !n.seen.get();
         self.desk.notices.retain(stays);
     }
 
@@ -2088,13 +2094,36 @@ impl TmdsApp {
         let changing = self.desk.library.is_changing();
         let mut chosen = None;
         let all = self.desk.notices.iter().enumerate();
-        for (i, n) in all.filter(|(_, n)| !only_questions || n.is_waited_for()) {
+        let all = all.filter(|(_, n)| !only_questions || n.is_waited_for());
+        let mut all: Vec<_> = all.collect();
+        let count = all.len();
+        let is_phone = phone::held(ui.ctx()) != phone::Held::No;
+        if is_phone {
+            // What waits for an answer, then what did not work, else the newest: it is about what somebody has just done. The others come after it.
+            let waits = all.iter().rposition(|(_, n)| n.is_waited_for());
+            let warns = || all.iter().rposition(|(_, n)| n.warn);
+            let first = waits.or_else(warns).or(count.checked_sub(1));
+            all = first.map(|k| all.swap_remove(k)).into_iter().collect();
+        }
+        for (i, n) in all {
+            phone::says(ui.ctx());
+            n.seen.set(true);
             ui.push_id(n.id, |ui| {
-                ui.horizontal_wrapped(|ui| {
+                let says = |ui: &mut egui::Ui| {
                     if n.warn {
                         ui.colored_label(ui.visuals().warn_fg_color, &n.text);
                     } else {
                         ui.strong(&n.text);
+                    }
+                };
+                // Between large buttons the lines of a text would be far apart.
+                let is_above = phone::held(ui.ctx()) == phone::Held::Upright;
+                if is_above {
+                    says(ui);
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if !is_above {
+                        says(ui);
                     }
                     if n.asks_to_delete() {
                         let yes = n.what[0].label(&self.desk.saves, false);
@@ -2115,6 +2144,9 @@ impl TmdsApp {
                     // A question is answered, not dismissed.
                     if !n.is_question() && ui.button("OK").clicked() {
                         chosen = Some((i, None));
+                    }
+                    if is_phone && count > 1 {
+                        ui.weak(format!("1 of {count}"));
                     }
                 });
             });
@@ -2979,7 +3011,19 @@ impl TmdsApp {
         // At the start it comes with the game, or not at all.
         let starting = self.desk.is_starting() && self.desk.page == Page::Views;
         if !self.desk.is_bare() && !starting {
-            egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+            match phone::held(ui.ctx()) {
+                phone::Held::No => {
+                    egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+                }
+                phone::Held::Upright => {
+                    let row = egui::Panel::top("menu");
+                    row.show(ui, |ui| ui.horizontal(|ui| self.small_menu(ui)));
+                }
+                phone::Held::Lying => {
+                    let beside = egui::Panel::left("menu_beside").exact_size(BESIDE);
+                    beside.resizable(false).show(ui, |ui| self.menu_beside(ui));
+                }
+            }
         }
         if self.desk.page == Page::Single {
             egui::Panel::top("single").show(ui, |ui| self.single_bar(ui));
@@ -2987,13 +3031,117 @@ impl TmdsApp {
         if self.is_at_the_race() {
             return self.over_the_race(ui);
         }
-        if !self.desk.notices.is_empty() {
+        let (first, view_first) = self.not_stored_comes_first(ui.ctx());
+        if !self.desk.notices.is_empty() && !first {
             egui::Panel::top("notices").show(ui, |ui| self.notice_bar(ui, false));
         }
-        if self.has_only_here() {
+        if self.has_only_here() && !view_first && !phone::has_said(ui.ctx()) {
             egui::Panel::top("only_here").show(ui, |ui| self.only_here_bar(ui, true));
+            phone::says(ui.ctx());
         }
-        self.undone_bar(ui);
+        if !phone::has_said(ui.ctx()) {
+            self.undone_bar(ui);
+        }
+    }
+
+    /// On a phone, where only one message has room: whether "not stored" comes before what the app has to tell, which is so unless that is a question or did not
+    /// work; and whether it is the view that says it, below.
+    fn not_stored_comes_first(&mut self, ctx: &egui::Context) -> (bool, bool) {
+        if phone::held(ctx) == phone::Held::No {
+            return (false, false);
+        }
+        let is_new = self.only_here_is_new();
+        let mut all = self.desk.notices.iter();
+        let is_urgent = all.any(|n| n.is_waited_for() || n.warn);
+        let by_the_view = phone::is_wanted(ctx) && !is_new;
+        (
+            !is_urgent && (is_new || by_the_view),
+            !is_urgent && by_the_view,
+        )
+    }
+
+    /// How many pages somebody has opened from another one, as the recycle bin from the library: each has its own "back".
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(super) fn pages_deep(&self) -> usize {
+        let of = |page| match page {
+            Page::Views => 0,
+            Page::Library | Page::Single => 1,
+            Page::Bin => 2,
+        };
+        let card = usize::from(self.desk.page == Page::Library && self.desk.room.is_some());
+        match self.desk.page {
+            Page::Single => 1 + of(self.desk.back),
+            page => of(page) + card,
+        }
+    }
+
+    /// From the library, or from a single file, to where one came from. Whether there is such a page. `does`: do it.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(super) fn leaves_page(&mut self, does: bool) -> bool {
+        // The card with what would go into the bin.
+        if self.desk.page == Page::Library && self.desk.room.is_some() {
+            if does {
+                self.desk.room = None;
+            }
+            return true;
+        }
+        let to = match self.desk.page {
+            Page::Views => return false,
+            Page::Library => Page::Views,
+            Page::Bin => Page::Library,
+            Page::Single => self.desk.back,
+        };
+        if does {
+            self.desk.page = to;
+        }
+        true
+    }
+
+    /// For a phone: the views are in a list, so that all of it is one row.
+    fn small_menu(&mut self, ui: &mut egui::Ui) {
+        self.library_buttons(ui);
+        if self.source_views.is_empty() {
+            return;
+        }
+        let shown = (self.desk.page == Page::Views).then_some(self.mode);
+        let title = |mode: Option<usize>| match mode.and_then(|i| self.source_views.get(i)) {
+            Some(v) => v.title(),
+            None => FILES_VIEW,
+        };
+        let now = shown.map_or("Go to", title);
+        let titles = self.source_views.iter().map(|v| v.title());
+        let mut chosen = shown;
+        let wide = ui.available_width();
+        let button = crate::widgets::opens(ui, now, shown.is_some(), wide);
+        let list = egui::Popup::menu(&button).show(|ui| {
+            phone::dress_list(ui);
+            phone::scrolls(ui, |ui| mode_buttons(ui, &mut chosen, titles))
+        });
+        if list.is_some_and(|l| l.inner)
+            && let Some(mode) = chosen
+        {
+            self.mode = mode;
+            self.desk.page = Page::Views;
+        }
+    }
+
+    /// The same on its side, and below it what belongs to the view.
+    fn menu_beside(&mut self, ui: &mut egui::Ui) {
+        let layout = egui::Layout::top_down_justified(egui::Align::Center);
+        let area = egui::ScrollArea::vertical().id_salt("menu_beside");
+        area.show(ui, |ui| {
+            ui.with_layout(layout, |ui| {
+                // The names of tracks need all of the width.
+                ui.spacing_mut().button_padding.x = 6.0;
+                self.small_menu(ui);
+                if self.desk.page == Page::Views
+                    && let Some(view) = self.mode.and_then(|i| self.source_views.get_mut(i))
+                {
+                    ui.separator();
+                    view.beside(ui);
+                }
+            })
+        });
     }
 
     /// Somebody drives, and sees it.
@@ -3019,12 +3167,14 @@ impl TmdsApp {
             Some(room) => (stands, room),
             None => (false, ui.available_rect_before_wrap()),
         };
+        let (first, _) = self.not_stored_comes_first(ui.ctx());
         let any = self
             .desk
             .notices
             .iter()
             .any(|n| stands || n.is_waited_for());
         let only_here = self.has_only_here() && free.is_some();
+        let any = any && !(first && only_here);
         if !any && !only_here {
             return;
         }
@@ -3042,7 +3192,7 @@ impl TmdsApp {
                     if any {
                         self.notice_bar(ui, !stands);
                     }
-                    if only_here {
+                    if only_here && !phone::has_said(ui.ctx()) {
                         self.only_here_bar(ui, stands);
                     }
                     // It has come up under the fingers of whoever still drives.
@@ -3055,26 +3205,7 @@ impl TmdsApp {
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            let is_there = matches!(self.desk.page, Page::Library | Page::Bin);
-            let library = ui.selectable_label(is_there, "Library");
-            let hover = "Your game, your saves, and what is stored on this device";
-            if library.on_hover_text(hover).clicked() {
-                self.desk.page = Page::Library;
-            }
-            let text = if viewers::on_a_phone(ui) {
-                " + "
-            } else {
-                "+ Add file"
-            };
-            let enabled = !self.loader.is_busy();
-            let add = ui.add_enabled(enabled, egui::Button::new(text));
-            add.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Add a file")
-            });
-            let hover = "Add a file: your game, a save or a ghost of it, a single model or script, an exported library. Or drop it anywhere.";
-            if add.on_hover_text(hover).clicked() {
-                self.pick_file(ui.ctx());
-            }
+            self.library_buttons(ui);
             if self.source_views.is_empty() {
                 return;
             }
@@ -3088,6 +3219,28 @@ impl TmdsApp {
                 self.desk.page = Page::Views;
             }
         });
+    }
+
+    fn library_buttons(&mut self, ui: &mut egui::Ui) {
+        let is_there = matches!(self.desk.page, Page::Library | Page::Bin);
+        let library = ui.selectable_label(is_there, "Library");
+        let hover = "Your game, your saves, and what is stored on this device";
+        if library.on_hover_text(hover).clicked() {
+            self.desk.page = Page::Library;
+        }
+        let text = if viewers::on_a_phone(ui) {
+            " + "
+        } else {
+            "+ Add file"
+        };
+        let enabled = !self.loader.is_busy();
+        let least = egui::vec2(phone::at_least(ui, 0.0), 0.0);
+        let add = ui.add_enabled(enabled, egui::Button::new(text).min_size(least));
+        add.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Add a file"));
+        let hover = "Add a file: your game, a save or a ghost of it, a single model or script, an exported library. Or drop it anywhere.";
+        if add.on_hover_text(hover).clicked() {
+            self.pick_file(ui.ctx());
+        }
     }
 
     fn single_bar(&mut self, ui: &mut egui::Ui) {

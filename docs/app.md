@@ -194,6 +194,8 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `tracks/ghosts.rs` | What the view reads of the race in the session, and the ghosts' options that are still its own. |
 | `tracks/ghost_bar.rs` | The bar: play, the timeline, which ghosts. It only reads the session and sends commands.       |
 | `tracks/drive.rs` | Driving: the button, the bar, time and speed over the picture, the cards for keys and results, what can be done with a kept drive. |
+| `phone.rs`, `tracks/on_phone.rs` | What a phone is and how large things are for a finger; the layout of Tracks there. |
+| `back_web.rs`, `tracks/back.rs` | The phone's *back*, by an entry in the browser's history while something is open. |
 | `touch.rs`, `tracks/touch_tests.rs` | The fields for the thumbs: where they are, what the fingers on them hold, what they look like. A whole race driven with them. |
 | `tracks/drive_tests.rs` | Whole drives through the real UI with made-up clocks, keys and pads; with a ROM the emulator's six drives by commands, and one of them by keys. |
 | `tracks/garage.rs` | Car models and paints on the GPU, shared by all cars and bounded.                          |
@@ -519,7 +521,8 @@ trigger positions are in a collapsed **Technical details** section.
   has an amber one alone and 10 have none. Other blocks' lamp materials are ordinary, unlike in the model viewer and Blocks, which show any gate as if it were the start.
 - **Panels** (the same in Blocks and Cars; `viewers::Panels`). **List** and **Details** open and close them. Where not both fit
   (under 860 points) the two buttons are in a bar above the panels, and opening one closes the other. On a phone (under 560) an
-  open panel takes the picture's place, the race waits meanwhile, and choosing something from the list shows it. In a small window the
+  open panel takes the picture's place, and choosing something from the list shows it; in Tracks it takes only a part of it, and a phone on its side has a
+  layout of its own, too ([studio/touch.md](studio/touch.md)). In a small window the
   details, then also the list, start closed, and a window that becomes too small for them closes them.
 - **Cameras.** *Overview* orbits the track, framed on the cells its blocks fill and kept above the ground. *Fly
   around* starts where the last camera was: drag to look, W A S D or the arrow keys to move, E and Q up and down,
@@ -575,7 +578,7 @@ trigger positions are in a collapsed **Technical details** section.
 - **Bar.** Always there: **Play**, **Drive**, **Sound** with an arrow for its card, **Restart**, the speed, which opens a list of the five, the ghosts, and the timeline. Single moments (‹ and ›) only while the race stands. Each medal has a box
   that shows it, and its name with its time: a click on the name follows it, and shows it if it was hidden; the followed one is marked. The timeline has a mark at
   each checkpoint of the followed ghost, and its darker end is the car rolling out. The bar's height and
-  the places of its buttons depend on the width alone: what comes and goes keeps its room. On a phone the buttons are smaller, so that they fit one row, too. At the bottom: race time, the game's speedometer (0 once the recording is over), lap, and the last checkpoint with the gap to
+  the places of its buttons depend on the width alone: what comes and goes keeps its room. On a phone it is another one (`tracks/on_phone.rs`). At the bottom: race time, the game's speedometer (0 once the recording is over), lap, and the last checkpoint with the gap to
   another medal, written and coloured as the HUD does (− and cyan ahead, + and red behind). Play goes behind the car from the
   overview a track opens in, unless a camera was picked or the picture was turned or reset. Two recordings stop up to 16 records
   before their own time with the car across the line: they count as finished, in the official time.

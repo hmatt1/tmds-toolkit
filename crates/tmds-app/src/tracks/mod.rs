@@ -12,6 +12,8 @@
 //! frame is rendered only when something changed. The view model (no GPU) is in [`scene`], the cameras in [`camera`], what is drawn and
 //! how in [`picture`], and its place in the window in [`screen`].
 
+#[cfg(any(target_arch = "wasm32", test))]
+mod back;
 mod build;
 pub mod by_touch;
 pub mod camera;
@@ -54,6 +56,9 @@ mod glass_tests;
 mod held_lines;
 mod held_over;
 mod looks;
+mod on_phone;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod on_phone_tests;
 pub mod order;
 mod over;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -110,6 +115,7 @@ use crate::data_source::DataSource;
 use crate::films::Films;
 use crate::model_view::camera::{Orbit, Pointer, focus_ring};
 use crate::model_view::{GpuView, Library};
+use crate::phone::Held;
 use crate::rom_source::RomSource;
 use crate::sounds::race::RaceSound;
 use crate::stays::{LANGUAGES, Stays};
@@ -694,11 +700,18 @@ impl TracksView {
 
     /// The list; whether a track was clicked, be it the open one.
     fn list(&mut self, ui: &mut egui::Ui) -> bool {
+        let is_phone = crate::phone::held(ui.ctx()) != Held::No;
+        let mut closes = false;
         ui.horizontal_wrapped(|ui| {
+            if is_phone {
+                ui.spacing_mut().button_padding.x = 5.0;
+            }
             for e in Environment::ALL {
                 let on = !self.own.listed && self.env == e;
                 let name = egui::RichText::new(e.name()).strong();
-                if ui.selectable_label(on, name).clicked() {
+                let least = egui::vec2(crate::phone::at_least(ui, 0.0), 0.0);
+                let button = egui::Button::selectable(on, name).min_size(least);
+                if ui.add(button).clicked() {
                     (self.env, self.own.listed) = (e, false);
                 }
             }
@@ -718,7 +731,14 @@ impl TracksView {
                 .on_hover_text(
                     "The tracks you have built here, and those in your save file from the game",
                 );
+            if is_phone {
+                let least = egui::vec2(crate::phone::FINGER, 0.0);
+                closes = ui.add(egui::Button::new("Close").min_size(least)).clicked();
+            }
         });
+        if closes {
+            self.panels = Some(Panels::CLOSED);
+        }
         if self.own.listed {
             ui.separator();
             // All in one list: whoever has built many still gets to those of the saves.
@@ -734,16 +754,12 @@ impl TracksView {
             });
             return clicked.inner;
         }
-        ui.horizontal(|ui| {
-            ui.label("Names in");
-            egui::ComboBox::from_id_salt("tracks_language")
-                .selected_text(self.language.label())
-                .show_ui(ui, |ui| {
-                    for l in Language::ALL {
-                        ui.selectable_value(&mut self.language, l, l.label());
-                    }
-                });
-        });
+        // On a phone it is below the names: few want it, and there is no room to spare.
+        let mut language = self.language;
+        if !is_phone {
+            names_in(ui, &mut language);
+            self.language = language;
+        }
         self.new_track_button(ui, "Build a track", self.env);
         self.refresh_names();
         if let Some(e) = &self.texts_error {
@@ -814,7 +830,12 @@ impl TracksView {
                         }
                     }
                 }
+                if is_phone {
+                    ui.add_space(12.0);
+                    names_in(ui, &mut language);
+                }
             });
+        self.language = language;
         if let Some(s) = clicked {
             self.open_no_last_built();
             self.open(s);
@@ -823,12 +844,8 @@ impl TracksView {
     }
 
     fn controls(&mut self, ui: &mut egui::Ui) {
-        let has_start = self
-            .opened
-            .as_ref()
-            .and_then(|o| o.track.start.as_ref())
-            .is_some_and(|s| s.camera.is_some());
-        let mut mode = self.mode;
+        let has_start = self.has_start_camera();
+        let mut picked_now = None;
         ui.horizontal_wrapped(|ui| {
             if let Some(p) = &mut self.panels
                 && Panels::toggles_beside(self.width)
@@ -849,11 +866,7 @@ impl TracksView {
                 });
                 picked
             };
-            if let Some(m) = picked {
-                mode = m;
-                self.camera_chosen = true;
-                (self.picked, self.takes_picked) = (Some(m), false);
-            }
+            picked_now = picked;
             if self.mode == Mode::Fly {
                 ui.separator();
                 ui.label("Speed");
@@ -871,9 +884,36 @@ impl TracksView {
                 }
             }
         });
-        if mode != self.mode {
-            self.set_mode(mode);
+        if let Some(m) = picked_now {
+            self.pick_camera(m);
         }
+    }
+
+    fn has_start_camera(&self) -> bool {
+        let start = self.opened.as_ref().and_then(|o| o.track.start.as_ref());
+        start.is_some_and(|s| s.camera.is_some())
+    }
+
+    fn pick_camera(&mut self, m: Mode) {
+        self.camera_chosen = true;
+        (self.picked, self.takes_picked) = (Some(m), false);
+        if m != self.mode {
+            self.set_mode(m);
+        }
+    }
+
+    /// What the open track is called.
+    fn open_name(&self) -> Option<String> {
+        let o = self.opened.as_ref()?;
+        if let Some(own) = &o.own {
+            return Some(own.title());
+        }
+        let DataState::Ready(data) = &self.state else {
+            return None;
+        };
+        let mut all = data.entries.iter();
+        let i = all.position(|e| e.source == o.track.source)?;
+        self.names.get(i).cloned()
     }
 
     fn camera_label(&self, m: Mode) -> &'static str {
@@ -889,7 +929,12 @@ impl TracksView {
         let ghosts = self.playback.focus().is_some();
         let with_ghost = Mode::GHOST.into_iter().filter(|_| self.playback.has_race());
         let mut picked = None;
+        // Whoever has no keys can only look around there, which the overview does as well.
+        let has_keys = crate::phone::has_mouse(ui.ctx());
         for m in Mode::FREE.into_iter().chain(with_ghost) {
+            if m == Mode::Fly && !has_keys && self.mode != m {
+                continue;
+            }
             let possible = match m {
                 Mode::Overview | Mode::Fly => true,
                 Mode::Start => has_start,
@@ -953,8 +998,8 @@ impl TracksView {
         }
     }
 
-    /// What the mouse and the keys do to the current camera, in the picture until somebody has dragged there: whoever has knows it. Not on a phone,
-    /// which has neither.
+    /// What the mouse and the keys do to the current camera, in the picture until somebody has dragged there: whoever has knows it. On a phone,
+    /// which has neither, what fingers do.
     fn mouse_help(&mut self, ui: &egui::Ui, rect: egui::Rect) {
         let (is_playing, chosen, now) = {
             let s = self.playback.state();
@@ -966,11 +1011,21 @@ impl TracksView {
             Mode::Follow if now == CarCamera::Bumper => (camera_menu::ON_BOARD, true),
             Mode::Follow if chosen != now => (camera_menu::IN_THE_LAB, true),
             // The lab's own panel says that one can drag.
-            mode => (mode.help(), !self.has_dragged && !self.has_lab()),
+            mode => {
+                let words = match crate::phone::is_for_fingers(ui.ctx()) {
+                    true => mode.help_for_fingers(),
+                    false => mode.help(),
+                };
+                (words, !self.has_dragged && !self.has_lab())
+            }
         };
         let is_busy = self.is_driving() || self.is_editing() || is_playing;
         let has_trouble = self.sound.trouble().is_some();
-        if !is_new || is_busy || has_trouble || crate::viewers::on_a_phone(ui) {
+        // In a narrow window with a mouse there is no room for so many words, nor in what a list leaves of the picture.
+        let is_phone = crate::phone::held(ui.ctx()) != Held::No;
+        let has_list = self.panels.is_some_and(|p| p.list || p.info);
+        let has_no_room = is_phone && (has_list || crate::phone::has_mouse(ui.ctx()));
+        if !is_new || is_busy || has_trouble || has_no_room {
             return;
         }
         // At the top, where the sky is: further down are the car and the game's display. Under the scale of the lines, if there is one.
@@ -1319,6 +1374,7 @@ impl TracksView {
         self.copy_button(ui, o);
         ui.add_space(4.0);
         egui::Grid::new("tracks_about")
+            .min_row_height(crate::phone::TEXT_ROW)
             .num_columns(2)
             .striped(true)
             .show(ui, |ui| {
@@ -1447,11 +1503,12 @@ impl TracksView {
                     ui.horizontal(|ui| {
                         ui.label("Balloon picture");
                         for v in 0..3u8 {
-                            ui.selectable_value(
-                                &mut options.balloon_variant,
-                                v,
-                                (v + 1).to_string(),
-                            );
+                            let on = options.balloon_variant == v;
+                            let least = egui::vec2(crate::phone::at_least(ui, 0.0), 0.0);
+                            let button = egui::Button::selectable(on, (v + 1).to_string());
+                            if ui.add(button.min_size(least)).clicked() {
+                                options.balloon_variant = v;
+                            }
                         }
                     })
                     .response
@@ -1531,6 +1588,20 @@ fn list_row(
     .inner
 }
 
+/// In which language the names of the tracks are.
+fn names_in(ui: &mut egui::Ui, language: &mut Language) {
+    ui.horizontal(|ui| {
+        ui.label("Names in");
+        egui::ComboBox::from_id_salt("tracks_language")
+            .selected_text(language.label())
+            .show_ui(ui, |ui| {
+                for l in Language::ALL {
+                    ui.selectable_value(language, l, l.label());
+                }
+            });
+    });
+}
+
 fn point(p: [i32; 3]) -> String {
     let v = p.map(|v| f64::from(v) / 4096.0);
     format!("({:.3}, {:.3}, {:.3})", v[0], v[1], v[2])
@@ -1541,6 +1612,7 @@ fn technical(ui: &mut egui::Ui, o: &Opened, stage: &Stage) {
     let t = &o.track;
     let loaded = || stage.models.iter().flatten();
     egui::Grid::new("tracks_technical_grid")
+        .min_row_height(crate::phone::TEXT_ROW)
         .num_columns(2)
         .striped(true)
         .show(ui, |ui| {
@@ -1813,6 +1885,20 @@ impl SourceView for TracksView {
         self.screen.hide();
     }
 
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn back(&mut self, does: bool) -> bool {
+        self.closes_the_last(does)
+    }
+
+    fn beside(&mut self, ui: &mut egui::Ui) {
+        let is_shown = matches!(self.state, DataState::Ready(_));
+        // The builder has a layout of its own.
+        let is_building = self.builder.is_open();
+        if is_shown && !self.is_driving() && !self.is_editing() && !is_building {
+            self.ways(ui);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui) {
         if matches!(self.state, DataState::NotRead) {
             // Show a message this frame; read on the next.
@@ -1852,6 +1938,13 @@ impl SourceView for TracksView {
         }
         self.take_camera();
         self.open_list_if_asked();
+        let held = crate::phone::held(ui.ctx());
+        if held != Held::No && !self.is_editing() {
+            return self.on_phone(ui, held);
+        }
+        if self.is_editing() && crate::phone::is_too_low_to_edit(ui.ctx()) {
+            return self.turn_to_edit(ui);
+        }
         let panels = Panels::begin(&mut self.panels, &mut self.width, ui, PANELS);
         let covers = panels.covers(self.width);
         if panels.list && covers {
@@ -1895,6 +1988,13 @@ impl SourceView for TracksView {
         if !(self.is_editing() && crate::viewers::on_a_phone(ui)) {
             egui::Panel::top("tracks_controls").show(ui, |ui| self.controls(ui));
         }
+        self.picture_and_cards(ui);
+    }
+}
+
+impl TracksView {
+    /// What is left of the view: the picture, and what lies over it.
+    fn picture_and_cards(&mut self, ui: &mut egui::Ui) {
         if let Some(e) = &self.open_error {
             ui.colored_label(
                 ui.visuals().error_fg_color,

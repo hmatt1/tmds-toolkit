@@ -46,6 +46,21 @@ impl From<(Thing, Camera)> for Made {
     }
 }
 
+fn open_id() -> egui::Id {
+    egui::Id::unique("the card for saving a 3D model is open")
+}
+
+/// For a phone's "back", which knows no view: whether the card is open. `does`: close it.
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn back(ctx: &egui::Context, does: bool) -> bool {
+    let last: Option<(u64, bool)> = ctx.data(|d| d.get_temp(open_id()));
+    let is_open = last.is_some_and(|(pass, _)| ctx.cumulative_pass_nr() <= pass + 1);
+    if let Some((pass, _)) = last.filter(|_| is_open && does) {
+        ctx.data_mut(|d| d.insert_temp(open_id(), (pass, true)));
+    }
+    is_open
+}
+
 /// About how high the app's bar is.
 const BAR: f32 = 28.0;
 
@@ -91,11 +106,16 @@ impl SaveCard {
         if !self.is_open {
             return;
         }
-        if crate::keys::leaves_card(ui.ctx()) {
+        let last: Option<(u64, bool)> = ui.data(|d| d.get_temp(open_id()));
+        ui.data_mut(|d| d.remove::<(u64, bool)>(open_id()));
+        let goes_back = last.is_some_and(|(_, closes)| closes);
+        if goes_back || crate::keys::leaves_card(ui.ctx()) {
             self.is_open = false;
             return;
         }
         crate::keys::waits_for_an_answer(ui.ctx());
+        let pass = ui.ctx().cumulative_pass_nr();
+        ui.data_mut(|d| d.insert_temp(open_id(), (pass, false)));
         let name = "save_3d_model";
         // At the edge: one still sees what is to be saved, and can turn it, since light and reflections stay as they are seen. At its top, below the app's own
         // bar, so that no button moves away when the card gets longer.
@@ -124,6 +144,25 @@ impl SaveCard {
     /// Whether it is to be saved.
     fn card(&mut self, ui: &mut egui::Ui, has: Has) -> bool {
         ui.label(egui::RichText::new("Save as 3D model").size(20.0).strong());
+        // What is said of a file that was saved comes below the buttons.
+        let below = if self.saver.went_well() { 200.0 } else { 130.0 };
+        crate::phone::scrolls_above(ui, below, |ui| self.choices(ui, has));
+        ui.add_space(6.0);
+        let mut saves = false;
+        ui.horizontal(|ui| {
+            saves = self.saver.button(ui, "Save\u{2026}", true);
+            self.is_open = !ui.button("Close").clicked();
+        });
+        self.saver.show_message(ui);
+        if self.saver.went_well() {
+            for l in &self.lost {
+                ui.weak(l);
+            }
+        }
+        saves
+    }
+
+    fn choices(&mut self, ui: &mut egui::Ui, has: Has) {
         ui.label("One .glb file, for programs like Blender and Godot.");
         ui.add_space(6.0);
         ui.radio_value(&mut self.light, Light::Game, "Light as in the game")
@@ -160,19 +199,6 @@ impl SaveCard {
         };
         ui.weak(format!("{what} stay as you see them now{}.", has.not_in_it));
         ui.weak("The models belong to the makers of the game they are from.");
-        ui.add_space(6.0);
-        let mut saves = false;
-        ui.horizontal(|ui| {
-            saves = self.saver.button(ui, "Save\u{2026}", true);
-            self.is_open = !ui.button("Close").clicked();
-        });
-        self.saver.show_message(ui);
-        if self.saver.went_well() {
-            for l in &self.lost {
-                ui.weak(l);
-            }
-        }
-        saves
     }
 
     fn save(

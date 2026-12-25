@@ -367,7 +367,8 @@ fn silence_has_a_reason() {
 /// The card has everything in it, also on a phone, and none of its texts lies outside of it.
 #[test]
 fn the_card_works_in_small_windows_too() {
-    for size in [[1700, 900], [390, 760]] {
+    // On a phone it scrolls. As high as this all of it is seen.
+    for size in [[1700, 900], [390, 1400]] {
         let mut h = Hall::new(size);
         h.card();
         // It is higher than it is at first taken to be, and moves to the middle again.

@@ -24,6 +24,9 @@ mod flow_tests;
 /// One ghost in the library and on its track.
 #[path = "library/on_track_tests.rs"]
 mod on_track_tests;
+/// Phones and small tablets.
+#[path = "app_phone_tests.rs"]
+mod phone_tests;
 /// Exporting and importing it, and ghosts in it.
 #[path = "library/share_tests.rs"]
 mod share_tests;
@@ -187,6 +190,17 @@ impl App {
             1 => self.drop_files(&[path.to_owned()]),
             _ => self.pick(path),
         }
+    }
+
+    /// The same, or it is said after the one that is on the screen: a phone has room for one message.
+    fn tells(&self, text: &str) {
+        let mut all = self.app.desk.notices.iter();
+        let waits = all.any(|n| n.text.contains(text));
+        assert!(
+            waits || self.w.text.contains(text),
+            "{text}\n{}",
+            self.w.text
+        );
     }
 
     fn says(&self, text: &str) {
@@ -759,7 +773,8 @@ fn a_single_file_on_a_phone() {
         a.frames(2);
         assert!(a.sees("Reset view"));
         a.click("Back to the library");
-        a.frames(1);
+        a.w.size[1] = 1000;
+        a.frames(2);
         assert!(a.sees("Single files"));
     }
 }
@@ -1280,8 +1295,9 @@ fn your_tracks_work_on_a_phone() {
         assert!(a.w.find(said).is_some(), "{said}\n{}", a.w.text);
     }
     // So with the game's own tracks: the first tap opens one, the second only leaves the list.
-    for _ in 0..2 {
-        a.click("List");
+    // The button with the name of the track that is open leads to the others.
+    for open in ["FIRST", "Stadium A2"] {
+        a.click(open);
         a.click("Stadium");
         a.click("Stadium A2");
         a.frames(1);

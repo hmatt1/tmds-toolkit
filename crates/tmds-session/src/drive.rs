@@ -770,6 +770,11 @@ impl Wheel {
         self.world().from.is_some()
     }
 
+    /// Whether anything of it was driven at this wheel, and not by the ghost that it goes on from.
+    pub fn has_been_driven(&self) -> bool {
+        self.sim.drive().progress().driven > self.of_the_ghost
+    }
+
     pub(crate) fn lead(&self) -> i64 {
         before(self.sim.drive())
     }

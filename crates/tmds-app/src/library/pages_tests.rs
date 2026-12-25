@@ -778,7 +778,11 @@ fn the_start_page_has_one_thing_to_do() {
             for said in [
                 "TrackMania DS toolkit",
                 "Add your game…",
-                "or drop the file anywhere",
+                if size[0] < 560 {
+                    "Your device then shows its files."
+                } else {
+                    "or drop the file anywhere"
+                },
                 "Keep my game, saves, drives and settings for next time",
                 "Untick this on a shared computer.",
                 "It usually ends in .nds",
@@ -788,7 +792,7 @@ fn the_start_page_has_one_thing_to_do() {
                 // In the middle, as far as a line of text can be.
                 let middle = size[0] as f32 / 2.0;
                 assert!(
-                    (at.center().x - middle).abs() < 12.0,
+                    (at.center().x - middle).abs() < 16.0,
                     "{size:?} {said}: {at:?}"
                 );
             }

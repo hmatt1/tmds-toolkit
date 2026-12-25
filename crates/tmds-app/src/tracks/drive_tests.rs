@@ -1068,6 +1068,11 @@ fn the_card_has_the_camera_of_whoever_drives() {
         assert!((button.center().y - line(&h, "Smoother picture").center().y).abs() < 6.0);
         assert!(button.right() <= size[0] as f32);
         h.click("Behind the car");
+        // In its first picture egui only measures it, and shows nothing. From the next one on it stays where it is.
+        h.frames(1);
+        let at = line(&h, "Far behind");
+        h.frames(3);
+        assert_eq!(line(&h, "Far behind"), at, "{size:?}: the list jumps");
         h.click("Stays at the finish");
         h.click("Far behind");
         h.frames(2);

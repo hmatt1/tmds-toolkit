@@ -45,7 +45,7 @@ pub struct DriveView {
     /// A driving key or a pad has been used. Until then the keys are shown with every drive: a phone has none.
     knows_keys: bool,
     /// They are shown now.
-    keys_open: bool,
+    pub(super) keys_open: bool,
     /// Waits for a key to be pressed for this.
     changing: Option<Does>,
     /// Stop was pressed: what is to become of the drive?
@@ -54,7 +54,7 @@ pub struct DriveView {
     before: Option<Mode>,
     was_on: bool,
     /// The drive that was kept last, until somebody has read that.
-    kept: Option<GhostKey>,
+    pub(super) kept: Option<GhostKey>,
     /// What [`tmds_session::State::kept_last`] has said before.
     last: Option<(u64, u32)>,
     /// Those of the held drives that the person does not want to be told of any more.
@@ -409,8 +409,15 @@ fn line(
     let mut close = false;
     egui::Panel::bottom(id).show(ui, |ui| {
         ui.add_space(2.0);
-        ui.horizontal_wrapped(|ui| {
+        // Between large buttons the lines of a text would be far apart.
+        let is_above = crate::phone::is_for_fingers(ui.ctx());
+        if is_above {
             ui.strong(text);
+        }
+        ui.horizontal_wrapped(|ui| {
+            if !is_above {
+                ui.strong(text);
+            }
             add(ui);
             close = crate::widgets::button_here(ui, ok[0], ok[1]);
         });
@@ -422,7 +429,8 @@ fn line(
 /// Whom somebody races at this moment.
 fn against_text(p: &Playback) -> String {
     let s = p.state();
-    let raced = s.drive.wheel().and_then(|w| w.against);
+    // Before the start: whom it will be.
+    let raced = s.drive.wheel().map_or_else(|| s.rival(), |w| w.against);
     let whom = match raced {
         None => "Nobody".to_owned(),
         Some(k) if s.is_my_best(k) || s.races_my_best() => "My best".to_owned(),
@@ -440,7 +448,19 @@ fn against_text(p: &Playback) -> String {
 
 /// The button with that, and the list behind it. What is chosen there stays, on every track.
 pub(super) fn against_list(p: &Playback, w: &mut Widgets<'_>, high: f32) {
-    let text = against_text(p);
+    let mut text = against_text(p);
+    /// The small arrow at the end of such a button.
+    const ARROW: f32 = 8.0;
+    // At the end of a row of a small phone.
+    let font = egui::TextStyle::Button.resolve(w.ui.style());
+    let laid =
+        w.ui.painter()
+            .layout_no_wrap(text.clone(), font, Color32::WHITE);
+    let wide = laid.size().x;
+    let needs = wide + 2.0 * w.ui.spacing().button_padding.x;
+    if high > 0.0 && needs + ARROW > w.ui.available_width() {
+        text = "Against".into();
+    }
     let was = std::mem::replace(&mut w.ui.spacing_mut().interact_size.y, high);
     let hover = "Whom you race: whose car is on the track with you, and whose times are compared with yours";
     w.chosen_list(&text, hover, |w| rivals(p, w));
@@ -1340,6 +1360,8 @@ impl TracksView {
             0.0
         };
         card(ui, rect, "tracks_keys", |ui| {
+            // Whoever has keys has no need of large buttons, and all of it has to be seen.
+            crate::phone::dress_usual(ui);
             ui.label(egui::RichText::new("How to drive").size(20.0).strong());
             if on_a_phone(ui) {
                 ui.label(
@@ -1457,22 +1479,65 @@ impl TracksView {
     /// Above the bar: what became of a drive, and what now.
     pub(super) fn kept_line(&mut self, ui: &mut egui::Ui) {
         self.has_been_saved();
+        if crate::phone::held(ui.ctx()) != crate::phone::Held::No {
+            if self.has_not_stored() {
+                crate::phone::wants(ui.ctx());
+            }
+            // One after the other: first what is stored nowhere, then what has just happened, and last the question that can wait.
+            let _ = crate::phone::has_said(ui.ctx())
+                || self.last_line(ui)
+                || self.undone_line(ui)
+                || self.became_line(ui)
+                || self.asks_whose(ui);
+            return;
+        }
         self.undone_line(ui);
         self.asks_whose(ui);
         self.last_line(ui);
-        let Some(key) = self.driving.kept else { return };
-        let GhostKey::Number(n) = key else { return };
-        let is_here = {
-            let s = self.playback.state();
-            let there = s.race.as_ref().is_some_and(|r| r.entry(key).is_some());
-            there && s.doc.file(n).is_some()
+        self.became_line(ui);
+    }
+
+    /// Whether one of these lines is there on a phone.
+    pub(super) fn has_line(&self, ctx: &egui::Context) -> bool {
+        let unknown = self.playback.state().unknown_here() > 0;
+        let has_kept = || self.driving.kept.is_some_and(|k| self.is_kept_here(k));
+        !crate::phone::has_said(ctx) && (unknown || has_kept() || self.has_not_stored())
+    }
+
+    /// Whether one of them is about a drive that is stored nowhere.
+    fn has_not_stored(&self) -> bool {
+        let is_open = |k: GhostKey| {
+            let GhostKey::Number(n) = k else { return false };
+            let stored = self.playback.state().stored(n);
+            self.is_kept_here(k) && matches!(stored, None | Some(Stored::Open { .. }))
         };
-        if !is_here {
+        let undone = !self.playback.state().undone.is_empty();
+        let mut held = self.held_here().into_iter();
+        undone
+            || held.any(|h| !self.driving.not_wanted.contains(&h.2))
+            || self.driving.kept.is_some_and(is_open)
+    }
+
+    fn is_kept_here(&self, key: GhostKey) -> bool {
+        let GhostKey::Number(n) = key else {
+            return false;
+        };
+        let s = self.playback.state();
+        let there = s.race.as_ref().is_some_and(|r| r.entry(key).is_some());
+        there && s.doc.file(n).is_some()
+    }
+
+    /// What became of the drive that was kept last. Whether it is said.
+    fn became_line(&mut self, ui: &mut egui::Ui) -> bool {
+        let Some(key @ GhostKey::Number(n)) = self.driving.kept else {
+            return false;
+        };
+        if !self.is_kept_here(key) {
             // Ctrl+Z, after which a run that was kept is one again, or another track.
             if self.playback.state().doc.file(n).is_none() {
                 self.driving.kept = None;
             }
-            return;
+            return false;
         }
         let name = self.playback.name(key);
         let (start, _) = self.playback.ends();
@@ -1480,6 +1545,8 @@ impl TracksView {
         let mut close = false;
         egui::Panel::bottom("tracks_kept").show(ui, |ui| {
             ui.add_space(2.0);
+            let row = &mut ui.spacing_mut().interact_size.y;
+            let usual = std::mem::replace(row, crate::phone::TEXT_ROW);
             ui.horizontal_wrapped(|ui| match stored {
                 Some(Stored::Kept) => {
                     ui.strong(format!("{name} is stored on this device."));
@@ -1498,6 +1565,7 @@ impl TracksView {
                     ui.label(ONLY_HERE);
                 }
             });
+            ui.spacing_mut().interact_size.y = usual;
             ui.horizontal_wrapped(|ui| {
                 let w = &mut Widgets::new(ui, &self.playback.studio);
                 let watch = [
@@ -1522,12 +1590,13 @@ impl TracksView {
         if close {
             self.driving.kept = None;
         }
+        true
     }
 
     /// Ghosts from before it was written down who has driven them: the fastest of them may be somebody's best. Asked once on each track.
-    fn asks_whose(&self, ui: &mut egui::Ui) {
+    fn asks_whose(&self, ui: &mut egui::Ui) -> bool {
         let text = match self.playback.state().unknown_here() {
-            0 => return,
+            0 => return false,
             1 => "1 ghost here doesn't say who drove it. Is it yours?".to_owned(),
             n => format!("{n} ghosts here don't say who drove them. Are they yours?"),
         };
@@ -1554,14 +1623,15 @@ impl TracksView {
         if is_chosen {
             studio.wish(Wish::AllMine(false));
         }
+        true
     }
 
     /// A finished drive that nobody has kept.
-    fn last_line(&mut self, ui: &mut egui::Ui) {
+    fn last_line(&mut self, ui: &mut egui::Ui) -> bool {
         let held = self.held_here();
         let ids: Vec<u64> = held.iter().map(|h| h.2).collect();
         if ids.iter().all(|id| self.driving.not_wanted.contains(id)) {
-            return;
+            return false;
         }
         let text = match held[..] {
             [(_, last, ..), (which, best, ..)] => {
@@ -1569,7 +1639,7 @@ impl TracksView {
                 format!("Your last drive, {last}, and your {which}, {best}, are not stored.")
             }
             [(_, last, ..), ..] => format!("Your last drive, {}, is not stored.", last.text()),
-            [] => return,
+            [] => return false,
         };
         let studio = &self.playback.studio;
         let ok = ["OK", "Hides this line"];
@@ -1584,14 +1654,15 @@ impl TracksView {
         if close {
             self.driving.not_wanted = ids;
         }
+        true
     }
 
     /// Kept drives that Ctrl+Z has taken away, of whichever track: they are nowhere else.
-    fn undone_line(&mut self, ui: &mut egui::Ui) {
+    fn undone_line(&mut self, ui: &mut egui::Ui) -> bool {
         let count = self.playback.state().undone.len();
         let undone = crate::library::ghost::undone(&self.playback.state());
         let Some((text, [back, go, hover])) = undone else {
-            return;
+            return false;
         };
         let studio = &self.playback.studio;
         let ok = [go, hover];
@@ -1604,6 +1675,7 @@ impl TracksView {
         if close {
             studio.let_undone_go();
         }
+        true
     }
 
     /// The file that was asked for is there. In a browser nobody can say that ([`crate::save::Saver::is_saved`]).

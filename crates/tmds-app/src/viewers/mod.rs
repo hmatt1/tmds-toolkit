@@ -130,6 +130,13 @@ pub trait SourceView {
     fn choices(&mut self, s: &mut Stays<'_>);
     /// Another view is shown (called in every frame while it is): let go of what only the shown picture needs.
     fn hide(&mut self);
+    /// Whether something is open that a phone's "back" closes. `does`: close it.
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn back(&mut self, _does: bool) -> bool {
+        false
+    }
+    /// On a phone that lies on its side the app's menu is beside the view, with room below it for the view's own ways.
+    fn beside(&mut self, _ui: &mut egui::Ui) {}
     /// Draw the whole view (it fills the window below the menu bar, above the status bar).
     fn ui(&mut self, ui: &mut egui::Ui);
 }
@@ -255,6 +262,10 @@ impl Panels {
     pub const NO_LIST: &str = "";
     /// The same for the details. Its list is always beside the picture where it fits, so that only a phone has the bar.
     pub const NO_DETAILS: &str = "";
+    pub const CLOSED: Self = Self {
+        list: false,
+        info: false,
+    };
     /// The view's width before its first frame, if the panels are as somebody has left them another time.
     pub const LEFT_SO: f32 = -1.0;
 
@@ -283,6 +294,7 @@ impl Panels {
         [list, info]: [&str; 2],
     ) -> Self {
         let now = ui.available_width();
+        ui.data_mut(|d| d.insert_temp(on_phone_id(), false));
         let p = open.get_or_insert_with(|| Self::for_width(now));
         p.shrink(*width, now);
         let beside = egui::Id::unique(("panels beside the picture", list, info));
@@ -320,6 +332,21 @@ impl Panels {
         *p
     }
 
+    /// The same in a window as small as a phone's, for a view with a layout of its own there. A panel is opened for a moment then: whatever was open
+    /// where there was more room is closed.
+    pub fn begin_on_phone(open: &mut Option<Self>, width: &mut f32, ui: &egui::Ui) -> Self {
+        let is_new = !ui.data(|d| d.get_temp(on_phone_id())).unwrap_or(false);
+        let p = open.get_or_insert(Self::CLOSED);
+        if *width == Self::LEFT_SO || is_new && *width > 0.0 {
+            *p = Self::CLOSED;
+        }
+        // There is room for one.
+        p.info &= !p.list;
+        ui.data_mut(|d| d.insert_temp(on_phone_id(), true));
+        *width = ui.available_width();
+        *p
+    }
+
     /// Whether the buttons go among the view's other controls.
     pub fn toggles_beside(width: f32) -> bool {
         width >= Self::BOTH
@@ -340,6 +367,11 @@ impl Panels {
                 .on_hover_text(info);
         }
     }
+}
+
+/// Whether a view was shown in a layout for phones last ([`Panels::begin_on_phone`]).
+fn on_phone_id() -> egui::Id {
+    egui::Id::unique("a view was on a phone")
 }
 
 /// Whether the whole window is as narrow as a phone. The viewers of single files, which have a part of it, go by this: beside

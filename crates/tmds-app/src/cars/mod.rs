@@ -1405,6 +1405,7 @@ impl SourceView for CarsView {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {
+        crate::phone::dress_usual(ui);
         if matches!(self.state, DataState::NotRead) {
             // Show a message this frame; read on the next.
             self.state = DataState::Reading;

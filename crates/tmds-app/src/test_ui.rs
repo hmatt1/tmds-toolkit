@@ -164,6 +164,7 @@ impl Window {
             window.events.push(egui::ViewportEvent::Close);
         }
         crate::widgets::check::forget();
+        crate::phone::dress(&self.ctx);
         let (host, problems) = (&mut self.host, &mut self.problems);
         let mut out = self.ctx.run_ui(input, |ui| {
             let ctx = ui.ctx().clone();
@@ -214,6 +215,37 @@ impl Window {
             .map(|v| v.repaint_delay)
             .min()
             .unwrap_or(Duration::MAX)
+    }
+
+    /// Scrolls what is on top until this is seen whole. It is somewhere in it.
+    pub fn scroll_until(&mut self, text: &str, ui: impl FnMut(&mut egui::Ui)) {
+        let at = self.places.last().expect("a text").1.center();
+        self.scroll_at(at, text, ui);
+    }
+
+    /// The same with what is there.
+    pub fn scroll_at(&mut self, at: egui::Pos2, text: &str, mut ui: impl FnMut(&mut egui::Ui)) {
+        let is_it = |t: &str| t.lines().next().is_some_and(|t| t.trim() == text);
+        for _ in 0..60 {
+            if self.places.iter().any(|(t, _)| is_it(t)) {
+                return;
+            }
+            let down = egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -30.0),
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+            };
+            self.frame(vec![egui::Event::PointerMoved(at), down], &mut ui);
+            for _ in 0..4 {
+                self.frame(Vec::new(), &mut ui);
+            }
+        }
+        panic!(
+            "{text} cannot be reached at {:?}:\n{}",
+            self.size, self.text
+        );
     }
 
     /// The middle of the first text painted in the last frame that is exactly `text`.
@@ -311,12 +343,26 @@ impl Window {
         &mut self,
         v: &mut V,
         open: impl Fn(&mut V, Panels),
+        texts: [&str; 3],
+    ) where
+        V: SourceView,
+    {
+        let sizes = [([390, 700], true), ([788, 851], false)];
+        self.check_side_panels_in(&sizes, v, open, texts);
+    }
+
+    /// The same for one that has a layout of its own on a phone. `sizes`: small windows, and whether an open panel is alone there.
+    pub fn check_side_panels_in<V>(
+        &mut self,
+        sizes: &[([u32; 2], bool)],
+        v: &mut V,
+        open: impl Fn(&mut V, Panels),
         [list, info, picture]: [&str; 3],
     ) where
         V: SourceView,
     {
         let there = |w: &Self| [list, info, picture].map(|t| w.find(t).is_some());
-        for (size, alone) in [([390, 700], true), ([788, 851], false)] {
+        for &(size, alone) in sizes {
             self.size = size;
             for start in [(false, false), (true, false), (false, true), (true, true)] {
                 let what = format!("{size:?} {start:?}");

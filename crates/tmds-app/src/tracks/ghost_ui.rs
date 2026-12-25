@@ -151,6 +151,39 @@ impl TracksView {
 
     /// The ghosts' part of a frame, before the picture: keys, loading, and the bar under the picture.
     pub(super) fn ghost_frame(&mut self, ui: &mut egui::Ui) {
+        self.ghost_keys(ui);
+        if self.playback.has_race() {
+            if self.is_editing() {
+                self.editor_panel(ui);
+                return;
+            }
+            egui::Panel::bottom("tracks_ghosts").show(ui, |ui| self.ghost_bar(ui));
+            self.puzzle_line(ui);
+            self.kept_line(ui);
+        }
+    }
+
+    /// What is to be known before somebody drives here, and beside a puzzle the way to its missing blocks.
+    pub(super) fn puzzle_line(&mut self, ui: &mut egui::Ui) {
+        let Some(text) = self.before_the_drive() else {
+            return;
+        };
+        let puzzle = self.opened.as_ref().map(|o| o.track.source);
+        let puzzle = puzzle.filter(|t| t.puzzle() == Some(*t));
+        // Beside the puzzle there is the same button.
+        let puzzle = puzzle.filter(|_| !self.panels.is_some_and(|p| p.info));
+        egui::Panel::bottom("tracks_before").show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if let Some(puzzle) = puzzle {
+                    self.solve_button(ui, puzzle);
+                }
+                ui.weak(text);
+            });
+        });
+    }
+
+    /// Without the bar.
+    pub(super) fn ghost_keys(&mut self, ui: &mut egui::Ui) {
         // It stays on its track as long as somebody looks at the two.
         let versus = Some(self.playback.versus);
         self.playback.studio.tell_compared(versus);
@@ -166,28 +199,6 @@ impl TracksView {
             crate::keys::race(ui.ctx(), studio, timeline, self.view_id, may_drive);
         }
         self.step_ghosts(ui.ctx());
-        if self.playback.has_race() {
-            if self.is_editing() {
-                self.editor_panel(ui);
-                return;
-            }
-            egui::Panel::bottom("tracks_ghosts").show(ui, |ui| self.ghost_bar(ui));
-            if let Some(text) = self.before_the_drive() {
-                let puzzle = self.opened.as_ref().map(|o| o.track.source);
-                let puzzle = puzzle.filter(|t| t.puzzle() == Some(*t));
-                // Beside the puzzle there is the same button.
-                let puzzle = puzzle.filter(|_| !self.panels.is_some_and(|p| p.info));
-                egui::Panel::bottom("tracks_before").show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        if let Some(puzzle) = puzzle {
-                            self.solve_button(ui, puzzle);
-                        }
-                        ui.weak(text);
-                    });
-                });
-            }
-            self.kept_line(ui);
-        }
     }
 
     /// Loads one more thing the ghosts' cars need, once the track itself is complete: opening a track takes no longer because it
@@ -335,6 +346,7 @@ impl TracksView {
         }
         let passed = d.live(self.playback.ticks_of(k)).passed;
         egui::Grid::new("tracks_splits")
+            .min_row_height(crate::phone::TEXT_ROW)
             .num_columns(3)
             .striped(true)
             .show(ui, |ui| {

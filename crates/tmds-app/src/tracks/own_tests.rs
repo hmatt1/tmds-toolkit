@@ -292,7 +292,8 @@ fn without_a_save_it_says_what_to_do() {
         let mut v = view_without_rom();
         frames(&mut w, &mut v, 3);
         if w.find("Your tracks").is_none() {
-            w.click("List", |ui| v.ui(ui));
+            let is_phone = size[0] < 560;
+            w.click(if is_phone { "Tracks" } else { "List" }, |ui| v.ui(ui));
         }
         w.click("Your tracks", |ui| v.ui(ui));
         for said in [
@@ -314,7 +315,7 @@ fn without_a_save_it_says_what_to_do() {
 
 #[test]
 fn a_save_arrives_on_your_tracks() {
-    for size in [[1280, 800], [390, 700]] {
+    for size in [[1280, 800], [390, 1000]] {
         let mut w = Window::new(None, size);
         let mut v = view_without_rom();
         frames(&mut w, &mut v, 3);
@@ -352,7 +353,7 @@ fn several_saves_are_listed_under_their_names() {
         save_of(&i)
     };
     let (a, b) = (save(&["ALPHA", "BETA"]), save(&["GAMMA"]));
-    for size in [[1280, 900], [390, 700], [320, 568]] {
+    for size in [[1280, 900], [390, 1000], [320, 1100]] {
         let mut w = Window::new(None, size);
         let mut v = view_without_rom();
         frames(&mut w, &mut v, 3);
@@ -379,7 +380,8 @@ fn several_saves_are_listed_under_their_names() {
         w.click("ALPHA", |ui| v.ui(ui));
         assert_eq!(chosen(&v), (1, Some(CustomSource::Slot(0))));
         if size[0] < 560 {
-            w.click("List", |ui| v.ui(ui));
+            // Without a graphics card none is open, whose name the button would have.
+            w.click("Tracks", |ui| v.ui(ui));
         }
         // A heading closes its list, and only that.
         w.click("save 1", |ui| v.ui(ui));

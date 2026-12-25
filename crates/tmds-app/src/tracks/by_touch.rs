@@ -83,6 +83,8 @@ impl TracksView {
             let middle = egui::Layout::centered_and_justified(egui::Direction::TopDown);
             let place = egui::UiBuilder::new().max_rect(rect).layout(middle);
             ui.scope_builder(place, |ui| {
+                // In one line, however narrow the place is.
+                ui.spacing_mut().button_padding.x = 2.0;
                 let w = &mut Widgets::new(ui, &self.playback.studio);
                 let button = egui::Button::new("Watch it").min_size(rect.size());
                 self.watch_it(w, button, too_soon);
@@ -105,7 +107,13 @@ impl TracksView {
             } else {
                 "Stop driving, and choose what becomes of this drive".into()
             };
-            let button = egui::Button::new("Stop").min_size(egui::vec2(96.0, SMALL));
+            // Upright, whom one races has to fit beside it.
+            let wide = if w.ui.available_width() < 400.0 {
+                80.0
+            } else {
+                96.0
+            };
+            let button = egui::Button::new("Stop").min_size(egui::vec2(wide, SMALL));
             if !is_test {
                 let (place, pressed) = w.button_at(button, &hover);
                 (at, stop) = (Some(place), pressed);

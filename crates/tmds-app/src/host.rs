@@ -264,7 +264,8 @@ impl Host {
                     || self.films
                     || !self.only_open.is_empty()
                     || !self.open_tracks.is_empty()
-                    || session.has_unsaved(),
+                    || session.has_unsaved()
+                    || session.state().is_on_the_way(),
             );
         }
         #[cfg(not(target_arch = "wasm32"))]

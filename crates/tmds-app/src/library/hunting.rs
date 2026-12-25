@@ -54,6 +54,8 @@ pub struct Hunt {
     saver: Saver,
     /// Those that are in that file.
     in_file: Vec<String>,
+    /// So many were not stored when somebody has last read that on a phone: other messages come before it then.
+    read: usize,
     /// The window goes as soon as everything is written.
     #[cfg(not(target_arch = "wasm32"))]
     closes: bool,
@@ -361,6 +363,16 @@ impl TmdsApp {
         self.because().is_some()
     }
 
+    /// Whether nobody has read of all of them yet.
+    pub(super) fn only_here_is_new(&mut self) -> bool {
+        let n = match self.has_only_here() {
+            true => self.only_here().count(),
+            false => 0,
+        };
+        self.desk.hunt.read = self.desk.hunt.read.min(n);
+        n > self.desk.hunt.read
+    }
+
     /// The line in every view, for as long as finished drives are only here. `whole`: with what can be done. Nobody clicks while they drive.
     pub(super) fn only_here_bar(&mut self, ui: &mut egui::Ui, whole: bool) {
         let Some(because) = self.because() else {
@@ -393,6 +405,9 @@ impl TmdsApp {
         let mut act = None;
         let mut save = false;
         let mut makes_way = false;
+        let mut is_read = false;
+        let is_phone = crate::phone::held(ui.ctx()) != crate::phone::Held::No;
+        let others_wait = is_phone && !self.desk.notices.is_empty();
         ui.horizontal_wrapped(|ui| {
             ui.strong(format!("{drives} not stored: {why}."));
             if !whole {
@@ -420,7 +435,12 @@ impl TmdsApp {
             {
                 act = Some(Act::OpenLibrary);
             }
+            // It comes again after them, and at once when there are more.
+            is_read = others_wait && ui.button("OK").clicked();
         });
+        if is_read {
+            self.desk.hunt.read = n;
+        }
         if save {
             let ctx = ui.ctx().clone();
             self.save_only_here(&ctx);

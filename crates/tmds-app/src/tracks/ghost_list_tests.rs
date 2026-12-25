@@ -666,11 +666,12 @@ fn five_hundred_are_no_trouble() {
 
 // --- against the ROM ----------------------------------------------------------------------------------------
 
-/// On a phone the bar's button opens the list over the picture, and closes it again.
+/// On a phone the bar's button opens the list below a part of the picture, and *Details* closes it again.
 #[test]
 #[ignore = "needs TMDS_ROM"]
-fn on_a_phone_the_list_has_the_window() {
-    let w = Window::new(None, [390, 844]);
+fn on_a_phone_the_list_is_below_the_picture() {
+    // So high that nothing has to be scrolled.
+    let w = Window::new(None, [390, 2400]);
     let v = rom_view(&w);
     let mut d = Desk { w, v };
     d.v.select("sta/easy/0").expect("a race");
@@ -690,16 +691,14 @@ fn on_a_phone_the_list_has_the_window() {
     settle(&mut d);
     let button = "Ghosts: 2 of 5 shown";
     click(&mut d, button);
-    for text in [
-        "Ghosts (5)",
-        "Gold, copy",
-        "Silver, copy",
-        "Show all",
-        "Follow",
-    ] {
+    for text in ["Ghosts (5)", "Gold, copy", "Show all", "Follow"] {
         assert!(d.w.find(text).is_some(), "no {text}:\n{}", d.w.text);
     }
-    assert!(!d.w.text.contains("Play"), "the list has the window");
+    let mut all = d.w.places.iter();
+    assert!(
+        !all.any(|(t, _)| t.trim() == "Drive"),
+        "only the picture is above it"
+    );
     click(&mut d, "Gold, copy");
     click(&mut d, "Looks");
     click(&mut d, "More");

@@ -1440,6 +1440,7 @@ impl SourceView for BlocksView {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {
+        crate::phone::dress_usual(ui);
         if matches!(self.state, DataState::NotRead) {
             // Show a message this frame; read on the next.
             self.state = DataState::Reading;
@@ -1518,6 +1519,7 @@ mod tests {
         let mut w = crate::test_ui::Window::new(None, [330, 600]);
         for selected in [false, true] {
             w.frame(Vec::new(), |ui| {
+                crate::phone::dress_usual(ui);
                 let h = row_height(ui);
                 let step = h + ui.spacing().item_spacing.y;
                 let mut top = ui.next_widget_position().y;

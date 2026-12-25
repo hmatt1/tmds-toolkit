@@ -473,7 +473,11 @@ impl GlbViewer {
                 self.render_needed = true;
             }
         });
-        ui.weak("Drag to turn, right-drag to move, wheel to zoom, double-click to reset.");
+        ui.weak(if crate::phone::has_mouse(ui.ctx()) {
+            "Drag to turn, right-drag to move, wheel to zoom, double-click to reset."
+        } else {
+            "Drag to turn, two fingers to zoom, tap twice to reset."
+        });
     }
 
     fn pictures(&mut self, ui: &mut egui::Ui) {

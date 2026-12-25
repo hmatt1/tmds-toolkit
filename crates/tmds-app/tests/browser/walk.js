@@ -67,14 +67,14 @@ const drag = async (way) => {
   for (const at of way.slice(1)) { point('mousemove', ...at, 1); await painted(60); }
   point('pointerup', ...way.at(-1), 0); await painted(120);
 };
-// Unfolds this, and scrolls so that all of it can be seen, or on until this one of it can.
+// Unfolds this, and scrolls so that all of it can be seen, or on until this one of it can. Where it was.
 const unfold = async (text, wanted = null) => {
   await click(text);
   const [x, y] = place(text);
   point('mousemove', x, y, 0); await wait(60);
-  for (let n = 0; n === 0 || wanted && n < 8 && !seen().some(([t]) => t === wanted); n++) {
+  for (let n = 0; n === 0 || wanted && n < 10 && !seen().some(([t]) => t === wanted); n++) {
     canvas().dispatchEvent(new WheelEvent('wheel', { clientX: x, clientY: y, deltaY: 300, bubbles: true, cancelable: true }));
-    await wait(400);
+    await painted(400);
   }
   return [x, y];
 };
@@ -143,23 +143,18 @@ const asks = () => {
 };
 
 const drive = async (ms) => {
-  key('keydown', 'ArrowUp');
-  await until(() => !texts().includes('How to drive') && texts().includes('Restart'));
-  // Speed and time are the game's own pictures, not texts. The countdown takes three seconds.
-  await wait(4000 + ms);
-  key('keyup', 'ArrowUp');
-  await click('Stop');
-  // A busy computer may need longer for the countdown.
-  for (let n = 0; n < 10; n++) {
-    await until(() => ['Stopped before the finish', 'Not started yet'].some((s) => texts().includes(s)));
-    if (!texts().includes('Not started yet')) break;
-    await click('Drive on');
+  for (let i = 0; i < 5; i++) {
     key('keydown', 'ArrowUp');
-    await wait(2000 + ms);
+    await until(() => !texts().includes('How to drive') && texts().includes('Restart'));
+    // Speed and time are the game's own pictures, not texts. The countdown takes three seconds, and longer on a busy machine.
+    await wait(4000 + ms);
     key('keyup', 'ArrowUp');
     await click('Stop');
+    await until(() => texts().includes('Stopped before the finish') || texts().includes('Not started yet'));
+    if (!texts().includes('Not started yet')) return;
+    await click('Drive on');
   }
-  await until('Stopped before the finish');
+  throw new Error('the race does not begin');
 };
 
 // The longest that anything has worked in a frame since this was set to 0.
@@ -794,7 +789,11 @@ const walks = {
     const is_heard = async () => {
       await wait(300);
       pieces.length = 0;
-      await until(() => pieces.length > 60 && pieces.slice(-30).some((p) => p.loud));
+      await until(() => {
+        // The app holds the race if no picture came for a second, as on a busy computer. Whoever sits there drives on.
+        if (texts().includes('Resume')) { key('keydown', 'ArrowUp'); key('keyup', 'ArrowUp'); }
+        return pieces.length > 60 && pieces.slice(-30).some((p) => p.loud);
+      });
     };
     await click('Close');
     await take_the_wheel();

@@ -163,7 +163,7 @@ fn two_actions_the_first_time_and_none_after_that() {
         a.pick(&rom_path());
         assert_eq!(a.view(), "Tracks");
         a.says("Your game is ready. It is stored on this computer and opens by itself next time.");
-        assert!(a.is_kept() && a.sees("Overview"), "{}", a.w.text);
+        assert!(a.is_kept() && a.w.text.contains("Overview"), "{}", a.w.text);
         drop(a);
 
         // The next visit. Nothing but the empty window comes before the game: no start page, no question, no message.
@@ -174,9 +174,13 @@ fn two_actions_the_first_time_and_none_after_that() {
                 assert!(!before.contains(never), "{never} flashes up:\n{before}");
             }
             assert_eq!(a.view(), "Tracks");
-            assert!(a.app.desk.notices.is_empty() && a.sees("Overview"));
-            a.says("Your game came out of the library in");
-            assert!(a.sees("Library") && a.sees("Game files"));
+            assert!(a.app.desk.notices.is_empty() && a.w.text.contains("Overview"));
+            // On a phone there is room only for what is wanted there.
+            if size[0] > 560 {
+                a.says("Your game came out of the library in");
+                assert!(a.sees("Game files"));
+            }
+            assert!(a.sees("Library") && a.w.text.contains("Tracks"));
         }
     }
 }
@@ -471,7 +475,7 @@ fn a_damaged_game_is_explained_and_repaired() {
     a.app.desk.library.choose(false);
     a.open(&rom_path());
     assert_eq!(a.view(), "Tracks");
-    a.says("It is stored on this computer");
+    a.tells("It is stored on this computer");
     drop(a);
     let mut a = App::with([390, 700], place.open());
     a.until_the_game();
@@ -649,16 +653,21 @@ fn a_newer_version_takes_its_place() {
     a.says("Is this a newer version of a save you have?");
     assert_eq!(a.saves(), ["s1 Summer kept"]);
     a.drop_files(&[dir.file("notes.txt", b"some notes")]);
-    a.says("can't open this file");
+    // On a phone one message at a time, and a question before all others.
+    a.says("Is this a newer version of a save you have?");
     a.press("No, it's another one");
     a.load();
+    while !a.w.text.contains("can't open this file") {
+        a.press("OK");
+        a.load();
+    }
     assert_eq!(a.saves(), ["s1 Summer kept", "s4 My save kept"]);
     // Another name, a track in common: perhaps a copy.
     a.open(&dir.file("copy.sav", &with_tracks(&["OTHER", "LAST"])));
     assert!(!a.w.text.contains("update \"Summer\""));
     a.press("Yes, update \"My save\"");
     a.load();
-    a.says("Your save was updated: 1 new track.");
+    a.tells("Your save was updated: 1 new track.");
     assert_eq!(a.tracks("s4"), ["OTHER", "LAST"]);
     // Nothing in common at all: another save.
     a.open(&dir.file("new.sav", &with_tracks(&["", "", "", "", "FRESH"])));
@@ -979,7 +988,7 @@ fn twenty_saves_come_back() {
     let mut newer = vec!["T0"];
     newer.push("MORE");
     a.open(&dir.file("save 0.sav", &with_tracks(&newer)));
-    a.says("Your save was updated: 1 new track.");
+    a.tells("Your save was updated: 1 new track.");
     assert_eq!(a.saves(), all);
     a.w.size = [390, 2600];
     a.press("Library");
@@ -1321,9 +1330,11 @@ fn storage_that_never_answers_is_given_up() {
     a.app.desk.library.patience = SHORT;
     // This would never come back if it were waited for.
     a.open(&dir.file("Summer.sav", &with_tracks(&["ONE"])));
-    a.says("doesn't answer, so nothing can be stored now.");
-    a.says("Your save is open until you close this window.");
+    a.tells("Your save is open until you close this window.");
     a.says("The toolkit can't keep files on this computer");
+    let all = a.app.desk.notices.iter();
+    let mut all = all.map(|n| n.text.as_str());
+    assert!(all.any(|t| t.contains("doesn't answer, so nothing can be stored now.")));
     assert!(!a.sees("Keep it") && !a.w.text.contains("for next time"));
     assert_eq!(a.saves(), ["s1x Summer open"]);
     // It is not asked again when the window is looked at.

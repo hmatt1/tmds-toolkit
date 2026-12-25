@@ -186,6 +186,7 @@ impl Files {
 
     /// Fills the window below the bars. A source with one file needs no list.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        crate::phone::dress_usual(ui);
         let texts = ["Show or hide the list of files", Panels::NO_DETAILS];
         let listed = self.source.entries().len() > 1;
         let panels = listed.then(|| Panels::begin(&mut self.panels, &mut self.width, ui, texts));
@@ -278,7 +279,13 @@ impl Files {
             ui.weak("This file can't be shown.");
             return;
         };
-        ui.strong(&sel.path);
+        let hex_tab = sel.viewers.len();
+        // On its side a phone has room for the picture or for this, which is beside the bytes then.
+        let is_low = crate::phone::held(ui.ctx()) == crate::phone::Held::Lying;
+        let has_no_room = is_low && sel.tab < hex_tab;
+        if !has_no_room {
+            ui.strong(&sel.path);
+        }
         let info = |ui: &mut egui::Ui| {
             egui::Grid::new("entry_info")
                 .num_columns(2)
@@ -292,7 +299,9 @@ impl Files {
                     }
                 });
         };
-        if viewers::on_a_phone(ui) {
+        if has_no_room {
+            // The app's own line has its name.
+        } else if viewers::on_a_phone(ui) {
             // Not at the cost of the picture: the last lines matter least.
             egui::ScrollArea::both()
                 .id_salt(("entry_info_area", sel.index))
@@ -302,7 +311,6 @@ impl Files {
             info(ui);
         }
         ui.separator();
-        let hex_tab = sel.viewers.len();
         ui.horizontal(|ui| {
             for (i, v) in sel.viewers.iter().enumerate() {
                 ui.selectable_value(&mut sel.tab, i, v.title());

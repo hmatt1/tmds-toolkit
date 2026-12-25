@@ -162,6 +162,22 @@ fn small_arrow(ui: &egui::Ui, at: egui::Pos2, color: egui::Color32, on: &egui::R
         .add(egui::Shape::convex_polygon(corners.into(), color, none));
 }
 
+/// A button that opens a list or a panel, with a small arrow, for what only this window has. `wide`: at most.
+pub fn opens(ui: &mut egui::Ui, text: &str, is_open: bool, wide: f32) -> egui::Response {
+    let padding = ui.spacing().button_padding.x;
+    let r = ui.scope(|ui| {
+        ui.set_max_width(wide);
+        // Room for the arrow.
+        let text = format!("{text}    ");
+        ui.add(egui::Button::new(text).selected(is_open).truncate())
+    });
+    let r = r.inner;
+    let color = ui.style().interact_selectable(&r, is_open).text_color();
+    let at = r.rect.right_center() - egui::vec2(padding, 0.0);
+    small_arrow(ui, at, color, &r);
+    r
+}
+
 /// The room at both ends of a timeline, for its knob.
 const KNOB: f32 = 9.0;
 
@@ -344,42 +360,56 @@ impl<'a> Widgets<'a> {
     /// The button of what is chosen among others: it opens a list, which stays until somebody clicks beside it. Opening it is this window's own
     /// business. It is no wider than a button with that text alone, so that nothing moves when a button becomes one of these.
     pub fn chosen_list(&mut self, text: &str, hover: &str, add: impl FnOnce(&mut Widgets<'_>)) {
-        self.opens_list(true, text, hover, add);
+        self.opens_list(text, hover, [true, false], add);
     }
 
     /// The same for a list of things to do, of which none is chosen.
     pub fn menu(&mut self, text: &str, hover: &str, add: impl FnOnce(&mut Widgets<'_>)) {
-        self.opens_list(false, text, hover, add);
+        self.opens_list(text, hover, [false, false], add);
+    }
+
+    /// The same for a list of which somebody wants one thing: a camera, or something that is done. `is_chosen`: `text` is what is chosen now. On a phone it
+    /// closes with the first click, since it covers the picture there.
+    pub fn list(
+        &mut self,
+        text: &str,
+        hover: &str,
+        is_chosen: bool,
+        add: impl FnOnce(&mut Widgets<'_>),
+    ) {
+        let closes = crate::phone::held(self.ui.ctx()) != crate::phone::Held::No;
+        self.opens_list(text, hover, [is_chosen, closes], add);
     }
 
     fn opens_list(
         &mut self,
-        is_chosen: bool,
         text: &str,
         hover: &str,
+        [is_chosen, closes]: [bool; 2],
         add: impl FnOnce(&mut Widgets<'_>),
     ) {
         let before = self.ui.spacing().clone();
         let wide = before.button_padding.x;
         self.ui.spacing_mut().button_padding.x = wide * 0.375;
         // Room for the arrow.
-        let text = format!("{text}   ");
-        let button = match is_chosen {
-            true => egui::Button::selectable(true, text),
-            false => egui::Button::new(text),
-        };
+        let least = egui::vec2(crate::phone::at_least(self.ui, 0.0), 0.0);
+        let button = egui::Button::new(format!("{text}   "))
+            .selected(is_chosen)
+            .min_size(least);
         let r = self.add(button, hover);
         *self.ui.spacing_mut() = before;
         let at = r.rect.right_center() - egui::vec2(wide * 0.375 + 4.0, 0.0);
-        let color = match is_chosen {
-            true => self.ui.visuals().selection.stroke.color,
-            false => self.ui.style().interact(&r).text_color(),
-        };
-        small_arrow(self.ui, at, color, &r);
+        let color = self.ui.style().interact_selectable(&r, is_chosen);
+        small_arrow(self.ui, at, color.text_color(), &r);
         let studio = self.studio;
-        egui::Popup::menu(&r)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| add(&mut Widgets::new(ui, studio)));
+        let closes = match closes {
+            true => egui::PopupCloseBehavior::CloseOnClick,
+            false => egui::PopupCloseBehavior::CloseOnClickOutside,
+        };
+        egui::Popup::menu(&r).close_behavior(closes).show(|ui| {
+            crate::phone::dress_list(ui);
+            crate::phone::scrolls(ui, |ui| add(&mut Widgets::new(ui, studio)));
+        });
     }
 
     /// One for something that only this window has.
@@ -399,7 +429,8 @@ impl<'a> Widgets<'a> {
     }
 
     pub fn choice<C: Into<Command>>(&mut self, c: Choice<'_>, make: impl Fn() -> C) {
-        let button = egui::Button::selectable(c.chosen, c.text);
+        let least = egui::vec2(crate::phone::at_least(self.ui, 0.0), 0.0);
+        let button = egui::Button::selectable(c.chosen, c.text).min_size(least);
         let can = self.enabled && c.disabled.is_none();
         let mut r = self.ui.add_enabled(can, button);
         if let Some(why) = c.disabled {
