@@ -587,8 +587,8 @@ impl TmdsApp {
         let over = over.into_iter().filter(|is| *is).count();
         let pages = self.pages_deep();
         let shown = self.mode.and_then(|i| self.source_views.get_mut(i));
-        let in_view = pages == 0 && shown.is_some_and(|v| v.back(false));
-        over + pages + usize::from(in_view)
+        let shown = shown.filter(|_| pages == 0);
+        over + pages + shown.map_or(0, |v| v.back_deep())
     }
 
     /// Somebody has asked for it on the page of a changed block.

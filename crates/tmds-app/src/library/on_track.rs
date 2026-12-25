@@ -113,6 +113,7 @@ pub struct Links {
     watch: Option<Watch>,
     /// One whose block is still on its way out of the library.
     pub awaited: Option<super::own_blocks::Awaited>,
+    pub blocks: super::own_blocks::Known,
     /// A drive that is to be watched on a solution that is not here, as soon as a file has come out of the library that has its layout.
     lays_out: Option<(String, TrackSource)>,
     /// The files that have the layout of a solution, by its fingerprint. Some may be gone.
@@ -205,6 +206,8 @@ impl Links {
         self.known_in = None;
         self.watch = None;
         self.starts = OnceCell::new();
+        self.awaited = None;
+        self.blocks = super::own_blocks::Known::default();
     }
 
     /// One that was taken off its track is wanted there again.
@@ -240,6 +243,14 @@ impl Links {
     /// Something has been read that the list may lack.
     pub fn look_again(&mut self) {
         self.known_in = None;
+    }
+
+    /// The list says more of these files now: where they belong is found out anew.
+    pub fn are_known_better<'f>(&mut self, files: impl Iterator<Item = &'f str>) {
+        for file in files {
+            self.places.remove(file);
+        }
+        self.places_in = None;
     }
 
     /// The numbers and files of those that are on the track.
@@ -734,7 +745,8 @@ impl TmdsApp {
         }
     }
 
-    /// Which drives are on the list without what counts: on a platform track their retries, and of those that were stored by themselves how they were driven.
+    /// Which drives are on the list without what counts: by which rules they were driven, and with that on which blocks; on a platform track their retries, and of those that were stored by
+    /// themselves how they were driven.
     /// A version that does not know these has written it, today or some time. One of them, and nobody could say what the best drive of its track is. So each
     /// file is read once, one after the other, for both, and then the list gets all of it in one change.
     fn know_drives(&mut self) {
@@ -749,7 +761,8 @@ impl TmdsApp {
             let places = lacks_retries.then(|| self.places(i.own_file(), i.on.as_deref()));
             let is_platform =
                 places.is_some_and(|p| p.iter().any(|t| t.kind == TrackKind::Platform));
-            let is_unclear = is_platform || i.by_itself && facts.going.is_none();
+            let is_unclear =
+                is_platform || facts.lacks_kind() || i.by_itself && facts.going.is_none();
             (is_unclear || self.may_have_a_layout(i, facts)) && !desk.unread.contains_key(&i.id)
         };
         let items = library.index().into_iter().flat_map(|i| &i.items);
@@ -757,7 +770,9 @@ impl TmdsApp {
         let (mut known, mut next) = (Vec::new(), None);
         for (i, facts) in items {
             match links.known.get(i.own_file()) {
-                Some(k) if k.is_more_than(facts) => known.push((i.own_file().to_owned(), *k)),
+                Some(k) if k.is_more_than(facts) => {
+                    known.push((i.own_file().to_owned(), k.clone()));
+                }
                 Some(_) => {}
                 None if lacks(i, facts) => next = next.or(Some(i.clone())),
                 None => {}

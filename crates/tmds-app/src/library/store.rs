@@ -17,6 +17,8 @@ pub enum Trouble {
     Full,
     /// The list is as long as it may be ([`super::index`]). Nothing has happened.
     TooMany,
+    /// It is a block, and either too large or too much with all the others ([`super::index::MAX_BLOCKS`]). Nothing has happened.
+    NoRoomForBlocks,
     /// The stored file is not what it was, or is not there. Only what has been read whole is called so.
     Damaged,
     /// What was meant is not there any more as it was: another window has changed it. Nothing has happened.

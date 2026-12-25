@@ -5,6 +5,7 @@ use tmds_core::custom::PackedTrack;
 use tmds_core::tracks::PlaceOptions;
 
 use super::*;
+use crate::library::ghost::RaceKind;
 use crate::test_saves::{Image, Packed};
 use crate::tracks::saved;
 
@@ -289,18 +290,28 @@ fn a_race_with_the_blocks_of_a_puzzle_is_not_the_puzzle() {
     assert_eq!(b.names_there(), ["Anna"]);
     drop(b);
 
-    // The list of an earlier version does not say the kind, nor where one was driven that came as a file. The game's own track comes first then.
-    {
+    let change = |kind: Option<RaceKind>| {
         let mut kept = elsewhere.0.lock().expect("the memory");
         let index = kept.index.as_mut().expect("a list");
         for i in &mut index.items {
             i.on = None;
             if let Some(facts) = &mut i.ghost {
                 assert!(facts.kind.is_some());
-                facts.kind = None;
+                facts.kind = kind;
             }
         }
-    }
+    };
+    // The list of an earlier version does not say the kind, nor where one was driven that came as a file. Their files say it.
+    change(None);
+    let mut b = with_game(&elsewhere);
+    b.track(PUZZLE);
+    assert_eq!(b.names_there(), ["Anna"]);
+    b.own_track(track);
+    assert_eq!(b.names_there(), ["Ben"]);
+    drop(b);
+
+    // A list that says it wrong: the game's own track comes first then.
+    change(Some(RaceKind::Puzzle));
     let mut b = with_game(&elsewhere);
     b.track(PUZZLE);
     let mut there = b.names_there();

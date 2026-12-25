@@ -476,6 +476,30 @@ fn a_puzzle_with_a_finger() {
     }
 }
 
+/// Whoever leaves a puzzle in the middle of it is back at the puzzle, with the way to go on: their own tracks don't have it.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_puzzle_that_was_left_goes_on() {
+    for size in [PHONE, [844, 390], DESKTOP] {
+        let mut s = Site::beside(Window::new(None, size), A1);
+        if size != DESKTOP {
+            crate::phone::has_no_mouse(&s.w.ctx);
+            s.frames(3);
+        }
+        s.tap_on(words::SOLVE);
+        s.wait();
+        s.v.put_it_down();
+        s.wait();
+        assert!(s.says("15 of 16 left"), "{}", s.w.text);
+        s.call("build.close", json!({}));
+        s.frames(5);
+        assert!(s.v.builder.work.is_none() && !s.v.own.listed, "{size:?}");
+        s.tap_on("Go on building");
+        s.wait();
+        assert!(s.says("15 of 16 left"), "{size:?}: {}", s.w.text);
+    }
+}
+
 /// What stands there is told from the rest at a glance, also where it is much. For the pictures, and that the device takes the lines.
 #[test]
 #[ignore = "needs TMDS_ROM and a graphics card"]

@@ -132,7 +132,7 @@ fn draw(c: &mut Case, clicked: &mut Option<Act>) -> impl FnMut(&mut egui::Ui) {
                 })
                 .into_iter()
                 .collect(),
-            has_blocks: false,
+            blocks: BlocksToExport::default(),
             kept: c.known.then_some(GAME_LEN),
             left: c.left,
             bin: (!c.bin.is_empty()).then_some(&bin),
@@ -522,6 +522,7 @@ fn what_is_exported_is_chosen_first() {
             let first = Export {
                 saves: true,
                 game: false,
+                blocks: false,
             };
             assert_eq!(c.export, Some(first));
             frames(&mut w, &mut c);
@@ -541,6 +542,7 @@ fn what_is_exported_is_chosen_first() {
             let only_the_game = Export {
                 saves: false,
                 game: true,
+                blocks: false,
             };
             assert_eq!(act, Some(Act::Export(only_the_game)));
 
@@ -1018,4 +1020,30 @@ fn messages_about_saves() {
     ] {
         assert_eq!(Place::Browser.saves(how, n), said);
     }
+}
+
+/// Blocks made from the game's stay out unless somebody takes them along for themselves, and what nobody can say is said by name.
+#[test]
+fn blocks_of_the_game_stay_out_of_a_file() {
+    let blocks = |of_the_game, unsure: &[&'static str]| BlocksToExport {
+        count: of_the_game + unsure.len(),
+        of_the_game,
+        unsure: unsure.to_vec(),
+        have_looks: false,
+    };
+    assert_eq!(blocks(0, &[]).after(false), "");
+    assert_eq!(
+        blocks(1, &[]).after(false),
+        " 1 block is left out: something of the game is in it, and that must not be passed on."
+    );
+    assert_eq!(
+        blocks(2, &["Dune", "Ramp"]).after(false),
+        " 2 blocks are left out: something of the game is in them, and that must not be passed on. Nobody can say whether something of the game is in \"Dune\" and \"Ramp\". Look at them before you pass this file on."
+    );
+    assert_eq!(
+        blocks(2, &[]).after(true),
+        " Blocks with something of the game are in it: keep it for yourself."
+    );
+    let many = blocks(0, &["A", "B", "C", "D", "E", "F", "G"]).after(false);
+    assert!(many.contains("\"D\", \"E\" and 2 more"), "{many}");
 }
