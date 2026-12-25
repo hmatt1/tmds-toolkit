@@ -129,6 +129,26 @@ pub struct On {
     pub focused: bool,
 }
 
+/// What somebody does over a picture in which they build.
+pub struct Over {
+    /// Where the mouse is. A finger is nowhere once it is lifted.
+    pub pointer: Option<egui::Pos2>,
+    /// A click of the main button, or a tap.
+    pub clicked: Option<egui::Pos2>,
+    pub by_touch: bool,
+    /// How far the view is turned and moved, in points.
+    pub turn: egui::Vec2,
+    pub pan: egui::Vec2,
+    /// In wheel points, and where the wheel or the fingers are.
+    pub zoom: f32,
+    pub zoom_at: Option<egui::Pos2>,
+    pub shift: bool,
+    /// Seconds: the time of this frame, and since the last one.
+    pub now: f64,
+    pub dt: f32,
+    pub response: egui::Response,
+}
+
 /// The sign of what opens a list or a card, on its button. Painted, because egui's fonts show a box instead.
 fn small_arrow(ui: &egui::Ui, at: egui::Pos2, color: egui::Color32, on: &egui::Response) {
     let color = match on.enabled() {
@@ -324,14 +344,38 @@ impl<'a> Widgets<'a> {
     /// The button of what is chosen among others: it opens a list, which stays until somebody clicks beside it. Opening it is this window's own
     /// business. It is no wider than a button with that text alone, so that nothing moves when a button becomes one of these.
     pub fn chosen_list(&mut self, text: &str, hover: &str, add: impl FnOnce(&mut Widgets<'_>)) {
+        self.opens_list(true, text, hover, add);
+    }
+
+    /// The same for a list of things to do, of which none is chosen.
+    pub fn menu(&mut self, text: &str, hover: &str, add: impl FnOnce(&mut Widgets<'_>)) {
+        self.opens_list(false, text, hover, add);
+    }
+
+    fn opens_list(
+        &mut self,
+        is_chosen: bool,
+        text: &str,
+        hover: &str,
+        add: impl FnOnce(&mut Widgets<'_>),
+    ) {
         let before = self.ui.spacing().clone();
         let wide = before.button_padding.x;
         self.ui.spacing_mut().button_padding.x = wide * 0.375;
         // Room for the arrow.
-        let r = self.add(egui::Button::selectable(true, format!("{text}   ")), hover);
+        let text = format!("{text}   ");
+        let button = match is_chosen {
+            true => egui::Button::selectable(true, text),
+            false => egui::Button::new(text),
+        };
+        let r = self.add(button, hover);
         *self.ui.spacing_mut() = before;
         let at = r.rect.right_center() - egui::vec2(wide * 0.375 + 4.0, 0.0);
-        small_arrow(self.ui, at, self.ui.visuals().selection.stroke.color, &r);
+        let color = match is_chosen {
+            true => self.ui.visuals().selection.stroke.color,
+            false => self.ui.style().interact(&r).text_color(),
+        };
+        small_arrow(self.ui, at, color, &r);
         let studio = self.studio;
         egui::Popup::menu(&r)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -342,6 +386,16 @@ impl<'a> Widgets<'a> {
     pub fn checkbox_here(&mut self, on: &mut bool, text: &str, hover: &str) {
         let r = self.ui.checkbox(on, text);
         note(&r.on_hover_text(hover));
+    }
+
+    /// One for something that only this window has. Whether it was chosen just now; the list closes then.
+    pub fn choice_here(&mut self, chosen: bool, text: &str) -> bool {
+        let r = self.ui.add(egui::Button::selectable(chosen, text));
+        note(&r);
+        if r.clicked() {
+            self.ui.close();
+        }
+        r.clicked()
     }
 
     pub fn choice<C: Into<Command>>(&mut self, c: Choice<'_>, make: impl Fn() -> C) {
@@ -679,6 +733,103 @@ impl<'a> Widgets<'a> {
         }
     }
 
+    /// A picture that is a button. `paint` draws it, on the ground that the button has. Whether it was pressed.
+    pub fn picture_here(
+        &mut self,
+        size: egui::Vec2,
+        chosen: bool,
+        name: &str,
+        hover: &str,
+        paint: impl FnOnce(&egui::Painter, egui::Rect),
+    ) -> bool {
+        let (rect, r) = self.ui.allocate_exact_size(size, egui::Sense::click());
+        note(&r);
+        if self.ui.is_rect_visible(rect) {
+            let look = self.ui.style().interact_selectable(&r, chosen);
+            self.ui.painter().rect_filled(rect, 6.0, look.bg_fill);
+            if chosen || r.has_focus() || r.hovered() {
+                let edge = if chosen {
+                    look.fg_stroke
+                } else {
+                    look.bg_stroke
+                };
+                let inside = egui::StrokeKind::Inside;
+                self.ui.painter().rect_stroke(rect, 6.0, edge, inside);
+            }
+            paint(self.ui.painter(), rect);
+        }
+        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, chosen, name));
+        let clicked = r.clicked();
+        if !hover.is_empty() {
+            r.on_hover_text(hover);
+        }
+        clicked
+    }
+
+    /// A picture in which somebody builds. Only a click builds: dragging turns the view, or moves it with the middle button or Shift. With a finger, one
+    /// turns, and two move and zoom. It has the keyboard as long as nothing else has.
+    pub fn building_place(&mut self, (id, rect): (egui::Id, egui::Rect), name: &str) -> Over {
+        use egui::PointerButton::{Primary, Secondary};
+        let r = self.ui.interact(rect, id, egui::Sense::click_and_drag());
+        note(&r);
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, name));
+        if r.is_pointer_button_down_on() || self.ui.memory(|m| m.focused()).is_none() {
+            r.request_focus();
+        }
+        // Whoever clicks beside an open menu closes it, and wants nothing else.
+        let beside_menu = id.with("beside a menu");
+        if self.ui.input(|i| i.pointer.any_pressed()) {
+            let is_open = egui::Popup::is_any_open(self.ui.ctx());
+            self.ui.data_mut(|d| d.insert_temp(beside_menu, is_open));
+        }
+        let of_last_touch = id.with("by touch");
+        let was = self.ui.data(|d| d.get_temp(of_last_touch)).unwrap_or(false);
+        let (by_touch, fingers, shift, wheel, now, dt) = self.ui.input(|i| {
+            let has = |f: fn(&egui::Event) -> bool| i.events.iter().any(f);
+            let touched = i.any_touches() || has(|e| matches!(e, egui::Event::Touch { .. }));
+            // A finger is told as a mouse, too, so only a move without a touch is one of a mouse.
+            let moved = has(|e| matches!(e, egui::Event::PointerMoved(_)));
+            let d = i.smooth_scroll_delta;
+            // Shift turns the wheel sideways; a pinch (or Ctrl + wheel) is a factor.
+            let wheel = if d.y == 0.0 { d.x } else { d.y };
+            let wheel = wheel + i.zoom_delta().max(1e-3).ln() * 500.0;
+            let shift = i.modifiers.shift;
+            let by_touch = touched || was && !moved;
+            (by_touch, i.multi_touch(), shift, wheel, i.time, i.stable_dt)
+        });
+        self.ui.data_mut(|d| d.insert_temp(of_last_touch, by_touch));
+        let hover = r.hover_pos();
+        let zero = egui::Vec2::ZERO;
+        let (mut turn, mut pan) = (zero, zero);
+        if let Some(f) = fingers {
+            pan = f.translation_delta;
+        } else if (r.dragged_by(Secondary) || r.dragged_by(Primary)) && !shift {
+            turn = r.drag_delta();
+        } else if r.dragged() {
+            pan = r.drag_delta();
+        }
+        let clicked = r.clicked().then(|| r.interact_pointer_pos()).flatten();
+        let is_free = !self.ui.data(|d| d.get_temp(beside_menu)).unwrap_or(false);
+        let clicked = clicked.filter(|_| is_free);
+        Over {
+            pointer: hover.filter(|_| !by_touch),
+            clicked: clicked.filter(|p| rect.contains(*p)),
+            by_touch,
+            turn,
+            pan,
+            zoom: if hover.is_some() || fingers.is_some() {
+                wheel
+            } else {
+                0.0
+            },
+            zoom_at: fingers.map(|f| f.center_pos).or(hover),
+            shift,
+            now,
+            dt: dt.clamp(0.0, 0.1),
+            response: r,
+        }
+    }
+
     /// A whole number that is typed or pulled: the new one, if it is another. What is to come of it is sent with
     /// [`Studio::send_drag`], as for [`Widgets::surface`]. A number outside its limits is shown as it is and stays until somebody changes it:
     /// showing something is no edit.
@@ -782,6 +933,11 @@ pub fn before_the_picture(ui: &egui::Ui, studio: &Studio) {
     if studio.apply_before_the_picture() {
         ui.ctx().request_repaint();
     }
+}
+
+/// egui's time, for what is over in a moment.
+pub fn time(ctx: &egui::Context) -> f64 {
+    ctx.input(|i| i.time)
 }
 
 /// Lies over everything that is in `ui`, so that nothing there can be pressed. It is not seen.

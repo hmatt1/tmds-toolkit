@@ -1,5 +1,5 @@
 //! Test-only writers for packed tracks and save images, and a small piece catalog, all invented (no ROM or save data).
-//! They live here because `tmds-core` itself must not be able to write these formats. The tests of `tmds-cli` include
+//! They share nothing with what `tmds-core` writes (`NewTrack`, `SaveCopy`), so that each can check the other. The tests of `tmds-cli` include
 //! this file by its path.
 //!
 //! Tests that compare bytes or names use `assert!(a == b)`, not `assert_eq!`, which would print them.

@@ -19,14 +19,15 @@ small cars on tracks built from blocks, and you can build your own tracks in an 
 Everything in the game is stored in one file, the **ROM** (see [Words you might meet](#words-you-might-meet)). This toolkit reads that file, the same
 way the game itself reads it. With it you can:
 
-- **drive** the game's 90 races and its 15 platform tracks, by keyboard or gamepad, with the game's own physics;
+- **drive** the game's 90 races, its 15 platform tracks, its 15 puzzles as they are given and the tracks you built yourself, by keyboard, gamepad or touch, with the game's own physics;
 - **race and compare ghosts**: the bronze, silver and gold ones of the game, your own, and those of friends, as many as you like;
+- **build your own tracks** out of the game's blocks, and drive them at once;
 - **change a drive afterwards**, one button press at a time;
 - **see why the car does what it does**, step by step, in the physics lab;
 - **look at everything in the game**: tracks, blocks, cars, pictures, sounds, music and texts, and **the tracks you built yourself**, from your save file;
 - **let a program or an AI assistant** drive, compare and search for faster lines.
 
-It never changes your game file or your save. Medals and best times in the game stay as they are, too: your drives are kept by the toolkit.
+It never changes your game file or your save. Medals and best times in the game stay as they are, too: your drives are stored by the toolkit.
 
 ## How to use it
 
@@ -37,13 +38,13 @@ It never changes your game file or your save. Medals and best times in the game 
    everything as you left it. Untick the box if you don't want it to keep your files and settings.
 3. **Tracks** opens first. Pick a race on the left, then press **Play** to watch its ghosts, or **Drive** to race them yourself.
 
-Browsers sometimes clear what they keep, so save the drives you care about as files. **Library** shows all that is kept: your game, saves and drives.
+Browsers sometimes clear what they keep, so save the drives you care about as files. **Library** shows all that is stored: your game, saves and drives, the newest first.
 **Move to the bin** takes something out, and **Put back** in the recycle bin brings it back. Nothing leaves the bin for good before you delete it there.
-**Export my library…** puts all that is kept into one file, for another computer.
+**Export my library…** puts all that is stored into one file, for another computer.
 
 ## How to drive
 
-Open a race in **Tracks** and press **Drive**. The first time, a card shows the keys. After the countdown, off you go, with the gold ghost beside you.
+Open a race in **Tracks** and press **Drive**. The first time, a card shows the keys. After the countdown, off you go, with the gold ghost beside you. From your second time on you race your own best drive instead; **Against** chooses gold, your best or nobody.
 
 | Key | Gamepad | What it does |
 |---|---|---|
@@ -61,12 +62,18 @@ Open a race in **Tracks** and press **Drive**. The first time, a card shows the 
 The keys are on the buttons under the picture, too, and you can change every one of them under **Keys**. Gamepads don't work in the desktop program on Linux yet. On a
 phone you drive with your thumbs: the left one steers, and slides from side to side; the right one has gas and brake. That is new, and has been tried on few phones so far: [tell us](https://github.com/hmatt1/tmds-toolkit/issues) how it goes on yours. A keyboard or gamepad that is connected to it works, too.
 
-**At the finish** a card tells your time and which medal it is worth. **Keep it** turns the drive into a ghost: watch it from any side, drive against it, or take the wheel in the
-middle of it with **Drive from here** and do the rest better. If you go on without keeping it, your last and your fastest finish can still be kept for a while.
+**At the finish** you see your time and which medal it is worth, and **the drive is stored by itself**: press **R** and go again. Each one is a ghost: watch it from any side, drive against it, or take the
+wheel in the middle of it with **Drive from here** and do the rest better. If you would rather be asked every time, switch off *Store finished drives* under **Keys**.
 
 **To share a drive,** click **Save as a file** and send the file to a friend. They drop it on the toolkit and click **Watch it**: it opens
 on the right track, and they can race it, with their own copy of the game. The file holds the day of the drive, but no name. It also holds the
 buttons you pressed, so the toolkit can drive it again and say whether **its buttons give exactly this drive**.
+
+## Build a track
+
+In **Tracks** click **Build a track**: the next block is in your hand already, a click puts it down, and **Test drive** takes you onto your track and back to the same place. Or begin with a track you know: **Build on this track** makes a copy of any track of the game, or of one from your save, that is yours to change.
+
+![The track builder: a road with curves and a checkpoint on a grid of grass, seen from above and behind. The next block lies at its end in a green frame. On the left are the pictures of the blocks that fit there, above the picture Undo, Redo and a large button Test drive](docs/images/build.png)
 
 ## Cameras, sound and what you see
 
@@ -148,7 +155,7 @@ They work on their own, without a window, and reach only the folders you allow. 
 
 | | |
 |---|---|
-| **Exact** | How your car drives. It is moved by the same calculations as in the game, written anew after the game's own code and compared with it number by number: with that code on all 123 built-in tracks, and with 186 drives recorded with the original game in an emulator, all 90 races and all 15 platform tracks to the finish among them. We found no difference. So your own drives, and ghosts with their buttons, sound exactly as they were driven, and the physics lab knows everything about them. Medal ghosts are exactly where the game has recorded them. All but 2 of the 10,651 notes of the music are played when, as high, as loud and on the side where the game plays them: we compared all four pieces with recordings of the original game in an emulator, from beginning to end. In the Stadium piece 625 notes are on another sound channel than there, so now and then another old note is cut short for a new one. The reason is 17 moments that can go either way. |
+| **Exact** | How your car drives. It is moved by the same calculations as in the game, written anew after the game's own code and compared with it number by number: with that code on all 123 built-in tracks, and with 205 drives recorded with the original game in an emulator, all 90 races and all 15 platform tracks to the finish among them, and 19 on tracks that are not in the game: one built in its editor, 18 made up. We found no difference. So your own drives, and ghosts with their buttons, sound exactly as they were driven, and the physics lab knows everything about them. Medal ghosts are exactly where the game has recorded them. All but 2 of the 10,651 notes of the music are played when, as high, as loud and on the side where the game plays them: we compared all four pieces with recordings of the original game in an emulator, from beginning to end. In the Stadium piece 625 notes are on another sound channel than there, so now and then another old note is cut short for a new one. The reason is 17 moments that can go either way. |
 | **Estimated** | What the game doesn't store about its medal ghosts: which buttons were pressed. Their skidding, their smoke and what their wheels touch are worked out from how they move, and the toolkit says so. When they brake is only a guess, so that is off at first. |
 | **Ours** | What the game doesn't have: lines and trails, going back 2 seconds, slow motion, the editor, the lab's words and arrows, and smoke and lights on ghosts, which the game shows only on your own car. |
 | **Not compared** | A real Nintendo DS. Nobody has tried that yet. |
@@ -160,7 +167,7 @@ The details are in [docs/oracle.md](docs/oracle.md#m10-driving).
 | View | What it shows |
 |---|---|
 | **Tracks** | All 123 built-in tracks in 3D: 90 races, 15 platform tracks, 15 puzzles and the 3 starter tracks of the editor, with start, checkpoints, finish, laps and medal goals, at sunrise, by day or at sunset |
-| **Your tracks** | The tracks you built yourself, inside **Tracks**. Add your **save file** with **+ Add file**: emulators keep it beside the ROM or in a folder called Battery or Saves, as `.sav` or `.dsv`. It is only read, never changed. Saves hold player names, so click **Don't keep it** on a shared computer |
+| **Your tracks** | The tracks you built yourself, inside **Tracks**. Add your **save file** with **+ Add file**: emulators keep it beside the ROM or in a folder called Battery or Saves, as `.sav` or `.dsv`. It is only read, never changed. You can drive on them, and what you keep is there again the next time. Saves hold player names, so click **Don't keep it** on a shared computer |
 | **Blocks** | All 402 track blocks, with the space they take, their collision shape, checkpoint lines, shop price and name in each language |
 | **Cars** | The Stadium, Desert and Rally cars with all 16 skins each, with prices, top speed, acceleration, braking and grip |
 | **Pictures** | The game's menus, icons, editor art and fonts, and pictures you never see in the game. Write your own words in the game's fonts, and save any picture |
@@ -170,11 +177,11 @@ The details are in [docs/oracle.md](docs/oracle.md#m10-driving).
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/drive-finish.png" alt="The red finish of a Stadium track, and over it a card: Gold medal, the time 0:16.71, how much slower than the author it was, and the buttons Keep it, Drive again, Watch it and Leave"></td>
+<td width="50%"><img src="docs/images/drive-finish.png" alt="The red finish of a Stadium track, and over it two lines: Your first time here, 0:16.70, gold medal, and Stored as Drive 1. Below are the buttons Watch it, Restart and others"></td>
 <td width="50%"><img src="docs/images/library.png" alt="The Library page, with the game, a save and three drives, each with its time, its track and buttons such as Watch it, Rename and Move to the bin, and the way into the recycle bin at the top"></td>
 </tr>
 <tr>
-<td align="center">The <b>finish</b>. One click keeps the drive.</td>
+<td align="center">The <b>finish</b>. The drive is stored already.</td>
 <td align="center">The <b>Library</b>: your drives and what else the toolkit keeps for you, with a recycle bin. The save is made up.</td>
 </tr>
 <tr>
@@ -211,7 +218,7 @@ The details are in [docs/oracle.md](docs/oracle.md#m10-driving).
 </tr>
 </table>
 
-**Not here yet:** driving on puzzles and your own tracks. See the
+**Not here yet:** building the missing blocks of a puzzle. See the
 [roadmap](ROADMAP.md) for what is planned.
 
 ## Words you might meet
@@ -284,6 +291,7 @@ cargo run -p tmds-cli --release -- images export "path/to/rom.nds" out/images   
 cargo run -p tmds-cli --release -- sounds export "path/to/rom.nds" out/sounds   # the sound effects
 cargo run -p tmds-cli --release -- sounds export "path/to/rom.nds" out/music --music   # and the music
 cargo run -p tmds-cli --release -- saves show    "path/to/save.sav"       # the tracks you built (never changes the save)
+cargo run -p tmds-cli --release -- saves add-track --help                 # a track into a copy of your save, for the real game
 cargo run -p tmds-cli --release -- pieces list   "path/to/rom.nds"        # every block, by environment
 cargo run -p tmds-cli --release -- strings get   "path/to/rom.nds" us netracecomplete   # "Race Complete"
 cargo run -p tmds-cli --release -- vfs extract   "path/to/rom.nds" out/vfs  # copy every game file out
@@ -307,6 +315,7 @@ One Rust codebase builds the website (WebAssembly), the desktop app and the comm
 | `tmds-render` | Draws DS models the way the DS does, using `wgpu` (WebGPU in the browser) |
 | `tmds-sim` | The driving: the game's physics, step by step, in whole numbers, without a picture |
 | `tmds-session` | Playing, driving, editing, ghosts and undo as commands, without a window |
+| `tmds-files` | New files on the disk and copies of a save, for the app and the command line: nothing is ever overwritten or deleted |
 | `tmds-rpc` | The same commands for scripts, programs and AI assistants: rights, files, JSON-RPC, MCP |
 | `tmds-video` | Videos as .mp4, with the system's or the browser's own encoder |
 | `tmds-app` | The viewer app (desktop and web), built with `egui` |

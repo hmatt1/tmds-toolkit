@@ -284,6 +284,9 @@ impl TracksView {
             view_id: _,
             films: _,
             film_card: _,
+            builder: _,
+            no_drive: _,
+            driven,
             save_card: _,
             my_block_seen: _,
         } = self;
@@ -310,10 +313,10 @@ impl TracksView {
             set(Effect::RaceDisplay, false)?;
         }
         set(Effect::Music, order.music)?;
+        let balloon = driven.borrow().as_ref().map(|d| d.1);
+        let balloon = balloon.unwrap_or(options.balloon_variant);
         let mut v = Self::with_library(rom.clone(), library.clone(), None, shell.studio());
-        v.playback
-            .studio
-            .bring_grounds(options.balloon_variant, self.grounds());
+        v.playback.studio.bring_grounds(balloon, self.grounds());
         v.screen = screen;
         // Without a ROM, in tests, there is none.
         if let Some(o) = opened {

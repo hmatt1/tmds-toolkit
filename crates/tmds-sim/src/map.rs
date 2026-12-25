@@ -355,6 +355,7 @@ impl TrackId {
 #[derive(Debug, Clone)]
 pub struct TrackParts {
     pub environment: Environment,
+    /// With 0 on a track with laps they are counted down from 0, so it never ends (`RaceState::onFinishLine`).
     pub laps: u8,
     /// The start piece is a line that also ends each lap.
     pub multilap: bool,
@@ -403,9 +404,6 @@ impl TrackMap {
                 "{} checkpoints and finish lines, at most {MAX_TRIGGERS} are supported",
                 parts.triggers.len()
             )));
-        }
-        if parts.multilap && parts.laps == 0 {
-            return Err(bad("0 laps never end".into()));
         }
         let mut names: HashMap<String, u16> = HashMap::new();
         let mut grid = vec![NO_PIECE; (GRID * GRID * GRID) as usize];

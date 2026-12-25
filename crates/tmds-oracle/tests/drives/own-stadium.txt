@@ -1,0 +1,21 @@
+# stadium, 1 lap: block, quarter turns, cell x y z
+# 0x04 0 9 5 9
+# 0x65 0 11 3 6
+# 0x7c 3 8 3 7
+# 0x7d 3 9 3 6
+# 0x81 1 10 2 8
+# 0x85 0 8 3 8
+# 0xc9 1 13 0 7
+# 0xc9 1 6 3 7
+# 0xca 3 9 0 6
+# 0xca 1 9 3 8
+# begins at update 0
+a:170 -:11 a+left:80 a:3 a+right:31 a:36 right:11 a+left:31 a:3 left:36 a:99 a+right:40 a+left:15 -:39 a:45 a+left:31
+y:1 a:169 b:55 a+left:45 -:48 a+left:58 a:20 a+right:8 a:32 a+right:13 left:24 y:1 a:169 a+left:2 left:9 a+right:61
+a:5 a+left:15 a:33 a+right:2 a:5 a+right:2 a:6 a+right:2 a:26 a+right:1 a:46 a+right:19 a:8 a+left:3 y:1 a:169
+left:6 b:8 a+left:31 -:19 a+right:24 -:39 a+right:14 b+left:11 a+left:53 a:12 a+right:1 a:102 a+left:47 a+right:19 y:1 a:169
+a+left:11 a:37 b:55 -:15 a:51 a+left:19 a+right:10 right:8 a+left:30 a+right:117 a:34 a+left:21 a+right:38 y:1 a:169 b+left:18
+a+left:35 right:16 a:27 a+right:61 a:1 a+right:24 a+left:14 right:11 a+left:108 right:11 a+left:29 b:7 y:1 a:169 b:30 a+left:28
+a+right:27 a+left:64 a:37 b:47 a+left:9 a:47 a+left:20 a:54 right:42 a:48 b:7 y:1 a:169 -:18 a+right:21 a+left:50
+a:43 -:44 left:43 a+right:34 b:50 left:27 a+right:107 a:11 a+right:46 left:17 y:1 a:169 b:12 a+right:18 a:46 a+right:26
+a:43 a+right:51 a:5 a+left:13 a:202 left:22 -:40 a+right:17

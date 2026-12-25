@@ -138,6 +138,7 @@ impl Course {
                 TrackKind::Puzzle => GameRules::Puzzle,
                 _ => GameRules::Race,
             },
+            is_own: track.source.as_custom().is_some(),
             environment: environment.index(),
             laps: track.table.lap_count,
             checkpoint_count: p.checkpoint_count,
@@ -179,6 +180,7 @@ impl Course {
                     matrix: rows(t.matrix),
                 })
                 .collect(),
+            from: None,
         };
         Self {
             name,
@@ -193,6 +195,14 @@ impl Course {
         self.game.rules = r;
         self.world = self.world.with_rules(rules(r));
         self.name = format!("{}, {r:?}", self.name);
+        self
+    }
+
+    /// A test drive that begins in the middle of the track, on both sides.
+    pub fn beginning_at(mut self, cell: [u8; 3], turn: u8) -> Self {
+        self = self.with_rules(GameRules::TestDrive);
+        self.game.from = Some((cell, turn));
+        self.world = self.world.from_here(tmds_sim::Place { cell, turn });
         self
     }
 
@@ -1113,6 +1123,12 @@ impl Counts {
         for (what, least) in wanted {
             let n = self.0.get(*what).copied().unwrap_or(0);
             assert!(n >= *least, "only {n} {what}, not {least}");
+        }
+    }
+    /// Fails when one of these has happened at all.
+    pub fn none_of(&self, never: &[&str]) {
+        for what in never {
+            assert_eq!(self.0.get(*what), None, "{what}");
         }
     }
     pub fn print(&self, title: &str) {

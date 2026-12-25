@@ -658,7 +658,7 @@ finish.
 |---|---|
 | Start piece not multilap | The lap count is ignored. The finish counts once **all** checkpoints were passed; without checkpoints, at the first crossing |
 | Multilap start, n laps | n crossings after the skipped first one, each with all checkpoints |
-| Multilap start, 0 laps | Never ends. tmds-core refuses built-in tables like that; for custom tracks see [custom-tracks.md](custom-tracks.md) |
+| Multilap start, 0 laps | Never ends: the laps left go 0, -1, -2. Only a file can have that; the editor sets 2 at least |
 | No start piece | No respawn point and no start; the finish does nothing. Refuse, or drive without a race |
 | Several start pieces | The first counts |
 | Several finish lines | Any of them |
@@ -695,8 +695,12 @@ The car, the triggers, X and Y, the clock and the recording are the same in all 
 | Puzzle (7) | `PuzzleTestDrive`, `src/race/puzzle_test_drive.cpp` | W9 and W10 come before W1. Always **one lap**, whatever the track says (`EditorTestDrive::startTestDrive` with `fullRun` 0). The run-out begins one update later, and the update that ends it still drives: 100 updates follow the crossing one. Record 0 of its recording is written in the update of the "go" itself, not in the next one, since the countdown comes before `updateRace` |
 | The editor's test drive from the start (6) | `EditorTestDrive` with `fullRun`, `src/overlay2/ov002_editor_test_drive.cpp` | The track's laps. Nothing is recorded (`raceTrackRestart`, `ov002_race_track.cpp:1080`). After the end `finished` stays set and X and Y stay off |
 
-A test drive **from a placed piece** (`fullRun` 0) has no countdown, no checkpoints and no finish, and starts under the place that
-was tapped. It is not simulated.
+A test drive **from a placed piece** (`fullRun` 0, `EditorTestDrive::restart`, `src/overlay2/ov002_editor_test_drive.cpp:87-139`) has no countdown, no checkpoints and no finish, one lap, and nothing is recorded. The simulation has it as `World::from_here`:
+
+1. The car is reset at the start as always (9.1), with the start piece near.
+2. From the point 2 u above the lower end of the chosen cell, and then row by row down: the piece in that cell, or the next one below, comes near (`raceTrackSetCurrentPieceAt`), and a ray goes from 4 u higher straight down for 18 u. The first hit in the order of the shapes, not the highest one, is the place, and **the next restart begins to look there**. Without any hit the height is 0.
+3. `setRespawnPoint` with that place, no piece and the direction of the rotation (0: towards -z), then the car's reset once more. The pedals work at once. The clock counts down from 3 s and stays at 0; nobody reads it.
+4. X and Y both lead back to 1, since no checkpoint is ever counted. The triggers go on noting the car, without any effect. A checkpoint does not end a speed trap there either.
 
 ## 9. Reset, respawn, restart
 
@@ -757,10 +761,12 @@ That is the game's state after the ghost menu closes (`GhostSelectScreen::leave`
 `src/menus/ghost_select_screen.cpp:69-101`), except for leaks from the menu's own updates and the buttons. After Y in a race, only
 `current` differs.
 
-One of these leaks can move the car: a second piece that the menu's updates switched on ([collision.md](collision.md) §7) is still
-there when the car settles. **(measured)** On all 131 built-in tables the car stands exactly as at the defined start. Of 160 made-up
-layouts, 3 had such a second piece, and on one of them the car then stood a few raw units differently: a drive from
-there is not one from the defined start. Y does not always switch the piece off, because no slot holds it any more: it did on one of the three. Of 240 layouts of any blocks anywhere (`odd_tracks_agree`) 15 had one, all with blocks in each other; on 10 the car stood differently, and after Y it stood as at the defined start on 14. Platform tracks have no such menu and none of this.
+One of these leaks could move the car: a second piece that the menu's updates switched on ([collision.md](collision.md) 7) is still
+there when the car settles. **(measured)** On all 131 built-in tables the car stands exactly as at the defined start.
+
+**Own tracks have no ghost menu:** `RaceModeRace::enter` leads them straight into the race (`src/overlay2/ov002_race_mode_race.cpp:73`, difficulty 6), as platform tracks and
+puzzles are. So they begin at the defined start, whatever lies beside it: 550 made-up layouts, 390 of them with any blocks anywhere, and 19 recordings of the real game. (Led through the menu all the same,
+the car stood a few raw units elsewhere on 10 of the 240.)
 
 ### 9.5 Falling off
 

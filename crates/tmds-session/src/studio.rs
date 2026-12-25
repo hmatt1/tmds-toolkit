@@ -51,6 +51,16 @@ pub enum Wish {
     DontKeep(u32),
     /// Bring all ghosts of the open track that the host has in its storage.
     Older,
+    /// A track that is built here goes into the recycle bin, or is gone if it is stored nowhere.
+    BinTrack(u32),
+    /// Watch the drive that was finished last. The host has it, whether it is written or not.
+    Watch,
+    /// The person has driven this ghost, or has not.
+    Mine(u32, bool),
+    /// The person saves this ghost as a file: somebody cares for it.
+    Touched(u32),
+    /// All ghosts of the open track are the person's of which nobody has said anything ([`State::unknown_here`]), or they want to say it one by one.
+    AllMine(bool),
 }
 
 #[derive(Default)]
@@ -197,9 +207,62 @@ impl Studio {
         self.0.session.borrow_mut().mark_run_saved(number, run);
     }
 
+    /// The files of the tracks that the host has not stored as they are now. None, if somebody is at the session just now.
+    pub fn tracks_not_stored(&self) -> Vec<(u32, Vec<u8>)> {
+        let Ok(s) = self.0.session.try_borrow() else {
+            return Vec::new();
+        };
+        let all = s.tracks_not_stored().into_iter();
+        all.filter_map(|n| Some((n, s.track_to_put_aside(n)?)))
+            .collect()
+    }
+
+    /// See [`Session::track_of_last_step`].
+    pub fn track_of_last_step(&self) -> Option<u32> {
+        self.0.session.borrow().track_of_last_step()
+    }
+
+    /// See [`Session::take_also_undone`].
+    pub fn take_also_undone(&self) -> Option<crate::Also> {
+        self.0.session.borrow_mut().take_also_undone()
+    }
+
     /// Somebody listens to these ghosts: see [`Session::want_sounds`].
     pub fn want_sounds(&self, keys: &[crate::names::GhostKey]) {
         self.0.session.borrow_mut().want_sounds(keys);
+    }
+
+    /// The ghost that the followed one is compared with. It stays on its track.
+    pub fn tell_compared(&self, key: Option<crate::GhostKey>) {
+        if self.read().compared != key {
+            self.0.session.borrow_mut().state_mut().compared = key;
+        }
+    }
+
+    /// See [`Session::race_against`].
+    pub fn race_against(&self, choice: Option<crate::Against>) {
+        self.0.session.borrow_mut().race_against(choice);
+    }
+
+    /// See [`Session::set_against`].
+    pub fn set_against(&self, choice: crate::Against) {
+        self.0.session.borrow_mut().set_against(choice);
+    }
+
+    /// Whether the person wants finished drives to be stored by themselves.
+    pub fn want_finished_stored(&self, yes: bool) {
+        self.0.session.borrow_mut().want_finished_stored(yes);
+    }
+
+    /// The window goes, or nobody can see it any more: a finished drive at the wheel is handed over, and here are all that are not written yet, the oldest
+    /// first. `None`: something is at work just now.
+    pub fn before_it_goes(&self) -> Option<Vec<crate::LastDrive>> {
+        let mut s = self.0.session.try_borrow_mut().ok()?;
+        s.hand_over();
+        // With the box unticked nothing is written anywhere. The switch is only about drives that are still to come.
+        let may = s.may_leave_notes();
+        let all = s.finished_not_written().filter(|_| may);
+        Some(all.cloned().collect())
     }
 
     /// The person does not want the undone drives back.
@@ -222,6 +285,16 @@ impl Studio {
         if let Some(race) = self.0.session.borrow_mut().race_to_change() {
             race.cameras = cameras;
         }
+    }
+
+    /// The blocks of the open game: from now on something can be built.
+    pub fn bring_blocks(&self, kit: Option<std::sync::Arc<crate::build::BlockKit>>) {
+        self.0.session.borrow_mut().set_blocks(kit);
+    }
+
+    /// The track that is looked at now, whether or not anybody can drive on it: to build on a copy of it.
+    pub fn bring_shown(&self, track: Option<std::sync::Arc<tmds_core::tracks::Track>>) {
+        self.0.session.borrow_mut().set_shown(track);
     }
 
     /// Another track is open. Until tracks are opened by a command, the view that opens them says so here, and nobody else.
@@ -296,6 +369,17 @@ impl Shell {
         let mut all = std::mem::take(&mut *self.0.problems.borrow_mut());
         all.append(&mut self.session().take_troubles());
         all
+    }
+
+    /// What is driven on where the open track lies, at once and for whoever only looks: the session gets it by [`Shell::answer_asks`].
+    ///
+    /// # Errors
+    /// No track that can be driven on is open, or its files cannot be read.
+    pub fn world(&self, balloon: u8) -> Result<tmds_sim::World, String> {
+        match &*self.0.grounds.borrow() {
+            Some(make) => make(balloon)?(),
+            None => Err("this track cannot be driven here".into()),
+        }
     }
 
     /// Reads the files the jobs have asked for, for as long as `more` says yes, at least one.

@@ -62,7 +62,6 @@ impl TracksView {
 
     /// The same while somebody builds a track in this environment, and no race is shown. What they do is heard by `self.sound.play`; a test drive of the
     /// track is announced with `self.sound.test_drive`, and the end of it all is `self.sound.over` (`docs/studio/sound.md`, *While somebody builds*).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn builder_sound_turn(&mut self, ctx: &egui::Context, env: Environment) {
         let studio = self.playback.studio.clone();
         if !crate::sounds::has_clicked(ctx) {

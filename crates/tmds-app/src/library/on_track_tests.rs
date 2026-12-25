@@ -14,11 +14,24 @@ use crate::library::store::Trouble;
 use crate::stays::Stays;
 use crate::test_ui::Patience;
 
-const DRIVEN: &str = "is kept on this device.";
+const DRIVEN: &str = "is stored on this device.";
 
 /// The recycle bin.
 #[path = "bin_tests.rs"]
 mod bin_tests;
+/// Ghosts of tracks that somebody has built.
+#[path = "own_ghost_tests.rs"]
+mod own_ghost_tests;
+
+/// Tracks that are built here.
+#[path = "built_tests.rs"]
+mod built_tests;
+#[path = "built_walk.rs"]
+mod built_walk;
+
+/// Drives that are stored by themselves.
+#[path = "hunting_tests.rs"]
+mod hunting_tests;
 
 impl App {
     /// A frame with a turn of the session before it, as the real window has them.
@@ -67,10 +80,9 @@ impl App {
 
     fn track(&mut self, name: &str) {
         let track = TrackSource::parse(name).expect("a track");
-        self.app
-            .source_views
-            .iter_mut()
-            .for_each(|v| v.open_track(track));
+        for v in &mut self.app.source_views {
+            v.open_track(track);
+        }
         self.rest();
     }
 
@@ -387,7 +399,7 @@ fn looks_are_there_the_next_time() {
     assert_eq!((a.items().len(), a.on_track().len()), (2, 2));
     let sunday = |a: &App| a.items().into_iter().find(|i| i.name == "Sunday");
     let stored = sunday(&a)
-        .expect("kept again")
+        .expect("stored again")
         .look
         .expect("with its looks");
     assert_eq!(stored["offset_steps"], json!(-7));
@@ -475,7 +487,8 @@ fn the_messages_undo_brings_looks_along() {
         drop(a);
         let a = with_game(&memory);
         let mut again = [1, 2, 3].map(|n| look(&a, n));
-        again.sort_by_key(|l| l.skin);
+        // As they were set: each a step earlier than the one before.
+        again.sort_by_key(|l| std::cmp::Reverse(l.offset_steps));
         assert_eq!(again, was, "{what}: the next time");
     }
 }
@@ -537,12 +550,12 @@ fn looks_are_tried_again() {
     fails(Some(Trouble::Refused));
     a.call("ghosts.set", json!({ "ghosts": "g1", "skin": 7 }));
     a.rest();
-    a.says("How your ghosts look could not be kept just now.");
+    a.says("How your ghosts look could not be stored just now.");
     assert!(a.items()[0].look.is_none());
     a.app.desk.notices.clear();
     a.app.desk.links.try_looks_now();
     a.rest();
-    assert!(!a.w.text.contains("could not be kept"), "only once");
+    assert!(!a.w.text.contains("could not be stored"), "only once");
     fails(None);
     a.app.desk.links.try_looks_now();
     a.rest();
@@ -867,7 +880,7 @@ fn undone_drives_wait_for_an_answer() {
         a.app.act(&pages::Act::Remove(pages::Thing::Game), &a.w.ctx);
         a.turns(2);
         if !is_kept {
-            a.says("not kept on this device");
+            a.says("not stored on this device");
             a.press("Forget anyway");
         }
         a.rest();
@@ -970,12 +983,12 @@ fn ghosts_that_go_have_one_message() {
         a.rest();
     };
     close(&mut a);
-    a.says("Closed. It was not kept.");
+    a.says("Closed. It was not stored.");
     close(&mut a);
-    a.says("2 ghosts are closed. They were not kept.");
+    a.says("2 ghosts are closed. They were not stored.");
     bin(&mut a, 1);
     a.says("\"Drive 1\" is in the recycle bin.");
-    a.says("2 ghosts are closed. They were not kept.");
+    a.says("2 ghosts are closed. They were not stored.");
     assert!(a.on_track().is_empty() && a.items().is_empty());
     for _ in 0..2 {
         a.press("Undo");
@@ -1034,7 +1047,7 @@ fn a_drive_that_is_only_open_is_asked_about() {
         // It is named before everything is forgotten, and not when only the game is closed.
         a.app.act(&pages::Act::ForgetEverything, &a.w.ctx);
         a.turns(2);
-        a.says("Drive 1 is not kept on this device. It goes for good.");
+        a.says("Drive 1 is not stored on this device. It goes for good.");
         assert_eq!(a.app.desk.ghosts.len(), 1);
         // Whoever has it as a file loses nothing.
         let hash = a.app.desk.ghosts[0].held.file.sha1.clone();
@@ -1150,7 +1163,7 @@ fn the_library_reaches_drives_that_wait() {
     let mut a = closed();
     a.press("Close");
     a.rest();
-    a.says("Closed. It was not kept.");
+    a.says("Closed. It was not stored.");
     assert_eq!(waits(&a), none);
     a.press("Undo");
     a.rest();
@@ -1219,7 +1232,7 @@ fn undone_drives_are_named_everywhere() {
     let said = |a: &App| a.w.text.matches("was undone.").count();
     a.undo_key();
     assert_eq!(said(&a), 1, "under the picture");
-    for (track, can_drive) in [("pla/easy/0", true), ("puz/easy/0", false)] {
+    for (track, can_drive) in [("puz/easy/0", true), ("tracks/prebuild0", false)] {
         a.track(track);
         assert_eq!(a.app.host.studio().read().race.is_some(), can_drive);
         a.says("Drive 1 (Stadium A1) was undone.");
@@ -1265,7 +1278,7 @@ fn drives_that_wait_for_a_game_are_named() {
     assert!(a.app.host.shell().session().has_unsaved());
     a.app.act(&pages::Act::ForgetEverything, &a.w.ctx);
     a.turns(2);
-    a.says("Drive 1 is not kept on this device. It goes for good.");
+    a.says("Drive 1 is not stored on this device. It goes for good.");
     a.press("Forget anyway");
     a.rest();
     a.says("Everything is forgotten.");
@@ -1291,7 +1304,7 @@ fn the_window_asks_before_drives_go() {
     let mut a = with_game(&Memory::default());
     assert!(closes(&mut a), "nothing is there");
     a.drive(90);
-    assert!(closes(&mut a), "it is kept");
+    assert!(closes(&mut a), "it is stored");
     a.undo_key();
     assert!(closes(&mut a), "it is in the recycle bin");
     a.press("Bring it back");
@@ -1303,7 +1316,7 @@ fn the_window_asks_before_drives_go() {
     for _ in 0..2 {
         assert!(!closes(&mut a), "however often");
     }
-    a.says("Drive 2 is not kept on this device.");
+    a.says("Drive 2 is not stored on this device.");
     a.press("Close anyway");
     let last = a.w.asked.clone();
     assert!(closes(&mut a), "{last:?}");
@@ -1375,13 +1388,13 @@ fn drives_go_by_the_box() {
     a.rest();
     a.drive(120);
     assert!(a.items().is_empty());
-    a.says("Drive 1 is a ghost now, and not kept on this device.");
+    a.says("Drive 1 is a ghost now, and not stored on this device.");
     assert_eq!(a.unsaved(), ["Drive 1"]);
     a.go_to_library();
-    a.says("only open now");
+    a.says("not stored");
     a.app.act(&pages::Act::Close(pages::Thing::Game), &a.w.ctx);
     a.turns(2);
-    a.says("Drive 1 is not kept on this device.");
+    a.says("Drive 1 is not stored on this device.");
     assert!(a.app.desk.game.is_some(), "it is asked first");
     a.app.desk.notices.clear();
     a.app.desk.page = Page::Views;
@@ -1429,7 +1442,7 @@ fn a_drive_that_cannot_be_stored_is_spoken_of() {
             "{trouble:?}"
         );
         assert_eq!(a.unsaved(), ["Drive 1"]);
-        a.says("not kept on this device");
+        a.says("not stored on this device");
         assert_eq!(a.app.desk.notices.len(), 1, "and why");
         // The game goes and comes back, with the drive.
         a.app.host.drives_may_go = true;
@@ -1490,7 +1503,7 @@ fn a_ghost_file_finds_its_track() {
     let mut a = with_game(&memory);
     a.open(&dir.file("Mine.bin", &medal("sta/practice/0", Medal::Silver)));
     a.rest();
-    a.says("Your ghost is kept on this device. It fits Stadium A1.");
+    a.says("Your ghost is stored on this device. It fits Stadium A1.");
     assert_eq!(
         (a.names_there(), a.watched().as_deref()),
         (vec!["Mine".into()], Some("Mine"))
@@ -1549,7 +1562,7 @@ fn a_ghost_file_finds_its_track() {
     let made_up = tmds_session::made_up::file(tmds_session::made_up::Drive::Circle, 300);
     a.open(&dir.file("Odd.bin", &made_up));
     a.rest();
-    a.says("It fits none of the game's races and platform tracks");
+    a.says("It fits none of the game's races, platform tracks and puzzles");
     assert!(!a.sees("Watch it"));
 }
 
@@ -1581,6 +1594,38 @@ fn a_platform_drive_as_a_file_elsewhere() {
     assert_eq!(b.names_there(), ["Anna"]);
 }
 
+/// The same with a puzzle: its drives are there the next time, and as a file elsewhere.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_drive_on_a_puzzle_is_there_the_next_time() {
+    let dir = Folder::new("puzzle");
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.track("puz/practice/1");
+    a.drive(240);
+    let file = a.app.host.studio().read().file_of(1).expect("a file");
+    a.go_to_library();
+    a.says("Puzzle A2");
+    drop(a);
+    let mut a = with_game(&memory);
+    a.track("puz/practice/0");
+    assert!(a.on_track().is_empty());
+    a.track("puz/practice/1");
+    assert_eq!(a.names_there(), ["Drive 1"]);
+    let mut b = with_game(&Memory::default());
+    b.open(&dir.file("Anna.ghost", &file));
+    b.rest();
+    b.says("It was driven on Puzzle A2.");
+    b.press("Watch it");
+    b.rest();
+    let there = ("puz/practice/1", Some("Anna"));
+    assert_eq!((b.open_race().as_str(), b.watched().as_deref()), there);
+    // There are no medals beside it.
+    b.press("Ghosts (1)");
+    b.turns(3);
+    b.says("Checked: its buttons give exactly this drive.");
+}
+
 /// A drive goes through a file into another browser: name, buttons and all, and it says that they give exactly this drive.
 #[test]
 #[ignore = "needs TMDS_ROM"]
@@ -1593,7 +1638,7 @@ fn a_drive_as_a_file_elsewhere() {
     b.track("ral/hard/2");
     b.open(&dir.file("Anna.ghost", &file));
     b.rest();
-    b.says("Your ghost is kept on this device. It was driven on Stadium A1.");
+    b.says("Your ghost is stored on this device. It was driven on Stadium A1.");
     b.press("Watch it");
     b.rest();
     assert_eq!(
@@ -2006,8 +2051,8 @@ fn the_views_are_as_they_were() {
     let words = words
         .into_iter()
         .chain(["message", "bronze", "us fr", "fr", "none", "sta/easy/3"])
-        .chain(["ghosts", "name", "kind"])
-        .chain(["720p", "30", "small"]);
+        .chain(["ghosts", "name", "kind", "nobody"])
+        .chain(["720p", "30", "small", "0123456789abcdef"]);
     let values = [
         json!(true),
         json!(false),
@@ -2082,7 +2127,7 @@ fn the_views_are_as_they_were() {
     b.rest();
     b.says("Your settings are as in the beginning.");
     let left: Vec<String> = b.told().into_keys().collect();
-    assert_eq!(left, ["tracks.track"]);
+    assert_eq!(left, ["tracks.built", "tracks.track"]);
     assert!(stored(&memory).expect("settings").get("cars").is_none());
     b.press("Undo");
     b.rest();
@@ -2268,7 +2313,7 @@ fn a_drive_is_kept_beside_shut_settings() {
         a.open(&rom_path());
         a.drive(150);
         assert_eq!(a.names_kept(), ["Drive 1"]);
-        a.says("Drive 1 is kept on this device.");
+        a.says("Drive 1 is stored on this device.");
     });
 }
 
@@ -2737,7 +2782,7 @@ fn forgetting_everything_takes_the_drives() {
     a.click("Yes, forget everything");
     a.turns(2);
     // The one that is nowhere is asked about by its name.
-    a.says("Drive 2 is not kept on this device. It goes for good.");
+    a.says("Drive 2 is not stored on this device. It goes for good.");
     assert_eq!(a.names_kept(), ["Drive 1"]);
     a.press("Forget anyway");
     a.rest();
@@ -2865,7 +2910,7 @@ fn a_changed_run_is_asked_about() {
     a.rest();
     a.app.act(&close, &a.w.ctx);
     a.turns(3);
-    a.says("Drive 1, edited is not kept on this device.");
+    a.says("Drive 1, edited is not stored on this device.");
     assert!(a.app.desk.game.is_some());
     // As a file, it is asked no more.
     let studio = a.app.host.studio();

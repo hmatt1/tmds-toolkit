@@ -8,20 +8,23 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Align2, Color32, FontId};
 use tmds_core::hzc::Hzc;
-use tmds_core::tracks::HudTime;
+use tmds_core::tracks::{HudTime, Track};
 use tmds_session::{
-    Change, Check, Does, DriveBringBack, DriveKeepLast, DrivePause, DriveResume, DriveSetKeys,
-    DriveStart, DriveStop, DriveTakeOver, Driving, GhostKey, GhostsFollow, GhostsRemove, GhostsSet,
-    Grade, LastDrive, Moment, PlaybackSeek, PlaybackSet, Retries, Score, StartSign, Status, Stored,
-    Wheel, When, Wish, World, best_is_called, gap, point_name, retries_text,
+    Against, Change, Check, Does, DriveBringBack, DriveKeepLast, DrivePause, DriveResume,
+    DriveSetKeys, DriveStart, DriveStop, DriveTakeOver, Driving, GhostKey, GhostsFollow,
+    GhostsRemove, GhostsSet, Grade, LastDrive, Moment, PlaybackSeek, PlaybackSet, Retries, Score,
+    StartSign, Status, Stored, Wheel, When, Whence, Wish, World, best_is_called, gap, point_name,
+    retries_text,
 };
 use tmds_sim::{CarModel, SetupError, TrackMap};
 
+use super::build::BACK;
 use super::camera::Mode;
 use super::drive_hint::{self, Hint};
+use super::finish_line::{needs_no_card, stored_besides, what_became_of_it};
 use super::garage::Car;
 use super::ghost_ui::{gap_color, raw_time};
-use super::{Opened, TracksView};
+use super::{Playback, TracksView};
 use crate::keys::{Chosen, GOES_ON, again, back};
 use crate::save::{Kind, Saver};
 use crate::viewers::on_a_phone;
@@ -66,8 +69,51 @@ pub struct DriveView {
     renaming: Option<(GhostKey, Option<String>)>,
     /// Ctrl or the like was pressed for this.
     refused_key: bool,
+    /// When the finish was seen first, in egui's time.
+    finished_at: Option<f64>,
     pub hint: Hint,
     pub saver: Saver,
+}
+
+/// So long nothing happens where another button was just before.
+const TOO_SOON: f64 = 0.5;
+/// From this width of the bar on there is room in it for whom somebody races. Else it is on the card with the keys.
+const HAS_AGAINST: f32 = 640.0;
+/// Below this a picture has no room for messages between the lines of the finish and the clock.
+const LOW: f32 = 360.0;
+
+/// Where the picture of the race has room for what the app has to say. As it was in the last frame: the bars are there before the picture.
+#[derive(Clone, Copy)]
+struct FreePlace {
+    pass: u64,
+    /// `None`: a card lies over it.
+    rect: Option<egui::Rect>,
+}
+
+impl FreePlace {
+    fn id() -> egui::Id {
+        egui::Id::unique("the free place over the race")
+    }
+}
+
+/// The free place over the race. `None`: a card is there, or nobody drives.
+pub fn free_place(ctx: &egui::Context) -> Option<egui::Rect> {
+    let last = ctx.data(|d| d.get_temp::<FreePlace>(FreePlace::id()))?;
+    let is_now = ctx.cumulative_pass_nr() <= last.pass + 1;
+    last.rect.filter(|_| is_now)
+}
+
+/// What lies there.
+pub fn over_the_race() -> egui::Id {
+    egui::Id::unique("over_the_race")
+}
+
+/// How high that is just now.
+fn over_the_race_height(ctx: &egui::Context) -> f32 {
+    let id = egui::LayerId::new(egui::Order::Foreground, over_the_race());
+    let is_there = ctx.memory(|m| m.areas().is_visible(&id));
+    let place = ctx.memory(|m| m.area_rect(over_the_race()));
+    place.filter(|_| is_there).map_or(0.0, |r| r.height() + 8.0)
 }
 
 /// Letters of a name, as the library takes them.
@@ -161,7 +207,7 @@ impl Fit {
 }
 
 /// A key beside a word: smaller and quieter, but it has to be read at a glance.
-fn small(key: &str) -> egui::RichText {
+pub(super) fn small(key: &str) -> egui::RichText {
     egui::RichText::new(key.to_owned())
         .size(SMALL)
         .color(Color32::from_gray(160))
@@ -264,7 +310,7 @@ fn words(d: Does) -> (&'static str, &'static str) {
         ),
         Does::Horn => (
             "Horn",
-            "R on the console. A kept drive has it, too, whether the sound is on or not.",
+            "R on the console. A stored drive has it, too, whether the sound is on or not.",
         ),
         Does::Restart => ("Restart", "From the countdown, also after the finish"),
         Does::Back => (
@@ -305,7 +351,7 @@ fn own_lower_edge(width: f32, has_laps: bool) -> [f32; 3] {
 }
 
 /// Below this width of the picture there is no room for things beside each other.
-const NARROW: f32 = 520.0;
+pub(super) const NARROW: f32 = 520.0;
 
 /// The signs of the start in plain numbers, where the game's own pictures cannot be shown.
 pub(super) fn plain_start_sign(p: &egui::Painter, rect: egui::Rect, sign: StartSign) {
@@ -366,7 +412,119 @@ fn line(
     close
 }
 
+/// Whom somebody races at this moment.
+fn against_text(p: &Playback) -> String {
+    let s = p.state();
+    let raced = s.drive.wheel().and_then(|w| w.against);
+    let whom = match raced {
+        None => "Nobody".to_owned(),
+        Some(k) if s.is_my_best(k) || s.races_my_best() => "My best".to_owned(),
+        Some(GhostKey::Medal(tmds_core::ghosts::Medal::Gold)) => "Gold".to_owned(),
+        Some(k) => {
+            let name = p.name(k);
+            match name.char_indices().nth(16) {
+                Some((at, _)) => format!("{}\u{2026}", &name[..at]),
+                None => name,
+            }
+        }
+    };
+    format!("Against: {whom}")
+}
+
+/// The button with that, and the list behind it. What is chosen there stays, on every track.
+pub(super) fn against_list(p: &Playback, w: &mut Widgets<'_>, high: f32) {
+    let text = against_text(p);
+    let was = std::mem::replace(&mut w.ui.spacing_mut().interact_size.y, high);
+    let hover = "Whom you race: whose car is on the track with you, and whose times are compared with yours";
+    w.chosen_list(&text, hover, |w| rivals(p, w));
+    w.ui.spacing_mut().interact_size.y = was;
+}
+
+fn rivals(p: &Playback, w: &mut Widgets<'_>) {
+    let by_touch = crate::touch::is_used(w.ui.ctx());
+    if by_touch {
+        w.ui.spacing_mut().interact_size.y = crate::touch::SMALL;
+    }
+    let (now, all) = {
+        let s = p.state();
+        let time = |k: GhostKey| s.score_of(k).map(Score::text);
+        let followed = s.followed_rival();
+        // What counts from the next start on, which can be somebody new.
+        let rival = s.rival();
+        let is_followed = followed.is_some() && rival == followed;
+        let now = (!is_followed).then(|| s.against());
+        let of = |name: &str, time: Option<String>| match time {
+            Some(t) => format!("{name} \u{b7} {t}"),
+            None => name.to_owned(),
+        };
+        let best = s.my_best().map(|b| b.score.text());
+        let gold = GhostKey::Medal(tmds_core::ghosts::Medal::Gold);
+        // A platform track has no ghosts of the game's.
+        let has_gold = s.race.as_ref().is_some_and(|r| r.entry(gold).is_some());
+        let mine = match best {
+            Some(t) => of("My best", Some(t)),
+            None if !s.knows_my_best() => "My best \u{b7} not known yet".to_owned(),
+            None if has_gold => "My best \u{b7} none yet, so gold".to_owned(),
+            None => "My best \u{b7} none yet".to_owned(),
+        };
+        let gold = of(
+            "Gold",
+            time(GhostKey::Medal(tmds_core::ghosts::Medal::Gold)),
+        );
+        let mut all = Vec::new();
+        if let Some(k) = followed {
+            all.push((None, of(&p.name(k), time(k))));
+        }
+        all.push((Some(Against::MyBest), mine));
+        if has_gold {
+            all.push((Some(Against::Gold), gold));
+        }
+        all.push((Some(Against::Nobody), "Nobody".to_owned()));
+        (now, all)
+    };
+    for (choice, text) in all {
+        if w.choice_here(choice == now, &text) {
+            p.studio.race_against(choice);
+        }
+    }
+    w.ui.set_max_width(250.0);
+    w.ui.weak("A new best is raced from the next start on.");
+    if by_touch {
+        // The card with the keys, where this is otherwise, is not there for whoever has none.
+        w.ui.separator();
+        store_switch(p, w);
+    }
+}
+
+/// Whether finished drives are stored by themselves. Grey where nothing can be stored.
+fn store_switch(p: &Playback, w: &mut Widgets<'_>) {
+    let was_stored = p.state().wants_finished_stored();
+    let can_store = p.state().can_store_finished();
+    let mut store = was_stored && can_store;
+    let hover = "Every drive that you finish goes into your library, without a question. Switched off, you choose after each finish.";
+    let studio = w.studio();
+    w.ui.add_enabled_ui(can_store, |ui| {
+        let w = &mut Widgets::new(ui, studio);
+        w.checkbox_here(&mut store, "Store finished drives", hover);
+    });
+    if !can_store {
+        w.ui.weak("Your library stores nothing at the moment. The page Library says why.");
+    } else if store != was_stored {
+        studio.want_finished_stored(store);
+    }
+}
+
 impl TracksView {
+    #[cfg(test)]
+    pub(super) fn now_knows_keys(&mut self, knows: bool) {
+        self.driving.knows_keys = knows;
+    }
+
+    #[cfg(test)]
+    pub(super) fn knows_keys(&self) -> bool {
+        self.driving.knows_keys
+    }
+
     pub(super) fn is_driving(&self) -> bool {
         self.playback.state().drive.is_on()
     }
@@ -418,8 +576,9 @@ impl TracksView {
             self.driving.hint.begin();
             self.driving.kept = None;
             self.driving.before = Some(self.mode);
-            let by_touch = crate::touch::is_used(ctx);
-            self.driving.keys_open = is_persons && !self.driving.knows_keys && !by_touch;
+            // A test drive begins at once, and has a line for that ([`Self::trial_keys`]).
+            let has_no_card = crate::touch::is_used(ctx) || self.is_testing();
+            self.driving.keys_open = is_persons && !self.driving.knows_keys && !has_no_card;
             self.set_mode(Mode::Follow);
             return;
         }
@@ -440,6 +599,7 @@ impl TracksView {
             return false;
         }
         self.close_a_card(ui.ctx());
+        self.follow_the_trial(ui.ctx());
         self.screen.load(super::LOAD_BUDGET);
         let loads_track = self.screen.picture.loading.is_some();
         let loads_cars = self.step_ghosts(ui.ctx());
@@ -452,7 +612,8 @@ impl TracksView {
             }
             self.drive_picture(ui);
         }
-        if self.has_card() {
+        // Escape is for the way back to the builder then, and not a pause.
+        if self.has_card() || self.is_testing() {
             crate::keys::card_is_open(ui.ctx());
         }
         let waits = {
@@ -475,10 +636,42 @@ impl TracksView {
         let rect = ui.available_rect_before_wrap();
         self.viewport(ui);
         self.drive_over(ui, rect);
+        self.tell_free_place(ui.ctx(), rect);
+    }
+
+    /// Where messages can lie: above the clock and the speed. Under an open card there is no place. A phone on its side has no room for that and the lines of
+    /// the finish: the clock says nothing then that those don't, so messages lie over it.
+    fn tell_free_place(&self, ctx: &egui::Context, rect: egui::Rect) {
+        let has_finished = {
+            let s = self.playback.state();
+            s.drive.wheel().is_some_and(|w| w.finish_raw().is_some())
+        };
+        let taken = if has_finished && rect.height() < LOW {
+            0.0
+        } else {
+            self.lower_edge(rect)[2]
+        };
+        let mut free = rect;
+        free.set_bottom(rect.bottom() - taken - 8.0);
+        let place = FreePlace {
+            pass: ctx.cumulative_pass_nr(),
+            rect: (!self.has_card()).then_some(free),
+        };
+        ctx.data_mut(|d| d.insert_temp(FreePlace::id(), place));
+    }
+
+    fn lower_edge(&self, rect: egui::Rect) -> [f32; 3] {
+        let s = self.playback.state();
+        let has_laps = s.drive.wheel().is_some_and(|w| w.lap().1 > 1);
+        if self.has_games_display() {
+            super::race_display::lower_edge(rect.size(), has_laps)
+        } else {
+            own_lower_edge(rect.width(), has_laps)
+        }
     }
 
     /// A card that somebody has opened lies over the picture. That of the finish is none of those.
-    fn has_card(&self) -> bool {
+    pub(super) fn has_card(&self) -> bool {
         self.driving.keys_open || self.sound_open.get() || self.driving.stopping
     }
 
@@ -532,13 +725,38 @@ impl TracksView {
         (apart > HIDE, apart >= NO_SHADOW)
     }
 
+    /// Whether the finish is so new that whoever presses something has not seen it yet. To be asked in every pass.
+    pub(super) fn has_just_finished(&mut self, ctx: &egui::Context) -> bool {
+        self.has_finished_within(ctx, TOO_SOON)
+    }
+
+    pub(super) fn has_finished_within(&mut self, ctx: &egui::Context, seconds: f64) -> bool {
+        let finished = {
+            let s = self.playback.state();
+            s.drive.wheel().is_some_and(|w| w.finish_raw().is_some())
+        };
+        let now = crate::widgets::time(ctx);
+        let since = finished.then(|| *self.driving.finished_at.get_or_insert(now));
+        self.driving.finished_at = since;
+        since.is_some_and(|at| now - at < seconds)
+    }
+
     // --- the bar --------------------------------------------------------------------------------------------
 
     fn drive_bar(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
         let ctx = ui.ctx().clone();
         let keys = self.playback.state().keys.clone();
-        let named = |d: Does| crate::keys::shown(&ctx, &keys, d);
+        let is_test = self.is_testing();
+        // Escape leads back to the builder then, whatever it does elsewhere.
+        let named = |d: Does| {
+            let mut own = keys.of(d).iter();
+            let is_free = |k: &&String| !(is_test && k.as_str() == "Escape");
+            match is_test {
+                true => own.find(is_free).map(|k| crate::keys::label(&ctx, k)),
+                false => crate::keys::shown(&ctx, &keys, d),
+            }
+        };
         let hint = |d: Does| {
             let (_, more) = words(d);
             let key = named(d).map(|k| format!(" Key: {k}"));
@@ -559,6 +777,12 @@ impl TracksView {
             )
         };
         let looks_back = crate::keys::looks_back(&self.playback.state());
+        // Nothing has to be decided then, and nothing is left to be paused.
+        let is_stored = needs_no_card(&self.playback.state());
+        let too_soon = self.has_just_finished(&ctx);
+        // Nobody is raced on a track that is being built.
+        let has_against = !is_test && ui.available_width() >= HAS_AGAINST;
+        let against = format!("{}   ", against_text(&self.playback));
         let held: Vec<(String, bool)> = self
             .held_here()
             .into_iter()
@@ -573,18 +797,23 @@ impl TracksView {
         let key = |i: usize| of[i].1.as_deref().map(|k| (of[i].0, k));
         let word = TO_THE[usize::from(!to_start)];
         let pause = if paused { "Resume" } else { "Pause" };
+        let stops = if is_test { BACK } else { "Stop" };
+        let stops_with = is_test.then_some((Does::Pause, "Esc"));
         // Everything in the bar, with the longer word where there are two: nothing moves away under the pointer.
         let mut row = vec![
             ("Resume", key(0)),
             ("Restart", key(1)),
             (TO_THE[0], key(2)),
             ("Back 2 s", key(3)),
-            ("Stop", None),
+            (stops, stops_with),
             ("Keys", None),
             ("Sound", None),
         ];
         if self.lab.has_room() {
             row.push(("Physics", None));
+        }
+        if has_against {
+            row.push((against.as_str(), None));
         }
         row.extend(held.iter().map(|(text, _)| (text.as_str(), None)));
         let fit = Fit::of(ui, &row, ("Sound", crate::sounds::panel::WITH_CARD));
@@ -595,7 +824,10 @@ impl TracksView {
             let w = &mut Widgets::new(ui, &self.playback.studio);
             let button = |t: &str| fit.button(t, None);
             w.enabled = began && !over;
-            if paused {
+            if is_stored {
+                w.enabled = true;
+                self.watch_it(w, fit.button("Watch it", None), too_soon);
+            } else if paused {
                 w.button(fit.button(pause, key(0)), "Drive on", || DriveResume {});
             } else {
                 w.button(fit.button(pause, key(0)), &hint(Does::Pause), || {
@@ -621,21 +853,31 @@ impl TracksView {
             };
             w.button_for_all(fit.button("Back 2 s", key(3)), &hover, back(looks_back));
             w.enabled = true;
-            let hover = "Stop driving, and choose what becomes of this drive";
-            stop = w.button_here(button("Stop"), hover);
+            let hover = if is_test {
+                "Everything there is as you left it".into()
+            } else if is_stored {
+                let became = what_became_of_it(&self.playback.state());
+                format!("Stop driving. {became}")
+            } else {
+                "Stop driving, and choose what becomes of this drive".into()
+            };
+            stop = w.button_here(fit.button(stops, stops_with), &hover);
             open_keys = w.button_here(button("Keys"), "Which keys do what, and choosing others");
             let is_open = self.sound_open.get();
             let studio = &self.playback.studio;
             open_sound = crate::sounds::panel::button_with_card(w, studio, is_open, 30.0);
             self.lab_button(w, 30.0);
+            if has_against {
+                against_list(&self.playback, w, 30.0);
+            }
             // A finished drive that a restart has taken away.
             for (text, fastest) in &held {
-                let hover = "You have finished it and not kept it";
+                let hover = "You have finished it and not stored it";
                 w.button(button(text), hover, || keep(*fastest));
             }
         });
         if stop {
-            if began {
+            if began && !is_test && !is_stored {
                 self.playback.studio.send(DrivePause {});
                 self.driving.stopping = true;
             } else {
@@ -684,7 +926,8 @@ impl TracksView {
         let runs = {
             let s = self.playback.state();
             let w = s.drive.wheel();
-            self.driving.knows_keys |= w.is_some_and(|w| w.touched);
+            // A test drive shows them in a line of its own, and who has seen that has not seen the card.
+            self.driving.knows_keys |= w.is_some_and(|w| w.touched && !w.is_test());
             w.is_some_and(Wheel::is_running)
         };
         if (touched || runs) && self.driving.changing.is_none() {
@@ -696,6 +939,12 @@ impl TracksView {
         self.driving.stopping &= !runs;
         self.race_display(ui, rect);
         self.show_hint(ui, rect);
+        // Fields for the thumbs say themselves what they are.
+        let has_keys = !crate::touch::is_used(ui.ctx());
+        let wants_keys = has_keys && !self.driving.knows_keys;
+        if !self.has_card() && self.trial_has_line(wants_keys) {
+            self.show_the_keys(ui, rect);
+        }
         if self.driving.keys_open {
             return self.keys_card(ui, rect);
         }
@@ -714,11 +963,31 @@ impl TracksView {
         // Whoever looks back into a drive that is over wants to see that.
         let looks_back = crate::keys::looks_back(&self.playback.state());
         let is_over = matches!(status, Some(Status::Over | Status::Full)) && !looks_back;
-        if is_over || self.driving.stopping {
+        self.finish_line(ui, rect);
+        if is_over && self.is_testing() {
+            self.trial_card(ui, rect);
+        } else if is_over && !needs_no_card(&self.playback.state()) || self.driving.stopping {
+            // Where the line above says all there is to say, there is no card.
             self.end_card(ui, rect);
         } else if refused && !looks_back {
             self.refused_card(ui, rect);
         }
+    }
+
+    fn show_the_keys(&self, ui: &egui::Ui, rect: egui::Rect) {
+        let taken = if self.has_games_display() {
+            super::race_display::lower_edge(rect.size(), false)
+        } else {
+            own_lower_edge(rect.width(), false)
+        };
+        let p = ui.painter().with_clip_rect(rect);
+        drive_hint::paint(
+            &p,
+            rect,
+            self.trial_keys(ui, self.driving.knows_keys),
+            taken,
+            0.0,
+        );
     }
 
     fn show_hint(&mut self, ui: &egui::Ui, rect: egui::Rect) {
@@ -727,14 +996,10 @@ impl TracksView {
         // Whoever has the lab open looks at something else, and stops wherever they like.
         if self.driving.hint.follow(w, !self.has_lab()) {
             let text = drive_hint::text(w, |d| crate::keys::shown(ui.ctx(), &s.keys, d));
-            let has_laps = w.lap().1 > 1;
-            let taken = if self.has_games_display() {
-                super::race_display::lower_edge(rect.size(), has_laps)
-            } else {
-                own_lower_edge(rect.width(), has_laps)
-            };
-            // Above what is said of a slow computer.
+            let taken = self.lower_edge(rect);
+            // Above what is said of a slow computer, and above what else is said.
             let lift = if w.late() > TOO_LATE { 26.0 } else { 0.0 };
+            let lift = lift + over_the_race_height(ui.ctx());
             drive_hint::paint(&ui.painter().with_clip_rect(rect), rect, text, taken, lift);
         }
     }
@@ -807,8 +1072,12 @@ impl TracksView {
             left,
             Align2::LEFT_BOTTOM,
             // On a platform track the time does not count.
-            &w.retries()
-                .map_or_else(|| w.clock().to_string(), |_| retries_text(w.respawns())),
+            &match w.is_from_here() {
+                true => "Just a try".to_owned(),
+                false => w
+                    .retries()
+                    .map_or_else(|| w.clock().to_string(), |_| retries_text(w.respawns())),
+            },
             big,
             Color32::WHITE,
         );
@@ -854,15 +1123,12 @@ impl TracksView {
                 big * 1.6,
                 Color32::WHITE,
             );
-            let at = middle + egui::vec2(0.0, big * 1.5);
-            say(
-                p,
-                at,
-                Align2::CENTER_CENTER,
-                &title,
-                mid * 1.2,
-                Color32::WHITE,
-            );
+            // The line that comes instead says that as well. And nobody hunts medals on a track that is being built.
+            if !needs_no_card(&s) && !w.is_test() {
+                let at = middle + egui::vec2(0.0, big * 1.5);
+                let size = mid * 1.2;
+                say(p, at, Align2::CENTER_CENTER, &title, size, Color32::WHITE);
+            }
         }
     }
 
@@ -885,7 +1151,7 @@ impl TracksView {
         let Some(w) = s.drive.wheel() else { return };
         let race = s.race.as_ref();
         let goals = race.map(|r| r.goals()).unwrap_or_default();
-        let (title, lines) = match w.score() {
+        let (title, mut lines): (_, Vec<String>) = match w.score() {
             Some(score) => {
                 let won = race.and_then(|r| r.grade_of(score));
                 let (title, more) = result(score, won, &goals);
@@ -924,6 +1190,7 @@ impl TracksView {
             let f = f.text();
             format!("From the countdown. You can still keep this drive then, and your {best}, {f}, too: \"Keep the last drive\", \"Keep the {best} drive\".")
         });
+        lines.extend(stored_besides(&s));
         // What it replaces if it goes into the run it was taken over from.
         let into_run = w.run.map(|_| into_the_run(w.driven_from()));
         drop(s);
@@ -998,6 +1265,7 @@ impl TracksView {
         let keys = self.playback.state().keys.clone();
         let smooth = self.playback.state().stage.transport.smooth;
         let keys_last = self.playback.state().keys_last;
+        let playback = &self.playback;
         let changing = &mut self.driving.changing;
         let refused_key = &mut self.driving.refused_key;
         let studio = &self.playback.studio;
@@ -1021,8 +1289,17 @@ impl TracksView {
         };
         let mut close = false;
         let mut remind = !self.driving.hint.off;
+        let can_store = self.playback.state().can_store_finished();
         // Beside each other they need more than a phone has.
         let is_narrow = rect.width() < NARROW;
+        // What is always in sight.
+        let mut around = 210.0;
+        around += if can_store { 0.0 } else { 34.0 };
+        around += if rect.width() < HAS_AGAINST {
+            30.0
+        } else {
+            0.0
+        };
         card(ui, rect, "tracks_keys", |ui| {
             ui.label(egui::RichText::new("How to drive").size(20.0).strong());
             if on_a_phone(ui) {
@@ -1031,7 +1308,7 @@ impl TracksView {
                 );
             }
             egui::ScrollArea::vertical()
-                .max_height((rect.height() - 190.0).max(60.0))
+                .max_height((rect.height() - around).max(60.0))
                 .show(ui, |ui| {
                     egui::Grid::new("tracks_keys_grid")
                         .num_columns(if is_narrow { 1 } else { 3 })
@@ -1078,7 +1355,7 @@ impl TracksView {
                             }
                         });
                     let last = if keys_last {
-                        "Keys you choose are kept on this device."
+                        "Keys you choose are stored on this device."
                     } else {
                         KEYS_LAST
                     };
@@ -1097,11 +1374,16 @@ impl TracksView {
                 ui.separator();
                 ui.label("Camera");
                 super::camera_menu::camera_menu(ui, studio, When::Driving);
+                if rect.width() < HAS_AGAINST {
+                    ui.separator();
+                    against_list(playback, &mut Widgets::new(ui, studio), 0.0);
+                }
             });
             let hover = "One quiet line after a crash, on the roof, in a fall or off the track: which key brings you back. Once in a try, and not any more \
                          when you have used the one for the last checkpoint.";
             let w = &mut Widgets::new(ui, studio);
             w.checkbox_here(&mut remind, "Remind me of the keys after a crash", hover);
+            store_switch(playback, w);
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 let w = &mut Widgets::new(ui, studio);
@@ -1136,6 +1418,7 @@ impl TracksView {
     pub(super) fn kept_line(&mut self, ui: &mut egui::Ui) {
         self.has_been_saved();
         self.undone_line(ui);
+        self.asks_whose(ui);
         self.last_line(ui);
         let Some(key) = self.driving.kept else { return };
         let GhostKey::Number(n) = key else { return };
@@ -1159,7 +1442,7 @@ impl TracksView {
             ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| match stored {
                 Some(Stored::Kept) => {
-                    ui.strong(format!("{name} is kept on this device."));
+                    ui.strong(format!("{name} is stored on this device."));
                     ui.label(KEPT_HERE);
                 }
                 Some(Stored::Waits) => {
@@ -1170,7 +1453,7 @@ impl TracksView {
                 }
                 Some(Stored::Open { .. }) | None => {
                     ui.strong(format!(
-                        "{name} is a ghost now, and not kept on this device."
+                        "{name} is a ghost now, and not stored on this device."
                     ));
                     ui.label(ONLY_HERE);
                 }
@@ -1201,6 +1484,38 @@ impl TracksView {
         }
     }
 
+    /// Ghosts from before it was written down who has driven them: the fastest of them may be somebody's best. Asked once on each track.
+    fn asks_whose(&self, ui: &mut egui::Ui) {
+        let text = match self.playback.state().unknown_here() {
+            0 => return,
+            1 => "1 ghost here doesn't say who drove it. Is it yours?".to_owned(),
+            n => format!("{n} ghosts here don't say who drove them. Are they yours?"),
+        };
+        let is_one = self.playback.state().unknown_here() == 1;
+        let studio = &self.playback.studio;
+        let (yes, no) = if is_one {
+            ("Mine", "Not mine")
+        } else {
+            ("All mine", "Let me choose")
+        };
+        let hover = if is_one {
+            "It is shown like any other, and is not your best"
+        } else {
+            "Each has a box \"Mine\" below the list of ghosts. You are not asked here again."
+        };
+        let is_chosen = line(ui, "tracks_whose", &text, [no, hover], |ui| {
+            let w = &mut Widgets::new(ui, studio);
+            let hover =
+                "The fastest one that was driven in one go is your best then, and you race it";
+            if w.button_here(egui::Button::new(yes), hover) {
+                studio.wish(Wish::AllMine(true));
+            }
+        });
+        if is_chosen {
+            studio.wish(Wish::AllMine(false));
+        }
+    }
+
     /// A finished drive that nobody has kept.
     fn last_line(&mut self, ui: &mut egui::Ui) {
         let held = self.held_here();
@@ -1211,9 +1526,9 @@ impl TracksView {
         let text = match held[..] {
             [(_, last, ..), (which, best, ..)] => {
                 let (last, best) = (last.text(), best.text());
-                format!("Your last drive, {last}, and your {which}, {best}, are not kept.")
+                format!("Your last drive, {last}, and your {which}, {best}, are not stored.")
             }
-            [(_, last, ..), ..] => format!("Your last drive, {}, is not kept.", last.text()),
+            [(_, last, ..), ..] => format!("Your last drive, {}, is not stored.", last.text()),
             [] => return,
         };
         let studio = &self.playback.studio;
@@ -1287,6 +1602,7 @@ impl TracksView {
         w.enabled = !is_busy;
         if w.button_here(egui::Button::new("Save as a file"), &hover) {
             self.driving.told_file = Some(number);
+            self.playback.studio.wish(Wish::Touched(number));
             let file = self.playback.state().file_of(number);
             let run = self.playback.state().doc.run(number).cloned();
             match file {
@@ -1328,6 +1644,27 @@ impl TracksView {
         };
         if w.button_here(egui::Button::new(text), hover) {
             studio.wish(wish);
+        }
+    }
+
+    /// Whether the person has driven it. Only of what is stored, and of what has a time: nothing else can be a best.
+    fn mine_box(&self, ui: &mut egui::Ui, number: u32) {
+        let (whence, can) = {
+            let s = self.playback.state();
+            let has_time = s.finish_step(GhostKey::Number(number)).is_some();
+            let is_stored = s.stored(number) == Some(Stored::Kept);
+            (s.whence(number), has_time && is_stored)
+        };
+        if !can || whence == Whence::Program {
+            return;
+        }
+        let mut is_mine = whence == Whence::Mine;
+        let was = is_mine;
+        let hover = "You have driven it. The fastest of yours that was driven in one go is your best on this track.";
+        let studio = &self.playback.studio;
+        Widgets::new(ui, studio).checkbox_here(&mut is_mine, "Mine", hover);
+        if is_mine != was {
+            studio.wish(Wish::Mine(number, is_mine));
         }
     }
 
@@ -1381,6 +1718,7 @@ impl TracksView {
         };
         ui.strong(self.playback.name(key));
         ui.label(said);
+        self.mine_box(ui, n);
         ui.horizontal_wrapped(|ui| {
             let w = &mut Widgets::new(ui, &self.playback.studio);
             w.enabled = can && !has_finished;
@@ -1426,7 +1764,7 @@ impl TracksView {
                 ),
                 _ => (
                     "Remove",
-                    "Takes it off this track. It is not kept: Undo in the message brings it back, and so does Ctrl+Z.",
+                    "Takes it off this track. It is not stored: Undo in the message brings it back, and so does Ctrl+Z.",
                 ),
             };
             w.button(egui::Button::new(text), hover, || GhostsRemove::of(key));
@@ -1442,28 +1780,43 @@ impl TracksView {
         ui.separator();
     }
 
-    /// Tells the session how the open track can be driven on, with the balloons it is shown with.
+    /// Tells the session how its track can be driven on, with the balloons it is shown with. The open track may have been placed anew. If it is not the one that is
+    /// driven on, that one stays as it is.
     pub(super) fn bring_grounds(&self) {
-        let balloon = self.options.balloon_variant;
+        if let Some(o) = &self.opened {
+            let is_it = |d: &(Arc<Track>, u8)| d.0.identity() == o.track.identity();
+            let mut driven = self.driven.borrow_mut();
+            if let Some(d) = driven.as_mut().filter(|d| is_it(d)) {
+                *d = (Arc::clone(&o.track), self.options.balloon_variant);
+            }
+        }
+        let balloon = self.driven.borrow().as_ref().map(|d| d.1);
+        let Some(balloon) = balloon else { return };
         self.playback.studio.bring_grounds(balloon, self.grounds());
     }
 
-    /// The balloons decide a collision shape on some tracks.
+    /// The ground of the track that is driven on.
     pub(super) fn grounds(&self) -> Option<tmds_session::Grounds> {
-        let (Some(rom), super::DataState::Ready(data), Some(Opened { track, .. })) =
-            (self.rom.clone(), &self.state, &self.opened)
-        else {
+        let (track, balloon) = self.driven.borrow().clone()?;
+        self.ground_of(track, balloon)
+    }
+
+    /// What a car drives on. `shown`: a track placed with the balloons that are shown; they decide a collision shape on some tracks.
+    pub(super) fn ground_of(
+        &self,
+        shown: Arc<Track>,
+        shown_with: u8,
+    ) -> Option<tmds_session::Grounds> {
+        let (Some(rom), super::DataState::Ready(data)) = (self.rom.clone(), &self.state) else {
             return None;
         };
-        let (library, shown) = (Arc::clone(&data.library), Arc::clone(track));
-        let shown_with = self.options.balloon_variant;
+        let library = Arc::clone(&data.library);
         Some(Box::new(move |balloon_variant| {
             let read = rom.with_views(|_, vfs| {
                 let track = if balloon_variant == shown_with {
                     Arc::clone(&shown)
                 } else {
-                    let options = tmds_core::tracks::PlaceOptions { balloon_variant };
-                    let track = library.load(vfs, &shown.source, options);
+                    let track = shown.with_balloons(&library, vfs, balloon_variant);
                     Arc::new(track.map_err(|e| e.to_string())?)
                 };
                 let cars = tmds_core::cars::CarLibrary::from_vfs(vfs).map_err(|e| e.to_string())?;
@@ -1487,7 +1840,8 @@ impl TracksView {
                     Hzc::parse(bytes).map_err(|e| fail(e.to_string()))
                 });
                 let map = map.map_err(|e| e.to_string())?;
-                Ok(World::new(Arc::new(map), Arc::new(car)))
+                let world = World::new(Arc::new(map), Arc::new(car));
+                Ok(world.with_rules(tmds_sim::Rules::of(&track)))
             }))
         }))
     }

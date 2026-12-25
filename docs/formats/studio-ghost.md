@@ -169,6 +169,8 @@ After the check values comes a list of parts, up to the SHA-1:
 | Part | |
 |---|---|
 | 1 | **The track's layout**: the bytes of §2.5, at most 653. Without bit 15. Its SHA-1 has to be the fingerprint; if not, it is of no use, and is kept as an unknown part is |
+| 2 | Taken for *driven by a program* |
+| 3 | **Why it was not driven in one go**: a u32 of bits, 0 if it was. 1: somebody went back in time in it. 2: it goes on from another drive. 4: its buttons were changed by hand. Whoever does not know a bit keeps it. Without bit 15: the buttons are the drive all the same. Without the part nobody knows, which is so for every file from before there was one. It is only what the file says: anybody can write that |
 
 **The layout is put in only when whoever makes the file agrees**, and never for one of the game's own tracks: that is the game's data. It is
 the track itself, for everybody who gets the file. Without it a ghost of an own track can only be watched and checked by somebody who has the track.
@@ -192,9 +194,8 @@ update with its buttons.
 
 Taking over at update n means: drive the first n updates, then go on with other buttons. That is a new run with the same beginning.
 
-**On a few of your own tracks** the real game does not begin a race at the defined start: a second piece that reaches over the start can still
-be on from the menu, and the car settles a little differently ([physics.md](physics.md) §9.4). The buttons of such a file, played into the
-game, can then give another drive. On the built-in tracks this does not happen.
+**On your own tracks** the real game begins at the defined start as well, whatever blocks lie beside it ([physics.md](physics.md) 9.4). Their laps can be 0: then the file has no table of
+times, and no finish time.
 
 ### 2.5 The track's fingerprint
 

@@ -546,6 +546,30 @@ pub struct GameCheck {
     pub laps: i32,
 }
 
+/// One step in the game's track editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditorStep {
+    /// `TrackEditor::placeNewPiece`: id, rotation, cell.
+    Place([u8; 5]),
+    /// `TrackEditor::commitMove` of the block in a slot (1..=126): its rotation and cell from now on.
+    Move(usize, [u8; 4]),
+    /// `editorGridRemovePiece` of the block in a slot.
+    Remove(usize),
+    Undo,
+    Redo,
+}
+
+/// The game's `EditorGrid`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameEditor {
+    /// Its 127 slots, of which it leaves the first one empty: id, rotation, cell.
+    pub slots: Vec<Option<[u8; 5]>>,
+    /// The slot in each cell, 0 for none: `[y * 400 + x * 20 + z]`.
+    pub grid: Vec<u8>,
+    /// `editorGridIsFull` with everything unlocked.
+    pub full: bool,
+}
+
 /// `trackLoaderUnpackInfo` on any bytes, at least a header's 52.
 pub fn game_unpack_info(bytes: &[u8]) -> Result<GameTrackInfo, OracleError> {
     let bytes = bytes
@@ -685,6 +709,18 @@ mod stub {
         pub fn check_track(&mut self) -> Result<GameCheck, OracleError> {
             match self.never {}
         }
+        pub fn open_editor(&mut self, _: &[u8]) -> Result<(), OracleError> {
+            match self.never {}
+        }
+        pub fn edit(&mut self, _: EditorStep) -> Result<bool, OracleError> {
+            match self.never {}
+        }
+        pub fn editor(&mut self) -> Result<GameEditor, OracleError> {
+            match self.never {}
+        }
+        pub fn top_row(&mut self, _: u8) -> Result<i32, OracleError> {
+            match self.never {}
+        }
         pub fn restart(&mut self) -> Result<(), OracleError> {
             match self.never {}
         }
@@ -747,6 +783,8 @@ mod session {
         Begun,
         Loaded,
         Restarted,
+        /// The editor's grid alone: the race's track knows nothing of its pieces.
+        Editing,
     }
 
     /// A session with the game code over a set of files. Holds the lock; dropping it frees everything the game made.
@@ -1058,6 +1096,66 @@ mod session {
                 valid,
                 laps,
             })
+        }
+
+        /// The editor with a packed track in it (mode 6): `trackLoaderUnpack` and `editorGridAddPieces`, for [`Self::edit`].
+        pub fn open_editor(&mut self, bytes: &[u8]) -> Result<(), OracleError> {
+            if self.give_packed(bytes, 20)? > 126 {
+                return Err(rejected("more pieces than the editor's grid has slots"));
+            }
+            if self.setup.is_none_or(|s| s.mode != 6) {
+                return Err(rejected("not the editor's mode"));
+            }
+            let r = ffi::tracks_edit_begin();
+            self.step(r, Stage::Editing)
+        }
+
+        /// One step, and whether the game did it. A slot without a block is refused.
+        pub fn edit(&mut self, step: EditorStep) -> Result<bool, OracleError> {
+            let (op, block, slot) = match step {
+                EditorStep::Place(b) => (0, b, 0),
+                EditorStep::Move(slot, [rotation, x, y, z]) => {
+                    (1, [self.in_slot(slot)?, rotation, x, y, z], slot)
+                }
+                EditorStep::Remove(slot) => (2, [self.in_slot(slot)?, 0, 0, 0, 0], slot),
+                EditorStep::Undo => (3, [0; 5], 0),
+                EditorStep::Redo => (4, [0; 5], 0),
+            };
+            self.at(Stage::Editing)?;
+            let [id, rotation, cell @ ..] = block;
+            if rotation > 3 || cell.iter().any(|c| *c > 19) {
+                return Err(rejected(format!("rotation {rotation}, cell {cell:?}")));
+            }
+            if op < 3 {
+                self.has_piece(id.into())?;
+            }
+            let r = ffi::tracks_edit(op, block.map(i32::from), slot as i32);
+            self.kept(r)
+        }
+
+        fn in_slot(&mut self, slot: usize) -> Result<u8, OracleError> {
+            let block = self.editor()?.slots.get(slot).copied().flatten();
+            Ok(block.ok_or_else(|| rejected(format!("nothing in slot {slot}")))?[0])
+        }
+
+        pub fn editor(&mut self) -> Result<GameEditor, OracleError> {
+            self.at(Stage::Editing)?;
+            let r = ffi::tracks_edit_state();
+            let (rows, grid, full) = self.kept(r)?;
+            let block = |r: [i32; 5]| (r[0] != 0).then(|| r.map(|v| v as u8));
+            Ok(GameEditor {
+                slots: rows.into_iter().map(block).collect(),
+                grid,
+                full,
+            })
+        }
+
+        /// The highest row the editor lifts a block to: `trackPieceMaxHeight`.
+        pub fn top_row(&mut self, id: u8) -> Result<i32, OracleError> {
+            self.at(Stage::Editing)?;
+            self.has_piece(id.into())?;
+            let r = ffi::tracks_top_row(id.into());
+            self.kept(r)
         }
 
         /// `RaceState::restart(TRUE)`. Refused for a track without a start piece, whose start the game leaves unset.

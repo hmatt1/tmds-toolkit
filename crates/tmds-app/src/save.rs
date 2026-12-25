@@ -85,6 +85,9 @@ pub struct Saver {
     message: Option<Result<String, String>>,
     #[cfg(test)]
     pub saved: Vec<(String, Vec<u8>)>,
+    /// As with a real dialog: nothing comes back before [`Saver::answers`].
+    #[cfg(test)]
+    pub asks: bool,
 }
 
 impl Saver {
@@ -102,8 +105,16 @@ impl Saver {
 
     #[cfg(test)]
     fn deliver(&mut self, _ctx: &egui::Context, file: String, _kind: Kind, bytes: Vec<u8>) {
-        self.message = Some(Ok(format!("Saved as {file}.")));
+        self.busy = self.asks;
+        self.message = (!self.asks).then(|| Ok(format!("Saved as {file}.")));
         self.saved.push((file, bytes));
+    }
+
+    /// What somebody has done with the dialog. `None`: closed it.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub fn answers(&mut self, saved_as: Option<&str>) {
+        let told = self.channel.0.send(Ok(saved_as.map(str::to_owned)));
+        told.expect("somebody waits");
     }
 
     #[cfg(all(not(test), not(target_arch = "wasm32")))]

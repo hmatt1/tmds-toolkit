@@ -136,6 +136,8 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `library/bin.rs` | A part of `flow.rs`: the recycle bin. Only the person at the window deletes for good, after a question. |
 | `library/on_track.rs` | A part of `flow.rs`: one ghost in two places. Compares the library with the session in every frame, stores what is driven, and puts stored ghosts on their track. |
 | `library/mod.rs` | `Library`: gives jobs to the store, away from the UI, and has the last known list.        |
+| `library/hunting.rs` | A part of `flow.rs`: finished drives that go into the library by themselves, and the line that says how many are not stored. |
+| `library/best.rs` | A part of `flow.rs`: the person's best drive on the open track, whose the ghosts are, which of them are switched on, and which drives can go when the library is full. |
 | `library/remembered.rs` | A part of `flow.rs`: what somebody has chosen comes out of the library, and goes into it shortly after a change. |
 | `films/` | The video that is being made while the app goes on: `mod.rs` the turns and the line at the bottom, `making.rs` the encoder and the files, `offers.rs` what this computer can do, `command.rs` the commands, `at_start.rs` `--film`. Design: [studio/video.md](studio/video.md). |
 | `tracks/film.rs`, `film_card.rs` | The race on the screen as pictures and sound of a film; the card **Save as video**. |
@@ -157,8 +159,9 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `host.rs`        | The session's link to the world: real time, a thread for its jobs, calls from other threads.   |
 | `tracks/editor/`  | The input editor under the picture: a ghost's buttons on a timeline ([design](studio/editor.md)). |
 | `host/pace.rs`   | Even time out of the trembling moments at which pictures are asked for.                      |
-| `host/leave.rs`  | Web: the browser's question before a page is left with drives that are kept nowhere, or while something is being kept. |
-| `drives.rs`      | A part of `app.rs`: drives that are kept nowhere are named before a game is closed or forgotten, and before the desktop's window closes. |
+| `host/goes.rs`, `library/left.rs` | Web: a tab that is hidden or closed puts finished drives that are not written yet into `localStorage`; the next visit stores them. |
+| `host/leave.rs`  | Web: the browser's question before a page is left with drives that are stored nowhere, or while something is being stored. |
+| `drives.rs`      | A part of `app.rs`: drives that are stored nowhere are named before a game is closed or forgotten, and before the desktop's window closes. |
 | `host/pads.rs`   | Gamepads: the browser's interface, `gilrs` on Windows and macOS, none on Linux.             |
 | `widgets.rs`, `keys.rs` | The widgets and keys of views that have moved to the session: each sends a command. The keys for driving go to the session directly. |
 | `hex_view.rs`    | The virtualized hex view.                                                                 |
@@ -208,6 +211,7 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `tracks/view_tests.rs` | The view's loading, drawing and input on a made-up scene, without a ROM.              |
 | `tracks/own.rs`  | "Your tracks": the lists of the open saves, what is said about one of its tracks, damage in plain words. |
 | `tracks/own_tests.rs` | Made-up saves in the list; with a ROM its 123 tables as custom tracks, and their pictures. |
+| `tracks/build/` | The track builder: the picture and the hand, the list of blocks, the bars, their names, the test drive (`trial.rs`) ([design](studio/track-builder.md)). |
 | `cars/mod.rs`    | The Cars view (whole-ROM): list with small pictures, looks, turntable, info panel.          |
 | `cars/draw.rs`   | Drawing cars, without the view: a look's models, a skin's paint, draws for any number of cars. |
 | `cars/figures.rs` | The figures that compare the three cars.                                                   |
@@ -319,24 +323,24 @@ file are open side by side. **The game, saves and ghosts are kept, a single file
   file: a save waits there for the game.
 - **Next visit.** The list and the game are read while the window is made, and Tracks opens; the saves follow. Until then the window is empty
   rather than showing the start page, which would look as if the game were gone. After 0.7 s it says what it waits for, after 4 s that this takes longer than usual.
-  The game is usable a moment before it is kept (about 0.1 s): who leaves the page in that moment has to add it again. The message comes when it is on the disk.
+  The game is usable a moment before it is kept (about 0.1 s): who leaves the page in that moment has to add it again. The message comes when it is stored: on the desktop it is on the disk then, in a browser the browser has taken it ([library.md](studio/library.md#72-limits-and-clearing)).
 - **When something is missing,** the log says what was found: `read the library: 3 things`, `there was none before` (another browser, another profile, `localhost` in place of
-  `127.0.0.1`, or cleared by the browser), or `it is empty, although something was kept here`.
-- **A save** is kept at once, and a message says so, with **Don't keep it**. One that has the same file name as an open one, and at least as many
+  `127.0.0.1`, or cleared by the browser), or `it is empty, although something was stored here`.
+- **A save** is stored at once, and a message says so, with **Don't keep it**. One that has the same file name as an open one, and at least as many
   unchanged tracks as different and missing ones, is a newer version and takes its place, with **Undo**; the version before goes into the recycle bin; where only something points to that, the app asks, with
   the numbers (`rules::verdict`).
-- **Library** lists what is open and what is kept. **Move to the bin** is for what is kept (with **Undo** for the last action; the game has **Forget**), **Close** and **Keep it** for what is only
-  open now, **Rename** for saves and kept files. **Forget everything** asks first, and closes everything. *Where are my files* says where they are and
+- **Library** lists what is open and what is stored, ghosts with the newest first; **Add a file…**, **Export my library…** and the box are above the list. **Move to the bin** is for what is stored (with **Undo** for the last action; the game has **Forget**), **Close** and **Keep it** for what is only
+  open now, **Rename** for saves and stored files. **Forget everything** asks first, and closes everything. *Where are my files* says where they are and
   for how long. In a browser it can also ask for lasting storage, which is never done without that click.
 - **The recycle bin** ([library.md](studio/library.md#15-the-recycle-bin)) has everything but the game that has left the library, whichever way, until the person deletes it: name, looks and place come back with **Put back**. Nothing empties it by itself, and no command can.
 - **Ghosts** are listed with their finish time and, with the game open, their race. **Watch it** opens that race and plays the ghost. Its race is known by the fingerprint of the track, if the file has
   our block, and else by laps, checkpoints and the starting place; of Stadium E4 and E5, which begin alike, the app asks which. One that fits the open race is put there at once.
-- **Kept drives** (`library/on_track.rs`) go into the library as soon as they are kept, by the same box, and the line under the picture says so, with **Don't keep it**. When their track is opened, the newest
+- **Kept drives** (`library/on_track.rs`) go into the library as soon as somebody keeps them, by the same box, and the line under the picture says so, with **Don't keep it**. When their track is opened, the newest
   five are there, with name, paint and time; the older ones stay in the library until **Watch it**. A new name, Ctrl+Z, **Bring it back** and **Move to the bin** are the same in both places, if the person does it; what a program does stays on the track.
   Finding out whose track it is takes about 30 ms once for a game, and then half a millisecond for each race.
-- **Export my library…** makes one zip file of what is kept, the saves only if they are ticked (they are), the game only if it is (it is not). Added like any other file, it
-  brings back what is not here already; nothing is replaced. Nothing is kept against the box. What it may look like is strict ([library.md](studio/library.md#51-export-and-import-r19)).
-- **When nothing can be kept** (refused, a folder that cannot be written to, a newer version's library, storage that does not answer for 10 s)
+- **Export my library…** makes one zip file of what is stored, the saves only if they are ticked (they are), the game only if it is (it is not). Added like any other file, it
+  brings back what is not here already; nothing is replaced. Nothing is stored against the box. Where a ghost is from is in the file, too, and one question for the whole file asks whose its drives are: they can be a friend's. What it may look like is strict ([library.md](studio/library.md#51-export-and-import-r19)).
+- **When nothing can be stored** (refused, a folder that cannot be written to, a newer version's library, storage that does not answer for 10 s)
   everything else works. The start page and Library say why. A full disk or quota is said when it happens.
 - **The box** is on the Library page, too, and is remembered in a record of its own, which also outlives **Forget everything**. Until it is known, nothing is
   kept without a click.
@@ -388,7 +392,7 @@ With a ROM a visitor also goes the whole way (`walk.js`), with clicks and keys: 
 that file in a browser that has never seen it, where its buttons have to give exactly the same drive. In a third profile drives are undone several times, from another track, and moved to the recycle bin one after the other: each has to come back,
 and the page has to ask before it is left whenever one is nowhere else, also while a download has only begun. In a fifth one somebody switches the sound on, colours the lines by speed, drives, edits the drive with the mouse and keeps the edit: when the browser is started again, all of it is there,
 the sound too, and no audio device is opened before the first click. In one more somebody listens to a piece of music, holds it, saves it, and hears it in a race. The script finds what to click on by its text: `browser_eyes.rs` tells it what is painted where, and is only in a build with the feature
-`browser-tests`, never in the published one. `touch.py` beside it drives with two thumbs in Chrome and Edge as a phone, upright and on its side. `films.py` lets a visitor save a race as a video in Chrome and Edge, and compares each picture and the sound with the desktop's film. Firefox offers no graphics adapter without a window (on the computer this was tried on), so there only the
+`browser-tests`, never in the published one. `touch.py` beside it drives with two thumbs in Chrome and Edge as a phone, upright and on its side. `films.py` lets a visitor save a race as a video in Chrome and Edge, and compares each picture and the sound with the desktop's film. With `tracks.py` somebody builds a first track, drives it to the finish, leaves the page right after a change, and has to find all of it; and once more with fingers, upright and on its side. Firefox offers no graphics adapter without a window (on the computer this was tried on), so there only the
 store is tried.
 
 ## Viewers
@@ -559,7 +563,7 @@ trigger positions are in a collapsed **Technical details** section.
   size or the loaded models changed (while flying or with moving clouds: every frame).
 - **Not shown.** The low-detail models and the pieces' editor arrows.
 
-**Ghosts** (the 90 races; on the 15 platform tracks only one's own, since the game has none there; spec `docs/formats/ghosts.md`, from `tmds_core::ghosts`; code `tmds-session` and
+**Ghosts** (the 90 races; on the 15 platform tracks, in the puzzles and on your own tracks only one's own, since the game has none there; spec `docs/formats/ghosts.md`, from `tmds_core::ghosts`; code `tmds-session` and
 `tracks/ghost_bar.rs`, `ghost_ui.rs`, `garage.rs`). Bronze, silver and gold can each be shown; gold is, and waits at the start.
 
 - **Clock.** One clock in ticks for all ghosts, 59.83 per second at 1x (1/4x to 4x). Each car stands exactly where its record
@@ -605,27 +609,29 @@ trigger positions are in a collapsed **Technical details** section.
 - **Physics** (under **More options**, and in the bar while driving; not on a phone; [studio/physics-lab.md](studio/physics-lab.md)). What happened to the followed ghost's car, or to your own, in the step that led to the picture: arrows for each cause, wheel contacts, a bar for the
   grip, and on wish the collision shapes, surfaces and checkpoint planes; beside the picture in sentences. Behind "What the game works out" are the step's ten parts, their rules, and formulas with this step's numbers. On and back by a step or by a part. Your own drive is only looked into: it waits at its end and goes on from there, unless you press "Drive on from here". Exact for your own drive and for ghosts
   with buttons; of the medals only place, speed and steering are known, and it says so.
-- **Drive** (beside Play, on the 90 races and the 15 platform tracks; [studio/driving.md](studio/driving.md), [studio/more-tracks.md](studio/more-tracks.md)). On a platform track the retries count: they are in the display instead of the clock, on the card at the finish, and decide which drive is the best; the game has no ghosts there, so one's own are the first. While somebody drives, the picture has all the room: no list, no details, no lines of the
+- **Drive** (beside Play, on the 90 races, the 15 platform tracks, the 15 puzzles as they are given and your own; [studio/driving.md](studio/driving.md), [studio/more-tracks.md](studio/more-tracks.md)). On a platform track the retries count: they are in the display instead of the clock, on the card at the finish, and decide which drive is the best; the game has no ghosts there, so one's own are the first. While somebody drives, the picture has all the room: no list, no details, no lines of the
   track, the camera behind the car, and a small bar with **Pause**, **Restart**, **Back 2 s**, **Stop**, **Keys** and **Sound**. Over the picture are the game's own signs of the countdown and its race display ([formats/race-display.md](formats/race-display.md)): race time and lap in the lower left corner, speed in the lower right one, and
   for two seconds each checkpoint with the gap to the ghost that was followed. With "The game's race display" switched off (on the card beside **Sound**), the app says the same in words instead; never both. While a ghost is watched from behind or above, the game's display shows its numbers, too, against the ghost that is chosen for the comparison.
   A drive goes to white at its end, as in the game, a race that is watched comes from white at its start, the sky turns by day, tyres smoke, brake and reverse lamps light up ([formats/car-effects.md](formats/car-effects.md)); ghosts have the same. Each has its switch on the card beside **Sound**. The shown ghosts start at the same moment; one in the same place as the car is not drawn (the game's rule).
   The race waits until everything is loaded, so nothing is loaded on the way.
   - **Keys:** arrows or A and D steer; Up, W or X accelerates; Down, S or C is the console's B: it brakes and reverses, and in the air it slows the car. V is the console's Down, which slows
     the car in the air only, for landing without braking; nothing the console can do is missing. Backspace goes back to the last checkpoint, R restarts, B goes back 2 seconds, Esc or P
-    pauses, H or Space is the horn. They are shown with every drive until a driving key has been used, and each can be changed; the choice is kept on the device, or, if nothing can be stored or the box is unticked, lasts as long as the page or program, and the card says which.
+    pauses, H or Space is the horn. They are shown with every drive until a driving key has been used, and each can be changed; the choice is stored on the device, or, if nothing can be stored or the box is unticked, lasts as long as the page or program, and the card says which.
     Steering is left, none or right, as in the game. Letters go by their place, so W, A, S and D lie together on every keyboard; the card shows what is printed on a
     key once it has been pressed. Ctrl, Alt and Cmd cannot be chosen. Ctrl, Alt and Cmd with a key are left alone, and a text field keeps its keys. While the list of cameras or a card is open, Esc closes only that, the list first.
   - **Gamepad:** the left stick (from 40 % on) or the cross steers, A or the right trigger accelerates, B, X or the left trigger brakes, cross down is the air brake, Y the checkpoint, cross up the horn,
     View (Select) the next camera as on the console, RB restarts, LB goes back 2 seconds, Menu (Start) pauses. If the one that is driven with is unplugged or goes to sleep, that pauses, too, and never goes on. In a browser a pad is known once one of its buttons has been pressed. On Windows and macOS [`gilrs`](https://gitlab.com/gilrs-project/gilrs)
     0.11 (Apache-2.0 or MIT). **Not on Linux:** there it needs libudev's development files for every build.
+  - **A finished drive is stored by itself** (`tracks/finish_line.rs`, [studio/hunting.md](studio/hunting.md) 3): a line says the time, what it is beside one's own best (*New best, 0:00.42 faster*), and *Stored as Drive 42*, and R goes on at once. **Watch it** is in the place of **Pause** then; a click there counts only after half a second, since somebody may have meant the other one. One that can't be stored is tried again after the next finish, and named in one line until then (*1 finished drive is not stored: your library is full.*, with **Make room…**, which offers the 100 oldest drives that nobody has touched for the bin). That line and all messages lie over the picture while somebody drives, which so never changes its size; what can wait comes when the car stands. The switch *Store finished drives* is on the card **Keys**, and by touch in the list *Against*. Without it, with the box unticked, and for a drive that was taken over from a run (*It is also stored as Drive 12*), there is the card:
+  - **Against** in the bar, or on the card **Keys** where it is narrow: *My best*, *Gold* or *Nobody*, on every track (`rival.rs` in the session; which of two drives is better, and the words for it, are in `score.rs` alone). Until there is a best it is gold. A ghost of somebody else's that is followed is raced instead, until another is chosen. While somebody drives, only the raced one and those that are ticked are on the track; drives that were stored by themselves come without a tick. **Mine** on a ghost's card says whose it is; older ones are asked about once on each track.
   - **At the end** a card says the time, the medal it would have won (faster than its time, not as fast, as in the game) and what was missing. **Keep it** makes a ghost with its buttons, **Watch it** keeps it, too, and
-    plays it. A kept drive is in the library from then on and on its track the next time ([above](#files-and-the-library)); the line above the bar says so, or that it is only here. **Save as a file** is beside it (`.ghost`: the game's format with the buttons behind it, the paint and the
+    plays it. A kept drive is in the library from then on and on its track the next time ([above](#files-and-the-library)); the line above the bar says so, or that it is not stored. **Save as a file** is beside it (`.ghost`: the game's format with the buttons behind it, the paint and the
     day in UTC, but no name; the details say so).
   - **The keys are on the buttons**, as somebody has chosen them and as they are printed on their keyboard, or the pad's if that was used last. As many as fit without another row. **Checkpoint** is the game's X (*To the start* until there is one).
     Restart works at any time while a drive is open, also on the card at the finish and in a pause.
   - **A quiet line** says which key helps (`tracks/drive_hint.rs`, with the limits and how often): after 1.5 seconds without getting anywhere, one on the roof, four in the air or off the track. Whoever is stuck tries keys, so those do not take it away: going back to the checkpoint, restarting and going back in time do, and driving on after three seconds. It is not there while the physics lab is open. **Remind me of the keys after a crash** in **Keys**.
-  - **Nothing is lost by mistake.** After R, **Drive again**, another track or **Leave** the last finished drive can still be kept: **Keep the last drive** in both bars, and **Keep the fastest drive** if an earlier one was faster. That holds for each track by itself. The newest finish is always the last one, also after **Leave**; but nobody is asked about one that they have left on purpose. Ctrl+Z takes a kept drive away, once however long it
-    is held. All that were undone, of any track, are named until **Bring them back** or **Let them go**, and count as kept nowhere, unless they are in the recycle bin. Before the game is closed or forgotten, drives that are kept nowhere are named; they are back when it is opened again. In a browser the page asks before it is left with such a drive, or while something is being written (on
+  - **Nothing is lost by mistake.** Where drives are not stored by themselves: after R, **Drive again**, another track or **Leave** the last finished drive can still be kept: **Keep the last drive** in both bars, and **Keep the fastest drive** if an earlier one was faster. That holds for each track by itself. The newest finish is always the last one, also after **Leave**; but nobody is asked about one that they have left on purpose. Ctrl+Z takes a kept drive away, once however long it
+    is held. All that were undone, of any track, are named until **Bring them back** or **Let them go**, and count as stored nowhere, unless they are in the recycle bin. Before the game is closed or forgotten, drives that are stored nowhere are named; they are back when it is opened again. In a browser the page asks before it is left with such a drive, or while something is being written (on
     the desktop the window stays open and asks, but only for such a drive). A save that is dropped on the window waits until nobody drives.
   - **Above the details**, when such a ghost is followed: whether its buttons give exactly this drive, **Save as a file**, **Rename**, **Don't keep it**, **Move to the bin**, and **Drive from here**, which takes the wheel at the moment shown, if that is before the finish.
   - Where the simulation cannot go on ([studio/driving.md](studio/driving.md) 2), it says so and offers **Go back 2 seconds**.
@@ -666,8 +672,11 @@ The tracks a visitor built in the game, out of their save files (specs `docs/for
 - **A track** is placed as in a race and shown with everything the built-in ones have: cameras, times of day, markers, collision. One
   without a valid time of day is shown by day, and the details say so. **Details** has the author, what it still needs for a race to
   the end, laps as they are driven, difficulty and date, the goals **as stored** (a missing one is *not set*, and
-  without any that is said; a platform author's best is no medal), oddities, how its slot was read ("read from the second copy"), and its blocks from the shop. It has no
-  ghosts, and that is explained.
+  without any that is said; a platform author's best is no medal), oddities, how its slot was read ("read from the second copy"), and its blocks from the shop. The game
+  has no ghosts there, and that is explained.
+- **Driving on it** works as on the game's tracks, with the goals it has. Everything with a start can be driven; what it lacks is said before, in a line above the bar that stays, and in the details (*This track has no finish: you can
+  drive, but not arrive*), and where nobody can drive, why. What is driven belongs to the track's **layout** and not to its slot: it is there again after a restart, and in another save that has the same
+  track ([studio/more-tracks.md](studio/more-tracks.md) 2).
 - **Damage** is explained as save.md §6 says: a damaged save, a damaged or cut off list of tracks (then none is listed), damaged slots,
   and tracks with values that cannot be drawn.
 - **Privacy.** Only the track's and author's names of used slots are shown, only here. Names behind a name's end, deleted tracks, the

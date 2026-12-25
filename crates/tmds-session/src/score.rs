@@ -11,6 +11,11 @@ use crate::names::GhostKey;
 use crate::race::{Driver, Race};
 use crate::runs::Driven;
 
+/// A medal that was missed by less is worth a word: half a second.
+const NEAR: u32 = 2048;
+/// What the display shows at least: a hundredth. Nobody reads that they were faster by nothing.
+const HUNDREDTH: u32 = 41;
+
 /// A finish.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Score {
@@ -87,6 +92,57 @@ impl Score {
         };
         Some(format!("{by} fewer is {}", g.name()))
     }
+
+    /// "0:00.42 faster", "0:00.18 slower", on a platform track "1 retry fewer" or "2 retries more". `None`: they are alike.
+    pub fn beside(self, other: Self) -> Option<String> {
+        if let (Some(own), Some(others)) = (self.retries.known(), other.retries.known())
+            && own != others
+        {
+            let word = if own < others { "fewer" } else { "more" };
+            return Some(format!("{} {word}", retries_text(own.abs_diff(others))));
+        }
+        let by = self.time_raw.abs_diff(other.time_raw);
+        let word = match self.rank().cmp(&other.rank()) {
+            std::cmp::Ordering::Less => "faster",
+            std::cmp::Ordering::Equal => return None,
+            std::cmp::Ordering::Greater => "slower",
+        };
+        Some(format!("{} {word}", display(by.max(HUNDREDTH))))
+    }
+
+    /// "0:00.05 to gold", or on a platform track "1 retry to gold", if only so little is missing to the next medal. `goals` as [`Race::goals`] has them.
+    pub fn nearly(self, goals: &[(Grade, u32)]) -> Option<String> {
+        let (missing, grade) = match self.retries {
+            Retries::Unknown => return None,
+            Retries::Known(n) => {
+                let (grade, goal) = goals.iter().find(|(_, goal)| n > *goal)?;
+                if n - goal > 1 {
+                    return None;
+                }
+                (retries_text(1), grade)
+            }
+            Retries::DontCount => {
+                // As fast as a medal's time is not enough, as in the game.
+                let time = self.time_raw.unsigned_abs();
+                let (grade, goal) = goals.iter().find(|(_, goal)| time >= *goal)?;
+                let missing = Some(time - goal).filter(|m| *m < NEAR)?;
+                (display(missing.max(HUNDREDTH)).to_string(), grade)
+            }
+        };
+        Some(format!("{missing} to {}", grade.name()))
+    }
+
+    /// What is said of one that is worth as much as the best.
+    pub fn as_good(self) -> &'static str {
+        match self.retries {
+            Retries::DontCount => "As fast as your best",
+            _ => "As good as your best",
+        }
+    }
+}
+
+fn display(raw: u32) -> HudTime {
+    HudTime::from_raw(i32::try_from(raw).unwrap_or(i32::MAX))
 }
 
 impl LastDrive {
@@ -158,6 +214,11 @@ impl Race {
         self.source.kind == TrackKind::Platform
     }
 
+    /// Whether the game shows the time at a checkpoint: neither on a platform track nor in a puzzle (`raceHudOnCheckpoint`).
+    pub fn has_times_at_checkpoints(&self) -> bool {
+        self.source.kind == TrackKind::Race
+    }
+
     /// What a finish would have won, by the game's rule: a time has to be less than the goal, retries as few.
     pub fn grade_of(&self, score: Score) -> Option<Grade> {
         if score.retries == Retries::DontCount {
@@ -187,7 +248,8 @@ impl Driven {
 impl Wheel {
     /// The retries that count, where the drive waits. `None` on a track that is rated by time.
     pub fn retries(&self) -> Option<u32> {
-        is_platform(self.world()).then(|| self.respawns_at_the_end())
+        let they_count = is_platform(self.world()) && !self.is_from_here();
+        they_count.then(|| self.respawns_at_the_end())
     }
 
     /// The finish of this drive, if it has got there.
@@ -261,5 +323,71 @@ mod tests {
         held[252] = Buttons::RESPAWN;
         assert_eq!(put_backs(&held).collect::<Vec<_>>(), [9, 69, 71]);
         assert_eq!(put_backs(&[]).count(), 0);
+    }
+}
+
+#[cfg(test)]
+mod words {
+    use super::*;
+
+    const GOALS: [(Grade, u32); 3] = [
+        (Grade::Bronze, 30 * 4096),
+        (Grade::Silver, 27 * 4096),
+        (Grade::Gold, 25 * 4096),
+    ];
+
+    fn some(s: &str) -> Option<String> {
+        Some(s.to_owned())
+    }
+
+    #[test]
+    fn less_time_is_told() {
+        let of = |time_raw| Score {
+            time_raw,
+            retries: Retries::DontCount,
+        };
+        assert_eq!(of(1000).beside(of(2720)), some("0:00.41 faster"));
+        assert_eq!(of(4096).beside(of(0)), some("0:01.00 slower"));
+        // By less than the display shows.
+        assert_eq!(of(1).beside(of(2)), some("0:00.01 faster"));
+        assert_eq!(of(2).beside(of(2)), None);
+        assert_eq!(of(2).as_good(), "As fast as your best");
+        let near = |time| of(time).nearly(&GOALS);
+        assert_eq!(near(40 * 4096), None);
+        assert_eq!(near(26 * 4096), None);
+        assert_eq!(near(25 * 4096 + 205), some("0:00.05 to gold"));
+        assert_eq!(near(24 * 4096), None);
+        // As fast is not enough, and nobody reads that nothing is missing.
+        assert_eq!(near(30 * 4096), some("0:00.01 to bronze"));
+        assert_eq!(near(30 * 4096 + 2048), None);
+    }
+
+    /// Fewer retries come before less time, in the order and in the words.
+    #[test]
+    fn fewer_retries_are_told() {
+        let of = |n, time_raw| Score {
+            time_raw,
+            retries: Retries::Known(n),
+        };
+        assert_eq!(of(1, 900).beside(of(2, 100)), some("1 retry fewer"));
+        assert_eq!(of(5, 100).beside(of(2, 900)), some("3 retries more"));
+        assert_eq!(of(2, 4096).beside(of(2, 8192)), some("0:01.00 faster"));
+        assert_eq!(of(2, 100).beside(of(2, 100)), None);
+        assert_eq!(of(2, 100).as_good(), "As good as your best");
+        let goals = [(Grade::Bronze, 8), (Grade::Silver, 4), (Grade::Gold, 0)];
+        let near = |n| of(n, 1).nearly(&goals);
+        assert_eq!(near(9), some("1 retry to bronze"));
+        assert_eq!(near(5), some("1 retry to silver"));
+        assert_eq!(near(1), some("1 retry to gold"));
+        // As few as the goal is enough.
+        assert_eq!(
+            [near(0), near(4), near(8), near(10)],
+            [None, None, None, None]
+        );
+        let unknown = Score {
+            time_raw: 1,
+            retries: Retries::Unknown,
+        };
+        assert_eq!(unknown.nearly(&goals), None);
     }
 }

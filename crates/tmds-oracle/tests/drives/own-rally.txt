@@ -1,0 +1,13 @@
+# rally, 1 lap: block, quarter turns, cell x y z
+# 0x04 0 9 6 9
+# 0x19 1 15 0 6
+# 0x20 2 12 0 5
+# 0x4a 3 14 0 6
+# 0x4d 1 16 0 7
+# 0x4d 1 9 3 8
+# begins at update 0
+a:170 right:18 a+right:54 right:43 a+left:29 right:74 a+left:41 a:1 a+right:1 a:41 a+right:13 a:2 a+left:24 a:1 a+right:27 a:2
+a+left:24 a:2 a+right:24 a:3 a+left:16 a:30 y:1 a:169 a+right:18 a:64 right:44 a+right:44 y:1 a:169 a+left:11 a+right:9
+right:21 a+right:33 a:2 a+left:53 a:3 a+right:25 b+left:46 a+right:25 a+left:15 a:48 a+right:19 a:3 a+left:20 a:3 a+right:22 a:3
+a+left:12 a:9 b:50 a:11 y:1 a:169 a+right:73 a:1 a+left:151 a+right:31 a+left:49 a:17 a+right:11 a:2 a+left:10 a+right:14
+a+left:44 a:3 a+right:17 a:5 a+left:12 a:5 a+right:10 a:8 a+left:1 b+left:31 a:16

@@ -84,8 +84,14 @@ impl App {
     }
 
     fn with(size: [u32; 2], store: Box<dyn Store>) -> Self {
-        let w = Window::new(None, size);
-        let cc = eframe::CreationContext::_new_kittest(w.ctx.clone());
+        Self::on(None, size, store)
+    }
+
+    /// With a graphics card there is a picture: only then does a race begin for a person.
+    fn on(gpu: Option<&crate::test_gpu::Gpu>, size: [u32; 2], store: Box<dyn Store>) -> Self {
+        let w = Window::new(gpu, size);
+        let mut cc = eframe::CreationContext::_new_kittest(w.ctx.clone());
+        cc.wgpu_render_state.clone_from(&w.render_state);
         Self {
             app: TmdsApp::new(&cc, Library::new(store)),
             w,
@@ -743,9 +749,13 @@ fn a_single_file_on_a_phone() {
         }
         // It is still open, and can be looked at again.
         a.click("Library");
-        a.frames(1);
-        assert!(a.sees("car.nsbmd") && a.w.find("only open now").is_some());
+        // The list is below what can be done here: on a phone somebody scrolls to it.
+        let size = a.w.size;
+        a.w.size[1] = 1000;
+        a.frames(2);
+        assert!(a.sees("car.nsbmd") && a.w.text.contains("not stored"));
         a.click("Open");
+        a.w.size = size;
         a.frames(2);
         assert!(a.sees("Reset view"));
         a.click("Back to the library");
@@ -1005,6 +1015,10 @@ fn nothing_personal_is_shown_or_logged_without_a_rom() {
     // The search does find a piece, here cut out of the middle.
     let found = |t: &str| !leaks.search.find(t).is_empty();
     assert!(found(&format!("by {}...", &HIDDEN[0].1[3..7])) && !found("by nobody"));
+    // A node's number can look like one. It is not looked at, and the text beside it is.
+    let spoken = |text| crate::test_ui::without_numbers(&format!("(#8947161662556698905, {text})"));
+    assert!(found("#8947161662556698905") && !found(&spoken("nobody")));
+    assert!(found(&spoken(HIDDEN[0].1)));
 }
 
 #[test]
@@ -1210,7 +1224,7 @@ fn a_rom_and_a_save_open_together_in_any_order() {
         }
         // The game again, now by hand: it was open already, and from now on it is kept. Once more changes nothing.
         a.open(&rom_path());
-        a.says("It is kept on this computer");
+        a.says("It is stored on this computer");
         a.open(&rom_path());
         a.says("You already have this file.");
         a.says("SECOND");
@@ -1380,7 +1394,7 @@ fn drives_do_not_go_with_the_game_unasked() {
     a.frames(2);
     a.click("Close");
     a.frames(2);
-    a.says("My best is not kept on this device. It goes with the game, and comes back if you open it again");
+    a.says("My best is not stored on this device. It goes with the game, and comes back if you open it again");
     assert!(
         a.app.desk.game.is_some() && has_drive(&a),
         "nothing has happened yet"

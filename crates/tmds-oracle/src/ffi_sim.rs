@@ -18,6 +18,7 @@ unsafe extern "C" {
         checkpoints: c_int,
         model_height: c_int,
         rules: c_int,
+        own_track: c_int,
     ) -> c_int;
     fn tmds_sim_piece(
         id: c_int,
@@ -32,6 +33,7 @@ unsafe extern "C" {
     ) -> c_int;
     fn tmds_sim_pillar(id: c_int, matrix12: *const c_int, name: *const c_char) -> c_int;
     fn tmds_sim_trigger(checkpoint: c_int, piece: c_int, matrix12: *const c_int) -> c_int;
+    fn tmds_sim_from(point3: *const c_int, rotation: c_int) -> c_int;
     fn tmds_sim_race(grid8000: *const u8, menu_updates: c_int) -> c_int;
     fn tmds_sim_update(keys: c_int, frames: c_int) -> c_int;
     fn tmds_sim_car_words(words: *mut c_int, extras: *mut c_int) -> c_int;
@@ -128,9 +130,19 @@ pub fn begin(
     checkpoints: i32,
     height: i32,
     rules: i32,
+    own_track: bool,
 ) -> Result<(), Failure> {
     // SAFETY: plain numbers; the precondition keeps the glue's name table in range; common precondition.
-    check(unsafe { tmds_sim_begin(environment, laps, checkpoints, height, rules) })
+    check(unsafe {
+        tmds_sim_begin(
+            environment,
+            laps,
+            checkpoints,
+            height,
+            rules,
+            own_track.into(),
+        )
+    })
 }
 
 /// The numbers of a piece: id, cell, position, rotation (0..=3), raised, checkpoint number, matrix, and the catalog's ground
@@ -177,6 +189,12 @@ pub fn trigger(checkpoint: bool, piece: i32, matrix: &[i32; 12]) -> Result<(), F
 }
 
 /// Precondition: every cell of the grid is 0xFF or the index of a piece given.
+/// Precondition: the point is inside the grid, and `rotation` 0..=3.
+pub fn from(point: &[i32; 3], rotation: i32) -> Result<(), Failure> {
+    // SAFETY: three readable ints, copied; the precondition keeps the game's look into its grid in range; common precondition.
+    check(unsafe { tmds_sim_from(point.as_ptr(), rotation) })
+}
+
 pub fn race(grid: &[u8; 8000], menu_updates: i32) -> Result<(), Failure> {
     // SAFETY: 8000 readable bytes, copied; the precondition keeps the game's piece lookups in range; common precondition.
     check(unsafe { tmds_sim_race(grid.as_ptr(), menu_updates) })

@@ -463,3 +463,109 @@ fn it_comes_with_a_finger_and_goes_with_a_key() {
     p.frames(2);
     assert!(p.w.find("Gas").is_none() && has_the_window(&p.w.ctx).is_none());
 }
+
+/// Behind the line, when the drive is stored by itself: the field where the thumb was on the gas drives again, and "Watch it" is where "Pause" was. Not at once.
+#[test]
+fn the_thumb_drives_again() {
+    for size in [UPRIGHT, LYING] {
+        let mut p = Phone::new(size);
+        p.w.host.shell().session().store_finished(true);
+        p.drive();
+        let gas = p.at(Part::Gas);
+        let pause = p.w.find("Pause").expect("there");
+        p.frame(vec![touch(1, TouchPhase::Start, gas)]);
+        p.wait("the finish", |p| p.wheel(Wheel::finish_raw).is_some());
+        p.frame(vec![touch(1, TouchPhase::End, gas)]);
+        // Whoever still means the gas has not asked for anything.
+        for _ in 0..3 {
+            p.frame(vec![touch(2, TouchPhase::Start, gas)]);
+            p.frame(vec![touch(2, TouchPhase::End, gas)]);
+        }
+        assert!(p.wheel(Wheel::finish_raw).is_some(), "{size:?}");
+        // Nor has a thumb that taps it once more a little later, or that is there when the second is over.
+        p.frames(42);
+        p.frame(vec![touch(5, TouchPhase::Start, gas)]);
+        p.frame(vec![touch(5, TouchPhase::End, gas)]);
+        p.frame(vec![touch(6, TouchPhase::Start, gas)]);
+        p.frames(20);
+        p.frame(vec![touch(6, TouchPhase::Move, gas + vec2(3.0, 3.0))]);
+        assert!(p.w.find("Gas").is_none(), "it is the large one by now");
+        p.frame(vec![touch(6, TouchPhase::End, gas)]);
+        assert!(p.wheel(Wheel::finish_raw).is_some(), "{size:?}: not meant");
+        let watch = p.w.find("Watch it").expect("there");
+        let apart = (watch.center() - pause.center()).length();
+        assert!(apart < 2.0, "{size:?}: {watch:?} {pause:?}");
+        p.wait("the race is over", |p| {
+            p.wheel(Wheel::status) == Status::Over
+        });
+        p.frames(40);
+        assert!(p.w.find("Gas").is_none() && p.w.find("Pause").is_none());
+        assert!(p.w.find("Keep it").is_none(), "nothing to be decided");
+        // Both the small one and the large one.
+        let restarts = p.w.places.iter().filter(|(t, _)| t == "Restart").count();
+        assert_eq!(restarts, 2, "{}", p.w.text);
+        p.frame(vec![touch(3, TouchPhase::Start, gas)]);
+        p.frame(vec![touch(3, TouchPhase::End, gas)]);
+        p.frames(3);
+        assert!(p.wheel(Wheel::finish_raw).is_none() && p.wheel(Wheel::step_now) < 0);
+        assert!(p.w.find("Gas").is_some() && p.w.find("Pause").is_some());
+        // The next one need not wait until the car stands.
+        p.frame(vec![touch(7, TouchPhase::Start, gas)]);
+        p.wait("the finish", |p| p.wheel(Wheel::finish_raw).is_some());
+        p.frame(vec![touch(7, TouchPhase::End, gas)]);
+        p.frames(62);
+        assert_eq!(p.wheel(Wheel::status), Status::Driving, "it still rolls");
+        p.frame(vec![touch(8, TouchPhase::Start, gas)]);
+        p.frame(vec![touch(8, TouchPhase::End, gas)]);
+        p.frames(3);
+        assert!(p.wheel(Wheel::finish_raw).is_none(), "{size:?}: anew");
+        // And once more, to leave: "Stop" asks nothing.
+        p.frame(vec![touch(4, TouchPhase::Start, gas)]);
+        p.wait("the race is over", |p| {
+            p.wheel(Wheel::status) == Status::Over
+        });
+        p.frame(vec![touch(4, TouchPhase::End, gas)]);
+        p.frames(40);
+        p.tap("Stop");
+        p.frames(3);
+        assert!(!p.v.is_driving(), "{size:?}");
+    }
+}
+
+/// The button that helps is lit until the finish. Behind it *Restart* is what helps: nothing else is lit beside the large one, whatever was wrong before.
+#[test]
+fn nothing_is_lit_behind_the_finish() {
+    let mut p = Phone::new(UPRIGHT);
+    p.w.host.shell().session().store_finished(true);
+    p.drive();
+    let gas = p.at(Part::Gas);
+    let checkpoint = p.at(Part::Button(Does::Respawn));
+    let light = p.w.ctx.global_style().visuals.selection.bg_fill;
+    let is_lit = |p: &Phone| {
+        let mut there = p.w.grounds.iter();
+        there.any(|(r, ground)| r.contains(checkpoint) && *ground == light)
+    };
+    p.frame(vec![touch(1, TouchPhase::Start, gas)]);
+    p.wait("driving", |p| p.wheel(|w| w.kmh()) > 40);
+    // As after a crash.
+    p.v.driving.hint.is_there_now();
+    p.frames(1);
+    assert!(is_lit(&p), "underway");
+    p.wait("the finish", |p| p.wheel(Wheel::finish_raw).is_some());
+    p.v.driving.hint.is_there_now();
+    p.frame(vec![touch(1, TouchPhase::End, gas)]);
+    assert!(!is_lit(&p), "at the finish");
+    p.wait("the race is over", |p| {
+        p.wheel(Wheel::status) == Status::Over
+    });
+    p.frames(40);
+    assert!(
+        !is_lit(&p) && p.w.find("Gas").is_none(),
+        "beside the large one"
+    );
+    // And not in the next try.
+    p.frame(vec![touch(2, TouchPhase::Start, gas)]);
+    p.frame(vec![touch(2, TouchPhase::End, gas)]);
+    p.frames(3);
+    assert!(!is_lit(&p) && p.w.find("Gas").is_some());
+}

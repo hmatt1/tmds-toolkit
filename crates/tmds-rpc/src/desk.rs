@@ -325,7 +325,7 @@ impl Desk {
         let race = race.ok_or_else(|| Error::needs("track", "no track is open"))?;
         let world = match race.world() {
             Some(w) => w.clone(),
-            None => self.host.tracks()?.world(race.source, race.balloon)?,
+            None => self.host.world(race.balloon)?,
         };
         crate::picture::draw(session.state(), &world, look)
     }
@@ -531,10 +531,13 @@ impl Desk {
     ) -> Result<Json, Error> {
         let place = self.place("models.export", &mut params, needs)?;
         let p: ModelsExport = read(params)?;
+        let own = self.host.session().own_track(&p.what, self.who);
+        let own = own.transpose().map_err(|e| e.with("field", "what"))?;
         let what = crate::what(&p.what);
-        let what = what.ok_or_else(|| {
-            Error::invalid(format!("what: name {}", wanted::EXAMPLES)).with("field", "what")
-        })?;
+        if own.is_none() && what.is_none() {
+            let text = format!("what: name {}", wanted::EXAMPLES);
+            return Err(Error::invalid(text).with("field", "what"));
+        }
         let wishes = Wishes {
             raised: p.raised,
             distance: p.distance,
@@ -543,7 +546,12 @@ impl Desk {
             time_of_day: p.time_of_day.map(Into::into),
         };
         let failed = |why: String| Error::new(Kind::Failed, why).with("why", "cannot_read");
-        let made = self.host.tracks()?.model(&what, &wishes);
+        let game = self.host.tracks()?;
+        let made = match (&own, &what) {
+            (Some(track), _) => game.model_of_own(track, &wishes),
+            (None, Some(what)) => game.model(what, &wishes),
+            (None, None) => Err(Refused::NotFound("there is no such thing".into())),
+        };
         let made = made.map_err(|e| match e {
             Refused::NotFound(why) => Error::new(Kind::NotFound, why),
             Refused::Wish(why) => Error::invalid(why),

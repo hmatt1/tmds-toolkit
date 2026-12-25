@@ -3,9 +3,9 @@
 //!
 //! **Bit for bit, as far as tested.** `tmds-sim` was compared with the game without any tolerance, in two ways, and no difference was found:
 //! with the game's own code, rebuilt for the PC from a decompilation, on all 90 races, the 33 other built-in tracks, every block of the editor
-//! and 400 made-up layouts; with the original game in an emulator: 186 recorded runs, all 90 races, all 15 platform tracks and 7 puzzles as they
-//! are given to the finish, 635,516 steps, with loops, half loops, a speed trap, several laps, crashes and respawns. The emulator runs did not
-//! include your own tracks. No real Nintendo DS was compared. Where the game would write outside its own memory (a sixth nearby piece), the simulation stops.
+//! and 550 made-up layouts; with the original game in an emulator: 205 recorded runs, all 90 races, all 15 platform tracks and 7 puzzles as they
+//! are given to the finish, and 19 tracks that are not in the game (one built in its editor, 18 made up), 680,457 steps, with loops, half loops, a speed trap,
+//! several laps, crashes and respawns. No real Nintendo DS was compared. Where the game would write outside its own memory (a sixth nearby piece), the simulation stops.
 //!
 //! - [`World`]: what does not change in a race, the track ([`TrackMap`]) and the car ([`CarModel`]). Any number of cars on any
 //!   number of threads can share it.
@@ -41,6 +41,7 @@ mod buttons;
 mod car;
 mod drive;
 pub mod driver;
+mod from_here;
 pub mod ghost;
 mod map;
 pub mod math;
@@ -59,6 +60,7 @@ pub use buttons::Buttons;
 pub use car::{CarChanges, CarModel, NETWORK_BOUNCE, model_height};
 pub use drive::{Attempt, Drive, DriveError, MAX_UPDATES, Mark, Progress, SAVE_EVERY};
 pub use driver::{Driver, Status, Turn};
+pub use from_here::Place;
 pub use map::{
     Body, GRID, MAX_TRIANGLES, MAX_TRIGGERS, Mesh, NO_PIECE, Piece, PieceParts, TrackId, TrackMap,
     TrackParts, Triangle, Trigger,
@@ -149,15 +151,28 @@ pub struct World {
     pub track: Arc<TrackMap>,
     pub car: Arc<CarModel>,
     pub rules: Rules,
+    /// Only of [`World::from_here`].
+    pub from: Option<Place>,
+}
+
+impl Rules {
+    /// Those by which the game has a track driven.
+    pub fn of(track: &Track) -> Self {
+        match track.source.kind {
+            TrackKind::Puzzle => Self::Puzzle,
+            _ => Self::Race,
+        }
+    }
 }
 
 impl World {
-    /// With the rules of a race.
+    /// With the rules of a race. Whoever has a track asks [`Rules::of`] as well: a puzzle has its own.
     pub fn new(track: Arc<TrackMap>, car: Arc<CarModel>) -> Self {
         Self {
             track,
             car,
             rules: Rules::Race,
+            from: None,
         }
     }
 
@@ -176,9 +191,6 @@ impl World {
             Arc::new(TrackMap::load(vfs, tracks, track)?),
             Arc::new(CarModel::load(vfs, cars, track.placement.environment)?),
         )
-        .with_rules(match track.source.kind {
-            TrackKind::Puzzle => Rules::Puzzle,
-            _ => Rules::Race,
-        }))
+        .with_rules(Rules::of(track)))
     }
 }

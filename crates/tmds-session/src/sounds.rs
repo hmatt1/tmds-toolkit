@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use tmds_core::ghosts::SplitPoint;
+use tmds_core::ghosts::{SplitPoint, TICK};
 use tmds_core::pieces::Environment;
+use tmds_core::tracks::TrackKind;
 use tmds_sim::math::sub;
 use tmds_sim::{Buttons, Frame, RunStart, World};
 
@@ -17,7 +18,7 @@ use crate::commands::{
     Around, Done, Edit, EffectsGet, EffectsSet, SoundHorn, SoundSet, View, ViewCx, within,
 };
 use crate::document::{Document, EditCx, Part, Value};
-use crate::drive::{COUNTDOWN, Check, Hearing};
+use crate::drive::{Check, Hearing};
 use crate::error::Error;
 use crate::heard::{
     CarNow, Doing, Ears, Guess, Heard, Moment, Motion, Rules, Scene, Sound, Wanted, Worth, start_of,
@@ -930,8 +931,14 @@ enum Lead<'a> {
         moment: &'a Moment,
         rig: &'a Rig,
         horn: u8,
+        /// The step at whose end its clock stands.
+        finish: Option<i64>,
     },
 }
+
+/// So many steps after the one at whose end the clock stands the cars of a puzzle begin to fade away: in the next one the line is crossed, and the game notes
+/// that in the one after it.
+const NOTED_AFTER: i64 = 2;
 
 /// A car of a step.
 struct Car {
@@ -1074,13 +1081,14 @@ impl Listening {
         // The ghosts are heard where they are seen: at the step that the clock shows.
         let first = w.step_now() + 1 - new.len() as i64;
         let horn = w.skin % 8;
+        let finish = w.finish_raw().map(|t| i64::from(t / TICK));
         if !goes_on {
             let Some((m, rig)) = new.first() else {
                 // It has only just gone on.
                 return Turn::On(Vec::new());
             };
             self.ears.silence();
-            if first > 1 - COUNTDOWN {
+            if first > 1 - w.lead() {
                 // Its own past is not known here, and nobody hears it either. The others were on their way.
                 let moment = &Moment {
                     velocity: m.velocity,
@@ -1089,13 +1097,24 @@ impl Listening {
                     gear: m.gear,
                     ..Moment::standing(m.frame)
                 };
-                self.run_up(s, race, Lead::Driven { moment, rig, horn }, first, None);
+                let lead = Lead::Driven {
+                    moment,
+                    rig,
+                    horn,
+                    finish,
+                };
+                self.run_up(s, race, lead, first, None);
                 self.ears.forget_what_ends();
             }
         }
         self.drive = Some(now);
         let steps = new.iter().enumerate().map(|(i, (moment, rig))| {
-            let lead = Lead::Driven { moment, rig, horn };
+            let lead = Lead::Driven {
+                moment,
+                rig,
+                horn,
+                finish,
+            };
             self.step(s, race, lead, first + i as i64, None, false)
         });
         let steps = steps.collect();
@@ -1153,6 +1172,18 @@ impl Listening {
         {
             return Vec::new();
         }
+        // By the clock of whoever is followed.
+        let since_finish = match (lead, all.first()) {
+            (Lead::Driven { finish, .. }, _) => finish.map(|f| step - f),
+            (Lead::Ghost(_), Some(a)) => {
+                let last = a.driver.splits.last();
+                let finish = last.filter(|s| s.point == SplitPoint::Finish);
+                finish.map(|f| a.own - a.driver.tick_of(f) as i64)
+            }
+            (Lead::Ghost(_), None) => None,
+        };
+        let is_puzzle = race.source.kind == TrackKind::Puzzle;
+        let fades = since_finish.filter(|_| is_puzzle).map(|n| n - NOTED_AFTER);
         let mut cars: Vec<Car> = Vec::with_capacity(all.len() + 1);
         if let Lead::Driven { moment, horn, .. } = lead {
             cars.push(Car {
@@ -1241,6 +1272,7 @@ impl Listening {
             cars: &now,
             countdown: countdown.filter(|_| on(Effect::CountdownBeeps, true)),
             die: die(step),
+            fades,
         });
         if on(Effect::Music, true) {
             // First, so that it is there however much else is heard.

@@ -10,6 +10,7 @@
 //! - [`pieces`]: track pieces: catalog, footprint shapes, roles, model/collision names, shop, triggers.
 //! - [`tracks`]: built-in tracks: sources, `Track` tables, placement, scene, start, checkpoints, medals.
 //! - [`custom`]: custom tracks in their packed form: decoding, placing, what they lack for a race to the end.
+//! - [`build`]: building tracks: the blocks in the editor's order, where one can stand and what it replaces.
 //! - [`save`]: save files, read-only: recognising and checking one, its 60 track slots.
 //! - [`cars`]: cars and skins: models, vehicle parameters, assembly, rest pose, skin shop, viewer screens.
 //! - [`ghosts`]: recorded drives (`Ghosts/**/*.bin`): decoding with a validity check, poses, splits, speed, skins.
@@ -49,3 +50,5 @@ pub mod sound;
 // S-core (M8): custom tracks and the save files that hold them.
 pub mod custom;
 pub mod save;
+// B-core (M21): building tracks.
+pub mod build;

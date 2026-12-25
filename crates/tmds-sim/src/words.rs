@@ -245,6 +245,7 @@ impl World {
         let mut r = Words(words);
         let car = CarState::from_words(&mut r)?;
         let mut race = RaceState::before_the_race(track);
+        race.from = self.from.map_or([0; 3], |p| p.point());
         race.shown = r.frame()?;
         race.started = r.yes_or_no()?;
         race.finish_time = r.next()?;

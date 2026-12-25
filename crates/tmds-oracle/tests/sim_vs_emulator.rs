@@ -589,6 +589,8 @@ struct Outcome {
 
 struct Agreed {
     track: String,
+    /// A track that somebody has built, as a save has it.
+    own: Option<Vec<u8>>,
     outcome: Outcome,
     inputs: String,
     keys: Vec<Buttons>,
@@ -637,6 +639,21 @@ fn compare(text: &str) -> Result<Agreed, String> {
             ]
         })
         .collect();
+    // A track that is none of the game's is in the trace as a save has it.
+    if let Some(own) = header.find("own") {
+        let course = own_course(&own.bytes(), balloon.unwrap_or(0))?;
+        let ours = course.track.placement.pieces.iter().map(|p| {
+            let [x, y, z] = p.grid_pos.map(i64::from);
+            [p.id.into(), x, y, z, p.rotation.into()]
+        });
+        if !ours.eq(pieces.iter().copied()) {
+            return Err("the blocks of the own track are not those of the trace".into());
+        }
+        let mut a = compare_on(&course, &steps)?;
+        a.inputs = header.get("inputs").text().into();
+        a.own = Some(own.bytes());
+        return Ok(a);
+    }
     let mut best = Err("no track of the game has these pieces".to_string());
     // Loading them all takes a moment.
     static ALL: std::sync::OnceLock<Vec<Course>> = std::sync::OnceLock::new();
@@ -661,6 +678,21 @@ fn compare(text: &str) -> Result<Agreed, String> {
         }
     }
     best
+}
+
+/// A track out of a save, with these balloons.
+fn own_course(packed: &[u8], balloon_variant: u8) -> Result<Course, String> {
+    use tmds_core::custom::{CustomTrack, PackedTrack};
+    use tmds_core::tracks::{CustomSource, PlaceOptions};
+    let packed = PackedTrack::decode(packed).map_err(|e| e.to_string())?;
+    let options = PlaceOptions { balloon_variant };
+    let from = CustomSource::PackedFile;
+    let own = CustomTrack::load(tracks(), vfs(), from, &packed, None, options);
+    let own = own.map_err(|e| e.to_string())?;
+    Ok(Course::of(
+        own.track,
+        format!("own (balloon {balloon_variant})"),
+    ))
 }
 
 /// The updates before a trace, without buttons: the trace does not say what was held in them. `count`: the car's own counter in the
@@ -722,6 +754,7 @@ fn compare_on(course: &Course, steps: &[Json]) -> Result<Agreed, String> {
     let (mut cars, mut real_cars) = (sha1_smol::Sha1::new(), sha1_smol::Sha1::new());
     let mut a = Agreed {
         track: course.name.clone(),
+        own: None,
         outcome: Outcome::default(),
         inputs: String::new(),
         keys: Vec::new(),
@@ -1211,9 +1244,14 @@ fn ghost_of(a: &Agreed) {
     use tmds_core::ghosts::Ghost;
     use tmds_sim::ghost::{self, About, Extra, Verdict};
     let name = a.track.split(' ').next().unwrap();
-    let source = tmds_core::tracks::TrackSource::parse(name).unwrap();
     let balloon = (0..3).find(|b| a.track.contains(&format!("(balloon {b})")));
-    let course = Course::new(&source, balloon.unwrap());
+    let course = match &a.own {
+        Some(packed) => own_course(packed, balloon.unwrap()).unwrap(),
+        None => {
+            let source = tmds_core::tracks::TrackSource::parse(name).unwrap();
+            Course::new(&source, balloon.unwrap())
+        }
+    };
     let mut d = tmds_sim::Drive::new(course.world.clone(), tmds_sim::RunStart::default());
     let mut all = vec![Buttons::NONE; a.count as usize - 17];
     all.extend(&a.keys);
@@ -1265,11 +1303,18 @@ fn ghost_of(a: &Agreed) {
 fn emulator_traces_agree() {
     let folder = std::env::var("TMDS_EMULATOR_TRACES")
         .expect("TMDS_EMULATOR_TRACES must name a folder of traces");
-    let mut files: Vec<_> = std::fs::read_dir(&folder)
-        .unwrap_or_else(|e| panic!("{folder}: {e}"))
-        .map(|f| f.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
-        .collect();
+    // Those of tracks that somebody has built are in a folder of their own.
+    let mut files = Vec::new();
+    for (within, sub) in [("", "."), ("own/", "own")] {
+        let sub = std::path::Path::new(&folder).join(sub);
+        for f in std::fs::read_dir(&sub).unwrap_or_else(|e| panic!("{}: {e}", sub.display())) {
+            let path = f.unwrap().path();
+            if path.extension().is_some_and(|e| e == "jsonl") {
+                let name = path.file_name().unwrap().to_string_lossy();
+                files.push((format!("{within}{name}"), path));
+            }
+        }
+    }
     files.sort();
     // Every trace of the list has to be there, as it was.
     let mut listed = std::collections::BTreeSet::new();
@@ -1294,11 +1339,10 @@ fn emulator_traces_agree() {
         );
         listed.insert(name);
     }
-    assert!(listed.len() >= 186, "the list is short: {}", listed.len());
+    assert!(listed.len() >= 205, "the list is short: {}", listed.len());
     // A trace that somebody has just made is not compared before it is in the list.
-    files.retain(|f| {
-        let name = f.file_name().unwrap().to_string_lossy();
-        let is_listed = listed.contains(&*name);
+    files.retain(|(name, _)| {
+        let is_listed = listed.contains(name.as_str());
         if !is_listed {
             eprintln!("{name}: not in emulator_traces.txt, not compared");
         }
@@ -1308,9 +1352,8 @@ fn emulator_traces_agree() {
     let (mut wrong, mut steps, mut numbers, mut replay) = (0, 0, 0, 0);
     let mut counts = Counts::default();
     let mut changing = std::collections::BTreeSet::<usize>::new();
-    for f in &files {
+    for (name, f) in &files {
         let text = std::fs::read_to_string(f).unwrap();
-        let name = f.file_name().unwrap().to_string_lossy();
         match compare(&text) {
             Ok(a) => {
                 eprintln!("{name}: {}: {} steps agree", a.track, a.outcome.steps);

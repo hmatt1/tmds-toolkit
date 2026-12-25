@@ -95,7 +95,8 @@ Always so, and only said here:
 | A **car** | body, wheels and hubs in the chosen skin, standing on the ground, each wheel with its middle on its axle. Looks as in the app: in a race, as others see it, in the shop, when choosing a skin. Only the first has wheels of its own |
 | A **track** | see below |
 
-**A track** is a tree of objects, with the track's name at the top:
+**A track** is a tree of objects, with the track's name at the top. A puzzle is there as it is given, without the blocks that are missing. **A track that somebody has built,** out of a save or in the track builder, can be saved like any other, in the app and by command, and is called
+only by what it is: `Stadium track`. What its author has called it, whose save it is from and its slot are not in the file, which goes to others. Its blocks are the game's, so what the card says of them holds there, too: *The models belong to the makers of the game they are from.*
 
 - `Blocks`: each block at its place, called by the name of its model and its number on the track: `Road 007`.
 - `Pillars`, if it has some.
@@ -124,7 +125,7 @@ Blender 5.2 shows the first scene and leaves the collections of the others untic
 (`model_view/save_card.rs`; each view only says what it shows). In the model viewer that includes parts of a file that could not be read.
 
 **By command:** `tmds models export <rom> <what> <file.glb>`, with `what` as the app's `--select` has it (`sta/0x07`, `desert/3/race`, `sta/easy/0`), a track also by its name (`Stadium B1`), or a model's path; `--light program`, `--collision`, `--distance`, `--landscape`,
-`--raised`, `--time-of-day`, `--force`. For programs it is `models.export` ([commands.md](commands.md)), under the same rules for files as every other command. It is a query and no job: it takes less time than a picture. Both look at the thing
+`--raised`, `--time-of-day`, `--force`. It opens no saves. For programs it is `models.export` ([commands.md](commands.md)), also for a track that they have built (`t4`), under the same rules for files as every other command. It is a query and no job: it takes less time than a picture. Both look at the thing
 from the place where the app looks first, so *light as in the game* can differ a little from what somebody has saved in the app.
 
 **On the web** it is the same code: a track saved in Chrome and in Edge with the other program's light has the same shapes, pictures and light as the one of `tmds`, byte for byte; only the note from where it was seen is another one. The site's download grows by 71 KB.

@@ -33,7 +33,9 @@
 
 pub mod fx;
 mod medals;
+mod memory;
 mod place;
+mod puzzle;
 mod scene;
 mod source;
 mod start;
@@ -45,12 +47,14 @@ pub use medals::{
     PUZZLE_PROGRESSION_PATH, PlatformRow, Progression, PuzzleRow, custom_medal_times,
     ghost_finish_time,
 };
+pub use memory::{GameMemory, MEMORY_WARNING, WARN_BELOW_KB};
 pub use place::{
     BASE_Y, CELL_XZ, CELL_Y, CellOverlap, DUP_SLOTS, DupIndex, DupOutcome, GRID_CELLS, Grid,
     PHANTOM_GRID_OFFSET, PILLAR_HEIGHTS_ADDR, PhantomRead, Pillar, PlaceOptions, PlacedPiece,
     Placement, RAISED_ABOVE, RALLY_FIRST_ID, RALLY_PILLAR_STOP_ID, ROTATION_ANGLES_ADDR,
     TILTED_CHECKPOINT_ID, TrackCode, TriggerBox, TriggerKind, Y_OFFSETS_ADDR, place,
 };
+pub use puzzle::{Stock, puzzle_stock};
 pub use scene::{
     COLOR_DIVISOR, FAR_CLIP, FOG_OFFSET, FOG_SLOPE, GROUND_ALPHA, GROUND_TEXCOORD, Ground,
     GroundQuad, NEAR_CLIP, PRESET_NUMBERS, SKY_SCALE, SLOT0_LIGHT_MASK, SLOT1_LIGHT_MASK, Scene,
@@ -144,7 +148,7 @@ pub fn resolve_script(vfs: &Vfs<'_>, name: &str) -> Option<String> {
         .find(|p| vfs.find(p).is_some())
 }
 
-fn read(vfs: &Vfs<'_>, path: &str) -> Result<Vec<u8>, TrackError> {
+pub(crate) fn read(vfs: &Vfs<'_>, path: &str) -> Result<Vec<u8>, TrackError> {
     vfs.read_path(path)
         .map(|b| b.into_owned())
         .map_err(|source| TrackError::Vfs {

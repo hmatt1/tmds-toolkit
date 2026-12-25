@@ -902,7 +902,11 @@ fn moments(
                 rng.range(0, 0x40000)
             };
             s.race.skip_first_crossing = rng.chance(3);
-            s.race.laps_left = rng.range(1, start.race.laps_left.max(1));
+            s.race.laps_left = match start.race.laps_left {
+                // They only ever count down from there.
+                0 => rng.range(-9, 0),
+                laps => rng.range(1, laps),
+            };
             let checkpoints: Vec<u8> = (0..map.pieces.len() as u8)
                 .filter(|&p| p != map.start && map.pieces[usize::from(p)].respawn.is_some())
                 .collect();
@@ -974,52 +978,14 @@ fn count_of(n: &Counts, what: &str) -> u64 {
     n.0.get(what).copied().unwrap_or(0)
 }
 
-/// The start on an own track. The ghost menu's updates can have switched on a second piece, which the reset at the menu's end leaves on
-/// (collision.md 7). On no built-in track that moves the car. On an own track the car may settle on both pieces, and stand a little
-/// differently than at the defined start. Whether a press of Y ends that is counted. The drive then begins from the defined start.
-fn begin_own(course: &Course, g: &mut tmds_oracle::sim::SimGame<'_>, n: &mut Counts) {
+/// The start on an own track: the defined one, whatever lies beside it. The game leads such a race past its ghost menu, whose updates could switch on a
+/// second piece (`RaceModeRace::enter`; physics.md 9.4).
+fn begin_own(course: &Course, g: &mut tmds_oracle::sim::SimGame<'_>) {
+    assert!(course.game.is_own, "{}", course.name);
     let start = course.world.start(Buttons::NONE);
-    for menu_updates in [1, 200] {
-        g.track(&course.game, menu_updates).unwrap();
-        let near = g.near().unwrap();
-        let second = near.shapes.len() != start.near.shapes().len();
-        let moved = same_car(&start.car, &g.car().unwrap().words).is_err();
-        assert!(
-            second || !moved,
-            "{}: another start without a second piece",
-            course.name
-        );
-        let mut again = course.world.start_run(&RunStart {
-            before: Buttons::NONE,
-            piece_ahead: u8::try_from(near.slots[5]).unwrap_or(NO_PIECE),
-        });
-        tmds_sim::step(&course.world, &mut again, Buttons::RESTART, &mut ()).unwrap();
-        g.update(Buttons::RESTART.0, 1).unwrap();
-        let after = same_state(&course.world, &again, g);
-        if second {
-            let what = if after.is_ok() {
-                "gone after Y"
-            } else {
-                "still on after Y"
-            };
-            n.add(format!(
-                "starts with a second piece on, {menu_updates} menu updates"
-            ));
-            n.add(format!("  {what}, {menu_updates} menu updates"));
-        } else {
-            after.unwrap_or_else(|e| panic!("{}: after Y: {e}", course.name));
-        }
-        if moved {
-            n.add(format!(
-                "starts where it moves the car, {menu_updates} menu updates"
-            ));
-        }
-    }
     g.track(&course.game, 0).unwrap();
-    if same_state(&course.world, &start, g).is_err() {
-        set_game(&course.world, &start, g);
-        same_state(&course.world, &start, g).unwrap();
-    }
+    same_state(&course.world, &start, g)
+        .unwrap_or_else(|e| panic!("{}: the start: {e}", course.name));
 }
 
 /// Your own tracks: layouts that are not in the game, as a save holds them. They are made of the game's tables: moved to another place of
@@ -1096,7 +1062,6 @@ fn own_tracks_agree() {
         123,
         "two built-in tracks have the same layout"
     );
-    let mut unused = Counts::default();
     let mut made = 0;
     while made < 160 {
         let from = &all[rng.below(all.len() as u64) as usize];
@@ -1219,12 +1184,7 @@ fn own_tracks_agree() {
             driver.wild_one_in = 30;
             driver.respawn_one_in = 900;
             driver.restart_one_in = 2500;
-            // The counts of the start once per track.
-            begin_own(
-                &course,
-                &mut g,
-                if seed == 1 { &mut n } else { &mut unused },
-            );
+            begin_own(&course, &mut g);
             race_begun(&course, &mut driver, 3000, &mut g, &mut n);
         }
         moments(vec![course], 12, made, &mut g, &mut n);
@@ -1240,6 +1200,46 @@ fn own_tracks_agree() {
         ("laps", 5),
         ("respawns", 100),
     ]);
+}
+
+/// 0 laps on a track with laps, as only a file can have them: the editor sets 2 at least. The game drives it, counts its laps, and never lets it end.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_DECOMP_DIR"]
+fn a_track_with_0_laps_never_ends() {
+    use tmds_core::custom::{CustomTrack, PackedTrack};
+    use tmds_core::tracks::{CustomSource, PlaceOptions};
+    let mut g = open_game();
+    let mut n = Counts::default();
+    for from in courses(|_| true) {
+        let table = &from.track.table;
+        if table.lap_count < 2 {
+            continue;
+        }
+        let pieces = table.pieces.iter();
+        let packed = custom::Packed {
+            laps: 0,
+            environment: table.environment.index() as u8,
+            pieces: pieces
+                .map(|p| [p.id, p.rotation, p.cell[0], p.cell[1], p.cell[2]])
+                .collect(),
+            ..custom::Packed::race()
+        };
+        let packed = PackedTrack::decode(&packed.pack()).unwrap();
+        let (source, options) = (CustomSource::PackedFile, PlaceOptions::default());
+        let own = CustomTrack::load(tracks(), vfs(), source, &packed, None, options).unwrap();
+        let course = Course::of(own.track, format!("{} with 0 laps", from.name));
+        begin_own(&course, &mut g);
+        let mut driver = Driver::new(5, medal_line(&from));
+        race_begun(&course, &mut driver, 12_000, &mut g, &mut n);
+        moments(vec![course], 150, 5, &mut g, &mut n);
+        n.add("tracks");
+    }
+    n.print("0 laps:");
+    n.at_least(&[("tracks", 10), ("updates", 200_000), ("laps", 20)]);
+    assert_eq!(
+        (count_of(&n, "finishes"), count_of(&n, "races over")),
+        (0, 0)
+    );
 }
 
 /// The game's other race states, each on the tracks it is made for and on races: quick races, platform tracks, a puzzle's drive and
@@ -1641,4 +1641,104 @@ fn read_by_the_game(files: &[(String, Vec<u8>)]) {
         assert!(game.step().is_err(), "{name}: one record more");
     }
     eprintln!("read by the game: {} files, {records} records", files.len());
+}
+
+/// A test drive from any place, as the track editor has it: on every track from cells with a block, above and beside it, in all four directions, driven with random buttons
+/// and put back again and again. Every number of the car, the near pieces and the race after every update.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_DECOMP_DIR"]
+fn from_any_place_agrees() {
+    use tmds_oracle::sim::GameEnd;
+    let mut g = open_game();
+    let mut n = Counts::default();
+    let mut rng = Rng(0x5EED_F00D);
+    let names: Vec<_> = tmds_core::tracks::TrackSource::with_track_table();
+    for (k, source) in names.iter().enumerate() {
+        for i in 0..8u64 {
+            let course = Course::new(source, 0);
+            let pieces = &course.track.placement.pieces;
+            let p = &pieces[rng.below(pieces.len() as u64) as usize];
+            let near = |v: u8, by: i32| (i32::from(v) + by).clamp(0, 19) as u8;
+            let [x, y, z] = p.grid_pos;
+            let cell = match i {
+                // Where somebody would point.
+                0..=3 => [x, y, z],
+                // Above it, and beside it, where perhaps nothing is.
+                4 | 5 => [x, near(y, rng.range(1, 6)), z],
+                6 => [near(x, rng.range(-2, 2)), y, near(z, rng.range(-2, 2))],
+                _ => std::array::from_fn(|_| rng.below(20) as u8),
+            };
+            let turn = rng.below(4) as u8;
+            let course = course.beginning_at(cell, turn);
+            let name = format!("{} from {cell:?}, {turn}", course.name);
+            let game = g.track(&course.game, 0).unwrap();
+            let mut s = course.world.start(Buttons::NONE);
+            if game == GameEnd::SixthPiece {
+                n.add("sixth pieces at the start");
+                continue;
+            }
+            same_test_state(&course, &s, &mut g)
+                .unwrap_or_else(|e| panic!("{name}: the start: {e}"));
+            n.add("starts");
+            assert!(s.race.started && !s.race.waiting_for_start);
+            if s.car.body.position[1] > 0x4000 {
+                n.add("starts above the ground");
+            }
+            let mut driver = Driver::new((k * 8) as u64 + i, Vec::new());
+            (driver.respawn_one_in, driver.restart_one_in) = (250, 400);
+            for u in 0..700 {
+                let raw = driver.next(&s);
+                let clean = Buttons::from_pad(raw, s.buttons_before);
+                let ours = tmds_sim::step(&course.world, &mut s, clean, &mut ());
+                let theirs = g.update(raw.0, 1).unwrap();
+                let events = match (ours, theirs) {
+                    (Ok(e), GameEnd::Done) => e,
+                    (Err(tmds_sim::Stop::SixthNearPiece { .. }), GameEnd::SixthPiece) => {
+                        n.add("sixth pieces");
+                        break;
+                    }
+                    other => panic!("{name}: update {u}: the ends differ: {other:?}"),
+                };
+                same_test_state(&course, &s, &mut g)
+                    .unwrap_or_else(|e| panic!("{name}: update {u}, buttons {raw:?}: {e}"));
+                n.add("updates");
+                if events.put_back.is_some() {
+                    n.add("put back");
+                }
+                let through = s.race.triggers(&course.world.track);
+                if events.put_back.is_none() && through.iter().any(|t| t.inside) {
+                    n.add("through a checkpoint or finish");
+                }
+                assert!(
+                    (
+                        events.checkpoints,
+                        events.laps_ended,
+                        events.finish,
+                        events.started
+                    ) == (0, 0, None, false),
+                    "{name}: nothing counts"
+                );
+            }
+        }
+    }
+    n.print("from any place:");
+    n.at_least(&[
+        ("starts", 900),
+        ("starts above the ground", 200),
+        ("updates", 500_000),
+        ("put back", 2_000),
+        ("through a checkpoint or finish", 100),
+    ]);
+}
+
+/// [`same_state`] without the respawn piece: there is none, and nobody reads it.
+fn same_test_state(
+    course: &Course,
+    s: &State,
+    g: &mut tmds_oracle::sim::SimGame<'_>,
+) -> Result<(), String> {
+    // `raceTrackIndexOf` says 0 for no piece.
+    let mut s = *s;
+    s.race.respawn_piece = 0;
+    same_state(&course.world, &s, g)
 }

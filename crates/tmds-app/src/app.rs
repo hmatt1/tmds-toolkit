@@ -661,7 +661,13 @@ impl eframe::App for TmdsApp {
         #[cfg(not(target_arch = "wasm32"))]
         self.film_at_start(ctx);
         #[cfg(not(target_arch = "wasm32"))]
-        self.asks_before_closing(ctx);
+        {
+            self.asks_before_closing(ctx);
+            // Nothing is painted there, but a track that was built just before is stored all the same.
+            if crate::widgets::window_is_hidden(ctx) {
+                self.follow_unseen(ctx);
+            }
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -682,7 +688,10 @@ impl eframe::App for TmdsApp {
             Some(stands) => lost.is_none() && !(stands && self.has_something_to_say()),
             None => false,
         };
-        if !is_raced {
+        if is_raced {
+            // Over the picture: with the bars it would get smaller just when somebody has finished.
+            self.over_the_race(ui);
+        } else {
             self.bars(ui);
         }
         self.hide_others();

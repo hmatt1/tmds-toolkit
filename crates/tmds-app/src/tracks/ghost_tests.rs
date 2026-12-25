@@ -637,12 +637,12 @@ fn a_picked_camera_outlasts_the_tracks() {
     };
     let new = [("tracks.camera".to_owned(), Some("above".into()))].into();
     v.choices(&mut crate::stays::Stays::take(&new));
-    // A puzzle has no car to look down on.
+    // One of the editor's starter tracks has no car to look down on.
     let all = TrackSource::with_track_table();
-    let puzzle = all
+    let starter = all
         .into_iter()
-        .find(|t| t.kind == tmds_core::tracks::TrackKind::Puzzle);
-    v.open(puzzle.expect("a puzzle"));
+        .find(|t| t.kind == tmds_core::tracks::TrackKind::Prebuild);
+    v.open(starter.expect("a starter track"));
     go(&mut w, &mut v);
     assert_eq!(
         (v.mode, told(&mut v)),
@@ -1276,8 +1276,12 @@ fn every_ghost_is_ready_to_drive() {
         }
     }
     assert_eq!(short, ["ral/medium/2 bronze", "des/extreme/4 bronze"]);
-    // Other tracks have no ghosts, and say so; a platform track can be driven all the same.
-    for (track, can_drive) in [("pla/easy/0", true), ("puz/easy/0", false)] {
+    // Other tracks have no ghosts, and say so; a platform track and a puzzle can be driven all the same.
+    for (track, can_drive) in [
+        ("pla/easy/0", true),
+        ("puz/easy/0", true),
+        ("tracks/prebuild0", false),
+    ] {
         v.open(TrackSource::parse(track).expect("a track"));
         assert_eq!(v.playback.has_race(), can_drive, "{track}");
         assert!(v.playback.list().is_empty(), "{track}");

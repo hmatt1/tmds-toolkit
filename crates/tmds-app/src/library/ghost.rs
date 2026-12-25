@@ -10,6 +10,7 @@ use tmds_core::ghosts::{Ghost, Medal, MedalGhost, StreamEnd, TICK, flags, load_g
 use tmds_core::tracks::{HUD_MAX_TIME, TrackKind, TrackSource};
 use tmds_core::vfs::Vfs;
 use tmds_session::{Retries, Score};
+use tmds_sim::ghost::{Extra, read_extra};
 
 /// Four times as much as the longest drive that anything of ours records (30 minutes).
 const MAX_LEN: usize = 8 << 20;
@@ -84,9 +85,47 @@ fn retries_of(block: &[u8]) -> Option<u32> {
     Some(u32::from_le_bytes(n.try_into().ok()?))
 }
 
+/// By which rules a ghost was driven, and so what it is rated by. A race that somebody has built can have the same blocks as a puzzle, and the same fingerprint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RaceKind {
+    Race,
+    Platform,
+    Puzzle,
+}
+
+impl RaceKind {
+    /// Whether a drive of this kind can be of such a track.
+    pub fn is_of(self, track: TrackKind) -> bool {
+        let of = match self {
+            Self::Race => TrackKind::Race,
+            Self::Platform => TrackKind::Platform,
+            Self::Puzzle => TrackKind::Puzzle,
+        };
+        of == track
+    }
+}
+
+/// The kind in our own part of the file (`docs/formats/studio-ghost.md` 2.2).
+fn kind_of(block: &[u8]) -> Option<RaceKind> {
+    let is_known = block.get(8..10) == Some(&[1, 0]);
+    match block.get(36).filter(|_| is_known)? {
+        0 => Some(RaceKind::Race),
+        1 => Some(RaceKind::Platform),
+        2 => Some(RaceKind::Puzzle),
+        _ => None,
+    }
+}
+
+/// One that this version does not know is as good as none, and no reason to lose the rest.
+fn known_kind<'de, D: Deserializer<'de>>(d: D) -> Result<Option<RaceKind>, D::Error> {
+    let written = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(written).ok())
+}
+
 /// What the list says about a ghost. All of it can be read from its file again.
 ///
-/// Versions from before platform tracks could be driven write back only what they know of this: with them the retries go. [`super::index::Edit::Retries`] brings them back.
+/// Versions from before platform tracks could be driven write back only what they know of this: with them the retries go, and how it was driven. [`super::index::Edit::Know`] brings both back.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Facts {
     /// The finish time, raw. 0: it does not finish.
@@ -99,9 +138,20 @@ pub struct Facts {
     /// Which track it was driven on. With it, the file has the buttons as well. Only ghosts that were driven in the toolkit have that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track: Option<Print>,
+    /// Why it was not driven in one go, as its file says ([`tmds_sim::ghost::Block::not_in_one_go`]; `Some(0)`: it was). `None`: the file does not say, or a version
+    /// before there was this has made the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub going: Option<u32>,
     /// How often the car was put back, on a platform track, if our own part of the file says it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retries: Option<u32>,
+    /// By which rules it was driven, if our own part of the file says it. A list that an earlier version has written does not have it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_kind"
+    )]
+    pub kind: Option<RaceKind>,
     /// What a newer version has written there.
     #[serde(flatten)]
     pub more: serde_json::Map<String, serde_json::Value>,
@@ -170,12 +220,39 @@ pub fn look(file: &[u8]) -> Look {
         checkpoints: h.checkpoint_count,
         start,
         track: is_ours.then(|| print_of(&file[behind..])).flatten(),
+        going: match read_extra(file, &ghost) {
+            Extra::Good(b) if is_ours => b.not_in_one_go(),
+            _ => None,
+        },
         retries: is_ours.then(|| retries_of(&file[behind..])).flatten(),
+        kind: is_ours.then(|| kind_of(&file[behind..])).flatten(),
         more: serde_json::Map::new(),
     })
 }
 
+/// What only our own part of a ghost's file says. A version that does not know it leaves it out of the list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Learnt {
+    /// As [`Facts::retries`].
+    pub retries: Option<u32>,
+    /// As [`Facts::going`].
+    pub going: Option<u32>,
+}
+
+impl Learnt {
+    /// Whether the list can learn something from it.
+    pub fn is_more_than(self, facts: &Facts) -> bool {
+        facts.retries.is_none() && self.retries.is_some()
+            || facts.going.is_none() && self.going.is_some()
+    }
+}
+
 impl Facts {
+    pub fn known(&self) -> Learnt {
+        let (retries, going) = (self.retries, self.going);
+        Learnt { retries, going }
+    }
+
     /// Its finish, if it has one, by which it is compared with others on this track ([`Score::rank`]).
     pub fn score_on(&self, track: &TrackSource) -> Option<Score> {
         self.score(Retries::on(track, self.retries))
@@ -184,6 +261,10 @@ impl Facts {
     fn score(&self, retries: Retries) -> Option<Score> {
         let time_raw = i32::try_from(self.time).ok().filter(|t| *t >= TICK)?;
         Some(Score { time_raw, retries })
+    }
+
+    pub fn has_finished(&self) -> bool {
+        self.score(Retries::DontCount).is_some()
     }
 
     /// "1:02.18", on a platform track "2 retries, 1:02.18", or that it does not finish.
@@ -198,8 +279,8 @@ impl Facts {
 /// Finds out the fingerprint of a race. That takes some milliseconds: it is placed for that.
 pub type Prints = Box<dyn Fn(&TrackSource) -> Option<Print>>;
 
-/// Where the game's 90 races begin, with their laps and checkpoints: as its own ghosts have them. Its platform tracks have none, so a drive there is
-/// known by its fingerprint alone.
+/// Where the game's 90 races begin, with their laps and checkpoints: as its own ghosts have them. Its platform tracks and puzzles have none, so a drive
+/// there is known by its fingerprint alone.
 pub struct Races {
     all: Vec<(TrackSource, Facts)>,
     prints: Prints,
@@ -220,7 +301,9 @@ impl Races {
                 checkpoints: h.checkpoint_count,
                 start: first.position(),
                 track: None,
+                going: None,
                 retries: None,
+                kind: None,
                 more: serde_json::Map::new(),
             };
             Some((g.source, facts))
@@ -237,7 +320,7 @@ impl Races {
     }
 
     /// The tracks that a ghost can be of. Nearly always one; two of the 90 races have the same start, laps and checkpoints, and only a fingerprint
-    /// tells them apart. None: it is of a platform track and does not say so, of a puzzle or a track that somebody has built, or it was made up.
+    /// tells them apart. None: it is of a platform track or a puzzle and does not say so, of a track that somebody has built, or it was made up.
     pub fn places(&self, ghost: &Facts) -> Vec<TrackSource> {
         let fits = |f: &Facts| {
             let near = |(a, b): (&i32, &i32)| a.abs_diff(*b) <= SAME_START;
@@ -256,9 +339,10 @@ impl Races {
         if !races.is_empty() || ghost.track.is_none() {
             return races;
         }
-        let mut platform = TrackSource::with_track_table();
-        platform.retain(|t| t.kind == TrackKind::Platform);
-        platform.into_iter().filter(is_it).collect()
+        // Those without ghosts of the game.
+        let mut others = TrackSource::with_track_table();
+        others.retain(|t| matches!(t.kind, TrackKind::Platform | TrackKind::Puzzle));
+        others.into_iter().filter(is_it).collect()
     }
 }
 
