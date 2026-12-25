@@ -8,7 +8,9 @@ use tmds_core::save::SaveFile;
 
 use super::block_facts::BlockFacts;
 use super::ghost::{self, Look};
-use super::index::{BLOCK, GAME, GHOST, MODEL, NewItem, OTHER, SAVE, SCRIPT, TRACK};
+use super::index::{
+    BLOCK, GAME, GHOST, MODEL, NewItem, OTHER, PACK, PackFacts, SAVE, SCRIPT, TRACK,
+};
 
 /// What the game is called, whatever its file is.
 pub const GAME_NAME: &str = "TrackMania DS (USA)";
@@ -25,6 +27,7 @@ pub fn game() -> NewItem {
         source: None,
         ghost: None,
         block: None,
+        pack: None,
         on: None,
         look: None,
         from: None,
@@ -248,7 +251,12 @@ pub fn recognise(file: &str, bytes: &[u8]) -> NewItem {
     }
     let mut facts = None;
     let own = BlockFile::read(bytes).ok();
-    let (kind, name) = if own.is_some() {
+    let pack = tmds_sim::pack::is_pack(bytes)
+        .then(|| tmds_session::read_pack(bytes).ok())
+        .flatten();
+    let (kind, name) = if pack.is_some() {
+        (PACK, "A training")
+    } else if own.is_some() {
         (BLOCK, "A block")
     } else if SaveFile::parse(bytes).is_ok() {
         (SAVE, "A save")
@@ -273,7 +281,8 @@ pub fn recognise(file: &str, bytes: &[u8]) -> NewItem {
         source: None,
         ghost: facts,
         block: own.as_ref().map(|f| BlockFacts::of(f, None)),
-        on: None,
+        pack: pack.as_ref().map(PackFacts::of),
+        on: pack.as_ref().and_then(super::pack_facts::track_of),
         look: None,
         from: None,
         by_itself: false,
@@ -292,6 +301,7 @@ pub fn list_of(kinds: &[&str]) -> String {
         (count(&[GHOST]), "ghost"),
         (count(&[TRACK]), "track"),
         (count(&[BLOCK]), "block"),
+        (count(&[PACK]), "training"),
         (count(&[MODEL, SCRIPT, OTHER]), "file"),
     ] {
         if n > 0 {

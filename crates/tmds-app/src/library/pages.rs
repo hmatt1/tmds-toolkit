@@ -34,6 +34,8 @@ pub enum Thing {
     Single,
     /// A ghost that is only open now, by its number in this run.
     Ghost(u32),
+    /// The tries of a training that are only open now, by the SHA-1 of their file.
+    Pack(String),
     /// Something in the library that is not open, by its id there.
     Stored(String),
 }
@@ -386,6 +388,9 @@ impl Place {
             (Trouble::NoRoomForBlocks, _) => {
                 "all blocks together would be too large. Delete one in the recycle bin for good first."
             }
+            (Trouble::NoRoomForPacks, _) => {
+                "all trainings together would be too large. Delete one in the recycle bin for good first."
+            }
             (Trouble::Damaged, _) if n > 1 => "they were damaged while they were stored.",
             (Trouble::Damaged, _) => "it was damaged while it was stored.",
             (Trouble::Busy, Self::Browser) => {
@@ -668,6 +673,8 @@ pub struct Shown<'a> {
     pub game: Option<Row<'a>>,
     pub saves: Vec<Row<'a>>,
     pub ghosts: Vec<Row<'a>>,
+    /// The tries of trainings.
+    pub packs: Vec<Row<'a>>,
     pub singles: Vec<Row<'a>>,
     /// Bytes of ours in the storage. `None`: that cannot be told, as the list has not been read.
     pub kept: Option<u64>,
@@ -795,7 +802,7 @@ impl Row<'_> {
             }
             let hover = match self.state {
                 State::Binned => "It stays in the recycle bin",
-                _ if self.is_ghost => CLOSE_GHOST,
+                _ if self.is_ghost && !matches!(self.thing, Thing::Pack(_)) => CLOSE_GHOST,
                 _ => CLOSE,
             };
             all.push(("Close", hover, Act::Close(thing()), true));
@@ -858,7 +865,7 @@ fn item(
                 let edit = egui::TextEdit::singleline(typed)
                     .char_limit(super::rules::MAX_NAME)
                     .desired_width(width);
-                let edit = ui.add(edit);
+                let edit = ui.add(crate::widgets::in_the_middle(ui, edit));
                 edit.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::Role::TextInput, true, "New name")
                 });
@@ -1101,7 +1108,7 @@ fn contents(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
             true => "",
             false => "or drop files anywhere: ",
         };
-        ui.weak(format!("{or_drop}your game, saves and ghosts of it, single models and scripts, 3D models (.glb), or an exported library"));
+        ui.weak(format!("{or_drop}your game, saves and ghosts of it, trainings (.ghostpack), single models and scripts, 3D models (.glb), or an exported library"));
     });
     if s.trouble.is_none() {
         act = act.or(storing(ui, s));
@@ -1126,6 +1133,7 @@ fn contents(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
         ("", s.game.as_slice()),
         ("Your saves", &s.saves),
         ("Your ghosts", &s.ghosts),
+        ("Trainings", &s.packs),
         ("Single files", &s.singles),
     ] {
         if !title.is_empty() && !rows.is_empty() {
@@ -1238,6 +1246,7 @@ fn question(s: &Shown<'_>) -> String {
     for (n, one, many) in [
         (kept(&s.saves), "save", "saves"),
         (kept(&s.ghosts), "ghost", "ghosts"),
+        (kept(&s.packs), "training", "trainings"),
         (kept(&s.singles), "file", "files"),
         (s.others, "other thing", "other things"),
     ] {
@@ -1280,7 +1289,7 @@ fn export(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
     let count = |rows: &[Row<'_>]| rows.iter().filter(|r| r.state.is_kept()).count();
     let kept = |rows: &[Row<'_>]| count(rows) > 0;
     let (game, saves) = (kept(s.game.as_slice()), kept(&s.saves));
-    let rest = kept(&s.ghosts) || kept(&s.singles);
+    let rest = kept(&s.ghosts) || kept(&s.packs) || kept(&s.singles);
     let Some(what) = s.export else {
         let button = egui::Button::new("Export my library…");
         let hover = "One file with your files in it, to put away or to use elsewhere";
@@ -1313,7 +1322,7 @@ fn export(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
         }
         if rest {
             ui.weak(
-                "Ghosts and single files are always in it. A ghost holds the buttons that were pressed and the day of the drive, and can hold the name \
+                "Ghosts, trainings and single files are always in it. A ghost holds the buttons that were pressed and the day of the drive, and can hold the name \
                  of its driver.",
             );
         }
@@ -1335,13 +1344,16 @@ fn export(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
         if blocks.count > 0 {
             ui.weak("Older versions of the toolkit leave your blocks out. Keep this file.");
         }
+        if kept(&s.packs) {
+            ui.weak("Older versions of the toolkit leave your trainings out. Keep this file.");
+        }
         ui.weak("Tracks that you have built are in it whole, also copies of the game's own tracks: this file is meant for yourself. To give a track to somebody, use Share it in the builder.");
         ui.weak("The names that you have given things are in it, too. Your settings are not.");
         if s.bin.is_some() {
             ui.weak("Nor is what is in the recycle bin: put back first what you want in it.");
         }
         let is_left_out = !(what.game || what.blocks);
-        let others = count(&s.ghosts) + count(&s.singles);
+        let others = count(&s.ghosts) + count(&s.packs) + count(&s.singles);
         let rest = others > if is_left_out { blocks.of_the_game } else { 0 };
         let any = rest || saves && what.saves || game && what.game;
         ui.horizontal_wrapped(|ui| {
@@ -1362,7 +1374,7 @@ fn export(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
 /// Whether there is nothing in the storage but settings.
 fn is_empty(s: &Shown<'_>) -> bool {
     let rows = s.game.iter().chain(&s.saves).chain(&s.ghosts);
-    let mut rows = rows.chain(&s.singles);
+    let mut rows = rows.chain(&s.packs).chain(&s.singles);
     let nothing = !rows.any(|r| r.state.is_kept()) && s.others == 0 && !s.left;
     nothing && s.bin.is_none()
 }

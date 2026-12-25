@@ -414,6 +414,7 @@ impl TmdsApp {
             source: None,
             ghost: None,
             block: None,
+            pack: None,
             on: None,
             look: None,
             from: None,
@@ -561,7 +562,9 @@ impl TmdsApp {
         if item.kind != TRACK && !build::is_ours(bytes) {
             // Once is enough for this visit, whatever comes of it.
             self.desk.built.not_ours.insert(item.file.clone());
-            self.is_a_block(item, bytes);
+            if !self.is_a_pack(item, bytes) {
+                self.is_a_block(item, bytes);
+            }
             return;
         }
         let links = &self.desk.built.links;

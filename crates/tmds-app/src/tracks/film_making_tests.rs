@@ -133,6 +133,89 @@ fn what_a_video_of_a_training_costs() {
     }
 }
 
+/// Pictures and a video of a training for showing it to somebody, 1920 x 1080, into `TMDS_RENDER_DIR`: from above in the colours of its course, and behind a car in the
+/// middle of the crowd. `PACK`: the file of one that was driven on a track of the game.
+#[cfg(windows)]
+#[test]
+#[ignore = "needs TMDS_ROM, PACK and TMDS_RENDER_DIR"]
+fn write_a_training_to_show() {
+    let Some(gpu) = gpu("write_a_training_to_show") else {
+        return;
+    };
+    let dir = PathBuf::from(std::env::var_os("TMDS_RENDER_DIR").expect("TMDS_RENDER_DIR"));
+    let file = std::env::var_os("PACK").expect("PACK");
+    let pack = tmds_sim::pack::Pack::read(&std::fs::read(file).expect("the file"));
+    let pack = pack.expect("a pack");
+    let name = pack.common().track.name.clone().expect("one of the game's");
+    let mut w = Window::new(Some(&gpu), [1280, 800]);
+    w.host = crate::host::Host::new(&w.ctx);
+    let mut v = rom_view(&w);
+    v.select(&name).expect("selects");
+    settle_whole(&mut w, &mut v);
+    let opened = w
+        .host
+        .shell()
+        .session()
+        .open_crowd("A training", pack.into());
+    let number = opened.expect("opens");
+    let set = json!({ "crowd": number, "colour": "training", "lines": true });
+    call(&w, "crowds.set", set);
+    let patience = Patience::new();
+    while v.playback.state().crowds()[0].count().coming > 0 {
+        frame(&mut w, &mut v, Vec::new());
+        patience.check("the tries");
+    }
+    // One from the middle of those that have finished, for the camera.
+    let middle = {
+        let s = v.playback.state();
+        let c = &s.crowds()[0];
+        c.best(c.finished() / 2).last().expect("a try").number
+    };
+    call(
+        &w,
+        "crowds.keep",
+        json!({ "crowd": number, "number": middle }),
+    );
+    settle_whole(&mut w, &mut v);
+    call(&w, "ghosts.follow", json!({ "ghost": "last" }));
+    for medal in ["gold", "silver", "bronze"] {
+        call(&w, "ghosts.set", json!({ "ghosts": medal, "shown": false }));
+    }
+    settle_whole(&mut w, &mut v);
+    let films = v.films.clone();
+    let make = |w: &mut Window, v: &mut TracksView, name: &str, from: i32, to: i32| {
+        let is_video = to - from > 1;
+        let kind = if is_video { "mp4" } else { "pictures" };
+        let place = dir.join(if is_video {
+            format!("{name}.mp4")
+        } else {
+            name.into()
+        });
+        let with = json!({
+            "size_px": [1920, 1080], "rate": 60, "from_step": from, "to_step": to, "quality": "good", "kind": kind, "music": false,
+            "without": ["names", "race_display"],
+        });
+        // What this computer can make is found out first.
+        let patience = Patience::new();
+        while let Err(e) = films.export(&w.ctx, &w.host, v, with.clone(), path(&place)) {
+            assert_eq!(e.kind, Kind::NotReady, "{e}");
+            turn(w, v, &films);
+            patience.check("the encoder");
+        }
+        let told = finish(w, v, &films);
+        println!("{name}: {told:?}");
+        assert!(!told.1);
+    };
+    v.set_mode(Mode::Overview);
+    (v.orbit.distance, v.orbit_untouched) = (v.orbit.distance * 0.74, false);
+    v.orbit.pitch = 1.0;
+    make(&mut w, &mut v, "above", 1000, 1001);
+    v.orbit.pitch = 0.8;
+    make(&mut w, &mut v, "training", 0, 900);
+    v.set_mode(Mode::Follow);
+    make(&mut w, &mut v, "behind", 1000, 1001);
+}
+
 /// The view with three made-up ghosts, all there, and with sounds.
 fn made_up(gpu: &Gpu) -> (Window, TracksView, Films) {
     let mut w = Window::new(Some(gpu), [1000, 700]);

@@ -1,5 +1,5 @@
-//! What somebody has chosen for themselves, whatever game is open: the driving keys, the cameras, how the picture moves, the sound, and how the
-//! lines of all ghosts look. For a host that remembers it (`docs/studio/library.md`).
+//! What somebody has chosen for themselves, whatever game is open: the driving keys, the cameras, how the picture moves, the sound, how the
+//! lines of all ghosts look, and how trainings are shown. For a host that remembers it (`docs/studio/library.md`).
 //!
 //! Each choice has a name of its own ([`names`]), such as `sound.volume`, and only what is not as usual is told. So a host can store them one by
 //! one, and need not touch what it does not know. They come back from outside: whatever a command would not take is as if nobody had chosen.
@@ -12,6 +12,7 @@ use tmds_core::ghosts::Medal;
 
 use crate::cameras::{CameraChoice, CarCamera, Habits};
 use crate::commands::{CameraSet, Command, EffectsSet, LinesSet, PlaybackSet, SoundSet};
+use crate::crowd::{CrowdTaste, MAX_TRIES_SHOWN, USUAL_TRIES};
 use crate::document::{Document, Part, Value};
 use crate::history::Caller;
 use crate::keys::{Does, Keys};
@@ -26,7 +27,7 @@ pub type Choices = BTreeMap<String, Json>;
 pub type Changes = BTreeMap<String, Option<Json>>;
 
 /// Where the names begin that are the session's. Everything else in a host's record is somebody else's.
-pub const GROUPS: [&str; 10] = [
+pub const GROUPS: [&str; 11] = [
     "keys",
     "smooth",
     "countdown",
@@ -37,6 +38,7 @@ pub const GROUPS: [&str; 10] = [
     "camera",
     "medals",
     "physics",
+    "crowds",
 ];
 
 const MUSIC: &str = "effects.music.on";
@@ -116,6 +118,9 @@ fn line_field(name: &str) -> (&str, Option<LinePart>) {
         _ => (name, None),
     }
 }
+
+/// How trainings are shown at first, as `crowds.set` has it.
+const CROWDS: [&str; 3] = ["crowds.colour", "crowds.lines", "crowds.most"];
 
 /// How the camera behind the car is turned, as `camera.set` has it.
 const CAMERA: [&str; 3] = ["yaw_deg", "pitch_deg", "distance"];
@@ -203,6 +208,7 @@ pub fn names() -> Vec<String> {
     let mut all: Vec<String> = own.map(str::to_owned).into();
     all.extend(CAMERA.map(|f| format!("camera.{f}")));
     all.push(WHICH_CAMERA.into());
+    all.extend(CROWDS.map(str::to_owned));
     all.extend(habits(&mut CameraChoice::default()).map(|(f, _)| f.to_owned()));
     all.extend(Medal::ALL.map(|m| format!("medals.{}", m.name())));
     all.extend(Does::ALL.map(|d| format!("keys.{}", word(d))));
@@ -339,6 +345,17 @@ impl Session {
                 all.insert(format!("physics.{name}"), (*now).into());
             }
         }
+        let (now, usual_crowds) = (s.stage.crowds, CrowdTaste::default());
+        let [colour, lines, most] = CROWDS;
+        if now.look.by != usual_crowds.look.by {
+            all.insert(colour.into(), json!(now.look.by));
+        }
+        if now.look.lines != usual_crowds.look.lines {
+            all.insert(lines.into(), now.look.lines.into());
+        }
+        if let Some(n) = now.most {
+            all.insert(most.into(), n.into());
+        }
         for m in Medal::ALL {
             let shown = s.doc.medal_shown(m);
             if shown != Document::default().medal_shown(m) {
@@ -408,6 +425,7 @@ impl Session {
         }
         self.set_cameras(new);
         self.set_lab(new);
+        self.set_crowds(new);
         self.set_medals(new);
         for field in ["on", "volume"] {
             self.choose_fields::<SoundSet>("sound", &[field], new);
@@ -478,6 +496,26 @@ impl Session {
         }
         if is_new {
             self.turned();
+        }
+    }
+
+    /// For the next one that is opened: one that is there stays as it is.
+    fn set_crowds(&mut self, new: &Changes) {
+        let usual = CrowdTaste::default();
+        let now = &mut self.state_mut().stage.crowds;
+        let [colour, lines, most] = CROWDS;
+        if let Some(v) = new.get(colour) {
+            let by = v.clone().and_then(|v| serde_json::from_value(v).ok());
+            now.look.by = by.unwrap_or(usual.look.by);
+        }
+        if let Some(v) = new.get(lines) {
+            let on = v.as_ref().and_then(Json::as_bool);
+            now.look.lines = on.unwrap_or(usual.look.lines);
+        }
+        if let Some(v) = new.get(most) {
+            let n = v.as_ref().and_then(Json::as_u64);
+            let n = n.and_then(|n| usize::try_from(n).ok());
+            now.most = n.filter(|n| (1..=MAX_TRIES_SHOWN).contains(n) && *n != USUAL_TRIES);
         }
     }
 
@@ -591,6 +629,11 @@ mod tests {
             .unwrap_or_else(|e| panic!("{name}: {e}"));
     }
 
+    fn open_training(s: &mut Session) {
+        let pack = made_up::pack(&made_up::ground(), 30);
+        s.open_crowd("Night run", pack.into()).expect("opens");
+    }
+
     /// Something else than usual for everything there is.
     fn choose_all(s: &mut Session) {
         for (i, d) in Does::ALL.into_iter().enumerate() {
@@ -624,6 +667,10 @@ mod tests {
         for (medal, on) in [("gold", false), ("silver", true), ("bronze", true)] {
             call(s, "ghosts.set", json!({ "ghosts": medal, "shown": on }));
         }
+        open_training(s);
+        let crowd = s.state().crowds().last().expect("a training").number;
+        let few = json!({ "crowd": crowd, "colour": "points", "lines": true, "most": 7 });
+        call(s, "crowds.set", few);
         call(s, "sound.set", json!({ "on": true, "volume": 0.31 }));
         for e in Effect::ALL {
             let usual = usual(e);
@@ -861,6 +908,48 @@ mod tests {
             (LinePart::Next, 7.5, 4.0)
         );
         assert!(look.gradient().is_some_and(|g| g.stops.len() == 2));
+    }
+
+    /// The next training is shown as the person has chosen it for the last one. What a program chooses is only for that one, nor is a part of the training for the next.
+    #[test]
+    fn trainings_are_shown_as_the_last_one() {
+        let mut s = session();
+        let set = |s: &mut Session, who: Caller, params: Json| {
+            let n = s.state().crowds().last().expect("a training").number;
+            let mut all = json!({ "crowd": n });
+            all.as_object_mut()
+                .expect("fields")
+                .extend(params.as_object().expect("fields").clone());
+            s.call(who, "crowds.set", all).expect("sets");
+        };
+        let last = |s: &Session| {
+            let c = s.state().crowds().last().expect("a training");
+            (c.look().by, c.look().lines, c.most(), c.part())
+        };
+        open_training(&mut s);
+        let usual = last(&s);
+        let program = Caller::Connection(1);
+        set(
+            &mut s,
+            program,
+            json!({ "colour": "time", "lines": true, "most": 3 }),
+        );
+        open_training(&mut s);
+        assert_eq!(last(&s), usual);
+        assert_eq!(s.choices(), Choices::new());
+        set(
+            &mut s,
+            Person,
+            json!({ "colour": "training", "lines": true, "most": 10, "part": [0, 0.5] }),
+        );
+        open_training(&mut s);
+        assert_eq!(last(&s), (crate::CrowdBy::Training, true, 10, [0.0, 1.0]));
+        assert_eq!(s.choices()["crowds.most"], json!(10));
+        // All of a small one is no wish for few of a large one.
+        set(&mut s, Person, json!({ "most": 30 }));
+        assert!(!s.choices().contains_key("crowds.most"));
+        open_training(&mut s);
+        assert_eq!(last(&s).2, USUAL_TRIES);
     }
 
     /// The look of one ghost is not for all.

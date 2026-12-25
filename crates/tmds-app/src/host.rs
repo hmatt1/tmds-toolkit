@@ -27,6 +27,8 @@ pub mod videos;
 
 /// Time for the session's work in one turn between two frames.
 const JOBS_BUDGET: Duration = Duration::from_millis(4);
+/// The same with the tries of trainings, where there are no threads for them and nothing plays or is driven: somebody waits for them then, and little moves.
+const TRIES_BUDGET: Duration = Duration::from_millis(12);
 /// So much before a step is due the next picture may already come: rather one too many than one too late.
 const EARLY: Duration = Duration::from_millis(1);
 /// How often a gamepad is looked at while the race waits. While it runs, that is once a frame.
@@ -112,8 +114,8 @@ pub struct Host {
     pub door: door::Door,
 }
 
-/// A session's jobs on this thread, for as long as `more` says so.
-fn go_on(shell: &Shell, more: impl Fn() -> bool + Copy) {
+/// A session's jobs on this thread, for as long as `more` says so. `more_tries`: the same for the tries of trainings.
+fn go_on(shell: &Shell, more: impl Fn() -> bool + Copy, more_tries: impl Fn() -> bool + Copy) {
     loop {
         let slice = shell.session().next_slice();
         let Some(mut slice) = slice else { break };
@@ -124,10 +126,10 @@ fn go_on(shell: &Shell, more: impl Fn() -> bool + Copy) {
         }
     }
     // The tries of crowds, once nothing else is to be done.
-    while more() {
+    while more_tries() {
         let next = shell.session().next_portion();
         let Some(mut portion) = next else { break };
-        portion.go(more);
+        portion.go(more_tries);
         shell.session().give_portion(portion);
     }
 }
@@ -136,7 +138,7 @@ fn go_on(shell: &Shell, more: impl Fn() -> bool + Copy) {
 pub fn work_here(shell: &Shell, more: impl Fn() -> bool + Copy) {
     shell.session().start_jobs();
     shell.answer_asks(more);
-    go_on(shell, more);
+    go_on(shell, more, more);
 }
 
 impl Host {
@@ -375,7 +377,15 @@ impl Host {
         self.shell.session().start_jobs();
         self.shell.answer_asks(more);
         match &mut self.runner {
-            Runner::Here => go_on(&self.shell, more),
+            Runner::Here => {
+                let is_quiet = {
+                    let session = self.shell.session();
+                    let s = session.state();
+                    !s.stage.transport.playing && !s.drive.is_on()
+                };
+                let most = if is_quiet { TRIES_BUDGET } else { JOBS_BUDGET };
+                go_on(&self.shell, more, || start.elapsed() < most);
+            }
             #[cfg(not(target_arch = "wasm32"))]
             Runner::Thread(w) => {
                 let mut session = self.shell.session();

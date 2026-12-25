@@ -119,6 +119,7 @@ fn draw(c: &mut Case, clicked: &mut Option<Act>) -> impl FnMut(&mut egui::Ui) {
             }),
             saves: saves.collect(),
             ghosts: Vec::new(),
+            packs: Vec::new(),
             singles: c
                 .single
                 .map(|state| Row {

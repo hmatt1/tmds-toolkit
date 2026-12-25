@@ -323,7 +323,7 @@ impl<'a> Widgets<'a> {
         let edit = egui::TextEdit::singleline(text)
             .char_limit(most)
             .desired_width(180.0);
-        let r = self.ui.add(edit);
+        let r = self.ui.add(in_the_middle(self.ui, edit));
         note(&r);
         if is_new && !r.has_focus() && !r.lost_focus() {
             r.request_focus();
@@ -677,20 +677,12 @@ impl<'a> Widgets<'a> {
 
     /// A field for a text that only this window has, like what to look for.
     pub fn field_here(&mut self, id: egui::Id, width: f32, hint: &str, text: &mut String) {
-        let mut field = egui::TextEdit::singleline(text)
+        let field = egui::TextEdit::singleline(text)
             .id(id)
             .desired_width(width)
             .char_limit(64)
             .hint_text(hint);
-        if crate::phone::is_for_fingers(self.ui.ctx()) {
-            // egui makes the field as high as a button, and leaves the text at its top.
-            let space = self.ui.spacing();
-            let row = self.ui.text_style_height(&egui::TextStyle::Body);
-            let above = ((space.interact_size.y - row) / 2.0).max(space.button_padding.y);
-            let room = egui::vec2(space.button_padding.x, above);
-            field = field.margin(room);
-        }
-        note(&self.ui.add(field));
+        note(&self.ui.add(in_the_middle(self.ui, field)));
     }
 
     /// The name of something, to be typed over. It is sent when somebody is done with it: with Enter, or by going elsewhere. Escape leaves it as it
@@ -708,7 +700,8 @@ impl<'a> Widgets<'a> {
             .id(id)
             .desired_width(width)
             .char_limit(64);
-        let r = self.ui.add(field).on_hover_text(hover);
+        let r = self.ui.add(in_the_middle(self.ui, field));
+        let r = r.on_hover_text(hover);
         note(&r);
         if r.has_focus() {
             self.ui.data_mut(|d| d.insert_temp(id, text));
@@ -1068,6 +1061,17 @@ pub mod check {
     }
 }
 
+/// A field of one line for a phone. egui makes it as high as a button, and leaves the text at its top: here it is in the middle.
+pub fn in_the_middle<'t>(ui: &egui::Ui, field: egui::TextEdit<'t>) -> egui::TextEdit<'t> {
+    if !crate::phone::is_for_fingers(ui.ctx()) {
+        return field;
+    }
+    let space = ui.spacing();
+    let row = ui.text_style_height(&egui::TextStyle::Body);
+    let above = ((space.interact_size.y - row) / 2.0).max(space.button_padding.y);
+    field.margin(egui::vec2(space.button_padding.x, above))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1084,24 +1088,28 @@ mod tests {
                 }
                 let host = crate::host::Host::new(&w.ctx);
                 let studio = host.studio();
-                let id = egui::Id::unique("a field");
+                let [id, name] = ["a field", "a name"].map(egui::Id::unique);
                 let mut text = typed.to_owned();
                 for _ in 0..4 {
                     crate::phone::dress(&w.ctx);
                     w.frame(Vec::new(), |ui| {
                         ui.horizontal(|ui| {
                             let _ = ui.button("Beside");
-                            Widgets::new(ui, &studio).field_here(id, 150.0, "Search", &mut text);
+                            let w = &mut Widgets::new(ui, &studio);
+                            w.field_here(id, 150.0, "Search", &mut text);
+                            w.name_field((name, 90.0), "Anna", "", |_| tmds_session::EditUndo {});
                         });
                     });
                 }
-                let field = w.ctx.read_response(id).expect("a field").rect;
                 let shown = if typed.is_empty() { "Search" } else { typed };
-                let at = w.find(shown).expect("its text");
-                let off = (at.center().y - field.center().y).abs();
-                assert!(off < 1.5, "{size:?} {typed:?}: {off} beside the middle");
-                let high = w.ctx.global_style().spacing.interact_size.y;
-                assert!((field.height() - high).abs() < 2.5, "{size:?}: {field:?}");
+                for (id, shown) in [(id, shown), (name, "Anna")] {
+                    let field = w.ctx.read_response(id).expect("a field").rect;
+                    let at = w.find(shown).expect("its text");
+                    let off = (at.center().y - field.center().y).abs();
+                    assert!(off < 1.5, "{size:?} {shown:?}: {off} beside the middle");
+                    let high = w.ctx.global_style().spacing.interact_size.y;
+                    assert!((field.height() - high).abs() < 2.5, "{size:?}: {field:?}");
+                }
             }
         }
     }

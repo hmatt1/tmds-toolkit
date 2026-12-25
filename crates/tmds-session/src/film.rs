@@ -206,6 +206,8 @@ impl Session {
             horns,
             selected: _,
             timeline: _,
+            // For the next one that is opened, and none is.
+            crowds: _,
         } = stage;
         let mut stage = Stage {
             transport: transport.clone(),
@@ -217,6 +219,7 @@ impl Session {
             horns: *horns,
             selected: BTreeSet::new(),
             timeline: None,
+            crowds: crate::CrowdTaste::default(),
         };
         // Nobody can look into a step of a film.
         stage.lab.is_open = false;

@@ -83,6 +83,8 @@ pub struct Stage {
     pub sound: Loudness,
     /// The physics lab. The person's own, too.
     pub lab: Lab,
+    /// How trainings are shown at first. The person's own, too.
+    pub crowds: crate::CrowdTaste,
     /// How often the horn's button has been pressed: whoever listens sounds it when this has grown.
     pub(crate) horns: u64,
 }
@@ -98,6 +100,7 @@ impl Default for Stage {
             timeline: None,
             sound: Loudness::default(),
             lab: Lab::default(),
+            crowds: crate::CrowdTaste::default(),
             horns: 0,
         }
     }
@@ -1399,6 +1402,7 @@ impl Session {
         let old = std::mem::take(&mut self.state.stage);
         self.state.stage.sound = old.sound;
         self.state.stage.lab = old.lab;
+        self.state.stage.crowds = old.crowds;
         self.state.stage.cameras = old.cameras;
         let (behind, old) = (old.behind, old.transport);
         self.state.stage.behind = behind;
