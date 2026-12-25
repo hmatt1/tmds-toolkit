@@ -49,7 +49,7 @@ use self::solving::Solves;
 pub(super) use self::trial::BACK;
 use self::trial::Trial;
 use self::words::{Help, Learnt};
-use self::yours::Yours;
+use self::yours::{Swap, Yours};
 use super::{DataState, TracksView};
 use crate::blocks::icons::Icons;
 use crate::keys::BuilderKey;
@@ -200,8 +200,10 @@ struct Work {
     hands: Vec<(Block, Hand)>,
     /// The blocks that were put down last, each once, the latest first.
     used: Vec<What>,
-    /// Those of one's own that were in the hand in this visit: the track does not have each of them.
+    /// Those of one's own that were in the hand or on the track in this visit: the track does not have each of them now.
     known: Vec<Arc<Carried>>,
+    /// Where blocks got another look in this visit: the hand goes along, also with undo and redo.
+    swaps: Vec<Swap>,
     /// The height at which it stands freely.
     row: u8,
     /// The column under the pointer, or the one that was tapped.
@@ -343,6 +345,7 @@ impl Work {
             hands: Vec::new(),
             used: Vec::new(),
             known: Vec::new(),
+            swaps: Vec::new(),
             row: 0,
             over: None,
             held_at: [0, 0],
@@ -399,6 +402,7 @@ impl Work {
         let was_whole = self.cells.is_some() && self.ends.is_empty() && self.missing.is_empty();
         self.goes_round = false;
         self.left_at = None;
+        self.swap_in_the_hand(&track.layout);
         self.track = track;
         let kit = Arc::clone(&self.kit);
         let l = &self.track.layout;

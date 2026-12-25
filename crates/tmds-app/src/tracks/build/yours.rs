@@ -25,7 +25,7 @@ use super::super::in_place::InPlace as _;
 use super::super::scene::race_config;
 use super::super::shape::cannot_change;
 use super::super::{DataState, TracksView};
-use super::hand::What;
+use super::hand::{Hand, What, place_of};
 use super::heard::Cue;
 use super::names::{Group, Named};
 use super::{Work, words};
@@ -53,6 +53,82 @@ pub struct Newer {
     pub name: String,
     /// So often the old one stands there.
     pub count: usize,
+}
+
+/// The same blocks before and after some of them got another look: a newer one of one's own, that of another block, or the game's.
+pub struct Swap {
+    before: Layout,
+    after: Layout,
+}
+
+/// So many of them stay. Nobody goes back further with something in the hand.
+const SWAPS: usize = 64;
+
+/// What was `from` is `to` now, place by place: the same of what is in the hand, or was.
+fn swap(from: &Layout, to: &Layout, put: Option<&mut Block>, hand: &mut Hand) {
+    let pairs = || from.blocks().filter_map(|(p, a)| Some((a, to.get(p)?)));
+    let now = |b: Block| pairs().find(|(a, _)| *a == b).map(|(_, b)| b);
+    let mut moved = [put, hand.from.as_mut()];
+    for b in moved.iter_mut().flatten() {
+        **b = now(**b).unwrap_or(**b);
+    }
+    if let Some(b) = hand.from {
+        hand.own = b.own;
+        return;
+    }
+    let others = pairs().filter(|(a, b)| What::of(*a) == hand.what() && a.own != b.own);
+    let others: Vec<Option<OwnKey>> = others.map(|(_, b)| b.own).collect();
+    if hand.was.is_some() && others.contains(&hand.was) {
+        hand.own = hand.was.take();
+    } else if let (Some(own), Some(new)) = (hand.own, others.first())
+        && to.carried(own).is_none()
+    {
+        // As long as it stands somewhere it stays in the hand as well.
+        (hand.own, hand.was) = (*new, Some(own));
+    }
+}
+
+impl Work {
+    /// These blocks are about to get another look.
+    fn will_swap(&mut self, blocks: &[Block], own: Option<&OwnRef>) {
+        let before = self.track.layout.clone();
+        let mut after = before.clone();
+        let own = own.map(|own| match own {
+            OwnRef::Key(key) => *key,
+            OwnRef::This(own) => after.carry(Arc::clone(own)),
+        });
+        for place in blocks.iter().filter_map(|b| place_of(&before, *b)) {
+            after.wear(place, own);
+        }
+        after.tidy();
+        self.swaps
+            .retain(|s| s.before != before || s.after != after);
+        if self.swaps.len() >= SWAPS {
+            self.swaps.remove(0);
+        }
+        self.swaps.push(Swap { before, after });
+    }
+
+    /// The track is about to be `new`. What is in the hand goes along with its blocks, and nothing that was there is forgotten: the hand can still hold it.
+    pub(super) fn swap_in_the_hand(&mut self, new: &Layout) {
+        let old = &self.track.layout;
+        for (own, _) in old.own() {
+            let is_known = self.known.iter().any(|o| o.key() == own.key());
+            if !is_known && new.carried(own.key()).is_none() {
+                self.known.push(Arc::clone(own));
+            }
+        }
+        let is_it =
+            |s: &&Swap| (&s.before, &s.after) == (old, new) || (&s.after, &s.before) == (old, new);
+        if self.swaps.iter().any(|s| is_it(&s)) {
+            for (block, hand) in &mut self.hands {
+                swap(old, new, Some(block), hand);
+            }
+            if let Some(hand) = &mut self.hand {
+                swap(old, new, None, hand);
+            }
+        }
+    }
 }
 
 /// For what the lists were made.
@@ -344,20 +420,21 @@ impl TracksView {
     }
 
     /// One of one's own in the place of this block, or the game's again.
-    fn wear_there(&mut self, block: Block, own: Option<Arc<Carried>>) {
+    pub(super) fn wear_there(&mut self, block: Block, own: Option<Arc<Carried>>) {
         let Some(w) = &mut self.builder.work else {
             return;
         };
-        let mut there = w.track.layout.blocks().map(|(_, b)| b);
         let is_so = block.own == own.as_ref().map(|o| o.key());
-        if is_so || !there.any(|b| b == block) {
+        if is_so || place_of(&w.track.layout, block).is_none() {
             return;
         }
         w.chosen = Some(block);
         w.does = Some(Cue::Place);
+        let own = own.map(OwnRef::This);
+        w.will_swap(&[block], own.as_ref());
         let at = BlockAt::of(w.env(), block);
         self.playback.studio.send(BuildWear {
-            own: own.map(OwnRef::This),
+            own,
             ..BuildWear::of(vec![at])
         });
     }
@@ -546,10 +623,12 @@ impl TracksView {
             return;
         }
         w.does = Some(Cue::Place);
+        let own = own.map(OwnRef::Key);
+        w.will_swap(&others, own.as_ref());
         let all = others.into_iter().map(|b| BlockAt::of(w.env(), b));
         let all: Vec<BlockAt> = all.collect();
         self.playback.studio.send(BuildWear {
-            own: own.map(OwnRef::Key),
+            own,
             ..BuildWear::of(all)
         });
     }
@@ -565,11 +644,13 @@ impl TracksView {
             return yours.leave(old, new.key());
         }
         let all = w.track.layout.blocks().map(|(_, b)| b);
-        let all = all.filter(|b| b.own == Some(old));
-        let all: Vec<BlockAt> = all.map(|b| BlockAt::of(w.env(), b)).collect();
+        let all: Vec<Block> = all.filter(|b| b.own == Some(old)).collect();
+        let own = Some(OwnRef::This(new));
+        w.will_swap(&all, own.as_ref());
+        let all: Vec<BlockAt> = all.iter().map(|b| BlockAt::of(w.env(), *b)).collect();
         w.does = Some(Cue::Place);
         self.playback.studio.send(BuildWear {
-            own: Some(OwnRef::This(new)),
+            own,
             ..BuildWear::of(all)
         });
     }

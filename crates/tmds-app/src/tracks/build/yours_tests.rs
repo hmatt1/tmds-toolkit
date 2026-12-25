@@ -543,6 +543,160 @@ fn there_is_a_newer_one() {
     assert!(!s.says("has changed since"));
 }
 
+/// Whatever becomes of the hills on the track, the one in the hand can be put down: it goes along with them, and with undo and redo.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_hand_goes_along_with_the_track() {
+    let mut s = Site::with_a_road(Window::new(None, DESKTOP), 4);
+    let key = |f: &BlockFile| Some(Carried::of(f).expect("a recipe").key());
+    let first = hill(&s, (1, 1), "Small hill", 100);
+    let next = hill(&s, (1, 2), "Small hill", 200);
+    let other = hill(&s, (2, 1), "Other hill", 300);
+    let wear = |s: &mut Site, all: &[u8], f: &BlockFile| {
+        let one = |z: &u8| json!({ "block": "sta/0x02", "cell": [8, 0, z] });
+        let blocks: Vec<_> = all.iter().map(one).collect();
+        s.call(
+            "build.wear",
+            json!({ "blocks": blocks, "own": own_json(f) }),
+        );
+        s.frames(2);
+    };
+    let pick = |s: &mut Site, own| {
+        s.v.act(super::super::Act::Nothing);
+        s.wait();
+        s.v.act(super::super::Act::Pick(What { id: STRAIGHT, own }));
+        s.frames(2);
+    };
+    let holds = |s: &Site, own, when: &str| {
+        let w = s.work();
+        assert_eq!(
+            w.hand.expect(when).what(),
+            What { id: STRAIGHT, own },
+            "{when}"
+        );
+        let seen = w.seen.as_ref().expect(when);
+        assert!(seen.result.is_ok(), "{when}: {:?}", seen.result);
+        assert_eq!(seen.block.own, own, "{when}");
+    };
+    // Goes back and forth over the last step.
+    let both_ways = |s: &mut Site, before, after, when: &str| {
+        holds(s, after, when);
+        for _ in 0..2 {
+            s.call("edit.undo", json!({}));
+            s.frames(2);
+            holds(s, before, &format!("{when}, undone"));
+            s.call("edit.redo", json!({}));
+            s.frames(2);
+            holds(s, after, &format!("{when}, done again"));
+        }
+    };
+
+    // *Leave it*, and *Use it here*: picked while the track had it.
+    wear(&mut s, &[16, 15], &first);
+    s.library_has(std::slice::from_ref(&next));
+    pick(&mut s, key(&first));
+    s.press("Use it here");
+    s.frames(2);
+    both_ways(&mut s, key(&first), key(&next), "the newer one");
+    s.wait();
+    s.v.put_it_down();
+    s.frames(3);
+    assert_eq!(s.hills().len(), 3, "it can be put down");
+    let there = s.work().track.layout.own().len();
+    assert_eq!(there, 1, "and is the same as the others");
+    for _ in 0..2 {
+        s.call("edit.undo", json!({}));
+        s.frames(2);
+    }
+    assert_eq!(s.hills().len(), 2);
+    holds(&s, key(&first), "both undone");
+    s.press("Leave it");
+    s.frames(2);
+    holds(&s, key(&first), "left");
+
+    // *Everywhere*: another one is the chosen one.
+    wear(&mut s, &[14], &other);
+    let chosen = s.block_at(14);
+    s.work_mut().chosen = Some(chosen);
+    s.v.act(super::super::Act::Everywhere);
+    s.frames(2);
+    both_ways(&mut s, key(&first), key(&other), "everywhere");
+    s.call("edit.undo", json!({}));
+    s.frames(2);
+
+    // One of two is changed: the other one is still there, and in the hand.
+    let made_flat = |s: &mut Site, z: u8| {
+        let block = s.block_at(z);
+        s.v.wear_there(block, None);
+        s.frames(2);
+    };
+    made_flat(&mut s, 16);
+    assert_eq!(s.block_at(16).own, None);
+    both_ways(&mut s, key(&first), key(&first), "one is flat");
+    // The last one is made flat: so is the hand, until that is undone.
+    made_flat(&mut s, 15);
+    both_ways(&mut s, key(&first), None, "both are flat");
+    s.call("edit.undo", json!({}));
+    s.frames(2);
+    holds(&s, key(&first), "a hill again");
+    // Whoever has picked the game's keeps that.
+    made_flat(&mut s, 15);
+    pick(&mut s, None);
+    s.call("edit.undo", json!({}));
+    s.frames(2);
+    holds(&s, None, "the game's was picked");
+
+    // Deleted in the library, and then gone from the track.
+    pick(&mut s, key(&first));
+    s.library_has(&[]);
+    holds(&s, key(&first), "deleted");
+    s.call(
+        "build.remove",
+        json!({ "blocks": [{ "block": "sta/0x02", "cell": [8, 0, 15] }] }),
+    );
+    s.frames(2);
+    assert!(
+        s.work()
+            .track
+            .layout
+            .carried(key(&first).expect("one"))
+            .is_none()
+    );
+    holds(&s, key(&first), "nowhere else any more");
+    s.wait();
+    s.v.put_it_down();
+    s.frames(3);
+    assert!(s.hills().iter().any(|(_, name)| name == "Small hill"));
+}
+
+/// The one that is being moved stays in the hand when it becomes another one.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_moved_hill_goes_along_with_the_track() {
+    let mut s = Site::with_a_road(Window::new(None, DESKTOP), 3);
+    let first = hill(&s, (1, 1), "Small hill", 100);
+    let next = hill(&s, (1, 2), "Small hill", 200);
+    let key = |f: &BlockFile| Some(Carried::of(f).expect("a recipe").key());
+    s.call(
+        "build.wear",
+        json!({ "blocks": [{ "block": "sta/0x02", "cell": [8, 0, 14] }], "own": own_json(&first) }),
+    );
+    s.frames(2);
+    s.library_has(std::slice::from_ref(&next));
+    let block = s.block_at(14);
+    s.work_mut().pick_up(block, None);
+    s.frames(2);
+    s.press("Use it here");
+    s.frames(2);
+    assert_eq!(s.block_at(14).own, key(&next));
+    let hand = s.work().hand.expect("still in the hand");
+    assert_eq!((hand.own, hand.from), (key(&next), Some(s.block_at(14))));
+    s.call("edit.undo", json!({}));
+    s.frames(2);
+    let hand = s.work().hand.expect("still in the hand");
+    assert_eq!((hand.own, hand.from), (key(&first), Some(s.block_at(14))));
+}
+
 /// Three steps of "back": out of the test drive in the editor, out of the editor to the track, and out of the builder.
 #[test]
 #[ignore = "needs TMDS_ROM"]

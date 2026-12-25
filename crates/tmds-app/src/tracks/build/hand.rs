@@ -45,6 +45,8 @@ pub struct Hand {
     pub id: u8,
     /// The one of somebody's own that it is.
     pub own: Option<OwnKey>,
+    /// The one that it was until the track got another one in its place: undo brings that back.
+    pub was: Option<OwnKey>,
     /// Quarter turns, where it stands freely.
     pub turn: u8,
     /// Which of the ways to go on from the end.
@@ -70,6 +72,7 @@ impl Hand {
         Self {
             id,
             own: None,
+            was: None,
             turn: 0,
             way: 0,
             is_picked,
