@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use eframe::egui;
 use eframe::egui_wgpu;
+use tmds_core::blocks::BlockFile;
 
 use crate::data_source::DataSource;
 use crate::hex_view::HexView;
@@ -173,6 +174,12 @@ impl Files {
             Err(err) => self.error = Some(err.to_string()),
         }
         self.hex.reset();
+    }
+
+    /// See [`Viewer::wants_use`].
+    pub fn wants_use(&mut self) -> Option<Rc<BlockFile>> {
+        let viewers = self.selected.iter_mut().flat_map(|s| &mut s.viewers);
+        viewers.filter_map(|v| v.wants_use()).next()
     }
 
     /// See [`Viewer::wants_on_track`].

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tmds_session::choices::{self, Changes, Choices};
 
+pub use super::block_facts::BlockFacts;
 pub use super::ghost::Facts;
 use super::ghost::Learnt;
 use super::store::Trouble;
@@ -33,6 +34,9 @@ pub const MAX_KEPT: usize = super::bundle::MAX_THINGS;
 pub const FOR_TRACKS: usize = 50;
 /// Saves that are kept or open: all of them are read at the start.
 pub const MAX_SAVES: usize = 20;
+/// The largest block that is kept, and all of them together, those in the bin included.
+pub const MAX_BLOCK: u64 = 8 << 20;
+pub const MAX_BLOCKS: u64 = 64 << 20;
 
 /// [`Item::kind`] of the game. The kinds of a newer version are kept as they are, and only counted.
 pub const GAME: &str = "game";
@@ -42,6 +46,8 @@ pub const MODEL: &str = "model";
 pub const SCRIPT: &str = "script";
 /// A track that was built here. Its name on this list is ours, and not the one that somebody has given it.
 pub const TRACK: &str = "track";
+/// A block of one's own, as a `.tmdsblock` (`docs/studio/own-blocks.md` 8.4).
+pub const BLOCK: &str = "block";
 /// Something that was in the storage when the list was lost, and is none of these.
 pub const OTHER: &str = "other";
 /// Where a ghost is from ([`Item::from`]): the person has driven it here.
@@ -114,6 +120,13 @@ pub struct Item {
     /// What there is to say about a ghost, so that the list does not have to read them all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ghost: Option<Facts>,
+    /// The same about a block: a drive finds the one that it was made on by this.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::block_facts::if_known"
+    )]
+    pub block: Option<BlockFacts>,
     /// The race a ghost is on, by its name in the files (`sta/easy/0`), if that is known. It only decides between races that fit
     /// ([`super::ghost::Races::places`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -223,6 +236,8 @@ pub struct NewItem {
     pub source: Option<String>,
     /// As [`Item::ghost`].
     pub ghost: Option<Facts>,
+    /// As [`Item::block`].
+    pub block: Option<BlockFacts>,
     /// As [`Item::on`].
     pub on: Option<String>,
     /// As [`Item::look`].
@@ -256,6 +271,14 @@ pub enum Edit {
         id: String,
         file: String,
         name: String,
+    },
+    /// A thing of the kind [`OTHER`] is a block: an older version has made the list anew, and did not know what that is.
+    Recognise {
+        id: String,
+        file: String,
+        kind: &'static str,
+        name: String,
+        block: BlockFacts,
     },
     /// A ghost belongs on this race: somebody has said so.
     Place {
@@ -308,6 +331,7 @@ impl Edit {
         match self {
             Self::Keep(new) | Self::Replace { new, .. } | Self::Rewrite { new, .. } => Some(new),
             Self::Rename { .. }
+            | Self::Recognise { .. }
             | Self::Place { .. }
             | Self::Forget { .. }
             | Self::Move { .. }
@@ -642,6 +666,11 @@ impl Index {
         there.and_then(Value::as_u64).unwrap_or(0)
     }
 
+    /// How many bytes all blocks have, wherever they are.
+    pub fn blocks_len(&self) -> u64 {
+        Self::len_of(self.items.iter().filter(|i| i.own_kind() == BLOCK))
+    }
+
     /// Whether nothing more can be kept, as far as the number tells.
     pub fn is_full(&self) -> bool {
         self.kept().count() >= MAX_KEPT || self.items.len() >= MAX_ITEMS
@@ -855,6 +884,7 @@ impl Index {
                 item.file.clone_from(&new.file);
                 item.len = new.len;
                 item.source.clone_from(&new.source);
+                item.block.clone_from(&new.block);
                 item.updated = Some(now);
                 // As in `add`.
                 old.id = format!("s{number}");
@@ -887,6 +917,7 @@ impl Index {
                 item.name.clone_from(&new.name);
                 item.file.clone_from(&new.file);
                 item.len = new.len;
+                item.block.clone_from(&new.block);
                 item.updated = Some(now);
                 self.wants(&new.file);
                 self.lets_go(file);
@@ -897,6 +928,21 @@ impl Index {
                 i.name.clone_from(name);
                 i.by_itself = false;
                 self.changed(now);
+            }
+            Edit::Recognise {
+                id,
+                file,
+                kind,
+                name,
+                block,
+            } => {
+                let i = self.meant(id, file)?;
+                if i.kind == OTHER {
+                    i.kind = (*kind).into();
+                    i.name.clone_from(name);
+                    i.block = Some(block.clone());
+                    self.changed(now);
+                }
             }
             Edit::Place { id, file, on } => {
                 self.meant(id, file)?.on = Some(on.clone());
@@ -1084,6 +1130,7 @@ impl Index {
             GHOST => format!("gf{number}"),
             // The same for a track.
             TRACK => format!("tf{number}"),
+            BLOCK => format!("bf{number}"),
             _ => format!("f{number}"),
         };
         self.made = Some(id.clone());
@@ -1097,6 +1144,7 @@ impl Index {
             updated: None,
             source: new.source.clone(),
             ghost: new.ghost.clone(),
+            block: new.block.clone(),
             on: new.on.clone(),
             look: new.look.clone(),
             from: new.from.map(str::to_owned),
@@ -1166,6 +1214,7 @@ mod tests {
             len: 5,
             source: None,
             ghost: None,
+            block: None,
             on: None,
             look: None,
             from: None,
@@ -1223,6 +1272,58 @@ mod tests {
         assert_eq!(of(&i.only(|_| true)), (0, 0));
         i.forget_all(4);
         assert_eq!(of(&i), (0, 0));
+    }
+
+    /// A drive on the solution of a puzzle, and one that was moved to the bin to make room: the version that is live knows neither such a name nor a bin. It opens the
+    /// list, changes something and writes it, and both are still there, with where they were driven and with their bytes.
+    /// **Not compared,** since that version may drop it: `kind`, `going` and whatever else it does not know in `ghost`.
+    #[test]
+    fn an_older_version_loses_no_solutions_drive() {
+        use super::super::live;
+        let on = |digit: char| {
+            let print = digit.to_string().repeat(40);
+            let facts = format!(
+                r#"{{"time":44000,"laps":1,"checkpoints":0,"start":[1,2,3],"track":"{print}","going":0,"kind":"puzzle"}}"#
+            );
+            NewItem {
+                ghost: serde_json::from_str(&facts).expect("facts"),
+                on: Some(format!("puz/practice/0/{print}")),
+                from: Some(DRIVE),
+                by_itself: true,
+                ..new(GHOST, digit)
+            }
+        };
+        let mut i = Index::default();
+        i.keep(&on('a'), 1);
+        i.keep(&on('b'), 2);
+        let meant = vec![i.items[1].meant()];
+        let bin = Edit::Move {
+            items: meant,
+            how: how::MOVED,
+            by: by::PERSON,
+        };
+        i.make(&bin, 3).unwrap_or_else(|e| panic!("{e:?}"));
+        let of = |i: &Index| -> Vec<_> {
+            let one = |i: &Item| {
+                let facts = i.ghost.as_ref().map(|g| (g.time, g.track));
+                let bytes = (i.file.clone(), i.own_file().to_owned());
+                (i.id.clone(), i.kind.clone(), bytes, i.on.clone(), facts)
+            };
+            i.items.iter().map(one).collect()
+        };
+        let before = of(&i);
+        assert_eq!((before.len(), i.binned().count()), (2, 1));
+        let old = live::index::Index::parse(&i.to_json());
+        let mut old = old.unwrap_or_else(|e| panic!("{e:?}"));
+        let edit = live::index::Edit::Rename {
+            id: i.items[0].id.clone(),
+            file: i.items[0].file.clone(),
+            name: "My line".into(),
+        };
+        old.apply(&edit, 4).unwrap_or_else(|e| panic!("{e:?}"));
+        let back = Index::parse(&old.to_json()).unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(of(&back), before);
+        assert_eq!(back.items[0].name, "My line");
     }
 
     /// The list comes from outside: whatever stands there, nothing breaks, and what is not ours stays.

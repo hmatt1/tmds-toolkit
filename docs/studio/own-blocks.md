@@ -463,3 +463,44 @@ The meshes were read out of the running game's memory in all four. Nobody has dr
 - **Whoever gets it brings it into the own copy with the numbers of that copy.** `Numbers::number_of(block)` gives them, and only for this very block, shapes included. If one is not in the copy, the track cannot come into its save; first a new copy is made, `--like` the old one, with that block in it. *This way from the toolkit into a save is not built:* `saves add-track` refuses tracks with own blocks, and has to until it knows for which copy the save is.
 - **The other way,** a track that was built in a copy's own editor: whoever reads its save needs that copy beside it, to know what the numbers mean. Not built either. Until then `saves track` says that there is no such block, *piece id 198 is not in the Stadium catalog*. `saves show` needs no game and cannot know it.
 - **Two copies of one person that were both made like a third** are two lines from then on. Each keeps the numbers of the third, but what came later can meet. A save belongs to its own line.
+
+## 8. In the window
+
+A `.tmdsblock` is opened like any file: dropped, picked, or out of the library. Its page says what it is, and **Use it on a track** puts it in place of the game's block, on the open track and on each one that is opened after it, until somebody takes it away or closes the window.
+
+### 8.1 Who has what: names for the block editor and for this
+
+| Name | | Whose |
+|---|---|---|
+| `tmds_models::lifted::LiftedBase::new(BlockName, is_raised, catalog, colours, read)` | One form of a block of the game, ready to be lifted: once for each form and time of day | here, **for both** |
+| `LiftedBase::model(&self, &Recipe, read) -> Result<RenderModel, String>` | Its look by a recipe, grounds and holes included: as often as somebody pulls at a point | here, **for both** |
+| `SourceView::use_block(&mut self, &Rc<BlockFile>) -> Result<(), String>` | *Use it on a track.* The view goes to a track that has the block, if the open one has none | here |
+| `TracksView::wear(Option<MyBlock>)` | The one place that puts a block on the tracks of the window, or takes it away | here |
+| `TmdsApp::keep_block(&BlockFile, before: Option<&Meant>) -> Result<(), String>` | Stores it, or says why it can't. `before`: the thing in the library of which this is the next version | here; the editor calls it a second after the last change |
+| `SourceView::edit_block(&mut self, &Rc<BlockFile>, Option<Meant>) -> bool` | *Change this block:* opens it in the editor, which gives the `Meant` back to `keep_block` | **the editor's to fill.** Until then there is no such button |
+
+- **What goes back and forth is always a whole `BlockFile`,** with shapes and recipe: whatever a newer version has written into it stays.
+- **The editor's own track in the picture** goes through `TrackPicture::wear`, and this through `MyBlock`: both can be there, and the first that wants a place has it.
+
+### 8.2 On the track
+
+- **Seen:** its look, for the ground and for raised. **A block of the editor has no look in its file, only shapes and a recipe:** then the game's block is shown, lifted by that recipe, if the shapes are still those that came out of it (`made`). Else one sees the game's block and drives on the shape, and the line above the picture says so.
+- **Driven on:** the track is placed with `Track::wearing`. With a shape of its own it is another track, known by its layout (4.3): no medals and no ghosts of the game, and its own best times. With a look alone nothing of that changes.
+- **A puzzle** can't have another ground yet: the game's block stays, and that is said.
+- **In the builder** a test drive has the game's block, if yours has a shape: with another ground it would be another track than the one that is being built. With a look alone it is there.
+- **A copy to build on** (*Build on this track*) has the game's blocks, too.
+- **Only the near look is another one so far,** in the window as in a film: it draws the near models everywhere.
+
+### 8.3 Drives
+
+- **A drive on it is stored like any other,** under the name of its layout, and never as one on the game's track. The list of the library knows from part 4 (4.2) which track of the game that is with which shapes.
+- ***Watch it*** opens that track with the block out of the library. If the block is not there, it says which one is missing, and if it is in the recycle bin, that.
+
+### 8.4 In the library
+
+- **An ordinary thing of the kind `"block"`.** An older version shows it under *other things*, keeps it, and leaves it out of what it exports. Whoever exports blocks is told so. The form of an exported library stays as it is.
+- **8 MB each, 64 MB for all blocks together, the recycle bin included.** A larger one can be opened and driven on, and is not stored.
+- The list has beside it which block of the game it stands for, and the checksums of its shapes, so that a drive finds its block without reading all of them.
+- **A block of the kind** *other* is recognised by its contents, and is a block again: an older version may have made the list anew.
+- **Whoever drops the next version of a block as a file gets a second thing** beside the first, `Hill 2`. *Is this a newer version of Hill?* is not asked yet.
+- **A next version takes the place of the last one** (`keep_block` with `before`). If a stored drive was made on a shape that is only in the last one, that goes into the recycle bin instead of going for good (4.4).

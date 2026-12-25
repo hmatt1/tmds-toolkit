@@ -6,14 +6,16 @@
 use std::sync::Arc;
 
 use eframe::egui;
+use tmds_core::build::{Block, Layout};
 use tmds_core::custom::{CustomTrack, PackedTrack};
+use tmds_core::ghosts::TrackLayout;
 use tmds_core::tracks::{CustomSource, TimeOfDay, Track, TrackKind, TrackLibrary, TrackSource};
 
 use tmds_session::build::BuiltTrack;
 use tmds_session::{BuildCopy, MAX_NAME, TrackName, track_title};
 
 use super::super::own::OwnTrack;
-use super::super::{Opened, TracksView};
+use super::super::{DataState, Opened, TracksView};
 use super::{open, solving, words};
 use crate::rom_source::RomSource;
 use crate::widgets::Widgets;
@@ -70,7 +72,8 @@ impl TracksView {
         if !w.button_here(egui::Button::new(text), hover) {
             return;
         }
-        let (of, base) = (o.track.identity(), self.copy_base(o));
+        // With the game's blocks: a track that is built can't have others yet.
+        let (of, base) = (o.bare.identity(), self.copy_base(o));
         // One that is still as the track is would only be the same once more.
         let there = self.playback.state().untouched_copy(of, base.as_deref());
         let studio = &self.playback.studio;
@@ -87,7 +90,7 @@ impl TracksView {
 
     /// The name that somebody has typed in the game is not taken over: which save it is from says enough.
     fn copy_base(&self, o: &Opened) -> Option<String> {
-        o.track.source.as_custom()?;
+        o.bare.source.as_custom()?;
         let save = self.own.shown_save()?;
         let name: String = save.chars().take(MAX_NAME - 24).collect();
         Some(format!("Copy of a track from {}", name.trim_end()))
@@ -105,7 +108,8 @@ impl TracksView {
 
     /// Shows the track with this layout, if one is built here. Whether there is one.
     pub(in crate::tracks) fn open_built(&mut self, track: TrackSource) -> bool {
-        if self.built_as(track).is_none() {
+        let is_laid_out = self.laid_out.as_ref().is_some_and(|l| l.0 == track);
+        if self.built_as(track).is_none() && !is_laid_out {
             return false;
         }
         self.own.leave();
@@ -126,6 +130,13 @@ impl TracksView {
     ) -> Result<(Track, OwnTrack), String> {
         let from = track.as_custom().unwrap_or(CustomSource::PackedFile);
         let found = self.built_as(track);
+        if let Some((_, layout)) = self
+            .laid_out
+            .as_ref()
+            .filter(|l| found.is_none() && l.0 == track)
+        {
+            return self.place_laid_out(library, rom, track, layout);
+        }
         let (number, packed) = found.ok_or("it has been changed since, or is gone")?;
         let time = keep.or(packed.header.time_of_day);
         let placed = rom.with_views(|_, vfs| {
@@ -142,6 +153,62 @@ impl TracksView {
             track = solution;
         }
         Ok((track, own))
+    }
+
+    /// A solution as it was when somebody drove on it: to be watched, and driven on. It is not in the builder.
+    pub(in crate::tracks) fn show_laid_out(
+        &mut self,
+        track: TrackSource,
+        layout: &TrackLayout,
+    ) -> bool {
+        if matches!(self.state, DataState::NotRead | DataState::Reading) {
+            self.read_data();
+        }
+        self.leave_the_builder_for_another();
+        self.open_no_last_built();
+        self.laid_out = Some((track, layout.clone()));
+        self.open_built(track) && self.open_error.is_none()
+    }
+
+    fn place_laid_out(
+        &self,
+        library: &TrackLibrary,
+        rom: &RomSource,
+        track: TrackSource,
+        layout: &TrackLayout,
+    ) -> Result<(Track, OwnTrack), String> {
+        let packed = layout.to_track(false).map_err(|e| e.to_string())?;
+        let env = packed.header.environment.ok_or("no environment")?;
+        let blocks: Vec<Block> = packed
+            .pieces
+            .iter()
+            .map(|p| Block {
+                id: p.id,
+                cell: p.cell,
+                turn: p.rotation,
+            })
+            .collect();
+        let blocks = Layout::from_blocks(env, &blocks).ok_or("too many blocks")?;
+        let puzzle = {
+            let s = self.playback.state();
+            let puzzle = s.building.kit().and_then(|k| k.puzzle(track));
+            Arc::clone(puzzle.ok_or("the open game has no such puzzle")?)
+        };
+        let from = track.as_custom().unwrap_or(CustomSource::PackedFile);
+        let options = self.options;
+        let placed = rom.with_views(|_, vfs| {
+            // As with everything that comes from a file: whether it is a solution the rules say.
+            let solution = library.solution(vfs, &puzzle, &blocks, options);
+            let solution = solution.map_err(|e| e.to_string())?;
+            let time = Some(puzzle.time_of_day);
+            let placed = CustomTrack::load(library, vfs, from, &packed, time, options);
+            Ok::<_, String>((solution, placed.map_err(|e| e.to_string())?))
+        })??;
+        if placed.0.source != track {
+            return Err("its blocks are others".into());
+        }
+        let (_, own) = OwnTrack::of(placed.1, library, Vec::new());
+        Ok((placed.0, own))
     }
 
     /// The number of the one that is shown.

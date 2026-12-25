@@ -313,6 +313,7 @@ fn a_race_is_known_by_its_start() {
             going: None,
             retries: None,
             kind: None,
+            own: None,
             more: serde_json::Map::new(),
         };
         (TrackSource::parse(name).expect("a race"), facts)

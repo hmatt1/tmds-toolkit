@@ -22,6 +22,7 @@ use tmds_session::{
 use tmds_session::build::BuiltTrack;
 
 use super::*;
+use crate::library::block_facts::OnBlocks;
 use crate::library::ghost::{self, Facts, Learnt, Look, Print, Prints, RaceKind, is_same_start};
 use crate::library::index::{DRIVE, FILE, PROGRAM, whence};
 
@@ -52,9 +53,14 @@ pub struct Fits {
     /// The tracks of the game that it fits.
     games: Vec<TrackSource>,
     /// The layout it says it was driven on. That may be one that somebody has built.
-    print: Option<Print>,
+    pub print: Option<Print>,
     /// By which rules it was driven, if that is known.
-    kind: Option<RaceKind>,
+    pub kind: Option<RaceKind>,
+    /// The blocks of one's own that it was driven on, and which track of the game that is.
+    pub own: Option<OnBlocks>,
+    pub plain: Option<TrackSource>,
+    /// The solution that it was driven on, if its file has the layout of that.
+    laid_out: Option<TrackSource>,
 }
 
 impl Fits {
@@ -105,6 +111,12 @@ pub struct Links {
     /// While the game is closed: the numbers and files of those that were on their tracks.
     waiting: Vec<(u32, String)>,
     watch: Option<Watch>,
+    /// One whose block is still on its way out of the library.
+    pub awaited: Option<super::own_blocks::Awaited>,
+    /// A drive that is to be watched on a solution that is not here, as soon as a file has come out of the library that has its layout.
+    lays_out: Option<(String, TrackSource)>,
+    /// The files that have the layout of a solution, by its fingerprint. Some may be gone.
+    layouts: HashMap<[u8; 20], Vec<String>>,
     /// Where a ghost can be from, by the hash of its file.
     pub places: HashMap<String, Fits>,
     /// The tracks that somebody has built and that can be opened: those in the open saves, as [`tmds_core::tracks::Track::identity`] has them, with the save and the
@@ -289,9 +301,10 @@ fn built_one(fits: &Fits, on: Option<&str>) -> Option<TrackSource> {
 
 /// What a file is as a ghost, with all of it.
 pub fn whole_ghost(name: &str, bytes: Vec<u8>) -> Option<WholeGhost> {
-    let Look::Ghost(facts) = ghost::look(&bytes) else {
+    let Look::Ghost(mut facts) = ghost::look(&bytes) else {
         return None;
     };
+    laid_out::note(&mut facts, &bytes);
     Some(WholeGhost {
         facts,
         name: name.to_owned(),
@@ -549,6 +562,9 @@ impl TmdsApp {
             .map(|(f, facts)| (f.to_owned(), facts.clone()))
             .collect();
         for (file, facts) in new {
+            if laid_out::given_away(&facts).is_some() {
+                self.has_a_layout(facts.track, &file);
+            }
             let fits = self.fits_of(&facts);
             self.desk.links.places.insert(file, fits);
         }
@@ -601,9 +617,11 @@ impl TmdsApp {
     }
 
     /// The name of the track that is built here and was laid out as this ghost says, but is not any more.
-    pub(super) fn had_layout(&self, facts: &Facts) -> Option<String> {
+    pub(super) fn had_layout(&self, facts: &Facts, on: Option<&str>) -> Option<String> {
         let print = facts.track?;
-        let is_puzzle = facts.kind == Some(RaceKind::Puzzle);
+        // A version that does not know the kind may have dropped it from the list: then the name says it.
+        let is_puzzle =
+            facts.kind == Some(RaceKind::Puzzle) || self.puzzle_solved(facts, on).is_some();
         let mut all = self.desk.links.built.iter();
         let is_alike = |b: &&BuiltHere| (b.is.kind == TrackKind::Puzzle) == is_puzzle;
         let found = all.find(|b| is_alike(b) && b.had.contains(&print.0))?;
@@ -613,24 +631,38 @@ impl TmdsApp {
     /// What such a ghost was driven on that is no track of the game and not here: `None` for a track of somebody's own, else the solution of a puzzle, and of
     /// which. That is in its name, or its start says it.
     pub(in crate::app) fn solution_of(&self, facts: &Facts, on: Option<&str>) -> Option<String> {
-        if facts.kind != Some(RaceKind::Puzzle) {
+        let puzzle = self.puzzle_solved(facts, on);
+        if puzzle.is_none() && facts.kind != Some(RaceKind::Puzzle) {
             return None;
         }
-        let named = on.and_then(TrackSource::parse_own).and_then(|t| t.puzzle());
+        let puzzle = puzzle.map_or_else(|| "a puzzle".to_owned(), |p| race_name(&p));
+        Some(format!("a solution of {puzzle}"))
+    }
+
+    /// Of which puzzle that is a solution, whether it is still there or not. Its name says it, also where a version before 2026-12-24 has dropped the kind from
+    /// the list; without a name the car's start does.
+    pub(super) fn puzzle_solved(&self, facts: &Facts, on: Option<&str>) -> Option<TrackSource> {
+        let named = on.and_then(TrackSource::parse_own);
+        let named = named.filter(|t| t.layout.map(Print) == facts.track);
+        let named = named.and_then(|t| t.puzzle());
+        if !(facts.kind == Some(RaceKind::Puzzle) || facts.kind.is_none() && named.is_some()) {
+            return None;
+        }
         let by_start = || {
             let rom = self.desk.game.as_ref()?;
             let all = self.desk.links.starts.get_or_init(|| puzzle_starts(rom));
             let found = all.iter().find(|p| is_same_start(p.1, facts.start));
             found.map(|p| p.0)
         };
-        let puzzle = named.or_else(by_start);
-        let puzzle = puzzle.map_or_else(|| "a puzzle".to_owned(), |p| race_name(&p));
-        Some(format!("a solution of {puzzle}"))
+        named.or_else(by_start)
     }
 
     /// Why a ghost of a track that somebody has built cannot be watched now.
     pub(in crate::app) fn why_not_here(&self, facts: &Facts, on: Option<&str>) -> String {
-        match (self.solution_of(facts, on), self.had_layout(facts)) {
+        if let Some(why) = self.why_no_block(facts) {
+            return format!("It was driven {why}.");
+        }
+        match (self.solution_of(facts, on), self.had_layout(facts, on)) {
             (None, Some(_)) => EARLIER.into(),
             (_, None) if self.is_in_the_bin(facts) => BINNED.into(),
             (None, None) => NOT_OPEN.into(),
@@ -665,11 +697,12 @@ impl TmdsApp {
     }
 
     /// How many drives in the library were made on a track with one of these layouts, which is none of the game's, and whether one of them can still be watched.
-    pub(super) fn drives_on(&self, had: &[[u8; 20]]) -> (usize, bool) {
+    /// The third: whether all of them can be, since their own files have the layout.
+    pub(super) fn drives_on(&self, had: &[[u8; 20]]) -> (usize, bool, bool) {
         let index = self.desk.library.index();
         let ghosts = index.into_iter().flat_map(Index::kept);
         let ghosts = ghosts.filter(|i| i.kind == GHOST);
-        let (mut count, mut is_there) = (0, false);
+        let (mut count, mut is_there, mut have_it) = (0, false, true);
         for i in ghosts {
             let on = i.on.as_deref();
             let Some(fits) = self.desk.links.places.get(&i.file) else {
@@ -678,21 +711,23 @@ impl TmdsApp {
             let is_built = built_one(fits, on).is_some() || fits.games.is_empty();
             if is_built && fits.print.is_some_and(|p| had.contains(&p.0)) {
                 count += 1;
-                is_there |= !self.places_of(fits, on).is_empty();
+                let places = self.places_of(fits, on);
+                is_there |= !places.is_empty();
+                have_it &= places.iter().any(|t| self.laid_out_by(*t).is_some());
             }
         }
-        (count, is_there)
+        (count, is_there, have_it)
     }
 
     /// What becomes of the drives that were made on tracks that go for good. `are_gone`: these are no tracks of the project any more.
     pub(super) fn made_on(&self, had: &[[u8; 20]], are_gone: bool) -> String {
-        let (n, is_there) = self.drives_on(had);
+        let (n, is_there, have_it) = self.drives_on(had);
         let drives = match n {
             0 => return String::new(),
             1 => " 1 drive was made on it. It stays in your library".to_owned(),
             n => format!(" {n} drives were made on it. They stay in your library"),
         };
-        match are_gone && is_there {
+        match are_gone && is_there || have_it {
             // Another track is laid out like it.
             true => format!("{drives}."),
             false => format!("{drives}, but can't be watched without that track."),
@@ -715,7 +750,7 @@ impl TmdsApp {
             let is_platform =
                 places.is_some_and(|p| p.iter().any(|t| t.kind == TrackKind::Platform));
             let is_unclear = is_platform || i.by_itself && facts.going.is_none();
-            is_unclear && !desk.unread.contains_key(&i.id)
+            (is_unclear || self.may_have_a_layout(i, facts)) && !desk.unread.contains_key(&i.id)
         };
         let items = library.index().into_iter().flat_map(|i| &i.items);
         let items = items.filter_map(|i| Some((i, i.ghost.as_ref()?)));
@@ -762,6 +797,12 @@ impl TmdsApp {
         if let Some(known) = known {
             desk.links.known.insert(item.own_file().to_owned(), known);
         }
+        if let Ok(bytes) = bytes
+            && let Some(layout) = laid_out::layout_in(bytes)
+        {
+            self.has_a_layout(Some(Print(layout.fingerprint())), &item.file);
+        }
+        let desk = &self.desk;
         !desk.wanted.iter().any(|(id, _)| *id == item.id)
     }
 
@@ -792,6 +833,12 @@ impl TmdsApp {
             games,
             print: facts.track.filter(|_| self.desk.game.is_some()),
             kind,
+            own: facts.own.clone(),
+            plain: self.plain_track(facts),
+            laid_out: laid_out::given_away(facts).and_then(|_| {
+                let print = facts.track.map(|p| p.0)?;
+                self.puzzle_solved(facts, None)?.solved_by(print)
+            }),
         }
     }
 
@@ -804,6 +851,7 @@ impl TmdsApp {
                 games: vec![on],
                 print: facts.track,
                 kind: kind_of(facts),
+                ..Fits::default()
             },
         }
     }
@@ -818,7 +866,10 @@ impl TmdsApp {
             links.own.iter().map(|o| o.0).chain(built)
         };
         if let Some(t) = built_one(fits, on) {
-            let is_there = self.open_race() == Some(t) || own().any(|o| o == t);
+            let is_there = self.open_race() == Some(t)
+                || own().any(|o| o == t)
+                || self.with_its_block(fits) == Some(t)
+                || t.puzzle().is_some() && self.laid_out_by(t).is_some();
             return is_there.then_some(t).into_iter().collect();
         }
         if !fits.games.is_empty() || fits.print.is_none() {
@@ -834,6 +885,8 @@ impl TmdsApp {
         // A puzzle's drive is on none of those that somebody has built.
         let is_puzzle = fits.kind == Some(RaceKind::Puzzle);
         let first = first.or_else(|| all().find(|t| !is_puzzle && fits.has_layout_of(*t)));
+        let first = first.or_else(|| self.with_its_block(fits));
+        let first = first.or(fits.laid_out);
         first.into_iter().collect()
     }
 
@@ -845,6 +898,13 @@ impl TmdsApp {
 
     /// As [`race_name`], and of a built track which save it is in: its own name is only shown where the track is.
     pub(super) fn place_name(&self, t: &TrackSource) -> String {
+        let mut on_blocks = self.desk.links.places.values().filter(|f| f.own.is_some());
+        if t.layout.is_some()
+            && let Some(name) = on_blocks.find(|f| f.has_layout_of(*t))
+            && let Some(name) = self.on_which_block(name)
+        {
+            return name;
+        }
         let own = self.desk.links.own.iter().find(|o| o.0 == *t);
         let save = own.and_then(|o| self.desk.saves.iter().find(|s| s.id == o.1));
         match save {
@@ -857,7 +917,17 @@ impl TmdsApp {
                     Some(puzzle) => format!("your solution of {}", race_name(&puzzle)),
                     None => format!("your track \"{}\"", b.of.name),
                 };
-                built.map_or_else(|| race_name(t), name)
+                let puzzle = t.puzzle().filter(|_| t.layout.is_some());
+                let has_been = |p: TrackSource| {
+                    let print = t.layout?;
+                    let mut built = self.desk.links.built.iter();
+                    let is_it = |b: &BuiltHere| b.is.puzzle() == Some(p) && b.had.contains(&print);
+                    built
+                        .any(is_it)
+                        .then(|| format!("an earlier state of your solution of {}", race_name(&p)))
+                };
+                let or = || puzzle.and_then(has_been).unwrap_or_else(|| race_name(t));
+                built.map_or_else(or, name)
             }
         }
     }
@@ -1720,9 +1790,10 @@ impl TmdsApp {
         match self.places(file, on.as_deref())[..] {
             [] if self.is_of_a_built_one(file, on.as_deref()) => {
                 let is_binned = facts.as_ref().is_some_and(|f| self.is_in_the_bin(f));
+                let block_is = facts.as_ref().is_some_and(|f| self.is_its_block_binned(f));
                 let why = facts.map(|f| self.why_not_here(&f, on.as_deref()));
                 let why = why.unwrap_or_else(|| NOT_OPEN.into());
-                let leads = is_binned && why == BINNED;
+                let leads = is_binned && why == BINNED || block_is;
                 self.warn(why, leads.then_some(Do::OpenBin));
             }
             [] => self.warn(NO_RACE.into(), None),
@@ -1758,6 +1829,12 @@ impl TmdsApp {
         self.mode = view_named(&titles, FIRST_VIEW);
         self.desk.page = Page::Views;
         let is_driving = self.host.shell().session().state().drive.is_on();
+        if self.open_race() != Some(on) && self.watch_with_block(file, on) {
+            return;
+        }
+        if self.open_race() != Some(on) && self.watch_laid_out(file, on) {
+            return;
+        }
         if self.open_race() != Some(on) || is_driving {
             let mut is_shown = false;
             for v in &mut self.source_views {
@@ -1768,6 +1845,88 @@ impl TmdsApp {
                 return self.warn(NOT_OPEN.into(), None);
             }
         }
+        self.watch_here(file, on);
+    }
+
+    // --- solutions that are not here any more -----------------------------------------------------------
+
+    /// All solutions that are here, as they are laid out now.
+    pub(super) fn solutions_now(&self) -> impl Iterator<Item = TrackSource> + '_ {
+        let all = self.desk.links.built.iter().map(|b| b.is);
+        all.filter(|t| t.puzzle().is_some() && t.layout.is_some())
+    }
+
+    fn has_a_layout(&mut self, print: Option<Print>, file: &str) {
+        let Some(Print(print)) = print else { return };
+        let files = self.desk.links.layouts.entry(print).or_default();
+        if !files.iter().any(|f| f == file) {
+            files.push(file.to_owned());
+        }
+    }
+
+    /// A drive whose file has this solution's layout, and is there.
+    fn laid_out_by(&self, on: TrackSource) -> Option<&str> {
+        let desk = &self.desk;
+        let mut files = desk.links.layouts.get(&on.layout?)?.iter();
+        let is_there = |f: &&String| {
+            let item = desk.library.with_file(f);
+            item.is_some_and(|i| !desk.unread.contains_key(&i.id))
+                || desk.ghosts.iter().any(|g| g.held.file.sha1 == **f)
+        };
+        files.find(is_there).map(String::as_str)
+    }
+
+    /// Whether a drive on a solution that is not here may have its layout, although the list does not say so: a version that does not know of it has written the
+    /// list. Its file is read once in each visit.
+    fn may_have_a_layout(&self, i: &Item, facts: &Facts) -> bool {
+        let on = i.on.as_deref().filter(|_| i.kind == GHOST);
+        let on = on.and_then(TrackSource::parse_own);
+        on.is_some_and(|t| t.puzzle().is_some())
+            && i.from.as_deref() == Some(DRIVE)
+            && laid_out::given_away(facts).is_none()
+            && self.places(&i.file, i.on.as_deref()).is_empty()
+    }
+
+    /// Shows a drive on a solution that was changed since, or is gone, by the layout in a drive's file. Whether there is one.
+    fn watch_laid_out(&mut self, file: &str, on: TrackSource) -> bool {
+        if on.puzzle().is_none() || self.desk.links.built.iter().any(|b| b.is == on) {
+            return false;
+        }
+        let Some(by) = self.laid_out_by(on).map(str::to_owned) else {
+            return false;
+        };
+        self.desk.links.lays_out = Some((file.to_owned(), on));
+        let open = self.desk.ghosts.iter().map(|g| &g.held.file);
+        let open = open.into_iter().find(|f| f.sha1 == by).map(Rc::clone);
+        if let Some(open) = open {
+            self.lay_out(&open.bytes);
+        } else if let Some(id) = self.desk.library.with_file(&by).map(|i| i.id.clone()) {
+            self.want(id, Want::LayOut);
+        }
+        true
+    }
+
+    /// That file is there.
+    pub(super) fn lay_out(&mut self, bytes: &[u8]) {
+        let Some((file, on)) = self.desk.links.lays_out.take() else {
+            return;
+        };
+        let layout = laid_out::layout_in(bytes);
+        let layout = layout.filter(|l| Some(l.fingerprint()) == on.layout);
+        let mut views = self.source_views.iter_mut();
+        let is_shown = layout.is_some_and(|l| views.any(|v| v.open_laid_out(on, &l)));
+        if is_shown && self.open_race() == Some(on) {
+            self.watch_here(&file, on);
+        } else {
+            self.warn(
+                "This drive's solution can't be shown any more.".into(),
+                None,
+            );
+        }
+    }
+
+    /// Its track is open.
+    pub(super) fn watch_here(&mut self, file: &str, on: TrackSource) {
         let gone = self.desk.links.of(file).filter(|l| l.gone);
         if let Some(number) = gone.map(|l| l.number)
             && self.host.shell().session().put_this_back(number)

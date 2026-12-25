@@ -951,6 +951,7 @@ fn retries_come_back_after_the_live_version() {
             track: Some(super::super::ghost::Print([7; 20])),
             retries,
             kind: None,
+            own: None,
             // Any number: it only has to come along.
             going: retries,
             more: more.as_object().expect("a map").clone(),

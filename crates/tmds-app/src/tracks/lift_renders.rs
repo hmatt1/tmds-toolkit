@@ -2,125 +2,22 @@
 
 use std::rc::Rc;
 
-use tmds_core::blocks::lift::{self, Corner, FIELDS, LookPiece, look_pieces};
+use tmds_core::blocks::lift::{FIELDS, look_pieces};
 use tmds_core::blocks::lift::{GroundPicture, Kind};
 use tmds_core::blocks::{Ground, Grounds, Lift, change_look, lift_look};
 use tmds_core::hzc::Hzc;
 use tmds_core::nsbmd::Nsbmd;
 use tmds_core::pieces::{collision_file, low_model, model_file};
 use tmds_core::tracks::TimeOfDay;
-use tmds_render::{
-    MaterialTexture, Mesh, Primitive, PrimitiveKind, RenderModel, Renderer, Rgb5, RgbaTexture,
-    Vertex,
-};
+use tmds_render::Renderer;
+
+use tmds_models::lifted::{cut_out, model_of};
 
 use super::camera::Mode;
 use super::rom_tests::{load_all, render_dir, view};
 use super::scene::{self, Motion, Spec, Use};
 use super::stage::Loaded;
 use crate::viewers::SourceView;
-
-/// The model anew, of such pieces. `paint`: for a ground its picture, cut out.
-fn model(
-    from: &RenderModel,
-    all: &[LookPiece],
-    paint: &dyn Fn(Ground) -> (GroundPicture, RgbaTexture),
-) -> RenderModel {
-    let (mut materials, mut textures) = (from.materials.clone(), from.textures.clone());
-    let mut painted: Vec<(Ground, usize, GroundPicture)> = Vec::new();
-    let mut meshes: Vec<Mesh> = from
-        .meshes
-        .iter()
-        .map(|m| Mesh {
-            material: m.material,
-            billboard: m.billboard,
-            ..Mesh::default()
-        })
-        .collect();
-    for p in all {
-        let has = |what: usize| p.of & what != 0;
-        let vertex = |c: &Corner<{ lift::NUMBERS }>| {
-            let w = |k: usize| c.with[k] as f32;
-            Vertex {
-                position: c.at.map(|v| v as f32 / 4096.0),
-                normal: has(lift::HAS_DIRECTION)
-                    .then(|| std::array::from_fn(|k| w(lift::DIRECTION + k) / 512.0)),
-                lit: has(lift::IS_LIT),
-                color: has(lift::HAS_COLOUR).then(|| {
-                    let c = |k: usize| ((c.with[lift::COLOUR + k] + 8) / 16) as u8;
-                    Rgb5::new(c(0), c(1), c(2))
-                }),
-                texcoord: has(lift::IS_ON_THE_PICTURE)
-                    .then(|| [w(lift::ON) / 16.0, w(lift::ON + 1) / 16.0]),
-            }
-        };
-        let mut v: Vec<Vertex> = p.corners.iter().map(vertex).collect();
-        let mut mesh = p.of / 16;
-        if let Some(ground) = p.ground {
-            if !painted.iter().any(|q| q.0 == ground) {
-                let (picture, texture) = paint(ground);
-                let mut material = materials[meshes[mesh].material].clone();
-                material.texture = Some(MaterialTexture {
-                    texture: textures.len(),
-                    repeat_s: true,
-                    repeat_t: true,
-                    flip_s: false,
-                    flip_t: picture.is_mirrored,
-                    texgen: tmds_render::TexGen::TexCoord,
-                    matrix: tmds_render::math::IDENTITY4,
-                    envmap: false,
-                    orig_size: [texture.width, texture.height],
-                });
-                textures.push(texture);
-                materials.push(material);
-                meshes.push(Mesh {
-                    material: materials.len() - 1,
-                    ..Mesh::default()
-                });
-                painted.push((ground, meshes.len() - 1, picture));
-            }
-            let (_, own, picture) = painted.iter().find(|q| q.0 == ground).expect("there");
-            mesh = *own;
-            for (v, c) in v.iter_mut().zip(&p.corners) {
-                v.texcoord = Some(picture.place(c.at, 1).map(|t| t as f32 / 16.0));
-            }
-        }
-        let (kind, vertices) = match v.len() {
-            4 => (PrimitiveKind::Quads, v),
-            n => (
-                PrimitiveKind::Triangles,
-                (1..n - 1).flat_map(|k| [v[0], v[k], v[k + 1]]).collect(),
-            ),
-        };
-        meshes[mesh].primitives.push(Primitive { kind, vertices });
-    }
-    RenderModel {
-        meshes,
-        materials,
-        textures,
-    }
-}
-
-/// The part of a picture that is repeated.
-fn cut_out(model: &RenderModel, picture: &GroundPicture) -> RgbaTexture {
-    let all = &model.textures;
-    let whole = all
-        .iter()
-        .find(|t| t.name.eq_ignore_ascii_case(picture.picture));
-    let names = || all.iter().map(|t| &t.name[..]).collect::<Vec<_>>();
-    let whole = whole.unwrap_or_else(|| panic!("{picture:?}: {:?}", names()));
-    let [x, y, w, h] = picture.part.map(usize::from);
-    let row = |y: usize| {
-        let from = (y * whole.width as usize + x) * 4;
-        &whole.rgba[from..from + w * 4]
-    };
-    RgbaTexture {
-        name: whole.name.clone(),
-        width: w as u32,
-        height: h as u32,
-        rgba: (y..y + h).flat_map(row).copied().collect(),
-    }
-}
 
 type Fields = fn(usize, usize) -> Option<Ground>;
 /// Each ground across the road, one after the other.
@@ -308,9 +205,12 @@ fn write_lifted_blocks() {
                     let all = others
                         .borrow_mut()
                         .convert(stage.plan.colours(), &spec, &read);
-                    (picture, cut_out(&all.expect("converts").model, &picture))
+                    let all = all.expect("converts").model;
+                    Ok((picture, cut_out(&all, &picture).expect("its picture")))
                 };
-                let gpu = r.upload(&model(&game, &lifted, &paint)).expect("upload");
+                let gpu = r
+                    .upload(&model_of(&game, &lifted, &paint).expect("its model"))
+                    .expect("upload");
                 let old = stage.models[stage.plan.draws[draw].spec]
                     .clone()
                     .expect("loaded");

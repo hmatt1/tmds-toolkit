@@ -328,6 +328,11 @@ impl Recipe {
         Ok(lifted)
     }
 
+    /// Whether this shape is what came out of it. If not, somebody has changed it elsewhere, and what the recipe says is not what is driven on.
+    pub fn has_made(&self, is_raised: bool, shape: &Shape) -> bool {
+        self.made.get(SHAPES[usize::from(is_raised)]) == Some(&sum(shape))
+    }
+
     /// Notes what came out, so that a change made elsewhere is seen, and whoever gets only the recipe can compare.
     pub fn note(&mut self, lifted: &Lifted) {
         for (name, shape) in SHAPES.into_iter().zip([&lifted.ground, &lifted.raised]) {

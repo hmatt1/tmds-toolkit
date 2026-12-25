@@ -508,7 +508,7 @@ impl TmdsApp {
                 }
                 _ => " None that you have stored there is faster.",
             };
-            let made_on = self.made_on_these(items);
+            let made_on = self.made_on_these(items) + &self.driven_on_these(items);
             return format!(
                 "Delete \"{}\" for good?{about}{made_on}{fastest} Nobody can bring it back after that.",
                 self.desk.built.called(one)
@@ -1034,6 +1034,7 @@ impl TmdsApp {
                 TRACK => i.name.clone(),
                 SAVE => format!("Save · {} · holds player names", rules::size(i.len)),
                 MODEL => format!("Model · {}", rules::size(i.len)),
+                BLOCK => format!("Block · {}", rules::size(i.len)),
                 SCRIPT => format!("Script · {}", rules::size(i.len)),
                 _ => format!("File · {}", rules::size(i.len)),
             };

@@ -579,6 +579,7 @@ fn a_moved_start_takes_its_lamps_along() {
                         .as_ref()
                         .expect("it")
                         .places(track, &p.stage().expect("a stage").plan)
+                        .concat()
                 };
                 let plan = |v: &mut TracksView, up: f32| {
                     let stage = v.screen.picture.shown.as_mut().expect("a stage");

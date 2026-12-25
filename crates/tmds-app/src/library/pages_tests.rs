@@ -132,6 +132,7 @@ fn draw(c: &mut Case, clicked: &mut Option<Act>) -> impl FnMut(&mut egui::Ui) {
                 })
                 .into_iter()
                 .collect(),
+            has_blocks: false,
             kept: c.known.then_some(GAME_LEN),
             left: c.left,
             bin: (!c.bin.is_empty()).then_some(&bin),

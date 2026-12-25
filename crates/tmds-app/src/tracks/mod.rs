@@ -74,6 +74,8 @@ mod over;
 mod over_rom_tests;
 mod own;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod own_block_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 pub use own::tests::saved;
 mod physics;
 mod picture;
@@ -275,6 +277,8 @@ struct TracksView {
     list: ghost_list::GhostList,
     editor: editor::Editor,
     builder: build::Builder,
+    /// The solution that was opened last by the layout in a drive's file, since it is not here any more.
+    laid_out: Option<(TrackSource, tmds_core::ghosts::TrackLayout)>,
     lab: physics::LabView,
     /// What the game draws over the picture.
     foreground: foreground::Foreground,
@@ -381,6 +385,7 @@ impl TracksView {
             list: ghost_list::GhostList::default(),
             editor: editor::Editor::default(),
             builder: build::Builder::default(),
+            laid_out: None,
             lab: physics::LabView::default(),
             foreground,
             rigs: None,
@@ -928,7 +933,7 @@ impl TracksView {
             return None;
         };
         let mut all = data.entries.iter();
-        let i = all.position(|e| e.source == o.track.source)?;
+        let i = all.position(|e| e.source == o.bare.source)?;
         self.names.get(i).cloned()
     }
 
@@ -1379,10 +1384,13 @@ impl TracksView {
         let name = data
             .entries
             .iter()
-            .position(|e| e.source == t.source)
+            .position(|e| e.source == o.bare.source)
             .and_then(|i| self.names.get(i))
             .map_or("Track", String::as_str);
         ui.heading(name);
+        if let Some(text) = self.with_which_block() {
+            ui.label(text);
+        }
         ui.label(scene::kind_hint(kind));
         if kind == TrackKind::Puzzle {
             self.solve_button(ui, t.source);
@@ -1879,6 +1887,10 @@ impl SourceView for TracksView {
         self.show_my_block(Rc::clone(block));
     }
 
+    fn use_block(&mut self, file: &Rc<tmds_core::blocks::BlockFile>) -> Result<(), String> {
+        self.use_own_block(file)
+    }
+
     fn open_track(&mut self, track: TrackSource) -> bool {
         if matches!(self.state, DataState::NotRead | DataState::Reading) {
             self.read_data();
@@ -1892,6 +1904,14 @@ impl SourceView for TracksView {
         self.open(track);
         self.reveal = true;
         true
+    }
+
+    fn open_laid_out(
+        &mut self,
+        track: TrackSource,
+        layout: &tmds_core::ghosts::TrackLayout,
+    ) -> bool {
+        self.show_laid_out(track, layout)
     }
 
     fn set_saves(&mut self, saves: &[OpenSave], arrived: Option<u32>) -> bool {

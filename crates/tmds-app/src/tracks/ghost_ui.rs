@@ -88,8 +88,11 @@ pub fn car_problem(
 impl TracksView {
     /// The ghosts of a track that has just been opened, waiting at the start. The session reads them.
     pub(super) fn open_ghosts(&mut self) {
-        let track = self.opened.as_ref().map(|o| Arc::clone(&o.track));
-        self.playback.studio.bring_shown(track.clone());
+        let opened = self.opened.as_ref();
+        // What is copied from it has the game's blocks.
+        let bare = opened.map(|o| Arc::clone(&o.bare));
+        self.playback.studio.bring_shown(bare);
+        let track = opened.map(|o| Arc::clone(&o.track));
         let race = track.map_or_else(|| self.no_race(), |t| self.drive_on(t));
         self.no_drive = race.err().map(|e| e.message);
         self.screen.picture.lines.clear();

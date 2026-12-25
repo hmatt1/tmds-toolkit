@@ -14,10 +14,10 @@ use std::collections::HashMap;
 
 use tmds_core::custom::{RetryGoals, TimeGoals, TrackHeader};
 use tmds_core::hzc::Hzc;
-use tmds_core::pieces::{CodeTables, Environment, Role, collision_file, model_file};
+use tmds_core::pieces::{CodeTables, Environment, Role, model_file};
 use tmds_core::tracks::{
-    self as core, Difficulty, HudTime, Medals, TimeOfDay, Track, TrackKind, TrackSource,
-    TrackTable, TriggerKind,
+    self as core, Difficulty, HudTime, Medals, ShapeSource, TimeOfDay, Track, TrackKind,
+    TrackSource, TrackTable, TriggerKind,
 };
 use tmds_render::overlay::{LineOverlay, surface_color};
 use tmds_render::presets::RaceConfig;
@@ -343,14 +343,21 @@ pub fn collision_overlay(
     });
     for (name, matrix) in bodies {
         let Some(name) = name else { continue };
-        let path = collision_file(name).to_ascii_lowercase();
-        if !meshes.contains_key(&path) {
-            let bytes = read(&path).ok_or_else(|| format!("{path}: not in the game's files"))?;
-            let mesh = Hzc::parse(&bytes).map_err(|e| format!("{path}: {e}"))?;
-            meshes.insert(path.clone(), mesh);
-        }
-        let Some(mesh) = meshes.get(&path) else {
-            continue;
+        let mesh = match track.placement.shape_source(name) {
+            ShapeSource::Own(shape) => shape.mesh(),
+            ShapeSource::Game(path) => {
+                let path = path.to_ascii_lowercase();
+                if !meshes.contains_key(&path) {
+                    let bytes =
+                        read(&path).ok_or_else(|| format!("{path}: not in the game's files"))?;
+                    let mesh = Hzc::parse(&bytes).map_err(|e| format!("{path}: {e}"))?;
+                    meshes.insert(path.clone(), mesh);
+                }
+                let Some(mesh) = meshes.get(&path) else {
+                    continue;
+                };
+                mesh
+            }
         };
         let edges = mesh.edges();
         let max = tr::overlay::limits::MAX_OVERLAY_LINES;

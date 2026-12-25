@@ -153,7 +153,8 @@ impl TracksView {
         };
         self.time_of_day = track.table.time_of_day;
         let bare = track;
-        let track = self.dressed(&bare);
+        // Whoever tries out what they build drives on the game's blocks: with another ground it would be another track than the one that is built.
+        let track = self.dressed_in_looks(&bare);
         let (markers, labels) = scene::markers(&track);
         let marked = (Arc::clone(&track), markers);
         self.screen.picture.set_track(Some(marked));
