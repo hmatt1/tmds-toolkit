@@ -20,6 +20,8 @@ use crate::vfs::Vfs;
 const SURELY: usize = 16;
 /// So many are the game's as well if they are at least a quarter of its track.
 const OF_A_SMALL_ONE: usize = 8;
+/// So many of a small one, where the track says that it was begun from that. One block alone lies nowhere in particular.
+const PAIR: usize = 2;
 
 /// A track of the game, its blocks in the order of its editor ([`Layout::from_blocks`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -225,12 +227,14 @@ fn as_the_game_has_it(left: &[(usize, Block)], game: &[Block]) -> Same {
 
 /// What of this track is the game's. `solves`: the puzzle that it is a solution of. Its blocks are the game's then, however few they are.
 ///
-/// A track of the game with fewer than [`OF_A_SMALL_ONE`] blocks is found if all of it is there: there are three, and each is a puzzle.
+/// A track of the game with fewer than [`OF_A_SMALL_ONE`] blocks is found if all of it is there: there are three, and each is a puzzle. `begun_from`: what the track says
+/// that it was begun from. **That is only a hint, and only makes it stricter:** of such a small one a pair of its blocks is enough then, and of all others it changes nothing.
 pub fn find(
     rules: &Rules<'_>,
     layout: &Layout,
     games: &[GameTrack],
     solves: Option<TrackSource>,
+    begun_from: Option<TrackSource>,
 ) -> Found {
     let env = layout.environment();
     let of_env = games.iter().filter(|g| g.layout.environment() == env);
@@ -254,16 +258,17 @@ pub fn find(
     let mut are_small = false;
     loop {
         let mut best: Option<(&GameTrack, usize, Shift, Same)> = None;
-        let is_it = |common: usize, of: usize| match are_small {
+        let is_it = |g: &GameTrack, common: usize, of: usize| match are_small {
             false => is_the_games(common, of),
-            true => of < OF_A_SMALL_ONE && common == of,
+            true if of >= OF_A_SMALL_ONE => false,
+            true => common == of || common >= PAIR && Some(g.source) == begun_from,
         };
         for (g, blocks) in &games {
             let Some((shift, same)) = in_common(rules, env, &left, blocks) else {
                 continue;
             };
             let is_better = best.as_ref().is_none_or(|b| same.len() > b.3.len());
-            if is_better && is_it(same.len(), blocks.len()) {
+            if is_better && is_it(g, same.len(), blocks.len()) {
                 best = Some((g, blocks.len(), shift, same));
             }
         }
@@ -282,6 +287,7 @@ pub fn find(
         }
     }
 }
+
 /// The track without what is the game's.
 pub fn pack(layout: &Layout, found: &Found) -> Shared {
     let mut of: HashMap<usize, (usize, usize)> = HashMap::new();

@@ -6,7 +6,7 @@ use tmds_core::build::shared::{Found, GameTrack, find, pack, unpack};
 use tmds_core::build::{Block, Layout, MAX_BLOCKS, Rules};
 use tmds_core::pieces::Catalog;
 use tmds_core::rom::Rom;
-use tmds_core::tracks::TrackKind;
+use tmds_core::tracks::{TrackKind, TrackSource};
 use tmds_core::vfs::Vfs;
 
 /// The same numbers each time.
@@ -74,7 +74,7 @@ fn every_track_of_the_game_is_told() {
     println!("reading {} tracks: {:?}", games.len(), begun.elapsed());
     assert_eq!(games.len(), 123);
     let back = |l: &Layout| {
-        let found = find(&rules, l, &games, None);
+        let found = find(&rules, l, &games, None, None);
         let again = unpack(&rules, &pack(l, &found), &games).expect("whole");
         assert!(again.has_same_blocks(l));
         found
@@ -98,6 +98,24 @@ fn every_track_of_the_game_is_told() {
         assert_eq!(owned(&g.layout, &found), 0, "{name}");
         unchanged += 1;
         small += usize::from(all.len() < 8);
+        // One with a block taken away, whichever, is known by what it was begun from. That changes nothing for any other.
+        for gone in (0..all.len()).filter(|_| (3..8).contains(&all.len())) {
+            let mut less = all.clone();
+            less.remove(gone);
+            let less = of(&less);
+            let found = find(&rules, &less, &games, None, Some(g.source));
+            assert_eq!(
+                (found.changed, owned(&less, &found)),
+                (Some(1), 0),
+                "{name}"
+            );
+            let other = TrackSource::parse("sta/easy/0");
+            assert_eq!(find(&rules, &less, &games, None, other).parts, [], "{name}");
+        }
+        if all.len() >= 8 {
+            let hinted = find(&rules, &g.layout, &games, None, Some(g.source));
+            assert_eq!(hinted, found, "{name}");
+        }
         // With four blocks more it still is, where there is room for them.
         if all.len() + 4 <= MAX_BLOCKS {
             let more = with_more(&rules, &g.layout, 4);
@@ -110,7 +128,7 @@ fn every_track_of_the_game_is_told() {
         if g.source.kind == TrackKind::Puzzle {
             puzzles += 1;
             let solved = with_more(&rules, &g.layout, 20);
-            let found = find(&rules, &solved, &games, Some(g.source));
+            let found = find(&rules, &solved, &games, Some(g.source), None);
             let (part, same) = &found.parts[0];
             assert_eq!((part.track, same.len()), (g.source, all.len()), "{name}");
             assert_eq!((part.shift.rotation, part.shift.moved), (0, [0; 3]));

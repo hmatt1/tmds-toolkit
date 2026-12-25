@@ -35,6 +35,11 @@ const TELL_AFTER: Duration = Duration::from_secs(12);
 /// So often it is looked whether something has come, where nothing else wakes the window.
 const LOOK_EVERY: Duration = Duration::from_millis(250);
 const NO_ANSWER: &str = "The track is not open yet: your library hasn't answered. It opens as soon as that does, or in a moment without it.";
+/// Of a drive that is ticked, when the file was to be saved.
+const NOT_READ: &str = "Nothing was saved: a drive that you have ticked is in your library, and that doesn't answer. Take its tick away, or try again later.";
+/// While the file was still waiting for one.
+const CHOSEN_ANEW: &str =
+    "Nothing was saved yet: you have changed what goes along. Press the button again.";
 const NO_BLOCKS: &str =
     "The track is not open yet: the blocks of your game are still being read. It opens by itself.";
 
@@ -131,6 +136,11 @@ impl Give {
     pub fn is_done(&self) -> bool {
         self.takes.is_none() && self.compared.is_empty() && self.told.is_none()
     }
+
+    /// A ghost waits for one in the library to be read.
+    pub fn compares(&self) -> bool {
+        self.compared.iter().any(|c| !c.with.is_empty())
+    }
 }
 
 fn is_of(kind: Option<RaceKind>, track: TrackKind) -> bool {
@@ -173,6 +183,21 @@ fn may_go(file: &BlockFile, games: Option<&GamesShapes>) -> Result<(), &'static 
             "it is based on a block whose maker wants to be asked first, or has said nothing",
         );
     }
+    // Some licences hold for whatever is made of the block, too.
+    let mut before = file.based_on.iter().map(|b| b.licence.as_ref());
+    let is_free = |l: Option<&Licence>| matches!(l, Some(Licence::Cc0 | Licence::CcBy));
+    let keeps_to = |l: Option<&Licence>| match &file.licence {
+        Some(own) => own.may_follow(l),
+        None => is_free(l),
+    };
+    if !before.all(keeps_to) {
+        return Err(match file.licence {
+            Some(_) => "its licence allows more than that of a block it is based on",
+            None => {
+                "it has no licence yet, and one that it is based on asks for the same as its own"
+            }
+        });
+    }
     match file.origin(games).answer() {
         FromTheGame::NothingFound => Ok(()),
         FromTheGame::Yes => Err("it was made from something of the game"),
@@ -193,13 +218,15 @@ fn tells(file: &BlockFile) -> String {
     let based_on = file.based_on.iter().map(|b| {
         let name = b.name.as_deref().unwrap_or("one without a name");
         let by = b.author.as_ref().map(|a| format!(" by {a}"));
-        format!("\"{name}\"{}", by.unwrap_or_default())
+        let licence = b.licence.as_ref().map(|l| format!(", {}", l.name()));
+        let (by, licence) = (by.unwrap_or_default(), licence.unwrap_or_default());
+        format!("\"{name}\"{by}{licence}")
     });
     let based_on: Vec<String> = based_on.collect();
     if !based_on.is_empty() {
         all.push(format!(
             "the blocks it is based on ({})",
-            based_on.join(", ")
+            based_on.join("; ")
         ));
     }
     let last = all.pop().unwrap_or_default();
@@ -221,6 +248,14 @@ impl Share {
         let all = self.blocks.iter().enumerate();
         all.filter(move |(_, b)| on().any(|k| b.facts.is_of(k)))
             .map(|(i, _)| i)
+    }
+
+    /// All that somebody can choose on the page.
+    fn asked_for(&self) -> (bool, Option<String>, Vec<bool>) {
+        let drives = self.drives.iter().map(|d| d.is_ticked);
+        let ticks = drives.chain(self.blocks.iter().map(|b| b.is_ticked));
+        let author = self.with_author.then(|| self.author.clone());
+        (self.with_name, author, ticks.collect())
     }
 
     fn ticked(&self) -> usize {
@@ -394,8 +429,19 @@ impl TmdsApp {
             return;
         }
         let waits = |d: &Drive| d.is_ticked && d.bytes.is_none();
-        if share.is_wanted && !share.drives.iter().any(waits) && !self.desk.saver.is_busy() {
-            self.save_shared(ctx);
+        let waits = share.drives.iter().any(waits);
+        if !share.is_wanted || self.desk.saver.is_busy() {
+            return;
+        }
+        if !waits {
+            return self.save_shared(ctx);
+        }
+        if !self.desk.can_keep()
+            && let Some(share) = &mut self.desk.give.share
+        {
+            // Nobody reads it now. Whoever still wants the file says so again: it is not to come by itself some time later.
+            share.is_wanted = false;
+            share.trouble = Some(NOT_READ.into());
         }
     }
 
@@ -481,6 +527,7 @@ impl TmdsApp {
             self.desk.page = Page::Views;
             return;
         };
+        let before = share.asked_for();
         let page = egui::ScrollArea::vertical().id_salt("share");
         page.auto_shrink([false, false]).show(ui, |ui| {
             leaves = ui.button("Back").clicked();
@@ -578,6 +625,9 @@ impl TmdsApp {
             if is_unnamed {
                 ui.weak("Type what you want to be called, or take that tick away.");
             }
+            if share.is_wanted {
+                ui.weak("A drive is being read out of your library.");
+            }
             if let Some(why) = &share.trouble {
                 let color = ui.visuals().error_fg_color;
                 ui.add(egui::Label::new(egui::RichText::new(why).color(color)).wrap());
@@ -585,8 +635,14 @@ impl TmdsApp {
             ui.add_space(4.0);
             ui.add(egui::Label::new(egui::RichText::new("Never in the file: your times, earlier states of the track, and where anything is on your device.").weak()).wrap());
         });
+        if share.is_wanted && share.asked_for() != before {
+            // What was asked for was another file.
+            share.is_wanted = false;
+            share.trouble = Some(CHOSEN_ANEW.into());
+        }
         if saves {
             share.is_wanted = true;
+            share.trouble = None;
             ui.ctx().request_repaint();
         }
         if leaves {
@@ -796,11 +852,8 @@ impl TmdsApp {
             let Ok(file) = BlockFile::read(bytes) else {
                 continue;
             };
-            let facts = BlockFacts::of(&file);
-            let same = |b: &BlockFacts| {
-                (&b.stands_for, &b.ground, &b.raised)
-                    == (&facts.stands_for, &facts.ground, &facts.raised)
-            };
+            let facts = self.facts_of_block(&file);
+            let same = |b: &BlockFacts| b.has_same_shapes(&facts);
             let index = self.desk.library.index().into_iter();
             let is_there = index
                 .flat_map(Index::kept)
@@ -814,12 +867,13 @@ impl TmdsApp {
                 false => Err("Blocks are only used out of your library, and that stores nothing at the moment.".into()),
             };
             match (kept, written) {
-                (Ok(()), Ok(hash)) => all.push((hash.to_string(), file.name.clone())),
+                // As the library calls it: there may have been another one of that name.
+                (Ok(name), Ok(hash)) => all.push((hash.to_string(), name)),
                 (Err(why), _) => trouble.push_str(&format!(
                     " Its block \"{}\" could not be stored: {why}",
                     file.name
                 )),
-                (Ok(()), Err(_)) => {}
+                (Ok(_), Err(_)) => {}
             }
         }
         (all, trouble)

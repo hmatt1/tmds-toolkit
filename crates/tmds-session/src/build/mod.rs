@@ -187,6 +187,12 @@ impl Record {
         self.version
     }
 
+    /// The track of the game that it says it was begun from. Only a hint: what is the game's is found by comparing.
+    pub(crate) fn begun_from(&self) -> Option<TrackSource> {
+        let from = self.rest.get("begun_from")?.get("track")?;
+        TrackSource::parse(from.as_str()?)
+    }
+
     /// Whether it is a copy of a track of the game that is still laid out as it was made.
     pub fn is_like_the_games(&self, kit: &BlockKit, of: &BuiltTrack) -> bool {
         let from = self.rest.get("begun_from");

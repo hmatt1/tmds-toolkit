@@ -5,6 +5,7 @@
 //!
 //! A file from somebody else becomes a track like any other: what it lacks comes out of the reader's own game, and it is stored in the plain form ([`super::file`]).
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::marker::PhantomData;
 
@@ -29,7 +30,7 @@ use crate::history::{By, Caller};
 use crate::names::{GhostKey, track_title};
 use crate::own::{MAX_NAME, clean_name, clean_text, from_base64, to_base64};
 use crate::rival::Whence;
-use crate::session::Session;
+use crate::session::{Session, State};
 
 /// What the shared form needs. A version that knows only solutions would take the runs for broken blocks.
 pub(super) const SHARED: u32 = 3;
@@ -289,7 +290,8 @@ impl BlockKit {
             return no("empty", "there is no block on this track yet".into());
         }
         let games = self.games_tracks()?;
-        let found = find(&self.rules(), &of.layout, games, record.solves());
+        let (solves, begun_from) = (record.solves(), record.begun_from());
+        let found = find(&self.rules(), &of.layout, games, solves, begun_from);
         let tracks = each_once(found.parts.iter().map(|(p, _)| p.track));
         if let Some(puzzle) = self.puzzle_of(record)? {
             // What the game has there anybody has, and one's own blocks are the solution, however few they are.
@@ -774,6 +776,24 @@ pub struct TrackExported {
     pub missing_blocks: Vec<String>,
 }
 
+/// Whether a ghost was driven here, by the person or a program, or the host knows that the person has driven it. **An unchanged copy that was kept is the drive of whoever drove
+/// its original,** whoever has made the copy. `seen`: those that were asked about already.
+fn is_from_here(state: &State, number: u32, seen: &mut BTreeSet<u32>) -> bool {
+    if !seen.insert(number) {
+        return false;
+    }
+    if state.whence(number) == Whence::Mine {
+        return true;
+    }
+    if let Some(original) = state.same_drive_as(number) {
+        let mut all = state.doc.own_ghosts();
+        return all.any(|(n, f)| f.bytes == *original && is_from_here(state, n, seen));
+    }
+    state.drives.contains(&number)
+        || state.is_by_program(number)
+        || state.whence(number) == Whence::Program
+}
+
 impl BuildExport {
     pub(crate) fn get(self, s: &Session) -> Result<TrackExported, Error> {
         let Target::Return = self.to;
@@ -788,9 +808,7 @@ impl BuildExport {
             let file = state.file_of(n).filter(|_| state.doc.copy_of(n).is_none());
             let text = "there is no such ghost, or it has no file yet";
             ghosts.push(file.ok_or_else(|| Error::new(Kind::NotFound, text))?);
-            // Driven here, by the person or a program, or the host knows that the person has driven it.
-            let is_driven_here = state.drives.contains(&n) || state.is_by_program(n);
-            if !is_driven_here && !matches!(state.whence(n), Whence::Mine | Whence::Program) {
+            if !is_from_here(state, n, &mut BTreeSet::new()) {
                 not_yours.push(g.key.to_string());
             }
         }

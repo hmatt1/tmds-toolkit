@@ -656,3 +656,83 @@ fn ghosts_of_others_need_a_word_more() {
     ask["ghosts_of_others"] = false.into();
     assert_eq!(ok(&mut s, "build.export", ask)["not_yours"], json!([]));
 }
+
+/// Copied into a run and kept without a change, a friend's drive is still the friend's, whoever has done that.
+#[test]
+fn a_copy_of_a_friends_drive_is_the_friends() {
+    let mut s = session();
+    s.open_race(Some(crate::made_up::race()));
+    let layout = copy(6);
+    let n = bring(&mut s, &layout);
+    let bytes = ghost_on(plain_layout(&layout));
+    let from = json!({ "bytes": to_base64(&bytes) });
+    let mut import = || {
+        let made = ok(&mut s, "ghosts.import", json!({ "from": from.clone() }));
+        let ghost = made["ghost"].as_str().expect("a ghost").to_owned();
+        ghost[1..].parse::<u32>().expect("a number")
+    };
+    let (friends, kept, kept_again) = (import(), import(), import());
+    crate::made_up::finish_jobs(&mut s);
+    // As `runs.keep` leaves them behind: the second is a copy of the first, and the third one of the second.
+    let original = s.state().doc.file(friends).expect("a file").bytes.clone();
+    for copy in [kept, kept_again] {
+        s.state_mut().same_drive.insert(copy, original.clone());
+        s.state_mut().drives.insert(copy);
+        s.is_driven_by(copy, PROGRAM);
+    }
+    let asked = |s: &mut Session, g: u32| {
+        let ask = json!({ "track": track_key(n), "to": "return", "ghosts": [format!("g{g}")] });
+        let said = s.call(PERSON, "build.export", ask);
+        said.map(drop).map_err(|e| why(&e).to_owned())
+    };
+    for g in [friends, kept, kept_again] {
+        assert_eq!(asked(&mut s, g), Err("not_yours".to_owned()), "g{g}");
+    }
+    // It is the person's own after all, and so are the copies.
+    s.tell_whence([(friends, Whence::Mine)].into(), 0);
+    for g in [friends, kept, kept_again] {
+        assert_eq!(asked(&mut s, g), Ok(()), "g{g}");
+    }
+    // The original is gone: nobody knows any more.
+    s.tell_whence(Default::default(), 0);
+    let gone = json!({ "ghosts": format!("g{friends}") });
+    ok(&mut s, "ghosts.remove", gone);
+    assert_eq!(asked(&mut s, kept), Err("not_yours".to_owned()));
+}
+
+/// A free copy of a small puzzle with a block taken away says what it was begun from, and that is enough for so few.
+#[test]
+fn a_small_puzzle_with_a_block_less_is_still_the_games() {
+    let mut s = session();
+    let puzzle = TrackSource::parse("puz/easy/0").expect("a puzzle");
+    let less = |more: u8| {
+        let mut blocks: Vec<Block> = the_puzzle().blocks().map(|(_, b)| b).collect();
+        blocks.remove(1);
+        blocks.extend((0..more).map(|n| at(1, 0, n, 0)));
+        Layout::from_blocks(STA, &blocks).expect("few")
+    };
+    let share = |s: &mut Session, more: u8, from: Option<TrackSource>| {
+        let n = bring(s, &less(more));
+        let record = s.state_mut().building.records.get_mut(&n);
+        let hint = json!({ "track": from.map(|t| t.name()) });
+        let rest = &mut record.expect("a record").rest;
+        rest.insert("begun_from".to_owned(), hint);
+        s.share_track(n, &GoesAlong::default())
+    };
+    for more in [0, 3] {
+        let e = share(&mut s, more, Some(puzzle)).err().expect("refused");
+        assert_eq!(why(&e), "the_games", "{more}");
+    }
+    let j = json_of(&share(&mut s, 4, Some(puzzle)).expect("a file").bytes);
+    assert_eq!(j["from"][0]["track"], "puz/easy/0");
+    let own = j["blocks"].as_array().expect("a list").iter();
+    assert_eq!(own.filter(|r| r[0].is_string()).count(), 4);
+    assert!(!j.to_string().contains("begun_from"));
+    // The hint makes nothing the game's that says something else, and a wrong one frees nothing.
+    share(&mut s, 0, None).expect("two blocks of one's own");
+    let e = {
+        let n = bring(&mut s, &games_track().layout);
+        s.share_track(n, &GoesAlong::default()).err()
+    };
+    assert_eq!(why(&e.expect("refused")), "the_games");
+}

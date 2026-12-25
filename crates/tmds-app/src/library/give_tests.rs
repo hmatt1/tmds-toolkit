@@ -1,7 +1,7 @@
 //! Giving a track away and taking one in the whole app (`docs/studio/track-builder.md` 4.6): the way of the file from one library to another. What it is made of is in the game, so these need
 //! the ROM.
 
-use super::super::own_block_tests::hill;
+use super::super::own_block_tests::{hill, made_up};
 use super::*;
 use crate::library::index::{ASKED, FILE, PROGRAM, how};
 use crate::library::store::Trouble;
@@ -482,4 +482,95 @@ fn a_silent_storage_is_no_reason_to_do_nothing() {
         "{all:?}"
     );
     drop(shut);
+}
+
+/// The library has stopped answering. That is said, and nothing is saved later that nobody asks for any more.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_file_is_never_saved_by_itself() {
+    let (memory, _) = shared_with_a_drive();
+    let mut a = with_game(&memory);
+    a.share();
+    a.app.desk.saver.saved.clear();
+    a.press("not finished, \"Drive 1\"");
+    a.app.desk.library.patience = std::time::Duration::from_secs(1);
+    let shut = memory.shut();
+    a.press("Save the file");
+    a.turns(2);
+    a.says("A drive is being read out of your library.");
+    // Whoever takes the tick away meanwhile has not asked for that file.
+    a.press("not finished, \"Drive 1\"");
+    a.turns(3);
+    a.says("Nothing was saved yet: you have changed what goes along.");
+    a.press("not finished, \"Drive 1\"");
+    a.press("Save the file");
+    a.turn_until("what is wrong", |a| {
+        a.w.text.contains("that doesn't answer. Take its tick away")
+    });
+    a.press("not finished, \"Drive 1\"");
+    a.turns(5);
+    assert!(a.app.desk.saver.saved.is_empty(), "nobody has asked for it");
+    // It answers again: still nothing comes by itself.
+    drop(shut);
+    a.app.desk.library.load();
+    a.rest();
+    assert!(a.app.desk.saver.saved.is_empty());
+    let (_, file) = a.save_it();
+    assert!(!text_of(&file).contains("ghosts"));
+}
+
+/// *Forget everything* forgets what is on its way as well.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn nothing_of_a_friend_lands_in_the_new_library() {
+    let (memory, file) = shared_with_a_drive();
+    let mut b = with_game(&memory);
+    b.add_file("Hof.tmdstrack", &file);
+    // The person's own drive is like the friend's as far as the list knows, so it has to be read first.
+    let shut = memory.shut();
+    b.press("Open this track");
+    b.turn_until("the ghost", |b| b.app.desk.give.compares());
+    b.app.act(&pages::Act::ForgetEverything, &b.w.ctx.clone());
+    drop(shut);
+    b.turn_until("nothing", |b| b.app.desk.game.is_none());
+    b.rest();
+    assert!(b.app.desk.give.is_done());
+    assert!(b.app.desk.ghosts.is_empty() && b.items().is_empty());
+    b.open(&rom_path());
+    b.rest();
+    assert!(b.items().is_empty() && b.names_of_tracks().is_empty());
+}
+
+/// A block of which nothing is the game's goes the whole way, and the friend's library calls it as it can.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_block_of_ones_own_goes_to_a_friend() {
+    let mut a = with_game(&Memory::default());
+    let track = a.annas_track();
+    let bumps = made_up("Bumps", 5);
+    a.app.keep_block(&bumps, None).expect("room");
+    a.rest();
+    a.on_built(track);
+    assert!(a.app.use_block(&std::rc::Rc::new(bumps)));
+    a.rest();
+    a.drive(300);
+    a.share();
+    a.press("not finished, \"Drive 1\"");
+    a.says("It goes along whole, with its name.");
+    a.press("The block \"Bumps\"");
+    let (_, file) = a.save_it();
+    let mut b = with_game(&Memory::default());
+    // They have another one of that name.
+    b.app
+        .keep_block(&hill("Bumps", 9, 200), None)
+        .expect("room");
+    b.rest();
+    b.add_file("Hof.tmdstrack", &file);
+    b.says("Bumps");
+    b.press("Open this track");
+    b.rest();
+    b.turn_until("the word about it", |b| {
+        b.w.text.contains("is in your library now")
+    });
+    b.says("Its block \"Bumps 2\" is in your library as well.");
 }

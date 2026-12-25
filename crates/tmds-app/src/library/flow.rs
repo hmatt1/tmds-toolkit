@@ -2948,6 +2948,7 @@ impl TmdsApp {
         desk.ghosts.clear();
         desk.links = Links::default();
         desk.built.forget();
+        desk.give = give::Give::default();
         desk.bin = Bin::default();
         desk.hunt = Hunt::default();
         desk.tries = Tries::default();

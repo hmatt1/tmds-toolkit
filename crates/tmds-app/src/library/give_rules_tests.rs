@@ -67,6 +67,42 @@ fn a_change_does_not_get_around_whoever_wants_to_be_asked() {
     }
 }
 
+/// Whoever has said that changes stay under the same licence has said it for these as well.
+#[test]
+fn a_change_keeps_to_the_licence_before_it() {
+    let asks_nobody = Err("nobody can tell whether something of the game is in its look");
+    let changed = |before: Licence, own: Option<Licence>| {
+        let mut file = block("Theirs", 1, Some("Jo"), Some(before)).as_ones_own(BlockId([2; 8]));
+        file.licence = own;
+        may_go(&file, None)
+    };
+    let (sa, nc) = (Licence::CcBySa, Licence::CcByNc);
+    assert_eq!(changed(sa.clone(), Some(sa.clone())), asks_nobody);
+    assert_eq!(changed(nc.clone(), Some(nc.clone())), asks_nobody);
+    assert_eq!(changed(Licence::CcBy, Some(nc.clone())), asks_nobody);
+    for (before, own) in [
+        (sa.clone(), Licence::Cc0),
+        (sa.clone(), Licence::CcBy),
+        (sa.clone(), nc.clone()),
+        (nc.clone(), sa.clone()),
+        (Licence::CcBy, Licence::Cc0),
+    ] {
+        let said = changed(before.clone(), Some(own.clone()));
+        assert!(
+            said.is_err_and(|w| w.contains("allows more")),
+            "{before:?} {own:?}"
+        );
+    }
+    for before in [sa, nc] {
+        let said = changed(before.clone(), None);
+        assert!(
+            said.is_err_and(|w| w.contains("no licence yet")),
+            "{before:?}"
+        );
+    }
+    assert_eq!(changed(Licence::CcBy, None), asks_nobody);
+}
+
 /// Nobody finds out afterwards what they have given away.
 #[test]
 fn it_is_said_what_goes_along_with_a_block() {
@@ -75,10 +111,12 @@ fn it_is_said_what_goes_along_with_a_block() {
         "It goes along whole, with its name, who made it (Jo), its licence (CC-BY-4.0) and the day it was changed (2026-12-24)."
     );
     let mine = block("Hill", 1, Some("Jo"), Some(Licence::Cc0)).as_ones_own(BlockId([2; 8]));
+    let mut mine = mine;
+    mine.licence = Some(Licence::CcBy);
     let mut mine = mine.as_ones_own(BlockId([3; 8]));
     mine.changed = None;
     assert_eq!(
         tells(&mine),
-        "It goes along whole, with its name and the blocks it is based on (\"Hill\", \"Hill\" by Jo)."
+        "It goes along whole, with its name and the blocks it is based on (\"Hill\", CC-BY-4.0; \"Hill\" by Jo, CC0-1.0)."
     );
 }

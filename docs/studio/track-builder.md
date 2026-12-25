@@ -317,6 +317,7 @@ In the list of tracks, *Built here* is a part of **Your tracks**, above *Built i
 
 - **In a solution the blocks that the puzzle gives are always a run of that puzzle,** however few they are. Without its puzzle among the game's tracks no solution is written.
 - **Elsewhere a track of the game with fewer than 8 blocks counts if all of it is there,** wherever it was moved to. The price: a track of one's own whose start and finish happen to stand to each other as in Puzzle A1 is said to go on from that, and is refused with fewer than 5 blocks besides.
+- **With a block taken away such a small one is known by `begun_from`:** where the track says that it was begun from that puzzle, two of its blocks are enough. That is the only thing the hint does, and it only makes the rule stricter. A track that has lost it, and has only a part of one of these three, goes out as one's own.
 
 **Measured** (2026-12-24, all 123 tracks, 2460 pairs of one environment, in a program that is not kept):
 
@@ -343,12 +344,12 @@ In the list of tracks, *Built here* is a part of **Your tracks**, above *Built i
 
 - In `blocks`, three numbers are a run of a game track: which one of `from`, the first block in the game's order (Rally: every 57 first), how many. Five values are a block of one's own. **One after the other they are the list,** so the order is in it, too, and with it the numbers of checkpoints and the fingerprint.
 - **`from`** can name the same track more than once, each time moved or turned differently: one entry for each round above that found something.
-- **`needs` is 3 for this form.** It was to be 2, but solutions of puzzles took that number first ([more-tracks.md](more-tracks.md)). With 1 or 2, a version from before would take the runs for broken blocks and say *this track is damaged*, instead of *made with a newer version*. The next number that is free is 4: way 2 of [own-blocks.md](own-blocks.md) 3 still says 2.
+- **`needs` is 3 for this form.** It was to be 2, but solutions of puzzles took that number first ([more-tracks.md](more-tracks.md)). With 1 or 2, a version from before would take the runs for broken blocks and say *this track is damaged*, instead of *made with a newer version*. The next number, 4, is for blocks of one's own (9.3).
 - **A track with nothing of the game in it, and without ghosts, is written in the plain form** with `needs` 1, or 2 for a solution, which older versions read.
 - **It is never stored.** Whoever opens it gets a plain track, with a new id. A track of the library in this form is refused with `why`: `shared`.
 - **What goes along is a list of what may,** not the stored file less something. Never: `id`, `before`, `times`, `changed`, `begun_from`, `source`, goals, and fields that this version doesn't know. `kind`, `time_of_day` and `difficulty` go out and come in with the words that this version knows, and no others: anything else could be somebody's own text. **Only if ticked, and nothing is ticked to begin with:** `name`, `author`, each ghost, each block of one's own. Without the track's name the file is called `Track_for_a_friend.tmdstrack`, since its own name would tell it.
-- **`ghosts`** (10 at most) are whole ghost files that were driven on exactly this layout. The driver's name, the day, the track's layout and every part that this version doesn't know are taken out first (`tmds_sim::ghost::write_to_share`); the layout would bring back what is the game's. **Whose they are:** the page calls only those the person's that are known to be. Those of which nobody has said it stand apart, under *Nobody has said whose these are*; those out of a file or by a program are not offered. `build.export` refuses what is not known to be driven here or by the person (`not_yours`), unless `ghosts_of_others` says so, and its answer names them.
-- **`own_blocks`** (4 at most) are `.tmdsblock` files, whole. The builder has only the game's blocks so far, so a track never needs one; **a ghost does** if it was driven with one in place of the game's. The rule for sharing a block holds ([own-blocks.md](own-blocks.md) 1.1): nothing of the game found, all of it compared, and nobody wants to be asked first. **That holds for every block it is based on, too:** a change of somebody's block has no licence of its own, so what counts is what all makers before have said, and one who has said nothing has not said yes. The page says what goes along with it: its name, its maker, its licence, the day it was changed, and names and makers of the blocks it is based on. As long as pictures can't be compared, no block with a look goes along. **A ghost whose block is not in the file says so on both sides,** with the game's block it stands for: the ghost itself holds the checksums.
+- **`ghosts`** (10 at most) are whole ghost files that were driven on exactly this layout. The driver's name, the day, the track's layout and every part that this version doesn't know are taken out first (`tmds_sim::ghost::write_to_share`); the layout would bring back what is the game's. **Whose they are:** the page calls only those the person's that are known to be. Those of which nobody has said it stand apart, under *Nobody has said whose these are*; those out of a file or by a program are not offered. `build.export` refuses what is not known to be driven here or by the person (`not_yours`), unless `ghosts_of_others` says so, and its answer names them. **An unchanged copy that was kept as a run is the drive of whoever drove its original,** also if a program has made the copy; if the original is gone, nobody knows.
+- **`own_blocks`** (4 at most) are `.tmdsblock` files, whole. The builder has only the game's blocks so far, so a track never needs one; **a ghost does** if it was driven with one in place of the game's. The rule for sharing a block holds ([own-blocks.md](own-blocks.md) 1.1): nothing of the game found, all of it compared, and nobody wants to be asked first. **That holds for every block it is based on, too:** a change of somebody's block has no licence of its own, so what counts is what all makers before have said, and one who has said nothing has not said yes. **Its own licence may not allow more than any of theirs** (`Licence::may_follow`), and without one it only goes along if all of theirs are CC0 or CC-BY. The page says what goes along with it: its name, its maker, its licence, the day it was changed, and names, makers and licences of the blocks it is based on. As long as pictures can't be compared, no block with a look goes along. **A ghost whose block is not in the file says so on both sides,** with the game's block it stands for: the ghost itself holds the checksums.
 - **How large:** a copy of Stadium A1 with six blocks more has 407 bytes with its name. A drive of 4 s straight on adds 4.3 KB, so about 65 KB for each minute; curves take more. 3 MB at most.
 
 **Whoever opens it** puts it together from their own game and compares the result with `layout`. Another result is refused. (Another edition of the game may have other tracks.) **`layout` is compulsory in this form:** without it nobody would notice that it became another track.
@@ -358,6 +359,7 @@ In the list of tracks, *Built here* is a part of **Your tracks**, above *Built i
 - **First a page, then the track:** what it is called, who built it, what it goes on from, how many drives are in it. Nothing is stored before somebody presses *Open this track*. Without a game the page says to add one, and goes on by itself when it is there.
 - **Then it is a track like any other:** shown as a race with the ghosts of the file, or in the builder if it lacks a start or a finish; stored in the library if the box says so. A ghost out of it counts as one from a file, so it is never *my best*. **If a track is laid out and driven like it already, that one is opened,** and nothing is there twice. Nothing is ever replaced.
 - **One's own drive that comes back** in one's own file has lost its name and its day, so it is another file. It is known by its recording, which is compared with those in the library that could be the same.
+- **A file is only saved when somebody presses the button.** If a ticked drive can't be read, or the ticks change while it is being read, nothing is saved, and the page says so.
 - **What has become of it is said when the storage has answered,** not before: in the library, or open and not stored. **A storage that doesn't answer** is not waited for longer than anywhere else: after two seconds the app says what it waits for, and then opens the track without it.
 - **It says so:** *This track goes on from Stadium A1. That part is not in the file: whoever opens it needs their own game, which has it.*
 
@@ -499,6 +501,7 @@ So nothing is loaded ahead. (`how_long_a_new_block_takes` in `builder_tests.rs`,
 | **4** | **Goals and tries** | the author's time and medals as in the game (+2, +5, +10 s); platform as a kind; time of day; ghosts of older versions | hunting on a track of one's own |
 | **5** | **Share** (built) | a file in the form of 4.6 | others drive it |
 | **6** | **Into the game** | a copy of a save with the track in it, tried in an emulator | the real console |
+| **7** | **Blocks of one's own** (a plan, 9) | build with a hill out of the block editor | what nobody else has |
 
 Puzzles with their stock of blocks (`more-tracks.md` 3) can follow after step 2.
 
@@ -521,3 +524,142 @@ Puzzles with their stock of blocks (`more-tracks.md` 3) can follow after step 2.
 | 7 | Driving on own tracks | **From m9** |
 
 **After the review,** before anything was built on it: undo goes back to a state, whoever made it (5.2); a way back over visits already in step 1 (4.4); two windows, and programs on a copy (4.3); ids of three kinds (5.4); a block is named by what it is and its cell (5.3); names like `sta/0x07`, `rotation`, `occupied`, lists (5.3); times as a list, and all of the game's own fields in the file from the start (4.5); sharing compares with the game's tracks and never believes a file (4.6).
+
+## 9. Blocks of one's own in the builder (a plan; nothing of it is built)
+
+*I made a hill, now I want to build with it.* It is way 2 of [own-blocks.md](own-blocks.md) 3: beside the game's block, at other places of the same track. The blocks come from the block editor (`block-editor.md`, on its own branch). **(read)** is from the code or those pages, **(?)** is a guess.
+
+**In short**
+
+- **One's own stand beside the game's,** each where somebody puts it. *Everywhere* is a button and not the rule.
+- **A track carries its own blocks with it,** as what was done to them: the recipe, below 1 KB. So a block can be changed or deleted, and no track breaks.
+- **A block that changes changes no track.** The builder says that there is a newer one, and one click takes it.
+- **First step:** the hills that the editor makes today, in a row of their own, put down, driven on and stored. Not shared and not in the real game yet, and the app says so.
+
+### 9.1 Where one finds them
+
+- ***Yours*, the first of the kinds under *All blocks*,** with a picture and the name of each. Only those of the track's environment. If there is none: *You have none yet*, and the way into the editor.
+- **In *Fits here* right behind the block it was made from.** That is where a beginner looks, and nobody has to know of *Yours*.
+- **From the track itself:** a block is chosen, *Change this block* leads into the editor, and *Back* puts the hill in its place: **there, and nowhere else.** That is the shortest way: no list, no name. *Everywhere on this track* stands beside it for whoever wants that. All of it is one step for undo.
+- Those on the track are under *Only blocks in use*, also if the library has lost them.
+- **In a puzzle there are none:** it is solved with its own stock. The row is not there.
+
+### 9.2 Beside the game's, or instead of it everywhere?
+
+**Beside.** The rules for it are decided and permanent: kinds, neighbours, names, fingerprint ([own-blocks.md](own-blocks.md) 3.1, 4.1).
+
+| | In place of it everywhere | **Beside it** |
+|---|---|---|
+| Built | for the open track (*Use it on a track*) | in the core: `Wears` says for each piece what it wears **(read)** |
+| Against the real game | 43 drives | 6 drives over both cases, no difference ([own-blocks.md](own-blocks.md) 7.7) |
+| In a copy for the DS | offered by command | works in melonDS (driven in the editor, saved, raced), not offered. **Not seen:** the block taken from the bar by hand, a save with it in a game without it, a drive into a shared pillar |
+
+- **Footprint, role, height and pillars are the game's block's.** So the rules of 1 hold as they are, and so does what counts as start, checkpoint or finish.
+- **What fits** is taken from the game's block as long as all ends are shut: then every end lies where it lay. An open end or a larger change needs the block's own shape in `fit.rs` (9.8, step D).
+- **Nine alike that touch** (*the game can't load that*) are counted by kind, as the race does.
+- **At most 32 different ones on a track** ([own-blocks.md](own-blocks.md) 1).
+- **Some of Rally's raised blocks share pillars:** where such a one stands beside another, the line says that a car can drive through one of them.
+- **The window's *Use it on a track* goes on,** and only on pieces that wear nothing: the core does so already **(read)**. In the builder it does nothing, as today: only the track says there what stands where.
+
+### 9.3 What the track keeps
+
+**Two ways:** point at the block in the library, or carry it. **Carry it.** Pointing needs a library that never lets go of a version while any track, earlier state or track in the bin needs it, and a file for a friend would need the block besides.
+
+**What is carried is the recipe, and not the shape.** The rules by which a recipe becomes a shape never change, and the shape is compared with its checksum (`Recipe::make`, `made` **(read)**). A hill's recipe is some hundred bytes. There is nothing of the game in it. The shape would be 2 to 18 KB, and made from the game's.
+
+```json
+{ "format": "tmds-track", "version": 4, "needs": 4,
+  "blocks": [["sta/0x04", 8, 0, 17, 0], ["sta/0x02", 8, 0, 16, 0], ["sta/0x02", 8, 0, 15, 0]],
+  "wears": [[1, 1, 0]],
+  "own": [{ "stands_for": "sta/0x02", "ground": "9c1e...", "raised": "77e0...", "recipe": { "rule": 1, "...": "..." },
+            "id": "5f0c9a1be2d34477", "revision": 7, "name": "Small hill", "author": null, "licence": null, "based_on": null }] }
+```
+
+- **`wears`:** from which place in `blocks`, how many, which of `own`. **`blocks` stays as it is,** with the game's names. [own-blocks.md](own-blocks.md) 3 has `["own/1", 8, 0, 16, 1]` instead. That would do here, but not in a shared file: there most blocks are runs of a game track, and a hill in a run would have to say its place, which is the game's (9.6). One form for both is better.
+- **Each state in `before` has its own `wears`.** `own` has all versions that the track or one of its states still needs. What none needs goes with the next writing.
+- **`needs` 4 only as long as something is in `own`.** Without any, the file is as today, and older versions read it.
+- **Who made it goes along:** author, licence and `based_on` are for sharing (9.6).
+- **The look** is the game's block, lifted by the recipe: `LiftedBase` makes it, and nothing has to be stored. Blocks with a look or a shape from Blender have no such recipe; they come in step C, with the shape in the file and its look out of the library.
+- **Times** hang on the fingerprint, which has the shapes in it (`tmds-layout-2`). Nothing changes in how they are kept.
+
+### 9.4 When the block changes, or goes
+
+| Somebody | The track | Drives and times |
+|---|---|---|
+| **changes the block** | stays as it was. A line says *Small hill has changed since. Use the new one here?* with how often it stands there. Yes is one step for undo | the old ones belong to the state before, and are there again with undo or *Go back* |
+| changes only its name | as before; the new name is shown as long as the block is in the library | count |
+| **goes into the editor from this track** | gets the new one at once, with *Back*. Not with each pull: the editor stores a version a second, the track takes the last one | as above |
+| **deletes the block** | nothing happens. It is still under *Only blocks in use* and can be put down again | stay, and can be watched on this track |
+| gets a block from a friend's track | the track has it. It is not in the library by itself; *Keep this block* puts it there | |
+
+**Known by `id`:** same `id`, another shape, higher `revision`: that is the newer one. **By the checksums** it is told what is driven on; `id` and `revision` never decide that.
+
+### 9.5 Test drive, race and ghosts
+
+- **Test drive, *From here* and *Race it* go over the track's own blocks.** Today a test drive has the game's block instead ([own-blocks.md](own-blocks.md) 8.2), since it would be another track than the one being built. With the block in the track it is the same one.
+- **Ghosts find it by the layout,** and the track has the shapes. So watching asks the track before the library.
+- **A copy for *Build on this track*,** which has the game's blocks today, keeps the own ones.
+
+### 9.6 Sharing
+
+**The rule of 4.6 holds, and the recipe makes it possible at all.** A block out of the editor is made from the game's, and as a file it can never go along: *it was made from something of the game*. Its recipe has nothing of the game in it, and the friend's own game makes the block. Another result than the checksum is refused.
+
+- **What is the game's is compared with the game's blocks in place of one's own** (`plain()`). Otherwise a copy of Stadium A1 with hills would go out as somebody's own track. In the file the blocks are runs, and `wears` says which places wear what.
+- **Each place that wears one counts as changed.** So Stadium A1 with five hills can be shared, though all of its blocks stand where the game has them. The file has none of them.
+- **Whoever wants to be asked is asked:** licence and `based_on` as for a block's file, and the page names what goes along: name, maker, those it is based on.
+- **A block whose shape is in the track** (step C) goes along only under the rule for files, or not at all. Then the track can't be shared, and the page says which block it is: without it, it would be another track.
+- **A ghost's block** needs no file of its own any more if the track carries it.
+- **Until step B** *Share it* says: *This track has a block of your own on it. That can't be shared yet.*
+
+### 9.7 Older versions, and the real DS
+
+- **Older versions** say *made with a newer version of TMDS Studio*, leave the track where it is and change nothing in it. Those from before tracks could be shared as files don't take the file at all. An exported library brings it in; there it waits for the newer version. **Nobody shows it without its hills:** that is what `needs` is for.
+- **Another tab with an older version** shows the track as one it can't read, and writes nothing over it.
+- **For the real DS there are three ways,** the best first:
+  1. **Every block of that number wears the same one:** a copy with the block replaced, as `into-game` does today. The save opens everywhere, with the game's block in it.
+  2. **Some of them:** the hill takes the number of a block that no track of the game has, with the same footprint: Stadium 7, Desert 13, Rally 4 at most. The builder writes that number into the save. A game without the copy shows the old block and says nothing.
+  3. **A number of its own.** Second, as decided: only once the emulator has shown what a game without it does with such a save.
+- **Until then** *More, In the real game* says: *It has blocks of your own, so it can't go into the real game yet.* The commands for saves refuse such a track already.
+- **A painted block** drives right in a copy and looks like the game's until its look is written there (`block-editor.md` 7.3).
+
+### 9.8 Steps
+
+| | Step | One can | Blocks |
+|---|---|---|---|
+| **A** | **Build with my hill** | take it from *Yours*, *Fits here* or the track itself; put it beside the game's; test drive, race, ghosts; find it again; take the newer one | what the editor makes today: one cell, no role, a recipe that is understood, borders level |
+| **B** | **Share it** | give the track to a friend, and take one | the same |
+| **C** | From elsewhere | build with blocks from Blender and from friends | a shape or a look of its own, in the file |
+| **D** | Any block | open ends, larger blocks, starts and checkpoints | the shape decides what fits |
+| **E** | Into the real game | ways 1 and 2 of 9.7 | after the button for the copy |
+
+**Why A is the smallest that is worth something:** without the test drive over the hill it is a toy, and without storing nobody does it twice. Without sharing it still is what somebody has wished for. B follows directly, since the file is made for it from the start.
+
+**What A needs here:** `Block` gets a small number, 0 for the game's, into the track's list of own blocks. With it undo, comparing and *is it still there* are right by themselves. Then `BlockKit::packed`, `fingerprint`, `source`, the check for nine alike, the file, and the picture and hand in the builder. `find` of 4.6 has to compare without the number from the first day on, though it is only asked in B.
+
+**Checked by:** the same track placed by `wearing` in place of all and by the builder has the same fingerprint; a drive on hill and straight side by side against the traces of 7.7; undo to nothing by the random test, with own blocks in it; a damaged or strange recipe in a file; a walk at 1280 and at 390 points: straight, *Change this block*, *Hill*, *Back*, *Test drive*.
+
+### 9.9 Needed from others
+
+**From the author of the block editor:**
+
+1. A way in and out for the builder: open the editor on *this block of this track*, and with *Back* the whole `BlockFile` as it is then. If nothing was changed: that.
+2. A call that says for a recipe whether all borders are level. By the heights; what the recipe says of open ends is only a word.
+3. A picture for the list, of the same kind as the game's blocks have. `LiftedBase::model` is there; is it quick enough for a row of them in a browser **(?)**?
+4. That rule 1 stays, for grounds and holes as well. This is written there already, and from A on tracks hang on it too.
+
+**From the author of `own-blocks`:**
+
+1. `TrackLayout::of_blocks` with who wears what, and a way to place a built track with `Wears`: `CustomTrack::load_wearing` does it already, but is private.
+2. The blocks of the library with their recipes, for the row, and a word when that list changes.
+3. *Watch it* asks the track for its shapes before the library. And *3 drives lose it* leaves out those whose track carries the block.
+4. In [own-blocks.md](own-blocks.md) 3: `wears` instead of `["own/1", ...]`, if question 1 is a yes.
+
+**Not needed:** a list of which tracks use which block, and any rule about old versions in the library because of tracks.
+
+### 9.10 Questions
+
+| | Question | Proposed |
+|---|---|---|
+| 1 | **Does a track carry the recipe of its own blocks, or only point at the library?** | Carry it. Changing, deleting, two windows, export and sharing then need no rule of their own |
+| 2 | **Does *Back* from the editor change the one block somebody chose, or all of that kind on the track?** | The one. *Everywhere on this track* is a button beside it. Whoever wants a hill wants it in one place, and all at once is undone less easily by eye |
+| 3 | **May a copy of a game track be shared if only its hills are new?** | Yes, from five places on. Nothing of the game's layout is in the file, and it is another track to drive on |
