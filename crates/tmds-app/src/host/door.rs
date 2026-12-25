@@ -651,7 +651,7 @@ impl Door {
     }
 }
 
-/// A track is open when its ghosts have been read. That another one was opened meanwhile has ended the job already.
+/// A track is open when its ghosts have been read, also those that are switched off: whoever has opened it asks for their times next. That another one was opened meanwhile has ended the job already.
 fn end_openings(opening: &RefCell<Vec<(JobId, TrackSource)>>, shell: &Shell) {
     let mut session = shell.session();
     opening.borrow_mut().retain(|(job, track)| {
@@ -660,7 +660,8 @@ fn end_openings(opening: &RefCell<Vec<(JobId, TrackSource)>>, shell: &Shell) {
         }
         let race = session.state().race.as_ref();
         let is_it = race.is_some_and(|r| r.source == *track);
-        if is_it && !session.state().is_ready() {
+        let s = session.state();
+        if is_it && (!s.is_ready() || s.unread().next().is_some()) {
             return true;
         }
         let gone = || Error::new(Kind::Cancelled, "another track was opened meanwhile");

@@ -235,6 +235,12 @@ impl Seat {
         }
     }
 
+    /// Whether something goes on that this caller has begun. The session does not know who has opened a track.
+    fn has_work(&self, session: &Session) -> bool {
+        let runs = |id: &JobId| matches!(session.job(*id), Some(JobState::Running));
+        session.works_for(self.who) || self.jobs.iter().any(runs)
+    }
+
     /// The answer to a call that waits, once there is one.
     pub fn poll(&self, host: &dyn Host, w: &Waits) -> Option<Result<Json, Error>> {
         if let On::Plan(params) = &w.on {
@@ -245,7 +251,7 @@ impl Seat {
         let mut answer = match &w.on {
             On::Call(waiting) => session.answer_of(waiting)?,
             // In the app others have work going on, too, and that is not waited for.
-            On::All if session.has_window() && session.works_for(self.who) => return None,
+            On::All if session.has_window() && self.has_work(&session) => return None,
             On::All if !session.has_window() && session.is_busy() => return None,
             On::All | On::Plan(_) => Ok(json!({ "state": "done" })),
             On::Job(id) | On::Track(id, _) => match session.job(*id) {

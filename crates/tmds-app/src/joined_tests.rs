@@ -1195,6 +1195,12 @@ fn an_assistant_works_in_the_app() {
     let _ = child.wait();
 }
 
+/// Also those that are switched off.
+fn are_ready(list: &Json) -> bool {
+    let all = list["ghosts"].as_array().expect("a list");
+    all.len() == 3 && all.iter().all(|g| g["state"] == "ready")
+}
+
 /// A track that a program opens is there with any page shown, and in a hidden window too, where no view is ever drawn. It is not where the person is the next time.
 #[test]
 #[ignore = "needs TMDS_ROM"]
@@ -1204,6 +1210,17 @@ fn a_program_opens_tracks_wherever_somebody_is() {
     s.turn();
     let mut program = s.a.app.host.caller();
     let answers = std::thread::spawn(move || {
+        // Whoever does not wait for the track itself waits for all that they have begun.
+        let at_once = Options {
+            wait: Some(false),
+            ..Options::default()
+        };
+        let there = json!({ "track": "ral/easy/1" });
+        let begun = program.call("tracks.open", there, &at_once, &never);
+        assert_eq!(begun.expect("begins")["state"], "running");
+        program.ask("jobs.wait", json!({})).expect("waits");
+        let list = program.ask("ghosts.list", json!({})).expect("a list");
+        assert!(are_ready(&list), "{list}");
         let opened = program.ask("tracks.open", json!({ "track": "des/easy/1" }));
         let list = program.ask("ghosts.list", json!({}));
         let about = program.ask("tracks.get", json!({}));
@@ -1235,13 +1252,7 @@ fn a_program_opens_tracks_wherever_somebody_is() {
         (&json!("done"), &json!("Desert B2"))
     );
     let list = list.expect("a list");
-    assert!(
-        list["ghosts"]
-            .as_array()
-            .expect("a list")
-            .iter()
-            .all(|g| g["state"] == "ready")
-    );
+    assert!(are_ready(&list), "{list}");
     assert_eq!(about.expect("about it")["open"], true);
     none.expect_err("there is no such track");
     assert_eq!(other.expect_err("the person's").why(), Some("the_persons"));

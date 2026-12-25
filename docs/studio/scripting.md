@@ -280,7 +280,7 @@ and nothing in it has to be chosen or shown about that. `tmds` reads the file th
 **8.6 Otherwise than it was designed,** and why:
 
 - **The app gives no rights to files**, where the design had them given beside the switch. The program that was started with `--allow-write` has them already, given by the same person, and with files on one side only there is one place that says no.
-- **`tracks.open` asks the Tracks view**, which opens the track at once, also when another page is shown or none is drawn; the job ends when the ghosts have been read. The design had moved the reading of tracks out of the view first. That would have been a larger
+- **`tracks.open` asks the Tracks view**, which opens the track at once, also when another page is shown or none is drawn; the job ends when all its ghosts have been read, also those that are switched off, so that `ghosts.list` has their times right after it; `jobs.wait` without a job waits for that, too. The design had moved the reading of tracks out of the view first. That would have been a larger
   change of the app for the same result, and can still come. The balloons of a track are chosen in the app: naming others is `unavailable`.
 - **While the person drives,** a program can still edit ghosts that do not belong to the drive. A list of all that belongs to it (8.3) is what keeps them apart, and a test goes through every command that changes the view.
 - **Building, puzzles and 3D models are the person's, for now.** They came after this design, and nobody has thought through yet what it means if a program builds in the project of somebody who builds there, too. So whoever has joined is told `unavailable`
