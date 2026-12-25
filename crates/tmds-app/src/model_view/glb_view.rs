@@ -364,11 +364,12 @@ impl Loaded {
             );
         }
         let is_car = matches!(subject, Some(Subject::Car { .. }));
-        let block = subject.filter(|_| original.is_some() && !is_car);
-        let room = if is_car || first.is_a_track() {
-            Vec::new()
-        } else {
+        let is_block = matches!(subject, Some(Subject::Block { .. }));
+        let block = subject.filter(|_| original.is_some() && is_block);
+        let room = if is_block {
             in_the_real_game(&opened, original.as_ref())
+        } else {
+            Vec::new()
         };
         let mine = Parts::of_file(&opened);
         let original = original.map(|t| Parts::of_thing(&t));

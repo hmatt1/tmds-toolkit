@@ -217,31 +217,34 @@ DsPicture  = Game { name, model } | Own { name, size, colours: Vec<Rgb5>, has_ho
 - **A material's colour is lost in the game,** which replaces it in every model of a track. So it is worked into the picture. Without a picture there is a new one of 8 x 8 in that colour, 32 bytes and one of 96 places: so light still falls on it.
 - **Names:** a material that the block had keeps its name, and what is not here can be taken from there, such as how it reflects. New ones begin with `own_`, since the game treats some names in a way of its own (`tracklight`, `shadowback`, `dunes` and others). At most 16 letters. The lamps of a start come from the game's block.
 - **Pictures:** one that is the same as one of the game's stays that one, by its name, and costs nothing; those of all other blocks of the environment are looked through as well. An own one is made smaller to 64 x 64 and 16 colours, or to what the writer asks for. **Its name is made out of what is in it,** so two blocks with the same picture share it, and no
-  others have one name. A hole is one of the colours. Half transparent pictures are not in it yet: what is more than half transparent is a hole, and that is said.
+  others have one name. A hole is one of the colours. More than 255 materials are refused: a model counts them in one byte. Half transparent pictures are not in it yet: what is more than half transparent is a hole, and that is said.
 - **The far model** is what has the role `distance` in the file. If there is none, `far` is `None`; an own block can have it in a file of its own (`ground-far.glb`), which goes through the same function as its near one. Making one is 8.
 - **Not handed over:** reflections of new materials, glow, bones, movement, and the collision shape, which goes its own way (`Shape::build`).
 - **Open the file as it is shown on a track** (`Opening::as_beside`, with the painted materials that `Opened::beside` tells): otherwise paint over the game's light is taken for light.
 
 **Nobody has seen it on a DS yet:** there is no writer. What was compared is the numbers.
 
-**The limits stand beside the model** on its page, quietly (`open/room.rs`): about 120 polygons near and 50 in the distance, own pictures of 64 x 64 in 16 colours, the game's for nothing (real-ds.md 3), and which colours would be lost.
+**The limits stand beside the model** on its page, quietly (`open/room.rs`): about 120 polygons near and 50 in the distance, own pictures of 64 x 64 in 16 colours, the game's for nothing (real-ds.md 3), and which colours would be lost. Only for blocks, and with *That isn't possible yet.*
 
 ## 13. A changed block on the track
 
 **Built.** On the page of a changed block there is **Show it on the track.** Theirs is drawn wherever that block stands, in the track's own light and at each time of day.
 
-- **Which track:** the open one if the block is on it, or while somebody drives. Else the first of the game's that has it. The camera goes in front of the first of them, and **Next one** to the others.
-- **A quiet line above the picture:** *Your block is here 38 times. Only the look is yours: cars drive on the game's block, and times and medals stay.* **Show the game's** and **Show yours** compare, and **Take it away** ends it. Where somebody has moved what one drives on, it says so: *Cars still drive on the game's road, which is not drawn, and
-  go through what you have added.* That is measured (`Opened::road_has_moved`): places on the collision shape that had a surface within 0.5 m, and now have none that near, by 0.1 m.
+- **Which track:** the open one if the block is on it, or while somebody drives. If it has the block only in its other form, on the ground or above it, the line says so, and nobody is taken away. Else the first of the game's tracks that has it; if there is none, the line says that. The camera goes in front of the first of them, and **Next one** to the others.
+- **The next version keeps the view.** Change, drop, look: if the same block is shown on the open track already, **Show it on the track** changes only the block. It does not go there by itself, since the page beside the original comes first and says what is different.
+- **A quiet line above the picture:** *Your block is here 38 times. Only its look is yours.* **Show the game's** and **Back to your block** compare, and **Take it away** ends it. Only where somebody has moved what one drives on: *You have moved the road or a wall. Cars still drive where the game's was.* with **Collision shapes** beside it. All else comes to whoever points at it.
+  On a phone of 390 x 760 the picture has 429 of 477 points left, and 385 with the second line. That the road has moved is measured (`Opened::road_has_moved`): places on the collision shape that had a surface within 0.5 m, and now have none that near, by 0.1 m.
 - **Only the look.** It is a matter of drawing: neither the placed track nor the simulation knows of it. The same buttons give the same drive with and without it, byte for byte, and the ghosts are in the same places (`a_changed_block_changes_no_drive`).
 - **One place says which pieces have the look** (`MyBlock::is_worn_by`). Once a placed track knows that itself (`Placement::own_look`, own-blocks.md), it is asked there.
 - **A block on the ground and the same above it** often are two models. Only the one that was saved is replaced, and the line says how many of the other there are. A balloon has three pictures, and a changed one stands for all of them. So it stays when another picture places the track anew.
-- **The start's lamps:** a saved start holds only the red one, so amber and green come from the game's block. Red, amber and green light up as they do there.
+- **The start's lamps:** a saved start holds only the red one, so amber and green come from the game's block. They go where the red one has gone, and are stretched as it is, but not turned. Whoever takes the red one away has no lamps.
+- **A block is one model with one piece for each material** (`StandsFor::models`), however many objects it has: a picture holds 8,192 objects and 32,768 pieces, and each of a file's was one of them at every place. **What is still too much is counted before it is drawn:** then the game's block is there, the line says why, and the rest of the track is as it was. A film says the same. At another
+  time of day, or with fewer places, it is tried again.
 - **A film has it as the window does.** **A track saved as a 3D model has the game's block,** and the card says so: the changed one is a file of its own already.
 - **Not for cars:** they stand beside their original, and that is all.
 - **It is only there until the window is closed,** or another block is shown (9).
 
-**Untouched blocks change no pixel:** 192 pictures, of blocks on the ground and above it and of all three starts, at each time of day, with each lamp, near and from afar.
+**Untouched blocks change no pixel:** 192 pictures, of blocks on the ground and above it and of all three starts, at each time of day, with each lamp where the game has any (the Rally's start has none), near and from afar.
 
 **What is too much?** Measured with 38 of one block on one track, whole pictures of 1920 x 1080:
 

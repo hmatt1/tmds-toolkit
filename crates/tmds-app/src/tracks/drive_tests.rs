@@ -2112,7 +2112,7 @@ fn a_changed_block_changes_no_drive() {
             h.v.show_block(&block(file));
             h.frames(3);
             h.says("Your block is here");
-            h.says("What one drives on isn't where you see it");
+            h.says("You have moved the road or a wall.");
         }
         h.call("drive.start", json!({ "skin": 0 }));
         h.frame(Vec::new());

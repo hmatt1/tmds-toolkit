@@ -331,7 +331,8 @@ impl TrackPicture {
             if !places.is_empty() {
                 let library = &self.library;
                 let read = |p: &str| library.read(p);
-                b.light(stage.plan.colours(), &mut self.converter, &read, renderer);
+                let colours = stage.plan.colours();
+                b.light(colours, places.len(), &mut self.converter, &read, renderer);
                 let mut specs = places.iter().map(|i| stage.plan.draws[*i].spec);
                 let gate = specs.find(|s| stage.plan.specs[*s].usage == scene::Use::StartGate);
                 b.prepare(gate.and_then(|s| stage.models[s].as_ref()));
@@ -359,7 +360,16 @@ impl TrackPicture {
         cars.extend(self.smoke.draws(&f.camera, f.smoke));
         // By their `drawOrder`: the smoke comes after the cars, but before those that can be seen through.
         cars.sort_by_key(|(order, _)| *order);
-        let instances = stage.instances(&f.camera, f.sky_angle, fit.sky, cars, mine);
+        // Too much in a picture is not drawn at all. The track is not to go because of somebody's block.
+        let without = mine.is_some().then(|| cars.clone());
+        let mut instances = stage.instances(&f.camera, f.sky_angle, fit.sky, cars, mine);
+        let mut too_much = None;
+        if let Some(cars) = without
+            && let Err(e) = tr::validate_instances(&instances)
+        {
+            too_much = Some(e.to_string());
+            instances = stage.instances(&f.camera, f.sky_angle, fit.sky, cars, None);
+        }
         #[cfg(all(test, not(target_arch = "wasm32")))]
         super::draw_log::note(target, &instances, &s, &draws, f.over);
         let drawn = renderer.render_scene(target, &instances, &s, &draws);
@@ -367,6 +377,9 @@ impl TrackPicture {
         self.errors.render = drawn
             .err()
             .map(|e| format!("The track cannot be drawn: {e}"));
+        if let (Some(why), Some(b)) = (too_much, &mut self.my_block) {
+            b.is_too_much(&why, places.len());
+        }
     }
 }
 

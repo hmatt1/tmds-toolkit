@@ -35,7 +35,7 @@ pub use ds::{
 };
 pub use file::MAX_FILE;
 use file::{File, index, needed};
-pub use in_place::{StandsFor, placed};
+pub use in_place::{StandsFor, box_of, onto, placed};
 use objects::{note, without_number};
 pub use original::{ByName, Game, box_for_size, car_for_size};
 pub use room::in_the_real_game;

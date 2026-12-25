@@ -269,8 +269,8 @@ struct TracksView {
     films: Films,
     film_card: film_card::FilmCard,
     save_card: crate::model_view::save_card::SaveCard,
-    /// Which of the places of somebody's own block the camera has gone to.
-    my_block_seen: usize,
+    /// Which of the places of somebody's own block the camera has gone to last, and on which track.
+    my_block_seen: Option<(TrackSource, usize)>,
 }
 
 impl TracksView {
@@ -364,7 +364,7 @@ impl TracksView {
             films: Films::default(),
             film_card: film_card::FilmCard::default(),
             save_card: Default::default(),
-            my_block_seen: 0,
+            my_block_seen: None,
         }
     }
 

@@ -11,10 +11,10 @@ use std::rc::Rc;
 
 use tmds_core::pieces::Environment;
 use tmds_core::tracks::{PlacedPiece, Track};
-use tmds_models::open::{Opened, Opening, StandsFor, Subject, placed};
+use tmds_models::open::{Opened, Opening, StandsFor, Subject, box_of, onto, placed};
 use tmds_models::{Spec, Use, with_lamps};
 use tmds_render::presets::{RaceConfig, is_lamp_material};
-use tmds_render::{DrawInstance, GpuModel, Material, ModelTransform, Renderer};
+use tmds_render::{DrawInstance, GpuModel, Material, ModelTransform, RenderModel, Renderer};
 
 use super::order::Order;
 use super::scene::{Bounds, Converter, Lamp, Motion, Plan, extend_box};
@@ -31,18 +31,20 @@ pub struct ChangedBlock {
     pub painted: BTreeSet<String>,
 }
 
-/// It on the graphics card, in one light.
+/// It on the graphics card, in one light, seen from the block's own place.
 struct Held {
     light: RaceConfig,
     models: Vec<GpuModel>,
     /// For those with lamps: with the red one lit, the amber one, the green one.
     lamps: Vec<Option<[Vec<Material>; 3]>>,
-    /// Which model is where, seen from the block's own place.
-    parts: Vec<(usize, ModelTransform)>,
+    /// How the red lamp of the start has been moved. `None`: there is none.
+    red_lamp: Option<ModelTransform>,
+    /// Of all of its models together.
+    pieces: usize,
     bounds: Option<Bounds>,
 }
 
-/// The lamps that the file lacks, out of the game's block: a saved one only has those that were lit.
+/// The lamps that the file lacks, out of the game's block: a saved one only has the red one. They go where that has gone.
 #[derive(Clone)]
 struct GamesLamps {
     of: Rc<Loaded>,
@@ -62,6 +64,10 @@ pub struct MyBlock {
     games_lamps: Option<GamesLamps>,
     /// Why it cannot be shown. Then the game's is.
     pub error: Option<String>,
+    /// In what light, and at how many places, that was, or where it is shown now. At others it is tried again.
+    tried: Option<(RaceConfig, usize)>,
+    /// Nobody has found it on any of the game's tracks.
+    pub is_nowhere: bool,
 }
 
 impl MyBlock {
@@ -75,6 +81,8 @@ impl MyBlock {
             held: None,
             games_lamps: None,
             error: None,
+            tried: None,
+            is_nowhere: false,
         }
     }
 
@@ -85,6 +93,20 @@ impl MyBlock {
         let is_it = |m: &String| m.eq_ignore_ascii_case(&model);
         (environment, p.id) == (self.stands_for.environment, self.stands_for.id)
             && self.stands_for.models.iter().any(is_it)
+    }
+
+    /// Whether it was saved from above the ground.
+    pub fn is_raised(&self) -> bool {
+        let raised = |s: &Subject| {
+            matches!(
+                s,
+                Subject::Block {
+                    raised: Some(_),
+                    ..
+                }
+            )
+        };
+        raised(&self.file.subject)
     }
 
     /// Which of a plan's draws it is drawn for. Not those of pillars, which are parts of their own.
@@ -113,27 +135,51 @@ impl MyBlock {
         [mine.len(), others.len()]
     }
 
-    /// Gets it onto the graphics card in this light, if it is not there. Whether anything has changed.
+    /// Gets it onto the graphics card in this light, if it is not there. `places`: how many there are.
     pub fn light(
         &mut self,
         colours: (RaceConfig, tmds_render::Rgb5),
+        places: usize,
         converter: &mut Converter,
         read: Read<'_>,
         renderer: &mut Renderer,
-    ) -> bool {
+    ) {
+        if !self.is_shown {
+            return;
+        }
+        let now = Some((colours.0, places));
+        if self.tried != now {
+            self.tried = now;
+            self.error = None;
+        }
         let is_there = self.held.as_ref().is_some_and(|h| h.light == colours.0);
-        if !self.is_shown || self.error.is_some() || is_there {
-            return false;
+        if self.error.is_some() || is_there {
+            return;
         }
         match self.made(colours, converter, read, renderer) {
             Ok(held) => self.held = Some(Rc::new(held)),
             Err(e) => {
-                log::warn!("a changed block on the track: {e}");
                 self.held = None;
-                self.error = Some("Your block can't be drawn here, so the game's is shown.".into());
+                self.fail(
+                    &e,
+                    "Your block can't be drawn here, so the game's is shown.".into(),
+                );
             }
         }
-        true
+    }
+
+    fn fail(&mut self, why: &str, said: String) {
+        log::warn!("a changed block on the track: {why}");
+        self.error = Some(said);
+    }
+
+    /// With it there is more in the picture than can be. `why`: for the log.
+    pub fn is_too_much(&mut self, why: &str, places: usize) {
+        let pieces = self.held.as_ref().map_or(0, |h| h.pieces);
+        let said = format!(
+            "Your block has {pieces} materials and stands here {places} times. That is too much for one picture, so the game's is shown."
+        );
+        self.fail(why, said);
     }
 
     fn made(
@@ -159,14 +205,13 @@ impl MyBlock {
         let how = how.as_beside(&original.materials);
         let opened = self.file.opened.again(&self.file.bytes, &how);
         let opened = opened.map_err(|e| e.to_string())?;
-        let parts = self.stands_for.parts(&opened);
-        let models = &opened.document.models;
+        let models = self.stands_for.models(&opened);
         let mut bounds = None;
-        for (m, at) in &parts {
-            if let Some(b) = models.get(*m).and_then(tmds_models::bounds) {
-                extend_box(&mut bounds, b, at);
-            }
+        for b in models.iter().filter_map(tmds_models::bounds) {
+            extend_box(&mut bounds, b, &ModelTransform::default());
         }
+        let red = |all: &[RenderModel]| box_of(all, "StartRed");
+        let red_lamp = red(&[original]).zip(red(&models));
         let has_lamps = |m: &Material| is_lamp_material(&m.name);
         let lamps = models.iter().map(|m| {
             let has = m.materials.iter().any(has_lamps);
@@ -174,7 +219,7 @@ impl MyBlock {
         });
         let lamps = lamps.collect();
         let mut up = Vec::with_capacity(models.len());
-        for m in models {
+        for m in &models {
             let m = renderer.upload(m).map_err(|e| e.to_string())?;
             if let Some(e) = m.work().error() {
                 return Err(e);
@@ -185,7 +230,8 @@ impl MyBlock {
             light: colours.0,
             models: up,
             lamps,
-            parts,
+            red_lamp: red_lamp.map(|(old, new)| onto(old, new)),
+            pieces: models.iter().map(|m| m.meshes.len()).sum(),
             bounds,
         })
     }
@@ -203,7 +249,6 @@ impl MyBlock {
         };
         let own = held.lamps.iter().flatten().flat_map(|l| &l[0]);
         let own: BTreeSet<String> = own.map(|m| m.name.to_ascii_lowercase()).collect();
-        // A saved block has the red one. If that is gone, somebody has taken it away.
         let is_missing = |m: &Material| {
             let name = m.name.to_ascii_lowercase();
             ["startamber", "startgreen"].contains(&name.as_str()) && !own.contains(&name)
@@ -234,22 +279,25 @@ impl MyBlock {
             Lamp::Amber => 1,
             Lamp::Green => 2,
         };
-        let parts = held.parts.iter().filter_map(|(m, part)| {
-            let lamps = held.lamps.get(*m)?.as_ref().zip(gate);
-            Some(DrawInstance {
-                materials: lamps.map(|(all, (_, lamp))| all[lit(lamp)].as_slice()),
-                ..DrawInstance::new(held.models.get(*m)?, placed(part, &at))
-            })
+        let models = held.models.iter().zip(&held.lamps);
+        let models = models.map(|(m, lamps)| DrawInstance {
+            materials: lamps
+                .as_ref()
+                .zip(gate)
+                .map(|(all, (_, lamp))| all[lit(lamp)].as_slice()),
+            ..DrawInstance::new(m, at)
         });
-        let mut out: Vec<DrawInstance<'_>> = parts.collect();
+        let mut out: Vec<DrawInstance<'_>> = models.collect();
         if let Some((gate, lamp)) = gate
+            // Whoever has taken the red one away wants no lamps.
+            && let Some(moved) = &held.red_lamp
             && let Some(g) = &self.games_lamps
             && Rc::ptr_eq(&g.of, gate)
             && let Some(model) = &g.of.gpu
         {
             out.push(DrawInstance {
                 materials: Some(&g.materials[lit(lamp)]),
-                ..DrawInstance::new(model, at)
+                ..DrawInstance::new(model, placed(moved, &at))
             });
         }
         out
@@ -270,7 +318,7 @@ impl MyBlock {
 
     /// Whether it stands there instead of the game's.
     pub fn is_drawn(&self) -> bool {
-        self.is_shown && self.held.is_some()
+        self.is_shown && self.error.is_none() && self.held.is_some()
     }
 
     /// On the web it is known only later that something did not fit. Whether it is so.
@@ -279,10 +327,11 @@ impl MyBlock {
         let Some(e) = held.filter_map(|m| m.work().error()).next() else {
             return false;
         };
-        log::warn!("a changed block on the track: {e}");
         self.held = None;
-        self.error =
-            Some("Your block does not fit on the graphics card, so the game's is shown.".into());
+        self.fail(
+            &e,
+            "Your block does not fit on the graphics card, so the game's is shown.".into(),
+        );
         true
     }
 }

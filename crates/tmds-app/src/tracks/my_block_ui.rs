@@ -3,12 +3,13 @@
 use std::rc::Rc;
 
 use eframe::egui;
-use tmds_core::tracks::{self as core, Track, TrackSource};
+use tmds_core::tracks::{self as core, TrackSource};
 use tmds_models::open::{Game, StandsFor};
 use tmds_models::race_colours;
 
 use super::camera::{self, Mode};
 use super::my_block::{ChangedBlock, MyBlock};
+use super::picture::COLLISION;
 use super::{DataState, TracksView, scene};
 use crate::model_view::camera::Orbit;
 
@@ -39,6 +40,11 @@ impl TracksView {
             return;
         };
         let road_has_moved = self.has_moved_the_road(&file);
+        let is_same = |b: &MyBlock| {
+            let (a, b) = (&b.stands_for, &stands_for);
+            (a.environment, a.id, &a.models) == (b.environment, b.id, &b.models)
+        };
+        let was_shown = self.screen.picture.my_block.as_ref().is_some_and(is_same);
         self.screen.picture.my_block = Some(MyBlock::new(file, stands_for, road_has_moved));
         self.screen.render_needed = true;
         if self.opened.is_none()
@@ -47,23 +53,35 @@ impl TracksView {
             self.open(last);
             self.reveal = true;
         }
-        // Nobody is taken off a track on which they drive.
-        if self.is_driving() {
+        let [here, others] = self.my_block_places();
+        // Whoever has made the next version of it wants to see that from where they looked at the last one. And nobody is taken off a track on which they drive.
+        if self.is_driving() || was_shown && here > 0 {
             return;
         }
-        if self.my_block_stands(self.opened.as_ref().map(|o| &*o.track)) == 0
-            && let Some(first) = self.first_with_my_block()
-        {
+        if here > 0 {
+            self.look_at_my_block(0);
+        } else if others == 0 {
+            self.go_to_my_block();
+        }
+    }
+
+    /// Opens the first track that has it, or finds that there is none.
+    fn go_to_my_block(&mut self) {
+        let first = self.first_with_my_block();
+        if let Some(b) = &mut self.screen.picture.my_block {
+            b.is_nowhere = first.is_none();
+        }
+        if let Some(first) = first {
             self.own.leave();
             self.open(first);
             self.reveal = true;
+            self.look_at_my_block(0);
         }
-        self.look_at_my_block(0);
     }
 
     #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(super) fn my_block_count(&self) -> usize {
-        self.my_block_stands(self.opened.as_ref().map(|o| &*o.track))
+        self.my_block_places()[0]
     }
 
     fn has_moved_the_road(&self, file: &ChangedBlock) -> bool {
@@ -91,9 +109,11 @@ impl TracksView {
             .unwrap_or(false)
     }
 
-    fn my_block_stands(&self, on: Option<&Track>) -> usize {
+    /// How often the open track has it, and how often in its other form.
+    fn my_block_places(&self) -> [usize; 2] {
         let block = self.screen.picture.my_block.as_ref();
-        block.zip(on).map_or(0, |(b, t)| b.count(t)[0])
+        let both = block.zip(self.opened.as_ref());
+        both.map_or([0; 2], |(b, o)| b.count(&o.track))
     }
 
     /// The first of the game's tracks, in the order of the list, that has the block in this form.
@@ -123,7 +143,7 @@ impl TracksView {
     }
 
     /// Puts the camera in front of the nth of them.
-    fn look_at_my_block(&mut self, n: usize) {
+    pub(super) fn look_at_my_block(&mut self, n: usize) {
         let (Some(o), Some(block)) = (&self.opened, &self.screen.picture.my_block) else {
             return;
         };
@@ -144,87 +164,110 @@ impl TracksView {
         self.orbit_untouched = false;
         self.camera_chosen = true;
         self.screen.render_needed = true;
+        self.my_block_seen = self.opened.as_ref().map(|o| (o.track.source, n));
     }
 
-    /// The quiet line above the picture: that a block here is somebody's own, what that means, and the way back.
+    /// The quiet line above the picture: that a block here is somebody's own, and the way back. What else there is to know comes to whoever points at it.
     pub(super) fn my_block_line(&mut self, ui: &mut egui::Ui) {
         let Some(block) = &self.screen.picture.my_block else {
             return;
         };
-        let Some(track) = self.opened.as_ref().map(|o| &o.track) else {
+        if self.opened.is_none() {
             return;
-        };
-        let [here, others] = block.count(track);
+        }
+        let [here, others] = self.my_block_places();
         let (is_shown, road_has_moved) = (block.is_shown, block.road_has_moved);
+        let (is_raised, is_nowhere) = (block.is_raised(), block.is_nowhere);
         let all = here * block.triangles;
-        let error = block.error.clone();
+        let error = block.error.clone().filter(|_| here > 0 && is_shown);
+        let is_drawn = here > 0 && error.is_none();
         enum Click {
             Switch,
             Next,
             Go,
+            Shapes,
             Away,
         }
         let mut click = None;
+        let mut button = |ui: &mut egui::Ui, text: &str, hover: &str, what: Click| {
+            if ui.small_button(text).on_hover_text(hover).clicked() {
+                click = Some(what);
+            }
+        };
         ui.horizontal_wrapped(|ui| {
-            let mut button = |ui: &mut egui::Ui, text: &str, hover: &str, what: Click| {
-                if ui.small_button(text).on_hover_text(hover).clicked() {
-                    click = Some(what);
-                }
-            };
-            if here == 0 {
-                ui.label("Your block isn't on this track.");
-                let hover = "Open the first of the game's tracks that has it";
-                button(ui, "Go to one that has it", hover, Click::Go);
-            } else {
-                // As long in both cases, so that the picture stays where it is while somebody compares.
-                let is = if is_shown {
-                    "Your block is here"
-                } else {
-                    "Hidden for now: your block is here"
+            if let Some(e) = &error {
+                ui.colored_label(ui.visuals().warn_fg_color, e);
+            } else if here > 0 {
+                let is = match is_shown {
+                    true => format!("Your block is here {}. Only its look is yours.", times(here)),
+                    false => format!("The game's block is here {}. Yours is hidden.", times(here)),
                 };
-                ui.label(format!(
-                    "{is} {}. Only the look is yours: cars drive on the game's block, and times and medals stay.",
-                    times(here)
-                ));
+                let mut more =
+                    "Cars drive on the game's block. Times, medals and ghosts stay as they are."
+                        .to_owned();
+                if others > 0 {
+                    let place = if is_raised { "on the ground" } else { "above the ground" };
+                    more.push_str(&format!(
+                        " The same block is here {} more {place}, with another model. That stays the game's.",
+                        times(others)
+                    ));
+                }
+                ui.label(is).on_hover_text(more);
                 let (text, hover) = match is_shown {
                     true => ("Show the game's", "Show the game's own block again, to compare"),
-                    false => ("Show yours", "Show your block again"),
+                    false => ("Back to your block", "Show yours again"),
                 };
                 button(ui, text, hover, Click::Switch);
                 if here > 1 {
                     let hover = "Put the camera in front of the next place where it stands";
                     button(ui, "Next one", hover, Click::Next);
                 }
+            } else {
+                if others > 0 {
+                    ui.label(if is_raised {
+                        "This track has your block only on the ground. You have changed the one above it."
+                    } else {
+                        "This track has your block only above the ground. You have changed the one on the ground."
+                    });
+                }
+                if is_nowhere {
+                    ui.label("None of the game's tracks has this block.");
+                } else {
+                    if others == 0 {
+                        ui.label("Your block isn't on this track.");
+                    }
+                    let hover = "Open the first of the game's tracks that has it";
+                    button(ui, "Go to one that has it", hover, Click::Go);
+                }
             }
             button(ui, "Take it away", "Show the game's own blocks only", Click::Away);
         });
         // Also while it is hidden: the picture below is not to jump.
-        if here > 0 {
-            if road_has_moved {
+        if is_drawn && road_has_moved {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(
-                    "What one drives on isn't where you see it any more: you have changed that part. Cars still drive on the game's road, which is not \
-                     drawn, and go through what you have added.",
+                    "You have moved the road or a wall. Cars still drive where the game's was.",
+                )
+                .on_hover_text(
+                    "The game's road is not drawn there. Cars go through whatever you have added.",
                 );
-            }
-            if others > 0 {
-                ui.weak(format!(
-                    "The same block is here {} more in its other form, on the ground or above it. That one stays the game's.",
-                    times(others)
-                ));
-            }
-            if all > MANY {
-                let warn = ui.visuals().warn_fg_color;
-                ui.colored_label(
-                    warn,
-                    format!(
-                        "All of them together have {:.1} million triangles. That is too much for many computers: the picture can stutter.",
-                        all as f64 / 1e6
-                    ),
-                );
-            }
+                let shapes = egui::Button::new("Collision shapes").small();
+                let shapes = ui.add(shapes.selected(self.show[COLLISION]));
+                let hover = "Show or hide what cars really drive on and bump into";
+                if shapes.on_hover_text(hover).clicked() {
+                    click = Some(Click::Shapes);
+                }
+            });
         }
-        if let Some(e) = error {
-            ui.colored_label(ui.visuals().warn_fg_color, e);
+        if is_drawn && all > MANY {
+            let warn = ui.visuals().warn_fg_color;
+            let text = format!(
+                "{:.1} million triangles together: the picture can stutter.",
+                all as f64 / 1e6
+            );
+            let hover =
+                "That is too much for many computers. A block of the game has some hundred.";
+            ui.colored_label(warn, text).on_hover_text(hover);
         }
         match click {
             None => {}
@@ -234,17 +277,12 @@ impl TracksView {
                 }
             }
             Some(Click::Next) => {
-                self.my_block_seen = (self.my_block_seen + 1) % here.max(1);
-                self.look_at_my_block(self.my_block_seen);
+                let track = self.opened.as_ref().map(|o| o.track.source);
+                let last = self.my_block_seen.filter(|(on, _)| Some(*on) == track);
+                self.look_at_my_block(last.map_or(0, |(_, n)| (n + 1) % here.max(1)));
             }
-            Some(Click::Go) => {
-                if let Some(first) = self.first_with_my_block() {
-                    self.own.leave();
-                    self.open(first);
-                    self.reveal = true;
-                    self.look_at_my_block(0);
-                }
-            }
+            Some(Click::Go) => self.go_to_my_block(),
+            Some(Click::Shapes) => self.show[COLLISION] = !self.show[COLLISION],
             Some(Click::Away) => self.screen.picture.my_block = None,
         }
         self.screen.render_needed |= click.is_some();
@@ -252,8 +290,7 @@ impl TracksView {
 
     /// Whether somebody's own block is in the picture now.
     pub(super) fn has_my_block(&self) -> bool {
-        let is_shown = self.screen.picture.my_block.as_ref();
-        is_shown.is_some_and(|b| b.is_shown)
-            && self.my_block_stands(self.opened.as_ref().map(|o| &*o.track)) > 0
+        let block = self.screen.picture.my_block.as_ref();
+        block.is_some_and(|b| b.is_shown && b.error.is_none()) && self.my_block_places()[0] > 0
     }
 }

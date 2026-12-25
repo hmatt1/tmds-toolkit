@@ -34,6 +34,7 @@ pub fn in_the_real_game(o: &Opened, original: Option<&Thing>) -> Vec<String> {
         n => format!(". In the distance it has about {n}."),
     });
     let mut out = vec![
+        "That isn't possible yet.".to_owned(),
         format!("A block there has about {NEAR} triangles or squares, and {FAR} in the distance."),
         has,
     ];

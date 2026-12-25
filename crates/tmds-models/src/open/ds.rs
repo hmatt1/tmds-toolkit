@@ -24,6 +24,12 @@ const ONE: f64 = 4096.0;
 const FLAT: f64 = 64.0;
 /// And so far, in 1/16 of a pixel, from where the picture would lie there: a square has it stretched evenly over all of it.
 const EVEN: f64 = 16.0;
+/// So many neighbours of a triangle are looked at on each of its sides. More than one is unusual, and thousands are a file that is to keep a computer busy.
+const NEIGHBOURS: usize = 4;
+/// A model counts its materials in one byte.
+const MOST_MATERIALS: usize = 255;
+/// And a picture its colours, from 0.
+const MOST_COLOURS: usize = 256;
 /// The longest name in a file of the game.
 const LONGEST: usize = 16;
 /// Before the names of what is not the game's. It treats some names in a way of its own, and none of them begins like this.
@@ -33,7 +39,7 @@ const OWN: &str = "own_";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OwnPictures {
     pub longest_side: u16,
-    /// One of them is the hole, if there are any.
+    /// At most 256. One of them is the hole, if there are any.
     pub colours: usize,
 }
 
@@ -294,6 +300,8 @@ impl Work<'_> {
         let o = self.o;
         let mut pictures = Vec::new();
         let mut kinds: Vec<(Kind, Vec<[DsCorner; 3]>)> = Vec::new();
+        // Each picture is made ready once for each colour that lies over it.
+        let mut ready = HashMap::new();
         for n in o.document.nodes.iter().filter(|n| n.layer == layer) {
             let Some((i, model)) = n.model.and_then(|m| Some((m, o.document.models.get(m)?)))
             else {
@@ -311,7 +319,10 @@ impl Work<'_> {
                 }
                 let on = material.texture.as_ref();
                 let texture = on.and_then(|t| model.textures.get(t.texture));
-                let (picture, scale) = self.picture(&name, texture, tint, &mut pictures);
+                let key = (i, on.map(|t| t.texture), tint.to_gx());
+                let (picture, scale) = *ready
+                    .entry(key)
+                    .or_insert_with(|| self.picture(&name, texture, tint, &mut pictures));
                 let wrap = |again, mirrored| match (again, mirrored) {
                     (false, _) => Wrap::Once,
                     (true, false) => Wrap::Again,
@@ -329,6 +340,11 @@ impl Work<'_> {
                 let list = match kinds.iter().position(|(k, _)| *k == kind) {
                     Some(at) => at,
                     None => {
+                        if kinds.len() == MOST_MATERIALS {
+                            return Err(format!(
+                                "it has more than {MOST_MATERIALS} materials, and a model of the DS can't have more"
+                            ));
+                        }
                         kinds.push((kind, Vec::new()));
                         kinds.len() - 1
                     }
@@ -416,6 +432,11 @@ impl Work<'_> {
                         rgba: vec![255; 8 * 8 * 4],
                     },
                 };
+                // Before it is made smaller: that makes edges half transparent by itself.
+                let is_thin = |c: &[u8; 4]| (17..239).contains(&c[3]);
+                if p.rgba.as_chunks::<4>().0.iter().any(is_thin) {
+                    self.thin.insert(title.clone());
+                }
                 let from = [p.width, p.height];
                 let most = u32::from(self.own.longest_side.max(8));
                 let shrink = p.width.max(p.height).div_ceil(most).max(1);
@@ -424,12 +445,9 @@ impl Work<'_> {
                     p = p.resized(size);
                     self.smaller.insert(title.clone());
                 }
-                let is_thin = |c: &[u8; 4]| (17..239).contains(&c[3]);
-                if p.rgba.as_chunks::<4>().0.iter().any(is_thin) && size == from {
-                    self.thin.insert(title.clone());
-                }
-                let (own, had) = with_few_colours(&p, tint, self.own.colours);
-                if had > self.own.colours {
+                let colours = self.own.colours.clamp(1, MOST_COLOURS);
+                let (own, had) = with_few_colours(&p, tint, colours);
+                if had > colours {
                     self.fewer_colours.insert(title);
                 }
                 let scale = std::array::from_fn(|k| f64::from(size[k]) / f64::from(from[k]));
@@ -541,15 +559,19 @@ fn joined(all: &[[DsCorner; 3]]) -> Vec<Vec<DsCorner>> {
             }
             let found = (0..3).find_map(|k| {
                 let (a, b, c) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
-                let others = edges.get(&(b, a))?.iter().copied();
-                let mut others = others
-                    .filter(|&o| o != i && !is_used[o])
-                    .filter(|&o| !only_next || o == i + 1);
-                others.find_map(|o| {
-                    let d = all[o].iter().find(|d| **d != a && **d != b)?;
-                    let square = [a, *d, b, c];
+                let square = |o: usize| {
+                    let other = all.get(o).filter(|_| o != i && !is_used[o])?;
+                    let mut sides =
+                        (0..3).map(|k| (other[k], other[(k + 1) % 3], other[(k + 2) % 3]));
+                    let (_, _, d) = sides.find(|(x, y, _)| (*x, *y) == (b, a))?;
+                    let square = [a, d, b, c];
                     is_square(&square).then_some((o, square))
-                })
+                };
+                if only_next {
+                    return square(i + 1);
+                }
+                let others = edges.get(&(b, a))?.iter().take(NEIGHBOURS);
+                others.copied().find_map(square)
             });
             if let Some((o, square)) = found {
                 (is_used[i], is_used[o]) = (true, true);
@@ -612,7 +634,8 @@ pub(super) fn polygons(o: &Opened, layer: Layer) -> usize {
                 let all = p.vertices.iter();
                 let all = all.filter_map(|v| corner(v, &n.transform, material, true, [1.0; 2]));
                 let all: Vec<DsCorner> = all.collect();
-                let all: Vec<[DsCorner; 3]> = all.as_chunks::<3>().0.to_vec();
+                let all = all.as_chunks::<3>().0.iter();
+                let all: Vec<[DsCorner; 3]> = all.filter(|t| !is_flat(t)).copied().collect();
                 sum += joined(&all).len();
             }
         }

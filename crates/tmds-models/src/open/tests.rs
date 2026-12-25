@@ -932,24 +932,24 @@ fn the_real_game_has_less_room() {
     let said = in_the_real_game(&o, Some(&thing));
     // Ten walls that can be seen. In the original nearly all are two triangles, which could be one square.
     assert!(
-        said[1].starts_with("This one has about 10; the game's own has 19"),
+        said[2].starts_with("This one has about 10; the game's own has 19"),
         "{said:?}"
     );
     assert!(
-        said[1].contains("no model of its own for the distance"),
+        said[2].contains("no model of its own for the distance"),
         "{said:?}"
     );
     assert_eq!(
-        said[2],
+        said[3],
         "Its pictures are the game's, and cost nothing there."
     );
-    assert_eq!(said.len(), 3, "{said:?}");
+    assert_eq!(said.len(), 4, "{said:?}");
     // Without the game nobody can say whose its pictures are.
-    assert_eq!(in_the_real_game(&o, None).len(), 2);
+    assert_eq!(in_the_real_game(&o, None).len(), 3);
     let (d, bin) = plain();
     let said = in_the_real_game(&opened(d, &bin), None);
     assert!(
-        said[2].starts_with("1 picture is new: 8 x 8 in 32 colours."),
+        said[3].starts_with("1 picture is new: 8 x 8 in 32 colours."),
         "{said:?}"
     );
 
@@ -1193,4 +1193,151 @@ fn pictures_for_the_ds() {
         "{:?}",
         l.said
     );
+}
+
+/// 170,000 triangles that all share one edge, every other one the other way round, and all on the same side of it, so no two are a square: each was compared with
+/// all others.
+#[test]
+fn many_triangles_on_one_edge_are_counted_at_once() {
+    let many = 85_000u32;
+    let mut corners = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+    let mut list = Vec::new();
+    for i in 0..2 * many {
+        let far = i as f32 / many as f32;
+        corners.push([far, 1.0 + far, 0.0]);
+        let on_edge = if i < many { [0, 1] } else { [1, 0] };
+        list.extend([on_edge[0], on_edge[1], i + 2]);
+    }
+    let (mut d, bin) = squares(&corners, &vec![[0.0, 0.0]; corners.len()], &list);
+    // Without light. Else the two sides of the edge have two directions, and are two edges.
+    d["materials"][0]["extensions"]["KHR_materials_unlit"] = json!({});
+    let o = opened(d, &bin);
+    let begun = std::time::Instant::now();
+    assert_eq!(ds::polygons(&o, Layer::Seen), 2 * many as usize);
+    assert!(begun.elapsed().as_secs() < 20, "{:?}", begun.elapsed());
+}
+
+/// What cannot be is refused, or done as well as can be, and said.
+#[test]
+fn what_the_ds_cannot_have() {
+    let none = ds::Known::default();
+    // A model has one byte for how many materials it has. Their names begin alike.
+    for (many, is_ok) in [(255usize, true), (256, false), (3_000, false)] {
+        let (mut d, bin) = plain();
+        let material = |i: usize| {
+            json!({"name": format!("the same beginning {i}"), "alphaMode": "BLEND",
+            "pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1]}, "doubleSided": i.is_multiple_of(2)})
+        };
+        d["materials"] = (0..many).map(material).collect();
+        let piece = d["meshes"][0]["primitives"][0].clone();
+        let pieces = (0..many).map(|i| {
+            let mut p = piece.clone();
+            p["material"] = i.into();
+            p
+        });
+        d["meshes"][0]["primitives"] = pieces.collect();
+        let o = opened(d, &bin);
+        let begun = std::time::Instant::now();
+        let got = ds::made(
+            &o,
+            &ModelTransform::default(),
+            &none,
+            OwnPictures::default(),
+        );
+        assert!(
+            begun.elapsed().as_secs() < 5,
+            "{many}: {:?}",
+            begun.elapsed()
+        );
+        match got {
+            Ok(l) => {
+                assert!(is_ok, "{many}");
+                let names: BTreeSet<&str> =
+                    l.near.materials.iter().map(|m| m.name.as_str()).collect();
+                assert_eq!(names.len(), many);
+                assert!(names.iter().all(|n| n.len() <= 16));
+            }
+            Err(e) => assert!(
+                !is_ok && e.contains("more than 255 materials"),
+                "{many}: {e}"
+            ),
+        }
+    }
+
+    // Half transparent, and too large: both are said. And nobody gets more colours than a picture can count.
+    let mut large = Vec::new();
+    for i in 0..256 * 128u32 {
+        large.extend([(i % 256) as u8, (i / 256) as u8, (i % 7 * 36) as u8, 100]);
+    }
+    let picture = png::write(256, 128, &large);
+    let (mut d, bin) = plain();
+    let mut bin = bin[..60].to_vec();
+    bin.extend(&picture);
+    d["bufferViews"][1]["byteLength"] = picture.len().into();
+    d["materials"][0]["alphaMode"] = "BLEND".into();
+    let l = for_ds(&opened(d.clone(), &bin), &none, OwnPictures::default());
+    for says in [
+        "These pictures are smaller there: dots",
+        "These pictures are half transparent in places",
+    ] {
+        assert!(
+            l.said.iter().any(|t| t.starts_with(says)),
+            "{says}: {:?}",
+            l.said
+        );
+    }
+    for i in 0..large.len() / 4 {
+        large[4 * i + 3] = 255;
+    }
+    let picture = png::write(256, 128, &large);
+    bin.truncate(60);
+    bin.extend(&picture);
+    d["bufferViews"][1]["byteLength"] = picture.len().into();
+    let own = OwnPictures {
+        longest_side: 256,
+        colours: 5_000,
+    };
+    let l = for_ds(&opened(d, &bin), &none, own);
+    let Some(DsPicture::Own {
+        colours, texels, ..
+    }) = l.near.pictures.first()
+    else {
+        panic!("{l:?}");
+    };
+    assert!(
+        colours.len() <= 256 && colours.len() > 200,
+        "{}",
+        colours.len()
+    );
+    assert!(texels.iter().all(|t| usize::from(*t) < colours.len()));
+}
+
+/// Many objects become few models with one piece for each material, and stand where they were.
+#[test]
+fn a_blocks_objects_are_joined() {
+    let (mut d, bin) = plain();
+    for i in 0..500 {
+        let node = json!({"name": format!("part {i}"), "mesh": 0, "translation": [i, 0, 0], "scale": [2, 1, 1]});
+        d["nodes"].as_array_mut().expect("nodes").push(node);
+    }
+    d["scenes"][0]["nodes"] = (0..=500).collect();
+    let o = opened(d, &bin);
+    assert_eq!(o.document.nodes.len(), 501);
+    let joined = in_place::joined(&o.document, &ModelTransform::default());
+    let [model] = &joined[..] else {
+        panic!("{} models", joined.len());
+    };
+    assert_eq!(
+        (
+            model.meshes.len(),
+            model.materials.len(),
+            model.textures.len()
+        ),
+        (1, 1, 1)
+    );
+    let corners = &model.meshes[0].primitives[0].vertices;
+    assert_eq!(corners.len(), 3 * 501);
+    // The last triangle is the last object's, twice as wide.
+    assert_eq!(corners[3 * 500 + 1].position, [499.0 + 2.0, 0.0, 0.0]);
+    assert_eq!(corners[3 * 500 + 1].texcoord, Some([8.0, 8.0]));
 }

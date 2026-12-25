@@ -1,13 +1,20 @@
 //! A changed block in the place of the game's, wherever that stands on a track. Only its look: what cars drive on is the game's.
 
-use tmds_core::pieces::{Catalog, Environment, model_file};
-use tmds_render::ModelTransform;
-use tmds_render::formula::polygon_iter;
-use tmds_render::math::{Mat3, transform_point};
+use std::collections::HashMap;
 
+use tmds_core::pieces::{Catalog, Environment, model_file};
+use tmds_render::formula::polygon_iter;
+use tmds_render::math::{Mat3, transform_dir, transform_point};
+use tmds_render::{
+    Material, Mesh, ModelTransform, Primitive, PrimitiveKind, RenderModel, RgbaTexture, Vertex,
+    limits,
+};
+
+use super::objects::without_number;
 use super::original::{Game, block_at};
 use super::{Opened, Subject};
-use crate::place::{apply, extend};
+use crate::place::{Bounds, apply, extend};
+use crate::read::Document;
 use crate::things::Thing;
 use crate::write::Layer;
 
@@ -53,12 +60,176 @@ impl StandsFor {
         &self.saved_at
     }
 
-    /// Which of the document's models is where, seen from the block's own place.
-    pub fn parts(&self, o: &Opened) -> Vec<(usize, ModelTransform)> {
-        let seen = o.document.nodes.iter();
-        let seen = seen.filter(|n| n.layer == Layer::Seen);
-        seen.filter_map(|n| Some((n.model?, seen_from(&self.saved_at, &n.transform))))
-            .collect()
+    /// All that is seen of it as few models as can be, seen from the block's own place: see [`joined`].
+    pub fn models(&self, o: &Opened) -> Vec<RenderModel> {
+        joined(&o.document, &self.saved_at)
+    }
+}
+
+/// What makes two materials one, but for their matrices: by this the few that can be the same are found.
+type Alike = (String, [u32; 3], Option<usize>);
+
+fn alike(m: &Material) -> Alike {
+    let values = [m.dif_amb(), m.spe_emi(), m.polygon_attr()];
+    (
+        m.name.clone(),
+        values,
+        m.texture.as_ref().map(|t| t.texture),
+    )
+}
+
+/// A model that others are put into.
+#[derive(Default)]
+struct Joining {
+    model: RenderModel,
+    materials: HashMap<Alike, Vec<usize>>,
+    textures: HashMap<(u32, u32, u32), Vec<usize>>,
+    texels: usize,
+}
+
+impl Joining {
+    /// Which of its pictures it is, after it was put in if it was not there. `None`: there is no room.
+    fn texture(&mut self, t: &RgbaTexture) -> Option<usize> {
+        let key = (t.width, t.height, crc32fast::hash(&t.rgba));
+        let all = self.textures.entry(key).or_default();
+        let known = all.iter().copied();
+        let mut known = known.filter(|&i| self.model.textures[i].rgba == t.rgba);
+        if let Some(i) = known.next() {
+            return Some(i);
+        }
+        let texels = self.texels + t.rgba.len() / 4;
+        let new = self.model.textures.len();
+        if new >= limits::MAX_TEXTURES || texels > limits::MAX_TOTAL_TEXELS {
+            return None;
+        }
+        self.texels = texels;
+        all.push(new);
+        self.model.textures.push(t.clone());
+        Some(new)
+    }
+
+    /// The piece for a material, which is a new one if there was none. `None`: there is no room.
+    fn mesh(&mut self, name: &str, m: Material) -> Option<&mut Mesh> {
+        let all = self.materials.entry(alike(&m)).or_default();
+        let known = all.iter().find(|&&i| self.model.materials[i] == m);
+        let at = match known {
+            Some(i) => *i,
+            None => {
+                let new = self.model.materials.len();
+                if new >= limits::MAX_MESHES {
+                    return None;
+                }
+                all.push(new);
+                self.model.materials.push(m);
+                self.model.meshes.push(Mesh {
+                    name: name.to_owned(),
+                    material: new,
+                    ..Mesh::default()
+                });
+                new
+            }
+        };
+        self.model.meshes.get_mut(at)
+    }
+}
+
+/// Every object with a place of its own would be drawn by itself, at each place of the block. Here all that has one material is one piece of one model. Only what does
+/// not fit into one goes into another.
+pub(super) fn joined(d: &Document, seen: &ModelTransform) -> Vec<RenderModel> {
+    let mut done = Vec::new();
+    let mut now = Joining::default();
+    for n in d.nodes.iter().filter(|n| n.layer == Layer::Seen) {
+        let Some(model) = n.model.and_then(|m| d.models.get(m)) else {
+            continue;
+        };
+        let part = seen_from(seen, &n.transform);
+        for mesh in &model.meshes {
+            let Some(material) = model.materials.get(mesh.material) else {
+                continue;
+            };
+            let put = |now: &mut Joining| -> Option<()> {
+                let mut material = material.clone();
+                if let Some(t) = &mut material.texture {
+                    t.texture = now.texture(model.textures.get(t.texture)?)?;
+                }
+                let into = now.mesh(&mesh.name, material)?;
+                for p in &mesh.primitives {
+                    let moved = p.vertices.iter().map(|v| moved(v, &part));
+                    match into.primitives.last_mut() {
+                        Some(q)
+                            if p.kind == PrimitiveKind::Triangles
+                                && q.kind == PrimitiveKind::Triangles =>
+                        {
+                            q.vertices.extend(moved);
+                        }
+                        _ => into.primitives.push(Primitive {
+                            kind: p.kind,
+                            vertices: moved.collect(),
+                        }),
+                    }
+                }
+                Some(())
+            };
+            if put(&mut now).is_none() {
+                done.push(std::mem::take(&mut now).model);
+                // What does not fit into an empty one does not fit at all: the reader has let nothing like that through.
+                let _ = put(&mut now);
+            }
+        }
+    }
+    done.push(now.model);
+    done.retain(|m| !m.meshes.is_empty());
+    done
+}
+
+fn moved(v: &Vertex, by: &ModelTransform) -> Vertex {
+    if *by == ModelTransform::default() {
+        return *v;
+    }
+    Vertex {
+        position: apply(by, v.position),
+        normal: v.normal.map(|n| transform_dir(n, &by.rotation)),
+        ..*v
+    }
+}
+
+/// The box around what has this material, whatever case its name is in.
+pub fn box_of(models: &[RenderModel], material: &str) -> Option<Bounds> {
+    let mut out = None;
+    for model in models {
+        for mesh in &model.meshes {
+            let m = model.materials.get(mesh.material);
+            if m.is_none_or(|m| !without_number(&m.name).eq_ignore_ascii_case(material)) {
+                continue;
+            }
+            for v in mesh.primitives.iter().flat_map(|p| &p.vertices) {
+                let [x, y, z, _] = transform_point(v.position, &mesh.matrix);
+                extend(&mut out, [x, y, z]);
+            }
+        }
+    }
+    out
+}
+
+/// What moves and stretches one box onto the other. It knows nothing of turns.
+pub fn onto(from: Bounds, to: Bounds) -> ModelTransform {
+    let far = |a: [f32; 3], b: [f32; 3]| (0..3).any(|k| (a[k] - b[k]).abs() > 1e-3);
+    if !far(from.0, to.0) && !far(from.1, to.1) {
+        return ModelTransform::default();
+    }
+    let size = |(lo, hi): Bounds| -> [f32; 3] { std::array::from_fn(|k| hi[k] - lo[k]) };
+    let middle = |(lo, hi): Bounds| -> [f32; 3] { std::array::from_fn(|k| (lo[k] + hi[k]) / 2.0) };
+    let (old, new) = (size(from), size(to));
+    // Rounding is no stretching, and what is flat cannot be stretched along that side.
+    let scale: [f32; 3] = std::array::from_fn(|k| {
+        let is_flat = old[k] < 0.01 || (new[k] - old[k]).abs() < 1e-3;
+        if is_flat { 1.0 } else { new[k] / old[k] }
+    });
+    let (old, new) = (middle(from), middle(to));
+    ModelTransform {
+        scale,
+        translation: std::array::from_fn(|k| new[k] - old[k] * scale[k]),
+        ..ModelTransform::default()
     }
 }
 
