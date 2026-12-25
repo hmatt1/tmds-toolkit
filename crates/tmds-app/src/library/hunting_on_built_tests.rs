@@ -90,6 +90,20 @@ fn a_built_track_is_hunted_like_any_other() {
         assert_eq!(kind, Some(RaceKind::Race));
     }
     assert_eq!(a.best_here(), (true, true));
+    // Its tries are written once, under its own name: not again and again, with a number that grows.
+    let tries = |a: &App| {
+        let index = a.app.desk.library.index().expect("a list");
+        (
+            index.generation,
+            index.tries(&track.name()),
+            index.tries(OF),
+        )
+    };
+    let written = tries(&a);
+    assert_eq!((written.1, written.2), (2, 0));
+    a.seconds(1.0);
+    a.rest();
+    assert_eq!(tries(&a), written);
     a.track(OF);
     assert!(a.names_there().is_empty());
     assert_eq!(a.best_here(), (true, false), "nothing was driven there");

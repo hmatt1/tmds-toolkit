@@ -534,7 +534,10 @@ fn with_a_finger() {
         assert_eq!(s.blocks().len(), n, "nothing is replaced");
     }
     s.wait();
-    s.tap(far);
+    // Not over the buttons at the top of the picture.
+    let aside = s.middle() - vec2(150.0, 0.0);
+    s.tap(aside);
+    assert!(s.work().seen.as_ref().is_some_and(|x| !x.snaps));
     s.tap_on("Show finish blocks");
     assert!(s.work().seen.as_ref().is_some_and(|x| x.snaps));
     // Back out of the hand, and a block is removed.
