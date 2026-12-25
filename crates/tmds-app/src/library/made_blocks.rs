@@ -11,6 +11,7 @@ use std::sync::{Arc, Weak};
 
 use eframe::egui;
 use tmds_core::blocks::{BlockFile, BlockId, BlockName, Day};
+use tmds_core::pieces::Catalog;
 use tmds_session::build::BlockKit;
 use tmds_session::own_blocks::{BlockKept, LeftBlock, MadeBlock, Stored};
 use web_time::{Duration, Instant};
@@ -18,6 +19,7 @@ use web_time::{Duration, Instant};
 use super::flow::{FIRST_VIEW, Page};
 use super::{TmdsApp, say, view_named};
 use crate::library::Library;
+use crate::library::block_facts::BlockFacts;
 use crate::library::index::{BLOCK, Index, Item, Meant};
 
 /// So long after the last change a block is stored.
@@ -26,6 +28,7 @@ const REST: Duration = Duration::from_secs(1);
 #[cfg(not(target_arch = "wasm32"))]
 const LAST: Duration = Duration::from_secs(5);
 
+const NO_GAME: &str = "no game is open";
 const NOT_NOW: &str = "This block could not be stored just now. It is tried again when there is room, when you leave, and with your next change.";
 const BESIDE: &str = "This block was changed in another window, too. Nothing is lost: what you have changed here is a block of its own from now on.";
 
@@ -90,6 +93,10 @@ pub struct MadeBlocks {
     again: Again,
     /// The block that was in the editor in the last turn.
     open: Option<u32>,
+    /// The block that somebody has just left in the editor, as long as the tracks do not have it as it is now.
+    puts_on: Option<u32>,
+    /// The editor is left because the tracks have got a block that somebody has asked for: an old one for a drive. That stays there.
+    is_chosen: bool,
     /// What another tab, or an earlier visit, has left unstored.
     pub left: Vec<LeftBlock>,
     /// Of those the ones that this version or this game cannot read. They stay where they are.
@@ -156,6 +163,12 @@ impl TmdsApp {
         }
     }
 
+    /// Somebody wants to see this very block on the tracks, and not what has become of it since.
+    pub(super) fn a_block_is_chosen(&mut self) {
+        self.made_blocks.puts_on = None;
+        self.made_blocks.is_chosen = self.made_blocks.open.is_some();
+    }
+
     /// Whether these bytes are a block that this window is storing by itself.
     pub(super) fn is_made_here(&self, sum: &str) -> bool {
         let made = &self.made_blocks;
@@ -179,6 +192,7 @@ impl TmdsApp {
                 }
             }
         }
+        self.put_on_the_tracks();
         self.tell_blocks();
         // Nobody has to move the mouse for it.
         if let Some(left) = next {
@@ -206,7 +220,7 @@ impl TmdsApp {
         if !Weak::ptr_eq(&kit, &made.kit) {
             // What was on its way is aside by now.
             (made.kit, made.seen, made.writing) = (kit, BTreeMap::new(), Vec::new());
-            (made.compared, made.open) = (None, None);
+            (made.compared, made.open, made.puts_on) = (None, None, None);
         }
         for (n, block) in session.state().doc.own_blocks() {
             let is_same = made.seen.get(&n).is_some_and(|(b, _)| b == block);
@@ -245,8 +259,11 @@ impl TmdsApp {
         let open = session.state().building.blocks.open();
         if let Some(left) = made.open.filter(|n| open != Some(*n)) {
             session.try_blocks_again(Some(left));
+            made.puts_on = (!std::mem::take(&mut made.is_chosen)).then_some(left);
         }
         made.open = open;
+        // They are at it again.
+        made.puts_on = made.puts_on.filter(|n| open != Some(*n));
         if made.again.is_due(library) {
             session.try_blocks_again(None);
             made.aside.iter_mut().for_each(|a| a.has_failed = false);
@@ -384,24 +401,14 @@ impl TmdsApp {
         block: &MadeBlock,
         last: Option<&BlockFile>,
     ) -> Result<(BlockFile, Option<Meant>), String> {
-        const NO_GAME: &str = "no game is open";
         let rom = self.desk.game.as_ref().ok_or(NO_GAME)?;
         let catalog = &s.building.kit().ok_or(NO_GAME)?.library().catalog;
         let made = rom.with_views(|_, vfs| block.made_for_a_file(catalog, vfs))??;
-        let pieces = &catalog.env(block.base.environment).pieces;
-        let shape = pieces.get(&block.base.id).and_then(|p| catalog.shape(p));
-        let size = shape.ok_or("the game has no such block")?.size;
-        let id = BlockId(crate::host::chance().to_be_bytes());
-        let next = s.next_file(number, &made, size, (id, day()), last);
+        let size = size_of(catalog, block.base)?;
+        let next = s.next_file(number, &made, size, (new_id(), day()), last);
         let (mut file, before) = next.ok_or("it is not there any more")?;
-        // By its id two files are versions of one block, so no second thing gets the id of one that is there, be it in the recycle bin.
-        if before.is_none() && last.is_none() {
-            let index = self.desk.library.index();
-            let mut all = index.into_iter().flat_map(|i: &Index| &i.items);
-            let is = file.id.to_string();
-            if all.any(|i| i.block.as_ref().is_some_and(|b| b.id == is)) {
-                (file.id, file.revision) = (id, 1);
-            }
+        if last.is_none() {
+            self.settle_id(&mut file, before.as_ref());
         }
         Ok((file, before))
     }
@@ -487,7 +494,7 @@ impl TmdsApp {
         self.host.open_blocks.clear();
     }
 
-    /// What another tab or an earlier visit has not stored, once the game and the library are there.
+    /// What another tab or an earlier visit has not stored, once the game and the library are there, whatever page is shown. It goes on into the library as if its game had been closed.
     fn bring_left_blocks(&mut self) {
         #[cfg(target_arch = "wasm32")]
         {
@@ -495,67 +502,122 @@ impl TmdsApp {
             self.made_blocks.left.extend(left);
         }
         let library = &self.desk.library;
-        if self.made_blocks.left.is_empty() || library.is_busy() || library.index().is_none() {
-            return;
-        }
-        let has_blocks = {
-            let session = self.host.shell().session();
-            session.state().building.kit().is_some()
-        };
-        if !has_blocks || self.desk.game.is_none() {
+        let is_ready = !library.is_busy() && library.index().is_some() && self.desk.game.is_some();
+        if self.made_blocks.left.is_empty() || !is_ready {
             return;
         }
         for one in std::mem::take(&mut self.made_blocks.left) {
-            if let Err(why) = self.bring_left_block(&one) {
-                say("a block that was not stored cannot be opened");
-                self.made_blocks.unopened += 1;
-                let text = format!("A block that was not stored can't be opened: {why}.");
-                self.notice(text, true, None);
-            }
-        }
-        self.made_blocks.compared = None;
-        // As it is now in the library, and not as it was when that tab went.
-        self.see_blocks();
-    }
-
-    fn bring_left_block(&mut self, one: &LeftBlock) -> Result<(), String> {
-        if let (None, Some(bytes)) = (&one.now, &one.file) {
-            let file = BlockFile::read(bytes).map_err(|e| e.to_string())?;
-            let is_there = self.desk.library.with_file(&hash_of(&file)?).is_some();
-            if !is_there {
-                self.made_blocks.aside.push(Aside {
+            match self.left_file(&one) {
+                Ok(None) => {}
+                Ok(Some((file, before))) => self.made_blocks.aside.push(Aside {
                     file,
-                    before: one.item.clone(),
+                    before,
                     after: None,
                     sum: None,
                     has_failed: false,
-                });
+                }),
+                Err(why) => {
+                    say("a block that was not stored cannot be opened");
+                    self.made_blocks.unopened += 1;
+                    let text = format!("A block that was not stored can't be opened: {why}.");
+                    self.notice(text, true, None);
+                }
             }
-            return Ok(());
         }
-        let brought = self.host.shell().session().bring_left_block(one);
-        let number = brought.map_err(|e| e.message)?;
-        let is_there = {
-            let session = self.host.shell().session();
-            let s = session.state();
-            let block = s.doc.own_block(number).cloned();
-            let block = block.ok_or("it is not there")?;
-            // The tab may have stored it after all, before it went.
-            self.next_file_of(s, number, &block, None).map(|(file, _)| {
-                let facts = self.facts_of_block(&file);
-                let index = self.desk.library.index();
-                let mut all = index.into_iter().flat_map(Index::kept);
-                all.any(|i| {
-                    let block = i.block.as_ref();
-                    let same = block.is_some_and(|b| b.has_same_shapes(&facts));
-                    same && i.name == file.name
-                })
+        self.follow_asides();
+    }
+
+    /// Its file, and the thing in the library whose next version it is. `None`: the tab has stored it after all, before it went.
+    fn left_file(&self, one: &LeftBlock) -> Result<Option<(BlockFile, Option<Meant>)>, String> {
+        let index = self.desk.library.index().ok_or("there is no library")?;
+        // As it is there now, and not as it was when that tab went.
+        let before = one.item.clone().filter(|(id, file)| {
+            let there = index.item(id).filter(|i| !i.is_in_bin());
+            there.is_some_and(|i| i.file == *file)
+        });
+        if one.now.is_none() {
+            let bytes = one.file.as_ref().ok_or("there is nothing in it")?;
+            let file = BlockFile::read(bytes).map_err(|e| e.to_string())?;
+            let is_there = self.desk.library.with_file(&hash_of(&file)?).is_some();
+            return Ok((!is_there).then_some((file, before)));
+        }
+        let (block, last) = one.read()?;
+        let rom = self.desk.game.as_ref().ok_or(NO_GAME)?;
+        let next = rom.with_views(|rom, vfs| {
+            let catalog = Catalog::from_rom(rom, vfs).map_err(|e| e.to_string())?;
+            let made = block.made_for_a_file(&catalog, vfs)?;
+            let size = size_of(&catalog, block.base)?;
+            Ok::<_, String>(block.next_file(last.as_ref(), &made, size, (new_id(), day())))
+        })??;
+        let (mut file, is_next) = next;
+        let before = before.filter(|_| is_next);
+        let facts = self.facts_of_block(&file);
+        let is_it = |b: &BlockFacts| b.has_same_shapes(&facts) && b.name == facts.name;
+        let mut all = index.kept().filter_map(|i| i.block.as_ref());
+        if all.any(is_it) {
+            return Ok(None);
+        }
+        self.settle_id(&mut file, before.as_ref());
+        Ok(Some((file, before)))
+    }
+
+    /// By its id two files are versions of one block. So no second thing gets the id of one that is there, be it in the recycle bin; and an older version that somebody has put back beside the
+    /// newer one becomes a block of its own when they change it.
+    fn settle_id(&self, file: &mut BlockFile, before: Option<&Meant>) {
+        let index = self.desk.library.index();
+        let mut all = index.into_iter().flat_map(|i: &Index| &i.items);
+        let is = file.id.to_string();
+        let is_other = |i: &Item| {
+            let block = i.block.as_ref().filter(|b| b.id == is);
+            block.is_some_and(|b| match before {
+                None => true,
+                Some((id, _)) => i.id != *id && !i.is_in_bin() && b.revision >= file.revision,
             })
         };
-        if !matches!(is_there, Ok(false)) {
-            self.host.shell().session().drop_block(number);
+        if all.any(is_other) {
+            (file.id, file.revision) = (new_id(), 1);
         }
-        is_there.map(drop)
+    }
+
+    /// Whoever leaves the editor finds their track with the block as it is now, if that has it: as soon as that is stored, and nobody drives there.
+    fn put_on_the_tracks(&mut self) {
+        let Some(number) = self.made_blocks.puts_on else {
+            return;
+        };
+        let file = {
+            let session = self.host.shell().session();
+            let s = session.state();
+            let block = s.doc.own_block(number);
+            let mut writing = self.made_blocks.writing.iter();
+            let on_its_way = |w: &&Writing| w.number == number && block == Some(&w.of);
+            if let Some(w) = writing.find(on_its_way) {
+                Some(w.file.clone())
+            } else {
+                match (block, s.block_kept(number)) {
+                    (Some(_), Some(BlockKept::Kept)) => {
+                        let record = s.building.blocks.record(number);
+                        let file = record.and_then(|r| r.file());
+                        file.map(|f| BlockFile::clone(f))
+                    }
+                    // Nothing is stored here: then nothing is waited for either.
+                    (Some(b), Some(BlockKept::Open(None))) => {
+                        let next = self.next_file_of(s, number, b, None);
+                        next.ok().map(|(file, _)| file)
+                    }
+                    (Some(_), Some(BlockKept::Waits | BlockKept::Open(_))) => return,
+                    _ => None,
+                }
+            }
+        };
+        let mut is_done = true;
+        if let Some(file) = file.map(Rc::new) {
+            for v in &mut self.source_views {
+                is_done &= v.wear_next(&file);
+            }
+        }
+        if is_done {
+            self.made_blocks.puts_on = None;
+        }
     }
 
     /// The blocks that go with the game for good: neither stored nor on their way. One of which a version is on its way comes behind that.
@@ -597,6 +659,17 @@ impl TmdsApp {
             }
         }
     }
+}
+
+fn new_id() -> BlockId {
+    BlockId(crate::host::chance().to_be_bytes())
+}
+
+/// The footprint of a block of the game.
+fn size_of(catalog: &Catalog, of: BlockName) -> Result<[u8; 3], String> {
+    let piece = catalog.env(of.environment).pieces.get(&of.id);
+    let shape = piece.and_then(|p| catalog.shape(p));
+    Ok(shape.ok_or("the game has no such block")?.size)
 }
 
 /// Today, as a block's file has it.

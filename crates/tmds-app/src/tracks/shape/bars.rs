@@ -387,10 +387,16 @@ impl TracksView {
         }
         let shape = ready.filter(|r| r.kind != Kind::Flat);
         if shape.is_none() && !below {
-            let text = match ready {
-                Some(_) => "Click on a shape, or drag a point of the block.",
-                None => {
+            let held = crate::phone::held(w.ui.ctx());
+            let by_finger = held != crate::phone::Held::No || crate::touch::is_used(w.ui.ctx());
+            let text = match (ready, by_finger) {
+                (Some(_), false) => "Click on a shape, or drag a point of the block.",
+                (Some(_), true) => "Tap a shape, or a point of the block.",
+                (None, false) => {
                     "A shape of your own. A click on a picture replaces it; Undo brings it back."
+                }
+                (None, true) => {
+                    "A shape of your own. Tap a picture to replace it; Undo brings it back."
                 }
             };
             w.ui.weak(text);

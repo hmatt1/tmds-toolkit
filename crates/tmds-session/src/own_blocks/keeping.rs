@@ -81,6 +81,11 @@ impl BlockRecord {
         self.item.as_ref().filter(|_| self.place == Place::Here)
     }
 
+    /// Its file, as it was opened or stored last.
+    pub fn file(&self) -> Option<&Arc<BlockFile>> {
+        self.file.as_ref()
+    }
+
     /// Another window has stored something else in its place: the next version of this one is a block of its own.
     pub fn is_changed_elsewhere(&self) -> bool {
         self.item.is_some() && self.place == Place::Changed
@@ -194,12 +199,60 @@ impl State {
     ) -> Option<(BlockFile, Option<Item>)> {
         let block = self.doc.own_block(number)?;
         let record = self.building.blocks.record(number)?;
-        let mut before = record.item().cloned();
-        let mut file = match last.or(record.file.as_deref()) {
-            None => BlockFile::new(OwnBlock::clone(&made.own), id, &block.name, size),
+        let last = last.or(record.file.as_deref());
+        let (file, is_next) = block.next_file(last, made, size, (id, today));
+        let before = record.item().filter(|_| is_next).cloned();
+        Some((file, before))
+    }
+}
+
+impl LeftBlock {
+    /// The block as it was, and the file that was stored of it last.
+    ///
+    /// # Errors
+    /// Why it can't be read, in words.
+    pub fn read(&self) -> Result<(MadeBlock, Option<BlockFile>), String> {
+        let read = |bytes: &Vec<u8>| BlockFile::read(bytes).map_err(|e| e.to_string());
+        let file = self.file.as_ref().map(read).transpose()?;
+        let filed = file.as_ref().map(MadeBlock::of_file).transpose()?;
+        let block = match (&self.now, &filed) {
+            (None, Some(filed)) => filed.clone(),
+            (None, None) => return Err("there is nothing in it".into()),
+            (Some((name, recipe)), _) => {
+                let recipe = Recipe::read(recipe).map_err(|e| e.to_string())?;
+                let Base::Game(base) = recipe.base else {
+                    return Err("it is not made of a block of the game".into());
+                };
+                let has_more = recipe.grounds.is_some() || recipe.holes.is_some();
+                let opened = filed.as_ref().and_then(|f| f.opened.clone());
+                MadeBlock {
+                    name: name.as_str().into(),
+                    base,
+                    cells: recipe.cells,
+                    heights: recipe.heights.clone().into(),
+                    opened: opened.or_else(|| has_more.then(|| Arc::new(recipe))),
+                }
+            }
+        };
+        Ok((block, file))
+    }
+}
+
+impl MadeBlock {
+    /// The version of its file that comes after `last`, and whether it is one: it does not take the place of somebody else's. For the rest see [`State::next_file`].
+    pub fn next_file(
+        &self,
+        last: Option<&BlockFile>,
+        made: &Made,
+        size: [u8; 3],
+        (id, today): (BlockId, Option<Day>),
+    ) -> (BlockFile, bool) {
+        let mut is_next = true;
+        let mut file = match last {
+            None => BlockFile::new(OwnBlock::clone(&made.own), id, &self.name, size),
             // Somebody has said that it is theirs, and this window never does: a change of it is another block, which says where it came from.
             Some(f) if f.author.is_some() || f.licence.is_some() => {
-                before = None;
+                is_next = false;
                 f.as_ones_own(id)
             }
             Some(f) => {
@@ -209,15 +262,13 @@ impl State {
             }
         };
         file.block = Arc::clone(&made.own);
-        file.name = block.name.to_string();
+        file.name = self.name.to_string();
         file.changed = today.or(file.changed);
-        file.made_from.add(Thing::Block(block.base), true, false);
+        file.made_from.add(Thing::Block(self.base), true, false);
         file.set_recipe(&made.recipe);
-        Some((file, before))
+        (file, is_next)
     }
-}
 
-impl MadeBlock {
     /// Out of its file, as it can be changed here.
     ///
     /// # Errors
@@ -363,44 +414,6 @@ impl Session {
             })
         };
         s.blocks_only_here().filter_map(one).collect()
-    }
-
-    /// Such a block is in the project again, as it was. Its number.
-    ///
-    /// # Errors
-    /// `refused_file` if it can't be read, `too_large` if there are too many.
-    pub fn bring_left_block(&mut self, left: &LeftBlock) -> Result<u32, Error> {
-        let bad = |e: String| Error::new(Why::RefusedFile, e);
-        let read = |bytes: &Vec<u8>| BlockFile::read(bytes).map_err(|e| bad(e.to_string()));
-        let file = left.file.as_ref().map(read).transpose()?;
-        let filed = file.as_ref().map(MadeBlock::of_file).transpose();
-        let filed = filed.map_err(bad)?;
-        let block = match (&left.now, &filed) {
-            (None, Some(filed)) => filed.clone(),
-            (None, None) => return Err(bad("there is nothing in it".into())),
-            (Some((name, recipe)), _) => {
-                let recipe = Recipe::read(recipe).map_err(|e| bad(e.to_string()))?;
-                let Base::Game(base) = recipe.base else {
-                    return Err(bad("it is not made of a block of the game".into()));
-                };
-                let has_more = recipe.grounds.is_some() || recipe.holes.is_some();
-                let opened = filed.as_ref().and_then(|f| f.opened.clone());
-                MadeBlock {
-                    name: name.as_str().into(),
-                    base,
-                    cells: recipe.cells,
-                    heights: recipe.heights.clone().into(),
-                    opened: opened.or_else(|| has_more.then(|| Arc::new(recipe))),
-                }
-            }
-        };
-        let record = BlockRecord {
-            file: file.map(Arc::new),
-            item: left.item.clone(),
-            filed: filed.map(Arc::new),
-            ..BlockRecord::new(Caller::Person)
-        };
-        self.add_block(Arc::new(block), record, false)
     }
 
     /// Takes a block out of its file into the editor. `item`: where the host has that file, if it has. Its number.

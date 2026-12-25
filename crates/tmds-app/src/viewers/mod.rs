@@ -129,6 +129,14 @@ pub trait SourceView {
     fn use_block(&mut self, _file: &Rc<BlockFile>) -> Result<(), String> {
         Ok(())
     }
+    /// The block with a shape of its own that the tracks of this view have now: a drive that is made there needs it.
+    fn worn_block(&self) -> Option<Rc<BlockFile>> {
+        None
+    }
+    /// The next version of a block: where the tracks have an earlier one, they get it. `false`: not now, as somebody drives there.
+    fn wear_next(&mut self, _file: &Rc<BlockFile>) -> bool {
+        true
+    }
     /// Shows this block in place of the game's, if it is a view of tracks.
     fn show_block(&mut self, _block: &Rc<ChangedBlock>) {}
     /// A block of the game that somebody wants to change, since the last call.

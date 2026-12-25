@@ -551,6 +551,14 @@ fn write_block_editor_renders() {
         a.click("Change this block");
         a.settle();
         a.save("71_question");
+        page(&mut a);
+        let titles: Vec<&str> = a.app.source_views.iter().map(|v| v.title()).collect();
+        let blocks = view_named(&titles, "Blocks").expect("the page");
+        a.app.source_views[blocks]
+            .select("sta/0x04")
+            .expect("a start");
+        a.settle();
+        a.save("72_grey");
     }
 }
 

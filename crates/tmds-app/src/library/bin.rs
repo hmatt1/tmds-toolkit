@@ -328,6 +328,7 @@ impl TmdsApp {
         let (mut twice, mut no_room, mut damaged) = (0, Vec::new(), Vec::new());
         let mut versions = Vec::new();
         let mut missing = 0;
+        let mut watch = None;
         let index = self.desk.library.index();
         let all = index.into_iter().flat_map(|i| &i.items);
         let mut all: HashMap<String, Item> = {
@@ -344,6 +345,7 @@ impl TmdsApp {
         let there: HashSet<String> = there.map(|i| i.id.clone()).collect();
         for (id, _) in items {
             let is_quiet = self.desk.bin.coming_back.remove(id) == Some(true);
+            let waits = self.desk.links.when_back.take_if(|w| w.0 == *id);
             let Some(item) = all.remove(id) else {
                 missing += 1;
                 continue;
@@ -366,6 +368,7 @@ impl TmdsApp {
             self.desk.unread.remove(id);
             self.desk.refused.remove(&item.file);
             self.nothing_undoes(&item.file);
+            watch = waits.map(|w| w.1).or(watch);
             if item.kind == GHOST {
                 // It need not be in memory as well.
                 self.desk.ghosts.retain(|g| g.held.file.sha1 != item.file);
@@ -374,6 +377,9 @@ impl TmdsApp {
             if !is_quiet {
                 back.push(item);
             }
+        }
+        if let Some(file) = watch {
+            self.watch(&file);
         }
         let mut text = match &back[..] {
             [] => String::new(),

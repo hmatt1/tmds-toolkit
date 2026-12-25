@@ -160,6 +160,27 @@ impl TracksView {
         self.screen.render_needed = true;
     }
 
+    /// Somebody has changed the block that the tracks wear, or made one of their own out of it: from now on it is the new one. `false`: not while somebody drives, or the ground would change under
+    /// them.
+    pub(super) fn wear_next_version(&mut self, file: &Rc<BlockFile>) -> bool {
+        let worn = self.screen.picture.my_block.as_ref();
+        let Some(worn) = worn.and_then(|b| b.file.as_ref()) else {
+            return true;
+        };
+        let is_made_of_it = file.based_on.first().is_some_and(|b| b.id == worn.id);
+        if worn.id != file.id && !is_made_of_it || worn.block == file.block {
+            return true;
+        }
+        if self.is_driving() {
+            return false;
+        }
+        match self.block_of(file) {
+            Ok(block) => self.wear(Some(block)),
+            Err(e) => log::warn!("the next version of a block on the track: {e}"),
+        }
+        true
+    }
+
     /// The same, unless one would drive on it.
     pub(super) fn dressed_in_looks(&self, bare: &Arc<Track>) -> Arc<Track> {
         let block = self.screen.picture.my_block.as_ref();

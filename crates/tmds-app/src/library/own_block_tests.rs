@@ -151,7 +151,7 @@ impl App {
         text
     }
 
-    fn use_it(&mut self, file: &BlockFile) {
+    pub(super) fn use_it(&mut self, file: &BlockFile) {
         self.add("a.tmdsblock", &file.write().expect("a file"));
         self.press("Use it on a track");
         self.rest();
@@ -261,9 +261,9 @@ fn somebody_drives_on_a_shape_of_their_own() {
     a.app.watch(&on_the_hill[0].file);
     a.turns(3);
     a.says(
-        "It was driven on Stadium A1 with a block in place of sta/0x02 that is in the recycle bin.",
+        "It was driven on Stadium A1 with your block \"Small hill\", which is in the recycle bin.",
     );
-    assert!(a.sees("Open the recycle bin"));
+    assert!(a.sees("Put it back and watch"));
     // For good: the drives on it are named.
     let block = a.blocks()[0].clone();
     a.app.act(

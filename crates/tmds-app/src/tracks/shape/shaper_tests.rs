@@ -472,6 +472,7 @@ fn a_phone_says_it_too() {
         crate::phone::has_no_mouse(&s.w.ctx);
         crate::touch::set_used(&s.w.ctx, true);
         s.frames(3);
+        assert!(!s.says("Click"), "a finger taps: {}", s.w.text);
         s.call("own.shape", json!({ "kind": "hill" }));
         s.frames(3);
         assert!(s.says("All three cars get over it well."), "{}", s.w.text);

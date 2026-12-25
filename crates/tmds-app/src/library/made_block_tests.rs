@@ -402,11 +402,11 @@ fn a_tab_that_goes_leaves_its_blocks() {
     drop(a);
     assert_eq!(with_game(&memory).made().len(), 0, "nothing was stored");
     let mut a = next(&new);
-    assert_eq!((a.made().len(), a.block_count()), (1, 1));
+    assert_eq!((a.made().len(), a.block_count()), (1, 0));
     assert_eq!(file_in(&memory, &a.made()[0]).revision, 1);
     // One that was stored before, with another name.
-    a.call("own.open", json!({ "block": "last" }));
-    a.turns(3);
+    let item = a.made()[0].clone();
+    assert!(a.change(file_in(&memory, &item), Some(&item.meant())));
     a.shape("waves");
     a.call("own.set", json!({ "name": "Anna's waves" }));
     a.turns(1);
@@ -763,12 +763,9 @@ fn an_old_drive_keeps_its_old_shape() {
         a.app.desk.notices.clear();
         a.app.watch(&drive.file);
         a.rest();
-        a.says("with a block in place of sta/0x02 that is in the recycle bin.");
-        let old = a.blocks_in_bin();
-        a.app.act(&pages::Act::PutBack(old), &ctx);
+        a.says("with your block \"My block\", which is in the recycle bin.");
+        a.press("Put it back and watch");
         a.rest();
-        a.app.desk.notices.clear();
-        a.app.watch(&drive.file);
         a.rest();
         assert_eq!(a.open_race(), own, "{drive_is_binned}");
         assert_eq!(a.watched().as_deref(), Some("Drive 1"));
@@ -794,4 +791,145 @@ fn an_old_drive_keeps_its_old_shape() {
     a.rest();
     assert_eq!(a.open_race(), own);
     assert_eq!(a.watched().as_deref(), Some("Drive 1"));
+}
+
+/// The track has the hill all the time, and nobody takes it away. Whoever changes the block finds the track with the new shape when they leave the editor, and a drive on either of the two runs again
+/// another day.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_track_goes_on_with_the_changed_block() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.begin();
+    a.shape("hill");
+    a.wait_a_second();
+    let hill = file_in(&memory, &a.made()[0]);
+    a.use_it(&hill);
+    let on_the_hill = a.open_race();
+    assert!(on_the_hill.starts_with("own/race/"), "{on_the_hill}");
+
+    // Changed while somebody drives on it: the drive stays on its hill, and its file is not gone.
+    a.call("drive.start", json!({}));
+    a.turn_until("the wheel", |a| {
+        a.app.host.studio().read().drive.wheel().is_some()
+    });
+    a.call("own.shape", json!({ "kind": "waves", "block": "last" }));
+    a.turns(2);
+    a.rest();
+    assert_eq!((a.made().len(), a.blocks_in_bin().len()), (1, 1));
+    let waves = Rc::new(file_in(&memory, &a.made()[0]));
+    for v in &mut a.app.source_views {
+        let is_tracks = v.title() == "Tracks";
+        assert_eq!(v.wear_next(&waves), !is_tracks, "{}", v.title());
+    }
+    a.call("drive.hold", json!({ "accelerate": true }));
+    a.call("drive.step", json!({ "steps": 400 }));
+    a.call("drive.stop", json!({ "keep": true }));
+    a.rest();
+    assert_eq!(a.open_race(), on_the_hill);
+    let first = a.items()[0].clone();
+    assert_eq!(first.on.as_deref(), Some(on_the_hill.as_str()));
+
+    // In the editor, and out of it: the track has the last one.
+    a.call("own.open", json!({ "block": "last" }));
+    a.turns(3);
+    a.shape("table");
+    a.wait_a_second();
+    a.says("Stored on this device");
+    a.press("< Back");
+    a.rest();
+    let on_the_table = a.open_race();
+    assert!(on_the_table.starts_with("own/race/") && on_the_table != on_the_hill);
+    a.says("With \"My block\" in place of sta/0x02");
+    a.drive(250);
+    let second = a.items()[1].clone();
+    assert_eq!(second.on.as_deref(), Some(on_the_table.as_str()));
+    drop(a);
+
+    let mut a = with_game(&memory);
+    a.app.watch(&second.file);
+    a.rest();
+    assert_eq!(
+        (a.open_race(), a.watched()),
+        (on_the_table, Some("Drive 2".into()))
+    );
+    // The first one is one click away.
+    a.app.watch(&first.file);
+    a.rest();
+    a.says("with your block \"My block\", which is in the recycle bin.");
+    a.press("Put it back and watch");
+    a.rest();
+    a.rest();
+    assert_eq!(
+        (a.open_race(), a.watched()),
+        (on_the_hill, Some("Drive 1".into()))
+    );
+    let names: Vec<String> = a.made().into_iter().map(|i| i.name).collect();
+    assert_eq!(names, ["My block", "My block (older)"]);
+
+    // Whoever goes on with the older one makes a block of its own out of it: two versions of one never have the same number.
+    let old = a.made()[1].clone();
+    assert!(a.change(file_in(&memory, &old), Some(&old.meant())));
+    a.shape("bank");
+    a.wait_a_second();
+    let ids: Vec<_> = a.made().iter().map(|i| file_in(&memory, i).id).collect();
+    assert_ne!(ids[0], ids[1]);
+}
+
+/// A tab has left a block, and the next visit begins on another page than the tracks.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_left_block_waits_for_no_page() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.begin();
+    a.shape("hill");
+    let left = a.app.host.studio().blocks_to_put_aside();
+    drop(a);
+    let mut a = App::with([1280, 1000], Box::new(memory.clone()));
+    a.app.made_blocks.left = left;
+    let patience = Patience::new();
+    while a.app.desk.game.is_none() {
+        a.frames(1);
+        patience.check("the game");
+    }
+    a.app.desk.page = Page::Library;
+    a.rest();
+    {
+        let session = a.app.host.shell().session();
+        assert!(
+            session.state().building.kit().is_none(),
+            "no track was read"
+        );
+    }
+    assert_eq!(a.made().len(), 1);
+    a.says("My block");
+}
+
+/// With a finger nobody can point at a grey button: the reason stands below it, with a block that can be changed.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_grey_button_says_why() {
+    let mut a = with_game(&Memory::default());
+    let all = a.app.source_views.iter();
+    let page = all.map(|v| v.title()).position(|t| t == "Blocks");
+    a.app.mode = page;
+    a.turns(3);
+    let blocks = &mut a.app.source_views[page.expect("the page")];
+    blocks.select("sta/0x04").expect("a start");
+    a.turns(3);
+    let why = "Later. So far no start, checkpoint or finish can be changed.";
+    assert!(!a.w.text.contains(why), "a mouse can point at it");
+    crate::phone::has_no_mouse(&a.w.ctx);
+    crate::touch::set_used(&a.w.ctx, true);
+    a.turns(3);
+    a.says(why);
+    let other = a.w.places.iter().find(|(t, _)| t.starts_with("Take \""));
+    let other = other.map(|(t, _)| t.clone()).expect("another block");
+    a.press(&other);
+    a.turns(3);
+    assert!(!a.w.text.contains(why), "{}", a.w.text);
+    a.press("Change this block");
+    a.turns(4);
+    a.says("My block");
 }

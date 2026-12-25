@@ -494,7 +494,7 @@ A `.tmdsblock` is opened like any file: dropped, picked, or out of the library. 
 ### 8.3 Drives
 
 - **A drive on it is stored like any other,** under the name of its layout, and never as one on the game's track. The list of the library knows from part 4 (4.2) which track of the game that is with which shapes.
-- ***Watch it*** opens that track with the block out of the library. If the block is not there, it says which one is missing, and if it is in the recycle bin, that.
+- ***Watch it*** opens that track with the block out of the library. If the block is not there, it says which one is missing. If it is in the recycle bin, it says that with its name, and one button does both: *Put it back and watch*.
 - **Only the layout of the whole track says which block it was.** Where the drive names no raised shape, that can mean two things (3.1): nobody drives on a raised piece there, or it was the game's own. So a block that has the shapes a drive names is put on the track first, unseen, and the fingerprints are compared. If they differ, the next one is tried, and if none is right, the block counts as missing.
 - **An old tab beside a new one** (a version from before there were blocks) writes the list anew, and leaves out on which blocks a drive was made and by which rules. The next version that knows them reads each such drive once and puts both back (`Edit::Know`, `Learnt`). It is known by that: a drive from the toolkit whose rules are missing.
 

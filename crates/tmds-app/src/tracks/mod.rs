@@ -1898,6 +1898,15 @@ impl SourceView for TracksView {
         self.playback.studio.send(command);
     }
 
+    fn worn_block(&self) -> Option<Rc<tmds_core::blocks::BlockFile>> {
+        let worn = self.screen.picture.my_block.as_ref();
+        worn.filter(|b| b.has_shape())?.file.clone()
+    }
+
+    fn wear_next(&mut self, file: &Rc<tmds_core::blocks::BlockFile>) -> bool {
+        self.wear_next_version(file)
+    }
+
     fn wants_to_go_on(&mut self) -> Option<String> {
         self.shaper.goes_on.take()
     }

@@ -114,6 +114,8 @@ pub struct Links {
     /// One whose block is still on its way out of the library.
     pub awaited: Option<super::own_blocks::Awaited>,
     pub blocks: super::own_blocks::Known,
+    /// A block that is coming out of the recycle bin, by its id, and the drive that is to be watched on it.
+    pub when_back: Option<(String, String)>,
     /// A drive that is to be watched on a solution that is not here, as soon as a file has come out of the library that has its layout.
     lays_out: Option<(String, TrackSource)>,
     /// The files that have the layout of a solution, by its fingerprint. Some may be gone.
@@ -1805,10 +1807,16 @@ impl TmdsApp {
         match self.places(file, on.as_deref())[..] {
             [] if self.is_of_a_built_one(file, on.as_deref()) => {
                 let is_binned = facts.as_ref().is_some_and(|f| self.is_in_the_bin(f));
-                let block_is = facts.as_ref().is_some_and(|f| self.is_its_block_binned(f));
+                let block = facts.as_ref().and_then(|f| self.binned_block_of(f));
+                let block = block.map(Item::meant);
                 let why = facts.map(|f| self.why_not_here(&f, on.as_deref()));
                 let why = why.unwrap_or_else(|| NOT_OPEN.into());
-                let leads = is_binned && why == BINNED || block_is;
+                if let Some(block) = block {
+                    // With its name.
+                    let what = vec![Do::PutBackAndWatch(block, file.to_owned())];
+                    return self.name_it(why, true, what);
+                }
+                let leads = is_binned && why == BINNED;
                 self.warn(why, leads.then_some(Do::OpenBin));
             }
             [] => self.warn(NO_RACE.into(), None),

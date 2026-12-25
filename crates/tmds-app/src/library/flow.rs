@@ -232,6 +232,8 @@ pub enum Do {
     Undo(Back),
     /// Out of the recycle bin again. With them ghosts that were only open, and that somebody has taken off their track at the same time.
     PutBack(Vec<Meant>, Vec<Held>),
+    /// A block, and then the drive that was made on it is to be watched.
+    PutBackAndWatch(Meant, String),
     /// Into it again: they have just been put back.
     MoveBack(Vec<Meant>),
     /// Asks whether these are to be deleted for good.
@@ -282,6 +284,7 @@ impl Do {
     fn label(&self, saves: &[OpenSave], many: bool) -> String {
         let label = match self {
             Self::Undo(_) | Self::PutBack(..) | Self::MoveBack(_) | Self::NotYours(..) => "Undo",
+            Self::PutBackAndWatch(..) => "Put it back and watch",
             Self::AskDelete(_) => "Delete for good…",
             Self::Delete(all) if all.len() > 1 => "Delete them for good",
             Self::Delete(_) | Self::DeleteTrack(_) => "Delete it for good",
@@ -2250,6 +2253,10 @@ impl TmdsApp {
                 // Whoever sees all of them come back needs no message about some.
                 self.put_back(items, !closed.is_empty());
                 self.bring_ghosts_back(closed);
+            }
+            Some(Do::PutBackAndWatch(block, file)) => {
+                self.desk.links.when_back = Some((block.0.clone(), file));
+                self.put_back(vec![block], true);
             }
             Some(Do::MoveBack(items)) => self.move_back(&items),
             Some(Do::AskDelete(items)) => self.ask_delete(&items),
