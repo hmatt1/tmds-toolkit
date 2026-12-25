@@ -50,7 +50,7 @@ fn beside_the_best(
 }
 
 /// What has become of it.
-fn become_of(s: &State) -> String {
+pub(super) fn become_of(s: &State) -> String {
     match s.at_finish() {
         Some(at) => {
             let name = at.name.as_deref().unwrap_or("Your drive");
@@ -79,6 +79,7 @@ pub fn what_became_of_it(s: &State) -> &'static str {
 }
 
 /// Whether the finish at the wheel is stored by itself, or already is. Only the person's own: a program's is never, and a test drive in the builder neither.
+/// The finish of a puzzle is stored, too, but has its card (`build/solving.rs`).
 fn is_by_itself(s: &State) -> bool {
     s.drive.wheel().is_some_and(|w| {
         let is_by_itself = s.stores_finished() || s.at_finish().is_some();

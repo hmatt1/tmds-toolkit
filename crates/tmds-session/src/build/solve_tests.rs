@@ -449,6 +449,69 @@ fn a_drive_on_it_leaves_its_time_with_the_solution() {
     assert_eq!(is(&s, 1).2.times.len(), 2);
 }
 
+/// Where finished drives are stored by themselves, so is that of a solution, by the solution's name. In all else it is a test drive: it is no
+/// try, and without the storing nobody is asked about it.
+#[test]
+fn a_finish_on_it_is_stored_like_any_other() {
+    let mut s = solving();
+    s.store_finished(true);
+    for (n, blocks) in [vec![], vec![block(1, 8, 16)]].iter().enumerate() {
+        if !blocks.is_empty() {
+            place(&mut s, blocks);
+        }
+        let (kit, t, record) = is(&s, 1);
+        let (source, print) = (kit.source(t, record), kit.fingerprint(t));
+        assert_eq!(source.layout.is_some(), n > 0);
+        open_the_road(&mut s, source);
+        let time = to_the_finish(&mut s);
+        let w = s.state().drive.wheel().expect("at the wheel");
+        assert!(w.is_test() && !w.is_a_try());
+        assert!(s.state().at_finish().is_some());
+        ok(&mut s, "drive.stop", json!({}));
+        let all = s.take_finished();
+        assert_eq!(all.len(), 1, "once");
+        assert_eq!(
+            (all[0].track, all[0].time_raw.map(i32::unsigned_abs)),
+            (source, Some(time))
+        );
+        s.finished_is_safe(all[0].id());
+        let best = is(&s, 1).2.best(print).expect("a time");
+        assert_eq!(best.time_raw, time, "the time stays there as well");
+    }
+    assert!(s.state().tries_here().is_empty());
+
+    // By any way out, and nothing before the line.
+    ok(&mut s, "drive.start", json!({}));
+    ok(&mut s, "drive.stop", json!({}));
+    assert!(s.take_finished().is_empty());
+    ok(&mut s, "drive.start", json!({}));
+    s.let_go(false);
+    while s
+        .state()
+        .drive
+        .wheel()
+        .is_none_or(|w| w.finish_raw().is_none())
+    {
+        s.press(crate::Buttons::ACCELERATE);
+        s.advance(1.0 / 60.0, made_up::SEEN);
+        s.start_jobs();
+    }
+    ok(&mut s, "drive.stop", json!({}));
+    assert_eq!(s.take_finished().len(), 1, "it still rolled");
+
+    // The switch is off.
+    s.want_finished_stored(false);
+    to_the_finish(&mut s);
+    assert!(
+        s.state().at_finish().is_none() && !s.state().unsaved().iter().any(|t| t.contains("last"))
+    );
+    ok(&mut s, "drive.stop", json!({}));
+    assert_eq!(
+        (s.take_finished().len(), s.state().held()),
+        (0, (None, None))
+    );
+}
+
 /// By the time alone, which has to be less than the goal, and only if it was driven in one go.
 #[test]
 fn a_medal_is_won_as_in_the_game() {

@@ -2,6 +2,9 @@
 //!
 //! None of them is a drive like others: it is neither held nor offered, nobody is asked about it, and whoever stores finished drives gets none. Only
 //! the best time on each layout stays, with the buttons it was driven with, in the track itself.
+//!
+//! **On a solution of a puzzle it is more than a test:** in the game that drive is the puzzle. Where finished drives are stored by themselves, such a finish is
+//! stored as well ([`Wheel::solves`]). Otherwise it is as above.
 
 use serde_json::{Value as Json, json};
 use tmds_core::tracks::CustomSource;
@@ -16,6 +19,8 @@ use crate::session::{Session, State};
 pub(crate) struct Tested {
     pub number: u32,
     pub layout: [u8; 20],
+    /// The track is a solution of a puzzle, finished or not.
+    pub solves: bool,
 }
 
 /// A drive that has got to the finish.
@@ -128,7 +133,12 @@ impl State {
             Some(_) => on == kit.source(track, record),
             None => on.as_custom() == Some(CustomSource::Layout(layout)),
         };
-        is_it.then_some(Tested { number, layout })
+        let solves = record.solves().is_some();
+        is_it.then_some(Tested {
+            number,
+            layout,
+            solves,
+        })
     }
 }
 

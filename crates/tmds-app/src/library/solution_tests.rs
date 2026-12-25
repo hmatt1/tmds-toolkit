@@ -2,6 +2,7 @@
 //! the puzzle and from races with the same blocks, and says which puzzle a ghost belongs to whose solution is not here.
 
 use super::*;
+use crate::library::ghost::Facts;
 use crate::test_drive::BUILT;
 
 const PUZZLE: &str = "puz/practice/0";
@@ -39,6 +40,218 @@ impl App {
         assert!(is_there, "it does not get to the finish");
         self.roll_out();
     }
+}
+
+impl App {
+    /// *Drive* in the builder, to the finish and until the car has rolled out.
+    fn drive_in_the_builder(&mut self) {
+        self.press("Drive");
+        self.turn_until("the wheel", |a| {
+            a.app.host.studio().read().drive.wheel().is_some()
+        });
+        self.turns(2);
+        let held = crate::test_drive::buttons_of(BUILT);
+        let is_there = crate::test_drive::follow(&mut self.app.host.shell().session(), &held, None);
+        assert!(is_there, "it does not get to the finish");
+        self.roll_out();
+        self.says("Puzzle solved");
+    }
+
+    /// One more block somewhere beside the road: another layout, on which the same drive gets to the finish.
+    fn another_layout(&mut self, x: usize) {
+        let block = json!({ "block": "sta/0x01", "cell": [x, 0, 2], "rotation": 0 });
+        self.call("build.place", json!({ "track": "t1", "blocks": [block] }));
+        self.rest();
+    }
+
+    fn generation(&self) -> u64 {
+        let index = self.app.desk.library.index();
+        index.expect("a list").generation
+    }
+}
+
+/// In the builder, too: in the game that drive is the puzzle. It has its card, and nobody is raced; each layout has its own, and what is written is written once.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_builders_drive_on_a_solution_is_stored() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    let track = a.solve(Caller::Person);
+    a.call("build.open", json!({ "track": "t1" }));
+    a.rest();
+    a.drive_in_the_builder();
+    a.says("Stored as Drive 1");
+    a.says("Next puzzle");
+    for never in ["Against", "Watch it", "your best", "Keep it"] {
+        assert!(!a.w.text.contains(never), "{never}: {}", a.w.text);
+    }
+    a.press("Back to building");
+    a.rest();
+    a.says("Solved in 0:10.75");
+    let item = a.items().remove(0);
+    let facts = item.ghost.as_ref().expect("a ghost");
+    assert_eq!(item.on.as_deref(), Some(track.name().as_str()));
+    assert_eq!((facts.kind, facts.going), (Some(RaceKind::Puzzle), Some(0)));
+    assert!(item.is_untouched_drive() && a.app.host.unsaved().is_empty());
+
+    // Nothing goes on being written, and it is no try.
+    a.app.store_the_last();
+    a.rest();
+    let before = a.generation();
+    a.seconds(3.0);
+    a.rest();
+    assert_eq!(a.generation(), before);
+    let index = a.app.desk.library.index().expect("a list");
+    assert_eq!(index.tries(&track.name()), 0);
+
+    // With another block it is another track, and the first drive is still there.
+    a.another_layout(2);
+    a.drive_in_the_builder();
+    a.says("Stored as Drive 2");
+    a.press("Back to building");
+    a.rest();
+    let on: Vec<Option<String>> = a.items().into_iter().map(|i| i.on).collect();
+    assert_eq!(on[0].as_deref(), Some(track.name().as_str()));
+    assert!(
+        on[1]
+            .as_ref()
+            .is_some_and(|t| t.starts_with("puz/practice/0/"))
+            && on[1] != on[0]
+    );
+
+    // Without the storing it is as it was: only the time stays, and nobody is asked.
+    a.app.host.studio().want_finished_stored(false);
+    a.another_layout(4);
+    a.drive_in_the_builder();
+    assert!(!a.w.text.contains("tored as"), "{}", a.w.text);
+    a.says("Your best time stays with this solution.");
+    a.press("Back to building");
+    a.rest();
+    assert_eq!(a.names_kept(), ["Drive 1", "Drive 2"]);
+    assert_eq!(a.app.host.unsaved(), Vec::<String>::new());
+}
+
+fn puzzle_drive(n: usize, print: u8, time: u32, facts: &Facts) -> NewItem {
+    let print = [print; 20];
+    let hex: String = print.iter().map(|b| format!("{b:02x}")).collect();
+    let bytes = format!("a solution's drive {n}");
+    NewItem {
+        kind: GHOST,
+        name: format!("Drive {n}"),
+        file: sha1_smol::Sha1::from(&bytes).digest().to_string(),
+        len: bytes.len() as u64,
+        source: None,
+        block: None,
+        ghost: Some(Facts {
+            time,
+            track: Some(crate::library::ghost::Print(print)),
+            ..facts.clone()
+        }),
+        on: Some(format!("{PUZZLE}/{hex}")),
+        look: None,
+        from: Some(DRIVE),
+        by_itself: true,
+    }
+}
+
+/// All solutions of a puzzle are one track when room is made, also those that are laid out otherwise by now: else each would keep its ten best, and nobody could
+/// clear them away. The puzzle's best never goes, nor what was the best once, nor the first; nor any drive on the puzzle as it is given. What goes is in the bin,
+/// with its file, and comes back with one click.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn all_solutions_of_a_puzzle_make_room_as_one_track() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    // As it is given: slower than all that follow.
+    a.track(PUZZLE);
+    a.take_the_wheel();
+    let all = crate::tracks::drive_tests::platform::drive_of(PUZZLE);
+    let held = crate::test_drive::buttons(&all);
+    let is_there = crate::test_drive::follow(&mut a.app.host.shell().session(), &held, None);
+    assert!(is_there);
+    a.roll_out();
+    a.call("drive.stop", json!({}));
+    a.rest();
+    let given = a.items().remove(0);
+    assert_eq!(given.on.as_deref(), Some(PUZZLE));
+    drop(a);
+    {
+        let mut kept = memory.0.lock().expect("the memory");
+        let kept = &mut *kept;
+        let index = kept.index.as_mut().expect("a list");
+        let facts = given.ghost.expect("a ghost");
+        let mut keep = |new: NewItem| {
+            let n = new.name.trim_start_matches("Drive ").to_owned();
+            let bytes = format!("a solution's drive {n}").into_bytes();
+            kept.files.insert(new.file.clone(), bytes);
+            index.apply(&Edit::Keep(new), 1).expect("keeps");
+        };
+        // The first, one that was the best then, the best, and then each a little slower. Every one of them on a layout that is gone.
+        for (n, time) in [(2, 90_000), (3, 70_000), (4, 50_000)] {
+            keep(puzzle_drive(n, n as u8, time, &facts));
+        }
+        for n in 5..=20 {
+            keep(puzzle_drive(n, n as u8, 60_000 + n as u32, &facts));
+        }
+        // One that a version has written which does not know the kind, and one without a name, that the start tells.
+        let mut no_kind = puzzle_drive(21, 21, 61_000, &facts);
+        no_kind.ghost.as_mut().expect("a ghost").kind = None;
+        keep(no_kind);
+        let no_name = puzzle_drive(22, 22, 61_001, &facts);
+        keep(NewItem {
+            on: None,
+            ..no_name
+        });
+        // The fastest, but with going back: it takes no place from the best.
+        let mut went_back = puzzle_drive(23, 23, 40_000, &facts);
+        went_back.ghost.as_mut().expect("a ghost").going = Some(1);
+        keep(went_back);
+        // And one of another puzzle, the only one there.
+        let mut other = puzzle_drive(24, 24, 99_000, &facts);
+        other.on = other.on.map(|t| t.replace(PUZZLE, "puz/easy/0"));
+        keep(other);
+    }
+    let mut a = with_game(&memory);
+    a.track("des/easy/1");
+    let names = a.names_kept();
+    assert_eq!(names.len(), 24);
+    // The ten best are 4 to 13. 1 is on the puzzle as it is given.
+    let goes: Vec<String> = (14..=23).map(|n| format!("Drive {n}")).collect();
+    let can_go = |a: &App| -> Vec<String> {
+        let all = a.app.untouched_drives().into_iter();
+        all.map(|i| i.name).collect()
+    };
+    assert_eq!(can_go(&a), goes);
+    a.app.offer_room();
+    a.turns(3);
+    a.says("Move your 10 oldest untouched drives to the recycle bin?");
+    a.says("All your solutions of one puzzle count as one track.");
+    a.says("Drive 14 \u{b7} 0:14.65 \u{b7} a solution of Puzzle A1");
+    assert!(!a.w.text.contains("more stay"), "{}", a.w.text);
+    a.press("Move them to the bin");
+    a.rest();
+    let now = a.names_kept();
+    assert_eq!(now.len(), 14);
+    assert!(goes.iter().all(|n| !now.contains(n)));
+    let index = a.app.desk.library.index().expect("a list");
+    assert_eq!(index.binned().count(), 10);
+    // Nothing is deleted: each still has its bytes, under the name that it has in the bin.
+    {
+        let kept = memory.0.lock().expect("the memory");
+        let items = &kept.index.as_ref().expect("a list").items;
+        assert!(items.iter().all(|i| kept.files.contains_key(&i.file)));
+    }
+    let before = a.generation();
+    a.seconds(1.0);
+    a.rest();
+    assert_eq!((can_go(&a), a.generation()), (Vec::new(), before));
+    a.press("Undo");
+    a.rest();
+    let mut back = a.names_kept();
+    let mut names = names;
+    back.sort();
+    names.sort();
+    assert_eq!(back, names);
 }
 
 /// Raced, it is hunted like any other track, by its own name; and neither the puzzle nor a race with the same blocks has any of it.

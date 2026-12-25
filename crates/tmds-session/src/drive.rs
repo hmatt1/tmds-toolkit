@@ -401,10 +401,17 @@ impl Wheel {
         self.is_due = true;
     }
 
-    /// Whether this drive counts: whatever is stored by itself, held, rated or a try. The one place that says so.
+    /// Whether this drive counts: whatever is stored by itself, held, rated or a try. The one place that says so, but for [`Wheel::solves`].
     pub(crate) fn counts(&self) -> bool {
         // Whoever only tries their own track, or a place on one, drives for nothing.
         self.who == Caller::Person && !self.is_test()
+    }
+
+    /// Whether it is the person's drive from the start of the puzzle that is in the builder: its finish is stored like any other, where finished drives are stored
+    /// by themselves. In all else it is a test drive.
+    pub(crate) fn solves(&self) -> bool {
+        let is_a_puzzle = self.tests.is_some_and(|t| t.solves);
+        self.who == Caller::Person && is_a_puzzle && !self.is_from_here()
     }
 
     fn resume(&mut self) {
@@ -755,7 +762,8 @@ impl Wheel {
         (!began_anew).then(|| self.of_the_ghost as i64 - COUNTDOWN)
     }
 
-    /// Whether it is a test drive on the track that is in the builder: its best time stays with the track, and nothing else of it anywhere.
+    /// Whether it is a test drive on the track that is in the builder: its best time stays with the track, and nothing else of it anywhere, but for a finish on a
+    /// puzzle.
     pub fn is_test(&self) -> bool {
         self.tests.is_some() || self.is_from_here()
     }

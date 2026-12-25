@@ -619,19 +619,30 @@ impl TmdsApp {
     /// What such a ghost was driven on that is no track of the game and not here: `None` for a track of somebody's own, else the solution of a puzzle, and of
     /// which. That is in its name, or its start says it.
     pub(in crate::app) fn solution_of(&self, facts: &Facts, on: Option<&str>) -> Option<String> {
-        if facts.kind != Some(RaceKind::Puzzle) {
+        let puzzle = self.puzzle_solved(facts, on);
+        if puzzle.is_none() && facts.kind != Some(RaceKind::Puzzle) {
             return None;
         }
-        let named = on.and_then(TrackSource::parse_own).and_then(|t| t.puzzle());
+        let puzzle = puzzle.map_or_else(|| "a puzzle".to_owned(), |p| race_name(&p));
+        Some(format!("a solution of {puzzle}"))
+    }
+
+    /// Of which puzzle that is a solution, whether it is still there or not. Its name says it, also where a version before 2026-12-24 has dropped the kind from
+    /// the list; without a name the car's start does.
+    pub(super) fn puzzle_solved(&self, facts: &Facts, on: Option<&str>) -> Option<TrackSource> {
+        let named = on.and_then(TrackSource::parse_own);
+        let named = named.filter(|t| t.layout.map(Print) == facts.track);
+        let named = named.and_then(|t| t.puzzle());
+        if !(facts.kind == Some(RaceKind::Puzzle) || facts.kind.is_none() && named.is_some()) {
+            return None;
+        }
         let by_start = || {
             let rom = self.desk.game.as_ref()?;
             let all = self.desk.links.starts.get_or_init(|| puzzle_starts(rom));
             let found = all.iter().find(|p| is_same_start(p.1, facts.start));
             found.map(|p| p.0)
         };
-        let puzzle = named.or_else(by_start);
-        let puzzle = puzzle.map_or_else(|| "a puzzle".to_owned(), |p| race_name(&p));
-        Some(format!("a solution of {puzzle}"))
+        named.or_else(by_start)
     }
 
     /// Why a ghost of a track that somebody has built cannot be watched now.
