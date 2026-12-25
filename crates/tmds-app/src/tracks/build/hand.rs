@@ -393,20 +393,49 @@ impl Eye {
 
     /// The block under a point of the view: the first whose cells the line from the eye enters.
     pub fn block(&self, at: [f32; 2], cells: &Cells) -> Option<usize> {
+        self.passes(at, cells).next().map(|(_, place)| place)
+    }
+
+    /// The same for a finger. A cell is higher than the road in it, so from a low angle the line enters the one in front of a flat block first: of those in
+    /// the same row it is the one whose middle is nearest.
+    pub fn block_for_a_finger(&self, at: [f32; 2], cells: &Cells) -> Option<usize> {
+        let mut all = self.passes(at, cells).peekable();
+        let row = all.peek()?.0[1];
+        let away = |c: [u8; 3]| {
+            let [x, y, z] = c.map(f32::from);
+            let middle = self.see([x * 32.0, y * 8.0 + 0.4, z * 32.0]);
+            middle.map_or(f32::MAX, |[x, y]| {
+                ((x - at[0]) * self.half[1]).hypot((y - at[1]) * self.half[0])
+            })
+        };
+        let in_row = all.filter(|(c, _)| c[1] == row);
+        let near = in_row.min_by(|a, b| away(a.0).total_cmp(&away(b.0)));
+        near.map(|(_, place)| place)
+    }
+
+    /// The cells with a block that the line from the eye goes through, from near to far, and which block it is.
+    fn passes<'a>(
+        &self,
+        at: [f32; 2],
+        cells: &'a Cells,
+    ) -> impl Iterator<Item = ([u8; 3], usize)> + use<'a> {
+        let from = self.at;
         let d = self.ray(at);
         // Small steps are quick enough for one click, and miss nothing that a person would aim at.
         const STEP: f32 = 1.0;
         let long = dot(d, d).sqrt().max(1e-6);
-        (0..3000).find_map(|i| {
+        (0..3000).filter_map(move |i| {
             let t = i as f32 * STEP / long;
-            let p: [f32; 3] = std::array::from_fn(|k| self.at[k] + d[k] * t);
+            let p: [f32; 3] = std::array::from_fn(|k| from[k] + d[k] * t);
             let cell = [
                 (p[0] / 32.0).round(),
                 (p[1] / 8.0).floor(),
                 (p[2] / 32.0).round(),
             ];
             let inside = cell.iter().all(|v| (0.0..GRID as f32).contains(v));
-            inside.then(|| cells.get(cell.map(|v| v as u8))).flatten()
+            let cell = cell.map(|v| v as u8);
+            let place = inside.then(|| cells.get(cell)).flatten()?;
+            Some((cell, place))
         })
     }
 }
@@ -543,5 +572,34 @@ mod tests {
         let cells = kit.rules().cells(&l).expect("whole");
         assert_eq!(eye.block([0.0, 0.0], &cells), Some(0));
         assert_eq!(eye.block([0.9, 0.0], &cells), None);
+    }
+
+    /// From a low angle, as the builder looks along a road.
+    #[test]
+    fn a_finger_gets_the_block_that_it_is_on() {
+        let (kit, mut l) = start();
+        for z in (2..12).rev() {
+            l.put(Block {
+                id: 1,
+                cell: [8, 0, z],
+                turn: 0,
+            });
+        }
+        let cells = kit.rules().cells(&l).expect("whole");
+        let c = Camera {
+            eye: [256.0, 110.0, 500.0],
+            target: [256.0, 0.0, 320.0],
+            up: [0.0, 1.0, 0.0],
+            fov_y: 0.8,
+            near: 1.0,
+            far: 5000.0,
+        };
+        let eye = Eye::new(&c, 1.0);
+        for (place, b) in l.blocks() {
+            let [x, _, z] = b.cell.map(f32::from);
+            let at = eye.see([x * 32.0, 0.4, z * 32.0]).expect("ahead");
+            assert_eq!(eye.block_for_a_finger(at, &cells), Some(place), "{b:?}");
+        }
+        assert_eq!(eye.block_for_a_finger([0.9, 0.0], &cells), None);
     }
 }
