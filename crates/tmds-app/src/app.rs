@@ -14,6 +14,7 @@ use crate::host::Host;
 use crate::library::Library;
 use crate::loader::{LoadTimings, Loader};
 use crate::phone::Held;
+use crate::site::News;
 use crate::viewers::SourceView;
 use flow::Desk;
 #[cfg(not(target_arch = "wasm32"))]
@@ -323,6 +324,8 @@ pub struct TmdsApp {
     desk: Desk,
     /// The film that is being made. It goes on whatever is shown.
     films: Films,
+    /// Whether somebody was at the wheel in the last turn.
+    drove: bool,
     #[cfg(not(target_arch = "wasm32"))]
     film_at_start: film_at_start::AtStart,
 }
@@ -408,6 +411,7 @@ impl TmdsApp {
             mode: None,
             desk: Desk::new(library, &cc.egui_ctx),
             films: Films::default(),
+            drove: false,
             #[cfg(not(target_arch = "wasm32"))]
             film_at_start: film_at_start::AtStart::default(),
         }
@@ -598,8 +602,45 @@ impl TmdsApp {
             || !self.gpu_errors.is_empty()
     }
 
+    /// Once ever, after somebody's first drive with their thumbs: that there can be more room for it.
+    fn tell_of_installing(&mut self, ctx: &egui::Context) {
+        let drives = self.host.studio().read().drive.is_on();
+        let has_driven = std::mem::replace(&mut self.drove, drives) && !drives;
+        if has_driven && crate::touch::is_used(ctx) {
+            self.offer_to_install(ctx);
+        }
+    }
+
+    fn tell_of_link(&mut self, ctx: &egui::Context) {
+        if crate::site::take_link(ctx) {
+            let text = "This link needs a newer version of the toolkit. As soon as it is there, a line at the bottom of the window says so.";
+            self.notice(text.into(), true, None);
+        }
+    }
+
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         self.films.line(ui);
+        let news = crate::site::now(ui.ctx()).news;
+        if news != News::No && self.host.is_at_ease() {
+            ui.horizontal_wrapped(|ui| {
+                let (text, button) = match news {
+                    News::Stuck => ("A new version can't be stored here.", "Fetch it anew"),
+                    News::NoNetwork => ("That did not work. Is there a network?", "Fetch it anew"),
+                    _ => ("A new version is ready.", "Reload"),
+                };
+                ui.label(text);
+                let is_clicked = ui.button(button).clicked();
+                // Whoever has unticked the box begins from the start.
+                if self.files.is_some() && !self.desk.library.keeps() {
+                    ui.weak("Your game isn't kept, so you add it again then.");
+                }
+                match news {
+                    _ if !is_clicked => {}
+                    News::Stuck | News::NoNetwork => crate::site::fetch_anew(),
+                    _ => flow::reload(),
+                }
+            });
+        }
         ui.horizontal(|ui| {
             let progress = self.loader.progress();
             let busy = progress.is_some();
@@ -712,6 +753,8 @@ impl eframe::App for TmdsApp {
         self.host.turn(ctx);
         self.films.turn(ctx, &self.host);
         self.host.films = self.films.would_be_lost();
+        self.tell_of_installing(ctx);
+        self.tell_of_link(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.film_at_start(ctx);
         #[cfg(not(target_arch = "wasm32"))]
@@ -751,7 +794,10 @@ impl eframe::App for TmdsApp {
             self.bars(ui);
         }
         self.hide_others();
-        if !is_raced && (self.has_something_to_say() || crate::phone::held(&ctx) == Held::No) {
+        // On a phone the line is only there if it says something: a new version, too.
+        let has_news = crate::site::now(&ctx).news != News::No && self.host.is_at_ease();
+        let says = has_news || self.has_something_to_say();
+        if !is_raced && (says || crate::phone::held(&ctx) == Held::No) {
             egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         }
         self.page(ui);

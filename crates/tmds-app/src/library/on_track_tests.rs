@@ -11,6 +11,7 @@ use super::flow_tests::Place;
 use super::*;
 use crate::library::index::{Edit, GHOST, Item};
 use crate::library::store::Trouble;
+use crate::site::{Install, News, Site};
 use crate::stays::Stays;
 use crate::test_ui::Patience;
 
@@ -2554,6 +2555,139 @@ fn what_is_printed_on_the_keys_stays() {
         assert_eq!((label(&c, "Q"), label(&c, "E")), ("Q".into(), "E".into()));
         assert!(c.app.desk.notices.is_empty());
     }
+}
+
+const MORE_ROOM: &str = "More room for driving";
+
+fn can_install(a: &App, install: Install) {
+    let site = Site {
+        install,
+        ..Site::default()
+    };
+    crate::site::tell(&a.w.ctx, site);
+}
+
+/// That the page can be installed is said once ever, whatever becomes of the message.
+#[test]
+fn installing_is_spoken_of_once() {
+    for install in [Install::Offered, Install::ByHand] {
+        let memory = Memory::default();
+        let mut a = App::with(SMALL, Box::new(memory.clone()));
+        a.rest();
+        // Where it cannot be, it is not used up.
+        for never in [Install::No, Install::OwnLibrary] {
+            can_install(&a, never);
+            a.app.offer_to_install(&a.w.ctx);
+            assert!(a.app.desk.notices.is_empty());
+        }
+        can_install(&a, install);
+        a.app.offer_to_install(&a.w.ctx);
+        a.rest();
+        a.says(MORE_ROOM);
+        a.app.desk.notices.clear();
+        a.app.offer_to_install(&a.w.ctx);
+        assert!(a.app.desk.notices.is_empty(), "once");
+        a.app.act(&pages::Act::UsualSettings, &a.w.ctx);
+        a.rest();
+        a.app.desk.notices.clear();
+        drop(a);
+        let mut b = App::with(SMALL, Box::new(memory));
+        b.rest();
+        can_install(&b, install);
+        b.app.offer_to_install(&b.w.ctx);
+        assert!(b.app.desk.notices.is_empty(), "nor another time");
+    }
+}
+
+/// Without the box nothing would remember that it has been said. And a link that this version does not know is spoken of.
+#[test]
+fn what_is_said_about_the_page() {
+    let mut a = App::with(SMALL, Box::new(Memory::default()));
+    a.rest();
+    a.app.desk.library.choose(false);
+    a.rest();
+    a.app.desk.notices.clear();
+    can_install(&a, Install::Offered);
+    a.app.offer_to_install(&a.w.ctx);
+    assert!(a.app.desk.notices.is_empty());
+    a.app.tell_of_link(&a.w.ctx);
+    assert!(a.app.desk.notices.is_empty());
+    crate::site::tell_link(&a.w.ctx);
+    for _ in 0..2 {
+        a.app.tell_of_link(&a.w.ctx);
+        assert_eq!(a.app.desk.notices.len(), 1, "once");
+    }
+    a.turns(2);
+    a.says("This link needs a newer version");
+}
+
+/// After the first drive with the thumbs, and not after one with keys.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn whoever_drives_by_touch_hears_of_installing() {
+    let mut a = with_game(&Memory::default());
+    can_install(&a, Install::Offered);
+    let drives = |a: &mut App| {
+        a.call("drive.start", json!({}));
+        a.turn_until("the wheel", |a| {
+            a.app.host.studio().read().drive.wheel().is_some()
+        });
+        a.app.tell_of_installing(&a.w.ctx);
+        assert!(a.app.desk.notices.is_empty(), "not while somebody drives");
+        a.call("drive.stop", json!({ "keep": false }));
+        a.turns(2);
+        a.app.tell_of_installing(&a.w.ctx);
+        a.turns(2);
+        a.w.text.contains(MORE_ROOM)
+    };
+    crate::touch::set_used(&a.w.ctx, false);
+    assert!(!drives(&mut a));
+    crate::touch::set_used(&a.w.ctx, true);
+    assert!(drives(&mut a));
+}
+
+/// A newer version is spoken of only when loading the page anew takes nothing from anybody.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_new_version_waits_until_nothing_is_lost() {
+    const READY: &str = "A new version is ready.";
+    let mut a = without_the_box(&Memory::default());
+    a.rest();
+    assert!(!a.sees(READY));
+    let has = |a: &App, news| {
+        let site = Site {
+            news,
+            ..Site::default()
+        };
+        crate::site::tell(&a.w.ctx, site);
+    };
+    has(&a, News::Stuck);
+    a.turns(2);
+    assert!(a.sees("A new version can't be stored here.") && a.sees("Fetch it anew"));
+    has(&a, News::NoNetwork);
+    a.turns(2);
+    assert!(a.sees("That did not work. Is there a network?") && a.sees("Fetch it anew"));
+    has(&a, News::Ready);
+    a.turns(2);
+    assert!(a.sees(READY) && a.sees("Reload"));
+    // Nothing is kept here, and that is said before.
+    assert!(a.sees("Your game isn't kept, so you add it again then."));
+    // Somebody drives.
+    a.call("drive.start", json!({}));
+    a.turn_until("the wheel", |a| {
+        a.app.host.studio().read().drive.wheel().is_some()
+    });
+    assert!(!a.sees(READY));
+    a.call("drive.stop", json!({ "keep": false }));
+    a.rest();
+    assert!(a.sees(READY));
+    // A drive that is kept nowhere.
+    a.drive(200);
+    assert!(!a.unsaved().is_empty() && !a.sees(READY));
+    a.undo_key();
+    a.rest();
+    // Undone, it can still be brought back, but not from another page.
+    assert!(!a.unsaved().is_empty() && !a.sees(READY));
 }
 
 /// One window chooses, the other sets it back, the first chooses the same again.

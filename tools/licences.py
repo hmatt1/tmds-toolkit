@@ -50,6 +50,10 @@ CANTARELL = """The font Cantarell in it:
 Copyright (c) 2009-2011, Understanding Limited (dave@understandinglimited.com),
 Copyright (c) 2010-2011, Jakub Steiner (jimmac@gmail.com).
 This Font Software is licensed under the SIL Open Font License, Version 1.1: the text that begins with "SIL OPEN FONT LICENSE" below."""
+# Somebody has looked, and the owner has to decide (docs/studio/downloads.md, "What the owner decides"). Until then nothing with these is given to anybody.
+OPEN = {
+    "wayland-protocols-plasma": "its blur.xml, which winit uses, so that it is in our program, is under LGPL-2.1-or-later",
+}
 # Their texts name nobody, so one that another package has will do.
 STANDARD = ("Apache-2.0", "BSL-1.0", "OFL-1.1")
 
@@ -103,8 +107,10 @@ def texts_of(package):
     return own, fonts
 
 
-def collect(target, roots):
-    """The packages, each with the licences that were chosen and the numbers of its texts, and the texts, each once. The first one has the number 1."""
+def collect(target, roots, practice=False):
+    """The packages, each with the licences that were chosen and the numbers of its texts, and the texts, each once. The first one has the number 1.
+
+    `practice`: what comes of it is given to nobody, so an open question is only said."""
     all_ = packages(target, roots)
     texts = {p["id"]: texts_of(p) for p in all_}
     numbers, order = {}, []
@@ -147,7 +153,11 @@ def collect(target, roots):
         for file, text in own:
             named = says(text)
             if "GPL" in named and "GPL" not in (p["license"] or ""):
-                sys.exit(f"{name}: {file} is a licence that it does not name. Somebody has to look what it is about")
+                if p["name"] not in OPEN:
+                    sys.exit(f"{name}: {file} is a licence that it does not name. Somebody has to look what it is about")
+                if not practice:
+                    sys.exit(f"{name}: {OPEN[p['name']]}. The owner has to decide")
+                print(f"NOT DECIDED, so this is for practice only: {name}: {OPEN[p['name']]}")
             if not named or named & set(chosen) or re.search(r"(?i)third.?party|notice", file):
                 mine.append(text)
         mine += [text for _, text in fonts]

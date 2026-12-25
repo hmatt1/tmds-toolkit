@@ -1,0 +1,18 @@
+{
+  "name": "TrackMania DS toolkit",
+  "short_name": "TMDS toolkit",
+  "description": "Drive on the tracks in your own copy of TrackMania DS, edit your drives, and look at everything that is in the game. Everything stays on your device.",
+  "id": "/tmds-toolkit/",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "any",
+  "background_color": "#16181d",
+  "theme_color": "#16181d",
+  "categories": ["games", "utilities"],
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

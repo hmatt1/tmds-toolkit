@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="robots" content="noindex">
+  <title>Repair the TrackMania DS toolkit</title>
+  <style>
+    body { font: 16px/1.5 system-ui, sans-serif; max-width: 36rem; margin: 0 auto; padding: 2.5rem 1.25rem; }
+    button { min-height: 48px; padding: 0 1.2rem; font: inherit; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <h1>Does the toolkit not start?</h1>
+  <p>Your browser keeps the toolkit's own files, so that it works without a network. If something is wrong with them, this fetches them anew. You need a
+    network for it.</p>
+  <p><strong>Your game, saves, ghosts and settings stay as they are.</strong></p>
+  <p><button id="repair">Fetch the toolkit anew</button></p>
+  <p id="said" role="status"></p>
+  <script type="module">
+    // This page is never stored, and the worker does not answer for it (docs/studio/offline.md).
+    const said = document.getElementById('said');
+    document.getElementById('repair').onclick = async () => {
+      try {
+        // Not before it is known that there is something to fetch: a hotel's page answers as well.
+        const page = await fetch('./', { cache: 'reload' });
+        if (!page.ok) throw new Error(`the site answers ${page.status}`);
+        if (!(await page.text()).includes('id="tmds_canvas"')) throw new Error('something else answers');
+        const here = new URL('./', location).href;
+        const ours = `tmds-toolkit.site.${new URL(here).pathname}.`;
+        for (const r of await navigator.serviceWorker?.getRegistrations() ?? []) if (r.scope === here) await r.unregister();
+        for (const k of await window.caches?.keys() ?? []) if (k.startsWith(ours)) await caches.delete(k);
+        for (const k of Object.keys(window.localStorage ?? {})) if (k.startsWith(ours)) localStorage.removeItem(k);
+        location.replace('./');
+      } catch (e) {
+        said.textContent = `That did not work: ${e.message ?? e}. Is there a network?`;
+      }
+    };
+  </script>
+</body>
+</html>

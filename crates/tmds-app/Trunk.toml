@@ -8,12 +8,19 @@ dist = "dist"
 # Replace trunk's auto-start loader: the page must check for WebGPU *before* downloading and
 # starting the wasm (see the script at the end of index.html). This only defines a start
 # function; `{base}`, `{js}` and `{wasm}` are filled in by trunk (hashed file names).
+# For the site itself tools/site/worker.py goes over the build afterwards (docs/studio/offline.md).
 pattern_script = """
 <script type="module">
 window.tmdsStart = async (canvasId) => {
-  const app = await import('{base}{js}');
-  await app.default({ module_or_path: '{base}{wasm}' });
+  let app;
+  try {
+    app = await import('{base}{js}');
+    await app.default({ module_or_path: '{base}{wasm}' });
+  } catch (e) {
+    throw Object.assign(new Error(String((e && (e.stack || e.message)) || e)), { filesFailed: true });
+  }
   await app.start_app(canvasId);
+  return app;
 };
 </script>
 """

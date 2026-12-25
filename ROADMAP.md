@@ -68,6 +68,7 @@ What is still open:
 **There today:**
 - Driving on the 90 races, the 15 platform tracks, the 15 puzzles and your own tracks with the game's physics, by keyboard, gamepad and touch, and drives that are kept as ghosts, with their buttons (M10, M15).
 - A library that remembers the game, saves, drives and settings, and can save your files as one (M12). What is removed goes to a recycle bin, and only you can empty that.
+- The website works without a network after the first visit (M12).
 - As many ghosts as you like, with looks, offsets, tags and a table; driven lines and trails, coloured by speed and other values (M13).
 - The race as in the game: its sound and music, countdown, display, smoke, lights and cameras, each with a switch (M14).
 - The input editor: change a button press and see at once how the rest of the drive changes (M16).

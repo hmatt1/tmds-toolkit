@@ -5,6 +5,8 @@ name: CI
 on:
   push:
   pull_request:
+  # downloads.yml runs the same before it builds anything.
+  workflow_call:
 
 permissions:
   contents: read
@@ -75,6 +77,37 @@ jobs:
           cargo build -p tmds-sim --example made_up_drive --target wasm32-unknown-unknown --release --locked
           node crates/tmds-sim/tests/run_wasm.mjs target/wasm32-unknown-unknown/release/examples/made_up_drive.wasm
 
+  # The website as pages.yml builds it, so that a mistake there is found before main. What is published is checked in the same way.
+  site:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: rustup toolchain install && rustup show
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk
+
+      - name: Build the web app
+        working-directory: crates/tmds-app
+        run: trunk build --release --locked --public-url /tmds-toolkit/
+
+      - name: Its service worker, and the switch
+        shell: bash
+        run: |
+          dist=crates/tmds-app/dist
+          python3 -m http.server --bind 127.0.0.1 --directory "$dist" 8000 &
+          sleep 2
+          for how in --off ""; do
+            python3 tools/site/worker.py "$dist" $how
+            cp "$dist/sw.js" sw.mjs && node --check sw.mjs
+            python3 tools/site/published.py http://127.0.0.1:8000/ "$(sha256sum "$dist/sw.js" | cut -d ' ' -f 1)" --minutes 0
+          done
+
   # Code only Windows compiles, such as the desktop app's sound player. macOS has its own workflow (macos.yml).
   windows:
     runs-on: windows-latest
@@ -87,8 +120,12 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # As in the downloads: only there it has a window of its own for what it says.
       - name: Check the app
-        run: cargo check -p tmds-app --locked
+        run: |
+          cargo check -p tmds-app --locked
+          if ($LASTEXITCODE) { exit 1 }
+          cargo check -p tmds-app --features no-console --locked
 
       - name: Tests of the video encoder
         run: cargo test -p tmds-video --locked
