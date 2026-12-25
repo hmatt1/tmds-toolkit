@@ -39,6 +39,8 @@ INPUTS = ["TMDS_ROM", "TMDS_DECOMP_DIR", "TMDS_EMULATOR_TRACES", "TMDS_OWN_BLOCK
 LEFT_OUT = {
     "a_film_from_elsewhere": "looks at a film that somebody names",
     "tracks::film_making_tests::write_the_browsers_film": "writes the film that tests/browser/films.py compares with",
+    "tracks::film_making_tests::write_a_training_to_show": "writes a film of a training to look at",
+    "tracks::walk_tests::times::write_larger_packs": "writes packs for measuring",
 }
 
 # Only in `full`: `program test`, where the test may end with *.
