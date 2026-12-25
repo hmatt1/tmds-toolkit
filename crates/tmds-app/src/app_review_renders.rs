@@ -12,6 +12,10 @@ use crate::test_gpu::{Gpu, gpu};
 use crate::test_ui::{Patience, Window};
 use crate::tracks::ghost_lines::renders::{folder, shoot};
 
+/// Those in README and guide.
+#[path = "guide_pictures.rs"]
+mod guide_pictures;
+
 const DESKTOP: [u32; 2] = [1280, 800];
 const LAPTOP: [u32; 2] = [1000, 700];
 const PHONE: [u32; 2] = [390, 844];
@@ -262,13 +266,19 @@ impl<'g> App<'g> {
     }
 
     fn save(&mut self, name: &str) {
+        let name = format!("app_{name}_{}", self.w.size[0]);
+        self.picture(&name);
+    }
+
+    /// The window as it is now, as a file of this name.
+    fn picture(&mut self, name: &str) {
         // Nothing is under the pointer, or it would be marked.
         let app = &mut self.app;
         let away = eframe::egui::Event::PointerMoved(eframe::egui::pos2(2.0, 2.0));
         self.w.frame(vec![away], |ui| {
             eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
         });
-        let file = self.dir.join(format!("app_{name}_{}.png", self.w.size[0]));
+        let file = self.dir.join(format!("{name}.png"));
         let app = &mut self.app;
         shoot(&self.w, self.gpu, &file, |ui| {
             eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
@@ -1579,6 +1589,9 @@ fn write_into_game_review_renders() {
         std::fs::create_dir_all(&saves).expect("a folder");
         let mine = saves.join("TrackMania.sav");
         std::fs::write(&mine, with_tracks(&["SUMMER", "HILL CLIMB"])).expect("writes");
+        // Nobody builds on a track that is not open.
+        a.go(Page::Tracks);
+        a.click("Stadium A1");
         let of = json!({ "of": "sta/practice/0", "name": "Hill climb", "open": true });
         a.call("build.copy", of);
         a.settle();
@@ -1625,7 +1638,7 @@ fn write_into_game_review_renders() {
         a.settle();
         a.save("i4_plain_made");
         a.tell("i4_plain_made");
-        a.click("Back");
+        a.click("    The builder");
 
         let list = {
             let mut session = a.app.host.shell().session();
@@ -1689,7 +1702,7 @@ fn write_into_game_review_renders() {
         });
         a.settle();
         a.save("i8_hills_made");
-        a.click("Back");
+        a.click("    The builder");
         let file = saves.join("hill.tmdsblock");
         std::fs::write(&file, hill("Small hill", 1, 80).write().expect("a file")).expect("writes");
         a.app.loader.load_path(&a.w.ctx, file);

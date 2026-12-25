@@ -62,22 +62,27 @@ Also only by hand: the tests in real browsers (`tests/browser`), the pictures fo
 
 ## The pictures in README and guide
 
-15 pictures in `docs/images/`, 1280 x 800, but for the block with 640 x 480. **To be taken again when the page has its new layout,** all at once, so that no two show different buttons. `pictures.png` is used nowhere and can go; `training-curve.svg` shows no window and stays.
+```sh
+python tools/pictures.py --pack path/to/a-training.ghostpack
+```
 
-| Picture | What it shows | How |
-|---|---|---|
-| `tracks`, `tracks-desert` | Stadium B1 and Desert D3 from above | options at the start |
-| `ghosts` | Stadium B1 behind gold, at 0:03.58, with the ghosts' list | options at the start |
-| `cars`, `sounds`, `block-finish` | Desert car, skin 1; Stadium race music; the Stadium finish with its box | options at the start; the block is a review picture |
-| `line-speed` | Stadium C2 from above, gold's line by speed | commands |
-| `your-tracks`, `library` | a **made-up** save with five tracks; a library with three drives | made-up files, then commands |
-| `drive`, `physics` | a drive in the Desert at sunset beside gold, 0:06.88; the physics lab, step 1200 of a drive | a drive with its buttons, then commands |
-| `drive-finish`, `editor` | Stadium A1: the finish at 0:16.70; one press of Left changed, 0.34 s earlier | the same |
-| `many-ghosts` | 28 of 30 ghosts before a loop, with trails | made out of one drive, then commands |
-| `build` | the builder with *My first track* | there: `e0_readme` of `write_builder_review_renders` |
+**One command takes all 16 again,** in a bit more than a minute after the build, so that no two show different buttons. It needs `TMDS_ROM`, a graphics card and Pillow. The app paints them without a window (`write_guide_pictures` in `crates/tmds-app/src/guide_pictures.rs`); the script reduces them to 256 colours and puts them into `docs/images/`. If one of them can't be made, none is changed. `--only NAME` takes one of them.
 
-"Options at the start" are those of [app.md](app.md); the others are painted without a window, as `app_review_renders.rs` does it. **There is no command for all of them yet.** Planned with the new layout: `write_guide_pictures`, a review render in a file of its own, that leaves all 15 under these names in `TMDS_RENDER_DIR`. It sets its scenes by commands and not by clicks, so that a button that moves breaks nothing.
-**Never in a picture:** a page of *Pictures*, *Texts* or *Game files*, a real save, the path of a folder. The words for people who don't see them (`alt`) are to be read again with each picture.
+| Picture | What it shows |
+|---|---|
+| `drive`, `physics` | Desert A1 beside gold at 0:06.40; the lab a little later, where the car slides |
+| `drive-finish`, `editor` | Stadium A1: the finish at 0:16.70; a press that came too late, mended, 1.22 s earlier |
+| `home`, `tracks`, `library` | what these pages say after three drives, and a save in the library |
+| `ghosts`, `line-speed` | Stadium B1 behind gold with the list of ghosts; Stadium C2 from above, with gold's line by speed |
+| `many-ghosts` | 27 copies of the three medal ghosts, one behind the other into a loop |
+| `build`, `your-tracks` | the builder with *My first track*; a track from a save |
+| `cars`, `blocks`, `sounds` | the Desert car, the Stadium finish, the Stadium race music |
+| `tries` | all tries of a training on Stadium B1, without the window. The pack is in no repository; without `--pack` this picture stays as it is |
+
+- **Nobody's things are in them:** the library is empty at first, the save is made up, and the drives are driven by the command itself. On Stadium A1 with the buttons of the tests, elsewhere by a small driver that steers along gold's way.
+- **The scenes are set by commands** and hardly by clicks, so that a button that moves breaks little.
+- **Look at each before you commit it. Never in a picture:** a page of *Pictures*, *Texts* or *Game files*, a real save, the path of a folder. And read the words for people who don't see it (`alt`) again.
+- `training-curve.svg` shows no window and is made elsewhere ([training.md](studio/training.md)).
 
 ## Tests are built with optimisation
 

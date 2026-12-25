@@ -4,7 +4,7 @@
 
 **[Open the toolkit in your browser →](https://hmatt1.github.io/tmds-toolkit/)**
 
-![A white car drifts through a bend in the Desert at sunset, with smoke at its tyres and a yellow trail behind it. The gold medal ghost is just ahead on the right. The game's own display shows the race time, the speed and a lead of 0.06 seconds at the last checkpoint](docs/images/drive.png)
+![A yellow car and the gold medal ghost beside it drive towards a bend in the Desert at sunset, with an orange trail behind the yellow one. The game's own display shows the race time, the speed and a lead of 0.01 seconds at the last checkpoint](docs/images/drive.png)
 
 You need your own game file, **TrackMania DS (USA)**. It never leaves your computer, and nothing has to be installed.
 
@@ -14,11 +14,11 @@ You need your own game file, **TrackMania DS (USA)**. It never leaves your compu
 
 **2. Build a track.** Press **Build a track**: the next block is in your hand already, a click puts it down, and **Test drive** takes you onto your track.
 
-![The track builder: a road with curves and a checkpoint on a grid of grass, seen from above and behind. The next block lies at its end in a green frame. On the left are the pictures of the blocks that fit there, above the picture Undo, Redo and a large button Test drive](docs/images/build.png)
+![The track builder: a road with curves and a checkpoint on a grid of grass, seen from above. The next block lies at its end in a green frame with a tick. On the left are the pictures of the blocks that fit there, above on the right Undo, Redo and a large button Test drive](docs/images/build.png)
 
 **3. Mend one bad corner.** Follow a drive of yours and press **Edit**. Pull at a button press, and the car drives the rest again at once.
 
-![The editor. Below, the buttons of a drive are bars on a timeline, and one press of Left is selected. Above, the new green line stays on the road where the old, fainter one cut across the grass, and the finish is 0.34 seconds earlier](docs/images/editor.png)
+![The editor. Below, the buttons of a drive are bars on a timeline, and one press of Right is selected. Above, the new green line goes straight through the finish, where the old, fainter one touched the kerb before it, and the finish is 1.22 seconds earlier](docs/images/editor.png)
 
 ## What else it can do
 
@@ -30,6 +30,10 @@ You need your own game file, **TrackMania DS (USA)**. It never leaves your compu
 - **Make your own blocks and tracks,** and put them into copies of your save and your game. [Blocks of your own](docs/guide.md#blocks-of-your-own)
 - **Bring a track of TrackMania Nations Forever** that you have: what fits becomes yours, to build on. [Build a track](docs/guide.md#build-a-track)
 - **Teach a computer to drive:** with Python, an AI learns a race by itself, without a ghost to copy. [Training](docs/training.md)
+
+![A Stadium track from above with 2,469 tries of an AI at once: a dense band of lines in yellow, orange and pink lies on the road, and thinner ones fly off it at the bends. Tiny cars are all over it](docs/images/tries.png)
+
+*All 2,469 tries of one training. The later a try, the brighter its line.*
 
 Your game file and your save are never changed. What is exactly as in the game, and what is not: [the list](docs/guide.md#what-is-exact-and-what-is-not).
 

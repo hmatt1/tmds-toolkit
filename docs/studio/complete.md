@@ -16,7 +16,7 @@ Small first. **S:** words or a few lines. **M:** a new piece with its tests. **O
 | 4 | **One real track of Nations Forever.** Everything about them was tried with made-up files only | S | does not hold up 1.0: the page says so, with a link to tell us |
 | 5 | **The newest things in a real browser:** the copies for the real game (32 MB), a track of Nations Forever, a training of 1000 tries. They compile for the web; no browser has shown them | M | who runs the browser visits |
 | 6 | **The Python package beside the download,** so that a beginner needs neither Git nor Rust. The workflow puts both wheels into the draft now (4603d01); it has not run yet | M | done by the training kit |
-| 7 | **New pictures** in README and guide, after the new layout | S | after that |
+| 7 | **New pictures** in README and guide, after the new layout: one command takes them all, `tools/pictures.py` | S | done |
 | 8 | **`main` gets all of this.** The website is made from `main`, which is 80 commits behind: visitors have no block editor, no copies for the real game, no Nations Forever | S | owner |
 | 9 | **That is also the second version** that has to be seen arriving in the offline app ([offline.md](offline.md), "The order of publishing", 3). Then `SPEAKS_OF_INSTALLING` becomes `true` | S | owner looks, then us |
 | 10 | **An iPhone and an Android phone, by hand:** the list in [touch.md](touch.md), "To try on a phone" | S | does not hold up 1.0: in the backlog, as *please try* |
