@@ -42,6 +42,17 @@ pub fn beside(
     catalog: &Catalog,
     blocks: &[ForTheGame],
 ) -> Result<Beside, CopyError> {
+    beside_as(rom, vfs, catalog, blocks, &[])
+}
+
+/// The same, each block with the number that is given for it (`numbers.rs`).
+pub(super) fn beside_as(
+    rom: &Rom<'_>,
+    vfs: &Vfs<'_>,
+    catalog: &Catalog,
+    blocks: &[ForTheGame],
+    given: &[u8],
+) -> Result<Beside, CopyError> {
     let mut out = Beside::default();
     let mut catalog = catalog.clone();
     for (nth, one) in blocks.iter().enumerate() {
@@ -96,7 +107,8 @@ pub fn beside(
             (cell.objs().len() == 1 && len as usize == ICON * ICON).then_some(TILES + at as usize)
         };
         let free = (1..u8::MAX).rev().find(|n| {
-            !of.pieces.contains_key(n)
+            given.get(nth).is_none_or(|g| g == n)
+                && !of.pieces.contains_key(n)
                 && !is_known_to_the_program(environment, *n, &catalog)
                 && place(*n).is_some()
         });

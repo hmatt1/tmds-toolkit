@@ -412,20 +412,20 @@ The meshes were read out of the running game's memory in all four. Nobody has dr
 
 **Still to be seen in the emulator:** the block taken from the editor's bar by hand, with its icon; near and far; **what a game without the block does with such a save;** a drive into a shared pillar.
 
-### 7.8 Is adding worth offering? (a proposal)
+### 7.8 Is adding worth offering? (decided on 2026-12-25)
 
-**Yes, but second, and only with the two things below.** What most people want is there without it: a block for the real game replaces one of the 24 that no track of the game has (7.2). No track of the game changes, and a save with such a track still opens everywhere, only with the game's old block in it.
+**Yes, but second, after replacing, and only when both things below are settled.** The first one is (7.9); the second waits for the emulator. What most people want is there without it: a block for the real game replaces one of the 24 that no track of the game has (7.2). No track of the game changes, and a save with such a track still opens everywhere, only with the game's old block in it.
 
 | | In place of an unused block | Beside the game's |
 |---|---|---|
 | The game's own tracks | stay | stay |
-| **A save with such a track in a game without the block** | opens, shows and drives on the old block | **the game stops (read: the catalogue gives nothing for an unknown number; not seen yet)** |
+| **A save with such a track in a game without the block** | opens, shows and drives on the old block. **Nothing says that it is another track** | **the game stops (read: the catalogue gives nothing for an unknown number; not seen yet)** |
 | How many | 24, and only with the right footprint: Stadium 7, Desert 13, Rally 4, among them 4 that are checkpoints or a finish | ten and more, any footprint, no role |
 | To pass on | patch, or the block's file | the block's file only |
-| Which block a number means | always the same place | **whatever was added in that copy** |
+| Which block a number means | always the same place | whatever was added in that copy. **It stays from copy to copy (7.9)** |
 
 - **The last row is the real trouble, more than the crash.** A save knows only the number. If the next copy is made with other blocks, or in another order, 0xc6 is another block there, and every track with it is silently another track. The same goes for a friend's copy.
-  **So before it is offered, numbers have to stay:** a copy says which block has which number (in a small file of its own in the archive), and a new copy takes them over from an old one: `--like OLD-COPY.nds`. What is no longer there keeps its number free. Without that it should not be offered.
+  **So before it is offered, numbers have to stay. Done:** 7.9.
 - **And the save in a game without the block has to be seen once** before anybody is told what happens.
 
 **What a person has to be told,** in this order, before the first such copy is written:
@@ -438,3 +438,28 @@ The meshes were read out of the running game's memory in all four. Nobody has dr
 6. For Rally's blocks with pillars: the sentence of 3.1.
 
 **In the toolkit itself none of this is needed:** there a track carries its own blocks with it (2), and *beside* is what the builder offers anyway.
+
+### 7.9 Numbers stay
+
+**A number that was given to a block once never means another one,** in all copies that are made like each other. `tmds_core::game_copy::numbers` keeps that, and `tmds blocks add-to-game BLOCK... --game ROM [--like OLD-COPY] [-o COPY]` uses it. The command is hidden (not in `--help`) until adding is offered.
+
+- **In each copy is a list:** `Scripts/config/tmds-blocks.json`. For every block that has a number, **or had one:** the number, the block's `id`, its version, name and author, beside which block it stands, the checksums of its shapes, and whether it is there.
+- **`--like OLD-COPY`** takes the old list over. Every block is known by its `id` and gets its number again, whatever the order, and also if it was not in the copies in between. **What is not given is said by name,** and its number stays unused.
+- **A new version of a block keeps the number.** If its shape is another one, that is said: tracks with it are other tracks now, and times and ghosts on them no longer count.
+- **Without `--like`** a block asks for a number by its own `id`, and not by its turn. So one block mostly has the same number everywhere, and if somebody forgets the old copy, a number is rather *missing* than another block's. Tried with made-up blocks, five in each of two copies, two of them in both: of 250 numbers 94 were the same block, 141 were missing, **and 15 were another block.** That is a help and no promise, so the command asks for the old copy.
+- **Nothing is guessed.** The list is compared with the copy: the numbers in its catalogue, the footprints, the checksums of the shapes. If the list is gone although there are added blocks, if it is damaged, or says something else than the copy, no copy is made like it.
+- **Replaced blocks** have no list: with one the copy could not be a patch any more. But `--like` compares the files and says which blocks were replaced in the old copy, since a track with those changes silently as well.
+
+**Where the list lies, and what it survives:**
+
+- **It is a file of the archive like all others,** with an entry in the list of `vfs.zip` and in the game's index, in a folder that the game has. No script asks for it. The archive's size and place, the table of files and the seals stay as in 7.1.
+- **A tool that takes the archive apart and packs it anew keeps it,** as it keeps every file. Tried with one that writes all files unpacked, one behind the other, and makes a new index. A tool for ROMs that knows nothing of the archive leaves `vfs.zip` whole (not tried).
+- **A tool that only packs the files it knows would drop it.** Then the added blocks are still in the catalogue, and that is noticed: *the old copy has added blocks, but no list*.
+- A tool that also changes the numbers can fool nobody but itself: the checksums would not agree.
+
+**Two people.** Their copies were not made like each other, so **one number can be two blocks, and one block can have two numbers.** Neither the game nor a save can tell. Therefore:
+
+- **A track is shared out of the toolkit, never as a save** and not from game to game. In the toolkit's file a track says which blocks it has by their `id` and the checksums of their shapes (3, way 2), and not by a number of any copy.
+- **Whoever gets it brings it into the own copy with the numbers of that copy.** `Numbers::number_of(block)` gives them, and only for this very block, shapes included. If one is not in the copy, the track cannot come into its save; first a new copy is made, `--like` the old one, with that block in it. *This way from the toolkit into a save is not built:* `saves add-track` refuses tracks with own blocks, and has to until it knows for which copy the save is.
+- **The other way,** a track that was built in a copy's own editor: whoever reads its save needs that copy beside it, to know what the numbers mean. Not built either. Until then `saves track` says that there is no such block, *piece id 198 is not in the Stadium catalog*. `saves show` needs no game and cannot know it.
+- **Two copies of one person that were both made like a third** are two lines from then on. Each keeps the numbers of the third, but what came later can meet. A save belongs to its own line.

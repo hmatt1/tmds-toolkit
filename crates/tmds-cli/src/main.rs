@@ -22,6 +22,7 @@ mod ghosts_cmd;
 // M15.
 mod drive_cmd;
 // M23.
+mod add_cmd;
 mod block_looks;
 mod blocks_cmd;
 mod into_game_cmd;
@@ -181,6 +182,9 @@ enum BlocksCommand {
     /// First it says which block takes the place of which, which of the game's tracks change, and whether there is room. Without --output and --patch that is all it does. For now
     /// only what is driven on comes into the copy, and the look stays the game's.
     IntoGame(into_game_cmd::IntoGameArgs),
+    /// Make a copy of your game with blocks of your own beside the game's. Not offered yet (docs/studio/own-blocks.md 7.8): its words and its name may change.
+    #[command(hide = true)]
+    AddToGame(add_cmd::AddToGameArgs),
 }
 
 #[derive(Subcommand)]
@@ -821,6 +825,9 @@ fn main() -> ExitCode {
         Command::Blocks {
             command: BlocksCommand::IntoGame(args),
         } => into_game_cmd::into_game(&args).and_then(|text| write_stdout(text.as_bytes())),
+        Command::Blocks {
+            command: BlocksCommand::AddToGame(args),
+        } => add_cmd::add_to_game(&args).and_then(|text| write_stdout(text.as_bytes())),
         Command::Images {
             command: ImagesCommand::List { rom, json },
         } => images_list(&rom, json),
