@@ -254,6 +254,14 @@ impl Piece {
         vec![format!("{dir}{n2}")]
     }
 
+    /// Whether it is the same on the ground and raised. (The balloon and the zeppelin have three models, but not one for each height.)
+    pub fn has_one_shape(&self) -> bool {
+        match (&self.name1, &self.name2) {
+            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+            _ => true,
+        }
+    }
+
     /// The shop preview's model: `name2` when present, else `name1` (`ShopBlockListScreen::readLayoutFolder`).
     pub fn shop_model(&self, env: Environment) -> Option<String> {
         self.name2

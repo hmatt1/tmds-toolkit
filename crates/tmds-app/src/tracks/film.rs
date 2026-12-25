@@ -80,8 +80,8 @@ struct FilmRace {
     rate: Ratio,
     /// Where the clouds are in the first picture, and how fast they are, if they move by themselves.
     clouds: Option<(i32, i32)>,
-    /// How many models of the track were missing when it began.
-    missing: usize,
+    /// How many models of the track were missing when it began, and whether somebody's own block was.
+    missing: (usize, bool),
     is_settled: bool,
     drawn: bool,
 }
@@ -288,6 +288,7 @@ impl TracksView {
             no_drive: _,
             driven,
             save_card: _,
+            my_block_seen: _,
         } = self;
         let gpu = screen.gpu.as_ref().filter(|_| !screen.device_lost());
         let gpu = gpu.ok_or_else(|| {
@@ -347,6 +348,8 @@ impl TracksView {
         let sky = v.screen.picture.sky().filter(|_| *moving_sky);
         let clouds = sky.map(|(start, spin)| (v.screen.sky_angle().unwrap_or(start), spin));
         let missing = v.screen.picture.stage().map_or(0, super::Stage::failed);
+        let block = v.screen.picture.my_block.as_ref();
+        let missing = (missing, block.is_some_and(|b| b.error.is_some()));
         v.audience = Audience::Film;
         let own_ctx = egui::Context::default();
         own_ctx.set_theme(ctx.theme());
@@ -393,7 +396,7 @@ impl TracksView {
     }
 
     /// Why the last picture is not as it should be, for the visitor. What the graphics card says is for the log.
-    fn film_trouble(&self, missing: usize) -> Option<String> {
+    fn film_trouble(&self, (missing, has_no_block): (usize, bool)) -> Option<String> {
         if self.screen.device_lost() {
             return Some("the graphics card was lost. Close the toolkit and open it again".into());
         }
@@ -416,7 +419,10 @@ impl TracksView {
             "the graphics card did not draw it, perhaps for lack of memory. Choose a smaller size"
                 .to_owned()
         });
-        first.or_else(|| models().then(|| "parts of the track did not fit any more".into()))
+        let block = p.my_block.as_ref().filter(|_| !has_no_block);
+        first
+            .or_else(|| block.and_then(|b| b.error.clone()))
+            .or_else(|| models().then(|| "parts of the track did not fit any more".into()))
     }
 }
 

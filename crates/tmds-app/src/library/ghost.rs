@@ -129,6 +129,20 @@ fn known_kind<'de, D: Deserializer<'de>>(d: D) -> Result<Option<RaceKind>, D::Er
     Ok(serde_json::from_value(written).ok())
 }
 
+/// In [`Facts::more`]: our mark is in the file, but what is behind it is broken, or only a newer version can read it. Versions before that keep both like anything
+/// they don't know.
+const BROKEN: &str = "broken";
+const NEWER: &str = "newer";
+
+/// Why nobody here can tell from our own part of the file which track it was driven on.
+fn unreadable(file: &[u8], ghost: &Ghost) -> Option<&'static str> {
+    match read_extra(file, ghost) {
+        Extra::Damaged(_) => Some(BROKEN),
+        Extra::Newer { .. } => Some(NEWER),
+        Extra::None | Extra::Good(_) => None,
+    }
+}
+
 /// What the list says about a ghost. All of it can be read from its file again.
 ///
 /// Versions from before platform tracks could be driven write back only what they know of this: with them the retries go, and how it was driven. [`super::index::Edit::Know`] brings both back.
@@ -220,19 +234,22 @@ pub fn look(file: &[u8]) -> Look {
     if !is_whole {
         return Look::Damaged;
     }
+    let unreadable = unreadable(file, &ghost);
+    let more = unreadable.map(|why| (why.to_owned(), true.into()));
+    let is_read = is_ours && unreadable.is_none();
     Look::Ghost(Facts {
         time: h.finish_time,
         laps: h.lap_count,
         checkpoints: h.checkpoint_count,
         start,
-        track: is_ours.then(|| print_of(&file[behind..])).flatten(),
+        track: is_read.then(|| print_of(&file[behind..])).flatten(),
         going: match read_extra(file, &ghost) {
-            Extra::Good(b) if is_ours => b.not_in_one_go(),
+            Extra::Good(b) if is_read => b.not_in_one_go(),
             _ => None,
         },
-        retries: is_ours.then(|| retries_of(&file[behind..])).flatten(),
-        kind: is_ours.then(|| kind_of(&file[behind..])).flatten(),
-        more: serde_json::Map::new(),
+        retries: is_read.then(|| retries_of(&file[behind..])).flatten(),
+        kind: is_read.then(|| kind_of(&file[behind..])).flatten(),
+        more: more.into_iter().collect(),
     })
 }
 
@@ -327,7 +344,12 @@ impl Races {
 
     /// The tracks that a ghost can be of. Nearly always one; two of the 90 races have the same start, laps and checkpoints, and only a fingerprint
     /// tells them apart. None: it is of a platform track or a puzzle and does not say so, of a track that somebody has built, or it was made up.
+    /// **None as well if its own part is broken, or of a newer version:** it was driven in the toolkit, perhaps on one of the game's tracks with other blocks on it, and
+    /// laps and checkpoints would name the game's.
     pub fn places(&self, ghost: &Facts) -> Vec<TrackSource> {
+        if [BROKEN, NEWER].iter().any(|k| ghost.more.contains_key(*k)) {
+            return Vec::new();
+        }
         let fits = |f: &Facts| {
             (f.laps, f.checkpoints) == (ghost.laps, ghost.checkpoints)
                 && is_same_start(f.start, ghost.start)

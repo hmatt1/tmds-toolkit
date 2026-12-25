@@ -3681,6 +3681,7 @@ version = "0.0.0"
 dependencies = [
  "crc32fast",
  "miniz_oxide 0.9.1",
+ "serde_json",
  "sha1_smol",
  "thiserror 2.0.21",
  "zip",

@@ -1173,6 +1173,28 @@ fn a_3d_model_stays_in_sight_when_the_game_comes() {
     assert_eq!(a.view(), "Tracks");
 }
 
+/// From the page of a changed block to the first track that has it, and back.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_changed_block_goes_to_the_track() {
+    let dir = Folder::new("block");
+    let t = crate::model_view::glb_view_tests::thing(&rom(), "sta/0x07");
+    let file = t.write(tmds_models::Light::Game, t.first_look());
+    let file = dir.file("mine.glb", &file.expect("saved").bytes);
+    let mut a = App::new([1280, 800]);
+    a.open(&rom_path());
+    a.open(&file);
+    assert!(a.app.desk.page == Page::Single);
+    a.click("Show it on the track");
+    assert!(a.app.desk.page == Page::Views);
+    assert_eq!(a.view(), "Tracks");
+    a.frames(4);
+    a.says("Your block is here once.");
+    a.click("Take it away");
+    a.frames(2);
+    assert!(!a.w.text.contains("Your block"), "{}", a.w.text);
+}
+
 // --- with the ROM -------------------------------------------------------------------------------------------
 
 /// The command line's two files in either order, through the real loader; then other files, and another save.

@@ -128,7 +128,7 @@ Blender 5.2 shows the first scene and leaves the collections of the others untic
 `--raised`, `--time-of-day`, `--force`. It opens no saves. For programs it is `models.export` ([commands.md](commands.md)), also for a track that they have built (`t4`), under the same rules for files as every other command. It is a query and no job: it takes less time than a picture. Both look at the thing
 from the place where the app looks first, so *light as in the game* can differ a little from what somebody has saved in the app.
 
-**On the web** it is the same code: a track saved in Chrome and in Edge with the other program's light is byte for byte the one of `tmds`. The site's download grows by 71 KB.
+**On the web** it is the same code: a track saved in Chrome and in Edge with the other program's light has the same shapes, pictures and light as the one of `tmds`, byte for byte; only the note from where it was seen is another one. The site's download grows by 71 KB.
 
 **Only an idea:** a ghost's drive as an animation of its car, or its line as a curve.
 

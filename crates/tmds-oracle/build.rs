@@ -497,7 +497,11 @@ const M4_INCLUDE_DIRS: &[&str] = &[
 ];
 
 /// Our glue for M4 (see docs/oracle.md, "M4"): the track oracle, and the SDK and matrix maths it runs on.
-const M4_GLUE_SOURCES: &[&str] = &["cpp/tracks_harness.cpp", "cpp/tracks_math.cpp"];
+const M4_GLUE_SOURCES: &[&str] = &[
+    "cpp/tracks_harness.cpp",
+    "cpp/tracks_math.cpp",
+    "cpp/tracks_clip.cpp",
+];
 
 /// Game files the M4 glue `#include`s whole from the checkout (tracked so that edits trigger a rebuild).
 const M4_WHOLE_FILES: &[&str] = &[
@@ -1023,6 +1027,41 @@ fn m4_extracts() -> Vec<M3Extract> {
             ],
             edits: vec![(Edit::VariableLengthArray { name: "buf" }, NO_VLA)],
         },
+        extract(
+            "m4_build_grid.inc",
+            mesh,
+            vec![
+                One("static u32 gridInsertTriangle;"),
+                One("static BOOL addTriangleToCell(u32* cell, CollisionMesh* mesh);"),
+                One("void CollisionMesh::buildGrid(const u32* dims) {"),
+                One("static BOOL addTriangleToCell(u32* cell, CollisionMesh* mesh) {"),
+                One("void CollisionMesh::createGrid(u32 x, u32 y, u32 z) {"),
+            ],
+        ),
+        extract(
+            "m4_unit_cube.inc",
+            "collision/collision_tests.cpp",
+            vec![
+                One("struct CollidePlane {"),
+                One("struct CollideTriangle {"),
+                One("struct ClipPolygon {"),
+                One("extern \"C\" BOOL clipPolygonToPlane("),
+                One("static FxVec3 cubeAxisX("),
+                One("static FxVec3 cubeAxisY("),
+                One("static FxVec3 cubeAxisZ("),
+                One("extern \"C\" BOOL triangleOverlapsUnitCube("),
+            ],
+        ),
+        extract(
+            "m4_clip_polygon.inc",
+            "collision/collision_geometry.cpp",
+            vec![
+                One("struct ClipPolygon {"),
+                One("struct ClipPlane {"),
+                One("static inline fx32 dotFx("),
+                One("extern \"C\" BOOL clipPolygonToPlane("),
+            ],
+        ),
         M3Extract {
             include: "m4_trimesh.inc",
             file: "collision/trimesh_primitive.cpp",

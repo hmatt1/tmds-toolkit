@@ -1,0 +1,310 @@
+# Blocks of one's own (M23, first part): the file, and driving on them
+
+**State: decided (6). Built: shapes, placing by kinds, `wearing`, the fingerprint and part 4, the file, `tmds blocks check` and `make`, driving and checking with `--block`. Next: a copy of the game with blocks replaced, and its patch.** It covers steps 1 and 2 of [real-ds.md](real-ds.md) 6: own blocks in the toolkit, without a copy of the game. **What cannot be changed once a drive is stored:** the fingerprint (4.1), how neighbours are counted and how shapes are named and numbered (3.1).
+**(measured)** was counted for this page, **(read)** is from the code, **(?)** is a guess.
+
+## In short
+
+- **A block of one's own wears the number of one of the game's.** From that one it has footprint, role, pillars and where a car is put back. Its own are the look and what is driven on.
+- **The placed track carries its own blocks with it.** There is no switch for the whole program and no changed game file. Whoever has the track has the blocks; whoever has none gets the game's.
+- **Two ways to use one, one mechanism:** in place of a game's block on a track (first), and as a block of its own beside the game's (when the builder is merged).
+- **Only the shape makes it another track.** Then the fingerprint is made of `tmds-layout-2`, which adds the checksums of the own shapes that are driven on. Another look alone changes no drive and no fingerprint.
+
+## 1. The file: `name.tmdsblock`
+
+A plain zip file, not squeezed, laid out as strictly as the exported library (`library/bundle.rs`): one entry behind the other, nothing hidden between them. People can open it, and take the model out again. **An entry that this version doesn't know is skipped and kept** when the file is written again.
+
+- **At most 256 entries.** A name has 1 to 64 letters, figures, `.`, `_`, `-` and `/`. No part of it is empty, `.` or `..`, no name is there twice (also not in other letters: `A` and `a`), and none is the folder of another one. The toolkit never uses a name as a path, but other programs do when somebody unpacks the file.
+
+| In it | |
+|---|---|
+| `block.json` | what follows |
+| `ground.hzc`, `raised.hzc` | **What is driven on,** in the game's own form, grid included |
+| `ground.glb`, `raised.glb` | **The look,** byte for byte as it came (model-import.md 9, on the branch `models`) |
+| `ground-far.glb`, `raised-far.glb` | The look in the distance |
+
+```json
+{ "format": "tmds-block", "version": 1, "needs": 1,
+  "id": "5f0c9a1be2d34477", "revision": 3, "name": "Small hill", "author": null, "licence": null, "changed": "2026-12-24",
+  "stands_for": "sta/0x02", "size": [1, 1, 1],
+  "made_from": [{ "block": "sta/0x02", "shape": true, "look": false }, { "car": "rally/3", "shape": false, "look": true }],
+  "based_on": [{ "id": "77aa01c2d3e4f506", "revision": 2, "name": "Hill", "author": "Jo", "licence": "CC-BY-4.0" }] }
+```
+
+- **`block.json` means the same to everybody:** a field that is there twice is refused, however deep and however it is written, since each program would take another one. **A whole number that does not fit into 64 bits is refused** as well: we could not give it back as it was. Whoever needs one writes it as a text.
+- **Everything but `block.json` may be missing. What is not in the file is the game's,** but for the look in the distance: without one the near look is shown there, too. So a new paint is a file with a look only, and nothing of the game has to be in it. A block needs at least one shape or one look.
+- **`stands_for`** is one of the 314 blocks of the editor. It gives the environment, the footprint (58 there are, in the game's code), role, pillars and trigger. **`size`** repeats the footprint in cells, so that a file can be checked without the game; with a game open the two have to agree.
+- **Ground and raised** are two shapes for about half of the blocks: Stadium 62 of 124, Desert 69 of 104, Rally 24 of 86 (measured). There a file with only one of them changes only that one. **The others have one for both:** there `ground` stands for both, and a `raised` is refused. The zeppelin and the balloon have three, of which the game picks one by chance; an own one stands for all three.
+- **`id`** is random and made once, **`revision`** counts up. They answer *Is this a newer version of Small hill?* They never decide whether a drive counts: only the checksums of the shapes do.
+- **Somebody else's change is another block:** it gets a new `id`. A block is never replaced because the numbers fit: the person is asked, and sees whose the two are.
+- **`based_on` says who had a part in it,** the last one first: of each version `id`, `revision`, name, author and licence, as they stood there. So one can still ask them when their file is gone. At most 100; then no more can be added, and nothing is cut off in silence.
+- **`changed`** is the day, no more.
+- **`licence`** is one of a short list: `CC0-1.0`, `CC-BY-4.0`, `CC-BY-SA-4.0`, `CC-BY-NC-4.0`, `ask` (nobody may use it without asking). `null` means that nobody has said anything, and *Share* asks then. One that a version does not know counts as `ask`.
+- **A change cannot allow more than what it was made of.** `Licence::may_follow` knows it: after `CC0-1.0` anything; after `CC-BY-4.0` anything but `CC0-1.0`; after `CC-BY-SA-4.0` only the same; after `CC-BY-NC-4.0` the same or `ask`; after `ask`, one that nobody knows, or none, only `ask`. `make` and `check` say so and refuse nothing: somebody may have asked.
+- **Fields that nobody knows** are written back, as in the track's file (track-builder.md 4.5, on the builder's branch). **`needs` only rises for what has to be understood:** something that changes what is driven on, or how the block stands.
+- **Before a block is shared,** the names inside its `.glb` are shown: objects, materials, pictures. Blender puts names of people and folders there.
+- **Surfaces** are in the `.hzc`, a number for each triangle. `tmds blocks check` says them in words.
+- **Room for the look in the DS's own form (M25), optional:** `ground.nsbmd`, `raised.nsbmd`, `ground-far.nsbmd` and `raised-far.nsbmd`. These names are taken for it. A reader from before skips and keeps them, which today's version does.
+  - **So a ready one can be out of date:** somebody with an older version changes the look, and the `.nsbmd` of the old one stays in the file. Therefore `block.json` says for each what it was made of, by the SHA-1 of that `.glb`: `"ds": { "ground": { "from": "<40 digits>", "writer": 1 } }`. **One whose `from` is not the checksum of the look that counts there, or that has none, is not used** but made anew. *That counts there:* without a `.glb` for the distance that is the near one, so a `ground-far.nsbmd` made out of the near look names `ground.glb`.
+  - **And by which writer:** `"writer": 1`, a whole number that goes up whenever a writer makes something else of the same `.glb`. One from an older writer than one's own is made anew, as long as the `.glb` is there. One from a newer writer is used.
+- **Names that are taken for a base of one's own:** `base/ground.hzc`, `base/raised.hzc`, `base/ground.glb`, `base/raised.glb`, `base/ground-far.glb` and `base/raised-far.glb`. A block that comes back from Blender and is then lifted needs what it was before that. The entries without `base/` are always what counts for driving and looking.
+- **A file that has only the recipe,** without shapes and looks, has `needs` 2. A version from today refuses it as newer. It would take *not there* for *the game's* otherwise.
+- **Names that are taken for the block editor** (block-editor.md 8, on the branch `block-editor`): `recipe.json`, what somebody has done to a block; and `pictures/`, the pictures it needs, called by number (`pictures/1.png`), **never by the name of the person's file.** `made` in the recipe holds the checksums of the shapes **and of the looks** that came out of it, so that a look changed elsewhere is noticed as a shape is.
+
+**Where the corners are:** x to the left, y up, z ahead, as in the game's files and in glTF; Blender turns that by itself (its z is y here). **0 is the middle of the block's first cell, on its ground,** not the middle of the block: if it has more cells, they lie towards less x and more z. One of 5 x 5 cells reaches from -144 to 16 in x and from -16 to 144 in z. 311 of the 314 blocks have every cell of their `size` (measured).
+
+**How a shape is written, so that times stay alive:**
+
+- **Whole numbers in, and one fixed order.** Corners are whole numbers of 1/4096 m, each once, sorted by x, y, z. A triangle begins with its first corner in that order and keeps its direction; triangles are sorted by their corners. So the order in which Blender writes a mesh changes nothing.
+- One material, always called `own`, without values; a surface for each triangle; the grid as the game's own `buildGrid` makes it, with 6 cells for every 32 m along x and z and 2 for every 16 m of height, rounded, at least one such lot. That is how 760 of the game's 771 files have it.
+- **If a new version has the same triangles and surfaces as the last one, the bytes of the last one stay,** even if a later writer would make others. A shape that is in a valid block is never written anew.
+- A test holds a file whose bytes must never change.
+
+**What a reader refuses in a shape,** besides what is damaged. Nothing can be added to this list once there are drives, or they would lose their ground:
+
+- no grid; other materials, or text in the material's values; a surface outside -1 to 11; bytes behind the end;
+- a corner that no triangle uses, or that is there twice; a triangle without any area; the same triangle twice, with the same surface or another (the other way round it is another one);
+- a shape that is thinner than 51 raw (1.2 cm) along an axis, but not level;
+- a grid that does not hold all corners, that reaches further than 512 m from the middle, or has cells smaller than 8 raw (2 mm) along any axis. The drop at a start is 10 m long, so it goes through 5120 at most. With cells below 0.63 raw the game itself loses its direction, stays in the first cell and misses the shape (measured, and the same here). What the toolkit writes has none below 8.8.
+- **The size 0 along an axis is allowed only where all corners are level:** where all of them have the very same whole number (1/4096 m) on that axis. A flat road has it, in the game's own files as well: `buildGrid` makes it so, and the game and the simulation can deal with it. A negative size is never allowed.
+
+**For every `.hzc`, the game's too: each entry of the grid belongs to exactly one cell,** as in all 771 files. Otherwise 256 KB could unfold to 4 GB. It does **not** refuse a grid that a later writer would make in another way; `check` says so.
+
+**Limits before anything is read:** 64 MB for the file, 8 MB for a model, 256 KB for a shape, 256 KB for `block.json`; 2048 triangles, as in the simulation. At most 32 different own blocks on a track.
+
+### 1.1 Nothing of the game, or it says so
+
+- **`made_from`** is `null`, or a list of what of the game was changed: `{ "block": "sta/0x02", "shape": true, "look": false }`, or `{ "car": "rally/3", ... }`. `tmds blocks make` writes it by itself, from comparing and from the notes in the `.glb`.
+  - **Whatever stands there and nobody understands counts as *something of the game*, and is kept as it is,** also if it is no list at all. A later version may name more than blocks and cars.
+  - **It only ever grows.** A new version, or a block based on this one, keeps what was said, also when nothing of the game is found in it any more. Whoever has replaced everything makes a new block.
+- **There are three answers,** and *Share* takes only the second:
+
+| `something_of_the_game` | |
+|---|---|
+| `yes` | Found by comparing, said by a note in a look, or said by the file |
+| `nothing_found` | **All of it was compared,** and nothing was found |
+| `nobody_can_say` | Nothing was found, but not all could be compared: a shape without the game at hand; a look, since pictures cannot be compared yet; an entry or a field that only a newer version knows |
+
+- **It is not believed, but compared:** with a game open, how many triangles have all three corners exactly where one of the game's blocks has them. `tmds blocks check` says it in its first line: *212 of 270 triangles are exactly those of the game's block sta/0x02.* Without a game it says what the file says of itself, and that nobody has compared it. **A look** is known by our notes in the `.glb`, if they are still there; whether a picture is one of the game's is not compared yet. Of a note only names like `sta/0x02` and `rally/3` are ever shown; anything else is *something unknown of the game*, since a stranger can write there what they like.
+- **From 4 equal triangles on it is *made from* (measured).** The game's corners lie on no round numbers: shapes made of corners on whole metres, flat fields and hills have 2 in common with one of its blocks at most, and all 560 shapes of the game with at least 4 triangles are told as what they are. Which way a triangle faces does not matter. **A shape that somebody has moved or turned as a whole is not found,** and `check` says so.
+- **A lifted block of the game is found as well,** though hardly a triangle of it is left: a hill keeps the corners of the block it was made of, seen from above, also where its triangles were folded. From 8 such places on, if they are half of those where the block has corners, it is *made from* it. Measured with the game's own shapes, every corner lifted and every triangle cut into four: 528 of 560 are told. Of 1120 made-up shapes none is: dense fields meet up to 10 places by chance, but never more than a sixth of a block's.
+- **A block with something of the game in it is for one's own computer.** The page about models (model-import.md 9) says so already: it cannot be shared. The file may exist, the toolkit marks it, and *Share* refuses it. **Later** it can be shared as a difference: only the changed corners, put together from the other person's own game, as the builder does with tracks.
+
+## 2. How the toolkit gets at them
+
+**The overlay is part of the placed track, not of the game's files.** Each `PlacedPiece` says which own block it wears, if any, and the `Placement` holds these blocks. Nothing is laid over the game's file system.
+
+- **Nothing can leak.** A list of files laid over the game would hold for every track that is opened: the search for a ghost's track, the medals, the library's own fingerprints of the 90 races would all see the changed block. Here the game's track next to it is untouched.
+- **Nothing can be forgotten silently.** An own look or shape has a name of its own that begins with `own-`, which the game cannot have. Who does not know of own blocks and asks the game's files gets *not found*, never the game's block instead.
+- **The simulation needs one question more** (`TrackMap::new` asks the placement before the file; the drop at the start does the same in `tmds-core`), about ten lines in `tmds-sim` (?). `World::load`, the app's `ground_of`, headless and the command line are then right without a change.
+
+**Look and shape come from the placed track,** each asked by the name that a piece has:
+
+```rust
+// tmds_core::blocks
+let track = track.wearing(&library, &vfs, &[block])?;      // way 1: in place of the block it stands for
+// For each `model` and `low_model` of a placed piece:
+let look = track.placement.own_look(&piece.model);         // Option<(&Arc<OwnBlock>, &Look)>; None: a model of the game
+// For each `collision_name`:
+match track.placement.shape_source(name) {
+    ShapeSource::Own(shape) => shape.mesh(),               // an Hzc
+    ShapeSource::Game(path) => read(path),                 // this file of the game
+}
+```
+
+- The name of a look holds a checksum of its contents, so whoever keeps loaded models by name never shows an old one. Shapes are named otherwise (3.1), and only within one track.
+- **How long that takes** (measured in a release build, on a computer that was busy with other things; half of 30 took less, all took less than the number in brackets):
+
+| | 98 triangles | 968 | 2048, the most |
+|---|---|---|---|
+| `Shape::build` | 0.13 ms (0.5) | 1.3 ms (1.6) | 2.5 ms (4.2) |
+| `findings` (5.1) | 0.16 ms (0.3) | 1.0 ms (1.1) | 1.7 ms (3.4) |
+| `Track::wearing`, a track of 51 pieces | 0.21 ms (0.7) | 0.32 ms (0.5) | 0.30 ms (0.8) |
+
+  So all three fit into a picture while somebody drags a hill. The world for driving (`World::load`) comes on top and was not measured. While dragging, give `Shape::build` no `last`; give it when the version is stored.
+- **`OwnBlock` is a plain struct,** made by naming its fields: there is no `from_parts`.
+- **For the author of the models:** *Your block's look on the track* is an `OwnBlock` with a `Look` of the `.glb`'s bytes and no shape, then `wearing`. If the `.glb` has a collision shape, its corners (whole numbers of 1/4096 m), triangles and surfaces go through `Shape::build`, which writes the `.hzc` and says what is wrong with it. The `.glb` is never looked into here.
+
+## 3. Two ways to use one
+
+| | 1. In place of a game's block | 2. As a block of its own |
+|---|---|---|
+| What | On this track every `sta/0x02` is mine | `sta/0x02` and mine stand side by side |
+| Where | Any race or platform track, the game's or an own one | A track that was built here |
+| Kept where | Nowhere: chosen for the open track. The drive says which (4.2) | In the track's file: `needs` 2, a list `own` with `id`, `name`, `stands_for` and both checksums, and `["own/1", 8, 0, 16, 1]` in `blocks` |
+| On a real DS | M25 *replace*: exactly this, for all tracks | M25 *add*, not tried yet |
+| Proven | 34 drives in the real game | the parts are; the mixture is not (5) |
+| Waits for | nothing | the builder's merge |
+
+**Way 1 comes first.** It needs no other file and no other window, it is what the 34 drives have proven, and it is what somebody wants to do first: drive over it on a track they know. Way 2 is the same thing with a list instead of *every*.
+
+- **"Everywhere" is a wish of the window, not a state of the game:** *Use my hill for the plain straight* is remembered and applied to each track when it is opened.
+- **Replacing the block is the same as replacing its files:** no two blocks share a model or a shape, near or far: 1640 files (measured). Pillars are shared by some of Rally's blocks, and those stay the game's (3.1). So way 1 and a copy of the game (M25) are the same drive: 40 drives in the real game, six of them into pillars that two such blocks share.
+- **The 24 blocks in no game's track are offered first for a copy of the game.** For way 1 they would be of no use on the game's tracks, since none has them.
+- **What follows for a game's track that wears an own shape:** it is not that track any more. No medals, no medal ghosts (they would drive through the hill), no *my best* of the real one. With only another **look** all of that stays.
+- **Not in the first version:** puzzles, pillars of their own (Rally's 88 parts), new footprints, new roles.
+
+### 3.1 Kinds, neighbours and names
+
+These rules decide drives, so they are **as permanent as the fingerprint**, and stand in [studio-ghost.md](../formats/studio-ghost.md) 2.5 and 2.6, too.
+
+- **A kind** is the number of a block and two checksums: of the own shape on the ground and of the raised one. **A checksum is 20 zero bytes if the block has no such shape, or if no piece of this block on this track is driven on it.** Kinds that are then equal are one kind. One with two zeros is the game's block.
+- **Neighbours are counted by kind.** The game gives blocks *of one number* that touch each other separate meshes ([collision.md](../formats/collision.md) 2.1), since one mesh can only be in one place. Here two pieces are alike if both have the same number and the same kind.
+  - Every plain straight replaced by the hill: all are one kind, the game counts one number. The same.
+  - The hill beside the game's straight: two kinds here, and two numbers in a game to which the hill was added. The same.
+- **An own kind's shape is called as the game calls the block's, with `own-n-` in front** (`Tracks/Sta/own-1-StraightAir`), at both heights: also where it has no shape and the game's is used. So names are shared among one kind just as they are in the game, and never between two. If it had the game's own name where it has no shape, a raised hill and a raised straight beside it would share one mesh, and one of the two would lose its ground.
+- **Pillars keep the game's names if every piece of this number on the track is of one kind.** Only where kinds of one number are mixed (the own one beside the game's, or two own ones) those of an own kind have `own-n-` in front as well. Always with the variant of the block above them, and with the game's shapes.
+  - So a block that is replaced everywhere behaves as in a real copy. In Rally the numbers 0x2d, 0x38, 0x3f and 0x4c have the same pillars, and so have 0x5e and 0x5f: two raised ones near each other can take a pillar away from each other, in the game and here.
+  - Mixed kinds need their own: each is counted by itself, so a raised hill beside a raised block of its number can have the variant 0 like that one. With one name they would share a pillar's mesh, and the car would drive through one of the two.
+- **Kinds are numbered by their first use** in the order of the race, from 1.
+- A red and a blue hill with one shape are one kind here. As two *added* blocks in a game they would have two numbers and two meshes. That is a matter for M25.
+
+## 4. The fingerprint
+
+**What it has to do:** a drive counts for the same ground only. Not for the game's track, not for an earlier version of the block. And every fingerprint that exists today stays as it is.
+
+### 4.1 `tmds-layout-2`
+
+**Only if at least one piece has an own kind (3.1).** Otherwise it is `tmds-layout-1`, byte for byte as today. SHA-1 of, with P pieces and K own kinds:
+
+| Offset | Bytes | |
+|---|---|---|
+| 0 | 14 | `tmds-layout-2` and a 0 byte |
+| 14 | 1 | Environment: 0 Stadium, 1 Desert, 2 Rally |
+| 15 | 1 | Laps, as the track stores them |
+| 16 | 2 | P, u16, little-endian: 1 to 127 |
+| 18 | 5 P | For each piece, in the order of the race: id, x, y, z, rotation. **The id is that of the block it stands for.** Offsets 14 to here are exactly those of `tmds-layout-1` |
+| 18 + 5 P | 1 | K: 1 to P |
+| 19 + 5 P | 41 K | For each own kind: the number of the block it stands for (1), the checksum of the shape on the ground (20), of the raised one (20) |
+| 19 + 5 P + 41 K | P | For each piece: 0 for the game's block, n for the nth own kind |
+
+A checksum is the SHA-1 of the whole `.hzc` file, or 20 zero bytes as in 3.1.
+
+**There is one way to write it.** `parse` refuses: two equal entries; an entry with two zeros; a kind that no piece has, or kinds that are not numbered by their first use; a piece whose id is not the number in its entry; and everything that it refuses in `tmds-layout-1`. **After placing, `TrackLayout::of` has to give the same bytes again,** or the layout is refused: only then is it known which shapes are driven on.
+
+- **The number stands in the entry,** although it follows from the pieces: so an entry means something by itself, and part 4 (4.2) has the same ones.
+- **The checksum covers all of the file, grid included.** The grid decides which triangles are looked at and in which order, and with that a drive. So no future change in our writer can make the same fingerprint mean another drive, and anybody can work it out with any SHA-1 program.
+- **What is not driven on is not in it.** A new version of the hill that only adds a raised shape leaves the times of all tracks alive that have it on the ground, and so does painting one of three hills blue.
+- **A block with only another look is never in the list,** also beside one with an own shape. Look, name, author, `id` and `revision` are not in it either. The car cannot tell them apart, and that is what decides today, too.
+- **The way does not matter:** every plain straight replaced by the hill, or a track built with hills only, are the same track.
+- **A block with one shape for both heights** has it as the one on the ground, and zeros for the raised one.
+- **`plain()`** gives the same track with the game's blocks, as `tmds-layout-1`: offsets 14 to 18 + 5 P behind the old head. It answers *is this one of the game's tracks?* wherever a layout could leave the computer.
+- **SHA-1** finds accidents, not forgeries, as in the rest of that format. Whoever wants to be sure drives the ghost again.
+- **Whatever this cannot say gets a new head, never a new meaning.**
+
+**A second lock is there already:** a ghost has the hash of the meshes that were driven on ([studio-ghost.md](../formats/studio-ghost.md) 2.6). Should some place forget to ask, the check still says *cannot be checked*, not *the same*.
+
+### 4.2 In a ghost's file
+
+- **The fingerprint's field stays, 20 bytes,** and the block's version stays 1.
+- **Older versions** find no track with that fingerprint and say so, as long as our block is whole. **If it is damaged they go by laps, checkpoints and the start,** and can then take the drive for one of the game's track. From now on: **if our mark is there but the block is broken, or of a newer version, no track is named.** The library says that it fits none, and it is not put on an open track: a broken one should be sent again, a newer one needs a newer toolkit.
+- **Without our block** a drive over the hill looks like one of the game's track to everybody. So the game's part alone is not given away for a track with an own kind.
+- **Part 1** (the layout, only if somebody agrees) holds the bytes of 4.1. Older versions cannot use it and keep it (read: `Block::parse`). It names the shapes, and never has them inside.
+- **Part 4, new, always written with an own kind,** without bit 15: the fingerprint of `plain()` (20 bytes), K (1 byte), and the K entries of 4.1. Only with it can anybody say *Driven on Stadium A2 with a block of your own in place of the plain straight*, find both, and open them. (Part 2 is taken by training, 3 by hunting.)
+  - **It only helps to search.** Whether it is the right track is decided by the fingerprint, once track and blocks are together. If that comes out otherwise, part 4 is ignored, as is one that is not written as here.
+  - **Where somebody is asked whether the layout may go into the file,** it is said that whoever gets several such files can see which drives belong to one track. That holds for the fingerprint alone, too.
+- **The name of the game's track is not written** as the hint, or older versions would show it there.
+- **The balloon** (offset 38) says which of the game's three shapes was driven on. A balloon with an own shape has only that one, so it says 0 then. If a track has an own kind and **a balloon of the game's besides,** the number is still needed, and still there.
+
+### 4.3 The one place that is asked
+
+**Everybody who has a placed `Track` asks `Track::identity()` or `TrackLayout::of(track)`, and both see the own blocks by themselves.** `wearing` makes a game's track with an own shape into `own/race/stadium/<fingerprint>` (`CustomSource::Layout`), without medals. So every place that asks `source.as_custom()` treats it right from the start.
+
+| Place | Has to change |
+|---|---|
+| **`tmds-core`** `ghosts/write.rs`: `of`, `parse`, `to_track`, `piece_count` | **yes,** here is the change. `to_track` needs the blocks, too, and fails without them |
+| `ghosts/write.rs`: `of_blocks` (builder) | **yes:** takes who wears what |
+| `ghosts/write.rs`: `of_packed`, and `PackedTrack::identity` (saves) | no: a save cannot hold an own block |
+| `custom/track.rs`: `Track::identity`, `with_balloons` | `with_balloons` takes the blocks along |
+| `custom/write.rs`, `saves add-track` | **refuses** a track with an own shape: the game would show its own block there |
+| `tracks/place.rs`, `mod.rs`: placing, the three comparisons of numbers, `models`, `collision_files`, `bytes_to_load` | **yes.** The two lists name the game's files only |
+| **`tmds-sim`** `map.rs`: the shape; `TrackId` | **yes,** both. `TrackId` tells the balloon by the name of the model, which another look changes: it has to go by the shape's |
+| `ghost.rs`: part 4. `fits` | part 4 **yes;** `fits` no |
+| `ghost.rs`: `write_plain`, and a broken block | **yes** (4.2) |
+| **Builder** `build/mod.rs`: `BlockKit::fingerprint`, `at_hand`, `had`; `Before`, `Layout` | **yes,** with way 2 |
+| `build/commands.rs`: `begin_with` (build on the open track) | **yes:** it copies the numbers only and would silently lose the own blocks. Until way 2 it refuses |
+| track-builder.md 4.6, sharing: what of it is the game's | **yes:** compares `plain()` |
+| **Own tracks** `Race::of`, `Race::new` | no |
+| `jobs.rs` (`other_track`) | not for the fingerprint, but **yes** for a broken block (4.2) |
+| `headless.rs`: `open_own`, `placed` | no; opening one with blocks is new |
+| **Hunting:** my best, *Against*, storing by itself | no: all by `Race::source` and `Links::places` |
+| **Ghosts** `drive_cmd.rs`: `built_in`, `find` | `find` also tries the blocks that were given, by part 4. **Done** |
+| `drive_cmd.rs`: `--include-track` | **yes:** asks `plain()`. Otherwise a game's track with one own block would go into the file as if it were the person's. **Done** |
+| **Library** `on_track.rs`: `prints`, `know_own_tracks` | no: they place the game's and the saves' tracks, without blocks |
+| `on_track.rs`: `know_built_tracks` | by the builder's `packed`, with way 2 |
+| `on_track.rs`: the sentence and *Watch it* for a drive whose track is not found | **yes:** by part 4. Otherwise it says *Open the save which has that track*, which is wrong here |
+| **Training** (`tmds-py`, `store.rs`, `course.rs`) | no: it keys by fingerprint **and** meshes |
+
+**For those who build the window** (`tmds-app`, on `blocks`), where the picture would not follow the race:
+
+| Place | What happens without a change |
+|---|---|
+| `tracks/mod.rs:1421`, `place` | Another picture of the balloon places the track again from its source: **the hill is silently gone from the picture, while the race still has it** |
+| `tracks/mod.rs:1343` | The balloon is told by the name of the model, which another look changes |
+| `tracks/mod.rs:1503` | Shows the game's author time and file name for a track that is not the game's any more |
+| `tracks/own.rs:274` (`place`) | Knows only slots of a save: *it is not in a save* |
+| `tracks/own.rs:329, 336` (`open_layout`, `replace_saves`) | Look for a layout among the slots of the saves only, and close what they do not find there |
+| `tracks/scene.rs:576` (`collision_overlay`) | Reads every shape from the game's files: *not in the game's files* |
+
+I looked through `blocks`, `track-builder`, `hunting` and `gpu-training` for this list. The rows of the other branches were not checked by anybody else.
+
+**Built now:** `tmds-layout-2` with `plain()`, part 4, `wearing`, and the refusals. The builder's rows, the window's and the library's sentence come with their authors.
+
+### 4.4 Old shapes stay
+
+**A shape stays as long as a stored drive names it** (part 4). If the hill gets a new version, the old shape is still needed to show and check the old drives. The library keeps it, says which drives need it, and **says so before one is deleted:** *3 drives were made on this version. Without it they can be watched, but not checked or taken over.* (For the library's author; `Block::own_ground` in `tmds-sim` names the shapes of a drive.)
+
+## 5. How it is going to be proven
+
+1. **Way 1 against the real game. Done** (`own_blocks_agree_with_the_real_game`): eleven changed copies and their 40 drives, through `wearing` instead of a changed game: 59 078 steps, no difference, and each drive differs on the game's own blocks. The traces stay outside the repository.
+2. **Without the game:** shapes made anew from a seed, in the host build of the game's code and in ours.
+3. **The grid** against the game's own `buildGrid`. **Done** (`hzc_core_vs_game.rs`): all 771 files of the game, 328 678 entries, come out of the game's code and of ours exactly as they are stored, and 4000 made-up meshes with 1 556 237 entries are the same on both sides.
+4. **Kinds beside each other** (3.1) in the host build. **Done** (`own_kinds_vs_game.rs`), before the fingerprint was built: counting by kind is what the game does for one replaced number (3494 tracks) and for two numbers (4800 tracks), blocks with a role among them, and 2 249 491 updates of drives over them agree. So do starts and returns to checkpoints on own shapes.
+5. **The fingerprint. Done:** all 123 tables of the game keep theirs, checked against a list made before the change by another program. A triangle, one surface, **or the grid alone** changed: another one. Look, name, revision, or a shape that is not driven on: the same.
+6. **By script. Done** (`crates/tmds-cli/tests/blocks.rs`):
+
+```
+tmds blocks make SHAPES.json --game ROM -o hill.tmdsblock        corners, triangles and surfaces become a block; nobody has to write a grid
+tmds blocks make SHAPES.json -o hill.tmdsblock                   the same without the game, if SHAPES.json says the size
+tmds blocks make --game ROM --new-version-of hill.tmdsblock --ground-look hill.glb -o hill2.tmdsblock
+tmds blocks make --game ROM --new-version-of hill2.tmdsblock --without ground-look -o hill3.tmdsblock
+tmds blocks make --game ROM --based-on theirs.tmdsblock -o mine.tmdsblock
+tmds blocks check hill.tmdsblock [--game ROM] [--json]
+tmds ghosts drive ROM sta/practice/0 buttons.txt -o drive.bin --block hill.tmdsblock
+tmds ghosts check ROM drive.bin --block hill.tmdsblock
+```
+
+- **What is not given stays as it was** in a new version, and a shape with the same triangles keeps its bytes, so that drives stay valid. If a shape did change, it is said that drives belong to the version before and that this file has to be kept. Nothing is ever overwritten.
+- **A new version has the same author.** Another name is refused, with a word about `--based-on`.
+- **A ghost says which blocks it takes:** *sta/practice/0 with a block of your own in place of sta/0x02*, also if none is given, and tells a missing block from another version of it (`reason`: `no_block`). If blocks of one number are mixed on its track, only its layout in the file (part 1) can say which piece wears what; without that it is `no_track`.
+- **For programs,** `track` is the name by layout (`own/race/stadium/...`) as soon as there is own ground, and `on_track` the game's. So nobody takes such a drive for one of the game's track by mistake.
+- **Where the layout can go into the file** (`--include-track`) it is said that whoever gets several ghosts can see which belong to one track.
+
+### 5.1 What `check` says about a shape
+
+None of it is forbidden. The numbers are how many of the game's own 474 shapes for the editor's blocks have it: a finding is worth something only if those have few.
+
+| `code` | | The game's |
+|---|---|---|
+| `too_high` | Ground more than 11 m above the floor of the block's highest cell: the game may not find the block under the car any more (real-ds.md 2.1) | 3, tops of towers |
+| `outside` | Triangles that reach out of the block's cells by more than 3 m | 0 |
+| `only_from_below` | Triangles that face down where nothing faces up. Loops are left out | 8 |
+| `holes` | Places within the block's cells without ground with ground all around, looked for every half metre; the largest one with its size | 27, all of its blocks called *ObstacleHole* among them |
+| `cracks` | Corners at an open edge less than 5 cm apart | 15 |
+| `many_triangles` | More than any block of the environment has: 360, 372 and 197 | |
+| `not_in_grid`, `grid_not_compared`, `other_grid` | The grid leaves out a triangle; that cannot be said; it is not as it is written today | |
+| `not_what_is_seen` | The block has no look of its own, and what is driven on is more than 5 cm from the game's ground, which is seen: how far at most, and where | |
+
+- **Which of the game's tracks change if this block takes the place of the game's:** those where it stands at a height for which the file has something. The medals and ghosts there no longer fit. The 24 blocks that no track has are said to be so. A look without one for the distance is named: the real game shows its own old block there.
+- **Without the game** the cells are taken from `size`, all of them.
+- **Not yet:** whether what is driven on is what a `.glb` shows, and whether a look is small enough for the DS (polygons near and far, corners, textures). Both need the reader of the models' author (`tmds-models`); `apart` in `tmds-core` is ready for its triangles.
+
+## 6. Decided in the review
+
+| | Question | Decided |
+|---|---|---|
+| 1 | **The fingerprint as in 4.1** | yes, by kinds. With it the rules of 3.1, which are as permanent |
+| 2 | Does another **look alone** keep the track, its medals and its best times? | yes: the drive is the same to the last bit |
+| 3 | Part 4 always, or only if somebody agrees? | always. It has checksums only; without it a stored drive could not find its blocks again |
+| 4 | Which way first? | in place of a game's block, chosen for each track |
+| 5 | A block made by changing one of the game's | may exist, is marked, is not shared; later as a difference |

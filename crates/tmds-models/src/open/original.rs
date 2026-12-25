@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use tmds_core::cars::{CarLibrary, Look, SKINS};
-use tmds_core::pieces::{Catalog, Environment};
+use tmds_core::pieces::{Catalog, Environment, Piece};
 use tmds_render::presets::{Preset, RaceConfig};
 use tmds_render::{
     Material, Mesh, ModelTransform, Primitive, PrimitiveKind, RenderModel, Rgb5, Vertex,
@@ -137,6 +137,11 @@ impl Subject {
         self.thing(game, lit_as, true).ok()
     }
 
+    /// The original with the shape that cars drive on, if it has one.
+    pub(super) fn with_all(&self, game: &Game<'_>) -> Result<Thing, String> {
+        self.thing(game, LIT_AS_RACE, true)
+    }
+
     fn thing(&self, game: &Game<'_>, lit_as: &str, all: bool) -> Result<Thing, String> {
         let light = match lit_as {
             LIT_AS_RACE => Preset::Race(game.colours[self.environment().index()]),
@@ -154,13 +159,7 @@ impl Subject {
                 let piece = game.catalog.env(*environment).pieces.get(id);
                 let none = || format!("{} has no block 0x{id:02x}", environment.name());
                 let piece = piece.ok_or_else(none)?;
-                let (sin, cos) =
-                    [(0.0, 1.0), (1.0, 0.0), (0.0, -1.0), (-1.0, 0.0)][usize::from(*turn % 4)];
-                let at = ModelTransform {
-                    rotation: [[cos, 0.0, -sin], [0.0, 1.0, 0.0], [sin, 0.0, cos]],
-                    translation: fx3(game.catalog.model_offset(piece, *turn % 4)),
-                    ..ModelTransform::default()
-                };
+                let at = block_at(game.catalog, piece, *turn);
                 let look = |distance, collision| BlockLook {
                     raised: *raised,
                     distance,
@@ -187,6 +186,17 @@ impl Subject {
                 things::car((*car, *skin, *look), with, light, game.cars, game.read)
             }
         }
+    }
+}
+
+/// Where a block stands in a file that was saved with this turn.
+pub(super) fn block_at(catalog: &Catalog, piece: &Piece, turn: u8) -> ModelTransform {
+    let quarters = [(0.0, 1.0), (1.0, 0.0), (0.0, -1.0), (-1.0, 0.0)];
+    let (sin, cos) = quarters[usize::from(turn % 4)];
+    ModelTransform {
+        rotation: [[cos, 0.0, -sin], [0.0, 1.0, 0.0], [sin, 0.0, cos]],
+        translation: fx3(catalog.model_offset(piece, turn % 4)),
+        ..ModelTransform::default()
     }
 }
 

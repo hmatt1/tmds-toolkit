@@ -482,6 +482,7 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | Which part of the race the video has, its speed, the countdown in it, numbered pictures instead | | no: that is about one video |
 | Save as 3D model, in every view: the light, the collision shape, the simple models, the landscape | | no, only until the app is closed: with a choice from weeks ago somebody would get a dark file, and not know why |
 | An opened `.glb`: a car for its size, leave its colours as they are | | no: they belong to that file, which isn't kept either |
+| A changed block on the track, and whether it or the game's is shown | | no: the file isn't kept either |
 | The physics lab: whether it is open, and what it draws into the picture | `physics.*` | yes. On a phone there is no room for it, and it stays as it was chosen elsewhere |
 | Whether its parts and formulas are unfolded | `tracks.physics_*` | yes: whoever wants them wants them for every step |
 | How the line of one ghost looks | | no: it is the project's |

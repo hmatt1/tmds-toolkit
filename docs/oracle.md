@@ -603,7 +603,7 @@ One static library `tmds_oracle_m3` (C++). Nothing is copied into the repository
 ### Not run, and why
 
 - Normals (`computeNormals`, `VEC_*`), the grid's derived scales (`initCollisionGrid`'s `FX_Div`/`FX_DivFx64c`/
-  `FX_InvFx64c`), `buildGrid` (spec open question 1): no tmds-core counterpart.
+  `FX_InvFx64c`): no tmds-core counterpart. (`buildGrid` has one since M23, see there.)
 - `atof`: MSL's is not in the decompilation; the host C library's runs in `parseMaterialValues`.
 - The `:tarmac ` value strings: undefined behaviour in the game (no `(`).
 - `TrackPiece` beyond the shape table (models, markers, the detail centre, the inverse matrix), the catalog's Lua
@@ -1758,6 +1758,42 @@ cargo run --release -p tmds-sim --example speed -- $env:TMDS_ROM
 # How often a sixth near piece ends a drive (needs no decompilation):
 $env:TMDS_SIM_DRIVES = 3000
 cargo test --release -p tmds-oracle --test sim_census -- --ignored --nocapture
+```
+
+## M23: blocks of one's own
+
+What [own-blocks.md](studio/own-blocks.md) rests on (2026-12-24).
+
+**The grid of a `.hzc`** (`tests/hzc_core_vs_game.rs`): the game's own `createGrid` with `buildGrid`, `triangleOverlapsUnitCube` and `clipPolygonToPlane`, cut from the decompilation into the track reference, which has its real
+`initCollisionGrid` and the divider (`tracks::game_build_grid`). It is asked for a mesh only if no triangle can come to lie in a cell outside: the game has no check there.
+
+- All 771 files: the 328 678 links and 208 008 cells are the same from the game's code, from `Grid::build`, and in the file. Each file is written again byte for byte.
+- 4000 made-up meshes, 2847 of them flat along an axis: 1 556 237 links, no difference.
+
+**Own kinds beside the game's blocks** (`tests/own_kinds_vs_game.rs`). In a copy of the catalog's script, in memory, spare blocks of the same footprint get other models, and in Rally other pillars. So the game's own `raceTrackLoad` has blocks with numbers and shapes of
+their own, as if they had been added; or one with other shapes, as if it had been replaced.
+
+- One replaced number, 63 blocks in the three environments, among them every start, finish and checkpoint: 3494 tracks, 145 631 pieces, 23 140 pillar parts. Places, variants, names of the shapes, whose mesh each pillar has, and the grid are the same. Only the block's own shapes are others there, as in a real copy.
+- **Rally's numbers with common pillars,** each of the six and 0x39 replaced, close together: 1013 tracks, 12 365 pillar parts, 2292 times an own kind and another number with one pillar's mesh, the same.
+- **On the game's own tracks,** at all 29 pairs of such blocks within two cells (10 tracks), one of the two replaced and then the other: 55 tracks placed the same, and 3480 drives from made-up moments with both of them near, 417 600 updates, no difference. In 343 543 of them a pillar was where another block's is. **983 of the 3480 drives would come out otherwise if
+  the replaced block had pillars for itself.**
+- One and two added numbers beside the block they stand for, 24 blocks: 4800 tracks, 199 475 pieces, 24 495 pillar parts, the same. **Counted by the number of the game's block alone, 3912 of these tracks would come out otherwise,** and 4595 times an own kind without a shape of its
+  own would share its mesh with the game's block beside it. There no mesh, of a block or a pillar, is ever shared by two kinds of one number.
+- 300 such tracks driven in the game's race code and in `tmds-sim`, on shapes made from seeds: 2 249 491 updates, 509 184 of them on an own kind and 7401 on two kinds at once, no difference in any number.
+- **Own shapes under starts and checkpoints:** 360 tracks, 32 blocks with such a role. The first place of the car after the game's own drop, 174 times onto an own shape, and 1189 returns onto one, each followed by a drive: 702 000 updates, no difference.
+- **The drop through ever smaller cells** (`tracks_core_vs_game.rs`, `drops_through_tiny_cells_agree`): the same place in the game's code and here, from cells of 1 m down to a sixth of 1/4096 m. Above 65 536 cells on the way `VEC_Normalize` gives no direction, and the shape is missed on both sides.
+- **Not compared:** Rally's 0x39 and 0x2d, where the game goes by the number (the 0x39 first, and pillars of a 0x2d that stop above one), as added blocks; and the balloons.
+
+**The real game in an emulator** (`own_blocks_agree_with_the_real_game`): the 34 drives over nine changed copies of [real-ds.md](studio/real-ds.md) 2, and six over two more: Rally A4 with 0x2d replaced beside the game's 0x4c, and the other way round, where the car runs into the pillars that both have. Now the simulation has the unchanged game with the same shapes laid over the track. 59 078 steps, 16 010 138 numbers, no difference. **On the game's own blocks
+each of the 40 is another drive,** also those in Desert and Rally; and each of the six is another one if the replaced block has pillars for itself.
+
+**Lifted blocks in the real game** (`lifted_blocks_agree_with_the_real_game`, [studio/block-editor.md](studio/block-editor.md) 2.3): five copies whose plain straight was lifted by the block editor's rule, three in Stadium, one in Desert, one in Rally. The test makes the shapes anew out of the game's own by the rule, holds them against
+the files in the copies byte for byte, and drives the 13 drives on them: 12 818 steps, 3 473 678 numbers, no difference, among them 76 steps with a crash. On the game's own straight each is another drive. Traces and shapes are in `lifted` in the folder below; the list is `tests/lifted_block_traces.txt`.
+
+```powershell
+cargo test --release -p tmds-oracle --test hzc_core_vs_game --test own_kinds_vs_game -- --include-ignored --nocapture   # TMDS_ROM, TMDS_DECOMP_DIR
+$env:TMDS_OWN_BLOCK_TRACES = "C:\path\to\folder"   # with `traces` and `shapes`; the list is tests/own_block_traces.txt
+cargo test --release -p tmds-oracle --test sim_vs_emulator -- --ignored --nocapture own_blocks lifted_blocks
 ```
 
 ## M14: the sounds of a race

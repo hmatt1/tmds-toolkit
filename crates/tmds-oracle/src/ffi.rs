@@ -217,6 +217,18 @@ mod imp {
             medal: *mut c_int,
         ) -> c_int;
         fn tmds_tracks_author_time(author: c_int, out3: *mut c_int);
+        fn tmds_tracks_build_grid(
+            vertices3: *const i32,
+            vertex_count: c_int,
+            triangles3: *const u16,
+            triangle_count: c_int,
+            dims3: *const u32,
+            cells: *mut u16,
+            min3size3: *mut i32,
+            links2: *mut u16,
+            link_room: c_int,
+            link_count: *mut c_int,
+        ) -> c_int;
         fn tmds_tracks_hud_digits(seconds: c_int, out8: *mut c_int);
         // M4: cpp/tracks_math.cpp
         fn tmds_tracks_divide(
@@ -1150,6 +1162,38 @@ mod imp {
         // SAFETY: eight writable ints; common precondition.
         unsafe { tmds_tracks_walk_steps(out.as_mut_ptr()) };
         out
+    }
+
+    /// `CollisionMesh::createGrid`: cells, origin and size, links. Precondition (checked by `tracks::game_build_grid`): the corners of the
+    /// triangles exist, no triangle lies in a cell outside, no dimension is 0, and there are fewer than 65 535 links.
+    #[expect(clippy::type_complexity, reason = "three lists of the glue")]
+    pub fn tracks_build_grid(
+        vertices: &[[i32; 3]],
+        triangles: &[[u16; 3]],
+        dims: [u32; 3],
+    ) -> Result<(Vec<u16>, [[i32; 3]; 2], Vec<[u16; 2]>), String> {
+        let mut cells = vec![0; dims.iter().map(|d| *d as usize).product()];
+        let mut room = [[0; 3]; 2];
+        let mut links = vec![[0; 2]; 0xFFFF];
+        let mut count = 0;
+        // SAFETY: the lists are as long as the counts say, `cells` holds the product of `dims`, `links` as many as `link_room`; the rest
+        // is the precondition; common precondition.
+        tracks_result(unsafe {
+            tmds_tracks_build_grid(
+                vertices.as_ptr().cast(),
+                vertices.len() as c_int,
+                triangles.as_ptr().cast(),
+                triangles.len() as c_int,
+                dims.as_ptr(),
+                cells.as_mut_ptr(),
+                room.as_mut_ptr().cast(),
+                links.as_mut_ptr().cast(),
+                links.len() as c_int,
+                &mut count,
+            )
+        })?;
+        links.truncate(count as usize);
+        Ok((cells, room, links))
     }
 
     /// The glue's divider unit: `mode` 0 32/32, 1 64/32, 2 64/64. (quotient, the remainder's low word).

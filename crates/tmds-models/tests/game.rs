@@ -12,12 +12,16 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use tmds_core::cars::CarLibrary;
+use tmds_core::nsbmd::Nsbmd;
 use tmds_core::pieces::Environment;
 use tmds_core::rom::Rom;
 use tmds_core::tracks::{TrackLibrary, TrackSource};
 use tmds_core::vfs::Vfs;
 use tmds_models::adapter::model_kind;
-use tmds_models::open::{ByName, Opening, Subject, open};
+use tmds_models::open::{
+    ByName, DsLight, DsModel, DsPicture, LookAt, Opening, OwnPictures, Subject, for_the_ds,
+    game_look, open,
+};
 use tmds_models::wanted::{Refused, What, Wishes, make};
 use tmds_models::{Document, Layer, Light, Reading, Thing, bounds, read, things};
 use tmds_render::formula::polygon_iter;
@@ -831,6 +835,635 @@ fn told(
     o: &tmds_models::open::Opened,
 ) -> tmds_models::open::Told {
     tmds_models::open::compare(&|light| subject.as_saved(game, light), o)
+}
+
+/// Every block of the game, on the ground and above it, as another program leaves it, and then for the DS: the corners that the game has, to 1/4096 m, its materials
+/// and its pictures, and as many polygons. Prints where that is another number.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn every_block_for_the_ds() {
+    let g = game();
+    let read = |p: &str| read_file(g, p);
+    let all = whole_game(g, &read);
+    let begun = Instant::now();
+    let (mut blocks, mut far, mut more, mut fewer) = (0, 0, 0, 0);
+    let (mut sum, mut sum_there) = (0, 0);
+    let mut worst = (0.0, String::new());
+    let mut own_names = std::collections::BTreeSet::new();
+    for environment in Environment::ALL {
+        for (id, piece) in &g.library.catalog.env(environment).pieces {
+            let ground = piece.ground_model(environment).map(|_| None);
+            let raised = (0..piece.raised_models(environment).len()).map(Some);
+            for raised in ground.into_iter().chain(raised) {
+                let what = format!("{} 0x{id:02x} {raised:?}", environment.short_name());
+                // Turned, and turned back.
+                let subject = Subject::Block {
+                    environment,
+                    id: *id,
+                    turn: (*id % 4),
+                    raised,
+                };
+                let t = subject.as_saved(&all, "race").expect("a block");
+                let file = save(&t, Light::Game).bytes;
+                let o = open(&saved_by_another(&file), &Opening::default()).expect("a file");
+                let l = for_the_ds(&o, &subject, &all, OwnPictures::default());
+                let l = l.unwrap_or_else(|e| panic!("{what}: {e}"));
+
+                let original = Subject::Block {
+                    environment,
+                    id: *id,
+                    turn: 0,
+                    raised,
+                };
+                let original = original.as_saved(&all, "race").expect("a block");
+                let offset = g.library.catalog.model_offset(piece, 0);
+                for (layer, model) in [
+                    (Layer::Seen, Some(&l.near)),
+                    (Layer::Distance, l.far.as_ref()),
+                ] {
+                    let mut polygons = 0;
+                    let mut places = std::collections::BTreeSet::new();
+                    for p in original.parts.iter().filter(|p| p.layer == layer) {
+                        let Some(s) = p.shape.map(|s| &original.shapes[s].model) else {
+                            continue;
+                        };
+                        for m in &s.meshes {
+                            if s.materials[m.material].alpha == 0 {
+                                continue;
+                            }
+                            for p in &m.primitives {
+                                polygons += tr::formula::polygon_count(p.kind, p.vertices.len());
+                            }
+                            for v in triangles(m).iter().flatten() {
+                                places.insert(v.position.map(|v| (v * 4096.0).round() as i32));
+                            }
+                        }
+                    }
+                    let Some(model) = model else {
+                        assert_eq!(polygons, 0, "{what}: {layer:?}");
+                        continue;
+                    };
+                    far += usize::from(layer == Layer::Distance);
+                    let now = model.polygons();
+                    (sum, sum_there) = (sum + now, sum_there + polygons);
+                    more += usize::from(now > polygons);
+                    fewer += usize::from(now < polygons);
+                    let worse = now as f64 / polygons as f64;
+                    if worse > worst.0 {
+                        worst = (worse, format!("{what} {layer:?}: {now} for {polygons}"));
+                    }
+                    let corners = model.materials.iter().flat_map(|m| &m.polygons).flatten();
+                    let near = |p: [i32; 3]| {
+                        let mut box_ = places
+                            .range([p[0] - 2, i32::MIN, i32::MIN]..=[p[0] + 2, i32::MAX, i32::MAX]);
+                        box_.any(|q| (0..3).all(|k| p[k].abs_diff(q[k]) <= 2))
+                    };
+                    for c in corners {
+                        assert!(near(c.at), "{what} {layer:?}: {:?} ({offset:?})", c.at);
+                    }
+                    for m in &model.materials {
+                        assert!(
+                            m.is_the_games || layer == Layer::Distance,
+                            "{what} {layer:?}: {}",
+                            m.name
+                        );
+                        own_names.extend((!m.is_the_games).then(|| m.name.clone()));
+                    }
+                    for p in &model.pictures {
+                        assert!(
+                            matches!(p, DsPicture::Game { name, .. } if !name.starts_with("own_")),
+                            "{what} {layer:?}: {p:?}"
+                        );
+                    }
+                }
+                blocks += 1;
+            }
+        }
+    }
+    println!(
+        "SAY {blocks} blocks, {far} simple models; {sum} polygons, the game has {sum_there}: more in {more}, fewer in {fewer}; new names {own_names:?}; {:?}",
+        begun.elapsed()
+    );
+    println!("SAY the most more: {}", worst.1);
+    assert!(blocks > 600 && far > 500);
+    assert_eq!(own_names.len(), 0);
+    assert!(sum * 100 <= sum_there * 102 && sum * 100 >= sum_there * 98);
+    assert!(worst.0 < 2.0, "{}", worst.1);
+}
+
+/// Polygons of a material: each corner's place in 1/4096 m, its direction or colour, and where it is on its picture in 1/16 pixel.
+type Polygons = BTreeMap<String, Vec<Vec<([i32; 3], DsLight, [i32; 2])>>>;
+
+/// Each beginning with its least corner, and all in one order.
+fn in_order(mut all: Polygons) -> Polygons {
+    for list in all.values_mut() {
+        for p in list.iter_mut() {
+            let least = (0..p.len()).min_by_key(|&k| (p[k].0, p[k].2)).unwrap_or(0);
+            p.rotate_left(least);
+        }
+        let key = |p: &Vec<([i32; 3], DsLight, [i32; 2])>| -> Vec<([i32; 3], [i32; 2])> {
+            p.iter().map(|c| (c.0, c.2)).collect()
+        };
+        list.sort_by_cached_key(key);
+    }
+    all
+}
+
+fn read_back(m: &RenderModel) -> Polygons {
+    let mut out = Polygons::new();
+    for mesh in &m.meshes {
+        let has_place = m.materials[mesh.material]
+            .texture
+            .as_ref()
+            .is_some_and(|t| !t.envmap);
+        let list = out
+            .entry(m.materials[mesh.material].name.clone())
+            .or_default();
+        for p in &mesh.primitives {
+            for q in polygon_iter(p.kind, p.vertices.len()) {
+                let corners = q.indices().iter().map(|&i| {
+                    let v = &p.vertices[i];
+                    let [x, y, z, _] = transform_point(v.position, &mesh.matrix);
+                    let light = match (v.lit, v.normal, v.color) {
+                        (true, Some(n), _) => {
+                            DsLight::Normal(n.map(|v| (v * 512.0).round() as i16))
+                        }
+                        (_, _, Some(c)) => DsLight::Colour(c),
+                        _ => DsLight::Material,
+                    };
+                    let on = v.texcoord.filter(|_| has_place).unwrap_or_default();
+                    (
+                        [x, y, z].map(|v| (v * 4096.0).round() as i32),
+                        light,
+                        on.map(|v| (v * 16.0).round() as i32),
+                    )
+                });
+                list.push(corners.collect());
+            }
+        }
+    }
+    in_order(out)
+}
+
+/// `scale`: the file counts in steps of so many 1/4096 m.
+fn handed_over(m: &DsModel, scale: i32) -> Polygons {
+    let step = |v: i32| (f64::from(v) / f64::from(scale)).round() as i32 * scale;
+    let mut out = Polygons::new();
+    for m in &m.materials {
+        let has_place = m.picture.is_some() && !m.reflects;
+        let list = out.entry(m.name.clone()).or_default();
+        for p in &m.polygons {
+            let on = |c: [i32; 2]| if has_place { c } else { [0; 2] };
+            list.push(
+                p.iter()
+                    .map(|c| (c.at.map(step), c.light, on(c.on)))
+                    .collect(),
+            );
+        }
+    }
+    in_order(out)
+}
+
+/// **All of the game's blocks, on the ground and above it, near and in the distance, written anew** out of a `.glb` that another program has saved: our own reader has
+/// the same polygons, colours and pictures back, the picture is the original's, and there are not more corners than the game has. Prints how near that is.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn every_look_is_written_and_read_again() {
+    let g = game();
+    let Some(shared) = common::gpu("every_look_is_written_and_read_again") else {
+        return;
+    };
+    let mut r = Renderer::new(&shared.device, &shared.queue);
+    let read = |p: &str| read_file(g, p);
+    let all = whole_game(g, &read);
+    let begun = Instant::now();
+    let (mut looks, mut same, mut near_enough) = ([0; 2], 0, 0);
+    // Polygons, corners and bytes: ours and the game's.
+    let mut sums = [[[0usize; 2]; 3]; 2];
+    let mut worst: Vec<(usize, usize, String)> = Vec::new();
+    let (mut missing, mut writing) = (0, Duration::ZERO);
+    let mut empty = 0;
+    let mut most_corners = (0.0, String::new());
+    for environment in Environment::ALL {
+        for (id, piece) in &g.library.catalog.env(environment).pieces {
+            for raised in [false, true] {
+                let has = match raised {
+                    false => piece.ground_model(environment).is_some(),
+                    true => !piece.raised_models(environment).is_empty(),
+                };
+                if !has {
+                    continue;
+                }
+                let subject = Subject::Block {
+                    environment,
+                    id: *id,
+                    turn: *id % 4,
+                    raised: raised.then_some(0),
+                };
+                let t = subject.as_saved(&all, "race").expect("a block");
+                let file = saved_by_another(&save(&t, Light::Game).bytes);
+                for far in [false, true] {
+                    let what = format!(
+                        "{} 0x{id:02x} raised {raised} far {far}",
+                        environment.short_name()
+                    );
+                    let at = LookAt {
+                        environment,
+                        id: *id,
+                        raised,
+                        far,
+                    };
+                    let own = OwnPictures::default();
+                    let start = Instant::now();
+                    let l =
+                        game_look(&file, at, &all, own).unwrap_or_else(|e| panic!("{what}: {e}"));
+                    writing += start.elapsed();
+                    if id.is_multiple_of(10) {
+                        let again = game_look(&file, at, &all, own).expect("once more");
+                        assert!(l == again, "{what}: always the same bytes");
+                    }
+                    let Some(path) = l.replaces.first() else {
+                        assert!(far, "{what}: nothing to replace");
+                        continue;
+                    };
+                    assert_eq!(
+                        l.replaces.len(),
+                        if raised {
+                            piece.raised_models(environment).len()
+                        } else {
+                            1
+                        }
+                    );
+
+                    // --- the form
+                    let old = read(path).expect("the game's file");
+                    let (ours, theirs) = (
+                        Nsbmd::parse(&l.bytes).expect("ours"),
+                        Nsbmd::parse(&old).expect("the game's"),
+                    );
+                    let account = ours.accounting();
+                    assert!(account.is_complete(), "{what}: {:?}", account.issues);
+                    let m = ours.model().expect("a model");
+                    let dicts = [
+                        &m.node_dict,
+                        &m.materials.dict,
+                        &m.materials.tex_to_mat_dict,
+                        &m.materials.pltt_to_mat_dict,
+                        &m.shapes.dict,
+                    ];
+                    assert!(dicts.iter().all(|d| d.tree_misses().is_empty()), "{what}");
+                    assert!(ours.tex0.is_none(), "{what}: nothing is new");
+                    let their_model = theirs.model().expect("a model");
+                    assert_eq!(m.name, their_model.name);
+                    let corners = |f: &Nsbmd| -> usize {
+                        let m = f.model().expect("a model");
+                        let all = (0..m.shapes.shapes.len())
+                            .map(|s| m.shape_primitives(f, s as u8).expect("a shape"));
+                        all.flat_map(|p| p.primitives)
+                            .map(|p| p.vertices.len())
+                            .sum()
+                    };
+                    let sent = corners(&ours);
+                    assert_eq!(sent, l.corners, "{what}");
+                    let polygons =
+                        |f: &Nsbmd| usize::from(f.model().expect("a model").info.num_polygon);
+                    assert_eq!(polygons(&ours), l.polygons, "{what}");
+                    let k = usize::from(far);
+                    for (sum, both) in sums[k].iter_mut().zip([
+                        [l.polygons, polygons(&theirs)],
+                        [sent, corners(&theirs)],
+                        [l.bytes.len(), old.len()],
+                    ]) {
+                        (0..2).for_each(|i| sum[i] += both[i]);
+                    }
+                    let more = sent as f64 / corners(&theirs) as f64;
+                    if more > most_corners.0 {
+                        most_corners = (more, format!("{what}: {sent} for {}", corners(&theirs)));
+                    }
+                    // The box is the game's: its corner, its size.
+                    let reach = |f: &Nsbmd| -> Vec<f64> {
+                        let i = &f.model().expect("a model").info;
+                        let s = f64::from(i.box_pos_scale) / 4096.0 / 4096.0;
+                        let all = i.box_xyz.iter().chain(&i.box_whd);
+                        all.map(|v| f64::from(*v) * s).collect()
+                    };
+                    // Five of the game's have what is in them moved, and the box not. Ours is around what is seen.
+                    if their_model.nodes[0].trans.is_none() {
+                        let mut both = reach(&ours).into_iter().zip(reach(&theirs));
+                        assert!(
+                            both.all(|(a, b)| (a - b).abs() < 0.05),
+                            "{what}: the box {:?}, the game's {:?}",
+                            reach(&ours),
+                            reach(&theirs)
+                        );
+                    }
+
+                    // --- what our reader makes of it
+                    let spec = tmds_models::Spec {
+                        path: path.clone(),
+                        usage: tmds_models::Use::Model,
+                    };
+                    let colours = (all.colours[environment.index()], Rgb5::default());
+                    let of = |bytes: Option<&[u8]>| {
+                        let read = |p: &str| match bytes {
+                            Some(b) if p == path => Some(b.to_vec()),
+                            _ => read_file(g, p),
+                        };
+                        let made = tmds_models::Converter::default().convert(colours, &spec, &read);
+                        let made = made.unwrap_or_else(|e| panic!("{what}: {e}"));
+                        (made.model, made.problems)
+                    };
+                    let ((new, now), (original, before)) = (of(Some(&l.bytes)), of(None));
+                    // Every material that is seen, with all three lamps of a start. Two simple models have a shape without any area.
+                    let has_area = |t: &[Vertex; 3]| {
+                        let [a, b, c] = t.map(|v| v.position);
+                        tr::math::cross(tr::math::sub(b, a), tr::math::sub(c, a)) != [0.0; 3]
+                    };
+                    for mesh in &original.meshes {
+                        let name = &original.materials[mesh.material].name;
+                        let is_there = new.materials.iter().any(|m| m.name == *name);
+                        assert!(
+                            is_there || !triangles(mesh).iter().any(has_area),
+                            "{what}: {name}"
+                        );
+                        empty += usize::from(!is_there);
+                    }
+                    // One of the Desert's signs has a picture that is nowhere in the game. Ours does not name it, and is drawn without one as well.
+                    assert_eq!(now, Vec::<String>::new(), "{what}");
+                    missing += before.len();
+                    let o = open(&file, &Opening::default()).expect("a file");
+                    let handed = for_the_ds(&o, &subject, &all, own).expect("a look");
+                    let want = if far {
+                        handed.far.as_ref().expect("one")
+                    } else {
+                        &handed.near
+                    };
+                    let want = handed_over(want, m.info.pos_scale / 4096);
+                    let mut got = read_back(&new);
+                    // A saved start has only one of its lamps.
+                    got.retain(|name, _| {
+                        want.contains_key(name)
+                            || !["StartAmber", "StartGreen"].contains(&name.as_str())
+                    });
+                    assert_eq!(
+                        got.keys().collect::<Vec<_>>(),
+                        want.keys().collect::<Vec<_>>(),
+                        "{what}"
+                    );
+                    for (name, polygons) in &want {
+                        assert!(
+                            &got[name] == polygons,
+                            "{what}, {name}: other polygons came back"
+                        );
+                    }
+
+                    // --- the picture
+                    let (lo, hi) = bounds(&original).expect("a size");
+                    let middle: [f32; 3] = std::array::from_fn(|k| (lo[k] + hi[k]) / 2.0);
+                    let far_off = (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f32>().sqrt();
+                    let camera = Camera {
+                        eye: std::array::from_fn(|k| middle[k] + [0.7, 0.55, 0.9][k] * far_off),
+                        target: middle,
+                        near: 0.5,
+                        far: 4000.0,
+                        ..Camera::default()
+                    };
+                    let at = [(0, ModelTransform::default())];
+                    let mut shoot =
+                        |m: &RenderModel| draw(&mut r, &[m], &at, &look(&t, camera), SIZE);
+                    let (a, b) = (shoot(&original), shoot(&new));
+                    assert!(!a.is_uniform(), "{what}");
+                    let (n, clearly) = differ(&a, &b);
+                    same += usize::from(n == 0);
+                    near_enough += usize::from(clearly < 60);
+                    worst.push((clearly, n, what));
+                    looks[k] += 1;
+                }
+            }
+        }
+    }
+    worst.sort();
+    let each = writing / (looks[0] + looks[1]) as u32;
+    println!(
+        "SAY {looks:?} looks, near and far, in {:?}, {each:?} for each; {missing} pictures that the game has not",
+        begun.elapsed()
+    );
+    for (k, name) in ["near", "far"].iter().enumerate() {
+        let [p, c, b] = sums[k];
+        println!(
+            "SAY {name}: polygons {} (the game {}), corners {} ({}), bytes {} ({})",
+            p[0], p[1], c[0], c[1], b[0], b[1]
+        );
+    }
+    println!(
+        "SAY the most more corners: {:.2}, {}",
+        most_corners.0, most_corners.1
+    );
+    let half = &worst[worst.len() / 2];
+    println!(
+        "SAY pictures of {} x {}: {same} are the same to the pixel, {near_enough} differ clearly at less than 60; half have {} or fewer",
+        SIZE[0], SIZE[1], half.0
+    );
+    let (clearly, n, what) = worst.last().expect("some");
+    println!("SAY at most: {what}: {n} pixels differ, {clearly} clearly");
+    assert!(looks[0] > 600 && looks[1] > 580, "{looks:?}");
+    println!("SAY {empty} shapes with nothing to see are left out");
+    assert!(empty < 6, "{empty}");
+    // Where one differs, squares whose picture lies unevenly are divided along the other side here. The DS does not divide them.
+    assert!(same > 880 && *clearly < 9_000, "{same}, {clearly}");
+    for [_, [ours, games], _] in sums {
+        assert!(ours <= games, "corners: {ours}, and the game has {games}");
+    }
+    assert!(most_corners.0 < 1.4, "{most_corners:?}");
+}
+
+/// What somebody does with a block, as the game gets it.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_changed_look_is_written() {
+    let g = game();
+    let read = |p: &str| read_file(g, p);
+    let all = whole_game(g, &read);
+    let own = OwnPictures::default();
+    let sta = Environment::Stadium;
+    let look = |file: &[u8], id: u8, far: bool| {
+        let at = LookAt {
+            environment: sta,
+            id,
+            raised: false,
+            far,
+        };
+        game_look(file, at, &all, own).unwrap_or_else(|e| panic!("0x{id:02x}: {e}"))
+    };
+    let saved = |id: u8, turn: u8| {
+        let s = Subject::Block {
+            environment: sta,
+            id,
+            turn,
+            raised: None,
+        };
+        let t = s.as_saved(&all, "race").expect("a block");
+        saved_by_another(&save(&t, Light::Game).bytes)
+    };
+
+    // One colour over the road: a picture of its own, with the game's beside it by their names, and the same one in the distance, where nobody has touched anything.
+    let finish = saved(0x07, 0);
+    let red = with_description(&finish, |d| {
+        let near = |n: &serde_json::Value| n["extras"]["tmds"]["role"] == "block";
+        let nodes = d["nodes"].as_array().expect("nodes");
+        let mesh = nodes
+            .iter()
+            .find(|n| near(n) && n.get("mesh").is_some())
+            .expect("the block");
+        let mesh = mesh["mesh"].as_u64().expect("a shape") as usize;
+        let used: Vec<usize> = d["meshes"][mesh]["primitives"]
+            .as_array()
+            .expect("pieces")
+            .iter()
+            .map(|p| p["material"].as_u64().expect("one") as usize)
+            .collect();
+        let names: Vec<String> = used
+            .iter()
+            .map(|m| {
+                d["materials"][*m]["name"]
+                    .as_str()
+                    .expect("a name")
+                    .to_owned()
+            })
+            .collect();
+        let road = names
+            .iter()
+            .position(|n| n == "start_track")
+            .unwrap_or_else(|| panic!("{names:?}"));
+        // Of its own: the simple model has the same one in our file, and a copy of it in Blender's.
+        let mut m = d["materials"][used[road]].clone();
+        m["pbrMetallicRoughness"]["baseColorFactor"] = serde_json::json!([1, 0, 0, 1]);
+        let all = d["materials"].as_array_mut().expect("materials");
+        all.push(m);
+        let new = all.len() - 1;
+        d["meshes"][mesh]["primitives"][road]["material"] = new.into();
+    });
+    let (near, far) = (look(&red, 0x07, false), look(&red, 0x07, true));
+    let mut own_names = Vec::new();
+    for l in [&near, &far] {
+        let f = Nsbmd::parse(&l.bytes).expect("a file");
+        let t = f.tex0.as_ref().expect("a picture of its own");
+        let m = &f.model().expect("a model").materials;
+        // The game takes them by their number, so both lists are in one order.
+        let names: Vec<_> = t.textures.iter().map(|t| t.name).collect();
+        assert_eq!(names, m.tex_to_mat_dict.names);
+        assert!(t.tex_dict.tree_misses().is_empty() && t.pltt_dict.tree_misses().is_empty());
+        let own: Vec<String> = names
+            .iter()
+            .map(|n| n.to_text())
+            .filter(|n| n.starts_with("own_"))
+            .collect();
+        assert_eq!(own.len(), 1, "{names:?}");
+        assert!(names.len() > 3);
+        // The game's have next to nothing here.
+        assert!(
+            l.picture_bytes > 0 && l.picture_bytes <= 64 * 64 / 2,
+            "{}",
+            l.picture_bytes
+        );
+        assert!(l.bytes.len() < 30_000, "{}", l.bytes.len());
+        own_names.push(own);
+    }
+    assert_eq!(own_names[0], own_names[1]);
+    assert!(
+        far.said
+            .iter()
+            .any(|t| t.contains("Your new pictures are in the simple model")),
+        "{:?}",
+        far.said
+    );
+    assert!(
+        near.said
+            .iter()
+            .any(|t| t.contains("these colours are in pictures now: start_track")),
+        "{:?}",
+        near.said
+    );
+
+    // Without a simple model all of it is there from afar, and that is said.
+    let bare = with_description(&finish, |d| {
+        for n in d["nodes"].as_array_mut().into_iter().flatten() {
+            if n["extras"]["tmds"]["role"] == "distance" {
+                n.as_object_mut().expect("an object").remove("mesh");
+            }
+        }
+    });
+    let l = look(&bare, 0x07, true);
+    assert_eq!(l.polygons, look(&finish, 0x07, false).polygons);
+    assert!(l.replaces[0].ends_with("_low.nsbmd"));
+    assert!(
+        l.said
+            .iter()
+            .any(|t| t.contains("so all of it is shown there")),
+        "{:?}",
+        l.said
+    );
+
+    // A block of several cells takes the place of a smaller one, and stands in the same first cell, however it was turned when it was saved.
+    let catalog = &g.library.catalog;
+    let pieces = &catalog.env(sta).pieces;
+    let offset = |id: &u8, turn| catalog.model_offset(&pieces[id], turn);
+    let large = pieces
+        .keys()
+        .find(|id| offset(id, 1) != [0; 3] && pieces[id].ground_model(sta).is_some());
+    let large = *large.expect("one with more cells than one");
+    let mine: Vec<_> = (0..4)
+        .map(|turn| look(&saved(large, turn), 0x02, false))
+        .collect();
+    assert!(mine.iter().all(|l| l.bytes == mine[0].bytes), "turned back");
+    let reach = |l: &tmds_models::open::GameLook| {
+        let f = Nsbmd::parse(&l.bytes).expect("a file");
+        let i = &f.model().expect("a model").info;
+        i.box_xyz
+            .map(|v| i64::from(v) * i64::from(i.box_pos_scale) / 4096)
+    };
+    let (here, there) = (
+        reach(&mine[0]),
+        reach(&look(&saved(large, 0), large, false)),
+    );
+    for k in 0..3 {
+        let by = i64::from(offset(&large, 0)[k] - offset(&0x02, 0)[k]);
+        assert!(
+            (here[k] - there[k] - by).abs() < 64,
+            "{k}: {here:?} {there:?} {by}"
+        );
+    }
+
+    // What is too much is refused.
+    let many = with_description(&finish, |d| {
+        for i in 0..20 {
+            let mut n = d["nodes"]
+                .as_array()
+                .expect("nodes")
+                .iter()
+                .find(|n| n.get("mesh").is_some())
+                .expect("one")
+                .clone();
+            n["translation"] = serde_json::json!([i, i, i]);
+            let all = d["nodes"].as_array_mut().expect("nodes");
+            all.push(n);
+            let new = all.len() - 1;
+            d["scenes"][0]["nodes"]
+                .as_array_mut()
+                .expect("a scene")
+                .push(new.into());
+        }
+    });
+    let at = LookAt {
+        environment: sta,
+        id: 0x07,
+        raised: false,
+        far: false,
+    };
+    let e = game_look(&many, at, &all, own).expect_err("too much");
+    assert!(e.contains("more than 2048 triangles or squares"), "{e}");
+    let e = game_look(&finish, LookAt { id: 0xfe, ..at }, &all, own).expect_err("no such block");
+    assert!(e.contains("no such block"), "{e}");
 }
 
 /// A whole track that Blender has saved again is no block, whatever is in it.

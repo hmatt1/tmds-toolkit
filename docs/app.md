@@ -172,6 +172,7 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `../../tmds-models/` | tmds-core's models as tmds-render's input (`adapter.rs`), put together as blocks, cars and tracks, and written as `.glb` files ([design](studio/models.md)). Shared with `tmds`. |
 | `model_view/save_card.rs` | **Save as 3D model…**: the button and its card. Each view has a `save_model` that says what it shows (`blocks/`, `cars/`, `tracks/save_model.rs`). |
 | `model_view/glb_view.rs` | An opened `.glb`: a changed block or car beside its original, or any model beside a car ([design](studio/model-import.md)). |
+| `tracks/my_block.rs`, `my_block_ui.rs` | A changed block in the place of the game's on a track: its draws; the line above the picture, and which track has it. Only a matter of drawing ([design](studio/model-import.md) 13). |
 | `model_view/library.rs` | The game's files by their names, and a model with the files it is loaded with. No egui. |
 | `model_view/camera.rs` | The orbit camera, and the mouse and touch input over a 3D view.                      |
 | `model_view/rom_tests.rs` | ROM tests: all models through the adapter, headless renders, review PNGs.        |

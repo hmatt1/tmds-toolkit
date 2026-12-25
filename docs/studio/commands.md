@@ -398,7 +398,7 @@ call or inside `jobs.get`:
 | `not_ready` | 1016 | 4 | still being worked out, also a ghost that is being imported: `job` |
 | `needs_buttons` | 1003 | 5 | `ghost`, `why`: `medal`, `plain_file`, `damaged`, `newer`, or `differs` and `not_checked` for buttons that do not give the ghost's drive; later `instead` |
 | `needs_track` | 1004 | 5 | `fitting`: tracks to choose from |
-| `refused_file` | 1005 | 6 | not one of ours, damaged, packed, or too new; `why`: for ghosts `not_recognised`, `empty`, `another_track` |
+| `refused_file` | 1005 | 6 | not one of ours, damaged, packed, or too new; `why`: for ghosts `not_recognised`, `empty`, `another_track`, `damaged` and `newer` (our own part of the file cannot be read, so nobody can tell the track) |
 | `too_large` | 1006 | 6 | more than a limit allows: `limit`, `what` |
 | `not_the_games_physics` | 1007 | 5 | such a run cannot be a ghost file |
 | `conflict` | 1008 | 7 | somebody has changed it since (`by`: `person`, `c3`), or what a job was for is gone |
