@@ -83,6 +83,13 @@ impl LastDrive {
         })
     }
 
+    /// As if it had been driven there.
+    #[must_use]
+    pub fn on(mut self, track: TrackSource) -> Self {
+        self.track = track;
+        self
+    }
+
     pub(crate) fn once(mut self, number: u32, name: &str) -> Self {
         self.was = Some((number, name.into()));
         self

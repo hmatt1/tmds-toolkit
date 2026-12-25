@@ -355,6 +355,14 @@ impl TmdsApp {
         all
     }
 
+    /// How many drives that nobody has touched can't be judged: the track they were made on is in no open save, in the recycle bin, or was changed since.
+    fn not_judged(&self) -> usize {
+        let items = self.desk.library.index().into_iter().flat_map(|i| &i.items);
+        let mine = items.filter(|i| i.is_untouched_drive());
+        let has_no_place = |i: &&Item| self.places(&i.file, i.on.as_deref()).len() != 1;
+        mine.filter(has_no_place).count()
+    }
+
     /// Shows which would go. Nothing has gone yet.
     pub(in crate::app) fn offer_room(&mut self) {
         let mut all = self.untouched_drives();
@@ -372,6 +380,11 @@ impl TmdsApp {
         let there = self.untouched_drives().into_iter();
         let there: Vec<Item> = there.filter(|i| wanted.contains(&i.meant())).collect();
         let has_game = self.desk.game.is_some();
+        let not_judged = match self.not_judged() {
+            0 => None,
+            1 => Some("1 more stays: the track it was driven on is not open now, so nobody can say how good it is there.".to_owned()),
+            n => Some(format!("{n} more stay: the tracks they were driven on are not open now, so nobody can say which are the best there.")),
+        };
         let mut done = false;
         let mut goes = false;
         egui::Frame::group(ui.style()).show(ui, |ui| {
@@ -385,6 +398,9 @@ impl TmdsApp {
             if there.is_empty() {
                 ui.strong("There are no drives here that nobody would miss.");
                 ui.label("Every one has a name, looks or a tag of its own, was your best once, or is one of the ten best on its track. Move to the bin what you don't need.");
+                if let Some(text) = &not_judged {
+                    ui.label(text);
+                }
                 done = ui.button("OK").clicked();
                 return;
             }
@@ -393,6 +409,9 @@ impl TmdsApp {
                 n => format!("Move your {n} oldest untouched drives to the recycle bin?"),
             });
             ui.label("They were stored by themselves, and you have not named, painted or tagged them. On each track your ten best stay, and every drive that was your best when you drove it.");
+            if let Some(text) = &not_judged {
+                ui.label(text);
+            }
             egui::ScrollArea::vertical()
                 .id_salt("library_room")
                 .max_height(180.0)

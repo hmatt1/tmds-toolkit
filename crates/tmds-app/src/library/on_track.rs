@@ -578,11 +578,70 @@ impl TmdsApp {
     pub(in crate::app) fn why_not_here(&self, facts: &Facts, on: Option<&str>) -> String {
         match (self.solution_of(facts, on), self.had_layout(facts)) {
             (None, Some(_)) => EARLIER.into(),
+            (_, None) if self.is_in_the_bin(facts) => BINNED.into(),
             (None, None) => NOT_OPEN.into(),
             (Some(_), Some(_)) => EARLIER_SOLUTION.into(),
             (Some(what), None) => format!(
                 "It was driven on {what} that isn't here. It can be watched as soon as that solution is in your library."
             ),
+        }
+    }
+
+    /// Whether the track or solution that this ghost was driven on is in the recycle bin.
+    pub(super) fn is_in_the_bin(&self, facts: &Facts) -> bool {
+        facts
+            .track
+            .is_some_and(|t| self.binned_with_layout(t).is_some())
+    }
+
+    /// The name of a track in the recycle bin that was laid out like this.
+    pub(super) fn binned_with_layout(&self, print: Print) -> Option<String> {
+        let built = &self.desk.built;
+        let index = self.desk.library.index()?;
+        let mut tracks = index.binned().filter(|i| i.own_kind() == TRACK);
+        let found = tracks.find(|i| built.layouts_of(i.own_file()).contains(&print.0))?;
+        Some(built.called(found).to_owned())
+    }
+
+    /// The layouts that a track of the project has had.
+    pub(super) fn layouts_built(&self, number: u32) -> Vec<[u8; 20]> {
+        let mut all = self.desk.links.built.iter();
+        let found = all.find(|b| b.number == number);
+        found.map_or_else(Vec::new, |b| b.had.clone())
+    }
+
+    /// How many drives in the library were made on a track with one of these layouts, which is none of the game's, and whether one of them can still be watched.
+    pub(super) fn drives_on(&self, had: &[[u8; 20]]) -> (usize, bool) {
+        let index = self.desk.library.index();
+        let ghosts = index.into_iter().flat_map(Index::kept);
+        let ghosts = ghosts.filter(|i| i.kind == GHOST);
+        let (mut count, mut is_there) = (0, false);
+        for i in ghosts {
+            let on = i.on.as_deref();
+            let Some(fits) = self.desk.links.places.get(&i.file) else {
+                continue;
+            };
+            let is_built = built_one(fits, on).is_some() || fits.games.is_empty();
+            if is_built && fits.print.is_some_and(|p| had.contains(&p.0)) {
+                count += 1;
+                is_there |= !self.places_of(fits, on).is_empty();
+            }
+        }
+        (count, is_there)
+    }
+
+    /// What becomes of the drives that were made on tracks that go for good. `are_gone`: these are no tracks of the project any more.
+    pub(super) fn made_on(&self, had: &[[u8; 20]], are_gone: bool) -> String {
+        let (n, is_there) = self.drives_on(had);
+        let drives = match n {
+            0 => return String::new(),
+            1 => " 1 drive was made on it. It stays in your library".to_owned(),
+            n => format!(" {n} drives were made on it. They stay in your library"),
+        };
+        match are_gone && is_there {
+            // Another track is laid out like it.
+            true => format!("{drives}."),
+            false => format!("{drives}, but can't be watched without that track."),
         }
     }
 
@@ -598,7 +657,7 @@ impl TmdsApp {
         }
         let lacks = |i: &Item, facts: &Facts| {
             let lacks_retries = facts.track.is_some() && facts.retries.is_none();
-            let places = lacks_retries.then(|| self.places(i.own_file(), None));
+            let places = lacks_retries.then(|| self.places(i.own_file(), i.on.as_deref()));
             let is_platform =
                 places.is_some_and(|p| p.iter().any(|t| t.kind == TrackKind::Platform));
             let is_unclear = is_platform || i.by_itself && facts.going.is_none();
@@ -1459,8 +1518,11 @@ impl TmdsApp {
         let facts = facts.or_else(|| open.map(|g| g.held.file.facts.clone()));
         match self.places(file, on.as_deref())[..] {
             [] if self.is_of_a_built_one(file, on.as_deref()) => {
+                let is_binned = facts.as_ref().is_some_and(|f| self.is_in_the_bin(f));
                 let why = facts.map(|f| self.why_not_here(&f, on.as_deref()));
-                self.warn(why.unwrap_or_else(|| NOT_OPEN.into()), None);
+                let why = why.unwrap_or_else(|| NOT_OPEN.into());
+                let leads = is_binned && why == BINNED;
+                self.warn(why, leads.then_some(Do::OpenBin));
             }
             [] => self.warn(NO_RACE.into(), None),
             [track] => self.watch_there(file, track),

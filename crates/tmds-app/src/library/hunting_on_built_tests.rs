@@ -288,6 +288,7 @@ fn a_window_waits_for_the_drive_and_the_track() {
         a.call("build.place", json!({ "track": "t1", "blocks": [block] }));
     };
     a.finish(1, 0);
+    let shut = memory.shut();
     put(&mut a, 11);
     let until_it_goes = |a: &mut App| {
         let patience = Patience::new();
@@ -297,6 +298,9 @@ fn a_window_waits_for_the_drive_and_the_track() {
         }
     };
     assert!(a.pass(true).contains(&CancelClose));
+    a.pass(false);
+    a.says("Storing what is not stored yet. Then the window closes by itself.");
+    drop(shut);
     // First the drive is through, then the track: each lets it ask anew.
     for _ in 0..4 {
         until_it_goes(&mut a);
@@ -391,7 +395,7 @@ fn drives_keep_out_no_new_track() {
     a.finish(2, 30);
     a.call("drive.stop", json!({}));
     a.rest();
-    a.says("1 finished drive is not stored: your library is full.");
+    a.says("1 finished drive is not stored: the last 50 places in your library are kept for tracks you build.");
     assert!(a.sees("Make room\u{2026}"));
     a.copy_of(OF);
     let kept = |a: &App, kind: &str| {
@@ -402,4 +406,151 @@ fn drives_keep_out_no_new_track() {
     assert_eq!(kept(&a, GHOST), MAX_KEPT - FOR_TRACKS - 1);
     // What somebody adds by hand is not kept out either.
     assert!(!a.app.desk.library.is_full());
+}
+
+/// The storage takes nothing more, and then the tab goes: the track is left behind like a finished drive, and the next visit stores it. Not if the box is not
+/// ticked, nor as long as nobody knows whether it is.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_tab_goes_while_the_storage_refuses() {
+    use crate::library::left_tracks::{self, LeftTrack};
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.call(
+        "build.new",
+        json!({ "environment": "stadium", "name": "Hill" }),
+    );
+    a.rest();
+    let put = |a: &mut App, z: i32| {
+        let block = json!({ "block": "sta/0x02", "cell": [8, 0, z], "rotation": 1 });
+        a.call("build.place", json!({ "track": "t1", "blocks": [block] }));
+        a.rest();
+    };
+    for why in [Trouble::Refused, Trouble::Full, Trouble::Busy] {
+        trouble(&memory, Some(why));
+        put(&mut a, 11);
+        assert!(a.app.may_leave_tracks(), "{why:?}");
+        assert_eq!(a.app.host.studio().tracks_not_stored().len(), 1, "{why:?}");
+        a.call("edit.undo", json!({}));
+    }
+    trouble(&memory, Some(Trouble::Refused));
+    put(&mut a, 11);
+    let files = a.app.host.studio().tracks_not_stored();
+    let base = a.app.desk.library.index().and_then(|i| {
+        let mut all = i.kept();
+        all.find(|i| i.kind == TRACK).map(Item::meant)
+    });
+    let left = files.into_iter().map(|(_, bytes)| LeftTrack {
+        base: base.clone(),
+        bytes,
+    });
+    let text = left_tracks::to_text(&left.collect::<Vec<_>>());
+    a.app.desk.library.choose(false);
+    a.turns(2);
+    assert!(!a.app.may_leave_tracks(), "the box is not ticked");
+    drop(a);
+
+    trouble(&memory, None);
+    memory.0.lock().expect("the memory").settings = None;
+    let mut a = with_game(&memory);
+    a.app.desk.built.left = left_tracks::from_text(&text).expect("ours");
+    a.rest();
+    let list = a.call("build.list", json!({ "names": true }));
+    let all = list["tracks"].as_array().expect("a list");
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(
+        (&all[0]["name"], &all[0]["blocks"]),
+        (&json!("Hill"), &json!(2))
+    );
+    assert!(a.app.host.unsaved().is_empty());
+    drop(a);
+    // Nobody knows the box.
+    memory.0.lock().expect("the memory").on_load = Some(Trouble::Busy);
+    let mut a = App::with([1280, 1000], Box::new(memory.clone()));
+    a.rest();
+    assert!(!a.app.may_leave_tracks());
+}
+
+/// A track with drives goes into the recycle bin, comes back, and is deleted for good: the drives stay, and it is always said where their track is.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn drives_say_where_their_track_is() {
+    const BINNED: &str = "which is in the recycle bin";
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    let track = a.copy_of(OF);
+    a.on_built(track);
+    a.finish(1, 0);
+    a.call("drive.restart", json!({}));
+    a.finish(2, 20);
+    a.call("drive.stop", json!({}));
+    a.rest();
+    // One of the game's own track is none of these.
+    a.track(OF);
+    a.finish(3, 0);
+    a.call("drive.stop", json!({}));
+    a.rest();
+    a.app.host.studio().wish(tmds_session::Wish::BinTrack(1));
+    a.rest();
+    let bin_of = |a: &App| -> Vec<Meant> {
+        let index = a.app.desk.library.index().expect("a list");
+        index.binned().map(Item::meant).collect()
+    };
+    let first = a.items()[0].file.clone();
+    // At once, and in another visit, in which its file has to be read for that.
+    for again in [false, true] {
+        if again {
+            a.app.store_the_last();
+            drop(a);
+            a = with_game(&memory);
+        }
+        assert_eq!((a.items().len(), bin_of(&a).len()), (3, 1));
+        a.go_to_library();
+        a.turns(2);
+        let of_it = |a: &App| a.w.text.matches(BINNED).count();
+        assert!(of_it(&a) > 0, "{again}: {}", a.w.text);
+        a.app.desk.notices.clear();
+        a.app.watch(&first);
+        a.turns(3);
+        a.says("It was driven on a track of yours that is in the recycle bin. Put that back to watch it.");
+        assert!(a.sees("Open the recycle bin"));
+        a.app.desk.notices.clear();
+    }
+    let ctx = a.w.ctx.clone();
+    a.app.act(&pages::Act::AskDelete(bin_of(&a)), &ctx);
+    a.turns(3);
+    a.says("2 drives were made on it. They stay in your library, but can't be watched without that track.");
+    a.press("Not now");
+    a.rest();
+    a.app.act(&pages::Act::PutBack(bin_of(&a)), &ctx);
+    a.rest();
+    a.go_to_library();
+    a.turns(2);
+    assert!(!a.w.text.contains(BINNED));
+    a.on_built(track);
+    assert_eq!(a.names_there().len(), 2);
+    let number = {
+        let session = a.app.host.shell().session();
+        let all = session.track_versions();
+        *all.keys().next().expect("a track")
+    };
+    a.app
+        .host
+        .studio()
+        .wish(tmds_session::Wish::BinTrack(number));
+    a.rest();
+    a.app.act(&pages::Act::AskDelete(bin_of(&a)), &ctx);
+    a.turns(40);
+    a.press("Delete it for good");
+    a.rest();
+    assert_eq!(
+        (a.items().len(), bin_of(&a).len()),
+        (3, 0),
+        "the drives stay"
+    );
+    // It was still the one that is looked at.
+    a.track(OF);
+    a.go_to_library();
+    a.turns(2);
+    a.says("on a track that somebody has built, in none of the open saves");
 }

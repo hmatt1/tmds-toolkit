@@ -22,6 +22,10 @@ fn list(names: &[String]) -> String {
     }
 }
 
+/// While the window waits for the storage.
+#[cfg(not(target_arch = "wasm32"))]
+const CLOSING: &str = "Storing what is not stored yet. Then the window closes by itself.";
+
 /// Where they end for good.
 const END: &str = if cfg!(target_arch = "wasm32") {
     "before you close this page"
@@ -141,6 +145,21 @@ impl TmdsApp {
                 }
             });
         });
+    }
+
+    /// The window stays for what is still being stored: somebody has clicked on its cross, and would wonder. Over everything, so that nothing moves.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn closing_line(&self, ctx: &egui::Context) {
+        if !self.desk.hunt.is_closing() && self.desk.built.closing.is_none() {
+            return;
+        }
+        egui::Area::new(egui::Id::unique("closing"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_TOP, [0.0, 60.0])
+            .interactable(false)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| ui.strong(CLOSING));
+            });
     }
 
     /// The window is to be closed. With drives that are nowhere else, it stays until somebody has said that they may go. In a browser the page

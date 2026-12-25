@@ -255,7 +255,7 @@ In the list of tracks, *Built here* is a part of **Your tracks**, above *Built i
 - **By itself:** a second after the last change, and at once before a test drive, when somebody leaves, or when the window is closed. *Kept on this device* says so; if it can't be kept, a warning says why, as for ghosts ([library.md](library.md) 3.3). In a browser the page asks before it is left while something is not stored.
 - **A kind of its own,** `track`, with ids like `tf4`. An older version of the app leaves it alone and doesn't show it (library.md 7.4). **If somebody opens the file with an older one, that files it under `other`:** this version looks into those, and treats it as a track.
 - **The list of the library never has the name of a track,** only *A track*, its environment and its number of blocks: a name can be personal, and the list goes into places where nobody expects one. The name is in the track's file, which is small and read at the start.
-- **Recycle bin:** *Move to the bin* and *Put back* as for ghosts, with no new rule. Only whole tracks go there. **An earlier state does not:** it is in the track (4.4).
+- **Recycle bin:** *Move to the bin* and *Put back* as for ghosts, with no new rule. Drives that were made on a track stay when it goes: in the list they say that it is in the recycle bin, and before it is deleted for good the question says how many there are. Only whole tracks go there. **An earlier state does not:** it is in the track (4.4).
 - **A stop after any single write** leaves the state before it or after it, as for everything there (library.md 15.3): first the new bytes, then the list, then the old bytes go.
 - With the box unticked a track is only open, and closing the window asks, as for a drive.
 - **Into the bin goes the track as it is now:** it is stored first. If that can't be, the app asks: *"Hill" is not stored. Delete it for good?* On the page of the bin each has its name, read out of its file.
@@ -431,6 +431,7 @@ So nothing is loaded ahead. (`how_long_a_new_block_takes` in `builder_tests.rs`,
 - **One place decides about closing:** drives and tracks are in one question, and the window waits for both in one way.
 - **A test drive never gets to the hunt:** it is not stored there, and the line under the finish does not come up. Everything asks `Session::finished`, and `Wheel::is_test` says which it is.
 - **A library full of drives does not keep out a new track:** those that are stored by themselves leave 50 of the 1,000 places free.
+- **A tab that goes leaves tracks behind by the same rule as drives:** the box is ticked, and that is known. Whether the storage takes anything just then is no matter.
 - **"Close anyway" is said of a track as it is then.** Whoever builds on is asked again.
 - **Nobody is raced in a test drive,** and no best comes onto the track meanwhile: *Against* is not in its bar.
 - **Large drives do not take a small track's room** where a tab that goes puts things aside (`localStorage`): tracks go first.

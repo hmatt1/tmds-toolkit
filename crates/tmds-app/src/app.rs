@@ -666,6 +666,8 @@ impl eframe::App for TmdsApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.closing_line(&ctx);
         let full = ui.max_rect();
         crate::sounds::has_clicked(&ctx);
         self.handle_input(&ctx);

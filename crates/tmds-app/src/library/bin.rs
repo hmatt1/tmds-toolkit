@@ -508,8 +508,9 @@ impl TmdsApp {
                 }
                 _ => " None that you have stored there is faster.",
             };
+            let made_on = self.made_on_these(items);
             return format!(
-                "Delete \"{}\" for good?{about}{fastest} Nobody can bring it back after that.",
+                "Delete \"{}\" for good?{about}{made_on}{fastest} Nobody can bring it back after that.",
                 self.desk.built.called(one)
             );
         }
@@ -532,10 +533,25 @@ impl TmdsApp {
                 format!(" Your {best} on {} are among them.", tracks_of(&all))
             }
         };
+        let made_on = self.made_on_these(items);
+        let made_on = made_on.replace(" made on it.", " made on the tracks among them.");
+        let made_on = made_on.replace("without that track", "without them");
         format!(
-            "Delete {} for good?{from}{fastest} Nobody can bring them back after that.",
+            "Delete {} for good?{from}{made_on}{fastest} Nobody can bring them back after that.",
             rules::list_of(&kinds(items))
         )
+    }
+
+    /// What is to be said of the drives that were made on the tracks among these.
+    fn made_on_these(&self, items: &[Item]) -> String {
+        let built = &self.desk.built;
+        let tracks = || items.iter().filter(|i| i.own_kind() == TRACK);
+        let had = |i: &Item| match built.number_of(&i.id) {
+            Some(number) => self.layouts_built(number),
+            None => built.layouts_of(i.own_file()).to_vec(),
+        };
+        let all: Vec<[u8; 20]> = tracks().flat_map(had).collect();
+        self.made_on(&all, tracks().all(Item::is_in_bin))
     }
 
     /// Those of these drives of one's own that are the best of all that are kept on their track, one for each track: the fastest, on a platform track the one

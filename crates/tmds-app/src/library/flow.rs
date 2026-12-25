@@ -83,6 +83,9 @@ const EARLIER: &str = "It was driven on a track of yours as that was before you 
 
 /// The same of a solution of a puzzle.
 const EARLIER_SOLUTION: &str = "It was driven on a solution of yours as that was before you changed it. It can be watched as soon as the solution is like that again.";
+/// The same where that track is in the recycle bin.
+const BINNED: &str =
+    "It was driven on a track of yours that is in the recycle bin. Put that back to watch it.";
 
 const NO_RACE: &str = "It fits none of the game's races, platform tracks and puzzles, so there is no track to show it on.";
 
@@ -1239,6 +1242,11 @@ impl TmdsApp {
                     (Some(was), None) => format!("on an earlier state of your track \"{was}\""),
                     (Some(was), Some(_)) => {
                         format!("on an earlier state of your solution \"{was}\"")
+                    }
+                    (None, _) if self.is_in_the_bin(facts) => {
+                        let name = facts.track.and_then(|t| self.binned_with_layout(t));
+                        let name = name.unwrap_or_default();
+                        format!("on your track \"{name}\", which is in the recycle bin")
                     }
                     (None, None) => {
                         "on a track that somebody has built, in none of the open saves".into()
@@ -2616,7 +2624,9 @@ impl TmdsApp {
         let at = wanted.iter().position(|(id, _)| *id == item.id);
         let want = at.and_then(|at| wanted.remove(at)).map(|(_, w)| w);
         if item.own_kind() == TRACK && item.is_in_bin() {
-            return self.desk.built.learn_name(item, bytes.ok().as_deref());
+            let bytes = bytes.ok();
+            let layouts = self.layouts_in(bytes.as_deref());
+            return self.desk.built.learn(item, bytes.as_deref(), layouts);
         }
         // Forgotten meanwhile, or replaced.
         let index = self.desk.library.index();

@@ -340,7 +340,7 @@ fn a_full_library_holds_what_comes() {
         a.call("drive.restart", json!({}));
         a.rest();
     }
-    a.says("3 finished drives are not stored: your library is full.");
+    a.says("3 finished drives are not stored: the last 50 places in your library are kept for tracks you build.");
     assert_eq!((a.names_kept().len(), a.app.host.unsaved().len()), (0, 3));
     assert!(
         !a.sees("Make room\u{2026}"),
@@ -360,7 +360,7 @@ fn a_full_library_holds_what_comes() {
         let names: Vec<String> = (1..=n).map(|n| format!("Drive {n}")).collect();
         assert_eq!(a.names_kept(), names);
     }
-    a.says("1 finished drive is not stored: your library is full.");
+    a.says("1 finished drive is not stored: the last 50 places in your library are kept for tracks you build.");
 }
 
 /// All that are only here go into one file, a library that can be added like any other. On a computer it is known that the file is there: nobody is asked any more.
