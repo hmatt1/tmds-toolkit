@@ -288,7 +288,7 @@ impl tmds_rpc::Host for Here<'_> {
 
     fn open(&self, track: TrackSource, balloon: Option<u8>) -> Result<JobId, Error> {
         self.tracks()?;
-        if track.kind == TrackKind::Puzzle || track.as_custom().is_some() {
+        if can_drive(&track) && !self.can_open(&track) {
             let text = "puzzles and tracks that somebody has built are the person's for now: they open them in the app";
             return Err(Error::unavailable("the_persons", text));
         }
@@ -319,6 +319,11 @@ impl tmds_rpc::Host for Here<'_> {
         let job = self.session().begin_job();
         self.opening.borrow_mut().push((job, track));
         Ok(job)
+    }
+
+    fn can_open(&self, track: &TrackSource) -> bool {
+        // Puzzles and what somebody has built are the person's for now.
+        can_drive(track) && track.kind != TrackKind::Puzzle && track.as_custom().is_none()
     }
 
     fn world(&self, balloon: u8) -> Result<tmds_sim::World, Error> {

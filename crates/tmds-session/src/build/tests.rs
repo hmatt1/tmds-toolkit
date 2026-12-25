@@ -267,6 +267,7 @@ fn whatever_happens_the_person_gets_back_to_the_beginning() {
                     ok(&mut s, who, "build.place", params);
                 }
             }
+            assert!(s.history().adds_up());
         }
         let mine = |s: &Session| s.history().words().any(|(who, _)| who == PERSON);
         let had_any = mine(&s);
@@ -898,6 +899,10 @@ fn only_the_best_time_stays(stores: bool) {
 fn only_the_person_tests_the_track_in_the_builder() {
     let mut s = with_a_track();
     open_the_road(&mut s);
+    // Not under the person's hands, unless they have let it into this track.
+    let e = call(&mut s, PROGRAM, "drive.start", json!({})).unwrap_err();
+    assert_eq!((e.kind, e.why()), (Kind::Busy, Some("building")));
+    s.let_into_track(1, PROGRAM);
     ok(&mut s, PROGRAM, "drive.start", json!({}));
     crate::made_up::finish_jobs(&mut s);
     assert!(!s.state().drive.wheel().expect("at the wheel").is_test());
@@ -1123,6 +1128,8 @@ fn from_here_nothing_counts() {
             open_the_road(&mut s);
         } else {
             s.open_race(Some(made_up::race()));
+            // Nobody else drives while the person is building.
+            ok(&mut s, PERSON, "build.close", json!({}));
         }
         let steps = s.history().len();
         let from = json!({ "cell": [8, 0, 5], "rotation": 0 });

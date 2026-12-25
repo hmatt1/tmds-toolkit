@@ -55,6 +55,38 @@ impl App {
     }
 }
 
+/// Its tries are written once, like those of any other track.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn tries_on_a_built_track_are_written_once() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    let track = a.copy_of(OF);
+    a.on_built(track);
+    let written = || {
+        let kept = memory.0.lock().expect("the memory");
+        let tries = kept.index.as_ref().map(|i| i.tries(&track.name()));
+        (tries, kept.changes)
+    };
+    let before = written().1;
+    a.call("drive.start", json!({}));
+    a.turn_until("the wheel", |a| {
+        a.app.host.studio().read().drive.wheel().is_some()
+    });
+    if a.sees("How to drive") {
+        a.press("Start");
+    }
+    a.call("drive.resume", json!({}));
+    // The countdown, and a moment more.
+    a.seconds(4.0);
+    a.call("drive.stop", json!({}));
+    a.rest();
+    assert_eq!(written(), (Some(1), before + 1));
+    a.seconds(0.5);
+    a.rest();
+    assert_eq!(written(), (Some(1), before + 1));
+}
+
 fn silence(memory: &Memory, name: Option<&str>) {
     let mut kept = memory.0.lock().expect("the memory");
     let items = kept.index.iter().flat_map(|i| &i.items);
@@ -90,6 +122,20 @@ fn a_built_track_is_hunted_like_any_other() {
         assert_eq!(kind, Some(RaceKind::Race));
     }
     assert_eq!(a.best_here(), (true, true));
+    // Its tries are written once, under its own name: not again and again, with a number that grows.
+    let tries = |a: &App| {
+        let index = a.app.desk.library.index().expect("a list");
+        (
+            index.generation,
+            index.tries(&track.name()),
+            index.tries(OF),
+        )
+    };
+    let written = tries(&a);
+    assert_eq!((written.1, written.2), (2, 0));
+    a.seconds(1.0);
+    a.rest();
+    assert_eq!(tries(&a), written);
     a.track(OF);
     assert!(a.names_there().is_empty());
     assert_eq!(a.best_here(), (true, false), "nothing was driven there");

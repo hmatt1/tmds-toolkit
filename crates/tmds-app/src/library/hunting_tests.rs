@@ -668,7 +668,12 @@ fn the_list_knows_where_a_ghost_is_from() {
     call(&a, "drive.step", json!({ "steps": 300 }));
     call(&a, "drive.stop", json!({ "keep": true }));
     a.rest();
-    assert_eq!(from(&a).last(), Some(&of("program")));
+    // It waits for the person. It is a program's also once they have kept it.
+    assert_eq!(from(&a).len(), 3);
+    let number = a.on_track().last().expect("the program's").0;
+    a.app.host.studio().wish(tmds_session::Wish::Keep(number));
+    a.rest();
+    assert_eq!(from(&a), [of(DRIVE), of(DRIVE), of(FILE), of("program")]);
 }
 
 impl App {

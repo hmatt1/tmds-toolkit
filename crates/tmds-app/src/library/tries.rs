@@ -23,8 +23,9 @@ const A_MINUTE: Duration = Duration::from_secs(60);
 const AT_THE_LATEST: Duration = Duration::from_secs(300);
 
 pub struct Tries {
-    /// Those of this window that are on the list.
-    written: BTreeMap<TrackSource, u32>,
+    /// Those of this window that are on the list, by the track's name there. Nothing has to be read out of a name for that: what could not be would be written
+    /// again and again.
+    written: BTreeMap<String, u32>,
     /// Some are on their way there.
     on_the_way: bool,
     /// Since when there are some that nobody has written yet, or since the last time that it could not be done.
@@ -152,7 +153,7 @@ impl TmdsApp {
         let s = studio.read();
         let written = &self.desk.tries.written;
         let new = s.tries_here().iter().map(|(track, n)| {
-            let written = written.get(track).copied().unwrap_or(0);
+            let written = written.get(&track.name()).copied().unwrap_or(0);
             (*track, n.saturating_sub(written))
         });
         new.filter(|(_, n)| *n > 0).collect()
@@ -164,8 +165,9 @@ impl TmdsApp {
         let Some(track) = self.open_race().filter(|_| !library.is_unknown()) else {
             return;
         };
-        let stored = library.index().map_or(0, |i| i.tries(&track.name()));
-        let written = self.desk.tries.written.get(&track).copied().unwrap_or(0);
+        let name = track.name();
+        let stored = library.index().map_or(0, |i| i.tries(&name));
+        let written = self.desk.tries.written.get(&name).copied().unwrap_or(0);
         let stored = i64::try_from(stored).unwrap_or(i64::MAX);
         let before = stored.saturating_sub(written.into());
         self.host.shell().session().set_tries_before(track, before);
@@ -184,9 +186,7 @@ impl TmdsApp {
         tries.since = None;
         if answer.is_ok() {
             for (track, n) in new {
-                if let Some(track) = TrackSource::parse(track) {
-                    *tries.written.entry(track).or_default() += n;
-                }
+                *tries.written.entry(track.clone()).or_default() += n;
             }
         }
     }
