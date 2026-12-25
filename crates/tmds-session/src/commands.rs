@@ -11,7 +11,7 @@ use crate::clock::{Sight, WhenHidden};
 use crate::document::{Document, EditCx, StepId, Whose};
 use crate::drive::{COUNTDOWN, Driving, why_no_buttons};
 use crate::error::{Error, Kind};
-use crate::film::{VideoKind, VideoOver, VideoQuality, VideoSize};
+use crate::film::{InTheApp, VideoKind, VideoOver, VideoQuality, VideoSize};
 use crate::ghost_looks::{GapsBy, GhostKind, SelectHow};
 use crate::history::{By, Caller};
 use crate::jobs::{Import, JobId, JobState, Jobs};
@@ -1081,8 +1081,8 @@ of_the_host! {
         job: Option<JobId>,
     }
 
-    /// Stops a job of yours, such as an import that you have not waited for. Nothing comes of it, and whoever waits for it gets the error `cancelled`. If it is
-    /// done already, it stays done: `state` tells.
+    /// Stops a job of yours, such as a video, or an import that you have not waited for. Nothing comes of it, and whoever waits for it gets the error `cancelled`.
+    /// If it is done already, it stays done: `state` tells.
     View JobsCancel = "jobs.cancel" {
         /// Which one, like `j7`.
         job: JobId,
@@ -1194,10 +1194,11 @@ of_the_host! {
     }
 
     /// Saves the race as it is on the screen now as a video: the same track, ghosts, looks, lines, effects and camera, with its sound. Whatever changes meanwhile
-    /// is not in it. It is done when the file is there; `jobs.wait` waits for it.
+    /// is not in it. It goes into the folder that the person has chosen for videos in the app, and never over a file that is there. It is done when the file is
+    /// there; `jobs.get` tells how far it is, and `jobs.cancel` stops it.
     Job VideoExport = "video.export" {
-        /// The file, ending in `.mp4`; for `pictures` a folder that is not there yet.
-        to: Target,
+        /// What it is to be called. If there is a file of this name already, it gets the next free one, like `race 2.mp4`: `file` in the answer is its real name.
+        to: InTheApp,
     } optional {
         /// The first step in it. If it is left out, the start of the first ghost, or of the countdown if that is wanted, which is from -181 on.
         from_step: Option<i32>,
@@ -1221,10 +1222,8 @@ of_the_host! {
         music: Option<bool>,
         /// What of the things over the picture is left out, even if it is on the screen.
         without: Vec<VideoOver>,
-        /// `pictures`: numbered PNG files and a WAV file in a new folder, where no .mp4 can be made. `mp4`, if it is left out.
+        /// `mp4`, if it is left out. The `pictures` of `video.get_plan` are not for programs.
         kind: Option<VideoKind>,
-        /// Whether a file that is there already is replaced.
-        overwrite: Overwrite,
     }
 
     /// Lists the ghosts that the person keeps in their library, for `{ "stored": "gf7" }` in `ghosts.import`. Nothing can be changed there.
@@ -2410,6 +2409,20 @@ pub struct JobIs {
     pub ghost: Option<String>,
     /// The name of the video's file, or of the folder with its pictures. It is in the folder that was asked for, but can have another name there.
     pub file: Option<String>,
+    /// How many bytes that file has.
+    pub size: Option<u64>,
+    /// The sound of a video, where that had to be a file of its own beside it.
+    pub sound_file: Option<String>,
+    /// How many pictures of a video are done.
+    pub done: Option<u64>,
+    /// And how many it will have.
+    pub of: Option<u64>,
+    /// What holds it back while it is `running`: the person's `drive`, their own `video`, or its `track`, which is still being built.
+    pub waits_for: Option<&'static str>,
+    /// Where the sound of a video that is there is: `inside`, a `file` beside it, or `none`.
+    pub sound: Option<&'static str>,
+    /// What of it is not as it was wanted.
+    pub warning: Option<String>,
     pub error: Option<Error>,
 }
 
@@ -2420,14 +2433,26 @@ pub fn last_part(path: &std::path::Path) -> Option<String> {
 
 impl JobsGet {
     fn get(self, s: &Session) -> Result<JobIs, Error> {
-        let state = s.job(self.job);
+        let state = s
+            .job(self.job)
+            .filter(|_| !s.is_anothers_film(self.job, s.asker()));
         let state = state.ok_or_else(|| Error::new(Kind::NotFound, "there is no such job"))?;
         let (state, error) = match state {
             JobState::Running => ("running", None),
             JobState::Done => ("done", None),
             JobState::Failed(e) => ("failed", Some(e.clone())),
         };
+        let made = s.film_made(self.job);
+        let sound = made.and_then(|m| m.sound.as_ref());
+        let progress = s.film_progress(self.job);
         Ok(JobIs {
+            size: made.and_then(|m| m.film.size),
+            sound_file: sound.and_then(|f| last_part(&f.path)),
+            done: progress.map(|p| p.0),
+            of: progress.map(|p| p.1),
+            waits_for: s.film_waits_for(self.job),
+            sound: made.map(crate::film::FilmMade::sound_is),
+            warning: made.and_then(|m| m.warning.clone()),
             job: self.job.to_string(),
             state,
             ghost: s.made(self.job).map(|k| k.to_string()),

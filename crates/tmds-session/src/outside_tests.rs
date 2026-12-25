@@ -246,6 +246,11 @@ fn every_from_and_to_is_seen() {
     for s in specs() {
         for f in s.fields {
             let is_file = matches!(f.name, "from" | "to");
+            // The app writes videos itself, where the person has said: of a path nobody there wants to know anything.
+            let in_the_app = s.needs(&mut json!({ f.name: { "app": "a" } })).writes_app;
+            let is_video = f.name == "to" && s.name == "video.export";
+            assert_eq!(in_the_app.is_some(), is_video, "{} {}", s.name, f.name);
+            let is_file = is_file && !is_video;
             let mut params = json!({ f.name: { "path": "a/b" } });
             let needs = s.needs(&mut params);
             let found = needs.reads_file.is_some() || needs.writes_file.is_some();
@@ -259,7 +264,7 @@ fn every_from_and_to_is_seen() {
             seen += usize::from(is_file);
         }
     }
-    assert_eq!(seen, 7, "ghosts.import, two for tables, four for writing");
+    assert_eq!(seen, 6, "ghosts.import, two for tables, three for writing");
 }
 
 #[test]

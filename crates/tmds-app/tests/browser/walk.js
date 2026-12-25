@@ -302,7 +302,7 @@ const walks = {
     step('the drives are there');
     never('is not stored');
     never('Add your game');
-    await click('Ghosts (5)');
+    await click('Ghosts and lines (5)');
     // The first one is in the list; the last is the name in the picture.
     await click('Drive 2', 0);
     await until('Checked: its buttons give exactly this drive.');
@@ -421,7 +421,7 @@ const walks = {
   // The tab goes right behind the line: another address takes its place, and nothing of this page runs after that.
   async leaves() {
     // Three medals, the best and the newest five.
-    await until('Ghosts (9)');
+    await until('Ghosts and lines (9)');
     await take_the_wheel();
     // Those of the visit before are on the list: each finish was one.
     await until(() => tried_so_far() >= 7);
@@ -479,7 +479,7 @@ const walks = {
     await until('It was driven on Stadium A1.');
     step('the ghost is there');
     await click('Watch it');
-    await click('Ghosts (4)');
+    await click('Ghosts and lines (4)');
     await until('Checked: its buttons give exactly this drive.');
     await until('From a friend');
     step('and gives exactly this drive');
@@ -554,7 +554,7 @@ const walks = {
     await click('Watch it');
     await until('Pause');
     await click('Pause');
-    await click('Ghosts (6)');
+    await click('Ghosts and lines (6)');
     await click("Don't keep it");
     await until('is in the recycle bin.');
     await safe(true, 'it is in the recycle bin');
@@ -643,7 +643,7 @@ const walks = {
     await click('Begin with the countdown');
     await click('Crashes');
     await click('Close');
-    await click('Ghosts (3)');
+    await click('Ghosts and lines (3)');
     await click('Lines');
     await click('By speed');
     await until('Speed, km/h');
@@ -672,7 +672,7 @@ const walks = {
     await unfold('More options');
     await click('Sunset');
     await click('Start, checkpoints, finish');
-    await click('Ghosts (5)');
+    await click('Ghosts and lines (5)');
     await click('1x');
     await click('1/2x');
     await click('List');

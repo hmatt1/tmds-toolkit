@@ -8,7 +8,8 @@ Designed 2026-12-23, revised after two reviews on the same day. Part 1 is built 
 |---|---|---|
 | 1 | Everything without a port: `tmds call`, `run`, `commands`, `rpc`, `mcp` | **built** |
 | 2 | The desktop connection: joining the running app (8), with `--join` | **built** for Windows; for macOS and Linux written, and not tried yet (8.5) |
-| 3 | The page's own JavaScript; video; training (9) | their own milestones |
+| 3 | Videos by a program that has joined the app (8.7) | **built** for Windows, where the app can make them |
+| 4 | The page's own JavaScript; training (9) | their own milestones |
 
 ```text
  tmds call, tmds run     tmds rpc            tmds mcp
@@ -53,7 +54,7 @@ Designed 2026-12-23, revised after two reviews on the same day. Part 1 is built 
 - **Batches** run in their order, up to 1000 calls, and do not stop at an error. Answers are written while they are made. A batch is no undo step.
 - **Calls without an `id`** run, and nobody hears of them, **not even of their errors**. That is the standard's rule. Whoever wants to know gives an `id`.
 - **Events** (`events.subscribe`) come after the answer of the call that made the change; of a batch, after its line. They say *that* something changed. There are `document.changed`, `track.opened`,
-  `playback.changed` and `jobs.finished`, the last for a job of the caller's own that nobody has waited for. `document.changed` says `by` whom. In the app they come as soon as something happens, whoever does it; while the clock
+  `playback.changed`, `jobs.changed`, `jobs.finished` and `rights.changed`. `jobs.changed` says how far a video of the caller's own is (`done` and `of`, in pictures), also while a call waits for it; `jobs.finished` is for a job of theirs that nobody has waited for; `rights.changed` comes when the person allows something in the app, or takes it back (8.7). `document.changed` says `by` whom. In the app they come as soon as something happens, whoever does it; while the clock
   runs, `playback.changed` comes four times a second. A slow reader never makes them pile up: of several about the same thing only the last is held.
 - **Version.** `app.hello { "api": "0.1" }`. Below 1.0 the second number counts like the first one later: `0.2` is refused by `0.1`.
 - **Errors** are those of commands.md §5. Every `not_now` has a `why`, which a test holds.
@@ -86,6 +87,7 @@ begun does not run; one that waits for its job stops waiting. What has been done
 | write files | `--allow-write DIR` | the same, and results as `.json` through `write_file` |
 | replace files | `--allow-overwrite` **and** `overwrite: true` in the call | one alone is `not_allowed`, or `exists` |
 | the person's stored ghosts | `--library` | `library.list` and `from: { "stored": "gf7" }`: **only read** |
+| save videos in the app | the person, in the app, by choosing a folder (8.7) | `video.export`, into that folder and always as a new file. `rights.app` in `app.hello` |
 
 No right comes from the environment, a script or the current folder. `TMDS_GAME` may name the game, which is only read.
 
@@ -146,6 +148,7 @@ called off. Clients that begin with `initialize` (2025-11-25, 2025-06-18) are se
   refused. Every answer of `query`, `run` and `write_file` says how much is unsaved: drives and changed runs that are in no file, and a finished drive that is not kept yet.
 - **One limit of memory for the program:** 1 GiB for the ghosts, runs and undo steps of all studios.
 - **A mistake of ours** ends the studio that it happened in, and says so. The others go on.
+- **A video is not waited for,** as it takes longer than most clients wait for a tool: `video.export` in `run` answers with its `job` at once, `jobs.get` and `jobs.wait` in `query` tell how far it is, and `jobs.cancel` stops it. All of that is there only in the app.
 - **Long answers** (over 60 KB) are left out, with a hint to ask for less or to use `write_file`.
 - **The picture** is drawn from the shapes that cars drive on, without a graphics card, in 10 ms, about 13 KB. It has no names in it, ever. The app's own view cannot be used: its code is part of the app. Moving it into a
   library is a piece of work of its own, with M19.
@@ -179,6 +182,7 @@ What is to be protected: the person's files, the game file, what is personal in 
 | | Lose unsaved work | A studio with unsaved work is never closed by itself. In the app what a program takes off the track is held, with **Put back**, and counts as unsaved if it is stored nowhere (8.1) |
 | | Get out of a folder | 6 |
 | | Damage the game | It is read once, and refused as a target |
+| | Fill the disk with videos, or put them anywhere | Only into the one folder that the person has chosen, never over a file, and 20 GB each time joining is switched on (8.7) |
 | | Fill the memory or the time | Limits on lines, what waits, ghosts, studios, steps per call, pictures |
 | **A damaged or hostile file** | Break the reader | The same checks as in the app; size first |
 | | Take the wheel, the clock or the picture from the person | `busy` while they drive (8.3). **Stop** ends everything at once |
@@ -218,7 +222,7 @@ question comes first and names what the person has done, then what programs have
 **What the person keeps is theirs at once:** no step of a program is about it any more, so its `edit.undo` cannot take it away. A ghost that is only here for a visit goes with whoever has brought it, but not while it is raced, followed or selected.
 
 **8.2 One way in.** `Desk` has the rights and the files, and sits in the program `tmds`, also in front of the app. In the app each connection has a `Seat`, which has neither: a call that names a file is `not_allowed` there, whoever has sent it. So **the app gives no right to any file**,
-and nothing in it has to be chosen or shown about that. `tmds` reads the file that a call names and sends its bytes, and writes what comes back. `library.list` is read by `tmds` as well.
+and nothing in it has to be chosen or shown about that, but for one thing: where videos go, which it makes itself (8.7). `tmds` reads the file that a call names and sends its bytes, and writes what comes back. `library.list` is read by `tmds` as well.
 
 - A `Seat` never waits. A call is *begun*, and *looked at again* once in a turn if it has started a job. A studio without a window works in between until it is done, the app goes on with its frames.
 - `drive.keep_last`, `drive.bring_back` and `drive.set_keys` are the person's: `not_allowed`.
@@ -230,7 +234,7 @@ and nothing in it has to be chosen or shown about that. `tmds` reads the file th
 - Calls run between two frames, for at most 4 ms, 1 ms while the person drives, 50 ms in a hidden window. After an answer its program is given half a millisecond to send the next one: so a program that asks and waits gets a few dozen calls into a frame, not one.
 - **No single call may take long.** `runs.try` stops after 20 000 steps with a window, whatever `most_steps` says, and `tried` says how far it got. `tracks.open` takes as long as a click on the track does, and `tracks.look` 10 ms.
 - **While the person drives, or is about to,** a program can ask anything, and changes nothing that belongs to the drive: `busy`, `why: driving`, for the clock, the camera, sounds, lines, opening a track, and for the ghost that
-  they race against and the one they have taken over. This holds for undo and doing again as well. Other ghosts can still be edited. What takes long is `busy` as well, also if it only looks: `runs.try`, everything that has a run driven, tables, files, `tracks.look`, `physics.explain`, `video.get_plan`, and undo or doing again if a run gets other buttons by that. While they hold the timeline, nobody else moves it (`why: held`).
+  they race against and the one they have taken over. This holds for undo and doing again as well. Other ghosts can still be edited. What takes long is `busy` as well, also if it only looks: `runs.try`, everything that has a run driven, tables, files, `tracks.look`, `physics.explain`, `video.get_plan`, `video.export`, and undo or doing again if a run gets other buttons by that. While they hold the timeline, nobody else moves it (`why: held`).
 - The person can take the wheel from a program at any time, and pause or stop its drive.
 - Whoever goes calls off what they have not waited for, imports that have begun as well, and lets go of the wheel.
 - **A mistake of ours outside of a call** sends all programs away and is said in the card. The person's work goes on.
@@ -279,7 +283,7 @@ and nothing in it has to be chosen or shown about that. `tmds` reads the file th
 
 **8.6 Otherwise than it was designed,** and why:
 
-- **The app gives no rights to files**, where the design had them given beside the switch. The program that was started with `--allow-write` has them already, given by the same person, and with files on one side only there is one place that says no.
+- **The app gives no rights to files,** but for the folder for videos (8.7), where the design had them given beside the switch. The program that was started with `--allow-write` has them already, given by the same person, and with files on one side only there is one place that says no.
 - **`tracks.open` asks the Tracks view**, which opens the track at once, also when another page is shown or none is drawn; the job ends when all its ghosts have been read, also those that are switched off, so that `ghosts.list` has their times right after it; `jobs.wait` without a job waits for that, too. The design had moved the reading of tracks out of the view first. That would have been a larger
   change of the app for the same result, and can still come. The balloons of a track are chosen in the app: naming others is `unavailable`.
 - **While the person drives,** a program can still edit ghosts that do not belong to the drive. A list of all that belongs to it (8.3) is what keeps them apart, and a test goes through every command that changes the view.
@@ -287,22 +291,34 @@ and nothing in it has to be chosen or shown about that. `tmds` reads the file th
   (`the_persons`) for `build.*`, `models.export`, `drive.start` with `place`, and for `tracks.open` with a puzzle or a track that somebody has built. One place says all of it (`not_for_programs` in `seat.rs`); these commands are not in `commands.list` there, and
   `commands.get` says why. In a studio of its own a program has all of them. **While the person builds,** nothing is opened, played, turned or driven by a program: `busy` (`why: building`). That is about somebody else's track: a program that has made the open track itself, or was let into it, is not kept from anything, and so the rule is never felt where a program works alone. What `tracks.list` says of `can_drive` is what `tracks.open` does there: `false` for puzzles.
 - **Finished drives that are stored by themselves** are the person's own and nobody else's (`Wheel::counts`). A ghost file that a program brings is one from elsewhere, and never the person's best; which ghosts are switched on is remembered only from the person's own hand.
-- **Saving a video is the person's, for now.** `video.export` is `unavailable` (`the_persons`) for whoever has joined, and the answer says that the person can press **Save as video**. What it takes to give it to programs is in 8.7. What a video would come to they can ask: `video.get_plan`.
 - **`tracks.look` is new:** the picture of the tool `look` had to come through the pipe. So everybody has it.
 - **`edit.undo` of a program that has gone** is nobody's. **Put back** is the way, and the answer to an `edit.undo` with nothing to undo says so.
 - **`connections.*` are no commands.** Who is there, and **Stop**, are the person's and the app's.
 
-**8.7 What comes later, and what must stay possible for it.** Of this only `jobs.cancel` is built, for imports; the videos of the app (`Films::export`) wait for the rest. It is written down as these three could not be added later without breaking what programs do by then.
+**8.7 Videos.** A program that has joined can save the race on the screen as an .mp4: `video.export { "to": { "app": "race.mp4" } }`. The app draws it and writes it.
 
-- **A right that is given in the app** has to reach the program that has joined. So far a `Seat` has no rights (`Rights::default()`), and `Desk` fills in `rights` of `app.hello` with those of its own program. The app's come beside them, as
-  `rights.app`, and are never mixed with them: a program can have a folder of its own and still nothing in the app. A right given or taken while a program is there is told by an event, `rights.changed`. Whoever does not know the field has what they
-  have today.
-- **Large results stay where they are made.** A film does not go through the pipe: a line is at most 5 MB towards the app and 80 MB back. The target of such a command is `{ "app": "NAME" }` beside `{ "path" }` and `"return"`: the app writes the file
-  itself, into the one folder that the person has chosen there, or refuses (`not_allowed`, `why: no_right`, `right: app.write`). A program never says a path of the app's, and is told the name and the size.
-- **Progress and calling off.** Such a command is a job like others. With `wait: false` it answers at once with its `job`; `jobs.changed` is the event for `done` and `of`, told at most four times a second and only the last one, like the clock; and
-  `jobs.cancel` with the job's number stops it and takes away the half-written file. Whoever goes calls off their jobs, as today.
-- **Decided since:** the person chooses the folder on the card once, and it is remembered; it counts only while joining is switched on, the card always shows it, one click takes it away, and *Forget everything* does as well. Nothing is ever replaced, whatever
-  `overwrite` says, and what is a game, a save or an input is no target. The person's own video and drive come first. If the name is taken, the video gets the next free one, as with **Save as video**, and the answer has it. Each time joining is switched on, programs may write 20 GB; after that they are refused until the person allows more.
+- **The person says where, and that they may.** On the card of *Programs and AI* they choose one folder, and as long as there is none it is refused (`not_allowed`, `why: no_right`, `right: app.write`). It is remembered (`programs.videos`, [library.md](library.md) 7.6) and counts only
+  while joining is switched on. The card always shows it. **Its real place is kept as well,** and before each video it is looked at again, on the thread that writes: if there is another folder under that name by now, or it has become one that nobody may choose, the job ends with `folder_changed`, and nothing is written. **No more videos** takes it away at once, with a video that is on its way, and so does *Forget everything*. It cannot be a whole drive, the home folder, a folder of the system or of the toolkit's own data (6).
+- **A program never names a path.** `to` has one field, `app`, and that is a name: no `/` and no `\`, no `:`, no name of a device, nothing that cannot be seen; `.mp4` is added if it is missing. `{ "path" }`, `"return"` and `overwrite` are not there at all. The answer has the name and the size, never the folder.
+- **Never over a file.** If the name is taken, the video gets the next free one, `race 2.mp4`, also if the other one came there only while it was made. The answer's `file` is the real name.
+- **`rights.app`** in `app.hello` has `write`, and `left_bytes`. It is beside the program's own rights and never mixed with them: a program can have a folder of its own and still nothing in the app. `rights.changed` tells when it is given, taken or more.
+- **20 GB each time joining is switched on.** A video counts with what it has in the end. Its sound counts as well where that has to be a file beside it. Before it begins it has to fit with what it may need (`about_bytes`), or it is `not_allowed`, `why: used_up`, with `needed` and `left`, and a sentence that says to make it shorter or smaller or to ask the person. The line at the
+  top says so as well, and the card has **Allow 20.0 GB more** and **No**. That goes away with either of them, when a later one fits, and with the folder. Whoever only asks with `dry_run` is refused in the same way, and the person hears nothing of it. An encoder keeps to its number of bits only more or less, so the last one can go a little over.
+- **It is a job like others.** The call answers when the file is there, or with `wait: false` at once. `jobs.get` has `done` and `of`, in pictures; the event `jobs.changed` has them too, at most four times a second and only the last one. After the last picture the file is still put together. **`waits_for`** says what holds it back while it is `running`: the person's `drive`, a `video` of theirs, or its `track`, which is still being built; that is told at once. `jobs.wait` without a job waits for it. **Another program's video is `not_found`** for `jobs.get` and `jobs.wait`.
+- **Its sound:** `sound` is `inside`, `file` (then `sound_file` has its name) or `none`. If it was wanted and could not be saved, the video is `done` all the same and `warning` says so.
+- **`dry_run`** does all the checks and begins nothing. It waits until it is known what this computer can do, as `video.get_plan` does; with `wait: false` `possible` and `sound` are `null` as long as nobody knows.
+- **It ends** with `jobs.cancel`, which answers when it is over: `failed`, or `done` if it was finished in that moment; with **Cancel** at the bottom of every page and on the card; with **Stop**; when its program goes; and when the window closes, which asks first. Nothing of it is left then. **If it was the person, the error is `cancelled` with `why: the_persons`: do not begin it again** unless they ask for it. `calls.cancel` only ends the waiting.
+- **Nothing that is half done has a video's name.** While it is made it is called `race.mp4.tmds-video-encoding1`. The finished one gets its name in one go, by a second name for the same file. On disks that have no such names, as most USB sticks, Windows gives it the name with
+  `StorageFile.RenameAsync` and `FailIfExists`, which is an error if there is something ([Microsoft](https://learn.microsoft.com/en-us/uwp/api/windows.storage.namecollisionoption)). So nothing is replaced, also not what comes there in that moment, and no empty file is made anywhere. The sound beside a silent video goes the same way.
+  What a killed app leaves has the long ending, and the next video in the same folder offers to remove it.
+- **Every error has a word in `why`,** besides its sentence: `storage_full`, `folder_gone`, `folder_changed`, `cannot_write`, `path_too_long`, `file_too_large`, `exists`, `disk` for whatever else a disk says, `encoder`, `no_encoder`, `graphics`, `not_drawn`, `setting`, `track` and `track_not_built`. It is asked how much
+  is free before a video begins. A folder that is gone is not made anew.
+- **The person comes first.** While they drive, a program is told `busy`, and a video that was asked for before waits, whether it has begun or its track is still being built. If they save a video themselves, a program's is put aside and goes on after it. There is one video at a time for all programs: the second is `busy`, `why: video`.
+- **The person sees it:** the line at the top (*Film maker is saving a video: 40 %*), the one at the bottom with the program's name, and the card.
+- **Only .mp4.** `kind: pictures` is refused: nobody knows beforehand how much room they take. What the encoder cannot do is `unavailable`, `why: no_encoder`; on macOS and Linux that is every video for now.
+- **Nobody has to look.** A track that was opened just now, or in a minimised window, is built first, and the video begins then; if another track is opened before that, the job ends (`conflict`, `why: track`). A track that is not there after two minutes ends it, too (`track_not_built`), so that nobody else is `busy` because of it for good. A test makes the same video in a minimised window and in one that is seen, byte for byte.
+
+**What came otherwise than it was planned:** `to` has no `"return"` and no `{ "path" }` beside `app`, and `overwrite` is gone, where the plan had it ignored: what is not there needs no rule. In the code: `host/videos.rs` (the folder and the 20 GB), `films/command.rs` (`look_at`, `begin_later`), `films/mod.rs` (`Whose`, `Aside`).
 
 ## 9. Training
 
@@ -318,8 +334,10 @@ What it finds comes into the studio as ghost files: importing many of them is to
 | `commands.list` | Q | `group`?, `find`? | `commands`: `method`, `changes` (`nothing`, `view`, `project`), `undo`, `words` |
 | `commands.get` | Q | `method` | `params` and `options` as JSON Schema, `returns`, `example`, `dry_run`, `needs`, `strangers` |
 | `jobs.wait` | Q | `job`? | `state`, and with `job` what it has made; or the job's error. Without `job`: the caller's own work |
-| `jobs.cancel` | V | `job` | `job`, `state`: `failed` if it was stopped, `done` if it was done already |
+| `jobs.get` | Q | `job` | `state`, `ghost`, `error`; of a video also `done`, `of`, `file`, `size`, `sound_file` |
+| `jobs.cancel` | V | `job` | `job`, `state`: `failed` if it was stopped, `done` if it was done already. Of a video it answers when nothing of it is left |
 | `video.get_plan` | Q | as `video.export`, without `to` | only in the app: what a video would come to ([video.md](video.md)) |
+| `video.export` | J | `to`: `{ "app": NAME }`, and what of the race ([commands.md](commands.md)) | only in the app (8.7): `job`, `state`, `length_s`, `pictures`, `about_bytes`, and when it is there `file`, `size`, `sound_file` |
 | `calls.cancel` | V | `id`, `batch`? | `asked_to_stop`: how many |
 | `events.subscribe` | V | `events` | `events`: in place of those chosen before; an empty list ends it |
 | `tracks.list` | Q | `environment`?, `with_ghosts`? | `tracks`: `track`, `name` (`Stadium A1`, as in the app), `environment`, `kind`, `has_ghosts`, `can_drive` |

@@ -146,7 +146,7 @@ impl App {
     /// The details' other page, from the views.
     fn go_to_ghosts(&mut self) {
         let all = self.on_track().len() + 3;
-        self.press(&format!("Ghosts ({all})"));
+        self.press(&format!("Ghosts and lines ({all})"));
         self.turns(3);
     }
 
@@ -1629,7 +1629,7 @@ fn a_drive_on_a_puzzle_is_there_the_next_time() {
     let there = ("puz/practice/1", Some("Anna"));
     assert_eq!((b.open_race().as_str(), b.watched().as_deref()), there);
     // There are no medals beside it.
-    b.press("Ghosts (1)");
+    b.press("Ghosts and lines (1)");
     b.turns(3);
     b.says("Checked: its buttons give exactly this drive.");
 }

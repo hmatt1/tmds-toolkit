@@ -456,6 +456,34 @@ fn or_different(name: &str, is_same: bool) -> String {
     }
 }
 
+/// The narrowest that a button of the two pages is: on a phone, and elsewhere.
+const TAB: [f32; 2] = [48.0, 70.0];
+
+/// What the page with the ghosts is called. Where the longer name does not fit beside the other buttons of its row, it is the shorter one.
+fn ghosts_are_called(ui: &egui::Ui, count: usize, is_phone: bool) -> String {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let wide = |text: &str, least: f32| {
+        let text = text.to_owned();
+        let text = ui
+            .painter()
+            .layout_no_wrap(text, font.clone(), egui::Color32::WHITE);
+        (text.size().x + 2.0 * ui.spacing().button_padding.x).max(least)
+    };
+    let least = TAB[usize::from(!is_phone)];
+    let long = format!("Ghosts and lines ({count})");
+    let mut all = vec![wide("Track", least), wide(&long, least)];
+    if is_phone {
+        all.extend([super::ghost_bar::PLAY_FOR_FINGERS, wide("Close", 0.0)]);
+    }
+    let between = ui.spacing().item_spacing.x * (all.len() - 1) as f32;
+    let needs = all.iter().sum::<f32>() + between;
+    if needs <= ui.max_rect().width() {
+        long
+    } else {
+        format!("Ghosts ({count})")
+    }
+}
+
 impl TracksView {
     /// The only ghost that is selected, or the one that is followed if none is.
     pub(super) fn chosen_ghost(&self) -> Option<GhostKey> {
@@ -501,12 +529,12 @@ impl TracksView {
                 (Page::Track, "Track".to_owned(), "What is known about this track"),
                 (
                     Page::Ghosts,
-                    format!("Ghosts ({count})"),
+                    ghosts_are_called(w.ui, count, is_phone),
                     "All ghosts of this track: show and hide them, follow one, and change how they look",
                 ),
             ] {
                 let button = egui::Button::selectable(self.list.page == page, text);
-                let least = if is_phone { 48.0 } else { 70.0 };
+                let least = TAB[usize::from(!is_phone)];
                 if w.button_here(button.min_size(egui::vec2(least, 24.0)), hover) {
                     self.list.page = page;
                 }
@@ -565,7 +593,11 @@ impl TracksView {
         self.own_ghost(ui);
         self.selected_card(ui);
         ui.add_space(6.0);
-        ui.strong("Lines, cars and times");
+        ui.horizontal_wrapped(|ui| {
+            ui.strong("Lines, cars and times");
+            // Whoever compares times asks next why. Under *More options* of the other page nobody looks for it.
+            self.lab_button(&mut Widgets::new(ui, &self.playback.studio), 0.0);
+        });
         self.ghost_more(ui);
         self.table_buttons(ui);
     }

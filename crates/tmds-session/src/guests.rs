@@ -13,6 +13,7 @@ use crate::choices::{Changes, Choices, changes, is_about, say_the_music};
 use crate::document::{Document, Part, Slot, StepId, Value};
 use crate::drive::Driving;
 use crate::error::{Error, Kind};
+use crate::film::OffBy;
 use crate::ghost_looks::GhostLook;
 use crate::history::Caller;
 use crate::jobs::{JobId, JobState};
@@ -121,7 +122,7 @@ fn is_program(who: Caller) -> bool {
 }
 
 /// What takes longer than a moment, and stands still for a picture that somebody drives by.
-const HEAVY: [&str; 10] = [
+const HEAVY: [&str; 11] = [
     "runs.try",
     "tracks.look",
     "tracks.get",
@@ -131,8 +132,9 @@ const HEAVY: [&str; 10] = [
     "ghosts.preview_csv",
     "ghosts.import",
     "physics.explain",
-    // The encoder is tried for it.
+    // The encoder is tried for it, and films wait while somebody drives.
     "video.get_plan",
+    "video.export",
 ];
 
 impl State {
@@ -234,7 +236,7 @@ impl Session {
         }
     }
 
-    /// Calls off a job that this caller has begun. What is done stays done.
+    /// Calls off a job that this caller has begun. What is done stays done. A film is still being made then, until whoever makes it has taken it away.
     ///
     /// # Errors
     /// There is no such job, or it is not theirs to call off.
@@ -243,6 +245,10 @@ impl Session {
             None => Err(Error::new(Kind::NotFound, "there is no such job")),
             Some(JobState::Running) if self.imports_for(job) == Some(who) => {
                 self.call_off_import(job);
+                Ok(())
+            }
+            Some(JobState::Running) if self.films_of(who).contains(&job) => {
+                self.call_off_film(job, OffBy::Caller);
                 Ok(())
             }
             Some(JobState::Running) => {
@@ -553,6 +559,9 @@ impl Session {
     /// was made of it; and what they have begun and not waited for is called off.
     pub(crate) fn guest_left(&mut self, who: Caller) {
         self.call_off_imports(who);
+        for film in self.films_of(who) {
+            self.call_off_film(film, OffBy::Caller);
+        }
         let guests = &mut self.state_mut().guests;
         let theirs = guests.visiting.iter().filter(|(_, w)| **w == who);
         let theirs: Vec<u32> = theirs.map(|(n, _)| *n).collect();

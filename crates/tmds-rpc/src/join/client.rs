@@ -81,7 +81,7 @@ impl Joined {
             return Err(e.with("why", "several_apps").with("apps", all));
         }
         let Some((at, (reader, to, line))) = there.pop() else {
-            let text = "no app can be joined: open the TMDS toolkit, press Programs at the bottom, and let programs join";
+            let text = "no app can be joined: open the TMDS toolkit, press Programs and AI at the bottom, and let programs join";
             return Err(Error::unavailable("no_app", text));
         };
         let (put, answers) = channel();
@@ -141,7 +141,7 @@ impl Joined {
             Err(RecvTimeoutError::Timeout) => return Err(no_answer()),
         };
         if at.proof.is_empty() || who["proof"] != at.proof.as_str() {
-            let text = "what answers there is not the app that says it can be joined: let programs join anew, with Programs at the bottom of the app";
+            let text = "what answers there is not the app that says it can be joined: let programs join anew, with Programs and AI at the bottom of the app";
             return Err(Error::unavailable("not_the_app", text));
         }
         app.version = who["version"].as_str().unwrap_or_default().to_owned();

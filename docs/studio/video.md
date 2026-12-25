@@ -217,8 +217,8 @@ and so is the physics lab. What the view needed for that: `Screen`'s renderer is
   memory.
 - **No name gets into a film** but those over the cars, which can be switched off. The file is called like the track.
 
-**The commands.** `Films::get_plan` and `Films::export` answer them in the app. Whoever lets other programs in takes `to` and `overwrite` out of the parameters, looks at their rights, and gives the path; for `dry_run` they ask for the plan. An answer `not_ready` means: ask again in a moment. A studio without
-a window cannot draw and says `needs_app`. The film's job goes on whatever is opened (`Session::begin_film`). When it is done, `jobs.get` and `jobs.wait` tell the `file`: its real name, which can be "race 2.mp4". The host knows the
+**The commands.** `Films::get_plan` and `Films::look_at` answer them in the app, for programs that have joined ([scripting.md](scripting.md) 8.7): they name no path, and theirs go into the folder that the person has chosen. `Films::export` is for `--film`, which has a path of its own. An answer `not_ready` means: ask again in a moment. A studio without
+a window cannot draw and says `needs_app`. The film's job goes on whatever is opened (`Session::begin_film`), and whoever has asked for it can call it off (`Session::call_off_film`): `Films::turn` ends it then. When it is done, `jobs.get` and `jobs.wait` tell the `file`: its real name, which can be "race 2.mp4". The host knows the
 whole path (`Session::made_file`); other programs are told only the name, as the folders can have the person's.
 
 ### Checked with real races

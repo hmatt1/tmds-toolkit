@@ -119,7 +119,7 @@ both; without a window they are the only way in which time goes by. What is buil
 
 ## Only in the app
 
-`video.get_plan` and `video.export` need whatever draws the picture. `tmds` says `unavailable` (`needs_app`). A program that has joined the app gets the plan, and hears that saving is the person's for now ([scripting.md](../scripting.md) 8.6); `tmds-app --film` does it from the command line ([app.md](../../app.md)).
+`video.get_plan` and `video.export` need whatever draws the picture. `tmds` says `unavailable` (`needs_app`). A program that has joined the app can do both, if the person has chosen a folder for videos there ([scripting.md](../scripting.md) 8.7); `tmds-app --film` does it from the command line ([app.md](../../app.md)).
 
 ## Never commands
 

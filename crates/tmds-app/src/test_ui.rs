@@ -71,6 +71,8 @@ pub struct Window {
     pub grounds: Vec<(egui::Rect, egui::Color32)>,
     /// What was copied last.
     pub copied: Option<String>,
+    /// The page that a link was to open last, in the browser.
+    pub opened: Option<String>,
     /// What screen readers were told in the last frame, once `ctx.enable_accesskit()` has been called.
     pub spoken: String,
     /// Files that are dropped on the window in the next frame.
@@ -131,6 +133,7 @@ impl Window {
             polygons: 0,
             grounds: Vec::new(),
             copied: None,
+            opened: None,
             spoken: String::new(),
             dropped: Vec::new(),
             unfocused: false,
@@ -199,8 +202,10 @@ impl Window {
             problems.extend(host.after_ui(&ctx));
         });
         for command in &out.platform_output.commands {
-            if let egui::OutputCommand::CopyText(text) = command {
-                self.copied = Some(text.clone());
+            match command {
+                egui::OutputCommand::CopyText(text) => self.copied = Some(text.clone()),
+                egui::OutputCommand::OpenUrl(to) => self.opened = Some(to.url.clone()),
+                _ => {}
             }
         }
         let spoken = out.platform_output.accesskit_update.as_ref();
@@ -335,6 +340,16 @@ impl Window {
     pub fn box_of(&self, medal: tmds_core::ghosts::Medal) -> egui::Pos2 {
         let id = crate::tracks::box_id(medal.into());
         self.ctx.read_response(id).expect("a box").rect.center()
+    }
+
+    /// What the page with the ghosts is called at this width: its button is where the text is.
+    pub fn ghosts_tab(&self) -> Option<(String, egui::Rect)> {
+        let is_it = |t: &str| {
+            let names = ["Ghosts and lines (", "Ghosts ("];
+            names.iter().any(|n| t.starts_with(n))
+        };
+        let mut all = self.places.iter();
+        all.find(|(t, _)| is_it(t.trim())).cloned()
     }
 
     /// The small arrow beside **Sound**, which opens the card.

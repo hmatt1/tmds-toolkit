@@ -32,6 +32,9 @@ pub struct Offers {
     /// And it takes its time to answer.
     #[cfg(all(test, not(target_arch = "wasm32")))]
     pub late: bool,
+    /// And it can do no sound.
+    #[cfg(all(test, windows))]
+    pub silent: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -72,6 +75,13 @@ impl Offers {
         let settings = &any_part(settings);
         self.poll();
         if let Some((_, found)) = self.known.iter().find(|(s, _)| s == settings) {
+            #[cfg(all(test, windows))]
+            if self.silent {
+                return Some(Offer {
+                    sound: false,
+                    ..found.clone()
+                });
+            }
             return Some(found.clone());
         }
         if self.asked.is_none() {

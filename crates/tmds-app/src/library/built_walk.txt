@@ -9,7 +9,7 @@
 +Sounds
 +Texts
 +Game files
-+Programs
++Programs and AI
 +< Tracks
 +Test drive
 +Redo
@@ -98,7 +98,8 @@
 +Esc
 +Drive again
 +R
-+Only your best time stays, with the track.
++Race it
++Only your best time stays, with the track. Race it, and your drives stay, too, with their ghosts.
 # Back to building
 -Pause
 -P
@@ -117,7 +118,8 @@
 -Esc
 -Drive again
 -R
--Only your best time stays, with the track.
+-Race it
+-Only your best time stays, with the track. Race it, and your drives stay, too, with their ghosts.
 +< Tracks
 +Test drive
 +Redo
@@ -150,7 +152,7 @@
 +Sounds
 +Texts
 +Game files
-+Programs
++Programs and AI
 +< Tracks
 +Test drive
 +Redo
@@ -258,7 +260,8 @@
 +Esc
 +Drive again
 +R
-+Only your best time stays, with the track.
++Race it
++Only your best time stays, with the track. Race it, and your drives stay, too, with their ghosts.
 # Back to building
 -Pause
 -Restart
@@ -273,7 +276,8 @@
 -Esc
 -Drive again
 -R
--Only your best time stays, with the track.
+-Race it
+-Only your best time stays, with the track. Race it, and your drives stay, too, with their ghosts.
 +<
 +Test drive
 +Redo

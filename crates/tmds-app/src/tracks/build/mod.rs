@@ -20,7 +20,7 @@ mod solving;
 mod trial;
 mod words;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -89,7 +89,7 @@ pub struct Builder {
     /// On which block it begins then, if not at the start, and in which direction somebody looks at it.
     from: Option<(Block, [f32; 2])>,
     /// Or to race on it.
-    wants_race: bool,
+    wants_race: Cell<bool>,
     /// The track that was opened as a race last: of two that are laid out alike it is this one.
     raced: Option<u32>,
     trial: Option<Trial>,
@@ -1016,7 +1016,7 @@ impl TracksView {
         if std::mem::take(&mut self.builder.wants_trial) {
             self.begin_test_drive(ui.ctx());
         }
-        if std::mem::take(&mut self.builder.wants_race) {
+        if self.builder.wants_race.take() {
             self.race_it();
         }
         true

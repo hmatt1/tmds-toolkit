@@ -23,7 +23,7 @@ mod tests;
 pub mod typed;
 
 pub use desk::{API, Calls, Desk, Rights, never};
-pub use folders::Folder;
+pub use folders::{Folder, NotThatFolder, VideosFolder, video_name};
 pub use headless::{Game, Headless, Opened, Tracks, about, failed, what};
 pub use mcp::Mcp;
 pub use never_over::{Kept, never_over};

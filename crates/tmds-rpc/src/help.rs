@@ -24,7 +24,7 @@ impl Place {
             Self::Window => Some("a window: without one use playback.advance"),
             Self::Person => Some("the person at the app"),
             Self::App => Some(
-                "the app: a program that has joined it can ask for a plan, and saving is the person's for now, with Save as video",
+                "the app: join it with --join. To save a video the person has to have chosen a folder for that there, under Programs and AI",
             ),
         }
     }
@@ -69,7 +69,7 @@ pub const HELP: &[Help] = &[
     row(
         "app.hello",
         r#"{ "api": "0.1", "name": "my script" }"#,
-        "`api`, `version`, `studio` (`own`, or `joined` for one that a person works in), `session`, `you`, `window`, `game`, `track`, `driver` (who is at the wheel: `person`, or the `you` of a program), `revision`, `changes_by_others` (how many of those were not yours), `rights` (the names of the folders for `read` and `write`, `overwrite`, `library`).",
+        "`api`, `version`, `studio` (`own`, or `joined` for one that a person works in), `session`, `you`, `window`, `game`, `track`, `driver` (who is at the wheel: `person`, or the `you` of a program), `revision`, `changes_by_others` (how many of those were not yours), `rights` (the names of the folders for `read` and `write`, `overwrite`, `library`; and `app`, what the person has allowed in the app: `write`, whether you can save videos, and `left_bytes`, how much room there is for them).",
     ),
     row(
         "commands.list",
@@ -122,17 +122,17 @@ pub const HELP: &[Help] = &[
     row(
         "jobs.get",
         r#"{ "job": "j1" }"#,
-        "`job`, `state` (`running`, `done`, `failed`), `ghost` that it has made, `file`: the name of the video or of the folder with its pictures, `error`.",
+        "`job`, `state` (`running`, `done`, `failed`), `ghost` that it has made, `error`. Of a video also `done` and `of`, in pictures (after the last one the file is put together), `waits_for`: what holds it back, the person's `drive`, their own `video`, or its `track`, which is still being built; and when it is there `file`: its name, `size`, `sound`: `inside`, `file` or `none`, `sound_file`, and `warning` if something of it is not as you wanted.",
     ),
     row(
         "jobs.wait",
         "{}",
-        "`state`: `done`, when nothing of yours is being worked on. With a `job` also that, and the `ghost` or the `file` that it has made. If the job has failed, its error.",
+        "`state`: `done`, when nothing of yours is being worked on. With a `job` also that, and the `ghost` or the `file` that it has made, with its `size`, `sound`, `sound_file` and `warning`. If the job has failed, its error.",
     ),
     row(
         "jobs.cancel",
         r#"{ "job": "j1" }"#,
-        "`job`, and its `state` now: `failed` if it was stopped, `done` if it was done already.",
+        "`job`, and its `state` now: `failed` if it was stopped, `done` if it was done already. Of a video nothing is left then; with `wait: false` it can still be `running` for a moment.",
     ),
     row(
         "calls.cancel",
@@ -421,15 +421,15 @@ pub const HELP: &[Help] = &[
         row(
             "video.get_plan",
             r#"{ "from_step": 0, "to_step": 600, "size_px": [1280, 720] }"#,
-            "`from_step`, `to_step`, `length_s`, `pictures`, `size_px`, `about_bytes` (that many or fewer; `null` for numbered pictures), whether it is `possible` here and has `sound` and `music`, and `why` if something is missing.",
+            "`from_step`, `to_step`, `length_s`, `pictures`, `size_px`, `about_bytes` (mostly fewer, and at times a little more; `null` for numbered pictures), whether it is `possible` here and has `sound` and `music`, and `why` if something is missing.",
         ),
     ),
     only(
         Place::App,
         row(
             "video.export",
-            r#"{ "to": { "path": "ghosts/race.mp4" }, "without": ["names"] }"#,
-            "All of `video.get_plan`, and `job`, `state`.",
+            r#"{ "to": { "app": "race.mp4" }, "without": ["names"] }"#,
+            "`from_step`, `to_step`, `countdown`, `length_s`, `pictures`, `size_px`, `about_bytes` (mostly fewer, and at times a little more), and `job`, `state`. When it is there also `file`: its real name, `size` in bytes, `sound`: `inside`, `file` or `none`, `sound_file` if it is a file beside it, and `warning` if something of it is not as you wanted. With `dry_run` `possible` and `sound` too, which are `null` with `wait: false` as long as nobody knows. If it is `cancelled` and `why` is `the_persons`, the person has stopped it: do not begin it again unless they ask you to.",
         ),
     ),
     row(

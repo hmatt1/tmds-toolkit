@@ -218,7 +218,7 @@ fn options(a: &mut Whole) {
             a.must_click(option, true);
         }
         // Lines and cars have another page. Lines are uploaded with their first use, one per frame.
-        a.must_click("Ghosts (3)", false);
+        a.must_click("Ghosts and lines (3)", false);
         a.must_click("Lines", true);
         for medal in [Medal::Silver, Medal::Bronze] {
             let at = a.w.box_of(medal);

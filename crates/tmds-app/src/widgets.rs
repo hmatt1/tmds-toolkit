@@ -162,6 +162,22 @@ fn small_arrow(ui: &egui::Ui, at: egui::Pos2, color: egui::Color32, on: &egui::R
         .add(egui::Shape::convex_polygon(corners.into(), color, none));
 }
 
+/// A link to a page of the project, as high as a finger needs it. It changes nothing here.
+pub fn link(ui: &mut egui::Ui, text: &str, page: crate::site::Page, hover: &str) {
+    let color = ui.visuals().hyperlink_color;
+    let words = egui::RichText::new(text).color(color);
+    let least = egui::vec2(0.0, crate::phone::at_least(ui, 0.0));
+    let button = egui::Button::new(words).frame(false).min_size(least);
+    let link = ui.add(button).on_hover_text(hover);
+    link.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, text));
+    if link
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+    {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(page.url()));
+    }
+}
+
 /// A button that opens a list or a panel, with a small arrow, for what only this window has. `wide`: at most.
 pub fn opens(ui: &mut egui::Ui, text: &str, is_open: bool, wide: f32) -> egui::Response {
     let padding = ui.spacing().button_padding.x;

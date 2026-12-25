@@ -32,9 +32,13 @@ const PRINTED: &str = "keyboard.printed";
 /// That somebody has been told once that the page can be installed. A nag would come again.
 pub(super) const INSTALL_TOLD: &str = "app.install_told";
 
+/// Where programs that have joined may have their videos put. It is a permission and no taste: "Usual settings" leaves it, and it holds in the window it was given in.
+const VIDEOS: &str = "programs.videos";
+
 /// Where somebody was and what they have, not how they like it: "Usual settings" leaves it, and another window does not take it over.
 fn is_place(name: &str) -> bool {
-    [VIEW, TRACK, BUILT, PRINTED, INSTALL_TOLD].contains(&name) || name.starts_with("window.")
+    [VIEW, TRACK, BUILT, PRINTED, INSTALL_TOLD, VIDEOS].contains(&name)
+        || name.starts_with("window.")
 }
 
 /// Whether the session knows it.
@@ -237,6 +241,33 @@ impl Remembered {
 }
 
 impl TmdsApp {
+    /// The folder that the person has chosen for programs' videos. What is remembered without its real place is no choice: it could be any folder by now.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn videos_folder(&self) -> Option<tmds_rpc::VideosFolder> {
+        let there = self.desk.remembered.views.get(VIDEOS)?;
+        let path = |name: &str| {
+            let path = std::path::PathBuf::from(there.get(name)?.as_str()?);
+            path.is_absolute().then_some(path)
+        };
+        Some(tmds_rpc::VideosFolder {
+            chosen: path("folder")?,
+            real: path("real")?,
+        })
+    }
+
+    /// `None`: programs save no videos any more.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn choose_videos_folder(&mut self, folder: Option<&tmds_rpc::VideosFolder>) {
+        let views = &mut self.desk.remembered.views;
+        match folder {
+            Some(f) => {
+                let both = serde_json::json!({ "folder": f.chosen, "real": f.real });
+                views.insert(VIDEOS.into(), both)
+            }
+            None => views.remove(VIDEOS),
+        };
+    }
+
     /// The views of a game that has just been opened look as they did the last time. The one to begin with.
     pub(super) fn views_as_before(&mut self) -> Option<usize> {
         self.note_opening();

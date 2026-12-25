@@ -62,6 +62,7 @@ impl Shared {
     fn turn(&mut self) {
         let ctx = self.a.w.ctx.clone();
         self.a.app.host.turn(&ctx);
+        self.a.app.films.turn(&ctx, &self.a.app.host);
         self.a.app.serve_programs(&ctx);
         self.a.frames(1);
     }
@@ -123,7 +124,7 @@ impl Shared {
 
     /// With the mouse, as a person does it.
     fn switch_on(&mut self) {
-        self.a.click("Programs");
+        self.a.click("Programs and AI");
         self.a.frames(3);
         self.a
             .says("It is off. Nobody can join before you switch it on.");
@@ -440,12 +441,32 @@ fn buttons(s: &Shared) -> Vec<egui::Rect> {
     all.map(|t| s.a.w.find(t).expect(t)).to_vec()
 }
 
+/// The button says that it is for assistants as well, and its card leads to the guide, whether anybody can join or not.
+#[test]
+fn the_way_to_the_guide_for_programs() {
+    let mut s = Shared::with_race("join-guide");
+    s.a.frames(3);
+    s.a.click("Programs and AI");
+    s.a.frames(3);
+    let to = "https://github.com/hmatt1/tmds-toolkit/blob/main/docs/scripting.md";
+    for is_on in [false, true] {
+        if is_on {
+            s.a.click("Let programs join");
+            s.a.frames(3);
+            s.a.says("The guide above says how to get the program tmds.");
+        }
+        assert_eq!(s.a.w.opened, None);
+        s.a.click("The guide for scripts and AI assistants");
+        assert_eq!(s.a.w.opened.take().as_deref(), Some(to));
+    }
+}
+
 /// Whatever the line says, and whoever comes and goes: no button of it is ever where another one was, and it does not go away under the pointer.
 #[test]
 fn no_button_moves_under_a_hand() {
     let mut s = Shared::with_race("join-line");
     s.switch_on();
-    s.click_last("Programs");
+    s.click_last("Programs and AI");
     s.a.frames(3);
     let there = buttons(&s);
     let mut programs = Vec::new();
@@ -495,7 +516,7 @@ fn no_button_moves_under_a_hand() {
     assert_eq!(buttons(&s), there);
     // Its card speaks of these buttons: open and shut.
     for _ in 0..2 {
-        s.click_last("Programs");
+        s.click_last("Programs and AI");
         s.a.frames(3);
     }
     assert!(
@@ -808,16 +829,21 @@ fn closing_the_window_asks_first() {
     assert!(s.a.app.host.unsaved().contains(&"Theirs".to_owned()));
 }
 
-/// Saving a video is the person's for now, and a program is told so in words, whatever rights it has. What one would come to it can ask, and it waits until that is
-/// known; not while the person drives, since the encoder is tried for it.
+/// Without a folder that the person has chosen for it a program saves no video, whatever it has been allowed elsewhere, and is told what to do. It never names a path.
+/// What a video would come to it can ask, and it waits until that is known; not while the person drives, since the encoder is tried for it.
 #[test]
-fn programs_save_no_videos() {
+fn without_a_folder_programs_save_no_videos() {
     let mut s = Shared::with_race("join-video");
     s.a.app.films.take_the_encoder_away();
     s.a.app.films.the_encoder_is_late(true);
     let mut p = s.a.app.host.caller();
     let asks = std::thread::spawn(move || {
         let to = json!({ "to": { "path": "x/a.mp4" } });
+        let path = p.ask("video.export", to).expect_err("refused");
+        assert_eq!(path.kind, Kind::Invalid, "{path}");
+        let hello = p.ask("app.hello", json!({})).expect("hello");
+        assert_eq!(hello["rights"]["app"], json!({ "write": false }));
+        let to = json!({ "to": { "app": "a.mp4" } });
         let e = p.ask("video.export", to).expect_err("refused");
         let pictures = json!({ "kind": "pictures", "to_step": 60, "rate": 30 });
         let plan = p.ask("video.get_plan", pictures).expect("known at once");
@@ -837,8 +863,9 @@ fn programs_save_no_videos() {
     s.a.app.films.the_encoder_is_late(false);
     s.until("the answers", |_| asks.is_finished());
     let (e, plan, now, later, mut p) = asks.join().expect("no panic");
-    assert_eq!((e.kind, e.why()), (Kind::Unavailable, Some("the_persons")));
-    assert!(e.message.contains("Save as video"), "{e}");
+    assert_eq!((e.kind, e.why()), (Kind::NotAllowed, Some("no_right")));
+    assert!(e.data.contains(&("right", json!("app.write"))));
+    assert!(e.message.contains("under Programs"), "{e}");
     assert_eq!(
         (&plan["possible"], &plan["pictures"]),
         (&json!(true), &json!(31))
@@ -847,6 +874,32 @@ fn programs_save_no_videos() {
     let later = later.expect("an answer");
     assert_eq!(later["possible"], false);
     assert!(later["why"].is_string(), "{later}");
+    // With a folder it can ask what it would be. That waits as well, or says that nobody knows yet.
+    let folder = tmds_rpc::VideosFolder::choose(&s.dir.0).expect("a good one");
+    s.a.app.choose_videos_folder(Some(&folder));
+    s.a.app.films.the_encoder_is_late(true);
+    let asks = std::thread::spawn(move || {
+        let dry = |wait| Options {
+            dry_run: true,
+            wait,
+            ..Options::default()
+        };
+        let to = json!({ "to": { "app": "a" } });
+        let now = p.call("video.export", to.clone(), &dry(Some(false)), &never);
+        (now, p.call("video.export", to, &dry(None), &never), p)
+    });
+    for _ in 0..30 {
+        s.turn();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!asks.is_finished(), "it waits for the encoder");
+    s.a.app.films.the_encoder_is_late(false);
+    s.until("the answers", |_| asks.is_finished());
+    let (now, later, mut p) = asks.join().expect("no panic");
+    let now = now.expect("as far as anybody knows");
+    assert_eq!(now["dry_run"], true);
+    assert!(now["possible"].is_null() && now["sound"].is_null(), "{now}");
+    assert_eq!(later.expect_err("none here").why(), Some("no_encoder"));
     s.session()
         .call(Caller::Person, "drive.start", json!({}))
         .expect("begins");
@@ -854,6 +907,770 @@ fn programs_save_no_videos() {
     s.until("the answer", |_| asks.is_finished());
     let e = asks.join().expect("no panic").expect_err("they drive");
     assert_eq!((e.kind, e.why()), (Kind::Busy, Some("driving")));
+}
+
+/// Videos by programs, with the encoder of the system and a folder of the test.
+#[cfg(windows)]
+mod videos {
+    use super::*;
+    use crate::host::videos::AT_ONCE;
+
+    /// Small and short.
+    fn small(name: &str) -> Json {
+        json!({ "to": { "app": name }, "size_px": [320, 180], "rate": 30, "from_step": 0, "to_step": 60 })
+    }
+
+    /// Long enough to be met in the middle.
+    fn long(name: &str) -> Json {
+        json!({ "to": { "app": name }, "size_px": [1280, 720], "rate": 60, "from_step": 0, "to_step": 1100, "speed": 0.25 })
+    }
+
+    const AT_ONCE_ANSWERED: Options = Options {
+        dry_run: false,
+        if_revision: None,
+        names: false,
+        wait: Some(false),
+    };
+
+    impl Shared {
+        /// With the game, a picture, and programs let in.
+        fn that_films(label: &str) -> Self {
+            let gpu = crate::test_gpu::gpu(label).expect("a graphics card");
+            let dir = Folder::new(label);
+            let mut a = App::on(Some(&gpu), [1100, 800], Box::new(Memory::default()));
+            a.app.host.door.folder = Some(join_folder(&dir.0));
+            a.load();
+            let mut s = Self { a, dir };
+            s.a.game();
+            s.until("the first track", |s| s.is_open("sta/practice/0"));
+            s
+        }
+
+        /// The person chooses a folder on the card, and lets programs in.
+        fn allow_videos(&mut self) -> PathBuf {
+            let folder = self.dir.0.join("Videos of programs");
+            std::fs::create_dir_all(&folder).expect("a folder");
+            self.a.app.programs.chooses = Some(folder.clone());
+            self.a.click("Programs and AI");
+            self.a.frames(3);
+            self.a.says("They cannot save videos.");
+            self.a.click("Choose a folder for videos\u{2026}");
+            self.until("the folder", |s| s.a.app.videos_folder().is_some());
+            // The card has grown by that.
+            self.a.frames(3);
+            self.a.click("Let programs join");
+            self.a.frames(3);
+            self.a.says("They can save videos into this folder");
+            self.a.says("0.0 GB of the 20.0 GB");
+            folder
+        }
+
+        /// Asks on another thread, as a program does, and goes on with the app until the answers are there.
+        fn while_it<T: Send + 'static>(
+            &mut self,
+            mut p: crate::host::door::Remote,
+            work: impl FnOnce(&mut crate::host::door::Remote) -> T + Send + 'static,
+        ) -> (T, crate::host::door::Remote) {
+            let work = std::thread::spawn(move || (work(&mut p), p));
+            self.until("the answers", |_| work.is_finished());
+            work.join().expect("no panic")
+        }
+    }
+
+    fn names(folder: &Path) -> Vec<String> {
+        assert!(tmds_video::beside::wait_for_all(Duration::from_secs(60)));
+        let all = std::fs::read_dir(folder).expect("a folder").flatten();
+        let mut all: Vec<String> = all.map(|f| f.file_name().display().to_string()).collect();
+        all.sort();
+        all
+    }
+
+    /// Whether this is a whole film.
+    fn is_film(file: &Path) -> bool {
+        let bytes = std::fs::read(file).expect("reads");
+        let has = |what: &[u8]| bytes.windows(4).any(|w| w == what);
+        bytes.get(4..8) == Some(b"ftyp") && has(b"moov") && has(b"mdat")
+    }
+
+    /// It is written into the folder that the person has chosen, under the next free name and never over a file. The program hears how far it is, what the file is
+    /// called and how large it is, and never where that is; the person sees who is at it.
+    #[test]
+    #[ignore = "needs TMDS_ROM"]
+    fn a_program_saves_videos() {
+        let mut s = Shared::that_films("join-films");
+        let folder = s.allow_videos();
+        std::fs::write(folder.join("race.mp4"), b"mine").expect("a file");
+        let p = s.a.app.host.caller();
+        let (first, p) = s.while_it(p, |p| {
+            p.ask("app.hello", json!({ "name": "Film maker" }))
+                .expect("hello");
+            let hello = p.ask("app.hello", json!({})).expect("hello");
+            assert_eq!(
+                hello["rights"]["app"],
+                json!({ "write": true, "left_bytes": AT_ONCE })
+            );
+            // What cannot be is said before anything begins.
+            for (more, why) in [
+                (json!({ "to": { "app": "../race.mp4" } }), Some("name")),
+                (json!({ "to": { "app": "C:\\race.mp4" } }), Some("name")),
+                (json!({ "kind": "pictures" }), None),
+                (json!({ "overwrite": true }), None),
+                (json!({ "size_px": [9000, 64] }), None),
+            ] {
+                let mut bad = small("race");
+                for (k, v) in more.as_object().expect("an object") {
+                    bad[k] = v.clone();
+                }
+                let e = p.ask("video.export", bad).expect_err("refused");
+                assert_eq!((e.kind, e.why()), (Kind::Invalid, why), "{more}: {e}");
+            }
+            let dry = Options {
+                dry_run: true,
+                ..Options::default()
+            };
+            let would = p.call("video.export", small("race"), &dry, &never);
+            let would = would.expect("it could");
+            assert_eq!(
+                (&would["dry_run"], &would["pictures"], &would["job"]),
+                (&json!(true), &json!(31), &Json::Null)
+            );
+            // It has waited until that is known.
+            assert_eq!(
+                (&would["possible"], &would["sound"]),
+                (&json!(true), &json!("inside"))
+            );
+            p.ask("video.export", small("race")).expect("saves")
+        });
+        assert_eq!(
+            (&first["state"], &first["file"], &first["pictures"]),
+            (&json!("done"), &json!("race 2.mp4"), &json!(31)),
+            "{first}"
+        );
+        assert_eq!(
+            (&first["sound"], &first["warning"]),
+            (&json!("inside"), &Json::Null)
+        );
+        assert!(!first.to_string().contains("Videos of programs"));
+        assert_eq!(names(&folder), ["race 2.mp4", "race.mp4"]);
+        assert_eq!(std::fs::read(folder.join("race.mp4")).expect("it"), b"mine");
+        let bytes = |name: &str| std::fs::metadata(folder.join(name)).expect("there").len();
+        assert_eq!(first["size"], bytes("race 2.mp4"));
+        assert!(is_film(&folder.join("race 2.mp4")));
+        assert_eq!(s.a.app.host.door.videos().used().0, bytes("race 2.mp4"));
+        s.turn();
+        s.a.says("Film maker: ");
+        s.a.says("started a video");
+
+        // It goes on without being waited for.
+        let mut other = s.a.app.host.caller();
+        let (job, mut p) = s.while_it(p, |p| {
+            let which = json!({ "events": ["jobs.changed", "jobs.finished"] });
+            p.ask("events.subscribe", which).expect("subscribes");
+            let mut params = long("race");
+            params["to_step"] = json!(240);
+            let begun = p.call("video.export", params, &AT_ONCE_ANSWERED, &never);
+            let begun = begun.expect("begins");
+            assert_eq!(begun["state"], "running");
+            (begun["job"].clone(), begun["pictures"].clone())
+        });
+        let (job, of) = job;
+        s.until("some pictures", |s| {
+            s.a.w.text.contains("Film maker is saving a video: ")
+        });
+        s.until("its line at the bottom", |s| {
+            s.a.w.text.contains("Film maker: Saving a video: ")
+        });
+        // Nobody else's business, and one at a time.
+        let its = job.clone();
+        let asked = std::thread::spawn(move || {
+            for ask in ["jobs.get", "jobs.wait"] {
+                let e = other.ask(ask, json!({ "job": its })).expect_err(ask);
+                assert_eq!(e.kind, Kind::NotFound, "{ask}: {e}");
+            }
+            let e = other.ask("jobs.cancel", json!({ "job": its }));
+            let busy = other.ask("video.export", small("other"));
+            (e.expect_err("not theirs"), busy.expect_err("busy"))
+        });
+        s.until("the answers", |_| asked.is_finished());
+        let (not_theirs, busy) = asked.join().expect("no panic");
+        assert_eq!(not_theirs.why(), Some("not_yours"));
+        assert_eq!((busy.kind, busy.why()), (Kind::Busy, Some("video")));
+        let (its, all_of_it) = (job.clone(), of.clone());
+        let (is, _p) = {
+            let waits = std::thread::spawn(move || {
+                let now = p.ask("jobs.get", json!({ "job": its })).expect("known");
+                assert!(now["state"] != "running" || now["of"] == of, "{now}");
+                let all = p.ask("jobs.wait", json!({})).expect("waits");
+                assert_eq!(all["state"], "done");
+                (p.ask("jobs.get", json!({ "job": its })).expect("known"), p)
+            });
+            s.until("the film", |_| waits.is_finished());
+            waits.join().expect("no panic")
+        };
+        assert_eq!(
+            [&is["state"], &is["file"], &is["done"], &is["of"]],
+            [&json!("done"), &json!("race 3.mp4"), &all_of_it, &all_of_it],
+            "{is}"
+        );
+        assert!(is_film(&folder.join("race 3.mp4")));
+        assert_eq!(names(&folder), ["race 2.mp4", "race 3.mp4", "race.mp4"]);
+    }
+
+    /// Whoever stops it, and however: nothing of it is left, and the program is told.
+    #[test]
+    #[ignore = "needs TMDS_ROM"]
+    fn a_programs_video_can_be_stopped() {
+        let mut s = Shared::that_films("join-films-off");
+        let folder = s.allow_videos();
+        let begin = |s: &mut Shared| {
+            let p = s.a.app.host.caller();
+            let (job, p) = s.while_it(p, |p| {
+                let begun = p.call("video.export", long("race"), &AT_ONCE_ANSWERED, &never);
+                begun.expect("begins")["job"].clone()
+            });
+            s.until("some pictures", |s| {
+                s.a.w.text.contains("A program: Saving a video: ")
+                    && std::fs::read_dir(&folder).expect("there").count() > 0
+            });
+            (job, p)
+        };
+        let is_over = |s: &mut Shared, p, job: Json| {
+            let (is, p) = s.while_it(p, move |p| {
+                let e = p.ask("jobs.wait", json!({ "job": job }));
+                e.expect_err("it was stopped")
+            });
+            assert_eq!(is.kind, Kind::Cancelled);
+            assert_eq!(names(&folder), Vec::<String>::new());
+            // Whether it was the person: then it is not to begin again.
+            (is.why() == Some("the_persons"), p)
+        };
+        // By itself. The answer comes when it is over.
+        let (job, p) = begin(&mut s);
+        let its = job.clone();
+        let (off, p) = s.while_it(p, move |p| {
+            p.ask("jobs.cancel", json!({ "job": its })).expect("stops")
+        });
+        assert_eq!(off["state"], "failed");
+        assert!(!is_over(&mut s, p, job).0);
+        // The person, on the card, which lies over the line at the bottom; and with the button there.
+        let (job, p) = begin(&mut s);
+        s.a.frames(3);
+        s.a.click("Cancel the video");
+        assert!(is_over(&mut s, p, job).0);
+        let (job, p) = begin(&mut s);
+        s.a.frames(3);
+        s.a.click("Programs and AI");
+        s.a.frames(3);
+        s.a.click("Cancel");
+        assert!(is_over(&mut s, p, job).0);
+        s.a.frames(3);
+        s.a.click("Programs and AI");
+        s.a.frames(3);
+        // They do not want any videos from programs any more.
+        let (job, p) = begin(&mut s);
+        s.a.frames(3);
+        s.a.click("No more videos");
+        let (is_theirs, p) = is_over(&mut s, p, job);
+        assert!(is_theirs);
+        let (e, p) = s.while_it(p, |p| {
+            p.ask("video.export", small("race"))
+                .expect_err("not any more")
+        });
+        assert_eq!(e.why(), Some("no_right"));
+        drop(p);
+        s.a.frames(3);
+        s.a.click("Choose a folder for videos\u{2026}");
+        s.until("the folder", |s| s.a.app.videos_folder().is_some());
+        // The program goes.
+        let (_, p) = begin(&mut s);
+        drop(p);
+        s.until("the end", |s| !s.a.app.films.is_busy());
+        assert_eq!(names(&folder), Vec::<String>::new());
+        // **Stop.**
+        let (_, p) = begin(&mut s);
+        s.a.app.stop_programs();
+        s.until("the end", |s| !s.a.app.films.is_busy());
+        assert_eq!(names(&folder), Vec::<String>::new());
+        drop(p);
+        // The window goes, in the middle.
+        s.a.app.host.door.let_in().expect("on");
+        let (_, p) = begin(&mut s);
+        assert!(s.a.app.films.would_be_lost(), "it asks first");
+        eframe::App::on_exit(&mut s.a.app);
+        let Shared { a, dir } = s;
+        drop((a, p));
+        assert_eq!(names(&folder), Vec::<String>::new());
+        drop(dir);
+    }
+
+    /// In a window that is minimised, or shows another page, a program opens a track and films it: the same film as where somebody looks.
+    #[test]
+    #[ignore = "needs TMDS_ROM"]
+    fn a_video_needs_nobody_who_looks() {
+        let mut s = Shared::that_films("join-films-unseen");
+        let folder = s.allow_videos();
+        s.a.app.mode = None;
+        s.turn();
+        let mut p = s.a.app.host.caller();
+        let work = std::thread::spawn(move || {
+            p.ask("tracks.open", json!({ "track": "des/easy/1" }))
+                .expect("opens");
+            p.ask("video.export", small("unseen")).expect("saves");
+            p
+        });
+        let ctx = s.a.w.ctx.clone();
+        let mut input = egui::RawInput::default();
+        let info = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        info.minimized = Some(true);
+        let patience = Patience::new();
+        while !work.is_finished() {
+            let _ = ctx.run_logic(&input, |ctx| {
+                s.a.app.host.turn(ctx);
+                s.a.app.films.turn(ctx, &s.a.app.host);
+                s.a.app.serve_programs(ctx);
+            });
+            patience.check_steps("the film", s.a.app.films.step());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let p = work.join().expect("no panic");
+        s.a.app.mode = Some(0);
+        for _ in 0..30 {
+            s.turn();
+        }
+        let (_, _p) = s.while_it(p, |p| {
+            p.ask("video.export", small("seen")).expect("saves");
+        });
+        assert_eq!(names(&folder), ["seen.mp4", "unseen.mp4"]);
+        let [seen, unseen] = ["seen.mp4", "unseen.mp4"].map(|n| std::fs::read(folder.join(n)));
+        let (seen, unseen) = (seen.expect("reads"), unseen.expect("reads"));
+        assert!(is_film(&folder.join("unseen.mp4")) && seen.len() > 20_000);
+        assert!(seen == unseen, "{} and {} bytes", seen.len(), unseen.len());
+    }
+
+    /// While its track is still being built a video waits for it. If another track is opened meanwhile, that one is not filmed instead; and what waits can be stopped.
+    #[test]
+    #[ignore = "needs TMDS_ROM"]
+    fn a_video_is_of_the_track_it_was_asked_for() {
+        let mut s = Shared::that_films("join-films-late");
+        let folder = s.allow_videos();
+        s.a.app.films.the_track_is_late(true);
+        let p = s.a.app.host.caller();
+        let begin = |p: &mut crate::host::door::Remote| {
+            let begun = p.call("video.export", small("race"), &AT_ONCE_ANSWERED, &never);
+            let begun = begun.expect("begins");
+            assert_eq!(begun["state"], "running");
+            json!({ "job": begun["job"] })
+        };
+        let (busy, p) = s.while_it(p, move |p| {
+            let job = begin(p);
+            let busy = p.ask("video.export", small("race"));
+            p.ask("tracks.open", json!({ "track": "des/easy/1" }))
+                .expect("opens");
+            let e = p.ask("jobs.wait", job).expect_err("it is gone");
+            assert_eq!((e.kind, e.why()), (Kind::Conflict, Some("track")), "{e}");
+            let job = begin(p);
+            let off = p.ask("jobs.cancel", job).expect("stops");
+            assert_eq!(off["state"], "failed");
+            busy.expect_err("one at a time")
+        });
+        assert_eq!(busy.why(), Some("video"));
+        let (job, p) = s.while_it(p, begin);
+        assert_eq!(names(&folder), Vec::<String>::new());
+        let waits_for = |s: &mut Shared, p, job: &Json| {
+            let job = job.clone();
+            s.turn();
+            s.while_it(p, move |p| {
+                let is = p.ask("jobs.get", job).expect("known");
+                assert_eq!((&is["state"], &is["done"]), (&json!("running"), &json!(0)));
+                is["waits_for"].clone()
+            })
+        };
+        let (is, p) = waits_for(&mut s, p, &job);
+        assert_eq!(is, "track");
+        // The person begins to drive before it could begin: it waits for them, however long that takes.
+        s.a.app.films.wait_so_long(Duration::from_millis(1));
+        s.session()
+            .call(Caller::Person, "drive.start", json!({}))
+            .expect("begins");
+        s.a.app.films.the_track_is_late(false);
+        std::thread::sleep(Duration::from_millis(20));
+        let (is, p) = waits_for(&mut s, p, &job);
+        assert_eq!(is, "drive");
+        s.a.app.films.wait_so_long(Duration::from_secs(60));
+        s.session()
+            .call(Caller::Person, "drive.stop", json!({}))
+            .expect("stops");
+        let (done, p) = s.while_it(p, |p| p.ask("jobs.wait", job).expect("saves"));
+        assert_eq!(done["file"], "race.mp4");
+        // A track that is never there: this one ends, and nobody else is kept waiting because of it.
+        s.a.app.films.the_track_is_late(true);
+        s.a.app.films.wait_so_long(Duration::from_millis(50));
+        let (e, p) = s.while_it(p, |p| {
+            p.ask("video.export", small("race")).expect_err("never")
+        });
+        assert_eq!((e.kind, e.why()), (Kind::Failed, Some("track_not_built")));
+        s.a.app.films.the_track_is_late(false);
+        let (done, _p) = s.while_it(p, |p| p.ask("video.export", small("race")).expect("saves"));
+        assert_eq!(done["file"], "race 2.mp4");
+    }
+
+    /// Where the encoder can do no sound it is a file beside the film: that is said, and it counts.
+    #[test]
+    #[ignore = "needs TMDS_ROM"]
+    fn a_silent_video_has_its_sound_beside_it() {
+        let mut s = Shared::that_films("join-films-silent");
+        let folder = s.allow_videos();
+        s.a.app.films.the_encoder_is_silent();
+        // And what a killed app has left there is offered to be removed.
+        let old = "old.mp4.tmds-video-encoding1";
+        std::fs::write(folder.join(old), b"").expect("a file");
+        let p = s.a.app.host.caller();
+        let (done, _p) = s.while_it(p, |p| p.ask("video.export", small("race")).expect("saves"));
+        assert_eq!(
+            [&done["file"], &done["sound"], &done["sound_file"]],
+            [&json!("race.mp4"), &json!("file"), &json!("race.wav")],
+            "{done}"
+        );
+        assert_eq!(names(&folder), [old, "race.mp4", "race.wav"]);
+        s.turn();
+        s.a.says("An earlier video in this folder was not finished.");
+        let read = |n: &str| std::fs::read(folder.join(n)).expect("reads");
+        let (film, sound) = (read("race.mp4"), read("race.wav"));
+        assert!(sound.starts_with(b"RIFF"));
+        s.turn();
+        let written = (film.len() + sound.len()) as u64;
+        assert_eq!(s.a.app.host.door.videos().used().0, written);
+        let about = done["about_bytes"].as_u64().expect("a number");
+        assert!(about > sound.len() as u64 + 2000, "{about}");
+    }
+
+    /// Under the name of the folder that the person has chosen there is another one by now: nothing is written into that.
+    #[test]
+    #[ignore = "needs TMDS_ROM"]
+    fn a_folder_that_was_exchanged_gets_no_videos() {
+        let mut s = Shared::that_films("join-films-exchanged");
+        let [chosen, first, other] = ["chosen", "first", "other"].map(|n| s.dir.0.join(n));
+        let link = |to: &Path| {
+            let _ = std::fs::remove_dir(&chosen);
+            let mut c = Command::new("cmd");
+            let made = c.args(["/c", "mklink", "/J"]).arg(&chosen).arg(to).output();
+            assert!(made.expect("runs").status.success() && chosen.is_dir());
+        };
+        for f in [&first, &other] {
+            std::fs::create_dir(f).expect("a folder");
+        }
+        link(&first);
+        let folder = tmds_rpc::VideosFolder::choose(&chosen).expect("a good one");
+        s.a.app.choose_videos_folder(Some(&folder));
+        let p = s.a.app.host.caller();
+        let (done, p) = s.while_it(p, |p| p.ask("video.export", small("race")).expect("saves"));
+        assert_eq!(done["file"], "race.mp4");
+        link(&other);
+        let (e, _p) = s.while_it(p, |p| {
+            p.ask("video.export", small("race")).expect_err("not there")
+        });
+        assert_eq!(e.why(), Some("folder_changed"), "{e}");
+        assert!(e.message.contains("choose it again"), "{e}");
+        assert_eq!(names(&first), ["race.mp4"]);
+        assert_eq!(names(&other), Vec::<String>::new());
+        std::fs::remove_dir(&chosen).expect("the link");
+    }
+
+    /// A path that is too long for Windows' encoder is called that, and not a folder that is gone.
+    #[test]
+    #[ignore = "needs TMDS_ROM"]
+    fn a_path_can_be_too_long() {
+        let mut s = Shared::that_films("join-films-long");
+        let deep = s.dir.0.join("d".repeat(120)).join("e".repeat(60));
+        std::fs::create_dir_all(&deep).expect("a folder");
+        let folder = tmds_rpc::VideosFolder::choose(&deep).expect("a good one");
+        s.a.app.choose_videos_folder(Some(&folder));
+        let p = s.a.app.host.caller();
+        let (e, _p) = s.while_it(p, |p| p.ask("video.export", small(&"n".repeat(90))));
+        let e = e.expect_err("too long");
+        assert_eq!(e.why(), Some("path_too_long"), "{e}");
+        assert_eq!(names(&deep), Vec::<String>::new());
+    }
+
+    /// `tmds` with `--join`, which answers line by line.
+    struct Line {
+        child: Child,
+        to: std::process::ChildStdin,
+        said: std::sync::mpsc::Receiver<Json>,
+    }
+
+    impl Line {
+        fn new(s: &Shared, front: &str) -> Self {
+            let mut child = Command::new(tmds())
+                .args([front, "--join"])
+                .envs(HOMES.map(|h| (h, &s.dir.0)))
+                .env("TMDS_LIBRARY_DIR", s.dir.0.join("elsewhere"))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("starts");
+            let to = child.stdin.take().expect("its input");
+            let from = std::io::BufReader::new(child.stdout.take().expect("its output"));
+            let (put, said) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                for l in std::io::BufRead::lines(from).map_while(Result::ok) {
+                    let _ = put.send(serde_json::from_str::<Json>(&l).expect("JSON"));
+                }
+            });
+            Self { child, to, said }
+        }
+
+        fn next(&mut self, s: &mut Shared) -> Json {
+            let mut got = None;
+            s.until("a line", |_| {
+                got = self.said.try_recv().ok();
+                got.is_some()
+            });
+            got.expect("there")
+        }
+
+        fn send(&mut self, line: &Json) {
+            let line = line.to_string() + "\n";
+            std::io::Write::write_all(&mut self.to, line.as_bytes()).expect("writes");
+        }
+
+        /// The result of this call, and the events that came before it.
+        fn ask(&mut self, s: &mut Shared, method: &str, params: Json) -> (Json, Vec<Json>) {
+            let line =
+                json!({ "jsonrpc": "2.0", "id": method, "method": method, "params": params });
+            self.send(&line);
+            let mut events = Vec::new();
+            loop {
+                let l = self.next(s);
+                if l["id"] == method {
+                    assert!(l["error"].is_null(), "{l}");
+                    return (l["result"].clone(), events);
+                }
+                events.push(l);
+            }
+        }
+
+        fn end(mut self) {
+            self.child.kill().expect("ends");
+            let _ = self.child.wait();
+        }
+    }
+
+    /// The same from another process, with the real `tmds`: a script that is told how far it is while it waits, the command line, and an assistant, which gets the job at
+    /// once and asks for it.
+    #[test]
+    #[ignore = "needs TMDS_ROM"]
+    fn videos_through_the_pipe() {
+        let mut s = Shared::that_films("join-films-pipe");
+        let folder = s.allow_videos();
+        let mut rpc = Line::new(&s, "rpc");
+        let (hello, _) = rpc.ask(&mut s, "app.hello", json!({ "name": "A script" }));
+        assert_eq!(hello["rights"]["app"]["write"], true, "{hello}");
+        assert_eq!(hello["rights"]["write"], json!([]), "its own are others");
+        let which = json!({ "events": ["jobs.changed", "jobs.finished", "rights.changed"] });
+        rpc.ask(&mut s, "events.subscribe", which);
+        let mut params = long("Slowly");
+        params["to_step"] = json!(400);
+        let (done, events) = rpc.ask(&mut s, "video.export", params);
+        assert_eq!(done["file"], "Slowly.mp4");
+        assert!(!events.is_empty(), "it hears of it while it waits");
+        let mut last = 0;
+        for e in &events {
+            assert_eq!(e["method"], "jobs.changed", "{e}");
+            let p = &e["params"];
+            assert_eq!((&p["job"], &p["of"]), (&done["job"], &done["pictures"]));
+            let now = p["done"].as_u64().expect("a number");
+            assert!(now >= last, "{e}");
+            last = now;
+        }
+        // What holds it back is told at once, and that nothing does any more.
+        s.a.app.films.the_track_is_late(true);
+        let mut params = small("Late");
+        params["to_step"] = json!(300);
+        let line = json!({ "jsonrpc": "2.0", "id": "late", "method": "video.export", "params": params, "options": { "wait": false } });
+        rpc.send(&line);
+        let (mut lines, mut job) = (Vec::new(), Json::Null);
+        while !lines.contains(&json!("jobs.finished")) {
+            let l = rpc.next(&mut s);
+            if l["id"] == "late" {
+                job = l["result"]["job"].clone();
+            } else if l["method"] == "jobs.changed" {
+                lines.push(l["params"]["waits_for"].clone());
+                if l["params"]["waits_for"] == "track" {
+                    s.a.app.films.the_track_is_late(false);
+                }
+            } else {
+                assert_eq!(l["params"]["job"], job);
+                lines.push(l["method"].clone());
+            }
+        }
+        lines.dedup();
+        let told = [json!("track"), Json::Null, json!("jobs.finished")];
+        assert_eq!(lines, told);
+        // One line of a terminal.
+        let tmds = tmds().to_string_lossy().into_owned();
+        let args = [
+            "call",
+            "video.export",
+            "to.app=Slowly",
+            "size_px:=[320,180]",
+            "from_step=0",
+            "to_step=60",
+            "--join",
+            "--json",
+        ];
+        let said = s.runs(&tmds, &args, None);
+        let said: Json = serde_json::from_str(&said).expect(&said);
+        assert_eq!(said["file"], "Slowly 2.mp4");
+        // An assistant.
+        let mut mcp = Line::new(&s, "mcp");
+        let client = json!({ "protocolVersion": "2025-11-25", "clientInfo": { "name": "test", "version": "1" } });
+        mcp.ask(&mut s, "initialize", client);
+        let mut tool = |s: &mut Shared, name: &str, arguments: Json| -> Json {
+            let call = json!({ "name": name, "arguments": arguments });
+            let (r, _) = mcp.ask(s, "tools/call", call);
+            let all = r["content"].as_array().expect("a list");
+            let text = all.last().expect("one")["text"].as_str().expect("a text");
+            assert_eq!(r["isError"], false, "{text}");
+            serde_json::from_str(text).expect(text)
+        };
+        let open = tool(&mut s, "open_studio", json!({}));
+        assert_eq!(open["rights"]["app"]["write"], true, "{open}");
+        let found = tool(&mut s, "find_commands", json!({ "words": "video saves" }));
+        let export = found["commands"].as_array().expect("a list").iter();
+        let export = export.clone().find(|c| c["method"] == "video.export");
+        assert_eq!(export.expect("it is found")["tool"], "run");
+        let run = json!({ "studio": open["studio"], "commands": [{ "method": "video.export", "params": small("Seen") }] });
+        let begun = tool(&mut s, "run", run);
+        let job = &begun["results"][0]["result"];
+        assert_eq!(job["state"], "running", "{begun}");
+        let waits = json!({ "studio": open["studio"], "commands": [{ "method": "jobs.wait", "params": { "job": job["job"] } }] });
+        let done = tool(&mut s, "query", waits);
+        assert_eq!(done["results"][0]["result"]["file"], "Seen.mp4", "{done}");
+        mcp.end();
+        // The person takes it back.
+        s.a.frames(3);
+        s.a.click("No more videos");
+        let told = rpc.next(&mut s);
+        assert_eq!(
+            (&told["method"], &told["params"]["app"]),
+            (&json!("rights.changed"), &json!({ "write": false }))
+        );
+        rpc.end();
+        let all = names(&folder);
+        assert_eq!(all, ["Late.mp4", "Seen.mp4", "Slowly 2.mp4", "Slowly.mp4"]);
+        assert!(all.iter().all(|n| is_film(&folder.join(n))));
+    }
+
+    /// So much and no more, until the person says so. The folder may be gone as well: then nothing is made in its place.
+    #[test]
+    #[ignore = "needs TMDS_ROM"]
+    fn what_programs_may_write_has_an_end() {
+        let mut s = Shared::that_films("join-films-room");
+        let folder = s.allow_videos();
+        s.a.app.host.door.videos().has_written(AT_ONCE - 1000);
+        const REFUSED: &str = "A video was refused";
+        // Whoever only asks is told the same, and the person hears nothing of it.
+        let p = s.a.app.host.caller();
+        let (e, p) = s.while_it(p, |p| {
+            let dry = Options {
+                dry_run: true,
+                ..Options::default()
+            };
+            let e = p.call("video.export", small("race"), &dry, &never);
+            e.expect_err("no room")
+        });
+        assert_eq!(e.why(), Some("used_up"));
+        s.a.frames(2);
+        assert!(!s.a.w.text.contains(REFUSED));
+        let refused = |s: &mut Shared, p| {
+            let refused = s.while_it(p, |p| {
+                p.ask("video.export", small("race")).expect_err("no room")
+            });
+            s.a.frames(3);
+            s.a.says(REFUSED);
+            refused
+        };
+        // The person can say no. Then it is not said again, until the next one.
+        let (_, p) = refused(&mut s, p);
+        s.click_last("No");
+        s.a.frames(3);
+        assert!(!s.a.w.text.contains(REFUSED));
+        // Nor is it if there are no videos any more.
+        let (_, p) = refused(&mut s, p);
+        s.a.click("No more videos");
+        for _ in 0..3 {
+            s.turn();
+        }
+        assert!(!s.a.w.text.contains(REFUSED));
+        s.a.click("Choose a folder for videos\u{2026}");
+        s.until("the folder", |s| s.a.app.videos_folder().is_some());
+        let (e, p) = refused(&mut s, p);
+        assert_eq!((e.kind, e.why()), (Kind::NotAllowed, Some("used_up")));
+        for part in ["20.0 GB each time", "shorter or smaller", "ask the person"] {
+            assert!(e.message.contains(part), "{e}");
+        }
+        assert_eq!(names(&folder), Vec::<String>::new());
+        s.a.frames(2);
+        s.a.click("Allow 20.0 GB more");
+        s.a.frames(2);
+        assert!(!s.a.w.text.contains(REFUSED));
+        std::fs::remove_dir(&folder).expect("removes");
+        let (e, p) = s.while_it(p, |p| {
+            p.ask("video.export", small("race")).expect_err("no folder")
+        });
+        assert_eq!(
+            (e.kind, e.why()),
+            (Kind::Failed, Some("folder_gone")),
+            "{e}"
+        );
+        assert!(e.message.contains("the folder is not there"), "{e}");
+        assert!(!e.message.contains("Videos of programs"), "{e}");
+        assert!(!folder.exists());
+        std::fs::create_dir(&folder).expect("a folder");
+        let (done, _p) = s.while_it(p, |p| p.ask("video.export", small("race")).expect("saves"));
+        assert_eq!(done["file"], "race.mp4");
+        // Somebody drives: that comes first.
+        s.session()
+            .call(Caller::Person, "drive.start", json!({}))
+            .expect("begins");
+        let p = s.a.app.host.caller();
+        let (e, _p) = s.while_it(p, |p| {
+            p.ask("video.export", small("race"))
+                .expect_err("they drive")
+        });
+        assert_eq!((e.kind, e.why()), (Kind::Busy, Some("driving")));
+    }
+}
+
+/// The folder is remembered, **Usual settings** leaves it, and *Forget everything* does not. Joining is off all the same.
+#[test]
+fn the_folder_for_videos_is_remembered() {
+    let dir = Folder::new("join-films-folder");
+    let folder = tmds_rpc::VideosFolder::choose(&dir.0).expect("a good one");
+    let memory = Memory::default();
+    let open = |memory: &Memory| {
+        let mut a = App::with([1100, 800], Box::new(memory.clone()));
+        a.load();
+        a
+    };
+    let mut a = open(&memory);
+    a.app.choose_videos_folder(Some(&folder));
+    a.load();
+    a.app.store_the_last();
+    a.load();
+    drop(a);
+    let mut a = open(&memory);
+    assert_eq!(a.app.videos_folder(), Some(folder));
+    assert!(!a.app.host.door.is_open());
+    a.app.act(&pages::Act::UsualSettings, &a.w.ctx);
+    a.load();
+    assert!(a.app.videos_folder().is_some());
+    a.app.act(&pages::Act::ForgetEverything, &a.w.ctx);
+    a.load();
+    assert_eq!(a.app.videos_folder(), None);
+    drop(a);
+    assert_eq!(open(&memory).app.videos_folder(), None);
 }
 
 /// What nobody has thought through beside a person is refused with a sentence, is in no list, and `commands.get` says so.
@@ -1364,7 +2181,7 @@ fn a_program_drives_a_platform_track() {
 fn the_line_stays_beside_the_large_fields() {
     let mut s = Shared::with_game("join-touch");
     s.switch_on();
-    s.click_last("Programs");
+    s.click_last("Programs and AI");
     s.a.frames(3);
     let there = buttons(&s);
     s.tap("Drive");
@@ -1377,7 +2194,7 @@ fn the_line_stays_beside_the_large_fields() {
     let fields = |s: &Shared| ["Gas", "Brake"].map(|t| s.a.w.find(t).expect(t));
     let on_the_way = fields(&s);
     assert!(
-        !s.a.w.places.iter().any(|(t, _)| t == "Programs"),
+        !s.a.w.places.iter().any(|(t, _)| t == "Programs and AI"),
         "no bar at the bottom"
     );
     assert_eq!(buttons(&s), there);
