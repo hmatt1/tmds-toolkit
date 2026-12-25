@@ -54,6 +54,8 @@ It never changes your game file or your save. Medals and best times in the game 
    everything as you left it. Untick the box if you don't want it to keep your files and settings.
 3. **Home** opens first. Choose **Drive**, pick a track, then press **Play** to watch its ghosts, or **Drive** to race them yourself. The next time **Go on** leads straight to where you were. At the top left is always the way back.
 
+![The page Home. A wide blue button goes on with the last track, below it are Drive, Watch ghosts and Build, then Programs and AI, Library and Explore the game, and the three newest drives](images/home.png)
+
 After the first visit it also works without a network.
 
 Browsers sometimes clear what they keep, so save the drives you care about as files. **Library** shows all that is stored: your game, saves and drives, the newest first.
@@ -107,7 +109,7 @@ It works in the desktop app for Windows, and in Chrome and Edge. Firefox cannot 
 
 ## Many ghosts
 
-![Twenty-eight cars in many colours drive one behind the other over a boost pad and up into a loop in the Stadium, with coloured trails behind them. The list on the right shows the ghosts, each with its time and how much earlier it starts](images/many-ghosts.png)
+![Twenty-eight cars drive one behind the other over a Stadium road and up into a loop, with coloured trails behind them. The list on the right shows the ghosts, each with its time and how much earlier it starts](images/many-ghosts.png)
 
 The page **Ghosts and lines** beside the picture (on a phone **Ghosts**) lists every ghost of the track. Show or hide each one, follow it, and compare its times at the checkpoints. Click a name for more:
 
@@ -125,7 +127,7 @@ Compare your line with the gold one to see where you lose time.
 
 ## Change a drive afterwards
 
-![The editor. Below, the buttons of a drive are bars on a timeline, and one press of Left is selected. Above, the new green line stays on the road where the old, fainter one cut across the grass, and the finish is 0.34 seconds earlier](images/editor.png)
+![The editor. Below, the buttons of a drive are bars on a timeline, and one press of Right is selected. Above, the new green line goes straight through the finish, where the old, fainter one touched the kerb before it, and the finish is 1.22 seconds earlier](images/editor.png)
 
 One bad corner? Follow your drive and press **Edit**. You see every button you pressed, as bars on a timeline. **Draw** a new press, pull its ends, or move
 it, and the car drives the rest again at once: the new line is on the track beside the old one, and you see whether you finish earlier or later. **Ctrl+Z** takes back every step.
@@ -135,7 +137,7 @@ ghosts can't be edited, because the game doesn't store their buttons, but **Stee
 
 ## The physics lab
 
-![A white car slides sideways under a Desert checkpoint. Coloured arrows show where it goes, its engine, grip, gravity and springs, and a bar shows that it needs more grip than there is. On the right, sentences explain this step](images/physics.png)
+![A yellow car slides sideways through a bend in the Desert. Coloured arrows show where it goes, its grip, gravity and springs, and a bar shows that it needs more grip than there is. On the right, sentences explain this step](images/physics.png)
 
 Why did it slide there? **Physics**, on the page **Ghosts and lines** or in the bar while you drive, stops at one step of the race and shows what happened in it: an arrow for everything that pushes the
 car, what each wheel touches, how much grip there is and how much the car needs. Beside it the same is said in sentences, and if you want to know it exactly, with the game's
@@ -147,7 +149,7 @@ In **Build** choose where your new track is to be, Stadium, Desert or Rally: the
 
 **To race on it,** with ghosts and videos as on every other track, press **Race it** after a test drive, or under **More**. A test drive only keeps your best time.
 
-![The track builder: a road with curves and a checkpoint on a grid of grass, seen from above and behind. The next block lies at its end in a green frame. On the left are the pictures of the blocks that fit there, above the picture Undo, Redo and a large button Test drive](images/build.png)
+![The track builder: a road with curves and a checkpoint on a grid of grass, seen from above. The next block lies at its end in a green frame with a tick. On the left are the pictures of the blocks that fit there, above on the right Undo, Redo and a large button Test drive](images/build.png)
 
 **To give your track to a friend,** press **Share it** under **More** in the builder. It makes one small file, a `.tmdstrack`. Your friend drops it on the toolkit, sees what it is, and presses **Open this track**. Parts of the game's own tracks are not in the file: they come out of your friend's own game. The track's name, yours, and your drives go along only if you tick them.
 
@@ -214,44 +216,36 @@ The models belong to the makers of the game.
 
 <table>
 <tr>
-<td width="50%"><img src="images/drive-finish.png" alt="The red finish of a Stadium track, and over it two lines: Your first time here, 0:16.70, gold medal, and Stored as Drive 1. Below are the buttons Watch it, Restart and others"></td>
-<td width="50%"><img src="images/library.png" alt="The Library page, with the game, a save and three drives, each with its time, its track and buttons such as Watch it, Rename and Move to the bin, and the way into the recycle bin at the top"></td>
+<td width="50%"><img src="images/drive-finish.png" alt="The red finish of a Stadium track, and over it two lines: Your first time here, 0:16.70, gold medal, and Stored as Drive 1. Below are the buttons Watch, Restart and others"></td>
+<td width="50%"><img src="images/library.png" alt="The Library page, with the game, a save and three drives, each with its time, its track and buttons such as Watch, Save as a file, Rename and Move to the bin"></td>
 </tr>
 <tr>
 <td align="center">The <b>finish</b>. The drive is stored already.</td>
-<td align="center">The <b>Library</b>: your drives and what else the toolkit keeps for you, with a recycle bin. The save is made up.</td>
+<td align="center">The <b>Library</b>: your drives and what else the toolkit keeps for you. The save is made up.</td>
 </tr>
 <tr>
-<td><img src="images/ghosts.png" alt="The blue car of the gold medal ghost on a Stadium track, seen from behind, with a play bar below. On the right are the three medal ghosts and gold's lead over silver at each checkpoint"></td>
-<td><img src="images/your-tracks.png" alt="A list of tracks from a save file on the left, one of them in 3D in the Desert, and its medal goals on the right"></td>
+<td width="50%"><img src="images/tracks.png" alt="The page Tracks: small maps of the tracks in rows for Stadium, Desert and Rally, each with its gold time, and one with your best and a gold medal. Above them a search and buttons for races, platform, puzzles and your own"></td>
+<td width="50%"><img src="images/ghosts.png" alt="The blue car of the gold medal ghost on a Stadium track, seen from behind, with a play bar below. On the right are the three medal ghosts and gold's lead over silver at each checkpoint"></td>
 </tr>
 <tr>
+<td align="center">All <b>tracks</b>, with your best times.</td>
 <td align="center">Watching the medal <b>ghosts</b>.</td>
+</tr>
+<tr>
+<td width="50%"><img src="images/your-tracks.png" alt="A list of tracks from a save file on the left, one of them in 3D in the Desert, and its medal goals on the right"></td>
+<td width="50%"><img src="images/cars.png" alt="The Desert car in one of its skins, with small pictures of all skins on the left and a comparison of the three cars on the right"></td>
+</tr>
+<tr>
 <td align="center"><b>Your tracks</b>, from a save file. This one is made up for the picture.</td>
-</tr>
-<tr>
-<td width="50%"><img src="images/tracks.png" alt="The Stadium B1 track seen from above at sunset, with three airships over it, numbered checkpoints, and its medal times on the right"></td>
-<td width="50%"><img src="images/tracks-desert.png" alt="A Desert track from above, with a loop, a steep wall and five numbered checkpoints"></td>
-</tr>
-<tr>
-<td align="center">A whole <b>Stadium</b> track from above, at sunset.</td>
-<td align="center">A <b>Desert</b> track. The yellow frames are its checkpoints.</td>
-</tr>
-<tr>
-<td><img src="images/cars.png" alt="The Desert car in one of its skins, with small pictures of all skins on the left and a comparison of the three cars on the right"></td>
-<td><img src="images/block-finish.png" alt="The Stadium finish block, with its footprint box and the pink finish line"></td>
-</tr>
-<tr>
 <td align="center">The Desert <b>car</b>, with its skins on the left and how it compares on the right.</td>
-<td align="center">The Stadium <b>finish</b> block. The blue box is the space it takes up on the editor's grid, and the pink frame is the invisible finish line.</td>
 </tr>
 <tr>
-<td><img src="images/sounds.png" alt="A list of music and sound effects with play buttons on the left, and all notes of the Stadium race music as coloured bars in the middle"></td>
-<td></td>
+<td width="50%"><img src="images/blocks.png" alt="The Stadium finish block in 3D, with boxes and a pink frame around it. On the left are the start, the finish and the multilap block, on the right what the lines show"></td>
+<td width="50%"><img src="images/sounds.png" alt="A list of music and sound effects with play buttons on the left, and all notes of the Stadium race music as coloured bars in the middle"></td>
 </tr>
 <tr>
+<td align="center">The Stadium <b>finish</b> block. The boxes are the space it takes up on the editor's grid, and the pink frame is the invisible finish line.</td>
 <td align="center">The <b>music</b> of the Stadium races, note by note. Press Play to hear it.</td>
-<td></td>
 </tr>
 </table>
 
@@ -273,6 +267,8 @@ browser; it is tried on Windows, and not yet on macOS and Linux.
 ## Teach a computer to drive
 
 With Python you can train a small AI that learns a race by itself, without a ghost to copy: 256 cars try at once, with the game's exact physics. On Stadium B1 the first ones finish after some seconds, and after two minutes or so nearly all tries do, the best faster than gold. Then you open the file with its tries here and see them all drive. Of 17 tracks that we have tried it learned 12; loops, steep walls and platform tracks still defeat it.
+
+![A Stadium track from above with 2,469 tries of an AI at once: a dense band of lines in yellow, orange and pink lies on the road, and thinner ones fly off it at the bends. Tiny cars are all over it](images/tries.png)
 
 You pick what it sees, what it is paid for and when a try ends. **[training.md](training.md)** begins with three steps that fit on one page.
 

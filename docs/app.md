@@ -44,8 +44,7 @@ text's name or else words to search for. Case does not matter. On a race, `--gho
 (`gold,silver`; the camera is behind the first) and `--time <seconds>` puts them at a race time, paused (`SourceView::ghosts`).
 Anything not found becomes the error line
 and is printed to stderr, without repeating what was typed: it can be a path in the wrong place.
-They make documentation screenshots reproducible: several in `docs/images/` were captured this way. Those with drives and many ghosts are painted by the app
-without a window, as `app_review_renders.rs` does it.
+The pictures in `docs/images/` are set with them as well, all by one command ([development.md](development.md), "The pictures in README and guide").
 
 On Windows and Linux the app first tries Vulkan alone, on a real graphics card (`app::start_with`). If there is none, it starts everything there is and lets wgpu choose, as it always did before; on
 Windows that is Vulkan, DX12 and OpenGL. Set `WGPU_BACKEND=dx12` (or `vulkan`, `gl`) to force one; then, and with `WGPU_POWER_PREF` or `WGPU_ADAPTER_NAME`, Vulkan is not tried first.
