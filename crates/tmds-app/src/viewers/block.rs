@@ -1,5 +1,5 @@
 //! The page of a block of one's own, a `.tmdsblock` (`docs/studio/own-blocks.md` 8): what it is and whose, what is worth knowing before one drives on it, and the way onto a track. Everything
-//! in such a file but its shapes can be a stranger's words: names are checked by the reader, and nothing else of them is shown.
+//! in such a file but its shapes can be a stranger's words: names are checked by the reader, those inside of a look here, and nothing else of them is shown.
 
 use std::rc::Rc;
 
@@ -55,6 +55,53 @@ fn part(p: &Part, is_lifted: bool) -> String {
         ),
         None => format!("Seen: {seen}. Driven on: the game's block"),
     }
+}
+
+/// So many names are shown, and so much of each.
+const NAMES: usize = 40;
+const LONGEST: usize = 80;
+
+/// The names inside of its looks: whoever gets the file can read them, and they can be those of people and folders.
+fn names_inside(file: &BlockFile) -> Vec<String> {
+    let (mut names, mut is_unread) = (std::collections::BTreeSet::new(), false);
+    for (_, look) in file.looks() {
+        match look.words() {
+            Some(words) => names.extend(words.names),
+            None => is_unread = true,
+        }
+    }
+    let never = tmds_core::names::is_never_in_a_name;
+    let shown = |n: &String| -> String {
+        let short = n.chars().take(LONGEST);
+        short.map(|c| if never(c) { '?' } else { c }).collect()
+    };
+    let mut said = Vec::new();
+    if !names.is_empty() {
+        let first: Vec<String> = names.iter().take(NAMES).map(shown).collect();
+        let more = names.len().saturating_sub(NAMES);
+        let more = if more > 0 {
+            format!(" and {more} more")
+        } else {
+            String::new()
+        };
+        said.push(format!(
+            "Names inside of its look, which everybody can read who gets the file: {}{more}.",
+            first.join(", ")
+        ));
+    }
+    if file.looks().next().is_some() {
+        said.push(
+            "Pictures can hold more than names: a photo often says where and when it was taken."
+                .into(),
+        );
+    }
+    if is_unread {
+        said.push(
+            "The names inside of a look can't be read, so nobody can say here what stands in it."
+                .into(),
+        );
+    }
+    said
 }
 
 impl BlockPage {
@@ -153,6 +200,11 @@ impl BlockPage {
                 "It was made from {from}, so it is for your own computer, not for giving away."
             ));
         }
+        if origin.answer() == FromTheGame::NobodyCanSay {
+            let text = "Nobody can say here whether something of the game is in it. Give it away only if you know that there is nothing.";
+            page.said.push(text.into());
+        }
+        page.said.extend(names_inside(file));
         page
     }
 }

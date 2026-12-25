@@ -80,6 +80,68 @@ pub struct Export {
     pub saves: bool,
     /// Not by itself: a file is easily passed on, and the game must not be.
     pub game: bool,
+    /// The same of blocks with something of the game in them. With the game they are in it as well: then the file is for oneself anyway.
+    pub blocks: bool,
+}
+
+/// The blocks of the library, as far as it matters for a file that somebody may pass on (`docs/studio/own-blocks.md` 6, 5).
+#[derive(Default)]
+pub struct BlocksToExport<'a> {
+    pub count: usize,
+    /// With something of the game in them.
+    pub of_the_game: usize,
+    /// The names of those of which nobody can say it.
+    pub unsure: Vec<&'a str>,
+    /// Some have a look of their own.
+    pub have_looks: bool,
+}
+
+/// `"Hill" and "Dune"`, and how many more.
+fn some_names(names: &[&str]) -> String {
+    const MOST: usize = 5;
+    let mut all: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
+    if all.len() > MOST {
+        all.truncate(MOST);
+        all.push(format!("{} more", names.len() - MOST));
+    }
+    let last = all.pop().unwrap_or_default();
+    match all.is_empty() {
+        true => last,
+        false => format!("{} and {last}", all.join(", ")),
+    }
+}
+
+impl BlocksToExport<'_> {
+    /// How many are left out, and why. `None`: none.
+    fn left_out(&self, with_them: bool) -> Option<String> {
+        let n = self.of_the_game;
+        match n {
+            _ if n == 0 || with_them => None,
+            1 => Some("1 block is left out: something of the game is in it, and that must not be passed on.".into()),
+            _ => Some(format!("{n} blocks are left out: something of the game is in them, and that must not be passed on.")),
+        }
+    }
+
+    fn doubts(&self) -> Option<String> {
+        let one = self.unsure.len() == 1;
+        (!self.unsure.is_empty()).then(|| {
+            format!(
+                "Nobody can say whether something of the game is in {}. Look at {} before you pass this file on.",
+                some_names(&self.unsure),
+                if one { "it" } else { "them" }
+            )
+        })
+    }
+
+    /// What is said when the file is there: a space, and the sentences.
+    pub fn after(&self, with_them: bool) -> String {
+        let is_in_it = with_them && self.of_the_game > 0;
+        let own = is_in_it.then(|| {
+            "Blocks with something of the game are in it: keep it for yourself.".to_owned()
+        });
+        let all = [own, self.left_out(with_them), self.doubts()];
+        all.into_iter().flatten().map(|t| format!(" {t}")).collect()
+    }
 }
 
 /// What came of asking the browser.
@@ -320,6 +382,9 @@ impl Place {
             }
             (Trouble::TooMany, _) => {
                 "the list of your library is as long as it can be. Delete something for good first."
+            }
+            (Trouble::NoRoomForBlocks, _) => {
+                "all blocks together would be too large. Delete one in the recycle bin for good first."
             }
             (Trouble::Damaged, _) if n > 1 => "they were damaged while they were stored.",
             (Trouble::Damaged, _) => "it was damaged while it was stored.",
@@ -615,8 +680,8 @@ pub struct Shown<'a> {
     pub own_settings: bool,
     /// Things there that this version does not know.
     pub others: usize,
-    /// Blocks of one's own are kept, which older versions leave out of a file.
-    pub has_blocks: bool,
+    /// Blocks of one's own.
+    pub blocks: BlocksToExport<'a>,
     pub trouble: Option<Trouble>,
     /// The dialog is open, or a file is being read.
     pub busy: bool,
@@ -1178,7 +1243,8 @@ fn question(s: &Shown<'_>) -> String {
 
 /// First what is to be in the file, then the button that makes it.
 fn export(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
-    let kept = |rows: &[Row<'_>]| rows.iter().any(|r| r.state.is_kept());
+    let count = |rows: &[Row<'_>]| rows.iter().filter(|r| r.state.is_kept()).count();
+    let kept = |rows: &[Row<'_>]| count(rows) > 0;
     let (game, saves) = (kept(s.game.as_slice()), kept(&s.saves));
     let rest = kept(&s.ghosts) || kept(&s.singles);
     let Some(what) = s.export else {
@@ -1189,6 +1255,7 @@ fn export(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
             *s.export = Some(Export {
                 saves: true,
                 game: false,
+                blocks: false,
             });
         }
         return None;
@@ -1216,7 +1283,22 @@ fn export(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
                  of its driver.",
             );
         }
-        if s.has_blocks {
+        let blocks = &s.blocks;
+        if blocks.of_the_game > 0 && !what.game {
+            ui.checkbox(&mut what.blocks, "Blocks with something of the game in them");
+            let text = blocks.left_out(what.blocks);
+            ui.weak(text.unwrap_or_else(|| "For yourself only: they must not be passed on.".into()));
+        }
+        if let Some(text) = blocks.doubts() {
+            ui.weak(text);
+        }
+        if blocks.have_looks {
+            ui.weak(
+                "The looks of your blocks come with the names that somebody has given to objects, materials and pictures: sometimes that of a person or a folder. \
+                 The page of a block shows them.",
+            );
+        }
+        if blocks.count > 0 {
             ui.weak("Older versions of the toolkit leave your blocks out. Keep this file.");
         }
         ui.weak("Tracks that you have built are in it whole, also copies of the game's own tracks: this file is meant for yourself. To give a track to somebody, use Share it in the builder.");
@@ -1224,6 +1306,9 @@ fn export(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
         if s.bin.is_some() {
             ui.weak("Nor is what is in the recycle bin: put back first what you want in it.");
         }
+        let is_left_out = !(what.game || what.blocks);
+        let others = count(&s.ghosts) + count(&s.singles);
+        let rest = others > if is_left_out { blocks.of_the_game } else { 0 };
         let any = rest || saves && what.saves || game && what.game;
         ui.horizontal_wrapped(|ui| {
             let make = egui::Button::new("Save the file…");

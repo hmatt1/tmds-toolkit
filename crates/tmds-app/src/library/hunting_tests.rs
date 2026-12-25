@@ -1294,6 +1294,7 @@ fn a_library_is_asked_about_once() {
         &pages::Act::Export(pages::Export {
             saves: true,
             game: false,
+            blocks: false,
         }),
         &a.w.ctx.clone(),
     );
