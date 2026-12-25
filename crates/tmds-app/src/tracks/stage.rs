@@ -7,7 +7,7 @@ use tmds_core::tracks::{self as core, TimeOfDay};
 use tmds_render::{self as tr, Camera, DrawInstance, ModelTransform, Renderer};
 use web_time::{Duration, Instant};
 
-use super::my_block::MyBlock;
+use super::in_place::Stand;
 use super::order::{DrawOrder, Order};
 use super::scene::{self, Bounds, Converter, Lamp, Motion, Plan};
 use crate::cars::draw::Read;
@@ -280,14 +280,14 @@ impl Stage {
 
     /// The instances of the models loaded so far, in the order last set, with `cars` (their `drawOrder` first, in that order)
     /// where the game draws them: after the backdrop of the same value, before every piece (cars.md §2.7).
-    /// `mine`: a block of somebody's own, and the draws in whose place it stands.
+    /// `others`: what stands in the place of the game's models, and at which draws.
     pub fn instances<'a>(
         &'a self,
         camera: &Camera,
         sky_angle: Option<i32>,
         sky_scale: f32,
         cars: Vec<(u8, DrawInstance<'a>)>,
-        mine: Option<(&'a MyBlock, &[usize])>,
+        others: &[Stand<'a>],
     ) -> Vec<DrawInstance<'a>> {
         let mut out = Vec::with_capacity(self.plan.draws.len() + cars.len());
         let mut cars = cars.into_iter().peekable();
@@ -306,11 +306,10 @@ impl Stage {
                 && let Some(gpu) = &m.gpu
             {
                 let place = self.transform(&d.motion, camera, sky_angle, sky_scale);
-                if let Some((block, places)) = mine
-                    && places.contains(&i)
-                {
+                if let Some(other) = others.iter().find(|s| s.draws.contains(&i)) {
                     let is_gate = self.plan.specs[d.spec].usage == scene::Use::StartGate;
-                    out.extend(block.instances(place, is_gate.then_some((m, self.lamp))));
+                    let gate = is_gate.then_some((m, self.lamp));
+                    out.extend(other.who.instances(place, gate));
                     continue;
                 }
                 let lit = m.lit.as_ref();

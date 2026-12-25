@@ -55,6 +55,9 @@ mod ghosts;
 mod glass_tests;
 mod held_lines;
 mod held_over;
+mod in_place;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod in_place_tests;
 #[cfg(all(test, feature = "review-renders"))]
 mod lift_renders;
 mod looks;

@@ -346,7 +346,7 @@ fn write_lifted_blocks() {
                     s.clear_alpha = 31;
                     let target = r.create_target(1280, 800).expect("target");
                     stage.set_order(eye, false);
-                    let instances = stage.instances(&s.camera, None, fit.sky, Vec::new(), None);
+                    let instances = stage.instances(&s.camera, None, fit.sky, Vec::new(), &[]);
                     r.render_scene(&target, &instances, &s, &[])
                         .expect("renders");
                     let img = pollster::block_on(r.read_rgba(&target)).expect("readback");
