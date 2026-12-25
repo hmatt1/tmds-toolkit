@@ -93,13 +93,31 @@ Built is all of 3, the lines about the best time with 6. In the code: `finished.
 
 Where there is less room in `localStorage`, the newest are left there and the next visit says how many are missing, and that the tab they were driven in may still be open. A place is only emptied if it is as it was read: the other tab may be there still. What begins in another way is a newer version's and stays. Whether anything is left there is for the library's box alone, not for the switch. **Known limit:** a drive that waits there and is stored, and then deleted for good in another tab before the place is emptied, comes back once.
 
-**A full library** (1,000 things outside the bin, until an export can be several files): nothing is lost. The line says *3 finished drives are not stored: your library is full*, **Save them as a file** and **Make room…** are beside it, and as soon as something is moved to the bin the next one goes in.
+**A full library** (1,000 things outside the bin, until an export can be several files; **the last 50 places are not for drives that are stored by themselves,** so that a library full of them keeps out no track that somebody has built): nothing is lost. The line says *3 finished drives are not stored: your library is full*, **Save them as a file** and **Make room…** are beside it, and as soon as something is moved to the bin the next one goes in.
 **Make room…** is the beginning of tidying up (7): it shows the 100 oldest drives that nobody has touched, of all tracks, and moves them to the bin as one change with one **Undo**. The table of 7 says what stays; besides, every drive stays that was the best when it was driven, which has the first of each medal in it. Only drives that are known to be in one go take one of these places, and nothing goes of which nobody knows how it was driven (`going` in the list). *Untouched* is a mark of its own in the list, `by_itself`: a name, looks, **Mine**, **Save as a file** or the way back out of the bin take it away for good, and what was kept by a click never has it. What the card shows is looked at again at the click. In the library
 and on their tracks they are there like any other, as only open; what they are not is safe from a crash. A thousand finished drives are some six hours of nothing but finishing, so export in several files comes right after this, and before tidying up.
 
 **On its track** are the best and the newest five of those that were stored by themselves and that nobody has touched. Whatever else is there keeps its place, with a five of its own. One that was brought there goes back when a newer one comes, by the rules of 7, and nothing takes that for removing. They come without a tick, but for the best; a tick is remembered for as long as the window is open, and is no reason to stay. **Bring all here** asks from 20 on.
 
 **Two marks are written from now on,** so that later nobody has to guess: `from` in the list, and part 3 in the file (6).
+
+### 3.2 The drive that solves a puzzle: a proposal, not built
+
+**The question.** *Race it* on a solution stores each finish, with the solution's name. *Drive* in the builder does not: it is a test drive, of which only the best time stays, with its buttons, in the solution. But in the game that drive is the puzzle.
+
+**Proposed: yes, store it like any finish,** under the solution's name. Four things belong to it:
+
+| | Proposed | Why |
+|---|---|---|
+| **1. Making room goes by the puzzle** | For what stays, all solutions of one puzzle count as one track: its ten best, the first finish, each former best | **Without this it should not be built.** Every block that is changed makes another layout, and so another track. Of each of them the first finish and the ten best stay, and a drive whose layout is gone fits no track and is never offered (`untouched_drives`). Whoever builds and drives by turns would fill the library with what nobody can clear away in one step |
+| **2. The card stays,** with one line more: *Stored as Drive 12* | instead of the line of 3 | *Back to building* and *Next puzzle* have to be somewhere |
+| **3. With *Store finished drives* off** it is as today | only the best time stays | else everybody would be asked about a drive whenever they go back to building |
+| **4. Nobody drives along** | as today; for that there is *Race it* | the game has nobody there either |
+
+- **Never stored:** *Drive from here*, a program's drive, and a test drive on a track of one's own. The time in the solution stays besides: it is there also when the ghost is in the bin.
+- **What one has to know:** a stored drive can only be watched while the solution is laid out as it was then. After another block the library says *on an earlier state of your solution*. Its buttons are in the solution as well, but only those of the best on each layout.
+- **Where:** `persons_finish` in `kept.rs` would let a drive through that tests a solution from its start, if finished drives are stored. `is_by_itself` and `needs_no_card` (`finish_line.rs`), `race_the_chosen` (`rival.rs`) and `bring_ghosts` (`on_track.rs`) stay as they are: they ask `is_test`. New is the key by which `untouched_drives` groups (`best.rs`), and the line on the card.
+- **The other way,** if that is too much: store only a finish that is the best on this puzzle so far. That needs nothing for making room, but then some finishes are stored and others are not, and somebody has to be told which.
 
 ## 4. R from anywhere
 

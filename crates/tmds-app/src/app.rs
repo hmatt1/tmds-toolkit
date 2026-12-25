@@ -650,7 +650,13 @@ impl eframe::App for TmdsApp {
         #[cfg(not(target_arch = "wasm32"))]
         self.film_at_start(ctx);
         #[cfg(not(target_arch = "wasm32"))]
-        self.asks_before_closing(ctx);
+        {
+            self.asks_before_closing(ctx);
+            // Nothing is painted there, but a track that was built just before is stored all the same.
+            if crate::widgets::window_is_hidden(ctx) {
+                self.follow_unseen(ctx);
+            }
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]

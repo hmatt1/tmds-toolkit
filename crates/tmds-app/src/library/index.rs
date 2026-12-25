@@ -29,6 +29,8 @@ const MAX_TO_CHANGE: usize = 3_900_000;
 pub const MAX_ITEMS: usize = 5000;
 /// Things that are kept. No more than one exported file can hold, as long as there can be only one.
 pub const MAX_KEPT: usize = super::bundle::MAX_THINGS;
+/// So many of these places no drive takes that is stored by itself: a library full of them must not keep out a track that somebody has built.
+pub const FOR_TRACKS: usize = 50;
 /// Saves that are kept or open: all of them are read at the start.
 pub const MAX_SAVES: usize = 20;
 
@@ -38,6 +40,8 @@ pub const SAVE: &str = "save";
 pub const GHOST: &str = "ghost";
 pub const MODEL: &str = "model";
 pub const SCRIPT: &str = "script";
+/// A track that was built here. Its name on this list is ours, and not the one that somebody has given it.
+pub const TRACK: &str = "track";
 /// Something that was in the storage when the list was lost, and is none of these.
 pub const OTHER: &str = "other";
 /// Where a ghost is from ([`Item::from`]): the person has driven it here.
@@ -240,6 +244,12 @@ pub enum Edit {
         new: NewItem,
         how: &'static str,
     },
+    /// Newer bytes of a track, which changes all the time. What it was goes at once: its file has the states that somebody can go back to.
+    Rewrite {
+        id: String,
+        file: String,
+        new: NewItem,
+    },
     Rename {
         id: String,
         file: String,
@@ -292,7 +302,7 @@ impl Edit {
     /// What comes with bytes.
     pub fn new_item(&self) -> Option<&NewItem> {
         match self {
-            Self::Keep(new) | Self::Replace { new, .. } => Some(new),
+            Self::Keep(new) | Self::Replace { new, .. } | Self::Rewrite { new, .. } => Some(new),
             Self::Rename { .. }
             | Self::Place { .. }
             | Self::Forget { .. }
@@ -626,6 +636,17 @@ impl Index {
         self.kept().count() >= MAX_KEPT || self.items.len() >= MAX_ITEMS
     }
 
+    /// The same for a drive that is to be stored by itself: see [`FOR_TRACKS`].
+    pub fn is_full_for_drives(&self) -> bool {
+        self.is_full() || self.has_all_drives()
+    }
+
+    /// Whether that is so because of what is kept, and not of what is in the bin.
+    pub fn has_all_drives(&self) -> bool {
+        let others = self.kept().filter(|i| i.kind != TRACK).count();
+        others >= MAX_KEPT - FOR_TRACKS || self.kept().count() >= MAX_KEPT
+    }
+
     /// How many bytes these have together. Several things in the bin can have the same.
     pub fn len_of<'a>(items: impl Iterator<Item = &'a Item>) -> u64 {
         let mut seen = std::collections::HashSet::new();
@@ -842,6 +863,24 @@ impl Index {
                 self.lets_go(&name);
                 self.changed(now);
             }
+            Edit::Rewrite { id, file, new } => {
+                if self.item(id).is_some_and(|i| i.file == new.file) {
+                    // Another window has stored exactly this.
+                    return Ok(());
+                }
+                if self.with_file(&new.file).is_some() {
+                    return Err(Trouble::Changed);
+                }
+                let item = self.meant(id, file)?;
+                item.kind = new.kind.into();
+                item.name.clone_from(&new.name);
+                item.file.clone_from(&new.file);
+                item.len = new.len;
+                item.updated = Some(now);
+                self.wants(&new.file);
+                self.lets_go(file);
+                self.changed(now);
+            }
             Edit::Rename { id, file, name } => {
                 let i = self.meant(id, file)?;
                 i.name.clone_from(name);
@@ -1018,6 +1057,8 @@ impl Index {
             SAVE => format!("s{number}"),
             // A file, not a ghost of an open project: those are `g1`.
             GHOST => format!("gf{number}"),
+            // The same for a track.
+            TRACK => format!("tf{number}"),
             _ => format!("f{number}"),
         };
         self.made = Some(id.clone());

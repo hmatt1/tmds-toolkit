@@ -22,7 +22,7 @@ use crate::library::bundle::{self, Bundle};
 use crate::library::ghost::{Facts, Races, names, race_name};
 use crate::library::index::{
     ASKED, DRIVE, Edit, FILE, GAME, GHOST, Index, Item, MAX_SAVES, MODEL, Meant, NewItem, OTHER,
-    SAVE, SCRIPT, Setting, how,
+    SAVE, SCRIPT, Setting, TRACK, how,
 };
 use crate::library::pages::{self, Act, Export, HERE, Place, Promise, Saves, State, Thing};
 use crate::library::store::{Answer, Before, Trouble, now};
@@ -51,6 +51,10 @@ mod best;
 #[path = "remembered.rs"]
 mod remembered;
 
+/// Tracks that are built here.
+#[path = "built.rs"]
+mod built;
+
 use bin::{Bin, Leaving, Others};
 use hunting::Hunt;
 use on_track::Links;
@@ -71,8 +75,16 @@ const LOOK_EVERY: Duration = Duration::from_millis(250);
 const WAIT_FOR_LIBRARY: Duration = Duration::from_secs(2);
 
 /// Why a ghost cannot be watched.
-const NO_RACE: &str =
-    "It fits none of the game's races and platform tracks, so there is no track to show it on.";
+/// Of a ghost that says which layout it was driven on, and that is none of the game's, nor one in an open save.
+const NOT_OPEN: &str = "It was driven on a track that somebody has built. Open the save which has that track to watch it.";
+
+/// Why a ghost of a track that is built here cannot be watched: it is laid out in another way by now. Its name is not said: this is written into the log.
+const EARLIER: &str = "It was driven on a track of yours as that was before you changed it. It can be watched as soon as the track is like that again.";
+
+/// The same of a solution of a puzzle.
+const EARLIER_SOLUTION: &str = "It was driven on a solution of yours as that was before you changed it. It can be watched as soon as the solution is like that again.";
+
+const NO_RACE: &str = "It fits none of the game's races, platform tracks and puzzles, so there is no track to show it on.";
 
 /// The view a game opens on, by title: what most people come for.
 pub const FIRST_VIEW: &str = "Tracks";
@@ -240,6 +252,8 @@ pub enum Do {
     /// The same with the window.
     #[cfg(not(target_arch = "wasm32"))]
     CloseWindow,
+    /// A track that is stored nowhere, by its number: for good.
+    DeleteTrack(u32),
 }
 
 impl Do {
@@ -249,7 +263,7 @@ impl Do {
             Self::Undo(_) | Self::PutBack(..) | Self::MoveBack(_) | Self::NotYours(..) => "Undo",
             Self::AskDelete(_) => "Delete for good…",
             Self::Delete(all) if all.len() > 1 => "Delete them for good",
-            Self::Delete(_) => "Delete it for good",
+            Self::Delete(_) | Self::DeleteTrack(_) => "Delete it for good",
             Self::OpenBin => "Open the recycle bin",
             Self::Whose(_, true) => "Mine",
             Self::Whose(_, false) => "A friend's",
@@ -353,7 +367,7 @@ impl Notice {
 
     /// It asks whether something is to be deleted for good.
     fn asks_to_delete(&self) -> bool {
-        matches!(self.what.first(), Some(Do::Delete(_)))
+        matches!(self.what.first(), Some(Do::Delete(_) | Do::DeleteTrack(_)))
     }
 
     /// It has ghosts that are nowhere else.
@@ -447,6 +461,8 @@ pub struct Desk {
     races: Option<Races>,
     /// Which of the ghosts are on their track.
     pub links: Links,
+    /// Which of the tracks are in the project.
+    pub built: built::Built,
     pub bin: Bin,
     pub hunt: Hunt,
     /// Drives that would go into the bin, while somebody looks at them.
@@ -521,6 +537,7 @@ impl Desk {
             importing: None,
             races: None,
             links: Links::default(),
+            built: built::Built::default(),
             bin: Bin::default(),
             hunt: Hunt::default(),
             room: None,
@@ -679,6 +696,7 @@ impl TmdsApp {
     }
 
     fn close_game(&mut self) {
+        self.put_tracks_aside();
         self.source_views.clear();
         self.hold_looks();
         self.host.close_game();
@@ -1083,11 +1101,12 @@ impl TmdsApp {
             && let Some((file, number)) = self.desk.ghosts_waiting.pop_front()
         {
             let by_hand = number >= self.desk.by_hand_from;
-            let (hash, places) = (file.sha1.clone(), self.places_for(&file.facts));
+            let (hash, places) = (file.sha1.clone(), self.places_for(&file.facts, None));
+            let here = self.open_race();
+            let here = here.filter(|t| self.is_of(&file.facts, *t));
             self.has_file(&hash);
             self.desk.links.is_from(&hash, FILE);
             // Where it can be seen at once.
-            let here = self.open_race().filter(|t| places.contains(t));
             let index = self.desk.library.index();
             if index.is_some_and(|i| i.with_file(&hash).is_some()) {
                 let what = if places.is_empty() {
@@ -1145,7 +1164,7 @@ impl TmdsApp {
         let mut watch = None;
         if let Some(held) = alone {
             text.push_str(&self.where_it_fits(&held.file, held.on.as_deref()));
-            let places = self.places_for(&held.file.facts);
+            let places = self.places_for(&held.file.facts, held.on.as_deref());
             watch = (!places.is_empty()).then(|| Do::Watch(held.file.sha1.clone()));
         }
         let full = self.full_text();
@@ -1175,8 +1194,8 @@ impl TmdsApp {
         let mut text = HERE.ghosts_kept(ids.len());
         let mut watch = None;
         if let (1, Some(facts)) = (ids.len(), item.ghost.clone()) {
-            let places = self.places_for(&facts);
-            text.push_str(&self.fits(&facts, &places));
+            let places = self.places_for(&facts, item.on.as_deref());
+            text.push_str(&self.fits(&facts, item.on.as_deref(), &places));
             watch = (!places.is_empty()).then(|| Do::Watch(item.file.clone()));
         }
         self.tell(text, Some(Do::DontKeepGhosts(ids)));
@@ -1187,22 +1206,22 @@ impl TmdsApp {
     }
 
     fn where_it_fits(&mut self, file: &WholeGhost, on: Option<&str>) -> String {
-        let mut places = self.places_for(&file.facts);
-        if let Some(on) = on.and_then(crate::library::ghost::race) {
-            places.retain(|t| *t == on);
-        }
-        self.fits(&file.facts, &places)
+        let places = self.places_for(&file.facts, on);
+        self.fits(&file.facts, on, &places)
     }
 
     /// " It was driven on Desert B2.", for the end of a message.
-    fn fits(&self, facts: &Facts, places: &[TrackSource]) -> String {
+    fn fits(&self, facts: &Facts, on: Option<&str>, places: &[TrackSource]) -> String {
         if self.desk.game.is_none() {
             return " Add your game to watch it.".into();
         }
-        if places.is_empty() {
-            return format!(" {NO_RACE}");
-        }
         let is_sure = facts.track.is_some();
+        if places.is_empty() {
+            return match is_sure {
+                true => format!(" {}", self.why_not_here(facts, on)),
+                false => format!(" {NO_RACE}"),
+            };
+        }
         let how = if is_sure { "was driven on" } else { "fits" };
         format!(" It {how} {}.", names(places))
     }
@@ -1216,8 +1235,18 @@ impl TmdsApp {
         if self.desk.game.is_some() {
             let places = self.places(file, on);
             all.push(match (&places[..], facts.track) {
-                ([], _) => "fits none of the game's races and platform tracks".into(),
-                ([one], Some(_)) => race_name(one),
+                ([], Some(_)) => match (self.had_layout(facts), self.solution_of(facts, on)) {
+                    (Some(was), None) => format!("on an earlier state of your track \"{was}\""),
+                    (Some(was), Some(_)) => {
+                        format!("on an earlier state of your solution \"{was}\"")
+                    }
+                    (None, None) => {
+                        "on a track that somebody has built, in none of the open saves".into()
+                    }
+                    (None, Some(what)) => format!("on {what} that isn't here"),
+                },
+                ([], None) => "fits none of the game's races, platform tracks and puzzles".into(),
+                ([one], Some(_)) => self.place_name(one),
                 (several, _) => format!("fits {}", names(several)),
             });
         }
@@ -1320,6 +1349,16 @@ impl TmdsApp {
                 self.hand_over_saves(None);
                 true
             }
+            // Without the game nobody can say what its blocks are: it waits for it.
+            TRACK if self.desk.game.is_none() => {
+                let base = None;
+                self.desk
+                    .built
+                    .left
+                    .push(crate::library::left_tracks::LeftTrack { base, bytes });
+                true
+            }
+            TRACK => self.host.shell().session().bring_track(&bytes).is_ok(),
             GHOST => {
                 let Some(facts) = new.ghost.clone() else {
                     return false;
@@ -1530,7 +1569,7 @@ impl TmdsApp {
         let index = index.only(|i| match i.kind.as_str() {
             GAME => what.game,
             SAVE => what.saves,
-            GHOST | MODEL | SCRIPT | OTHER => true,
+            GHOST | MODEL | SCRIPT | OTHER | TRACK => true,
             _ => false,
         });
         self.desk.is_exporting = true;
@@ -2123,8 +2162,12 @@ impl TmdsApp {
             #[cfg(not(target_arch = "wasm32"))]
             Some(Do::CloseWindow) => {
                 self.host.window_may_close = Some(self.host.asked_about.clone());
+                let versions = self.host.shell().session().track_versions();
+                self.host.tracks_may_go = Some(versions.clone());
+                self.host.tracks_tried = Some(versions);
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
+            Some(Do::DeleteTrack(number)) => self.delete_track(number),
             None => {}
         }
     }
@@ -2220,6 +2263,14 @@ impl TmdsApp {
 
     // --- the library ----------------------------------------------------------------------------------------
 
+    /// A window that nobody sees has no frames: what is on its way into the library goes on all the same.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn follow_unseen(&mut self, ctx: &egui::Context) {
+        if self.desk.library.is_busy() || self.desk.built.waits() {
+            self.poll_library(ctx);
+        }
+    }
+
     pub(super) fn poll_library(&mut self, ctx: &egui::Context) {
         // Another window may have changed something while this one was not looked at.
         let focus = ctx.input(|i| i.focused);
@@ -2242,6 +2293,7 @@ impl TmdsApp {
         self.save_exported(ctx);
         self.follow_finished(ctx);
         self.follow_ghosts(ctx);
+        self.follow_tracks(ctx);
         if !ctx.input(|i| i.pointer.any_down()) {
             self.keep_looks();
         }
@@ -2249,6 +2301,10 @@ impl TmdsApp {
         if let Some(item) = self.next_read() {
             self.desk.reading = item.kind == GAME;
             self.desk.library.read(&item);
+        } else if let Some(item) = self.next_name() {
+            self.desk.library.read(&item);
+        } else {
+            self.names_are_known();
         }
         #[cfg(target_arch = "wasm32")]
         if let Some(answer) = self.desk.promised.take() {
@@ -2284,7 +2340,8 @@ impl TmdsApp {
             desk.saves.iter().any(is_it)
         };
         let mut saves = index.items.iter().filter(|i| i.kind == SAVE);
-        saves.find(|i| is_good(i) && !is_open(i)).cloned()
+        let save = saves.find(|i| is_good(i) && !is_open(i)).cloned();
+        save.or_else(|| self.next_track())
     }
 
     /// Whether everything that is kept is open, as far as it can be.
@@ -2375,6 +2432,10 @@ impl TmdsApp {
         }
         match done {
             Done::Loaded(Ok((remade, before))) => {
+                // Somebody has looked here again, or another window has made room.
+                if !self.desk.built.was_own_load() {
+                    self.desk.built.try_again();
+                }
                 let n = self.desk.library.index().map_or(0, |i| i.items.len());
                 let there = match before {
                     Before::None => "there was none before".to_owned(),
@@ -2390,6 +2451,7 @@ impl TmdsApp {
                 self.look_at_failures(true);
             }
             Done::Loaded(Err(why)) => {
+                self.desk.built.was_own_load();
                 if why == Trouble::Newer {
                     self.library_trouble(why);
                 } else {
@@ -2406,7 +2468,10 @@ impl TmdsApp {
                 self.has_read(&item, bytes, took);
             }
             Done::Changed(edit, answer) => self.has_changed(edit, answer),
-            Done::Chosen(Setting::Keep(_), Ok(())) => say("remembered whether to keep files"),
+            Done::Chosen(Setting::Keep(_), Ok(())) => {
+                self.desk.built.try_again();
+                say("remembered whether to keep files");
+            }
             Done::Chosen(Setting::Choices(c), Ok(())) => {
                 self.desk.remembered.has_stored(&c, true);
             }
@@ -2440,17 +2505,17 @@ impl TmdsApp {
         }
     }
 
-    /// The storage answers again: ghosts that it had no answer for can be read now.
+    /// The storage answers again: ghosts and built tracks that it had no answer for can be read now. An older version files a track among the others.
     fn answers_again(&mut self) {
         let desk = &mut self.desk;
         let index = desk.library.index();
-        let is_ghost = |id: &str| {
+        let is_one = |id: &str| {
             let item = index.and_then(|i| i.item(id));
-            item.is_some_and(|i| i.own_kind() == GHOST)
+            item.is_some_and(|i| [GHOST, TRACK, OTHER].contains(&i.own_kind()))
         };
         let before = desk.unread.len();
         desk.unread
-            .retain(|id, why| *why != Trouble::Busy || !is_ghost(id));
+            .retain(|id, why| *why != Trouble::Busy || !is_one(id));
         if desk.unread.len() < before {
             desk.links.look_again();
         }
@@ -2467,6 +2532,7 @@ impl TmdsApp {
         }
         // The list here may be an old one, or something has happened all the same.
         match (&edit, answer) {
+            (Edit::Delete(_) | Edit::Forget { .. }, Ok(())) => self.desk.built.try_again(),
             (_, Ok(())) => {}
             (Edit::Delete(_) | Edit::Forget { .. }, Err(Trouble::Left)) => self.desk.library.load(),
             (
@@ -2482,7 +2548,12 @@ impl TmdsApp {
         {
             return;
         }
+        if self.track_is_stored(&edit, answer) {
+            return;
+        }
         match (edit, answer) {
+            // Only tracks are.
+            (Edit::Rewrite { .. }, _) => {}
             (Edit::Keep(new), Ok(())) => self.has_kept(&new),
             (Edit::Keep(new), Err(why)) => self.has_not_kept(&new, why),
             (Edit::Replace { id: item, new, .. }, answer) => {
@@ -2544,6 +2615,9 @@ impl TmdsApp {
         let wanted = &mut self.desk.wanted;
         let at = wanted.iter().position(|(id, _)| *id == item.id);
         let want = at.and_then(|at| wanted.remove(at)).map(|(_, w)| w);
+        if item.own_kind() == TRACK && item.is_in_bin() {
+            return self.desk.built.learn_name(item, bytes.ok().as_deref());
+        }
         // Forgotten meanwhile, or replaced.
         let index = self.desk.library.index();
         if index.and_then(|i| i.item(&item.id)).map(|i| &i.file) != Some(&item.file) {
@@ -2557,6 +2631,7 @@ impl TmdsApp {
         match (item.kind.as_str(), want) {
             (GAME, _) => self.game_out_of_library(item, bytes, took),
             (SAVE, _) => self.save_out_of_library(item, bytes),
+            (TRACK, _) | (OTHER, None) => self.track_out_of_library(item, &bytes),
             (_, None) => {}
             (GHOST, Some(want)) => self.ghost_out_of_library(item, bytes, want),
             (_, Some(_)) => {
@@ -2674,8 +2749,12 @@ impl TmdsApp {
 
     /// Everything has been forgotten: as for a new visitor.
     fn start_anew(&mut self) {
+        // Before the game is closed: that stores what is not stored yet.
+        self.forget_tracks();
         self.close_game();
         self.host.forget_drives();
+        #[cfg(target_arch = "wasm32")]
+        self.host.forget_left_tracks();
         self.forget_settings();
         let desk = &mut self.desk;
         desk.saves.clear();
@@ -2688,6 +2767,7 @@ impl TmdsApp {
         desk.wanted.clear();
         desk.ghosts.clear();
         desk.links = Links::default();
+        desk.built.forget();
         desk.bin = Bin::default();
         desk.hunt = Hunt::default();
         desk.room = None;
@@ -2780,17 +2860,19 @@ impl TmdsApp {
         }
     }
 
+    fn show_first_view(&mut self) {
+        let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
+        self.mode = view_named(&titles, FIRST_VIEW);
+        self.desk.page = Page::Views;
+    }
+
     pub(super) fn act(&mut self, act: &Act, ctx: &egui::Context) {
         if self.asks_about_drives(act) {
             return;
         }
         match act {
             Act::Add => self.pick_file(ctx),
-            Act::Show(Thing::Game) => {
-                let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
-                self.mode = view_named(&titles, FIRST_VIEW);
-                self.desk.page = Page::Views;
-            }
+            Act::Show(Thing::Game) => self.show_first_view(),
             Act::Show(Thing::Save(id)) => self.show_save(*id),
             Act::Show(Thing::Single) => {
                 self.desk.back = Page::Library;
@@ -2799,9 +2881,10 @@ impl TmdsApp {
             Act::Show(Thing::Stored(id)) => {
                 let index = self.desk.library.index();
                 let item = index.and_then(|i| i.item(id));
-                match item.filter(|i| i.kind == GHOST).map(|i| i.file.clone()) {
-                    Some(file) => self.watch(&file),
-                    None => self.want(id.clone(), Want::Show),
+                match item.map(|i| (i.kind.as_str(), i.file.clone())) {
+                    Some((GHOST, file)) => self.watch(&file),
+                    Some((TRACK, _)) => self.show_track(id),
+                    _ => self.want(id.clone(), Want::Show),
                 }
             }
             Act::Show(Thing::Ghost(id)) => {
@@ -3167,8 +3250,43 @@ impl TmdsApp {
         });
         let shown = desk.kept_single().map(|i| &i.id);
         let singles = items().filter(|i| Some(&i.id) != shown);
+        // The name that somebody has given a track is only known where it is open, and nowhere on the list.
+        let names: HashMap<&str, std::sync::Arc<str>> = {
+            let session = self.host.shell().session();
+            let doc = &session.state().doc;
+            let tracks = items().filter(|i| i.kind == TRACK);
+            let name = |i: &'_ Item| Some(doc.built(desk.built.number_of(&i.id)?)?.name.clone());
+            tracks
+                .filter_map(|i| Some((i.id.as_str(), name(i)?)))
+                .collect()
+        };
+        // Of which puzzle a track is a solution.
+        let solved: HashMap<&str, String> = {
+            let session = self.host.shell().session();
+            let building = &session.state().building;
+            let tracks = items().filter(|i| i.kind == TRACK);
+            let of = |i: &'_ Item| building.record(desk.built.number_of(&i.id)?)?.solves();
+            let of = |i: &Item| Some(format!("Solution of {}", race_name(&of(i)?)));
+            tracks
+                .filter_map(|i| Some((i.id.as_str(), of(i)?)))
+                .collect()
+        };
         let singles = singles.filter_map(|i| {
             let kind = match i.kind.as_str() {
+                TRACK => {
+                    let what = solved.get(i.id.as_str());
+                    let what = what.map_or("Track that you have built", String::as_str);
+                    let (thing, what, state) = stored(i, what);
+                    return Some(pages::Row {
+                        thing,
+                        name: names.get(i.id.as_str()).map_or(i.name.as_str(), |n| &**n),
+                        what,
+                        state,
+                        can_show: desk.game.is_some(),
+                        can_rename: false,
+                        is_ghost: false,
+                    });
+                }
                 MODEL => "Model",
                 SCRIPT => "Script",
                 OTHER => "File",
@@ -3216,7 +3334,7 @@ impl TmdsApp {
             })
             .chain(open)
             .rev();
-        let known = [GAME, SAVE, GHOST, MODEL, SCRIPT, OTHER];
+        let known = [GAME, SAVE, GHOST, MODEL, SCRIPT, OTHER, TRACK];
         let mut page = pages::Shown {
             place: HERE,
             game,

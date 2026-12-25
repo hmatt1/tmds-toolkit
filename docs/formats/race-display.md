@@ -142,7 +142,7 @@ The panels of the speed and of the laps reach over the screen's side, so their o
 
 - **The clock is ours in its place and its digits.** The game's black ones are made for a white card, which would hide a large part of the picture. We take the white digits and the panel of the game's own
   split time and put them into the lower left corner, cut off at the side like the panel of the laps. On a track with laps it is above that.
-- **Target, best time, track and author are left out.** They are in the app's own panels.
+- **Target, best time, track and author are left out.** They are in the app's own panels. That holds for a puzzle, too, where the game's target is gold and *Best* the time in the save (`src/overlay2/ov002_race_hud.cpp:1038`).
 - **On a platform track the retries are where the clock would be,** as on the game's lower screen: its word *Retries* in its own font (`Font20`, there black on white, here white), and the number in the digits of the speed. They blink
   at the finish as the time does, and there is no split. For a ghost that is watched they go up in the picture in which the car jumps back, by its buttons, or else by the jumps of the recording. If neither gives as many as its file says, they are
   there from the finish on. A ghost of which nobody knows them shows its time.

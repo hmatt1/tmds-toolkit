@@ -22,6 +22,8 @@ pub enum Kind {
     Conflict,
     /// The file is there already, and nobody has said that it may be replaced.
     Exists,
+    /// Something else is in that place, and nobody has said that it may be replaced.
+    Occupied,
     /// There is no such thing here: no window, no files, no library.
     Unavailable,
     /// Too much is waiting already, or somebody drives.
@@ -52,6 +54,7 @@ impl Kind {
             Self::NotReady => "not_ready",
             Self::Conflict => "conflict",
             Self::Exists => "exists",
+            Self::Occupied => "occupied",
             Self::Unavailable => "unavailable",
             Self::Busy => "busy",
             Self::NeedsButtons => "needs_buttons",
@@ -83,6 +86,7 @@ impl Kind {
             Self::Busy => 1014,
             Self::Failed => 1015,
             Self::NotReady => 1016,
+            Self::Occupied => 1017,
         }
     }
 
@@ -95,7 +99,7 @@ impl Kind {
             Self::NotNow | Self::NotReady => 4,
             Self::NeedsButtons => 5,
             Self::RefusedFile | Self::TooLarge => 6,
-            Self::Conflict | Self::Exists => 7,
+            Self::Conflict | Self::Exists | Self::Occupied => 7,
             Self::NotAllowed => 8,
             Self::Unavailable => 9,
             Self::Cancelled => 10,

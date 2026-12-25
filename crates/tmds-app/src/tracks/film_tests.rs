@@ -53,7 +53,7 @@ pub fn pixels(gpu: &Gpu, film: &RaceFilm, number: u64, at: Moment) -> Vec<u8> {
 }
 
 /// Reads a texture back.
-fn read(gpu: &Gpu, t: &wgpu::Texture) -> Vec<u8> {
+pub(super) fn read(gpu: &Gpu, t: &wgpu::Texture) -> Vec<u8> {
     let row = (4 * t.width()).next_multiple_of(256);
     let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: None,

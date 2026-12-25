@@ -327,10 +327,10 @@ impl Session {
     fn race_the_chosen(&mut self) {
         let rival = self.state().rival();
         match &mut self.state_mut().drive {
-            Driving::At(w) if w.who == Caller::Person => {
+            Driving::At(w) if w.who == Caller::Person && !w.is_test() => {
                 (w.against, w.is_fixed) = (rival, false);
             }
-            Driving::Preparing(p) if p.who == Caller::Person => {
+            Driving::Preparing(p) if p.who == Caller::Person && !p.is_test() => {
                 (p.against, p.is_fixed) = (rival, false);
             }
             _ => {}

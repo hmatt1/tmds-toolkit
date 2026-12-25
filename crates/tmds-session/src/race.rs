@@ -8,11 +8,12 @@ use tmds_core::ghosts::{
 };
 use tmds_core::pieces::Environment;
 use tmds_core::tracks::{Chase1Params, HudTime, Track, TrackKind, TrackSource, fx};
-use tmds_sim::World;
+use tmds_sim::{MAX_TRIGGERS, World};
 
 use crate::cameras::Cameras;
 use crate::document::{Document, Whose};
 use crate::drive::COUNTDOWN;
+use crate::error::Error;
 use crate::jobs::JobId;
 use crate::names::GhostKey;
 
@@ -374,13 +375,46 @@ pub struct Race {
     pub(crate) along: Option<crate::rival::Along>,
 }
 
-/// Whether a track can be driven here, as far as its name says that: the game's races and platform tracks (`docs/studio/more-tracks.md`).
+/// Whether a track can be driven here, as far as its name says that: races and platform tracks, the game's and those that somebody has built, and puzzles as
+/// they are given (`docs/studio/more-tracks.md`).
 pub fn can_drive(t: &TrackSource) -> bool {
-    matches!(t.kind, TrackKind::Race | TrackKind::Platform) && t.as_custom().is_none()
+    matches!(
+        t.kind,
+        TrackKind::Race | TrackKind::Platform | TrackKind::Puzzle
+    )
 }
 
 impl Race {
-    /// `None` for a track that nobody can drive here. The game has ghosts for its races only; a platform track begins without any. Their skins are the
+    /// Any track that has been placed, to be driven on: one of the game, or a layout that somebody has built. **Nobody asks where a layout comes from**, a save, a
+    /// file or an editor: the race is known by the layout itself ([`Track::identity`]), and so are its ghosts and the drives held for it. A layout that has been
+    /// changed is another track, and the same one again is the same.
+    ///
+    /// The host brings it with [`crate::Studio::bring_race`], and what it is driven on with [`crate::Studio::bring_grounds`].
+    ///
+    /// # Errors
+    /// `unavailable`, with a text for the person: `no_start`, `too_many_lines`, `too_many_alike`, or `no_race` for a kind of track that is not driven here.
+    pub fn of(track: Arc<Track>, chase: Chase1Params) -> Result<Self, Error> {
+        if track.start.is_none() {
+            let text = "This track has no start, so there is nowhere to put the car.";
+            return Err(Error::unavailable("no_start", text));
+        }
+        let lines = track.placement.triggers.len();
+        if lines > MAX_TRIGGERS {
+            let text = format!(
+                "This track has {lines} checkpoints and finish lines. With more than {MAX_TRIGGERS} it can't be driven here."
+            );
+            return Err(Error::unavailable("too_many_lines", text));
+        }
+        if track.placement.has_block_without_shape() {
+            let text = "More than nine blocks of one kind stand close together on this track. The game itself fails there, so it can't be driven here.";
+            return Err(Error::unavailable("too_many_alike", text));
+        }
+        let env = track.placement.environment;
+        Self::new(track.identity(), env, chase, Some(track))
+            .ok_or_else(|| Error::unavailable("no_race", "This track cannot be driven here."))
+    }
+
+    /// `None` for a track that nobody can drive here. The game has ghosts for its races only; a platform track or a puzzle begins without any. Their skins are the
     /// ones the game's rule gives them.
     pub fn new(
         source: TrackSource,
@@ -388,7 +422,7 @@ impl Race {
         chase: Chase1Params,
         track: Option<Arc<Track>>,
     ) -> Option<Self> {
-        let skins = ghost_skins(&source, None);
+        let skins = ghost_skins(&source, None).filter(|_| source.as_custom().is_none());
         if skins.is_none() && !can_drive(&source) {
             return None;
         }

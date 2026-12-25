@@ -1065,3 +1065,26 @@ fn the_ears_are_at_the_chosen_camera() {
     }
     assert!(heard[0] != heard[1] && heard[1] != heard[2] && heard[0] != heard[2]);
 }
+
+/// A puzzle's "go" comes one update later than a race's, and its first record with it. What is heard and seen of a drive is in the same steps on both.
+#[test]
+fn a_puzzle_is_heard_in_step_with_its_picture() {
+    use tmds_sim::{Buttons, RunStart};
+    let race = crate::made_up::laps_race();
+    let world = race.world().expect("a ground").clone();
+    let puzzle = world.clone().with_rules(tmds_sim::Rules::Puzzle);
+    let keys = [Buttons::ACCELERATE; 700];
+    let of = |w| Motion::from_buttons(w, &RunStart::default(), &keys);
+    let (a, b) = (of(&world), of(&puzzle));
+    let is_go = |m: &Moment| m.go;
+    assert_eq!((when(&a, is_go), when(&b, is_go)), (vec![0], vec![1]));
+    let mut moved = false;
+    for step in -180..500 {
+        let (Some(a), Some(b)) = (a.at(step), b.at(step)) else {
+            break;
+        };
+        assert_eq!(a.frame, b.frame, "step {step}");
+        moved |= step > 100;
+    }
+    assert!(moved);
+}

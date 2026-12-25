@@ -214,6 +214,11 @@ impl Race {
         self.source.kind == TrackKind::Platform
     }
 
+    /// Whether the game shows the time at a checkpoint: neither on a platform track nor in a puzzle (`raceHudOnCheckpoint`).
+    pub fn has_times_at_checkpoints(&self) -> bool {
+        self.source.kind == TrackKind::Race
+    }
+
     /// What a finish would have won, by the game's rule: a time has to be less than the goal, retries as few.
     pub fn grade_of(&self, score: Score) -> Option<Grade> {
         if score.retries == Retries::DontCount {
@@ -243,7 +248,8 @@ impl Driven {
 impl Wheel {
     /// The retries that count, where the drive waits. `None` on a track that is rated by time.
     pub fn retries(&self) -> Option<u32> {
-        is_platform(self.world()).then(|| self.respawns_at_the_end())
+        let they_count = is_platform(self.world()) && !self.is_from_here();
+        they_count.then(|| self.respawns_at_the_end())
     }
 
     /// The finish of this drive, if it has got there.

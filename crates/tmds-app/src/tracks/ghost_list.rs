@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use eframe::egui;
 use tmds_core::ghosts::{Medal, SplitPoint, TICK};
+use tmds_core::tracks::TrackSource;
 use tmds_session::{
     Change, CsvChange, CsvPreview, Driver, FileFrom, GhostKey, GhostKind, Ghosts, GhostsDuplicate,
     GhostsFollow, GhostsImportCsv, GhostsMove, GhostsRemove, GhostsSelect, GhostsSet, LinesSet,
@@ -208,7 +209,10 @@ pub fn id(what: &str, key: GhostKey) -> egui::Id {
 /// Why a table cannot be used, with the track's name for people.
 fn in_words(e: &tmds_session::Error) -> String {
     let track = e.data.iter().find(|(k, _)| *k == "track");
-    let track = track.and_then(|(_, t)| tmds_core::tracks::TrackSource::parse(t.as_str()?));
+    let track = track.and_then(|(_, t)| {
+        let name = t.as_str()?;
+        TrackSource::parse(name).or_else(|| TrackSource::parse_own(name))
+    });
     track.map_or_else(
         || e.message.clone(),
         |t| {

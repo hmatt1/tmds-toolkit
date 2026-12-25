@@ -180,6 +180,26 @@ fn save(
     (what, ticks): (&str, &[&str]),
 ) -> (String, Document) {
     v.select(what).unwrap_or_else(|e| panic!("{what}: {e}"));
+    let out = save_shown(w, gpu, v, (what, ticks));
+    // It has windows, and the card says after saving what became of them.
+    let is_said = w.text.contains("Reflections stand still.");
+    assert_eq!(
+        is_said,
+        what == "rally/3" || what == "sta/easy/0",
+        "{what}: {}",
+        w.text
+    );
+    w.click("Close", |ui| v.ui(ui));
+    out
+}
+
+/// The same with what is shown already.
+fn save_shown(
+    w: &mut Window,
+    gpu: &Gpu,
+    v: &mut dyn SourceView,
+    (what, ticks): (&str, &[&str]),
+) -> (String, Document) {
     let patience = Patience::new();
     let mut calm = 0;
     let mut is_folded = true;
@@ -203,15 +223,6 @@ fn save(
     shoot(w, gpu, v, &format!("card_{name}"));
     let out = saved();
     assert!(w.text.contains(&format!("Saved as {}.", out.0)), "{what}");
-    // It has windows, and the card says after saving what became of them.
-    let is_said = w.text.contains("Reflections stand still.");
-    assert_eq!(
-        is_said,
-        what == "rally/3" || what == "sta/easy/0",
-        "{what}: {}",
-        w.text
-    );
-    w.click("Close", |ui| v.ui(ui));
     out
 }
 
@@ -265,4 +276,89 @@ fn a_block_a_car_and_a_track_are_saved() {
     assert!(!has(&d, "Sky"));
     let (_, d) = save(&mut w, &gpu, v.as_mut(), ("sta/easy/0", &[AROUND]));
     assert!(has(&d, "Sky") && has(&d, "Ground"));
+}
+
+/// A puzzle as it is given, a track out of a save and one that is built here. The last two are called only by what they are, and the same is said of the makers.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn tracks_of_ones_own_and_puzzles_are_saved() {
+    use tmds_core::custom::PackedTrack;
+    use tmds_core::save::SaveFile;
+    use tmds_core::tracks::{PlaceOptions, TrackLibrary, TrackSource};
+    let Some(gpu) = crate::test_gpu::gpu("tracks_of_ones_own_and_puzzles_are_saved") else {
+        return;
+    };
+    // High enough for all that is said of a track of one's own, and for *More options* below it.
+    let mut w = Window::new(Some(&gpu), [1280, 1800]);
+    let cx = game(&w);
+    let mut v = crate::tracks::open(&cx);
+    let blocks = |d: &Document| {
+        let all = d.nodes.iter().filter(|n| n.layer == Layer::Seen);
+        let mut all: Vec<_> = all.map(|n| n.name.clone()).collect();
+        all.sort();
+        all
+    };
+    let (name, d) = save(&mut w, &gpu, v.as_mut(), ("puz/easy/0", &[]));
+    assert_eq!(
+        (name.as_str(), d.name.as_str()),
+        ("Puzzle_B1.glb", "Puzzle B1")
+    );
+    let (_, theirs) = save(&mut w, &gpu, v.as_mut(), ("sta/easy/0", &[]));
+
+    // The same blocks, saved in the game.
+    let easy = TrackSource::parse("sta/easy/0").expect("a race");
+    let track = cx.rom.with_views(|rom, vfs| {
+        let library = TrackLibrary::from_rom(rom, vfs).expect("its tracks");
+        library.load(vfs, &easy, PlaceOptions::default())
+    });
+    let mine = crate::tracks::saved(&track.expect("the ROM").expect("placed"), "ANNA");
+    let mut image = crate::test_saves::Image::default();
+    image.save(3, &mine.pack());
+    let bytes = image.build();
+    let saves = [crate::viewers::OpenSave {
+        id: 1,
+        call: "s1".into(),
+        name: "Annas save".into(),
+        save: Rc::new(SaveFile::parse(&bytes).expect("a save")),
+        bytes: Rc::new(bytes),
+        sha1: "1".into(),
+        source: None,
+        kept: None,
+    }];
+    assert!(v.set_saves(&saves, Some(1)));
+    let is = PackedTrack::decode(&mine.pack()).expect("a track");
+    let is = is.identity().expect("an environment");
+    let made = serde_json::json!({ "of": "des/easy/1", "name": "Annas Berg" });
+    let copied = |w: &Window, what: serde_json::Value| {
+        let mut s = w.host.shell().session();
+        s.call(tmds_session::Caller::Person, "build.copy", what)
+            .expect("a copy");
+        s.own_track("last", tmds_session::Caller::Person)
+            .expect("a name")
+            .expect("a track")
+            .identity()
+            .expect("an environment")
+    };
+    for (track, is_same) in [(Some(is), true), (None, false)] {
+        let track = track.unwrap_or_else(|| {
+            // A copy is made of what is shown.
+            v.select("des/easy/1").expect("a race");
+            w.frame(Vec::new(), |ui| v.ui(ui));
+            copied(&w, made.clone())
+        });
+        assert!(v.open_track(track));
+        let what = track.name();
+        let (name, d) = save_shown(&mut w, &gpu, v.as_mut(), (&what, &[]));
+        let env = track.folder_environment.expect("its own").name();
+        assert_eq!(name, format!("{env}_track.glb"));
+        assert_eq!(d.name, format!("{env} track"));
+        assert_eq!(blocks(&d) == blocks(&theirs), is_same, "{what}");
+        assert!(
+            w.text
+                .contains("The models belong to the makers of the game they are from.")
+        );
+        let (_, bytes) = (name, format!("{d:?}"));
+        assert!(!bytes.contains("ANNA") && !bytes.contains("Annas"));
+        w.click("Close", |ui| v.ui(ui));
+    }
 }

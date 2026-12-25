@@ -3,11 +3,12 @@
 use super::CustomError;
 use super::header::{Note, TrackHeader};
 use super::packed::PackedTrack;
+use crate::ghosts::TrackLayout;
 use crate::hzc::Hzc;
 use crate::pieces::{Catalog, Role};
 use crate::tracks::{
-    CollisionBody, CustomSource, PlaceOptions, TimeOfDay, Track, TrackError, TrackLibrary,
-    TrackSource, place, vfs_model_exists,
+    CollisionBody, CustomSource, PlaceOptions, TimeOfDay, Track, TrackError, TrackKind,
+    TrackLibrary, TrackSource, place, vfs_model_exists,
 };
 use crate::vfs::Vfs;
 
@@ -48,7 +49,7 @@ fn count(t: &PackedTrack, catalog: &Catalog, roles: &[Role]) -> usize {
 }
 
 /// Whether the start is a multilap block: the first start or multilap piece is the start.
-fn starts_multilap(t: &PackedTrack, catalog: &Catalog) -> bool {
+pub(super) fn starts_multilap(t: &PackedTrack, catalog: &Catalog) -> bool {
     let Some(env) = t.header.environment else {
         return false;
     };
@@ -192,5 +193,52 @@ impl CustomTrack {
     /// Whether nothing is [`CustomTrack::missing`] for a race to the end.
     pub fn is_raceable(&self) -> bool {
         self.missing.is_empty()
+    }
+}
+
+impl PackedTrack {
+    /// What it will be known by once it is placed ([`Track::identity`]): quick enough for a list. `None` without a known environment.
+    pub fn identity(&self) -> Option<TrackSource> {
+        let layout = CustomSource::Layout(TrackLayout::of_packed(self)?.fingerprint());
+        let h = &self.header;
+        Some(TrackSource::custom(layout, h.environment?, h.is_platform))
+    }
+}
+
+impl Track {
+    /// Which track it is, for whoever drives on it and for the ghosts there: one of the game by its name, and one that somebody has built by its layout,
+    /// wherever it lies. The solution of a puzzle has both in its name already ([`TrackLibrary::solution`]).
+    pub fn identity(&self) -> TrackSource {
+        if let None | Some(CustomSource::Solution { .. }) = self.source.as_custom() {
+            return self.source;
+        }
+        let print = TrackLayout::of(self).fingerprint();
+        TrackSource::custom(
+            CustomSource::Layout(print),
+            self.placement.environment,
+            self.source.kind == TrackKind::Platform,
+        )
+    }
+
+    /// The same track with other balloons. Nothing but itself is needed, neither the save it is from nor its place among the game's.
+    ///
+    /// # Errors
+    /// The game's files cannot be read.
+    pub fn with_balloons(
+        &self,
+        lib: &TrackLibrary,
+        vfs: &Vfs<'_>,
+        balloon_variant: u8,
+    ) -> Result<Track, TrackError> {
+        let options = PlaceOptions { balloon_variant };
+        let exists = vfs_model_exists(vfs);
+        let (table, catalog) = (&self.table, &lib.catalog);
+        let placement = place(&self.path, table, catalog, &lib.code, options, &exists)?;
+        let start = lib.start(&placement, &|b| crate::tracks::read_collision(vfs, b))?;
+        Ok(Track {
+            placement,
+            start,
+            ..self.clone()
+        })
     }
 }

@@ -271,6 +271,7 @@ fn the_real_games_sounds() {
                 cars: &scene,
                 countdown,
                 die: dice.get(&step).copied().unwrap_or(0),
+                fades: None,
             }));
         }
 

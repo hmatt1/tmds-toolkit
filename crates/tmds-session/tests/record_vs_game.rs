@@ -14,9 +14,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::Value as Json;
 use shown::{NOTHING, Proof};
+use tmds_core::build::Block;
 use tmds_core::cars::CarLibrary;
+use tmds_core::custom::{CustomTrack, PackedTrack};
 use tmds_core::rom::Rom;
-use tmds_core::tracks::{PlaceOptions, TrackLibrary, TrackSource};
+use tmds_core::tracks::{CustomSource, PlaceOptions, TrackLibrary, TrackSource};
 use tmds_core::vfs::Vfs;
 use tmds_sim::record::{Phase, Rule, Source, StepRecord};
 use tmds_sim::{Buttons, State, World, step};
@@ -64,8 +66,40 @@ impl Game<'_> {
         let options = PlaceOptions {
             balloon_variant: head["balloon_variant"].as_u64().unwrap_or(0) as u8,
         };
-        let source = source_of(state);
-        let track = self.tracks.load(&self.vfs, &source, options).unwrap();
+        let track = if let Some(puzzle) = state.strip_prefix("built-") {
+            // A puzzle with blocks placed, which come after its own.
+            let puzzle = self.tracks.puzzle(&self.vfs, &source_of(puzzle)).unwrap();
+            let mut layout = puzzle.begin();
+            let all = head["pieces"].as_array().expect("its blocks");
+            for p in &all[puzzle.given.len()..] {
+                let n = |v: &Json| v.as_u64().expect("a number") as u8;
+                let block = Block {
+                    id: n(&p["id"]),
+                    cell: [0, 1, 2].map(|i| n(&p["cell"][i])),
+                    turn: n(&p["rotation"]),
+                };
+                layout.put(block).expect("few enough");
+            }
+            let solved = self.tracks.solution(&self.vfs, &puzzle, &layout, options);
+            solved.expect("a solution")
+        } else if head["own"].is_null() {
+            let source = source_of(state);
+            self.tracks.load(&self.vfs, &source, options).unwrap()
+        } else {
+            // One that somebody has built, as a save has it.
+            let hex = head["own"].as_str().expect("hex").as_bytes();
+            let byte = |b: &[u8; 2]| u8::from_str_radix(std::str::from_utf8(b).unwrap(), 16);
+            let packed: Vec<u8> = hex
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| byte(b).unwrap())
+                .collect();
+            let packed = PackedTrack::decode(&packed).expect("a track");
+            let from = CustomSource::PackedFile;
+            let own = CustomTrack::load(&self.tracks, &self.vfs, from, &packed, None, options);
+            own.expect("placed").track
+        };
         let world = World::load(&self.vfs, &self.tracks, &self.cars, &track).unwrap();
         let mut keys = Vec::new();
         for t in lines {
@@ -137,7 +171,7 @@ fn every_equation_gives_the_games_number_again() {
     let list = include_str!("../../tmds-oracle/tests/emulator_traces.txt").lines();
     let names = list.filter_map(|l| l.split(' ').next().filter(|n| n.ends_with(".jsonl")));
     let files: Vec<PathBuf> = names.map(|n| folder.join(n)).collect();
-    assert!(files.len() >= 186, "only {} traces", files.len());
+    assert!(files.len() >= 206, "only {} traces", files.len());
 
     let next = AtomicUsize::new(0);
     let total = Mutex::new((0usize, 0usize, BTreeMap::<Rule, usize>::new(), Vec::new()));
@@ -211,5 +245,5 @@ fn every_equation_gives_the_games_number_again() {
         assert_eq!(proof.always_zero(), NOTHING);
         assert!(proof.blunt(0.03).iter().all(|at| at.0 == Rule::Drag));
     }
-    assert!(steps * every > 630_000);
+    assert!(steps * every > 675_000);
 }

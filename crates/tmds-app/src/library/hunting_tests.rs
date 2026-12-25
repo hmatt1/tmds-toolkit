@@ -8,9 +8,13 @@ use tmds_sim::ghost::{Extra, read_extra};
 
 use super::*;
 use crate::app::flow::Do;
-use crate::library::index::{DRIVE, FILE, Index, MAX_KEPT, Meant, NewItem};
+use crate::library::index::{DRIVE, FILE, FOR_TRACKS, Index, MAX_KEPT, Meant, NewItem};
 use crate::library::left;
 use crate::test_drive::{TIME, to_the_line};
+
+/// The same on tracks that somebody has built, and what is not stored: test drives.
+#[path = "hunting_on_built_tests.rs"]
+mod on_built;
 
 impl App {
     /// Turns with real time in them.
@@ -292,7 +296,7 @@ fn it_is_tried_again_when_there_is_room() {
     assert!(!a.w.text.contains(ONLY));
 }
 
-/// The library has its thousand things: nothing is lost, the line says what is the matter, and moving something to the bin lets the next one in.
+/// The library has all things that it can have besides tracks: nothing is lost, the line says what is the matter, and moving something to the bin lets the next one in.
 #[test]
 #[ignore = "needs TMDS_ROM"]
 fn a_full_library_holds_what_comes() {
@@ -314,7 +318,7 @@ fn a_full_library_holds_what_comes() {
         let mut kept = memory.0.lock().expect("the memory");
         let kept = &mut *kept;
         let index = kept.index.as_mut().expect("a list");
-        for n in index.items.len()..MAX_KEPT {
+        for n in index.items.len()..MAX_KEPT - FOR_TRACKS {
             let bytes = format!("m{n:04}").into_bytes();
             let file = sha1_smol::Sha1::from(&bytes).digest().to_string();
             index
@@ -404,7 +408,10 @@ fn without_it_everything_is_as_before() {
     for how in ["the switch", "the box", "no storage"] {
         let memory = Memory::default();
         if how == "no storage" {
-            memory.0.lock().expect("the memory").always = Some(Trouble::Refused);
+            let mut kept = memory.0.lock().expect("the memory");
+            kept.always = Some(Trouble::Refused);
+            // Long after the first pictures.
+            kept.takes = std::time::Duration::from_millis(60);
         }
         let mut a = with_game(&memory);
         match how {

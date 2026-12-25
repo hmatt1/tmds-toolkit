@@ -53,7 +53,7 @@ While the race stands, in a pause or after the finish, the fields and buttons **
 - The bar under the picture has *Against* as well, and in its list the switch *Store finished drives*, which is on the card *Keys* otherwise.
 
 
-Small buttons, at least 44 points high as Apple and Google ask for: *Restart*, *Back 2 s*, *Checkpoint*, *Pause*, *Camera* and *Horn*. *Restart*, *Back 2 s* and *Checkpoint* cost time, or on a platform track a retry and with it a medal, so they are never next to a field: there are *Pause*, *Camera* and *Horn*.
+Small buttons, at least 44 points high as Apple and Google ask for: *Restart*, *Back 2 s*, *Checkpoint*, *Pause*, *Camera* and *Horn*. *Restart*, *Back 2 s* and *Checkpoint* cost time, or on a platform track a retry and with it a medal, so they are never next to a field: there are *Pause*, *Camera* and *Horn*. **In a test drive** of a track that somebody builds ([track-builder.md](track-builder.md) 2.4) there is one more, *Back to building*, also in the row that is not next to a field. It is there all the time, and there is no *Stop* then.
 
 Where whoever has keys is told which one helps, after a crash, on the roof, in a fall or off the track, *Checkpoint* **lights up**. Not any more behind the finish: there *Restart* is what helps, and it is large.
 

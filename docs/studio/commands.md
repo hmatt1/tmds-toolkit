@@ -93,7 +93,7 @@ The last column says where it is now: a button of the app, or a command of `tmds
 | `models.get` | Q | `entry` | names, materials, textures, what is missing | **Details**; `model info` |
 | `models.set` | V | `light`? (`race`, `car_viewer`, `neutral`), `show`? (`shaded`, `normals`, `vertex_colours`, `texture_coordinates`, `texture`), `outlines`?, `find_textures_anywhere`?, `side`?, `texture_zoom`? | | menus above and beside the model |
 | `models.export_textures` | J ⚠ | `entry`, `to`, `overwrite`? | | `model textures` |
-| `models.export` | Q | `what`, `to`, `light`? (`game`, `program`), `collision`?, `distance`?, `landscape`?, `raised`?, `time_of_day`? (`rise`, `day`, `set`), `overwrite`? | **Built** without a window ([models.md](models.md) 5): a model, block, car or track (also as `Stadium B1`) as `.glb`, at a path or in base64. `not_found` for what the game has not. In the app *Save as 3D model…* does it, and the command is `unavailable` until its views follow the session | `model export` |
+| `models.export` | Q | `what`, `to`, `light`? (`game`, `program`), `collision`?, `distance`?, `landscape`?, `raised`?, `time_of_day`? (`rise`, `day`, `set`), `overwrite`? | **Built** without a window ([models.md](models.md) 5): a model, block, car or track (also as `Stadium B1`; one that is built here as `t4`, or by its name while it is open, `own/race/stadium/...`) as `.glb`, at a path or in base64. `not_found` for what the game has not. In the app *Save as 3D model…* does it, and the command is `unavailable` until its views follow the session | `model export` |
 | `scripts.get_values` | Q | `entry` | the evaluated values | `lua eval` |
 | `scripts.get_code` | Q | `entry` | the instructions | Disassembly; `lua dis` |
 | `collision.get` | Q | `entry` | counts, surfaces, materials | `hzc info` |
@@ -104,8 +104,8 @@ The last column says where it is now: a button of the app, or a command of `tmds
 |---|---|---|---|---|
 | `tracks.list` | Q | `environment`?, `with_ghosts`?; later `save`? | **Built** without a window. Each with its `name` in the app, `Stadium A1`, which works wherever a track is named, and `can_drive`. Names of a save's tracks only with `names: true` | list; `tracks list`, `saves show` |
 | `tracks.browse` | V | `environment` or `save`, `language`? | what the list shows | Stadium, Desert, Rally, **Your tracks**, **Names in** |
-| `tracks.open` | J | `track`, `balloon`?; later `time_of_day`? | **Built** without a window, for the 90 races and the 15 platform tracks. Done when it is placed and its ghosts are read; the picture may still be loading | click, `--select` |
-| `tracks.get` | Q | `track`? | **Built** without a window. Medals, laps, checkpoints, blocks, oddities, what it still needs | details; `tracks show`, `saves track` |
+| `tracks.open` | J | `track`, `balloon`?; later `time_of_day`? | **Built** without a window, for the 90 races, the 15 platform tracks and the 15 puzzles as they are given. A track that somebody has built is called `own/race/stadium/` and its fingerprint (40 hex digits) wherever a command names a track; without a window it cannot be opened yet (`unavailable`, `why`: `own_track`). Done when it is placed and its ghosts are read; the picture may still be loading | click, `--select` |
+| `tracks.get` | Q | `track`? | **Built** without a window. Medals, laps, checkpoints, blocks, what a puzzle gives to build with, oddities, what it still needs | details; `tracks show`, `saves track` |
 | `tracks.set_options` | V | `time_of_day`?, `haze`?, `moving_sky`?, `markers`?, `grid`?, `collision`?, `lines_in_front`?, `outlines`?, `balloon`? | `haze` is for the camera in use, as today | **Time of day**, **More options** |
 | `tracks.get_packed` | Q | `from` | a track that was cut out of a save | `saves packed` |
 | `saves.get` | Q | `save` | kind, damage, notes; no names | **About this save** |
@@ -194,6 +194,24 @@ Parameters here are the plan, not yet the promise. Each milestone's own design s
 | `project.get` | Q | | name, unsaved changes, what is missing |
 | `prefs.get`, `prefs.set`, `prefs.reset` | Q, V, V | the preferences | |
 
+### The track builder (M21)
+
+Designed in [track-builder.md](track-builder.md) 5.3, which has the rules. **All of it is built.** A track is named `t4`, or `last`; without `track` the one in the builder is meant.
+
+| Command | Kind | Parameters | Notes |
+|---|---|---|---|
+| `build.new`, `build.copy` | R | `environment` / `track`? or `of`?, `name`?, `open`? | the track's name. No step: undo never makes a track vanish |
+| `build.solve` | R | `puzzle`, `name`?, `open`? | begins a solution of a puzzle, or gives the one that is there: `track`, `is_new` ([more-tracks.md](more-tracks.md) 3) |
+| `build.open`, `build.close` | V | `track` | |
+| `build.list`, `build.get` | Q | `track`?, `names`? | the name only with `names: true`: it can be personal |
+| `build.place` | E | `blocks`, `replace`? | all or none. `occupied` without `replace` |
+| `build.move` | E | `block`, `cell`?, `rotation`?, `replace`? | |
+| `build.clear` | E | | all blocks in one step; in a puzzle its own stay |
+| `build.remove` | E | `blocks` | a block is meant by what it is and its cell: `{ "block": "sta/0x07", "cell": [12, 0, 6] }` |
+| `build.set` | E | `name`?, `laps`? | |
+| `build.go_back` | E | `when` | a state from before an earlier visit |
+| `build.ends`, `build.fits` | Q | `end`, `limit`? | open ends, and what goes on there |
+
 ### R1 Library (M12)
 
 Designed in M12's `library.md` §9. It and this page agree on names and kinds.
@@ -237,7 +255,7 @@ Designed in M12's `library.md` §9. It and this page agree on names and kinds.
 
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
-| `drive.start` | V | `skin`?, `against`? | **All of this group but `ghosts.check` is built**, for the 90 races and the 15 platform tracks. The track's own car at the countdown; the shown ghosts drive along. Answers with the `job` that makes the ground. A person's drive begins when the picture is there; a program's waits, paused, for `drive.resume` or `drive.step`. Until the job is done the caller's other calls are `not_ready`. Meanwhile others' `playback.play`, `.seek`, `.step` and `drive.*` are `busy` (`why`: `driving`), the driver's own `.play` and `.seek` `not_now`. The person at the app can always take the wheel or stop. `skin`: one that no ghost here wears, if left out |
+| `drive.start` | V | `skin`?, `against`?, `place`? (a try from any cell, in which nothing counts) | **All of this group but `ghosts.check` is built**, for the 90 races, the 15 platform tracks, the 15 puzzles as they are given and, in the app, tracks that somebody has built. The track's own car at the countdown; the shown ghosts drive along. Answers with the `job` that makes the ground. A person's drive begins when the picture is there; a program's waits, paused, for `drive.resume` or `drive.step`. Until the job is done the caller's other calls are `not_ready`. Meanwhile others' `playback.play`, `.seek`, `.step` and `drive.*` are `busy` (`why`: `driving`), the driver's own `.play` and `.seek` `not_now`. The person at the app can always take the wheel or stop. `skin`: one that no ghost here wears, if left out |
 | `drive.hold` | V | any of `left`, `right`, `accelerate`, `brake`, `down`, `up`, `respawn`, `restart`, `horn`: true or false | held until changed, for one step at least |
 | `drive.step` | V | `steps` | exactly so many updates with the buttons that are held, or back; at most 10 800. It counts from the drive's end, also while the physics lab looks back. Going back over the finish holds the person's drive, as `drive.back` does. The answer has `driven`, which can be fewer, and `state` as in `drive.get` |
 | `drive.pause`, `drive.resume` | V | | |
@@ -386,7 +404,8 @@ call or inside `jobs.get`:
 | `conflict` | 1008 | 7 | somebody has changed it since (`by`: `person`, `c3`), or what a job was for is gone |
 | `unsaved_changes` | 1009 | 7 | |
 | `exists` | 1010 | 7 | the target is there and `overwrite` was not given (built) |
-| `not_allowed` | 1011 | 8 | this caller, folder or address may not. `why`: `no_right` with `right`, `folder`, `link`, `game`, `tool` |
+| `occupied` | 1017 | 7 | another block is there and `replace` was not given; `by` lists what is there (built) |
+| `not_allowed` | 1011 | 8 | this caller, folder or address may not. `why`: `no_right` with `right`, `folder`, `link`, `game`, `tool`, `persons_track` |
 | `unavailable` | 1012 | 9 | this host, computer or browser cannot; `why`, such as `no_window` (with `instead`), `no_files`, `not_here`, `no_dry_run`, `other_version`, `only_in_the_cloud`, `storage_refused`, `newer_version`, `no_gpu`, `no_encoder` |
 | `cancelled` | 1013 | 10 | a job was called off (built for imports) |
 | `busy` | 1014 | 11 | try again later: too many waiting calls, somebody is driving, or another window holds the library (`why`: `library_in_use`) |

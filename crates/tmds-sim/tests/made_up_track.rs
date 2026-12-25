@@ -333,11 +333,14 @@ fn what_cannot_be_driven_is_refused() {
         &|p| p.triggers[0].piece = 77,
         &|p| p.triggers = vec![p.triggers[0]; 65],
         &|p| p.pieces = vec![road([0, 0, 0]); 255],
-        &|p| (p.multilap, p.laps) = (true, 0),
     ] {
         let e = refused(change);
         assert!(matches!(e, SetupError::Track(_)), "{e:?}");
     }
+    // 0 laps are none of these: such a race only never ends, as in the game.
+    let mut endless = parts();
+    (endless.multilap, endless.laps) = (true, 0);
+    assert_eq!(TrackMap::from_parts(endless).map(|m| m.laps), Ok(0));
     let corners = vec![[0; 3]; 3];
     for (triangles, surfaces) in [
         (vec![[0, 1, 3]], vec![0]),
@@ -1747,4 +1750,33 @@ fn the_desert_car_hops_between_two_limits() {
     for limit in [0xE3D, 0xE3E, 0xFAD, 0xFAE] {
         assert!(seen.contains_key(&limit), "never {limit:#x}: {seen:x?}");
     }
+}
+
+/// A test drive from the middle of the track: it drives at once and is put back there, no crossing counts, and there is nothing to make a ghost of.
+#[test]
+fn from_the_middle_nothing_is_left() {
+    let place = tmds_sim::Place {
+        cell: [8, 0, 8],
+        turn: 0,
+    };
+    let w = world().from_here(place);
+    assert_eq!((w.countdown(), w.laps()), (0, 1));
+    let mut d = Drive::new(w.clone(), RunStart::default());
+    let first = d.state().race.shown.position;
+    assert!(d.state().race.started, "without a countdown");
+    d.extend(&[Buttons::ACCELERATE; 900]).unwrap();
+    d.extend(&[Buttons::RESPAWN]).unwrap();
+    assert_eq!(d.advance(usize::MAX).driven, 901, "nothing ends it");
+    let near = d.state().race.shown.position;
+    assert!(
+        (0..3).all(|i| (near[i] - first[i]).abs() < 0x1000),
+        "{near:?}"
+    );
+    assert!(d.marks().iter().all(|m| {
+        let e = &m.events;
+        !e.started && (e.checkpoints, e.laps_ended, e.finish) == (0, 0, None)
+    }));
+    assert_eq!((d.finish_time(), d.record_count()), (None, 0));
+    let refused = tmds_sim::ghost::write_ghost(&d, &tmds_sim::ghost::About::default());
+    assert_eq!(refused, Err(tmds_sim::ghost::WriteError::NotStarted));
 }

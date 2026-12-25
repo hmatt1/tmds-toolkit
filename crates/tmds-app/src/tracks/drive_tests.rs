@@ -17,8 +17,12 @@ use crate::test_gpu::gpu;
 use crate::test_ui::{Patience, Window};
 use crate::viewers::SourceView as _;
 
+#[path = "layout_tests.rs"]
+mod layouts;
 #[path = "platform_tests.rs"]
 pub(crate) mod platform;
+#[path = "puzzle_tests.rs"]
+mod puzzles;
 
 const SCRIPT: Caller = Caller::Connection(1);
 
@@ -2078,17 +2082,18 @@ fn a_drive_belongs_to_its_track() {
     assert_eq!(import("sta/practice/0")["state"], "done");
 }
 
-/// Races and platform tracks can be driven.
+/// Races, platform tracks and puzzles can be driven. The editor's starter tracks cannot.
 #[test]
 #[ignore = "needs TMDS_ROM"]
-fn drive_is_on_races_and_platform_tracks() {
+fn drive_is_on_every_kind_of_track() {
     let mut h = rom_hall(None);
     for (track, can) in [
         ("sta/extreme/0", true),
         ("des/easy/2", true),
         ("ral/hard/1", true),
         ("pla/practice/0", true),
-        ("puz/practice/0", false),
+        ("puz/practice/0", true),
+        ("tracks/prebuild0", false),
     ] {
         if h.v.select(track).is_err() {
             panic!("no {track}");

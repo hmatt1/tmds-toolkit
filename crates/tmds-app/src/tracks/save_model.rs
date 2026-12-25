@@ -2,6 +2,7 @@
 
 use eframe::egui;
 use tmds_models::things::{self, TrackLook};
+use tmds_models::wanted::track_name;
 use tmds_session::track_title;
 
 use super::{DataState, TracksView};
@@ -29,7 +30,7 @@ impl TracksView {
                     landscape: c.landscape,
                 };
                 // The game's own words, and nobody's name.
-                let name = track_title(&o.track.source);
+                let name = track_name(&o.track, track_title);
                 let read = |p: &str| self.library.read(p);
                 let made = things::track(name, &o.track, &scene, look, &read);
                 Ok((made, from).into())

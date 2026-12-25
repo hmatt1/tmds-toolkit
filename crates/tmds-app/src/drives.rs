@@ -80,11 +80,12 @@ impl TmdsApp {
             (names, !session.drive_names().is_empty())
         };
         unsaved.retain(|n| !waiting.contains(n));
-        // Those that are only open stay so when the game is closed.
+        // Those that are only open stay so when the game is closed. Tracks go with it.
         let unsaved = if for_good {
             self.host.unsaved()
         } else {
-            unsaved
+            let tracks = self.host.open_tracks.iter().cloned();
+            unsaved.into_iter().chain(tracks).collect()
         };
         if !unsaved.is_empty() && !std::mem::take(&mut self.host.drives_may_go) {
             let text = question(&unsaved, for_good);
@@ -93,11 +94,18 @@ impl TmdsApp {
         }
         self.host.drives_may_go = false;
         // Forgetting has its own way back.
+        let has_tracks = {
+            let session = self.host.shell().session();
+            session.state().doc.all_built().next().is_some()
+        };
         if closes
-            && any
+            && (any || has_tracks)
             && let Some(rom) = self.desk.game.clone()
         {
-            let text = "The game is closed. Your drives come back with it.";
+            let text = match any {
+                true => "The game is closed. Your drives come back with it.",
+                false => "The game is closed. Your tracks come back with it.",
+            };
             self.notice(text.into(), false, Some(Do::Reopen(rom)));
         }
         false
@@ -139,17 +147,32 @@ impl TmdsApp {
     /// asks (`host/leave.rs`).
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn asks_before_closing(&mut self, ctx: &egui::Context) {
+        // Both that wait go on in passes in which nobody asks: the drives first, then the tracks. Then it asks itself to close.
         if self.can_close_now(ctx) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        if !ctx.input(|i| i.viewport().close_requested()) {
+        let is_asked = ctx.input(|i| i.viewport().close_requested());
+        let was_asked = self.desk.built.closing.is_some();
+        if !is_asked && !was_asked {
             return;
         }
+        let stay = |ctx: &egui::Context| {
+            if is_asked {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+        };
         // Before any question, and also after "Close anyway": that is no answer about a drive that is on its way.
         if self.waits_for_finished(ctx) {
             // Only for a moment: it closes by itself.
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            stay(ctx);
             return ctx.request_repaint();
+        }
+        // They are tried once more before anybody is asked, but not after that, if nothing has been built since.
+        let versions = self.host.shell().session().track_versions();
+        let may_tracks_go = self.host.tracks_may_go.as_ref() == Some(&versions);
+        let were_tried = is_asked && self.host.tracks_tried.take() == Some(versions);
+        if !were_tried && self.stores_before_closing(ctx) {
+            return stay(ctx);
         }
         let film = self.host.films;
         let mut unsaved = self.host.unsaved();
@@ -159,17 +182,27 @@ impl TmdsApp {
                 unsaved.push(name);
             }
         }
-        // "Close anyway" was said of those that were named then, and of nothing that has come since.
-        if let Some((named, with_film)) = &self.host.window_may_close
-            && unsaved.iter().all(|n| named.contains(n))
-            && (*with_film || !film)
-        {
+        // "Close anyway" was said of those that were named then, of each track as it was, and of nothing that has come since.
+        let may_tracks_go = may_tracks_go || self.host.open_tracks.is_empty();
+        let may_go = self
+            .host
+            .window_may_close
+            .as_ref()
+            .is_some_and(|(named, with_film)| {
+                let are_named = unsaved.iter().all(|n| named.contains(n));
+                are_named && may_tracks_go && (*with_film || !film)
+            });
+        let question = question_of_the_window(&unsaved, film).filter(|_| !may_go);
+        let Some(question) = question else {
+            if !is_asked {
+                let versions = self.host.shell().session().track_versions();
+                self.host.tracks_tried = Some(versions);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
             return;
-        }
-        let question = question_of_the_window(&unsaved, film);
+        };
         self.host.asked_about = (unsaved, film);
-        let Some(question) = question else { return };
-        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        stay(ctx);
         // It can be closed from the taskbar as well, where nobody would see the question.
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);

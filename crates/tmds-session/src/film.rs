@@ -136,6 +136,8 @@ impl Session {
             today: _,
             revision: _,
             seen: _,
+            // What is built is a project's, and in no film.
+            building: _,
         } = self.state();
         let Stage {
             transport,

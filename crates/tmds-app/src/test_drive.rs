@@ -69,6 +69,40 @@ fn drives(s: &mut Session, n: usize, lifts: usize, goes_back: bool) -> bool {
     follow(s, &held, goes_back.then_some(straight - 100))
 }
 
+/// Ten blocks from the start to the finish of Puzzle A1, and a drive over them that the real game drives the same: 0:10.75, no medal.
+#[cfg(test)]
+pub const BUILT: &str = include_str!("../../tmds-oracle/tests/drives/built-puz-practice-0.txt");
+
+/// The blocks in such a file. `1:8,0,11:0`: the block, its cell and its turn.
+#[cfg(test)]
+pub fn blocks_of(file: &str) -> Vec<tmds_core::build::Block> {
+    let line = file.lines().find_map(|l| l.strip_prefix("# blocks "));
+    let one = |text: &str| {
+        let [id, cell, turn] = text.split(':').collect::<Vec<_>>()[..] else {
+            panic!("{text}");
+        };
+        let cell = cell.split(',').map(|c| c.parse().expect("a cell"));
+        tmds_core::build::Block {
+            id: id.parse().expect("a block"),
+            cell: cell.collect::<Vec<u8>>().try_into().expect("three"),
+            turn: turn.parse().expect("a turn"),
+        }
+    };
+    line.expect("blocks").split_whitespace().map(one).collect()
+}
+
+/// What is held in such a file, one entry for each step.
+#[cfg(test)]
+pub fn buttons_of(file: &str) -> Vec<Buttons> {
+    let lines = file.lines().filter(|l| !l.starts_with('#'));
+    let all = lines.flat_map(str::split_whitespace).map(|part| {
+        let (held, n) = part.split_once(':').expect("buttons:steps");
+        let held = held.split('+').map(str::to_owned).collect();
+        (n.parse().expect("a number"), held)
+    });
+    buttons(&all.collect::<Vec<_>>())
+}
+
 /// Buttons by their names, each so often, as `drive_of` of the platform tests has them.
 #[cfg(test)]
 pub fn buttons(all: &[(usize, Vec<String>)]) -> Vec<Buttons> {

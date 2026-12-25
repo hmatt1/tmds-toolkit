@@ -2,7 +2,7 @@
 
 use tmds_core::cars::{CarLibrary, Look, SKINS};
 use tmds_core::pieces::Environment;
-use tmds_core::tracks::{PlaceOptions, TimeOfDay, TrackLibrary, TrackSource};
+use tmds_core::tracks::{PlaceOptions, TimeOfDay, Track, TrackLibrary, TrackSource};
 use tmds_core::vfs::Vfs;
 use tmds_render::ModelTransform;
 use tmds_render::presets::{ModelKind, Preset};
@@ -185,18 +185,50 @@ pub fn make(
             made.map_err(Refused::Unreadable)
         }
         What::Track(source) => {
-            let track = library.load(vfs, source, PlaceOptions::default());
-            let track = track.map_err(|e| Refused::Unreadable(e.to_string()))?;
-            let time = w.time_of_day.unwrap_or(track.table.time_of_day);
-            let scene = library.scene(track.table.environment, time);
-            let scene = scene.map_err(|e| Refused::Unreadable(e.to_string()))?;
-            let look = TrackLook {
-                distance: w.distance,
-                collision: w.collision,
-                landscape: w.landscape,
-            };
-            Ok(things::track(title(source), &track, &scene, look, &read))
+            if source.as_custom().is_some() {
+                let text = "the game has no such track: one that somebody has built is in a save or in the track builder";
+                return Err(Refused::NotFound(text.into()));
+            }
+            let on = library.load(vfs, source, PlaceOptions::default());
+            let on = on.map_err(|e| Refused::Unreadable(e.to_string()))?;
+            track(&on, w, vfs, library, title)
         }
+    }
+}
+
+/// A track that has been placed, whoever has built it.
+///
+/// # Errors
+/// See [`Refused`].
+pub fn track(
+    on: &Track,
+    w: &Wishes,
+    vfs: &Vfs<'_>,
+    library: &TrackLibrary,
+    title: impl Fn(&TrackSource) -> String,
+) -> Result<Thing, Refused> {
+    if w.raised {
+        return Err(Refused::Wish("only blocks can be raised".into()));
+    }
+    let time = w.time_of_day.unwrap_or(on.table.time_of_day);
+    let scene = library.scene(on.table.environment, time);
+    let scene = scene.map_err(|e| Refused::Unreadable(e.to_string()))?;
+    let look = TrackLook {
+        distance: w.distance,
+        collision: w.collision,
+        landscape: w.landscape,
+    };
+    let read = |p: &str| vfs.read_path(p).ok().map(|b| b.into_owned());
+    let name = track_name(on, title);
+    Ok(things::track(name, on, &scene, look, &read))
+}
+
+/// What a track is called in its file: the game's by its name, `Stadium B1`, and one that somebody has built only by what it is, `Stadium track`. A file goes to others,
+/// and neither what somebody has called their track nor whose save it is from is for them.
+pub fn track_name(on: &Track, title: impl Fn(&TrackSource) -> String) -> String {
+    match on.source.as_custom() {
+        Some(_) => format!("{} track", on.table.environment.name()),
+        None => title(&on.source),
     }
 }
 

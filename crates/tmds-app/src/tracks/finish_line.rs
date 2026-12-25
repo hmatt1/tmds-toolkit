@@ -78,11 +78,12 @@ pub fn what_became_of_it(s: &State) -> &'static str {
     }
 }
 
-/// Whether the finish at the wheel is stored by itself, or already is. Only the person's own: a program's is never.
+/// Whether the finish at the wheel is stored by itself, or already is. Only the person's own: a program's is never, and a test drive in the builder neither.
 fn is_by_itself(s: &State) -> bool {
     s.drive.wheel().is_some_and(|w| {
         let is_by_itself = s.stores_finished() || s.at_finish().is_some();
-        w.finish_raw().is_some() && w.who == Caller::Person && is_by_itself
+        let is_theirs = w.who == Caller::Person && !w.is_test();
+        w.finish_raw().is_some() && is_theirs && is_by_itself
     })
 }
 

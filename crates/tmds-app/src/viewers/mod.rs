@@ -102,7 +102,9 @@ pub trait SourceView {
         Err("only the Tracks view has ghosts".to_owned())
     }
     /// Opens this track, if it is a view of tracks, reading what it needs at once.
-    fn open_track(&mut self, _track: tmds_core::tracks::TrackSource) {}
+    fn open_track(&mut self, _track: tmds_core::tracks::TrackSource) -> bool {
+        false
+    }
     /// These saves are open now. `arrived`: one that is to be shown. Whether this view shows the tracks in them.
     fn set_saves(&mut self, _saves: &[OpenSave], _arrived: Option<u32>) -> bool {
         false

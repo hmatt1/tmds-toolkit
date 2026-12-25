@@ -175,7 +175,7 @@ impl State {
     /// timeline of a ghost with buttons is open.
     fn has_countdown(&self) -> bool {
         if self.drive.is_on() {
-            return self.drive.wheel().is_some();
+            return self.drive.wheel().is_some_and(|w| !w.is_from_here());
         }
         let race = self.race.as_ref();
         race.is_some_and(|r| r.countdown || r.countdown_of.is_some())
@@ -194,7 +194,10 @@ impl State {
     /// The lamp of the start. Without the countdown it is red until the race runs, also while a ghost that starts earlier is on its way.
     pub fn start_lamp(&self) -> StartLamp {
         let step = self.step_shown();
-        if !self.doc.effect(Effect::StartLamps).on || step <= 0 && !self.has_countdown() {
+        // From the middle of a track nobody starts anything.
+        let is_from_here = self.drive.wheel().is_some_and(crate::Wheel::is_from_here);
+        let is_red = is_from_here || step <= 0 && !self.has_countdown();
+        if !self.doc.effect(Effect::StartLamps).on || is_red {
             return StartLamp::Red;
         }
         StartLamp::at(step)

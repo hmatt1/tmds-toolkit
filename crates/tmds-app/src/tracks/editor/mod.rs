@@ -16,11 +16,10 @@ use eframe::egui;
 use tmds_core::ghosts::{Split, SplitPoint, TICK};
 use tmds_render::Camera;
 use tmds_session::{
-    Buttons, Check, Command, DriveStart, DriveTakeOver, Driven, Driver, EditRedo, EditUndo, Ending,
-    GhostKey, GhostsSet, LineBy, MAX_STEPS, Moment, OwnMoment, PlaybackPause, PlaybackSeek,
-    PlaybackSet, PlaybackStep, Rewrite, RunsAdd, RunsDeleteSteps, RunsDiscard, RunsHoldLast,
-    RunsInsertSteps, RunsKeep, SPEEDS, TimelineClose, TimelineOpen, gap, point_name, retries_text,
-    to_make,
+    Buttons, Check, Command, DriveStart, DriveTakeOver, Driven, Driver, EditRedo, Ending, GhostKey,
+    GhostsSet, LineBy, MAX_STEPS, Moment, OwnMoment, PlaybackPause, PlaybackSeek, PlaybackSet,
+    PlaybackStep, Rewrite, RunsAdd, RunsDeleteSteps, RunsDiscard, RunsHoldLast, RunsInsertSteps,
+    RunsKeep, SPEEDS, TimelineClose, TimelineOpen, gap, point_name, retries_text, to_make,
 };
 
 use self::clip::Clip;
@@ -656,7 +655,10 @@ impl TracksView {
             DriveTakeOver::of(ghost, Moment::Of(at))
         });
         w.enabled = true;
-        w.button(egui::Button::new("Undo"), "Ctrl+Z", || EditUndo {});
+        let studio = w.studio();
+        w.button(egui::Button::new("Undo"), "Ctrl+Z", || {
+            crate::keys::undo(studio)
+        });
         w.enabled = self.playback.state().can_redo;
         w.button(
             egui::Button::new("Redo"),

@@ -2,7 +2,7 @@
 //! answer too late (`host/goes.rs`). Pure. The next visit stores them, and the text goes.
 
 use tmds_core::tracks::TrackSource;
-use tmds_session::{LastDrive, from_base64, to_base64};
+use tmds_session::{LastDrive, from_base64, to_base64, track_named};
 
 /// `localStorage` has 5 MB for the whole address, counted in letters of two bytes in some browsers. Where there is less room, fewer are taken: the newest.
 pub const ROOMS: [usize; 6] = [2_000_000, 1_000_000, 500_000, 250_000, 120_000, 60_000];
@@ -36,7 +36,7 @@ pub fn from_text(text: &str) -> Option<Left> {
     let count: usize = lines.next()?.strip_prefix(HEAD)?.parse().ok()?;
     let line = |l: &str| {
         let (track, file) = l.split_once(' ')?;
-        Some((TrackSource::parse(track)?, from_base64(file)?))
+        Some((track_named(track)?, from_base64(file)?))
     };
     let all: Vec<_> = lines.filter_map(line).collect();
     let missing = count.saturating_sub(all.len());

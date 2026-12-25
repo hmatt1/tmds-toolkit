@@ -8,7 +8,6 @@
 use tmds_session::{Fate, LastDrive};
 
 use super::*;
-use crate::library::index::MAX_KEPT;
 
 /// One that is not written yet.
 struct Waits {
@@ -97,7 +96,9 @@ impl TmdsApp {
         let hunt = &mut self.desk.hunt;
         // As long as nobody knows what is stored, all of them are held: they are written as soon as the list is there, if the box says so.
         let is_unknown = library.is_unknown();
-        let could = library.keeps() && (hunt.could || library.keeps_new() || is_unknown);
+        // It may have been unknown until now, and the answer is that nothing can ever be stored: then nothing could.
+        let could_before = hunt.could && !library.has_no_place();
+        let could = library.keeps() && (could_before || library.keeps_new() || is_unknown);
         // The box is ticked again.
         hunt.tries |= could && !hunt.could;
         hunt.could = could;
@@ -168,7 +169,9 @@ impl TmdsApp {
             self.desk.hunt.last = Some((d.id(), file, there.name.clone()));
             return self.host.shell().session().finished_is_safe(d.id());
         }
-        self.desk.links.is_of(&file, d.track, DRIVE);
+        // On a track that is built here, or is in a save, it stays on that one, also if a track of the game is laid out like it.
+        let on = self.driven_on(d.track, &whole.facts);
+        self.desk.links.is_of(&file, on, DRIVE);
         let is_one_go = best::is_in_one_go(d.file());
         self.desk.links.going.insert(file.clone(), is_one_go);
         self.push_ghost(Held {
@@ -249,7 +252,8 @@ impl TmdsApp {
     fn write_next(&mut self) {
         let hunt = &self.desk.hunt;
         let may = hunt.why.is_none() || hunt.tries;
-        if hunt.busy.is_some() || !may || !self.keeps_ghosts() || !self.can_add() {
+        let is_full = self.desk.library.is_full_for_drives();
+        if hunt.busy.is_some() || !may || is_full || !self.keeps_ghosts() || !self.can_add() {
             return;
         }
         let Some(file) = hunt.waiting.first().map(|w| w.file.clone()) else {
@@ -330,8 +334,8 @@ impl TmdsApp {
         if let Some(why) = library.trouble().or(is_held) {
             return Some(Because::Trouble(why));
         }
-        if let Some(index) = library.index().filter(|i| i.is_full()) {
-            let bin = index.kept().count() < MAX_KEPT;
+        if let Some(index) = library.index().filter(|_| library.is_full_for_drives()) {
+            let bin = !index.has_all_drives();
             return Some(Because::IsFull { bin });
         }
         hunt.why.map(Because::Trouble)

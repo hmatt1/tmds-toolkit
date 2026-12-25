@@ -19,6 +19,15 @@ const DRIVEN: &str = "is stored on this device.";
 /// The recycle bin.
 #[path = "bin_tests.rs"]
 mod bin_tests;
+/// Ghosts of tracks that somebody has built.
+#[path = "own_ghost_tests.rs"]
+mod own_ghost_tests;
+
+/// Tracks that are built here.
+#[path = "built_tests.rs"]
+mod built_tests;
+#[path = "built_walk.rs"]
+mod built_walk;
 
 /// Drives that are stored by themselves.
 #[path = "hunting_tests.rs"]
@@ -71,10 +80,9 @@ impl App {
 
     fn track(&mut self, name: &str) {
         let track = TrackSource::parse(name).expect("a track");
-        self.app
-            .source_views
-            .iter_mut()
-            .for_each(|v| v.open_track(track));
+        for v in &mut self.app.source_views {
+            v.open_track(track);
+        }
         self.rest();
     }
 
@@ -1224,7 +1232,7 @@ fn undone_drives_are_named_everywhere() {
     let said = |a: &App| a.w.text.matches("was undone.").count();
     a.undo_key();
     assert_eq!(said(&a), 1, "under the picture");
-    for (track, can_drive) in [("pla/easy/0", true), ("puz/easy/0", false)] {
+    for (track, can_drive) in [("puz/easy/0", true), ("tracks/prebuild0", false)] {
         a.track(track);
         assert_eq!(a.app.host.studio().read().race.is_some(), can_drive);
         a.says("Drive 1 (Stadium A1) was undone.");
@@ -1554,7 +1562,7 @@ fn a_ghost_file_finds_its_track() {
     let made_up = tmds_session::made_up::file(tmds_session::made_up::Drive::Circle, 300);
     a.open(&dir.file("Odd.bin", &made_up));
     a.rest();
-    a.says("It fits none of the game's races and platform tracks");
+    a.says("It fits none of the game's races, platform tracks and puzzles");
     assert!(!a.sees("Watch it"));
 }
 
@@ -1584,6 +1592,38 @@ fn a_platform_drive_as_a_file_elsewhere() {
     assert!(b.on_track().is_empty());
     b.track("pla/medium/1");
     assert_eq!(b.names_there(), ["Anna"]);
+}
+
+/// The same with a puzzle: its drives are there the next time, and as a file elsewhere.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_drive_on_a_puzzle_is_there_the_next_time() {
+    let dir = Folder::new("puzzle");
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.track("puz/practice/1");
+    a.drive(240);
+    let file = a.app.host.studio().read().file_of(1).expect("a file");
+    a.go_to_library();
+    a.says("Puzzle A2");
+    drop(a);
+    let mut a = with_game(&memory);
+    a.track("puz/practice/0");
+    assert!(a.on_track().is_empty());
+    a.track("puz/practice/1");
+    assert_eq!(a.names_there(), ["Drive 1"]);
+    let mut b = with_game(&Memory::default());
+    b.open(&dir.file("Anna.ghost", &file));
+    b.rest();
+    b.says("It was driven on Puzzle A2.");
+    b.press("Watch it");
+    b.rest();
+    let there = ("puz/practice/1", Some("Anna"));
+    assert_eq!((b.open_race().as_str(), b.watched().as_deref()), there);
+    // There are no medals beside it.
+    b.press("Ghosts (1)");
+    b.turns(3);
+    b.says("Checked: its buttons give exactly this drive.");
 }
 
 /// A drive goes through a file into another browser: name, buttons and all, and it says that they give exactly this drive.
@@ -2012,7 +2052,7 @@ fn the_views_are_as_they_were() {
         .into_iter()
         .chain(["message", "bronze", "us fr", "fr", "none", "sta/easy/3"])
         .chain(["ghosts", "name", "kind", "nobody"])
-        .chain(["720p", "30", "small"]);
+        .chain(["720p", "30", "small", "0123456789abcdef"]);
     let values = [
         json!(true),
         json!(false),
@@ -2087,7 +2127,7 @@ fn the_views_are_as_they_were() {
     b.rest();
     b.says("Your settings are as in the beginning.");
     let left: Vec<String> = b.told().into_keys().collect();
-    assert_eq!(left, ["tracks.track"]);
+    assert_eq!(left, ["tracks.built", "tracks.track"]);
     assert!(stored(&memory).expect("settings").get("cars").is_none());
     b.press("Undo");
     b.rest();

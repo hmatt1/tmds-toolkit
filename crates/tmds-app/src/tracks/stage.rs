@@ -38,7 +38,16 @@ pub struct Stage {
     pub sky_radius: f32,
     /// Which lamp of the start is lit.
     pub lamp: Lamp,
+    /// The piece that is only held where it would stand, by its place in [`Plan::pieces`]. It can be seen through.
+    pub held: Option<usize>,
+    /// The materials of its models for that, by the model.
+    faint: HashMap<usize, Vec<tr::Material>>,
 }
+
+/// How much of a held piece is seen, of 31.
+const FAINT: u8 = 19;
+/// No model of the game has this polygon ID: of all that is translucent, only a piece's own parts don't show through it.
+const FAINT_ID: u8 = 61;
 
 impl Stage {
     pub fn new(plan: Plan, time_of_day: TimeOfDay) -> Self {
@@ -49,6 +58,8 @@ impl Stage {
             world: None,
             sky_radius: 0.0,
             lamp: Lamp::Red,
+            held: None,
+            faint: HashMap::new(),
             order: DrawOrder::default(),
             plan,
         }
@@ -85,6 +96,15 @@ impl Stage {
             }
         }
         self.measure();
+    }
+
+    /// The models of the held piece, and those that are only waiting for it.
+    pub fn held_specs(&self) -> Vec<scene::Spec> {
+        let is_held = |o: Order| matches!(o, Order::Piece(i) if Some(i) == self.held);
+        let drawn = |i: usize| self.plan.draws.iter().filter(move |d| d.spec == i);
+        let all = self.plan.specs.iter().enumerate();
+        let wanted = |(i, _): &(usize, &scene::Spec)| drawn(*i).all(|d| is_held(d.order));
+        all.filter(wanted).map(|(_, s)| s.clone()).collect()
     }
 
     /// Leaves out the models whose upload turned out to have failed (on the web that is known later, when another track may
@@ -236,6 +256,25 @@ impl Stage {
             from,
             game,
         );
+        self.make_faint();
+    }
+
+    /// The materials of the held piece, once its models are there.
+    fn make_faint(&mut self) {
+        let Some(held) = self.held else { return };
+        let draws = self.plan.draws.iter();
+        for d in draws.filter(|d| d.order == Order::Piece(held)) {
+            let gpu = self.models[d.spec].as_ref().and_then(|m| m.gpu.as_ref());
+            let Some(gpu) = gpu.filter(|_| !self.faint.contains_key(&d.spec)) else {
+                continue;
+            };
+            let mut all = gpu.materials().to_vec();
+            for m in &mut all {
+                m.alpha = (u32::from(m.alpha) * u32::from(FAINT) / 31) as u8;
+                (m.polygon_id, m.translucent_depth_update) = (FAINT_ID, true);
+            }
+            self.faint.insert(d.spec, all);
+        }
     }
 
     /// The instances of the models loaded so far, in the order last set, with `cars` (their `drawOrder` first, in that order)
@@ -265,8 +304,11 @@ impl Stage {
             {
                 let place = self.transform(&d.motion, camera, sky_angle, sky_scale);
                 let lit = m.lit.as_ref();
+                let is_held = matches!(d.order, Order::Piece(i) if Some(i) == self.held);
+                let faint = self.faint.get(&d.spec).filter(|_| is_held);
                 out.push(DrawInstance {
                     materials: match self.lamp {
+                        _ if faint.is_some() => faint.map(Vec::as_slice),
                         Lamp::Red => None,
                         Lamp::Amber => lit.map(|[amber, _]| amber.as_slice()),
                         Lamp::Green => lit.map(|[_, green]| green.as_slice()),

@@ -15,7 +15,7 @@ use crate::commands::{
 use crate::document::{Document, EditCx, Part, Value, Whose};
 use crate::error::{Error, Kind};
 use crate::lines::{LineColour, LineField, LineValue, Rgb};
-use crate::names::{Change, GhostKey, GhostRef};
+use crate::names::{Change, GhostKey, GhostRef, track_named};
 use crate::own::{MAX_SHOWN, clean_text, lasting_id};
 use crate::race::Race;
 use crate::score;
@@ -818,7 +818,7 @@ fn plan(bytes: &[u8], sight: &Sight<'_>) -> Result<Plan, Error> {
     }
     // A table of all tracks has rows of others: they are for when those are open.
     let of_another = |cells: &[(Column, String)]| {
-        let track = TrackSource::parse(&cell_of(cells, Column::Track).to_lowercase());
+        let track = track_named(&cell_of(cells, Column::Track).to_lowercase());
         track.is_some_and(|t| t != race.source)
     };
     let count = all.len();
@@ -939,7 +939,7 @@ impl<'a> Finder<'a> {
     fn find(&mut self, cells: &[(Column, String)]) -> Result<Result<(GhostKey, bool), Bad>, Error> {
         let track = cell_of(cells, Column::Track);
         if !track.is_empty() {
-            match TrackSource::parse(&track.to_lowercase()) {
+            match track_named(&track.to_lowercase()) {
                 None => return Ok(Err((Column::Track, "a track is written like sta/easy/0"))),
                 Some(t) if t != self.race.source => {
                     let name = t.name();

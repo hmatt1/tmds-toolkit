@@ -84,8 +84,14 @@ impl App {
     }
 
     fn with(size: [u32; 2], store: Box<dyn Store>) -> Self {
-        let w = Window::new(None, size);
-        let cc = eframe::CreationContext::_new_kittest(w.ctx.clone());
+        Self::on(None, size, store)
+    }
+
+    /// With a graphics card there is a picture: only then does a race begin for a person.
+    fn on(gpu: Option<&crate::test_gpu::Gpu>, size: [u32; 2], store: Box<dyn Store>) -> Self {
+        let w = Window::new(gpu, size);
+        let mut cc = eframe::CreationContext::_new_kittest(w.ctx.clone());
+        cc.wgpu_render_state.clone_from(&w.render_state);
         Self {
             app: TmdsApp::new(&cc, Library::new(store)),
             w,

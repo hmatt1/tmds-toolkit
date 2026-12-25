@@ -194,9 +194,8 @@ update with its buttons.
 
 Taking over at update n means: drive the first n updates, then go on with other buttons. That is a new run with the same beginning.
 
-**On a few of your own tracks** the real game does not begin a race at the defined start: a second piece that reaches over the start can still
-be on from the menu, and the car settles a little differently ([physics.md](physics.md) §9.4). The buttons of such a file, played into the
-game, can then give another drive. On the built-in tracks this does not happen.
+**On your own tracks** the real game begins at the defined start as well, whatever blocks lie beside it ([physics.md](physics.md) 9.4). Their laps can be 0: then the file has no table of
+times, and no finish time.
 
 ### 2.5 The track's fingerprint
 

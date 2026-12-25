@@ -12,6 +12,8 @@ use crate::keys::Hands;
 #[cfg(target_arch = "wasm32")]
 mod goes;
 #[cfg(target_arch = "wasm32")]
+mod goes_tracks;
+#[cfg(target_arch = "wasm32")]
 mod leave;
 mod pace;
 pub mod pads;
@@ -20,6 +22,19 @@ pub mod pads;
 const JOBS_BUDGET: Duration = Duration::from_millis(4);
 /// How often a gamepad is looked at while the race waits. While it runs, that is once a frame.
 const PAD: Duration = Duration::from_millis(100);
+
+/// Another number in every window.
+fn chance() -> u64 {
+    #[cfg(target_arch = "wasm32")]
+    let any = web_sys::js_sys::Math::random().to_bits();
+    #[cfg(not(target_arch = "wasm32"))]
+    let any = {
+        // The standard library has its own for its tables.
+        use std::hash::{BuildHasher as _, RandomState};
+        RandomState::new().hash_one(crate::library::store::now())
+    };
+    any
+}
 
 /// The day in UTC, as days since 1970-01-01, if the clock can be right.
 fn today() -> Option<u32> {
@@ -51,10 +66,21 @@ pub struct Host {
     pub asked_about: (Vec<String>, bool),
     #[cfg(not(target_arch = "wasm32"))]
     pub window_may_close: Option<(Vec<String>, bool)>,
+    /// The versions of the tracks that were there when all was done to store them, and the window was to close after that.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub tracks_tried: Option<std::collections::BTreeMap<u32, u64>>,
+    /// The same for those of which the person has said that they may go as they are.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub tracks_may_go: Option<std::collections::BTreeMap<u32, u64>>,
     /// Something is being written into the library, and would be lost with the page.
     pub keeping: bool,
     /// The names of drives that are only open, and on no track, so that the session does not know of them.
     pub only_open: Vec<String>,
+    /// The tracks that are built here and not stored, in words. They come back when the game is only closed.
+    pub open_tracks: Vec<String>,
+    /// What the storage has of each track, for a tab that goes.
+    #[cfg(target_arch = "wasm32")]
+    goes_tracks: goes_tracks::Goes,
     /// How ghosts look could not be stored yet, and would be lost with the window.
     pub looks_wait: bool,
     /// A film is being made, or waits to be downloaded, and would be lost with the window.
@@ -114,6 +140,10 @@ impl Host {
     #[cfg_attr(target_arch = "wasm32", expect(unused_variables))]
     fn with(runner: Runner, ctx: &egui::Context) -> Self {
         let shell = Shell::default();
+        shell.session().set_chance(chance());
+        // Tracks are small, and drives take the room that is left: so they are put aside first.
+        #[cfg(target_arch = "wasm32")]
+        let goes_tracks = goes_tracks::Goes::new(shell.studio());
         Self {
             #[cfg(target_arch = "wasm32")]
             goes: goes::Goes::new(shell.studio()),
@@ -128,8 +158,15 @@ impl Host {
             asked_about: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             window_may_close: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            tracks_tried: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            tracks_may_go: None,
             keeping: false,
             only_open: Vec::new(),
+            open_tracks: Vec::new(),
+            #[cfg(target_arch = "wasm32")]
+            goes_tracks,
             looks_wait: false,
             films: false,
             #[cfg(target_arch = "wasm32")]
@@ -158,8 +195,37 @@ impl Host {
     pub fn unsaved(&self) -> Vec<String> {
         let mut all = self.shell.session().unsaved();
         all.extend(self.only_open.iter().cloned());
+        all.extend(self.open_tracks.iter().cloned());
         all.extend(self.looks_wait.then(|| "how your ghosts look".to_owned()));
         all
+    }
+
+    /// See [`goes_tracks::Goes`].
+    #[cfg(target_arch = "wasm32")]
+    pub fn left_by_others(&mut self) -> Vec<crate::library::left_tracks::LeftTrack> {
+        self.goes_tracks.left_by_others()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn nothing_is_left(&mut self) {
+        self.goes_tracks.nothing_is_left();
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn forget_left_tracks(&mut self) {
+        self.goes_tracks.forget();
+    }
+
+    /// What the library has of each track ([`goes_tracks`]), and whether anything may be kept. On a desktop the window waits instead.
+    pub fn tell_bases(
+        &mut self,
+        bases: std::collections::BTreeMap<u32, Option<crate::library::index::Meant>>,
+        may_keep: bool,
+    ) {
+        #[cfg(target_arch = "wasm32")]
+        self.goes_tracks.tell(bases, may_keep);
+        #[cfg(not(target_arch = "wasm32"))]
+        drop((bases, may_keep));
     }
 
     /// Everything is forgotten.
@@ -190,12 +256,14 @@ impl Host {
             crate::browser_eyes::drive(&mut session);
             session.advance(seconds, seen);
             session.set_today(today());
+            session.set_now(crate::library::store::now());
             #[cfg(target_arch = "wasm32")]
             self.leave.asks(
                 self.keeping
                     || self.looks_wait
                     || self.films
                     || !self.only_open.is_empty()
+                    || !self.open_tracks.is_empty()
                     || session.has_unsaved(),
             );
         }

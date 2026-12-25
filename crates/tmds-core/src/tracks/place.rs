@@ -2,7 +2,7 @@
 //! piece 45 rule), the Rally piece 57 order, the grid fill, the `_dup` collision variants, roles, checkpoint
 //! numbers and trigger matrices, all in the game's fx32 arithmetic.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::TrackError;
 use super::fx::{self, Mtx43};
@@ -10,7 +10,7 @@ use super::source::env_short;
 use super::table::{GRID_SIZE, MAX_PIECES, TrackTable};
 use crate::bytes::{slice, u32_at, usize_from};
 use crate::pieces::code::{OVERLAY2_RAM, OVERLAY2_SIZE};
-use crate::pieces::{Catalog, EnvCatalog, Environment, Piece, Role};
+use crate::pieces::{Catalog, EnvCatalog, Environment, Piece, Role, collision_file, model_file};
 use crate::rom::Rom;
 
 /// `pieceYOffsetByEnvironment` (overlay 2 `.rodata`, three fx32), read by `trackLoaderLoadTrack`.
@@ -319,6 +319,32 @@ pub struct Placement {
 }
 
 impl Placement {
+    /// How many bytes of the game's files its blocks need while it is loaded: each model once, however often it stands there, and each shape once per collision
+    /// variant. `size`: of a file, by its path. What that means for the
+    /// original game: [`Placement::game_memory`].
+    pub fn bytes_to_load(&self, size: &dyn Fn(&str) -> usize) -> usize {
+        let (mut models, mut shapes) = (BTreeSet::new(), BTreeSet::new());
+        for p in &self.pieces {
+            models.extend([Some(&p.model), p.low_model.as_ref()].into_iter().flatten());
+            shapes.extend(&p.collision_name);
+            for l in &p.pillars {
+                models.extend([Some(&l.model), l.low_model.as_ref()].into_iter().flatten());
+                shapes.extend(&l.collision_name);
+            }
+        }
+        let models = models.into_iter();
+        let models = models.map(|m| size(&model_file(m)));
+        let shapes = shapes.into_iter().map(|s| size(&collision_file(s)));
+        models.chain(shapes).sum()
+    }
+
+    /// Whether ten or more blocks of one kind are so close together that one of them gets no shape ([`DupOutcome::Exhausted`]). The game then fails as soon as
+    /// the car comes near it (collision.md 10).
+    pub fn has_block_without_shape(&self) -> bool {
+        let mut all = self.pieces.iter();
+        all.any(|p| p.dup.outcome == DupOutcome::Exhausted)
+    }
+
     /// Highest collision variant.
     pub fn max_dup_index(&self) -> u8 {
         self.pieces.iter().map(|p| p.dup.index).max().unwrap_or(0)
