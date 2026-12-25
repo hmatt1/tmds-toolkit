@@ -631,10 +631,11 @@ impl TracksView {
             }
             let eye = Eye::new(&camera, aspect);
             if w.hand.is_none() {
-                let place = w
-                    .cells
-                    .as_ref()
-                    .and_then(|c| eye.block(in_view(rect, p), c));
+                let at = in_view(rect, p);
+                let place = w.cells.as_ref().and_then(|c| match over.by_touch {
+                    true => eye.block_for_a_finger(at, c),
+                    false => eye.block(at, c),
+                });
                 let found = place.and_then(|i| w.track.layout.get(i));
                 match found {
                     // It can be driven from, and nothing else.

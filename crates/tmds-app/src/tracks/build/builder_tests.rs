@@ -152,6 +152,17 @@ impl Site {
         self.tap(at.center());
     }
 
+    /// Taps the middle of a block that stands there, which has to choose it and no other.
+    fn tap_block(&mut self, i: usize) {
+        let (id, cell, _) = self.blocks()[i];
+        let [x, y, z] = cell.map(f32::from);
+        let at = self.place([x * 32.0, y * 8.0 + 0.4, z * 32.0]);
+        self.tap(at);
+        let chosen = self.work().chosen.map(|b| (b.id, b.cell));
+        let size = self.w.size;
+        assert_eq!(chosen, Some((id, cell)), "{size:?}: block {i} at {at}");
+    }
+
     /// Has this block in the hand, by a tap if it is not there yet.
     fn take(&mut self, name: &str) {
         let id = self.v.builder.names.iter().find(|n| n.name == name);
@@ -500,6 +511,38 @@ fn what_would_go_and_why_not_is_said_before() {
     assert_eq!(s.blocks(), before);
 }
 
+/// The first and the last block of a road, upright and on its side, where they have been put and with all of it in view: the last one is far away, and the one
+/// before it must not be taken for it.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_finger_gets_at_both_ends_of_a_road() {
+    for size in [PHONE, [360, 560], [844, 390], [640, 300]] {
+        let w = Window::new(None, size);
+        crate::phone::has_no_mouse(&w.ctx);
+        crate::touch::set_used(&w.ctx, true);
+        let mut s = Site::with(w);
+        for _ in 0..8 {
+            s.wait();
+            s.tap_on("Put it here");
+        }
+        s.wait();
+        s.tap_on("Put back");
+        let last = s.blocks().len() - 1;
+        assert_eq!(last, 8);
+        s.tap_block(0);
+        s.tap_block(last);
+        s.tap_on("View");
+        s.tap_on("Show all of it");
+        // The first tap beside a menu only closes it. The second chooses nothing: in a low picture the buttons of the last block are over the first.
+        let aside = s.middle() - vec2(150.0, 0.0);
+        s.tap(aside);
+        s.tap(aside);
+        assert_eq!(s.work().chosen, None);
+        s.tap_block(0);
+        s.tap_block(last);
+    }
+}
+
 #[test]
 #[ignore = "needs TMDS_ROM"]
 fn with_a_finger() {
@@ -545,13 +588,19 @@ fn with_a_finger() {
     s.tap_on("Put back");
     assert!(s.work().hand.is_none());
     assert!(s.says("Tap a block that stands there to move it or take it away"));
-    // One in the middle of the picture: over the farthest ones are the buttons for the camera, which are as high as a finger.
-    let near = s.blocks()[1].1.map(f32::from);
-    let on_it = s.place([near[0] * 32.0, 1.0, near[2] * 32.0]);
-    s.tap(on_it);
+    // Where the camera is by now depends on what was tapped: somebody who wants a block that is out of sight has all of them shown.
+    s.tap_on("View");
+    s.tap_on("Show all of it");
+    // The first tap beside a menu only closes it.
+    let aside = s.middle() - vec2(150.0, 0.0);
+    s.tap(aside);
+    let before = s.blocks();
+    for i in [0, before.len() - 1] {
+        s.tap_block(i);
+    }
     s.tap_on("Remove");
     s.frames(1);
-    assert_eq!(s.blocks().len(), 6);
+    assert_eq!(s.blocks(), before[..6], "the last one, and no other");
     let at = s.middle();
     // One finger turns the view.
     let before = s.work().orbit.yaw;
