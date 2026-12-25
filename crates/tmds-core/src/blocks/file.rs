@@ -207,6 +207,46 @@ impl Licence {
     }
 }
 
+/// Why a block may not be given to others. The texts go on from the block's name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum NotAllowed {
+    #[error("whoever made it wants to be asked first")]
+    Asks,
+    #[error("it is based on a block whose maker wants to be asked first, or has said nothing")]
+    BaseAsks,
+    #[error("its licence allows more than that of a block it is based on")]
+    AllowsMore,
+    #[error("it has no licence yet, and one that it is based on asks for the same as its own")]
+    NoLicence,
+}
+
+/// Whether the makers of a block have said that others may have it (`docs/studio/own-blocks.md` 1.1). Whether something of the game is in it is another question. **A change of
+/// somebody's block has no licence of its own at first:** what counts then is what the makers of all those before it have said, and one who has said nothing has not said yes.
+///
+/// # Errors
+/// [`NotAllowed`].
+pub fn makers_allow(licence: Option<&Licence>, based_on: &[Before]) -> Result<(), NotAllowed> {
+    let asks = |l: &Licence| matches!(l, Licence::Ask | Licence::Other(_));
+    if licence.is_some_and(asks) {
+        return Err(NotAllowed::Asks);
+    }
+    let before = || based_on.iter().map(|b| b.licence.as_ref());
+    if before().any(|l| l.is_none_or(asks)) {
+        return Err(NotAllowed::BaseAsks);
+    }
+    // Some licences hold for whatever is made of the block, too.
+    let is_free = |l: Option<&Licence>| matches!(l, Some(Licence::Cc0 | Licence::CcBy));
+    let keeps_to = |l: Option<&Licence>| match licence {
+        Some(own) => own.may_follow(l),
+        None => is_free(l),
+    };
+    match (before().all(keeps_to), licence) {
+        (true, _) => Ok(()),
+        (false, Some(_)) => Err(NotAllowed::AllowsMore),
+        (false, None) => Err(NotAllowed::NoLicence),
+    }
+}
+
 /// Something of the game that a block can be made from: one of its blocks, `sta/0x02`, or one of its cars, `rally/3`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Thing {

@@ -5,10 +5,12 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use serde_json::Value;
+
 use tmds_core::blocks::lift::{FIELDS, can_dip, fields, points};
 use tmds_core::blocks::{BlockFile, BlockId, BlockName, Ground, OwnBlock, Recipe, RecipeError};
-use tmds_core::build::shared::{GameTrack, find};
-use tmds_core::build::{Block, Carried, Rules};
+use tmds_core::build::shared::{GameTrack, Row, find, pack, unpack};
+use tmds_core::build::{Block, Carried, NAMELESS, Rules};
 use tmds_core::custom::{CustomTrack, WornTrack};
 use tmds_core::ghosts::TrackLayout;
 use tmds_core::pieces::Environment;
@@ -81,6 +83,55 @@ fn changed(
     ))
 }
 
+/// All that is told of a block: which one of the game's it is made from, what was done to its points and fields, two checksums, and nothing else, whatever that may be.
+fn holds_nothing_of_the_game(json: &Value) {
+    let keys = |v: &Value| -> Vec<String> {
+        let mut all: Vec<String> = v.as_object().expect("fields").keys().cloned().collect();
+        all.sort_unstable();
+        all
+    };
+    let fields = [
+        "author",
+        "based_on",
+        "ground",
+        "id",
+        "licence",
+        "name",
+        "raised",
+        "recipe",
+        "revision",
+        "stands_for",
+    ];
+    assert_eq!(keys(json), fields);
+    for none in ["author", "based_on", "licence"] {
+        assert!(json[none].is_null());
+    }
+    for sum in ["ground", "raised"] {
+        let is_sum = |s: &str| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit());
+        assert!(json[sum].is_null() || json[sum].as_str().is_some_and(is_sum));
+    }
+    assert_eq!(json["name"], NAMELESS);
+    let recipe = &json["recipe"];
+    let known = [
+        "base", "cells", "ground", "heights", "holes", "rule", "version",
+    ];
+    assert!(keys(recipe).iter().all(|k| known.contains(&k.as_str())));
+    let leaves = |v: &Value| -> Vec<Value> {
+        let rows = v.as_array().expect("rows").iter();
+        rows.flat_map(|r| r.as_array().expect("a row").clone())
+            .collect()
+    };
+    // Centimetres that somebody has pulled it, and 0 wherever they have not.
+    let heights = leaves(&recipe["heights"]);
+    let touched = heights.iter().filter(|h| h.as_i64() != Some(0)).count();
+    assert!(heights.iter().all(Value::is_i64) && touched <= 3);
+    if let Some(ground) = recipe.get("ground") {
+        assert_eq!(keys(ground), ["fields", "rule"]);
+        let painted = leaves(&ground["fields"]);
+        assert!(painted.iter().all(|f| f.is_null() || f == "boost"));
+    }
+}
+
 /// Every race of the game with blocks of one's own here and there: known without being placed by the mark that it has once it is, and made again out of its recipes to the same.
 #[test]
 #[ignore = "needs TMDS_ROM"]
@@ -95,7 +146,7 @@ fn a_track_with_its_own_blocks_is_known_by_their_checksums() {
     let games = GameTrack::all(&vfs).expect("its tracks");
     let mut r = Chance(0x0511);
     let times = RefCell::new(Vec::new());
-    let (mut worn, mut kinds, mut longest) = (0, 0, 0);
+    let (mut worn, mut kinds, mut longest, mut most_told) = (0, 0, 0, 0);
     let is_race = |g: &&GameTrack| matches!(g.source.kind, TrackKind::Race | TrackKind::Platform);
     for g in games.iter().filter(is_race) {
         let name = g.source.name();
@@ -146,11 +197,30 @@ fn a_track_with_its_own_blocks_is_known_by_their_checksums() {
         let again = again.unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(TrackLayout::of(&again.track), laid_out, "{name}");
         // With the game's blocks in their place it is still the game's.
-        assert_eq!(
-            find(&rules, &layout, &games, None, None),
-            find(&rules, &g.layout, &games, None, None),
+        let found = find(&rules, &layout, &games, None, None);
+        let plain = find(&rules, &g.layout, &games, None, None);
+        assert_eq!(found.parts, plain.parts, "{name}");
+        let hills = layout.blocks().filter(|(_, b)| b.own.is_some()).count();
+        assert_eq!(found.changed, Some(hills), "{name}: each is a change");
+        // So nothing of its layout goes out: runs of the game's track, and beside them only what was done to its blocks.
+        let given = layout.to_give(false).expect("nobody minds");
+        let packed = pack(&given, &found);
+        assert!(
+            packed.rows.iter().all(|r| matches!(r, Row::Run { .. })),
             "{name}"
         );
+        let told = packed.own.iter().map(|o| o.json().to_string().len());
+        most_told = most_told.max(told.sum::<usize>());
+        for own in &packed.own {
+            holds_nothing_of_the_game(own.json());
+        }
+        // And a friend's game puts the very same track together.
+        let theirs = unpack(&rules, &packed, &games).expect("whole");
+        let print = |l| TrackLayout::of_layout(l, 3, &library.catalog).fingerprint();
+        assert_eq!(print(&theirs), print(&layout), "{name}");
+        for (own, _) in theirs.own() {
+            own.make(&library.catalog, &read).expect("the same shape");
+        }
 
         // One of them everywhere is what *Use it on a track* makes.
         let Some((own, _)) = layout.own().into_iter().next() else {
@@ -177,7 +247,7 @@ fn a_track_with_its_own_blocks_is_known_by_their_checksums() {
     times.sort_unstable();
     let all: Duration = times.iter().sum();
     println!(
-        "{worn} blocks worn, {kinds} kinds, the longest {longest} bytes; making one: half below {:?}, at most {:?}, {} in {all:?}",
+        "{worn} blocks worn, {kinds} kinds, the longest {longest} bytes, {most_told} at most for all of a track; making one: half below {:?}, at most {:?}, {} in {all:?}",
         times[times.len() / 2],
         times[times.len() - 1],
         times.len()

@@ -8,8 +8,8 @@ use std::fmt;
 use serde_json::{Map, Value, json};
 
 use crate::blocks::{
-    Base, Before, BlockFile, BlockId, BlockName, Licence, OwnBlock, Part, Recipe, RecipeError,
-    Thing, about,
+    Base, Before, BlockFile, BlockId, BlockName, Licence, NotAllowed, OwnBlock, Part, Recipe,
+    RecipeError, Thing, about, makers_allow,
 };
 use crate::pieces::Catalog;
 use crate::rom::sha1;
@@ -58,6 +58,18 @@ pub enum NotCarried {
     #[error("it has a look of its own")]
     OwnLook,
 }
+
+/// Why a block that a track carries can't go to others with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum NotGiven {
+    #[error(transparent)]
+    Makers(#[from] NotAllowed),
+    #[error("something is in it that this version doesn't know, and nobody can say what")]
+    Unknown,
+}
+
+/// What a block is called that has gone to others without its name.
+pub const NAMELESS: &str = "Block from a friend";
 
 /// What its file says about a block besides what it is.
 #[derive(Debug, Clone, PartialEq)]
@@ -219,6 +231,45 @@ impl Carried {
         let json = written(self.stands_for, &self.sums, &self.recipe, &about);
         // Nothing in it is new.
         Self::read(&json).unwrap_or_else(|_| self.clone())
+    }
+
+    /// Whether its maker, or one before, has said something about it for others: then they are named wherever it goes, as they have asked for.
+    pub fn names_its_makers(&self) -> bool {
+        self.about.licence.is_some() || !self.about.based_on.is_empty()
+    }
+
+    /// The same one for others. **It is put together out of what may go along, and is not this one less something:** the block of the game that it stands for, how high its points are, its
+    /// grounds and holes, the checksums, id and revision, and what its makers have said. Nothing of the game's shape is in any of that. Its name, and who has made it, only if
+    /// `with_names`, or if its makers have to be named.
+    ///
+    /// # Errors
+    /// [`NotGiven`]: then the track can't be given either, since without the block it is another one.
+    pub fn to_give(&self, with_names: bool) -> Result<Self, NotGiven> {
+        let about = &self.about;
+        makers_allow(about.licence.as_ref(), &about.based_on)?;
+        let r = &self.recipe;
+        if !r.is_understood() {
+            return Err(NotGiven::Unknown);
+        }
+        let mut recipe = Recipe::new(self.stands_for, r.cells, r.heights.clone());
+        recipe.lift_rule = r.lift_rule;
+        (recipe.grounds, recipe.holes) = (r.grounds.clone(), r.holes.clone());
+        let is_named = with_names || self.names_its_makers();
+        let mut based_on = about.based_on.clone();
+        based_on.iter_mut().for_each(Before::forget_unknown);
+        let about = About {
+            id: about.id,
+            revision: about.revision,
+            name: match is_named {
+                true => about.name.clone(),
+                false => NAMELESS.to_owned(),
+            },
+            author: about.author.clone().filter(|_| is_named),
+            licence: about.licence.clone(),
+            based_on,
+        };
+        let json = written(self.stands_for, &self.sums, &recipe, &about);
+        Self::read(&json).map_err(|_| NotGiven::Unknown)
     }
 
     pub fn key(&self) -> OwnKey {

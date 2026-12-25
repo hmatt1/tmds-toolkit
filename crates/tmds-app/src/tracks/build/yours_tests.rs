@@ -32,7 +32,19 @@ fn lifted(
     let catalog = &kit.library().catalog;
     let piece = &catalog.env(base.environment).pieces[&base.id];
     let size = catalog.shape(piece).expect("its size").size;
-    let mut recipe = Recipe::new(base, [size[0], size[2]], heights);
+    let recipe = Recipe::new(base, [size[0], size[2]], heights);
+    made_of(s, recipe, (id, revision), name)
+}
+
+/// The same by a whole recipe.
+fn made_of(s: &Site, mut recipe: Recipe, (id, revision): (u8, u32), name: &str) -> BlockFile {
+    let tmds_core::blocks::Base::Game(base) = recipe.base else {
+        panic!("of a block of the game");
+    };
+    let kit = Arc::clone(&s.work().kit);
+    let catalog = &kit.library().catalog;
+    let piece = &catalog.env(base.environment).pieces[&base.id];
+    let size = catalog.shape(piece).expect("its size").size;
     let rom = s.v.rom.as_ref().expect("the game");
     let made = rom.with_views(|_, vfs| {
         let read = |p: &str| match vfs.read_path(p) {
@@ -658,4 +670,70 @@ fn what_has_no_hills_says_so() {
         s.says("the blocks of your own on this track")
     };
     assert!(model(&mut s));
+}
+
+/// A track with 32 different hills is never seen with flat blocks in their place while it opens. How long that takes is told, and not checked: `cargo test --release -p tmds-app thirty_two_different_hills -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn thirty_two_different_hills_are_there_at_once() {
+    let Some(shared) = gpu("thirty_two_different_hills_are_there_at_once") else {
+        return;
+    };
+    // The first frame, the longest, how many until all is there, and all of them together.
+    let open = |painted: bool, hills: usize| {
+        let mut s = Site::with(Window::new(Some(&shared), DESKTOP));
+        let blocks: Vec<_> = (0..32)
+            .map(|n: usize| {
+                let mut b = json!({ "block": "sta/0x02", "cell": [n % 8 * 2, 0, n / 8 * 2] });
+                if n < hills {
+                    let mut j = own_json(&hill(&s, (n as u8 + 1, 1), "Hill", 100 + 5 * n as i16));
+                    if painted {
+                        let mut r = Carried::read(&j).expect("ours").recipe().clone();
+                        let half = (0..64)
+                            .map(|i| (i % 8 < 4).then_some(tmds_core::blocks::Ground::Grass));
+                        r.grounds = Some((1, half.collect()));
+                        j = own_json(&made_of(&s, r, (n as u8 + 1, 1), "Hill"));
+                    }
+                    b["own"] = j;
+                }
+                b
+            })
+            .collect();
+        // What is driven on is made here, as when the track comes out of the library.
+        let begun = std::time::Instant::now();
+        s.call("build.place", json!({ "blocks": blocks }));
+        let shapes = begun.elapsed();
+        s.call("build.close", json!({}));
+        s.frames(3);
+        // As the next day: nothing of what is seen is made yet.
+        s.v.looks = Default::default();
+        s.call("build.open", json!({ "track": "t1" }));
+        let begun = std::time::Instant::now();
+        let mut all = Vec::new();
+        loop {
+            let one = std::time::Instant::now();
+            s.frame(Vec::new());
+            all.push(one.elapsed());
+            let picture = &s.v.screen.picture;
+            if let Some(stage) = picture.stage().filter(|_| picture.shown.is_some()) {
+                assert_eq!(stage.worn.len(), hills, "frame {}", all.len());
+            }
+            if picture.loading.is_none() && picture.shown.is_some() {
+                break;
+            }
+        }
+        let worn = s.v.screen.picture.stage().map(|s| s.worn.len());
+        assert_eq!(worn, Some(hills));
+        let longest = all.iter().max().copied().expect("one");
+        println!(
+            "{hills} hills{}: made to drive on in {shapes:.1?}; first frame {:.1?}, longest {longest:.1?}, all there after {} frames and {:.1?}",
+            if painted { ", half of each grass" } else { "" },
+            all[0],
+            all.len(),
+            begun.elapsed()
+        );
+    };
+    open(false, 0);
+    open(false, 32);
+    open(true, 32);
 }

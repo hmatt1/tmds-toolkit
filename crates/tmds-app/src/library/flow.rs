@@ -948,6 +948,14 @@ impl TmdsApp {
             // The editor says it, and nobody has asked.
             return say("stored a block");
         }
+        if new.kind == BLOCK && !self.is_open(new) {
+            // It came with a track: "this file" would be the track's, which is on the page.
+            let item = self.desk.library.with_file(&new.file);
+            let name = item.map(|i| i.name.clone()).unwrap_or_default();
+            say("stored a block out of a track");
+            let text = format!("The block \"{name}\" is in your library now.");
+            return self.name_it(text, false, vec![Do::OpenLibrary]);
+        }
         match new.kind {
             GAME => self.tell(HERE.game_kept().into(), None),
             SAVE => {

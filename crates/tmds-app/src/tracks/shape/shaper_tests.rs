@@ -358,15 +358,36 @@ fn from_the_builder() {
         s.w.text
     );
     s.press("Table");
+    let table = s.height(MIDDLE);
+    assert_ne!(table, 0);
     s.press("< Track");
     s.frames(2);
     assert!(s.v.shaper.work.is_none() && s.v.builder.is_open());
     assert!(s.says("Test drive") && s.says("Fits here"), "{}", s.w.text);
-    // Undo there is about what was done last, so it leads to the block first.
+    // Undo there is about the track, by the key as by the button. The block stays as it was changed.
+    let blocks = |s: &Site| {
+        s.w.host
+            .studio()
+            .read()
+            .doc
+            .built(1)
+            .map(|t| t.layout.len())
+    };
+    assert_eq!(blocks(&s), Some(2), "with the start");
+    assert!(s.w.host.studio().read().building.can_undo());
     let command = crate::keys::undo(&s.w.host.studio());
     s.w.host.studio().send(command);
     s.frames(3);
-    assert!(s.v.shaper.work.is_some());
+    assert!(s.v.shaper.work.is_none() && s.v.builder.is_open());
+    assert_eq!(blocks(&s), Some(1));
+    let again = super::change(
+        &s.w.host.studio().read(),
+        super::BlockName::parse("des/0x02").unwrap(),
+    );
+    s.w.host.studio().send(again);
+    s.frames(3);
+    assert!(s.v.shaper.work.is_some() && s.steps() == 0);
+    assert_eq!(s.height(MIDDLE), table);
     // Another track from elsewhere: nobody changes a block any more, and it is still there.
     s.v.select("sta/practice/0").expect("a race");
     s.frames(3);

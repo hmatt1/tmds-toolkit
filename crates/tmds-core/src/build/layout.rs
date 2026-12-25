@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::own::{Carried, OwnKey};
+use super::own::{Carried, NotGiven, OwnKey};
 use crate::blocks::{BlockName, OwnBlock};
 use crate::custom::{CustomError, MIN_PACKED_LEN, PackedPiece, PackedTrack};
 use crate::pieces::Environment;
@@ -152,22 +152,32 @@ impl Layout {
 
     /// The same track with each of its own changed by `f`, which leaves the game's block that it stands for.
     pub fn with_each_own(&self, f: impl Fn(&Carried) -> Carried) -> Self {
-        let new: BTreeMap<OwnKey, Arc<Carried>> = self
-            .own
-            .iter()
-            .map(|(key, o)| (*key, Arc::new(f(o))))
-            .collect();
+        let same = self.try_with_each_own(|o| Ok::<_, std::convert::Infallible>(f(o)));
+        same.unwrap_or_else(|never| match never {})
+    }
+
+    /// The same track for others: with each of its own blocks as [`Carried::to_give`] has it.
+    ///
+    /// # Errors
+    /// The first of them that can't be given, and why.
+    pub fn to_give(&self, with_names: bool) -> Result<Self, (OwnKey, NotGiven)> {
+        self.try_with_each_own(|o| o.to_give(with_names).map_err(|why| (o.key(), why)))
+    }
+
+    fn try_with_each_own<E>(&self, f: impl Fn(&Carried) -> Result<Carried, E>) -> Result<Self, E> {
+        let new = self.own.iter().map(|(key, o)| Ok((*key, Arc::new(f(o)?))));
+        let new: BTreeMap<OwnKey, Arc<Carried>> = new.collect::<Result<_, E>>()?;
         let places = self.places.iter().map(|b| {
             b.map(|b| Block {
                 own: b.own.and_then(|k| new.get(&k)).map(|o| o.key()),
                 ..b
             })
         });
-        Self {
+        Ok(Self {
             environment: self.environment,
             places: places.collect(),
             own: new.values().map(|o| (o.key(), Arc::clone(o))).collect(),
-        }
+        })
     }
 
     /// Which piece of [`Layout::to_track`] wears what. Two with the same shapes are one here, whatever they are called: so a name never makes another track.

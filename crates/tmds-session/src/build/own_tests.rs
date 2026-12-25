@@ -9,7 +9,7 @@ use tmds_core::pieces::Environment;
 use tmds_core::tracks::{CustomSource, KindSums};
 
 use super::made_up::hill;
-use super::{GoesAlong, MAX_BEFORE, is_ours, name_of, read, write};
+use super::{MAX_BEFORE, is_ours, name_of, read, write};
 use crate::error::{Error, Kind};
 use crate::history::Caller;
 use crate::own::to_base64;
@@ -429,16 +429,9 @@ fn a_strange_list_is_refused() {
 }
 
 #[test]
-fn it_is_not_shared_yet() {
+fn it_does_not_go_into_the_real_game_yet() {
     let mut s = with_a_road();
     wear(&mut s, &[14], &hill("Low", STA, 1, 100));
-    let e = s
-        .share_track(1, &GoesAlong::default())
-        .err()
-        .expect("refused");
-    assert_eq!(why(&e), "own_blocks");
-    let e = call(&mut s, "build.export", json!({ "to": "return" })).expect_err("refused");
-    assert_eq!(why(&e), "own_blocks");
     let state = s.state();
     let (kit, track) = (state.building.kit().expect("blocks"), state.doc.built(1));
     let record = state.building.record(1).expect("its record");
@@ -455,11 +448,6 @@ fn it_is_not_shared_yet() {
     assert_eq!(now(&other), [0, 0, 0, 100, 0, 0, 0]);
     let file = other.track_file(1).expect("a file");
     assert!(!String::from_utf8_lossy(&file).contains("example.com"));
-    // Of a shared form with such blocks this version knows nothing.
-    j["from"] = json!([]);
-    let from = json!({ "from": { "bytes": to_base64(j.to_string().as_bytes()) } });
-    let e = call(&mut other, "build.import", from).expect_err("refused");
-    assert_eq!(why(&e), "newer");
 }
 
 #[test]

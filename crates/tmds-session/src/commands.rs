@@ -1071,6 +1071,8 @@ queries! {
         name: bool,
         /// Who has built it, in 1 to 64 letters. If it is left out, the file does not say.
         author: Option<String>,
+        /// Whether it goes along what the blocks of your own on it are called and who has made them. Those names can be personal, too. Where a licence asks for them they always do.
+        block_names: bool,
         /// The ghosts that go along, like `["g12"]`, at most 10: driven on the track as it is now. Their names and the day stay here.
         ghosts: Vec<GhostRef>,
         /// Whether ghosts may go along that somebody else has driven, or of which nobody has said whose they are. Without it they are refused with `why`: `not_yours`.

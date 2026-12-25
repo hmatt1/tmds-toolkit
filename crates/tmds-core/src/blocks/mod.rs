@@ -23,7 +23,7 @@ pub use check::{
 };
 pub use file::{
     Before, BlockFile, BlockId, BlockName, Day, FileError, Licence, MAX_FILE, MAX_LOOK, MadeFrom,
-    Thing,
+    NotAllowed, Thing, makers_allow,
 };
 pub(crate) use file::{about, is_clear};
 pub use lift::{

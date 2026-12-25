@@ -39,6 +39,10 @@ pub trait Viewer {
     fn wants_track(&mut self) -> Option<Rc<TrackFromFile>> {
         None
     }
+    /// A block that has come with a track, and that somebody wants to have in their library.
+    fn wants_to_keep(&mut self) -> Option<Rc<BlockFile>> {
+        None
+    }
     /// The same for one that they want to change in the block editor.
     fn wants_change(&mut self) -> Option<Rc<BlockFile>> {
         None
@@ -158,6 +162,10 @@ pub trait SourceView {
     }
     /// The id of a block in the library with which somebody goes on, instead of beginning a new one, since the last call.
     fn wants_to_go_on(&mut self) -> Option<String> {
+        None
+    }
+    /// A block of a track that somebody wants to have in their library, since the last call.
+    fn wants_to_keep(&mut self) -> Option<Rc<BlockFile>> {
         None
     }
     /// Takes this block of the game into the block editor, if it has one, reading what it needs at once.

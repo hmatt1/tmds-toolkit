@@ -613,6 +613,12 @@ impl TmdsApp {
             self.wants_track(track);
             ctx.request_repaint();
         }
+        let of_page = (self.desk.single.as_mut()).and_then(|s| s.files.wants_to_keep());
+        let of_track = self.source_views.iter_mut().find_map(|v| v.wants_to_keep());
+        if let Some(file) = of_page.or(of_track) {
+            self.keep_from_a_track(&file);
+            ctx.request_repaint();
+        }
         if let Some(file) = (self.desk.single.as_mut()).and_then(|s| s.files.wants_change()) {
             let item = self.desk.kept_single().map(|i| i.meant());
             if self.edit_block(&file, item.as_ref()) {

@@ -107,6 +107,84 @@ fn ones_own_track_is_ones_own() {
     assert_eq!(found.parts, []);
 }
 
+fn hill(id: u8, height: i16) -> Arc<Carried> {
+    super::super::own::tests::hill("Hill", &format!("sta/0x{id:02x}"), height)
+}
+
+/// A track of the game with hills on it is still laid out as the game has it: none of its blocks goes out, and only the hills are told, by their places.
+#[test]
+fn hills_are_changes_and_the_blocks_below_them_the_games() {
+    let games = game();
+    let mut l = layout(&bend());
+    let (low, high) = (l.carry(hill(ROAD, 100)), l.carry(hill(ROAD, 200)));
+    for (place, own) in [(2, low), (3, low), (4, high), (9, low)] {
+        assert!(l.wear(place, Some(own)));
+    }
+    let (found, packed) = there_and_back(&l, &games);
+    assert_eq!((found.changed, packed.rows.len()), (Some(4), 1));
+    assert_eq!((packed.own.len(), packed.wears.len()), (2, 3));
+    // Beside others of one's own, and moved.
+    let mut more: Vec<Block> = l.blocks().map(|(_, b)| b).collect();
+    more.iter_mut().for_each(|b| b.cell[0] += 1);
+    let mut own = at(ROAD, [15, 5, 15], 0);
+    own.own = Some(high);
+    more.insert(0, own);
+    let own = l.own().into_iter().map(|(o, _)| Arc::clone(o));
+    let more = Layout::with_own(STA, &more, own).expect("few");
+    let (found, packed) = there_and_back(&more, &games);
+    assert_eq!(found.changed, Some(5));
+    assert!(matches!(packed.rows[0], Row::Own(b) if b.own.is_none()));
+    assert_eq!(
+        packed.wears[0].first, 0,
+        "the places are those of the whole list"
+    );
+}
+
+/// Whoever writes nonsense there gets no track.
+#[test]
+fn who_wears_what_is_checked() {
+    let (c, games) = (catalog(), game());
+    let rules = Rules::new(&c);
+    let whole = Shift {
+        rotation: 0,
+        moved: [0; 3],
+    };
+    let of = |own: Vec<Arc<Carried>>, wears: &[(usize, usize, usize)]| {
+        let worn = |&(first, len, of): &(usize, usize, usize)| Worn { first, len, of };
+        let shared = Shared {
+            environment: STA,
+            from: vec![Part {
+                track: games[0].source,
+                shift: whole,
+            }],
+            rows: vec![Row::Run {
+                of: 0,
+                first: 0,
+                len: 18,
+            }],
+            own,
+            wears: wears.iter().map(worn).collect(),
+        };
+        unpack(&rules, &shared, &games)
+    };
+    let low = || vec![hill(ROAD, 100)];
+    assert!(of(low(), &[(0, 16, 0)]).is_ok_and(|l| l.own().len() == 1));
+    for (own, wears) in [
+        (low(), &[(0, 0, 0)][..]),
+        (low(), &[(0, 1, 1)]),
+        (low(), &[(17, 2, 0)]),
+        (low(), &[(usize::MAX, 2, 0)]),
+        (low(), &[(0, 3, 0), (2, 1, 0)]),
+        // One that stands nowhere has no business there.
+        (low(), &[]),
+        // The wide blocks are others than the one that it stands for.
+        (low(), &[(16, 1, 0)]),
+        (Vec::new(), &[(0, 1, 0)]),
+    ] {
+        assert_eq!(of(own, wears), Err(NotWhole::Worn), "{wears:?}");
+    }
+}
+
 /// What is wrong is said, and nothing is put right.
 #[test]
 fn nothing_in_a_shared_track_is_trusted() {
@@ -124,6 +202,8 @@ fn nothing_in_a_shared_track_is_trusted() {
             environment: STA,
             from,
             rows,
+            own: Vec::new(),
+            wears: Vec::new(),
         };
         unpack(&rules, &shared, &games)
     };
@@ -180,6 +260,8 @@ fn nothing_in_a_shared_track_is_trusted() {
         environment: Environment::Desert,
         from: vec![whole],
         rows: vec![run(0, 0, 1)],
+        own: Vec::new(),
+        wears: Vec::new(),
     };
     assert_eq!(
         unpack(&rules, &other, &games),

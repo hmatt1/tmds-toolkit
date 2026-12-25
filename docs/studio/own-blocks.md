@@ -89,7 +89,7 @@ A plain zip file, not squeezed, laid out as strictly as the exported library, by
 - **It is not believed, but compared:** with a game open, how many triangles have all three corners exactly where one of the game's blocks has them. `tmds blocks check` says it in its first line: *212 of 270 triangles are exactly those of the game's block sta/0x02.* Without a game it says what the file says of itself, and that nobody has compared it. **A look** is known by our notes in the `.glb`, if they are still there, and by comparing (1.2). Of a note only names like `sta/0x02` and `rally/3` are ever shown; anything else is *something unknown of the game*, since a stranger can write there what they like.
 - **From 4 equal triangles on it is *made from* (measured).** The game's corners lie on no round numbers: shapes made of corners on whole metres, flat fields and hills have 2 in common with one of its blocks at most, and all 560 shapes of the game with at least 4 triangles are told as what they are. Which way a triangle faces does not matter. **A shape that somebody has moved or turned as a whole is not found,** and `check` says so.
 - **A lifted block of the game is found as well,** though hardly a triangle of it is left: a hill keeps the corners of the block it was made of, seen from above, also where its triangles were folded. From 8 such places on, if they are half of those where the block has corners, it is *made from* it. Measured with the game's own shapes, every corner lifted and every triangle cut into four: 528 of 560 are told. Of 1120 made-up shapes none is: dense fields meet up to 10 places by chance, but never more than a sixth of a block's.
-- **A block with something of the game in it is for one's own computer.** The page about models (model-import.md 9) says so already: it cannot be shared. The file may exist, the toolkit marks it, and *Share* refuses it. **Later** it can be shared as a difference: only the changed corners, put together from the other person's own game, as the builder does with tracks.
+- **A block with something of the game in it is for one's own computer.** The page about models (model-import.md 9) says so already: it cannot be shared. The file may exist, the toolkit marks it, and *Share* refuses it. **On a track it goes along as a difference** (**built**, [track-builder.md](track-builder.md) 9.6): what was done to its points and grounds, put together by the other person's own game. **Later** also by itself.
 
 ### 1.2 A look beside the game's
 
@@ -354,7 +354,7 @@ For each height with a look of its own, and for a block that has only a recipe: 
 | 2 | Does another **look alone** keep the track, its medals and its best times? | yes: the drive is the same to the last bit |
 | 3 | Part 4 always, or only if somebody agrees? | always. It has checksums only; without it a stored drive could not find its blocks again |
 | 4 | Which way first? | in place of a game's block, chosen for each track |
-| 5 | A block made by changing one of the game's | may exist, is marked, is not shared; later as a difference |
+| 5 | A block made by changing one of the game's | may exist, is marked, is not shared as a file; on a track as a difference |
 
 ## 7. Into the real game: a copy with blocks replaced
 

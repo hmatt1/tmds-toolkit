@@ -111,6 +111,87 @@ fn it_is_a_file_again() {
     assert_eq!(from(&back), crate::blocks::FromTheGame::Yes);
 }
 
+/// **What goes to others is a list of what may.** Whatever else is in a block, now or in a later version, does not go.
+#[test]
+fn only_what_was_done_goes_to_others() {
+    let mut mine = file("Annas Huegel", "sta/0x02", 200);
+    mine.author = Some("Anna Muster".into());
+    let one = Carried::of(&mine).expect("a hill");
+    let mut odd = one.json().clone();
+    odd["mail"] = json!("anna@example.com");
+    odd["shape"] = json!("SFpD");
+    odd["recipe"]["open_ends"] = json!(["Annas"]);
+    let odd = Carried::read(&odd).expect("it is only kept");
+    let given = odd.to_give(false).expect("nobody minds");
+    let keys = |j: &Value| -> Vec<String> {
+        let mut all: Vec<String> = j.as_object().expect("fields").keys().cloned().collect();
+        all.sort_unstable();
+        all
+    };
+    let fields = "author based_on ground id licence name raised recipe revision stands_for";
+    assert_eq!(keys(given.json()).join(" "), fields);
+    let recipe = "base cells heights rule version";
+    assert_eq!(keys(&given.json()["recipe"]).join(" "), recipe);
+    let text = given.json().to_string();
+    for private in ["Anna", "Muster", "example", "SFpD", "open_ends"] {
+        assert!(!text.contains(private), "{private}: {text}");
+    }
+    assert_eq!(given.about().name, NAMELESS);
+    // The same one to drive on, and known again.
+    assert_eq!((given.sums(), given.recipe()), (one.sums(), one.recipe()));
+    assert_eq!(
+        (given.about().id, given.about().revision),
+        (one.about().id, 1)
+    );
+    let named = odd.to_give(true).expect("nobody minds");
+    assert_eq!(named, one);
+    // Nobody can say what that is.
+    let mut later = one.json().clone();
+    later["recipe"]["mesh"] = json!([1, 2, 3]);
+    let later = Carried::read(&later).expect("it is only kept");
+    assert_eq!(later.to_give(true), Err(NotGiven::Unknown));
+}
+
+/// Whoever wants to be asked is asked, and whoever wants to be named is named, whatever is ticked.
+#[test]
+fn the_makers_of_a_block_are_heard() {
+    let of = |licence: Option<Licence>, before: &[Option<Licence>]| {
+        let mut f = file("Hill", "sta/0x02", 200);
+        for (i, l) in (1..).zip(before) {
+            (f.author, f.licence) = (Some(format!("Maker {i}")), l.clone());
+            f = f.as_ones_own(BlockId([i; 8]));
+        }
+        f.licence = licence;
+        Carried::of(&f).expect("a hill")
+    };
+    let no = |o: Carried| o.to_give(true).expect_err("not without a word");
+    let by = Some(Licence::CcBy);
+    assert_eq!(no(of(Some(Licence::Ask), &[])), NotAllowed::Asks.into());
+    let other = Some(Licence::Other("mine".into()));
+    assert_eq!(no(of(other, &[])), NotAllowed::Asks.into());
+    let asks = NotGiven::from(NotAllowed::BaseAsks);
+    assert_eq!(no(of(None, &[None])), asks);
+    assert_eq!(no(of(None, &[Some(Licence::Ask), by.clone()])), asks);
+    let share_alike = Some(Licence::CcBySa);
+    let more = of(by.clone(), std::slice::from_ref(&share_alike));
+    assert_eq!(no(more), NotAllowed::AllowsMore.into());
+    assert_eq!(no(of(None, &[share_alike])), NotAllowed::NoLicence.into());
+    let mut mine = file("Hill", "sta/0x02", 200);
+    (mine.author, mine.licence) = (Some("Jo".into()), by.clone());
+    let mine = Carried::of(&mine).expect("a hill");
+    assert_eq!(mine.to_give(false).expect("it may"), mine);
+    let changed = of(None, &[by]).to_give(false).expect("it may");
+    assert_eq!(
+        changed.about().based_on[0].author.as_deref(),
+        Some("Maker 1")
+    );
+    // What a maker has written there besides is not for others.
+    let mut odd = changed.json().clone();
+    odd["based_on"][0]["mail"] = json!("jo@example.com");
+    let odd = Carried::read(&odd).expect("it is only kept");
+    assert_eq!(odd.to_give(false).expect("it may"), changed);
+}
+
 #[test]
 fn what_is_no_recipe_is_not_carried() {
     let good = file("Hill", "sta/0x02", 200);

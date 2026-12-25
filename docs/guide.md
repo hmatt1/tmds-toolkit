@@ -162,7 +162,7 @@ The shapes are `hill`, `ramp`, `jump`, `waves`, `table`, `bank` and `dip`. A tri
 
 **Without the command line:** open a block on the page **Blocks** and press **Change this block**. Choose a ready shape, such as *Hill* or *Jump*, or pull at the points yourself. Under *Ground* you paint grass, or a boost. After each change trial cars drive over it at three speeds and you see their ways, and a test drive puts you at the wheel. The block is stored by itself.
 
-**To build with it,** click on a straight in your own track and press **Change this block**. **Back** puts your hill in that place, and nowhere else; **Everywhere on this track** puts it in place of all blocks of that kind. Later you find it under **All blocks**, in **Yours**. If you change it again, your tracks stay as they were, and the builder asks whether you want the new one there. A track with blocks of your own can't be shared yet, and can't go into the real game yet.
+**To build with it,** click on a straight in your own track and press **Change this block**. **Back** puts your hill in that place, and nowhere else; **Everywhere on this track** puts it in place of all blocks of that kind. Later you find it under **All blocks**, in **Yours**. If you change it again, your tracks stay as they were, and the builder asks whether you want the new one there. You can share such a track: the file has only what you have done to the game's blocks, and your friend's own game makes your blocks from that. It can't go into the real game yet.
 
 **Into the real game:** this makes a copy of your game in which your block takes the place of the game's on every track. Your own file stays as it is.
 

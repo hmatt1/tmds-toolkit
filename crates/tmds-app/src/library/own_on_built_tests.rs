@@ -218,23 +218,6 @@ fn drives_find_the_hill_in_the_track() {
     assert_eq!(a.watched().as_deref(), Some("Drive 1"));
 }
 
-/// It isn't shared yet, and the page says so.
-#[test]
-#[ignore = "needs TMDS_ROM"]
-fn a_track_with_a_hill_is_not_shared_yet() {
-    let mut a = with_game(&Memory::default());
-    a.call("build.copy", json!({ "of": OF, "open": true }));
-    a.rest();
-    a.wear(&hill("Low", 1, 100), 0, 5);
-    let more = a.w.places.iter().find(|(t, _)| t.trim() == "More");
-    let more = more.map(|(t, _)| t.clone()).expect("the menu");
-    a.press(&more);
-    a.press("Share it");
-    a.rest();
-    a.says("has a block of your own on it. That can't be shared yet");
-    assert!(!a.sees("Save the file"));
-}
-
 /// Built, driven on, built on: the state in between is not the one from before this visit, and its drive finds it all the same.
 #[test]
 #[ignore = "needs TMDS_ROM"]
@@ -558,4 +541,43 @@ fn the_first_one_comes_into_the_hand() {
     });
     a.turns(3);
     assert_eq!(a.own_there(), once("My block"));
+}
+
+/// Somebody goes from their track to the page of the blocks, changes one there, and comes back: undo is about the track again.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn undo_is_about_the_track_after_a_block_from_elsewhere() {
+    let mut a = with_game(&Memory::default());
+    a.with_a_road(3);
+    let can_undo = |a: &App| {
+        let studio = a.app.host.studio();
+        studio.read().building.can_undo()
+    };
+    assert!(can_undo(&a));
+    let page = |a: &App, name: &str| {
+        let mut all = a.app.source_views.iter();
+        all.position(|v| v.title() == name)
+    };
+    a.app.mode = page(&a, "Blocks");
+    a.turns(3);
+    let blocks = page(&a, "Blocks").expect("the page");
+    a.app.source_views[blocks]
+        .select("sta/0x02")
+        .expect("a block");
+    a.turns(3);
+    a.press("Change this block");
+    a.turns(4);
+    a.press("Hill");
+    a.press("< Track");
+    a.rest();
+    a.app.mode = page(&a, "Tracks");
+    a.turns(3);
+    assert_eq!(a.blocks_kept(), ["My block"]);
+    assert!(a.own_there().is_empty(), "nobody has asked for it there");
+    let straights = a.straights(0, 3).len();
+    assert!(can_undo(&a), "it was grey");
+    a.press("Undo");
+    assert_eq!((straights, a.straights(0, 2).len()), (3, 2));
+    a.press("Redo");
+    assert_eq!(a.straights(0, 3).len(), 3);
 }

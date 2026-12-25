@@ -92,12 +92,19 @@ pub struct Yours {
     without: Vec<OwnKey>,
     /// Somebody wants to begin one.
     pub begins: Cell<bool>,
+    /// The library has told what it has.
+    knows: bool,
+    /// One of the track that somebody wants to have in their library.
+    pub keeps: RefCell<Option<Rc<BlockFile>>>,
+    /// The block that was in the editor in the last frame.
+    is_open: Option<u32>,
 }
 
 impl Yours {
     /// What the library has now.
     pub fn take(&mut self, stored: &Rc<[YourBlock]>) {
         self.stored = Rc::clone(stored);
+        self.knows = true;
         // From now on the library knows more of these: also that somebody has deleted them.
         let has = |own: &Carried| {
             let mut all = stored.iter().filter_map(|b| b.block.as_ref().ok());
@@ -118,6 +125,19 @@ impl Yours {
         self.here.retain(|old| !is_it(old));
         self.here.insert(0, (number, Arc::clone(own)));
         self.changes += 1;
+    }
+
+    /// Those of a track that are not in the library, as they come with a friend's.
+    pub fn not_kept(&self, layout: &Layout) -> Vec<Arc<Carried>> {
+        let has = |own: &Carried| {
+            let here = self.here.iter().map(|(_, o)| &**o);
+            let stored = self.stored.iter().filter_map(|b| b.block.as_ref().ok());
+            let mut all = here.chain(stored.map(|o| &**o));
+            all.any(|o| o.sums() == own.sums() && o.stands_for() == own.stands_for())
+        };
+        let own = layout.own().into_iter().filter(|_| self.knows);
+        let own = own.filter(|(o, _)| !has(o));
+        own.map(|(o, _)| Arc::clone(o)).collect()
     }
 
     pub fn carried(&self, key: OwnKey) -> Option<&Arc<Carried>> {
@@ -269,6 +289,15 @@ impl TracksView {
     /// In every frame: which block is in the editor.
     pub(in crate::tracks) fn follow_the_editor(&mut self) {
         let open = self.playback.state().building.blocks.open();
+        let yours = &mut self.builder.yours;
+        // Whoever has changed a block, from wherever they have come, is back at their track now: undo is about that again. One that was removed there undo can still bring back.
+        let left = std::mem::replace(&mut yours.is_open, open);
+        if let Some(number) = left.filter(|n| open != Some(*n) && self.builder.work.is_some()) {
+            let is_there = self.playback.state().doc.own_block(number).is_some();
+            if is_there {
+                self.playback.studio.settle_block(number);
+            }
+        }
         let yours = &mut self.builder.yours;
         if open.is_some() {
             yours.in_editor = open;

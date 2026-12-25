@@ -8,7 +8,8 @@
 use std::rc::Rc;
 
 use eframe::egui;
-use tmds_core::blocks::{BlockFile, FromTheGame, GamesShapes, Licence};
+use tmds_core::blocks::{Before, BlockFile, FromTheGame, GamesShapes, Licence, makers_allow};
+use tmds_core::build::{Carried, NAMELESS};
 use tmds_core::ghosts::Ghost;
 use tmds_core::pieces::Catalog;
 use tmds_core::tracks::TrackKind;
@@ -22,7 +23,7 @@ use crate::library::block_facts::{BlockFacts, DrivenOn};
 use crate::library::ghost::{Facts, Print, RaceKind};
 use crate::library::index::{BLOCK, DRIVE, FILE, GHOST, Index, PROGRAM};
 use crate::save::Kind;
-use crate::viewers::track::sentence;
+use crate::viewers::track::{places, sentence};
 
 /// What the file is called if the track's name is not to go along.
 const NO_NAME: &str = "Track_for_a_friend";
@@ -65,12 +66,23 @@ struct OwnBlock {
     name: String,
     facts: BlockFacts,
     /// Once it has been read: whether it may go along, and if not, why.
-    read: Option<Result<Vec<u8>, &'static str>>,
+    read: Option<Result<Vec<u8>, String>>,
     is_ticked: bool,
     /// Nobody has said yet whether others may have it.
     is_unsaid: bool,
     /// What of its maker and of others goes along with it.
     tells: String,
+}
+
+/// A block of one's own that stands on the track. It goes along in any case: without it, it would be another track.
+struct OnIt {
+    name: String,
+    author: Option<String>,
+    count: usize,
+    /// Its makers have to be named: what goes along with it then.
+    tells: Option<String>,
+    /// It has come from somebody who has said nothing about others.
+    is_unsaid: bool,
 }
 
 /// What is being given away.
@@ -85,6 +97,8 @@ struct Share {
     with_name: bool,
     with_author: bool,
     author: String,
+    own: Vec<OnIt>,
+    with_block_names: bool,
     drives: Vec<Drive>,
     blocks: Vec<OwnBlock>,
     /// It is saved as soon as everything has been read.
@@ -147,11 +161,10 @@ fn is_of(kind: Option<RaceKind>, track: TrackKind) -> bool {
     kind.unwrap_or(RaceKind::Race).is_of(track)
 }
 
+/// Whether a drive was made on this very track, or on the same one with a block of one's own that is not on it. No track with blocks of its own is laid out like a plain one.
 fn is_on(facts: &Facts, print: Print) -> bool {
-    match &facts.own {
-        Some(own) => own.plain == print,
-        None => facts.track == Some(print),
-    }
+    let is_beside = || facts.own.as_ref().is_some_and(|own| own.plain == print);
+    facts.track == Some(print) || is_beside()
 }
 
 /// What the game's recorder has written: the drive itself, without whatever stands behind it, such as a day or a name.
@@ -170,52 +183,51 @@ fn could_be_the_same(a: &Facts, b: &Facts) -> bool {
         && (a.track, a.kind) == (b.track, b.kind)
 }
 
-/// Whether this block may go along, by the rule for sharing one (`docs/studio/own-blocks.md` 1.1). **A change of somebody's block has no licence of its own at first:** what counts
-/// then is what the makers of all those before it have said, and one who has said nothing has not said yes.
-fn may_go(file: &BlockFile, games: Option<&GamesShapes>) -> Result<(), &'static str> {
-    let asks = |l: &Licence| matches!(l, Licence::Ask | Licence::Other(_));
-    if file.licence.as_ref().is_some_and(asks) {
-        return Err("whoever made it wants to be asked first");
-    }
-    let mut before = file.based_on.iter().map(|b| b.licence.as_ref());
-    if before.any(|l| l.is_none_or(asks)) {
-        return Err(
-            "it is based on a block whose maker wants to be asked first, or has said nothing",
-        );
-    }
-    // Some licences hold for whatever is made of the block, too.
-    let mut before = file.based_on.iter().map(|b| b.licence.as_ref());
-    let is_free = |l: Option<&Licence>| matches!(l, Some(Licence::Cc0 | Licence::CcBy));
-    let keeps_to = |l: Option<&Licence>| match &file.licence {
-        Some(own) => own.may_follow(l),
-        None => is_free(l),
-    };
-    if !before.all(keeps_to) {
-        return Err(match file.licence {
-            Some(_) => "its licence allows more than that of a block it is based on",
-            None => {
-                "it has no licence yet, and one that it is based on asks for the same as its own"
-            }
-        });
-    }
+/// Whether this block may go along as a file, by the rule for sharing one (`docs/studio/own-blocks.md` 1.1).
+fn may_go(file: &BlockFile, games: Option<&GamesShapes>) -> Result<(), String> {
+    let makers = makers_allow(file.licence.as_ref(), &file.based_on);
+    makers.map_err(|e| e.to_string())?;
     match file.origin(games).answer() {
         FromTheGame::NothingFound => Ok(()),
-        FromTheGame::Yes => Err("it was made from something of the game"),
+        FromTheGame::Yes => Err("it was made from something of the game".into()),
         FromTheGame::NobodyCanSay => {
-            Err("nobody can tell whether something of the game is in its look")
+            Err("nobody can tell whether something of the game is in its look".into())
         }
     }
 }
 
 /// What of its maker and of others is in a block's file.
 fn tells(file: &BlockFile) -> String {
-    let mut all = vec!["its name".to_owned()];
-    all.extend(file.author.as_ref().map(|a| format!("who made it ({a})")));
-    let licence = file.licence.as_ref();
-    all.extend(licence.map(|l| format!("its licence ({})", l.name())));
     let changed = file.changed.as_ref();
-    all.extend(changed.map(|d| format!("the day it was changed ({d})")));
-    let based_on = file.based_on.iter().map(|b| {
+    let changed = changed.map(|d| format!("the day it was changed ({d})"));
+    let all = said_of(&file.author, &file.licence, changed, &file.based_on);
+    format!("It goes along whole, with {all}.")
+}
+
+/// The same of one that a track carries, if its makers have to be named.
+fn tells_of(own: &Carried) -> Option<String> {
+    let about = own.about();
+    let all = || said_of(&about.author, &about.licence, None, &about.based_on);
+    own.names_its_makers().then(|| {
+        format!(
+            "It goes along with {}: whoever made it has said so for others.",
+            all()
+        )
+    })
+}
+
+fn said_of(
+    author: &Option<String>,
+    licence: &Option<Licence>,
+    changed: Option<String>,
+    based_on: &[Before],
+) -> String {
+    let mut all = vec!["its name".to_owned()];
+    all.extend(author.as_ref().map(|a| format!("who made it ({a})")));
+    let licence = licence.as_ref();
+    all.extend(licence.map(|l| format!("its licence ({})", l.name())));
+    all.extend(changed);
+    let based_on = based_on.iter().map(|b| {
         let name = b.name.as_deref().unwrap_or("one without a name");
         let by = b.author.as_ref().map(|a| format!(" by {a}"));
         let licence = b.licence.as_ref().map(|l| format!(", {}", l.name()));
@@ -231,8 +243,8 @@ fn tells(file: &BlockFile) -> String {
     }
     let last = all.pop().unwrap_or_default();
     match all.is_empty() {
-        true => format!("It goes along whole, with {last}."),
-        false => format!("It goes along whole, with {} and {last}.", all.join(", ")),
+        true => last,
+        false => format!("{} and {last}", all.join(", ")),
     }
 }
 
@@ -251,11 +263,12 @@ impl Share {
     }
 
     /// All that somebody can choose on the page.
-    fn asked_for(&self) -> (bool, Option<String>, Vec<bool>) {
+    fn asked_for(&self) -> ([bool; 2], Option<String>, Vec<bool>) {
         let drives = self.drives.iter().map(|d| d.is_ticked);
         let ticks = drives.chain(self.blocks.iter().map(|b| b.is_ticked));
         let author = self.with_author.then(|| self.author.clone());
-        (self.with_name, author, ticks.collect())
+        let names = [self.with_name, self.with_block_names];
+        (names, author, ticks.collect())
     }
 
     fn ticked(&self) -> usize {
@@ -275,7 +288,7 @@ impl TmdsApp {
     }
 
     fn look_at_track(&self, number: u32) -> Option<Share> {
-        let (version, name, what, part, print, kind) = {
+        let (version, name, what, part, own, print, kind) = {
             let session = self.host.shell().session();
             let s = session.state();
             let track = s.doc.built(number)?;
@@ -288,11 +301,30 @@ impl TmdsApp {
                 }
                 Err(e) => Err(sentence(&e.message)),
             };
+            let all = || track.layout.own().into_iter();
+            // Which one it is that can't go along: its name is for this page, and for no log.
+            let stays = all().find_map(|(o, _)| Some((o, o.to_give(false).err()?)));
+            let part = match stays {
+                Some((own, why)) => Err(format!(
+                    "Your block \"{}\" can't be given to others: {why}. Without it this would be another track, so it can't be shared.",
+                    own.about().name
+                )),
+                None => part,
+            };
+            let own = all().map(|(o, count)| OnIt {
+                name: o.about().name.clone(),
+                author: o.about().author.clone(),
+                count,
+                tells: tells_of(o),
+                is_unsaid: !o.names_its_makers()
+                    && (o.about().author.is_some() || o.about().name == NAMELESS),
+            });
             (
                 session.track_version(number)?,
                 track.name.to_string(),
                 super::built::list_name(track),
                 part,
+                own.collect(),
                 Print(kit.fingerprint(track)),
                 record.kind(),
             )
@@ -308,7 +340,11 @@ impl TmdsApp {
                 file: file.to_owned(),
                 id: id.cloned(),
                 text: format!("{}, \"{name}\"", f.time_text()),
-                on: f.own.as_ref().map_or_else(Vec::new, |o| o.blocks.clone()),
+                // What the track has itself it needs nobody to bring.
+                on: match &f.own {
+                    Some(own) if f.track != Some(print) => own.blocks.clone(),
+                    _ => Vec::new(),
+                },
                 is_ticked: false,
                 bytes: None,
             };
@@ -359,6 +395,8 @@ impl TmdsApp {
             with_name: false,
             with_author: false,
             author: String::new(),
+            own,
+            with_block_names: false,
             blocks: blocks.collect(),
             drives,
             is_wanted: false,
@@ -381,7 +419,8 @@ impl TmdsApp {
         let block = is_block.then(|| {
             let read = bytes.as_deref().and_then(|b| BlockFile::read(b).ok());
             let Some(read) = read else {
-                return (Err("it can't be read just now"), false, String::new());
+                let why = "it can't be read just now".to_owned();
+                return (Err(why), false, String::new());
             };
             let is_unsaid = read.licence.is_none();
             let may = may_go(&read, games().as_ref());
@@ -501,6 +540,7 @@ impl TmdsApp {
         let with = GoesAlong {
             name: share.with_name,
             author: share.with_author.then(|| share.author.clone()),
+            block_names: share.with_block_names,
             blocks: blocks.collect(),
             ghosts,
         };
@@ -560,6 +600,31 @@ impl TmdsApp {
                 let field = egui::TextEdit::singleline(&mut share.author);
                 let field = field.char_limit(MAX_NAME).hint_text("What you want to be called");
                 ui.add(field.desired_width(240.0));
+            }
+            if !share.own.is_empty() {
+                ui.add_space(8.0);
+                ui.strong("Blocks of your own on it");
+                wrapped(ui, "Only what you have done to the game's blocks goes along. Your friend's own game makes the blocks from that.");
+                for b in &share.own {
+                    wrapped(ui, &format!("\"{}\", in {}.", b.name, places(b.count)));
+                    if let Some(tells) = &b.tells {
+                        wrapped(ui, tells);
+                    }
+                }
+                let mine: Vec<&OnIt> = share.own.iter().filter(|b| b.tells.is_none()).collect();
+                if mine.iter().any(|b| b.is_unsaid) {
+                    wrapped(ui, "Nobody has said whether others may have all of them. Share the track only if they are yours, or if whoever made them agrees.");
+                }
+                if !mine.is_empty() {
+                    let by = mine.iter().any(|b| b.author.is_some());
+                    let text = match (mine.len(), by) {
+                        (1, false) => "What this block is called",
+                        (1, true) => "What this block is called, and who made it",
+                        (_, false) => "What these blocks are called",
+                        (_, true) => "What these blocks are called, and who made them",
+                    };
+                    ui.checkbox(&mut share.with_block_names, text);
+                }
             }
             ui.add_space(8.0);
             ui.strong("Your drives on it");
@@ -633,7 +698,7 @@ impl TmdsApp {
                 ui.add(egui::Label::new(egui::RichText::new(why).color(color)).wrap());
             }
             ui.add_space(4.0);
-            ui.add(egui::Label::new(egui::RichText::new("Never in the file: your times, earlier states of the track, and where anything is on your device.").weak()).wrap());
+            ui.add(egui::Label::new(egui::RichText::new("Never in the file: anything out of the game itself, your times, earlier states of the track, and where anything is on your device.").weak()).wrap());
         });
         if share.is_wanted && share.asked_for() != before {
             // What was asked for was another file.
@@ -843,6 +908,29 @@ impl TmdsApp {
         let is_bad = track != Some(true);
         self.desk.give.told = None;
         self.name_it(text, is_bad, vec![Do::OpenLibrary]);
+    }
+
+    /// *Keep this block*: one that has come with a track goes into the library, to build with it elsewhere. What came of it is said when it has come, as with every single file.
+    pub(in crate::app) fn keep_from_a_track(&mut self, file: &BlockFile) {
+        let facts = self.facts_of_block(file);
+        let same = |i: &&crate::library::index::Item| {
+            i.block.as_ref().is_some_and(|b| b.has_same_shapes(&facts))
+        };
+        let there = self.desk.library.index().into_iter().flat_map(Index::kept);
+        let name = there.into_iter().find(same).map(|i| i.name.clone());
+        if let Some(name) = name {
+            let text = format!("You have this block already: \"{name}\".");
+            return self.name_it(text, false, vec![Do::OpenLibrary]);
+        }
+        if !self.desk.library.keeps_new() {
+            let text = "Your library stores nothing at the moment, so this block can't be kept. It stays on the track.";
+            return self.warn(text.into(), Some(Do::OpenLibrary));
+        }
+        let mut file = file.clone();
+        self.settle_id(&mut file, None);
+        if let Err(why) = self.keep_block(&file, None) {
+            self.warn(why, Some(Do::OpenLibrary));
+        }
     }
 
     /// The blocks that its drives were made on: the hashes and names of those that are on their way into the library, and what is to be said about the others.

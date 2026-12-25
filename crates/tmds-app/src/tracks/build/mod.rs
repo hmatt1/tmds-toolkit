@@ -26,6 +26,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use eframe::egui;
+use tmds_core::blocks::BlockFile;
 use tmds_core::build::{
     Block, Carried, Cells, Crowd, End, Fits, Layout, Offer, OwnKey, Puzzle, WORTH_A_WORD, fullest,
 };
@@ -108,6 +109,11 @@ impl Builder {
     /// Whether a track is being built now.
     pub(in crate::tracks) fn is_open(&self) -> bool {
         self.work.is_some()
+    }
+
+    /// A block of the track that somebody wants to have in their library.
+    pub(in crate::tracks) fn block_to_keep(&mut self) -> Option<std::rc::Rc<BlockFile>> {
+        self.yours.keeps.take()
     }
 
     /// Something else has had the picture meanwhile: it has to be made again.

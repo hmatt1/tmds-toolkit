@@ -25,11 +25,15 @@ fn block(name: &str, id: u8, author: Option<&str>, licence: Option<Licence>) -> 
     BlockFile::read(&file.write().expect("a file")).expect("reads")
 }
 
+/// Without the game nobody can say more: the makers have nothing against it.
+fn asks_nobody() -> Result<(), String> {
+    Err("nobody can tell whether something of the game is in its look".into())
+}
+
 /// `tmds blocks make --based-on` and *Change it* empty author and licence: they were somebody else's to say. That is no way around what those have said.
 #[test]
 fn a_change_does_not_get_around_whoever_wants_to_be_asked() {
     // Without the game nobody can say whether something of it is in the shape: whoever gets so far may go along as far as the makers are concerned.
-    let asks_nobody = Err("nobody can tell whether something of the game is in its look");
     let based_on = |all: &[Option<Licence>]| {
         let mut file = block("First", 1, Some("Jo"), all[0].clone());
         for (i, next) in (2..).zip(&all[1..]) {
@@ -43,17 +47,20 @@ fn a_change_does_not_get_around_whoever_wants_to_be_asked() {
             None,
         )
     };
-    assert_eq!(may_go(&block("Mine", 1, None, None), None), asks_nobody);
+    assert_eq!(may_go(&block("Mine", 1, None, None), None), asks_nobody());
     assert_eq!(
         may_go(&block("Mine", 1, None, Some(Licence::CcBy)), None),
-        asks_nobody
+        asks_nobody()
     );
     let ask = Some(Licence::Ask);
     let refused = may_go(&block("Mine", 1, None, ask.clone()), None);
-    assert!(refused.is_err() && refused != asks_nobody);
+    assert!(refused.is_err() && refused != asks_nobody());
     let free = Some(Licence::Cc0);
-    assert_eq!(based_on(std::slice::from_ref(&free)), asks_nobody);
-    assert_eq!(based_on(&[Some(Licence::CcBy), free.clone()]), asks_nobody);
+    assert_eq!(based_on(std::slice::from_ref(&free)), asks_nobody());
+    assert_eq!(
+        based_on(&[Some(Licence::CcBy), free.clone()]),
+        asks_nobody()
+    );
     for chain in [
         vec![ask.clone()],
         vec![None],
@@ -70,16 +77,15 @@ fn a_change_does_not_get_around_whoever_wants_to_be_asked() {
 /// Whoever has said that changes stay under the same licence has said it for these as well.
 #[test]
 fn a_change_keeps_to_the_licence_before_it() {
-    let asks_nobody = Err("nobody can tell whether something of the game is in its look");
     let changed = |before: Licence, own: Option<Licence>| {
         let mut file = block("Theirs", 1, Some("Jo"), Some(before)).as_ones_own(BlockId([2; 8]));
         file.licence = own;
         may_go(&file, None)
     };
     let (sa, nc) = (Licence::CcBySa, Licence::CcByNc);
-    assert_eq!(changed(sa.clone(), Some(sa.clone())), asks_nobody);
-    assert_eq!(changed(nc.clone(), Some(nc.clone())), asks_nobody);
-    assert_eq!(changed(Licence::CcBy, Some(nc.clone())), asks_nobody);
+    assert_eq!(changed(sa.clone(), Some(sa.clone())), asks_nobody());
+    assert_eq!(changed(nc.clone(), Some(nc.clone())), asks_nobody());
+    assert_eq!(changed(Licence::CcBy, Some(nc.clone())), asks_nobody());
     for (before, own) in [
         (sa.clone(), Licence::Cc0),
         (sa.clone(), Licence::CcBy),
@@ -100,7 +106,7 @@ fn a_change_keeps_to_the_licence_before_it() {
             "{before:?}"
         );
     }
-    assert_eq!(changed(Licence::CcBy, None), asks_nobody);
+    assert_eq!(changed(Licence::CcBy, None), asks_nobody());
 }
 
 /// Nobody finds out afterwards what they have given away.
