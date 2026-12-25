@@ -238,6 +238,9 @@ It makes copies of the game with lifted and painted blocks, tracks and saves for
 - **Everything goes into `--out`,** and a folder in the repository is refused. The person's ROM and save are only read. Each emulator has its own copies in a temporary folder that is deleted with it.
 - **One emulator at a time,** below normal priority.
 - The exit code is 0 only if all scenes were played and every number is as expected. **Nobody has looked at the pictures then.**
+- **The finish time is read from the recording and not from the player.** `Player::finishTime` lacks the lowest five bits (`& ~0x1f`), so it is up to 31 of 4096 too small; `CarRecording::finishTime` has all of it, as our simulation has.
+- **Two runs can differ in a picture:** the game can be one update further on in the same frame. The time at the finish is the same.
+- Each time of day has a sky of its own, with other colours in memory. So a scene is only compared with the original at the same time of day.
 
 ## The balloon
 

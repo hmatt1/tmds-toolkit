@@ -189,6 +189,18 @@ pub fn change_look(
     Ok(light(all, lift))
 }
 
+/// Walls for a raised block that the game puts on a pillar ([`stands_on_a_pillar`]): that stays as high as it was, so where the block goes up one would see the sky between the two. As the
+/// sides of a block on the ground, down to where each lower edge was. **Only the look has them:** in what is driven on the rule closes the ground alone.
+///
+/// `look`: what came out of [`change_look`] with this `lift`.
+pub fn down_to_its_pillar(look: &[LookPiece], lift: &Lift) -> Vec<LookPiece> {
+    let mut before: Vec<LookPiece> = look.iter().filter(|p| !p.is_side).cloned().collect();
+    for c in before.iter_mut().flat_map(|p| &mut p.corners) {
+        c.at[1] -= lift.at(c.at[0], c.at[2]);
+    }
+    light(lift.sides(&before), lift)
+}
+
 /// How thick a road looks at the rim of a hole, 30 cm. No more: what is driven on has no wall there.
 const THICK: i32 = 3 * ONE as i32 / 10;
 

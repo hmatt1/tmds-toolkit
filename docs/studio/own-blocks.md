@@ -551,11 +551,14 @@ The meshes were read out of the running game's memory in all four. Nobody has dr
 - **The landscape's ground costs nothing:** the game loads `misc/<ground>` before the blocks and keeps it (read, `trackSceneLoad`; and measured: in the memory of the running game it lies before the first picture of a block, in all 90 races). So grass in the Stadium and sand in the Desert take no room for pictures, and keep their size.
 - **Gloss goes by the material's name:** the game has a list of eleven that do not shine, `DirtRoad` and `RallyGrass` among them. A second material made from such a one was called `own_...` and shone. It gets another name of that list now.
 
-**Not seen yet in the real game:** any of this. Everything for it is ready (7.11).
+**Rally's raised blocks stand on pillars** (23 blocks), and the game leaves those as high as they were. So where such a block goes up, its look has walls down to the pillar (`lift::down_to_its_pillar`), near and in the distance. Without them one saw the sky in between; that was found in the real game (7.11). Only the look has them: what is driven on is as before, and so are drives.
+**A file that was made before that has the gap in its look,** and a copy of the game is made with that look. The window shows such a block by its recipe, so without the gap. Making it anew helps: `tmds blocks lift` with its `recipe.json`.
 
-### 7.11 To be seen in the real game (ready, not played yet)
+### 7.11 Seen in the real game (melonDS, 2026-12-25)
 
-`tools/emulator-trace/looks_in_game.py` does all of it, hidden and silent ([emulator-trace.md](emulator-trace.md)). `prepare` starts no emulator. `run` plays 23 scenes one after the other, and stops after 45 minutes at the latest.
+**The game's own code drew it, in an emulator. No DS, DSi or 3DS has shown it,** and what an emulator draws can differ from a console in single pixels, and in how fast it is.
+
+`tools/emulator-trace/looks_in_game.py` plays 34 scenes, hidden and silent, in 10 minutes ([emulator-trace.md](emulator-trace.md)). The sheets of all scenes with own blocks were looked at.
 
 | Copy | Its blocks |
 |---|---|
@@ -563,23 +566,33 @@ The meshes were read out of the running game's memory in all four. Nobody has dr
 | `paint` | the boost block as a hill, with a stripe of the landscape's ground and a boost in the middle: `sta/0x08`, `des/0x08`, `ral/0x4c` |
 | the original | nothing: to compare with |
 
-| Scenes | What is to be seen |
+| Scenes | What was seen |
 |---|---|
-| `hills-sta`, `-des`, `-ral` | A road of eleven hills, at one place three abreast. The hills are there from afar and do not jump when the near model takes over. No gap where two meet. Light as on the game's road |
-| `paint-sta-day` and so on, each at `day`, `set` and `rise` | The painted hill between, before and beside the game's own straights. Paint near and far; the arrows of the boost the way the car drives; painted grass as bright as the landscape's, and no gloss; nothing white, grey or without a picture; the ground around the track still there |
-| `air-sta`, `-des`, `-ral` | The same five cells up, with what the game puts below raised blocks |
-| `editor-hills-sta`, `editor-paint-sta`, `-des`, `-ral` | The same in the game's editor, and in its test drive |
-| `game-...` | The original on the same tracks |
+| `hills-sta`, `-des`, `-ral`: eleven hills in the road, three abreast at one place | The hills are there from afar. **No gap** where two meet, side by side or one behind the other. Kerbs and rails go over them |
+| **The change from the simple model to the near one,** a picture at each frame, and the game's own number for each block (`TrackPiece::detailLevel`) | It comes at the same distances as in the original, mostly 64 to 101 m away. No hill jumps |
+| `paint-...` at day, sunset and sunrise | Paint near and far, on the slope as well. The arrows point the way the car drives. Nothing white, grey or without a picture, no gloss |
+| `air-sta`, `-des`, `-ral`: five cells up | As on the ground. Rally's pillars: see 7.10, repaired and seen again |
+| `editor-...` | The hills in the game's editor from above and from the side, and in its test drive. **The bar still has the old icon** |
 
-**What needs no eyes is read out of the running game** and compared, for each scene:
+**Three things that look like mistakes and are the game's own:**
 
-- The track has the blocks that were built, at the time of day that was wanted.
-- **The finish at the same time as in our simulation, to the last bit,** at full throttle. All tracks were tried in the simulation beforehand: each reaches the finish.
-- As many own pictures are loaded as the toolkit has counted, with as many bytes more than in the original. So none was left out for want of room.
-- The landscape's ground is loaded, and how many of the 96 places are taken.
-- The most triangles, squares and corners in a picture, and whether anything was left out.
+- **Painted sand is redder at sunset than the desert beside it.** The game lights blocks, but not the landscape: that has one fixed colour for each time of day. So painted ground has the light of the road that it is on. It shows most in the Desert at sunset, hardly in the Stadium and not in Rally.
+- **A dark line, one pixel high, between two raised blocks** in some pictures: in 17 of 449 of the original in Rally, in 14 of 459 with hills.
+- **A boost block has a direction.** Put down the other way round its arrows point at the car, as with the game's own.
 
-**Tried without the emulator:** the copies, saves and drives are made; the script went through all scenes with a stand-in for the emulator, with good and wrong numbers, stopped in the middle, and went on from there; what it reads out of memory and pictures was tried with savestates and pictures from before. **Not tried: the way through the menus with these saves.** It is the one of 7.4.
+**Read out of the running game** in each scene, all as expected:
+
+- **The finish at the same time as in our simulation, to the last bit,** in all 27 races, 15 of them with own blocks.
+- As many own pictures as the toolkit has counted, with as many bytes more than in the original at the same time of day.
+- The landscape's ground is loaded, and nothing was left out of a picture for want of room. **But it came close:** 1986 of 2048 triangles and squares, and 5658 of 6144 corners, with the Stadium's boost block as a hill seven times on one track, raised, in the editor's test drive (`editor-air-sta`). That block is a rich one before anybody lifts it. Eleven hills of the plain straight and three beside them had 1012 and 3058 at most.
+
+**Not seen in the real game:**
+
+- a real DS;
+- other shapes than a hill of 1 m, holes, gravel and *engine off*;
+- other blocks than these six, and none of more than one cell;
+- a look that is not made by lifting, on a block of the Desert or Rally;
+- a race against the three medal ghosts with such blocks, and two consoles with each other.
 
 ## 8. In the window
 
