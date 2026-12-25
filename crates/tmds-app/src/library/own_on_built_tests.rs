@@ -234,3 +234,114 @@ fn a_track_with_a_hill_is_not_shared_yet() {
     a.says("has a block of your own on it. That can't be shared yet");
     assert!(!a.sees("Save the file"));
 }
+
+/// Built, driven on, built on: the state in between is not the one from before this visit, and its drive finds it all the same.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_state_in_between_keeps_its_drive() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.call("build.copy", json!({ "of": OF }));
+    a.rest();
+    a.wear(&hill("First", 1, 50), 0, 1);
+    let between = a.wear(&hill("Second", 2, 100), 0, 2);
+    a.on_built(between);
+    a.drive(420);
+    let item = a.items().pop().expect("a drive");
+    a.track(OF);
+    a.wear(&hill("Third", 3, 150), 0, 3);
+    a.wear(&hill("Fourth", 4, 200), 0, 3);
+    drop(a);
+    let mut a = with_game(&memory);
+    let got = a.call("build.get", json!({ "track": "t1" }));
+    let states = got["before"].as_array().expect("a list");
+    assert_eq!(states.len(), 1, "only the one with a drive: {states:?}");
+    {
+        let session = a.app.host.shell().session();
+        let driven = session.state().building.driven().clone();
+        assert_eq!(
+            driven,
+            between.layout.into_iter().collect(),
+            "out of the library"
+        );
+    }
+    let back = json!({ "track": "t1", "when": states[0]["when"] });
+    a.call("build.go_back", back);
+    a.rest();
+    assert_eq!(a.is_built(), between);
+    a.app.watch(&item.file);
+    a.rest();
+    assert_eq!(a.open_race(), between.name());
+    assert_eq!(a.watched().as_deref(), Some("Drive 1"));
+}
+
+/// Whoever deletes a block hears only of the drives that lose it: not of one whose track has it.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_carried_hill_is_not_lost_with_its_block() {
+    let mut a = with_game(&Memory::default());
+    a.call("build.copy", json!({ "of": OF }));
+    a.rest();
+    let file = hill("Low", 1, 100);
+    a.app.keep_block(&file, None).expect("room");
+    let there = a.wear(&file, 0, 2);
+    a.on_built(there);
+    a.drive(420);
+    let question = |a: &mut App| {
+        let index = a.app.desk.library.index().expect("a list");
+        let block = index.kept().find(|i| i.name == "Low").expect("the block");
+        let block = vec![block.meant()];
+        a.app.desk.notices.clear();
+        let act = pages::Act::AskDelete(block);
+        a.app.act(&act, &a.w.ctx.clone());
+        a.turns(2);
+        let asked = a.app.desk.notices.last().expect("a question");
+        asked.text.clone()
+    };
+    let text = question(&mut a);
+    assert!(!text.contains("drive"), "{text}");
+    // The same block on a track of the game: that drive needs it.
+    a.app.desk.notices.clear();
+    a.track(OF);
+    assert!(a.app.use_block(&std::rc::Rc::new(file)));
+    a.rest();
+    a.drive(420);
+    let text = question(&mut a);
+    assert!(text.contains(" 1 drive was made on it."), "{text}");
+    // And if the track has another hill now, the state with this one is still there for the first.
+    a.app.desk.notices.clear();
+    a.wear(&hill("High", 2, 300), 0, 2);
+    let text = question(&mut a);
+    assert!(text.contains(" 1 drive was made on it."), "{text}");
+}
+
+/// Something that a later version has put into the file takes nearly all the room. What had to go is said, and once.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn what_has_no_room_is_said() {
+    const SAYS: &str = "Your track has more with it than fits into its file. It is stored without ";
+    let mut a = with_game(&Memory::default());
+    a.call("build.copy", json!({ "of": OF }));
+    a.rest();
+    let file = a.app.host.shell().session().track_file(1).expect("a file");
+    let mut j: Json = serde_json::from_slice(&file).expect("JSON");
+    j["id"] = json!("0102030405060708");
+    let time = |n: u8| json!({ "layout": format!("{n:02x}").repeat(20), "kind": "race", "time_raw": 5000, "retries": 0 });
+    j["times"] = json!([time(1), time(2), time(3)]);
+    let room = (256 << 10) - j.to_string().len() + 150;
+    j["from_later"] = json!("x".repeat(room));
+    let brought = a
+        .app
+        .host
+        .shell()
+        .session()
+        .bring_track(j.to_string().as_bytes());
+    brought.expect("ours");
+    a.rest();
+    a.says(&format!("{SAYS}2 older times."));
+    a.app.desk.notices.clear();
+    let name = json!({ "track": "t2", "name": "B" });
+    a.call("build.set", name);
+    a.rest();
+    assert!(!a.w.text.contains(SAYS), "{}", a.w.text);
+}

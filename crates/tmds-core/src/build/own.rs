@@ -74,8 +74,9 @@ pub struct About {
 #[derive(Clone)]
 pub struct Carried {
     key: OwnKey,
-    /// As it is in the file, with what this version doesn't know.
+    /// As it is in the file, with what this version doesn't know. And how many bytes that is there.
     json: Value,
+    len: usize,
     stands_for: BlockName,
     sums: KindSums,
     recipe: Recipe,
@@ -146,8 +147,10 @@ impl Carried {
         let recipe = o.get("recipe").filter(|r| r.is_object());
         let recipe = recipe.ok_or_else(|| wrong("recipe"))?;
         let recipe = Recipe::read(recipe.to_string().as_bytes())?;
-        if recipe.base != Base::Game(stands_for) {
-            return Err(NotCarried::OtherBase);
+        match recipe.base {
+            Base::Game(name) if name == stands_for => {}
+            Base::Game(_) => return Err(NotCarried::OtherBase),
+            Base::File => return Err(RecipeError::Newer("a base of one's own".into()).into()),
         }
         let revision = o.get("revision").and_then(Value::as_u64);
         let revision = revision.and_then(|r| u32::try_from(r).ok());
@@ -162,8 +165,10 @@ impl Carried {
             licence: text("licence")?.map(about::licence),
             based_on: about::based_on(o.get("based_on").cloned()).map_err(|_| wrong("based_on"))?,
         };
-        let sum = sha1(json.to_string().as_bytes());
+        let text = json.to_string();
+        let sum = sha1(text.as_bytes());
         Ok(Self {
+            len: text.len(),
             key: OwnKey(std::array::from_fn(|i| sum[i])),
             json: json.clone(),
             stands_for,
@@ -242,9 +247,14 @@ impl Carried {
         &self.about
     }
 
+    /// So many bytes in a track's file, with what is between it and the next one.
+    pub fn len_in_file(&self) -> usize {
+        self.len + 1
+    }
+
     /// About so many bytes of memory.
     pub fn size(&self) -> usize {
-        size_of::<Self>() + 4 * size_of_val(&self.recipe.heights[..])
+        size_of::<Self>() + 4 * self.len
     }
 
     /// Makes what is driven on out of a game. It has the game's looks. `read`: a file of the game by its path.
@@ -280,6 +290,8 @@ fn written(stands_for: BlockName, sums: &KindSums, recipe: &Recipe, about: &Abou
     let mut recipe = recipe.clone();
     // The checksums beside it say it, and the looks are none of a track's business.
     recipe.made.clear();
+    // Where a road ends the heights say.
+    recipe.forget_open_ends();
     let based_on: Vec<Value> = about.based_on.iter().map(Before::json).collect();
     json!({
         "stands_for": stands_for.to_string(),

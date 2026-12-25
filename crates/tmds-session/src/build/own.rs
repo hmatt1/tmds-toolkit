@@ -19,6 +19,10 @@ use crate::shape::Shape;
 /// A file of the game by its path, for whoever has the game.
 pub type ReadFile = Box<dyn Fn(&str) -> Result<Vec<u8>, String> + Send + Sync>;
 
+/// So many bytes the own blocks of a track can take in its file, and as many those of each state from before ([`super::MAX_TRACK_FILE`] has room for all). A hill on one cell takes 0.5
+/// to 2 KB, so 32 of them always fit, painted all over; and 16 of the largest blocks that anybody has made so far.
+pub(super) const ROOM: usize = 128 << 10;
+
 /// So many are kept once they are made. A track has 32 at most, and one is about 20 KB.
 const MADE: usize = 300;
 
@@ -69,7 +73,7 @@ pub(super) fn only_the_games(text: &str) -> Error {
 /// Why a file's own block can't be used.
 pub(super) fn cannot_be_read(why: &NotCarried) -> Error {
     match why {
-        NotCarried::Recipe(RecipeError::Newer(_)) => super::file::is_newer(),
+        NotCarried::Recipe(e) if e.is_newer() => super::file::is_newer(),
         why => {
             let text = format!("this track has a block of somebody's own that is damaged: {why}");
             refused("own_block", text)
@@ -111,7 +115,7 @@ impl BlockKit {
             new
         });
         shapes.map_err(|e| match e {
-            RecipeError::Newer(_) => super::file::is_newer(),
+            e if e.is_newer() => super::file::is_newer(),
             e => {
                 let of = own.stands_for();
                 let text =
@@ -123,10 +127,8 @@ impl BlockKit {
 
     /// Whether all of a layout's own blocks can be made, and are not too many.
     pub(super) fn can_make_all(&self, layout: &Layout) -> Result<(), Error> {
+        have_room(layout)?;
         let all = layout.own();
-        if all.len() > MAX_OWN {
-            return Err(too_many());
-        }
         all.iter()
             .try_for_each(|(o, _)| self.shapes_of(o).map(drop))
     }
@@ -147,17 +149,26 @@ impl BlockKit {
     }
 }
 
-fn too_many() -> Error {
-    Error::too_large("different blocks of one's own on a track", MAX_OWN)
+/// Whether a track's own blocks are not too many, and don't take too much room in its file: then nothing ever has to go for them.
+///
+/// # Errors
+/// `too_large`.
+pub(super) fn have_room(layout: &Layout) -> Result<(), Error> {
+    if layout.own().len() > MAX_OWN {
+        let what = "different blocks of one's own on a track";
+        return Err(Error::too_large(what, MAX_OWN));
+    }
+    if layout.own_len() > ROOM {
+        let what = "bytes in what the blocks of one's own on a track are made of";
+        return Err(Error::too_large(what, ROOM));
+    }
+    Ok(())
 }
 
-/// After every edit: what stands nowhere any more goes, and there are not too many.
+/// After every edit: what stands nowhere any more goes, and there is room for the rest.
 pub(super) fn tidy(layout: &mut Layout) -> Result<(), Error> {
     layout.tidy();
-    match layout.own().len() > MAX_OWN {
-        true => Err(too_many()),
-        false => Ok(()),
-    }
+    have_room(layout)
 }
 
 /// Those of a track, in an answer. A name can be personal: only for who asks for it.

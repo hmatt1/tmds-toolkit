@@ -657,7 +657,8 @@ fn plain(of: &BuiltTrack, record: &Record, name: bool, author: Option<String>) -
 
 fn head(bytes: &[u8]) -> Result<Head, Error> {
     if bytes.len() > MAX_SHARED_FILE {
-        return Err(Error::too_large("bytes in a shared track", MAX_SHARED_FILE));
+        let what = "bytes in a shared track";
+        return Err(file::too_long(bytes, what, MAX_SHARED_FILE));
     }
     let head = serde_json::from_slice::<Head>(bytes).ok();
     let head = head.filter(|h| h.format == FORMAT);
@@ -687,7 +688,7 @@ pub fn is_a_track(bytes: &[u8]) -> bool {
     }
     let looks_like_json = bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{');
     looks_like_json
-        && bytes.len() <= MAX_SHARED_FILE
+        && bytes.len() <= file::MAX_LOOKED_AT
         && serde_json::from_slice::<Format>(bytes).is_ok_and(|h| h.format == FORMAT)
 }
 

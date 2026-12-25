@@ -38,7 +38,7 @@ use crate::history::Caller;
 use crate::score::{Retries, Score};
 
 pub use commands::{BlockAt, EndAt, NewBlock, PlaceAt, SideName, TrackRef};
-pub use file::{MAX_TRACK_FILE, is_ours, name_of};
+pub use file::{LeftOut, MAX_TRACK_FILE, is_ours, name_of};
 pub(crate) use file::{read, write, write_to_store};
 pub use own::{OwnRef, ReadFile};
 pub use share::{
@@ -280,7 +280,8 @@ impl Record {
     }
 
     /// Keeps a state, unless it is the newest one that is there. If one has to go for it, days are what counts: see [`too_many`].
-    pub(crate) fn keep_state(&mut self, of: &BuiltTrack, when: u64) {
+    /// `drives`: which layouts a drive was made on. **Those states go last.**
+    pub(crate) fn keep_state(&mut self, of: &BuiltTrack, when: u64, drives: &DrivenOn<'_>) {
         self.is_state_kept = true;
         let same = |b: &Before| (&b.layout, b.laps) == (&of.layout, of.laps);
         if self.before.last().is_some_and(same) {
@@ -293,7 +294,8 @@ impl Record {
             more: Map::new(),
         });
         while self.before.len() > MAX_BEFORE {
-            self.before.remove(too_many(&self.before));
+            let has_drive = |b: &Before| drives.are_on(&b.layout, b.laps);
+            self.before.remove(too_many(&self.before, &has_drive));
         }
     }
 }
@@ -301,13 +303,56 @@ impl Record {
 /// Which of the states goes when there is one too many. Five short visits of one day must not push out how the track was yesterday: of the days that have
 /// several, one goes that is neither the first of its day nor the newest of all, and that is the closest to the one before it. If each has a day of its
 /// own, the oldest goes.
-fn too_many(all: &[Before]) -> usize {
+///
+/// **One that a drive was made on only goes if all others have one, too:** without its state nobody can watch it any more, and what the track had of one's own is gone. The newest
+/// stays in any case: whoever has kept it just now wants to go back there.
+fn too_many(all: &[Before], has_drive: &dyn Fn(&Before) -> bool) -> usize {
     const DAY: u64 = 86_400;
     let gap = |i: usize| all[i].when.saturating_sub(all[i - 1].when);
-    let same_day = |i: &usize| all[*i].when / DAY == all[*i - 1].when / DAY;
-    let between = 1..all.len().saturating_sub(1);
-    let closest = between.filter(same_day).min_by_key(|i| gap(*i));
-    closest.unwrap_or(0)
+    let same_day = |i: &usize| *i > 0 && all[*i].when / DAY == all[*i - 1].when / DAY;
+    let old = 0..all.len().saturating_sub(1);
+    let without: Vec<usize> = old.clone().filter(|i| !has_drive(&all[*i])).collect();
+    let can_go = if without.is_empty() {
+        old.collect()
+    } else {
+        without
+    };
+    let of_a_day = can_go.iter().copied().filter(same_day);
+    let closest = of_a_day.min_by_key(|i| gap(*i));
+    closest.or(can_go.first().copied()).unwrap_or(0)
+}
+
+/// The layouts that a drive was made on which somebody has, or can still keep.
+pub(crate) struct DrivenOn<'a> {
+    kit: Option<&'a BlockKit>,
+    /// In the host's storage.
+    stored: &'a BTreeSet<[u8; 20]>,
+    here: BTreeSet<[u8; 20]>,
+}
+
+impl<'a> DrivenOn<'a> {
+    pub fn new(
+        kit: Option<&'a BlockKit>,
+        stored: &'a BTreeSet<[u8; 20]>,
+        here: impl Iterator<Item = TrackSource>,
+    ) -> Self {
+        let here = here.filter_map(|t| t.layout).collect();
+        Self { kit, stored, here }
+    }
+
+    pub fn are_on(&self, layout: &Layout, laps: u8) -> bool {
+        let is_on = |kit: &BlockKit| {
+            let track = BuiltTrack {
+                name: "".into(),
+                layout: layout.clone(),
+                laps,
+            };
+            let print = kit.fingerprint(&track);
+            self.stored.contains(&print) || self.here.contains(&print)
+        };
+        // Most tracks are changed before anybody has driven there.
+        !(self.stored.is_empty() && self.here.is_empty()) && self.kit.is_some_and(is_on)
+    }
 }
 
 /// The blocks of the open game, and what is known of how they go together.
@@ -485,8 +530,8 @@ impl BlockKit {
         TrackLayout::of_layout(&of.layout, laps, catalog).fingerprint()
     }
 
-    /// The layouts to which somebody can go back at any time: the present one, and those of the states from before.
-    pub(crate) fn at_hand(&self, of: &BuiltTrack, record: &Record) -> Vec<[u8; 20]> {
+    /// The layouts to which somebody can go back at any time: the present one, and those of the states from before. All that is needed to drive there is in the track.
+    pub fn at_hand(&self, of: &BuiltTrack, record: &Record) -> Vec<[u8; 20]> {
         let before = record.before.iter().map(|b| BuiltTrack {
             name: Arc::clone(&of.name),
             layout: b.layout.clone(),
@@ -556,6 +601,8 @@ pub struct Building {
     pub(crate) also_undone: Option<crate::Also>,
     /// The host stores tracks by itself.
     pub(crate) are_stored: bool,
+    /// See [`crate::Session::set_driven`].
+    pub(crate) driven: BTreeSet<[u8; 20]>,
 }
 
 impl Building {
@@ -574,6 +621,11 @@ impl Building {
     pub fn with_id(&self, id: &str) -> Option<u32> {
         let mut all = self.records.keys().copied();
         all.find(|n| self.id_of(*n).as_deref() == Some(id))
+    }
+
+    /// See [`crate::Session::set_driven`].
+    pub fn driven(&self) -> &BTreeSet<[u8; 20]> {
+        &self.driven
     }
 
     /// The number of the track in the builder.

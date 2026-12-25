@@ -7,11 +7,11 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
-use tmds_core::build::{Block, Carried, Layout, MAX_BLOCKS, MAX_OWN, NotCarried, OwnKey};
+use tmds_core::build::{Block, Carried, Layout, MAX_BLOCKS, NotCarried, OwnKey};
 use tmds_core::pieces::Environment;
 use tmds_core::tracks::{GRID_SIZE, TimeOfDay, TrackKind};
 
-use super::own::cannot_be_read;
+use super::own::{ROOM, cannot_be_read, have_room};
 use super::{
     Before, BestTime, BuiltTrack, DRIVE, MAX_BEFORE, MAX_TIMES, Record, block_name,
     parse_block_name,
@@ -31,8 +31,16 @@ pub(super) const WITH_OWN: u32 = 4;
 /// Where the blocks of one's own are in the file, and which places of `blocks` wear them.
 const OWN: &str = "own";
 const WEARS: &str = "wears";
-/// Of a file. With five states from before and fifty times one takes about 30 KB.
-pub const MAX_TRACK_FILE: usize = 256 << 10;
+/// Of a file. **Whoever wants to write a larger one needs a higher number,** so that this version says *newer* and not *too large*. There is room for the blocks of one's own
+/// ([`super::own::ROOM`]) of the track and of each state from before, and for all else: so nothing goes for them. No more than that, since a browser on a phone has 5 MB for all that is
+/// not stored yet when its tab goes, and a file for others has 3 MB with its ghosts.
+pub const MAX_TRACK_FILE: usize = 1 << 20;
+/// Of all else in it: blocks, times with their drives, states. With five states from before and fifty times that is about 30 KB. **A track without blocks of one's own is never
+/// larger than this:** older versions don't read more.
+pub(super) const BESIDES: usize = 256 << 10;
+const _: () = assert!(BESIDES + (MAX_BEFORE + 1) * ROOM <= MAX_TRACK_FILE);
+/// A longer file is not even asked whether it is a newer one.
+pub(super) const MAX_LOOKED_AT: usize = 64 << 20;
 /// What a track is called whose name nobody can read.
 const NO_NAME: &str = "Track";
 
@@ -188,10 +196,7 @@ fn layout_of(
     let own = worn.into_iter().flatten().map(Arc::clone);
     // One of them stands for another block than the one that it is worn by.
     let layout = Layout::with_own(env, &blocks, own).ok_or_else(damaged)?;
-    if layout.own().len() > MAX_OWN {
-        let text = format!("a track has at most {MAX_OWN} different blocks of one's own");
-        return Err(refused("own_block", text));
-    }
+    have_room(&layout).map_err(|e| refused("own_block", e.message))?;
     Ok(layout)
 }
 
@@ -254,7 +259,7 @@ pub fn is_ours(bytes: &[u8]) -> bool {
     struct Head {
         format: String,
     }
-    let is_short = bytes.len() <= MAX_TRACK_FILE;
+    let is_short = bytes.len() <= MAX_LOOKED_AT;
     let looks_like_json = bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{');
     is_short
         && looks_like_json
@@ -267,9 +272,25 @@ pub(super) fn is_newer() -> Error {
     refused("newer", text)
 }
 
+/// Why a file that is too long for this version is not read. A later one can have more room, and says so by its number.
+pub(super) fn too_long(bytes: &[u8], what: &'static str, limit: usize) -> Error {
+    #[derive(Deserialize)]
+    struct Head {
+        format: String,
+        needs: u64,
+    }
+    let head = Some(bytes).filter(|b| b.len() <= MAX_LOOKED_AT);
+    let head = head.and_then(|b| serde_json::from_slice::<Head>(b).ok());
+    let is_later = |h: Head| h.format == FORMAT && h.needs > u64::from(WITH_OWN);
+    match head.is_some_and(is_later) {
+        true => is_newer(),
+        false => Error::too_large(what, limit),
+    }
+}
+
 pub(crate) fn read(bytes: &[u8]) -> Result<(BuiltTrack, Record), Error> {
     if bytes.len() > MAX_TRACK_FILE {
-        return Err(Error::too_large("bytes in a track", MAX_TRACK_FILE));
+        return Err(too_long(bytes, "bytes in a track", MAX_TRACK_FILE));
     }
     let not_ours = || refused("not_recognised", "this is no track of TMDS Studio");
     let damaged = || refused("damaged", "this track is damaged");
@@ -385,8 +406,19 @@ fn json_of(v: &impl Serialize) -> Json {
     serde_json::to_value(v).unwrap_or_default()
 }
 
-/// The file as it is to be stored. If it would be too large for this version to read again, something goes, the oldest first: the drives of its times, then
-/// times, then earlier states. The track itself comes before them. `spared`: the layouts to which somebody can go back. What belongs to them goes last.
+/// What of a track had no room in its file. **Whoever stores it says so.**
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LeftOut {
+    /// So many times are there without how they were driven.
+    pub drives: usize,
+    pub times: usize,
+    /// States from before.
+    pub states: usize,
+}
+
+/// The file as it is to be stored, and what had to go for it. If it would be too large for this version to read again, something goes, the oldest first: the drives of its times, then
+/// times, then earlier states. The track itself comes before them. `spared`: the layouts to which somebody can go back. What belongs to them goes last. **Nothing goes for blocks of
+/// one's own:** they have a room of their own, and an edit that needs more is refused.
 ///
 /// # Errors
 /// `too_large` if what a newer version has written there takes all the room.
@@ -394,12 +426,23 @@ pub(crate) fn write_to_store(
     track: &BuiltTrack,
     record: &Record,
     spared: &[[u8; 20]],
-) -> Result<Vec<u8>, Error> {
+) -> Result<(Vec<u8>, LeftOut), Error> {
     let mut less = record.clone();
+    let mut out = LeftOut::default();
     loop {
-        let bytes = write(track, &less);
-        if bytes.len() <= MAX_TRACK_FILE {
-            return Ok(bytes);
+        let (bytes, own) = written(track, &less);
+        let fits = bytes.len() - own <= BESIDES;
+        if fits && bytes.len() <= MAX_TRACK_FILE {
+            return Ok((bytes, out));
+        }
+        if fits {
+            // Only out of a file that no version of ours has written: with more states, or more in the list than they need.
+            if less.before.is_empty() {
+                return Err(Error::too_large("bytes in a track", MAX_TRACK_FILE));
+            }
+            less.before.remove(0);
+            out.states += 1;
+            continue;
         }
         let has_drive = |t: &BestTime| t.more.contains_key(DRIVE);
         let is_spared = |t: &BestTime| spared.contains(&t.layout);
@@ -409,12 +452,16 @@ pub(crate) fn write_to_store(
         if let Some(i) = drive.or_else(|| all().position(has_drive)) {
             // Its time stays.
             less.times[i].more.remove(DRIVE);
+            out.drives += 1;
         } else if let Some(i) = time {
             less.times.remove(i);
+            out.times += 1;
         } else if !less.before.is_empty() {
             less.before.remove(0);
+            out.states += 1;
         } else if !less.times.is_empty() {
             less.times.remove(0);
+            out.times += 1;
         } else {
             return Err(Error::too_large("bytes in a track", MAX_TRACK_FILE));
         }
@@ -426,6 +473,11 @@ pub(super) fn env_word(env: Environment) -> String {
 }
 
 pub(crate) fn write(track: &BuiltTrack, record: &Record) -> Vec<u8> {
+    written(track, record).0
+}
+
+/// The file, and how much of it are blocks of one's own.
+fn written(track: &BuiltTrack, record: &Record) -> (Vec<u8>, usize) {
     let mut rest = record.rest.clone();
     // What the game's own form has is there from the start, as it would be for a new track there.
     for (name, usual) in [
@@ -499,5 +551,7 @@ pub(crate) fn write(track: &BuiltTrack, record: &Record) -> Vec<u8> {
         rest,
     };
     // Strings, numbers and lists: there is nothing in it that could not be written.
-    serde_json::to_vec(&w).unwrap_or_default()
+    let len = |all: &Vec<Json>| serde_json::to_vec(all).map_or(0, |b| b.len());
+    let own = w.own.as_ref().map_or(0, len);
+    (serde_json::to_vec(&w).unwrap_or_default(), own)
 }

@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use eframe::egui;
 use tmds_core::pieces::Environment;
-use tmds_session::build::{self, BuiltTrack, TrackKept};
+use tmds_session::build::{self, BuiltTrack, LeftOut, TrackKept};
 use tmds_session::{BuildOpen, Wish};
 use web_time::{Duration, Instant};
 
@@ -51,6 +51,29 @@ struct Link {
     at_once: bool,
     /// Somebody wants it in the recycle bin: as soon as it is stored as it is now.
     to_bin: bool,
+    /// What had no room in its file the last time.
+    left_out: LeftOut,
+}
+
+/// `how 2 of its times were driven and 1 earlier state`. `None`: nothing was left out.
+fn in_words(o: LeftOut) -> Option<String> {
+    let count = |n: usize, one: &str, more: &str| match n {
+        0 => None,
+        1 => Some(format!("1 {one}")),
+        n => Some(format!("{n} {more}")),
+    };
+    let drives = count(
+        o.drives,
+        "of its times was driven",
+        "of its times were driven",
+    );
+    let all = [
+        drives.map(|d| format!("how {d}")),
+        count(o.times, "older time", "older times"),
+        count(o.states, "earlier state", "earlier states"),
+    ];
+    let all: Vec<String> = all.into_iter().flatten().collect();
+    (!all.is_empty()).then(|| all.join(" and "))
 }
 
 fn hash_of(bytes: &[u8]) -> String {
@@ -71,6 +94,7 @@ impl Link {
             is_old: false,
             at_once: false,
             to_bin: false,
+            left_out: LeftOut::default(),
         }
     }
 
@@ -367,10 +391,11 @@ impl TmdsApp {
             let track = session.state().doc.built(number).cloned();
             let Some(track) = track else { return };
             let own_name = track.name.to_string();
-            (session.track_to_store(number), list_name(&track), own_name)
+            let bytes = session.track_with_left_out(number);
+            (bytes, list_name(&track), own_name)
         };
-        let bytes = match bytes {
-            Ok(bytes) => bytes,
+        let (bytes, left_out) = match bytes {
+            Ok(both) => both,
             Err(e) => {
                 // What is stored of it is better than a file that nobody could open.
                 let mut links = self.desk.built.links.iter_mut();
@@ -400,6 +425,17 @@ impl TmdsApp {
         };
         (link.writing, link.at_once) = (Some((new.file.clone(), link.seen)), false);
         let item = link.item.clone();
+        // Each time again only if it is more.
+        let was = std::mem::replace(&mut link.left_out, left_out);
+        let is_more = left_out.drives > was.drives
+            || left_out.times > was.times
+            || left_out.states > was.states;
+        if let Some(what) = in_words(left_out).filter(|_| is_more) {
+            let text = format!(
+                "Your track has more with it than fits into its file. It is stored without {what}."
+            );
+            self.warn(text, None);
+        }
         self.desk.built.names.insert(new.file.clone(), own_name);
         if let Some(layouts) = self.layouts_in(Some(&bytes)) {
             self.desk.built.layouts.insert(new.file.clone(), layouts);

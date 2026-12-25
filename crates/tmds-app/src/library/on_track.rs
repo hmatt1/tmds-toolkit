@@ -102,6 +102,8 @@ struct BuiltHere {
     is: TrackSource,
     /// The layouts it has had. A ghost that was driven on one of them is not on another one's track, but on an earlier state of this one.
     had: Vec<[u8; 20]>,
+    /// Those of them that are there with all they need: the present one, and the states from before.
+    at_hand: Vec<[u8; 20]>,
 }
 
 /// What only the comparison needs.
@@ -574,6 +576,13 @@ impl TmdsApp {
         let lists = self.desk.library.lists;
         let is_new = self.desk.links.places_in.replace(lists) != Some(lists);
         let index = self.desk.library.index().filter(|_| is_new);
+        if let Some(index) = index {
+            // A track keeps the states that these were made on.
+            let drives = index.kept().filter(|i| i.own_kind() == GHOST);
+            let layouts = drives.filter_map(|i| Some(i.ghost.as_ref()?.track?.0));
+            let layouts = layouts.collect();
+            self.host.shell().session().set_driven(layouts);
+        }
         let items = index.into_iter().flat_map(|i| &i.items);
         let stored = items.filter(|i| i.own_kind() == GHOST);
         let stored = stored.filter_map(|i| Some((i.own_file(), i.ghost.as_ref()?)));
@@ -635,6 +644,7 @@ impl TmdsApp {
                 // Whoever has built it: a solution is one by its rules, not by its blocks.
                 is: kit.source(track, record),
                 had: kit.had(track, record),
+                at_hand: kit.at_hand(track, record),
             });
         }
     }
@@ -712,6 +722,13 @@ impl TmdsApp {
         let mut tracks = index.binned().filter(|i| i.own_kind() == TRACK);
         let found = tracks.find(|i| built.layouts_of(i.own_file()).contains(&print.0))?;
         Some(built.called(found).to_owned())
+    }
+
+    /// Whether a track that is built here has all that is needed to drive on this layout again, its own blocks among it.
+    pub(super) fn is_carried(&self, facts: &Facts) -> bool {
+        let print = facts.track.map(|p| p.0);
+        let mut all = self.desk.links.built.iter().flat_map(|b| &b.at_hand);
+        all.any(|p| Some(*p) == print)
     }
 
     /// The layouts that a track of the project has had.

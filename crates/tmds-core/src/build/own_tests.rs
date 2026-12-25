@@ -241,3 +241,23 @@ fn a_name_makes_no_other_track() {
     let both = print([&a, &other]);
     assert_eq!(TrackLayout::parse(both.bytes()), Some(both));
 }
+
+/// Where a road ends the heights say. What the recipe says of it can be any text, and is none of a track's business.
+#[test]
+fn open_ends_do_not_go_along() {
+    let mut mine = file("Hill", "sta/0x02", 200);
+    let plain = Carried::of(&mine).expect("a hill");
+    let mut recipe = mine.recipe().expect("one").expect("ours").write();
+    let at = recipe.iter().position(|b| *b == b'{').expect("a list") + 1;
+    recipe.splice(at..at, *b" \"open_ends\": [\"jo@example.com\"],");
+    let recipe = Recipe::read(&recipe).expect("ours");
+    assert!(recipe.is_understood());
+    mine.set_recipe(&recipe);
+    let one = Carried::of(&mine).expect("a hill");
+    assert_eq!(one, plain, "it is the same block");
+    assert!(!one.json().to_string().contains("example.com"));
+    let mut theirs = plain.json().clone();
+    theirs["recipe"]["open_ends"] = json!("jo@example.com");
+    let theirs = Carried::read(&theirs).expect("nothing is wrong with it");
+    assert_eq!(theirs.only_known(), plain);
+}

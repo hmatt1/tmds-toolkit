@@ -125,6 +125,11 @@ impl Layout {
         all.filter(|(_, n)| *n > 0).collect()
     }
 
+    /// So many bytes those that stand on the track take in its file.
+    pub fn own_len(&self) -> usize {
+        self.own().iter().map(|(o, _)| o.len_in_file()).sum()
+    }
+
     pub fn has_own(&self) -> bool {
         self.blocks().any(|(_, b)| b.own.is_some())
     }

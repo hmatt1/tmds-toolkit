@@ -356,6 +356,23 @@ fn what_nobody_can_read_yet_keeps_its_blocks() {
         .bring_track(j.to_string().as_bytes())
         .expect_err("refused");
     assert_eq!(why(&e), "newer");
+    // Rules that come later, and a base that is no block of the game.
+    let fields = |rule: u32, one: Json| {
+        let row = vec![one; 8];
+        json!({ "rule": rule, "fields": vec![row; 8] })
+    };
+    for (field, v) in [
+        ("rule", json!(2)),
+        ("ground", fields(2, Json::Null)),
+        ("holes", fields(2, json!(0))),
+        ("base", json!("file")),
+        ("bumps", json!([1])),
+    ] {
+        j["own"][1] = low.json().clone();
+        j["own"][1]["recipe"][field] = v;
+        let e = session().bring_track(j.to_string().as_bytes());
+        assert_eq!(why(&e.expect_err("refused")), "newer", "{field}");
+    }
 }
 
 #[test]
@@ -556,4 +573,125 @@ fn whatever_happens_no_hill_is_lost() {
         ok(&mut s, "edit.redo", Json::Null);
         assert_eq!(s.state().doc.built(1).cloned(), *will);
     }
+}
+
+/// A hill that takes so many bytes in the file, by those that it is based on.
+fn large(n: i16, len: usize) -> Json {
+    let mut j = hill("Hill", STA, 1, 100 + n).json().clone();
+    let before = |name: usize, author: Json| json!({ "id": "0707070707070707", "revision": 1, "name": "x".repeat(name), "author": author, "licence": null });
+    let mut all = vec![before(1, Json::Null)];
+    let mut with = |all: &Vec<Json>| {
+        j["based_on"] = json!(all);
+        (j.clone(), j.to_string().len() + 1)
+    };
+    while with(&all).1 + 120 < len {
+        all.insert(0, before(1, Json::Null));
+    }
+    // With two texts of up to 64 letters any length comes out. The first one there is as long as two of its quotes.
+    let missing = len - with(&all).1;
+    let name = missing.min(60);
+    let author = match missing - name {
+        0 => Json::Null,
+        more => json!("x".repeat(more + 2)),
+    };
+    all.pop();
+    all.push(before(1 + name, author));
+    let (j, is) = with(&all);
+    assert_eq!(is, len);
+    j
+}
+
+/// **Nothing ever goes for blocks of one's own.** The most of them that fit, in the track and in each of five states, always others, with fifty times: all of it is stored.
+#[test]
+fn there_is_room_for_everything() {
+    let each = super::own::ROOM / 32;
+    let mut s = session();
+    ok(
+        &mut s,
+        "build.new",
+        json!({ "environment": "stadium", "open": true }),
+    );
+    for state in 0..=MAX_BEFORE as i16 {
+        let block = |n: i16| {
+            let cell = json!([n % 20, 0, n / 20]);
+            json!({ "block": "sta/0x01", "cell": cell, "own": large(32 * state + n, each) })
+        };
+        let all: Vec<Json> = (0..32).map(block).collect();
+        ok(
+            &mut s,
+            "build.place",
+            json!({ "blocks": all, "replace": true }),
+        );
+        if state < MAX_BEFORE as i16 {
+            s.keep_track_state(1, 86_400 * state as u64);
+        }
+    }
+    let record = s
+        .state_mut()
+        .building
+        .records
+        .get_mut(&1)
+        .expect("its record");
+    for n in 0..50 {
+        let new = super::Finished {
+            time_raw: 5000,
+            retries: 0,
+            not_in_one_go: 0,
+            drive: None,
+        };
+        assert!(record.add_time([n; 20], &new, &[]));
+    }
+    let (file, left_out) = s.track_with_left_out(1).expect("a file");
+    println!("{} KB of {}", file.len() >> 10, super::MAX_TRACK_FILE >> 10);
+    assert_eq!(left_out, super::LeftOut::default());
+    let j = json_of(&file);
+    assert_eq!(j["own"].as_array().map(Vec::len), Some(32 * 6));
+    let mut other = session();
+    other.bring_track(&file).expect("ours");
+    assert!(other.is_as_in(1, &file));
+    // One byte more is refused, and nothing has changed.
+    let was = s.state().doc.clone();
+    let one = json!({ "block": "sta/0x01", "cell": [0, 0, 0], "own": large(900, each + 1) });
+    let e = call(
+        &mut s,
+        "build.place",
+        json!({ "blocks": [one], "replace": true }),
+    );
+    assert_eq!(e.expect_err("refused").kind, Kind::TooLarge);
+    assert!(s.state().doc == was);
+    let mut more = j.clone();
+    more["own"]
+        .as_array_mut()
+        .expect("a list")
+        .push(large(900, each + 1));
+    more["wears"][0][2] = json!(192);
+    let e = session()
+        .bring_track(more.to_string().as_bytes())
+        .expect_err("refused");
+    assert_eq!(why(&e), "own_block");
+}
+
+/// A later version can have more room. What it writes is newer then, and not too large.
+#[test]
+fn a_larger_file_of_a_later_version_is_newer() {
+    let s = with_a_road();
+    let mut j = json_of(&s.track_file(1).expect("a file"));
+    let mut refused = |needs: u32, room: usize, from: bool| {
+        j["needs"] = json!(needs);
+        j["much"] = json!("x".repeat(room));
+        j["from"] = if from { json!([]) } else { Json::Null };
+        let bytes = j.to_string().into_bytes();
+        assert!(is_ours(&bytes) && super::is_a_track(&bytes));
+        let e = session().bring_track(&bytes).expect_err("refused");
+        let e = (e.kind, why(&e).to_owned());
+        let shared = super::can_be_read(&bytes).expect_err("refused");
+        (e, (shared.kind, why(&shared).to_owned()))
+    };
+    let newer = (Kind::RefusedFile, "newer".to_owned());
+    let large = (Kind::TooLarge, String::new());
+    let more = super::MAX_SHARED_FILE;
+    assert_eq!(refused(5, more, false), (newer.clone(), newer.clone()));
+    assert_eq!(refused(5, more, true), (newer.clone(), newer));
+    assert_eq!(refused(4, more, false), (large.clone(), large.clone()));
+    assert_eq!(refused(1, more, false), (large.clone(), large));
 }

@@ -11,6 +11,7 @@ use tmds_core::build::shared::{GameTrack, find};
 use tmds_core::build::{Block, Carried, Rules};
 use tmds_core::custom::{CustomTrack, WornTrack};
 use tmds_core::ghosts::TrackLayout;
+use tmds_core::pieces::Environment;
 use tmds_core::rom::Rom;
 use tmds_core::tracks::{CustomSource, KindSums, PlaceOptions, TrackKind, TrackLibrary};
 use tmds_core::vfs::Vfs;
@@ -192,4 +193,60 @@ fn a_track_with_its_own_blocks_is_known_by_their_checksums() {
     assert_ne!(other.sums().ground, KindSums::NONE);
     let e = other.make(&library.catalog, &read).unwrap_err();
     assert!(matches!(e, RecipeError::OtherShape(_)), "{e}");
+}
+
+/// Whoever wants to keep somebody busy: every field of every block another ground, and every point another height. Each is made or refused, and none takes long.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn no_recipe_takes_long() {
+    let path = std::env::var("TMDS_ROM").expect("TMDS_ROM is not set");
+    let bytes = std::fs::read(path).expect("reading TMDS_ROM");
+    let rom = Rom::open(&bytes).expect("the ROM");
+    let vfs = Vfs::from_rom(&rom).expect("its files");
+    let library = TrackLibrary::from_rom(&rom, &vfs).expect("its blocks");
+    let read = |p: &str| vfs.read_path(p).map(Vec::from).map_err(|e| e.to_string());
+    let mut r = Chance(0x0512);
+    let (mut all, mut made, mut sums) = (Vec::new(), 0, 0u64);
+    for environment in Environment::ALL {
+        for (id, piece) in &library.catalog.env(environment).pieces {
+            let Some(size) = library.catalog.shape(piece).map(|s| s.size) else {
+                continue;
+            };
+            let name = BlockName {
+                environment,
+                id: *id,
+            };
+            let cells = [size[0], size[2]];
+            for jagged in [false, true] {
+                let height = |_| {
+                    if jagged {
+                        100 + r.below(900) as i16
+                    } else {
+                        300
+                    }
+                };
+                let heights = (0..points(cells)).map(height).collect();
+                let mut recipe = Recipe::new(name, cells, heights);
+                let ground = |n| (n % 2 == 0).then_some(Ground::Boost);
+                recipe.grounds = Some((1, (0..fields(cells)).map(ground).collect()));
+                let began = Instant::now();
+                let lifted = recipe.make(&library.catalog, &read);
+                all.push((began.elapsed(), name, jagged));
+                if let Ok(l) = lifted {
+                    made += 1;
+                    for s in l.ground.iter().chain(&l.raised) {
+                        sums = sums.wrapping_mul(31).wrapping_add(u64::from(s.sum()[0]));
+                    }
+                }
+            }
+        }
+    }
+    all.sort_unstable();
+    let whole: Duration = all.iter().map(|a| a.0).sum();
+    println!(
+        "{} recipes, {made} made ({sums:x}), in {whole:?}; the longest: {:?}",
+        all.len(),
+        &all[all.len() - 3..]
+    );
+    assert!(made > 100);
 }
