@@ -150,6 +150,12 @@ pub enum Error {
     /// With what the system or the browser says.
     #[error("The video encoder gave up. Try again, or choose a smaller size")]
     System(String),
+    /// It has not moved for [`film::GIVE_UP`], and says nothing either. Windows' own does that now and then on a busy computer (docs/studio/video.md).
+    #[error(
+        "The video encoder stood still for {} minutes, so the video was given up. Nothing of it is left. Try again",
+        film::GIVE_UP.as_secs() / 60
+    )]
+    Stuck,
     #[error("The video could not be written: {}", why_not_written(.0))]
     File(#[from] std::io::Error),
     #[error(

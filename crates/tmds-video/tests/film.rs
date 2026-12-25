@@ -42,6 +42,8 @@ struct Moody {
     beats: bool,
     /// It is too late to stop it.
     is_named: bool,
+    /// It waits for a disk.
+    has_slow_disk: bool,
 }
 
 impl Moody {
@@ -56,6 +58,7 @@ impl Moody {
             mixes: None,
             beats: false,
             is_named: false,
+            has_slow_disk: false,
         };
         (new, got)
     }
@@ -133,6 +136,10 @@ impl Encoder for Moody {
 
     fn stop(&mut self) {
         self.got.borrow_mut().stopped += 1;
+    }
+
+    fn is_encoding(&self) -> bool {
+        !self.has_slow_disk
     }
 
     fn pulse(&self) -> u64 {
@@ -449,7 +456,7 @@ fn sound_that_ends_with_the_last_step_is_followed_by_silence() {
     }
 }
 
-/// An encoder that takes no more is noticed after 30 seconds, and nothing is given up.
+/// An encoder that takes no more is noticed after 30 seconds, and nothing is given up yet.
 #[test]
 fn an_encoder_that_is_stuck_is_said() {
     let s = settings();
@@ -478,6 +485,65 @@ fn an_encoder_that_is_stuck_is_said() {
     assert_eq!(got.borrow().stopped, 0);
 }
 
+/// After two minutes it is given up: it is stopped, once, and that is said in words. A disk may take longer, and so may whoever draws.
+#[test]
+fn a_stuck_encoder_is_given_up() {
+    let s = settings();
+    for (has_slow_disk, never_drawn) in [(false, false), (true, false), (false, true)] {
+        let (mut encoder, got) = Moody::new(false, false);
+        (encoder.most, encoder.has_slow_disk) = (10, has_slow_disk);
+        let sound = Some(Beeper { clock: s.clock() });
+        let pictures = Never(Painter::new(s.size), if never_drawn { 5 } else { u64::MAX });
+        let film = Film::new(&s, pictures, sound, encoder, None);
+        let now = Arc::new(AtomicU64::new(0));
+        let clock = Arc::clone(&now);
+        let time = move || Duration::from_secs(clock.load(Ordering::Relaxed));
+        let mut film = film.expect("a film").with_time(time);
+        let mut turn = || {
+            now.fetch_add(1, Ordering::Relaxed);
+            let mut left = 200;
+            film.go(&mut || {
+                left -= 1;
+                left > 0
+            })
+        };
+        // The first one moves.
+        for second in 0..120 {
+            assert!(turn().is_ok(), "after {second} seconds");
+        }
+        if has_slow_disk || never_drawn {
+            assert!((0..1000).all(|_| turn().is_ok()));
+            assert_eq!(got.borrow().stopped, 0);
+            continue;
+        }
+        let e = turn().expect_err("it is given up");
+        assert!(matches!(e, Error::Stuck), "{e:?}");
+        assert!(e.to_string().contains("stood still for 2 minutes"), "{e}");
+        assert_eq!(got.borrow().stopped, 1);
+        assert!(matches!(turn(), Err(Error::Cancelled)));
+        drop(film);
+        assert_eq!(got.borrow().stopped, 1);
+    }
+}
+
+/// Nobody has to wait for that: cancelling works while it is stuck.
+#[test]
+fn a_stuck_encoder_can_be_cancelled() {
+    let s = settings();
+    let (mut encoder, got) = Moody::new(false, false);
+    encoder.most = 10;
+    let sound = Some(Beeper { clock: s.clock() });
+    let film = Film::new(&s, Painter::new(s.size), sound, encoder, None);
+    let mut film = film.expect("a film");
+    for _ in 0..5 {
+        film.go(&mut || true).expect("it goes on");
+    }
+    assert_eq!(film.progress().pictures, 10);
+    film.cancel().cancel();
+    assert!(matches!(film.go(&mut || true), Err(Error::Cancelled)));
+    assert_eq!(got.borrow().stopped, 1);
+}
+
 /// One that only takes its time is left alone.
 #[test]
 fn an_encoder_that_works_is_not_stuck() {
@@ -490,7 +556,7 @@ fn an_encoder_that_works_is_not_stuck() {
     let clock = Arc::clone(&now);
     let time = move || Duration::from_secs(clock.load(Ordering::Relaxed));
     let mut film = film.expect("a film").with_time(time);
-    for _ in 0..100 {
+    for _ in 0..500 {
         now.fetch_add(1, Ordering::Relaxed);
         film.go(&mut || true).expect("it goes on");
         assert_eq!(film.progress().warning, None);
