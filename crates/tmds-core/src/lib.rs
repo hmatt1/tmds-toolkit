@@ -11,6 +11,7 @@
 //! - [`tracks`]: built-in tracks: sources, `Track` tables, placement, scene, start, checkpoints, medals.
 //! - [`custom`]: custom tracks in their packed form: decoding, placing, what they lack for a race to the end.
 //! - [`blocks`]: blocks of one's own: what is driven on, checked and written in the game's form.
+//! - [`game_copy`]: a copy of the game with some of its files replaced, and the difference as a patch.
 //! - [`names`]: what a name may be in our own files.
 //! - [`save`]: save files, read-only: recognising and checking one, its 60 track slots.
 //! - [`cars`]: cars and skins: models, vehicle parameters, assembly, rest pose, skin shop, viewer screens.
@@ -51,5 +52,6 @@ pub mod sound;
 // S-core (M8): custom tracks and the save files that hold them.
 pub mod blocks;
 pub mod custom;
+pub mod game_copy;
 pub mod names;
 pub mod save;

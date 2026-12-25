@@ -172,7 +172,7 @@ fn a_block_is_made_checked_and_changed() {
     assert!(
         text.contains("every drive on it stays valid")
             && !text.contains("Drives on the version before")
-            && text.contains("The real game shows its own old block there")
+            && text.contains("Its look stays out of a copy of the game for now")
             && text.contains("QXHILL")
             && text.contains("C:/Users/jo/a.png"),
         "{text}"
@@ -683,6 +683,157 @@ fn blocks_without_the_game() {
     );
     assert!(
         code == 1 && text.contains("at least one shape or one look"),
+        "{text}"
+    );
+}
+
+/// The whole way into a copy of the game: said first, then written, never over anything, and the patch gives the same.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn blocks_come_into_a_copy_of_the_game() {
+    use tmds_core::{game_copy::bps, rom::Rom, vfs::Vfs};
+    let (f, rom) = (Folder::new("copy"), rom());
+    let made = |name: &str, stands_for: &str, high: f64, more: &[&str]| {
+        let mut v =
+            json!({ "stands_for": stands_for, "name": name, "unit": "m", "ground": hill(high) });
+        if stands_for != "sta/0x02" {
+            v["raised"] = hill(high);
+        }
+        let (shapes, out) = (
+            f.file("x.json", v.to_string().as_bytes()),
+            f.path(&format!("{name}.tmdsblock")),
+        );
+        good(
+            &[
+                &["blocks", "make", &shapes, "--game", &rom, "-o", &out],
+                more,
+            ]
+            .concat(),
+        );
+        out
+    };
+    let into = |args: &[&str]| tmds(&[&["blocks", "into-game", "--game", &rom], args].concat());
+    let (one, two) = (
+        made("One", "sta/0x02", 1.0, &[]),
+        made("Two", "sta/0xc9", 2.0, &[]),
+    );
+
+    // Without a place for it nothing is written.
+    let (code, text, err) = into(&[&one, &two]);
+    assert_eq!((code, &err[..]), (0, ""));
+    for part in [
+        "One, version 1, takes the place of sta/0x02.\n  Driven on: yours on the ground; the game's at the other height\n",
+        "Two, version 1, takes the place of sta/0xc9.\n  Driven on: yours\n  Seen: the game's block, since it has no look of its own\n  None of the game's tracks has sta/0xc9",
+        "\n18 of the game's 123 tracks change: sta/practice/2",
+        "Their medals and ghosts were driven on the game's blocks",
+        "Room in the game: it fits, and 1",
+        "The fullest of the game's races in Stadium has about 150 KB left",
+        "Nothing was written",
+    ] {
+        assert!(text.contains(part), "no {part:?} in {text}");
+    }
+
+    let (copy, patch) = (f.path("my.nds"), f.path("my.bps"));
+    let (code, text, err) = into(&[&one, &two, "-o", &copy, "--patch", &patch]);
+    assert_eq!((code, &err[..]), (0, ""), "{text}");
+    assert!(
+        text.contains("compared byte for byte") && text.contains("never on a DS, DSi or 3DS"),
+        "{text}"
+    );
+    let (game, made_copy) = (std::fs::read(&rom).unwrap(), std::fs::read(&copy).unwrap());
+    let small = std::fs::read(&patch).unwrap();
+    assert!(
+        small.len() < 8000 && bps::apply(&game, &small).unwrap() == made_copy,
+        "{}",
+        small.len()
+    );
+    let there = Rom::parse_unverified(&made_copy).unwrap();
+    let there = Vfs::from_rom(&there).unwrap();
+    let file = |path: &str| there.read_path(path).unwrap().into_owned();
+    let shape = |path: &str| {
+        let j: Value = serde_json::from_str(&good(&["blocks", "check", path, "--json"])).unwrap();
+        j["parts"][0]["shape"]["sha1"].as_str().unwrap().to_owned()
+    };
+    let sum = |path: &str| tmds_core::rom::sha1_hex(&file(path));
+    assert_eq!(sum("graphics/tracks/sta/straightground.hzc"), shape(&one));
+    for path in ["speedtrapleftground", "speedtrapleftair"] {
+        assert_eq!(sum(&format!("graphics/tracks/sta/{path}.hzc")), shape(&two));
+    }
+
+    // Never over anything, and then the other one is not written either.
+    let other = f.path("other.bps");
+    let (code, _, err) = into(&[&one, "-o", &copy, "--patch", &other]);
+    assert!(
+        code == 1 && err.contains("nothing is ever overwritten") && !Path::new(&other).exists(),
+        "{err}"
+    );
+    let (code, _, err) = into(&[&one, "-o", &rom]);
+    assert!(
+        code == 1 && err.contains("nothing is ever overwritten"),
+        "{err}"
+    );
+    let (code, _, err) = into(&[&one, "-o", &other, "--patch", &other]);
+    assert!(
+        code == 1 && err.contains("two names") && !Path::new(&other).exists(),
+        "{err}"
+    );
+    assert!(std::fs::read(&rom).unwrap() == game && std::fs::read(&copy).unwrap() == made_copy);
+
+    // A copy is not the game: whoever opens it is told what it is.
+    let (code, _, err) = tmds(&["blocks", "into-game", "--game", &copy, &one]);
+    assert!(
+        code == 1
+            && err.contains("this is a changed copy of the game, or a damaged one")
+            && err.contains("Open the original"),
+        "{err}"
+    );
+
+    // Two for one number; and what has a look goes into a copy without it, but into no patch.
+    let (code, _, err) = into(&[&one, &made("Three", "sta/0x02", 2.0, &[])]);
+    assert!(
+        code == 1 && err.contains("One and Three both stand for sta/0x02"),
+        "{err}"
+    );
+    let look = f.file("look.glb", &glb("{}"));
+    let four = made("Four", "sta/0x02", 1.0, &["--ground-look", &look]);
+    let (code, text, _) = into(&[&four]);
+    assert!(
+        code == 0 && text.contains("This version cannot bring its look into the real game yet"),
+        "{text}"
+    );
+    let (code, _, err) = into(&[&four, "--patch", &other]);
+    assert!(
+        code == 1
+            && err.contains("no patch with Four: nobody can say")
+            && !Path::new(&other).exists(),
+        "{err}"
+    );
+    let only = f.path("only.tmdsblock");
+    good(&[
+        "blocks",
+        "make",
+        "--new-version-of",
+        &four,
+        "--without",
+        "ground-shape",
+        "-o",
+        &only,
+    ]);
+    let (code, _, err) = into(&[&only]);
+    assert!(code == 1 && err.contains("has a look only"), "{err}");
+
+    // `check` says it from the start.
+    let j: Value =
+        serde_json::from_str(&good(&["blocks", "check", &one, "--game", &rom, "--json"])).unwrap();
+    assert_eq!(
+        (&j["fits_into_the_game"], &j["looks_come_into_the_game"]),
+        (&json!(true), &json!(false))
+    );
+    assert!(j["tracks_of_the_game"][0]["memory_more_kb"].is_i64());
+    let text = good(&["blocks", "check", &four, "--game", &rom]);
+    assert!(
+        text.contains("Room in the game: it fits")
+            && text.contains("Its look stays out of a copy of the game for now"),
         "{text}"
     );
 }

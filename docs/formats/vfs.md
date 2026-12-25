@@ -309,7 +309,8 @@ Read at `offset_curfile + byte_before_the_zipfile` (`:781-782`). Fixed part 0x1E
 | 28 | 2 | extra length `e` | |
 
 The data starts at `offset_curfile + 0x1E + n + e` (`unzOpenCurrentFile`, `:923-925`); the local name and
-extra are skipped, not read.
+extra are skipped, not read. So `n` may be 0: in melonDS the game runs the same with 3388 of its 3457 local names left out
+([own-blocks.md](../studio/own-blocks.md) 7.4).
 
 ### 5.5 Data (`unzOpenCurrentFile` `:849-932`, `unzReadCurrentFile` `:945-1065`)
 

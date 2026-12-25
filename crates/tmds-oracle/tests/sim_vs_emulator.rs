@@ -1551,7 +1551,7 @@ fn own_blocks_agree_with_the_real_game() {
     }
     counts.print(&format!("{drives} drives over other shapes: {steps} steps, {numbers} numbers; {otherwise} of them differ on the game's own blocks"));
     assert!(wrong.is_empty(), "{wrong:#?}");
-    assert_eq!((drives, otherwise, on_pillars), (40, 40, 6));
+    assert_eq!((drives, otherwise, on_pillars), (43, 43, 6));
 }
 
 /// A trace as the tool would write it, made from the simulation itself: it checks this reader, not the simulation. What the tool

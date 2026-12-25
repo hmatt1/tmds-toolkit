@@ -1753,8 +1753,8 @@ their own, as if they had been added; or one with other shapes, as if it had bee
 - **The drop through ever smaller cells** (`tracks_core_vs_game.rs`, `drops_through_tiny_cells_agree`): the same place in the game's code and here, from cells of 1 m down to a sixth of 1/4096 m. Above 65 536 cells on the way `VEC_Normalize` gives no direction, and the shape is missed on both sides.
 - **Not compared:** Rally's 0x39 and 0x2d, where the game goes by the number (the 0x39 first, and pillars of a 0x2d that stop above one), as added blocks; and the balloons.
 
-**The real game in an emulator** (`own_blocks_agree_with_the_real_game`): the 34 drives over nine changed copies of [real-ds.md](studio/real-ds.md) 2, and six over two more: Rally A4 with 0x2d replaced beside the game's 0x4c, and the other way round, where the car runs into the pillars that both have. Now the simulation has the unchanged game with the same shapes laid over the track. 59 078 steps, 16 010 138 numbers, no difference. **On the game's own blocks
-each of the 40 is another drive,** also those in Desert and Rally; and each of the six is another one if the replaced block has pillars for itself.
+**The real game in an emulator** (`own_blocks_agree_with_the_real_game`): the 34 drives over nine changed copies of [real-ds.md](studio/real-ds.md) 2, and six over two more: Rally A4 with 0x2d replaced beside the game's 0x4c, and the other way round, where the car runs into the pillars that both have. And three over a copy made by `tmds blocks into-game` with two blocks at once ([own-blocks.md](studio/own-blocks.md) 7.4). Now the simulation has the unchanged game with the same shapes laid over the track. 61 955 steps, 16 789 805 numbers, no difference. **On the game's own blocks
+each of the 43 is another drive,** also those in Desert and Rally; and each of the six with common pillars is another one if the replaced block has pillars for itself.
 
 ```powershell
 cargo test --release -p tmds-oracle --test hzc_core_vs_game --test own_kinds_vs_game -- --include-ignored --nocapture   # TMDS_ROM, TMDS_DECOMP_DIR

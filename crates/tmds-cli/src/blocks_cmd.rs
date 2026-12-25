@@ -12,11 +12,14 @@ use tmds_core::blocks::{
     HALF_HAVE, Licence, Look, MAX_FILE, MAX_LOOK, MOST_TRIANGLES, Origin, OwnBlock, Part, Shape,
     Thing, apart, findings, games_shapes, triangles_of,
 };
+use tmds_core::game_copy::{GameCopy, changes};
 use tmds_core::hzc::SurfaceType;
 use tmds_core::pieces::Catalog;
 use tmds_core::rom::Rom;
-use tmds_core::tracks::{PlaceOptions, TrackLibrary, TrackSource};
+use tmds_core::tracks::TrackLibrary;
 use tmds_core::vfs::Vfs;
+
+use crate::into_game_cmd::{OnTrack, on_tracks, room};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -85,7 +88,7 @@ pub enum Out {
 
 // ---- files ----
 
-fn read(path: &Path, what: &str, max: usize) -> Result<Vec<u8>> {
+pub fn read(path: &Path, what: &str, max: usize) -> Result<Vec<u8>> {
     Ok(tmds_files::read(path, what, max)?)
 }
 
@@ -118,7 +121,7 @@ fn surface(s: i16) -> &'static str {
 }
 
 /// Somebody else's words: without what turns or hides text.
-fn shown(s: &str) -> String {
+pub fn shown(s: &str) -> String {
     let never = tmds_core::names::is_never_in_a_name;
     let s = s.chars().take(120);
     s.map(|c| if never(c) { '?' } else { c }).collect()
@@ -130,8 +133,11 @@ struct Beside {
     on: Option<Footprint>,
     /// For each height with a shape but without a look of its own: how far it is from the game's, which is seen there.
     apart: [Option<(i32, [i32; 3])>; 2],
-    /// The game's tracks with this block, and whether it stands there at a height for which the file has something.
-    tracks: Vec<(String, bool)>,
+    /// The game's tracks with this block.
+    tracks: Vec<OnTrack>,
+    /// Whether there is room for it in the real game, and what is said about that.
+    fits: bool,
+    room: String,
 }
 
 fn beside(rom: &Path, file: &BlockFile) -> Result<Beside> {
@@ -151,24 +157,16 @@ fn beside(rom: &Path, file: &BlockFile) -> Result<Beside> {
         let there = seen.iter().find(|s| s.0 == is_raised).or(seen.first())?;
         apart(&triangles_of(shape.mesh()), &triangles_of(&there.1))
     });
-    let mut tracks = Vec::new();
-    for source in TrackSource::with_track_table() {
-        let track = library.load(&vfs, &source, PlaceOptions::default())?;
-        let p = &track.placement;
-        if p.environment != name.environment {
-            continue;
-        }
-        let mut here = p.pieces.iter().filter(|q| q.id == name.id).peekable();
-        if here.peek().is_some() {
-            let has = |raised: bool| *file.block.part(raised) != Part::default();
-            let changes = here.any(|q| has(q.is_on_raised_shape));
-            tracks.push((source.name(), changes));
-        }
-    }
+    let blocks = [file.block.clone()];
+    let changed = changes(&blocks, catalog)?;
+    let (tracks, _) = on_tracks(&library, &vfs, &blocks, &changed)?;
+    let copy = GameCopy::of(&rom, &changed);
     Ok(Beside {
         origin: file.origin(Some(&games)),
         on: Footprint::of(catalog, piece),
         apart,
+        room: room(&copy, &tracks),
+        fits: copy.is_ok(),
         tracks,
     })
 }
@@ -406,7 +404,12 @@ fn look(file: &BlockFile, rom: Option<&Path>) -> Result<Checked> {
         );
     }
     if let Some(g) = &game {
-        let changed: Vec<&str> = g.tracks.iter().filter(|t| t.1).map(|t| &t.0[..]).collect();
+        let changed: Vec<&str> = g
+            .tracks
+            .iter()
+            .filter(|t| t.is_changed)
+            .map(|t| &t.name[..])
+            .collect();
         let _ = match (g.tracks.len(), changed.len()) {
             (0, _) => writeln!(
                 t,
@@ -428,20 +431,13 @@ fn look(file: &BlockFile, rom: Option<&Path>) -> Result<Checked> {
                 "  Medals and ghosts no longer fit on those: they were driven on the game's block."
             );
         }
-        let has_no_far = |raised: bool| {
-            let p = file.block.part(raised);
-            p.look.is_some() && p.far.is_none()
-        };
-        if has_no_far(false) || has_no_far(true) {
-            let _ = writeln!(
-                t,
-                "  It has a look without one for the distance. The real game shows its own old block there."
-            );
+        if !changed.is_empty() || g.tracks.is_empty() {
+            t += &g.room;
         }
         if file.looks().next().is_some() {
             let _ = writeln!(
                 t,
-                "  Whether the looks are small enough for a DS is not checked yet."
+                "  Its look stays out of a copy of the game for now, and the game's own block is seen there: this version cannot write looks for a DS yet."
             );
         }
     }
@@ -464,8 +460,9 @@ fn look(file: &BlockFile, rom: Option<&Path>) -> Result<Checked> {
         "compared_with_the_game": game.is_some(), "something_of_the_game": origin.answer().code(),
         "shape_copied_from": copied, "looks_made_from": looks, "looks_made_from_unknown": origin.looks_unknown, "says_made_from": says,
         "parts": parts, "names_in_looks": names, "names_in_looks_more": more, "looks_unread": unread, "unknown_entries": unknown,
+        "fits_into_the_game": game.as_ref().map(|g| g.fits), "looks_come_into_the_game": false,
         "tracks_of_the_game": game.as_ref().map(|g| {
-            let one = |t: &(String, bool)| json!({ "track": t.0, "would_change": t.1 });
+            let one = |t: &OnTrack| json!({ "track": t.name, "would_change": t.is_changed, "memory_more_kb": t.more_kb });
             g.tracks.iter().map(one).collect::<Vec<_>>()
         }),
     });
