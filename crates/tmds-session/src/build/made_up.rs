@@ -16,6 +16,10 @@ use tmds_core::tracks::{Medals, Stock, TimeOfDay, TrackCode, TrackLibrary, Track
 use super::BlockKit;
 use crate::own_blocks::TriedOut;
 
+/// Files of the other game, made up from nothing.
+#[path = "../../../tmds-core/tests/common/gbx.rs"]
+pub mod gbx;
+
 /// A road 16 u wide, straight along z from one border of its cell to the other.
 fn road() -> Vec<u8> {
     let mut bytes = Vec::new();

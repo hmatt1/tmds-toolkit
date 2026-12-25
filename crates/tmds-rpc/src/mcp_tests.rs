@@ -265,7 +265,7 @@ fn a_visit() {
     let mut m = mcp(rights(&room));
     let few = works(&mut m, "find_commands", json!({ "words": "speedometer" }));
     assert!(few["commands"].is_array());
-    let some = works(&mut m, "find_commands", json!({ "words": "gap" }));
+    let some = works(&mut m, "find_commands", json!({ "words": "get_gaps" }));
     assert!(
         some["commands"][0]["params"].is_object(),
         "few enough to tell all: {some}"

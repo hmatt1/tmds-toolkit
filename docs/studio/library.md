@@ -556,7 +556,7 @@ One sentence says what happened, a second what it means or what to do. "Game", n
 | Already here | You already have this file. | OK |
 | Another version of the game | This isn't the right game file. The toolkit works with TrackMania DS (USA) only, not with other versions or changed copies. | Which file do I need? · OK |
 | Packed | This file is packed (zip). Unpack it first, then add the file that is inside. | OK |
-| Something else | The toolkit can't open this file. It takes your game, saves and ghosts of it, and single models and scripts from it. It also takes 3D models as .glb files, blocks as .tmdsblock files, and tracks as .tmdstrack files. | OK |
+| Something else | The toolkit can't open this file. It takes your game, saves and ghosts of it, and single models and scripts from it. It also takes 3D models as .glb files, blocks as .tmdsblock files, and tracks as .tmdstrack files or, from TrackMania Nations Forever, as .Challenge.Gbx files. | OK |
 | A track from a friend (`.tmdstrack`) | its page opens, with **Open this track** ([track-builder.md](track-builder.md) 4.6) | |
 | The same, from a newer version | This track was made with a newer version of TMDS Studio, which this one can't read. | OK |
 | A 3D model in another form (`.blend`, `.obj`, `.fbx` and others) | The toolkit takes 3D models as .glb files. Open this one in Blender, and save it there with File, Export, glTF 2.0. | OK |

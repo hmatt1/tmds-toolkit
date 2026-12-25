@@ -148,6 +148,8 @@ In **Tracks** click **Build a track**: the next block is in your hand already, a
 
 **To give your track to a friend,** press **Share it** under **More** in the builder. It makes one small file, a `.tmdstrack`. Your friend drops it on the toolkit, sees what it is, and presses **Open this track**. Parts of the game's own tracks are not in the file: they come out of your friend's own game. The track's name, yours, and your drives go along only if you tick them.
 
+**A track from TrackMania Nations Forever:** drop your own `.Challenge.Gbx` on the toolkit, or add it with **Add file**. Its page says how many of its blocks there are here, what is missing, and how far the road goes. **Open what fits** makes a track of yours out of it, in the builder. Where a block is missing there is a mark: **Show the first gap** leads you there. You can put the nearest block there, or any other. Most tracks are larger than the DS allows. Then you open a part, for example the one that begins at the start. Such a track is its author's work, so it can't be shared from here.
+
 ## Blocks of your own
 
 A block of your own stands in place of one of the game's: a hill in a straight piece of road, or a ramp where there was none. You see it and drive on it. The command-line tool makes one ([how to get it](#run-it-on-your-computer)):

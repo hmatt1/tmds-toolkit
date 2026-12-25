@@ -1,4 +1,4 @@
-//! `tmds gbx check` as somebody runs it, with tracks made up for these tests: none is from the other game or from anybody. What needs the DS game is ignored:
+//! `tmds gbx check` and `tmds gbx open` as somebody runs them, with tracks made up for these tests: none is from the other game or from anybody. What needs the DS game is ignored:
 //! `TMDS_ROM=<rom> cargo test -p tmds-cli --test gbx -- --include-ignored`.
 
 #[path = "../../tmds-core/tests/common/gbx.rs"]
@@ -35,8 +35,12 @@ impl Drop for Folder {
 
 /// Exit code, stdout, stderr. Without the game, unless it is named.
 fn tmds(args: &[&str]) -> (i32, String, String) {
+    run("check", args)
+}
+
+fn run(command: &str, args: &[&str]) -> (i32, String, String) {
     let done = Command::new(env!("CARGO_BIN_EXE_tmds"))
-        .args(["gbx", "check"])
+        .args(["gbx", command])
         .args(args)
         .env_remove("TMDS_GAME")
         .output()
@@ -240,6 +244,110 @@ fn a_strangers_words_stay_out() {
 fn rom() -> String {
     let rom = std::env::var("TMDS_ROM").ok().filter(|v| !v.is_empty());
     rom.expect("TMDS_ROM is not set: this test needs the ROM")
+}
+
+/// The blocks are in the game, and without it nothing is written.
+#[test]
+fn a_track_needs_the_game_to_be_opened() {
+    let dir = Folder::new("no-game");
+    let file = dir.file("Hills.Challenge.Gbx", &Made::default().file());
+    let new = dir.0.join("Hills.tmdstrack");
+    let (code, out, err) = run("open", &[&file, "-o", new.to_str().expect("a path")]);
+    assert_eq!((code, &out[..]), (1, ""));
+    says(&err, &["name it with --game ROM"]);
+    assert!(!new.exists());
+}
+
+/// The new file has what fits and the gaps, and nothing is put there unless it is said; nothing that is there is written over.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_track_becomes_one_for_the_builder() {
+    let (dir, rom) = (Folder::new("open"), rom());
+    let mut made = with_gaps();
+    // The second dirt lies in the road like the first, and the road goes on behind it.
+    made.blocks[4].3 = STRAIGHT | GROUND;
+    let road = |z| block("RoadMain", 0, [10, 1, z], STRAIGHT);
+    made.blocks.extend([road(10), road(11)]);
+    let file = dir.file("Hills.Challenge.Gbx", &made.file());
+    let new = dir.0.join("Hills.tmdstrack");
+    let to = new.to_str().expect("a path").to_owned();
+    let good = |args: &[&str]| {
+        let (code, out, err) = run("open", args);
+        assert_eq!((code, &err[..]), (0, ""), "{args:?}: {out}");
+        out
+    };
+    let out = good(&[&file, "--game", &rom]);
+    says(
+        &out,
+        &[
+            "Hills of $5, by Jo",
+            "8 of its 11 blocks fit here.",
+            "It is too large: 1 x 24 squares",
+            "This is the part that begins at the start. The rest is too little for a part of its own.",
+            "Missing in 2 places: StadiumRoadDirt (dirt).",
+            "Which way these look is not certain:",
+            "Nothing was written.",
+        ],
+    );
+    assert!(!new.exists());
+    let out = good(&[&file, "--game", &rom, "-o", &to]);
+    says(&out, &["Written: ", "keep it for yourself"]);
+    let stored: Value = serde_json::from_slice(&std::fs::read(&new).expect("there")).expect("JSON");
+    let first = stored["blocks"].as_array().map(Vec::len);
+    assert_eq!(stored["source"]["gaps"].as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        (&stored["name"], &stored["author"]),
+        (&json!("Hills of $5"), &json!("Jo"))
+    );
+    assert!(!stored.to_string().contains("the.account"));
+    let (code, _, err) = run("open", &[&file, "--game", &rom, "-o", &to]);
+    assert_eq!(code, 1);
+    says(&err, &["is there already"]);
+
+    let closed = dir.0.join("closed.tmdstrack");
+    let closed_to = closed.to_str().expect("a path");
+    let out = good(&[
+        &file,
+        "--game",
+        &rom,
+        "-o",
+        closed_to,
+        "--close",
+        "StadiumRoadDirt",
+    ]);
+    says(
+        &out,
+        &["2 nearest blocks put where StadiumRoadDirt is missing. It drives differently."],
+    );
+    let stored: Value =
+        serde_json::from_slice(&std::fs::read(closed).expect("there")).expect("JSON");
+    assert_eq!(
+        stored["blocks"].as_array().map(Vec::len),
+        first.map(|n| n + 2)
+    );
+    let v: Value = serde_json::from_str(&good(&[&file, "--game", &rom, "--json"])).expect("JSON");
+    assert_eq!(v["gaps"].as_array().map(Vec::len), Some(2));
+    assert!(v.get("name").is_none() && v.get("author").is_none() && v["written"] == false);
+    for (args, why) in [
+        (
+            ["--close", "StadiumWater"],
+            "no block of that name is missing",
+        ),
+        (["--part", "7"], "parts here"),
+        (["--part", "0"], "counted from 1"),
+    ] {
+        let (code, _, err) = run("open", &[&file, "--game", &rom, args[0], args[1]]);
+        assert_eq!(code, 1);
+        says(&err, &[why]);
+    }
+    let locked = Made {
+        is_locked: true,
+        ..Made::default()
+    };
+    let locked = dir.file("locked.Challenge.Gbx", &locked.file());
+    let (code, _, err) = run("open", &[&locked, "--game", &rom]);
+    assert_eq!(code, 1);
+    says(&err, &["locked this track with a password"]);
 }
 
 #[test]

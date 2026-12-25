@@ -1500,6 +1500,89 @@ fn write_shared_hills_review_renders() {
     }
 }
 
+/// A track of TrackMania Nations Forever: its page, whole, with gaps and too large; the builder with a gap, and with what was put there.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
+fn write_nations_review_renders() {
+    use crate::viewers::nations_made_up::theirs;
+    let dir = folder();
+    let Some(shared) = gpu("write_nations_review_renders") else {
+        return;
+    };
+    for size in [DESKTOP, PHONE] {
+        let start = || {
+            let mut a = App::new(&shared, size, &dir);
+            if size != DESKTOP {
+                crate::phone::has_no_mouse(&a.w.ctx);
+            }
+            a.add_the_game();
+            a.click_if_there("OK");
+            a
+        };
+        let mut a = start();
+        for v in &mut a.app.source_views {
+            v.open_track(tmds_core::tracks::TrackSource::parse("sta/practice/2").expect("a track"));
+        }
+        a.settle();
+        let (got, kit) = {
+            let mut session = a.app.host.shell().session();
+            let mut ask = |name: &str, params| {
+                session
+                    .call(Caller::Person, name, params)
+                    .expect("an answer")
+            };
+            ask("build.copy", json!({ "of": "sta/practice/2" }));
+            let got = ask("build.get", json!({ "track": "t1" }));
+            let kit = session.state().building.kit().expect("a game").clone();
+            (got, kit)
+        };
+        let mut made = theirs(&got, &kit, |i, id| match id {
+            0x02 if i % 3 == 0 => Some("StadiumRoadDirt"),
+            0x01 if i % 7 == 0 => Some("StadiumTrenchCorner"),
+            _ => None,
+        });
+        drop(a);
+        let show = |bytes: Vec<u8>, name: &str| {
+            let mut b = start();
+            let path = dir.join("Hill climb.Challenge.Gbx");
+            std::fs::write(&path, bytes).expect("writes");
+            b.app.loader.load_path(&b.w.ctx, path);
+            b.until(|a| a.app.desk.page == Page::Single);
+            b.settle();
+            b.save(name);
+            b.tell(name);
+            b
+        };
+        let mut b = show(made.file(), "n1_page");
+        b.click("Open what fits");
+        b.settle();
+        b.click_if_there("OK");
+        b.save("n2_builder");
+        b.click("Show the first gap");
+        b.settle();
+        b.save("n3_gap");
+        b.tell("n3_gap");
+        b.click_if_there("OK");
+        b.settle();
+        b.click("Put plain road here");
+        b.settle();
+        b.save("n4_put");
+        b.tell("n4_put");
+        drop(b);
+        let more: Vec<_> = made
+            .blocks
+            .iter()
+            .filter(|b| !b.0.contains("Start"))
+            .cloned()
+            .collect();
+        made.blocks.extend(more.into_iter().map(|mut b| {
+            b.2[2] += 22;
+            b
+        }));
+        show(made.file(), "n5_too_large");
+    }
+}
+
 /// The builder: from nothing to a track with a start, a curve and a finish, and what is seen on the way.
 #[test]
 #[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]

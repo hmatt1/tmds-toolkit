@@ -784,6 +784,20 @@ commands! {
         with_ghosts: bool,
     }
 
+    /// Makes a track of yours out of a track of TrackMania Nations Forever, with the blocks that there are here. What is missing is a gap: `build.gaps` has them, and nothing is put
+    /// there by itself. One that is too large comes in parts. Such a track can't be exported: it is its author's work. Undo does not take it away.
+    Run BuildImportNations = "build.import_nations" {
+        /// Where the `.Challenge.Gbx` comes from. `build.preview_nations` tells what is in it.
+        from: FileFrom,
+    } optional {
+        /// Which of its `parts`, from 1 on. The first one, with the start, if it is left out.
+        part: Option<i32>,
+        /// What it is called, in 1 to 64 letters. As the file says, if it is left out.
+        name: Option<String>,
+        /// Whether it goes into the builder.
+        open: bool,
+    }
+
     /// Puts a track into the builder.
     View BuildOpen = "build.open" {
         /// Which one, like `t4`.
@@ -840,6 +854,18 @@ commands! {
         /// Which ones, each by what it is and its cell.
         blocks: Vec<BlockAt>,
     } optional {
+        /// Which track. The one in the builder, if it is left out.
+        track: Option<TrackRef>,
+    }
+
+    /// Puts the nearest blocks into gaps of a track that was made out of one of Nations Forever, as `build.gaps` names them. They drive differently from what stood there. Gaps where
+    /// nothing goes on stay open; if that is so for all of them, `why` is `nothing_goes_on`.
+    Edit BuildCloseGaps = "build.close_gaps" {
+        /// The names of the missing blocks that are meant, like `StadiumRoadDirt`.
+        blocks: Vec<String>,
+    } optional {
+        /// Only those in these cells.
+        cells: Vec<[i32; 3]>,
         /// Which track. The one in the builder, if it is left out.
         track: Option<TrackRef>,
     }
@@ -1055,6 +1081,20 @@ queries! {
     } optional {
         /// How many blocks, from 1 to 200; 8 if it is left out.
         limit: Option<i32>,
+        /// Which track. The one in the builder, if it is left out.
+        track: Option<TrackRef>,
+    }
+
+    /// Tells what becomes of a track of TrackMania Nations Forever here, before `build.import_nations`: which blocks fit, which are missing, how far the road goes, and whether there is room.
+    /// Blocks are compared by their names, not by their shapes. Changes nothing.
+    Query BuildPreviewNations = "build.preview_nations" {
+        /// Where the `.Challenge.Gbx` comes from.
+        from: FileFrom,
+    } optional {}
+
+    /// Lists the places on a track where a block of Nations Forever is missing and nothing stands yet, each with the block that would go on best from the roads around it. If several of a
+    /// row are missing, each is worked out as if those before it were there.
+    Query BuildGaps = "build.gaps" {} optional {
         /// Which track. The one in the builder, if it is left out.
         track: Option<TrackRef>,
     }

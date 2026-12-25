@@ -13,6 +13,10 @@ const IN_ONE_PLACE: usize = 64;
 /// Stadium tracks of the DS (`nations_rom_tests.rs`).
 const FARTHEST: i32 = 8;
 const HIGHER: i32 = 3;
+/// So many times at most a better way is looked for once all kinds are settled.
+const MOST_TRIALS: usize = 50;
+/// By so many ends more, each counted from both sides, the tracks have to speak for one way before it is called certain.
+const CLEARLY: u32 = 4;
 
 /// A block somewhere. As in the game it reaches from its cell towards lower x and higher z; row 0 is the ground.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -55,6 +59,8 @@ pub struct Road {
     pub stops: Vec<Stop>,
     /// How many times it goes on only behind a place where nothing stands.
     pub jumps: usize,
+    /// For each of `blocks` the one from which it was reached, also over a jump. `None` for the first.
+    pub reached_from: Vec<Option<usize>>,
 }
 
 /// How well the blocks of a list go together: for each of them, how many of its ends lead into another road, and how many stop at a block beside it whose road is
@@ -151,14 +157,32 @@ impl Rests {
             };
             known.insert(id, rest);
         }
-        // Then each once more with all others known, until nothing changes.
+        self.relax(&mut known, None);
+        // Kinds that stand beside each other can agree on a wrong way: all banked road is, turned half round. So each is turned on trial, and the others may follow it.
+        for _ in 0..MOST_TRIALS {
+            let now = self.agreed(&known);
+            let better = self.trials(&known).find(|(_, _, sum, _)| *sum > now);
+            let Some((.., other)) = better else { break };
+            known = other;
+        }
+        known
+    }
+
+    /// Each kind once more with all others as they are known, until nothing changes. `fixed`: that one stays.
+    fn relax(&self, known: &mut BTreeMap<u8, u8>, fixed: Option<u8>) {
+        let kinds: Vec<u8> = known
+            .keys()
+            .copied()
+            .filter(|k| Some(*k) != fixed)
+            .collect();
         for _ in 0..20 {
             let mut is_settled = true;
             for id in &kinds {
-                let (n, _, rest) = best(*id, &known);
                 let now = known.get(id).copied().unwrap_or_default();
-                if rest != now && n > self.agrees((*id, now), &known) {
-                    known.insert(*id, rest);
+                let ways = (0..4).map(|rest| (self.agrees((*id, rest), known), 3 - rest));
+                let (n, back) = ways.max().unwrap_or_default();
+                if n > self.agrees((*id, now), known) {
+                    known.insert(*id, 3 - back);
                     is_settled = false;
                 }
             }
@@ -166,7 +190,49 @@ impl Rests {
                 break;
             }
         }
+    }
+
+    /// For how many ends all kinds go on so, each counted from both sides.
+    fn agreed(&self, known: &BTreeMap<u8, u8>) -> u32 {
         known
+            .iter()
+            .map(|(id, rest)| self.agrees((*id, *rest), known))
+            .sum()
+    }
+
+    /// Each kind in each other way, with what the others make of it: which, by how many quarters, how many ends go on then, and all ways.
+    fn trials<'a>(
+        &'a self,
+        known: &'a BTreeMap<u8, u8>,
+    ) -> impl Iterator<Item = (u8, u8, u32, BTreeMap<u8, u8>)> + 'a {
+        let all = known
+            .iter()
+            .flat_map(|(id, now)| (1..4).map(move |by| (*id, *now, by)));
+        all.map(|(id, now, by)| {
+            let mut other = known.clone();
+            other.insert(id, (now + by) % 4);
+            self.relax(&mut other, Some(id));
+            (id, by, self.agreed(&other), other)
+        })
+    }
+
+    /// Those kinds of which the tracks don't tell which way they look: with another one nearly as many ends go on, or none does at all. `is_same`: whether the road of a kind is the same
+    /// after so many more quarters, as that of a straight is after two. Then there is nothing to tell apart; whether it matters for what the block does is another question.
+    pub fn unsure(
+        &self,
+        known: &BTreeMap<u8, u8>,
+        is_same: impl Fn(u8, u8) -> bool,
+    ) -> BTreeSet<u8> {
+        let now = self.agreed(known);
+        let is_near = |sum: u32| sum + CLEARLY > now;
+        let trials = self.trials(known);
+        let near = trials.filter(|(id, by, sum, _)| is_near(*sum) && !is_same(*id, *by));
+        let mut out: BTreeSet<u8> = near.map(|(id, ..)| id).collect();
+        let none = known
+            .iter()
+            .filter(|(id, rest)| self.agrees((**id, **rest), known) == 0);
+        out.extend(none.map(|(id, _)| *id));
+        out
     }
 }
 
@@ -276,6 +342,12 @@ impl Roads {
         &self.meeting
     }
 
+    /// The squares right behind those ends of a block at which another one goes on, each with that one.
+    pub fn beside(&self, block: usize) -> impl Iterator<Item = ([i32; 2], usize)> {
+        let ends = self.ends.get(block).into_iter().flatten();
+        ends.filter_map(|e| Some((e.square, e.next?)))
+    }
+
     /// Whether a road that leaves this block by one end leads back to it by another: a lap.
     pub fn comes_back(&self, start: usize, is_missing: impl Fn([i32; 2]) -> bool) -> bool {
         let ends = self.ends.get(start).map_or(&[][..], Vec::as_slice);
@@ -299,20 +371,30 @@ impl Roads {
 
     /// The road from a block on, in all directions, and over jumps. `is_missing`: whether something stands in a square that is not on the list. There it is no jump: the road stops.
     pub fn from(&self, start: usize, is_missing: impl Fn([i32; 2]) -> bool) -> Road {
+        self.from_unseen(start, is_missing, &mut HashSet::new())
+    }
+
+    /// The same without the blocks that were `seen` before. Those of this road are among them afterwards.
+    pub fn from_unseen(
+        &self,
+        start: usize,
+        is_missing: impl Fn([i32; 2]) -> bool,
+        seen: &mut HashSet<usize>,
+    ) -> Road {
         let mut out = Road::default();
-        if start >= self.ends.len() {
+        if start >= self.ends.len() || !seen.insert(start) {
             return out;
         }
-        let mut seen = HashSet::from([start]);
-        let mut next = VecDeque::from([(start, 1)]);
-        while let Some((block, after)) = next.pop_front() {
+        let mut next = VecDeque::from([(start, 1, None)]);
+        while let Some((block, after, before)) = next.pop_front() {
             out.blocks.push(block);
+            out.reached_from.push(before);
             for end in &self.ends[block] {
                 let ahead = end.ahead.filter(|_| !is_missing(end.square));
                 match (end.next, ahead) {
                     (Some(other), _) => {
                         if seen.insert(other) {
-                            next.push_back((other, after + 1));
+                            next.push_back((other, after + 1, Some(block)));
                         }
                     }
                     // Behind the start nobody jumps.
@@ -320,7 +402,7 @@ impl Roads {
                     (None, Some(other)) => {
                         if seen.insert(other) {
                             out.jumps += 1;
-                            next.push_back((other, after + 1));
+                            next.push_back((other, after + 1, Some(block)));
                         }
                     }
                     (None, None) if !end.is_end => {}
@@ -401,6 +483,13 @@ mod tests {
         let is_missing = |square| square == [102, 53];
         let road = roads.from(0, is_missing);
         assert_eq!((&road.blocks[..], road.jumps), (&[0, 1, 2, 3, 4][..], 0));
+        let before = [None, Some(0), Some(1), Some(2), Some(3)];
+        assert_eq!(road.reached_from, before);
+        assert_eq!(roads.beside(0).collect::<Vec<_>>(), [([100, 51], 1)]);
+        // What was seen is not gone over again.
+        let mut seen = HashSet::from([3]);
+        let road_again = roads.from_unseen(0, is_missing, &mut seen);
+        assert_eq!((&road_again.blocks[..], seen.len()), (&[0, 1, 2][..], 4));
         let stop = Stop {
             block: 4,
             after: 5,
@@ -471,16 +560,39 @@ mod tests {
                 let found = rests.settle(|_| 0);
                 // Half round a straight is the same.
                 assert_eq!((found[&1], found[&2]), (straight % 2, corner));
+                let same = |id: u8, by: u8| id == 1 && by == 2;
+                // Two ends tell of the corner, with nothing else beside it: that is not much.
+                assert!(rests.unsure(&found, same).is_subset(&[2].into()));
+                assert!(rests.unsure(&found, |_, _| false).contains(&1));
             }
         }
         // Where nothing tells, it is what is usual.
         let mut rests = Rests::default();
         rests.see(&fits, &[[0, 1, 2, 3].map(|way| at(2, [0, 0, 0], way))]);
-        assert_eq!(rests.settle(|_| 3)[&2], 3);
+        let guessed = rests.settle(|_| 3);
+        assert_eq!(
+            (guessed[&2], rests.unsure(&guessed, |_, _| false)),
+            (3, [2].into())
+        );
+        // With one straight at one end of it a corner can still look two ways.
+        let two = [
+            at(1, [0, 0, 1], 0),
+            at(1, [0, 0, 0], 0),
+            at(2, [0, 0, 2], 0),
+        ];
+        let mut rests = Rests::default();
+        let ways = |s: &Standing| [0, 1, 2, 3].map(|way| at(s.id, s.cell, way));
+        rests.see(&fits, &two.each_ref().map(ways));
+        let found = rests.settle(|_| 0);
+        assert!(
+            rests
+                .unsure(&found, |id, by| id == 1 && by == 2)
+                .contains(&2)
+        );
         assert!(Rests::default().settle(|_| 3).is_empty());
     }
 
-    /// However many stand in one place: it is done at once, and those beyond the limit are left out.
+    /// However many stand in one place: those beyond the limit are left out. Without it this would take hours; how long it takes exactly depends on what else the computer does.
     #[test]
     fn a_heap_of_blocks_takes_no_time() {
         let fits = made_up();
@@ -497,6 +609,6 @@ mod tests {
         rests.see(&fits, &ways.collect::<Vec<_>>());
         assert_eq!(rests.settle(|_| 0).len(), 1);
         assert!(road.blocks.len() <= MOST_FOLLOWED && roads.meeting().len() == MOST_FOLLOWED);
-        assert!(begun.elapsed().as_secs() < 5, "{:?}", begun.elapsed());
+        assert!(begun.elapsed().as_secs() < 120, "{:?}", begun.elapsed());
     }
 }

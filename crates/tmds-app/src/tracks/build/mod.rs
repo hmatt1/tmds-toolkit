@@ -10,6 +10,7 @@
 mod bars;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod builder_tests;
+mod gaps;
 mod hand;
 mod heard;
 mod list;
@@ -38,6 +39,7 @@ use tmds_session::build::{BlockAt, BlockKit, BuiltTrack, TrackKept};
 use tmds_session::{BuildClose, BuildNew, BuildOpen, BuildRemove, EnvironmentName};
 
 pub use self::bars::DRIVE;
+use self::gaps::Gaps;
 use self::hand::{Hand, Seen, What, around, next_end, next_hand};
 use self::heard::Cue;
 use self::list::Shows;
@@ -158,6 +160,8 @@ struct Work {
     /// The place where the most blocks are close together, if it is worth a word; and whose somebody has looked at already.
     crowd: Option<Crowd>,
     crowd_seen: Option<[u8; 3]>,
+    /// Where a block of the other game is missing, if it was made out of one.
+    gaps: Gaps,
     /// The person has just taken it away from there, or moved it: perhaps out of the road.
     left_from: Option<Block>,
     /// With the next change the road goes on from the end that is nearest to here, with something in the hand.
@@ -246,6 +250,12 @@ enum Act {
     /// Whether the newer one is to be used here.
     Newer(bool),
     Help(Help),
+    /// The next place where a block is missing.
+    NextGap,
+    /// The nearest block goes there, or wherever one of its kind is missing.
+    CloseGaps {
+        only_here: bool,
+    },
     TestDrive,
     /// A test drive from the chosen block, or from the one in the middle of the picture.
     FromHere,
@@ -294,6 +304,7 @@ impl Work {
             sizes: RefCell::default(),
             crowd: None,
             crowd_seen: None,
+            gaps: Gaps::default(),
             left_from: None,
             goes_on_at: None,
             hand: None,
@@ -368,6 +379,8 @@ impl Work {
         let crowd = self.cells.as_ref().and_then(|c| fullest(l, c));
         self.crowd = crowd.filter(|c| c.places.len() >= WORTH_A_WORD);
         self.is_known = kit.fits(l.environment()).is_some();
+        self.see_gaps();
+        let l = &self.track.layout;
         let old_ends = std::mem::replace(&mut self.ends, kit.ends(l).unwrap_or_default());
         // Also if it has become a hill meanwhile, or is none any more.
         let all = || l.blocks().map(|(_, b)| b);
@@ -917,6 +930,12 @@ impl TracksView {
             };
             let mut work = Work::new(number, kit, track, puzzle);
             work.shows_all = work.missing.is_empty();
+            let gaps = {
+                let s = self.playback.state();
+                let record = s.building.record(number);
+                record.map_or_else(Vec::new, tmds_session::build::Record::gaps)
+            };
+            work.take_gaps(gaps);
             let is_untouched = {
                 let s = self.playback.state();
                 let record = s.building.record(number);
@@ -1174,6 +1193,8 @@ impl TracksView {
             Act::Everywhere => self.wear_everywhere(),
             Act::Newer(takes) => self.answer_newer(takes),
             Act::Help(help) => self.help(help),
+            Act::NextGap => w.next_gap(),
+            Act::CloseGaps { only_here } => self.close_gaps(only_here),
             Act::TestDrive => self.builder.wants_trial = true,
             Act::FromHere => match w.block_here(self.aspect) {
                 Some(block) => (self.builder.wants_trial, self.builder.from) = (true, Some(block)),

@@ -408,6 +408,57 @@ impl Fits {
         })
     }
 
+    /// Whether the road through a block is the same if it is turned by so many quarters: its ends are in the same places, at the same heights. How it goes from one to the other this
+    /// doesn't compare.
+    pub(crate) fn has_same_ends(&self, id: u8, by: u8) -> bool {
+        let of = |turn: u8| {
+            let find = |raised| self.by_block.get(&((id, raised), turn));
+            self.shapes.get(*find(true).or_else(|| find(false))?)
+        };
+        let (Some(a), Some(b)) = (of(0), of(by % 4)) else {
+            return false;
+        };
+        let ends = |s: &Shape| -> Vec<([i32; 2], usize, Profile)> {
+            let form = s.form;
+            let all = s.borders.iter();
+            let all = all.filter(|b| self.ends.contains(&(form, b.number)));
+            all.map(|b| (b.column, b.side, b.profile.clone())).collect()
+        };
+        let (a, b) = (ends(a), ends(b));
+        let has = |(column, side, p): &([i32; 2], usize, Profile)| {
+            let mut all = b.iter();
+            all.any(|(c, s, q)| (c, s) == (column, side) && is_level(p, q))
+        };
+        !a.is_empty() && a.len() == b.len() && a.iter().all(has)
+    }
+
+    /// How the ends of a block would go together with what is there: how many would meet another road, and the squares behind the others, as x and z.
+    pub(crate) fn would_meet(
+        &self,
+        layout: &Layout,
+        cells: &Cells,
+        rules: &Rules<'_>,
+        block: Block,
+    ) -> (usize, Vec<[i32; 2]>) {
+        let Some(shape) = self.shape_of(block, rules) else {
+            return (0, Vec::new());
+        };
+        let ends = shape.borders.iter();
+        let ends = ends.filter(|b| self.ends.contains(&(shape.form, b.number)));
+        let (mut met, mut open) = (0, Vec::new());
+        for b in ends {
+            match self.goes_on(layout, cells, rules, block, b) {
+                Some(_) => met += 1,
+                None => {
+                    let [dx, dz] = DIRECTIONS[b.side];
+                    let at = |i: usize, d: i32| i32::from(block.cell[i]) + d;
+                    open.push([at(0, b.column[0] + dx), at(2, b.column[1] + dz)]);
+                }
+            }
+        }
+        (met, open)
+    }
+
     /// The ends of the roads where nothing goes on, in the order of their blocks. One whose next column is outside the grid is left out, and
     /// so is one that something else stands in front of.
     pub fn ends(&self, layout: &Layout, rules: &Rules<'_>) -> Vec<End> {

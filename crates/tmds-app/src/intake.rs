@@ -121,6 +121,12 @@ pub fn sort(file: LoadedFile) -> Intake {
             Err(why) => Intake::Refused(viewers::track::sentence(&why.message)),
         };
     }
+    if build::is_gbx(file.bytes()) {
+        return match viewers::nations::can_be_read(file.bytes()) {
+            Ok(()) => Intake::Single(file),
+            Err(why) => Intake::Refused(why),
+        };
+    }
     let no_save = match SaveFile::parse(file.bytes()) {
         Ok(save) => {
             let (name, bytes, sha1) = file.into_parts();
@@ -179,7 +185,7 @@ pub fn sort(file: LoadedFile) -> Intake {
                    changed copies.";
         Intake::WrongGame(why.to_owned())
     } else {
-        let why = "The toolkit can't open this file. It takes your game, saves and ghosts of it, and single models and scripts from it. It also takes 3D models as .glb files, blocks as .tmdsblock files, and tracks as .tmdstrack files.";
+        let why = "The toolkit can't open this file. It takes your game, saves and ghosts of it, and single models and scripts from it. It also takes 3D models as .glb files, blocks as .tmdsblock files, and tracks as .tmdstrack files or, from TrackMania Nations Forever, as .Challenge.Gbx files.";
         Intake::Refused(why.to_owned())
     }
 }
