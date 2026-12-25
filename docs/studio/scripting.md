@@ -279,7 +279,7 @@ and nothing in it has to be chosen or shown about that, but for one thing: where
 | The app was killed: its file goes | a test | not yet |
 | A client that stops reading holds up neither the app nor the others, and **Stop** ends it | a test | not yet |
 | The app as administrator, or root: not offered | **not tried as administrator** | not yet |
-| Where the socket is | | `XDG_RUNTIME_DIR`, else the system's folder for temporary files: a path has at most about 104 bytes |
+| Where the socket is | | `XDG_RUNTIME_DIR`, else the system's folder for temporary files: a path has at most about 104 bytes. An app that starts takes away the sockets there that nobody listens to, but none younger than ten seconds: that could be one of an app that starts at the same moment |
 
 **8.6 Otherwise than it was designed,** and why:
 

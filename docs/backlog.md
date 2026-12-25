@@ -31,7 +31,6 @@ What 1.0.0 does not have. Nobody is working on *Later* and nobody has promised i
 
 **Programs**
 - Commands for looking at blocks, cars, pictures, sounds, texts and files, and for the library. [without-commands.md](studio/api/without-commands.md)
-- Linux only: an app that starts at the same moment as another could take the other's socket for a dead one and delete it. Then no program could join that one. [scripting.md](studio/scripting.md) 8.4
 
 **Training** ([training-plan.md](studio/training-plan.md))
 - *Improve this part:* one section of your own drive gets faster. Starting inside a drive works; choosing the section and the search are missing.
