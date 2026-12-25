@@ -5,7 +5,9 @@
 //! it hangs on that. So there are only whole numbers here, everything has one fixed order, and `tests/data/lifted-*.hzc` never change. Whatever should come out
 //! otherwise is rule 2, beside this one.
 //!
-//! Permanent are: all of this file, `block.rs` (which file of the game is the base, and in which form it stands) and [`Shape::by_writer_1`]. **The look goes through this
+//! Permanent are: all of this file, `block.rs` (which file of the game is the base, and in which form it stands), [`Shape::by_writer_1`], and what these are given:
+//! [`isqrt_u64`], [`Hzc::parse`] with [`Hzc::surface`], and what [`forms`] and the footprint read from the catalogue (`name1`, `name2`, the names of the models, `sx` and
+//! `sz`). **The look goes through this
 //! file as well, so its pieces are as permanent;** what `look.rs` does with them may get better, as no drive hangs on it.
 
 mod block;
@@ -43,8 +45,11 @@ const NEAR: i64 = 82;
 const FLAT: i64 = 8;
 /// An edge is a foot, with which the block stands on the ground or in it, if it is no higher than 5 cm. Many are sunk into it by 25 cm.
 const FOOT: i32 = 205;
-/// The first field behind a shut end is steep if it goes up or down by more than half a metre. Then the block is cut at its border, and what reaches beyond stays as it was.
-const STEEP: i16 = 50;
+/// The first field behind an end that meets a road is steep if it goes up or down by more than half a metre. Then the block is cut at its border, and what reaches beyond is
+/// level with that road.
+const STEEP: u16 = 50;
+/// A layer of blocks, in centimetres: an end so high meets the road one level up.
+const LAYER: i16 = 800;
 /// The most pieces a block is cut into. A shape has fewer; and a small file of a stranger can't ask for millions.
 const MOST: usize = 4 * MAX_TRIANGLES;
 
@@ -204,7 +209,7 @@ impl Lift {
     }
 
     /// In which field a place is, by one axis, and how far in. What reaches beyond the footprint belongs to the last field, and is further in than that is long, or less
-    /// than 0: many blocks reach 16 cm into their neighbours. Behind a shut end with a steep field it counts as on the border.
+    /// than 0: many blocks reach 16 cm into their neighbours. Behind an end that meets a road with a steep field it counts as on the border.
     fn field(&self, axis: usize, p: i64) -> (usize, i64) {
         let (n, p) = (self.fields[axis], p - self.from[axis]);
         let end = n as i64 * self.step;
@@ -223,14 +228,16 @@ impl Lift {
         self.point(i, j)
     }
 
-    /// Whether a border (0 or the last line) is shut, all of it level with the road behind it, and the field before it goes up or down steeply. What reaches beyond it would
+    /// Whether a border (0 or the last line) is level with a road behind it, all of it at 0 or a whole layer up, and the field before it goes up or down steeply. What reaches beyond it would
     /// become a lip or a notch, up to 44 cm; a gentle slope makes 2 cm at most, and is not worth a cut. Nor is it in the distance.
     fn is_steep_beside(&self, axis: usize, border: usize) -> bool {
         let next = if border == 0 { 1 } else { border - 1 };
         let mut all = 0..=self.fields[1 - axis];
+        let level = self.along(axis, border, 0);
         self.step == FIELD
-            && all.clone().all(|m| self.along(axis, border, m) == 0)
-            && all.any(|m| self.along(axis, next, m).abs() > STEEP)
+            && [0, LAYER].contains(&level)
+            && all.clone().all(|m| self.along(axis, border, m) == level)
+            && all.any(|m| self.along(axis, next, m).abs_diff(level) > STEEP)
     }
 
     /// How much a place is lifted, in 1/4096 m.
@@ -456,8 +463,8 @@ fn across(a: [i64; 3], b: [i64; 3], c: [i64; 3]) -> [i64; 3] {
     })
 }
 
-/// Whether this foot of a piece is closed already: the block goes on there, or something else of it is beside, seen from above and 10 cm away, that comes down to the ground
-/// as well. A roof above it hides no gap.
+/// Whether this foot of a piece is closed already. Seen from above, 10 cm beside it is something of the block that comes down to the ground as well; or something at any height,
+/// and the block goes on at this edge, as a road does into its kerb. A roof above it hides no gap, and nor does an upright face that ends the block there: nothing is behind it.
 fn is_closed<const N: usize>(p: &Piece<N>, a: &Corner<N>, b: &Corner<N>, all: &[Piece<N>]) -> bool {
     let flat = |c: &Corner<N>| [i64::from(c.at[0]), i64::from(c.at[2])];
     let (from, to) = (flat(a), flat(b));
@@ -471,13 +478,7 @@ fn is_closed<const N: usize>(p: &Piece<N>, a: &Corner<N>, b: &Corner<N>, all: &[
     let sign = if area > 0 { 1 } else { -1 };
     let out = [along[1] * sign, -along[0] * sign];
     let at = [0, 1].map(|k| div(from[k] + to[k], 2) + div(out[k] * ONE / 10, long.into()));
-    all.iter().any(|q| {
-        if goes_on(p, a, b, q) {
-            return true;
-        }
-        if q.corners.iter().all(|c| c.at[1] > FOOT) {
-            return false;
-        }
+    let is_there = |q: &Piece<N>| {
         // Most are somewhere else.
         let is_far = |k: usize| {
             let from = |c: &Corner<N>| i64::from(c.at[2 * k]) - at[k];
@@ -490,7 +491,10 @@ fn is_closed<const N: usize>(p: &Piece<N>, a: &Corner<N>, b: &Corner<N>, all: &[
         let sides = (0..c.len()).map(|k| turn(c[k], c[(k + 1) % c.len()], at));
         let sides: Vec<i64> = sides.collect();
         self::area(&c) != 0 && (sides.iter().all(|s| *s >= 0) || sides.iter().all(|s| *s <= 0))
-    })
+    };
+    let is_low = |q: &Piece<N>| q.corners.iter().any(|c| c.at[1] <= FOOT);
+    let has_low = all.iter().any(|q| is_low(q) && is_there(q));
+    has_low || all.iter().any(is_there) && all.iter().any(|q| goes_on(p, a, b, q))
 }
 
 fn turn(a: [i64; 2], b: [i64; 2], c: [i64; 2]) -> i64 {

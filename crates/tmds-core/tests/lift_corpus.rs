@@ -218,7 +218,7 @@ fn every_block_can_be_lifted() {
     // **Never changes,** as the files in `tests/data` do not: all shapes of all blocks, one behind the other.
     assert_eq!(
         hex(&sha1(&sums)),
-        "e71cceae575c3aaebf133e5296241648d3870e30"
+        "46472bdedf690e3ec2d5dc47d6fec9794c359f13"
     );
 }
 

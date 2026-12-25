@@ -91,9 +91,9 @@ It does so with what is seen, with what is driven on, and with both again for th
 - **The lines go through all of the block.** Cut on one side of an edge only, there would be cracks. A line along which nothing bends anywhere is no line: a ramp is not cut at all.
 - **Two triangles of one plane are cut as one square.** Stadium's straight with a hill has 112 polygons so, sides included, and 176 triangles to drive on.
 - **On the ground nothing is below 0** (1.1); that is part of the rule and not left to whoever calls it.
-- **The sides:** each edge that lay on the ground or in it (most of Desert's blocks are sunk by 25 cm) and now sticks out gets a wall down to where it was, unless the block goes on there (another face shares the edge), or something that comes down to the ground itself is beside it. A roof above it hides
+- **The sides:** each edge that lay on the ground or in it (most of Desert's blocks are sunk by 25 cm) and now sticks out gets a wall down to where it was, unless something of the block is beside it that comes down to the ground as well, or the block goes on there (another face shares the edge, and something is behind it at any height). A roof above it hides
   no gap: so the posts of Desert's guard rail get down to the ground, and nobody drives under a lifted pillar. The wall has the colours of that edge.
-- **What reaches beyond the footprint** (16 cm for most blocks) goes on with the last slope, 2 cm out of its place at most. Behind a shut end whose first field goes up or down by more than half a metre that would be a lip or a notch of up to 44 cm. There the block is cut at its border, and what is beyond stays as it was.
+- **What reaches beyond the footprint** goes on with the last slope. For the 16 cm of most blocks that is 2 cm out of its place at most, and for what reaches further 12 cm for each metre. Where an end meets a road (at 0, or exactly 8 m up) and its first field goes up or down by more than half a metre, it would be a lip or a notch of up to 44 cm. There the block is cut at its border, and what is beyond is level with that road.
   Always cutting would cost the straight 24 polygons; leaving it uncut and level would open cracks. At the border itself there is never a step.
 - **The light:** the directions at the corners turn with the slope, evenly from point to point, so a round hill looks round.
 
@@ -102,8 +102,8 @@ It does so with what is seen, with what is driven on, and with both again for th
 - **`lift_block`** takes a block, the heights and the number of the rule, and does the rest itself: which file of the game is the base, and in which form it stands (`forms`). A block that is the same at both heights counts as standing on the ground; one that has no model for the ground is always raised; of the balloon it is the first of the three. An
   unknown number of a rule is an error of its own: *it was lifted by rule 2, and this version only knows rule 1*.
 - **`Lift::apply`** and all that it calls. **The look goes through the same code, so its pieces are as permanent.** What `look.rs` does with them may get better: the light, and which folds are left out.
-- **Writer 1** (`Shape::by_writer_1`): the order of corners and triangles, the cells of the grid, the grid itself, the name of the material, and what is refused. A better writer comes beside it, and rule 1 stays with this one. It never gives back an older file, as `Shape::build` does for a block that somebody goes on working on.
-- **Eleven files in `tests/data/lifted-*.hzc`** never change, on roads that are made up: a hill; something else at each point; -5 to 11 m from one point to the next, raised and cut at the ground; half of it below the ground; a sunk block; corners just nearer and just further than 2 cm from a line; posts under a deck; two cells, and 2 x 3 with a bump in one corner alone. The same runs in WebAssembly for every
+- **Writer 1** (`Shape::by_writer_1`): the order of corners and triangles, the cells of the grid, the grid itself, the name of the material, and what is refused. **And what these are given:** `isqrt_u64`, `Hzc::parse` with `surface`, and the names of the models and the footprint out of the game's catalogue. A better writer comes beside it, and rule 1 stays with this one. It never gives back an older file, as `Shape::build` does for a block that somebody goes on working on.
+- **21 files in `tests/data/lifted-*.hzc`** never change, on roads that are made up: a hill; something else at each point; -5 to 11 m from one point to the next, raised and cut at the ground; half of it below the ground; a sunk block; corners just nearer and just further than 2 cm from a line; posts under a deck; two cells, and 2 x 3 with a bump in one corner alone; walls on an outer edge, an underside, a foot just below and just above 5 cm, and ends just below and just above the half metre. The same runs in WebAssembly for every
   push. With the game: one checksum over the shapes of all 314 blocks in five lifts, and which of them are refused (`lift_corpus.rs`).
 - Whole numbers only, and one fixed order for everything.
 - Whatever should come out otherwise is rule 2, beside this one, and a recipe names its rule. **That holds for *Ground*, holes and *Put on* as well,** as soon as they change what is driven on: they get a rule of their own, with files that never change, before anybody can use them.
@@ -120,8 +120,8 @@ It does so with what is seen, with what is driven on, and with both again for th
 | | A hill along the road | A round hill, or a bank | From 11 to -5 m |
 |---|---|---|---|
 | Refused, with more than 2048 triangles | none | 60 and 54: large curves, sculptures | none |
-| Triangles to drive on, half have up to | 200, 224, 172 (Stadium, Desert, Rally) | 556 to 626 | 113 to 129 |
-| Polygons near, half have up to | 294, 237, 193 | 416 to 670 | 137 to 200 |
+| Triangles to drive on, half have up to | 205, 233, 172 (Stadium, Desert, Rally) | 556 to 632 | 113 to 137 |
+| Polygons near, half have up to | 294, 238, 193 | 416 to 670 | 137 to 200 |
 | Widest crack in what is driven on | 0.3 mm | 0.8 mm | 1 mm |
 | Widest crack in the look | below 5 cm, where a fold is left out | the same | |
 | Triangles that the grid would lose | none | none | none |

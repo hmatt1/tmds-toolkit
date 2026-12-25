@@ -151,6 +151,41 @@ pub fn cases() -> Vec<Case> {
         (1..=5, 19..=23) => ROUND[i + 1] * ROUND[j - 17] / 50,
         _ => 0,
     };
+    // An upright face on the outer edge of the kerb, to be hit from the road; and one with its back.
+    let wall = |has_back: bool| {
+        let mut made = Made::road(&ONE_CELL, 0);
+        let at = |x: usize, y: i32| [ONE_CELL[2 * x], y * M, ACROSS[5].0];
+        made.face([at(1, 0), at(0, 0), at(0, 2), at(1, 2)], 11);
+        if has_back {
+            made.face([at(0, 0), at(1, 0), at(1, 2), at(0, 2)], 11);
+        }
+        made
+    };
+    // The road is a slab: its underside lies on the ground.
+    let mut slab = Made::road(&ONE_CELL, M);
+    let side = ACROSS[5].0;
+    let [x0, _, x1] = ONE_CELL;
+    slab.face(
+        [[x0, 0, -side], [x1, 0, -side], [x1, 0, side], [x0, 0, side]],
+        11,
+    );
+    let first = |level: i32, next: i32, middle: i32| {
+        lift([1, 1], &move |i, _| match i {
+            0 | FIELDS => level,
+            1 | 7 => next,
+            _ => middle,
+        })
+    };
+    // One end at 0 and the other one a layer up.
+    let up = |before: i32| {
+        lift([1, 1], &move |i, _| {
+            if i == FIELDS {
+                800
+            } else {
+                before * i as i32 / 7
+            }
+        })
+    };
     let two = [-48 * M - 660, -17 * M, 5 * M, 16 * M + 660];
     let road = || road_with_a_sign().hzc();
     vec![
@@ -203,6 +238,59 @@ pub fn cases() -> Vec<Case> {
             true,
             file!("two-by-three"),
         ),
+        (
+            "wall-on-the-edge",
+            wall(false).hzc(),
+            hill(),
+            true,
+            file!("wall-on-the-edge"),
+        ),
+        (
+            "back-to-back",
+            wall(true).hzc(),
+            hill(),
+            true,
+            file!("back-to-back"),
+        ),
+        ("underside", slab.hzc(), hill(), true, file!("underside")),
+        // 5 cm above the ground is a foot, a hair more is none.
+        (
+            "foot-205",
+            Made::road(&ONE_CELL, 205).hzc(),
+            hill(),
+            true,
+            file!("foot-205"),
+        ),
+        (
+            "foot-206",
+            Made::road(&ONE_CELL, 206).hzc(),
+            hill(),
+            true,
+            file!("foot-206"),
+        ),
+        (
+            "raised-steep-down",
+            road(),
+            first(0, -300, -400),
+            false,
+            file!("raised-steep-down"),
+        ),
+        (
+            "first-50",
+            road(),
+            first(0, 50, 100),
+            true,
+            file!("first-50"),
+        ),
+        (
+            "first-51",
+            road(),
+            first(0, 51, 100),
+            true,
+            file!("first-51"),
+        ),
+        ("layer-up-50", road(), up(750), true, file!("layer-up-50")),
+        ("layer-up-51", road(), up(749), true, file!("layer-up-51")),
     ]
 }
 

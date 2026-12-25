@@ -171,9 +171,25 @@ fn no_lip_behind_a_shut_end() {
             .any(|l| matches!(l, Line::Straight(0, at) if at.abs() == HALF));
         assert_eq!(is_cut, most == 0);
     }
+    // The same for an end a whole layer up, and not for one between two layers.
+    for (level, before, is_cut) in [(800, 750, false), (800, 749, true), (799, 0, false)] {
+        let l = lift(&|i, _| {
+            if i == FIELDS {
+                level
+            } else {
+                before * i as i16 / 7
+            }
+        });
+        assert_eq!(l.at(16 * M, 0), i32::from(level) * M / 100);
+        assert_eq!(
+            l.at(reach, 0) == l.at(16 * M, 0),
+            is_cut,
+            "{level} {before}"
+        );
+    }
     // An open end goes on: there the neighbour is as high.
-    let open = lift(&|i, _| i as i16 * 100);
-    assert!(open.at(reach, 0) > 8 * M);
+    let open = lift(&|i, _| i as i16 * 90);
+    assert!(open.at(reach, 0) > open.at(16 * M, 0));
 }
 
 /// A roof hides no gap: posts under a deck get down to the ground.
@@ -195,16 +211,21 @@ fn posts_under_a_deck_are_closed() {
     let sides = made.iter().filter(|p| p.is_side).count();
     // The post is cut in its middle, where the hill bends.
     assert_eq!(sides, 2);
-    // With a back it is closed on both sides; a wall that goes on round a corner is closed there.
+    // With a back it is closed on both sides.
     let back = face([[M, 0, M], [-M, 0, M], [-M, 3 * M, M], [M, 3 * M, M]]);
-    let floor = face([[-M, 0, -M], [-M, 0, M], [M, 0, M], [M, 0, -M]]);
+    let floor = || face([[-M, 0, -M], [-M, 0, M], [M, 0, M], [M, 0, -M]]);
     let count = |all: &[Piece<0>]| {
         let made = hill().apply(all, true, 0).unwrap();
         made.iter().filter(|p| p.is_side).count()
     };
     assert_eq!(count(&[wall(), back]), 4);
-    // The floor behind it shares that edge, and has three others.
-    assert_eq!(count(&[wall()]) + 4, count(&[wall(), floor]) + 2);
+    // A floor that ends at the wall has nothing behind that: all of its four sides are closed, two of them in halves.
+    assert_eq!(count(&[wall(), floor()]), 6);
+    // If the block goes on behind it, however high, there is no gap: a road and its kerb.
+    let kerb = face([[-M, M, M], [-M, M, 2 * M], [M, M, 2 * M], [M, M, M]]);
+    let step = face([[-M, 0, M], [-M, M, M], [M, M, M], [M, 0, M]]);
+    let kerb_foot = count(&[floor(), step, kerb]);
+    assert_eq!(kerb_foot, 4);
 }
 
 /// A block that is sunk into the ground gets its sides as soon as its foot comes out, and not before.
