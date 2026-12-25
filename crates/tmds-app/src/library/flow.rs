@@ -201,6 +201,10 @@ pub struct OpenGhost {
 
 #[cfg(test)]
 impl OpenGhost {
+    pub fn new(held: Held) -> Self {
+        Self { id: 1, held }
+    }
+
     pub fn id(&self) -> u32 {
         self.id
     }
@@ -2452,13 +2456,6 @@ impl TmdsApp {
     }
 
     pub(super) fn poll_library(&mut self, ctx: &egui::Context) {
-        // Another window may have changed something while this one was not looked at.
-        let focus = ctx.input(|i| i.focused);
-        if focus && !self.desk.had_focus && !self.desk.library.is_busy() {
-            self.desk.library.load();
-            self.desk.hunt.try_again();
-        }
-        self.desk.had_focus = focus;
         while let Some(done) = self.desk.library.poll() {
             self.library_done(done);
             if std::mem::take(&mut self.desk.library.has_lost_all) {
@@ -2467,6 +2464,15 @@ impl TmdsApp {
             self.compare_notes();
             self.review_bin();
         }
+        // Another window may have changed something while this one was not looked at. While the library is busy it is not asked, but right after that.
+        let focus = ctx.input(|i| i.focused);
+        let comes_back = focus && !self.desk.had_focus;
+        let has_to_wait = comes_back && self.desk.library.is_busy();
+        if comes_back && !has_to_wait {
+            self.desk.library.load();
+            self.desk.hunt.try_again();
+        }
+        self.desk.had_focus = focus && !has_to_wait;
         self.keep_added_game();
         self.take_ghosts();
         self.take_bundles();

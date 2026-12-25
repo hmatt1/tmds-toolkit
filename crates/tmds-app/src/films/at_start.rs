@@ -194,6 +194,8 @@ impl TmdsApp {
 mod tests {
     use super::*;
     use crate::app::Startup;
+    use crate::app::flow::{Held, OpenGhost};
+    use crate::intake::WholeGhost;
     use crate::library::Library;
     use crate::library::store::Memory;
     use crate::test_gpu::gpu;
@@ -221,6 +223,25 @@ mod tests {
         assert!(is_too_long(&mut since, start + PATIENCE, PATIENCE));
     }
 
+    /// A drive of the toolkit's that is only open.
+    fn open_drive() -> OpenGhost {
+        let facts = serde_json::json!({
+            "time": 0, "laps": 1, "checkpoints": 0, "start": [0, 0, 0], "track": "0".repeat(40),
+        });
+        let file = WholeGhost {
+            facts: serde_json::from_value(facts).expect("facts"),
+            name: "Drive 1".into(),
+            bytes: Vec::new(),
+            sha1: "1".repeat(40),
+        };
+        OpenGhost::new(Held {
+            file: file.into(),
+            name: "Drive 1".into(),
+            on: None,
+            look: None,
+        })
+    }
+
     /// An app without a game whose film is over, with a drive that is kept nowhere: its window asks as always.
     #[test]
     fn drives_that_are_kept_nowhere_are_asked_about() {
@@ -228,15 +249,13 @@ mod tests {
             let mut w = Window::new(None, [1000, 700]);
             let cc = eframe::CreationContext::_new_kittest(w.ctx.clone());
             let mut app = TmdsApp::new(&cc, Library::new(Box::new(Memory::default())));
+            app.desk.ghosts.extend(has_drive.then(open_drive));
             app.film_at_start = AtStart::Refused("a test".into());
             let mut closed = Vec::new();
             for closes in [false, true, false] {
                 w.closes = closes;
                 w.frame(Vec::new(), |ui| {
                     let ctx = ui.ctx().clone();
-                    // As if there were one: the app looks for them in every pass.
-                    let drive = has_drive.then(|| "Drive 1".to_owned());
-                    app.host.only_open = drive.into_iter().collect();
                     app.film_at_start(&ctx);
                     app.asks_before_closing(&ctx);
                     eframe::App::ui(&mut app, ui, &mut eframe::Frame::_new_kittest());

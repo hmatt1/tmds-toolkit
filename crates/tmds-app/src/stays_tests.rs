@@ -29,7 +29,7 @@ const DECIDED: [(&str, usize); 33] = [
     ("cars/mod.rs", 10),
     ("files.rs", 4),
     ("library/flow.rs", 1),
-    ("library/give.rs", 4),
+    ("library/give.rs", 5),
     ("library/pages.rs", 5),
     ("model_view/glb_view.rs", 2),
     ("model_view/mod.rs", 11),
