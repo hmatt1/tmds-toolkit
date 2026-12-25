@@ -885,7 +885,8 @@ fn numbers_stay_from_copy_to_copy() {
     }
 
     // A copy whose blocks were added without a list; one whose list says something else; the game; no game.
-    let plain = beside(&rom, &vfs, &catalog, std::slice::from_ref(&a.block)).unwrap();
+    let bare = |b: &BlockFile| ForTheGame::without_looks(b.block.clone());
+    let plain = beside(&rom, &vfs, &catalog, &[bare(&a)]).unwrap();
     let copy = GameCopy::with_new(&rom, &plain.changes, &plain.added).unwrap();
     assert!(matches!(
         Numbers::of_copy(copy.bytes(), &rom),
@@ -910,7 +911,7 @@ fn numbers_stay_from_copy_to_copy() {
     // Blocks that were replaced have no list: a copy with them has none, and can be a patch as before. Which ones they are can be seen.
     let copy = GameCopy::of(
         &rom,
-        &changes(&[a.block.clone(), c.block.clone()], &catalog).unwrap(),
+        &changes(&[bare(&a), bare(&c)], &vfs, &catalog).unwrap(),
     )
     .unwrap();
     assert_eq!(Numbers::of_copy(copy.bytes(), &rom).unwrap(), none);

@@ -1,6 +1,7 @@
 //! Without the game. With it: `tests/game_copy_corpus.rs`.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use super::*;
 use crate::blocks::Part;
