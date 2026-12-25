@@ -56,6 +56,10 @@ impl StandsFor {
         })
     }
 
+    pub(super) fn seen_from(self, saved_at: ModelTransform) -> Self {
+        Self { saved_at, ..self }
+    }
+
     pub(super) fn saved_at(&self) -> &ModelTransform {
         &self.saved_at
     }

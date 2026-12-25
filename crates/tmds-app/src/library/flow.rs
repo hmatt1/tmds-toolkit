@@ -21,8 +21,8 @@ use crate::intake::{self, Intake, WholeGhost};
 use crate::library::bundle::{self, Bundle};
 use crate::library::ghost::{Facts, Races, names, race_name};
 use crate::library::index::{
-    ASKED, DRIVE, Edit, FILE, GAME, GHOST, Index, Item, MAX_SAVES, MODEL, Meant, NewItem, OTHER,
-    SAVE, SCRIPT, Setting, TRACK, how,
+    ASKED, BLOCK, DRIVE, Edit, FILE, GAME, GHOST, Index, Item, MAX_SAVES, MODEL, Meant, NewItem,
+    OTHER, SAVE, SCRIPT, Setting, TRACK, how,
 };
 use crate::library::pages::{self, Act, Export, HERE, Place, Promise, Saves, State, Thing};
 use crate::library::store::{Answer, Before, Trouble, now};
@@ -56,6 +56,9 @@ mod remembered;
 /// Tracks that are built here.
 #[path = "built.rs"]
 mod built;
+/// Blocks of one's own, and the drives on them.
+#[path = "own_blocks.rs"]
+mod own_blocks;
 /// How often somebody has begun on each track.
 #[path = "tries.rs"]
 mod tries;
@@ -121,6 +124,8 @@ enum SingleKind {
     Script,
     /// A `.glb`, which somebody has changed or found. It can't be kept yet: `docs/studio/model-import.md` 10, step 3.
     Glb,
+    /// A `.tmdsblock`.
+    Block,
 }
 
 impl SingleKind {
@@ -129,6 +134,7 @@ impl SingleKind {
             Self::Model => "Model",
             Self::Script => "Script",
             Self::Glb => "3D model",
+            Self::Block => "Block",
         }
     }
 }
@@ -450,6 +456,8 @@ pub enum Want {
     LetGo,
     /// A ghost, for its track, which is open.
     Track,
+    /// A block, for the track of a drive that was made on it.
+    Use,
 }
 
 /// What is open, what is kept, and which page is shown.
@@ -680,6 +688,7 @@ fn item_of(name: &str, v: &Version) -> NewItem {
         len: v.bytes.len() as u64,
         source: v.source.clone(),
         ghost: None,
+        block: None,
         on: None,
         look: None,
         from: None,
@@ -740,8 +749,8 @@ impl TmdsApp {
             }
             self.show_game(Rc::new(rom));
         }
-        // Whoever looks at a 3D model has added the game for it: now its original stands beside it.
-        let is_glb = |s: &Single| s.kind == SingleKind::Glb;
+        // Whoever looks at a 3D model has added the game for it: now its original stands beside it. The same for a block, which can be used now.
+        let is_glb = |s: &Single| matches!(s.kind, SingleKind::Glb | SingleKind::Block);
         if self.desk.page != Page::Single || !self.desk.single.as_ref().is_some_and(is_glb) {
             self.desk.page = Page::Views;
         }
@@ -795,19 +804,28 @@ impl TmdsApp {
                 let Some((single, file)) = single.and_then(|s| Some((s, s.file.as_ref()?))) else {
                     return;
                 };
+                if single.kind == SingleKind::Block {
+                    let file = tmds_core::blocks::BlockFile::read(file.bytes());
+                    let kept = file.map_err(|e| e.to_string());
+                    if let Err(why) = kept.and_then(|f| self.keep_block(&f, None)) {
+                        self.warn(why, None);
+                    }
+                    return;
+                }
                 let items = self.desk.library.index().into_iter().flat_map(Index::kept);
                 let taken: Vec<&str> = items.map(|i| i.name.as_str()).collect();
                 let new = NewItem {
                     kind: match single.kind {
                         SingleKind::Model => MODEL,
                         SingleKind::Script => SCRIPT,
-                        SingleKind::Glb => return,
+                        SingleKind::Glb | SingleKind::Block => return,
                     },
                     name: rules::accepted(&single.name, &taken).unwrap_or_else(|| "A file".into()),
                     file: file.sha1_hex().to_owned(),
                     len: single.len,
                     source: None,
                     ghost: None,
+                    block: None,
                     on: None,
                     look: None,
                     from: None,
@@ -830,6 +848,7 @@ impl TmdsApp {
                         len: file.bytes.len() as u64,
                         source: None,
                         ghost: Some(file.facts.clone()),
+                        block: None,
                         on: on.clone(),
                         look: look.clone(),
                         from: self.desk.links.whence(&file.sha1),
@@ -1242,6 +1261,11 @@ impl TmdsApp {
             };
         }
         let how = if is_sure { "was driven on" } else { "fits" };
+        if let [one] = places
+            && facts.own.is_some()
+        {
+            return format!(" It {how} {}.", self.place_name(one));
+        }
         format!(" It {how} {}.", names(places))
     }
 
@@ -1254,6 +1278,9 @@ impl TmdsApp {
         if self.desk.game.is_some() {
             let places = self.places(file, on);
             all.push(match (&places[..], facts.track) {
+                ([], Some(_)) if facts.own.is_some() => {
+                    self.why_no_block(facts).unwrap_or_default()
+                }
                 ([], Some(_)) => match (self.had_layout(facts), self.solution_of(facts, on)) {
                     (Some(was), None) => format!("on an earlier state of your track \"{was}\""),
                     (Some(was), Some(_)) => {
@@ -1471,7 +1498,7 @@ impl TmdsApp {
         }
         if im.not_opened > 0 {
             text.push_str(&format!(
-                " {} {} left out: models and scripts of a library can only be added where they can be stored.",
+                " {} {} left out: models, scripts and blocks of a library can only be added where they can be stored.",
                 im.not_opened,
                 is(im.not_opened)
             ));
@@ -1593,7 +1620,7 @@ impl TmdsApp {
         let index = index.only(|i| match i.kind.as_str() {
             GAME => what.game,
             SAVE => what.saves,
-            GHOST | MODEL | SCRIPT | OTHER | TRACK => true,
+            GHOST | MODEL | SCRIPT | OTHER | TRACK | BLOCK => true,
             _ => false,
         });
         self.desk.is_exporting = true;
@@ -1981,6 +2008,8 @@ impl TmdsApp {
         let begins = |with: &[u8]| bytes.as_ref().is_some_and(|b| b.starts_with(with));
         let kind = if begins(b"glTF") {
             SingleKind::Glb
+        } else if begins(b"PK") {
+            SingleKind::Block
         } else if begins(b"BMD0") || extension(&name) == "nsbmd" {
             SingleKind::Model
         } else {
@@ -2005,7 +2034,7 @@ impl TmdsApp {
     fn compare_again(&mut self) {
         let game = self.desk.game.clone();
         if let Some(single) = &mut self.desk.single
-            && single.kind == SingleKind::Glb
+            && matches!(single.kind, SingleKind::Glb | SingleKind::Block)
             && let Some(file) = &single.file
         {
             let source: Rc<dyn DataSource> = file.clone();
@@ -2607,6 +2636,17 @@ impl TmdsApp {
             return;
         }
         match (edit, answer) {
+            // The next version of a block. What it was before is in the recycle bin, if a drive needs it.
+            (Edit::Rewrite { new, .. } | Edit::Replace { new, .. }, Ok(()))
+                if new.kind == BLOCK =>
+            {
+                say("stored the next version of a block");
+            }
+            (Edit::Rewrite { new, .. } | Edit::Replace { new, .. }, Err(why))
+                if new.kind == BLOCK =>
+            {
+                self.has_not_kept(&new, why);
+            }
             // Only tracks are.
             (Edit::Rewrite { .. }, _) => {}
             (Edit::Keep(new), Ok(())) => self.has_kept(&new),
@@ -2628,6 +2668,9 @@ impl TmdsApp {
                 }
             }
             (Edit::Rename { .. }, Ok(())) => say("renamed something"),
+            (Edit::Recognise { .. }, Ok(())) => say("found a block among the other files"),
+            // The next time.
+            (Edit::Recognise { .. }, Err(_)) => {}
             (Edit::Place { .. }, Ok(())) => say("remembered which track a ghost is on"),
             (Edit::Look(looks), Ok(())) => self.has_kept_looks(&looks),
             (Edit::From { .. }, Ok(())) => say("remembered whose ghosts are"),
@@ -2692,6 +2735,7 @@ impl TmdsApp {
             (TRACK, _) | (OTHER, None) => self.track_out_of_library(item, &bytes),
             (_, None) => {}
             (GHOST, Some(want)) => self.ghost_out_of_library(item, bytes, want),
+            (BLOCK, Some(Want::Use)) => self.block_out_of_library(&bytes),
             (_, Some(_)) => {
                 // The store has compared the bytes with this hash.
                 let file = LoadedFile::new(item.name.clone(), bytes, item.file.clone());
@@ -2726,7 +2770,7 @@ impl TmdsApp {
                 self.move_to_bin(vec![(item.clone(), leaving)], how::NOT_KEPT);
             }
             Want::Track => self.put_on_track(&held),
-            Want::Show => {}
+            Want::Show | Want::Use => {}
         }
     }
 
@@ -3267,6 +3311,7 @@ impl TmdsApp {
                     SingleKind::Model => "model",
                     SingleKind::Script => "script",
                     SingleKind::Glb => "3D model",
+                    SingleKind::Block => "block",
                 };
                 let kept = if is_kept { " · stored" } else { "" };
                 ui.weak(format!("a single {what}{kept}"));
@@ -3471,6 +3516,7 @@ impl TmdsApp {
                 }
                 MODEL => "Model",
                 SCRIPT => "Script",
+                BLOCK => "Block",
                 OTHER => "File",
                 _ => return None,
             };
@@ -3516,7 +3562,7 @@ impl TmdsApp {
             })
             .chain(open)
             .rev();
-        let known = [GAME, SAVE, GHOST, MODEL, SCRIPT, OTHER, TRACK];
+        let known = [GAME, SAVE, GHOST, MODEL, SCRIPT, OTHER, TRACK, BLOCK];
         let mut page = pages::Shown {
             place: HERE,
             game,
@@ -3526,6 +3572,7 @@ impl TmdsApp {
             kept: index.map(|i| Index::len_of(i.items.iter())),
             bin: desk.library.bin().filter(|b| !b.all.is_empty()),
             left: index.is_some_and(|i| !i.gone.is_empty()),
+            has_blocks: items().any(|i| i.kind == BLOCK),
             choices: desk.library.has_choices(),
             own_settings: self.has_own_settings(),
             others: items()

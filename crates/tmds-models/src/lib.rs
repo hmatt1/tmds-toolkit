@@ -15,6 +15,7 @@ mod colour;
 mod convert;
 mod dict;
 mod glb;
+pub mod lifted;
 #[cfg(test)]
 mod made_up_tests;
 pub mod open;

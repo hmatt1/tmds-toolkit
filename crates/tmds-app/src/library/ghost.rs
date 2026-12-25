@@ -12,6 +12,8 @@ use tmds_core::vfs::Vfs;
 use tmds_session::{Retries, Score};
 use tmds_sim::ghost::{Extra, read_extra};
 
+use super::block_facts::OnBlocks;
+
 /// Four times as much as the longest drive that anything of ours records (30 minutes).
 const MAX_LEN: usize = 8 << 20;
 /// The game stores laps and checkpoints of a track in a byte each.
@@ -172,6 +174,13 @@ pub struct Facts {
         deserialize_with = "known_kind"
     )]
     pub kind: Option<RaceKind>,
+    /// The blocks of one's own that it was driven on, and which track that is without them.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::block_facts::if_known"
+    )]
+    pub own: Option<OnBlocks>,
     /// What a newer version has written there.
     #[serde(flatten)]
     pub more: serde_json::Map<String, serde_json::Value>,
@@ -237,16 +246,18 @@ pub fn look(file: &[u8]) -> Look {
     let unreadable = unreadable(file, &ghost);
     let more = unreadable.map(|why| (why.to_owned(), true.into()));
     let is_read = is_ours && unreadable.is_none();
+    let behind_it = match read_extra(file, &ghost) {
+        Extra::Good(b) if is_read => Some(b),
+        _ => None,
+    };
     Look::Ghost(Facts {
         time: h.finish_time,
         laps: h.lap_count,
         checkpoints: h.checkpoint_count,
         start,
         track: is_read.then(|| print_of(&file[behind..])).flatten(),
-        going: match read_extra(file, &ghost) {
-            Extra::Good(b) if is_read => b.not_in_one_go(),
-            _ => None,
-        },
+        going: behind_it.as_ref().and_then(|b| b.not_in_one_go()),
+        own: behind_it.as_ref().and_then(|b| OnBlocks::of(b)),
         retries: is_read.then(|| retries_of(&file[behind..])).flatten(),
         kind: is_read.then(|| kind_of(&file[behind..])).flatten(),
         more: more.into_iter().collect(),
@@ -327,6 +338,7 @@ impl Races {
                 going: None,
                 retries: None,
                 kind: None,
+                own: None,
                 more: serde_json::Map::new(),
             };
             Some((g.source, facts))
@@ -370,6 +382,24 @@ impl Races {
         let mut others = TrackSource::with_track_table();
         others.retain(|t| matches!(t.kind, TrackKind::Platform | TrackKind::Puzzle));
         others.into_iter().filter(is_it).collect()
+    }
+
+    /// The race or platform track with this fingerprint. `ghost`: a drive that begins like those there, which saves placing all of them; its own start can be another one, since a block of
+    /// one's own can be the start.
+    pub fn with_print(&self, print: Print, ghost: &Facts) -> Option<TrackSource> {
+        let like = Facts {
+            track: Some(print),
+            ..ghost.clone()
+        };
+        let is_driven = |t: &TrackSource| matches!(t.kind, TrackKind::Race | TrackKind::Platform);
+        let first = self.places(&like).into_iter().find(is_driven);
+        first.or_else(|| {
+            let mut all = TrackSource::with_track_table().into_iter();
+            all.find(|t| {
+                let mut known = self.known.borrow_mut();
+                is_driven(t) && *known.entry(*t).or_insert_with(|| (self.prints)(t)) == Some(print)
+            })
+        })
     }
 }
 

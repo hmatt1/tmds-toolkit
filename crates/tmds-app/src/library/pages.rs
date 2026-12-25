@@ -615,6 +615,8 @@ pub struct Shown<'a> {
     pub own_settings: bool,
     /// Things there that this version does not know.
     pub others: usize,
+    /// Blocks of one's own are kept, which older versions leave out of a file.
+    pub has_blocks: bool,
     pub trouble: Option<Trouble>,
     /// The dialog is open, or a file is being read.
     pub busy: bool,
@@ -1213,6 +1215,9 @@ fn export(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
                 "Ghosts and single files are always in it. A ghost holds the buttons that were pressed and the day of the drive, and can hold the name \
                  of its driver.",
             );
+        }
+        if s.has_blocks {
+            ui.weak("Older versions of the toolkit leave your blocks out. Keep this file.");
         }
         ui.weak("The names that you have given things are in it, too. Your settings are not.");
         if s.bin.is_some() {

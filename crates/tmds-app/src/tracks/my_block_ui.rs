@@ -4,12 +4,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use eframe::egui;
+use tmds_core::blocks::{BlockFile, Recipe};
+use tmds_core::tracks::TrackKind;
 use tmds_core::tracks::{self as core, Track, TrackSource};
-use tmds_models::open::{Game, StandsFor};
+use tmds_models::open::{Game, LookAt, Opening, StandsFor, Subject, look_stands_for, open};
 use tmds_models::race_colours;
 
 use super::camera::{self, Mode};
-use super::my_block::{ChangedBlock, MyBlock};
+use super::my_block::{ChangedBlock, MyBlock, Source};
 use super::picture::COLLISION;
 use super::{DataState, TracksView, scene};
 use crate::model_view::camera::Orbit;
@@ -41,12 +43,79 @@ impl TracksView {
             return;
         };
         let road_has_moved = self.has_moved_the_road(&file);
-        let is_same = |b: &MyBlock| {
-            let (a, b) = (&b.stands_for, &stands_for);
-            (a.environment, a.id, &a.models) == (b.environment, b.id, &b.models)
-        };
-        let was_shown = self.screen.picture.my_block.as_ref().is_some_and(is_same);
         let block = MyBlock::new(file, stands_for, catalog, road_has_moved);
+        self.show_wherever_it_stands(block);
+    }
+
+    /// The same for a whole block: seen and driven on (own-blocks.md 8).
+    ///
+    /// # Errors
+    /// Why it can't be used, in words.
+    pub(super) fn use_own_block(&mut self, file: &Rc<BlockFile>) -> Result<(), String> {
+        if matches!(self.state, DataState::NotRead | DataState::Reading) {
+            self.read_data();
+        }
+        let block = self.block_of(file)?;
+        self.show_wherever_it_stands(block);
+        Ok(())
+    }
+
+    fn block_of(&self, file: &Rc<BlockFile>) -> Result<MyBlock, String> {
+        let DataState::Ready(data) = &self.state else {
+            return Err("the game's tracks can't be read".into());
+        };
+        let catalog = &data.library.catalog;
+        file.fits(catalog).map_err(|e| e.to_string())?;
+        let name = file.stands_for();
+        let recipe = file.recipe().and_then(Result::ok);
+        let is_of_it =
+            |r: &Recipe| r.is_understood() && r.base == tmds_core::blocks::Base::Game(name);
+        let recipe = recipe.filter(is_of_it).map(Rc::new);
+        let mut seen = [None, None];
+        for (is_raised, seen) in [false, true].into_iter().zip(&mut seen) {
+            let part = file.block.part(is_raised);
+            if let Some(look) = &part.look {
+                let opened = open(look.bytes(), &Opening::default());
+                let opened = opened.map_err(|e| format!("its look can't be opened: {e}"))?;
+                let at = LookAt {
+                    environment: name.environment,
+                    id: name.id,
+                    raised: is_raised,
+                    far: false,
+                };
+                let stands_for = self.with_game(|game| look_stands_for(&opened, at, game));
+                let stands_for = stands_for.flatten().ok_or("the game has no such block")?;
+                let subject = Subject::Block {
+                    environment: name.environment,
+                    id: name.id,
+                    turn: 0,
+                    raised: is_raised.then_some(0),
+                };
+                let changed = ChangedBlock {
+                    bytes: look.bytes().to_vec(),
+                    opened: Rc::new(opened),
+                    subject,
+                    leaves_colours: false,
+                    painted: Default::default(),
+                };
+                *seen = Some(Source::Glb(Rc::new(changed), stands_for));
+            } else if let (Some(shape), Some(recipe)) = (&part.shape, &recipe)
+                && recipe.has_made(is_raised, shape)
+            {
+                *seen = Some(Source::Lifted {
+                    name,
+                    is_raised,
+                    recipe: Rc::clone(recipe),
+                    library: Arc::clone(&data.library),
+                });
+            }
+        }
+        Ok(MyBlock::of_file(Rc::clone(file), seen))
+    }
+
+    fn show_wherever_it_stands(&mut self, block: MyBlock) {
+        let last = self.screen.picture.my_block.as_ref();
+        let was_shown = last.is_some_and(|b| b.is_in_place_of(&block));
         self.wear(Some(block));
         if self.opened.is_none()
             && let Some(last) = TrackSource::parse(&self.last_track)
@@ -67,11 +136,20 @@ impl TracksView {
     }
 
     /// Shows this block on the open track and on every other that is opened, or none any more. Another look alone changes nothing that the session knows of a track,
-    /// so whoever drives drives on.
-    fn wear(&mut self, block: Option<MyBlock>) {
+    /// so whoever drives drives on. With another ground it is another track, with other ghosts.
+    pub(super) fn wear(&mut self, block: Option<MyBlock>) {
         self.screen.picture.my_block = block;
         if let Some(o) = &self.opened {
             let track = self.dressed(&o.bare);
+            let has_own = |t: &Track| t.placement.has_own_ground();
+            if has_own(&track) || has_own(&o.track) {
+                if let Some(source) = self.selected {
+                    self.place(source, Some(self.time_of_day));
+                    self.open_ghosts();
+                    self.bring_cameras();
+                }
+                return;
+            }
             let (markers, _) = scene::markers(&track);
             let marked = (Arc::clone(&track), markers);
             self.screen.picture.set_track(Some(marked));
@@ -80,6 +158,24 @@ impl TracksView {
             }
         }
         self.screen.render_needed = true;
+    }
+
+    /// The same, unless one would drive on it.
+    pub(super) fn dressed_in_looks(&self, bare: &Arc<Track>) -> Arc<Track> {
+        let block = self.screen.picture.my_block.as_ref();
+        match block.is_some_and(MyBlock::has_shape) {
+            true => Arc::clone(bare),
+            false => self.dressed(bare),
+        }
+    }
+
+    /// Below the name of a track that has another ground than the game's.
+    pub(super) fn with_which_block(&self) -> Option<String> {
+        let o = self.opened.as_ref()?;
+        let block = self.screen.picture.my_block.as_ref()?;
+        let file = block.file.as_ref()?;
+        let has_it = o.track.placement.has_own_ground();
+        has_it.then(|| format!("With \"{}\" in place of {}", file.name, file.stands_for()))
     }
 
     /// A track with somebody's own block on it, wherever the game's stands.
@@ -120,28 +216,27 @@ impl TracksView {
     }
 
     fn has_moved_the_road(&self, file: &ChangedBlock) -> bool {
+        let moved = self.with_game(|game| file.opened.road_has_moved(&file.subject, game));
+        // Without a shape to drive on there is nothing that could have moved.
+        moved.and_then(Result::ok).unwrap_or(false)
+    }
+
+    /// What of the game a `.glb` is held against.
+    fn with_game<T>(&self, f: impl FnOnce(&Game<'_>) -> T) -> Option<T> {
         let DataState::Ready(data) = &self.state else {
-            return false;
+            return None;
         };
         let read = |p: &str| self.library.read(p);
-        let Ok(colours) = race_colours(&read) else {
-            return false;
-        };
-        let cars = self.rom.as_ref().and_then(|r| {
-            r.with_views(|_, vfs| tmds_core::cars::CarLibrary::from_vfs(vfs).ok())
-                .ok()?
-        });
-        let Some(cars) = cars else { return false };
-        let game = Game {
+        let colours = race_colours(&read).ok()?;
+        let rom = self.rom.as_ref()?;
+        let cars = rom.with_views(|_, vfs| tmds_core::cars::CarLibrary::from_vfs(vfs).ok());
+        let cars = cars.ok()??;
+        Some(f(&Game {
             catalog: &data.library.catalog,
             cars: &cars,
             colours: &colours,
             read: &read,
-        };
-        // Without a shape to drive on there is nothing that could have moved.
-        file.opened
-            .road_has_moved(&file.subject, &game)
-            .unwrap_or(false)
+        }))
     }
 
     /// How often the open track has it, and how often in its other form.
@@ -217,6 +312,12 @@ impl TracksView {
         let all = here * block.triangles;
         let error = block.error.clone().filter(|_| here > 0 && is_shown);
         let is_drawn = here > 0 && error.is_none();
+        let on = self.opened.as_ref().map(|o| &o.track);
+        let has_shape = block.has_shape();
+        let is_unseen = has_shape && on.is_some_and(|t| block.is_unseen(&t.placement));
+        let name = block.file.as_ref().map(|f| f.name.clone());
+        let is_puzzle = has_shape
+            && on.is_some_and(|t| !matches!(t.source.kind, TrackKind::Race | TrackKind::Platform));
         enum Click {
             Switch,
             Next,
@@ -234,23 +335,43 @@ impl TracksView {
             }
         };
         let held = crate::phone::held(ui.ctx());
-        let is = match is_shown {
-            true => format!(
+        let is = match (&name, is_shown) {
+            (Some(name), _) if has_shape => {
+                format!("\"{name}\" is here {}. You drive on it.", times(here))
+            }
+            (Some(name), true) => {
+                format!("\"{name}\" is here {}. Only its look is new.", times(here))
+            }
+            (None, true) => format!(
                 "Your block is here {}. Only its look is yours.",
                 times(here)
             ),
-            false => format!("The game's block is here {}. Yours is hidden.", times(here)),
+            (_, false) => format!("The game's block is here {}. Yours is hidden.", times(here)),
         };
         let is_above = held == crate::phone::Held::Upright && here > 0 && error.is_none();
         const MOVED: &str =
             "You have moved the road or a wall. Cars still drive where the game's was.";
-        let has_shapes = is_drawn && road_has_moved;
+        const UNSEEN: &str =
+            "It has no look of its own: you see the game's block, and drive on its shape.";
+        let (long, short, why) = match is_unseen {
+            true => (
+                UNSEEN,
+                "You see the game's block there.",
+                "Where the two differ, cars float or sink in.",
+            ),
+            false => (
+                MOVED,
+                "Cars still drive where the game's road was.",
+                "The game's road is not drawn there. Cars go through whatever you have added.",
+            ),
+        };
+        let has_shapes = here > 0 && is_unseen || is_drawn && road_has_moved;
         let is_on = self.show[COLLISION];
         if is_above {
             ui.label(&is);
             if has_shapes {
                 // In one line.
-                ui.label("Cars still drive where the game's road was.");
+                ui.label(short);
             }
         }
         let mut shapes_too = false;
@@ -262,9 +383,11 @@ impl TracksView {
             if let Some(e) = &error {
                 ui.colored_label(ui.visuals().warn_fg_color, e);
             } else if here > 0 {
-                let mut more =
-                    "Cars drive on the game's block. Times, medals and ghosts stay as they are."
-                        .to_owned();
+                let mut more = match has_shape {
+                    true => "That makes it a track of its own: without the game's medals and ghosts, and with its own best times. The game's track stays as it was.",
+                    false => "Cars drive on the game's block. Times, medals and ghosts stay as they are.",
+                }
+                .to_owned();
                 if others > 0 {
                     let place = if is_raised { "on the ground" } else { "above the ground" };
                     more.push_str(&format!(
@@ -282,11 +405,16 @@ impl TracksView {
                     true => ("Show the game's", "Show the game's own block again, to compare"),
                     false => ("Back to your block", "Show yours again"),
                 };
-                button(ui, text, hover, Click::Switch);
+                // Whoever drives on it would drive on something that nobody sees.
+                if !has_shape {
+                    button(ui, text, hover, Click::Switch);
+                }
                 if here > 1 {
                     let hover = "Put the camera in front of the next place where it stands";
                     button(ui, "Next one", hover, Click::Next);
                 }
+            } else if is_puzzle && others > 0 {
+                ui.label("On a puzzle nobody can drive on a block of their own yet, so the game's is here.");
             } else {
                 if others > 0 {
                     ui.label(if is_raised {
@@ -315,9 +443,7 @@ impl TracksView {
         // Also while it is hidden: the picture below is not to jump.
         if has_shapes && !is_above {
             ui.horizontal_wrapped(|ui| {
-                ui.label(MOVED).on_hover_text(
-                    "The game's road is not drawn there. Cars go through whatever you have added.",
-                );
+                ui.label(long).on_hover_text(why);
                 let shapes = egui::Button::new("Collision shapes");
                 let is_large = crate::phone::is_for_fingers(ui.ctx());
                 let shapes = if is_large { shapes } else { shapes.small() };

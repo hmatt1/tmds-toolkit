@@ -6,8 +6,8 @@ use tmds_core::blocks::BlockFile;
 use tmds_core::game_copy::DsLooks;
 use tmds_core::nsbmd::Nsbmd;
 
-use super::nsbmd::game_look_of;
-use super::{Game, LOOK_WRITER, LookAt, OwnPictures};
+use super::nsbmd::{game_look_of, place_of};
+use super::{ByName, Game, LOOK_WRITER, LookAt, Opened, OwnPictures, StandsFor, Subject};
 
 /// One look of a block as a file of the game.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,6 +87,24 @@ pub fn block_looks(file: &BlockFile, game: &Game<'_>) -> Result<Vec<BlockLook>, 
         });
     }
     Ok(out)
+}
+
+/// For which block of the game a look of a block's file is there, and from where it is seen in that file: in the same place as [`super::game_look`] has it. `None`: the game has no such
+/// block, or not at this height.
+pub fn look_stands_for(o: &Opened, at: LookAt, game: &Game<'_>) -> Option<StandsFor> {
+    let block = Subject::Block {
+        environment: at.environment,
+        id: at.id,
+        turn: 0,
+        raised: at.raised.then_some(0),
+    };
+    let there = StandsFor::new(&block, game.catalog).filter(|s| !s.models.is_empty())?;
+    let made_from = o.subject().or_else(|| match o.subject_by_name(game) {
+        ByName::One(s) => Some(s),
+        ByName::No | ByName::Several(_) => None,
+    });
+    let place = place_of(made_from.as_ref(), &there, game);
+    Some(there.seen_from(place))
 }
 
 /// The same for [`tmds_core::game_copy::changes`].

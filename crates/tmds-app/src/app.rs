@@ -585,6 +585,10 @@ impl TmdsApp {
 
     /// Somebody has asked for it on the page of a changed block.
     fn show_block_on_track(&mut self, ctx: &egui::Context) {
+        if let Some(file) = (self.desk.single.as_mut()).and_then(|s| s.files.wants_use()) {
+            self.use_block(&file);
+            ctx.request_repaint();
+        }
         let single = self.desk.single.as_mut();
         let Some(block) = single.and_then(|s| s.files.wants_on_track()) else {
             return;
