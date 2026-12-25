@@ -143,6 +143,12 @@ class Page:
         """Here the browser wants to know who is lifted, not who is still there."""
         self.touch("touchEnd", {finger: self.fingers.pop(finger)})
 
+    def touch_at(self, at):
+        self.down(9, at)
+        time.sleep(0.06)
+        self.up(9)
+        time.sleep(0.25)
+
     def tap(self, text):
         self.until(lambda all: any(t == text or t.startswith(text + "\n") for t in all))
         time.sleep(0.15)
@@ -206,7 +212,9 @@ def go(p, name):
             p.tap(name)
             return
         if is_bar:
-            p.tap("More")
+            # The bar's, right behind *Build*. A thing in the library has one as well.
+            names = [t for t, _ in p.seen()]
+            p.touch_at([at for _, at in p.seen()][names.index("Build") + 1])
         else:
             # The button with the arrow is at the top left.
             p.down(9, min(p.seen(), key=lambda s: s[1][0] + s[1][1])[1])
