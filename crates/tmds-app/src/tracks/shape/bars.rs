@@ -2,9 +2,11 @@
 
 #![forbid(clippy::disallowed_methods)]
 
+use std::sync::Arc;
+
 use eframe::egui::{self, Color32};
 use tmds_core::blocks::lift::{FIELDS, Kind, LENGTH_STEP, Ready};
-use tmds_session::own_blocks::MAX_WIDTH;
+use tmds_session::own_blocks::{BlockKept, MAX_WIDTH};
 use tmds_session::{EditRedo, EditUndo, OwnClose, OwnSet, Studio};
 
 use super::place::{CARS, is_bad};
@@ -103,10 +105,12 @@ impl TracksView {
     pub(super) fn shaper_top(&mut self, ui: &mut egui::Ui, is_small: bool, acts: &mut Vec<Act>) {
         let studio = self.playback.studio.clone();
         let Some(w) = &self.shaper.work else { return };
-        let (can_undo, can_redo) = {
+        let (can_undo, can_redo, is_open, is_kept) = {
             let s = self.playback.state();
-            let b = &s.building.blocks;
-            (b.can_undo(), b.can_redo())
+            let (b, kept) = (&s.building.blocks, s.block_kept(w.number));
+            let is_open = matches!(kept, Some(BlockKept::Open(_)));
+            let is_kept = kept == Some(BlockKept::Kept);
+            (b.can_undo(), b.can_redo(), is_open, is_kept)
         };
         let (name, base) = (w.block.name.to_string(), w.block.base);
         let can_drive = matches!(w.tried, Some(Ok(_)));
@@ -117,19 +121,18 @@ impl TracksView {
                 ui.spacing_mut().button_padding.x = 7.0;
             }
             let (back, hover) = match (is_small, in_builder) {
-                (true, _) => ("<", "Back. The block is still there as long as the program is open"),
-                (_, true) => (
-                    "< Track",
-                    "Back to building. The block is still there as long as the program is open",
-                ),
-                _ => (
-                    "< Back",
-                    "Back to where you were. The block is still there as long as the program is open",
-                ),
+                (true, _) => ("<", "Back. "),
+                (_, true) => ("< Track", "Back to building. "),
+                _ => ("< Back", "Back to where you were. "),
             };
+            let stays = match is_open {
+                true => "This block is not stored: it goes with this window",
+                false => "This block is stored by itself",
+            };
+            let hover = format!("{hover}{stays}");
             let least = egui::vec2(crate::phone::at_least(ui, 0.0), 0.0);
             let back = egui::Button::new(back).min_size(least);
-            Widgets::new(ui, &studio).button(back, hover, || OwnClose {});
+            Widgets::new(ui, &studio).button(back, &hover, || OwnClose {});
             if !is_small {
                 ui.separator();
             }
@@ -163,7 +166,9 @@ impl TracksView {
                     w.button(another, hover, || anew(base));
                     w.ui.set_max_width(260.0);
                     w.ui.vertical(|ui| {
-                        ui.weak(format!("Made of the game's block {base}. That one stays as it is."));
+                        ui.weak(format!(
+                            "Made of the game's block {base}. That one stays as it is."
+                        ));
                     });
                 });
                 let left = egui::Layout::left_to_right(egui::Align::Center);
@@ -181,8 +186,12 @@ impl TracksView {
                         return;
                     }
                     self.rename_block(&mut Widgets::new(ui, &studio), &name);
-                    let text = egui::RichText::new(words::NOT_STORED);
-                    let text = text.color(ui.visuals().warn_fg_color);
+                    let (text, color) = match (is_open, is_kept) {
+                        (true, _) => ("Not stored", ui.visuals().warn_fg_color),
+                        (_, true) => ("Stored on this device", ui.visuals().weak_text_color()),
+                        _ => return,
+                    };
+                    let text = egui::RichText::new(text).color(color);
                     ui.add(egui::Label::new(text).truncate().selectable(false));
                 });
             });
@@ -402,9 +411,15 @@ impl TracksView {
         let studio = self.playback.studio.clone();
         let Some(w) = &self.shaper.work else { return };
         let mut lower = None;
+        // Work that is stored nowhere comes before anything about how it drives.
+        let trouble = match self.playback.state().block_kept(w.number) {
+            Some(BlockKept::Open(why)) => Some(why.unwrap_or(words::NOT_STORED).to_owned()),
+            _ => None,
+        };
         let (text, color) = match (&w.said, &w.tried) {
             (Some(said), _) => ((*said).to_owned(), WARNS),
             (_, Some(Err(e))) => (format!("This can't be made: {e}."), WARNS),
+            _ if trouble.is_some() => (trouble.unwrap_or_default(), WARNS),
             (_, Some(Ok(tried))) => {
                 let is_level = w.block.is_level();
                 let (text, warns) = words::sentence(tried, is_level, w.is_level_here());
@@ -414,9 +429,7 @@ impl TracksView {
             }
             _ => ("Getting the block…".to_owned(), GOOD),
         };
-        let counts = w.counts;
-        let is_small = crate::viewers::on_a_phone(ui)
-            || crate::phone::held(ui.ctx()) != crate::phone::Held::No;
+        let (counts, name) = (w.counts, Arc::clone(&w.block.name));
         // On its side a phone has no room for a second row, and needs none.
         let is_above = crate::viewers::on_a_phone(ui);
         ui.add_space(2.0);
@@ -427,17 +440,13 @@ impl TracksView {
             let right = egui::Layout::right_to_left(egui::Align::Center);
             ui.with_layout(right, |ui| {
                 if let Some(counts) = counts {
-                    let (long, short, is_rich) = words::real_ds(counts);
-                    let short = if is_small { short } else { long };
-                    let hover = match is_rich {
-                        true => "More than is good for a block in a copy of the real game. Here it works all the same",
-                        false => "Few enough for a copy of the real game",
-                    };
+                    let (text, is_rich) = (words::real_ds(counts), words::is_rich(counts));
+                    let hover = "Only if you want to put the block into a copy of the real game. Here it makes no difference";
                     let before = ui.visuals().override_text_color;
                     let weak = ui.visuals().weak_text_color();
                     ui.visuals_mut().override_text_color = Some(if is_rich { WARNS } else { weak });
                     let mut w = Widgets::new(ui, &studio);
-                    w.menu(&short, hover, |w| {
+                    w.menu(text, hover, |w| {
                         w.ui.visuals_mut().override_text_color = None;
                         w.ui.set_max_width(280.0);
                         w.ui.vertical(|ui| {
@@ -447,11 +456,6 @@ impl TracksView {
                         });
                     });
                     w.ui.visuals_mut().override_text_color = before;
-                }
-                if is_small {
-                    let color = ui.visuals().warn_fg_color;
-                    ui.colored_label(color, "Not stored yet")
-                        .on_hover_text(words::NOT_STORED);
                 }
                 let left = egui::Layout::left_to_right(egui::Align::Center);
                 ui.with_layout(left, |ui| {
@@ -471,6 +475,10 @@ impl TracksView {
                         if Widgets::new(ui, &studio).button_here(egui::Button::new(text), hover) {
                             acts.push(Act::Shape(r));
                         }
+                    }
+                    if is_above {
+                        // Above the picture there is only room for the beginning of it.
+                        ui.add(egui::Label::new(egui::RichText::new(&*name).weak()).truncate());
                     }
                 });
             });

@@ -57,7 +57,7 @@ pub enum Base {
     File,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recipe {
     pub base: Base,
     /// The footprint by x and by z.

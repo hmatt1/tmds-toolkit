@@ -202,6 +202,18 @@ impl Studio {
         self.0.session.borrow_mut().mark_saved(number);
     }
 
+    /// Takes a block out of its file into the block editor: [`Session::bring_block`].
+    ///
+    /// # Errors
+    /// What of it can't be changed here.
+    pub fn bring_block(
+        &self,
+        file: tmds_core::blocks::BlockFile,
+        item: Option<crate::own_blocks::Item>,
+    ) -> Result<u32, Error> {
+        self.0.session.borrow_mut().bring_block(file, item)
+    }
+
     /// The person has this run as a file now, as it was when that began.
     pub fn tell_run_saved(&self, number: u32, run: &std::sync::Arc<crate::Run>) {
         self.0.session.borrow_mut().mark_run_saved(number, run);

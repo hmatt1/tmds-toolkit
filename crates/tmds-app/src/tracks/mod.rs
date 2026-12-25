@@ -24,7 +24,7 @@ mod camera_tests;
 mod car_effects_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod draw_log;
-mod drive;
+pub(crate) mod drive;
 mod drive_hint;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) mod drive_tests;
@@ -1895,8 +1895,19 @@ impl SourceView for TracksView {
         self.playback.studio.send(command);
     }
 
+    fn edit_block(
+        &mut self,
+        file: &Rc<tmds_core::blocks::BlockFile>,
+        item: Option<crate::library::index::Meant>,
+    ) -> Result<(), String> {
+        self.edit_own_block(file, item)
+    }
+
     fn use_block(&mut self, file: &Rc<tmds_core::blocks::BlockFile>) -> Result<(), String> {
-        self.use_own_block(file)
+        self.use_own_block(file)?;
+        // It is seen on a track, and not behind the block editor.
+        self.leave_the_shaper_for_another();
+        Ok(())
     }
 
     fn open_track(&mut self, track: TrackSource) -> bool {

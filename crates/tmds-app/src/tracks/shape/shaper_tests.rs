@@ -22,6 +22,8 @@ impl Site {
     fn new(size: [u32; 2], of: &str) -> Self {
         let w = Window::new(None, size);
         let mut s = Self { v: rom_view(&w), w };
+        // As the app says it with a library.
+        s.w.host.shell().session().set_tracks_are_stored(true);
         s.call("own.new", json!({ "of": of, "open": true }));
         s.frames(3);
         s
@@ -150,7 +152,6 @@ const MIDDLE: usize = 40;
 fn the_first_hill() {
     let mut s = Site::new(DESKTOP, "sta/0x02");
     assert!(s.says("Still as the game has it."), "{}", s.w.text);
-    assert!(s.says("Not stored yet: it goes when you close the program"));
     for text in ["140 km/h: rolls over it", "181 km/h", "259 km/h"] {
         assert!(s.says(text), "{text}:\n{}", s.w.text);
     }

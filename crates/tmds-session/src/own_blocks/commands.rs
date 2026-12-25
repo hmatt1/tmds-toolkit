@@ -245,6 +245,10 @@ impl Edit for OwnLift {
                     return Err(Error::invalid(text).with("field", "heights_cm"));
                 }
                 for (n, h) in all.iter().enumerate() {
+                    // What came out of a file like that may stay so.
+                    if *h == i32::from(b.heights[n]) {
+                        continue;
+                    }
                     let m = f64::from(*h) / 100.0;
                     cm("heights_cm", m, limits).map_err(|e| too_low(e, m))?;
                     if *h != 0 && ends.has(n) {
@@ -343,24 +347,7 @@ impl OwnNew {
             let text = format!("the game has no block {base}");
             Error::new(Why::NotFound, text).with("field", "of")
         })?;
-        if state.doc.own_blocks().count() >= MAX_BLOCKS {
-            return Err(Error::too_large("changed blocks in a project", MAX_BLOCKS));
-        }
-        // That is no step: undo never makes one vanish.
-        let number = s.next_ghost();
-        s.edit_at_start("A block", |cx| {
-            cx.set(Part::Block(number), Some(Value::Block(Arc::new(block))));
-            Ok(())
-        })?;
-        s.took_number(number);
-        let blocks = &mut s.state_mut().building.blocks;
-        blocks
-            .records
-            .insert(number, BlockRecord { made_by: by.who });
-        if self.open {
-            blocks.open = Some(number);
-        }
-        s.turned();
+        let number = s.add_block(Arc::new(block), BlockRecord::new(by.who), self.open)?;
         Ok(NewOne {
             block: block_key(number),
         })

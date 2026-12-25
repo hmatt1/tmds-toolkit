@@ -4,7 +4,7 @@
 use std::sync::{Arc, OnceLock};
 
 use serde_json::{Value as Json, json};
-use tmds_core::blocks::BlockName;
+use tmds_core::blocks::{BlockFile, BlockId, BlockName, Day, Ground, OwnBlock, Thing};
 use tmds_core::build::Fits;
 use tmds_core::cars::CarLibrary;
 use tmds_core::pieces::{Environment, PieceList};
@@ -12,7 +12,7 @@ use tmds_core::rom::Rom;
 use tmds_core::tracks::TrackLibrary;
 use tmds_core::vfs::Vfs;
 use tmds_session::build::BlockKit;
-use tmds_session::own_blocks::try_out;
+use tmds_session::own_blocks::{BlockKept, MadeBlock, try_out};
 use tmds_session::{Caller, Session};
 use tmds_sim::trial::{Course, Game, Verdict};
 
@@ -153,4 +153,112 @@ fn every_road_that_goes_straight_through() {
         );
         assert!(good >= [8, 20, 22][env.index()]);
     }
+}
+
+/// A block out of a file: what this version doesn't show of it stays in there, whoever has made it stays named, and what can't be changed here is refused in words.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_file_goes_through_the_editor_whole() {
+    let f = files();
+    let (catalog, vfs) = (&f.library.catalog, &f.vfs);
+    let base = BlockName::parse("sta/0x02").unwrap();
+    let id = |n: u8| BlockId([n; 8]);
+    let day = Day::parse("2026-12-25");
+    let next = |s: &Session, n: u32| {
+        let block = s.state().doc.own_block(n).unwrap();
+        let made = block.made(catalog, vfs).expect("it can be made").unwrap();
+        let next = s.state().next_file(n, &made, [1, 1, 1], (id(9), day));
+        next.expect("a file")
+    };
+    let of = |s: &Session, n: u32| Arc::clone(s.state().doc.own_block(n).unwrap());
+    let item = |n: u8| (format!("tf{n}"), format!("{n:040}"));
+
+    // A new one.
+    let mut s = session();
+    s.set_tracks_are_stored(true);
+    call(&mut s, "own.new", json!({ "of": "sta/0x02", "open": true }));
+    assert_eq!(s.state().block_kept(1), Some(BlockKept::Nothing));
+    call(&mut s, "own.shape", json!({ "kind": "hill" }));
+    assert_eq!(s.state().block_kept(1), Some(BlockKept::Waits));
+    let (file, before) = next(&s, 1);
+    assert_eq!((file.revision, file.id, before), (1, id(9), None));
+    let origin: Vec<_> = file.made_from.things().collect();
+    assert_eq!(origin, [Some(Thing::Block(base))]);
+    let state = of(&s, 1);
+    s.block_is_stored(1, Arc::clone(&state), file.clone(), item(1));
+    assert_eq!(s.state().block_kept(1), Some(BlockKept::Kept));
+    assert_eq!(s.state().blocks_only_here().count(), 0);
+    call(&mut s, "own.shape", json!({ "kind": "waves" }));
+    s.block_is_not_stored(1, of(&s, 1), "No room.");
+    let kept = |s: &Session| format!("{:?}", s.state().block_kept(1).unwrap());
+    assert_eq!(kept(&s), "Open(Some(\"No room.\"))");
+    call(&mut s, "edit.undo", json!({}));
+    assert_eq!(kept(&s), "Kept", "what is stored counts, not the last word");
+    call(&mut s, "edit.redo", json!({}));
+    let (second, before) = next(&s, 1);
+    assert_eq!((second.revision, second.id), (2, id(9)));
+    assert_eq!(before, Some(item(1)));
+
+    // Grounds, a hole, and something that nobody knows here, beside the heights.
+    let mut rich = file.clone();
+    let mut recipe = rich.recipe().unwrap().unwrap();
+    let mut fields = vec![None; 64];
+    fields[20] = Some(Ground::Grass);
+    recipe.grounds = Some((1, fields));
+    let mut holes = vec![false; 64];
+    holes[36] = true;
+    recipe.holes = Some((1, holes));
+    recipe.made.clear();
+    let read = |p: &str| {
+        let bytes = vfs.read_path(p).map_err(|e| e.to_string())?;
+        Ok(bytes.into_owned())
+    };
+    let lifted = recipe.make(catalog, &read).expect("it can be made");
+    recipe.note(&lifted);
+    let mut own = OwnBlock::clone(&rich.block);
+    (own.ground.shape, own.raised.shape) = (lifted.ground, lifted.raised);
+    rich.block = Arc::new(own);
+    rich.set_recipe(&recipe);
+    let bytes = rich.write().unwrap();
+    let rich = BlockFile::read(&bytes).unwrap();
+    MadeBlock::of_file(&rich)
+        .unwrap()
+        .check(&rich, catalog, vfs)
+        .expect("as it is");
+    let n = s.bring_block(rich.clone(), Some(item(2))).expect("a block");
+    assert_eq!(s.state().building.blocks.open(), Some(n));
+    assert_eq!(s.state().block_kept(n), Some(BlockKept::Kept));
+    assert_eq!(s.bring_block(rich.clone(), Some(item(2))).unwrap(), n);
+    call(&mut s, "own.lift", json!({ "points": [[4, 4]], "by_m": 1 }));
+    let (changed, before) = next(&s, n);
+    assert_eq!(before, Some(item(2)));
+    let new = changed.recipe().unwrap().unwrap();
+    assert_eq!((&new.grounds, &new.holes), (&recipe.grounds, &recipe.holes));
+    assert_ne!((&new.heights, &new.made), (&recipe.heights, &recipe.made));
+    assert_ne!(changed.block, rich.block);
+    call(&mut s, "own.shape", json!({ "kind": "flat" }));
+    assert_eq!(s.state().block_kept(n), Some(BlockKept::Waits), "its grass");
+
+    // Somebody else's: the change is another block, which names them, and theirs stays where it is.
+    let mut theirs = file.clone();
+    (theirs.author, theirs.id) = (Some("Jo".into()), id(3));
+    let n = s.bring_block(theirs, Some(item(3))).expect("a block");
+    call(&mut s, "own.shape", json!({ "kind": "table" }));
+    let (mine, before) = next(&s, n);
+    assert_eq!((mine.id, mine.revision, before), (id(9), 1, None));
+    assert_eq!((mine.author, mine.based_on.len()), (None, 1));
+    assert_eq!(mine.based_on[0].author.as_deref(), Some("Jo"));
+
+    // Only a file: nothing is stored before somebody changes it.
+    let n = s.bring_block(file.clone(), None).expect("a block");
+    assert_eq!(s.state().block_kept(n), Some(BlockKept::Nothing));
+
+    let mut elsewhere = file.clone();
+    elsewhere.block = Arc::clone(&rich.block);
+    let made = MadeBlock::of_file(&elsewhere).unwrap();
+    let no = made.check(&elsewhere, catalog, vfs).unwrap_err();
+    assert_eq!(no, "its shape was changed outside the block editor");
+    let bare = BlockFile::new(OwnBlock::clone(&file.block), id(4), "Bare", [1, 1, 1]);
+    let no = s.bring_block(bare, None).unwrap_err();
+    assert!(no.message.contains("not made in the block editor"), "{no}");
 }

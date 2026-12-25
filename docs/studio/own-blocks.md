@@ -477,7 +477,7 @@ A `.tmdsblock` is opened like any file: dropped, picked, or out of the library. 
 | `SourceView::use_block(&mut self, &Rc<BlockFile>) -> Result<(), String>` | *Use it on a track.* The view goes to a track that has the block, if the open one has none | here |
 | `TracksView::wear(Option<MyBlock>)` | The one place that puts a block on the tracks of the window, or takes it away | here |
 | `TmdsApp::keep_block(&BlockFile, before: Option<&Meant>) -> Result<(), String>` | Stores it, or says why it can't. `before`: the thing in the library of which this is the next version | here; the editor calls it a second after the last change |
-| `SourceView::edit_block(&mut self, &Rc<BlockFile>, Option<Meant>) -> bool` | *Change this block:* opens it in the editor, which gives the `Meant` back to `keep_block` | **the editor's to fill.** Until then there is no such button |
+| `TmdsApp::edit_block(&Rc<BlockFile>, Option<&Meant>) -> bool` | *Change this block:* shows it in the editor, which gives the `Meant` back to `keep_block`, or says why this version can't change it. Through `SourceView::edit_block(...) -> Result<(), String>` | the editor's, **built.** The button on the page of a block is still to come |
 
 - **What goes back and forth is always a whole `BlockFile`,** with shapes and recipe: whatever a newer version has written into it stays.
 - **The editor's own track in the picture** goes through `TrackPicture::wear`, and this through `MyBlock`: both can be there, and the first that wants a place has it.

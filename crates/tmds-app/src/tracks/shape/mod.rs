@@ -1,13 +1,12 @@
 //! The block editor (`docs/studio/block-editor.md` 7): a mode of the Tracks view, as the builder is, with the same picture. The block itself is the session's; which point
 //! is chosen, where the camera is and at which height the block stands are this window's.
 //!
-//! [`stand`] has the small track with the block on it, [`look`] its look as a model, [`place`] the picture with the points to pull, [`bars`] what is around it,
+//! [`stand`] has the small track with the block on it, [`place`] the picture with the points to pull, [`bars`] what is around it,
 //! [`trial`] the test drive, and [`words`] what is said.
 
 #![forbid(clippy::disallowed_methods)]
 
 mod bars;
-pub(in crate::tracks) mod look;
 mod place;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod shaper_tests;
@@ -19,8 +18,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use eframe::egui;
-use tmds_core::blocks::BlockName;
 use tmds_core::blocks::lift::{Kind, Ready, forms};
+use tmds_core::blocks::{BlockFile, BlockName};
 use tmds_core::cars::CarLibrary;
 use tmds_core::pieces::PieceList;
 use tmds_core::tracks::TrackSource;
@@ -37,9 +36,10 @@ use super::in_place::{OwnModel, Worn};
 use super::stage::Stage;
 use super::{DataState, TracksView, scene};
 use crate::keys::ShaperKey;
+use crate::library::index::Meant;
 use crate::model_view::camera::Orbit;
 
-/// Whether there is a button that leads here. **Not for anybody but the tests, until a block is stored:** what somebody has made would go with the window.
+/// Whether there is a button that leads here. **Not for anybody but the tests, until `keep_block` never takes a version away that a drive still needs** (own-blocks.md 4.4).
 pub const IS_OFFERED: bool = cfg!(test);
 /// If making the block and driving over it takes longer than this, it is done when the point is let go.
 const SLOW: Duration = Duration::from_millis(14);
@@ -266,11 +266,14 @@ pub fn cannot_change(kit: &tmds_core::pieces::Catalog, of: BlockName) -> Option<
     }
     let shape = piece.and_then(|p| kit.shape(p));
     if shape.is_none_or(|s| [s.sx(), s.sz()] != [1, 1]) {
-        return Some("Later. So far only blocks of one cell can be changed");
+        return Some(NOT_ONE_CELL);
     }
     let has_role = !cat.roles_of(of.id).is_empty();
-    has_role.then_some("Later. So far no start, checkpoint or finish can be changed")
+    has_role.then_some(HAS_A_ROLE)
 }
+
+const NOT_ONE_CELL: &str = "Later. So far only blocks of one cell can be changed";
+const HAS_A_ROLE: &str = "Later. So far no start, checkpoint or finish can be changed";
 
 impl TracksView {
     /// Runs something with the game's files.
@@ -297,6 +300,36 @@ impl TracksView {
         let (out, cars) = done?;
         self.shaper.cars = Some(cars);
         Ok(out)
+    }
+
+    /// A whole block out of its file, to be changed here.
+    ///
+    /// # Errors
+    /// Why this version can't, in words.
+    pub(super) fn edit_own_block(
+        &mut self,
+        file: &BlockFile,
+        item: Option<Meant>,
+    ) -> Result<(), String> {
+        if matches!(self.state, DataState::NotRead | DataState::Reading) {
+            self.read_data();
+        }
+        let (DataState::Ready(data), Some(rom)) = (&self.state, &self.rom) else {
+            return Err("the game's tracks can't be read".into());
+        };
+        let catalog = &data.library.catalog;
+        file.fits(catalog).map_err(|e| e.to_string())?;
+        let block = MadeBlock::of_file(file)?;
+        if let Some(why) = cannot_change(catalog, block.base) {
+            return Err(match why {
+                NOT_ONE_CELL => "so far only blocks of one cell can be changed".into(),
+                HAS_A_ROLE => "so far no start, checkpoint or finish can be changed".into(),
+                why => why.to_owned(),
+            });
+        }
+        rom.with_views(|_, vfs| block.check(file, catalog, vfs))??;
+        let brought = self.playback.studio.bring_block(file.clone(), item);
+        brought.map(drop).map_err(|e| e.message)
     }
 
     /// Takes the block that the session has in the editor. Whether there is one.
@@ -583,7 +616,9 @@ impl TracksView {
             return;
         };
         let own = w.tried.as_ref().and_then(|t| t.as_ref().ok()?.own.clone());
-        let made = stand.look(&w.block, own.as_deref(), colours, &|p| picture.read(p));
+        let catalog = &w.kit.library().catalog;
+        let read = |p: &str| picture.read(p);
+        let made = stand.look(&w.block, own.as_deref(), colours, catalog, &read);
         let made = made.and_then(|(model, counts)| {
             w.counts = Some(counts);
             let Some(gpu) = &self.screen.gpu else {

@@ -7,7 +7,8 @@ use tmds_sim::trial::{Trial, Verdict, kmh};
 use super::stand::Counts;
 
 pub const LATER: &str = "Later. So far a block can only be given another shape";
-pub const NOT_STORED: &str = "Not stored yet: it goes when you close the program";
+pub const NOT_STORED: &str =
+    "Nothing is being stored on this device: this block goes when you close the program";
 pub const LEVEL: &str = "Still as the game has it. Click on a shape, or pull at a point.";
 pub const WELL: &str = "It meets the road at both ends.";
 pub const NO_CAR: &str = "No road goes straight through this block, so no trial car can say how it drives. Try it yourself.";
@@ -90,7 +91,11 @@ pub fn sentence(tried: &TriedOut, is_level: bool, is_level_here: bool) -> (Strin
             }
             _ => speeds.concat(),
         };
-        return (format!("At {speeds} km/h the car {}.", worst.words()), true);
+        let text = format!(
+            "At {speeds} km/h the car {}. You can leave it like that.",
+            worst.words()
+        );
+        return (text, true);
     }
     let t = &tried.told;
     let said = [
@@ -118,22 +123,33 @@ pub fn lower(now: Ready) -> Option<Ready> {
 /// What a block of a plain road has room for on a DS: polygons near and far, and triangles to drive on (`docs/studio/block-editor.md` 5).
 const GOOD: Counts = [120, 50, 100];
 
-/// One line, the same as short as it gets, and whether the block is richer than that.
-pub fn real_ds(now: Counts) -> (String, String, bool) {
-    let what = ["polygons", "polygons far away", "triangles to drive on"];
-    let over = (0..3).find(|i| now[*i] > GOOD[*i]);
-    let i = over.unwrap_or(0);
-    let text = format!("Real DS: {} of about {} {}", now[i], GOOD[i], what[i]);
-    (text, format!("Real DS: {}", now[i]), over.is_some())
+/// Whether the block is richer than that.
+pub fn is_rich(now: Counts) -> bool {
+    now.iter().zip(GOOD).any(|(n, good)| *n > good)
 }
 
-pub fn real_ds_more(now: Counts) -> [String; 4] {
+/// What that means, in one line. The numbers are for whoever clicks on it.
+pub fn real_ds(now: Counts) -> &'static str {
+    match is_rich(now) {
+        true => "Real DS: may stutter",
+        false => "Real DS: fine",
+    }
+}
+
+pub fn real_ds_more(now: Counts) -> [String; 5] {
+    let means = match is_rich(now) {
+        true => {
+            "A real DS can draw and work out much less than this device. With this block the game may stutter there."
+        }
+        false => "This block is small enough for a real DS.",
+    };
     [
-        format!("Near: {} polygons, {} are good", now[0], GOOD[0]),
-        format!("Far away: {} polygons, {} are good", now[1], GOOD[1]),
-        format!("To drive on: {} triangles, {} are good", now[2], GOOD[2]),
-        "Here in the toolkit it works with more. This is for a block that is to go into a copy of the real game."
+        means.to_owned(),
+        "It only matters if you want to put the block into a copy of the real game. Here it makes no difference."
             .to_owned(),
+        format!("Seen from near: {} polygons. Up to about {} are good", now[0], GOOD[0]),
+        format!("Seen from far: {}. Up to about {} are good", now[1], GOOD[1]),
+        format!("To drive on: {} triangles. Up to about {} are good", now[2], GOOD[2]),
     ]
 }
 
@@ -147,16 +163,9 @@ mod tests {
             [100, 150, 98, -100, 0].map(metres),
             ["1 m", "1.5 m", "0.98 m", "-1 m", "0 m"]
         );
-        let (text, short, is_rich) = real_ds([112, 40, 90]);
-        assert_eq!(short, "Real DS: 112");
-        assert_eq!(
-            (text.as_str(), is_rich),
-            ("Real DS: 112 of about 120 polygons", false)
-        );
-        // What there is too much of is what is said.
-        let (text, _, is_rich) = real_ds([84, 40, 144]);
-        assert_eq!(text, "Real DS: 144 of about 100 triangles to drive on");
-        assert!(is_rich && real_ds([112, 60, 90]).2);
+        assert_eq!(real_ds([112, 40, 90]), "Real DS: fine");
+        assert_eq!(real_ds([84, 40, 144]), "Real DS: may stutter");
+        assert!(is_rich([112, 60, 90]));
         // Even slopes rise by whole centimetres from point to point.
         assert_eq!([98, 152, 100, 335].map(about), [100, 150, 100, 335]);
         let hill = |height| Ready {

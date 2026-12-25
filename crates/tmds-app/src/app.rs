@@ -30,6 +30,9 @@ mod film_at_start;
 /// What happens with files: opening, keeping, closing, forgetting.
 #[path = "library/flow.rs"]
 mod flow;
+/// Blocks that are changed here, on their way into the library.
+#[path = "library/made_blocks.rs"]
+mod made_blocks;
 /// Programs that join.
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "programs.rs"]
@@ -326,6 +329,7 @@ pub struct TmdsApp {
     mode: Option<usize>,
     /// Which view somebody has left to change a block, and whether the editor has been open since.
     block_from: Option<(usize, bool)>,
+    made_blocks: made_blocks::MadeBlocks,
     /// What is open, what is kept, and which page is shown.
     desk: Desk,
     #[cfg(not(target_arch = "wasm32"))]
@@ -418,6 +422,7 @@ impl TmdsApp {
             source_views: Vec::new(),
             mode: None,
             block_from: None,
+            made_blocks: made_blocks::MadeBlocks::default(),
             desk: Desk::new(library, &cc.egui_ctx),
             #[cfg(not(target_arch = "wasm32"))]
             programs: programs::Programs::default(),
@@ -832,6 +837,7 @@ impl eframe::App for TmdsApp {
             // Nothing is painted there, but a track that was built just before is stored all the same.
             if crate::widgets::window_is_hidden(ctx) {
                 self.follow_unseen(ctx);
+                self.follow_made_blocks(ctx);
             }
         }
     }
@@ -849,6 +855,7 @@ impl eframe::App for TmdsApp {
         let full = ui.max_rect();
         crate::sounds::has_clicked(&ctx);
         self.handle_input(&ctx);
+        self.follow_made_blocks(&ctx);
         self.poll_gpu_health();
 
         // Here also while somebody drives by touch: programs are there or not whoever drives how, and fields that moved with every pause would be under no thumb.

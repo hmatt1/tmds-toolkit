@@ -1,10 +1,11 @@
 //! Blocks of the game that somebody changes here (`docs/studio/block-editor.md`): what is undone of them, and what commands do with them. So far that is how
 //! high they are lifted.
 //!
-//! **What undo is about** is one value of the document for a whole block, [`MadeBlock`], as for a track that is built here. Nothing of it is stored yet: a
-//! block goes with the project.
+//! **What undo is about** is one value of the document for a whole block, [`MadeBlock`], as for a track that is built here. What else is in its file is in its
+//! [`BlockRecord`], and so is what the host has stored of it (`keeping.rs`).
 
 mod commands;
+mod keeping;
 #[cfg(test)]
 mod tests;
 mod trial;
@@ -15,16 +16,16 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer};
 use tmds_core::blocks::lift::{FIELDS, HIGHEST, Kind, LOWEST, Ready, can_dip, points};
-use tmds_core::blocks::{BlockName, Recipe};
+use tmds_core::blocks::{BlockName, Ground, Recipe};
 use tmds_core::build::{Block, Layout};
 use tmds_core::pieces::Piece;
 
 use crate::build::BlockKit;
 use crate::document::{Document, Part, Value};
-use crate::history::Caller;
 
 pub use commands::{BlockRef, PointAt, ShapeName};
-pub use trial::{TriedOut, TryOut, try_out};
+pub use keeping::{BlockKept, BlockRecord, Item};
+pub use trial::{Made, TriedOut, TryOut, try_out};
 
 /// Changed blocks in a project.
 pub const MAX_BLOCKS: usize = 200;
@@ -45,6 +46,8 @@ pub struct MadeBlock {
     pub cells: [u8; 2],
     /// How high each point is lifted, as [`tmds_core::blocks::Lift::new`] takes it.
     pub heights: Arc<[i16]>,
+    /// What it was opened with, out of its file: the grounds and holes in there stay, though nothing here changes them yet.
+    pub(crate) opened: Option<Arc<Recipe>>,
 }
 
 /// Without the name, which can be personal.
@@ -64,17 +67,32 @@ pub enum Pull {
 
 impl MadeBlock {
     pub(crate) fn size(&self) -> usize {
-        self.name.len() + size_of::<Self>() + size_of_val(&*self.heights)
+        // All blocks that come from one file have the same recipe, but nobody has to know that here.
+        let fields = self.heights.len() * size_of::<Option<Ground>>();
+        let opened = self.opened.as_ref().map_or(0, |_| 4 * fields);
+        self.name.len() + size_of::<Self>() + size_of_val(&*self.heights) + opened
     }
 
     /// Whether it is still as the game has it.
     pub fn is_level(&self) -> bool {
-        self.heights.iter().all(|h| *h == 0)
+        let more = self.opened.as_ref().is_some_and(|r| {
+            let mut grounds = r.grounds.iter().flat_map(|(_, all)| all);
+            grounds.any(Option::is_some) || r.holes.iter().any(|(_, all)| all.contains(&true))
+        });
+        !more && self.heights.iter().all(|h| *h == 0)
     }
 
     /// For the block's file, and for making its shapes.
     pub fn recipe(&self) -> Recipe {
-        Recipe::new(self.base, self.cells, self.heights.to_vec())
+        let heights = self.heights.to_vec();
+        let Some(opened) = &self.opened else {
+            return Recipe::new(self.base, self.cells, heights);
+        };
+        let mut recipe = Recipe::clone(opened);
+        recipe.heights = heights;
+        // What came out of it was made of other heights.
+        recipe.made.clear();
+        recipe
     }
 
     /// A ready shape on it. The ends stay where they are.
@@ -184,6 +202,7 @@ impl BlockKit {
             base,
             cells,
             heights: vec![0; points(cells)].into(),
+            opened: None,
         })
     }
 
@@ -241,20 +260,6 @@ impl BlockKit {
             through(0, [0, 2]).then_some(2)
         };
         Some(out)
-    }
-}
-
-/// What belongs to a changed block and is not undone.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BlockRecord {
-    /// Who has made it in this project.
-    pub(crate) made_by: Caller,
-}
-
-impl BlockRecord {
-    /// Whether somebody may change it: the person always, a program its own.
-    pub(crate) fn may_change(&self, who: Caller) -> bool {
-        matches!(who, Caller::Person | Caller::Start) || self.made_by == who
     }
 }
 

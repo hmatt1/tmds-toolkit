@@ -282,7 +282,7 @@ const PAD_LIMIT: &str = if cfg!(target_arch = "wasm32") {
 };
 
 /// "2026-12-23", from days since 1970-01-01 ([the rule](https://howardhinnant.github.io/date_algorithms.html#civil_from_days)).
-fn date(days: u32) -> String {
+pub fn date(days: u32) -> String {
     let z = u64::from(days) + 719_468;
     let (era, of_era) = (z / 146_097, z % 146_097);
     let year = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;

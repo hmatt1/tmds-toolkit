@@ -5,17 +5,15 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use tmds_core::blocks::lift::{FIELDS, LookPiece, forms, lift_look, look_pieces};
-use tmds_core::blocks::{Lift, OwnBlock};
+use tmds_core::blocks::{BlockName, Lift, OwnBlock};
 use tmds_core::hzc::Hzc;
 use tmds_core::nsbmd::Nsbmd;
-use tmds_core::pieces::{collision_file, low_model, model_file};
+use tmds_core::pieces::{Catalog, collision_file, low_model, model_file};
 use tmds_core::tracks::Track;
+use tmds_models::lifted::LiftedBase;
 use tmds_render::{RenderModel, Rgb5, presets::RaceConfig};
 use tmds_session::own_blocks::{Ends, MadeBlock};
 use tmds_sim::trial::{Course, Game, Moment, Place};
-
-use super::super::scene::{Converter, Spec, Use};
-use super::look;
 
 /// So many straights are before the block in the picture: the start is out of the way.
 const BEFORE: u8 = 3;
@@ -40,12 +38,13 @@ pub struct Stand {
     middle: [f32; 2],
     /// How many points there are by z.
     wide: usize,
-    near: Vec<LookPiece>,
     far: Vec<LookPiece>,
     /// Of the game's own shape.
     triangles: usize,
-    /// The game's model in the picture's light.
-    model: RefCell<Option<RenderModel>>,
+    /// Which form of which block it is.
+    form: (BlockName, bool),
+    /// That, in the picture's light.
+    base: RefCell<Option<LiftedBase>>,
 }
 
 impl Stand {
@@ -57,7 +56,8 @@ impl Stand {
         let piece = game.tracks.catalog.env(env).pieces.get(&block.base.id);
         let piece = piece.ok_or("there is no such block")?;
         let [ground, raised] = forms(env, piece);
-        let form = raised.filter(|_| place.is_raised).or(ground);
+        let is_raised = place.is_raised && raised.is_some();
+        let form = if is_raised { raised } else { ground };
         let form = form.ok_or("it has no form at this height")?;
         let read = |path: &str| match game.vfs.read_path(path) {
             Ok(b) => Ok(b.into_owned()),
@@ -85,11 +85,11 @@ impl Stand {
                 _ => [0.0; 2],
             },
             wide: usize::from(block.cells[1]) * FIELDS + 1,
-            near: pieces(&form.model)?,
             // Not every block has one for the distance.
             far: pieces(&low_model(&form.model)).unwrap_or_default(),
             triangles: driven.triangles.len(),
-            model: RefCell::new(None),
+            form: (block.base, is_raised),
+            base: RefCell::new(None),
             track: course.track,
         })
     }
@@ -103,23 +103,20 @@ impl Stand {
         block: &MadeBlock,
         own: Option<&OwnBlock>,
         colours: (RaceConfig, Rgb5),
+        catalog: &Catalog,
         read: &dyn Fn(&str) -> Option<Vec<u8>>,
     ) -> Result<(RenderModel, Counts), String> {
         let lift = Lift::new(block.cells, &block.heights).map_err(|e| e.to_string())?;
-        let mut model = self.model.borrow_mut();
-        let from = match &mut *model {
-            Some(m) => m,
+        let mut base = self.base.borrow_mut();
+        let base = match &mut *base {
+            Some(base) => base,
             none => {
-                let spec = Spec {
-                    path: self.instead_of.clone(),
-                    usage: Use::Model,
-                };
-                let made = Converter::default().convert(colours, &spec, read)?;
-                none.insert(made.model)
+                let (name, is_raised) = self.form;
+                none.insert(LiftedBase::new(name, is_raised, catalog, colours, read)?)
             }
         };
-        let near = lift_look(&self.near, &lift, self.is_on_the_ground);
-        let near = near.map_err(|e| e.to_string())?;
+        let model = base.model(&block.recipe(), read)?;
+        let near = model.meshes.iter().map(|m| m.primitives.len()).sum();
         let far = lift_look(&self.far, &lift.for_the_distance(), self.is_on_the_ground);
         let far = far.map_or(0, |f| f.len());
         // For both heights, where the game has only one shape.
@@ -128,7 +125,7 @@ impl Stand {
             raised.or(o.ground.shape.as_ref())
         });
         let triangles = shape.map_or(self.triangles, |s| s.mesh().triangles.len());
-        Ok((look::model(from, &near, None), [near.len(), far, triangles]))
+        Ok((model, [near, far, triangles]))
     }
 
     fn world(&self, [x, y, z]: [f32; 3]) -> [f32; 3] {

@@ -17,6 +17,7 @@ use tmds_core::blocks::BlockFile;
 use tmds_core::save::SaveFile;
 
 use crate::data_source::DataSource;
+use crate::library::index::Meant;
 use crate::stays::Stays;
 use crate::tracks::my_block::ChangedBlock;
 
@@ -132,6 +133,13 @@ pub trait SourceView {
     }
     /// Takes this block of the game into the block editor, if it has one, reading what it needs at once.
     fn change_block(&mut self, _block: tmds_core::blocks::BlockName) {}
+    /// Takes a whole block out of its file into the block editor, if it has one. `item`: its thing in the library, whose next version it becomes.
+    ///
+    /// # Errors
+    /// Why this version can't change it, in words.
+    fn edit_block(&mut self, _file: &Rc<BlockFile>, _item: Option<Meant>) -> Result<(), String> {
+        Ok(())
+    }
     /// Opens this track, if it is a view of tracks, reading what it needs at once.
     fn open_track(&mut self, _track: tmds_core::tracks::TrackSource) -> bool {
         false
