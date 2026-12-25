@@ -89,6 +89,16 @@ const place = (text) => {
   if (!found) throw new Error(`there is no ${text}:\n${texts().slice(0, 1500)}`);
   return found[1];
 };
+// From Home, where the app begins, to what somebody was at the last time.
+const go_on = async () => {
+  await until(() => /^Go on (with|building)$/m.test(texts()));
+  await click(texts().match(/^Go on (with|building)$/m)[0]);
+};
+// To that from any other page.
+const to_what_is_open = async () => { await click('Home', 0); await go_on(); };
+const explore = async (part) => { await click('Explore the game', 0); await click(part); };
+// The button at the top left, with where it leads. The bar above it has the same name, and comes first.
+const back_to = (place) => click(place, 1);
 // How many devices for sound the page has asked for.
 let devices = 0;
 const Context = window.AudioContext;
@@ -268,6 +278,7 @@ const walks = {
     if (!asked) throw new Error('it does not ask while the game is being written');
     step('the game is kept');
     await click('OK');
+    await go_on();
     await click('Drive');
     await until('How to drive');
     await until('Keys you choose are stored on this device.');
@@ -302,6 +313,7 @@ const walks = {
     step('the drives are there');
     never('is not stored');
     never('Add your game');
+    await go_on();
     await click('Ghosts and lines (5)');
     // The first one is in the list; the last is the name in the picture.
     await click('Drive 2', 0);
@@ -328,7 +340,7 @@ const walks = {
     await click('Library');
     await until('Your ghosts');
     await until('Stadium A1');
-    await click('Watch it');
+    await click('Watch');
     await until('Pause');
     step('watched out of the library');
   },
@@ -338,6 +350,7 @@ const walks = {
     drop(new File([await (await fetch('/rom')).blob()], 'PERSONAL NAME.nds'));
     await until('It is stored in this browser');
     await click('OK');
+    await go_on();
     await take_the_wheel();
     tmdsFinish(1, true);
     await until('gold medal');
@@ -394,7 +407,7 @@ const walks = {
     never('not stored');
     await safe(true, 'all of them are stored');
     step('those that had to wait are stored');
-    await click('Watch it');
+    await click('Watch');
     await until('Pause');
     await until('Drive 6');
     // While somebody watches it begins a drive.
@@ -421,6 +434,7 @@ const walks = {
   // The tab goes right behind the line: another address takes its place, and nothing of this page runs after that.
   async leaves() {
     // Three medals, the best and the newest five.
+    await go_on();
     await until('Ghosts and lines (9)');
     await take_the_wheel();
     // Those of the visit before are on the list: each finish was one.
@@ -455,6 +469,7 @@ const walks = {
     // The other tab was still there.
     localStorage.setItem(place, `finished 1 2\n${one}\n${two}`);
     IDBObjectStore.prototype.put = put;
+    await go_on();
     await take_the_wheel();
     tmdsFinish(9, true);
     await until('Stored as Drive 8');
@@ -478,7 +493,7 @@ const walks = {
     drop(new File([await (await fetch('/ghost')).blob()], 'From a friend.ghost'));
     await until('It was driven on Stadium A1.');
     step('the ghost is there');
-    await click('Watch it');
+    await click('Watch');
     await click('Ghosts and lines (4)');
     await until('Checked: its buttons give exactly this drive.');
     await until('From a friend');
@@ -490,6 +505,7 @@ const walks = {
     drop(new File([await (await fetch('/rom')).blob()], 'PERSONAL NAME.nds'));
     await until('It is stored in this browser');
     await click('OK');
+    await go_on();
     for (let n = 1; n <= 3; n++) {
       await click('Drive');
       if (n === 1) await until('How to drive');
@@ -533,7 +549,7 @@ const walks = {
     await until('2 ghosts, ');
     await click('Put all back');
     await until('2 ghosts are back.');
-    await click('Back to the library');
+    await back_to('Library');
     await until(() => ghosts() === 'Drive 1,Drive 2,Drive 3');
     step('two that were moved to the bin are back');
     await click('Move to the bin');
@@ -547,11 +563,11 @@ const walks = {
     await wait(300);
     await click('Put back');
     await until('is back.');
-    await click('Back to the library');
+    await back_to('Library');
     await until(() => ghosts() === 'Drive 1,Drive 2,Drive 3');
     step('one is put back on the page of the bin');
 
-    await click('Watch it');
+    await click('Watch');
     await until('Pause');
     await click('Pause');
     await click('Ghosts and lines (6)');
@@ -565,7 +581,7 @@ const walks = {
     await wait(700);
     await click('Delete it for good');
     await until('is deleted.');
-    await click('Tracks');
+    await to_what_is_open();
     await safe(false, 'it is only here');
     await click('Save as a file');
     await until('Check that it arrived.');
@@ -583,6 +599,7 @@ const walks = {
     await game();
     await until('It is open until you close this tab.');
     await click('OK');
+    await go_on();
     await click('Drive');
     await until('How to drive');
     await drive(300);
@@ -609,7 +626,7 @@ const walks = {
     await wait(700);
     await click('Delete it for good');
     await until('is deleted.');
-    await click('Back to the library');
+    await back_to('Library');
     await safe(false, 'it is not kept any more');
     await click('Close');
     await until('Closed. It was not stored.');
@@ -631,6 +648,7 @@ const walks = {
     drop(new File([await (await fetch('/rom')).blob()], 'PERSONAL NAME.nds'));
     await until('It is stored in this browser');
     await click('OK');
+    await go_on();
     if (devices) throw new Error('a device for sound before anybody wants one');
     await click('Stadium A2');
     await until('Gold');
@@ -677,7 +695,7 @@ const walks = {
     await click('1/2x');
     await click('List');
     never('Names in');
-    await click('Cars');
+    await explore('Cars');
     await click('Turn slowly');
     await wait(900);
     await chosen('in the evening');
@@ -685,14 +703,17 @@ const walks = {
   },
   // The next time all of it is there, and nothing sounds before the first click.
   async morning() {
-    await until('Turn slowly');
+    await until('Go on with');
     never('Driven lines');
+    await click('Cars');
+    await until('Turn slowly');
     step('the view that was open');
     await wait(1500);
     if (devices) throw new Error('a device for sound before the first click');
     // Before anything is chosen: soon after *Tracks* that is stored instead.
     await chosen('in the morning');
-    await click('Tracks');
+    await click('Tracks', 0);
+    await click('Stadium A2');
     await until('Drive 1, edited');
     never('Names in');
     await until('Speed, km/h');
@@ -710,7 +731,7 @@ const walks = {
     const kept = await settings();
     if (kept.speed || kept.sound || kept.cars || kept.tracks?.camera || kept.tracks?.track !== 'sta/practice/1') throw new Error(`after Usual settings: ${JSON.stringify(kept)}`);
     await click('Undo');
-    await click('Cars');
+    await explore('Cars');
     await wait(900);
     await chosen('after Undo');
     step('Usual settings, and back');
@@ -727,6 +748,9 @@ const walks = {
     drop(new File([await (await fetch('/rom')).blob()], 'PERSONAL NAME.nds'));
     await until('It is stored in this browser');
     await wait(500);
+    never('Drive 1');
+    await go_on();
+    await until('Gold');
     never('Speed, km/h');
     never('Drive 1');
     step('and forgotten with the rest');
@@ -737,7 +761,7 @@ const walks = {
     drop(new File([await (await fetch('/rom')).blob()], 'PERSONAL NAME.nds'));
     await until('It is stored in this browser');
     await click('OK');
-    await click('Sounds');
+    await explore('Sounds');
     await click('Stadium race music');
     await until("Played from the game's notes");
     if (devices) throw new Error('a device for sound before anybody wants one');
@@ -769,7 +793,8 @@ const walks = {
     await fetch('/ghost', { method: 'POST', body: blob });
     await click('Stop');
     step(`saved as a file in ${busy} ms while it plays, without a gap`);
-    await click('Tracks');
+    await click('Tracks', 0);
+    await click('Stadium A1');
     await until('Gold');
     pieces.length = 0;
     await click('Sound');
@@ -811,14 +836,14 @@ const walks = {
     tmdsFinish(4, true);
     await until('Stored as Drive 4');
     await wait(2000);
-    await click('Watch it');
+    await click('Watch');
     await until('Pause');
     await is_heard();
     step('and is there while they watch it');
   },
   // Comes back, and saves the open track as a 3D model, with either light.
   async model() {
-    await click('Tracks');
+    await click('Tracks', 0);
     await click('Stadium A1');
     await until('Gold');
     await unfold('More options', 'Save as 3D model\u2026');
@@ -852,11 +877,12 @@ const walks = {
     drop(new File([await (await fetch('/rom')).blob()], 'PERSONAL NAME.nds'));
     await until('It is stored in this browser');
     await click('OK');
+    await go_on();
     await click('Stadium A2');
     await until('Gold');
     await unfold('More options');
     await click('Start, checkpoints, finish');
-    await click('Cars');
+    await explore('Cars');
     await until('Turn slowly');
     await wait(900);
     if (localStorage.getItem(OPENING) !== null) throw new Error('nothing of another time was opened');
@@ -870,6 +896,7 @@ const walks = {
     const stopped = 'This page stopped the last time';
     if (visit < 3) {
       // Quickly, twice: each time it is as it was.
+      await go_on();
       await until('Turn slowly');
       never(stopped);
       await until(() => localStorage.getItem(OPENING) !== null, 5);
@@ -891,11 +918,12 @@ const walks = {
       return again();
     }
     if (visit === 4) {
+      await go_on();
       await until('Stadium A1');
       await until('More options');
       never(stopped);
       // A page that was killed: nobody has said anything, and it is long ago.
-      await click('Cars');
+      await explore('Cars');
       await wait(900);
       // Leaving in good order takes the note away, so it is written behind that.
       const left = () => localStorage.setItem(OPENING, String(Math.round(Date.now() / 1000) - 60));
@@ -906,12 +934,13 @@ const walks = {
     await until(stopped);
     await until('Stadium A1');
     step('it stopped once, and not again');
-    await click('Cars');
+    await explore('Cars');
     await wait(900);
     step('and what was chosen is still there');
   },
   // It runs for some time: then the note is gone.
   async runs() {
+    await go_on();
     await until('Turn slowly');
     if (localStorage.getItem(OPENING) === null) throw new Error('nobody has noted it');
     await until(() => localStorage.getItem(OPENING) === null, 14);
@@ -924,6 +953,7 @@ const walks = {
     drop(new File([await (await fetch('/rom')).blob()], 'PERSONAL NAME.nds'));
     await until('It is stored in this browser');
     await click('OK');
+    await go_on();
     await click('Play');
     await until('Pause');
     // Longer than the tyres need to come out of the loading.
@@ -973,7 +1003,9 @@ const walks = {
     drop(new File([await (await fetch('/rom')).blob()], 'PERSONAL NAME.nds'));
     await until('It is stored in this browser');
     await click('OK');
-    await click('Build a track');
+    await click('Build', 0);
+    await until('New track:');
+    await click('Stadium');
     await until('To be raced it still needs a finish.');
     step('a new track');
     // The app's own work in its longest frame, in ms: the time between two frames would have that of all other programs in it.
@@ -1005,7 +1037,7 @@ const walks = {
     const time = texts().match(/^\d+:\d\d\.\d\d$/m)?.[0];
     if (!time) throw new Error(`no time: ${texts()}`);
     // A test drive is stored nowhere but in the track, and nobody is raced.
-    for (const word of ['Keep', 'Stored as', 'Watch it', 'Against']) never(word);
+    for (const word of ['Keep', 'Stored as', 'Watch', 'Against']) never(word);
     await click('Back to building');
     await until(`Your best time: ${time}.`);
     step(`driven in ${time}`);
@@ -1060,9 +1092,9 @@ const walks = {
     Object.assign(steps, JSON.parse(sessionStorage.getItem('steps') ?? '{}'));
     sessionStorage.removeItem('steps');
     // The page went while somebody was building: they go on there. Out of it, there is one track, however often somebody has been here.
-    await until('5 of 126 blocks');
-    await click('< Tracks');
-    await click('Your tracks (1)');
+    await until('Go on building');
+    await click('Build', 0);
+    await until('New track:');
     if (seen().filter(([t]) => t.startsWith('My track')).length !== 1) throw new Error(`not one track: ${texts()}`);
     await click('My track');
     await until('5 of 126 blocks');
@@ -1104,11 +1136,12 @@ const walks = {
     if (kept().length) throw new Error(`visit ${visit} finds ${kept()}`);
     if (visit === 1) await click('Keep my game, saves, drives and settings for next time');
     drop(new File([await (await fetch('/rom')).blob()], 'PERSONAL NAME.nds'));
-    await until('Build a track');
-    never('Your tracks (');
+    await click('Build', 0);
+    await until('New track:');
+    never('My track');
     await wait(1500);
-    never('Your tracks (');
-    await click('Build a track');
+    never('My track');
+    await click('Stadium');
     await until('1 of 126 blocks');
     await until('Not stored');
     await safe(false, 'a track that is kept nowhere');

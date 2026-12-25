@@ -531,7 +531,7 @@ Puzzles with their stock of blocks (`more-tracks.md` 3) can follow after step 2.
 *I made a hill, now I want to build with it.* It is way 2 of [own-blocks.md](own-blocks.md) 3: beside the game's block, at other places of the same track. The blocks come from the block editor (`block-editor.md`, on its own branch). **(read)** is from the code or those pages, **(?)** is a guess.
 
 **Built** (step A): what a track carries (`tmds-core/src/build/own.rs`), which block stands where (`Block::own`, `Layout`), the fingerprint out of the checksums (`TrackLayout::of_layout`), the file with `needs` 4, states from before, undo, the
-commands (`build.wear`, `own` in `build.place` and `build.get`), and the app's test drive, race and *Watch it* over the track's own blocks. **In the window** all of 9.1, 9.4 and 9.5, as 9.11 says.
+commands (`build.wear`, `own` in `build.place` and `build.get`), and the app's test drive, race and *Watch* over the track's own blocks. **In the window** all of 9.1, 9.4 and 9.5, as 9.11 says.
 
 **In short**
 
@@ -681,7 +681,7 @@ commands (`build.wear`, `own` in `build.place` and `build.get`), and the app's t
 
 1. `TrackLayout::of_blocks` with who wears what, and a way to place a built track with `Wears`: `CustomTrack::load_wearing` does it already, but is private.
 2. The blocks of the library with their recipes, for the row, and a word when that list changes.
-3. *Watch it* asks the track for its shapes before the library. And *3 drives lose it* leaves out those whose track carries the block.
+3. *Watch* asks the track for its shapes before the library. And *3 drives lose it* leaves out those whose track carries the block.
 4. In [own-blocks.md](own-blocks.md) 3: `wears` instead of `["own/1", ...]`, if question 1 is a yes.
 
 **Not needed:** a list of which tracks use which block, and any rule about old versions in the library because of tracks.

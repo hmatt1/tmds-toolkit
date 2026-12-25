@@ -188,6 +188,37 @@ def reach(p, what, beside):
         time.sleep(0.2)
 
 
+PARTS = ("Blocks", "Cars", "Pictures", "Sounds", "Texts", "Game files")
+
+
+def go(p, name):
+    """To one of the places, or to a part of the game, by what is on the screen: on a computer all are in the bar; a phone has *More* for some, and an open track has only the way back."""
+    if name in PARTS:
+        go(p, "Explore the game")
+    for _ in range(6):
+        # An open track has none of the bar but the word on the way back, and the builder only its arrow.
+        is_bar = "Replays" in p.until(lambda all: any(t in ("Home", "Details") or t.startswith("<") for t in all))
+        if is_bar and any(t == name for t, _ in p.seen()):
+            p.tap(name)
+            return
+        if is_bar:
+            p.tap("More")
+        else:
+            # The button with the arrow is at the top left.
+            p.down(9, min(p.seen(), key=lambda s: s[1][0] + s[1][1])[1])
+            time.sleep(0.06)
+            p.up(9)
+        time.sleep(0.4)
+    raise RuntimeError(f"no way to {name}\n" + "\n".join(t for t, _ in p.seen())[:1500])
+
+
+def go_on(p):
+    """From Home to what somebody was at the last time."""
+    said = ("Go on with", "Go on building")
+    texts = p.until(lambda all: any(t in said for t in all), 90)
+    p.tap(next(t for t in texts if t in said))
+
+
 def back(p, what):
     """The phone's "back", as far as a page can press it. It must not leave the page."""
     before = p.run("[location.href, history.state !== null]")
@@ -201,6 +232,8 @@ def back(p, what):
 
 def choose(p, size, keep, name):
     """Another race: the list opens, moves with the thumb and not with a tap, and what is tapped is there."""
+    # The way back to Home.
+    left = p.run("JSON.stringify(history.state)")
     if not any(t.startswith("Stadium A3") for t, _ in p.seen()):
         p.tap("Stadium A1")
     at = p.until(lambda all: any(t.startswith("Stadium A3") for t in all)) and p.place("Stadium A3")
@@ -227,7 +260,7 @@ def choose(p, size, keep, name):
             p.tap("Close")
             p.until(lambda all: not there(all))
         time.sleep(0.5)
-        if p.run("history.state") is not None:
+        if p.run("JSON.stringify(history.state)") != left:
             raise RuntimeError("nothing is open, and somebody who wants to leave is held back")
         # Two "backs" without a touch in between: each closes one, the list of cameras and then the sheet below it.
         p.tap("Stadium A1")
@@ -238,7 +271,7 @@ def choose(p, size, keep, name):
         p.run("history.back(); setTimeout(() => history.back(), 120)")
         p.until(lambda all: not there(all) and "Above the car" not in all)
         time.sleep(0.5)
-        if p.run("[location.href, history.state]") != [page, None]:
+        if p.run("[location.href, JSON.stringify(history.state)]") != [page, left]:
             raise RuntimeError("two quick backs have left the page, or an entry is left over")
         p.tap("Stadium A1")
         p.until(there)
@@ -326,13 +359,17 @@ def drive(p, size, keep, name):
     p.run(ADD)
     p.until("It is stored in this browser")
     p.tap("OK")
+    p.shot(keep, f"{name}_home")
+    go_on(p)
+    p.until("Drive")
+    time.sleep(0.5)
     p.shot(keep, f"{name}_race")
     choose(p, size, keep, name)
     p.run("window.tmdsStood = 0")
     p.tap("Drive")
     # In the picture in which it begins the app's bars are still there.
     p.until("Gas")
-    texts = p.until(lambda all: "Gas" in all and "Library" not in all)
+    texts = p.until(lambda all: "Gas" in all and "Details" not in all)
     if any("How to drive" in t for t in texts):
         raise RuntimeError(f"it is not alone: {texts}")
     gas, brake = p.place("Gas"), p.place("Brake")
@@ -400,7 +437,7 @@ def drive(p, size, keep, name):
     p.shot(keep, f"{name}_stopped")
     p.tap("Keep it")
     p.until("Drive 1 is stored on this device.")
-    p.until("Library")
+    p.until("Details")
     p.shot(keep, f"{name}_kept")
     p.tap("Details")
     # The longer name is there where it fits.
@@ -437,10 +474,11 @@ def lose_the_card(p, keep, name):
     p.run("document.getElementById('home_reload').click()")
     time.sleep(1)
     # Whoever wants to leave can.
-    p.until("Drive")
+    p.until("Go on with")
     if p.run("history.state") is not None:
         raise RuntimeError("an entry is left over")
     # The game and the drive are still there.
+    go_on(p)
     p.until("Drive")
     p.until("of 4")
 
@@ -464,7 +502,7 @@ def no_answer(p):
     time.sleep(1)
     if p.run(gone) or p.run("document.getElementById('tmds_canvas').offsetParent === null"):
         raise RuntimeError("it has answered, and the page still says that it doesn't")
-    p.tap("Library")
+    go(p, "Library")
     p.until("Your game")
 
 

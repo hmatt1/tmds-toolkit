@@ -126,7 +126,7 @@ fn a_slot_is_no_name() {
     b.open(&dir.file("Anna.ghost", &file));
     b.rest();
     b.says("It was driven on a track that somebody has built. Open the save which has that track to watch it.");
-    assert!(!b.sees("Watch it"));
+    assert!(!b.sees("Watch"));
     b.go_to_library();
     b.says("on a track that somebody has built, in none of the open saves");
 

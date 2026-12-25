@@ -73,6 +73,12 @@ impl TracksView {
         }
     }
 
+    /// What is on that card, for the page *Settings*.
+    pub(super) fn sound_part(&mut self, ui: &mut egui::Ui) {
+        let trouble = self.sound.trouble();
+        crate::sounds::panel::panel(ui, &self.playback.studio, trouble.as_ref());
+    }
+
     /// Over the picture while a race is watched.
     pub(super) fn sound_over(&mut self, ui: &egui::Ui, rect: egui::Rect) {
         if let Some(sign) = self.plain_sign() {

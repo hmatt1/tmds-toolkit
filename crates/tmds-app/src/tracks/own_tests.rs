@@ -279,6 +279,15 @@ fn view_without_rom() -> TracksView {
     v
 }
 
+/// On a phone the button for it is in the app's bar.
+fn opens_the_list(w: &mut Window, v: &mut TracksView) {
+    v.panels = Some(Panels {
+        list: true,
+        info: false,
+    });
+    frames(w, v, 2);
+}
+
 fn frames(w: &mut Window, v: &mut TracksView, n: usize) {
     for _ in 0..n {
         w.frame(Vec::new(), |ui| v.ui(ui));
@@ -293,7 +302,11 @@ fn without_a_save_it_says_what_to_do() {
         frames(&mut w, &mut v, 3);
         if w.find("Your tracks").is_none() {
             let is_phone = size[0] < 560;
-            w.click(if is_phone { "Tracks" } else { "List" }, |ui| v.ui(ui));
+            if is_phone {
+                opens_the_list(&mut w, &mut v);
+            } else {
+                w.click("List", |ui| v.ui(ui));
+            }
         }
         w.click("Your tracks", |ui| v.ui(ui));
         for said in [
@@ -382,7 +395,7 @@ fn several_saves_are_listed_under_their_names() {
         assert_eq!(chosen(&v), (1, Some(CustomSource::Slot(0))));
         if size[0] < 560 {
             // Without a graphics card none is open, whose name the button would have.
-            w.click("Tracks", |ui| v.ui(ui));
+            opens_the_list(&mut w, &mut v);
         }
         // A heading closes its list, and only that.
         w.click("save 1", |ui| v.ui(ui));

@@ -204,7 +204,7 @@ fn verdict(bytes: &[u8], ground: World) -> Verdict {
     b.compare(&d, &g, bytes)
 }
 
-/// The whole way of a visitor: Drive, the keys, the countdown, the race, the finish, Keep it, Watch it, a file.
+/// The whole way of a visitor: Drive, the keys, the countdown, the race, the finish, Keep it, Watch, a file.
 #[test]
 fn from_drive_to_a_file() {
     let mut h = Hall::made_up();
@@ -257,7 +257,7 @@ fn from_drive_to_a_file() {
     let time = h.wheel(|w| w.finish_raw()).expect("a time");
     let shown = tmds_core::tracks::HudTime::from_raw(time).to_string();
     h.says(&shown);
-    for said in ["Keep it", "Drive again", "Watch it", "medal"] {
+    for said in ["Keep it", "Drive again", "Watch", "medal"] {
         h.says(said);
     }
     h.click("Keep it");
@@ -275,7 +275,7 @@ fn from_drive_to_a_file() {
     let (name, bytes) = h.v.driving.saver.saved.pop().expect("saved");
     assert_eq!(name, "Drive_1.ghost");
     assert!(bytes == h.file(1));
-    h.click("Watch it");
+    h.click("Watch");
     h.frames(10);
     let (key, _) = h.v.playback.focus().expect("the ghost");
     assert_eq!(key, GhostKey::Number(1));

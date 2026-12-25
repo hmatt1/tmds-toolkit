@@ -459,6 +459,14 @@ impl Window {
     }
 }
 
+/// A view of tracks as the app shows it: upright on a phone the ways to other tracks are in the app's row at the top.
+pub fn with_its_ways(v: &mut impl SourceView, ui: &mut egui::Ui) {
+    if crate::phone::held(ui.ctx()) == crate::phone::Held::Upright {
+        egui::Panel::top("head").show(ui, |ui| ui.horizontal(|ui| v.beside(ui)));
+    }
+    v.ui(ui);
+}
+
 fn collect_text(s: &epaint::Shape, found: &mut impl FnMut(&str, egui::Rect)) {
     match s {
         epaint::Shape::Text(t) => found(t.galley.text(), t.galley.rect.translate(t.pos.to_vec2())),

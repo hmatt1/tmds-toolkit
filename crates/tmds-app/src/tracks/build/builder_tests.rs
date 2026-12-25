@@ -1133,7 +1133,7 @@ fn a_test_drive_and_back() {
     };
     let said = tmds_core::tracks::HudTime::from_raw(time).to_string();
     assert!(s.says(&said), "{}", s.w.text);
-    for no in ["Keep", "medal", "Leave", "Watch it"] {
+    for no in ["Keep", "medal", "Leave", "Watch"] {
         assert!(!s.says(no), "{no}:\n{}", s.w.text);
     }
     // Once more with R, and away in the middle of it, with the gas still held.

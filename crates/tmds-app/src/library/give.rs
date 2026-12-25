@@ -561,7 +561,7 @@ impl TmdsApp {
     }
 
     pub(super) fn share_page(&mut self, ui: &mut egui::Ui) {
-        let (mut leaves, mut saves) = (false, false);
+        let mut saves = false;
         let is_busy = self.desk.saver.is_busy();
         let Some(share) = &mut self.desk.give.share else {
             self.desk.page = Page::Views;
@@ -570,8 +570,6 @@ impl TmdsApp {
         let before = share.asked_for();
         let page = egui::ScrollArea::vertical().id_salt("share");
         page.auto_shrink([false, false]).show(ui, |ui| {
-            leaves = ui.button("Back").clicked();
-            ui.add_space(4.0);
             ui.heading("Share this track");
             let wrapped = |ui: &mut egui::Ui, text: &str| {
                 ui.add(egui::Label::new(text).wrap());
@@ -709,9 +707,6 @@ impl TmdsApp {
             share.is_wanted = true;
             share.trouble = None;
             ui.ctx().request_repaint();
-        }
-        if leaves {
-            self.desk.page = Page::Views;
         }
     }
 

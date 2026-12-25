@@ -92,7 +92,7 @@ impl TracksView {
                 // In one line, however narrow the place is.
                 ui.spacing_mut().button_padding.x = 2.0;
                 let w = &mut Widgets::new(ui, &self.playback.studio);
-                let button = egui::Button::new("Watch it").min_size(rect.size());
+                let button = egui::Button::new("Watch").min_size(rect.size());
                 self.watch_it(w, button, too_soon);
             });
         }

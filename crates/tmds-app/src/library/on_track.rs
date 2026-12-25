@@ -170,6 +170,8 @@ pub struct Links {
     /// What the person has switched on or off themselves, for when it comes again.
     pub ticked: HashMap<String, bool>,
     pub here: best::Here,
+    /// Of which lists the views have the best ones.
+    pub told_best: Option<best::Known>,
 }
 
 /// In a browser nobody joins, and what is only about programs takes no room there.
@@ -213,6 +215,7 @@ impl Links {
         self.watch = None;
         self.starts = OnceCell::new();
         self.awaited = None;
+        self.told_best = None;
         self.blocks = super::own_blocks::Known::default();
     }
 
@@ -492,6 +495,7 @@ impl TmdsApp {
         self.put_back(follows.back, true);
         self.tell_of_others(others);
         self.follow_best();
+        self.tell_best_ones();
         self.bring_ghosts();
         self.watch_on();
         self.tidy_links();

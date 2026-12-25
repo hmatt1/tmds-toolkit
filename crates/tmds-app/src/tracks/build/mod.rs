@@ -73,6 +73,12 @@ pub struct Builder {
     names_for: Option<(Environment, Language)>,
     /// Why nobody knows what goes with what.
     broken: [Option<String>; 3],
+    /// The place from which it was opened, by its name: the way out leads there, and not to the track that was open before.
+    behind: Option<String>,
+    /// Somebody has just gone out that way.
+    is_left: bool,
+    /// How wide it is: whoever has begun here has not seen the track itself yet, whose view would know it.
+    room: f32,
     /// The id of the track that is in it, or was in it when the app was closed. Empty: none.
     last: String,
     /// That one is from another time and still to be opened, as soon as the library has brought it.
@@ -109,6 +115,27 @@ impl Builder {
     /// Whether a track is being built now.
     pub(in crate::tracks) fn is_open(&self) -> bool {
         self.work.is_some()
+    }
+
+    /// The id of the track that was in it when the app was closed, as long as that is still to be opened.
+    pub(in crate::tracks) fn last_one(&self) -> Option<&str> {
+        self.opens_last.then_some(self.last.as_str())
+    }
+
+    /// Whether the way out leads to another page.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(in crate::tracks) fn leads_out(&self) -> bool {
+        self.behind.is_some()
+    }
+
+    pub(in crate::tracks) fn set_behind(&mut self, place: Option<&str>) {
+        if self.behind.as_deref() != place {
+            self.behind = place.map(str::to_owned);
+        }
+    }
+
+    pub(in crate::tracks) fn has_been_left(&mut self) -> bool {
+        std::mem::take(&mut self.is_left)
     }
 
     /// A block of the track that somebody wants to have in their library.
@@ -777,27 +804,33 @@ impl Builder {
 
 impl TracksView {
     /// The button of a new track in this environment.
-    pub(super) fn new_track_button(&self, ui: &mut egui::Ui, text: &str, env: Environment) {
+    /// Whether it was pressed.
+    pub(super) fn new_track_button(&self, ui: &mut egui::Ui, text: &str, env: Environment) -> bool {
         let hover = format!(
             "A new {} track, out of the game's own blocks. It begins with a start.",
             env.name()
         );
         let studio = &self.playback.studio;
         let button = egui::Button::new(text);
-        Widgets::new(ui, studio).button(button, &hover, || BuildNew {
-            open: true,
-            ..BuildNew::of(EnvironmentName::from(env))
-        });
+        let is_pressed = Widgets::new(ui, studio).button_here(button, &hover);
+        if is_pressed {
+            studio.send(BuildNew {
+                open: true,
+                ..BuildNew::of(EnvironmentName::from(env))
+            });
+        }
+        is_pressed
     }
 
-    /// The tracks that are built here, above those of the saves.
-    pub(super) fn built_list(&self, ui: &mut egui::Ui) {
+    /// The tracks that are built here, above those of the saves. Whether one was opened, or a new one begun.
+    pub(super) fn built_list(&self, ui: &mut egui::Ui) -> bool {
+        let mut is_opened = false;
         ui.add_space(6.0);
         ui.strong("Built here");
         ui.horizontal_wrapped(|ui| {
             ui.label("New track:");
             for env in Environment::ALL {
-                self.new_track_button(ui, env.name(), env);
+                is_opened |= self.new_track_button(ui, env.name(), env);
             }
         });
         let are_stored = self.playback.state().building.are_stored();
@@ -833,10 +866,32 @@ impl TracksView {
                 let mut w = Widgets::new(ui, &self.playback.studio);
                 let text = list::two_lines(w.ui, &name, &small);
                 let button = egui::Button::selectable(shown == Some(number), text);
-                w.button(button, "Build on it, or drive on it", || open(number));
+                if w.button_here(button, "Build on it, or drive on it") {
+                    self.playback.studio.send(open(number));
+                    is_opened = true;
+                }
             });
         }
         ui.add_space(6.0);
+        is_opened
+    }
+
+    /// The left half of the page *Build*. Whether a track was opened: in the builder, or `false` to be looked at.
+    pub(super) fn your_tracks_part(&mut self, ui: &mut egui::Ui) -> Option<bool> {
+        if !self.has_tracks() {
+            return None;
+        }
+        self.make_rows();
+        let is_built = self.built_list(ui);
+        ui.separator();
+        ui.add_space(6.0);
+        ui.strong("Built in the game");
+        let is_shown = self.own_list(ui);
+        if is_shown {
+            // As from every other list.
+            self.leave_the_builder_for_another();
+        }
+        (is_built || is_shown).then_some(is_built)
     }
 
     /// Works out what goes with what, for the environment of the track in the builder first. A few hundredths of a second for each, once.
@@ -890,6 +945,7 @@ impl TracksView {
         let Some((kit, (number, track))) = found else {
             if let Some(w) = self.builder.work.take() {
                 self.leave_the_builder(w.solves.is_some());
+                self.builder.is_left = self.builder.behind.is_some();
             }
             return false;
         };
@@ -1005,7 +1061,14 @@ impl TracksView {
         self.own.listed = !solved;
         self.view_id = None;
         // Where the list has the window to itself, it is what one goes back to. A puzzle itself has the way to go on with it.
-        if self.width < crate::viewers::Panels::ONE {
+        // Whoever goes out to another page goes back to neither.
+        let room = if self.width > 0.0 {
+            self.width
+        } else {
+            self.builder.room
+        };
+        let is_alone = room < crate::viewers::Panels::ONE;
+        if is_alone && self.builder.behind.is_none() {
             self.panels = Some(crate::viewers::Panels {
                 list: !solved,
                 info: false,
@@ -1022,8 +1085,10 @@ impl TracksView {
     pub(super) fn builder_ui(&mut self, ui: &mut egui::Ui) -> bool {
         self.end_test_drive(ui.ctx());
         if !self.follow_the_builder() {
-            return false;
+            // Nothing is shown in between.
+            return self.builder.is_left;
         }
+        self.builder.room = ui.available_width();
         self.name_the_blocks(ui.ctx());
         self.follow_yours();
         if self.sound_open.get() && crate::keys::leaves_card(ui.ctx()) {

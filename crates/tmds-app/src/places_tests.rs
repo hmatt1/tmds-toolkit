@@ -1,0 +1,191 @@
+//! The places of the app, and the ways between them (`docs/studio/layout.md`), with a mouse. For fingers they are in `app_phone_tests.rs`.
+
+use super::*;
+
+impl App {
+    /// With the game, on Home, as somebody finds it.
+    fn at_home(store: Box<dyn Store>) -> Self {
+        let mut a = Self::with([1280, 800], store);
+        a.stays_home = true;
+        a.load();
+        if a.app.desk.game.is_none() {
+            a.open(&rom_path());
+        }
+        a.app.desk.notices.clear();
+        a.frames(3);
+        a
+    }
+
+    fn page(&self) -> Page {
+        self.app.desk.page
+    }
+
+    /// The race that is open.
+    fn race(&self) -> Option<String> {
+        let shell = self.app.host.shell();
+        let session = shell.session();
+        session.state().race.as_ref().map(|r| r.source.name())
+    }
+}
+
+/// The game opens on Home, whose main button leads to what was there the last time; and that is remembered.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn home_leads_on_to_where_somebody_was() {
+    let memory = Memory::default();
+    let mut a = App::at_home(Box::new(memory.clone()));
+    assert_eq!(a.page(), Page::Home);
+    a.says("Go on with");
+    a.click("Stadium A1");
+    a.frames(4);
+    assert_eq!(
+        (a.view(), a.race().as_deref()),
+        ("Tracks", Some("sta/practice/0"))
+    );
+    a.goes_back("Home");
+    // Another track, from the tile that says what one does there.
+    a.click("Drive");
+    a.frames(3);
+    assert_eq!(a.page(), Page::Tracks);
+    a.click("Stadium A3");
+    a.frames(4);
+    assert_eq!(a.race().as_deref(), Some("sta/practice/2"));
+    a.goes_back("Tracks");
+    assert_eq!(a.page(), Page::Tracks);
+    a.goes_back("Home");
+    a.says("Stadium A3");
+    a.visit("Cars");
+    for _ in 0..60 {
+        a.app.host.turn_by(&a.w.ctx, 0.0);
+        a.frames(1);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    drop(a);
+    // The next day.
+    let mut a = App::at_home(Box::new(memory));
+    assert_eq!(a.page(), Page::Home);
+    a.says("Go on with");
+    a.click("Cars");
+    a.frames(3);
+    assert_eq!(a.view(), "Cars");
+}
+
+/// What is typed finds a track, and the filters leave out what they say.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_track_is_found_and_opened() {
+    let mut a = App::at_home(Box::new(Memory::default()));
+    a.visit("Tracks");
+    a.frames(2);
+    a.press("Rally");
+    a.frames(2);
+    assert!(a.sees("Rally A1") && !a.sees("Stadium A1"), "{}", a.w.text);
+    a.press("Platform");
+    a.frames(2);
+    a.says("Platform tracks");
+    assert!(!a.sees("Rally A1"), "{}", a.w.text);
+    a.press("Yours");
+    a.press("Everywhere");
+    a.frames(2);
+    a.says("Tracks that you build are here");
+    a.press("All");
+    a.click("Search");
+    let app = &mut a.app;
+    a.w.frame(vec![egui::Event::Text("desert easy b2".into())], |ui| {
+        eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+    });
+    a.frames(2);
+    assert!(!a.sees("Desert B1") && a.sees("Desert B2"), "{}", a.w.text);
+    a.click("Desert B2");
+    a.frames(4);
+    assert_eq!(a.race().as_deref(), Some("des/easy/1"));
+}
+
+/// A medal's ghost drives as soon as somebody has picked its track among the replays.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn medal_ghosts_can_be_watched() {
+    let mut a = App::at_home(Box::new(Memory::default()));
+    a.click("Watch ghosts");
+    a.frames(2);
+    a.says("Your drives are stored here by themselves");
+    a.press("Medal ghosts");
+    a.frames(3);
+    assert!(!a.sees("Platform"), "they have none:\n{}", a.w.text);
+    a.click("Stadium A2");
+    let patience = crate::test_ui::Patience::new();
+    while !a.app.host.studio().read().stage.transport.playing {
+        a.app.host.turn_by(&a.w.ctx, 1.0 / 60.0);
+        a.frames(1);
+        patience.check("the race");
+    }
+    assert_eq!(a.race().as_deref(), Some("sta/practice/1"));
+    a.goes_back("Replays");
+    assert_eq!(a.page(), Page::Replays);
+}
+
+/// Out of the builder it goes to the place from which somebody went there, and the track is on the list.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn building_leads_back_to_build() {
+    let mut a = App::at_home(Box::new(Memory::default()));
+    a.visit("Build");
+    a.frames(2);
+    a.says("None yet. A track that you build is stored here by itself.");
+    a.press("Desert");
+    a.frames(10);
+    a.says("Fits here");
+    a.press("< Build");
+    a.frames(4);
+    assert_eq!(a.page(), Page::Build);
+    a.says("My track");
+    // On with it, from Home as well.
+    a.visit("Home");
+    a.frames(2);
+    a.says("My track");
+    // From an open track the way out leads to that.
+    a.visit("Tracks");
+    a.frames(2);
+    a.click("Stadium A1");
+    a.frames(4);
+    a.click("Build on this track");
+    a.frames(10);
+    a.says("Fits here");
+    a.press("< Tracks");
+    a.frames(4);
+    assert_eq!(a.view(), "Tracks");
+    a.press("    Tracks");
+    a.frames(2);
+    assert_eq!(a.page(), Page::Tracks);
+}
+
+/// A drive goes into a file from its row, without its track.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_ghost_is_given_away_from_the_replays() {
+    let dir = Folder::new("replays");
+    let medal = tmds_core::ghosts::MedalGhost {
+        source: tmds_core::tracks::TrackSource::parse("sta/easy/0").expect("a race"),
+        medal: tmds_core::ghosts::Medal::Silver,
+    };
+    let path = medal.path().expect("a path");
+    let read = rom().with_views(|_, vfs| vfs.read_path(&path).expect("reads").into_owned());
+    let bytes = read.expect("its files");
+    let mut a = App::at_home(Box::new(Memory::default()));
+    a.open(&dir.file("friend.ghost", &bytes));
+    a.app.desk.notices.clear();
+    a.visit("Replays");
+    a.frames(2);
+    a.press("From others");
+    a.frames(2);
+    a.says("Stadium B1");
+    a.press("Save as a file");
+    a.load();
+    let saved = a.app.desk.ghost_saver.saved.pop().expect("a file");
+    assert_eq!(saved, ("friend.ghost".to_owned(), bytes));
+    a.says("Saved as friend.ghost.");
+    // One of a friend's is none of one's own.
+    a.press("Yours");
+    a.frames(2);
+    assert!(!a.sees("Save as a file"));
+}

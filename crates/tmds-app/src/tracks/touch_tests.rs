@@ -692,7 +692,7 @@ fn it_comes_with_a_finger_and_goes_with_a_key() {
     assert!(p.w.find("Gas").is_none() && has_the_window(&p.w.ctx).is_none());
 }
 
-/// Behind the line, when the drive is stored by itself: the field where the thumb was on the gas drives again, and "Watch it" is where "Pause" was. Not at once.
+/// Behind the line, when the drive is stored by itself: the field where the thumb was on the gas drives again, and "Watch" is where "Pause" was. Not at once.
 #[test]
 fn the_thumb_drives_again() {
     for size in [UPRIGHT, LYING] {
@@ -720,7 +720,7 @@ fn the_thumb_drives_again() {
         assert!(p.w.find("Gas").is_none(), "it is the large one by now");
         p.frame(vec![touch(6, TouchPhase::End, gas)]);
         assert!(p.wheel(Wheel::finish_raw).is_some(), "{size:?}: not meant");
-        let watch = p.w.find("Watch it").expect("there");
+        let watch = p.w.find("Watch").expect("there");
         let apart = (watch.center() - pause.center()).length();
         assert!(apart < 2.0, "{size:?}: {watch:?} {pause:?}");
         p.wait("the race is over", |p| {

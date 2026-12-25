@@ -30,6 +30,9 @@ mod on_track_tests;
 /// Phones and small tablets.
 #[path = "app_phone_tests.rs"]
 mod phone_tests;
+/// Home, and the ways from there.
+#[path = "places_tests.rs"]
+mod places_tests;
 /// Exporting and importing it, and ghosts in it.
 #[path = "library/share_tests.rs"]
 mod share_tests;
@@ -75,6 +78,8 @@ fn logged() -> String {
 struct App {
     app: TmdsApp,
     w: Window,
+    /// These tests are about what is behind Home, so a game that opens is followed by *Go on*. Not for those of Home itself.
+    stays_home: bool,
 }
 
 impl App {
@@ -101,6 +106,7 @@ impl App {
         Self {
             app: TmdsApp::new(&cc, Library::new(store)),
             w,
+            stays_home: false,
         }
     }
 
@@ -164,7 +170,71 @@ impl App {
             assert!(i < 60_000, "never loads");
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
+        self.goes_on();
         self.frames(3);
+    }
+
+    /// By the bar to one of its places, or to a part of the game, wherever the bar is: on a phone first out of what is open, and by *More*.
+    fn visit(&mut self, name: &str) {
+        let inside = [
+            "Blocks",
+            "Cars",
+            "Pictures",
+            "Sounds",
+            "Texts",
+            "Game files",
+        ];
+        if inside.contains(&name) {
+            self.visit("Explore the game");
+        }
+        for _ in 0..4 {
+            let is_there = |w: &Window, name: &str| w.places.iter().any(|(t, _)| t == name);
+            let is_on_a_phone = crate::phone::held(&self.w.ctx) != crate::phone::Held::No;
+            let is_in_it = self.app.desk.page == Page::Views && self.app.leads_back().is_some();
+            if is_in_it && is_on_a_phone {
+                let behind = self.app.name_behind();
+                self.goes_back(&behind);
+            } else if is_there(&self.w, name) {
+                return self.press(name);
+            } else if self.app.desk.page == Page::More || inside.contains(&name) {
+                // Further down, in a low window.
+                let app = &mut self.app;
+                self.w.scroll_until(name, |ui| {
+                    eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+                });
+            } else {
+                self.press("More");
+            }
+            self.frames(2);
+        }
+        panic!("no way to {name}:\n{}", self.w.text);
+    }
+
+    /// The button at the top left, which says where it leads.
+    fn goes_back(&mut self, to: &str) {
+        self.press(&format!("    {to}"));
+        self.frames(1);
+    }
+
+    /// One of the views by its title: that of the tracks has no button of its own, since it is behind each track.
+    fn shows(&mut self, title: &str) {
+        match title {
+            flow::FIRST_VIEW => self.opens_the_track(),
+            part => self.visit(part),
+        }
+    }
+
+    /// To what was open last.
+    fn opens_the_track(&mut self) {
+        self.app.explore(flow::FIRST_VIEW);
+        self.frames(2);
+    }
+
+    fn goes_on(&mut self) {
+        let desk = &mut self.app.desk;
+        if desk.page == Page::Home && desk.game.is_some() && !self.stays_home {
+            desk.page = Page::Views;
+        }
     }
 
     fn open(&mut self, path: &Path) {
@@ -326,12 +396,12 @@ fn a_save_without_a_rom_asks_for_the_rom() {
         // A single file of the game is shown on top of it, with a way back.
         a.open(&dir.file("one.nsbmd", &synth::Spec::new(1).build()));
         assert!(a.app.desk.single.is_some() && a.w.find("Now add your game").is_none());
-        a.click("Back to your save");
+        a.goes_back("Your save");
         a.frames(1);
         assert!(a.w.find("Now add your game").is_some());
         // Both are in the library. The save is kept, the file is only open.
         a.app.desk.notices.clear();
-        a.click("Library");
+        a.visit("Library");
         for button in ["Close", "Move to the bin"] {
             a.click(button);
             a.load();
@@ -746,7 +816,7 @@ fn a_single_file_on_a_phone() {
                 "Reset view",
                 "Hex",
                 "a single model",
-                "Back to your save",
+                "    Your save",
                 "Library",
             ] {
                 assert!(a.sees(said), "{size:?}: {said}\n{}", a.w.text);
@@ -760,12 +830,12 @@ fn a_single_file_on_a_phone() {
                 assert_ne!(a.w.find("SHA-1"), hash, "scrolls");
                 assert_eq!(a.w.middle_of("Hex"), tab);
             }
-            a.click("Back to your save");
+            a.goes_back("Your save");
             a.frames(2);
             assert!(a.w.find("Now add your game").is_some() && !a.sees("Hex"));
         }
         // It is still open, and can be looked at again.
-        a.click("Library");
+        a.visit("Library");
         // The list is below what can be done here: on a phone somebody scrolls to it.
         let size = a.w.size;
         a.w.size[1] = 1000;
@@ -775,7 +845,7 @@ fn a_single_file_on_a_phone() {
         a.w.size = size;
         a.frames(2);
         assert!(a.sees("Reset view"));
-        a.click("Back to the library");
+        a.goes_back("Library");
         a.w.size[1] = 1000;
         a.frames(2);
         assert!(a.sees("Single files"));
@@ -1179,7 +1249,7 @@ fn a_3d_model_stays_in_sight_when_the_game_comes() {
 /// From the page of a changed block to the first track that has it, and back.
 #[test]
 #[ignore = "needs TMDS_ROM"]
-fn a_changed_block_goes_to_the_track() {
+fn a_changed_block_goes_opens_the_track() {
     let dir = Folder::new("block");
     let t = crate::model_view::glb_view_tests::thing(&rom(), "sta/0x07");
     let file = t.write(tmds_models::Light::Game, t.first_look());
@@ -1234,7 +1304,7 @@ fn a_rom_and_a_save_open_together_in_any_order() {
             assert_eq!(a.view(), "Tracks");
         }
         // Another save is listed beside it, also from another view.
-        a.click("Cars");
+        a.visit("Cars");
         a.open(&dir.file("new.sav", &one_track("SECOND")));
         assert_eq!(a.view(), "Tracks");
         for said in ["my", "FIRST", "new", "SECOND"] {
@@ -1250,7 +1320,7 @@ fn a_rom_and_a_save_open_together_in_any_order() {
         for (name, button) in [("SECOND", "Move to the bin"), ("FIRST", "Close")] {
             a.says(name);
             a.app.desk.notices.clear();
-            a.click("Library");
+            a.visit("Library");
             a.frames(1);
             let last = a.w.places.iter().rfind(|(t, _)| t == button);
             let at = last.expect("a button").1.center();
@@ -1259,7 +1329,7 @@ fn a_rom_and_a_save_open_together_in_any_order() {
                 eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
             });
             a.load();
-            a.click("Tracks");
+            a.opens_the_track();
             a.frames(2);
             assert!(!a.w.text.contains(name));
         }
@@ -1344,6 +1414,7 @@ fn a_game_opened_twice_is_there_once() {
     let mut old: Option<std::rc::Weak<RomSource>> = None;
     for speed in [1.0, 0.5] {
         a.app.show_game(Rc::new(rom()));
+        a.goes_on();
         if let Some(old) = old.take() {
             assert!(old.upgrade().is_none(), "the old game is still in memory");
         }
@@ -1412,7 +1483,7 @@ fn drives_do_not_go_with_the_game_unasked() {
     call(&a, "drive.step", json!({ "steps": 300 }));
     call(&a, "drive.stop", json!({ "keep": true, "name": "My best" }));
     a.frames(3);
-    a.click("Library");
+    a.visit("Library");
     a.frames(2);
     a.click("Close");
     a.frames(2);
@@ -1433,7 +1504,7 @@ fn drives_do_not_go_with_the_game_unasked() {
     a.says("My best");
     // Saved, nobody is asked.
     a.app.host.studio().tell_saved(1);
-    a.click("Library");
+    a.visit("Library");
     a.frames(2);
     a.click("Close");
     a.frames(2);

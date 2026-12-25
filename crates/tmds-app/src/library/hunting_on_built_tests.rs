@@ -269,7 +269,7 @@ fn a_test_drive_is_never_stored() {
         }
         for never in [
             "Against",
-            "Watch it",
+            "Watch",
             "tored as",
             "is stored",
             "than your best",

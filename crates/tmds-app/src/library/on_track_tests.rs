@@ -177,7 +177,7 @@ impl App {
     fn go_to_library(&mut self) {
         self.app.desk.notices.clear();
         self.frames(1);
-        self.press("Library");
+        self.visit("Library");
         self.turns(3);
     }
 
@@ -1092,7 +1092,7 @@ fn a_drive_that_is_only_open_is_asked_about() {
     }
 }
 
-/// "Watch it" begins where the race does for this person: with the countdown, if they have chosen that.
+/// "Watch" begins where the race does for this person: with the countdown, if they have chosen that.
 #[test]
 #[ignore = "needs TMDS_ROM"]
 fn watching_begins_with_the_countdown() {
@@ -1101,7 +1101,7 @@ fn watching_begins_with_the_countdown() {
         a.drive(90);
         a.call("playback.set", json!({ "countdown": countdown }));
         a.go_to_library();
-        a.press("Watch it");
+        a.press("Watch");
         let patience = Patience::new();
         let begun = loop {
             a.turns(1);
@@ -1258,7 +1258,7 @@ fn undone_drives_are_named_everywhere() {
     a.undo_key();
     a.track("sta/practice/0");
     for page in ["Cars", "Library"] {
-        a.press(page);
+        a.visit(page);
         a.turns(2);
         assert_eq!(said(&a), 1, "{page}");
     }
@@ -1535,7 +1535,7 @@ fn a_ghost_file_finds_its_track() {
         "sta/practice/0",
         "nobody is taken elsewhere unasked"
     );
-    a.press("Watch it");
+    a.press("Watch");
     a.rest();
     assert_eq!(
         (a.open_race().as_str(), a.watched().as_deref()),
@@ -1548,7 +1548,7 @@ fn a_ghost_file_finds_its_track() {
     a.open(&dir.file("Which.bin", &medal("sta/extreme/4", Medal::Bronze)));
     a.rest();
     a.says("It fits Stadium E4 or Stadium E5.");
-    a.press("Watch it");
+    a.press("Watch");
     a.turns(2);
     a.says("On which one was it driven?");
     a.press("Stadium E5");
@@ -1577,7 +1577,7 @@ fn a_ghost_file_finds_its_track() {
     a.open(&dir.file("Odd.bin", &made_up));
     a.rest();
     a.says("It fits none of the game's races, platform tracks and puzzles");
-    assert!(!a.sees("Watch it"));
+    assert!(!a.sees("Watch"));
 }
 
 /// A drive on a platform track is known elsewhere by its fingerprint: the game has no ghost there to compare it with.
@@ -1595,7 +1595,7 @@ fn a_platform_drive_as_a_file_elsewhere() {
     b.open(&dir.file("Anna.ghost", &file));
     b.rest();
     b.says("It was driven on Platform C2.");
-    b.press("Watch it");
+    b.press("Watch");
     b.rest();
     let there = ("pla/medium/1", Some("Anna"));
     assert_eq!((b.open_race().as_str(), b.watched().as_deref()), there);
@@ -1630,7 +1630,7 @@ fn a_drive_on_a_puzzle_is_there_the_next_time() {
     b.open(&dir.file("Anna.ghost", &file));
     b.rest();
     b.says("It was driven on Puzzle A2.");
-    b.press("Watch it");
+    b.press("Watch");
     b.rest();
     let there = ("puz/practice/1", Some("Anna"));
     assert_eq!((b.open_race().as_str(), b.watched().as_deref()), there);
@@ -1653,7 +1653,7 @@ fn a_drive_as_a_file_elsewhere() {
     b.open(&dir.file("Anna.ghost", &file));
     b.rest();
     b.says("Your ghost is stored on this device. It was driven on Stadium A1.");
-    b.press("Watch it");
+    b.press("Watch");
     b.rest();
     assert_eq!(
         (b.open_race().as_str(), b.watched().as_deref()),
@@ -2051,11 +2051,11 @@ fn the_views_are_as_they_were() {
     // Something else than usual, for every choice there is. A view that has not been drawn has no panels yet.
     let titles = a.titles();
     for t in &titles {
-        a.press(t);
+        a.shows(t);
         a.rest();
     }
     // The camera is taken with the next picture.
-    a.press("Tracks");
+    a.opens_the_track();
     a.rest();
     let mut other = Choices::new();
     let words = [
@@ -2106,11 +2106,11 @@ fn the_views_are_as_they_were() {
     a.take(&other);
     // Only the view that is shown is asked: nobody can choose anything in another one.
     for t in &titles {
-        a.press(t);
+        a.shows(t);
         a.rest();
     }
     let view = "Cars";
-    a.press(view);
+    a.shows(view);
     a.rest();
     let mut told = a.told();
     assert_eq!(told, other);
@@ -2118,7 +2118,7 @@ fn the_views_are_as_they_were() {
     let mut b = with_game(&memory);
     assert_eq!(b.view(), view);
     for t in &titles {
-        b.press(t);
+        b.shows(t);
         b.rest();
         if t == "Tracks" {
             assert_eq!(b.open_race(), "sta/easy/3");
@@ -2131,7 +2131,7 @@ fn the_views_are_as_they_were() {
     b.rest();
     b.open(&rom_path());
     for t in &titles {
-        b.press(t);
+        b.shows(t);
         b.rest();
     }
     assert_eq!(b.told(), other);
@@ -2248,7 +2248,7 @@ fn two_windows_share_what_somebody_likes() {
     b.rest();
     assert_eq!(b.open_race(), "sta/practice/0");
     assert_eq!(json!(b.told()), json!({ "tracks.markers": false }));
-    b.press("Cars");
+    b.visit("Cars");
     b.rest();
     a.comes_back();
     a.rest();
@@ -2435,8 +2435,7 @@ impl crate::library::store::Note for Paper {
 #[test]
 #[ignore = "needs TMDS_ROM"]
 fn what_crashes_is_not_opened_again() {
-    const STOPPED: &str =
-        "soon after it had opened what you were looking at. So it begins with the first track now.";
+    const STOPPED: &str = "soon after it had opened what you were looking at. So \"Go on\" leads to the first track now.";
     let memory = Memory::default();
     let paper = Paper::default();
     let start = |runs: u64| {
@@ -2452,7 +2451,7 @@ fn what_crashes_is_not_opened_again() {
     a.press("More options");
     a.rest();
     a.press("Start, checkpoints, finish");
-    a.press("Cars");
+    a.visit("Cars");
     a.rest();
     drop(a);
     // It runs for some time.
@@ -2487,13 +2486,13 @@ fn what_crashes_is_not_opened_again() {
         (a.view(), a.open_race().as_str()),
         ("Tracks", "sta/practice/0")
     );
-    a.press("Cars");
+    a.visit("Cars");
     a.rest();
     drop(a);
     // A crash before anything of another time was open is nobody's fault.
     let mut a = start(600);
     assert_eq!(a.view(), "Cars");
-    a.press("Tracks");
+    a.opens_the_track();
     a.rest();
     drop(a);
     paper.put(Some(true));
@@ -2502,7 +2501,7 @@ fn what_crashes_is_not_opened_again() {
     drop(a);
     // Nothing is noted with the box unticked, and nothing is left when everything is forgotten.
     let mut a = start(600);
-    a.press("Cars");
+    a.visit("Cars");
     a.rest();
     a.app.act(&pages::Act::Close(pages::Thing::Game), &a.w.ctx);
     a.rest();
@@ -2959,7 +2958,7 @@ fn no_ghosts_name_is_logged() {
     a.rest();
     a.open(&dir.file(&format!("{FILE}.bin"), &medal("des/easy/1", Medal::Gold)));
     a.rest();
-    a.press("Watch it");
+    a.press("Watch");
     a.rest();
     a.track("sta/practice/0");
     memory.0.lock().expect("the memory").on_keep = Some(Trouble::Full);

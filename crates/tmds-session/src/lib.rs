@@ -126,7 +126,7 @@ pub use runs::{
     CarAt, Driven, Ending, MAX_RUNS, MAX_STEPS, OF_A_RUN, Press, Rewrite, Run, RunButton,
     presses_of, to_make,
 };
-pub use score::{Retries, Score, best_is_called, retries_text};
+pub use score::{Retries, Score, best_is_called, goals_of, retries_text};
 pub use session::{Answer, Behind, Session, Stage, State, Waiting};
 pub use shape::{EnvironmentName, EventName, Needs, Options, Overwrite, Shape, Visit};
 pub use sounds::{

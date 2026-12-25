@@ -12,7 +12,7 @@ use crate::viewers::SourceView as _;
 /// With the bars of a browser and, as an installed app, without them.
 const UPRIGHT: [[u32; 2]; 4] = [[360, 560], [360, 640], [390, 664], [430, 932]];
 const LYING: [[u32; 2]; 4] = [[640, 300], [667, 320], [844, 340], [932, 430]];
-/// How wide the app's menu is there.
+/// How wide the app's menu is there. Upright the same ways are in the app's row at the top.
 const MENU: f32 = 112.0;
 
 struct Phone {
@@ -29,6 +29,8 @@ fn draw(v: &mut TracksView, ui: &mut egui::Ui) {
                 |ui| v.beside(ui),
             );
         });
+    } else if held(ui.ctx()) == Held::Upright {
+        egui::Panel::top("head").show(ui, |ui| ui.horizontal(|ui| v.beside(ui)));
     }
     v.ui(ui);
 }

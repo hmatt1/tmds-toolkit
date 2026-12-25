@@ -122,6 +122,12 @@ impl Shared {
         }
     }
 
+    /// Away from the page with the switch.
+    fn leaves_the_page(&mut self) {
+        self.a.opens_the_track();
+        self.a.frames(1);
+    }
+
     /// With the mouse, as a person does it.
     fn switch_on(&mut self) {
         self.a.click("Programs and AI");
@@ -466,8 +472,7 @@ fn the_way_to_the_guide_for_programs() {
 fn no_button_moves_under_a_hand() {
     let mut s = Shared::with_race("join-line");
     s.switch_on();
-    s.click_last("Programs and AI");
-    s.a.frames(3);
+    s.leaves_the_page();
     let there = buttons(&s);
     let mut programs = Vec::new();
     for name in ["one", "another with a very long name indeed", "a third"] {
@@ -514,11 +519,16 @@ fn no_button_moves_under_a_hand() {
     s.a.frames(5);
     assert!(!s.a.app.host.door.is_open());
     assert_eq!(buttons(&s), there);
-    // Its card speaks of these buttons: open and shut.
-    for _ in 0..2 {
-        s.click_last("Programs and AI");
-        s.a.frames(3);
-    }
+    // The pointer leaves the line, which goes then.
+    s.a.w.click_at(egui::pos2(4.0, 600.0), |ui| {
+        eframe::App::ui(&mut s.a.app, ui, &mut eframe::Frame::_new_kittest());
+    });
+    s.a.frames(2);
+    // The page speaks of these buttons: there, and away again.
+    s.click_last("Programs and AI");
+    s.a.frames(3);
+    s.a.says("Put back, in the line at the top");
+    s.leaves_the_page();
     assert!(
         s.a.w.find("Put back").is_none(),
         "nothing is left to be said"
@@ -962,6 +972,11 @@ mod videos {
             self.a.frames(3);
             self.a.says("They can save videos into this folder");
             self.a.says("0.0 GB of the 20.0 GB");
+            // The same is on the card over the race.
+            self.leaves_the_page();
+            self.a.click("More\u{2026}");
+            self.a.frames(3);
+            self.a.says("They can save videos into this folder");
             folder
         }
 
@@ -1159,12 +1174,12 @@ mod videos {
         assert!(is_over(&mut s, p, job).0);
         let (job, p) = begin(&mut s);
         s.a.frames(3);
-        s.a.click("Programs and AI");
+        s.a.click("More\u{2026}");
         s.a.frames(3);
         s.a.click("Cancel");
         assert!(is_over(&mut s, p, job).0);
         s.a.frames(3);
-        s.a.click("Programs and AI");
+        s.a.click("More\u{2026}");
         s.a.frames(3);
         // They do not want any videos from programs any more.
         let (job, p) = begin(&mut s);
@@ -2183,8 +2198,7 @@ fn a_program_drives_a_platform_track() {
 fn the_line_stays_beside_the_large_fields() {
     let mut s = Shared::with_game("join-touch");
     s.switch_on();
-    s.click_last("Programs and AI");
-    s.a.frames(3);
+    s.leaves_the_page();
     let there = buttons(&s);
     s.tap("Drive");
     s.until("the start", |s| {

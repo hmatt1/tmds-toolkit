@@ -253,7 +253,7 @@ A checksum is the SHA-1 of the whole `.hzc` file, or 20 zero bytes as in 3.1.
 | `drive_cmd.rs`: `--include-track` | **yes:** asks `plain()`. Otherwise a game's track with one own block would go into the file as if it were the person's. **Done** |
 | **Library** `on_track.rs`: `prints`, `know_own_tracks` | no: they place the game's and the saves' tracks, without blocks |
 | `on_track.rs`: `know_built_tracks` | by the builder's `packed`, with way 2 |
-| `on_track.rs`: the sentence and *Watch it* for a drive whose track is not found | **yes:** by part 4. Otherwise it says *Open the save which has that track*, which is wrong here |
+| `on_track.rs`: the sentence and *Watch* for a drive whose track is not found | **yes:** by part 4. Otherwise it says *Open the save which has that track*, which is wrong here |
 | **Training** (`tmds-py`, `store.rs`, `course.rs`) | no: it keys by fingerprint **and** meshes |
 
 **For those who build the window** (`tmds-app`, on `blocks`), where the picture would not follow the race:
@@ -625,7 +625,7 @@ A `.tmdsblock` is opened like any file: dropped, picked, or out of the library. 
 ### 8.3 Drives
 
 - **A drive on it is stored like any other,** under the name of its layout, and never as one on the game's track. The list of the library knows from part 4 (4.2) which track of the game that is with which shapes.
-- ***Watch it*** opens that track with the block out of the library. If the block is not there, it says which one is missing. If it is in the recycle bin, it says that with its name, and one button does both: *Put it back and watch*.
+- ***Watch*** opens that track with the block out of the library. If the block is not there, it says which one is missing. If it is in the recycle bin, it says that with its name, and one button does both: *Put it back and watch*.
 - **Only the layout of the whole track says which block it was.** Where the drive names no raised shape, that can mean two things (3.1): nobody drives on a raised piece there, or it was the game's own. So a block that has the shapes a drive names is put on the track first, unseen, and the fingerprints are compared. If they differ, the next one is tried, and if none is right, the block counts as missing.
 - **An old tab beside a new one** (a version from before there were blocks) writes the list anew, and leaves out on which blocks a drive was made and by which rules. The next version that knows them reads each such drive once and puts both back (`Edit::Know`, `Learnt`). It is known by that: a drive from the toolkit whose rules are missing.
 - **A drive that was *added* by the version before blocks** has its rules on the list, and nothing of its block. So one that was made on none of the tracks that are here is read as well, once in each visit.

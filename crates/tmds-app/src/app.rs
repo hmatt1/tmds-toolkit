@@ -17,7 +17,6 @@ use crate::phone::Held;
 use crate::site::News;
 use crate::viewers::SourceView;
 use flow::Desk;
-#[cfg(not(target_arch = "wasm32"))]
 use flow::Page;
 
 /// Kept drives when a game is closed.
@@ -33,6 +32,9 @@ mod flow;
 /// Blocks that are changed here, on their way into the library.
 #[path = "library/made_blocks.rs"]
 mod made_blocks;
+/// The bar with the places, and the pages that lead on.
+#[path = "places.rs"]
+mod places;
 /// Programs that join.
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "programs.rs"]
@@ -256,6 +258,16 @@ impl Startup {
             (None, None) => {}
         }
         Ok((file, startup))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Startup {
+    /// Whether it asks for something that is on a page of its own.
+    fn leads_somewhere(&self) -> bool {
+        let is_asked = self.view.is_some() || self.open.is_some() || self.tab.is_some();
+        // The tracks in it.
+        is_asked || self.save.is_some()
     }
 }
 
@@ -500,6 +512,8 @@ impl TmdsApp {
         let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
         match startup_mode(&titles, self.mode, startup) {
             Ok(_) if single && startup.view.is_none() => {}
+            // Nothing to go to: the app begins where it always does.
+            Ok(_) if !startup.leads_somewhere() => {}
             Ok(mode) => {
                 self.mode = mode;
                 self.desk.page = Page::Views;
@@ -566,11 +580,13 @@ impl TmdsApp {
             }
             return true;
         }
-        if crate::model_view::save_card::back(ctx, does) || self.leaves_page(does) {
+        if crate::model_view::save_card::back(ctx, does) {
             return true;
         }
+        // What is open in a view comes before the way out of it.
+        let is_shown = self.desk.page == Page::Views;
         let shown = self.mode.and_then(|i| self.source_views.get_mut(i));
-        shown.is_some_and(|v| v.back(does))
+        shown.filter(|_| is_shown).is_some_and(|v| v.back(does)) || self.leaves_page(does)
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -592,15 +608,15 @@ impl TmdsApp {
             crate::model_view::save_card::back(ctx, false),
         ];
         let over = over.into_iter().filter(|is| *is).count();
-        let pages = self.pages_deep(self.desk.page);
+        let is_shown = self.desk.page == Page::Views;
         // Out of the block editor it goes on to the page from which somebody went there.
-        let behind = match self.block_from {
-            Some((CameFrom::Page(page), true)) if pages == 0 => self.pages_deep(page),
-            _ => 0,
+        let pages = match self.block_from {
+            Some((CameFrom::Page(page), true)) if is_shown => self.pages_deep(page),
+            _ => self.pages_deep(self.desk.page),
         };
         let shown = self.mode.and_then(|i| self.source_views.get_mut(i));
-        let shown = shown.filter(|_| pages == 0);
-        over + pages + behind + shown.map_or(0, |v| v.back_deep())
+        let shown = shown.filter(|_| is_shown);
+        over + pages + shown.map_or(0, |v| v.back_deep())
     }
 
     /// Somebody has asked for it on the page of a changed block.
@@ -751,6 +767,23 @@ impl TmdsApp {
         }
     }
 
+    /// For whoever reports a mistake: with what is drawn, and how long the game took to open.
+    fn how_it_runs(&self) -> Vec<String> {
+        let mut all = vec![format!("Drawn with {} ({})", self.backend, self.adapter)];
+        if let Some(took) = self.desk.from_library {
+            let ms = took.as_secs_f64() * 1e3;
+            all.push(format!("Your game came out of the library in {ms:.0} ms"));
+        } else if let Some(t) = &self.last_load {
+            let ms = |d: web_time::Duration| d.as_secs_f64() * 1e3;
+            let size = human_size(t.size as u64);
+            let (read, hash) = (ms(t.read), ms(t.hash));
+            all.push(format!(
+                "Last file: {size}, read in {read:.0} ms, checked in {hash:.0} ms"
+            ));
+        }
+        all
+    }
+
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         self.films.line(ui);
         if crate::phone::held(ui.ctx()) != Held::Lying {
@@ -758,7 +791,6 @@ impl TmdsApp {
         }
         ui.horizontal(|ui| {
             let progress = self.loader.progress();
-            let busy = progress.is_some();
             if let Some(progress) = progress {
                 ui.spinner();
                 ui.label(progress);
@@ -772,35 +804,6 @@ impl TmdsApp {
                     self.after_loading(&ui.ctx().clone());
                 }
                 ui.separator();
-            }
-            let is_phone = crate::phone::held(ui.ctx()) != Held::No;
-            #[cfg(not(target_arch = "wasm32"))]
-            if !is_phone {
-                self.programs_button(ui);
-                ui.separator();
-            }
-            if !is_phone {
-                ui.label(format!("Renderer: wgpu / {}", self.backend))
-                    .on_hover_text(&self.adapter);
-            }
-            if busy || is_phone {
-                // Said already.
-            } else if let Some(took) = self.desk.from_library {
-                ui.separator();
-                let ms = took.as_secs_f64() * 1e3;
-                ui.label(format!("Your game came out of the library in {ms:.0} ms"));
-            } else if let Some(t) = &self.last_load {
-                ui.separator();
-                ui.label(format!(
-                    "Last load: {} in {:.0} ms read + {:.0} ms SHA-1",
-                    human_size(t.size as u64),
-                    t.read.as_secs_f64() * 1e3,
-                    t.hash.as_secs_f64() * 1e3
-                ));
-            } else if !self.desk.is_starting() {
-                // Until then it may still come.
-                ui.separator();
-                ui.label("No file loaded");
             }
             let of_files = self.files.as_ref().and_then(|f| f.error.as_ref());
             if let Some(err) = self.error.as_ref().or(of_files) {
@@ -820,21 +823,6 @@ impl TmdsApp {
             }
         });
     }
-}
-
-/// One button for each view, and the file browser's. `shown`: `Some(None)` is the file browser, `None` another page. Whether one was
-/// clicked, be it the one that is shown.
-fn mode_buttons<'a>(
-    ui: &mut egui::Ui,
-    shown: &mut Option<Option<usize>>,
-    titles: impl Iterator<Item = &'a str>,
-) -> bool {
-    let titles = titles.enumerate().map(|(i, t)| (Some(i), t));
-    let mut clicked = false;
-    for (mode, title) in titles.chain([(None, flow::FILES_VIEW)]) {
-        clicked |= ui.selectable_value(shown, Some(mode), title).clicked();
-    }
-    clicked
 }
 
 /// The latest uncaptured GPU error in the status bar, in what is left of its one line: a message may have many lines, and
@@ -921,12 +909,12 @@ impl eframe::App for TmdsApp {
             self.bars(ui);
         }
         self.hide_others();
-        // On a phone the line is only there if it says something: a new version, too.
+        // The line is only there if it says something: a new version, too.
         let is_below = crate::phone::held(&ctx) != Held::Lying;
         let has_news =
             is_below && crate::site::now(&ctx).news != News::No && self.host.is_at_ease();
         let says = has_news || self.has_something_to_say();
-        if !is_raced && (says || crate::phone::held(&ctx) == Held::No) {
+        if !is_raced && says {
             egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         }
         self.page(ui);
@@ -1194,40 +1182,6 @@ mod tests {
             show(&mut w, &errors, Some(at)).1
         });
         assert!(clicked, "nothing dismisses it");
-    }
-
-    /// On a phone the bar takes more lines, but every view can be reached.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn every_view_can_be_reached_in_a_narrow_window() {
-        let titles = viewers::SOURCE_VIEWS.iter();
-        let titles: Vec<&str> = titles
-            .map(|v| v.name.split(" (").next().unwrap_or_default())
-            .collect();
-        assert_eq!(titles.len(), 6);
-        for width in [1280, 390, 320] {
-            let mut w = crate::test_ui::Window::new(None, [width, 700]);
-            let mut mode = None;
-            let ui = |ui: &mut egui::Ui, mode: &mut Option<Option<usize>>| {
-                egui::Panel::top("menu").show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        let _ = ui.button("Library");
-                        let _ = ui.button("+ Add file");
-                        ui.separator();
-                        mode_buttons(ui, mode, titles.iter().copied());
-                    });
-                });
-            };
-            for _ in 0..3 {
-                w.frame(Vec::new(), |u| ui(u, &mut mode));
-            }
-            for (i, title) in titles.iter().enumerate() {
-                w.click(title, |u| ui(u, &mut mode));
-                assert_eq!(mode, Some(Some(i)), "{title} at {width}");
-            }
-            w.click("Game files", |u| ui(u, &mut mode));
-            assert_eq!(mode, Some(None));
-        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]

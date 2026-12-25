@@ -8,7 +8,8 @@
 //! **Before the version of the physics is ever raised (`tmds_sim::SIM_VERSION`) this needs a rule:** a best that was driven with the older one may be one that
 //! nobody can drive any more, and its buttons give another drive. Now all of them are compared, whatever version is in their files.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 
 use tmds_core::ghosts::Ghost;
 use tmds_core::tracks::TrackSource;
@@ -68,8 +69,11 @@ pub struct Here {
     unknown: Vec<Meant>,
 }
 
-/// Track, lists, what is only open, what is known of files, and of places.
-type Looked = (TrackSource, u64, usize, u32, [usize; 5]);
+/// The track, and what was known.
+type Looked = (TrackSource, Known);
+
+/// Lists, what is only open, what is known of files, and of places.
+pub type Known = (u64, usize, u32, [usize; 5]);
 
 /// One that can be a best, if its file agrees.
 struct Runner {
@@ -86,7 +90,7 @@ impl TmdsApp {
     }
 
     /// Where this one is from, as far as anybody has said.
-    pub(super) fn whence(&self, file: &str) -> Option<&str> {
+    pub(in crate::app) fn whence(&self, file: &str) -> Option<&str> {
         let item = self.desk.library.with_file(file);
         let item = item.and_then(|i| i.from.as_deref());
         item.or_else(|| self.desk.links.whence(file))
@@ -129,22 +133,66 @@ impl TmdsApp {
         self.tick_drives();
     }
 
-    fn look_who_is_here(&mut self, track: TrackSource) {
+    /// What has to change before another drive can be the best.
+    fn known_now(&self) -> Known {
         let desk = &self.desk;
-        let is_damaged = |why: &Trouble| *why == Trouble::Damaged;
-        let looked: Looked = (
-            track,
+        let damaged = desk.unread.values().filter(|w| **w == Trouble::Damaged);
+        let files = [
+            desk.links.going.len(),
+            desk.links.known.len(),
+            desk.links.places.len(),
+            desk.unread.len(),
+            damaged.count(),
+        ];
+        (
             desk.library.lists,
             desk.ghosts.len(),
             desk.last_ghost,
-            [
-                desk.links.going.len(),
-                desk.links.known.len(),
-                desk.links.places.len(),
-                desk.unread.len(),
-                desk.unread.values().filter(|w| is_damaged(w)).count(),
-            ],
-        );
+            files,
+        )
+    }
+
+    /// The person's best on every track, for the page *Tracks*. Nothing is read for it, so one of which nobody has found out yet whether it was driven in one go
+    /// is not among them: that is looked up as soon as its track is open.
+    pub(super) fn tell_best_ones(&mut self) {
+        let known = self.known_now();
+        if self.desk.game.is_none() || self.desk.links.told_best.replace(known) == Some(known) {
+            return;
+        }
+        let mut best: HashMap<TrackSource, Score> = HashMap::new();
+        let items = self.desk.library.index().into_iter();
+        for i in items.flat_map(|i| &i.items).filter(|i| i.kind == GHOST) {
+            let is_damaged = self.desk.unread.get(&i.id) == Some(&Trouble::Damaged);
+            let Some(facts) = i.ghost.as_ref().filter(|_| !is_damaged) else {
+                continue;
+            };
+            let is_mine = self.whence(&i.file) == Some(DRIVE);
+            if !is_mine || self.is_one_go(&i.file, facts) != Some(true) {
+                continue;
+            }
+            let places = self.places(&i.file, i.on.as_deref());
+            let [track] = places[..] else { continue };
+            let Some(score) = facts.score_on(&track) else {
+                continue;
+            };
+            if score.retries == Retries::Unknown {
+                continue;
+            }
+            let there = best.entry(track).or_insert(score);
+            if score.rank() < there.rank() {
+                *there = score;
+            }
+        }
+        let best = Rc::new(best);
+        for v in &mut self.source_views {
+            v.best_ones(&best);
+        }
+    }
+
+    fn look_who_is_here(&mut self, track: TrackSource) {
+        let desk = &self.desk;
+        let is_damaged = |why: &Trouble| *why == Trouble::Damaged;
+        let looked: Looked = (track, self.known_now());
         if desk.links.here.of == Some(looked) {
             return;
         }

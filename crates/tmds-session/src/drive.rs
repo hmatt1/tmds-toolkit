@@ -1344,9 +1344,7 @@ impl Race {
                 [of(Medal::Bronze), of(Medal::Silver), of(Medal::Gold), None]
             }
         };
-        let grades = [Grade::Bronze, Grade::Silver, Grade::Gold, Grade::Author];
-        let known = grades.into_iter().zip(all);
-        known.filter_map(|(g, t)| Some((g, t?))).collect()
+        crate::score::graded(all)
     }
 
     /// What this time would have won. For a platform track see [`Race::grade_of`].

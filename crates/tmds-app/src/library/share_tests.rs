@@ -14,7 +14,7 @@ impl App {
     fn library(&mut self) {
         self.app.desk.notices.clear();
         self.frames(1);
-        self.press("Library");
+        self.visit("Library");
         self.frames(2);
     }
 

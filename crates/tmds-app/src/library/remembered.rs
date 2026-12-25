@@ -490,7 +490,7 @@ impl TmdsApp {
     }
 
     /// Whether anything is chosen that "Usual settings" would set back.
-    pub(super) fn has_own_settings(&self) -> bool {
+    pub(in crate::app) fn has_own_settings(&self) -> bool {
         let all = self.desk.remembered.all(self.host.shell());
         all.keys().any(|name| !is_place(name))
     }

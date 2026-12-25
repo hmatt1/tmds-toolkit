@@ -1,6 +1,6 @@
 # Finding things
 
-What the toolkit can do, how somebody with only their game file finds it today, and the smallest changes that help. **State: decided. Built: the first step (5), that is the README, the [guide](../guide.md), and numbers 1, 2, 3, 5 and 8 of section 2.** Sections 1 and 3 say how it was before. All of it comes from reading the views, the docs, the README and `help.rs` at `645e24a`; nobody has watched a newcomer yet.
+What the toolkit can do, how somebody with only their game file finds it today, and the smallest changes that help. **State: decided. Built: the first step (5), that is the README, the [guide](../guide.md), and numbers 1, 2, 3, 5 and 8 of section 2.** Sections 1 and 3 say how it was before. **Since then the app is arranged by what people want to do, with places of their own for each: [layout.md](layout.md).** Number 4 of section 2 is built with it. All of it comes from reading the views, the docs, the README and `help.rs` at `645e24a`; nobody has watched a newcomer yet.
 
 **In short:** driving, building and videos are found at once. Three things are not: what helps after a drive (lines, physics, sending it to a friend), everything about blocks of one's own, and the instructions themselves, since **no page of the app links to them.**
 
@@ -57,7 +57,7 @@ On a phone *Physics*, *Fly around* and *Programs* are not there. *Programs* is n
 | 1 | **The instructions, and where to report a mistake.** The app links to neither | Two links beside the version, on the start page and the Library page: *How to use it*, *Something wrong?* (`library/pages.rs`) | S |
 | 2 | **Lines by speed, and the times at the checkpoints** | The tab *Ghosts (3)* is called *Ghosts and lines (3)*; on a phone it stays as it is (`ghost_list.rs`) | S |
 | 3 | **Physics** while one watches | The same button also on the page *Ghosts*, under *Lines, cars and times* (`ghost_list.rs`) | S |
-| 4 | **Sending a drive to a friend** | *Save as a file* on each ghost's row in the library, beside *Watch it* (`library/pages.rs`) | M |
+| 4 | **Sending a drive to a friend** | *Save as a file* on each ghost's row in the library, beside *Watch* (`library/pages.rs`) | M |
 | 5 | **Racing on a track of one's own.** The test drive keeps only the best time, so there are no ghosts and no video | *Race it* on the card after a test drive, beside *Only your best time stays* (`build/trial.rs`) | S |
 | 6 | **What is seen: display, smoke, lights** | *What you see* under *More options* opens the card that the arrow opens (`tracks/mod.rs`) | S |
 | 7 | **A track as a 3D model, and the way back from Blender** | The button moves from *More options* to below *Build on this track*. One line on its card: *Changed a block or a car? Drop the file here to see it in the game's light* (`save_card.rs`) | S |

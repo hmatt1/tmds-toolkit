@@ -182,15 +182,6 @@ impl TmdsApp {
     }
 
     /// The button in the status bar.
-    pub(super) fn programs_button(&mut self, ui: &mut egui::Ui) {
-        let is_on = self.host.door.is_open();
-        let hover = "Let scripts and AI assistants work in this window beside you";
-        let button = ui.selectable_label(is_on || self.programs.is_open, "Programs and AI");
-        if button.on_hover_text(hover).clicked() {
-            self.programs.is_open = !self.programs.is_open;
-        }
-    }
-
     /// The line at the top. It stays after **Stop** for as long as there is something to put back, and for as long as the pointer is in it: nothing else is to come
     /// under a hand that is about to click. The buttons are always the same ones in the same places, before the text, whatever that says.
     pub(super) fn programs_line(&mut self, ui: &mut egui::Ui) {
@@ -352,7 +343,8 @@ impl TmdsApp {
         self.programs.is_open &= stays;
     }
 
-    fn card(&mut self, ui: &mut egui::Ui) {
+    /// What there is about programs: over the race, and on the page *Programs and AI*.
+    pub(super) fn card(&mut self, ui: &mut egui::Ui) {
         let is_on = self.host.door.is_open();
         let mut on = is_on;
         let switch = ui.checkbox(&mut on, "Let programs join");

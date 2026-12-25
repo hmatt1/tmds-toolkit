@@ -683,7 +683,7 @@ fn the_music_goes_on_while_somebody_hunts() {
     assert!(h.steps_in(20) > 15, "it is there again");
     until(&mut h, (true, false), "the end");
     h.frames(40);
-    h.click("Watch it");
+    h.click("Watch");
     h.frames(20);
     assert!(!h.v.is_driving());
     // What the app does with the wish.

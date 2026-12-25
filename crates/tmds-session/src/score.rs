@@ -68,6 +68,17 @@ impl Score {
         (first, self.time_raw)
     }
 
+    /// What it would have won, by the game's rule: a time has to be less than the goal, retries as few. `goals` as [`goals_of`] has them.
+    pub fn grade(self, goals: &[(Grade, u32)]) -> Option<Grade> {
+        let is_won = |goal: u32| match self.retries {
+            Retries::DontCount => u32::try_from(self.time_raw).is_ok_and(|t| t < goal),
+            Retries::Known(n) => n <= goal,
+            Retries::Unknown => false,
+        };
+        let won = goals.iter().filter(|(_, goal)| is_won(*goal));
+        won.map(|(g, _)| *g).max()
+    }
+
     /// "0:42.10", or on a platform track "2 retries, 0:42.10".
     pub fn text(self) -> String {
         let time = HudTime::from_raw(self.time_raw);
@@ -177,6 +188,17 @@ pub fn best_is_called(t: &TrackSource) -> &'static str {
     }
 }
 
+/// What to beat on a track, from bronze up, as far as it is known: times in the game's units, or on a platform track retries.
+pub fn goals_of(m: Medals) -> Vec<(Grade, u32)> {
+    graded(goals(m))
+}
+
+pub(crate) fn graded(goals: [Option<u32>; 4]) -> Vec<(Grade, u32)> {
+    let grades = [Grade::Bronze, Grade::Silver, Grade::Gold, Grade::Author];
+    let known = grades.into_iter().zip(goals);
+    known.filter_map(|(g, t)| Some((g, t?))).collect()
+}
+
 /// The goals that a track itself has, from bronze up: times in the game's units, or retries.
 pub(crate) fn goals(m: Medals) -> [Option<u32>; 4] {
     let not_below_0 = |v: i32| u32::try_from(v).ok();
@@ -225,17 +247,9 @@ impl Race {
         self.source.kind == TrackKind::Race
     }
 
-    /// What a finish would have won, by the game's rule: a time has to be less than the goal, retries as few.
+    /// What a finish would have won ([`Score::grade`]).
     pub fn grade_of(&self, score: Score) -> Option<Grade> {
-        if score.retries == Retries::DontCount {
-            return self.grade(score.time_raw);
-        }
-        let retries = score.retries.known()?;
-        let won = self
-            .goals()
-            .into_iter()
-            .filter(|(_, goal)| retries <= *goal);
-        won.map(|(g, _)| g).max()
+        score.grade(&self.goals())
     }
 }
 
@@ -349,6 +363,33 @@ mod words {
 
     fn some(s: &str) -> Option<String> {
         Some(s.to_owned())
+    }
+
+    /// As in the game: as fast as a goal is not enough, as few retries are.
+    #[test]
+    fn a_finish_wins_a_medal() {
+        let of = |time_raw, retries| Score { time_raw, retries };
+        let timed = |t| of(t, Retries::DontCount).grade(&GOALS);
+        assert_eq!(timed(30 * 4096), None);
+        assert_eq!(timed(30 * 4096 - 1), Some(Grade::Bronze));
+        assert_eq!(timed(1), Some(Grade::Gold));
+        let goals = goals_of(Medals::Platform {
+            gold_retries: Some(0),
+            silver_retries: None,
+            bronze_retries: Some(5),
+        });
+        assert_eq!(goals, [(Grade::Bronze, 5), (Grade::Gold, 0)]);
+        let tried = |n| of(1, Retries::Known(n)).grade(&goals);
+        assert_eq!(
+            [0, 1, 5, 6].map(tried),
+            [
+                Some(Grade::Gold),
+                Some(Grade::Bronze),
+                Some(Grade::Bronze),
+                None
+            ]
+        );
+        assert_eq!(of(1, Retries::Unknown).grade(&goals), None);
     }
 
     #[test]

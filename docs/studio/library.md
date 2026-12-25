@@ -197,16 +197,16 @@ Single files   car.nsbmd                    Model · 38 KB · kept         [Open
 - A **ghost file** of the game ([ghosts.md](../formats/ghosts.md)) is a kind of its own. It is kept like a save, by the same box, with **Don't keep it**. Ghosts that come together
   get one message. The whole file is kept, also what lies behind the game's part, which is not looked at: that is where our own block is (`docs/formats/studio-ghost.md`).
 - *Your ghosts* lists them with name, finish time (or *not finished*), size, and, if the game is open, their race: *0:42.10 · fits Desert B2 · 31 KB*. Without *fits* it is sure. If its buttons
-  were tried, the line says what came of it: *its buttons give exactly this drive*. **Watch it** opens the race, puts the ghost there and plays it.
+  were tried, the line says what came of it: *its buttons give exactly this drive*. **Watch** opens the race, puts the ghost there and plays it.
 - **Which race** is told by the fingerprint of the track, if our block is behind the ghost ([studio-ghost.md](../formats/studio-ghost.md) §2.5), and nothing else counts then. Without one it is told by laps, checkpoints and the place where the car stands at the start, compared with the game's own gold ghosts (27 ms for all 90, once).
   Medal ghosts of one track begin less than 0.01 u apart, and other tracks with as many laps and checkpoints at least 1 u away, except for Stadium E4 and E5, which begin alike: both are named
-  then, **Watch it** asks which, and the answer is remembered (`on`, 7.4). A platform track or a puzzle has no ghosts of the game to compare with, so a drive there is known by its fingerprint alone. So is one on a track that somebody has built, among those in the open saves: *a track of your own in "My save"*. If none of them has it: *It was driven on a track that somebody has built. Open the save which has that track to watch it.* A drive on a solution of a puzzle is told from both by its `kind`, and if the solution is not here, the car's start says which puzzle it is: *It was driven on a solution of Puzzle B1 that isn't here. It can be watched as soon as that solution is in your library.* The list has the track's fingerprint, never its name ([more-tracks.md](more-tracks.md) 2). "Fits none of the game's races, platform tracks and puzzles" means a ghost without our block that is on none of the 90 races.
+  then, **Watch** asks which, and the answer is remembered (`on`, 7.4). A platform track or a puzzle has no ghosts of the game to compare with, so a drive there is known by its fingerprint alone. So is one on a track that somebody has built, among those in the open saves: *a track of your own in "My save"*. If none of them has it: *It was driven on a track that somebody has built. Open the save which has that track to watch it.* A drive on a solution of a puzzle is told from both by its `kind`, and if the solution is not here, the car's start says which puzzle it is: *It was driven on a solution of Puzzle B1 that isn't here. It can be watched as soon as that solution is in your library.* The list has the track's fingerprint, never its name ([more-tracks.md](more-tracks.md) 2). "Fits none of the game's races, platform tracks and puzzles" means a ghost without our block that is on none of the 90 races.
 - **A ghost has no mark at its beginning**, so everything has to fit: version 4; at most 255 laps and checkpoints; times that the game's clock can show; every record exactly as the game would
   have written it, up to the size the header names; and a drive in it, which means at least 60 records, 30 of them with a movement, and a first one with a place on the map. A shorter drive, given up right after the start, is only told by our own block behind it: its mark, its length and its SHA-1 of the whole file have to be right.
   Zeros alone are valid records in which
   nothing happens, so a header and zeros pass the game's own check, but not this one. A ghost whose drive breaks off before the finish is refused as damaged.
 - The format has no check value. A wrong byte in the middle can leave a ghost that is as good as any, with a car a little beside its way.
-- **A ghost file that fits the open race** goes there at once. For another race there is **Watch it**: nobody is taken away from a track unasked.
+- **A ghost file that fits the open race** goes there at once. For another race there is **Watch**: nobody is taken away from a track unasked.
 
 **Finished drives are stored by themselves** (`library/hunting.rs`, [hunting.md](hunting.md) 3), unless *Store finished drives* or the box is switched off. No message says so but the line under the finish; and as long as some can't be stored, one line in every view: *2 finished drives are only here: there is no room left on this device.* **Save them as a file** · **Empty the bin (38 MB)**.
 
@@ -216,7 +216,7 @@ Single files   car.nsbmd                    Model · 38 KB · kept         [Open
   its track until the window is closed. **Keep it on this device** is there when the box is unticked.
 - **One ghost, one truth.** Whatever is done in one place counts in the other: a new name, **Move to the bin** in the library and on the track, Ctrl+Z and **Bring it back**, as long as the person does it (§15.1). Moving it to the bin in the library is a step on
   the track; its **Undo** takes that step back if nothing was done since, and else brings the ghost back as a new one.
-- **When its track is opened,** the newest five ghosts of it are there and shown. The others stay in the library, a line in the details says how many, and **Watch it** brings one. Which ones were switched off is not remembered.
+- **When its track is opened,** the newest five ghosts of it are there and shown. The others stay in the library, a line in the details says how many, and **Watch** brings one. Which ones were switched off is not remembered.
 - **Names.** "Drive 7" goes on from the highest number that is in the library or on a track. Two ghosts may have one name.
 - **Nothing goes for good unasked.** All drives that Ctrl+Z has taken away wait in the session, whatever track is open: *Drive 3 and Drive 2 were undone*, with **Bring them back** and **Let them go**. Those that were stored are in the recycle bin; that is said, and **OK** is in place of **Let them go**. Where no race is open, in other views and without the game a bar above says it. One that comes as a file, or in an
   exported library, is no longer undone. The message about ghosts that were
@@ -247,7 +247,7 @@ message that has just added a save. It is an ordinary deletion, not a secure one
 
 ### 6.2 Where a name may appear
 
-- On the Library page, as a heading in *Your tracks* and in the details of a track there, in the line above a single file, and on a button that acts on that thing (*Yes, update "My save"*). On the page of the recycle bin, and in the messages about moving, putting back and deleting; these are not logged as they are.
+- On the Library page and the pages that list the same things (*Home*, *Tracks*, *Replays*, *Build*, [layout.md](layout.md)), as a heading in *Your tracks* and in the details of a track there, in the line above a single file, and on a button that acts on that thing (*Yes, update "My save"*). On the page of the recycle bin, and in the messages about moving, putting back and deleting; these are not logged as they are.
 - **Never** in the log, on the terminal, in an error text, in an event for subscribers, or in the window's title.
 - Commands that ask for the list get the names, because they asked. Their documentation says so.
 
@@ -435,7 +435,8 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | Choice | Name | Stays? |
 |---|---|---|
 | **Everywhere** | | |
-| The open view | `app.view` | yes. It opens with the game |
+| The open view | `app.view` | yes. The app begins on *Home*, and *Go on* there leads to it ([layout.md](layout.md)) |
+| The open place; on *Tracks* and *Replays* which are listed, and what is searched for | | no: a list that begins with a filter from last week hides what somebody looks for |
 | The window's size, and whether it fills the screen (desktop) | `window.size`, `window.maximized` | yes |
 | The window's place (desktop) | `window.place` | yes, if it was on the main screen. Of another one the app cannot tell whether it is still there, and a window that nobody can see is worse than one in the usual place |
 | List and Details | `tracks.list`, `tracks.details`, `blocks.list`, `blocks.details`, `cars.list`, `cars.details`, `pictures.list`, `pictures.details`, `sounds.list`, `sounds.details`, `texts.details` | yes, as they are where both fit beside the picture. On a phone one is opened for a moment |
@@ -571,15 +572,15 @@ One sentence says what happened, a second what it means or what to do. "Game", n
 | Forgotten, the game | Forgotten. Your own file is still where it was. | Undo · OK |
 | Closed, a ghost | Closed. It was not stored. *(Several: 2 ghosts are closed. They were not stored.)* | Undo · OK |
 | Forget everything | Forget the game, 1 save and 1 file, delete 2 ghosts in the recycle bin for good, and close everything? *(With kept ghosts also: Drives that you have not saved as files are gone for good then.)* | Yes, forget everything · Keep them |
-| Ghost added | Your ghost is stored on this device. It fits Stadium A1. *(Or: It was driven on Stadium A1. Or: It fits Stadium E4 or Stadium E5.)* | Don't keep it · Watch it · Open the library · OK |
+| Ghost added | Your ghost is stored on this device. It fits Stadium A1. *(Or: It was driven on Stadium A1. Or: It fits Stadium E4 or Stadium E5.)* | Don't keep it · Watch · Open the library · OK |
 | …several | Your 3 ghosts are stored on this device. | Don't keep them · Open the library · OK |
-| …not kept | Your ghost is open until you close this tab. It fits Stadium A1. | Keep it · Watch it · OK |
+| …not kept | Your ghost is open until you close this tab. It fits Stadium A1. | Keep it · Watch · OK |
 | …which one | This ghost fits more than one track: they begin alike. On which one was it driven? | Stadium E4 · Stadium E5 · OK |
-| Drive kept | **Drive 1 is stored on this device.** You find it on this track the next time, and in the library. *(In a browser also: But your browser may clear what it keeps: save a drive that you care about as a file.)* *(Under the picture)* | Watch it · Drive again · Save as a file · Don't keep it · OK |
+| Drive kept | **Drive 1 is stored on this device.** You find it on this track the next time, and in the library. *(In a browser also: But your browser may clear what it keeps: save a drive that you care about as a file.)* *(Under the picture)* | Watch · Drive again · Save as a file · Don't keep it · OK |
 | …undone | **Drive 3 and Drive 2 were undone.** In the recycle bin. *(Under the picture. With the track, if it is another one)* | Bring them back · OK |
 | …undone, never stored | **Drive 3 was undone.** | Bring it back · Let it go |
 | …the window closes | Drive 1 is not stored on this device. It goes for good. *(Desktop; a browser asks in its own words)* | Close anyway · OK |
-| …not kept | **Drive 1 is a ghost now, and not stored on this device.** It stays until you close this page. Save it as a file: "Add file" opens it again. | Watch it · Drive again · Save as a file · Keep it on this device · OK |
+| …not kept | **Drive 1 is a ghost now, and not stored on this device.** It stays until you close this page. Save it as a file: "Add file" opens it again. | Watch · Drive again · Save as a file · Keep it on this device · OK |
 | Half a ghost | This ghost is damaged: its drive breaks off in the middle. | OK |
 | Exported | Saved as TMDS library 2026-12-22.zip. It has your saves in it, with the player names: give it only to people who may see them. | OK |
 | Imported | Your library is back: the game, 2 saves and 1 file. Saves hold player names; anyone who uses this browser can see them. | Open the library · OK |
@@ -588,7 +589,7 @@ One sentence says what happened, a second what it means or what to do. "Game", n
 | …not to be kept | Out of the library: 2 saves and 1 ghost. Open until you close this tab. | Open the library · OK |
 | …not all of it | … 1 thing was left out: damaged, or unknown to this version of the toolkit. *(Or: more than 20 saves; no room; nowhere to keep a model.)* | Open the library · OK |
 | …not at all | This library can't be read. It is damaged, or another program has packed it anew: take the file as the toolkit made it. *(Or: made by a newer version; too many things.)* | OK |
-| Stopped | This page stopped the last time, soon after it had opened what you were looking at. So it begins with the first track now. *(Desktop: The toolkit stopped …)* | OK |
+| Stopped | This page stopped the last time, soon after it had opened what you were looking at. So "Go on" leads to the first track now. *(Desktop: The toolkit stopped …)* | OK |
 | Newer library | Your library was last used by a newer version of the toolkit. Reload this page to use it. | Reload |
 
 **Where are my files, and for how long?** In this browser's own storage, on this device. Nothing is uploaded, and your original files are never changed. Saves hold player names and what is
@@ -885,7 +886,7 @@ So it is at each moment in the library or in the bin. Several things together ar
 | When | Text | Buttons |
 |---|---|---|
 | Library, only if something is in it | **Recycle bin** 1 save and 12 ghosts, 340 KB | Open the bin |
-| Its page | 1 save and 12 ghosts, 340 KB. They stay here until you delete them. *(100 rows, then:* 150 more are not shown. **Show more***)* | Back to the library · Put all back · Empty the bin… |
+| Its page | 1 save and 12 ghosts, 340 KB. They stay here until you delete them. *(100 rows, then:* 150 more are not shown. **Show more***)* | Put all back · Empty the bin… |
 | A row | **Drive 7** · 0:41.90 · Desert C3 · 20 KB · by Ctrl+Z 2 hours ago *(or: moved here · not stored · closed before it was stored · stored again with other buttons · an older version, replaced by a newer one · a newer version, taken back · found again, without its name · tidied up · by a program)* | Put back · Delete for good… |
 | A thing in the library | | Move to the bin · *and in its menu* Delete for good… |
 | Moved | "Drive 7" is in the recycle bin. *(30 ghosts are in the recycle bin.)* Always about the last action; many at once are one | Undo · Open the recycle bin *(if there is more in it)* · OK |
@@ -894,7 +895,7 @@ So it is at each moment in the library or in the bin. Several things together ar
 | …the fastest of several, or on a platform track the best | "Drive 7" is in the recycle bin. It was your fastest on Desert C3. *(It was your best on Platform A1.)* | Undo · OK |
 | …a save | "Summer" is in the recycle bin. **It still holds player names there.** | Undo · Delete for good… · OK |
 | On the track, off the library | **Drive 7 is in the recycle bin.** | Put it back |
-| Put back | "Drive 7" is back. | Watch it · OK |
+| Put back | "Drive 7" is back. | Watch · OK |
 | …several | 12 ghosts are back. | Undo · OK |
 | …damaged | … "Dash" is damaged and stays in the recycle bin. | Delete for good… |
 | …no room | … "Lap" stays in the recycle bin: your library is full, with 1000 things. *(Or: there can't be more than 20 saves.)* | |

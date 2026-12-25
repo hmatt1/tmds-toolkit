@@ -67,7 +67,7 @@ So the gas needs no time, and whoever steers straight away loses nothing if the 
 | No room | 0:17.40 · **not stored: there is no room** *(and the line above, which stays)* |
 | Storage refused, box unticked | the card of today |
 
-**Watch it** is in the row of buttons then, and **Pause** is grey. After the first drive that is stored in a browser, the line has **Ask my browser to keep them** once (library.md 7.2): it is the moment at which somebody has something to lose.
+**Watch** is in the row of buttons then, and **Pause** is grey. After the first drive that is stored in a browser, the line has **Ask my browser to keep them** once (library.md 7.2): it is the moment at which somebody has something to lose.
 
 ### 3.1 What came out
 
@@ -78,15 +78,15 @@ Built is all of 3, the lines about the best time with 6. In the code: `finished.
 | All finished drives are held in the session | Until the app has taken them, and besides until they are written. The app makes each a ghost that is *only open*, which there was already: so it is named in every question, it is on the Library page, and it comes onto its track, written or not |
 | With the switch off all finished drives are held, too | As before: the last and the fastest of each track. The published rule for them is newer than this design |
 | *Store finished drives* is in the bar | It is on the card **Keys**, beside *Remind me of the keys*: the row is full at 1,000 points, and nobody switches this twice |
-| **Watch it** in the row, and **Pause** grey | **Watch it** is in the place of **Pause**: no button more |
+| **Watch** in the row, and **Pause** grey | **Watch** is in the place of **Pause**: no button more |
 | The line under the finish is there for eight seconds | Until R, going back or leaving. The picture stands then, and whoever has looked away has not missed it |
 | *28 drives are only here* | *28 finished drives are not stored: your library is full.* Everywhere it is **stored** or **not stored**. With what helps: **Empty the bin**, or **Make room…** if the library has its 1,000 things |
 | | **Nothing that comes by itself changes the size of the picture while somebody drives.** Messages lie over it, and come when the car stands; the line above comes at once, without its buttons, and so does a question that somebody waits for |
 | | A pause, a window without the keyboard and a hidden page behind the line hand the drive over as well: whoever stands there is done with it |
-| **Watch it** in the place of **Pause** | A click there does nothing for the first half second: it was meant for the other one |
+| **Watch** in the place of **Pause** | A click there does nothing for the first half second: it was meant for the other one |
 | Each drive is written when it is finished | One after the other, in their order, and not the next one before the last is there. If one fails, the others wait with it |
-| By touch ([touch.md](touch.md)) | Behind the line gas and brake give their place to one large **Restart**, after a second, for a finger that comes down then. **Watch it** is in *Pause*'s place, **Stop** asks nothing, *Against* and the switch are in the bar under the picture. Messages lie over the picture there as well |
-| Only a gamepad | Nothing that comes by itself needs a click, and RB drives again. **Watch it**, **Stop** and the lists need a mouse for now |
+| By touch ([touch.md](touch.md)) | Behind the line gas and brake give their place to one large **Restart**, after a second, for a finger that comes down then. **Watch** is in *Pause*'s place, **Stop** asks nothing, *Against* and the switch are in the bar under the picture. Messages lie over the picture there as well |
+| Only a gamepad | Nothing that comes by itself needs a click, and RB drives again. **Watch**, **Stop** and the lists need a mouse for now |
 | A page that is closed right behind the line | A browser's database answers too late then. The drive goes into `localStorage`, which takes it at once, and the next visit stores it and says so. It is only there from the moment the tab is hidden until everything is written, and *Forget everything* takes it along. Chromium writes `localStorage` to the disk only some seconds later, or up to a minute: if the whole browser is killed or crashes within that time, this drive is lost. A version before this one doesn't know of it: if it is the next one to be opened and forgets everything, that one drive stays, without a name |
 | The library's list can't be read | Then all finished drives are held and named (*not stored*), and the list is read again after each finish. Nothing goes into `localStorage` meanwhile, since nobody knows yet whether the box is ticked. Two drives can have the same name afterwards, as with two windows (8) |
 | | The window of the desktop program waits until the drive is written, and closes by itself. It asks only if that can't be done |
@@ -112,7 +112,7 @@ and on their tracks they are there like any other, as only open; what they are n
 | **Nobody drives along,** and it is no try | for that there is *Race it* | the game has nobody there either |
 
 - **Never stored:** *Drive from here*, a program's drive, and a test drive on a track of one's own. The time in the solution stays besides: it is there also when the ghost is in the bin.
-- **It can always be watched,** also once the solution was changed or deleted: a stored drive on a solution has the layout in its own file (part 1 of our block, [studio-ghost.md](../formats/studio-ghost.md) 2.3). *Watch it* opens the solution as it was then, to look at and to drive on, but not in the builder. In the library it is *an earlier state of your solution of Puzzle A1*. Drives from before this (2026-12-25) have none: they wait until the solution is like that again, and it says so.
+- **It can always be watched,** also once the solution was changed or deleted: a stored drive on a solution has the layout in its own file (part 1 of our block, [studio-ghost.md](../formats/studio-ghost.md) 2.3). *Watch* opens the solution as it was then, to look at and to drive on, but not in the builder. In the library it is *an earlier state of your solution of Puzzle A1*. Drives from before this (2026-12-25) have none: they wait until the solution is like that again, and it says so.
 - **The layout never leaves the library.** The blocks that a puzzle gives are the game's. *Save as a file*, an exported library and `ghosts.export` leave it out (`tmds_sim::ghost::to_give_away`, asked in `State::file_of` and `bundle::write`), without a question. So somebody else needs the solution, as before. What was given away and comes back is known: the list has its hash (`library/laid_out.rs`). **A version from before does not know this rule:** it opens and keeps such a file, but if a drive is saved as a file there, the layout is in it.
 - **In the code:** `Wheel::solves` in the session says which drive it is, and `persons_finish` in `kept.rs` lets it through where finished drives are stored. All that asks `Wheel::is_test` is as before.
 
