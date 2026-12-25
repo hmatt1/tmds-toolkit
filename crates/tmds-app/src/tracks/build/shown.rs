@@ -10,22 +10,23 @@ use tmds_core::custom::{CustomTrack, PackedTrack};
 use tmds_core::tracks::{CustomSource, TimeOfDay, Track, TrackKind, TrackLibrary, TrackSource};
 
 use tmds_session::build::BuiltTrack;
-use tmds_session::{BuildCopy, MAX_NAME, TrackName};
+use tmds_session::{BuildCopy, MAX_NAME, TrackName, track_title};
 
 use super::super::own::OwnTrack;
 use super::super::{Opened, TracksView};
-use super::{open, words};
+use super::{open, solving, words};
 use crate::rom_source::RomSource;
 use crate::widgets::Widgets;
 
 impl TracksView {
-    /// The first track built here that is laid out like this: its number, and what is placed of it.
+    /// The first track built here that is this one: its number, and what is placed of it. A solution of a puzzle is no race with the same blocks.
     fn built_as(&self, track: TrackSource) -> Option<(u32, PackedTrack)> {
         let s = self.playback.state();
         let kit = s.building.kit()?;
         let is_it = |(number, t): (u32, &Arc<BuiltTrack>)| {
-            let packed = kit.packed(t, s.building.record(number)?).ok()?;
-            (packed.identity() == Some(track)).then_some((number, packed))
+            let record = s.building.record(number)?;
+            let packed = || Some((number, kit.packed(t, record).ok()?));
+            (kit.source(t, record) == track).then(packed)?
         };
         // A copy is laid out like the other one until somebody changes it.
         let raced = self.builder.raced;
@@ -37,13 +38,20 @@ impl TracksView {
     pub(super) fn race_it(&mut self) {
         let found = self.builder.work.as_ref().and_then(|w| {
             let s = self.playback.state();
-            let packed = w.kit.packed(&w.track, s.building.record(w.number)?);
-            Some((w.number, packed.ok()?.identity()?))
+            let record = s.building.record(w.number)?;
+            Some((w.number, w.kit.source(&w.track, record)))
         });
         let Some((number, track)) = found else { return };
         self.leave_the_builder_for_another();
         self.builder.raced = Some(number);
-        self.open_built(track);
+        if track.layout.is_some() {
+            self.open_built(track);
+        } else {
+            // Nothing is placed: that is the puzzle itself.
+            self.own.leave();
+            self.open(track);
+            self.reveal = true;
+        }
     }
 
     /// Below what is said of a track that is not built here: a copy of it goes into the builder. That of a puzzle is a race, and no way to solve it.
@@ -101,9 +109,10 @@ impl TracksView {
             return false;
         }
         self.own.leave();
-        self.own.listed = true;
+        // A solution is on the list below its puzzle.
+        self.own.listed = track.puzzle().is_none();
         self.open(track);
-        self.reveal = false;
+        self.reveal = !self.own.listed;
         true
     }
 
@@ -123,25 +132,38 @@ impl TracksView {
             CustomTrack::load(library, vfs, from, &packed, time, self.options)
         })?;
         let placed = placed.map_err(|e| e.to_string())?;
-        let (track, mut own) = OwnTrack::of(placed, library, Vec::new());
+        let (mut track, mut own) = OwnTrack::of(placed, library, Vec::new());
         own.built_here(number);
+        let s = self.playback.state();
+        let built = s.doc.built(number).zip(s.building.record(number));
+        if let Some((kit, (t, record))) = s.building.kit().zip(built)
+            && let Some(solution) = solving::placed(kit, (t, record), (library, rom), self.options)?
+        {
+            track = solution;
+        }
         Ok((track, own))
     }
 
     /// The number of the one that is shown.
-    pub(super) fn shown_built(&self) -> Option<u32> {
+    pub(in crate::tracks) fn shown_built(&self) -> Option<u32> {
         self.opened.as_ref()?.own.as_ref()?.built
     }
 
     /// What it is called now, and the way back into the builder.
     pub(in crate::tracks) fn built_heading(&self, ui: &mut egui::Ui, number: u32) {
-        let name = {
+        let (name, of) = {
             let s = self.playback.state();
-            s.doc.built(number).map(|t| t.name.to_string())
+            let record = s.building.record(number);
+            let of = record.and_then(|r| Some((r.solves()?, solving::is_by_program(r))));
+            (s.doc.built(number).map(|t| t.name.to_string()), of)
         };
         let is_there = name.is_some();
         ui.heading(name.unwrap_or_else(|| "A track that is gone".into()));
-        ui.label("Built here");
+        ui.label(match of {
+            Some((puzzle, false)) => format!("Your solution of {}", track_title(&puzzle)),
+            Some((puzzle, true)) => format!("A program's solution of {}", track_title(&puzzle)),
+            None => "Built here".to_owned(),
+        });
         if is_there {
             let mut w = Widgets::new(ui, &self.playback.studio);
             w.button(egui::Button::new(words::BUILD_ON), "", || open(number));

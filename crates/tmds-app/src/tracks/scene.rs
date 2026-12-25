@@ -475,14 +475,15 @@ pub fn kind_hint(k: TrackKind) -> &'static str {
         TrackKind::Race => "Drive from the start to the finish as fast as you can.",
         TrackKind::Platform => "Reach the finish with as few retries as possible.",
         TrackKind::Puzzle | TrackKind::PuzzleLayout => {
-            "Only part of the track is here. The game lets you build the missing blocks first. That comes with the track builder."
+            "Only part of the track is here. You build the missing blocks, and then drive it to the finish."
         }
         TrackKind::Prebuild => "The small track the editor gives you when you start a new one.",
     }
 }
 
 /// What is said before somebody drives on a puzzle.
-pub const PUZZLE_AS_GIVEN: &str = "The game lets you build the missing blocks first. That comes with the track builder. Without them you may not get to the finish.";
+pub const PUZZLE_AS_GIVEN: &str =
+    "This is the puzzle as it is given. Without the missing blocks you may not get to the finish.";
 
 /// A track's name as the game builds it (§1.3), from the text of its key, with a space before the letter and
 /// number. Without the text (a language file that cannot be read): the English word.

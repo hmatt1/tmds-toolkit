@@ -95,6 +95,10 @@ fn why_silent(s: &State) -> Option<&'static str> {
 
 /// What somebody hears while they build a track. The background goes with the switch for the music (`docs/studio/sound.md`).
 fn while_building(s: &State) -> &'static str {
+    let open = s.building.open().and_then(|n| s.building.record(n));
+    if open.is_some_and(|r| r.solves().is_some()) {
+        return "The sounds for what you do here are our addition: they are those of the game's track editor. In a puzzle the game puts blocks down in silence, and plays the race's music.";
+    }
     match s.doc.effect(Effect::Music).on {
         true => {
             "While you build you hear the game's track editor: its background, and a sound for what you do."

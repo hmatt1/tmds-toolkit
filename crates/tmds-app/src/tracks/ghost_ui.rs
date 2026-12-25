@@ -170,7 +170,18 @@ impl TracksView {
             }
             egui::Panel::bottom("tracks_ghosts").show(ui, |ui| self.ghost_bar(ui));
             if let Some(text) = self.before_the_drive() {
-                egui::Panel::bottom("tracks_before").show(ui, |ui| ui.weak(text));
+                let puzzle = self.opened.as_ref().map(|o| o.track.source);
+                let puzzle = puzzle.filter(|t| t.puzzle() == Some(*t));
+                // Beside the puzzle there is the same button.
+                let puzzle = puzzle.filter(|_| !self.panels.is_some_and(|p| p.info));
+                egui::Panel::bottom("tracks_before").show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if let Some(puzzle) = puzzle {
+                            self.solve_button(ui, puzzle);
+                        }
+                        ui.weak(text);
+                    });
+                });
             }
             self.kept_line(ui);
         }

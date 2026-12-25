@@ -19,7 +19,7 @@ const FIRST: usize = 8;
 const PICTURE: f32 = 2.0 * SIDE as f32;
 /// A picture with its name, two lines of it.
 const TILE: egui::Vec2 = egui::vec2(PICTURE + 8.0, PICTURE + 34.0);
-const GAP: f32 = 6.0;
+pub const GAP: f32 = 6.0;
 const NAME: f32 = 11.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -82,12 +82,13 @@ pub fn two_lines(ui: &egui::Ui, name: &str, small: &str) -> egui::text::LayoutJo
 }
 
 /// One block. Whether it was pressed.
-/// `in_hand`: whether it is there, and whether somebody has put it there by hand.
-fn tile(
+/// `in_hand`: whether it is there, and whether somebody has put it there by hand. `left`: in a puzzle, how many of them are left, and of how many.
+pub fn tile(
     w: &mut Widgets<'_>,
     icons: Option<&Icons>,
     block: &Named,
     (in_hand, is_theirs): (bool, bool),
+    left: Option<(usize, usize)>,
 ) -> bool {
     let name = &block.name;
     let hint = block.hint;
@@ -96,12 +97,38 @@ fn tile(
         (true, false) => format!("{name}{hint}. It is in the hand"),
         (false, _) => format!("{name}{hint}"),
     };
-    let color = w.ui.visuals().strong_text_color();
-    w.picture_here(TILE, in_hand, name, &hover, |p, rect| {
+    let hover = match left {
+        Some((n, all)) => format!("{hover}. {}", super::words::left(n, all)),
+        None => hover,
+    };
+    let is_gone = left.is_some_and(|(n, _)| n == 0);
+    let visuals = w.ui.visuals();
+    let color = match is_gone {
+        true => visuals.weak_text_color(),
+        false => visuals.strong_text_color(),
+    };
+    let called = match left {
+        Some((n, all)) => format!("{name}, {}", super::words::left(n, all)),
+        None => name.clone(),
+    };
+    w.picture_here(TILE, in_hand, &called, &hover, |p, rect| {
         let at = rect.min + egui::vec2(4.0, 4.0);
         let picture = egui::Rect::from_min_size(at, egui::Vec2::splat(PICTURE));
         if let Some((texture, uv)) = icons.and_then(|i| i.get(block.id)) {
-            p.image(texture, picture, uv, egui::Color32::WHITE);
+            let tint = match is_gone {
+                true => egui::Color32::from_white_alpha(60),
+                false => egui::Color32::WHITE,
+            };
+            p.image(texture, picture, uv, tint);
+        }
+        if let Some((n, _)) = left {
+            let font = egui::FontId::proportional(17.0);
+            let text = p.layout_no_wrap(n.to_string(), font, color);
+            let size = text.size() + egui::vec2(10.0, 2.0);
+            let corner = egui::pos2(picture.right() - size.x, picture.top());
+            let sign = egui::Rect::from_min_size(corner, size);
+            p.rect_filled(sign, 5.0, egui::Color32::from_black_alpha(190));
+            p.galley(corner + egui::vec2(5.0, 1.0), text, color);
         }
         let mut job = egui::text::LayoutJob::simple(
             name.clone(),
@@ -130,7 +157,8 @@ impl Tiles<'_> {
         let icons = self.builder.icons.as_ref();
         let hand = self.in_hand.filter(|h| h.id == block.id);
         let in_hand = (hand.is_some(), hand.is_some_and(|h| h.is_theirs));
-        if tile(&mut Widgets::new(ui, self.studio), icons, block, in_hand) {
+        let w = &mut Widgets::new(ui, self.studio);
+        if tile(w, icons, block, in_hand, None) {
             self.acts.push(Act::Pick(block.id));
         }
     }
@@ -197,6 +225,15 @@ fn that_are_asked_for<'a>(w: &Work, names: &'a [Named], s: &Shows) -> Vec<&'a Na
 impl TracksView {
     /// `in_a_row`: below the picture, as on a phone.
     pub(super) fn block_list(&mut self, ui: &mut egui::Ui, in_a_row: bool, acts: &mut Vec<Act>) {
+        if self
+            .builder
+            .work
+            .as_ref()
+            .is_some_and(|w| w.solves.is_some())
+        {
+            ui.add_space(4.0);
+            return self.stock_list(ui, in_a_row, acts);
+        }
         let studio = self.playback.studio.clone();
         let mut shows = std::mem::take(&mut self.builder.shows);
         ui.add_space(4.0);

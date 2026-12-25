@@ -19,9 +19,10 @@ small cars on tracks built from blocks, and you can build your own tracks in an 
 Everything in the game is stored in one file, the **ROM** (see [Words you might meet](#words-you-might-meet)). This toolkit reads that file, the same
 way the game itself reads it. With it you can:
 
-- **drive** the game's 90 races, its 15 platform tracks, its 15 puzzles as they are given and the tracks you built yourself, by keyboard, gamepad or touch, with the game's own physics;
+- **drive** the game's 90 races, its 15 platform tracks, its 15 puzzles and the tracks you built yourself, by keyboard, gamepad or touch, with the game's own physics;
 - **race and compare ghosts**: the bronze, silver and gold ones of the game, your own, and those of friends, as many as you like;
 - **build your own tracks** out of the game's blocks, and drive them at once;
+- **solve the game's puzzles**: build the missing blocks out of those that the puzzle gives you, and drive to the finish for a medal;
 - **change a drive afterwards**, one button press at a time;
 - **see why the car does what it does**, step by step, in the physics lab;
 - **look at everything in the game**: tracks, blocks, cars, pictures, sounds, music and texts, and **the tracks you built yourself**, from your save file;
@@ -218,8 +219,7 @@ The details are in [docs/oracle.md](docs/oracle.md#m10-driving).
 </tr>
 </table>
 
-**Not here yet:** building the missing blocks of a puzzle. See the
-[roadmap](ROADMAP.md) for what is planned.
+See the [roadmap](ROADMAP.md) for what is planned.
 
 ## Words you might meet
 

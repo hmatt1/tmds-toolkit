@@ -377,7 +377,9 @@ impl TracksView {
         self.own.set(saves, arrived);
         let now = self.own.save(self.own.current);
         let slot = self.selected.and_then(|s| s.as_custom());
-        if matches!(slot, Some(CustomSource::Layout(_))) {
+        if slot
+            .is_some_and(|s| matches!(s, CustomSource::Layout(_) | CustomSource::Solution { .. }))
+        {
             // One that is built here has nothing to do with them.
             return;
         }
@@ -585,6 +587,9 @@ impl TracksView {
     pub(super) fn own_about(&self, ui: &mut egui::Ui, o: &Opened, own: &OwnTrack) {
         let (t, h) = (&o.track, &own.header);
         let kind = t.source.kind;
+        if let Some(number) = own.built.filter(|_| t.source.puzzle().is_some()) {
+            return self.solution_about(ui, o, number);
+        }
         if let Some(number) = own.built {
             self.built_heading(ui, number);
         } else {

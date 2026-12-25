@@ -1,7 +1,7 @@
 //! What the builder's hand does, without a window: which block it holds, where that would stand, which open end is next, and what is seen of it under the
 //! pointer.
 
-use tmds_core::build::{Block, Cells, End, Layout, Offer};
+use tmds_core::build::{Block, Cells, End, Layout, Offer, Puzzle};
 use tmds_core::pieces::{EnvCatalog, Environment, Role};
 use tmds_render::Camera;
 use tmds_render::math::{cross, normalize, sub};
@@ -207,9 +207,10 @@ fn instead(kit: &BlockKit, layout: &Layout, hand: &Hand, [x, z]: [i32; 2]) -> Op
     })
 }
 
-/// `over`: the column under the pointer; `None` while it is elsewhere, or on a phone before the first tap.
+/// `puzzle`: the one that the track is to solve, whose rules hold as well. `over`: the column under the pointer; `None` while it is elsewhere, or on a phone
+/// before the first tap.
 pub fn see(
-    kit: &BlockKit,
+    (kit, puzzle): (&BlockKit, Option<&Puzzle>),
     layout: &Layout,
     hand: &Hand,
     end: Option<&End>,
@@ -268,7 +269,8 @@ pub fn see(
     Some(Seen {
         block,
         snaps,
-        result: kit.put(
+        result: kit.put_in(
+            puzzle,
             layout,
             block,
             hand.from.and_then(|b| place_of(layout, b)),
@@ -439,7 +441,8 @@ mod tests {
         let offers = kit.offers(&l, &end).expect("known");
         let hand = Hand::new(1, false);
         let see = |h: &Hand, over, row| {
-            see(&kit, &l, h, Some(&end), &offers, over, row).map(|s| (s.block, s.snaps))
+            let seen = see((&kit, None), &l, h, Some(&end), &offers, over, row);
+            seen.map(|s| (s.block, s.snaps))
         };
         let next = Block {
             id: 1,

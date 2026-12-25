@@ -84,7 +84,7 @@ drives. `editor` below is `src/editor/track_editor.cpp`, `grid` and `ui` are `sr
 
 ### 3.1 With us: as they are given
 
-- **A puzzle can be driven as it is given,** with the game's own rules and goals. Before the drive, in a line that stays: *The game lets you build the missing blocks first. That comes with the track builder. Without them you may not get to the finish.*
+- **A puzzle can be driven as it is given,** with the game's own rules and goals. Before the drive, in a line that stays: *This is the puzzle as it is given. Without the missing blocks you may not get to the finish.*
   That is the game's own behaviour, no invention: there the drive can be started with nothing placed, and below the given blocks is grass or sand, which a car can cross. **At least 7 of the 15 can be
   finished so** (3.2, 4).
 - **Medals** by the game's goals: the time has to be **less**. **The display** has the clock and no times at the checkpoints, as in the game (`raceHudOnCheckpoint`); the line under the timeline has them. The game's lower screen also has *Best* and, as the target, gold (`src/overlay2/ov002_race_hud.cpp:1038`). We leave
@@ -147,14 +147,14 @@ for programs, or `tracks.get`, where they are `to_build_with`.
 
 ### 3.5 Solving them in the builder: the plan
 
-**Built** (2026-12-24): the functions 1 to 9, the names, the file and the commands. **Not yet:** the window (panel, bar, cards, sounds) and the solutions in the library. Names such as `Layout`, `Block`, `Rules`, `BlockKit` and `Record` are its own, and *4.6* and the like are the sections of its document, `track-builder.md`.
+**Built** (2026-12-24): the functions 1 to 9, the names, the file and the commands; the window, and the solutions in the library (3.10). **Not yet:** sharing a solution, and what becomes of the builder's drive in the library ([hunting.md](hunting.md) 3.2). Names such as `Layout`, `Block`, `Rules`, `BlockKit` and `Record` are its own, and *4.6* and the like are the sections of its document, `track-builder.md`.
 
 **What a person does.** Beside a puzzle stands *Build the missing blocks*, and *Go on building* once there is something. The given blocks are there and cannot be picked. The bar has the puzzle's blocks and how many of each are left. *Drive* starts at the start block. At the finish the
 card has the time, the medal, *Back to building* and *Next puzzle*.
 
 - **What is built there is called a solution** here, finished or not. It is a track of the builder with three things of its own: which puzzle it is for, its rules, its goals.
 - **Our button for a copy stays something else:** a free one, with every block, a race's rules and goals of one's own. Elsewhere it is *Build on this track*, and beside a puzzle it says so: *Copy as a track of your own* (**built**).
-- **What one hears while building** is the race's music of the environment, and none of the builder's sounds: by the game's code a puzzle is not the track editor there ([sound.md](../formats/sound.md) 2, 5.7). Blocks are put down in silence, unless we say that ours do sound.
+- **What one hears while building** is the race's music of the environment, and none of the builder's sounds: by the game's code a puzzle is not the track editor there ([sound.md](../formats/sound.md) 2, 5.7). **With us the builder sounds as always,** and the card beside *Sound* says that this is our addition.
 - **What is left is never stored, but counted:** the stock less one's own blocks on the field. The game keeps a number and changes it at every step (`ui:1088`, `:1113`). Counted, it is right after any undo, going back and opening, and nobody can write a wrong one into a file.
 
 **Functions.** All nine are **built**: `tmds-core/src/build/puzzle.rs`, `tracks/source.rs`, and `tmds-session/src/build/solve.rs`.
@@ -217,7 +217,7 @@ So the order *every 57 first* does not matter here either, and the layout as rac
 | Rules, goals | a race's, its author's | the puzzle's | the puzzle's |
 | The track itself | a save, or `.tmdstrack` | the game | `.tmdstrack` with `solves` |
 | Where it is listed | *Your tracks* | *Puzzles* | under its puzzle: *Your solution, 14 blocks, 9.84 s, bronze*. Not in *Your tracks* |
-| A ghost whose track is not here | *It was driven on a track that somebody has built...* | cannot be | *It was driven on a solution of Puzzle B1 that isn't here. Open the file of that solution to watch it.* |
+| A ghost whose track is not here | *It was driven on a track that somebody has built...* | cannot be | *It was driven on a solution of Puzzle B1 that isn't here. It can be watched as soon as that solution is in your library.* |
 
 - **A ghost without `on`,** from somebody else: kind 2 and one of the 15 fingerprints is the puzzle as given; kind 2 and any other is a solution. **Which puzzle, its start says:** the start block is given and cannot be moved, and all 15 cars stand somewhere else (compared). `Facts::start` has that already. So **the ghost's file stays as it is.**
 - **The library knows the kind since 2026-12-24** (`Facts::kind`, on its list `kind`): a drive in a puzzle is on no race that somebody has built with the same blocks, and the other way round. What is left to add is the third column.
@@ -250,6 +250,23 @@ So the order *every 57 first* does not matter here either, and the layout as rac
 1. **Several solutions of one puzzle?** One to begin with, and *Make a copy*, which is there, for another. *Take all my blocks away*, as the game has it, but as a step that undo can take back.
 2. **Does the drive from the builder count, or only *Race it*?** It counts: in the game that drive is the puzzle. It leaves its best time and its buttons with the solution, as test drives do. *Race it* is for ghosts.
 3. **A time that was not driven in one go** wins no medal (3.6).
+
+### 3.10 The window: what came out
+
+In `tmds-app/src/tracks/build/solving.rs`, but for a line here and there. Tests: `solving_tests.rs` beside it, `library/solution_tests.rs`.
+
+| | Built, and why |
+|---|---|
+| **Beside the puzzle** | *Build the missing blocks*, and *Go on building* once something is placed. On a phone the details are closed: the button is in the line below the picture then |
+| **Its blocks** | the game's bar, in its order, each with how many are left; one of which none is left is grey. A click on it says why. No list of all blocks, no search, no laps, nothing about the original game's memory |
+| **What is given** | has blue edges around all of it together, also where 47 blocks stand. A click on one says *This block belongs to the puzzle. It stays where it is.* and offers only *Drive from here* |
+| **The road begins at the start block,** with the first block that fits in the hand | the last given block, where the builder goes on otherwise, is anywhere |
+| ***Take all my blocks away*** | below the blocks, and in *More*. Undo brings them back, so nobody is asked |
+| **At the finish** | the time, the medal or how much is missing, *Back to building*, *Drive again*, *Next puzzle* (none after E3). Without a medal it is headed *Puzzle solved*, since the finish alone is what counts (3.4); not driven in one go: *Not solved yet* |
+| **On the list** | below its puzzle, *Your solution*, or the name that somebody has given it. Not in *Your tracks*, nor in the number there |
+| ***Race it*** | the solution's own page, with the puzzle's goals and its ghosts. With nothing placed that is the puzzle itself |
+| **Whose it is** | a solution that a program has built in the app is one like any other, for the list and for the library |
+| **A ghost whose solution is not here** | the sentence of 3.7 was to end with *Open the file of that solution to watch it*. But the app opens no `.tmdstrack` from the disk yet, that comes with sharing: whoever did as it says was told that the toolkit can't open this file. A library in a file brings solutions along |
 
 ## 4. What is proven
 
@@ -332,4 +349,4 @@ The saves are made up and lie beside the recordings, outside the repository, wit
 
 1. Of the same number of retries the faster drive is better. The game only counts retries.
 2. Tracks without a finish can be driven, and it says so before.
-3. Puzzles as given now, clearly labelled: *The game lets you build the missing blocks first. That comes with the track builder.* After the review it goes on: *Without them you may not get to the finish.*
+3. Puzzles as given now, clearly labelled. The sentence has changed since the builder can solve them (3.1).

@@ -17,7 +17,7 @@ use tmds_session::{Buttons, Does, DriveStart, DriveStop, Wheel};
 
 use super::super::drive::card;
 use super::super::{DataState, Opened, TracksView, scene};
-use super::{Work, hand, words};
+use super::{Work, hand, solving, words};
 use crate::touch::SMALL;
 use crate::widgets::Widgets;
 
@@ -90,6 +90,10 @@ impl Work {
         let packed = {
             let s = v.playback.state();
             let record = s.building.record(self.number).ok_or("it is gone")?;
+            let (track, game) = ((&*self.track, record), (&*data.library, &**rom));
+            if let Some(solution) = solving::placed(&self.kit, track, game, v.options)? {
+                return Ok(solution);
+            }
             self.kit.packed(&self.track, record)
         };
         let packed = packed.map_err(|e| e.message)?;
@@ -285,6 +289,9 @@ impl TracksView {
 
     /// After the finish: the time, and where to go. Nothing is asked.
     pub(in crate::tracks) fn trial_card(&self, ui: &egui::Ui, rect: egui::Rect) {
+        if self.solved_card(ui, rect) {
+            return;
+        }
         let (time, again_key) = {
             let s = self.playback.state();
             let Some(w) = s.drive.wheel() else { return };

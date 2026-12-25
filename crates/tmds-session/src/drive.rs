@@ -675,6 +675,11 @@ impl Wheel {
         self.tests.is_some() || self.is_from_here()
     }
 
+    /// Whether it was driven in one go until now: nobody has gone back in time in it, or driven it step by step. Only such a drive wins a medal.
+    pub fn is_one_go(&self) -> bool {
+        tmds_sim::ghost::is_one_go(self.not_in_one_go)
+    }
+
     /// Whether it has begun in the middle of the track: a test in which nothing counts, no checkpoint, no lap, no retry and no finish. It has no time either.
     pub fn is_from_here(&self) -> bool {
         self.world().from.is_some()

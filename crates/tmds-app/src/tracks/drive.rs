@@ -215,7 +215,11 @@ pub(super) fn small(key: &str) -> egui::RichText {
 const SMALL: f32 = 11.5;
 
 /// What a finish is worth, in words, and how much was missing for more.
-fn result(score: Score, won: Option<Grade>, goals: &[(Grade, u32)]) -> (String, Option<String>) {
+pub(super) fn result(
+    score: Score,
+    won: Option<Grade>,
+    goals: &[(Grade, u32)],
+) -> (String, Option<String>) {
     let title = match won {
         Some(Grade::Author) => "Author medal!",
         Some(Grade::Gold) => "Gold medal!",

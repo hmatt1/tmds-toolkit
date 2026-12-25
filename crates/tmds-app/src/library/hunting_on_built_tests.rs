@@ -8,6 +8,10 @@ use super::*;
 use crate::library::ghost::RaceKind;
 use crate::library::index::TRACK;
 
+/// Solutions of puzzles.
+#[path = "solution_tests.rs"]
+mod solution_tests;
+
 const OF: &str = "sta/practice/0";
 
 impl App {

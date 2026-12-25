@@ -81,6 +81,9 @@ const NOT_OPEN: &str = "It was driven on a track that somebody has built. Open t
 /// Why a ghost of a track that is built here cannot be watched: it is laid out in another way by now. Its name is not said: this is written into the log.
 const EARLIER: &str = "It was driven on a track of yours as that was before you changed it. It can be watched as soon as the track is like that again.";
 
+/// The same of a solution of a puzzle.
+const EARLIER_SOLUTION: &str = "It was driven on a solution of yours as that was before you changed it. It can be watched as soon as the solution is like that again.";
+
 const NO_RACE: &str = "It fits none of the game's races, platform tracks and puzzles, so there is no track to show it on.";
 
 /// The view a game opens on, by title: what most people come for.
@@ -1192,7 +1195,7 @@ impl TmdsApp {
         let mut watch = None;
         if let (1, Some(facts)) = (ids.len(), item.ghost.clone()) {
             let places = self.places_for(&facts, item.on.as_deref());
-            text.push_str(&self.fits(&facts, &places));
+            text.push_str(&self.fits(&facts, item.on.as_deref(), &places));
             watch = (!places.is_empty()).then(|| Do::Watch(item.file.clone()));
         }
         self.tell(text, Some(Do::DontKeepGhosts(ids)));
@@ -1204,20 +1207,20 @@ impl TmdsApp {
 
     fn where_it_fits(&mut self, file: &WholeGhost, on: Option<&str>) -> String {
         let places = self.places_for(&file.facts, on);
-        self.fits(&file.facts, &places)
+        self.fits(&file.facts, on, &places)
     }
 
     /// " It was driven on Desert B2.", for the end of a message.
-    fn fits(&self, facts: &Facts, places: &[TrackSource]) -> String {
+    fn fits(&self, facts: &Facts, on: Option<&str>, places: &[TrackSource]) -> String {
         if self.desk.game.is_none() {
             return " Add your game to watch it.".into();
         }
         let is_sure = facts.track.is_some();
         if places.is_empty() {
-            if facts.track.is_some_and(|t| self.had_layout(t).is_some()) {
-                return format!(" {EARLIER}");
-            }
-            return format!(" {}", if is_sure { NOT_OPEN } else { NO_RACE });
+            return match is_sure {
+                true => format!(" {}", self.why_not_here(facts, on)),
+                false => format!(" {NO_RACE}"),
+            };
         }
         let how = if is_sure { "was driven on" } else { "fits" };
         format!(" It {how} {}.", names(places))
@@ -1232,9 +1235,15 @@ impl TmdsApp {
         if self.desk.game.is_some() {
             let places = self.places(file, on);
             all.push(match (&places[..], facts.track) {
-                ([], Some(t)) => match self.had_layout(t) {
-                    Some(was) => format!("on an earlier state of your track \"{was}\""),
-                    None => "on a track that somebody has built, in none of the open saves".into(),
+                ([], Some(_)) => match (self.had_layout(facts), self.solution_of(facts, on)) {
+                    (Some(was), None) => format!("on an earlier state of your track \"{was}\""),
+                    (Some(was), Some(_)) => {
+                        format!("on an earlier state of your solution \"{was}\"")
+                    }
+                    (None, None) => {
+                        "on a track that somebody has built, in none of the open saves".into()
+                    }
+                    (None, Some(what)) => format!("on {what} that isn't here"),
                 },
                 ([], None) => "fits none of the game's races, platform tracks and puzzles".into(),
                 ([one], Some(_)) => self.place_name(one),
@@ -3251,10 +3260,23 @@ impl TmdsApp {
                 .filter_map(|i| Some((i.id.as_str(), name(i)?)))
                 .collect()
         };
+        // Of which puzzle a track is a solution.
+        let solved: HashMap<&str, String> = {
+            let session = self.host.shell().session();
+            let building = &session.state().building;
+            let tracks = items().filter(|i| i.kind == TRACK);
+            let of = |i: &'_ Item| building.record(desk.built.number_of(&i.id)?)?.solves();
+            let of = |i: &Item| Some(format!("Solution of {}", race_name(&of(i)?)));
+            tracks
+                .filter_map(|i| Some((i.id.as_str(), of(i)?)))
+                .collect()
+        };
         let singles = singles.filter_map(|i| {
             let kind = match i.kind.as_str() {
                 TRACK => {
-                    let (thing, what, state) = stored(i, "Track that you have built");
+                    let what = solved.get(i.id.as_str());
+                    let what = what.map_or("Track that you have built", String::as_str);
+                    let (thing, what, state) = stored(i, what);
                     return Some(pages::Row {
                         thing,
                         name: names.get(i.id.as_str()).map_or(i.name.as_str(), |n| &**n),

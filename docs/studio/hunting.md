@@ -101,6 +101,24 @@ and on their tracks they are there like any other, as only open; what they are n
 
 **Two marks are written from now on,** so that later nobody has to guess: `from` in the list, and part 3 in the file (6).
 
+### 3.2 The drive that solves a puzzle: a proposal, not built
+
+**The question.** *Race it* on a solution stores each finish, with the solution's name. *Drive* in the builder does not: it is a test drive, of which only the best time stays, with its buttons, in the solution. But in the game that drive is the puzzle.
+
+**Proposed: yes, store it like any finish,** under the solution's name. Four things belong to it:
+
+| | Proposed | Why |
+|---|---|---|
+| **1. Making room goes by the puzzle** | For what stays, all solutions of one puzzle count as one track: its ten best, the first finish, each former best | **Without this it should not be built.** Every block that is changed makes another layout, and so another track. Of each of them the first finish and the ten best stay, and a drive whose layout is gone fits no track and is never offered (`untouched_drives`). Whoever builds and drives by turns would fill the library with what nobody can clear away in one step |
+| **2. The card stays,** with one line more: *Stored as Drive 12* | instead of the line of 3 | *Back to building* and *Next puzzle* have to be somewhere |
+| **3. With *Store finished drives* off** it is as today | only the best time stays | else everybody would be asked about a drive whenever they go back to building |
+| **4. Nobody drives along** | as today; for that there is *Race it* | the game has nobody there either |
+
+- **Never stored:** *Drive from here*, a program's drive, and a test drive on a track of one's own. The time in the solution stays besides: it is there also when the ghost is in the bin.
+- **What one has to know:** a stored drive can only be watched while the solution is laid out as it was then. After another block the library says *on an earlier state of your solution*. Its buttons are in the solution as well, but only those of the best on each layout.
+- **Where:** `persons_finish` in `kept.rs` would let a drive through that tests a solution from its start, if finished drives are stored. `is_by_itself` and `needs_no_card` (`finish_line.rs`), `race_the_chosen` (`rival.rs`) and `bring_ghosts` (`on_track.rs`) stay as they are: they ask `is_test`. New is the key by which `untouched_drives` groups (`best.rs`), and the line on the card.
+- **The other way,** if that is too much: store only a finish that is the best on this puzzle so far. That needs nothing for making room, but then some finishes are stored and others are not, and somebody has to be told which.
+
 ## 4. R from anywhere
 
 - While driving, paused, stopped, refused, at the finish: as today, but without a card.

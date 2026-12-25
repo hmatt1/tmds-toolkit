@@ -78,6 +78,50 @@ pub const BUILD_ON_A_COPY: &str = "Build on this track";
 /// The same beside a puzzle, whose blocks and goals the copy does not go by.
 pub const COPY_OF_A_PUZZLE: &str = "Copy as a track of your own";
 
+/// Beside a puzzle, into the builder with it, and back to what is there already.
+pub const SOLVE: &str = "Build the missing blocks";
+pub const GO_ON_SOLVING: &str = "Go on building";
+/// All that somebody has placed in a puzzle.
+pub const CLEAR: &str = "Take all my blocks away";
+
+/// What a solution is called that nobody has given a name. `build.solve` calls it that.
+pub fn my_solution(puzzle: &str) -> String {
+    format!("{puzzle}, my solution")
+}
+
+/// How many blocks a puzzle still gives.
+pub fn left(n: usize, all: usize) -> String {
+    format!("{n} of {all} left")
+}
+
+/// On a block that belongs to the puzzle.
+pub const GIVEN: &str = "This block belongs to the puzzle. It stays where it is.";
+/// None of its kind is left.
+pub const USED_UP: &str =
+    "All blocks of this kind are used. Take one of them away to use it elsewhere.";
+
+/// A puzzle on whose blocks nobody has driven yet.
+pub fn to_solve(has_checkpoints: bool) -> &'static str {
+    match has_checkpoints {
+        true => {
+            "To solve it, drive from the start through every checkpoint to the finish. Build the road for that."
+        }
+        false => "To solve it, drive from the start to the finish. Build the road for that.",
+    }
+}
+
+/// The best time on these blocks of a puzzle.
+pub fn solved(time: &str, medal: Option<&str>, is_one_go: bool) -> String {
+    match (is_one_go, medal) {
+        (false, _) => format!("Driven in {time}, but not in one go. That solves nothing yet."),
+        (true, Some(medal)) => format!("Solved in {time}: {medal} medal."),
+        (true, None) => format!("Solved in {time}, without a medal."),
+    }
+}
+
+/// On the card of such a drive.
+pub const NOT_IN_ONE_GO: &str = "It was not driven in one go, so it doesn't count.";
+
 /// Beside a place where many blocks are close together.
 pub const CROWDED: &str = "Many blocks are close together at one place. If 6 of them are near the car at once, the game goes wrong, and a test drive stops there.";
 
@@ -89,6 +133,9 @@ pub fn cannot(e: &Error) -> String {
         (_, Some("too_high")) => "This block can't stand any higher.",
         (_, Some("only_ground")) => "This block only stands on the ground.",
         (_, Some("only_raised")) => "This block only stands above the ground.",
+        (_, Some("on_given")) => "It can't stand on a block that belongs to the puzzle.",
+        (_, Some("given")) => GIVEN,
+        (_, Some("used_up")) => USED_UP,
         (_, Some("too_many_alike")) => {
             "The game can't load a block with so many of its own kind around it."
         }

@@ -20,13 +20,19 @@ use crate::widgets::{Scale, Widgets};
 /// See [`Act::FromHere`].
 const FROM_HERE: &str = "Shift+Enter. From the chosen block, or the one in the middle of the picture. Nothing counts then";
 /// The one large button.
-const DRIVE: egui::Color32 = egui::Color32::from_rgb(0, 96, 150);
+pub const DRIVE: egui::Color32 = egui::Color32::from_rgb(0, 96, 150);
 const NEEDS: egui::Color32 = egui::Color32::from_rgb(255, 196, 80);
 const READY: egui::Color32 = egui::Color32::from_rgb(120, 230, 150);
 
 impl TracksView {
     pub(super) fn test_drive_button(&self, w: &mut Widgets<'_>, size: f32, acts: &mut Vec<Act>) {
-        let text = egui::RichText::new("Test drive").strong().size(size);
+        let solves = self
+            .builder
+            .work
+            .as_ref()
+            .is_some_and(|w| w.solves.is_some());
+        let text = if solves { "Drive" } else { "Test drive" };
+        let text = egui::RichText::new(text).strong().size(size);
         w.enabled = self.builder.work.as_ref().is_some_and(Work::has_start);
         let hover = match w.enabled {
             true => "Enter. From the start; Esc leads back to where you are now",
@@ -156,7 +162,9 @@ impl TracksView {
             all.map(|b| (b.when, b.layout.len())).collect()
         };
         let has_start = work.has_start();
-        let details = details(work);
+        // Into the game's save no solution can go.
+        let details = work.solves.is_none().then(|| details(work));
+        let solves = work.solves.is_some();
         let name = work.track.name.to_string();
         if is_narrow {
             self.rename(w, &name);
@@ -173,7 +181,12 @@ impl TracksView {
             true => "As on every track: what you drive there can be kept, with its ghost",
             false => super::trial::NO_START,
         };
-        if w.button_here(egui::Button::new("Test drive from here"), FROM_HERE) {
+        let from_here = if solves {
+            "Drive from here"
+        } else {
+            "Test drive from here"
+        };
+        if w.button_here(egui::Button::new(from_here), FROM_HERE) {
             self.builder.wants_from_here = true;
         }
         if w.button_here(egui::Button::new("Race it"), hover) {
@@ -192,6 +205,9 @@ impl TracksView {
                 ..BuildSet::of()
             });
         }
+        if solves {
+            self.clear_button(w);
+        }
         w.ui.separator();
         w.ui.strong("Go back to how it was before");
         if before.is_empty() {
@@ -207,10 +223,12 @@ impl TracksView {
                 BuildGoBack::of(when.try_into().unwrap_or(u32::MAX))
             });
         }
-        w.ui.separator();
-        w.ui.strong("In the real game");
-        // A list spreads its words over the whole width otherwise.
-        w.ui.vertical(|ui| ui.weak(details));
+        if let Some(details) = details {
+            w.ui.separator();
+            w.ui.strong("In the real game");
+            // A list spreads its words over the whole width otherwise.
+            w.ui.vertical(|ui| ui.weak(details));
+        }
         w.ui.separator();
         let bin = egui::Button::new("Move to the recycle bin");
         if w.button_here(bin, "It can be put back from there") {
@@ -243,6 +261,9 @@ impl TracksView {
                 None => words::best_time(&time, is_one_go),
             };
         }
+        if let Some((said, is_solved)) = self.solving_line(w) {
+            (text, color) = (said, if is_solved { READY } else { NEEDS });
+        }
         let is_dead_end = w.dead_end.is_some();
         let dead_end = is_dead_end.then(|| words::DEAD_END.to_owned());
         let said = w.said.clone().or(dead_end);
@@ -266,11 +287,15 @@ impl TracksView {
         }
         // Only a time in one go can become the author's, and spare whoever has it the test drive in the game.
         let is_driven = best.is_some_and(|(_, is_one_go)| is_one_go);
-        if let Some(memory) = w.memory.and_then(|m| m.warning(is_driven)) {
+        let memory = w.memory.filter(|_| w.solves.is_none());
+        if let Some(memory) = memory.and_then(|m| m.warning(is_driven)) {
             ui.weak(memory);
         }
         let is_narrow = crate::viewers::on_a_phone(ui);
-        let count = if is_narrow {
+        let count = if w.solves.is_some() {
+            // What counts there is what is left, and that stands with the blocks.
+            String::new()
+        } else if is_narrow {
             format!("{n} of {MAX_BLOCKS}")
         } else {
             format!("{n} of {MAX_BLOCKS} blocks")

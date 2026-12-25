@@ -3,7 +3,7 @@
 //!
 //! [`hand`] works out where a block would stand, [`names`] what it is called, [`words`] what is said. [`bars`] has the buttons above and the line below,
 //! [`list`] the blocks, and [`place`] the picture. [`trial`] is the test drive, and
-//! [`shown`] a track that is only looked at, with its ghosts, and what leads from there into the builder and back.
+//! [`shown`] a track that is only looked at, with its ghosts, and what leads from there into the builder and back. [`solving`] is all that a puzzle has of its own.
 
 #![forbid(clippy::disallowed_methods)]
 
@@ -16,6 +16,7 @@ mod list;
 mod names;
 mod place;
 mod shown;
+mod solving;
 mod trial;
 mod words;
 
@@ -24,7 +25,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use eframe::egui;
-use tmds_core::build::{Block, Cells, Crowd, End, Fits, Layout, Offer, WORTH_A_WORD, fullest};
+use tmds_core::build::{
+    Block, Cells, Crowd, End, Fits, Layout, Offer, Puzzle, WORTH_A_WORD, fullest,
+};
 use tmds_core::custom::Missing;
 use tmds_core::pieces::Environment;
 use tmds_core::strings::Language;
@@ -37,6 +40,7 @@ use self::heard::Cue;
 use self::list::Shows;
 use self::names::{Group, Named, has_direction, is_plain};
 use self::place::{Marks, SeenFor, Staged};
+use self::solving::Solves;
 pub(super) use self::trial::BACK;
 use self::trial::Trial;
 use self::words::{Help, Learnt};
@@ -100,6 +104,8 @@ struct Work {
     number: u32,
     kit: Arc<BlockKit>,
     track: Arc<BuiltTrack>,
+    /// It is to solve a puzzle.
+    solves: Option<Solves>,
     /// It is known what goes with what.
     is_known: bool,
     cells: Option<Cells>,
@@ -159,6 +165,8 @@ struct Work {
     glides_to: Option<[f32; 3]>,
     staged: Option<Staged>,
     marks: Option<Marks>,
+    /// The edges around the blocks of its puzzle are drawn.
+    has_edges: bool,
     /// Something to say until the next change.
     said: Option<String>,
     /// What the person has just asked for, to be heard once the track is another one.
@@ -216,11 +224,17 @@ impl From<BuilderKey> for Act {
 }
 
 impl Work {
-    fn new(number: u32, kit: Arc<BlockKit>, track: Arc<BuiltTrack>) -> Self {
+    fn new(
+        number: u32,
+        kit: Arc<BlockKit>,
+        track: Arc<BuiltTrack>,
+        puzzle: Option<Arc<Puzzle>>,
+    ) -> Self {
         let mut w = Self {
             number,
             kit,
             track: Arc::clone(&track),
+            solves: puzzle.map(Solves::new),
             is_known: false,
             cells: None,
             ends: Vec::new(),
@@ -257,6 +271,7 @@ impl Work {
             glides_to: None,
             staged: None,
             marks: None,
+            has_edges: false,
             said: None,
             does: None,
             could_redo: false,
@@ -265,7 +280,9 @@ impl Work {
         };
         w.take_track(track);
         // The first block that fits is in the hand at once. Whoever opens a track that has all it needs wants to look at it, and perhaps to change something.
-        w.hand = w.next_hand(None).filter(|_| !w.missing.is_empty());
+        // A puzzle lacks nothing but its road.
+        let has_gaps = !w.missing.is_empty() || w.solves.is_some() && !w.ends.is_empty();
+        w.hand = w.next_hand(None).filter(|_| has_gaps);
         w.orbit = w.first_view();
         w
     }
@@ -284,7 +301,7 @@ impl Work {
         if self.cells.is_some() && track.layout == self.track.layout {
             // Another name, or other laps: that is nothing to the hand.
             self.track = track;
-            self.missing = self.kit.missing(&self.track);
+            self.missing = self.what_is_missing();
             self.put = None;
             return;
         }
@@ -295,7 +312,10 @@ impl Work {
         let kit = Arc::clone(&self.kit);
         let l = &self.track.layout;
         self.cells = kit.rules().cells(l).ok();
-        self.missing = kit.missing(&self.track);
+        if let Some(s) = &mut self.solves {
+            s.count(&kit, &self.track);
+        }
+        self.missing = self.what_is_missing();
         let crowd = self.cells.as_ref().and_then(|c| fullest(l, c));
         self.crowd = crowd.filter(|c| c.places.len() >= WORTH_A_WORD);
         self.is_known = kit.fits(l.environment()).is_some();
@@ -327,7 +347,8 @@ impl Work {
             (None, Some(old)) => find(ends, &old).or_else(|| nearest(ends, old.at())),
             (None, None) => {
                 let last = l.blocks().last().map(|(_, b)| b);
-                last.and_then(|b| next_end(ends, l, b, None))
+                let last = || last.and_then(|b| next_end(ends, l, b, None));
+                self.first_end(ends).or_else(last)
             }
         };
         let mut dead = kit.dead_ends(l).into_iter();
@@ -364,7 +385,10 @@ impl Work {
         let again =
             put.is_some_and(|(p, snaps)| !snaps && !has_own_end(&self.ends, &self.track, p));
         let next = self.next_hand(hand);
+        let is_left = hand.is_some_and(|h| h.from.is_some() || self.has_more_of(h.id));
         self.hand = match hand {
+            // The last one of a puzzle's blocks of that kind was just put down.
+            Some(_) if !is_left => next,
             Some(h) if h.from.is_some() || again && h.is_picked => Some(h),
             // Only what is put down brings another block into the hand.
             // What somebody has picked stays, also where no road is open.
@@ -386,6 +410,14 @@ impl Work {
         }
     }
 
+    fn what_is_missing(&self) -> Vec<Missing> {
+        match self.solves {
+            // Its start, its finish and its checkpoints stand there already, and some have no checkpoint.
+            Some(_) => Vec::new(),
+            None => self.kit.missing(&self.track),
+        }
+    }
+
     /// The person's own block is where the road goes on, or goes on somewhere else.
     fn has_put(&mut self, block: Block, hand: Hand) {
         self.hands.push((block, hand));
@@ -397,7 +429,8 @@ impl Work {
     /// Goes on at this end, or at none.
     fn choose_end(&mut self, end: Option<End>) {
         self.end = end;
-        let offers = end.and_then(|e| self.kit.offers(&self.track.layout, &e));
+        let layout = &self.track.layout;
+        let offers = end.and_then(|e| self.kit.offers_in(self.puzzle(), layout, &e));
         self.offers = offers.unwrap_or_default();
         if self.moved().is_none() {
             self.row = end.map_or(0, |e| e.cell[1]);
@@ -419,6 +452,10 @@ impl Work {
     ///
     /// `column`: the one under the pointer, if that is what has picked it up. It is held there from then on, however tall or wide it is.
     fn pick_up(&mut self, b: Block, column: Option<[i32; 2]>) {
+        if self.is_given(b) {
+            self.said = Some(words::GIVEN.to_owned());
+            return;
+        }
         let over = middle(&self.kit, self.env(), b);
         self.held_at = column.map_or([0, 0], |c| [over[0] - c[0], over[1] - c[1]]);
         self.hand = Some(Hand::picked_up(b));
@@ -586,6 +623,13 @@ impl Work {
     /// Somebody has clicked on a picture: takes the block into the hand. The one that they have there goes back; one that has come there by itself is theirs
     /// from now on.
     fn pick(&mut self, id: u8) {
+        if !self.has_more_of(id) {
+            self.said = Some(words::USED_UP.to_owned());
+            return;
+        }
+        // That was about another one.
+        self.said
+            .take_if(|s| [words::USED_UP, words::GIVEN].contains(&s.as_str()));
         // One that is being moved is where it was, also if this is of the same kind.
         self.hand = self.hand.filter(|h| h.from.is_none());
         self.chosen = None;
@@ -694,15 +738,20 @@ impl TracksView {
         let all: Vec<(u32, String, String)> = {
             let s = self.playback.state();
             let line = |(n, t): (u32, &Arc<BuiltTrack>)| {
+                let record = s.building.record(n);
+                if record.is_some_and(|r| r.solves().is_some()) {
+                    // It is listed below its puzzle.
+                    return None;
+                }
                 let env = t.layout.environment().name();
                 let mut small = format!("{env} · {}", words::blocks(t.layout.len()));
-                let kept = s.building.record(n).map(tmds_session::build::Record::kept);
+                let kept = record.map(tmds_session::build::Record::kept);
                 if kept == Some(TrackKept::Open) {
                     small.push_str(" · not stored");
                 }
-                (n, t.name.to_string(), small)
+                Some((n, t.name.to_string(), small))
             };
-            s.doc.all_built().map(line).collect()
+            s.doc.all_built().filter_map(line).collect()
         };
         if all.is_empty() {
             ui.weak(match are_stored {
@@ -791,7 +840,13 @@ impl TracksView {
             self.builder.opens_last = false;
             self.builder.typed = None;
             self.builder.shows = Shows::default();
-            let mut work = Work::new(number, kit, track);
+            let puzzle = {
+                let s = self.playback.state();
+                let record = s.building.record(number);
+                let puzzle = record.and_then(|r| kit.puzzle_of(r).ok().flatten());
+                puzzle.map(Arc::clone)
+            };
+            let mut work = Work::new(number, kit, track, puzzle);
             if work.missing.is_empty() {
                 work.show_all(self.aspect);
             }
@@ -966,6 +1021,10 @@ impl TracksView {
                     self.cue(Cue::NotPossible);
                 }
             }
+            Act::PickUp | Act::TakeAway if w.chosen.is_some_and(|b| w.is_given(b)) => {
+                w.said = Some(words::GIVEN.to_owned());
+                self.cue(Cue::NotPossible);
+            }
             Act::PickUp => {
                 if let Some(b) = w.chosen {
                     w.pick_up(b, None);
@@ -999,8 +1058,12 @@ impl TracksView {
             Act::Pick(id) => {
                 // A double click on a picture does not put it back.
                 if self.builder.now - self.builder.picked_at >= PAUSE {
+                    let is_left = w.has_more_of(id);
                     w.pick(id);
                     self.builder.picked_at = self.builder.now;
+                    if !is_left {
+                        self.cue(Cue::NotPossible);
+                    }
                 }
             }
             Act::Help(help) => self.help(help),

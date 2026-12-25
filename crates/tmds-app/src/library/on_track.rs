@@ -22,7 +22,7 @@ use tmds_session::{
 use tmds_session::build::BuiltTrack;
 
 use super::*;
-use crate::library::ghost::{self, Facts, Learnt, Look, Print, Prints, RaceKind};
+use crate::library::ghost::{self, Facts, Learnt, Look, Print, Prints, RaceKind, is_same_start};
 use crate::library::index::{DRIVE, PROGRAM, whence};
 
 /// Ghosts out of the library that are on their track when it is opened: the newest. More would fill it, and the bar under the picture, which has
@@ -113,6 +113,8 @@ pub struct Links {
     own_of: Vec<(u32, String)>,
     /// The same for those that are built here.
     built: Vec<BuiltHere>,
+    /// Where the car stands in each puzzle of the open game, once somebody has asked.
+    starts: OnceCell<Vec<(TrackSource, [i32; 3])>>,
     /// Files that do not belong on their track after all.
     misfits: HashSet<String>,
     /// Ghosts of which the person has the file: nothing is lost with ours.
@@ -177,6 +179,7 @@ impl Links {
         self.places_in = None;
         self.known_in = None;
         self.watch = None;
+        self.starts = OnceCell::new();
     }
 
     /// One that was taken off its track is wanted there again.
@@ -295,6 +298,21 @@ pub fn prints(rom: Rc<RomSource>) -> Prints {
         });
         print.ok().flatten()
     })
+}
+
+/// Where the car stands in each puzzle when the clock starts.
+fn puzzle_starts(rom: &RomSource) -> Vec<(TrackSource, [i32; 3])> {
+    let all = rom.with_views(|rom, vfs| {
+        let library = TrackLibrary::from_rom(rom, vfs).ok()?;
+        let puzzles = TrackSource::with_track_table().into_iter();
+        let puzzles = puzzles.filter(|t| t.kind == TrackKind::Puzzle);
+        let start = |t: TrackSource| {
+            let track = library.load(vfs, &t, PlaceOptions::default()).ok()?;
+            Some((t, track.start?.matrix.m[3]))
+        };
+        Some(puzzles.filter_map(start).collect())
+    });
+    all.ok().flatten().unwrap_or_default()
 }
 
 /// A ghost in the library, or one that is only open.
@@ -517,30 +535,55 @@ impl TmdsApp {
                 self.desk.links.built.push(old.swap_remove(i));
                 continue;
             }
-            let packed = kit.packed(track, record).ok();
-            let Some(is) = packed.and_then(|p| p.identity()) else {
-                continue;
-            };
             self.desk.links.built.push(BuiltHere {
                 number,
                 of: Arc::clone(track),
                 version,
-                is,
+                // Whoever has built it: a solution is one by its rules, not by its blocks.
+                is: kit.source(track, record),
                 had: kit.had(track, record),
             });
         }
     }
 
     /// The name of the track that is built here and was laid out as this ghost says, but is not any more.
-    fn was_built_as(&self, file: &str) -> Option<String> {
-        let print = self.desk.links.places.get(file)?.print?;
-        self.had_layout(print)
+    pub(super) fn had_layout(&self, facts: &Facts) -> Option<String> {
+        let print = facts.track?;
+        let is_puzzle = facts.kind == Some(RaceKind::Puzzle);
+        let mut all = self.desk.links.built.iter();
+        let is_alike = |b: &&BuiltHere| (b.is.kind == TrackKind::Puzzle) == is_puzzle;
+        let found = all.find(|b| is_alike(b) && b.had.contains(&print.0))?;
+        Some(found.of.name.to_string())
     }
 
-    pub(super) fn had_layout(&self, print: Print) -> Option<String> {
-        let mut all = self.desk.links.built.iter();
-        let found = all.find(|b| b.had.contains(&print.0))?;
-        Some(found.of.name.to_string())
+    /// What such a ghost was driven on that is no track of the game and not here: `None` for a track of somebody's own, else the solution of a puzzle, and of
+    /// which. That is in its name, or its start says it.
+    pub(in crate::app) fn solution_of(&self, facts: &Facts, on: Option<&str>) -> Option<String> {
+        if facts.kind != Some(RaceKind::Puzzle) {
+            return None;
+        }
+        let named = on.and_then(TrackSource::parse_own).and_then(|t| t.puzzle());
+        let by_start = || {
+            let rom = self.desk.game.as_ref()?;
+            let all = self.desk.links.starts.get_or_init(|| puzzle_starts(rom));
+            let found = all.iter().find(|p| is_same_start(p.1, facts.start));
+            found.map(|p| p.0)
+        };
+        let puzzle = named.or_else(by_start);
+        let puzzle = puzzle.map_or_else(|| "a puzzle".to_owned(), |p| race_name(&p));
+        Some(format!("a solution of {puzzle}"))
+    }
+
+    /// Why a ghost of a track that somebody has built cannot be watched now.
+    pub(in crate::app) fn why_not_here(&self, facts: &Facts, on: Option<&str>) -> String {
+        match (self.solution_of(facts, on), self.had_layout(facts)) {
+            (None, Some(_)) => EARLIER.into(),
+            (None, None) => NOT_OPEN.into(),
+            (Some(_), Some(_)) => EARLIER_SOLUTION.into(),
+            (Some(what), None) => format!(
+                "It was driven on {what} that isn't here. It can be watched as soon as that solution is in your library."
+            ),
+        }
     }
 
     /// Which drives are on the list without what counts: on a platform track their retries, and of those that were stored by themselves how they were driven.
@@ -695,8 +738,13 @@ impl TmdsApp {
             Some(s) => format!("{} in \"{}\"", race_name(t), s.name),
             None => {
                 let mut built = self.desk.links.built.iter();
-                let built = built.find(|b| b.is == *t);
-                built.map_or_else(|| race_name(t), |b| format!("your track \"{}\"", b.of.name))
+                // Without a layout it is a puzzle of the game, on which somebody has not placed anything yet.
+                let built = built.find(|b| b.is == *t && t.layout.is_some());
+                let name = |b: &BuiltHere| match t.puzzle() {
+                    Some(puzzle) => format!("your solution of {}", race_name(&puzzle)),
+                    None => format!("your track \"{}\"", b.of.name),
+                };
+                built.map_or_else(|| race_name(t), name)
             }
         }
     }
@@ -1407,10 +1455,12 @@ impl TmdsApp {
         let open = self.desk.ghosts.iter().find(|g| g.held.file.sha1 == file);
         let on = items.and_then(|i| i.on.clone());
         let on = on.or_else(|| open.and_then(|g| g.held.on.clone()));
+        let facts = items.and_then(|i| i.ghost.clone());
+        let facts = facts.or_else(|| open.map(|g| g.held.file.facts.clone()));
         match self.places(file, on.as_deref())[..] {
             [] if self.is_of_a_built_one(file, on.as_deref()) => {
-                let is_earlier = self.was_built_as(file).is_some();
-                self.warn(if is_earlier { EARLIER } else { NOT_OPEN }.into(), None);
+                let why = facts.map(|f| self.why_not_here(&f, on.as_deref()));
+                self.warn(why.unwrap_or_else(|| NOT_OPEN.into()), None);
             }
             [] => self.warn(NO_RACE.into(), None),
             [track] => self.watch_there(file, track),

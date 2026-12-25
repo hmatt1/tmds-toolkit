@@ -12,7 +12,8 @@ use tmds_sim::ghost::Kind;
 use super::platform::{drive_of, held};
 use super::*;
 
-const SENTENCE: &str = "The game lets you build the missing blocks first. That comes with the track builder. Without them you may not get to the finish.";
+const SENTENCE: &str =
+    "This is the puzzle as it is given. Without the missing blocks you may not get to the finish.";
 
 impl Hall {
     fn picture(&mut self, name: &str) {

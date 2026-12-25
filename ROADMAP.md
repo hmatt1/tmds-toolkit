@@ -66,7 +66,7 @@ What is still open:
 
 ## M10 to M20: TMDS Studio
 **There today:**
-- Driving on the 90 races, the 15 platform tracks, the 15 puzzles as they are given and your own tracks with the game's physics, by keyboard, gamepad and touch, and drives that are kept as ghosts, with their buttons (M10, M15).
+- Driving on the 90 races, the 15 platform tracks, the 15 puzzles and your own tracks with the game's physics, by keyboard, gamepad and touch, and drives that are kept as ghosts, with their buttons (M10, M15).
 - A library that remembers the game, saves, drives and settings, and can save your files as one (M12). What is removed goes to a recycle bin, and only you can empty that.
 - As many ghosts as you like, with looks, offsets, tags and a table; driven lines and trails, coloured by speed and other values (M13).
 - The race as in the game: its sound and music, countdown, display, smoke, lights and cameras, each with a switch (M14).
@@ -76,12 +76,11 @@ What is still open:
 - Hunt for a time: every finished drive is stored by itself, and you race your own best.
 - Scripts, programs and AI assistants can drive, compare and edit ghosts with the command-line tool (the first part of M18).
 
-**Still plans:** building the missing blocks of a puzzle,
-scripts that join the app while it runs, and AI drivers. What each step contains and in which order: [docs/studio/requirements.md](docs/studio/requirements.md).
+**Still plans:** scripts that join the app while it runs, and AI drivers. What each step contains and in which order: [docs/studio/requirements.md](docs/studio/requirements.md).
 
 ## M21 to M25: build your own tracks and blocks
 A track builder, 3D models out and in, a block editor, a converter for tracks from other TrackMania games, and all of it on a real DS.
-**There today:** the track builder, with test drives and copies of the game's tracks ([docs/studio/track-builder.md](docs/studio/track-builder.md)), and a track into a copy of your save for the real game, with the
+**There today:** the track builder, with test drives, copies of the game's tracks and the missing blocks of its puzzles ([docs/studio/track-builder.md](docs/studio/track-builder.md)), and a track into a copy of your save for the real game, with the
 command-line tool ([docs/studio/into-the-game.md](docs/studio/into-the-game.md)). The rest is planned: [docs/studio/tracks-and-blocks.md](docs/studio/tracks-and-blocks.md).
 
 ## Later

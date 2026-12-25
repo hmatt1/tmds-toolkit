@@ -500,7 +500,7 @@ impl TracksView {
         let loaded = match source.as_custom() {
             Some(from) => {
                 let placed = match from {
-                    core::CustomSource::Layout(_) => {
+                    core::CustomSource::Layout(_) | core::CustomSource::Solution { .. } => {
                         self.place_built(&data.library, rom, source, keep)
                     }
                     _ => self.own.place(&data.library, rom, from, keep, options),
@@ -702,7 +702,13 @@ impl TracksView {
                 }
             }
             // How many are built here: whoever comes back the next day looks for one.
-            let name = match self.playback.state().doc.all_built().count() {
+            let own = {
+                let s = self.playback.state();
+                // Solutions are listed below their puzzles.
+                let solves = |n| s.building.record(n).is_some_and(|r| r.solves().is_some());
+                s.doc.all_built().filter(|(n, _)| !solves(*n)).count()
+            };
+            let name = match own {
                 0 => "Your tracks".to_owned(),
                 n => format!("Your tracks ({n})"),
             };
@@ -750,6 +756,8 @@ impl TracksView {
             return false;
         };
         let mut clicked = None;
+        let (solutions, shown) = (self.solutions(), self.shown_built());
+        let studio = &self.playback.studio;
         egui::ScrollArea::vertical()
             .id_salt(("tracks_list", self.env.index()))
             .auto_shrink([false, false])
@@ -798,6 +806,11 @@ impl TracksView {
                     }
                     if row.clicked() {
                         clicked = Some(e.source);
+                    }
+                    for one in solutions.chunk_by(|a, b| a.of == b.of) {
+                        if one[0].of == e.source {
+                            Self::solutions_below(ui, studio, one, shown, &mut self.reveal);
+                        }
                     }
                 }
             });
@@ -1299,6 +1312,9 @@ impl TracksView {
             .map_or("Track", String::as_str);
         ui.heading(name);
         ui.label(scene::kind_hint(kind));
+        if kind == TrackKind::Puzzle {
+            self.solve_button(ui, t.source);
+        }
         self.copy_button(ui, o);
         ui.add_space(4.0);
         egui::Grid::new("tracks_about")

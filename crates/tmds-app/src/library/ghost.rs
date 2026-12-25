@@ -27,6 +27,12 @@ const RUN_OUT: usize = 200;
 /// Raw. The medal ghosts of a track begin at most 22 apart; other tracks with as many laps and checkpoints begin 1 u (4096) away or more.
 const SAME_START: u32 = 256;
 
+/// Whether two cars begin at the same place, both raw. The 15 puzzles all begin somewhere else, whatever somebody has built there.
+pub fn is_same_start(a: [i32; 3], b: [i32; 3]) -> bool {
+    let near = |(a, b): (i32, i32)| a.abs_diff(b) <= SAME_START;
+    a.into_iter().zip(b).all(near)
+}
+
 /// How our own block begins, right behind the records.
 const MARK: &[u8] = b"\xFFTMDSg\r\n";
 /// Mark, version and length, and the check value at the end.
@@ -323,9 +329,8 @@ impl Races {
     /// tells them apart. None: it is of a platform track or a puzzle and does not say so, of a track that somebody has built, or it was made up.
     pub fn places(&self, ghost: &Facts) -> Vec<TrackSource> {
         let fits = |f: &Facts| {
-            let near = |(a, b): (&i32, &i32)| a.abs_diff(*b) <= SAME_START;
             (f.laps, f.checkpoints) == (ghost.laps, ghost.checkpoints)
-                && f.start.iter().zip(&ghost.start).all(near)
+                && is_same_start(f.start, ghost.start)
         };
         let is_it = |t: &TrackSource| {
             let Some(print) = ghost.track else {

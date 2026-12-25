@@ -210,7 +210,7 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `tracks/view_tests.rs` | The view's loading, drawing and input on a made-up scene, without a ROM.              |
 | `tracks/own.rs`  | "Your tracks": the lists of the open saves, what is said about one of its tracks, damage in plain words. |
 | `tracks/own_tests.rs` | Made-up saves in the list; with a ROM its 123 tables as custom tracks, and their pictures. |
-| `tracks/build/` | The track builder: the picture and the hand, the list of blocks, the bars, their names, the test drive (`trial.rs`) ([design](studio/track-builder.md)). |
+| `tracks/build/` | The track builder: the picture and the hand, the list of blocks, the bars, their names, the test drive (`trial.rs`), puzzles (`solving.rs`) ([design](studio/track-builder.md)). |
 | `cars/mod.rs`    | The Cars view (whole-ROM): list with small pictures, looks, turntable, info panel.          |
 | `cars/draw.rs`   | Drawing cars, without the view: a look's models, a skin's paint, draws for any number of cars. |
 | `cars/figures.rs` | The figures that compare the three cars.                                                   |
@@ -533,7 +533,8 @@ trigger positions are in a collapsed **Technical details** section.
 - **Info (right).** Type, environment, the time of day shown and the one set in the file (hover: when the game uses
   it), laps, checkpoints, blocks; the medal goals: times as the HUD shows them (`HudTime`), "faster than" for races
   and puzzles, "or fewer" retries for platform tracks, as the game compares them; oddities (overlapping blocks, two
-  finish lines, a circuit with one lap).
+  finish lines, a circuit with one lap). Beside a puzzle, **Build the missing blocks** leads into the track builder with its blocks, and **Go on building** back to what is there
+  ([studio/more-tracks.md](studio/more-tracks.md) 3.5); where the details are closed, as on a phone, the button is in the line below the picture. One's solutions are on the list below their puzzle.
 - **Differences from the game for the free cameras** (the start camera has none of them). The game's sky is an
   ordinary model about 1150 units around the camera, which would hide the far side of the scenery from a camera
   outside the track. So the sky is scaled up about the point under the camera until the whole scene is inside it, and
@@ -608,7 +609,7 @@ trigger positions are in a collapsed **Technical details** section.
 - **Physics** (under **More options**, and in the bar while driving; not on a phone; [studio/physics-lab.md](studio/physics-lab.md)). What happened to the followed ghost's car, or to your own, in the step that led to the picture: arrows for each cause, wheel contacts, a bar for the
   grip, and on wish the collision shapes, surfaces and checkpoint planes; beside the picture in sentences. Behind "What the game works out" are the step's ten parts, their rules, and formulas with this step's numbers. On and back by a step or by a part. Your own drive is only looked into: it waits at its end and goes on from there, unless you press "Drive on from here". Exact for your own drive and for ghosts
   with buttons; of the medals only place, speed and steering are known, and it says so.
-- **Drive** (beside Play, on the 90 races, the 15 platform tracks, the 15 puzzles as they are given and your own; [studio/driving.md](studio/driving.md), [studio/more-tracks.md](studio/more-tracks.md)). On a platform track the retries count: they are in the display instead of the clock, on the card at the finish, and decide which drive is the best; the game has no ghosts there, so one's own are the first. While somebody drives, the picture has all the room: no list, no details, no lines of the
+- **Drive** (beside Play, on the 90 races, the 15 platform tracks, the 15 puzzles and your own; [studio/driving.md](studio/driving.md), [studio/more-tracks.md](studio/more-tracks.md)). On a platform track the retries count: they are in the display instead of the clock, on the card at the finish, and decide which drive is the best; the game has no ghosts there, so one's own are the first. While somebody drives, the picture has all the room: no list, no details, no lines of the
   track, the camera behind the car, and a small bar with **Pause**, **Restart**, **Back 2 s**, **Stop**, **Keys** and **Sound**. Over the picture are the game's own signs of the countdown and its race display ([formats/race-display.md](formats/race-display.md)): race time and lap in the lower left corner, speed in the lower right one, and
   for two seconds each checkpoint with the gap to the ghost that was followed. With "The game's race display" switched off (on the card beside **Sound**), the app says the same in words instead; never both. While a ghost is watched from behind or above, the game's display shows its numbers, too, against the ghost that is chosen for the comparison.
   A drive goes to white at its end, as in the game, a race that is watched comes from white at its start, the sky turns by day, tyres smoke, brake and reverse lamps light up ([formats/car-effects.md](formats/car-effects.md)); ghosts have the same. Each has its switch on the card beside **Sound**. The shown ghosts start at the same moment; one in the same place as the car is not drawn (the game's rule).

@@ -32,12 +32,16 @@ use crate::widgets::{Over, Widgets, before_the_picture};
 /// The lines on the ground, and those of the hand and the ends. No ghost's line has such a number.
 const FLOOR: LineId = LineId(u64::MAX);
 const MARKS: LineId = LineId(u64::MAX - 1);
+/// The edges around what belongs to a puzzle.
+const GIVEN: LineId = LineId(u64::MAX - 2);
 
 const GREEN: [u8; 4] = [90, 255, 130, 255];
 const ORANGE: [u8; 4] = [255, 170, 40, 255];
 const RED: [u8; 4] = [255, 80, 70, 255];
 const EDGE: [u8; 4] = [255, 140, 60, 255];
 const WHITE: [u8; 4] = [255, 255, 255, 235];
+/// What nobody can move or take away.
+const FIXED: [u8; 4] = [110, 190, 255, 255];
 const CELL: [f32; 3] = [32.0, 8.0, 32.0];
 /// Just above the ground, so that it is seen.
 const ON_GROUND: f32 = 0.45;
@@ -597,7 +601,7 @@ impl TracksView {
         }
         w.seen = hand.and_then(|h| {
             hand::see(
-                &w.kit,
+                (&w.kit, w.puzzle()),
                 &w.track.layout,
                 &h,
                 w.end.as_ref(),
@@ -633,12 +637,19 @@ impl TracksView {
                     .and_then(|c| eye.block(in_view(rect, p), c));
                 let found = place.and_then(|i| w.track.layout.get(i));
                 match found {
+                    // It can be driven from, and nothing else.
+                    Some(b) if w.is_given(b) => {
+                        (w.chosen, w.said) = (found, Some(words::GIVEN.to_owned()));
+                    }
                     // Once more on the same one: it comes along.
                     Some(b) if w.chosen == Some(b) => {
                         let column = eye.column(in_view(rect, p), b.cell[1]);
                         w.pick_up(b, column.filter(|_| !over.by_touch));
                     }
-                    _ => w.chosen = found,
+                    _ => {
+                        w.chosen = found;
+                        w.said.take_if(|s| *s == words::GIVEN);
+                    }
                 }
                 self.screen.render_needed = true;
                 return;
@@ -805,6 +816,17 @@ impl TracksView {
             return;
         };
         let camera = w.orbit.camera_for(rect.width() / rect.height());
+        let given = w.puzzle().map(|p| &p.given);
+        if let Some(given) =
+            given.filter(|_| !(w.has_edges && self.screen.picture.lines.holds(GIVEN)))
+        {
+            let all = given.iter().flat_map(|b| cells_of(&w.kit, w.env(), *b));
+            let mut edges = LineOverlay::new();
+            outline(&mut edges, &all.collect::<Vec<_>>(), FIXED);
+            self.screen.put_line(GIVEN, &edges);
+            w.has_edges = true;
+            self.screen.render_needed = true;
+        }
         let marks = w.marks();
         if w.marks.as_ref() != Some(&marks) {
             if !self.screen.picture.lines.holds(FLOOR) {
@@ -814,16 +836,10 @@ impl TracksView {
             w.marks = Some(marks);
             self.screen.render_needed = true;
         }
-        let lines = [
-            LineDraw {
-                id: FLOOR,
-                through: false,
-            },
-            LineDraw {
-                id: MARKS,
-                through: true,
-            },
-        ];
+        let line = |id, through| LineDraw { id, through };
+        let edges = w.solves.is_some().then(|| line(GIVEN, false));
+        let lines = [line(FLOOR, false)].into_iter().chain(edges);
+        let lines: Vec<LineDraw> = lines.chain([line(MARKS, true)]).collect();
         let frame = Frame {
             camera,
             origin: camera.eye,
@@ -841,7 +857,7 @@ impl TracksView {
         let mut follows = !self.builder.stands_still;
         let mut only_used = self.builder.shows.only_used;
         let (is_from_above, has_ends) = (w.is_from_above(), w.ends.len() > 1);
-        let moves = w.moved().is_some();
+        let (moves, solves) = (w.moved().is_some(), w.solves.is_some());
         let place = rect.shrink(8.0);
         let right = egui::Layout::right_to_left(egui::Align::Min);
         let above = egui::UiBuilder::new().max_rect(place).layout(right);
@@ -864,11 +880,13 @@ impl TracksView {
                     "Follow the road",
                     "The camera goes on when the next open end is out of sight",
                 );
-                w.checkbox_here(
-                    &mut only_used,
-                    "Only blocks in use",
-                    "All blocks shows only those that are on the track",
-                );
+                if !solves {
+                    w.checkbox_here(
+                        &mut only_used,
+                        "Only blocks in use",
+                        "All blocks shows only those that are on the track",
+                    );
+                }
             });
             // What is being moved goes on from no end.
             w.enabled = !moves;
@@ -918,11 +936,12 @@ impl TracksView {
         let mut w = Widgets::new(ui, studio);
         if work.hand.is_none() {
             let can = is_first && work.chosen.is_some();
+            let is_own = can && !work.chosen.is_some_and(|b| work.is_given(b));
             let move_it = egui::Button::new("Move");
-            if can && w.button_here(move_it, "Or click on it once more") {
+            if is_own && w.button_here(move_it, "Or click on it once more") {
                 acts.push(Act::PickUp);
             }
-            if can && w.button_here(egui::Button::new("Remove"), "Del") {
+            if is_own && w.button_here(egui::Button::new("Remove"), "Del") {
                 acts.push(Act::TakeAway);
             }
             let from_here = egui::Button::new("Drive from here");
@@ -980,10 +999,12 @@ impl TracksView {
         }
         let mut hints = self.builder.learnt.hints();
         if w.hand.is_none() {
-            hints = match has_buttons {
-                true => vec!["Tap a block that stands there to move it or take it away"],
-                false => vec!["Click on a block: move it, or take it away"],
-            };
+            hints = vec![match (has_buttons, w.solves.is_some()) {
+                (true, false) => "Tap a block that stands there to move it or take it away",
+                (true, true) => "Tap a block of yours to move it or take it away",
+                (false, false) => "Click on a block: move it, or take it away",
+                (false, true) => "Click on a block of yours: move it, or take it away",
+            }];
         }
         if w.hand.is_some_and(|h| h.from.is_some()) {
             // Every time: it is not clear that nothing is lost.

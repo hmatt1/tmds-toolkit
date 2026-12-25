@@ -240,6 +240,11 @@ impl Record {
         self.kept
     }
 
+    /// Who has made it in this project. `None`: it came from the person's library or a file of theirs.
+    pub fn made_by(&self) -> Option<Caller> {
+        self.made_by
+    }
+
     /// Whether somebody may change the track: the person always, a program its own and those it was let into.
     pub(crate) fn may_change(&self, who: Caller) -> bool {
         match who {
