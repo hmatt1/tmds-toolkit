@@ -156,8 +156,8 @@ fn a_library_with_a_block_in_it() {
     let back = Bundle::read(zip.clone()).unwrap_or_else(|e| panic!("{e:?}"));
     let car = back.things.iter().find(|t| t.new.kind == MODEL);
     assert!(back.bytes(car.expect("the model")) == model);
-    // Until this version knows blocks: left out, and counted.
-    assert_eq!((back.things.len(), back.left_out), (1, 1));
+    // The block comes along. A version that does not know blocks leaves it out, and counts it.
+    assert_eq!((back.things.len(), back.left_out), (2, 0));
     let inside = entries(&zip, 3).expect("reads");
     let inside = &zip[inside[1].1.clone()];
     assert!(inside == block);
