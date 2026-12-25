@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
+use super::recipe::{RECIPE, Recipe, RecipeError};
 use super::zip::{entries, pack};
 use super::{Look, OwnBlock, Part, Shape, ShapeError};
 use crate::names::is_name;
@@ -386,14 +387,31 @@ impl BlockFile {
         }
     }
 
+    /// What somebody has done to a block of the game to make this one, if the file says so.
+    pub fn recipe(&self) -> Option<Result<Recipe, RecipeError>> {
+        let entry = self.other.iter().find(|(name, _)| name == RECIPE)?;
+        Some(Recipe::read(&entry.1))
+    }
+
+    /// Puts it into the file, in place of the one that is there.
+    pub fn set_recipe(&mut self, recipe: &Recipe) {
+        self.other
+            .retain(|(name, _)| !name.eq_ignore_ascii_case(RECIPE));
+        self.other.push((RECIPE.into(), recipe.write().into()));
+    }
+
     /// Names of entries that this version does not know. They are kept.
     pub fn unknown_entries(&self) -> impl Iterator<Item = &str> {
-        self.other.iter().map(|(name, _)| name.as_str())
+        let is_known = |(name, bytes): &&(String, Arc<[u8]>)| {
+            name == RECIPE && Recipe::read(bytes).is_ok_and(|r| r.is_understood())
+        };
+        let unknown = self.other.iter().filter(move |e| !is_known(e));
+        unknown.map(|(name, _)| name.as_str())
     }
 
     /// Whether anything is in it that this version does not know: nobody can say here what that is.
     pub fn has_unknown(&self) -> bool {
-        !self.other.is_empty() || !self.more.is_empty()
+        self.unknown_entries().next().is_some() || !self.more.is_empty()
     }
 
     /// The names of the entries of its looks, with the looks.
@@ -651,7 +669,7 @@ fn is_entry(name: &str) -> bool {
 
 /// Whether a list means the same to everybody and comes back as it was: no field is there twice, and no whole number is so large that it would be changed. `text` is JSON
 /// already.
-fn is_clear(text: &str) -> Result<(), &'static str> {
+pub(super) fn is_clear(text: &str) -> Result<(), &'static str> {
     let b = text.as_bytes();
     // For each open object the names in it; none for a list.
     let mut open: Vec<Option<HashSet<String>>> = Vec::new();

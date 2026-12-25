@@ -1,4 +1,4 @@
-//! `tmds blocks check|make`: blocks of one's own (`docs/studio/own-blocks.md`).
+//! `tmds blocks check|make` (`lift` is in `lift_cmd.rs`): blocks of one's own (`docs/studio/own-blocks.md`).
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -85,7 +85,7 @@ pub enum Out {
 
 // ---- files ----
 
-fn read(path: &Path, what: &str, max: usize) -> Result<Vec<u8>> {
+pub fn read(path: &Path, what: &str, max: usize) -> Result<Vec<u8>> {
     Ok(tmds_files::read(path, what, max)?)
 }
 
@@ -185,7 +185,7 @@ pub fn check(args: &CheckArgs) -> Result<String> {
     Ok(if args.json { c.json } else { c.text })
 }
 
-fn look(file: &BlockFile, rom: Option<&Path>) -> Result<Checked> {
+pub fn look(file: &BlockFile, rom: Option<&Path>) -> Result<Checked> {
     let game = rom.map(|rom| beside(rom, file)).transpose()?;
     let origin = game
         .as_ref()
@@ -656,12 +656,12 @@ fn shape_of(v: &Value, unit: f64, last: Option<&Shape>, height: &str) -> Result<
 }
 
 /// Not for secrets: only so that no two blocks have the same one.
-fn new_id() -> BlockId {
+pub fn new_id() -> BlockId {
     let seeded = std::collections::hash_map::RandomState::new();
     BlockId(seeded.build_hasher().finish().to_be_bytes())
 }
 
-fn today() -> Result<Day> {
+pub fn today() -> Result<Day> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
     let days = u32::try_from(now.as_secs() / 86_400)?;
     Day::parse(&crate::drive_cmd::date_text(days))

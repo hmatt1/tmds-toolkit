@@ -3,6 +3,7 @@
 //! - [`OwnBlock`]: a block that wears the number of one of the game's.
 //! - [`BlockFile`]: one with a name, an author and where it came from, as the file `name.tmdsblock`.
 //! - [`Lift`]: one of the game's blocks, lifted: its look and what is driven on, by one rule that never changes.
+//! - [`Recipe`]: what somebody has done to a block of the game, without anything of the game in it.
 //! - [`findings`]: what is worth saying about a shape before somebody drives on it.
 //! - [`Shape`]: what is driven on, a `.hzc` file that was checked. [`Shape::build`] makes one of corners and triangles.
 
@@ -10,6 +11,7 @@ mod block;
 mod check;
 mod file;
 pub mod lift;
+mod recipe;
 mod shape;
 mod zip;
 
@@ -23,7 +25,8 @@ pub use file::{
     Thing,
 };
 pub use lift::{
-    Change, GROUND_RULE, Ground, Grounds, LIFT_RULE, Lift, LiftError, change_block, change_ground,
-    change_look, lift_block, lift_ground, lift_look,
+    Change, Fields, GROUND_RULE, Ground, Grounds, HOLE_RULE, Holes, LIFT_RULE, Lift, LiftError,
+    change_block, change_ground, change_look, lift_block, lift_ground, lift_look,
 };
+pub use recipe::{Base, MAX_RECIPE, RECIPE, Recipe, RecipeError};
 pub use shape::{LeftOut, MAX_BYTES, MAX_REACH, MAX_TRIANGLES, SHAPE_WRITER, Shape, ShapeError};

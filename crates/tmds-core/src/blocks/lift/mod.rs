@@ -12,6 +12,8 @@
 
 mod block;
 mod ground;
+mod hole;
+mod join;
 mod look;
 mod picture;
 mod ready;
@@ -26,6 +28,8 @@ use crate::tracks::fx::isqrt_u64;
 
 pub use block::*;
 pub use ground::{GROUND_RULE, Ground, Grounds, fields};
+pub use hole::{Fields, HOLE_RULE, Holes};
+pub use join::{Border, Join, SMALL_STEP};
 pub use look::*;
 pub use picture::{Along, GroundPicture};
 pub use ready::{Kind, LENGTH_STEP, Ready};
@@ -85,6 +89,13 @@ pub enum LiftError {
         "its ground was made by rule {0}, and this version only knows rule 1: a newer toolkit can make it"
     )]
     GroundRule(u32),
+    /// Its number.
+    #[error(
+        "its holes were made by rule {0}, and this version only knows rule 1: a newer toolkit can make it"
+    )]
+    HoleRule(u32),
+    #[error("there is nothing left of it")]
+    NothingLeft,
     #[error("there is no block {0:#04x} there")]
     NoSuchBlock(u8),
     /// The game's file, and why.
@@ -337,19 +348,21 @@ impl Lift {
     fn apply<const N: usize>(
         &self,
         pieces: &[Piece<N>],
-        grounds: Option<&Grounds>,
+        fields: Fields<'_>,
         is_on_the_ground: bool,
         unseen: i64,
     ) -> Result<Vec<Piece<N>>, LiftError> {
-        let grounds = grounds.filter(|g| !g.is_empty());
+        let fields = fields.for_form(is_on_the_ground);
         if is_on_the_ground && self.cm.iter().any(|h| *h < 0) {
-            return self.for_form(true).apply(pieces, grounds, true, unseen);
+            return self.for_form(true).apply(pieces, fields, true, unseen);
         }
-        if self.is_level() && grounds.is_none() {
+        if self.is_level() && fields.is_empty() {
             return Ok(pieces.to_vec());
         }
         let mut lines = self.lines();
+        let Fields { grounds, holes } = fields;
         lines.extend(grounds.iter().flat_map(|g| g.lines()));
+        lines.extend(holes.iter().flat_map(|h| h.fields().lines()));
         let mut cut = Vec::new();
         for (whole, parts) in squares(pieces) {
             let mut now = vec![whole.clone()];
@@ -363,8 +376,10 @@ impl Lift {
             for p in &mut now {
                 p.ground = grounds.and_then(|g| g.on(p));
             }
+            let is_whole = now.len() == 1;
+            now.retain(|p| !holes.is_some_and(|h| h.takes(p)));
             match &now[..] {
-                [one] => cut.extend(parts.into_iter().map(|p| Piece {
+                [one] if is_whole => cut.extend(parts.into_iter().map(|p| Piece {
                     ground: one.ground,
                     ..p.clone()
                 })),
@@ -671,20 +686,23 @@ fn pieces_of(base: &Hzc) -> Vec<Piece<0>> {
 /// # Errors
 /// [`LiftError::Shape`], if what comes out of it is no shape: too many triangles, for one; and [`LiftError::TooMany`].
 pub fn lift_ground(base: &Hzc, lift: &Lift, is_on_the_ground: bool) -> Result<Shape, LiftError> {
-    change_ground(base, lift, None, is_on_the_ground)
+    change_ground(base, lift, Fields::default(), is_on_the_ground)
 }
 
-/// The same, and with another ground on some fields: by rule 1 of the lifts and rule 1 of the ground.
+/// The same, and with another ground on some fields, and some taken out: by rule 1 of the lifts, of the ground and of the holes.
 ///
 /// # Errors
-/// As [`lift_ground`].
+/// As [`lift_ground`], and [`LiftError::NothingLeft`].
 pub fn change_ground(
     base: &Hzc,
     lift: &Lift,
-    grounds: Option<&Grounds>,
+    fields: Fields<'_>,
     is_on_the_ground: bool,
 ) -> Result<Shape, LiftError> {
-    let lifted = lift.apply(&pieces_of(base), grounds, is_on_the_ground, 0)?;
+    let lifted = lift.apply(&pieces_of(base), fields, is_on_the_ground, 0)?;
+    if lifted.is_empty() {
+        return Err(LiftError::NothingLeft);
+    }
     let (mut corners, mut all) = (Vec::new(), Vec::new());
     for p in &lifted {
         for t in triangles(p) {

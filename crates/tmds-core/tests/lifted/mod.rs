@@ -1,11 +1,12 @@
-//! Rule 1 of the lifting and rule 1 of the ground (`docs/studio/block-editor.md` 2.1 and 2.4) on roads that are made up, for the test and for the example that runs in WebAssembly. Nothing of the game.
+//! Rule 1 of the lifting, of the ground and of the holes (`docs/studio/block-editor.md` 2.1, 2.4 and 2.5) on roads that are made up, for the test and for the example that runs in WebAssembly. Nothing of the game.
 //!
-//! **The files in `tests/data/lifted-*.hzc` and `ground-*.hzc` must never change:** a block that somebody passes on is only its heights and its fields, and whoever gets it makes the shape anew. If this fails,
+//! **The files in `tests/data/lifted-*.hzc`, `ground-*.hzc` and `holes-*.hzc` must never change:** a block that somebody passes on is only its heights and its fields, and whoever gets it makes the shape anew. If this fails,
 //! rule 1 or writer 1 has changed, and every drive on a lifted block is lost. Then that is wrong, not the file; what should be otherwise is rule 2.
 
 use tmds_core::blocks::lift::{FIELDS, points};
 use tmds_core::blocks::{
-    GROUND_RULE, Ground, Grounds, LIFT_RULE, Lift, SHAPE_WRITER, change_ground, lift_ground,
+    Fields, GROUND_RULE, Ground, Grounds, HOLE_RULE, Holes, LIFT_RULE, Lift, SHAPE_WRITER,
+    change_ground, lift_ground,
 };
 use tmds_core::hzc::{Hzc, Parts, write};
 
@@ -385,6 +386,24 @@ pub fn ground_cases() -> Vec<GroundCase> {
             false,
             file!("mixed-wild-raised"),
         ),
+        // A field that is lifted by 11 m stands at 70 degrees: it was level before, and that counts.
+        (
+            "steep-lift",
+            road(),
+            lift(one, &|i, _| if i < 4 { 0 } else { 1100 }),
+            grounds(one, &|_, _| Some(Ground::Sand)),
+            true,
+            file!("steep-lift"),
+        ),
+        // On the ground, with heights below it on one side: they count as 0, and the fields stay where they are.
+        (
+            "half-below",
+            road(),
+            lift(one, &|i, j| ROUND[i] * (j as i32 - 4)),
+            grounds(one, &mixed),
+            true,
+            file!("half-below"),
+        ),
         (
             "near-a-line",
             Made::road(&near, 0).hzc(),
@@ -414,11 +433,106 @@ pub fn ground_cases() -> Vec<GroundCase> {
     ]
 }
 
+/// The same with holes, and with a ground on some.
+type HoleCase = (&'static str, Hzc, Lift, Grounds, Holes, bool, &'static [u8]);
+
+pub fn hole_cases() -> Vec<HoleCase> {
+    macro_rules! file {
+        ($name:literal) => {
+            &include_bytes!(concat!("../data/holes-", $name, ".hzc"))[..]
+        };
+    }
+    let one = [1, 1];
+    let holes = |of: &dyn Fn(usize, usize) -> bool| {
+        let all: Vec<bool> = (0..FIELDS * FIELDS)
+            .map(|n| of(n / FIELDS, n % FIELDS))
+            .collect();
+        Holes::new(one, &all).expect("fields")
+    };
+    let grounds = |of: &dyn Fn(usize, usize) -> Option<Ground>| {
+        let all = (0..FIELDS * FIELDS).map(|n| of(n / FIELDS, n % FIELDS));
+        Grounds::new(one, &all.collect::<Vec<_>>()).expect("fields")
+    };
+    let none = || grounds(&|_, _| None);
+    let level = || lift(one, &|_, _| 0);
+    // Under it an underside, above it a roof, on it a sign.
+    let mut thick = road_with_a_sign();
+    let [x0, _, x1] = ONE_CELL;
+    let side = ACROSS[5].0;
+    let plate = |y: i32| [[x0, y, -side], [x0, y, side], [x1, y, side], [x1, y, -side]];
+    thick.face(plate(5 * M), 5);
+    let mut under = plate(-M);
+    under.reverse();
+    thick.face(under, 6);
+    // One corner just near enough to a line to be on it, one just not.
+    let mut near = ONE_CELL.to_vec();
+    near.splice(1..1, [-8 * M + NEAR, NEAR + 1, 8 * M]);
+    near.sort_unstable();
+    vec![
+        // All the way across, 8 m long, through all layers; the sign is in it.
+        (
+            "across",
+            thick.hzc(),
+            level(),
+            none(),
+            holes(&|i, _| i == 3 || i == 4),
+            false,
+            file!("across"),
+        ),
+        // At a border: what reaches beyond the block is gone, too.
+        (
+            "at-the-border",
+            road_with_a_sign().hzc(),
+            level(),
+            none(),
+            holes(&|i, j| i == 7 && j < 3),
+            false,
+            file!("at-the-border"),
+        ),
+        // On a hill, with a ground in the same field and in others.
+        (
+            "on-a-hill",
+            Made::road(&near, 0).hzc(),
+            lift(one, &|i, j| ROUND[i] * (j as i32 - 2)),
+            grounds(&|i, j| Ground::ALL.get((i * 5 + j * 3) % 8).copied()),
+            holes(&|i, j| (i * 3 + j) % 5 == 0),
+            false,
+            file!("on-a-hill"),
+        ),
+        // On the ground there are none.
+        (
+            "on-the-ground",
+            road_with_a_sign().hzc(),
+            lift(one, &|i, _| ROUND[i]),
+            grounds(&|i, _| (i == 5).then_some(Ground::Grass)),
+            holes(&|i, _| i == 3),
+            true,
+            file!("on-the-ground"),
+        ),
+    ]
+}
+
 /// Panics if any of them has become another file.
 pub fn check() {
-    assert_eq!((LIFT_RULE, GROUND_RULE, SHAPE_WRITER), (1, 1, 1));
+    assert_eq!(
+        (LIFT_RULE, GROUND_RULE, HOLE_RULE, SHAPE_WRITER),
+        (1, 1, 1, 1)
+    );
+    for (name, base, lift, grounds, holes, is_on_the_ground, file) in hole_cases() {
+        let fields = Fields {
+            grounds: Some(&grounds),
+            holes: Some(&holes),
+        };
+        let made = change_ground(&base, &lift, fields, is_on_the_ground).expect(name);
+        assert!(made.bytes() == file, "holes-{name}.hzc is another file now");
+        assert_eq!(made.missing_in_grid(), Some(0), "{name}");
+        if is_on_the_ground {
+            let whole = change_ground(&base, &lift, (&grounds).into(), true).expect(name);
+            assert!(whole.bytes() == file, "there is a hole in the ground");
+        }
+    }
     for (name, base, lift, grounds, is_on_the_ground, file) in ground_cases() {
-        let made = change_ground(&base, &lift, Some(&grounds), is_on_the_ground).expect(name);
+        let made = change_ground(&base, &lift, (&grounds).into(), is_on_the_ground).expect(name);
         assert!(
             made.bytes() == file,
             "ground-{name}.hzc is another file now"

@@ -288,7 +288,7 @@ fn write_lifted_blocks() {
                         let grounds = Grounds::new([1, 1], &all).expect("fields");
                         let driven = read(&collision_file(&near)).expect("its shape");
                         let driven = Hzc::parse(&driven).expect("parses");
-                        change_look(&before, &driven, &lift, &grounds, true)
+                        change_look(&before, &driven, &lift, (&grounds).into(), true)
                     }
                 }
                 .expect("few enough");

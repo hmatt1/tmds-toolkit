@@ -4,8 +4,8 @@
 use std::path::PathBuf;
 
 use tmds_core::blocks::lift::{
-    Change, Corner, FIELDS, GroundPicture, Lifted, Piece, can_dip, fields, forms, look_pieces,
-    points,
+    Change, Corner, FIELDS, Fields, GroundPicture, Holes, Lifted, Piece, can_dip, fields, forms,
+    look_pieces, points,
 };
 use tmds_core::blocks::{
     Ground, Grounds, Lift, LiftError, Shape, ShapeError, change_block, change_look, lift_block,
@@ -347,6 +347,7 @@ fn every_block_can_have_another_ground() {
                     lift_rule: 1,
                     cm: &level,
                     grounds: Some((1, &of)),
+                    holes: None,
                 };
                 let made = match change_block(&change, catalog, env, p.id, &read) {
                     Ok(made) => made,
@@ -374,7 +375,13 @@ fn every_block_can_have_another_ground() {
                         continue;
                     };
                     let look = look_pieces(&Nsbmd::parse(&look).unwrap()).unwrap();
-                    let look = change_look(&look, &base, &lift, &grounds, form.is_on_the_ground);
+                    let look = change_look(
+                        &look,
+                        &base,
+                        &lift,
+                        (&grounds).into(),
+                        form.is_on_the_ground,
+                    );
                     let look = look.unwrap();
                     near.push(look.len());
                     let driven = changed(shape, &grounds_of(&of, cells));
@@ -471,4 +478,100 @@ fn painted(look: &[tmds_core::blocks::lift::LookPiece]) -> i64 {
         }
     }
     sum.round() as i64
+}
+
+/// Holes in every block that has a form one level up: across, in the middle, and at a border.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn every_block_can_have_holes() {
+    let path = std::env::var_os("TMDS_ROM").map(PathBuf::from);
+    let bytes = std::fs::read(path.expect("TMDS_ROM is not set")).expect("reading TMDS_ROM");
+    let rom = Rom::open(&bytes).expect("the supported ROM");
+    let vfs = Vfs::from_rom(&rom).expect("VFS");
+    let library = TrackLibrary::from_rom(&rom, &vfs).expect("library");
+    let catalog = &library.catalog;
+    let read = |name: &str| match vfs.read_path(name) {
+        Ok(b) => Ok(b.into_owned()),
+        Err(e) => Err(e.to_string()),
+    };
+    type Taken = fn(usize, usize) -> bool;
+    let patterns: [(&str, Taken); 3] = [
+        ("across", |i, _| i == 3 || i == 4),
+        ("four fields", |i, j| {
+            (3..5).contains(&i) && (3..5).contains(&j)
+        }),
+        ("at a border", |i, j| i == 0 && j % 2 == 0),
+    ];
+    let mut sums = Vec::new();
+    let mut nothing_left = Vec::new();
+    for (what, of) in patterns {
+        let (mut forms_with, mut in_pillars) = (0, 0);
+        for env in Environment::ALL {
+            let all = catalog.env(env).pieces_in_walk_order().into_iter();
+            for p in all.filter(|p| p.list == PieceList::TopFolder) {
+                let shape = catalog.shape(p).expect("a footprint");
+                let cells = [shape.sx(), shape.sz()];
+                let wide = usize::from(cells[1]) * FIELDS;
+                let of: Vec<bool> = (0..fields(cells)).map(|n| of(n / wide, n % wide)).collect();
+                let level = vec![0; points(cells)];
+                let whole = lift_block(1, catalog, env, p.id, &level, &read).unwrap();
+                let change = Change {
+                    lift_rule: 1,
+                    cm: &level,
+                    grounds: None,
+                    holes: Some((1, &of)),
+                };
+                let made = match change_block(&change, catalog, env, p.id, &read) {
+                    Ok(made) => made,
+                    Err(LiftError::NothingLeft) => {
+                        nothing_left.push(format!("{what} {env:?} {:#04x}", p.id));
+                        continue;
+                    }
+                    Err(e) => panic!("{what}, {env:?} {:#04x}: {e}", p.id),
+                };
+                in_pillars += usize::from(p.combo_parts.is_some() && made.raised.is_some());
+                let holes = Holes::new(cells, &of).unwrap();
+                for (k, form) in forms(env, p).into_iter().enumerate() {
+                    let Some(form) = form else { continue };
+                    let shapes =
+                        |l: &Lifted| [l.ground.clone(), l.raised.clone()][k].clone().unwrap();
+                    let (made, whole) = (shapes(&made), shapes(&whole));
+                    if form.is_on_the_ground {
+                        assert!(made.bytes() == whole.bytes(), "{what}, {form:?}");
+                        continue;
+                    }
+                    forms_with += 1;
+                    sums.extend(made.sum());
+                    assert_eq!(made.missing_in_grid(), Some(0), "{form:?}");
+                    let lift = Lift::new(cells, &level).unwrap();
+                    assert!(crack_in(&made, &lift) <= 8, "{what}, {form:?}");
+                    // The look has a rim of 30 cm, and nothing else is new in it.
+                    let Ok(look) = read(&model_file(&form.model)) else {
+                        continue;
+                    };
+                    let before = look_pieces(&Nsbmd::parse(&look).unwrap()).unwrap();
+                    let base = Hzc::parse(&read(&collision_file(&form.model)).unwrap()).unwrap();
+                    let fields = Fields {
+                        grounds: None,
+                        holes: Some(&holes),
+                    };
+                    let look = change_look(&before, &base, &lift, fields, false).unwrap();
+                    for p in look.iter().filter(|p| p.is_side) {
+                        let y = |k: usize| p.corners[k].at[1];
+                        assert_eq!([y(1) - y(2), y(0) - y(3)], [1228, 1228]);
+                    }
+                }
+            }
+        }
+        println!("holes, {what}: {forms_with} forms, {in_pillars} blocks with a pillar under them");
+    }
+    println!(
+        "holes: nothing left of {nothing_left:?}, all of it {}",
+        hex(&sha1(&sums))
+    );
+    // **Never changes.**
+    assert_eq!(
+        hex(&sha1(&sums)),
+        "464ffa78ea276a6e3ebed6bf69ac631c8020ee84"
+    );
 }

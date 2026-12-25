@@ -6,7 +6,8 @@
 //! - A field is 4 x 4 m, seen from above. What reaches beyond the footprint belongs to the last one.
 //! - The block is cut along each line on which the ground changes anywhere, all the way through it: else there would be cracks.
 //! - In a field everything that looks up and is flatter than 60 degrees gets its ground, at any height: road, kerb, what lies above a tunnel. The game has hardly any face near 60
-//!   degrees, and many between 40 and 55. How high it is lifted changes nothing.
+//!   degrees, and many between 40 and 55.
+//! - **The order:** cut, decide the ground, close the sides, lift. So a field that is lifted to a steep wall is still ground, and a side has the surface that its edge had before.
 //! - A loop stays a loop: the game holds the car to it by its surface.
 
 use super::{Corner, FIELD, FIELDS, HALF, LONGEST, LiftError, Line, Piece, div, dot, front};
@@ -24,7 +25,7 @@ pub enum Ground {
     Sand,
     /// Full throttle and more, as long as one wheel is on it, whichever way the car goes.
     Boost,
-    /// The game's *speed trap*: once a wheel has touched it the engine is off, **until the next boost or checkpoint.** It is no brake.
+    /// The game's *speed trap*: once a wheel has touched it the engine is off, **until the next boost, or the next checkpoint that was not passed yet.** It is no brake.
     EngineOff,
 }
 
@@ -131,6 +132,11 @@ impl Grounds {
         if up <= 0 || 4 * up * up < dot(looks, looks) {
             return None;
         }
+        self.at(p)
+    }
+
+    /// What stands at the field in which the middle of a piece is, seen from above.
+    pub(super) fn at<const N: usize>(&self, p: &Piece<N>) -> Option<Ground> {
         let n = p.corners.len() as i64;
         let [i, j] = [0, 1].map(|axis| {
             let of = |c: &Corner<N>| i64::from(c.at[2 * axis]);

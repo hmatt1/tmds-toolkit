@@ -18,7 +18,8 @@ mod sim;
 use std::sync::Arc;
 
 use sim::*;
-use tmds_core::blocks::{Change, Ground, OwnBlock, Part, Shape, change_block};
+use tmds_core::blocks::lift::forms;
+use tmds_core::blocks::{Base, Change, Ground, OwnBlock, Part, Recipe, Shape, change_block};
 use tmds_core::hzc::{Hzc, Parts, write};
 use tmds_core::pieces::Environment;
 use tmds_core::tracks::Track;
@@ -1638,6 +1639,7 @@ fn lifted_blocks_agree_with_the_real_game() {
     let (mut drives, mut steps, mut numbers) = (0, 0, 0);
     let mut counts = Counts::default();
     let mut wrong = Vec::new();
+    let mut dressed: Vec<(String, Vec<Arc<OwnBlock>>)> = Vec::new();
     for Lifted {
         copy,
         environment,
@@ -1655,6 +1657,7 @@ fn lifted_blocks_agree_with_the_real_game() {
             lift_rule: 1,
             cm: cm.as_flattened(),
             grounds: fields.as_ref().map(|f| (1, f.as_flattened())),
+            holes: None,
         };
         let made = change_block(&change, catalog, environment, 2, &read).unwrap();
         let shape = made.ground.unwrap();
@@ -1677,7 +1680,51 @@ fn lifted_blocks_agree_with_the_real_game() {
             },
             raised: Part::default(),
         });
-        for line in list.iter().filter(|l| l.starts_with(copy)) {
+        dressed.push((copy.to_owned(), vec![block]));
+    }
+    // Several blocks at once on a track made for them, out of nothing but their recipes: a dip one level up, two of them side by side, a block of two cells, a steep end that is
+    // shut, an outer wall, and an end 8 m up with a road joined to it; and then holes in place of the dips.
+    for copy in ["n1-six-cases", "n2-holes"] {
+        let shapes = folder.join("shapes").join(copy);
+        let read = |path: &str| match vfs().read_path(path) {
+            Ok(b) => Ok(b.into_owned()),
+            Err(e) => Err(e.to_string()),
+        };
+        let catalog = &tracks().catalog;
+        let mut blocks = Vec::new();
+        for id in [0x02, 0x06, 0x5b, 0x08, 0x1f] {
+            let recipe = std::fs::read(shapes.join(format!("{id:02x}-recipe.json"))).unwrap();
+            let recipe = Recipe::read(&recipe).unwrap();
+            let Base::Game(name) = recipe.base else {
+                panic!("a block of the game");
+            };
+            assert_eq!(name.id, id);
+            // What is in the recipe is compared there, and here with what was put into the copy.
+            let made = recipe.make(catalog, &read).unwrap();
+            let piece = &catalog.env(name.environment).pieces[&id];
+            let all = [&made.ground, &made.raised].into_iter();
+            for (shape, form) in all.zip(forms(name.environment, piece)) {
+                let (Some(shape), Some(form)) = (shape, form) else {
+                    continue;
+                };
+                let file = format!("{}.hzc", form.model.rsplit('/').next().unwrap());
+                assert!(shape.bytes() == std::fs::read(shapes.join(file)).unwrap());
+            }
+            let part = |shape| Part {
+                shape,
+                ..Part::default()
+            };
+            blocks.push(Arc::new(OwnBlock {
+                environment: name.environment,
+                stands_for: id,
+                ground: part(made.ground),
+                raised: part(made.raised),
+            }));
+        }
+        dressed.push((copy.to_owned(), blocks));
+    }
+    for (copy, blocks) in dressed {
+        for line in list.iter().filter(|l| l.starts_with(&copy)) {
             let [_, drive, promised, until, sha1] = line.split(' ').collect::<Vec<_>>()[..] else {
                 panic!("lifted_block_traces.txt: {line:?}");
             };
@@ -1685,8 +1732,7 @@ fn lifted_blocks_agree_with_the_real_game() {
             let path = folder.join("traces").join(format!("{name}.jsonl"));
             let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!(sha1_smol::Sha1::from(&text).digest().to_string(), sha1);
-            let blocks = std::slice::from_ref(&block);
-            let a = match compare_wearing(&text, blocks, until == "replay", &|t| t) {
+            let a = match compare_wearing(&text, &blocks, until == "replay", &|t| t) {
                 Ok(a) if a.outcome.steps.to_string() == promised => a,
                 Ok(a) => {
                     wrong.push(format!("{name}: {} steps, not {promised}", a.outcome.steps));

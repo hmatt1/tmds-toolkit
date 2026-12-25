@@ -49,7 +49,7 @@ A plain zip file, not squeezed, laid out as strictly as the exported library (`l
   - **And by which writer:** `"writer": 1`, a whole number that goes up whenever a writer makes something else of the same `.glb`. One from an older writer than one's own is made anew, as long as the `.glb` is there. One from a newer writer is used.
 - **Names that are taken for a base of one's own:** `base/ground.hzc`, `base/raised.hzc`, `base/ground.glb`, `base/raised.glb`, `base/ground-far.glb` and `base/raised-far.glb`. A block that comes back from Blender and is then lifted needs what it was before that. The entries without `base/` are always what counts for driving and looking.
 - **A file that has only the recipe,** without shapes and looks, has `needs` 2. A version from today refuses it as newer. It would take *not there* for *the game's* otherwise.
-- **Names that are taken for the block editor** (block-editor.md 8, on the branch `block-editor`): `recipe.json`, what somebody has done to a block; and `pictures/`, the pictures it needs, called by number (`pictures/1.png`), **never by the name of the person's file.** `made` in the recipe holds the checksums of the shapes **and of the looks** that came out of it, so that a look changed elsewhere is noticed as a shape is.
+- **Names that are taken for the block editor** ([block-editor.md](block-editor.md) 8): `recipe.json`, what somebody has done to a block (`BlockFile::recipe`; one that this version understands is no unknown entry, and holds nothing of the game); and `pictures/`, the pictures it needs, called by number (`pictures/1.png`), **never by the name of the person's file.** `made` in the recipe holds the checksums of the shapes **and of the looks** that came out of it, so that a look changed elsewhere is noticed as a shape is.
 
 **Where the corners are:** x to the left, y up, z ahead, as in the game's files and in glTF; Blender turns that by itself (its z is y here). **0 is the middle of the block's first cell, on its ground,** not the middle of the block: if it has more cells, they lie towards less x and more z. One of 5 x 5 cells reaches from -144 to 16 in x and from -16 to 144 in z. 311 of the 314 blocks have every cell of their `size` (measured).
 
@@ -269,6 +269,8 @@ tmds blocks make SHAPES.json -o hill.tmdsblock                   the same withou
 tmds blocks make --game ROM --new-version-of hill.tmdsblock --ground-look hill.glb -o hill2.tmdsblock
 tmds blocks make --game ROM --new-version-of hill2.tmdsblock --without ground-look -o hill3.tmdsblock
 tmds blocks make --game ROM --based-on theirs.tmdsblock -o mine.tmdsblock
+tmds blocks lift --game ROM --block sta/0x02 --shape hill --name "Small hill" -o hill.tmdsblock      one of the game's blocks, lifted ([block-editor.md](block-editor.md))
+tmds blocks lift recipe.json --game ROM --name "Small hill" -o hill.tmdsblock
 tmds blocks check hill.tmdsblock [--game ROM] [--json]
 tmds ghosts drive ROM sta/practice/0 buttons.txt -o drive.bin --block hill.tmdsblock
 tmds ghosts check ROM drive.bin --block hill.tmdsblock

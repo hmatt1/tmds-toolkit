@@ -1,7 +1,10 @@
 //! Which file of the game is lifted, and in which form it stands. **As permanent as the rule itself:** with another base, or without its sides, the same heights are another
 //! shape.
 
-use super::{GROUND_RULE, Ground, Grounds, LIFT_RULE, Lift, LiftError, change_ground};
+use super::{
+    Fields, GROUND_RULE, Ground, Grounds, HOLE_RULE, Holes, LIFT_RULE, Lift, LiftError,
+    change_ground,
+};
 use crate::blocks::Shape;
 use crate::hzc::Hzc;
 use crate::pieces::{Catalog, Environment, Piece, collision_file};
@@ -102,6 +105,8 @@ pub struct Change<'a> {
     pub cm: &'a [i16],
     /// The number of its rule, and the fields as in [`Grounds::new`].
     pub grounds: Option<(u32, &'a [Option<Ground>])>,
+    /// The number of its rule, and the fields as in [`Holes::new`].
+    pub holes: Option<(u32, &'a [bool])>,
 }
 
 /// A block of the game, only lifted: as [`change_block`].
@@ -120,6 +125,7 @@ pub fn lift_block(
         lift_rule: rule,
         cm,
         grounds: None,
+        holes: None,
     };
     change_block(&change, catalog, environment, block, read)
 }
@@ -141,6 +147,9 @@ pub fn change_block(
     if let Some((rule, _)) = change.grounds.filter(|g| g.0 != GROUND_RULE) {
         return Err(LiftError::GroundRule(rule));
     }
+    if let Some((rule, _)) = change.holes.filter(|h| h.0 != HOLE_RULE) {
+        return Err(LiftError::HoleRule(rule));
+    }
     let piece = catalog.env(environment).pieces.get(&block);
     let found = piece.and_then(|p| Some((p, catalog.shape(p)?)));
     let (piece, footprint) = found.ok_or(LiftError::NoSuchBlock(block))?;
@@ -148,6 +157,12 @@ pub fn change_block(
     let lift = Lift::new(cells, change.cm)?;
     let grounds = change.grounds.map(|(_, all)| Grounds::new(cells, all));
     let grounds = grounds.transpose()?;
+    let holes = change.holes.map(|(_, all)| Holes::new(cells, all));
+    let holes = holes.transpose()?;
+    let fields = Fields {
+        grounds: grounds.as_ref(),
+        holes: holes.as_ref(),
+    };
     let mut told = Told::default();
     let mut shapes = [None, None];
     for (to, form) in shapes.iter_mut().zip(forms(environment, piece)) {
@@ -157,7 +172,7 @@ pub fn change_block(
         let path = collision_file(&form.model);
         let fail = |e: String| LiftError::File(path.clone(), e);
         let base = Hzc::parse(&read(&path).map_err(fail)?).map_err(|e| fail(e.to_string()))?;
-        let shape = change_ground(&base, &lift, grounds.as_ref(), form.is_on_the_ground)?;
+        let shape = change_ground(&base, &lift, fields, form.is_on_the_ground)?;
         let limit = (i32::from(footprint.sy()) - 1) * LAYER + FOUND;
         let has_pillars = !form.is_on_the_ground && piece.combo_parts.is_some();
         told.look_at(&shape, &lift, &form, limit);

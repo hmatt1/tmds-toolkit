@@ -23,6 +23,7 @@ mod drive_cmd;
 mod blocks_cmd;
 // A-core (M7).
 mod images_cmd;
+mod lift_cmd;
 mod sounds_cmd;
 // S-core (M8).
 mod saves_cmd;
@@ -160,6 +161,13 @@ enum BlocksCommand {
     ///
     /// Afterwards it says the same as `blocks check`.
     Make(Box<blocks_cmd::MakeArgs>),
+    /// Lift one of the game's blocks: a hill, a ramp or a jump in the road. The trial car drives over it at three speeds and says what became of it.
+    ///
+    /// `tmds blocks lift --game GAME --block sta/0x02 --shape hill --name "Small hill" -o hill.tmdsblock`. What was done stands in the file as `recipe.json`: the height of a point every
+    /// 4 m in centimetres, and the ground of each field. Change it as you like and give it back instead of --block and --shape.
+    ///
+    /// So far only what is driven on is changed: the game's own block is seen there.
+    Lift(Box<lift_cmd::LiftArgs>),
 }
 
 #[derive(Subcommand)]
@@ -766,6 +774,9 @@ fn main() -> ExitCode {
         Command::Blocks {
             command: BlocksCommand::Make(args),
         } => blocks_cmd::make(&args).and_then(|text| write_stdout(text.as_bytes())),
+        Command::Blocks {
+            command: BlocksCommand::Lift(args),
+        } => lift_cmd::lift(&args).and_then(|text| write_stdout(text.as_bytes())),
         Command::Images {
             command: ImagesCommand::List { rom, json },
         } => images_list(&rom, json),

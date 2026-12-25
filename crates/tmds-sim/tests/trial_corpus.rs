@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tmds_core::blocks::lift::{FIELDS, Kind};
+use tmds_core::blocks::lift::{FIELDS, Kind, SMALL_STEP};
 use tmds_core::blocks::{OwnBlock, Part, lift_block};
 use tmds_core::cars::CarLibrary;
 use tmds_core::pieces::{Environment, PieceList};
@@ -194,6 +194,32 @@ fn a_ramp_goes_up_ahead() {
             }
         }
         assert_eq!(ways, 0b1111);
+    });
+}
+
+/// A block that is higher than the road on both sides, by one step up and one down: up to 30 cm each car gets over it at each speed. At 50 Stadium's stops dead, and at 1 m
+/// none gets over it well.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_step_between_two_blocks() {
+    with_game(|game| {
+        for env in Environment::ALL {
+            let place = Course::find(game, env, 2, false).expect("a road");
+            for step in [10, 20, SMALL_STEP, 50, 100] {
+                let (own, _) = lifted(game, &place, &[step as i16; (FIELDS + 1) * (FIELDS + 1)]);
+                let all = RUN_UPS.map(|run_up| {
+                    let course = Course::new(game, place, Some(&own), run_up);
+                    course.unwrap().drive().verdict()
+                });
+                println!("{env:?}, a step of {step} cm: {all:?}");
+                if step <= SMALL_STEP {
+                    assert!(all.iter().all(|v| *v <= Verdict::LandsWell));
+                }
+                if step == 100 || step == 50 && env == Environment::Stadium {
+                    assert!(all.iter().any(|v| *v >= Verdict::HitsHard));
+                }
+            }
+        }
     });
 }
 

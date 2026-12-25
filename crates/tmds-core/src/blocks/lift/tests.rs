@@ -132,7 +132,7 @@ fn it_is_cut_only_where_it_bends() {
 #[test]
 fn the_sides_are_closed_down_to_the_ground() {
     let pieces: Vec<Piece<0>> = pieces_of(&base());
-    let made = hill().apply(&pieces, None, true, 0).unwrap();
+    let made = hill().apply(&pieces, Fields::default(), true, 0).unwrap();
     let sides: Vec<_> = made.iter().filter(|p| p.is_side).collect();
     // On both sides, below each piece of the kerb's outer face; the sign stands on the road.
     assert_eq!(sides.len(), 2 * (4 + 3));
@@ -147,7 +147,7 @@ fn the_sides_are_closed_down_to_the_ground() {
     }
     assert!(
         hill()
-            .apply(&pieces, None, false, 0)
+            .apply(&pieces, Fields::default(), false, 0)
             .unwrap()
             .iter()
             .all(|p| !p.is_side)
@@ -208,7 +208,9 @@ fn posts_under_a_deck_are_closed() {
         [8 * M, 3 * M, -8 * M],
     ]);
     let wall = || face([[-M, 0, M], [M, 0, M], [M, 3 * M, M], [-M, 3 * M, M]]);
-    let made = hill().apply(&[deck, wall()], None, true, 0).unwrap();
+    let made = hill()
+        .apply(&[deck, wall()], Fields::default(), true, 0)
+        .unwrap();
     let sides = made.iter().filter(|p| p.is_side).count();
     // The post is cut in its middle, where the hill bends.
     assert_eq!(sides, 2);
@@ -216,7 +218,7 @@ fn posts_under_a_deck_are_closed() {
     let back = face([[M, 0, M], [-M, 0, M], [-M, 3 * M, M], [M, 3 * M, M]]);
     let floor = || face([[-M, 0, -M], [-M, 0, M], [M, 0, M], [M, 0, -M]]);
     let count = |all: &[Piece<0>]| {
-        let made = hill().apply(all, None, true, 0).unwrap();
+        let made = hill().apply(all, Fields::default(), true, 0).unwrap();
         made.iter().filter(|p| p.is_side).count()
     };
     assert_eq!(count(&[wall(), back]), 4);
@@ -236,7 +238,7 @@ fn a_sunk_block_is_closed_too() {
     for c in pieces.iter_mut().flat_map(|p| &mut p.corners) {
         c.at[1] -= M / 2;
     }
-    let made = hill().apply(&pieces, None, true, 0).unwrap();
+    let made = hill().apply(&pieces, Fields::default(), true, 0).unwrap();
     let sides: Vec<_> = made.iter().filter(|p| p.is_side).collect();
     // Not at the ends, from 12 m on, where the hill is lower than half a metre.
     assert_eq!(sides.len(), 2 * 5);
@@ -272,7 +274,7 @@ fn look_and_ground_stay_together() {
         })
         .collect();
     let seen = lift_look(&look, &l, false).unwrap();
-    let driven = l.apply(&ground, None, false, 0).unwrap();
+    let driven = l.apply(&ground, Fields::default(), false, 0).unwrap();
     let heights = |corners: Vec<[i32; 3]>| -> BTreeSet<[i32; 3]> { corners.into_iter().collect() };
     let seen_at = heights(seen.iter().flat_map(|p| &p.corners).map(|c| c.at).collect());
     let driven_at = heights(
@@ -314,7 +316,9 @@ fn where_the_cells_are() {
 /// Pieces that shared an edge still do: every corner of a cut lies on both sides of it.
 #[test]
 fn there_are_no_cracks() {
-    let made = wild().apply(&pieces_of(&base()), None, false, 0).unwrap();
+    let made = wild()
+        .apply(&pieces_of(&base()), Fields::default(), false, 0)
+        .unwrap();
     let mut edges = std::collections::BTreeMap::new();
     for p in &made {
         for (k, a) in p.corners.iter().enumerate() {
@@ -363,8 +367,14 @@ fn what_cannot_be() {
     // On the ground nothing is below it.
     let dip = lift(&|i, _| -ROUND[i]);
     let pieces = pieces_of(&base());
-    assert_eq!(dip.apply(&pieces, None, true, 0).unwrap(), pieces);
-    assert_ne!(dip.apply(&pieces, None, false, 0).unwrap(), pieces);
+    assert_eq!(
+        dip.apply(&pieces, Fields::default(), true, 0).unwrap(),
+        pieces
+    );
+    assert_ne!(
+        dip.apply(&pieces, Fields::default(), false, 0).unwrap(),
+        pieces
+    );
 }
 
 /// The largest footprint with something else at each point, and a base that lies over all of it many times.
@@ -384,7 +394,10 @@ fn a_small_file_cannot_ask_for_millions() {
         ground: None,
     };
     let many: Vec<Piece<0>> = (0..2000).map(layer).collect();
-    assert_eq!(lift.apply(&many, None, true, 0), Err(LiftError::TooMany));
+    assert_eq!(
+        lift.apply(&many, Fields::default(), true, 0),
+        Err(LiftError::TooMany)
+    );
 }
 
 /// In the distance every other point, over the same place.

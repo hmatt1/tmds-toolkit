@@ -1,4 +1,4 @@
-# The drives over a lifted straight, from l6 on with other grounds on it, in copies of the real game (docs/studio/block-editor.md 2): copy, drive, steps up to the end of the race, whether the replay behind it is
+# The drives over a lifted straight, from l6 on with other grounds on it, and from n1 on over five kinds of changed blocks on a track made for them, in copies of the real game (docs/studio/block-editor.md 2): copy, drive, steps up to the end of the race, whether the replay behind it is
 # compared as well (race: not, since the buttons begin another race there), SHA-1 of the trace. The traces and the shapes hold data of the game and stay outside of the repository, in `lifted` beside the others.
 l1-hill-1m full 648 replay 8c12040438d0a6cc8f9c7386234ea369d98aef3c
 l1-hill-1m tap1 1348 replay 65bc8ff28d75cb74043a0402006e260858070f80
@@ -25,3 +25,9 @@ m2-gravel-desert full 602 replay a96d1ec19acd05bad88e274157d71a744d6acdc7
 m2-gravel-desert tap1 614 replay 41470f720dc6c130b1ceb238edc2a93b85eb5535
 m3-gravel-rally full 586 replay 231264546c226822b155e114cbfa33178753c6dc
 m3-gravel-rally tap1 1347 replay cba4b09972a602fc6f938f95ae69e36061229994
+n1-six-cases full 937 replay 8764d6e017d74d1018f129443df27e9b79a3fba2
+n1-six-cases tap1 991 replay 12e121a77a34911292433e12cde8e2061952d96b
+n1-six-cases slow 938 race 2b9b573b0078691c70b31e59988ea5c5b95ec655
+n2-holes full 925 replay 824f6e8705c60b0619589e811f978939ca49fc7e
+n2-holes tap1 1031 replay 8733afeffc5464bbd08cb0918f15ba4119b540ef
+n2-holes slow 926 race d8522385b75bff981a1986f502b89cefb0e4b9fb

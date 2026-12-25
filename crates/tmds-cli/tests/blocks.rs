@@ -1,4 +1,4 @@
-//! `tmds blocks check` and `make`, and driving on such blocks, as a visitor runs them. Those that need the ROM are ignored:
+//! `tmds blocks check`, `make` and `lift`, and driving on such blocks, as a visitor runs them. Those that need the ROM are ignored:
 //! `TMDS_ROM=<rom> cargo test -p tmds-cli --test blocks -- --include-ignored`.
 
 #[path = "../../tmds-core/tests/common/custom.rs"]
@@ -683,6 +683,117 @@ fn blocks_without_the_game() {
     );
     assert!(
         code == 1 && text.contains("at least one shape or one look"),
+        "{text}"
+    );
+}
+
+/// A ready shape by name, the recipe that comes out of it, and the same block out of that again.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_block_is_lifted() {
+    use tmds_core::blocks::{BlockFile, Ground, lift::FIELDS};
+    let (f, rom) = (Folder::new("lift"), rom());
+    let open = |path: &str| BlockFile::read(&std::fs::read(path).unwrap()).unwrap();
+    let sums = |b: &BlockFile| {
+        let parts = [&b.block.ground, &b.block.raised];
+        parts.map(|p| p.shape.as_ref().map(|s| s.sum()))
+    };
+    let shape = |block: &str, shape: &str, out: &str, more: &[&str]| {
+        let mut args = vec!["blocks", "lift", "--game", &rom, "--name", "Up"];
+        args.extend(["--date", "2026-12-24", "--block", block, "--shape", shape]);
+        args.extend(["-o", out]);
+        args.extend(more);
+        tmds(&args)
+    };
+    let one = f.path("one.tmdsblock");
+    let (code, text, err) = shape("sta/0x02", "jump", &one, &[]);
+    assert_eq!((code, &err[..]), (0, ""));
+    for part in [
+        "was made from the game's block sta/0x02",
+        "on the ground, 140 km/h: flies, lands well",
+        "raised, 259 km/h: flies, lands well",
+    ] {
+        assert!(text.contains(part), "no {part:?} in {text}");
+    }
+    // The recipe is known here, so nothing in the file is from a newer version.
+    assert!(!text.contains("newer version"), "{text}");
+    let first = open(&one);
+    let recipe = first.recipe().unwrap().unwrap();
+    assert_eq!(recipe.made.len(), 2);
+    let again = |recipe: &[u8], out: &str| {
+        let recipe = f.file("recipe.json", recipe);
+        tmds(&[
+            "blocks", "lift", &recipe, "--game", &rom, "--name", "Up", "-o", out,
+        ])
+    };
+    let two = f.path("two.tmdsblock");
+    assert_eq!(again(&recipe.write(), &two).0, 0);
+    assert_eq!(sums(&open(&two)), sums(&first));
+
+    // Somebody has changed it by hand: `made` is of another shape then.
+    let mut changed = recipe.clone();
+    changed.heights[40] += 10;
+    let three = f.path("three.tmdsblock");
+    let (code, _, err) = again(&changed.write(), &three);
+    assert!(
+        code == 1 && err.contains("ground.hzc comes out otherwise"),
+        "{err}"
+    );
+    changed.made.clear();
+    // With a boost, and the engine off.
+    let mut fields = vec![None; FIELDS * FIELDS];
+    fields[3 * FIELDS + 4] = Some(Ground::Boost);
+    fields[4 * FIELDS] = Some(Ground::EngineOff);
+    changed.grounds = Some((1, fields));
+    let (code, text, err) = again(&changed.write(), &three);
+    assert_eq!((code, &err[..]), (0, ""));
+    assert!(
+        text.contains("SpeedBoost 2") && text.contains("the engine stays off until"),
+        "{text}"
+    );
+    assert_ne!(sums(&open(&three)), sums(&first));
+
+    // Holes, and an end that is open.
+    let mut open_end = recipe.clone();
+    open_end.made.clear();
+    open_end.heights = (0..81).map(|n| (n / 9 * 25) as i16).collect();
+    let mut holes = vec![false; FIELDS * FIELDS];
+    holes[4 * FIELDS + 4] = true;
+    open_end.holes = Some((1, holes));
+    let (code, text, _) = again(&open_end.write(), &f.path("four.tmdsblock"));
+    assert_eq!(code, 0);
+    for part in [
+        "leaves is 2.0 m higher than the road there: from there a car hits it",
+        "On the ground there are no holes",
+    ] {
+        assert!(text.contains(part), "no {part:?} in {text}");
+    }
+
+    // A dip changes nothing on the ground, so that stays the game's.
+    let dip = f.path("dip.tmdsblock");
+    let (code, text, _) = shape("sta/0x02", "dip", &dip, &["--height", "0.5"]);
+    assert!(
+        code == 0 && text.contains("on the ground: nothing changes there"),
+        "{text}"
+    );
+    assert!(matches!(sums(&open(&dip)), [None, Some(_)]));
+    // What cannot be, in a sentence, and no file.
+    let no = f.path("no.tmdsblock");
+    for (block, what, more, why) in [
+        ("ral/0x02", "dip", &[][..], "no dip there"),
+        ("sta/0x02", "loop", &[], "There are hill, ramp, jump"),
+        ("sta/0x02", "hill", &["--height", "12"], "can be up to 11 m"),
+        ("sta/0x02", "hill", &["--length", "40"], "up to 32 m long"),
+        ("sta/0xfe", "hill", &[], "there is no block sta/0xfe"),
+    ] {
+        let (code, _, err) = shape(block, what, &no, more);
+        assert!(code == 1 && err.contains(why), "{block} {what}: {err}");
+    }
+    assert!(!Path::new(&no).exists());
+    // Too high: told, not refused.
+    let (code, text, _) = shape("sta/0x02", "table", &no, &["--height", "11"]);
+    assert!(
+        code == 0 && text.contains("the car may sink into it"),
         "{text}"
     );
 }
