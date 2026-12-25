@@ -162,6 +162,7 @@ fn many_instances_share_one_depth_buffer() {
             texture: None,
             shadow: false,
             hides_ribbons: false,
+            tint: [0; 4],
         })
         .collect();
     // ±1.75 at 6 units: behind the whole grid, the image corners still clear.
@@ -220,6 +221,7 @@ fn translucent_pair<'a>(
             texture: None,
             shadow: false,
             hides_ribbons: false,
+            tint: [0; 4],
         },
         DrawInstance {
             model: quad,
@@ -228,6 +230,7 @@ fn translucent_pair<'a>(
             texture: None,
             shadow: false,
             hides_ribbons: false,
+            tint: [0; 4],
         },
     ]
 }
@@ -332,6 +335,7 @@ fn scene_render_is_deterministic() {
                 texture: None,
                 shadow: false,
                 hides_ribbons: false,
+                tint: [0; 4],
             })
             .collect();
         list.extend(translucent_pair(&quad, &green, &red));
@@ -412,6 +416,7 @@ fn scene_limits_are_checked_before_drawing() {
             texture: None,
             shadow: false,
             hides_ribbons: false,
+            tint: [0; 4],
             ..one
         },
     ];

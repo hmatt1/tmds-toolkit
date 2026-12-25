@@ -25,9 +25,10 @@ use tmds_render::{
 use web_time::Duration;
 
 use super::fit::{Fit, fit};
-use super::garage::{Car, Garage, alike, far_first, near_and_many};
+use super::garage::{Alike, Car, Garage, alike, far_first, near_and_many};
 use super::held_lines::{HeldLines, LineDraw};
 use super::held_over::{HeldOver, PictureDraw};
+use super::held_strands::{BundleDraw, HeldStrands};
 use super::in_place::{InPlace, Stand, Worn};
 use super::my_block::MyBlock;
 use super::physics::held::HeldLab;
@@ -49,6 +50,8 @@ pub struct Cars<'a> {
     /// The near model with its wheels.
     pub detailed: bool,
     pub cars: &'a [Car],
+    /// Those that are drawn together in any case.
+    pub many: &'a [Alike],
 }
 
 /// What a frame shows. By default nothing but the track, without haze, from outside: whoever adds a field gives it a default that changes
@@ -72,6 +75,8 @@ pub struct Frame<'a> {
     pub overlays: [bool; 3],
     pub overlays_through: bool,
     pub lines: &'a [LineDraw],
+    /// Thousands of thin lines, below those.
+    pub strands: &'a [BundleDraw],
     pub cars: Cars<'a>,
     /// What the cars' tyres let go.
     pub smoke: &'a [PuffDraw],
@@ -110,6 +115,7 @@ pub struct TrackPicture {
     pub garage: Garage,
     smoke: Smoke,
     pub lines: HeldLines,
+    pub strands: HeldStrands,
     pub over: HeldOver,
     /// A block of somebody's own in place of the game's.
     pub my_block: Option<MyBlock>,
@@ -134,6 +140,7 @@ impl TrackPicture {
             garage: Garage::default(),
             smoke: Smoke::default(),
             lines: HeldLines::default(),
+            strands: HeldStrands::default(),
             over: HeldOver::default(),
             my_block: None,
             worn: Vec::new(),
@@ -159,6 +166,7 @@ impl TrackPicture {
             garage: _,
             smoke: _,
             lines: _,
+            strands: _,
             over: _,
             lab: _,
             errors: _,
@@ -328,6 +336,7 @@ impl TrackPicture {
             }
         }
         any | self.lines.drop_failed()
+            | self.strands.drop_failed()
             | self.over.drop_failed()
             | self.lab.drop_failed()
             | self.garage.drop_failed()
@@ -402,6 +411,7 @@ impl TrackPicture {
         let light = stage.plan.config;
         let (near, many) = near_and_many(c.cars, f.camera.eye);
         let (sorted, many) = (far_first(&near, f.camera.eye), alike(&many));
+        let many: Vec<&Alike> = many.iter().chain(c.many).collect();
         self.garage.prepare(light, c.detailed, &sorted, &many);
         let crowds = self.garage.crowds(c.env, light, &many);
         let seen = (&sorted, f.camera.eye);
@@ -419,9 +429,14 @@ impl TrackPicture {
             too_much = Some(e.to_string());
             instances = stage.instances(&f.camera, f.sky_angle, fit.sky, cars, &[]);
         }
+        let strands: Vec<_> = self.strands.draws(f.strands).collect();
+        let many = tr::Many {
+            crowds: &crowds,
+            strands: &strands,
+        };
         #[cfg(all(test, not(target_arch = "wasm32")))]
-        super::draw_log::note(target, (&instances, &crowds), &s, &draws, f.over);
-        let drawn = renderer.render_crowd(target, &instances, &crowds, &s, &draws);
+        super::draw_log::note(target, (&instances, &many), &s, &draws, f.over);
+        let drawn = renderer.render_crowd(target, &instances, &many, &s, &draws);
         let drawn = drawn.and_then(|_| renderer.draw_over(target, &self.over.draws(f.over)));
         self.errors.render = drawn
             .err()

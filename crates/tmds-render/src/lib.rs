@@ -45,6 +45,8 @@ pub mod presets;
 #[cfg(feature = "gpu")]
 pub mod ribbon;
 pub mod scene;
+#[cfg(feature = "gpu")]
+pub mod strands;
 mod surface;
 pub mod track;
 
@@ -52,7 +54,7 @@ pub use check::{ModelStats, validate_model};
 #[cfg(feature = "gpu")]
 pub use gpu::{
     COLOR_FORMAT, Crowd, CrowdPlace, DEPTH_EQUAL_TOLERANCE, DrawInstance, GpuImage, GpuModel,
-    GpuWork, MAX_TARGET_SIDE, OffscreenTarget, Renderer, RgbaImage, SceneStats, png_rgba,
+    GpuWork, MAX_TARGET_SIDE, Many, OffscreenTarget, Renderer, RgbaImage, SceneStats, png_rgba,
     validate_instances,
 };
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
@@ -74,6 +76,8 @@ pub use presets::Preset;
 #[cfg(feature = "gpu")]
 pub use ribbon::{Along, RibbonLook, RibbonPoint, RibbonWidth};
 pub use scene::{Camera, Fog, Light, ModelTransform, Scene, ToonShading, ViewMode, Wireframe};
+#[cfg(feature = "gpu")]
+pub use strands::{GpuStrands, STRAND_POINTS, StrandLook, StrandPoint, StrandsDraw};
 pub use surface::surface_color;
 
 /// Re-export of the wgpu this crate is built against.

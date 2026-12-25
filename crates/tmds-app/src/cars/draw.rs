@@ -517,6 +517,8 @@ pub struct CarDraw<'a, 'p> {
     pub materials: Option<&'a CarMaterials>,
     /// With its shadow (if the look has one), which needs something to fall on.
     pub shadow: bool,
+    /// A colour on its body, and how much of it (0 to 255).
+    pub tint: [u8; 4],
     /// It can be seen through ([`CarModel::need`]), and from where it is seen. Such a car is drawn whole, after everything else, and not part by part with
     /// the others. Only its shadow is where all shadows are: a shadow darkens no car, and goes by what was drawn before it. After a car that can be seen
     /// through it would leave out the ground behind that.
@@ -560,6 +562,7 @@ pub fn draws<'a, 'p>(
                 shadow,
                 // It has no depth of its own, and a trail behind it would be painted over it.
                 hides_ribbons: is_last,
+                tint: if p.part == Part::Body { c.tint } else { [0; 4] },
                 ..DrawInstance::new(gpu, transform(c.parts.matrix(p.part)))
             };
             out.push((if is_last { LAST } else { p.order }, instance));

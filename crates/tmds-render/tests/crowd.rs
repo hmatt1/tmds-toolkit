@@ -8,7 +8,7 @@ use common::gpu;
 use tmds_render::math::{IDENTITY4, Mat3, mul3, rot_y3};
 use tmds_render::presets;
 use tmds_render::{
-    Camera, Crowd, CrowdPlace, DrawInstance, GpuModel, Material, MaterialTexture, Mesh,
+    Camera, Crowd, CrowdPlace, DrawInstance, GpuModel, Many, Material, MaterialTexture, Mesh,
     ModelTransform, OffscreenTarget, Primitive, PrimitiveKind, RenderError, RenderModel, Renderer,
     Rgb5, RgbaImage, RgbaTexture, Scene, TexGen, Vertex, Wireframe, limits,
 };
@@ -176,6 +176,10 @@ fn a_crowd_looks_like_its_models_one_by_one() {
             before: 0,
         };
         let crowds = [crowd(&many[5..12]), crowd(&[]), crowd(&many[12..])];
+        let crowds = Many {
+            crowds: &crowds,
+            ..Many::default()
+        };
         r.render_crowd(&target, &one_by_one(&m, &all[..5]), &crowds, &s, &[])
             .expect("draws");
         let got = read(&mut r, &target);
@@ -206,7 +210,11 @@ fn a_tint_colours_only_its_own() {
             texture: None,
             before: usize::MAX,
         };
-        r.render_crowd(&target, &[], &[crowd], &scene(), &[])
+        let crowd = Many {
+            crowds: &[crowd],
+            ..Many::default()
+        };
+        r.render_crowd(&target, &[], &crowd, &scene(), &[])
             .expect("draws");
         read(&mut r, &target)
     };
@@ -251,7 +259,13 @@ fn what_cannot_be_drawn_is_refused_first() {
         texture: None,
         before: 0,
     };
-    let mut draw = |c: Crowd<'_>| r.render_crowd(&target, &[], &[c], &scene(), &[]);
+    let mut draw = |c: Crowd<'_>| {
+        let crowds = Many {
+            crowds: &[c],
+            ..Many::default()
+        };
+        r.render_crowd(&target, &[], &crowds, &scene(), &[])
+    };
     let most = vec![one[0]; limits::MAX_CROWD_PLACES];
     assert!(
         draw(Crowd {

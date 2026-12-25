@@ -677,11 +677,19 @@ impl<'a> Widgets<'a> {
 
     /// A field for a text that only this window has, like what to look for.
     pub fn field_here(&mut self, id: egui::Id, width: f32, hint: &str, text: &mut String) {
-        let field = egui::TextEdit::singleline(text)
+        let mut field = egui::TextEdit::singleline(text)
             .id(id)
             .desired_width(width)
             .char_limit(64)
             .hint_text(hint);
+        if crate::phone::is_for_fingers(self.ui.ctx()) {
+            // egui makes the field as high as a button, and leaves the text at its top.
+            let space = self.ui.spacing();
+            let row = self.ui.text_style_height(&egui::TextStyle::Body);
+            let above = ((space.interact_size.y - row) / 2.0).max(space.button_padding.y);
+            let room = egui::vec2(space.button_padding.x, above);
+            field = field.margin(room);
+        }
         note(&self.ui.add(field));
     }
 
@@ -1057,5 +1065,44 @@ pub mod check {
 
     pub fn forget() {
         NOTED.with(|n| n.borrow_mut().clear());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_ui::Window;
+
+    /// What is typed, and what stands there before, is in the middle of the field, however high a phone makes it.
+    #[test]
+    fn a_field_has_its_text_in_the_middle() {
+        for size in [[1280, 800], [390, 844], [844, 390]] {
+            for typed in ["", "curve"] {
+                let mut w = Window::new(None, size);
+                if size[0] != 1280 {
+                    crate::phone::has_no_mouse(&w.ctx);
+                }
+                let host = crate::host::Host::new(&w.ctx);
+                let studio = host.studio();
+                let id = egui::Id::unique("a field");
+                let mut text = typed.to_owned();
+                for _ in 0..4 {
+                    crate::phone::dress(&w.ctx);
+                    w.frame(Vec::new(), |ui| {
+                        ui.horizontal(|ui| {
+                            let _ = ui.button("Beside");
+                            Widgets::new(ui, &studio).field_here(id, 150.0, "Search", &mut text);
+                        });
+                    });
+                }
+                let field = w.ctx.read_response(id).expect("a field").rect;
+                let shown = if typed.is_empty() { "Search" } else { typed };
+                let at = w.find(shown).expect("its text");
+                let off = (at.center().y - field.center().y).abs();
+                assert!(off < 1.5, "{size:?} {typed:?}: {off} beside the middle");
+                let high = w.ctx.global_style().spacing.interact_size.y;
+                assert!((field.height() - high).abs() < 2.5, "{size:?}: {field:?}");
+            }
+        }
     }
 }

@@ -26,6 +26,8 @@ pub struct Car {
     pub lamps: Option<[u8; 2]>,
     /// How solid it is, in percent.
     pub solid: u8,
+    /// A colour on its body, and how much of it.
+    pub tint: [u8; 4],
 }
 
 impl Car {
@@ -93,7 +95,23 @@ pub fn near_and_many(cars: &[Car], eye: [f32; 3]) -> (Vec<Car>, Vec<Car>) {
 pub struct Alike {
     skin: u8,
     glass: Option<Glass>,
-    places: Vec<CrowdPlace>,
+    pub places: Vec<CrowdPlace>,
+}
+
+impl Alike {
+    /// The first of solid cars with this skin.
+    pub fn new(skin: u8, first: CrowdPlace) -> Self {
+        Self {
+            skin,
+            glass: None,
+            places: vec![first],
+        }
+    }
+
+    /// Whether solid cars with this skin belong here.
+    pub fn is_of(&self, skin: u8) -> bool {
+        self.skin == skin && self.glass.is_none()
+    }
 }
 
 /// In each group the cars keep their order.
@@ -183,7 +201,7 @@ impl Garage {
     /// Makes the materials that these cars need and the model does not have, for the next [`Garage::draws`] of the same ones: other lamps than at rest, and
     /// those of cars that can be seen through. Nothing goes to the GPU for that. `many`: those of the next
     /// [`Garage::crowds`].
-    pub fn prepare(&mut self, config: RaceConfig, detailed: bool, cars: &[Car], many: &[Alike]) {
+    pub fn prepare(&mut self, config: RaceConfig, detailed: bool, cars: &[Car], many: &[&Alike]) {
         let Some(i) = self.shown(config, detailed) else {
             return;
         };
@@ -241,6 +259,7 @@ impl Garage {
             parts: &c.parts,
             materials: c.lamps.and_then(|l| self.lit[i].get(&l)),
             shadow: c.shadow,
+            tint: c.tint,
             glass: glass.map(|g| ((g, c.lamps), eye)),
         }))
     }
@@ -250,7 +269,7 @@ impl Garage {
         &'a self,
         env: Option<Environment>,
         config: RaceConfig,
-        many: &'a [Alike],
+        many: &[&'a Alike],
     ) -> Vec<Crowd<'a>> {
         let shown = self.shown(config, false).filter(|_| self.env == env);
         let Some((_, model)) = shown.and_then(|i| self.models[i].as_ref()) else {
@@ -260,7 +279,7 @@ impl Garage {
             let paint = self.paints.get(&a.skin).and_then(|p| p.image.as_ref());
             model.crowd(paint, a.glass, &a.places)
         };
-        many.iter().flat_map(of).collect()
+        many.iter().copied().flat_map(of).collect()
     }
 
     /// Leaves out what turned out not to fit; whether there was anything.

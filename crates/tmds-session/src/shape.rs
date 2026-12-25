@@ -508,6 +508,7 @@ words! {
     When: "driving" "watching";
     SelectHow: "set" "add" "remove";
     GapsBy: "race" "timeline";
+    crate::CrowdBy: "rank" "training" "time" "points" "paint";
     WidthIn: "screen" "world";
     Through: "hidden" "faint" "full";
     LinePart: "whole" "driven" "next" "trail";

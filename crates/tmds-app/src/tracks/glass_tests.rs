@@ -45,6 +45,7 @@ impl Show {
             shadow: solid == 100,
             lamps,
             solid,
+            tint: [0; 4],
         }
     }
 

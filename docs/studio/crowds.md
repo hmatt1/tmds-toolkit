@@ -1,0 +1,77 @@
+# Crowds: the tries of a training on the track
+
+A training writes a pack ([ghost-pack.md](../formats/ghost-pack.md)): thousands of tries on one track, each with its buttons only. The app drives them again and shows them all at once. This page is about how.
+**Built so far:** the crowd in the session, its cars, colours and driven lines in the picture and in a video, a row in the ghost list, opening a pack as a file, and commands for programs. Not yet: storing a pack in the library.
+
+## 1. In short
+
+- **A crowd is one thing.** Its tries are no ghosts of the list. So undo, the list, sounds and names do nothing for each of them.
+- **"n of m" is always known** (`Crowd::count`): how many can be seen, how many are still to come, how many did not come out as in the training, and how many there are. Nothing is left out silently.
+- **Which first:** the 50 best ones, then the first and the last one of the training, then in turns the next best one and four that are spread evenly over it. So however many are wanted, it is a fair choice.
+  The best one has finished in the least time, on a platform track with the fewest retries; of the others the one with the least way left, then with the most points.
+- **How many:** 5000 unless somebody wants others, 10 000 at most; in a browser 1000 and 2000 until that is measured. Their ways may take 1 GiB, in a browser 128 MiB; if that is not enough, fewer are shown.
+- **A part of the training,** from any share of it to any other: then the first ones are chosen among those. Whoever goes back waits for nothing, as long as there is memory for the ways.
+- **Only what is the same.** A try is shown if it has come out as in the training, to the last bit (`Pack::is_same`).
+- **Whoever drives sees none of them,** and nothing is worked out for them meanwhile.
+
+## 2. How they get there
+
+1. `Session::open_crowd` compares the track, takes the rows and is done, in under a millisecond. The timeline is as long as it will be from then on.
+2. The world is the same as for driving; `Common::fits` says whether it is theirs.
+3. `Session::next_portion` hands out work: one try each for the first 64, then about 15 ms of driving at once. The host has a thread for each core but two (`host/crew.rs`); in a browser the page does it itself, 4 ms between two pictures. A
+   portion can be stopped anywhere and goes on later.
+4. What stays of a try is its way (`crowd/way.rs`): every second step in 14 bytes, and 20 for each 16 of those. That is about 8 bytes for a step, where a decoded ghost takes 44. It is off by millimetres. For whoever wants the drive itself there are the buttons.
+
+A video has all that were wanted: it waits for those that were still to come, and drives them on all cores but two meanwhile (`tracks/film.rs`).
+
+**As a file** (`library/packs.rs`): a pack is known by what is in it, or by its ending `.ghostpack`. It goes onto its track if that is open; else the message has *Watch them*, which opens it, as nobody is taken elsewhere unasked. It is there again whenever its track is, until it is
+taken off there or the window is closed: so far it is only open, and stored nowhere. A track of the same name with other pieces is refused in words, and one that the game doesn't have is waited for.
+
+**In the list** (`tracks/crowd_rows.rs`): one row above the ghosts, with a switch and "n of m". Its card has the colours with what both ends stand for, the lines, how many, which part of the training, and the five best tries with *Keep this one*, which makes a ghost like any other.
+
+**For programs** ([commands.md](commands.md)): `crowds.open`, `crowds.set`, `crowds.remove`, `crowds.keep` and `crowds.list`. Only a try that is kept is a step that can be undone.
+
+## 3. In the picture
+
+The 200 nearest cars, ghosts included, are whole cars with shadows, and all others are drawn together ([render.md](../render.md), *Crowds*).
+
+**Colours** (`crowd/look.rs`): from best to worst, which is the default, by when in the training, by race time, by points, or none. From purple to yellow, brighter all the way, so that everybody can read them. The outermost
+hundredth at each end shares its colour, or one try that is far off would take the colours from all others. Whoever has no value is grey.
+
+**Lines** (`held_strands.rs`) are off at first. Each goes through the places that are needed to be within 12 cm of the car at every moment, and to the graphics card once; what is chosen and how it is coloured is only 4 bytes for each
+point. Which part is seen (all, driven, next, a trail) and what becomes of it behind something is as somebody has chosen it for the lines of ghosts; their thickness is their own. The more there are, the weaker is each.
+
+## 4. Measured
+
+2026-12-25, Ryzen 9 9950X, RTX 5070 Ti, at 69 to 100 % other load, release build, 1920 x 1080, Stadium B1, the whole page with the race playing. The first pack is from a real training, the others were made from it with a press a little longer or shorter in each try.
+
+| Tries | First one seen | 100 | All | Their ways | A picture, median | 95 % under |
+|---|---|---|---|---|---|---|
+| 2469 | 0.05 s | 0.10 s | 0.8 s (1.5 s once) | 59 MB | 5.1 ms | 6.3 ms |
+| 5000 | 0.05 s | 0.10 s | 1.5 s | 118 MB | 6.3 ms | 9.2 ms |
+| 10 000 | 0.05 s | 0.10 s | 3.0 s | 237 MB | 6.7 to 9.8 ms | 11.5 ms |
+
+**With all lines,** the same day at 18 to 54 % load, in the colours of their ranks:
+
+| Tries | Points | On the graphics card after | A picture without lines | With lines | 95 % under |
+|---|---|---|---|---|---|
+| 2469 | 1.4 million | 0.13 s | 3.7 ms | 5.2 ms | 6.6 ms |
+| 5000 | 2.7 million | 0.27 s | 4.5 ms | 7.6 ms | 9.0 ms |
+| 10 000 | 5.4 million | 0.70 s | 7.2 ms | 13.2 ms | 14.8 ms |
+
+That was with 5 cm instead of 12; now they have fewer points.
+
+**A video** of 30 s at 1920 x 1080 and 60 pictures a second, with all lines, asked for while the tries were still to come, the same day at 91 % load:
+
+| Tries | Takes | The file | Memory of the process at most |
+|---|---|---|---|
+| none | 5.0 s | 30 MB | 1.3 GB |
+| 2469 | 12.3 s | 45 MB | 1.4 GB |
+| 5000 | 15.0 s | 45 MB | 1.6 GB |
+| 10 000 | 20.5 s | 45 MB | 2.2 GB |
+
+While the pictures are made the memory stays the same. The four were made one after the other in one process.
+
+Once, at full load, a picture took 10 to 18 ms with 2469. All tries came out the same. Not measured: a browser, and another computer.
+
+To repeat: `what_a_training_costs` and `what_a_video_of_a_training_costs`, with the pack's file in `PACK`.

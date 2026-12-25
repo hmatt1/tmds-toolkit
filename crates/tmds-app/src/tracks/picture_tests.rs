@@ -89,6 +89,7 @@ fn a_hundred_cars_are_drawn_into_any_target_without_a_window() {
             env: Some(env),
             detailed: true,
             cars: &cars,
+            many: &[],
         },
         ..Frame::default()
     };
@@ -169,6 +170,7 @@ fn all_ghosts_that_can_be_shown_are_drawn_with_their_lines() {
             env: Some(env),
             detailed: true,
             cars: &cars,
+            many: &[],
         },
         ..Frame::default()
     };

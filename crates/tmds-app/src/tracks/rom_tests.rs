@@ -495,6 +495,7 @@ fn a_picture_holds_all_ghosts_that_can_be_shown() {
                 parts: CarParts::default(),
                 shadow: true,
                 solid: 100,
+                tint: [0; 4],
             };
             let draws = g.draws(Some(env), light, detailed, ([&car], [0.0; 3]));
             let draws: Vec<_> = draws.into_iter().map(|(_, d)| d).collect();

@@ -70,6 +70,7 @@ impl From<&Placed> for Car {
             shadow: p.shadow,
             lamps: None,
             solid: p.solid,
+            tint: [0; 4],
         }
     }
 }
@@ -226,7 +227,8 @@ impl TracksView {
 
     /// Loads one more thing for the cars of the ghosts that are on. Whether there was one.
     fn step_cars(&mut self, env: Environment) -> bool {
-        let skins = self.playback.skins();
+        let mut skins = self.playback.skins();
+        skins.extend(self.tries_to_come().0);
         if skins.is_empty() {
             return false;
         }
@@ -240,19 +242,7 @@ impl TracksView {
             self.rigs = Some(library.map(|l| Environment::ALL.map(|e| l.rig(e))));
             return true;
         }
-        if self
-            .screen
-            .load_car(env, self.playback.detailed, skins.iter().copied())
-        {
-            return true;
-        }
-        // Those that are drawn together are always the simple ones.
-        let is_crowd = {
-            let s = self.playback.state();
-            let shown = s.race.iter().flat_map(|r| r.shown(&s.doc));
-            shown.count() > super::garage::NEAREST
-        };
-        is_crowd && self.screen.load_car(env, false, skins)
+        self.load_cars_of(env, &skins)
     }
 
     pub(super) fn rig(&self) -> Option<&CarRig> {

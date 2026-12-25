@@ -109,6 +109,8 @@ pub struct State {
     pub doc: Document,
     /// The ghosts of the open track, if it has any.
     pub race: Option<Race>,
+    /// The tries of trainings on it ([`crate::crowd`]).
+    pub(crate) crowds: Vec<crate::Crowd>,
     pub stage: Stage,
     /// The numbers of ghosts that are being imported, each with its job. They are in no list yet.
     pub coming: BTreeMap<u32, JobId>,
@@ -195,6 +197,7 @@ impl State {
             followed: self.stage.followed,
             selected: &self.stage.selected,
             coming: &self.coming,
+            crowds_end: crate::crowd::crowds_end(&self.crowds),
         }
     }
 
@@ -295,6 +298,8 @@ pub struct Session {
     jobs: Jobs,
     /// Races opened so far.
     races: u64,
+    /// Crowds opened so far.
+    crowds: u32,
     /// The number of the project's last ghost. It only grows: undoing an import does not free it.
     ghosts: u32,
     /// Drives that were kept and that the host has not been told of.
@@ -317,6 +322,7 @@ impl Default for Session {
             history: History::new(HISTORY_LIMIT),
             jobs: Jobs::default(),
             races: 0,
+            crowds: 0,
             ghosts: 0,
             fresh: Vec::new(),
             troubles: Vec::new(),
@@ -658,7 +664,7 @@ impl Session {
     }
 
     /// Something has changed: the list of ghosts follows the document, and the clock stays within what is left of the race.
-    fn settle(&mut self) {
+    pub(crate) fn settle(&mut self) {
         self.tell_history();
         let along = self.state.along();
         if let Some(race) = &mut self.state.race {
@@ -684,6 +690,7 @@ impl Session {
             stage,
             coming,
             drive,
+            crowds,
             ..
         } = &mut self.state;
         if let Driving::At(w) = drive {
@@ -698,6 +705,7 @@ impl Session {
             followed: stage.followed,
             selected: &stage.selected,
             coming,
+            crowds_end: crate::crowd::crowds_end(crowds),
         };
         stage.transport.settle(sight);
         self.state.revision += 1;
@@ -710,6 +718,7 @@ impl Session {
             stage,
             coming,
             building,
+            crowds,
             ..
         } = &mut self.state;
         let was = doc.clone();
@@ -719,6 +728,7 @@ impl Session {
             followed: stage.followed,
             selected: &stage.selected,
             coming,
+            crowds_end: crate::crowd::crowds_end(crowds),
         };
         let around = Around(sight, building, by.who);
         let words = e.words();
@@ -748,6 +758,7 @@ impl Session {
             drive,
             seen,
             building,
+            crowds,
             ..
         } = &mut self.state;
         let was = stage.clone();
@@ -758,6 +769,7 @@ impl Session {
                 followed: stage.followed,
                 selected: &was.selected,
                 coming,
+                crowds_end: crate::crowd::crowds_end(crowds),
             },
             stage,
             drive,
@@ -1350,6 +1362,7 @@ impl Session {
             serial: self.races,
             ..r
         });
+        self.state.crowds.clear();
         self.state.motions.clear();
         self.state.kept_drive = KeptDrive::default();
         self.state.kept_near = KeptNear::default();
@@ -1429,6 +1442,7 @@ impl Session {
             race,
             stage,
             coming,
+            crowds,
             ..
         } = &mut self.state;
         let sight = Sight {
@@ -1437,6 +1451,7 @@ impl Session {
             followed: stage.followed,
             selected: &stage.selected,
             coming,
+            crowds_end: crate::crowd::crowds_end(crowds),
         };
         stage.transport.advance(sight, seen, seconds)
     }
@@ -1758,6 +1773,11 @@ impl Session {
         job
     }
 
+    pub(crate) fn next_crowd(&mut self) -> u32 {
+        self.crowds += 1;
+        self.crowds
+    }
+
     /// See [`Session::want_sounds`].
     pub(crate) fn start_sounds(&mut self, key: GhostKey, of: Arc<Driver>, work: Working) -> JobId {
         self.jobs.sounds(key, of, work)
@@ -1942,6 +1962,7 @@ impl Session {
             || self.state.undriven().next().is_some()
             || !self.unchecked().is_empty()
             || self.lab_wants_ground()
+            || self.crowds_wait()
     }
 
     /// The physics lab feels what is under a ghost without buttons, and nobody has asked for the track's shapes yet.

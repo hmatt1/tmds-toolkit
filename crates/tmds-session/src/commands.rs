@@ -8,6 +8,7 @@ use tmds_core::ghosts::{Medal, Split, SplitPoint, split_difference};
 use crate::build::{BlockAt, Building, EndAt, NewBlock, OwnRef, PlaceAt, TrackRef};
 use crate::cameras::{CameraChoice, CarCamera, Habits};
 use crate::clock::{Sight, WhenHidden};
+use crate::crowd::CrowdBy;
 use crate::document::{Document, EditCx, StepId, Whose};
 use crate::drive::{COUNTDOWN, Driving, why_no_buttons};
 use crate::error::{Error, Kind};
@@ -370,6 +371,52 @@ commands! {
         track: Option<TrackName>,
         /// In the app: it leaves the track when you do, unless the person has done something with it, or a run was made of it.
         while_you_are_here: bool,
+    }
+
+    /// Puts the tries of a training onto the open track, from a ghost pack: thousands of drives with their buttons only. They are driven again, the best ones first,
+    /// and those that come out as they were in the training are shown, as one thing that has no part in the list of ghosts. `crowds.list` tells how many are
+    /// there. The answer has its number. It is not undone: `crowds.remove` takes it away.
+    Run CrowdsOpen = "crowds.open" {
+        /// Where the file comes from; at most 8 MiB.
+        from: FileFrom,
+    } optional {
+        /// What it is called, in 1 to 64 letters. The name of the training, if it is left out.
+        name: Option<String>,
+    }
+
+    /// Changes how a training on the open track is shown: only what is named. It is not undone.
+    Run CrowdsSet = "crowds.set" {
+        /// Its number, as in `crowds.list`.
+        crowd: u32,
+    } optional {
+        /// Whether its tries are seen.
+        shown: Option<bool>,
+        /// How many of them, from 1 to 10000 (2000 in a browser). Fewer are shown if there are no more, or no memory for them.
+        most: Option<u32>,
+        /// Only tries from one share of the training to another, both from 0 to 1: `[0, 0.1]` is its first tenth.
+        part: Option<[f64; 2]>,
+        /// What the colours of cars and lines stand for.
+        colour: Option<CrowdBy>,
+        /// Whether the ways they drive are drawn. Which part of them is seen is as `lines.set` has it for all.
+        lines: Option<bool>,
+    }
+
+    /// Takes a training off the track. Its file stays as it is, and so do tries of it that were kept as ghosts.
+    Run CrowdsRemove = "crowds.remove" {
+        /// Its number, as in `crowds.list`.
+        crowd: u32,
+    } optional {}
+
+    /// Keeps one try of a training as an ordinary ghost of the project, with its buttons, and with the word that a program drove it. The answer is that of
+    /// `ghosts.import`.
+    Run CrowdsKeep = "crowds.keep" {
+        /// The training's number, as in `crowds.list`.
+        crowd: u32,
+        /// The try's number in the training, as in `crowds.list`.
+        number: u32,
+    } optional {
+        /// What it is called, in 1 to 64 letters. The training and its number, if it is left out.
+        name: Option<String>,
     }
 
     /// Takes ghosts off their track and out of this project, with everything they have here. `edit.undo` brings them back. No file is deleted, and nothing in
@@ -1194,6 +1241,12 @@ queries! {
     /// Tells who drives, how, and what has happened; and after a drive what it came to.
     Query DriveGet = "drive.get" {} optional {}
 
+    /// Tells which trainings are on the open track, how many of their tries are seen, and which are the best ones.
+    Query CrowdsList = "crowds.list" {} optional {
+        /// How many of the best tries, from 0 to 100; 5 if it is left out. Of the part of the training that is chosen.
+        best: Option<u32>,
+    }
+
     /// Tells how far a job is.
     Query JobsGet = "jobs.get" {
         /// Which one, like `j7`.
@@ -1460,7 +1513,7 @@ impl ViewCx<'_> {
         let Some(race) = race else {
             return Err(Error::needs("track", "no track with ghosts is open"));
         };
-        let any = race.on(self.sight.doc).next().is_some();
+        let any = self.sight.crowds_end.is_some() || race.on(self.sight.doc).next().is_some();
         if !any || self.sight.is_ready() && !self.sight.anyone() {
             return Err(Error::needs("ghost", "no ghost is shown"));
         }

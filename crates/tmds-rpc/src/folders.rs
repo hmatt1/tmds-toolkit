@@ -12,8 +12,8 @@ use tmds_session::{Error, Kind, clean_text};
 
 use crate::never_over::{Kept, never_over};
 
-/// The largest file that is read: a ghost of 4 MiB is the largest thing there is.
-const MAX_READ: u64 = 4 << 20;
+/// The largest file that is read: a ghost pack of 8 MiB is the largest thing there is.
+const MAX_READ: u64 = 8 << 20;
 /// A folder, with the name by which calls know it. Where it is, nobody is told.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Folder {

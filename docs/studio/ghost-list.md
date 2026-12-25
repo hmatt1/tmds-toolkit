@@ -33,6 +33,7 @@ rows of ghosts in the bar are gone, whatever their number, and one row says whom
  As a table                           save as CSV, open a CSV
 ```
 
+- **The tries of a training** are no ghosts of this list: each training has one row above it, with a card of its own ([crowds.md](crowds.md)).
 - **For beginners** there is a name, a time and a switch for each, and a circle for the one that is followed. The rest is there once a ghost has been clicked, and for one's own ghost while it is followed. *Find and sort* and the table are there with more ghosts than the medals.
 - **The difference** is that to the followed ghost, in race time: each counted from its own start, whenever that was. If the two do not start together, the details offer **On the timeline** as well, which is who is
   ahead on the track at that place, and every number says which of the two it is (R4.6).

@@ -368,6 +368,7 @@ fn what_a_crowd_costs() {
                 let (near, many) = crate::tracks::garage::near_and_many(&all, eye);
                 let sorted = crate::tracks::garage::far_first(&near, eye);
                 let many = crate::tracks::garage::alike(&many);
+                let many: Vec<_> = many.iter().collect();
                 p.garage.prepare(light, detailed, &sorted, &many);
                 let draws = p.garage.draws(env, light, detailed, (&sorted, eye));
                 models.push(start.elapsed());
@@ -446,5 +447,227 @@ fn what_a_crowd_costs() {
             ));
         }
         println!("a slider for all of them, one step: {:?}", median(all));
+    }
+}
+
+/// Tries like those of this pack, so many of them: each has one press a little longer or shorter than its original. Those are other drives from there on, as those of
+/// a training are.
+pub fn a_larger_pack(
+    pack: &tmds_sim::pack::Pack,
+    world: &tmds_sim::World,
+    tries: usize,
+) -> tmds_sim::pack::Pack {
+    use tmds_sim::pack::{FINISHED, Pack, Row, Writer};
+    let begin = pack.common().beginning.len();
+    let one = |k: usize| {
+        let i = k * 7919 % pack.rows().len();
+        let mut held: Vec<_> = pack.presses(i).collect();
+        let at = held.len() * (k * 31 % 97) / 97;
+        held[at].1 = if k.is_multiple_of(2) {
+            held[at].1 + 2
+        } else {
+            held[at].1.max(3) - 2
+        };
+        let mut drive = tmds_sim::Drive::new(world.clone(), tmds_sim::RunStart::default());
+        drive.extend(&pack.common().beginning).expect("begins");
+        drive.advance(usize::MAX);
+        let mut presses = Vec::new();
+        'all: for (buttons, updates) in held {
+            for _ in 0..updates {
+                let before = drive.progress().driven;
+                drive.extend(&[buttons]).expect("not too long");
+                if drive.advance(1).driven == before {
+                    break 'all;
+                }
+                presses.push((buttons, 1));
+                if drive.finish_time().is_some() {
+                    break 'all;
+                }
+            }
+        }
+        let finish_time = drive.finish_time();
+        let state = drive.state_at(begin + presses.len()).expect("driven");
+        let row = Row {
+            decisions: k as u64 * 1000,
+            number: k as u32 + 1,
+            finish_time,
+            to_finish_m: finish_time.map_or(pack.rows()[i].to_finish_m, |_| Some(0.0)),
+            end: if finish_time.is_some() { FINISHED } else { 4 },
+            respawns: Row::respawns_of(&state),
+            check: world.check_v1(&state),
+            ..pack.rows()[i]
+        };
+        (row, presses)
+    };
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let made = std::sync::Mutex::new(std::collections::BTreeMap::new());
+    std::thread::scope(|s| {
+        for _ in 0..cores {
+            s.spawn(|| {
+                loop {
+                    let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if k >= tries {
+                        break;
+                    }
+                    let one = one(k);
+                    made.lock().expect("nobody has failed").insert(k, one);
+                }
+            });
+        }
+    });
+    let mut writer = Writer::new(pack.common().clone()).expect("a pack");
+    for (row, presses) in made.into_inner().expect("nobody has failed").into_values() {
+        writer.push(row, presses).expect("a try");
+    }
+    Pack::read(&writer.to_file().expect("a file")).expect("it was just written")
+}
+
+/// Prints how soon the tries of a pack are there and how long a picture takes with them. `PACK`: the file of one that was driven on one of the game's tracks;
+/// `CROWDS`: also with so many tries made from it. In a quiet moment, with `--release -- --ignored --nocapture what_a_training_costs`.
+#[test]
+#[ignore = "needs TMDS_ROM and PACK, prints times, checks nothing"]
+fn what_a_training_costs() {
+    use std::time::Instant;
+    use tmds_sim::pack::Pack;
+
+    let Some(shared) = gpu("what_a_training_costs") else {
+        return;
+    };
+    let Ok(file) = std::env::var("PACK") else {
+        println!("no PACK is given");
+        return;
+    };
+    let bytes = std::fs::read(file).expect("the file");
+    let start = Instant::now();
+    let pack = Pack::read(&bytes).expect("a pack");
+    println!("{} tries read in {:?}", pack.rows().len(), start.elapsed());
+    let name = pack.common().track.name.clone().expect("one of the game's");
+    let sizes = std::env::var("CROWDS").unwrap_or_default();
+    let sizes = sizes.split(',').filter_map(|n| n.parse::<usize>().ok());
+    let mut packs = vec![std::sync::Arc::new(pack)];
+    for n in std::iter::once(0).chain(sizes) {
+        let mut w = Window::new(Some(&shared), [1920, 1080]);
+        w.host = crate::host::Host::new(&w.ctx);
+        let mut v = rom_view(&w);
+        v.select(&name).expect("selects");
+        let frame = |w: &mut Window, v: &mut TracksView| {
+            w.frame(Vec::new(), |u| v.ui(u));
+        };
+        let wait = || {
+            let all = wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            };
+            shared.device.poll(all).expect("the device");
+        };
+        let patience = Patience::new();
+        while v.screen.picture.loading.is_some() || !v.playback.state().is_ready() {
+            frame(&mut w, &mut v);
+            patience.check("the track");
+        }
+        for _ in 0..20 {
+            frame(&mut w, &mut v);
+        }
+        if n > 0 {
+            let world = w.host.shell().world(packs[0].common().balloon);
+            let start = Instant::now();
+            packs.push(a_larger_pack(&packs[0], &world.expect("its ground"), n).into());
+            println!("(made in {:?})", start.elapsed());
+        }
+        let pack = packs.last().expect("one").clone();
+        let bytes: usize = pack.rows().iter().map(|r| r.updates as usize).sum();
+        println!("\n===== {} tries, {bytes} updates", pack.rows().len());
+        let start = Instant::now();
+        let studio = v.playback.studio.clone();
+        let number = {
+            let mut s = w.host.shell().session();
+            let number = s.open_crowd("A training", pack).expect("opens");
+            s.want_tries(number, tmds_session::MAX_TRIES_SHOWN);
+            number
+        };
+        println!("opened in {:?}", start.elapsed());
+        v.set_mode(Mode::Overview);
+        let (mut first, mut hundred, mut longest, mut frames) = (None, None, start.elapsed(), 0);
+        loop {
+            let one = Instant::now();
+            frame(&mut w, &mut v);
+            wait();
+            longest = longest.max(one.elapsed());
+            frames += 1;
+            let count = studio.read().crowds()[0].count();
+            if count.shown > 0 {
+                first.get_or_insert(start.elapsed());
+            }
+            if count.shown >= 100 {
+                hundred.get_or_insert(start.elapsed());
+            }
+            if count.coming == 0 {
+                println!("{count:?}");
+                break;
+            }
+            // As a screen with 60 pictures a second.
+            std::thread::sleep(std::time::Duration::from_millis(16).saturating_sub(one.elapsed()));
+        }
+        println!(
+            "first {first:?}, 100 {hundred:?}, all {:?}, {frames} pictures, the longest {longest:?}",
+            start.elapsed()
+        );
+        let memory = studio.read().crowds()[0].memory();
+        println!("ways: {:.1} MB", memory as f64 / f64::from(1 << 20));
+        for lines in [false, true] {
+            let look = tmds_session::CrowdLook {
+                lines,
+                ..Default::default()
+            };
+            w.host.shell().session().dress_crowd(number, look);
+            let start = Instant::now();
+            loop {
+                frame(&mut w, &mut v);
+                let count = v.screen.picture.strands.count();
+                let shown = studio.read().crowds()[0].count().shown;
+                if !lines || count.0 == shown {
+                    if lines {
+                        println!("{count:?} lines and points after {:?}", start.elapsed());
+                    }
+                    break;
+                }
+            }
+            for mode in [Mode::Follow, Mode::Overview] {
+                v.set_mode(mode);
+                v.playback.seek(600.0);
+                v.playback.play();
+                for _ in 0..12 {
+                    frame(&mut w, &mut v);
+                }
+                let (mut all, mut places) = (Vec::new(), Vec::new());
+                for _ in 0..100 {
+                    let start = Instant::now();
+                    frame(&mut w, &mut v);
+                    wait();
+                    all.push(start.elapsed());
+                    let start = Instant::now();
+                    let eye = v.camera().eye;
+                    std::hint::black_box(v.tries_in_view(eye, 3));
+                    places.push(start.elapsed());
+                }
+                all.sort();
+                places.sort();
+                println!(
+                    "lines {lines}, {mode:?}: {:?}, 95 % under {:?}; of that the places {:?}; {:?}",
+                    all[50], all[95], places[50], v.screen.picture.errors.render
+                );
+                if let Ok(dir) = std::env::var("CROWD_PICTURES") {
+                    let gpu = v.screen.gpu.as_ref().expect("a device");
+                    let target = gpu.target.as_ref().expect("a target");
+                    let r = &mut gpu.shared.renderer.borrow_mut();
+                    let img = pollster::block_on(r.read_rgba(target)).expect("reads");
+                    let name = format!("{dir}/pack_{n}_{mode:?}_{lines}.png");
+                    std::fs::write(name, img.to_png().expect("a picture")).expect("writes");
+                }
+            }
+        }
+        w.host.shell().session().close_crowd(number);
+        packs.truncate(1);
     }
 }

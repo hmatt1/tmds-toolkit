@@ -101,6 +101,74 @@ pub fn finish_of(m: Medal) -> u32 {
     [400, 360, 300][m.index()]
 }
 
+/// A pack with so many tries in this world: all with the pedal down, each for another time and with a turn at another moment. Every tenth one is said to have come
+/// out in another way than it does.
+///
+/// # Panics
+/// Never: the world is a sound one.
+pub fn pack(world: &tmds_sim::World, tries: u32) -> tmds_sim::pack::Pack {
+    tmds_sim::pack::Pack::read(&pack_file(world, tries)).expect("it was just written")
+}
+
+/// The same as a file.
+///
+/// # Panics
+/// Never: the world is a sound one.
+pub fn pack_file(world: &tmds_sim::World, tries: u32) -> Vec<u8> {
+    use tmds_sim::pack::{Common, FINISHED, Row, Training, Writer};
+    use tmds_sim::{Buttons, RunStart};
+    let begin = vec![Buttons::NONE; crate::heard::COUNTDOWN];
+    let training = Training {
+        number: 7,
+        name: Some("Made up".into()),
+    };
+    let common = Common::of_training(world, begin.clone(), Default::default(), training);
+    let mut writer = Writer::new(common.expect("a world with a name")).expect("a pack");
+    let gas = Buttons::ACCELERATE;
+    for n in 1..=tries {
+        let (first, turns) = (60 + n * 13 % 90, 4 + n % 9);
+        let long = if n % 4 == 0 { 900 } else { 120 + n * 37 % 200 };
+        let held = |i: u32| match i {
+            i if (first..first + turns).contains(&i) => gas | Buttons::LEFT,
+            _ => gas,
+        };
+        let mut drive = tmds_sim::Drive::new(world.clone(), RunStart::default());
+        drive.extend(&begin).expect("the countdown");
+        drive.advance(usize::MAX);
+        let mut presses = Vec::new();
+        for i in 0..long {
+            let before = drive.progress().driven;
+            drive.extend(&[held(i)]).expect("not too long");
+            if drive.advance(1).driven == before {
+                break;
+            }
+            presses.push((held(i), 1));
+            if drive.finish_time().is_some() {
+                break;
+            }
+        }
+        let finish_time = drive.finish_time();
+        let state = drive.state_at(begin.len() + presses.len()).expect("driven");
+        let row = Row {
+            decisions: u64::from(n) * 500,
+            number: n,
+            updates: 0,
+            finish_time,
+            to_finish_m: Some(if finish_time.is_some() {
+                0.0
+            } else {
+                900.0 - long as f32
+            }),
+            points: long as f32,
+            end: if finish_time.is_some() { FINISHED } else { 4 },
+            respawns: Row::respawns_of(&state),
+            check: world.check_v1(&state) ^ u64::from(n % 10 == 0),
+        };
+        writer.push(row, presses).expect("a try");
+    }
+    writer.to_file().expect("a file")
+}
+
 /// What can be driven on in [`race`]. It has nothing to do with where the made-up ghosts go.
 pub fn ground() -> tmds_sim::World {
     course::course(Environment::Stadium)
@@ -170,6 +238,11 @@ fn straight(finish: u8, checkpoints: &[u8], crowded: bool) -> tmds_sim::World {
     let map = map.expect("a track");
     let car = course::car(Environment::Stadium);
     tmds_sim::World::new(map.into(), car.into())
+}
+
+/// The road of another track than [`ground`].
+pub fn other_ground() -> tmds_sim::World {
+    straight(8, &[], false)
 }
 
 /// The same race with laps, on a straight road: the first time over the line does not count, and whoever comes back over it has finished.

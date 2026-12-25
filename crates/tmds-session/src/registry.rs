@@ -90,7 +90,8 @@ impl Spec {
         match (self.name, self.kind) {
             ("calls.cancel" | "jobs.cancel" | "events.subscribe" | "video.export", _)
             | (_, K::Query) => "nothing",
-            ("tracks.open", _) => "view",
+            // Which tries of a training are seen, and how: no part of the project, and not undone.
+            ("tracks.open" | "crowds.open" | "crowds.set" | "crowds.remove", _) => "view",
             // What is kept of a drive is a ghost.
             ("drive.stop" | "drive.restart" | "drive.keep_last" | "drive.bring_back", _) => {
                 "project"

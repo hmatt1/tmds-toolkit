@@ -126,7 +126,7 @@ impl Session {
             let text = "the ghosts are still being read: try again in a moment";
             return Err(Error::new(Kind::NotReady, text).with("why", "loading"));
         }
-        if s.focus().is_none() {
+        if !s.sight().anyone() {
             return Err(Error::needs("ghost", "no ghost is shown"));
         }
         let mut film = Self::copy_of(self, race.clone());
@@ -153,6 +153,7 @@ impl Session {
             checks,
             runs,
             motions,
+            crowds,
             // What is on its way, and what of the ghosts is nowhere else: that is for whoever keeps them.
             coming: _,
             can_redo: _,
@@ -234,6 +235,7 @@ impl Session {
                 .collect(),
             runs: runs.clone(),
             motions: motions.finished(),
+            crowds: crowds.iter().map(crate::Crowd::for_film).collect(),
             ..State::default()
         };
         film

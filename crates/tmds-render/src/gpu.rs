@@ -32,6 +32,7 @@ use crate::overlay::{
 };
 use crate::ribbon::{self, RibbonGpu};
 use crate::scene::{ModelTransform, Scene, ViewMode, Wireframe};
+use crate::strands::{self, GpuStrands, StrandGpu, StrandPoint, StrandsDraw};
 
 /// Colour target format: the DS's 6-bit values scaled to 0-255, not sRGB-encoded (shown as is).
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -101,6 +102,7 @@ struct DrawUniform {
     p0: [u32; 4],
     p1: [u32; 4],
     p2: [f32; 4],
+    tint: [f32; 4],
 }
 
 /// An RGBA8 image read back from a target.
@@ -347,6 +349,8 @@ pub struct DrawInstance<'a> {
     /// Its translucent pixels write their depth after all else is drawn, just before the ribbons: those behind it are not painted over it. What is drawn
     /// before that is seen through it as always.
     pub hides_ribbons: bool,
+    /// A colour, and how much of it (0 to 255), as [`CrowdPlace::tinted`].
+    pub tint: [u8; 4],
 }
 
 impl<'a> DrawInstance<'a> {
@@ -360,6 +364,7 @@ impl<'a> DrawInstance<'a> {
             texture: None,
             shadow: false,
             hides_ribbons: false,
+            tint: [0; 4],
         }
     }
 }
@@ -413,6 +418,15 @@ pub struct Crowd<'a> {
     pub texture: Option<(usize, &'a GpuImage)>,
     /// Drawn before the instance with this number, or after all of them.
     pub before: usize,
+}
+
+/// What there can be thousands of in a scene. By default nothing.
+#[derive(Clone, Copy, Default)]
+pub struct Many<'a> {
+    /// Models.
+    pub crowds: &'a [Crowd<'a>],
+    /// Driven lines, over the overlays and below the ribbons.
+    pub strands: &'a [StrandsDraw<'a>],
 }
 
 /// As [`validate_instances`].
@@ -527,6 +541,7 @@ struct Inst<'a> {
     texture: Option<(usize, &'a GpuImage)>,
     shadow: bool,
     hides_ribbons: bool,
+    tint: [u8; 4],
     /// Of a crowd: which of all places are its own.
     many: Option<Range<u32>>,
 }
@@ -543,6 +558,7 @@ impl<'a> Inst<'a> {
             texture: c.texture,
             shadow: false,
             hides_ribbons: false,
+            tint: [0; 4],
             many: Some(from..*first),
         }
     }
@@ -723,6 +739,8 @@ pub struct Renderer {
     overlay: Option<OverlayGpu>,
     /// The same for ribbons.
     ribbon: Option<RibbonGpu>,
+    /// The same for strands.
+    strands: Option<StrandGpu>,
     /// The same for the pictures over the frame.
     over: Option<OverGpu>,
 }
@@ -1039,6 +1057,7 @@ impl Renderer {
             uploads_made: 0,
             overlay: None,
             ribbon: None,
+            strands: None,
             over: None,
         }
     }
@@ -1297,6 +1316,31 @@ impl Renderer {
         };
         out.work = scopes.pop(&mut self.errors);
         Ok(out)
+    }
+
+    /// Room for strands, with nothing in it. What becomes of it is known later ([`GpuStrands::work`]).
+    #[must_use]
+    pub fn new_strands(&mut self) -> GpuStrands {
+        self.uploads_made += 1;
+        let scopes = ErrorScopes::push(&self.device);
+        let mut out = GpuStrands::new(&self.device);
+        out.work = scopes.pop(&mut self.errors);
+        out
+    }
+
+    /// Puts points behind those that are there, each with the colour of the stretch that begins there, as many as there is room for. How many that were.
+    pub fn push_strands(
+        &self,
+        to: &GpuStrands,
+        points: &[StrandPoint],
+        colors: &[[u8; 4]],
+    ) -> usize {
+        to.push(&self.queue, points, colors)
+    }
+
+    /// Other colours, for all points from the first one on.
+    pub fn paint_strands(&self, of: &GpuStrands, colors: &[[u8; 4]]) {
+        of.paint(&self.queue, colors);
     }
 
     /// Uploads a texture on its own, for [`DrawInstance::texture`].
@@ -1819,10 +1863,11 @@ impl Renderer {
             texture: None,
             shadow: false,
             hides_ribbons: false,
+            tint: [0; 4],
             many: None,
         }];
         let base = transform_matrix(&scene.model);
-        self.render_scoped(target, &inst, scene, overlays, &base)
+        self.render_scoped(target, &inst, scene, (overlays, &[]), &base)
     }
 
     /// Draws a whole scene: every instance with its own transform and materials, in one frame with one depth
@@ -1848,7 +1893,7 @@ impl Renderer {
         scene: &Scene,
         overlays: &[OverlayDraw<'_>],
     ) -> Result<wgpu::SubmissionIndex, RenderError> {
-        self.render_crowd(target, instances, &[], scene, overlays)
+        self.render_crowd(target, instances, &Many::default(), scene, overlays)
     }
 
     /// [`Renderer::render_scene`] with models that stand at thousands of places.
@@ -1859,10 +1904,11 @@ impl Renderer {
         &mut self,
         target: &OffscreenTarget,
         instances: &[DrawInstance<'_>],
-        crowds: &[Crowd<'_>],
+        many: &Many<'_>,
         scene: &Scene,
         overlays: &[OverlayDraw<'_>],
     ) -> Result<wgpu::SubmissionIndex, RenderError> {
+        let Many { crowds, strands } = *many;
         overlay_slots(overlays)?;
         validate_instances(instances)?;
         validate_crowds(crowds)?;
@@ -1882,6 +1928,7 @@ impl Renderer {
                 texture: i.texture,
                 shadow: i.shadow,
                 hides_ribbons: i.hides_ribbons,
+                tint: i.tint,
                 many: None,
             });
         }
@@ -1889,7 +1936,7 @@ impl Renderer {
         let scopes = ErrorScopes::push(&self.device);
         self.write_places(&order);
         let places = scopes.pop(&mut self.errors);
-        let drawn = self.render_scoped(target, &insts, scene, overlays, &IDENTITY4);
+        let drawn = self.render_scoped(target, &insts, scene, (overlays, strands), &IDENTITY4);
         if let Some(e) = places.error() {
             target.frame.borrow().fail(e);
         }
@@ -1931,11 +1978,11 @@ impl Renderer {
         target: &OffscreenTarget,
         instances: &[Inst<'_>],
         scene: &Scene,
-        overlays: &[OverlayDraw<'_>],
+        over: (&[OverlayDraw<'_>], &[StrandsDraw<'_>]),
         overlay_base: &Mat4,
     ) -> Result<wgpu::SubmissionIndex, RenderError> {
         let scopes = ErrorScopes::push(&self.device);
-        let out = self.render_unscoped(target, instances, scene, overlays, overlay_base);
+        let out = self.render_unscoped(target, instances, scene, over, overlay_base);
         *target.frame.borrow_mut() = scopes.pop(&mut self.errors);
         out
     }
@@ -1945,7 +1992,7 @@ impl Renderer {
         target: &OffscreenTarget,
         instances: &[Inst<'_>],
         scene: &Scene,
-        overlays: &[OverlayDraw<'_>],
+        (overlays, strands): (&[OverlayDraw<'_>], &[StrandsDraw<'_>]),
         overlay_base: &Mat4,
     ) -> Result<wgpu::SubmissionIndex, RenderError> {
         let aspect = target.width as f32 / target.height as f32;
@@ -2055,6 +2102,18 @@ impl Renderer {
         if overlays.iter().any(|d| d.overlay.ribbon.is_none()) {
             let base_view_proj = mul4(&mul4(overlay_base, &view), &proj);
             self.encode_overlays(&mut encoder, target, overlays, &base_view_proj);
+        }
+        if strands.iter().any(|d| !d.strands.is_empty()) {
+            let make = || StrandGpu::new(&self.device, DEPTH_FORMAT, COLOR_FORMAT);
+            let over = strands::Over {
+                color: &target.color_view,
+                depth: &target.depth_view,
+                size: [target.width, target.height],
+                view_proj: mul4(&view, &proj),
+                near: cam.near,
+            };
+            let own = self.strands.get_or_insert_with(make);
+            own.encode((&self.device, &self.queue), &mut encoder, &over, strands);
         }
         // Pass D: the ribbons, over the hair lines.
         if overlays.iter().any(|d| d.overlay.ribbon.is_some()) {
@@ -2918,6 +2977,7 @@ fn plan_instance(
                 wrap,
             ],
             p2: [default_st[0], default_st[1], DEPTH_EQUAL_TOLERANCE, 0.0],
+            tint: inst.tint.map(|v| f32::from(v) / 255.0),
         };
         let texture = tex.map(|(t, _)| t.texture);
         if inst.shadow {
@@ -3074,8 +3134,8 @@ mod tests {
             64 + 128 + 512 + 512 + 128 + 64 + 64
         );
         assert_eq!(size_of::<CrowdPlace>(), 52);
-        // Draw: 3 mat4 + 4 colours + 3 vec4.
-        assert_eq!(size_of::<DrawUniform>(), 3 * 64 + 4 * 16 + 3 * 16);
+        // Draw: 3 mat4 + 4 colours + 3 vec4 + the tint.
+        assert_eq!(size_of::<DrawUniform>(), 3 * 64 + 4 * 16 + 3 * 16 + 16);
         assert_eq!(size_of::<GpuVertex>(), 48);
     }
 

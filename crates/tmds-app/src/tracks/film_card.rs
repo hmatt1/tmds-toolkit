@@ -244,7 +244,7 @@ impl TracksView {
     pub(super) fn film_button(&self, w: &mut Widgets<'_>, text: &str, height: f32) {
         let is_open = self.film_card.is_open.get();
         // Without a ghost there is nothing to see.
-        w.enabled = self.playback.focus().is_some();
+        w.enabled = self.playback.anyone();
         let button = egui::Button::new(text)
             .selected(is_open)
             .min_size(egui::vec2(0.0, height));
@@ -272,7 +272,7 @@ impl TracksView {
 
     /// The card, over the picture.
     pub(super) fn film_over(&mut self, ui: &egui::Ui, rect: egui::Rect) {
-        let can = self.playback.focus().is_some() && !self.sound_open.get();
+        let can = self.playback.anyone() && !self.sound_open.get();
         if !self.film_card.is_open.get() || !can {
             self.film_card.is_open.set(false);
             return;

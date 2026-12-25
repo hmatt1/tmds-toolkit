@@ -29,6 +29,7 @@ struct Draw {
     p0: vec4<u32>,   // light mask, flags, polygon mode, polygon alpha
     p1: vec4<u32>,   // texgen, texture width, texture height, wrap bits
     p2: vec4<f32>,   // default S, default T, depth-equal tolerance (relative), -
+    tint: vec4<f32>, // colour, and how much of it
 };
 
 const FLAG_VTXCOLOR: u32 = 1u;
@@ -321,7 +322,7 @@ fn debug_color(in: VsOut, textured: bool) -> vec3<f32> {
 
 @fragment
 fn fs_main(in: VsOut) -> FsOut {
-    return pixel(in, vec4<f32>(0.0));
+    return pixel(in, d.tint);
 }
 
 @fragment
@@ -329,10 +330,10 @@ fn fs_many(in: VsOutMany) -> FsOut {
     return pixel(VsOut(in.pos, in.color, in.st, in.w, in.nview), in.tint);
 }
 
-// A tint keeps light and shade: it takes the place of the colour, not of how bright it is.
+// A tint keeps light and shade, but a dark paint does not make it dark: it is there to be seen from afar.
 fn tinted(c6: vec3<f32>, tint: vec4<f32>) -> vec3<f32> {
     let bright = dot(c6, vec3<f32>(0.299, 0.587, 0.114)) / 63.0;
-    return mix(c6, tint.rgb * 63.0 * (0.35 + 0.65 * bright), tint.a);
+    return mix(c6, tint.rgb * 63.0 * min(0.6 + 0.8 * bright, 1.0), tint.a);
 }
 
 fn pixel(in: VsOut, tint: vec4<f32>) -> FsOut {

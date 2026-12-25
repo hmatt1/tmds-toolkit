@@ -173,6 +173,8 @@ pub fn ghost() -> Vec<u8> {
 fn desk(room: &Room) -> Desk {
     let folder = room.folder("ghosts");
     std::fs::write(room.0.join("ghosts/anna.ghost"), ghost()).expect("writes");
+    let pack = made_up::pack_file(&made_up::ground(), 8);
+    std::fs::write(room.0.join("ghosts/training.ghostpack"), pack).expect("writes");
     let rights = Rights {
         read: vec![folder.clone()],
         write: vec![folder],

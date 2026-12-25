@@ -28,7 +28,7 @@ use super::ghosts::color_in;
 use super::held_lines::{LineDraw, LineId};
 
 /// What is left of a line behind something where it is to be seen faintly.
-const FAINT: f32 = 0.22;
+pub(super) const FAINT: f32 = 0.22;
 /// How much there is of the line of an original beside that of the run that is edited.
 const ORIGINAL: f32 = 0.4;
 /// How high a ribbon that lies on the track is above it (u): over what is painted there, under the car.

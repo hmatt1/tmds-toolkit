@@ -1577,6 +1577,69 @@ fn a_ghost_file_finds_its_track() {
     assert!(!a.sees("Watch it"));
 }
 
+/// The tries of a training: onto the open track if it is theirs, else with a button that opens it. They are there again whenever it is, until they are taken off.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_training_finds_its_track() {
+    let dir = Folder::new("training-on-track");
+    let mut a = with_game(&Memory::default());
+    let crowds = |a: &App| -> Vec<String> {
+        let studio = a.app.host.studio();
+        let s = studio.read();
+        s.crowds().iter().map(|c| c.name.to_string()).collect()
+    };
+    let pack_of = |a: &App, tries: u32| {
+        let world = a.app.host.shell().world(0).expect("its ground");
+        tmds_session::made_up::pack_file(&world, tries)
+    };
+    let here = pack_of(&a, 12);
+    a.open(&dir.file("Here.ghostpack", &here));
+    a.rest();
+    a.says("This training has 12 tries on the open track.");
+    assert!(!a.sees("Watch them"));
+    assert_eq!(crowds(&a), ["Made up"]);
+    // The same file twice is one training.
+    a.open(&dir.file("Again.ghostpack", &here));
+    a.rest();
+    assert_eq!(crowds(&a), ["Made up"]);
+
+    a.track("des/easy/1");
+    assert!(crowds(&a).is_empty(), "it is of another track");
+    let there = pack_of(&a, 8);
+    a.track("sta/practice/0");
+    assert_eq!(crowds(&a), ["Made up"], "it is there again");
+    a.app.desk.notices.clear();
+    a.open(&dir.file("There.ghostpack", &there));
+    a.rest();
+    a.says("This training has 8 tries on Desert B2.");
+    assert_eq!(
+        a.open_race(),
+        "sta/practice/0",
+        "nobody is taken elsewhere unasked"
+    );
+    a.press("Watch them");
+    a.rest();
+    assert_eq!(a.open_race(), "des/easy/1");
+    assert_eq!(crowds(&a).len(), 1);
+
+    // Off this track is off for good.
+    let number = a.app.host.studio().read().crowds()[0].number;
+    a.call("crowds.remove", json!({ "crowd": number }));
+    a.rest();
+    a.track("sta/practice/0");
+    a.track("des/easy/1");
+    assert!(crowds(&a).is_empty());
+
+    // Of a track that the game doesn't have.
+    let made_up = tmds_session::made_up::ground();
+    let elsewhere = tmds_session::made_up::pack_file(&made_up, 5);
+    a.app.desk.notices.clear();
+    a.open(&dir.file("Elsewhere.ghostpack", &elsewhere));
+    a.rest();
+    a.says("This training has 5 tries on a track that is not in your game.");
+    assert!(!a.sees("Watch them") && crowds(&a).is_empty());
+}
+
 /// A drive on a platform track is known elsewhere by its fingerprint: the game has no ghost there to compare it with.
 #[test]
 #[ignore = "needs TMDS_ROM"]

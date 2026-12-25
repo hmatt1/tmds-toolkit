@@ -73,6 +73,10 @@ that is what `tmds-models` and `tmds` need.
   (`limits::MAX_CROWD_PLACES`), each turned, moved and, if wanted, tinted, in as many draws as the model has meshes. A place is 52 bytes in one
   vertex buffer, and the shader does with it what `plan_instance` does for the others. No scale, no billboards, no shadow volumes, and translucent
   pixels come mesh by mesh. `tests/crowd.rs` compares it with the same models one by one.
+  Both are in `Many`, with **strands** (`strands.rs`): thousands of driven lines in buffers of 65 536 points each, one draw for each buffer and nothing sorted. A point is a place and its step, 16 bytes, and 4 for its colour,
+  which can be written anew alone. Two points are joined if the second one has a later step, so any number of lines can lie one after the other. They are thin, of one width on the screen, write no depth, and get denser where
+  many are over each other. A part by steps, a trail that fades, and what is left behind something are as for ribbons. They are drawn after the overlays and before the ribbons. `tests/strands.rs` looks at them pixel by pixel.
+  `DrawInstance::tint` colours a single model as `CrowdPlace::tinted` does one of a crowd.
   `Scene::model` is not used: overlays are drawn in world space (`p · draw.matrix · view · projection`). **The
   caller decides the order; nothing is sorted**: opaque pixels are drawn first and translucent ones after them, both in
   list order. Where two translucent pixels with the same polygon ID overlap, the first in the list shows (deviation 21),

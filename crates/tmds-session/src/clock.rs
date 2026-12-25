@@ -46,6 +46,8 @@ pub(crate) struct Sight<'a> {
     pub selected: &'a BTreeSet<GhostKey>,
     /// The numbers of ghosts that are being imported, each with its job.
     pub coming: &'a BTreeMap<u32, JobId>,
+    /// The last step of the longest try of the crowds, if there are any.
+    pub crowds_end: Option<f64>,
 }
 
 impl Sight<'_> {
@@ -58,17 +60,20 @@ impl Sight<'_> {
     }
 
     pub fn end(&self) -> f64 {
-        self.race.map_or(0.0, |r| r.end(self.doc))
+        let ghosts = self.race.map_or(0.0, |r| r.end(self.doc));
+        self.crowds_end.map_or(ghosts, |c| c.max(ghosts))
     }
 
-    /// Whether there is a ghost to be seen.
+    /// Whether there is a ghost to be seen, or a crowd.
     pub fn anyone(&self) -> bool {
-        self.race
-            .is_some_and(|r| r.focus(self.doc, self.followed).is_some())
+        self.crowds_end.is_some()
+            || self
+                .race
+                .is_some_and(|r| r.focus(self.doc, self.followed).is_some())
     }
 
     fn any_on(&self) -> bool {
-        self.race.is_some_and(|r| r.on(self.doc).next().is_some())
+        self.crowds_end.is_some() || self.race.is_some_and(|r| r.on(self.doc).next().is_some())
     }
 }
 

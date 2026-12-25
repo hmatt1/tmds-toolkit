@@ -557,6 +557,7 @@ fn several_cars_are_drawn_in_the_games_order() {
         parts: &parts,
         materials: None,
         shadow,
+        tint: [0; 4],
         glass: None,
     };
     let order = |cars: &[CarDraw<'_, '_>]| -> Vec<(u8, bool)> {
