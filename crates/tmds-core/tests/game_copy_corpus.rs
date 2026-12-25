@@ -53,7 +53,7 @@ fn nothing_changed_is_the_same_game() {
     let copy = GameCopy::make(game(), &[]).unwrap();
     assert!(copy.bytes() == game());
     assert_eq!(copy.moved, 0);
-    let patch = copy.patch(game()).unwrap();
+    let patch = copy.patch_without_asking(game(), "").unwrap();
     assert!(patch.len() < 40, "{}", patch.len());
     // One file by itself again: packed anew, at its place or a little behind it.
     let rom = Rom::open(game()).unwrap();
@@ -64,7 +64,7 @@ fn nothing_changed_is_the_same_game() {
     eprintln!(
         "one file as it was, packed by us: {} files moved, patch {} bytes",
         copy.moved,
-        copy.patch(game()).unwrap().len()
+        copy.patch_without_asking(game(), "").unwrap().len()
     );
 }
 
@@ -133,7 +133,7 @@ fn any_files_can_be_replaced() {
             }
         }
         most_moved = most_moved.max(copy.moved);
-        let patch = copy.patch(game()).unwrap();
+        let patch = copy.patch_without_asking(game(), "").unwrap();
         assert!(bps::apply(game(), &patch).unwrap() == bytes);
         // The new files, and a few numbers for each file that moved: nothing of the game.
         assert!(
@@ -232,7 +232,10 @@ fn what_cannot_be_is_refused() {
         Err(CopyError::Rom(_))
     ));
     assert_eq!(
-        bps::apply(copy.bytes(), &copy.patch(game()).unwrap()),
+        bps::apply(
+            copy.bytes(),
+            &copy.patch_without_asking(game(), "").unwrap()
+        ),
         Err(bps::BpsError::OtherSource)
     );
 }

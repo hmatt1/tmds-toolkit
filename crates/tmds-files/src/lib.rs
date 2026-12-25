@@ -10,6 +10,7 @@
 mod new_file;
 mod own_save;
 mod read;
+mod saves_of;
 
 /// Saves made up for tests: `tmds-core`'s, by their path.
 #[cfg(test)]
@@ -19,3 +20,4 @@ mod made_up;
 pub use new_file::{Left, NewFileError, write_new};
 pub use own_save::{OwnSave, StoreError, Written};
 pub use read::{ReadError, read};
+pub use saves_of::{belongs_to, saves_of};

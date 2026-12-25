@@ -722,8 +722,11 @@ fn blocks_come_into_a_copy_of_the_game() {
     let (code, text, err) = into(&[&one, &two]);
     assert_eq!((code, &err[..]), (0, ""));
     for part in [
-        "One, version 1, takes the place of sta/0x02.\n  Driven on: yours on the ground; the game's at the other height\n",
-        "Two, version 1, takes the place of sta/0xc9.\n  Driven on: yours\n  Seen: the game's block, since it has no look of its own\n  None of the game's tracks has sta/0xc9",
+        "One, version 1, no licence said, takes the place of sta/0x02.\n  Driven on: yours on the ground; the game's at the other height\n  Seen: the game's block, since yours has no look. You drive over your shape, but see the game's",
+        "Two, version 1, no licence said, takes the place of sta/0xc9.\n  Driven on: yours\n",
+        "KB if it stands there on the ground and raised. If several touch each other, ",
+        "\n  None of the game's tracks has sta/0xc9",
+        "the game's editor first, which has 330 KB less than a race",
         "\n18 of the game's 123 tracks change: sta/practice/2",
         "Their medals and ghosts were driven on the game's blocks",
         "Room in the game: it fits, and 1",
@@ -737,7 +740,10 @@ fn blocks_come_into_a_copy_of_the_game() {
     let (code, text, err) = into(&[&one, &two, "-o", &copy, "--patch", &patch]);
     assert_eq!((code, &err[..]), (0, ""), "{text}");
     assert!(
-        text.contains("compared byte for byte") && text.contains("never on a DS, DSi or 3DS"),
+        text.contains("compared byte for byte")
+            && text.contains("never on a DS, DSi or 3DS")
+            && text.contains("copy your save, and call that the same")
+            && text.contains("One: nobody has said a licence for it"),
         "{text}"
     );
     let (game, made_copy) = (std::fs::read(&rom).unwrap(), std::fs::read(&copy).unwrap());
@@ -769,7 +775,7 @@ fn blocks_come_into_a_copy_of_the_game() {
     );
     let (code, _, err) = into(&[&one, "-o", &rom]);
     assert!(
-        code == 1 && err.contains("nothing is ever overwritten"),
+        code == 1 && err.contains("cannot be called like your game"),
         "{err}"
     );
     let (code, _, err) = into(&[&one, "-o", &other, "--patch", &other]);
@@ -798,7 +804,8 @@ fn blocks_come_into_a_copy_of_the_game() {
     let four = made("Four", "sta/0x02", 1.0, &["--ground-look", &look]);
     let (code, text, _) = into(&[&four]);
     assert!(
-        code == 0 && text.contains("This version cannot bring its look into the real game yet"),
+        code == 0
+            && text.contains("This version cannot bring the look of yours into the real game yet"),
         "{text}"
     );
     let (code, _, err) = into(&[&four, "--patch", &other]);
@@ -821,6 +828,123 @@ fn blocks_come_into_a_copy_of_the_game() {
     ]);
     let (code, _, err) = into(&[&only]);
     assert!(code == 1 && err.contains("has a look only"), "{err}");
+
+    // The patch alone says what everybody has to know, too; in it stands what the block's file says, and nothing of this computer.
+    let mine = json!({ "author": "Kim <k&k>", "licence": "ask" }).to_string();
+    let mine = f.file("mine.json", mine.as_bytes());
+    let five = f.path("five.tmdsblock");
+    good(&["blocks", "make", &mine, "--based-on", &one, "-o", &five]);
+    let alone = f.path("alone.bps");
+    let (code, text, err) = into(&[&five, "--patch", &alone]);
+    assert_eq!((code, &err[..]), (0, ""), "{text}");
+    for part in [
+        "One, version 1 by Kim <k&k>, ask, takes",
+        "nothing of the game was found in them",
+        "never on a DS, DSi or 3DS",
+        "Give the copy a name of its own",
+        "One: its licence says to ask first. If it isn't yours, ask Kim <k&k> before",
+    ] {
+        assert!(text.contains(part), "no {part:?} in {text}");
+    }
+    let bytes = std::fs::read(&alone).unwrap();
+    let has = |what: &str| bytes.windows(what.len()).any(|w| w == what.as_bytes());
+    assert!(has(
+        r#"<block name="One" version="1" stands-for="sta/0x02" author="Kim &lt;k&amp;k&gt;" licence="ask"/>"#
+    ));
+    assert!(
+        has("never on a DS, DSi or 3DS")
+            && has("copy your save")
+            && !has("QXVISITOR")
+            && !has("five.tmdsblock")
+    );
+
+    // A block with something of the game in it comes into a copy, and into no patch.
+    let hzc = {
+        let game = Rom::open(&game).unwrap();
+        let bytes = Vfs::from_rom(&game)
+            .unwrap()
+            .read_path("graphics/tracks/sta/straightground.hzc")
+            .unwrap()
+            .into_owned();
+        tmds_core::hzc::Hzc::parse(&bytes).unwrap()
+    };
+    let triangles: Vec<Value> = hzc
+        .triangles
+        .iter()
+        .map(|t| json!([t[0], t[1], t[2], 0]))
+        .collect();
+    let theirs = json!({ "stands_for": "sta/0x02", "name": "Theirs", "unit": "raw", "ground": { "corners": hzc.vertices, "triangles": triangles } });
+    let (theirs, six) = (
+        f.file("theirs.json", theirs.to_string().as_bytes()),
+        f.path("six.tmdsblock"),
+    );
+    good(&["blocks", "make", &theirs, "--game", &rom, "-o", &six]);
+    assert_eq!(into(&[&six]).0, 0);
+    let (code, _, err) = into(&[&six, "--patch", &other]);
+    assert!(
+        code == 1
+            && err.contains("no patch with Theirs: something of the game is in it")
+            && !Path::new(&other).exists(),
+        "{err}"
+    );
+
+    // The copy cannot be written, but the patch was: that is said.
+    let nowhere = f.0.join("nowhere").join("x.nds");
+    let (code, _, err) = into(&[&one, "--patch", &other, "-o", nowhere.to_str().unwrap()]);
+    assert!(
+        code == 1
+            && err.contains("The patch is there, and it is good: ")
+            && err.contains("other.bps"),
+        "{err}"
+    );
+    assert!(bps::apply(&game, &std::fs::read(&other).unwrap()).is_ok());
+    let twice = format!("{}/./MY2.nds", f.0.to_str().unwrap());
+    let (code, _, err) = into(&[&one, "-o", &f.path("my2.nds"), "--patch", &twice]);
+    assert!(
+        code == 1 && err.contains("two names") && !Path::new(&f.path("my2.nds")).exists(),
+        "{err}"
+    );
+
+    // A save that would belong to the copy, and the game's own name: refused before anything is worked out.
+    let save = f.file("Mine.sav", b"somebody's");
+    let (code, _, err) = into(&[&one, "-o", &f.path("mine.nds")]);
+    assert!(
+        code == 1
+            && err.contains("Mine.sav: this save would belong to the copy")
+            && err.contains("only then copy your save"),
+        "{err}"
+    );
+    assert!(
+        !Path::new(&f.path("mine.nds")).exists() && std::fs::read(&save).unwrap() == b"somebody's"
+    );
+    let same = f.path(Path::new(&rom).file_name().unwrap().to_str().unwrap());
+    let (code, _, err) = into(&[&one, "-o", &same]);
+    assert!(
+        code == 1 && err.contains("cannot be called like your game") && !Path::new(&same).exists(),
+        "{err}"
+    );
+
+    // A file that cannot be the game is not read to its end.
+    let large = f.path("large.nds");
+    std::fs::File::create(&large)
+        .unwrap()
+        .set_len(3 << 30)
+        .unwrap();
+    let (code, _, err) = tmds(&["blocks", "into-game", "--game", &large, &one]);
+    assert!(
+        code == 1 && err.contains("more than the 33554432 it can have"),
+        "{err}"
+    );
+
+    // What a car falls through is said here as well.
+    let holes = json!({ "stands_for": "sta/0x02", "name": "Holes", "unit": "m", "ground": { "corners": [[-16, 0, -16], [-16, 0, 16], [16, 0, 16], [16, 0, -16]], "triangles": [[0, 2, 1, 0], [0, 3, 2, 0]] } });
+    let (holes, seven) = (
+        f.file("holes.json", holes.to_string().as_bytes()),
+        f.path("seven.tmdsblock"),
+    );
+    good(&["blocks", "make", &holes, "--game", &rom, "-o", &seven]);
+    let (_, text, _) = into(&[&seven]);
+    assert!(text.contains("\n  - On the ground: "), "{text}");
 
     // `check` says it from the start.
     let j: Value =

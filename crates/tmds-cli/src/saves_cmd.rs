@@ -130,7 +130,7 @@ fn place_and<T>(
         }
         _ => e.to_string(),
     })?;
-    let data = read(rom, "the ROM", usize::MAX - 1)?;
+    let data = read(rom, "the ROM", tmds_core::rom::SUPPORTED_SIZE)?;
     // The error's own details are bytes of the file, which can be a save given in the ROM's place.
     let rom = Rom::open(&data)
         .map_err(|_| "the file given as the ROM is not the supported one, TrackMania DS (USA)")?;

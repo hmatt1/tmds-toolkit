@@ -39,11 +39,13 @@ fn way(out: &mut Vec<u8>, at: usize, to: usize) {
     number(out, (at.abs_diff(to) as u64) << 1 | u64::from(to < at));
 }
 
-pub(super) fn write(source: &[u8], target: &[u8], stretches: &[Stretch]) -> Vec<u8> {
+/// `remark`: whatever people should know. The description wants XML there.
+pub(super) fn write(source: &[u8], target: &[u8], stretches: &[Stretch], remark: &str) -> Vec<u8> {
     let mut out = MAGIC.to_vec();
     number(&mut out, source.len() as u64);
     number(&mut out, target.len() as u64);
-    number(&mut out, 0);
+    number(&mut out, remark.len() as u64);
+    out.extend(remark.as_bytes());
     // Where the target is, and where the last copy from the source and from the target ended.
     let (mut at, mut from_source, mut from_target) = (0, 0, 0);
     for s in stretches {
@@ -206,7 +208,7 @@ mod tests {
                 Stretch::Empty(n) => target.resize(target.len() + n, 0),
             }
         }
-        let patch = write(&source, &target, &stretches);
+        let patch = write(&source, &target, &stretches, "a remark");
         assert_eq!(apply(&source, &patch), Ok(target));
         assert_eq!(apply(&source[1..], &patch), Err(BpsError::OtherSource));
         // By hand: "ab" becomes "abc".
@@ -216,6 +218,17 @@ mod tests {
         }
         small.extend(crc32fast::hash(&small).to_le_bytes());
         assert_eq!(apply(b"ab", &small), Ok(b"abc".to_vec()));
+
+        // The same with every kind, forwards and backwards, and one that runs into what it writes itself. Another program made and applied it.
+        let fixed: &[u8] = &[
+            0x42, 0x50, 0x53, 0x31, 0x8a, 0x91, 0x82, 0x6f, 0x6b, 0x88, 0x81, 0x58, 0x8a, 0x8e,
+            0x8a, 0x91, 0x85, 0x58, 0x59, 0x93, 0x94, 0x3a, 0x70, 0x81, 0x39, 0x29, 0x15, 0xc3,
+            0xdd, 0xa5, 0xd3, 0xee, 0x5d,
+        ];
+        assert_eq!(
+            apply(b"abcdefghij", fixed),
+            Ok(b"abcXhijcdeXYXYXYX".to_vec())
+        );
 
         // Whatever is changed, with a good check value: refused, or it is what it promises. Never a panic.
         let mut seed = 5u64;

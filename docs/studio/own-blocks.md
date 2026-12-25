@@ -314,7 +314,11 @@ None of it is forbidden. The numbers are how many of the game's own 474 shapes f
 ## 7. Into the real game: a copy with blocks replaced
 
 `tmds blocks into-game BLOCK... --game ROM [-o COPY] [--patch PATCH]`. **The person's file is only read,** the copy is a new file, and nothing is ever overwritten. Without `-o` and `--patch` it only says what would happen.
-`tmds_core::game_copy` does it: `changes(blocks)` gives the files, `GameCopy::of(rom, files)` the copy, `patch` the difference.
+`tmds_core::game_copy` does it: `changes(blocks)` gives the files, `GameCopy::of(rom, files)` the copy, `patch` the difference, and `compare` looks at a copy.
+
+**The copy needs a name of its own.** Emulators and flash cards find a save by the name of the game, and DeSmuME keeps all of them in one folder. So a copy with the wrong name writes times on changed tracks over the person's real ones.
+Therefore it is **refused**, and not only warned of, if the copy is called like the game (in any folder), or if a `.sav`, `.dsv` or `.duc` of its name lies beside it or in a folder `saves` there (`tmds_files::belongs_to`, `saves_of`). Another name costs nothing; a save that was written over does not come back.
+Saves elsewhere cannot be seen, so the sentence is always said: *Give the copy a name of its own, copy your save, and call that the same.*
 
 ### 7.1 What changes in the file, and what does not
 
@@ -334,21 +338,26 @@ None of it is forbidden. The numbers are how many of the game's own 474 shapes f
 - **Where the room comes from.** In front of each of the 3457 files its name stands a second time, 147 442 bytes in all, and the game skips it: it goes by the list at the end. A file that needs more room pushes the next ones on, and these give up that name.
   Each file has a latest place from which on everything behind it still fits; it moves only if its own place is taken or too late. So there is a way whenever there is room at all, and as few files as possible move.
 - **The game's files are never packed anew,** only moved. So the patch can say *copy from there*.
-- **Before the copy is given out it is read again:** outside of the archive byte for byte; the list with every field; every other file as it is packed; the new ones unpacked.
+- **Before the copy is given out it is read again, every byte of it:** outside of the archive as before; the list with every field; every other file as it is packed; the new ones unpacked; what stands in front of the files, and that the room between them is empty. A test damages each single byte of a small copy, and none goes unnoticed.
 
 ### 7.2 What it says first
 
-- **Which block takes the place of which,** and at which height. Two for one number are refused.
+- **Which block takes the place of which,** at which height, by whom and under which licence. Two for one number are refused.
+- **That one drives over one's own shape and sees the game's,** and everything that `check` finds in the shapes, first of all triangles that the grid leaves out: a car falls through those.
 - **Which of the game's tracks change.** Medals and ghosts there no longer fit. If there are blocks with the same cells and no role that no track has, they are named.
 - **Room in the archive,** in KB, or how much is missing. About 147 KB packed; a shape of 128 triangles takes 2.
-- **Memory:** how much more a track needs with these blocks, beside what the fullest of the game's own races leaves: 150 KB in Stadium, 374 in Desert, 182 in Rally, measured in all 90 ([real-ds.md](real-ds.md) 3.3). Below 40 it warns.
+- **Memory that each block takes,** always, also if no track of the game changes: for one height, for both, and for each neighbour that touches it. For tracks of one's own it comes on top, and the game's editor, where they have to be driven first, has 330 KB (Stadium), 414 (Desert) or 388 (Rally) less than a race.
+- **Memory on the game's tracks:** how much more a track needs with these blocks, beside what the fullest of the game's own races leaves: 150 KB in Stadium, 374 in Desert, 182 in Rally, measured in all 90 ([real-ds.md](real-ds.md) 3.3). Below 40 it warns.
   `Placement::game_memory` alone would promise too much there: it was made for tracks without ghosts, and in the game's races, with their three medal ghosts, it is 37 to 457 KB too high (compared with the measured ones).
 - **The look stays the game's for now.** There is no writer for `.nsbmd` here yet; `look_for_a_ds` in `game_copy/blocks.rs` is the one place for it. A block with a look only is refused, since nothing would change. Polygons and textures are checked once looks come along.
 
 ### 7.3 The patch
 
 **BPS,** with check values of the original, the copy and itself. It has the new files in it, and places and lengths: 8.6 KB for two blocks with 128 triangles at both heights. Applied by a second program that shares nothing with ours it gives the same copy.
-**Only blocks of which `check` says *nothing found* come into a patch** (1.1), so none with a look yet. The copy itself is a whole game and is for nobody else.
+
+- **Only blocks of which `check` says *nothing found* come into a patch** (1.1), so none with a look yet. **`GameCopy::patch` asks that itself** and takes the blocks' files, so a button in the app cannot forget it. The copy itself is a whole game and is for nobody else.
+- **In its remark** (a small XML, as the form wants it) are name, version, author and licence of each block, as its file says them; that nothing of the game was found in them; that no console has tried it; and the sentence about the save. Nothing of the computer it was made on.
+- **A block without a licence, with `ask`, or with one that nobody knows** is not refused, but named: *If it isn't yours, ask ... before you give the patch to anybody.*
 
 ### 7.4 Tried in the real game (melonDS)
 
@@ -364,3 +373,10 @@ The toolkit takes the original only. A file with its size and its header, but an
 **Times driven in a copy are no times of the game's tracks,** so it should get a copy of the save, too. The program says so.
 
 **Not yet:** the looks, adding a block instead of replacing one ([real-ds.md](real-ds.md) 4), a copy of 64 MB, and a button in the app.
+
+### 7.6 For the merge with `main`
+
+- **`never_over`** and `writing.rs` came to `main` meanwhile. `tmds_files::write_new` cannot write over anything at all, since it only ever makes files that are not there. So `into-game` and `blocks make` stay with it. The test `no_command_writes_past_the_one_place` does not look for `write_new(` yet: it should name it as the second allowed way, so that nobody takes it for an oversight.
+- **`ghosts drive --block`:** the block files belong to the `inputs` of its `Writer`, or `-o hill.tmdsblock --force` writes the ghost over the block.
+- **A changed copy in the app:** `intake.rs` still says *This isn't the right game file*. `tmds_core::rom::unsupported_error` gives `RomError::ChangedCopy` for one.
+- **A button for the copy** has to ask `belongs_to` and `saves_of` as well. In a browser nobody can see the person's folders: there the sentence has to be enough.

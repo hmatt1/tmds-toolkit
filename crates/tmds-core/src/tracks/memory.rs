@@ -53,6 +53,17 @@ impl GameMemory {
         }
     }
 
+    /// So many KB less than in a race there are in a test drive of the game's editor, whatever the track.
+    pub fn taken_by_the_editor(environment: Environment) -> i32 {
+        let of = Self::estimate(environment, 0, 0, 0);
+        of.left_kb - of.left_in_editor_kb
+    }
+
+    /// What so many bytes of files take in the game's memory, in KB, rounded up.
+    pub fn kb_of(bytes: usize) -> usize {
+        (bytes * 1221 / 1000).div_ceil(1024)
+    }
+
     /// What to warn a person of, if there is reason to. `is_driven`: whether somebody has driven the track to the finish already, so that the game
     /// races it at once; otherwise its editor comes first. It is a warning and never a reason to refuse a track: this toolkit has no trouble with it.
     pub fn warning(self, is_driven: bool) -> Option<&'static str> {

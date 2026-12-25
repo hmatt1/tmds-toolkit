@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use super::{Change, CopyError};
-use crate::blocks::{BlockName, Look, OwnBlock};
+use crate::blocks::{BlockFile, BlockName, Licence, Look, OwnBlock};
 use crate::pieces::{Catalog, collision_file, low_model, model_file};
 use crate::vfs::Vfs;
 
@@ -81,3 +81,39 @@ pub fn size_with<'a>(vfs: &'a Vfs<'_>, changes: &'a [Change]) -> impl Fn(&str) -
         is.unwrap_or_else(games)
     }
 }
+
+/// What stands in a patch for whoever finds it: each block as its own file names it, and what everybody has to know. Nothing else, and nothing of this computer.
+pub(super) fn remark(blocks: &[BlockFile]) -> String {
+    let text = |s: &str| {
+        let s = s.replace('&', "&amp;").replace('<', "&lt;");
+        s.replace('>', "&gt;").replace('"', "&quot;")
+    };
+    let mut out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<patch>\n".to_owned();
+    for b in blocks {
+        out += &format!(
+            "  <block name=\"{}\" version=\"{}\" stands-for=\"{}\"",
+            text(&b.name),
+            b.revision,
+            b.stands_for()
+        );
+        if let Some(author) = &b.author {
+            out += &format!(" author=\"{}\"", text(author));
+        }
+        if let Some(licence) = b.licence.as_ref().map(Licence::name) {
+            out += &format!(" licence=\"{}\"", text(licence));
+        }
+        out += "/>\n";
+    }
+    out += "  <note>Blocks for TrackMania DS (USA). Nothing of the game was found in them. ";
+    out += TRIED;
+    out += " ";
+    out += SAVE;
+    out + "</note>\n</patch>\n"
+}
+
+/// For everybody who has a copy, or a patch that makes one.
+pub const TRIED: &str =
+    "Such copies of the game were tried in emulators only, never on a DS, DSi or 3DS.";
+
+/// The same.
+pub const SAVE: &str = "Give the copy a name of its own, copy your save, and call that the same: a game and its save belong together by their name, and times on changed tracks would go over your real ones.";

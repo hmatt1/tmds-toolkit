@@ -15,7 +15,7 @@ use tmds_core::blocks::{
 use tmds_core::game_copy::{GameCopy, changes};
 use tmds_core::hzc::SurfaceType;
 use tmds_core::pieces::Catalog;
-use tmds_core::rom::Rom;
+use tmds_core::rom::{Rom, SUPPORTED_SIZE};
 use tmds_core::tracks::TrackLibrary;
 use tmds_core::vfs::Vfs;
 
@@ -141,7 +141,7 @@ struct Beside {
 }
 
 fn beside(rom: &Path, file: &BlockFile) -> Result<Beside> {
-    let data = read(rom, "the ROM", usize::MAX - 1)?;
+    let data = read(rom, "the ROM", SUPPORTED_SIZE)?;
     let rom = Rom::open(&data)?;
     let vfs = Vfs::from_rom(&rom)?;
     let library = TrackLibrary::from_rom(&rom, &vfs)?;
@@ -667,7 +667,7 @@ fn today() -> Result<Day> {
 
 /// The game's blocks, and all their triangles.
 fn game_of(rom: &Path) -> Result<(Catalog, GamesShapes)> {
-    let data = read(rom, "the ROM", usize::MAX - 1)?;
+    let data = read(rom, "the ROM", SUPPORTED_SIZE)?;
     let rom = Rom::open(&data)?;
     let vfs = Vfs::from_rom(&rom)?;
     let catalog = Catalog::from_rom(&rom, &vfs)?;

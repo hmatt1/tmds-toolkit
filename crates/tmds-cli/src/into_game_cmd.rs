@@ -2,14 +2,16 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use tmds_core::blocks::{BlockFile, BlockName, FromTheGame, GamesShapes, OwnBlock, Part};
-use tmds_core::game_copy::{Change, CopyError, GameCopy, changes, size_with};
-use tmds_core::pieces::{Catalog, Environment, PieceList};
-use tmds_core::rom::Rom;
-use tmds_core::tracks::{PlaceOptions, TrackLibrary, TrackSource, WARN_BELOW_KB};
+use tmds_core::blocks::{
+    BlockFile, BlockName, Finding, Footprint, GamesShapes, Licence, OwnBlock, Part, findings,
+};
+use tmds_core::game_copy::{Change, CopyError, GameCopy, SAVE, TRIED, changes, size_with};
+use tmds_core::pieces::{Catalog, Environment, PieceList, collision_file, low_model, model_file};
+use tmds_core::rom::{Rom, SUPPORTED_SIZE};
+use tmds_core::tracks::{GameMemory, PlaceOptions, TrackLibrary, TrackSource, WARN_BELOW_KB};
 use tmds_core::vfs::Vfs;
 
 use crate::blocks_cmd::{open, read, shown};
@@ -24,7 +26,7 @@ pub struct IntoGameArgs {
     /// Your ROM. It is only read.
     #[arg(long, value_name = "ROM")]
     game: PathBuf,
-    /// The copy, like `my-blocks.nds`. It must not be there yet. Without this it is only said what would happen.
+    /// The copy, like `my-blocks.nds`. It must not be there yet, and needs a name of its own: a copy that is called like your game, or like a save beside it, would write over that save. Without this it is only said what would happen.
     #[arg(short, long, value_name = "FILE")]
     output: Option<PathBuf>,
     /// The difference as a patch in the BPS form, like `my-blocks.bps`: small, and nothing of the game is in it. Whoever applies it needs the same game. It must not be there yet.
@@ -144,8 +146,114 @@ fn unused_like(catalog: &Catalog, used: &BTreeSet<String>, block: &OwnBlock) -> 
         .collect()
 }
 
+/// **Refused, and not only warned of:** another name costs nothing, and a save that was written over does not come back.
+fn may_be_called(copy: &Path, game: &Path) -> Result<()> {
+    let then =
+        "Give the copy a name of its own, and only then copy your save and call that the same";
+    if tmds_files::belongs_to(copy, game) {
+        return Err(format!(
+            "the copy cannot be called like your game, also not in another folder: emulators and flash cards find a save by the name of the game, and times on changed tracks would go over your real ones. {then}"
+        )
+        .into());
+    }
+    if let Some(save) = tmds_files::saves_of(copy).first() {
+        return Err(format!(
+            "{}: this save would belong to the copy, since emulators and flash cards find a save by the name of the game, and the copy would write over it. {then}",
+            save.display()
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// Two ways to say one file: `x.nds` and `./X.nds`.
+fn is_one_file(a: &Path, b: &Path) -> bool {
+    let place = |p: &Path| {
+        let folder = p
+            .parent()
+            .filter(|f| *f != Path::new(""))
+            .unwrap_or(Path::new("."));
+        let name = p
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase();
+        (
+            folder.canonicalize().unwrap_or_else(|_| folder.to_owned()),
+            name,
+        )
+    };
+    place(a) == place(b)
+}
+
+/// Somebody else's words within a longer sentence of ours.
+fn shown_long(s: &str) -> String {
+    let never = tmds_core::names::is_never_in_a_name;
+    s.chars().map(|c| if never(c) { '?' } else { c }).collect()
+}
+
+/// What a block takes of the real game's memory, wherever it stands. Its look stays the game's, so that counts as it is there.
+fn needs(file: &BlockFile, catalog: &Catalog, vfs: &Vfs<'_>, changed: &[Change]) -> String {
+    let name = file.stands_for();
+    let Some(piece) = catalog.env(name.environment).pieces.get(&name.id) else {
+        return String::new();
+    };
+    let size = size_with(vfs, changed);
+    let raised = piece.raised_models(name.environment);
+    let heights = [
+        piece.ground_model(name.environment),
+        raised.first().cloned(),
+    ];
+    let mut models: Vec<String> = heights.into_iter().flatten().collect();
+    models.dedup();
+    let shape = |m: &String| GameMemory::kb_of(size(&collision_file(m)));
+    let all: Vec<usize> = models
+        .iter()
+        .map(|m| {
+            shape(m) + GameMemory::kb_of(size(&model_file(m)) + size(&model_file(&low_model(m))))
+        })
+        .collect();
+    let (one, more) = (
+        all.iter().max().unwrap_or(&0),
+        models.iter().map(shape).max().unwrap_or(0),
+    );
+    let both = if all.len() > 1 {
+        format!(
+            ", {} KB if it stands there on the ground and raised",
+            all.iter().sum::<usize>()
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "  Memory: about {one} KB on a track that has it{both}. If several touch each other, {more} KB more for each, up to nine.\n"
+    )
+}
+
+/// What `check` finds in its shapes. Nobody should have to ask for it twice: a car can fall through.
+fn found(file: &BlockFile, catalog: &Catalog) -> String {
+    let name = file.stands_for();
+    let piece = catalog.env(name.environment).pieces.get(&name.id);
+    let on = piece.and_then(|p| Footprint::of(catalog, p));
+    let on = on.unwrap_or_else(|| Footprint::of_size(file.size));
+    let mut out = String::new();
+    for (part, height) in [
+        (&file.block.ground, "On the ground"),
+        (&file.block.raised, "Raised"),
+    ] {
+        let shape = part.shape.as_ref();
+        let mut all = shape.map_or_else(Vec::new, |s| findings(s, &on, name.environment));
+        // First what a car falls through.
+        all.sort_by_key(|f| !matches!(f, Finding::NotInGrid { .. }));
+        for f in &all {
+            out += &format!("  - {height}: {f}.\n");
+        }
+    }
+    out
+}
+
 pub fn into_game(args: &IntoGameArgs) -> Result<String> {
-    let data = read(&args.game, "the ROM", usize::MAX - 1)?;
+    let data = read(&args.game, "the ROM", SUPPORTED_SIZE)?;
     let rom = Rom::open(&data)?;
     let vfs = Vfs::from_rom(&rom)?;
     let library = TrackLibrary::from_rom(&rom, &vfs)?;
@@ -175,20 +283,8 @@ pub fn into_game(args: &IntoGameArgs) -> Result<String> {
         files.push(file);
     }
     let blocks: Vec<Arc<OwnBlock>> = files.iter().map(|f| f.block.clone()).collect();
-    if args.patch.is_some() {
-        let games = GamesShapes::read(&vfs, catalog);
-        for file in &files {
-            let why = match file.origin(Some(&games)).answer() {
-                FromTheGame::NothingFound => continue,
-                FromTheGame::Yes => {
-                    "something of the game is in it, and a patch is for giving away"
-                }
-                FromTheGame::NobodyCanSay => {
-                    "nobody can say whether something of the game is in it, and a patch is for giving away"
-                }
-            };
-            return Err(format!("no patch with {}: {why}. A copy for yourself is possible: leave out --patch. `tmds blocks check` says more", shown(&file.name)).into());
-        }
+    if let Some(copy) = &args.output {
+        may_be_called(copy, &args.game)?;
     }
 
     let changed = changes(&blocks, catalog)?;
@@ -196,11 +292,17 @@ pub fn into_game(args: &IntoGameArgs) -> Result<String> {
     let mut t = String::new();
     for file in &files {
         let name = file.stands_for();
+        let by = file.author.as_deref().map(|a| format!(" by {}", shown(a)));
+        let licence = file
+            .licence
+            .as_ref()
+            .map_or("no licence said", Licence::name);
         let _ = writeln!(
             t,
-            "{}, version {}, takes the place of {name}.",
+            "{}, version {}{}, {licence}, takes the place of {name}.",
             shown(&file.name),
-            file.revision
+            file.revision,
+            by.unwrap_or_default()
         );
         let heights = [
             (&file.block.ground, "on the ground"),
@@ -227,13 +329,15 @@ pub fn into_game(args: &IntoGameArgs) -> Result<String> {
         );
         let _ = writeln!(
             t,
-            "  Seen: the game's block{}",
+            "  Seen: the game's block{} You drive over your shape, but see the game's: where they differ the car floats or sinks in.",
             if file.looks().next().is_some() {
-                ". This version cannot bring its look into the real game yet"
+                ". This version cannot bring the look of yours into the real game yet."
             } else {
-                ", since it has no look of its own"
+                ", since yours has no look."
             }
         );
+        t += &needs(file, catalog, &vfs, &changed);
+        t += &found(file, catalog);
         let free = unused_like(catalog, &used, &file.block);
         if !used.contains(&name.to_string()) {
             let _ = writeln!(
@@ -271,6 +375,18 @@ pub fn into_game(args: &IntoGameArgs) -> Result<String> {
         t,
         "Tracks of your own in the save that have these blocks change as well."
     );
+    let environments: BTreeSet<usize> = blocks.iter().map(|b| b.environment.index()).collect();
+    for e in Environment::ALL
+        .into_iter()
+        .filter(|e| environments.contains(&e.index()))
+    {
+        let _ = writeln!(
+            t,
+            "On a track of your own in {} the memory comes on top of that of its other blocks. It has to be driven in the game's editor first, which has {} KB less than a race. With too much the game freezes.",
+            e.name(),
+            GameMemory::taken_by_the_editor(e)
+        );
+    }
     let copy = GameCopy::of(&rom, &changed);
     t += &room(&copy, &tracks);
     let copy = copy?;
@@ -283,7 +399,9 @@ pub fn into_game(args: &IntoGameArgs) -> Result<String> {
         return Ok(t);
     }
     // Said before the first one is written, so that there is no half of it.
-    if args.output == args.patch {
+    if let (Some(a), Some(b)) = (&args.output, &args.patch)
+        && is_one_file(a, b)
+    {
         return Err("the copy and the patch need two names".into());
     }
     for path in args.output.iter().chain(&args.patch) {
@@ -301,17 +419,50 @@ pub fn into_game(args: &IntoGameArgs) -> Result<String> {
     };
     t.push('\n');
     if let Some(path) = &args.patch {
-        let patch = copy.patch(rom.data())?;
+        let games = GamesShapes::read(&vfs, catalog);
+        let patch = copy.patch(rom.data(), &files, catalog, &games);
+        let patch = patch.map_err(|e| match e {
+            CopyError::NotForAPatch { .. } => format!(
+                "{}. A copy for yourself is possible: leave out --patch. `tmds blocks check` says more",
+                shown_long(&e.to_string())
+            ),
+            e => e.to_string(),
+        })?;
         write(path, &patch)?;
         let _ = writeln!(
             t,
-            "Patch:      {} ({} bytes). It has the blocks in it and nothing of the game, and fits only the same game as yours",
+            "Patch:      {} ({} bytes). It has the blocks in it, and nothing of the game was found in them. It fits only the same game as yours",
             path.display(),
             patch.len()
         );
+        let _ = writeln!(
+            t,
+            "Everybody who gets it can read the names, authors and licences above."
+        );
+        for file in &files {
+            let why = match &file.licence {
+                None => "nobody has said a licence for it",
+                Some(Licence::Ask) => "its licence says to ask first",
+                Some(Licence::Other(_)) => "this version doesn't know its licence",
+                Some(_) => continue,
+            };
+            let _ = writeln!(
+                t,
+                "  {}: {why}. If it isn't yours, ask {} before you give the patch to anybody.",
+                shown(&file.name),
+                file.author
+                    .as_deref()
+                    .map_or("whoever made it".into(), shown)
+            );
+        }
     }
     if let Some(path) = &args.output {
-        write(path, copy.bytes())?;
+        if let Err(e) = write(path, copy.bytes()) {
+            let patch = args.patch.as_ref();
+            let patch =
+                patch.map(|p| format!(". The patch is there, and it is good: {}", p.display()));
+            return Err(format!("{e}{}", patch.unwrap_or_default()).into());
+        }
         let _ = writeln!(
             t,
             "Written:    {}. It is a whole game: for yourself, not for giving away",
@@ -319,12 +470,52 @@ pub fn into_game(args: &IntoGameArgs) -> Result<String> {
         );
         let _ = writeln!(
             t,
-            "Everything else in it is as in your game, compared byte for byte. Use a copy of your save with it: times driven there are not times of the game's own tracks."
-        );
-        let _ = writeln!(
-            t,
-            "Such copies were tried in emulators only, never on a DS, DSi or 3DS."
+            "Everything else in it is as in your game, compared byte for byte."
         );
     }
+    let _ = writeln!(t, "{TRIED}\n{SAVE}");
     Ok(t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Below 40 KB the game was seen to freeze. What counts is how much each environment has, not only how much more is needed.
+    #[test]
+    fn too_much_for_the_games_memory_is_said() {
+        let on = |environment, more_kb, is_changed| OnTrack {
+            name: format!("{more_kb}"),
+            is_changed,
+            environment,
+            more_kb,
+        };
+        let say = |all: &[OnTrack]| room(&Err(CopyError::NoRoom { missing: 7 }), all);
+        let warns = |all: &[OnTrack]| say(all).contains("it can freeze, also at the finish");
+        use Environment::{Desert, Rally, Stadium};
+        for (e, most) in [(Stadium, 110), (Desert, 334), (Rally, 142)] {
+            assert!(!warns(&[on(e, most, true)]), "{e:?}");
+            assert!(warns(&[on(e, most + 1, true)]), "{e:?}");
+        }
+        // 120 KB more are too much in Stadium, 200 in Desert are not.
+        let text = say(&[
+            on(Desert, 200, true),
+            on(Stadium, 120, true),
+            on(Rally, 400, false),
+        ]);
+        assert!(
+            text.contains("up to 120 KB more") && text.contains("Stadium has about 150 KB"),
+            "{text}"
+        );
+        assert!(text.contains("7 bytes are missing"), "{text}");
+        assert!(say(&[on(Stadium, -3, true)]).contains("no more than before"));
+        assert!(!say(&[on(Stadium, 500, false)]).contains("Its memory"));
+    }
+
+    #[test]
+    fn one_file_in_two_ways() {
+        let one = |a: &str, b: &str| is_one_file(Path::new(a), Path::new(b));
+        assert!(one("x.nds", "./x.nds") && one("x.nds", "X.NDS") && one("src/../x.nds", "x.nds"));
+        assert!(!one("x.nds", "x.bps") && !one("src/x.nds", "x.nds"));
+    }
 }
