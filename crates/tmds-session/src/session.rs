@@ -205,6 +205,20 @@ impl State {
         self.sight().is_ready()
     }
 
+    /// The ghosts of the open track that are still being read, or are about to be, also those that are switched off: [`Self::is_ready`] is only about what can be
+    /// seen. Not a run that is still being driven: it has no file yet.
+    pub fn unread(&self) -> impl Iterator<Item = GhostKey> + '_ {
+        let ghosts = self.race.iter().flat_map(|r| &r.ghosts);
+        let unread = ghosts.filter(|e| match (&e.recording, e.key) {
+            (Recording::Reading(_), _) | (Recording::Waiting, GhostKey::Medal(_)) => true,
+            (Recording::Waiting, GhostKey::Number(n)) => {
+                self.doc.file(n).is_some() || self.doc.copy_of(n).is_some()
+            }
+            (Recording::Ready(_) | Recording::Failed(_), _) => false,
+        });
+        unread.map(|e| e.key)
+    }
+
     /// Why the clock stands although it is playing: `loading`, `held`, `hidden`, `no_picture`. Right after a command, too, not only
     /// after the next turn.
     pub fn waiting(&self) -> Option<&'static str> {
@@ -797,14 +811,9 @@ impl Session {
         // They wait until nobody drives, and that can be long.
         let mut checking = checking.filter(|_| !self.state.drive.is_on());
         // A ghost that comes back is read again. And before the buttons of one are tried nobody can make a run of it, also of a drive that was just kept.
-        let doc = &self.state.doc;
-        let ghosts = self.state.race.iter().flat_map(|r| &r.ghosts);
-        let mut unread = ghosts.filter_map(|e| match (e.key, &e.recording) {
-            (GhostKey::Number(n), Recording::Reading(_)) => Some(n),
-            (GhostKey::Number(n), Recording::Waiting) => {
-                (doc.file(n).is_some() || doc.copy_of(n).is_some()).then_some(n)
-            }
-            _ => None,
+        let mut unread = self.state.unread().filter_map(|key| match key {
+            GhostKey::Number(n) => Some(n),
+            GhostKey::Medal(_) => None,
         });
         self.jobs.last_import(who).is_some()
             || unread.any(|n| is_theirs(&n))
