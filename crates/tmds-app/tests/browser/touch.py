@@ -44,7 +44,8 @@ ADD = """(async () => {
 class Page:
     """A page, by the browser's developer protocol: a WebSocket with JSON in it."""
 
-    def __init__(self, profile):
+    def __init__(self, profile, tab=None):
+        """`tab`: the one with this id, and not the first one."""
         end = time.time() + 30
         while True:
             try:
@@ -52,7 +53,7 @@ class Page:
                 with open(os.path.join(profile, "DevToolsActivePort"), encoding="utf-8") as f:
                     port = int(f.readline())
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=2) as r:
-                    pages = [p for p in json.load(r) if p["type"] == "page"]
+                    pages = [p for p in json.load(r) if p["type"] == "page" and tab in (None, p["id"])]
                 if pages:
                     break
             except (OSError, ValueError):

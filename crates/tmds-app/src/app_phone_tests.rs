@@ -527,6 +527,9 @@ fn changing_a_block_on_a_phone() {
         a.tap("Test drive");
         a.at_the_wheel();
         a.run(4);
+        // All of it, or nobody knows that the car waits for them.
+        let how = "At full speed: steer, accelerate or brake, and it is yours";
+        assert!(a.w.find(how).is_some(), "{size:?}: cut off\n{}", a.w.text);
         for left in [2, 1, 0] {
             assert_eq!(a.app.back_deep(&ctx), left + 1, "{size:?}");
             assert!(a.app.back(&ctx, true));

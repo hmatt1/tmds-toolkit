@@ -610,13 +610,13 @@ impl TracksView {
             && std::mem::take(&mut w.shows_all)
         {
             let by_finger = has_buttons || crate::phone::is_for_fingers(ui.ctx());
-            // With nothing in the hand there is one row as soon as a block is chosen, and a line until then.
-            let is_lying = crate::phone::held(ui.ctx()) == crate::phone::Held::Lying;
-            let rows = if w.hand.is_some() && has_buttons && !is_lying {
-                2.0
-            } else {
-                1.0
+            // With nothing in the hand there are buttons as soon as a block is chosen, and a line until then.
+            let held = crate::phone::held(ui.ctx());
+            let has_two = match w.hand.is_some() {
+                true => has_buttons && held != crate::phone::Held::Lying,
+                false => held == crate::phone::Held::Upright,
             };
+            let rows = if has_two { 2.0 } else { 1.0 };
             let row = crate::phone::at_least(ui, BUTTON);
             let below = 8.0 + rows * (row + ui.spacing().item_spacing.y);
             w.show_all(rect, corner, below, by_finger);
@@ -1044,7 +1044,10 @@ impl TracksView {
         };
         let mut w = Widgets::new(ui, studio);
         if work.hand.is_none() {
+            // Held upright a phone has no room for all of them beside each other.
+            let is_upright = crate::phone::held(w.ui.ctx()) == crate::phone::Held::Upright;
             let can = is_first && work.chosen.is_some();
+            let can_drive = is_first != is_upright && work.chosen.is_some();
             let is_own = can && !work.chosen.is_some_and(|b| work.is_given(b));
             let move_it = egui::Button::new("Move");
             if is_own && w.button_here(move_it, "Or click on it once more") {
@@ -1067,7 +1070,7 @@ impl TracksView {
             }
             let from_here = egui::Button::new("Drive from here");
             let hover = "Shift+Enter. Puts the car down on it, without a countdown; nothing counts";
-            if can && work.has_start() && w.button_here(from_here, hover) {
+            if can_drive && work.has_start() && w.button_here(from_here, hover) {
                 acts.push(Act::FromHere);
             }
             return;
