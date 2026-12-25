@@ -44,6 +44,9 @@ PROGRAM = re.compile(r"tmds-app-([0-9a-f]+)(_bg\.wasm|\.js)")
 
 # So many seconds a slow file takes.
 SLOW = 35
+# Edge, just started, does nothing for workers (no `register`, no `update`, no look of its own) until it has come to rest, or for three minutes. So long, and
+# a little more, is waited for that.
+LATE = 200
 # Refuses everything but what offline.js asks for, and takes over at once.
 BROKEN = b"""self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
@@ -80,7 +83,7 @@ class Site:
                     raise TimeoutError(f"no page in tab {tab}")
             return self.tabs[tab]
 
-    def do(self, code, tab="a", seconds=90):
+    def do(self, code, tab="a", seconds=LATE + 40):
         page, n = self.page(tab), next(self.numbers)
         self.answers[n] = queue.Queue()
         self.pages[page].put({"n": n, "code": code})
@@ -298,7 +301,7 @@ class Checks:
 COPY = "tmds-toolkit.site./tmds-toolkit/old/.1"
 # What a page is: which version, whether page and program fit, which worker answers.
 STATE = "return [window.PAGE, window.PROGRAM ?? null, meta() === await worker_version()]"
-KEPT = "await until(async () => navigator.serviceWorker.controller && (await registration())?.active?.state === 'activated'); await wait(300);"
+KEPT = f"await until(async () => navigator.serviceWorker.controller && (await registration())?.active?.state === 'activated', {LATE}); await wait(300);"
 # In Firefox the app cannot begin, so the page does not register its worker.
 REGISTER = "await navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' });"
 UPDATE = "await (await registration()).update().catch((e) => String(e));"
@@ -319,10 +322,15 @@ def ready(b, tab="a"):
         site.do("await until(() => !document.getElementById('home').hidden)", tab)
 
 
+def looks(b):
+    """Until the page has registered its worker, and looks every hour. An hour cannot be over before."""
+    # In Firefox the page does not get that far, and is told to ask.
+    site.do(f"await until(() => is_registered, {LATE})" if b.shows else "await wait(4500)")
+
+
 def newer(b, files):
     """The new version is there, and the open page asks for it as it does every hour."""
-    # The page begins to look three seconds after its start.
-    site.do("await wait(4500)")
+    looks(b)
     site.publish(files)
     site.do("an_hour_later()" if b.shows else UPDATE)
 
@@ -398,8 +406,9 @@ def new_version(b, c, two):
     b.open()
     ready(b)
     if b.shows and site.rom:
-        # Chrome puts off `register` while somebody drives, and does it right after that. Here it is to be done before.
-        site.do("await wait(5000); await begin_drive()")
+        # A drive can put off `register` (see LATE). Here it is to be done before.
+        looks(b)
+        site.do("await begin_drive()")
         newer(b, two)
         site.do("await until(() => changes > 0); await wait(1500)")
         c.is_so("no word of it while somebody drives", "new version" not in site.do("return texts()"))
@@ -699,7 +708,12 @@ def cures(b, c, one, three, off):
     c.is_so("nothing can be seen any more, but in Firefox", bool(site.tabs) == (b.name == "Firefox"), site.tabs)
     b.close()
     site.publish(three)
+    site.asked()
     b.open(waits=False)
+    # No page can say when the browser has looked, but the server can.
+    end = time.time() + LATE
+    while time.time() < end and all(n != "sw.js" for n, _ in site.log):
+        time.sleep(0.5)
     time.sleep(8)
     b.close()
     b.open()
