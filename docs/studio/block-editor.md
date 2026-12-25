@@ -3,7 +3,7 @@
 Make a block of your own without Blender, drive over it a second later, and in the end put it into a copy of the real game. The plan it belongs to: [tracks-and-blocks.md](tracks-and-blocks.md) (M23, T3.1 to T3.4). The file and what a drive on it means: [own-blocks.md](own-blocks.md). What the real game takes: [real-ds.md](real-ds.md).
 `track-builder.md` and `model-import.md` are on the branches `track-builder` and `models`.
 
-**State: decided (12); the owner may still turn 1, 3 or 5 round. Built: the window with *Shape* (7.2), the test drive (4.2), the commands (9); and without a window the lifting rule (2.1), another ground (2.4), holes (2.5), what is said about ends (3), the recipe in the file (8), `tmds blocks lift` (9). All three rules were held against the real game (2.3).** Not yet: storing a block and using it on a track, opening its ends, *Ground*, *Put on* and *Paint* in the window, and writing the look into the file.
+**State: decided (12); the owner may still turn 1, 3 or 5 round. Built: the window with *Shape* (7.2), the test drive (4.2), the commands (9); and without a window the lifting rule (2.1), another ground (2.4), holes (2.5), what is said about ends (3), the recipe in the file (8), `tmds blocks lift` (9). All three rules were held against the real game (2.3).** Blocks are stored by themselves (7.2, 11); the buttons that lead into the window are still off. Not yet: opening its ends, *Ground* (planned in 7.3), *Put on* and *Paint* in the window, and writing the look into the file.
 **(tried)** was tried for this page: with our simulation, full throttle, straight on. **(real game)** was compared with it in an emulator. **(read)** is from the code, **(?)** is a guess.
 
 ## In short
@@ -374,6 +374,35 @@ Four sketches were drawn by a script, with a road of our own and with the ways t
 11. **It is stored by itself** (`tmds-app/src/library/made_blocks.rs`): a second after the last change, at once when somebody leaves the editor, and before the game or the window is closed. *Stored on this device* or *Not stored* stands beside the name, and why not below the picture. Each time it is the next `revision` of the same thing in the library. A block that is as the game has it is nobody's work and is not stored; one that was stored and is made flat again stays there as it was last. What could not be stored is tried again with the next change; a closing game or window names it, and there it goes for good: unlike drives and tracks nothing brings it back.
 12. **The whole file stays with the block** (`own_blocks/keeping.rs`): grounds, holes and open ends out of its recipe, though nothing here changes them yet, and every entry that this version doesn't know. Undo is about name and heights only.
 13. **Out of a file** (`TmdsApp::edit_block`): refused in words is a block without a recipe or with a newer one, one with a look of its own, one whose shapes are not those that come out of its recipe, and whatever 2 leaves out. **If it has an author or a licence it is somebody else's:** the change is another block with an `id` of its own that names them in `based_on`, and theirs stays where it is. Only opening a file stores nothing.
+
+### 7.3 The next tab: *Ground* (a plan, nothing of it is built)
+
+**There already:** the rule, permanent (2.4), and the look in the window (`LiftedBase`). The real game agrees with the simulation on each ground, on gravel over the fewest steps, 432 ([oracle.md](../oracle.md), M23). Missing are the hand, the undo, and the look in a copy for the DS.
+
+**What each does to the car** (read: `CarPhysics::updateSurface`, `car_physics.cpp:1508`; numbers from the game's `config/vehicles`):
+
+| | Grip | Steering slow, fast | Drag | What the person is told |
+|---|---|---|---|---|
+| Road; dirt, wood, stone | 100 % | 100, 100 % | none | *As on any road* |
+| Grass | 30 % | 100, 100 % | 0.10 a second | *The most slippery there is* |
+| Gravel | 80 % | 80, 40 % | 0.12 | *Hardly turns when it is fast* |
+| Sand | 50 % | 100, 100 % | 0.12 | *Slides, and slows a little* |
+| Boost | as road | as road | none | *Full throttle by itself* (pull x 5, 4.5, 3.45 in Stadium, Desert, Rally) |
+| Engine off | as road | as road | none | *The engine stays off until the next boost or new checkpoint* |
+
+- **No ice:** the game has none (12, 1). **No *Dirt* to choose:** it drives like road, only the tyres are quieter.
+- **Our *Road* is tarmac, and Rally's plain road is not** (found for this plan): it is dirt with grass beside it. *Road* painted there sounds otherwise, and with two wheels on it and two on grass the tarmac counts, where dirt gives way to the grass. The rule can't change any more. So taking paint away is ***As it was***, never *Road*, and Rally does not get *Road*.
+- **The trial cars can't show grip.** With grass on a field, a row, the right half or all of it, level and on a hill of 1 m, on each environment's plain straight, their sentences stay the same (tried): they drive straight on. So the speed behind the block stands beside each, and on soft ground *They don't steer: try the turn yourself.*
+
+**Which blocks:** all that can be changed now (7.2, 2). A field is painted at every height, under a bridge too, and with the kerb; loops stay loops.
+
+**In the window:** 8 x 8 fields instead of the points. On the left the grounds as pictures from the person's own game, *As it was* first. A click paints a field, a drag that begins on the block several, as one step for undo; by finger field by field, seen from above. Both heights are painted at once, as the recipe has one for both.
+
+**What a real DS allows:** paint adds few triangles: Stadium's hill of 1 m has 132 without it, 156 with one field, 132 with a row, 144 with one half (measured; what is seen was not counted). Pictures cost only where they are borrowed ([real-ds.md](real-ds.md) 3.2 has the room): grass in Desert and gravel in Stadium and Desert 2 KB each, sand in Stadium and Rally 4 KB, which in Stadium is half of what is left for compressed ones. Whether blocks really share the landscape's grass and sand was not looked up (?). **Nothing writes this look into a copy yet, and no emulator has shown it:** until then a painted field in a copy drives like grass and looks like road, and whoever makes the copy has to be told.
+
+**The smallest first step: *As it was*, *Grass*, *Boost*.** Everybody knows both, and a boost shows in the trial cars' speeds at once. It needs the fields in what undo knows (`MadeBlock`; today they only stay with the file), `own.ground` (9), painting, and the speed behind the block; no new rule, no new form of the file. After it: *Gravel*, *Sand* and *Engine off*; then *Hole* (2.5); then the look for the DS, with a drive in the emulator for each environment, near and far, before a painted block is offered for a copy.
+
+**To decide:** *Boost* in the first step (proposed: yes), and no *Road* in Rally (proposed: yes).
 
 ## 8. Where it is kept, and whom one can give it to
 
