@@ -192,10 +192,9 @@ The library and the track file are being worked on by others (`track-builder`). 
 5. Scenery can be driven through at first. The track's file says `solid: false` from the beginning.
 6. Simple models by program belong to scenery, with the preview at the real distance.
 
-## 12. Into the real game: what the reader hands over
+## 12. Into the real game: what the DS can have of a file
 
-Own blocks are for the real game, as a patch or mod. Their author writes the look as `.nsbmd` (own-blocks.md, real-ds.md, on the branch `blocks`). **What comes out of a `.glb`, and what the DS can have of it, is worked out here,** without a window and without a graphics card. How it is packed is the writer's: strips, commands,
-the box in the header, the list of textures.
+Own blocks are for the real game, as a patch or mod (own-blocks.md, real-ds.md, on the branch `blocks`). **What comes out of a `.glb`, and what the DS can have of it, is worked out here,** without a window and without a graphics card. How it becomes a file of the game is in 14.
 
 **Built** (`crates/tmds-models/src/open/ds.rs`):
 
@@ -205,10 +204,10 @@ pub fn for_the_ds(o: &Opened, block: &Subject, game: &Game, own: OwnPictures) ->
 
 DsLook     { near: DsModel, far: Option<DsModel>, said: Vec<String> }   // said: what is different then, in sentences
 DsModel    { materials: Vec<DsMaterial>, pictures: Vec<DsPicture> }
-DsMaterial { name, is_the_games, polygon_attr: u32, picture: Option<usize>, wrap: [Wrap; 2], polygons: Vec<Vec<DsCorner>> }   // three or four corners each
-DsCorner   { at: [i32; 3], light: DsLight, on: [i32; 2] }               // 1/4096 m, seen from the block's own place; 1/16 pixel
+DsMaterial { name, is_the_games, polygon_attr: u32, picture: Option<usize>, reflects, wrap: [Wrap; 2], polygons: Vec<Vec<DsCorner>> }   // three or four corners each
+DsCorner   { at: [i32; 3], light: DsLight, mirror: Option<[i16; 3]>, on: [i32; 2] }               // 1/4096 m, seen from the block's own place; 1/16 pixel
 DsLight    = Normal([i16; 3]) | Colour(Rgb5) | Material                 // lit by the game; a colour of its own; the material's
-DsPicture  = Game { name, model } | Own { name, size, colours: Vec<Rgb5>, has_holes, texels: Vec<u8> }
+DsPicture  = Game { name, size } | Own { name, size, colours: Vec<Rgb5>, has_holes, texels: Vec<u8> }
 ```
 
 - **Two triangles become one square** where they share an edge and all that belongs to its corners, lie in one plane to 1.6 cm, and have a picture that is not folded. **Measured with all 642 forms of the game's blocks and their 599 simple models:** 125,377 polygons, and the game has 123,736. Every corner is where the game has it to 1/2000 m, and all
@@ -221,8 +220,6 @@ DsPicture  = Game { name, model } | Own { name, size, colours: Vec<Rgb5>, has_ho
 - **The far model** is what has the role `distance` in the file. If there is none, `far` is `None`; an own block can have it in a file of its own (`ground-far.glb`), which goes through the same function as its near one. Making one is 8.
 - **Not handed over:** reflections of new materials, glow, bones, movement, and the collision shape, which goes its own way (`Shape::build`).
 - **Open the file as it is shown on a track** (`Opening::as_beside`, with the painted materials that `Opened::beside` tells): otherwise paint over the game's light is taken for light.
-
-**Nobody has seen it on a DS yet:** there is no writer. What was compared is the numbers.
 
 **The limits stand beside the model** on its page, quietly (`open/room.rs`): about 120 polygons near and 50 in the distance, own pictures of 64 x 64 in 16 colours, the game's for nothing (real-ds.md 3), and which colours would be lost. Only for blocks, and with *That isn't possible yet.*
 
@@ -237,7 +234,7 @@ DsPicture  = Game { name, model } | Own { name, size, colours: Vec<Rgb5>, has_ho
 - **Only the look.** It is a matter of drawing: neither the placed track nor the simulation knows of it. The same buttons give the same drive with and without it, byte for byte, and the ghosts are in the same places (`a_changed_block_changes_no_drive`).
 - **One place says which pieces have the look** (`MyBlock::is_worn_by`). Once a placed track knows that itself (`Placement::own_look`, own-blocks.md), it is asked there.
 - **A block on the ground and the same above it** often are two models. Only the one that was saved is replaced, and the line says how many of the other there are. A balloon has three pictures, and a changed one stands for all of them. So it stays when another picture places the track anew.
-- **The start's lamps:** a saved start holds only the red one, so amber and green come from the game's block. They go where the red one has gone, and are stretched as it is, but not turned. Whoever takes the red one away has no lamps.
+- **The start's lamps:** a saved start holds only the red one, so amber and green come from the game's block. They go where the red one has gone, and are stretched as it is, but not turned. Whoever takes the red one away has no lamps. The Desert's multilap block has an amber part above the ground and no red one: that stays where it is.
 - **A block is one model with one piece for each material** (`StandsFor::models`), however many objects it has: a picture holds 8,192 objects and 32,768 pieces, and each of a file's was one of them at every place. **What is still too much is counted before it is drawn:** then the game's block is there, the line says why, and the rest of the track is as it was. A film says the same. At another
   time of day, or with fewer places, it is tried again.
 - **A film has it as the window does.** **A track saved as a 3D model has the game's block,** and the card says so: the changed one is a file of its own already.
@@ -256,3 +253,42 @@ DsPicture  = Game { name, model } | Own { name, size, colours: Vec<Rgb5>, has_ho
 | 170,000 (nearly the most in a file) | 6.5 million | 35 ms | 11 ms |
 
 60 pictures a second leave 16.7 ms for each. **From 2 million triangles on the line says that it can stutter.** Nothing is refused. Older built-in graphics and phones were not measured, and are slower.
+
+## 14. Into the real game: the file
+
+**Built** (`open/nsbmd.rs`, `open/strips.rs`): the look of a block as an `.nsbmd`, with a `TEX0` if it has pictures that are not the game's.
+
+```rust
+// tmds_models::open
+pub fn game_look(glb: &[u8], at: LookAt, game: &Game, own: OwnPictures) -> Result<GameLook, String>;
+pub const LOOK_WRITER: u32 = 1;
+
+LookAt   { environment, id: u8, raised: bool, far: bool }          // where it is to go
+GameLook { bytes: Vec<u8>, replaces: Vec<String>, polygons, corners, picture_bytes, said: Vec<String> }
+```
+
+- **One call for each file of a block:** near and `far`, on the ground and `raised`. It takes the bytes of a `.glb`, ours or anybody's, and needs no notes in it. `replaces` names the game's files that it stands for, three for a balloon. It is empty where the game has no model for the distance.
+- **`far`:** what is marked in the file as the simple model for the distance, else all of it. So it can have the near look, or a `.glb` of its own (`ground-far.glb`).
+  - **A new picture goes there as well.** Whoever puts a photo on the road does that on what they see, and forgets the simple model. If that still has the picture that was there before, it gets the new one, and that is said. **What is painted at the corners does not go there,** since the simple model has other corners.
+- **The same input always gives the same bytes,** on every computer, and `LOOK_WRITER` goes up when that changes. A test holds the checksums of two files. The steps between colours are a table for that: one of 65,536 inputs lay so near to a step that a power worked out elsewhere could have fallen on the other side.
+- **Where it stands:** turned back as it was saved. A file made from another block stands in the same first cell as that did.
+- **Each material** is that of the game's block, with what somebody has changed: which sides are seen, how solid it is, how its picture goes on. Light and haze are the game's to give. Where the picture lies is worked into the corners, so no texture matrix is needed, but for the few that reflect.
+- **Strips:** first those that have the fewest others beside them, each as long as can be. **Only what is different is sent:** a colour, a direction or a place on the picture stays until there is another one.
+- **`TEX0`:** if a model has one, the game takes all of its pictures from there, by their number. So all are named, in the model's order. Those of the game are loaded already and found by name; in their place there is one grey picture of 8 x 8, once for all. The screens where the environment's would not be loaded yet (`isNotCanvasMode`) do not exist: nobody ever sets display mode 6
+  (read). 4, 16 or 256 colours, whatever is enough.
+- **Refused in words:** more than 2048 triangles or squares, or 6144 corners, which is all that a picture holds; more than 255 materials; larger than the DS can count. **Only said:** more than the largest of the game's blocks, and more bytes of pictures than are left in a race.
+- **Nobody gets a file that we cannot read ourselves:** each is read back, and every byte of it has to be accounted for.
+
+**Proven, in this order:**
+
+| | |
+|---|---|
+| **Our own reader** | All 1233 looks of the game's blocks (638 near, 595 far), out of a `.glb` that another program has saved: the same polygons, colours and places on the pictures, corner by corner, and the same materials, all lamps of the starts among them. Only three shapes without any area are left out |
+| **Drawn** (640 x 480) | 902 of them are the same as the game's to the pixel. Where one is not, 2.6 % of the picture differ at most: squares with an uneven picture are divided along the other side by our renderer, which the DS does not do |
+| **Corners** | **3 % fewer than the game's own files:** 230,822 for 238,089 near, 106,385 for 108,878 far. For a single one up to 29 % more |
+| **The real game,** in melonDS, unchanged blocks | 324 of Stadium's 376 files written anew in one copy (for the others the archive has no room): race and editor look the same, the car is at the same place to the last bit at all of 46 moments, on two tracks. Up to 3 % of the pixels differ, at the edges of fields |
+| **The real game,** a photo on the finish | There from afar, near, and in the editor, at the same time and speed. The game counts 1024 bytes of pictures and 32 of colours more, once for both models |
+
+One call takes 72 ms (release, one core), most of it for finding out what is painted.
+
+**Not proven:** a real console, Desert and Rally in the real game, a block with holes in its picture there.

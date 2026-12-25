@@ -37,7 +37,7 @@ struct Held {
     models: Vec<GpuModel>,
     /// For those with lamps: with the red one lit, the amber one, the green one.
     lamps: Vec<Option<[Vec<Material>; 3]>>,
-    /// How the red lamp of the start has been moved. `None`: there is none.
+    /// How the red lamp of the start has been moved. `None`: somebody has taken it away.
     red_lamp: Option<ModelTransform>,
     /// Of all of its models together.
     pieces: usize,
@@ -211,7 +211,12 @@ impl MyBlock {
             extend_box(&mut bounds, b, &ModelTransform::default());
         }
         let red = |all: &[RenderModel]| box_of(all, "StartRed");
-        let red_lamp = red(&[original]).zip(red(&models));
+        let red_lamp = match (red(&[original]), red(&models)) {
+            // The Desert's multilap block has an amber part and no red one.
+            (None, _) => Some(ModelTransform::default()),
+            (Some(old), Some(new)) => Some(onto(old, new)),
+            (Some(_), None) => None,
+        };
         let has_lamps = |m: &Material| is_lamp_material(&m.name);
         let lamps = models.iter().map(|m| {
             let has = m.materials.iter().any(has_lamps);
@@ -230,7 +235,7 @@ impl MyBlock {
             light: colours.0,
             models: up,
             lamps,
-            red_lamp: red_lamp.map(|(old, new)| onto(old, new)),
+            red_lamp,
             pieces: models.iter().map(|m| m.meshes.len()).sum(),
             bounds,
         })

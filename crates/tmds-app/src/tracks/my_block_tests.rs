@@ -140,6 +140,8 @@ fn an_untouched_block_changes_no_pixel() {
         ("ral/practice/4", Some(((Rally, 0x2d), Some(0)))),
         ("sta/practice/0", None),
         ("des/practice/0", None),
+        // Start and finish in one.
+        ("des/easy/4", None),
         ("ral/practice/0", None),
     ] {
         select(&mut w, &mut v, track);
@@ -167,6 +169,7 @@ fn an_untouched_block_changes_no_pixel() {
                 v.set_time_of_day(time);
                 let mut lamps = Vec::new();
                 for (mode, seconds) in [
+                    (Mode::Overview, -0.5),
                     (Mode::Overview, 0.0),
                     (Mode::Start, -2.9),
                     (Mode::Start, -0.5),

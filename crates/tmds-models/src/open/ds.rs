@@ -1,11 +1,11 @@
-//! What the real game could have of a changed block, for whoever writes it as `.nsbmd`: polygons in whole numbers, light or colours at the corners, and pictures with
-//! few colours (`docs/studio/model-import.md` 12). How it is packed is the writer's: strips, commands, the box in the header, the list of textures.
+//! What the real game could have of a changed block: polygons in whole numbers, light or colours at the corners, and pictures with few colours
+//! (`docs/studio/model-import.md` 12). How it is packed is in `nsbmd.rs`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::Hash;
 
 use tmds_render::math::transform_dir;
-use tmds_render::{Material, ModelTransform, Rgb5, RgbaTexture};
+use tmds_render::{Material, MaterialTexture, ModelTransform, RenderModel, Rgb5, RgbaTexture};
 
 use super::compare::is_same;
 use super::in_place::seen_from;
@@ -84,6 +84,8 @@ pub struct DsMaterial {
     pub polygon_attr: u32,
     /// In [`DsModel::pictures`].
     pub picture: Option<usize>,
+    /// It shows its picture as a mirror does, by the directions of its corners ([`DsCorner::mirror`]). Only the game's do.
+    pub reflects: bool,
     /// Across and down.
     pub wrap: [Wrap; 2],
     /// Three or four corners each, the front where they go round against the clock.
@@ -104,6 +106,8 @@ pub struct DsCorner {
     /// Seen from the block's own place, in 1/4096 m.
     pub at: [i32; 3],
     pub light: DsLight,
+    /// Its direction in 1/512, if the material reflects: it can have a colour of its own as well.
+    pub mirror: Option<[i16; 3]>,
     /// Where on the picture, in 1/16 of its pixels. It can be more than the 16 bits of a command hold.
     pub on: [i32; 2],
 }
@@ -120,8 +124,8 @@ pub enum DsLight {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DsPicture {
-    /// One of the game's, by its name there, and one of the models that have it.
-    Game { name: String, model: String },
+    /// One of the game's, by its name there.
+    Game { name: String, size: [u16; 2] },
     Own {
         /// Made out of what is in it. So the same picture has the same name, wherever it is.
         name: String,
@@ -134,18 +138,96 @@ pub enum DsPicture {
     },
 }
 
+impl DsPicture {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Game { name, .. } | Self::Own { name, .. } => name,
+        }
+    }
+
+    pub fn size(&self) -> [u16; 2] {
+        match self {
+            Self::Game { size, .. } | Self::Own { size, .. } => *size,
+        }
+    }
+}
+
 /// What of the game a file can have.
 #[derive(Default)]
 pub(super) struct Known {
     /// The materials of the block, near and in the distance.
     pub materials: BTreeSet<String>,
-    /// With the model that each is from.
-    pub pictures: Vec<(String, RgbaTexture)>,
+    /// Of all blocks of the environment, if one of the file's is not this block's.
+    pub pictures: Vec<RgbaTexture>,
+    /// The block's models, and their files: near, and in the distance.
+    pub models: [Option<RenderModel>; 2],
+    pub paths: [Vec<String>; 2],
+    pub files: BTreeMap<String, Vec<u8>>,
 }
 
 impl Known {
-    fn picture(&self, t: &RgbaTexture) -> Option<&(String, RgbaTexture)> {
-        self.pictures.iter().find(|(_, k)| is_same(k, t))
+    fn picture(&self, t: &RgbaTexture) -> Option<&RgbaTexture> {
+        self.pictures.iter().find(|k| is_same(k, t))
+    }
+
+    pub fn of(stands_for: &StandsFor, game: &Game<'_>, o: &Opened) -> Result<Self, String> {
+        let environment = stands_for.environment;
+        // The simple model for the distance, if there is one.
+        let low = |m: &str| -> Option<String> {
+            let low = format!("{}_low.nsbmd", m.strip_suffix(".nsbmd")?);
+            (game.read)(&low).is_some().then_some(low)
+        };
+        let mut known = Self::default();
+        let mut converter = Converter::default();
+        let colours = (game.colours[environment.index()], Rgb5::default());
+        let mut read = |path: &str| -> Result<RenderModel, String> {
+            let spec = Spec {
+                path: path.to_owned(),
+                usage: Use::Model,
+            };
+            Ok(converter.convert(colours, &spec, game.read)?.model)
+        };
+        let add = |known: &mut Self, all: Vec<RgbaTexture>| {
+            for t in all {
+                if known.picture(&t).is_none() {
+                    known.pictures.push(t);
+                }
+            }
+        };
+        for m in &stands_for.models {
+            for (far, path) in [Some(m.clone()), low(m)].into_iter().enumerate() {
+                let Some(path) = path else { continue };
+                let model = read(&path)?;
+                let names = model.materials.iter().map(|m| m.name.clone());
+                known.materials.extend(names);
+                add(&mut known, model.textures.clone());
+                known.models[far].get_or_insert(model);
+                let file = (game.read)(&path).ok_or("the game's block cannot be read")?;
+                known.files.insert(path.clone(), file);
+                known.paths[far].push(path);
+            }
+        }
+        let mut all = o.document.models.iter().flat_map(|m| &m.textures);
+        if all.any(|t| known.picture(t).is_none()) {
+            // One of another block of the environment costs nothing, either.
+            let others = game.catalog.env(environment).pieces.values();
+            let others = others.flat_map(|p| {
+                let ground = p.ground_model(environment);
+                ground.into_iter().chain(p.raised_models(environment))
+            });
+            let others: BTreeSet<String> = others
+                .map(|m| tmds_core::pieces::model_file(&m).to_ascii_lowercase())
+                .collect();
+            for m in others.iter().filter(|m| !stands_for.models.contains(m)) {
+                for path in [Some(m.clone()), low(m)].into_iter().flatten() {
+                    // A picture that cannot be read is not the same as any.
+                    if let Ok(model) = read(&path) {
+                        add(&mut known, model.textures);
+                    }
+                }
+            }
+        }
+        Ok(known)
     }
 }
 
@@ -160,60 +242,7 @@ pub fn for_the_ds(
     own: OwnPictures,
 ) -> Result<DsLook, String> {
     let stands_for = StandsFor::new(block, game.catalog).ok_or("it is no block of the game")?;
-    // The simple model for the distance, if there is one.
-    let low = |m: &str| -> Option<String> {
-        let low = format!("{}_low.nsbmd", m.strip_suffix(".nsbmd")?);
-        (game.read)(&low).is_some().then_some(low)
-    };
-    let mut known = Known::default();
-    let mut converter = Converter::default();
-    let colours = (
-        game.colours[stands_for.environment.index()],
-        Rgb5::default(),
-    );
-    let mut add = |known: &mut Known, path: &str, is_it: bool| -> Result<(), String> {
-        let spec = Spec {
-            path: path.to_owned(),
-            usage: Use::Model,
-        };
-        let model = converter.convert(colours, &spec, game.read)?.model;
-        if is_it {
-            let names = model.materials.iter().map(|m| m.name.clone());
-            known.materials.extend(names);
-        }
-        for t in model.textures {
-            if known.picture(&t).is_none() {
-                known.pictures.push((path.to_owned(), t));
-            }
-        }
-        Ok(())
-    };
-    for m in &stands_for.models {
-        add(&mut known, m, true)?;
-        if let Some(low) = low(m) {
-            add(&mut known, &low, true)?;
-        }
-    }
-    let all = o.document.models.iter().flat_map(|m| &m.textures);
-    if all.into_iter().any(|t| known.picture(t).is_none()) {
-        // One of another block of the environment costs nothing, either.
-        let others = game.catalog.env(stands_for.environment).pieces.values();
-        let others = others.flat_map(|p| {
-            let ground = p.ground_model(stands_for.environment);
-            ground
-                .into_iter()
-                .chain(p.raised_models(stands_for.environment))
-        });
-        let others: BTreeSet<String> = others
-            .map(|m| tmds_core::pieces::model_file(&m).to_ascii_lowercase())
-            .collect();
-        for m in others.iter().filter(|m| !stands_for.models.contains(m)) {
-            // A picture that cannot be read is not the same as any.
-            for m in [Some(m.clone()), low(m)].into_iter().flatten() {
-                let _ = add(&mut known, &m, false);
-            }
-        }
-    }
+    let known = Known::of(&stands_for, game, o)?;
     made(o, stands_for.saved_at(), &known, own)
 }
 
@@ -237,6 +266,31 @@ pub(super) fn made(
     known: &Known,
     own: OwnPictures,
 ) -> Result<DsLook, String> {
+    let (near, mut said) = layer(o, Layer::Seen, saved_at, known, own)?;
+    if near.polygons() == 0 {
+        return Err("nothing of it is large enough for the DS".into());
+    }
+    let (far, more) = layer(o, Layer::Distance, saved_at, known, own)?;
+    said.extend(
+        more.into_iter()
+            .filter(|t| !said.contains(t))
+            .collect::<Vec<_>>(),
+    );
+    let far = (far.polygons() > 0).then_some(far);
+    if far.is_none() {
+        said.push("It has no simple model for the distance.".into());
+    }
+    Ok(DsLook { near, far, said })
+}
+
+/// One layer of a file, which can be empty, and what is different there, in sentences.
+pub(super) fn layer(
+    o: &Opened,
+    layer: Layer,
+    saved_at: &ModelTransform,
+    known: &Known,
+    own: OwnPictures,
+) -> Result<(DsModel, Vec<String>), String> {
     let mut w = Work {
         o,
         known,
@@ -248,13 +302,7 @@ pub(super) fn made(
         thin: BTreeSet::new(),
         too_small: 0,
     };
-    let near = w.model(Layer::Seen, saved_at)?;
-    if near.polygons() == 0 {
-        return Err("nothing of it is large enough for the DS".into());
-    }
-    let has_far = o.document.nodes.iter().any(|n| n.layer == Layer::Distance);
-    let far = has_far.then(|| w.model(Layer::Distance, saved_at));
-    let far = far.transpose()?.filter(|m| m.polygons() > 0);
+    let model = w.model(layer, saved_at)?;
     let mut said = Vec::new();
     let mut say = |all: &BTreeSet<String>, what: &str| {
         if !all.is_empty() {
@@ -279,10 +327,18 @@ pub(super) fn made(
             w.too_small
         ));
     }
-    if far.is_none() {
-        said.push("It has no simple model for the distance.".into());
-    }
-    Ok(DsLook { near, far, said })
+    Ok((model, said))
+}
+
+pub(super) fn wrap_of(on: Option<&MaterialTexture>) -> [Wrap; 2] {
+    let wrap = |again, mirrored| match (again, mirrored) {
+        (false, _) => Wrap::Once,
+        (true, false) => Wrap::Again,
+        (true, true) => Wrap::Mirrored,
+    };
+    on.map_or([Wrap::Once; 2], |t| {
+        [wrap(t.repeat_s, t.flip_s), wrap(t.repeat_t, t.flip_t)]
+    })
 }
 
 /// What makes two materials one.
@@ -292,6 +348,7 @@ struct Kind {
     name: String,
     polygon_attr: u32,
     picture: Option<usize>,
+    reflects: bool,
     wrap: [Wrap; 2],
 }
 
@@ -323,19 +380,12 @@ impl Work<'_> {
                 let (picture, scale) = *ready
                     .entry(key)
                     .or_insert_with(|| self.picture(&name, texture, tint, &mut pictures));
-                let wrap = |again, mirrored| match (again, mirrored) {
-                    (false, _) => Wrap::Once,
-                    (true, false) => Wrap::Again,
-                    (true, true) => Wrap::Mirrored,
-                };
-                let wrap = on.map_or([Wrap::Once; 2], |t| {
-                    [wrap(t.repeat_s, t.flip_s), wrap(t.repeat_t, t.flip_t)]
-                });
                 let kind = Kind {
                     name,
                     polygon_attr: material.polygon_attr(),
                     picture,
-                    wrap,
+                    reflects: on.is_some_and(|t| t.envmap),
+                    wrap: wrap_of(on),
                 };
                 let list = match kinds.iter().position(|(k, _)| *k == kind) {
                     Some(at) => at,
@@ -388,6 +438,7 @@ impl Work<'_> {
                 is_the_games,
                 polygon_attr: k.polygon_attr,
                 picture: k.picture,
+                reflects: k.reflects,
                 wrap: k.wrap,
                 polygons: joined(&triangles),
             }
@@ -411,9 +462,10 @@ impl Work<'_> {
         let known = t.filter(|_| !is_tinted).and_then(|t| self.known.picture(t));
         let (new, scale) = match (t, known) {
             (None, _) if !is_tinted => return (None, same),
-            (_, Some((model, t))) => {
-                let (name, model) = (t.name.clone(), model.clone());
-                (DsPicture::Game { name, model }, same)
+            (_, Some(t)) => {
+                let size = [t.width as u16, t.height as u16];
+                let name = t.name.clone();
+                (DsPicture::Game { name, size }, same)
             }
             (t, None) => {
                 if is_tinted {
@@ -463,7 +515,7 @@ impl Work<'_> {
 }
 
 /// `None`: a number is too large.
-fn corner(
+pub(super) fn corner(
     v: &tmds_render::Vertex,
     part: &ModelTransform,
     material: &Material,
@@ -475,11 +527,12 @@ fn corner(
         (v.abs() < f64::from(i32::MAX)).then_some(v as i32)
     };
     let [x, y, z] = apply(part, v.position).map(|v| whole(f64::from(v) * ONE));
-    let light = match (v.lit, v.normal, v.color) {
-        (true, Some(n), _) if material.light_mask != 0 => {
-            let n = transform_dir(n, &part.rotation);
-            DsLight::Normal(n.map(|v| (v * 512.0).round().clamp(-512.0, 511.0) as i16))
-        }
+    let normal = v.normal.map(|n| {
+        let n = transform_dir(n, &part.rotation);
+        n.map(|v| (v * 512.0).round().clamp(-512.0, 511.0) as i16)
+    });
+    let light = match (v.lit, normal, v.color) {
+        (true, Some(n), _) if material.light_mask != 0 => DsLight::Normal(n),
         (false, _, Some(c)) => DsLight::Colour(c),
         _ if is_the_games => DsLight::Material,
         _ if material.vertex_color => DsLight::Colour(material.diffuse),
@@ -490,6 +543,7 @@ fn corner(
     Some(DsCorner {
         at: [x?, y?, z?],
         light,
+        mirror: normal.filter(|_| material.texture.as_ref().is_some_and(|t| t.envmap)),
         on: [s?, t?],
     })
 }

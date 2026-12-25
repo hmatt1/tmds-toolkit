@@ -237,7 +237,7 @@ fn times(a: &Mat3, b: &Mat3) -> Mat3 {
     std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
 }
 
-fn turned(v: [f32; 3], by: &Mat3) -> [f32; 3] {
+pub(super) fn turned(v: [f32; 3], by: &Mat3) -> [f32; 3] {
     std::array::from_fn(|j| (0..3).map(|k| v[k] * by[k][j]).sum())
 }
 

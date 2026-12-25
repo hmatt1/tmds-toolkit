@@ -1121,12 +1121,13 @@ fn pictures_for_the_ds() {
     theirs.name = "Lawn".into();
     let known = ds::Known {
         materials: ["paint".to_owned()].into(),
-        pictures: vec![("a.nsbmd".into(), theirs)],
+        pictures: vec![theirs],
+        ..ds::Known::default()
     };
     let (l, p) = own(&o, &known, few(16, 64));
     let game = DsPicture::Game {
         name: "Lawn".into(),
-        model: "a.nsbmd".into(),
+        size: [8, 8],
     };
     assert_eq!(p, game);
     let m = &l.near.materials[0];
@@ -1340,4 +1341,272 @@ fn a_blocks_objects_are_joined() {
     // The last triangle is the last object's, twice as wide.
     assert_eq!(corners[3 * 500 + 1].position, [499.0 + 2.0, 0.0, 0.0]);
     assert_eq!(corners[3 * 500 + 1].texcoord, Some([8.0, 8.0]));
+}
+
+// --- as a file of the game ---------------------------------------------------------------------------------------
+
+/// Squares in a row on two materials: one with one of the game's pictures, and one with a picture in so many colours.
+fn two_materials(colours: usize, holes: bool) -> DsModel {
+    let square = |x: i32| -> Vec<DsCorner> {
+        let at = [[x, 0], [x + 4096, 0], [x + 4096, 4096], [x, 4096]];
+        let corner = |[x, y]: [i32; 2]| DsCorner {
+            at: [x, y, 0],
+            light: DsLight::Normal([0, 0, 511]),
+            mirror: None,
+            on: [x / 32, y / 32],
+        };
+        at.into_iter().map(corner).collect()
+    };
+    let material = |name: &str, picture| DsMaterial {
+        name: name.into(),
+        is_the_games: name == "m0",
+        polygon_attr: 0x001F_0081,
+        picture: Some(picture),
+        reflects: false,
+        wrap: [Wrap::Again, Wrap::Mirrored],
+        polygons: (0..5).map(|i| square(4096 * i)).collect(),
+    };
+    DsModel {
+        materials: vec![material("own_first", 1), material("m0", 0)],
+        pictures: vec![
+            DsPicture::Game {
+                name: "t0".into(),
+                size: [8, 8],
+            },
+            DsPicture::Own {
+                name: "own_12345678".into(),
+                size: [16, 8],
+                colours: (0..colours)
+                    .map(|i| Rgb5::new(i as u8 % 32, i as u8 / 32, 7))
+                    .collect(),
+                has_holes: holes,
+                texels: (0..128).map(|i| (i % colours) as u8).collect(),
+            },
+        ],
+    }
+}
+
+/// What the game would make of our file: its own picture is the one that the environment has loaded, and the new one is ours to the pixel.
+#[test]
+fn a_file_of_the_game_with_a_picture_of_ones_own() {
+    use tmds_core::nsbmd::Nsbmd;
+    use tmds_core::nsbmd::bind::{FileId, LoadedModel, resolve_textures};
+
+    let batch = crate::synth::Spec::new(1).with_tex0().build();
+    let batch = Nsbmd::parse(&batch).expect("the environment's");
+    let block = Nsbmd::parse(&crate::synth::Spec::new(1).build()).expect("the game's block");
+    for (colours, holes, bits) in [
+        (3, true, 2),
+        (4, false, 2),
+        (5, false, 4),
+        (16, true, 4),
+        (17, false, 8),
+        (128, true, 8),
+    ] {
+        let model = two_materials(colours, holes);
+        let l = write(&model, std::slice::from_ref(&block)).expect("written");
+        assert!(l == write(&model, std::slice::from_ref(&block)).expect("written"));
+        // Ten squares in two strips of twelve corners.
+        assert_eq!(
+            (l.polygons, l.corners, l.picture_bytes),
+            (10, 24, 16 * 8 * bits / 8)
+        );
+        let f = Nsbmd::parse(&l.bytes).expect("a file");
+        assert!(f.accounting().is_complete(), "{:?}", f.accounting().issues);
+        let environment = [LoadedModel {
+            name: "tracks/sta/texturebatch",
+            file: &batch,
+        }];
+        let me = LoadedModel {
+            name: "tracks/sta/mine",
+            file: &f,
+        };
+        let r = resolve_textures(me, &environment).expect("bound");
+        let of = |m: usize| r.material_texture(m).expect("a picture");
+        assert_eq!(
+            (of(0).file, of(0).name.to_text()),
+            (FileId::Model, "own_12345678".into())
+        );
+        assert_eq!(
+            (of(1).file, of(1).name.to_text()),
+            (FileId::Loaded(0), "t0".into())
+        );
+        let shown = r
+            .decode_material(&environment, &f, 0)
+            .expect("read")
+            .expect("a picture");
+        assert_eq!(
+            (shown.width, shown.height, shown.missing_palette_texels),
+            (16, 8, 0)
+        );
+        let DsPicture::Own {
+            colours, texels, ..
+        } = &model.pictures[1]
+        else {
+            panic!("ours");
+        };
+        for (is, which) in shown.texels.iter().zip(texels) {
+            if holes && *which == 0 {
+                assert_eq!(is.alpha, 0);
+            } else {
+                assert_eq!(
+                    (is.rgb, is.alpha),
+                    (colours[usize::from(*which)].to_gx(), 31)
+                );
+            }
+        }
+        let m = f.model().expect("a model");
+        let [new, old] = &m.materials.materials[..] else {
+            panic!("two");
+        };
+        // Again across, and mirrored down.
+        assert_eq!(new.tex_image_param, 0x000B_0000);
+        assert_eq!((new.orig_width, new.orig_height), (16, 8));
+        // The game's keeps what only the game knows.
+        let theirs = &block.model().expect("a model").materials.materials[0];
+        assert_eq!(
+            (old.dif_amb, old.spe_emi, old.poly_attr),
+            (theirs.dif_amb, theirs.spe_emi, theirs.poly_attr)
+        );
+        // 5 m wide: more than 16 bits hold in steps of 1/4096 m.
+        assert_eq!(
+            (m.info.pos_scale, m.info.num_vertex, m.info.num_quad),
+            (0x1000, 24, 10)
+        );
+    }
+}
+
+/// **If this fails, the writer makes something else of the same input. Then [`LOOK_WRITER`] has to go up, and these numbers change with it.**
+#[test]
+fn the_same_bytes_for_ever() {
+    let block =
+        tmds_core::nsbmd::Nsbmd::parse(&crate::synth::Spec::new(1).build()).expect("a block");
+    let own = write(&two_materials(16, true), std::slice::from_ref(&block)).expect("written");
+    // All the way from a stranger's file: squares, colours, a picture made smaller.
+    let mut large = Vec::new();
+    for i in 0..128 * 128u32 {
+        large.extend([
+            (i * 7 % 256) as u8,
+            (i / 128 * 2) as u8,
+            (i % 128) as u8,
+            if i % 5 == 0 { 0 } else { 255 },
+        ]);
+    }
+    let corners: Vec<[f32; 3]> = (0..25)
+        .map(|i| {
+            [
+                (i % 5) as f32 * 1.3,
+                ((i * i) % 7) as f32 * 0.01,
+                (i / 5) as f32 * -1.7,
+            ]
+        })
+        .collect();
+    let on: Vec<[f32; 2]> = corners.iter().map(|c| [c[0] / 3.0, c[2] / 2.0]).collect();
+    let list: Vec<u32> = (0..4)
+        .flat_map(|z| {
+            (0..4).flat_map(move |x| {
+                let i = z * 5 + x;
+                [i, i + 1, i + 6, i, i + 6, i + 5]
+            })
+        })
+        .collect();
+    let (mut d, mut bin) = squares(&corners, &on, &list);
+    let picture = png::write(128, 128, &large);
+    let at = bin.len();
+    bin.extend(&picture);
+    d["bufferViews"][1] = json!({"buffer": 0, "byteOffset": at, "byteLength": picture.len()});
+    d["materials"][0]["alphaMode"] = "MASK".into();
+    d["materials"][0]["pbrMetallicRoughness"]["baseColorFactor"] = json!([0.9, 0.5, 0.3, 1]);
+    let look = for_ds(
+        &opened(d, &bin),
+        &ds::Known::default(),
+        OwnPictures::default(),
+    );
+    let all = write(&look.near, &[]).expect("written");
+    let sums = [&own, &all].map(|l| (l.bytes.len(), crc32fast::hash(&l.bytes)));
+    println!(
+        "SAY {sums:?}, {} polygons, {} corners",
+        all.polygons, all.corners
+    );
+    assert_eq!((LOOK_WRITER, sums), (1, SUMS));
+}
+
+const SUMS: [(usize, u32); 2] = [(1172, 1_194_468_741), (3932, 1_833_766_383)];
+
+/// Pictures that are there more often than a command can count, and what is too large.
+#[test]
+fn numbers_that_do_not_fit() {
+    let none: [tmds_core::nsbmd::Nsbmd; 0] = [];
+    let far_on = |by: i32, wrap| {
+        let mut m = two_materials(16, false);
+        m.materials.truncate(1);
+        m.materials[0].wrap = [wrap; 2];
+        m.materials[0].polygons.truncate(1);
+        m.materials[0].polygons[0]
+            .iter_mut()
+            .for_each(|c| c.on[0] += by);
+        m
+    };
+    let on = |l: &GameLook| -> Vec<i16> {
+        let f = tmds_core::nsbmd::Nsbmd::parse(&l.bytes).expect("a file");
+        let p = f
+            .model()
+            .expect("a model")
+            .shape_primitives(&f, 0)
+            .expect("a shape");
+        let mut all: Vec<i16> = p.primitives[0]
+            .vertices
+            .iter()
+            .map(|v| v.texcoord.expect("a place")[0])
+            .collect();
+        all.sort_unstable();
+        all
+    };
+    let as_it_was = on(&write(&far_on(0, Wrap::Again), &none).expect("written"));
+    // 16 pixels wide, so the same again after 256.
+    for (by, wrap) in [(256 * 400, Wrap::Again), (512 * 300, Wrap::Mirrored)] {
+        let l = write(&far_on(by, wrap), &none).expect("written");
+        let every = if wrap == Wrap::Again { 256 } else { 512 };
+        let is: Vec<i32> = on(&l)
+            .iter()
+            .map(|v| i32::from(*v).rem_euclid(every))
+            .collect();
+        let was: Vec<i32> = as_it_was
+            .iter()
+            .map(|v| i32::from(*v).rem_euclid(every))
+            .collect();
+        assert_eq!((is, l.said.len()), (was, 0));
+    }
+    let mut stretched = far_on(0, Wrap::Again);
+    stretched.materials[0].polygons[0][1].on[0] = 1 << 20;
+    let l = write(&stretched, &none).expect("written");
+    assert!(
+        l.said[0].contains("too often on 1 triangles or squares"),
+        "{:?}",
+        l.said
+    );
+
+    // From a millimetre to kilometres.
+    for (far, scale) in [
+        (32_767, 0x1000),
+        (32_768, 0x2000),
+        (4096 * 100, 0x10_000),
+        (4096 * 30_000, 0x1000 << 12),
+    ] {
+        let mut m = far_on(0, Wrap::Again);
+        m.materials[0].polygons[0][1].at[0] = far;
+        let l = write(&m, &none).expect("written");
+        let f = tmds_core::nsbmd::Nsbmd::parse(&l.bytes).expect("a file");
+        let i = &f.model().expect("a model").info;
+        assert_eq!(i.pos_scale, scale, "{far}");
+        assert_eq!(i64::from(i.pos_scale) * i64::from(i.inv_pos_scale), 1 << 24);
+        let reach = i64::from(i.box_whd[0]) * i64::from(i.box_pos_scale) / 4096;
+        assert!(
+            reach >= i64::from(far) && reach <= i64::from(far) + 2 * i64::from(scale / 4096) + 2,
+            "{reach} {far}"
+        );
+    }
+    let mut m = far_on(0, Wrap::Again);
+    m.materials[0].polygons[0][1].at[0] = i32::MAX;
+    assert!(write(&m, &none).is_err_and(|e| e.contains("larger than the DS can count")));
 }

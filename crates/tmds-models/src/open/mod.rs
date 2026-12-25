@@ -8,11 +8,13 @@ mod compare;
 mod ds;
 mod file;
 mod in_place;
+mod nsbmd;
 mod objects;
 mod original;
 mod pictures;
 mod room;
 mod shapes;
+mod strips;
 #[cfg(test)]
 mod tests;
 
@@ -36,6 +38,7 @@ pub use ds::{
 pub use file::MAX_FILE;
 use file::{File, index, needed};
 pub use in_place::{StandsFor, box_of, onto, placed};
+pub use nsbmd::{GameLook, LOOK_WRITER, LookAt, game_look, write};
 use objects::{note, without_number};
 pub use original::{ByName, Game, box_for_size, car_for_size};
 pub use room::in_the_real_game;

@@ -13,6 +13,7 @@
 pub mod adapter;
 mod colour;
 mod convert;
+mod dict;
 mod glb;
 #[cfg(test)]
 mod made_up_tests;
