@@ -7,6 +7,7 @@ use tmds_core::blocks::{BlockFile, BlockId, BlockName, Look, OwnBlock, Part, Rec
 use tmds_core::pieces::{Catalog, Environment};
 
 use super::*;
+use crate::library::block_facts::BlockFacts;
 use crate::library::bundle::{self, Bundle};
 use crate::library::index::{BLOCK, Index, MAX_BLOCK, OTHER};
 use crate::library::rules;
@@ -558,11 +559,27 @@ pub fn made_up(name: &str, id: u8) -> BlockFile {
     BlockFile::new(own, BlockId([id; 8]), name, [1; 3])
 }
 
+/// The first published version of the library renames this drive, and writes the whole list for that.
+fn by_an_old_tab(memory: &Memory, drive: &Item) {
+    use crate::library::live::index as old;
+    let mut m = memory.0.lock().expect("the memory");
+    let index = m.index.as_mut().expect("a list");
+    let list = old::Index::parse(&index.to_json());
+    let mut list = list.unwrap_or_else(|e| panic!("{e:?}"));
+    let (id, file) = drive.meant();
+    let name = "Mine".into();
+    list.apply(&old::Edit::Rename { id, file, name }, 3)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    *index = Index::parse(&list.to_json()).unwrap_or_else(|e| panic!("{e:?}"));
+    let facts = index.items.iter().find_map(|i| i.ghost.as_ref());
+    let facts = facts.expect("facts");
+    assert!(facts.own.is_none() && facts.kind.is_none() && facts.track.is_some());
+}
+
 /// The version that is live, as an old tab, writes the list anew: it knows neither blocks nor rules of a drive. The next visit reads that out of the drives' files again.
 #[test]
 #[ignore = "needs TMDS_ROM"]
 fn an_old_tab_costs_no_drive_its_block() {
-    use crate::library::live::index as old;
     let memory = Memory::default();
     let mut a = with_game(&memory);
     let file = hill("Hill", 1, 100);
@@ -570,23 +587,7 @@ fn an_old_tab_costs_no_drive_its_block() {
     let drive = a.drive_on(&file, 250);
     let own = drive.on.clone().expect("its track");
     drop(a);
-    {
-        let mut m = memory.0.lock().expect("the memory");
-        let index = m.index.as_mut().expect("a list");
-        let list = old::Index::parse(&index.to_json());
-        let mut list = list.unwrap_or_else(|e| panic!("{e:?}"));
-        let (id, file) = drive.meant();
-        let name = "Mine".into();
-        list.apply(&old::Edit::Rename { id, file, name }, 3)
-            .unwrap_or_else(|e| panic!("{e:?}"));
-        *index = Index::parse(&list.to_json()).unwrap_or_else(|e| panic!("{e:?}"));
-        let facts = index
-            .items
-            .iter()
-            .find_map(|i| i.ghost.as_ref())
-            .expect("facts");
-        assert!(facts.own.is_none() && facts.kind.is_none() && facts.track.is_some());
-    }
+    by_an_old_tab(&memory, &drive);
     let mut a = with_game(&memory);
     a.rest();
     let now = a.items()[0].clone();
@@ -866,5 +867,160 @@ fn the_last_click_counts() {
         a.press("Take it away");
         a.rest();
         a.app.desk.notices.clear();
+    }
+}
+
+/// What an old tab has dropped cannot be stored again: that is tried once for each list, and not without end. It comes as soon as anything can be stored.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn what_cannot_be_learnt_is_left_until_there_is_room() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    let first = hill("Hill", 1, 100);
+    a.keep_block(&first);
+    let drive = a.drive_on(&first, 250);
+    drop(a);
+    by_an_old_tab(&memory, &drive);
+    for why in [
+        Trouble::Full,
+        Trouble::TooMany,
+        Trouble::Busy,
+        Trouble::Refused,
+    ] {
+        memory.0.lock().expect("the memory").on_forget = Some(why);
+        let mut a = with_game(&memory);
+        a.rest();
+        let own = |a: &App| a.items()[0].ghost.as_ref().expect("facts").own.clone();
+        assert!(own(&a).is_none(), "it cannot be stored");
+        let lists = a.app.desk.library.lists;
+        for _ in 0..20 {
+            a.turns(10);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let more = a.app.desk.library.lists - lists;
+        println!("SAY {why:?}: {lists} lists until it rested, then {more} more");
+        assert!(lists < 12 && more == 0, "{why:?}: {lists}, then {more}");
+        // This window knows it all the same: the block is not taken away from under the drive.
+        let mut next = hill("Hill", 1, 140);
+        next.revision = 2;
+        let meant = a.blocks()[0].meant();
+        let block = a.blocks()[0].clone();
+        assert!(
+            a.app
+                .is_needed_here(&block, Some(&BlockFacts::of(&next, None)))
+        );
+        // There is room again: anything that is stored brings it along.
+        memory.0.lock().expect("the memory").on_forget = None;
+        let (id, file) = meant;
+        let name = "Again".to_owned();
+        a.app
+            .desk
+            .library
+            .change(Edit::Rename { id, file, name }, None);
+        a.rest();
+        let is_there = own(&a);
+        // A storage that has refused once is not asked again before the next visit.
+        assert!(is_there.is_some() || why == Trouble::Refused, "{why:?}");
+        drop(a);
+        by_an_old_tab_again(&memory, &drive);
+    }
+}
+
+/// As [`by_an_old_tab`], whatever it is called by now.
+fn by_an_old_tab_again(memory: &Memory, drive: &Item) {
+    let there = {
+        let m = memory.0.lock().expect("the memory");
+        let index = m.index.as_ref().expect("a list");
+        index.item(&drive.id).expect("the drive").clone()
+    };
+    by_an_old_tab(memory, &there);
+}
+
+/// A drive that was added by the version before blocks: its list says by which rules it was driven, and nothing of its block. It is read once in a visit, and one that has no block either.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_drive_added_by_the_version_before_finds_its_block() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    let file = hill("Hill", 1, 100);
+    a.keep_block(&file);
+    let drive = a.drive_on(&file, 250);
+    a.drive(250);
+    drop(a);
+    let strip = || {
+        let mut m = memory.0.lock().expect("the memory");
+        let items = &mut m.index.as_mut().expect("a list").items;
+        let facts: Vec<_> = items.iter_mut().filter_map(|i| i.ghost.as_mut()).collect();
+        for (n, f) in facts.into_iter().enumerate() {
+            f.own = None;
+            assert!(f.kind.is_some());
+            if n == 1 {
+                // On a track that nobody has any more. Its file knows of no block.
+                f.track = Some(crate::library::ghost::Print([9; 20]));
+            }
+        }
+    };
+    strip();
+    let mut a = with_game(&memory);
+    a.rest();
+    assert_eq!(a.items()[0].ghost, drive.ghost);
+    assert!(
+        a.app.desk.links.known.contains_key(&a.items()[1].file),
+        "read"
+    );
+    let before = a.app.desk.library.lists;
+    a.turns(50);
+    assert!(
+        a.is_idle() && a.app.desk.library.lists == before,
+        "and not again"
+    );
+    a.app.watch(&drive.file);
+    a.rest();
+    assert_eq!(Some(a.open_race()), drive.on);
+}
+
+/// An older version has made the list anew and calls a block a file. Without the game nobody has looked at it: it is named, and its own bytes decide whether it goes out.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_block_that_is_called_a_file_is_not_given_away() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.keep_block(&hill("Theirs", 1, 100));
+    drop(a);
+    {
+        let mut m = memory.0.lock().expect("the memory");
+        let index = m.index.as_mut().expect("a list");
+        index.items.retain(|i| i.kind == BLOCK);
+        let i = &mut index.items[0];
+        (i.kind, i.name, i.block) = (OTHER.into(), "A file".into(), None);
+    }
+    let mut a = App::with([1280, 1000], Box::new(memory.clone()));
+    a.load();
+    assert!(a.app.desk.game.is_none());
+    a.app.desk.page = Page::Library;
+    a.turns(3);
+    a.press("Export my library\u{2026}");
+    a.turns(3);
+    a.says("Nobody can say whether something of the game is in \"A file\".");
+    a.press("Not now");
+    for is_for_oneself in [false, true] {
+        a.app.desk.notices.clear();
+        let what = pages::Export {
+            saves: true,
+            game: false,
+            blocks: is_for_oneself,
+        };
+        a.app.act(&pages::Act::Export(what), &a.w.ctx.clone());
+        a.turn_until("the file", |a| !a.app.desk.saver.saved.is_empty());
+        let (_, zip) = a.app.desk.saver.saved.pop().expect("a file");
+        let back = Bundle::read(zip).unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(back.things.len(), usize::from(is_for_oneself));
+        a.turns(3);
+        assert_eq!(
+            a.w.text
+                .contains("1 block is left out: something of the game is in it"),
+            !is_for_oneself
+        );
+        assert!(!a.w.text.contains("could not be read"), "{}", a.w.text);
     }
 }

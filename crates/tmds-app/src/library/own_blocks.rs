@@ -143,10 +143,27 @@ impl TmdsApp {
     }
 
     /// Whether a drive that is only in this window, and on no list, can need this version of a block: open, undone, or going on just now.
-    fn is_needed_here(&self, old: &Item, new: Option<&BlockFacts>) -> bool {
+    pub(in crate::app) fn is_needed_here(&self, old: &Item, new: Option<&BlockFacts>) -> bool {
         let Some(block) = &old.block else { return true };
         if !block.has_shape() || new.is_some_and(|n| n.has_same_shapes(block)) {
             return false;
+        }
+        // Of these the list says nothing, and they have not been read yet.
+        let index = self.desk.library.index();
+        let mut drives = index.into_iter().flat_map(|i| &i.items);
+        let is_unread = |i: &Item, g: &Facts| self.may_lack_its_blocks(i, g);
+        if drives.any(|i| i.ghost.as_ref().is_some_and(|g| is_unread(i, g))) {
+            return true;
+        }
+        // And these have been read, but perhaps the list could not take it.
+        let mut read = self
+            .desk
+            .links
+            .known
+            .values()
+            .filter_map(|k| k.own.as_ref());
+        if read.any(|on| on.blocks.iter().any(|k| block.is_of(k))) {
+            return true;
         }
         let mut open = self.desk.ghosts.iter();
         if open.any(|g| g.held.file.facts.may_need(block)) {
@@ -386,11 +403,19 @@ impl TmdsApp {
 
     // --- giving away ----------------------------------------------------------------------------------------
 
-    /// What there is to say of the blocks before a library becomes a file.
-    pub(super) fn blocks_to_export(&self) -> BlocksToExport<'_> {
+    /// What there is to say of the blocks before a library becomes a file, and after. `left_out`: files that turned out to be blocks with something of the game in them. **What is only called a file
+    /// and nobody has looked at yet is named, too:** without the game that waits, and it can be a block.
+    pub(super) fn blocks_to_export(&self, left_out: &[String]) -> BlocksToExport<'_> {
         let index = self.desk.library.index();
         let mut out = BlocksToExport::default();
         for i in index.into_iter().flat_map(Index::kept) {
+            if left_out.contains(&i.file) {
+                (out.count, out.of_the_game) = (out.count + 1, out.of_the_game + 1);
+                continue;
+            }
+            if i.kind == OTHER && !self.desk.built.has_looked_at(i) {
+                out.unsure.push(&i.name);
+            }
             if i.kind != BLOCK {
                 continue;
             }
