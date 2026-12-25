@@ -1983,6 +1983,10 @@ impl SourceView for TracksView {
         is_done
     }
 
+    fn wants_to_keep(&mut self) -> Option<Rc<tmds_core::blocks::BlockFile>> {
+        self.builder.block_to_keep()
+    }
+
     fn your_blocks(&mut self, all: &Rc<[YourBlock]>) {
         self.take_your_blocks(all);
     }

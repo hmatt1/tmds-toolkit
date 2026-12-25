@@ -14,6 +14,9 @@ use tmds_sim::{Buttons, NO_PIECE, RunStart};
 use super::super::made_up::games_track;
 use super::*;
 
+#[path = "share_own_tests.rs"]
+mod own;
+
 const STA: Environment = Environment::Stadium;
 const PERSON: Caller = Caller::Person;
 const PROGRAM: Caller = Caller::Connection(3);
@@ -434,7 +437,7 @@ fn a_file_from_a_stranger_is_whole_or_refused() {
         assert_eq!(e.kind, Kind::RefusedFile, "{}", e.message);
         why(&e).to_owned()
     };
-    assert_eq!(refused(&|j| j["needs"] = 4.into()), "newer");
+    assert_eq!(refused(&|j| j["needs"] = 5.into()), "newer");
     assert_eq!(refused(&|j| j["needs"] = (-1).into()), "not_recognised");
     assert_eq!(refused(&|j| j["format"] = "x".into()), "not_recognised");
     assert_eq!(

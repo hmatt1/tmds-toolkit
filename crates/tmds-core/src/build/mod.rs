@@ -30,6 +30,6 @@ pub use fit::{
 };
 pub use layout::{Block, Layout, MAX_BLOCKS, MakesShapes};
 pub use near::{Crowd, WORTH_A_WORD, fullest};
-pub use own::{About, Carried, MAX_OWN, NotCarried, OwnKey};
+pub use own::{About, Carried, MAX_OWN, NAMELESS, NotCarried, NotGiven, OwnKey};
 pub use puzzle::{NoSolution, NotThis, Puzzle};
 pub use rules::{Cannot, Cells, Placed, Rules};

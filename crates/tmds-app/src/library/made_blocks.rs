@@ -725,7 +725,7 @@ impl TmdsApp {
 
     /// By its id two files are versions of one block. So no second thing gets the id of one that is there, be it in the recycle bin; and an older version that somebody has put back beside the
     /// newer one becomes a block of its own when they change it.
-    fn settle_id(&self, file: &mut BlockFile, before: Option<&Meant>) {
+    pub(super) fn settle_id(&self, file: &mut BlockFile, before: Option<&Meant>) {
         let index = self.desk.library.index();
         let mut all = index.into_iter().flat_map(|i: &Index| &i.items);
         let is = file.id.to_string();

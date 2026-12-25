@@ -5,8 +5,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use eframe::egui;
-use tmds_core::blocks::BlockFile;
+use tmds_core::blocks::{BlockFile, Licence};
 use tmds_core::build::shared::GameTrack;
+use tmds_core::build::{Carried, NAMELESS};
 use tmds_core::tracks::{TrackKind, TrackLibrary};
 use tmds_session::build::{self, BlockKit, TrackFromFile};
 use tmds_session::track_title;
@@ -18,6 +19,8 @@ use crate::rom_source::RomSource;
 pub const ENDING: &str = "tmdstrack";
 /// The one button.
 const OPEN: &str = "Open this track";
+/// Beside each block of somebody's own, here and in the builder.
+pub const KEEP: &str = "Keep this block";
 
 pub fn matches(path: &str, bytes: &[u8]) -> bool {
     extension(path) == ENDING || build::is_a_track(bytes)
@@ -34,6 +37,14 @@ pub fn sentence(text: &str) -> String {
     format!("{}{}.", first.unwrap_or_default(), all.as_str())
 }
 
+/// `1 place`, `5 places`.
+pub fn places(n: usize) -> String {
+    match n {
+        1 => "1 place".to_owned(),
+        n => format!("{n} places"),
+    }
+}
+
 struct TrackPage {
     /// `None`: there is no game yet, and nobody can put it together.
     track: Option<Result<Rc<TrackFromFile>, String>>,
@@ -41,7 +52,11 @@ struct TrackPage {
     rows: Vec<(&'static str, String)>,
     /// What is worth knowing.
     said: Vec<String>,
+    /// The blocks of somebody's own on the track, in words, each as this game has made it.
+    blocks: Vec<(String, Rc<BlockFile>)>,
     wanted: bool,
+    /// Which of these somebody wants to have in their library.
+    keeps: Option<usize>,
 }
 
 /// What it takes to put a track together, out of the reader's own game.
@@ -65,13 +80,40 @@ fn count(n: usize, one: &str, more: &str) -> String {
     }
 }
 
+/// `"Small hill" by Jo (CC-BY-4.0), in 5 places. Made from "Hill" by Al (CC0-1.0).`
+fn in_words(own: &Carried, count: usize) -> String {
+    let about = own.about();
+    let name = match about.name.as_str() {
+        NAMELESS => "A block without a name".to_owned(),
+        name => format!("\"{name}\""),
+    };
+    let by = |author: &Option<String>, licence: &Option<Licence>| {
+        let author = author.as_ref().map(|a| format!(" by {a}"));
+        let licence = licence.as_ref().map(|l| format!(" ({})", l.name()));
+        author.unwrap_or_default() + &licence.unwrap_or_default()
+    };
+    let places = places(count);
+    let mut text = format!("{name}{}, in {places}.", by(&about.author, &about.licence));
+    let before = about.based_on.iter().map(|b| {
+        let name = b.name.as_deref().unwrap_or("one without a name");
+        format!("\"{name}\"{}", by(&b.author, &b.licence))
+    });
+    let before: Vec<String> = before.collect();
+    if !before.is_empty() {
+        text.push_str(&format!(" Made from {}.", before.join(", then ")));
+    }
+    text
+}
+
 impl TrackPage {
     fn new(cx: &OpenContext<'_>) -> Self {
         let mut page = Self {
             track: None,
             rows: Vec::new(),
             said: Vec::new(),
+            blocks: Vec::new(),
             wanted: false,
+            keeps: None,
         };
         let Some(rom) = &cx.game else { return page };
         let Some(kit) = kit(rom) else {
@@ -114,6 +156,10 @@ impl TrackPage {
                 format!("{text} to watch and to race against"),
             ));
         }
+        for (own, count) in layout.own() {
+            let Ok(file) = kit.file_of(own) else { continue };
+            page.blocks.push((in_words(own, count), Rc::new(file)));
+        }
         for bytes in &one.blocks {
             if let Ok(b) = BlockFile::read(bytes) {
                 let by = b.author.map(|a| format!(" by {a}")).unwrap_or_default();
@@ -146,6 +192,11 @@ impl Viewer for TrackPage {
     fn wants_track(&mut self) -> Option<Rc<TrackFromFile>> {
         let one = self.track.as_ref()?.as_ref().ok()?;
         std::mem::take(&mut self.wanted).then(|| Rc::clone(one))
+    }
+
+    fn wants_to_keep(&mut self) -> Option<Rc<BlockFile>> {
+        let (_, file) = self.blocks.get(self.keeps.take()?)?;
+        Some(Rc::clone(file))
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _bytes: &[u8]) {
@@ -189,6 +240,25 @@ impl Viewer for TrackPage {
                     ui.weak(format!("{k}:"));
                     ui.label(v);
                 });
+            }
+            if !self.blocks.is_empty() {
+                ui.add_space(8.0);
+                ui.strong("Blocks of their own on it");
+                ui.add(
+                    egui::Label::new(
+                        "Your own game has just made them. They are on the track in any case. Keep one to build with it on your other tracks.",
+                    )
+                    .wrap(),
+                );
+                let least = egui::vec2(0.0, crate::phone::at_least(ui, 0.0));
+                for (i, (text, _)) in self.blocks.iter().enumerate() {
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(text).wrap());
+                    let button = egui::Button::new(KEEP).min_size(least);
+                    if ui.add(button).clicked() {
+                        self.keeps = Some(i);
+                    }
+                }
             }
             if !self.said.is_empty() {
                 ui.add_space(6.0);

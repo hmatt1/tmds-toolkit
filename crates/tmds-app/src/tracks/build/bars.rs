@@ -15,6 +15,7 @@ use super::words::{self, Help};
 use super::{Act, TracksView, Work};
 use crate::library::store;
 use crate::sounds::panel::{WITH_CARD, button_with_card};
+use crate::viewers::track::KEEP;
 use crate::widgets::{Scale, Widgets};
 
 /// See [`Act::FromHere`].
@@ -251,10 +252,34 @@ impl TracksView {
             // A list spreads its words over the whole width otherwise.
             w.ui.vertical(|ui| ui.weak(details));
         }
+        self.keep_its_blocks(w);
         w.ui.separator();
         let bin = egui::Button::new("Move to the recycle bin");
         if w.button_here(bin, "It can be put back from there") {
             w.studio().wish(Wish::BinTrack(number));
+        }
+    }
+
+    /// Those that have come with it, and are not in the library: *Yours* has them once they are.
+    fn keep_its_blocks(&self, w: &mut Widgets<'_>) {
+        let Some(work) = &self.builder.work else {
+            return;
+        };
+        let yours = &self.builder.yours;
+        let all = yours.not_kept(&work.track.layout);
+        if all.is_empty() {
+            return;
+        }
+        w.ui.separator();
+        w.ui.strong("Blocks that only this track has");
+        for own in all {
+            w.ui.label(format!("\"{}\"", own.about().name));
+            let hover = "Into your library, to build with it on your other tracks";
+            if w.button_here(egui::Button::new(KEEP), hover)
+                && let Ok(file) = work.kit.file_of(&own)
+            {
+                yours.keeps.replace(Some(std::rc::Rc::new(file)));
+            }
         }
     }
 

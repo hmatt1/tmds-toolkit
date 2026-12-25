@@ -1412,6 +1412,94 @@ fn write_hill_review_renders() {
     }
 }
 
+/// Giving away a track with hills on it: the page of whoever gives, and that of the friend.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
+fn write_shared_hills_review_renders() {
+    let dir = folder();
+    let Some(shared) = gpu("write_shared_hills_review_renders") else {
+        return;
+    };
+    for size in [DESKTOP, PHONE] {
+        let start = || {
+            let mut a = App::new(&shared, size, &dir);
+            if size != DESKTOP {
+                crate::phone::has_no_mouse(&a.w.ctx);
+            }
+            a.add_the_game();
+            a.click_if_there("OK");
+            a
+        };
+        let mut a = start();
+        let of = json!({ "of": "sta/practice/0", "name": "Hill climb", "open": true });
+        a.call("build.copy", of);
+        a.settle();
+        let list = {
+            let ask = |name: &str, params| {
+                let mut session = a.app.host.shell().session();
+                session
+                    .call(Caller::Person, name, params)
+                    .expect("an answer")
+            };
+            let got = ask("build.get", json!({ "track": "t1" }));
+            let list = got["list"].as_array().expect("a list").clone();
+            ask("own.new", json!({ "of": "sta/0x02", "open": true }));
+            list
+        };
+        a.settle();
+        a.click("Hill");
+        a.call("own.shape", json!({ "kind": "hill", "height_m": 3 }));
+        a.call("own.set", json!({ "name": "Small hill" }));
+        a.settle();
+        let own = {
+            let session = a.app.host.shell().session();
+            let s = session.state();
+            let kit = s.building.kit().expect("a game").clone();
+            let (_, block) = s.doc.own_blocks().last().expect("a block");
+            let rom = a.app.desk.game.clone().expect("a game");
+            let made = rom.with_views(|_, vfs| block.made_for_a_file(&kit.library().catalog, vfs));
+            let made = made.expect("the game").expect("a hill");
+            let id = tmds_core::blocks::BlockId([7; 8]);
+            let (file, _) = block.next_file(None, &made, [1; 3], (id, None));
+            let own = tmds_core::build::Carried::of(&file).expect("a recipe");
+            own.json().clone()
+        };
+        a.call("own.close", json!({}));
+        a.settle();
+        let all = list.iter().filter(|b| b["block"] == "sta/0x02").take(6);
+        let all: Vec<_> = all
+            .map(|b| json!({ "block": b["block"], "cell": b["cell"] }))
+            .collect();
+        a.call("build.wear", json!({ "blocks": all, "own": own }));
+        a.settle();
+        a.click("More");
+        a.click("Share it");
+        a.click("What this block is called");
+        a.click("Its name");
+        a.save("g1_give");
+        a.tell("g1_give");
+        if a.w.find("Save the file").is_none() {
+            a.reach_in_list("Save the file");
+        }
+        a.click("Save the file");
+        let (name, bytes) = a.app.desk.saver.saved.pop().expect("a file");
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).expect("writes");
+        drop(a);
+        let mut b = start();
+        b.app.loader.load_path(&b.w.ctx, path);
+        b.until(|a| a.app.desk.page == Page::Single);
+        b.settle();
+        b.save("g2_take");
+        b.tell("g2_take");
+        b.click("Keep this block");
+        b.save("g3_kept");
+        b.click("Open this track");
+        b.settle();
+        b.save("g4_open");
+    }
+}
+
 /// The builder: from nothing to a track with a start, a curve and a finish, and what is seen on the way.
 #[test]
 #[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]

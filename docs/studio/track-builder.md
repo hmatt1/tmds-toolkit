@@ -344,12 +344,12 @@ In the list of tracks, *Built here* is a part of **Your tracks**, above *Built i
 
 - In `blocks`, three numbers are a run of a game track: which one of `from`, the first block in the game's order (Rally: every 57 first), how many. Five values are a block of one's own. **One after the other they are the list,** so the order is in it, too, and with it the numbers of checkpoints and the fingerprint.
 - **`from`** can name the same track more than once, each time moved or turned differently: one entry for each round above that found something.
-- **`needs` is 3 for this form.** It was to be 2, but solutions of puzzles took that number first ([more-tracks.md](more-tracks.md)). With 1 or 2, a version from before would take the runs for broken blocks and say *this track is damaged*, instead of *made with a newer version*. The next number, 4, is for blocks of one's own (9.3).
+- **`needs` is 3 for this form.** It was to be 2, but solutions of puzzles took that number first ([more-tracks.md](more-tracks.md)). With 1 or 2, a version from before would take the runs for broken blocks and say *this track is damaged*, instead of *made with a newer version*. With blocks of one's own on the track it is 4 (9.6).
 - **A track with nothing of the game in it, and without ghosts, is written in the plain form** with `needs` 1, or 2 for a solution, which older versions read.
 - **It is never stored.** Whoever opens it gets a plain track, with a new id. A track of the library in this form is refused with `why`: `shared`.
 - **What goes along is a list of what may,** not the stored file less something. Never: `id`, `before`, `times`, `changed`, `begun_from`, `source`, goals, and fields that this version doesn't know. `kind`, `time_of_day` and `difficulty` go out and come in with the words that this version knows, and no others: anything else could be somebody's own text. **Only if ticked, and nothing is ticked to begin with:** `name`, `author`, each ghost, each block of one's own. Without the track's name the file is called `Track_for_a_friend.tmdstrack`, since its own name would tell it.
 - **`ghosts`** (10 at most) are whole ghost files that were driven on exactly this layout. The driver's name, the day, the track's layout and every part that this version doesn't know are taken out first (`tmds_sim::ghost::write_to_share`); the layout would bring back what is the game's. **Whose they are:** the page calls only those the person's that are known to be. Those of which nobody has said it stand apart, under *Nobody has said whose these are*; those out of a file or by a program are not offered. `build.export` refuses what is not known to be driven here or by the person (`not_yours`), unless `ghosts_of_others` says so, and its answer names them. **An unchanged copy that was kept as a run is the drive of whoever drove its original,** also if a program has made the copy; if the original is gone, nobody knows.
-- **`own_blocks`** (4 at most) are `.tmdsblock` files, whole. The builder has only the game's blocks so far, so a track never needs one; **a ghost does** if it was driven with one in place of the game's. The rule for sharing a block holds ([own-blocks.md](own-blocks.md) 1.1): nothing of the game found, all of it compared, and nobody wants to be asked first. **That holds for every block it is based on, too:** a change of somebody's block has no licence of its own, so what counts is what all makers before have said, and one who has said nothing has not said yes. **Its own licence may not allow more than any of theirs** (`Licence::may_follow`), and without one it only goes along if all of theirs are CC0 or CC-BY. The page says what goes along with it: its name, its maker, its licence, the day it was changed, and names, makers and licences of the blocks it is based on. As long as pictures can't be compared, no block with a look goes along. **A ghost whose block is not in the file says so on both sides,** with the game's block it stands for: the ghost itself holds the checksums.
+- **`own_blocks`** (4 at most) are `.tmdsblock` files, whole. A track has its own ones in it (9.6) and needs no such file; **a ghost does** if it was driven with one in place of the game's. The rule for sharing a block holds ([own-blocks.md](own-blocks.md) 1.1): nothing of the game found, all of it compared, and nobody wants to be asked first. **That holds for every block it is based on, too:** a change of somebody's block has no licence of its own, so what counts is what all makers before have said, and one who has said nothing has not said yes. **Its own licence may not allow more than any of theirs** (`Licence::may_follow`), and without one it only goes along if all of theirs are CC0 or CC-BY. The page says what goes along with it: its name, its maker, its licence, the day it was changed, and names, makers and licences of the blocks it is based on. As long as pictures can't be compared, no block with a look goes along. **A ghost whose block is not in the file says so on both sides,** with the game's block it stands for: the ghost itself holds the checksums.
 - **How large:** a copy of Stadium A1 with six blocks more has 407 bytes with its name. A drive of 4 s straight on adds 4.3 KB, so about 65 KB for each minute; curves take more. 3 MB at most.
 
 **Whoever opens it** puts it together from their own game and compares the result with `layout`. Another result is refused. (Another edition of the game may have other tracks.) **`layout` is compulsory in this form:** without it nobody would notice that it became another track.
@@ -526,7 +526,7 @@ Puzzles with their stock of blocks (`more-tracks.md` 3) can follow after step 2.
 
 **After the review,** before anything was built on it: undo goes back to a state, whoever made it (5.2); a way back over visits already in step 1 (4.4); two windows, and programs on a copy (4.3); ids of three kinds (5.4); a block is named by what it is and its cell (5.3); names like `sta/0x07`, `rotation`, `occupied`, lists (5.3); times as a list, and all of the game's own fields in the file from the start (4.5); sharing compares with the game's tracks and never believes a file (4.6).
 
-## 9. Blocks of one's own in the builder (decided; step A is built)
+## 9. Blocks of one's own in the builder (decided; steps A and B are built)
 
 *I made a hill, now I want to build with it.* It is way 2 of [own-blocks.md](own-blocks.md) 3: beside the game's block, at other places of the same track. The blocks come from the block editor (`block-editor.md`, on its own branch). **(read)** is from the code or those pages, **(?)** is a guess.
 
@@ -613,14 +613,31 @@ commands (`build.wear`, `own` in `build.place` and `build.get`), and the app's t
 
 ### 9.6 Sharing
 
+**Built** (step B): the form in `tmds-core/src/build/shared.rs` and `tmds-session/src/build/share.rs`, what of a block goes along in `Carried::to_give`, the pages in `library/give.rs` and `viewers/track.rs`.
+
 **The rule of 4.6 holds, and the recipe makes it possible at all.** A block out of the editor is made from the game's, and as a file it can never go along: *it was made from something of the game*. Its recipe has nothing of the game in it, and the friend's own game makes the block. Another result than the checksum is refused.
 
-- **What is the game's is compared with the game's blocks in place of one's own** (`plain()`). Otherwise a copy of Stadium A1 with hills would go out as somebody's own track. In the file the blocks are runs, and `wears` says which places wear what.
-- **Each place that wears one counts as changed.** So Stadium A1 with five hills can be shared, though all of its blocks stand where the game has them. The file has none of them.
-- **Whoever wants to be asked is asked:** licence and `based_on` as for a block's file, and the page names what goes along: name, maker, those it is based on.
-- **A block whose shape is in the track** (step C) goes along only under the rule for files, or not at all. Then the track can't be shared, and the page says which block it is: without it, it would be another track.
-- **A ghost's block** needs no file of its own any more if the track carries it.
-- **Until step B** *Share it* says: *This track has a block of your own on it. That can't be shared yet.*
+```json
+{ "format": "tmds-track", "version": 4, "needs": 4, "from": [{ "track": "sta/easy/0", "moved": [0, 0, 0], "rotation": 0 }],
+  "blocks": [[0, 0, 41]], "wears": [[3, 2, 0], [9, 3, 0]],
+  "own": [{ "stands_for": "sta/0x02", "ground": "9c1e...", "raised": "77e0...", "recipe": { "version": 1, "rule": 1, "base": "sta/0x02", "cells": [1, 1], "heights": [["..."]] },
+            "id": "5f0c9a1be2d34477", "revision": 7, "name": "Block from a friend", "author": null, "licence": null, "based_on": null }] }
+```
+
+- **What is the game's is compared with the game's blocks in place of one's own.** Otherwise a copy of Stadium A1 with hills would go out as somebody's own track. In the file the blocks are runs, and `wears` says which places of the whole list wear what, those in runs included.
+- **What goes along of a block is put together out of what may** (`Carried::to_give`), and is not the block less something: the game's block that it stands for, how high its points are pulled, its grounds and holes, two checksums, `id` and `revision`, and what its makers have said.
+  Fields that this version doesn't know do not go, in the plain form neither. A recipe with something unknown in it keeps the track here: nobody could say what that is.
+- **Each place that wears one counts as changed.** So Stadium A1 with five hills can be shared, though all of its blocks stand where the game has them. The file has none of them. With four it is still Stadium A1, and the page says so.
+- **What blocks are called, and who has made them, goes along only if ticked,** as every name. Without that they are called *Block from a friend*.
+- **Whoever wants to be asked is asked** (`makers_allow`, the one rule for a block's file as well): licence and `based_on`. Then the track stays here, since without the block it would be another one, and the page says for which block and why. **Whoever has given a licence, or is a maker before, is
+  named in any case,** and the page shows with what.
+- **`id` and `revision` go along always:** so a newer version from the same friend is known as one (9.4). They are made by chance and say nothing of anybody; two files with one block can be told to be from one hand.
+- **A block whose shape is in the track** (step C) goes along only under the rule for files, or not at all. Then the track can't be shared, and the page says which block it is.
+- **A drive needs no file of a block that is on the track.** It was driven there only if the whole layout is the same: other hills in the same places are another track.
+- **The friend's page** names each block, its maker and its licence, and in how many places it stands. ***Keep this block*** puts it into their library, there and under *More* in the builder, where it stands as long as the library doesn't have it. If another block there has its id, it gets one of its own.
+- **Refused:** what a stranger's file says of a block is read as in a track's own file (9.3); a place that wears two, a block that stands nowhere, and more than 32 are *damaged*; a shape that this game doesn't make is `own_block`. With `needs` 3 nobody looks for blocks, and then the layout is another one.
+- **Checked by** `share_own_tests.rs` (each field of such a file is on a list, down to the last value) and `tmds-core/tests/own_in_a_track.rs`: all races and platform tracks of the game with 874 blocks changed by chance have no block of the game in the file, only runs, and come out the same. All blocks
+  of one track take 22 KB at most.
 
 ### 9.7 Older versions, and the real DS
 
@@ -692,6 +709,9 @@ commands (`build.wear`, `own` in `build.place` and `build.get`), and the app's t
 - **The way into the editor and back is one step** (`Session::settle_block`): undo then goes on with the track, and does not stop at each point that was pulled.
 - **A block that could not be stored** goes onto the track all the same.
 - ***Everywhere on this track*** is beside *Change this block* as long as the chosen block is one's own and others of its kind are not the same.
+- **From wherever somebody has gone to change a block,** undo is about their track again once they are back at it, by the button and by the key. (Before, the key led into the block first, and the button was grey meanwhile.)
+- **How long it takes** (measured, release, a fast computer with Vulkan; `thirty_two_different_hills_are_there_at_once`): a track with 32 different hills opens in 15 to 17 ms, half painted in 16 to 18, with 32 straights in 7. All of it is there in the first picture, and nothing flat is seen before. To drive on they are made in 13 to
+  18 ms, once, when the library brings the track. **In a browser (estimated, not measured):** by the 1.4 that the simulation takes longer there, some 50 ms for both together on such a computer, and a quarter of a second on a phone, if that takes five times as long. The window stands still for that long.
 - **The question about a newer one** takes the place of the sentence below the picture, with *Use it here* and *Leave it*. Whoever has left it is asked again when there is a still newer one, or the next time the toolkit is opened.
 - **A track as a 3D model** has the game's flat blocks in place of one's own, and its card says so.
 - **Checked by** `build/yours_tests.rs` (seen pixel by pixel on the track, in the hand, in a test drive, in a race at each time of day, and for a film; 390, 360, 844 and 667 points) and `library/own_on_built_tests.rs` (the whole way through the library).
