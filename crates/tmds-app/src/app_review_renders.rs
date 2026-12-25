@@ -67,6 +67,34 @@ impl<'g> App<'g> {
         a
     }
 
+    /// As with the options at the start of the program (`docs/app.md`).
+    fn show(&mut self, view: &str, select: &str, ghosts: Option<(&str, f64)>) {
+        let startup = Startup {
+            view: Some(view.to_owned()),
+            select: Some(select.to_owned()),
+            ghosts: ghosts.map(|g| g.0.to_owned()),
+            time: ghosts.map(|g| g.1),
+            ..Startup::default()
+        };
+        self.app.apply_startup(&startup);
+        assert_eq!(self.app.error, None, "{view}, {select}");
+        self.settle();
+    }
+
+    /// The app opens on **Home**. Whoever builds or plays has opened a track first.
+    fn on_a_track(&mut self) {
+        self.show("Tracks", "sta/practice/0", None);
+    }
+
+    /// Out of the list of all tracks, as somebody does it.
+    fn opens_from_the_list(&mut self, track: &str) {
+        self.go(Page::Tracks);
+        if self.w.find(track).is_none() {
+            self.reach_in_list(track);
+        }
+        self.press_last(track);
+    }
+
     fn frame(&mut self) -> Duration {
         self.app.host.turn_by(&self.w.ctx, 1.0 / 60.0);
         self.app.films.turn(&self.w.ctx, &self.app.host);
@@ -326,6 +354,7 @@ fn write_film_review_renders() {
     for size in [DESKTOP, PHONE] {
         let mut a = App::with_the_game(&shared, size, &dir);
         a.click_if_there("OK");
+        a.on_a_track();
         a.call("lines.set", json!({ "shown": true }));
         a.call("playback.play", json!({ "go_behind": true }));
         for _ in 0..400 {
@@ -384,6 +413,7 @@ fn write_programs_video_review_renders() {
     for size in [DESKTOP, PHONE] {
         let mut a = App::with_the_game(&shared, size, &dir);
         a.click_if_there("OK");
+        a.on_a_track();
         // As it is chosen in a dialog, without the long form of a path.
         let shown = videos
             .to_str()
@@ -475,17 +505,15 @@ fn write_phone_review_renders() {
         a.add_the_game();
         a.look("02_game");
         a.click_if_there("OK");
-        a.look("03_race");
-        if a.w.find("Stadium A2").is_none() {
-            a.press_last("Stadium A1");
-        }
+        a.look("03_home");
+        a.go(Page::Tracks);
         a.look("04_list");
-        a.press_last("Stadium A2");
+        a.opens_from_the_list("Stadium A2");
         a.look("05_chosen");
         a.press_last("Overview");
         a.look("06_cameras");
         a.close();
-        a.press_last("More");
+        a.press_if_there("More");
         a.look("07_more");
         a.close();
         a.press_last("Details");
@@ -493,10 +521,9 @@ fn write_phone_review_renders() {
         a.press_ghosts();
         a.look("09_ghosts");
         a.press_last("Details");
-        a.press_last("Tracks");
-        a.look("10_views");
-        a.close();
-        a.press_last("Library");
+        a.go(Page::More);
+        a.look("10_more");
+        a.go(Page::Library);
         a.look("11_library");
         a.app.desk.page = crate::app::Page::Views;
         a.settle();
@@ -525,26 +552,28 @@ fn write_phone_review_renders() {
         a.look("16_kept");
         a.click_if_there("OK");
         a.look("17_after");
-        a.press_last("Edit");
-        a.look("18_edit");
-        a.press_last("Close");
-        a.press_last("Save as video\u{2026}");
+        if a.press_if_there("Edit") {
+            a.look("18_edit");
+            a.press_last("Close");
+        }
         if a.w.find("Save as video\u{2026}").is_none() {
             a.press_last("More");
-            a.press_last("Save as video\u{2026}");
         }
+        a.press_last("Save as video\u{2026}");
         a.look("19_video");
         a.press_last("Close");
         a.press_last("Details");
         a.press_ghosts();
         a.look("20_against");
-        a.press_last("Against: My best");
-        a.look("21_rivals");
-        a.close();
-        a.press_last("Close");
-        let is_phone = crate::phone::held(&a.w.ctx) != crate::phone::Held::No;
-        a.press_last(if is_phone { "Stadium A2" } else { "List" });
-        a.press_last("Stadium A1");
+        // It is called after whoever is raced.
+        let mut all = a.w.places.iter().map(|(t, _)| t.trim().to_owned());
+        let against = all.find(|t| t.starts_with("Against"));
+        if against.is_some_and(|text| a.press_if_there(&text)) {
+            a.look("21_rivals");
+            a.close();
+        }
+        a.press_if_there("Close");
+        a.opens_from_the_list("Stadium A1");
         a.hunt(1, 0);
         a.look("22_finish_rolls");
         for _ in 0..200 {
@@ -722,17 +751,11 @@ fn write_phone_building_renders() {
         a.settle();
         a.add_the_game();
         a.click_if_there("OK");
-        a.press_last("Stadium A1");
-        a.press_last("Your tracks");
-        a.look("30_your_tracks");
-        let mut all = a.w.places.iter();
-        let of_the_game = all
-            .find(|(t, _)| t.trim() == "Stadium")
-            .map(|(_, r)| r.center());
-        a.click_at(of_the_game.expect("the kinds of tracks"));
-        a.settle();
-        a.look("31_list");
-        a.press_last("Build a track");
+        a.go(Page::Tracks);
+        a.look("30_list");
+        a.go(Page::Build);
+        a.look("31_your_tracks");
+        a.press_last("Stadium");
         a.look("32_new");
         a.put(true);
         a.put(true);
@@ -760,10 +783,7 @@ fn write_phone_building_renders() {
         a.settle();
         a.look("39_closed");
         // The first puzzle.
-        a.app.source_views[0]
-            .select("puz/easy/0")
-            .expect("a puzzle");
-        a.settle();
+        a.show("Tracks", "puz/easy/0", None);
         a.look("40_puzzle");
         a.press_last("Details");
         a.look("41_puzzle_details");
@@ -774,10 +794,7 @@ fn write_phone_building_renders() {
         a.call("build.close", json!({}));
         a.settle();
         // A race that somebody has tried three times.
-        a.app.source_views[0]
-            .select("sta/practice/0")
-            .expect("a race");
-        a.settle();
+        a.on_a_track();
         a.hunt(1, 0);
         for _ in 0..200 {
             a.frame();
@@ -812,10 +829,7 @@ fn write_phone_building_renders() {
         a.settle();
         a.look("49_all_of_it");
         a.call("build.close", json!({}));
-        a.app.source_views[0]
-            .select("sta/practice/0")
-            .expect("a race");
-        a.settle();
+        a.on_a_track();
         a.press_last("Details");
         a.press_last("Track");
         a.look("45_tries_in_details");
@@ -930,6 +944,16 @@ impl App<'_> {
         self.settle();
     }
 
+    /// The same for a button that not every size of window has: a phone on its side cannot edit, and a tablet has no *More*. Whether it was there.
+    fn press_if_there(&mut self, text: &str) -> bool {
+        let is_it = |t: &str| t.trim().lines().next() == Some(text);
+        let is_there = self.w.places.iter().any(|(t, _)| is_it(t));
+        if is_there {
+            self.press_last(text);
+        }
+        is_there
+    }
+
     /// Closes what has opened over the rest.
     fn close(&mut self) {
         let app = &mut self.app;
@@ -983,6 +1007,7 @@ fn write_app_review_renders() {
         a.save("2_game");
         a.tell("2_game");
         a.click_if_there("OK");
+        a.on_a_track();
         a.call(
             "ghosts.set",
             json!({ "ghosts": ["silver", "bronze"], "shown": true }),
@@ -1015,6 +1040,8 @@ fn write_app_review_renders() {
         a.call("drive.hold", json!({ "accelerate": true }));
         a.call("drive.step", json!({ "steps": 420 }));
         a.settle();
+        // The keys come by themselves with the first drive.
+        a.click_if_there("Close");
         a.save("6_drive");
         a.tell("6_drive");
         a.click("Keys");
@@ -1031,21 +1058,20 @@ fn write_app_review_renders() {
         a.tell("8_kept");
         a.click_if_there("OK");
         a.call("ghosts.set", json!({ "ghosts": "g1", "opacity": 0.5 }));
-        a.click_if_there("Details");
+        if a.w.ghosts_tab().is_none() {
+            a.click("Details");
+        }
         a.press_ghosts();
         a.save("9_list");
-        // On a phone the list has all of the window.
-        a.click_if_there("Details");
         a.call("playback.play", json!({}));
         for _ in 0..200 {
             a.frame();
         }
         a.save("9_own_playing");
         a.call("playback.pause", json!({}));
-        a.click_if_there("Library");
+        a.go(Page::Library);
         a.save("10_library");
-        a.click_if_there("Sounds");
-        a.click_if_there("Stadium race music");
+        a.show("Sounds", "Stadium race music", None);
         a.save("11_music");
     }
 }
@@ -1252,6 +1278,7 @@ fn write_builder_touch_review_renders() {
         }
         a.settle();
         a.click_if_there("OK");
+        a.on_a_track();
         a.call(
             "build.new",
             json!({ "environment": "stadium", "open": true }),
@@ -1323,6 +1350,7 @@ fn write_finding_review_renders() {
         a.save("find_1_start");
         a.add_the_game();
         a.click_if_there("OK");
+        a.on_a_track();
         a.save("find_2_race");
         if a.w.ghosts_tab().is_none() {
             a.press_last("Details");
@@ -1335,7 +1363,7 @@ fn write_finding_review_renders() {
         } else {
             a.click("Programs and AI");
             a.save("find_4_programs");
-            a.click("Programs and AI");
+            a.on_a_track();
         }
         if size == SMALL_TABLET {
             continue;
@@ -1361,14 +1389,16 @@ fn write_finding_review_renders() {
         a.save("find_5_test_drive");
         a.click("Race it");
         a.save("find_6_race_it");
-        a.press_last("Library");
+        a.go(Page::Library);
         a.save("find_7_library");
+        // The ways to the guide are under *About*.
+        a.go(Page::Settings);
         let middle = eframe::egui::vec2(size[0] as f32 / 2.0, size[1] as f32 / 2.0);
         let app = &mut a.app;
         a.w.scroll_at(middle.to_pos2(), "How to use it", |ui| {
             eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
         });
-        a.save("find_8_library_below");
+        a.save("find_8_settings_below");
     }
 }
 
@@ -1387,6 +1417,7 @@ fn write_hill_review_renders() {
         }
         a.add_the_game();
         a.click_if_there("OK");
+        a.on_a_track();
         let new = json!({ "environment": "stadium", "open": true });
         a.call("build.new", new);
         a.settle();
@@ -1424,7 +1455,12 @@ fn write_hill_review_renders() {
             LYING => 300.0,
             _ => 0.0,
         };
-        for down in [0.42, 0.46, 0.5, 0.54, 0.38] {
+        // Upright the picture is only the upper part of the window.
+        let downs = match size {
+            PHONE => [0.32, 0.35, 0.3, 0.38, 0.42],
+            _ => [0.42, 0.46, 0.5, 0.54, 0.38],
+        };
+        for down in downs {
             if a.w.find("Change this block").is_none() {
                 a.click_at(eframe::egui::pos2(left + (w - left) / 2.0, h * down));
             }
@@ -1495,6 +1531,7 @@ fn write_shared_hills_review_renders() {
             }
             a.add_the_game();
             a.click_if_there("OK");
+            a.on_a_track();
             a
         };
         let mut a = start();
@@ -1830,11 +1867,9 @@ fn write_builder_review_renders() {
         a.settle();
         a.click_if_there("OK");
         let is_phone = size == PHONE;
-        if is_phone {
-            a.click("List");
-        }
+        a.go(Page::Build);
         a.save("b0_list");
-        a.click("Build a track");
+        a.click("Stadium");
         a.save("b1_new");
         a.tell("b1_new");
         a.put(is_phone);
@@ -1916,10 +1951,7 @@ fn write_builder_review_renders() {
         a.save("d4_left_the_road");
         a.call("build.close", json!({}));
         a.settle();
-        if a.w.find("Your tracks (").is_none() {
-            a.click("List");
-        }
-        a.click("Your tracks (");
+        a.go(Page::Build);
         a.save("c4_your_tracks");
         // Beside two from a save, which is made up.
         let mut image = crate::test_saves::Image::default();
@@ -1932,9 +1964,7 @@ fn write_builder_review_renders() {
         std::fs::write(&file, image.build()).expect("writes");
         a.app.loader.load_path(&a.w.ctx, file);
         a.settle();
-        if a.w.find("Your tracks (").is_none() {
-            a.click("List");
-        }
+        a.go(Page::Build);
         a.save("c5_with_a_save");
         let layout = {
             let session = a.app.host.shell().session();
@@ -1947,7 +1977,7 @@ fn write_builder_review_renders() {
         for v in &mut a.app.source_views {
             v.open_track(layout.expect("a layout"));
         }
-        a.settle();
+        a.go(Page::Views);
         a.save("c6_shown");
         if size == PHONE {
             a.click("Details");
@@ -1996,7 +2026,7 @@ fn write_builder_review_renders() {
         if size != DESKTOP {
             continue;
         }
-        // For the README.
+        // A longer one, and the card beside *Sound*.
         a.call(
             "build.new",
             json!({ "environment": "stadium", "open": true, "name": "My first track" }),
@@ -2026,7 +2056,7 @@ fn write_builder_review_renders() {
             });
         }
         a.settle();
-        a.save("e0_readme");
+        a.save("e0_longer");
         let arrow = a.w.sound_arrow().expect("the arrow");
         a.click_at(arrow);
         a.save("e1_sound");
@@ -2045,6 +2075,7 @@ fn write_sharing_review_renders() {
     for size in [DESKTOP, PHONE] {
         let mut a = App::with_the_game(&shared, size, &dir);
         a.click_if_there("OK");
+        a.on_a_track();
         let of = json!({ "of": "sta/practice/0", "name": "Evening round", "open": true });
         a.call("build.copy", of);
         a.settle();
@@ -2052,7 +2083,7 @@ fn write_sharing_review_renders() {
         a.save("s0_more");
         a.click("Share it");
         a.save("s1_still_the_games");
-        a.click("Back");
+        a.click("    The builder");
         for z in 0..6 {
             let block = json!({ "block": "sta/0x02", "cell": [19, 0, z] });
             a.call("build.place", json!({ "blocks": [block], "replace": true }));
@@ -2080,7 +2111,7 @@ fn write_sharing_review_renders() {
         a.click("not finished, \"Drive 1\"");
         a.click("Save the file");
         a.save("s4_saved");
-        a.click("Library");
+        a.go(Page::Library);
         let export = "Export my library\u{2026}";
         if a.w.find(export).is_none() {
             a.reach_in_list(export);

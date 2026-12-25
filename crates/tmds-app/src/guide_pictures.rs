@@ -75,20 +75,6 @@ impl App<'_> {
         done.unwrap_or_else(|e| panic!("{name}: {e}"))
     }
 
-    /// As with the options at the start of the program (`docs/app.md`).
-    fn show(&mut self, view: &str, select: &str, ghosts: Option<(&str, f64)>) {
-        let startup = Startup {
-            view: Some(view.to_owned()),
-            select: Some(select.to_owned()),
-            ghosts: ghosts.map(|g| g.0.to_owned()),
-            time: ghosts.map(|g| g.1),
-            ..Startup::default()
-        };
-        self.app.apply_startup(&startup);
-        assert_eq!(self.app.error, None, "{view}, {select}");
-        self.settle();
-    }
-
     /// Ready to drive against gold.
     fn begins(&mut self, track: &str) {
         self.show("Tracks", track, Some(("gold", 0.0)));
