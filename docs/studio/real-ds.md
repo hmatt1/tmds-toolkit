@@ -1,7 +1,7 @@
 # Own blocks in the real game (M25): what an experiment has shown
 
 Made on 2026-12-24 with changed copies of the owner's own game, in two emulators. It answers questions 2, 3 and 4 of [tracks-and-blocks.md](tracks-and-blocks.md), "To find out first".
-**(measured)** was tried in the real game in an emulator, **(read)** is from the decompilation (`file:line`). Nothing of this is built into the toolkit yet.
+**(measured)** was tried in the real game in an emulator, **(read)** is from the decompilation (`file:line`). What the toolkit does with it now: [own-blocks.md](own-blocks.md), the copy of the game in 7.
 
 ## In short
 
@@ -38,6 +38,8 @@ All files are in `vfs.zip` ([vfs.md](../formats/vfs.md)). It is the **last** thi
 3. **End record of the zip:** where the central directory begins.
 4. **`vfs.bin` and `vfs.dat` stay as they are:** they count from the beginning of the central directory, not of the file.
 5. **The ROM's file table:** the end of `vfs.zip`. **Header:** the used size (0x80) and the header's own CRC (0x15E).
+
+**The toolkit does it otherwise now** ([own-blocks.md](own-blocks.md) 7.1): the archive keeps its place and its size, so 3 and 5 are not needed, and the seals behind the header stay whole.
 
 **There is no check in the game.** Its unzip was built without the CRC (`src/vendor/zlib/minizip/unzip.c:15`), and no code of the game looks at the ROM as a whole (read). Only the sizes have to agree in both places. A copy
 with nothing changed comes out byte for byte the same as the original.
@@ -149,6 +151,7 @@ so it counts twice, once in each model that has it. `Placement::game_memory` nee
 
 ### 3.4 The ROM
 
+- **The toolkit's own copies use another room:** the 147 442 bytes of names within the archive that the game skips ([own-blocks.md](own-blocks.md) 7.1). What follows is behind the archive, and using it changes the table of files.
 - 133 620 bytes are free. Packing all files again as well as zlib can gives about 130 000 more (worked out from samples).
 - The hill with its texture takes 8.3 KB packed. The game's own blocks take about 6 KB (near, far and collision).
 - So 15 to 20 blocks fit, twice as many after packing again, and more than anybody needs in a copy of 64 MB.
@@ -199,16 +202,16 @@ so it counts twice, once in each model that has it. `Placement::game_memory` nee
 
 | Step | What | Depends on |
 |---|---|---|
-| 1 | **Blocks laid over the game's files** in the toolkit: the app and the simulation use a changed model and `.hzc` without a copy of the ROM | nothing. It is what M23 needs, too |
-| 2 | **Writer for `.hzc`** in `tmds-core`, with the game's own `buildGrid` as a comparison | small; the crude one here has about 50 lines |
+| 1 (done) | **Blocks laid over the game's files** in the toolkit: the app and the simulation use a changed model and `.hzc` without a copy of the ROM | nothing. It is what M23 needs, too |
+| 2 (done) | **Writer for `.hzc`** in `tmds-core`, with the game's own `buildGrid` as a comparison | small; the crude one here has about 50 lines |
 | 3 | **Writer for `.nsbmd` with `TEX0`:** strips, few corners, small textures | the way in from Blender (M22). The crude one here has about 200 lines and makes no strips |
-| 4 | **The copy:** the archive, the file table, the header; a BPS file | about 100 lines here |
+| 4 (done, for shapes) | **The copy:** the archive, the file table, the header; a BPS file | about 100 lines here |
 | 5 | **Measuring before:** polygons and corners along a track, textures, memory | the camera and the drives are there; the limits are in 3 |
 | 6 | Adding blocks: writers for Lua chunks and the index | 1 to 4, and a try of its own first |
 
 ## 7. Not proven
 
-- **A real console.** Two emulators only. The header of late DS games has a signature behind it (0xF80), and this ROM has one. The copies change the header (0x80, 0x15E). Whether a DSi or 3DS minds that was not tried. The two fields could also be left
+- **A real console.** Two emulators only. The header of late DS games has a signature behind it (0xF80), and this ROM has one. The copies of this experiment change the header (0x80, 0x15E) and the table of files. Whether a DSi or 3DS minds that was not tried. **The toolkit's own copies change neither** ([own-blocks.md](own-blocks.md) 7.1), and no console has tried those either. The two fields could also be left
   as they are, since the game does not read them; not tried either.
 - That a greedy block is no slower on a console. The emulator's drawing is faster than the real one.
 - Pictures along a track with new blocks in Desert and Rally: there only what is driven on was changed.

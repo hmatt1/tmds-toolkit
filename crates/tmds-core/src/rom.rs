@@ -13,6 +13,9 @@ pub const SUPPORTED_SHA1_HEX: &str = "cb3d7bc711edd63b3a079375bbab719d8f6f1ade";
 /// Size of the supported image in bytes (32 MiB).
 pub const SUPPORTED_SIZE: usize = 0x0200_0000;
 
+/// The check value of the supported ROM's header.
+pub const SUPPORTED_HEADER_CRC: u16 = 0x890F;
+
 /// Bytes of the header the decoder reads.
 pub const HEADER_LEN: usize = 0x200;
 
@@ -31,6 +34,11 @@ pub enum RomError {
         "unsupported ROM: SHA-1 {sha1} ({detail}). Only TrackMania DS (USA), SHA-1 {SUPPORTED_SHA1_HEX}, is supported"
     )]
     Unsupported { sha1: String, detail: String },
+    /// As large as the supported ROM and with its header, but something in it is other than there: a copy with blocks of one's own ([`crate::game_copy`]) for example.
+    #[error(
+        "this is a changed copy of the game, or a damaged one: its SHA-1 is {sha1}. Open the original, SHA-1 {SUPPORTED_SHA1_HEX}"
+    )]
+    ChangedCopy { sha1: String },
     #[error("file too short for an NDS header: {len} bytes (need {HEADER_LEN})")]
     TooShort { len: usize },
     #[error("NDS header CRC-16 mismatch: stored {stored:#06x}, computed {computed:#06x}")]
@@ -111,6 +119,10 @@ pub fn identify(data: &[u8]) -> Result<String, RomError> {
 /// For callers that hashed the bytes themselves (an app hashing in time slices) and found a mismatch.
 pub fn unsupported_error(data: &[u8], sha1_hex: &str) -> RomError {
     let sha1 = sha1_hex.to_ascii_lowercase();
+    let is_ours = |h: &Header| h.header_crc == SUPPORTED_HEADER_CRC && &h.game_code == b"CTRE";
+    if data.len() == SUPPORTED_SIZE && Header::parse(data).is_ok_and(|h| is_ours(&h)) {
+        return RomError::ChangedCopy { sha1 };
+    }
     let detail = match (slice(data, 0, 12), slice(data, 0x0C, 4)) {
         (Some(title), Some(code)) => format!(
             "header title {:?}, game code {:?}, {} bytes",

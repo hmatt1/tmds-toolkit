@@ -23,6 +23,7 @@ mod ghosts_cmd;
 mod drive_cmd;
 // M23.
 mod blocks_cmd;
+mod into_game_cmd;
 // A-core (M7).
 mod images_cmd;
 mod lift_cmd;
@@ -174,6 +175,11 @@ enum BlocksCommand {
     ///
     /// So far only what is driven on is changed: the game's own block is seen there.
     Lift(Box<lift_cmd::LiftArgs>),
+    /// Make a copy of your game with blocks of your own in it, for an emulator. Your ROM stays as it is; the copy is a new file. It is read again and compared before this says that it worked.
+    ///
+    /// First it says which block takes the place of which, which of the game's tracks change, and whether there is room. Without --output and --patch that is all it does. For now
+    /// only what is driven on comes into the copy, and the look stays the game's.
+    IntoGame(into_game_cmd::IntoGameArgs),
 }
 
 #[derive(Subcommand)]
@@ -807,6 +813,9 @@ fn main() -> ExitCode {
         Command::Blocks {
             command: BlocksCommand::Lift(args),
         } => lift_cmd::lift(&args).and_then(|text| write_stdout(text.as_bytes())),
+        Command::Blocks {
+            command: BlocksCommand::IntoGame(args),
+        } => into_game_cmd::into_game(&args).and_then(|text| write_stdout(text.as_bytes())),
         Command::Images {
             command: ImagesCommand::List { rom, json },
         } => images_list(&rom, json),

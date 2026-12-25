@@ -42,6 +42,12 @@ pub fn sample_files() -> Vec<SynthFile> {
             data: b"x".repeat(3000),
             deflate: true,
         },
+        // Its name ends as another one does, as many in the game's.
+        SynthFile {
+            name: "Scripts/config/oldvehicles.luac",
+            data: b"old".to_vec(),
+            deflate: false,
+        },
     ]
 }
 

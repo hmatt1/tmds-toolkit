@@ -40,3 +40,6 @@ p1-straight drive3 2219 replay 9ee8dbb4fd3056faa4e89d0b5f243f9cb7638fdf
 p2-turbo drive1 1030 replay c7f6b4b1114bc5be8dd38828012ac29b405c3fa0
 p2-turbo drive2 1080 replay 099a326f6ab8fc8ca54802ba83c472d75779b7f1
 p2-turbo drive3 1395 replay c3e80a200e76e6fa07b23ea2461bee0d6d437085
+c1-two-blocks full 707 replay fecb5db5e150ba2d4a3a121ccf0b10916f4765c5
+c1-two-blocks tap1 1432 replay b26cb116c039e131774e7e6991ac9e13e7af6306
+c1-two-blocks tap2 738 race 112e2bbfb11799835a2db051b187116aeee48f2e

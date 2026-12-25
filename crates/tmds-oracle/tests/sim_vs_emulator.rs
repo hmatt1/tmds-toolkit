@@ -646,19 +646,7 @@ fn compare_wearing(
             format!("{} with other blocks", course.name),
         ))
     };
-    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
-    let header = Reader::read(lines.next().ok_or("an empty trace")?)?;
-    if header.get("format").text() != "tmds-emulator-trace" || header.get("version").number() != 1 {
-        return Err("not a trace of version 1".into());
-    }
-    let steps: Vec<Json> = lines.map(Reader::read).collect::<Result<_, _>>()?;
-    let promised = header.get("steps").number();
-    if promised != steps.len() as i64 {
-        return Err(format!("cut short: {} of {promised} steps", steps.len()));
-    }
-    if let Some(i) = (0..steps.len()).find(|&i| steps[i].get("step").number() != i as i64) {
-        return Err(format!("step {i} is missing or in another place"));
-    }
+    let (header, steps) = whole_trace(text)?;
     // The track with these pieces. Newer traces say which balloon carried it; for the older ones both meshes are tried.
     let balloon = header.find("balloon_variant").map(|v| v.number() as u8);
     let pieces: Vec<[i64; 5]> = header
@@ -753,6 +741,96 @@ fn solved_course(puzzle: &Puzzle, layout: &Layout, balloon: u8) -> Result<Course
     let track = tracks().solution(vfs(), puzzle, layout, options);
     let name = format!("{} solved (balloon {balloon})", puzzle.source.name());
     Ok(Course::of(track.map_err(|e| e.to_string())?, name))
+}
+
+/// The header of a trace and all of its steps.
+fn whole_trace(text: &str) -> Result<(Json, Vec<Json>), String> {
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+    let header = Reader::read(lines.next().ok_or("an empty trace")?)?;
+    if header.get("format").text() != "tmds-emulator-trace" || header.get("version").number() != 1 {
+        return Err("not a trace of version 1".into());
+    }
+    let steps: Vec<Json> = lines.map(Reader::read).collect::<Result<_, _>>()?;
+    let promised = header.get("steps").number();
+    if promised != steps.len() as i64 {
+        return Err(format!("cut short: {} of {promised} steps", steps.len()));
+    }
+    if let Some(i) = (0..steps.len()).find(|&i| steps[i].get("step").number() != i as i64) {
+        return Err(format!("step {i} is missing or in another place"));
+    }
+    Ok((header, steps))
+}
+
+/// A trace of a game to which a block was **added** under this number, beside the one it stands for. The simulation has the unchanged game, and every piece of the new number is the old
+/// block, wearing this one. The track goes through its layout, as a stored drive would.
+fn compare_beside(
+    text: &str,
+    number: u8,
+    block: &Arc<OwnBlock>,
+    with_replay: bool,
+) -> Result<Agreed, String> {
+    let (header, steps) = whole_trace(text)?;
+    let own = header.find("own").ok_or("not a track of its own")?.bytes();
+    let track = track_beside(&own, number, block)?;
+    let course = Course::of(track, "with an added block".into());
+    compare_on(&course, &steps, with_replay)
+}
+
+/// A packed track with pieces of the new number, as a track of the unchanged game.
+fn track_beside(packed: &[u8], number: u8, block: &Arc<OwnBlock>) -> Result<Track, String> {
+    use tmds_core::custom::{CustomTrack, PackedTrack};
+    use tmds_core::ghosts::TrackLayout;
+    use tmds_core::tracks::{CustomSource, Medals, PlaceOptions, TrackSource, Wears};
+    let mut packed = PackedTrack::decode(packed).map_err(|e| e.to_string())?;
+    let mut of = Vec::new();
+    for p in &mut packed.pieces {
+        let is_new = p.id == number;
+        of.push(is_new.then_some(0));
+        if is_new {
+            p.id = block.stands_for;
+        }
+    }
+    let table = packed.table("added", None).map_err(|e| e.to_string())?;
+    let (library, options) = (tracks(), PlaceOptions::default());
+    let placement = tmds_core::tracks::place_wearing(
+        "added",
+        &table,
+        &library.catalog,
+        &library.code,
+        options,
+        &tmds_core::tracks::vfs_model_exists(vfs()),
+        &Wears::new(vec![block.clone()], of),
+    );
+    let track = Track {
+        source: TrackSource::custom(CustomSource::PackedFile, table.environment, false),
+        path: "added".into(),
+        table,
+        placement: placement.map_err(|e| e.to_string())?,
+        start: None,
+        medals: Medals::None,
+    };
+    let layout = TrackLayout::of(&track);
+    let blocks = [block.clone()];
+    let again = CustomTrack::load_layout(library, vfs(), &layout, false, options, &blocks);
+    Ok(again.map_err(|e| e.to_string())?.track)
+}
+
+/// Whether the same pieces and pillars share a collision mesh here and in the running game, whose memory was read (`meshes.json`). Their names are numbers there.
+fn same_meshes(track: &Track, game: &Json) -> bool {
+    let mut both = Vec::new();
+    for (ours, theirs) in track.placement.pieces.iter().zip(game.list()) {
+        let cell: Vec<i64> = theirs.get("cell").list().iter().map(Json::number).collect();
+        assert_eq!(ours.grid_pos.map(i64::from)[..], cell[..], "another track");
+        both.push((ours.collision_name.clone(), theirs.get("name").number()));
+        let pillars = theirs.get("pillars").list();
+        assert_eq!(ours.pillars.len(), pillars.len(), "pillars");
+        for (a, b) in ours.pillars.iter().zip(pillars) {
+            both.push((a.collision_name.clone(), b.get("name").number()));
+        }
+    }
+    assert_eq!(track.placement.pieces.len(), game.list().len());
+    let mut pairs = both.iter().enumerate();
+    pairs.all(|(i, a)| both[..i].iter().all(|b| (a.0 == b.0) == (a.1 == b.1)))
 }
 
 /// A track out of a save, with these balloons.
@@ -1601,7 +1679,59 @@ fn own_blocks_agree_with_the_real_game() {
     }
     counts.print(&format!("{drives} drives over other shapes: {steps} steps, {numbers} numbers; {otherwise} of them differ on the game's own blocks"));
     assert!(wrong.is_empty(), "{wrong:#?}");
-    assert_eq!((drives, otherwise, on_pillars), (40, 40, 6));
+    assert_eq!((drives, otherwise, on_pillars), (43, 43, 6));
+}
+
+/// **A block that was added to the real game drives as one of its own kind does here** (`docs/studio/own-blocks.md` 3.1): beside the block that it was made after, touching it, and alone.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_OWN_BLOCK_TRACES"]
+fn added_blocks_agree_with_the_real_game() {
+    let folder = std::env::var("TMDS_OWN_BLOCK_TRACES")
+        .expect("TMDS_OWN_BLOCK_TRACES must name the folder with `traces` and `shapes`");
+    let folder = std::path::Path::new(&folder);
+    let list = include_str!("added_block_traces.txt").lines();
+    let (mut drives, mut steps, mut wrong) = (0, 0, Vec::new());
+    for line in list.filter(|l| !l.starts_with('#')) {
+        let [copy, drive, number, promised, until, sha1] = line.split(' ').collect::<Vec<_>>()[..]
+        else {
+            panic!("added_block_traces.txt: {line:?}");
+        };
+        let name = format!("{copy}-{drive}");
+        let path = folder.join("traces").join(format!("{name}.jsonl"));
+        let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let sum = sha1_smol::Sha1::from(&text).digest().to_string();
+        assert_eq!(sum, sha1, "{name} was changed");
+        let number = u8::from_str_radix(number.trim_start_matches("0x"), 16).unwrap();
+        let blocks = blocks_of_a_copy(&folder.join("shapes").join(copy));
+        assert_eq!(blocks.len(), 1);
+        match compare_beside(&text, number, &blocks[0], until == "replay") {
+            Ok(a) => {
+                eprintln!("{name}: {} steps agree", a.outcome.steps);
+                if a.outcome.steps.to_string() != promised {
+                    wrong.push(format!("{name}: {} steps, not {promised}", a.outcome.steps));
+                }
+                drives += 1;
+                steps += a.outcome.steps;
+            }
+            Err(e) => wrong.push(format!("{name}: {e}")),
+        }
+    }
+    eprintln!("{drives} drives over an added block: {steps} steps");
+    for tracks in ["b1-added-mixed", "b1-added-only"] {
+        let read = |what: &str| {
+            let path = folder.join("traces").join(format!("{tracks}-{what}"));
+            std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{tracks}: {e}"))
+        };
+        let trace = read("full.jsonl");
+        let (header, _) = whole_trace(&trace).unwrap();
+        let own = header.get("own").bytes();
+        let blocks = blocks_of_a_copy(&folder.join("shapes").join("b1-added"));
+        let track = track_beside(&own, 0xc6, &blocks[0]).unwrap();
+        let game = Reader::read(&read("meshes.json")).unwrap();
+        assert!(same_meshes(&track, &game), "{tracks}");
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(drives > 0);
 }
 
 /// A copy of the game with a lifted straight: its name, whose straight, the heights for the lifting rule by x, then by z, in centimetres, and the ground of each field.

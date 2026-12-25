@@ -1,6 +1,6 @@
 # Blocks of one's own (M23, first part): the file, and driving on them
 
-**State: decided (6). Built: shapes, placing by kinds, `wearing`, the fingerprint and part 4, the file, `tmds blocks check` and `make`, driving and checking with `--block`. Next: a copy of the game with blocks replaced, and its patch.** It covers steps 1 and 2 of [real-ds.md](real-ds.md) 6: own blocks in the toolkit, without a copy of the game. **What cannot be changed once a drive is stored:** the fingerprint (4.1), how neighbours are counted and how shapes are named and numbered (3.1).
+**State: decided (6). Built: shapes, placing by kinds, `wearing`, the fingerprint and part 4, the file, `tmds blocks check` and `make`, driving and checking with `--block`, and a copy of the game with blocks replaced, and its patch (7). Next: the looks in that copy.** It covers steps 1 and 2 of [real-ds.md](real-ds.md) 6: own blocks in the toolkit, without a copy of the game. **What cannot be changed once a drive is stored:** the fingerprint (4.1), how neighbours are counted and how shapes are named and numbered (3.1).
 **(measured)** was counted for this page, **(read)** is from the code, **(?)** is a guess.
 
 ## In short
@@ -256,7 +256,7 @@ I looked through `blocks`, `track-builder`, `hunting` and `gpu-training` for thi
 
 ## 5. How it is going to be proven
 
-1. **Way 1 against the real game. Done** (`own_blocks_agree_with_the_real_game`): eleven changed copies and their 40 drives, through `wearing` instead of a changed game: 59 078 steps, no difference, and each drive differs on the game's own blocks. The traces stay outside the repository.
+1. **Way 1 against the real game. Done** (`own_blocks_agree_with_the_real_game`): twelve changed copies and their 43 drives, through `wearing` instead of a changed game: 61 955 steps, no difference, and each drive differs on the game's own blocks. The traces stay outside the repository.
 2. **Without the game:** shapes made anew from a seed, in the host build of the game's code and in ours.
 3. **The grid** against the game's own `buildGrid`. **Done** (`hzc_core_vs_game.rs`): all 771 files of the game, 328 678 entries, come out of the game's code and of ours exactly as they are stored, and 4000 made-up meshes with 1 556 237 entries are the same on both sides.
 4. **Kinds beside each other** (3.1) in the host build. **Done** (`own_kinds_vs_game.rs`), before the fingerprint was built: counting by kind is what the game does for one replaced number (3494 tracks) and for two numbers (4800 tracks), blocks with a role among them, and 2 249 491 updates of drives over them agree. So do starts and returns to checkpoints on own shapes.
@@ -274,6 +274,7 @@ tmds blocks lift recipe.json --game ROM --name "Small hill" -o hill.tmdsblock
 tmds blocks check hill.tmdsblock [--game ROM] [--json]
 tmds ghosts drive ROM sta/practice/0 buttons.txt -o drive.bin --block hill.tmdsblock
 tmds ghosts check ROM drive.bin --block hill.tmdsblock
+tmds blocks into-game hill.tmdsblock bumps.tmdsblock --game ROM [-o copy.nds] [--patch copy.bps]
 ```
 
 - **What is not given stays as it was** in a new version, and a shape with the same triangles keeps its bytes, so that drives stay valid. If a shape did change, it is said that drives belong to the version before and that this file has to be kept. Nothing is ever overwritten.
@@ -297,7 +298,8 @@ None of it is forbidden. The numbers are how many of the game's own 474 shapes f
 | `not_in_grid`, `grid_not_compared`, `other_grid` | The grid leaves out a triangle; that cannot be said; it is not as it is written today | |
 | `not_what_is_seen` | The block has no look of its own, and what is driven on is more than 5 cm from the game's ground, which is seen: how far at most, and where | |
 
-- **Which of the game's tracks change if this block takes the place of the game's:** those where it stands at a height for which the file has something. The medals and ghosts there no longer fit. The 24 blocks that no track has are said to be so. A look without one for the distance is named: the real game shows its own old block there.
+- **Which of the game's tracks change if this block takes the place of the game's:** those where it stands at a height for which the file has something. The medals and ghosts there no longer fit. The 24 blocks that no track has are said to be so.
+- **Whether it fits the real game** (7.2): room in the archive, and how much more memory a track needs. And that its look stays out of a copy for now.
 - **Without the game** the cells are taken from `size`, all of them.
 - **Not yet:** whether what is driven on is what a `.glb` shows, and whether a look is small enough for the DS (polygons near and far, corners, textures). Both need the reader of the models' author (`tmds-models`); `apart` in `tmds-core` is ready for its triangles.
 
@@ -310,3 +312,94 @@ None of it is forbidden. The numbers are how many of the game's own 474 shapes f
 | 3 | Part 4 always, or only if somebody agrees? | always. It has checksums only; without it a stored drive could not find its blocks again |
 | 4 | Which way first? | in place of a game's block, chosen for each track |
 | 5 | A block made by changing one of the game's | may exist, is marked, is not shared; later as a difference |
+
+## 7. Into the real game: a copy with blocks replaced
+
+`tmds blocks into-game BLOCK... --game ROM [-o COPY] [--patch PATCH]`. **The person's file is only read,** the copy is a new file, and nothing is ever overwritten. Without `-o` and `--patch` it only says what would happen.
+`tmds_core::game_copy` does it: `changes(blocks)` gives the files, `GameCopy::of(rom, files)` the copy, `patch` the difference, and `compare` looks at a copy.
+
+**The copy needs a name of its own.** Emulators and flash cards find a save by the name of the game, and DeSmuME keeps all of them in one folder. So a copy with the wrong name writes times on changed tracks over the person's real ones.
+Therefore it is **refused**, and not only warned of, if the copy is called like the game (in any folder), or if a `.sav`, `.dsv` or `.duc` of its name lies beside it or in a folder `saves` there (`tmds_files::belongs_to`, `saves_of`). Another name costs nothing; a save that was written over does not come back.
+Saves elsewhere cannot be seen, so the sentence is always said: *Give the copy a name of its own, copy your save, and call that the same.*
+
+### 7.1 What changes in the file, and what does not
+
+**Only `vfs.zip` changes, and it keeps its place and its size** (0x645C00 to 0x1FDF60C). The header, both programs, the overlays, the table of files and `vfs.bin` are the original's, to the last bit.
+
+- **Why so careful: three seals.** By [GBATEK](https://problemkaputt.de/gbatek.htm) (*DSi Cartridge Header*, about later DS titles) byte 0x1BF says which ones a game has; 0x40 is *RSA and two HMACs*. This ROM has 0x40, and all three are filled:
+
+| Where | What it covers, by GBATEK |
+|---|---|
+| 0x378 | the first 0x160 bytes of the header, and both programs |
+| 0x38C | the overlays of the main program **and the table of files** |
+| 0xF80 | the signature: the header from 0 to 0xDFF, and with it the two above |
+
+- **`vfs.zip` is under none of them:** none of the three names the contents of files. DSi titles also have *digests* over a whole range of the card (0x1E0 to 0x207). Here those fields are zero, and so is everything else between 0x1C0 and 0x1000 but the three seals (looked up in the ROM).
+- **What that is worth:** a new archive with another end would have changed the table of files, and broken the second seal. So the copies of [real-ds.md](real-ds.md) 1.1 did. These here break none that is known.
+- **Not known:** whether a DSi or 3DS looks at anything else, and whether the page is right about this very game. We did not work out the seals ourselves. **No copy was ever tried on a console,** neither DS, DSi nor 3DS. The program says so.
+- **Where the room comes from.** In front of each of the 3457 files its name stands a second time, 147 442 bytes in all, and the game skips it: it goes by the list at the end. A file that needs more room pushes the next ones on, and these give up that name.
+  Each file has a latest place from which on everything behind it still fits; it moves only if its own place is taken or too late. So there is a way whenever there is room at all, and as few files as possible move.
+- **The game's files are never packed anew,** only moved. So the patch can say *copy from there*.
+- **Before the copy is given out it is read again, every byte of it:** outside of the archive as before; the list with every field; every other file as it is packed; the new ones unpacked; what stands in front of the files, and that the room between them is empty. A test damages each single byte of a small copy, and none goes unnoticed.
+
+### 7.2 What it says first
+
+- **Which block takes the place of which,** at which height, by whom and under which licence. Two for one number are refused.
+- **That one drives over one's own shape and sees the game's,** and everything that `check` finds in the shapes, first of all triangles that the grid leaves out: a car falls through those.
+- **Which of the game's tracks change.** Medals and ghosts there no longer fit. If there are blocks with the same cells and no role that no track has, they are named.
+- **Room in the archive,** in KB, or how much is missing. About 147 KB packed; a shape of 128 triangles takes 2.
+- **Memory that each block takes,** always, also if no track of the game changes: for one height, for both, and for each neighbour that touches it. For tracks of one's own it comes on top, and the game's editor, where they have to be driven first, has 330 KB (Stadium), 414 (Desert) or 388 (Rally) less than a race.
+- **Memory on the game's tracks:** how much more a track needs with these blocks, beside what the fullest of the game's own races leaves: 150 KB in Stadium, 374 in Desert, 182 in Rally, measured in all 90 ([real-ds.md](real-ds.md) 3.3). Below 40 it warns.
+  `Placement::game_memory` alone would promise too much there: it was made for tracks without ghosts, and in the game's races, with their three medal ghosts, it is 37 to 457 KB too high (compared with the measured ones).
+- **The look stays the game's for now.** There is no writer for `.nsbmd` here yet; `look_for_a_ds` in `game_copy/blocks.rs` is the one place for it. A block with a look only is refused, since nothing would change. Polygons and textures are checked once looks come along.
+
+### 7.3 The patch
+
+**BPS,** with check values of the original, the copy and itself. It has the new files in it, and places and lengths: 8.6 KB for two blocks with 128 triangles at both heights. Applied by a second program that shares nothing with ours it gives the same copy.
+
+- **Only blocks of which `check` says *nothing found* come into a patch** (1.1), so none with a look yet. **`GameCopy::patch` asks that itself** and takes the blocks' files, so a button in the app cannot forget it. The copy itself is a whole game and is for nobody else.
+- **In its remark** (a small XML, as the form wants it) are name, version, author and licence of each block, as its file says them; that nothing of the game was found in them; that no console has tried it; and the sentence about the save. Nothing of the computer it was made on.
+- **A block without a licence, with `ask`, or with one that nobody knows** is not refused, but named: *If it isn't yours, ask ... before you give the patch to anybody.*
+
+### 7.4 Tried in the real game (melonDS)
+
+- **The whole way, with our own tools only:** two blocks from `blocks make`, a hill for `sta/0x02` and two bumps for `sta/0xc9`, which no track of the game has; the copy from `into-game`; a track of eight blocks from the builder, put into a made-up save by `saves add-track`. Driven in the game's editor, saved by the game, raced under *Solo, Custom*.
+  Only the packing of the track was done by a few lines around `NewTrack::pack`, since the builder has no command for it yet.
+- **Three drives, 2877 steps up to the end of the race or of the buttons, every number as in the simulation** with the same blocks from their files.
+- **3387 of the 3457 files moved and without their second name:** the menus, the editor, saving and the race are the same, picture for picture, but for the time of day in a list.
+- **Without the emulator:** all 314 blocks replaced at once. On the 90 races and 15 platform tracks 5666 pieces stand on the very bytes that `wearing` gives them, and 1414 pieces and pillars on the game's.
+
+### 7.5 A copy is not the game
+
+The toolkit takes the original only. A file with its size and its header, but another checksum, is called *a changed copy of the game, or a damaged one. Open the original.*
+**Times driven in a copy are no times of the game's tracks,** so it should get a copy of the save, too. The program says so.
+
+**Not yet:** the looks, adding a block instead of replacing one ([real-ds.md](real-ds.md) 4), a copy of 64 MB, and a button in the app.
+
+### 7.6 For the merge with `main`
+
+- **`never_over`** and `writing.rs` came to `main` meanwhile. `tmds_files::write_new` cannot write over anything at all, since it only ever makes files that are not there. So `into-game` and `blocks make` stay with it. The test `no_command_writes_past_the_one_place` does not look for `write_new(` yet: it should name it as the second allowed way, so that nobody takes it for an oversight.
+- **`ghosts drive --block`:** the block files belong to the `inputs` of its `Writer`, or `-o hill.tmdsblock --force` writes the ghost over the block.
+- **A changed copy in the app:** `intake.rs` still says *This isn't the right game file*. `tmds_core::rom::unsupported_error` gives `RomError::ChangedCopy` for one.
+- **A button for the copy** has to ask `belongs_to` and `saves_of` as well. In a browser nobody can see the person's folders: there the sentence has to be enough.
+
+### 7.7 Beside the game's blocks: a number of its own (an experiment, not offered yet)
+
+`game_copy::beside` and `GameCopy::with_new` put a block into a copy **beside** the one it was made after. **No program code changes.** Tried in melonDS: driven in the game's editor, saved by the game, loaded again and raced.
+
+- **What it needs:** a free number; a row in `TrackPieceLayout`, in the same folder of the editor as the old block; files with new names; an icon, for now the old one with a figure in the corner. The two chunks get a few instructions before their last `RETURN`, no more of a writer for Lua is needed.
+- **The archive keeps its place and its size, and so do `vfs.bin` and `vfs.dat`,** so the table of files and the seals (7.1) stay whole. New entries need 12 bytes each in `vfs.bin`. They come from names that are the end of another name and are now stored once: 2931 bytes, enough for 60 files at least (tried), ten blocks.
+- **Never as a patch:** the game's own catalogue and its icons are changed and would be in it. `GameCopy::patch` refuses. What people pass on is the block's file.
+- **Not possible:** start, finish and checkpoints, balloons, and Rally's 0x2d and 0x39, which the program knows by their numbers.
+
+**What the game says about the rule of kinds (3.1), measured:**
+
+| | The rule | The game |
+|---|---|---|
+| The added block beside and touching the old one | two kinds, each counted for itself | the same meshes for the same pieces; 3 drives, 3631 steps, no difference |
+| Only the added block on the track | as if the old one were replaced | the same; 3 drives, 3683 steps, no difference |
+| **Rally, raised, on the game's pillars,** beside *another* number with the same pillars | they share a pillar's mesh | the same |
+| **Rally, raised, on the game's pillars, beside the block it was made after** | **pillars of its own** | **not so: they share a pillar's mesh** |
+
+The last two were read out of the running game's memory, and nobody has driven there. What follows from a shared mesh is known from the game's code: it can only be in one place, so one of the two pillars is not there for a car ([collision.md](../formats/collision.md) 2.1).
+With pillars of its own, an added block would do the fourth as the rule says, but then not the third (read, not tried). **So with the rule as it is, no copy of the game agrees with it in both.**
