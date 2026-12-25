@@ -161,7 +161,7 @@ Pictures of a first sketch were made with the real renderer and the real block p
 - *You left the road here* marks where the car last touched a block, if it fell, until the next change; *Too many blocks are close together here* where it could not go on.
 - **Whoever has never driven here** sees the keys in one line at the lower edge until they have steered once, or for five seconds after the start. A card would hold up the drive; it comes with the first race, whatever was tested before.
 - **Nothing is asked, and nothing is left behind but the best time.** Somebody may drive twenty times in ten minutes. So a drive of the person on the track that is open in the builder is no drive like others (`tmds_session::build::TestDrive`): it is not held, not offered, not named before closing, and whoever stores finished drives does not get it, since all of that asks `Session::finished`. At the finish the best time on this layout stays in the track (4.5), with the buttons it was driven with. A program's drive there is one like any other.
-- **Only a drive in one go is a best time,** as in hunting (`hunting.md` 6, on its branch): who goes back two seconds has not driven it like that. As long as there is no other, such a time is shown, *with going back*; the first one in one go takes its place, however slow it is, and only that can become the author's time.
+- **Only a drive in one go is a best time,** as in hunting ([hunting.md](hunting.md) 6): who goes back two seconds has not driven it like that. As long as there is no other, such a time is shown, *with going back*; the first one in one go takes its place, however slow it is, and only that can become the author's time.
 - **From here** (**built**, step 2) puts the car down on the chosen block, or on the one in the middle of the picture, at that end of its road from which it drives away from whoever looks at it. It drives at once, and R and X lead back there. A line says so to everybody, and that nothing counts.
   - **Nothing counts, as in the game:** no countdown, no checkpoints, no laps, no retries, no finish, and no time is shown. It says so in one line: *Just a try from here. Nothing counts: checkpoints, the finish.* With laps, and on a platform track, *laps* and *retries* stand there too.
   - **It can't become anything:** the simulation notes no "go", no crossing and no record for such a drive (`World::from_here`), so there is no best time, no ghost, nothing to keep or to be asked about, whoever asks.
@@ -424,11 +424,13 @@ So nothing is loaded ahead. (`how_long_a_new_block_takes` in `builder_tests.rs`,
 
 ### 5.6 For the merges to come
 
-**With hunting:**
+**With hunting** (**merged**; the tests are `library/hunting_on_built_tests.rs`):
 
 - **One place decides about closing:** drives and tracks are in one question, and the window waits for both in one way.
 - **A test drive never gets to the hunt:** it is not stored there, and the line under the finish does not come up. Everything asks `Session::finished`, and `Wheel::is_test` says which it is.
-- **A library full of drives does not keep out a new track.**
+- **A library full of drives does not keep out a new track:** those that are stored by themselves leave 50 of the 1,000 places free.
+- **"Close anyway" is said of a track as it is then.** Whoever builds on is asked again.
+- **Nobody is raced in a test drive,** and no best comes onto the track meanwhile: *Against* is not in its bar.
 - **Large drives do not take a small track's room** where a tab that goes puts things aside (`localStorage`): tracks go first.
 - `not_in_one_go` on the wheel and the bits in `tmds_sim::ghost` are the same there, word for word.
 

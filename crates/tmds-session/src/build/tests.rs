@@ -820,9 +820,17 @@ fn to_the_finish(s: &mut Session, waits: usize) -> u32 {
     panic!("never over");
 }
 
+/// The same where finished drives are stored by themselves: these are none.
 #[test]
 fn of_test_drives_only_the_best_time_stays() {
+    for stores in [false, true] {
+        only_the_best_time_stays(stores);
+    }
+}
+
+fn only_the_best_time_stays(stores: bool) {
     let mut s = with_a_track();
+    s.store_finished(stores);
     put(&mut s, PERSON, 7, 8, 5);
     let steps = s.history().len();
     let print = open_the_road(&mut s);
@@ -830,7 +838,11 @@ fn of_test_drives_only_the_best_time_stays() {
         let r = s.state().building.record(1).expect("a track");
         r.best(print).cloned()
     };
-    let is_nowhere = |s: &Session| {
+    let is_nowhere = |s: &mut Session| {
+        // As when the window goes.
+        s.hand_over();
+        assert!(s.take_finished().is_empty() && s.finished_not_written().next().is_none());
+        assert!(s.state().at_finish().is_none() && s.state().handed_last().is_none());
         assert_eq!(s.state().held(), (None, None));
         assert!(!s.has_unsaved(), "{:?}", s.unsaved());
         assert_eq!(s.state().doc.own_ghosts().count(), 0);
@@ -840,7 +852,7 @@ fn of_test_drives_only_the_best_time_stays() {
     let slow = to_the_finish(&mut s, 60);
     assert!(s.state().drive.wheel().is_some_and(crate::Wheel::is_test));
     assert_eq!(best(&s).map(|b| b.time_raw), Some(slow));
-    is_nowhere(&s);
+    is_nowhere(&mut s);
     ok(&mut s, PERSON, "drive.restart", json!({}));
     ok(&mut s, PERSON, "drive.resume", json!({}));
     let fast = to_the_finish(&mut s, 0);
@@ -848,7 +860,7 @@ fn of_test_drives_only_the_best_time_stays() {
     assert_eq!(best(&s).map(|b| b.time_raw), Some(fast));
     // Somebody goes back, and does better from there: that is no better time than one in one go.
     ok(&mut s, PERSON, "drive.back", json!({ "steps": 200 }));
-    is_nowhere(&s);
+    is_nowhere(&mut s);
     to_the_finish(&mut s, 0);
     assert_eq!(
         best(&s).map(|b| (b.time_raw, b.is_one_go())),
@@ -859,9 +871,9 @@ fn of_test_drives_only_the_best_time_stays() {
     to_the_finish(&mut s, 90);
     assert_eq!(best(&s).map(|b| b.time_raw), Some(fast));
     ok(&mut s, PERSON, "drive.stop", json!({}));
-    is_nowhere(&s);
+    is_nowhere(&mut s);
     s.open_race(None);
-    is_nowhere(&s);
+    is_nowhere(&mut s);
 
     // Its buttons give the same drive again, also out of the file.
     let file = s.track_file(1).expect("a file");
@@ -896,6 +908,18 @@ fn only_the_person_tests_the_track_in_the_builder() {
     assert!(!s.state().drive.wheel().expect("at the wheel").is_test());
     ok(&mut s, PERSON, "drive.stop", json!({}));
     assert!(s.state().held().0.is_some(), "it is held as always");
+    // Where they are stored by themselves, it is stored, with the track that it is on.
+    s.store_finished(true);
+    to_the_finish(&mut s, 0);
+    s.hand_over();
+    let on = s.state().race.as_ref().map(|r| r.source);
+    let stored = s.take_finished();
+    assert_eq!(
+        stored.iter().map(|d| Some(d.track)).collect::<Vec<_>>(),
+        [on]
+    );
+    assert!(on.is_some_and(|t| t.layout.is_some()));
+    ok(&mut s, PERSON, "drive.stop", json!({}));
     assert!(
         s.state()
             .building
@@ -1094,6 +1118,7 @@ fn from_here_nothing_counts() {
     };
     for (who, in_the_builder) in [(PERSON, true), (PERSON, false), (PROGRAM, false)] {
         let mut s = with_a_track();
+        s.store_finished(true);
         if in_the_builder {
             open_the_road(&mut s);
         } else {
@@ -1132,7 +1157,9 @@ fn from_here_nothing_counts() {
         ok(&mut s, who, "drive.step", json!({ "steps": 200 }));
         let e = call(&mut s, who, "drive.stop", json!({ "keep": true })).unwrap_err();
         assert_eq!(e.kind, Kind::NotNow, "{e}");
+        s.hand_over();
         ok(&mut s, who, "drive.stop", json!({}));
+        assert!(s.take_finished().is_empty(), "nor is it stored by itself");
         assert_eq!(s.state().held(), (None, None));
         assert!(!s.has_unsaved());
         assert_eq!(s.history().len(), steps);

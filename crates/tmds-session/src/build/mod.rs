@@ -27,6 +27,7 @@ use tmds_core::tracks::{TimeOfDay, Track, TrackLibrary, TrackSource, env_short};
 use crate::document::{Document, Part, Value};
 use crate::error::{Error, Kind};
 use crate::history::Caller;
+use crate::score::{Retries, Score};
 
 pub use commands::{BlockAt, EndAt, NewBlock, PlaceAt, SideName, TrackRef};
 pub use file::{MAX_TRACK_FILE, is_ours, name_of};
@@ -191,8 +192,14 @@ impl Record {
     /// `spared`: the layouts whose times stay when there are too many.
     pub fn add_time(&mut self, layout: [u8; 20], new: &Finished<'_>, spared: &[[u8; 20]]) -> bool {
         let is_platform = self.is_platform();
+        // What is better is for [`Score`] to say, here as everywhere.
         let rank = |is_one_go: bool, retries: u32, time: u32| {
-            (!is_one_go, if is_platform { retries } else { 0 }, time)
+            let retries = match is_platform {
+                true => Retries::Known(retries),
+                false => Retries::DontCount,
+            };
+            let time_raw = i32::try_from(time).unwrap_or(i32::MAX);
+            (!is_one_go, Score { time_raw, retries }.rank())
         };
         let is_one_go = tmds_sim::ghost::is_one_go(new.not_in_one_go);
         let same = |t: &BestTime| (t.layout, t.is_platform) == (layout, is_platform);

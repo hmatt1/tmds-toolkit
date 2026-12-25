@@ -195,7 +195,7 @@ impl TracksView {
         w.ui.separator();
         w.ui.strong("Go back to how it was before");
         if before.is_empty() {
-            let text = "Its state is kept here before the first change of each visit.";
+            let text = "Its state is stored here before the first change of each visit.";
             w.ui.vertical(|ui| ui.weak(text));
         }
         // Whoever goes back loses nothing of today: that is on this list then, too.

@@ -73,9 +73,10 @@ What is still open:
 - The input editor: change a button press and see at once how the rest of the drive changes (M16).
 - The physics lab: one step of the race, in arrows, sentences and numbers (M17).
 - Save a race as a video, with its sound, on Windows and in the browser (M19).
+- Hunt for a time: every finished drive is stored by itself, and you race your own best.
 - Scripts, programs and AI assistants can drive, compare and edit ghosts with the command-line tool (the first part of M18).
 
-**Still plans:** storing every finished drive by itself, building the missing blocks of a puzzle,
+**Still plans:** building the missing blocks of a puzzle,
 scripts that join the app while it runs, and AI drivers. What each step contains and in which order: [docs/studio/requirements.md](docs/studio/requirements.md).
 
 ## M21 to M25: build your own tracks and blocks

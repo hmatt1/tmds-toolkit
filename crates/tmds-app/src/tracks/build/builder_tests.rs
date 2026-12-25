@@ -1004,7 +1004,7 @@ fn a_test_drive_and_back() {
     s.frames(3);
     assert_eq!(s.everything(), before);
     assert!(s.says(&format!("Your best time: {said}.")), "{}", s.w.text);
-    assert!(!s.says("not kept") && !s.says("You left the road here"));
+    assert!(!s.says("not stored") && !s.says("You left the road here"));
     assert!(!s.v.playback.has_race());
     assert!(!s.w.host.shell().session().has_unsaved());
     // The builder goes on: undo takes back the last block, not the drive. An arrow turns the camera again.
@@ -1032,7 +1032,7 @@ fn twenty_test_drives() {
         s.press("Back to building");
         s.frames(2);
         assert!(!s.drives() && s.says("Fits here"), "{n}:\n{}", s.w.text);
-        assert!(!s.says("not kept"), "{}", s.w.text);
+        assert!(!s.says("not stored"), "{}", s.w.text);
     }
     // The hand is with the road, and not where the button was, until the mouse moves.
     assert!(s.work().seen.as_ref().is_some_and(|x| x.snaps));

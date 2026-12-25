@@ -10,6 +10,7 @@ use tmds_core::vfs::Vfs;
 use tmds_models::Light;
 use tmds_models::wanted::{self, Wishes};
 
+use crate::writing::Writer;
 use crate::{Result, read_rom, saves_cmd};
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -44,7 +45,7 @@ pub struct ExportArgs {
     /// Another time of day than the track's own: rise, day or set.
     #[arg(long)]
     time_of_day: Option<String>,
-    /// Write over an existing file.
+    /// Write over an existing file. Never over a game, a save, or a file that this command reads.
     #[arg(long)]
     force: bool,
 }
@@ -54,10 +55,8 @@ pub fn export(a: &ExportArgs) -> Result<()> {
     if !is_glb.is_some_and(|e| e.eq_ignore_ascii_case("glb")) {
         return Err("the file to write has to end in .glb".into());
     }
-    if a.output.exists() && !a.force {
-        let file = a.output.display();
-        return Err(format!("{file} exists (use --force to write over it)").into());
-    }
+    let to = Writer::new([&*a.rom]);
+    to.look_first(&a.output, a.force)?;
     let what = tmds_rpc::what(&a.what);
     let what = what.ok_or_else(|| format!("{}: name {}", a.what, wanted::EXAMPLES))?;
     let time = a.time_of_day.as_deref().map(saves_cmd::time_of_day);
@@ -84,8 +83,7 @@ pub fn export(a: &ExportArgs) -> Result<()> {
         Lit::Program => Light::Program,
     };
     let file = made.write(light, made.first_look())?;
-    std::fs::write(&a.output, &file.bytes)
-        .map_err(|e| format!("writing {}: {e}", a.output.display()))?;
+    to.write(&a.output, &file.bytes)?;
     println!(
         "wrote {}: {} triangles, {} bytes, to {}",
         made.name,

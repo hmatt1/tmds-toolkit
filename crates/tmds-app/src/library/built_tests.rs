@@ -430,7 +430,7 @@ fn a_closed_game_takes_no_track_with_it() {
     a.turns(2);
     a.app.act(&forget, &a.w.ctx);
     a.turns(2);
-    a.says("The track \"Dale\" is not kept on this device. It goes with the game");
+    a.says("The track \"Dale\" is not stored on this device. It goes with the game");
     a.press("Forget anyway");
     a.rest();
     assert!(a.app.desk.game.is_none());
@@ -563,7 +563,7 @@ fn the_window_waits_for_the_last_track() {
         assert!(!pass(&mut a, false).contains(&Close));
         patience.check("the question");
     }
-    a.says("The track \"Dale\" is not kept on this device.");
+    a.says("The track \"Dale\" is not stored on this device.");
 }
 
 /// The next day: whoever has closed the app while building goes on there. Whoever has left the track before sees that there is one.

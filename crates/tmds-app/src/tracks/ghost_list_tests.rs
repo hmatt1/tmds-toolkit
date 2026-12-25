@@ -838,3 +838,28 @@ fn a_crowd_with_its_list_takes() {
         );
     }
 }
+
+/// All older ghosts come with one click, but from twenty on that is asked first.
+#[test]
+fn many_older_ghosts_are_asked_about() {
+    let mut d = Desk::new(2);
+    let wishes = |d: &Desk| {
+        let shell = d.w.host.shell();
+        shell.take_wishes()
+    };
+    let older = |d: &mut Desk, n: usize| {
+        d.w.host.shell().session().set_older(n);
+        d.rest();
+    };
+    older(&mut d, 19);
+    d.click("Bring all here");
+    assert_eq!(wishes(&d), [tmds_session::Wish::Older]);
+    older(&mut d, 20);
+    d.click("Bring all here");
+    assert!(d.w.text.contains("Put all 20 into this list?") && wishes(&d).is_empty());
+    d.click("No");
+    assert!(d.w.text.contains("Bring all here") && wishes(&d).is_empty());
+    d.click("Bring all here");
+    d.click("Yes, all");
+    assert_eq!(wishes(&d), [tmds_session::Wish::Older]);
+}

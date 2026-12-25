@@ -2,7 +2,7 @@
 
 The game's cars, blocks and tracks as files that Blender and other programs open. First **out** (this page), later **in** (7).
 
-**State:** out is built: in the app, as `tmds models export` and as the command `models.export`, for models, blocks, cars and whole tracks. In (7) is only a plan.
+**State:** out is built: in the app, as `tmds models export` and as the command `models.export`, for models, blocks, cars and whole tracks. In (7) is begun: a file opens beside its original.
 
 What somebody saves belongs to the makers of the game. Every file says that in its `copyright`, and the app says it in one quiet sentence.
 
@@ -44,7 +44,7 @@ and a reader passes over names that it does not know. If something has to mean a
 | the file (`asset`) | `version`, and what was `lost`, in sentences |
 | a **scene** | its `role`: `seen`, `collision` or `distance` |
 | an **object** | `version` and `role`, see below |
-| a **material** | `version`; `dif_amb`, `spe_emi` and `polygon_attr`: the DS's own values for colours, light and transparency; `colour`: whose colour the corners have, `light` (the game's light), `own` or `material`; for a mirror `reflection`: its size |
+| a **material** | `version`; `dif_amb`, `spe_emi` and `polygon_attr`: the DS's own values for colours, light and transparency; `colour`: whose colour the corners have, `light` (the game's light), `own` or `material`; with `light` also `lit_as`: which light that is, `race`, `neutral` or `car`, or `program` if another program is to light it; and `seen_from`, if it is in the colours: the direction in which one looked (both are not in files of the first version, of 2026-12-24); for a mirror `reflection`: its size |
 | a **shape** | its name, `colour` as above, and what is needed to get back exactly what was saved: `lifted`, `no_direction` |
 
 | `role` of an object | What else |
@@ -152,4 +152,4 @@ from the place where the app looks first, so *light as in the game* can differ a
 
 ## 7. In again (later)
 
-The reader of today only knows our own files, and is strict. How models come in, ours and those from elsewhere: [model-import.md](model-import.md), a design that waits for its review.
+How models come in, ours, those that Blender has saved again, and those from elsewhere: [model-import.md](model-import.md).

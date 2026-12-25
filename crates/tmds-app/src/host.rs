@@ -10,6 +10,8 @@ use web_time::{Duration, Instant};
 use crate::keys::Hands;
 
 #[cfg(target_arch = "wasm32")]
+mod goes;
+#[cfg(target_arch = "wasm32")]
 mod goes_tracks;
 #[cfg(target_arch = "wasm32")]
 mod leave;
@@ -59,9 +61,17 @@ pub struct Host {
     pub pads: pads::Pads,
     /// The person has been told which drives go with the game that is closed next.
     pub drives_may_go: bool,
-    /// The person has been told which drives go with the window.
+    /// What the question before the window closes has named: drives, and whether a video. And what the person has said may go.
     #[cfg(not(target_arch = "wasm32"))]
-    pub window_may_close: bool,
+    pub asked_about: (Vec<String>, bool),
+    #[cfg(not(target_arch = "wasm32"))]
+    pub window_may_close: Option<(Vec<String>, bool)>,
+    /// The versions of the tracks that were there when all was done to store them, and the window was to close after that.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub tracks_tried: Option<std::collections::BTreeMap<u32, u64>>,
+    /// The same for those of which the person has said that they may go as they are.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub tracks_may_go: Option<std::collections::BTreeMap<u32, u64>>,
     /// Something is being written into the library, and would be lost with the page.
     pub keeping: bool,
     /// The names of drives that are only open, and on no track, so that the session does not know of them.
@@ -70,7 +80,7 @@ pub struct Host {
     pub open_tracks: Vec<String>,
     /// What the storage has of each track, for a tab that goes.
     #[cfg(target_arch = "wasm32")]
-    goes: goes_tracks::Goes,
+    goes_tracks: goes_tracks::Goes,
     /// How ghosts look could not be stored yet, and would be lost with the window.
     pub looks_wait: bool,
     /// A film is being made, or waits to be downloaded, and would be lost with the window.
@@ -78,6 +88,9 @@ pub struct Host {
     /// Asks before the page is left.
     #[cfg(target_arch = "wasm32")]
     leave: leave::Leave,
+    /// Finished drives that are not written yet when the page goes.
+    #[cfg(target_arch = "wasm32")]
+    pub goes: goes::Goes,
     #[cfg(not(target_arch = "wasm32"))]
     door: door::Door,
 }
@@ -128,9 +141,12 @@ impl Host {
     fn with(runner: Runner, ctx: &egui::Context) -> Self {
         let shell = Shell::default();
         shell.session().set_chance(chance());
+        // Tracks are small, and drives take the room that is left: so they are put aside first.
         #[cfg(target_arch = "wasm32")]
-        let shell_studio = shell.studio();
+        let goes_tracks = goes_tracks::Goes::new(shell.studio());
         Self {
+            #[cfg(target_arch = "wasm32")]
+            goes: goes::Goes::new(shell.studio()),
             shell,
             runner,
             last: None,
@@ -139,12 +155,18 @@ impl Host {
             pads: pads::Pads::default(),
             drives_may_go: false,
             #[cfg(not(target_arch = "wasm32"))]
-            window_may_close: false,
+            asked_about: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            window_may_close: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            tracks_tried: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            tracks_may_go: None,
             keeping: false,
             only_open: Vec::new(),
             open_tracks: Vec::new(),
             #[cfg(target_arch = "wasm32")]
-            goes: goes_tracks::Goes::new(shell_studio),
+            goes_tracks,
             looks_wait: false,
             films: false,
             #[cfg(target_arch = "wasm32")]
@@ -181,17 +203,17 @@ impl Host {
     /// See [`goes_tracks::Goes`].
     #[cfg(target_arch = "wasm32")]
     pub fn left_by_others(&mut self) -> Vec<crate::library::left_tracks::LeftTrack> {
-        self.goes.left_by_others()
+        self.goes_tracks.left_by_others()
     }
 
     #[cfg(target_arch = "wasm32")]
     pub fn nothing_is_left(&mut self) {
-        self.goes.nothing_is_left();
+        self.goes_tracks.nothing_is_left();
     }
 
     #[cfg(target_arch = "wasm32")]
     pub fn forget_left_tracks(&mut self) {
-        self.goes.forget();
+        self.goes_tracks.forget();
     }
 
     /// What the library has of each track ([`goes_tracks`]), and whether anything may be kept. On a desktop the window waits instead.
@@ -201,7 +223,7 @@ impl Host {
         may_keep: bool,
     ) {
         #[cfg(target_arch = "wasm32")]
-        self.goes.tell(bases, may_keep);
+        self.goes_tracks.tell(bases, may_keep);
         #[cfg(not(target_arch = "wasm32"))]
         drop((bases, may_keep));
     }
@@ -230,6 +252,8 @@ impl Host {
             if self.hands.turn(ctx, &mut session, &mut self.pads, seen) {
                 ctx.request_repaint_after(PAD);
             }
+            #[cfg(all(feature = "browser-tests", target_arch = "wasm32"))]
+            crate::browser_eyes::drive(&mut session);
             session.advance(seconds, seen);
             session.set_today(today());
             session.set_now(crate::library::store::now());

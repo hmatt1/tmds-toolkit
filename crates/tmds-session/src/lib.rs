@@ -21,6 +21,9 @@ mod error;
 #[cfg(test)]
 mod examples;
 mod film;
+mod finished;
+#[cfg(test)]
+mod finished_tests;
 mod frame;
 mod ghost_looks;
 #[cfg(test)]
@@ -46,6 +49,9 @@ mod physics;
 mod race;
 mod race_display;
 mod registry;
+mod rival;
+#[cfg(test)]
+mod rival_tests;
 mod runs;
 #[cfg(test)]
 mod runs_tests;
@@ -73,6 +79,7 @@ pub use document::{Document, EditCx, Part, Value, Whose};
 pub use drive::{COUNTDOWN, Check, Driving, Ended, Grade, Preparing, Wheel};
 pub use error::{Error, Kind};
 pub use film::{VideoKind, VideoOver, VideoQuality, VideoSize};
+pub use finished::{AtFinish, Fate};
 pub use frame::{CarOptions, Placed, cars, rolled};
 pub use ghost_looks::{
     GapsBy, GhostFilter, GhostKind, GhostLook, MAX_TAG, MAX_TAGS, SOLID, SelectHow,
@@ -103,6 +110,7 @@ pub use physics::{
 pub use race::{Driver, Entry, Ground, Live, Origin, Race, Recording, can_drive, gap, point_name};
 pub use race_display::{RaceDisplay, ShownSplit};
 pub use registry::{CommandKind, FieldSpec, Spec};
+pub use rival::{Against, Best, Verdict, Whence};
 pub use runs::{
     CarAt, Driven, Ending, MAX_RUNS, MAX_STEPS, OF_A_RUN, Press, Rewrite, Run, RunButton,
     presses_of, to_make,

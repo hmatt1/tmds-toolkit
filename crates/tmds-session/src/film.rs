@@ -126,6 +126,12 @@ impl Session {
             last: _,
             earlier: _,
             held_so_far: _,
+            // Whom somebody races, their best, whose the ghosts are, and the finished drives that are being stored: for whoever drives, and for the host.
+            finished: _,
+            rivals: _,
+            by_program: _,
+            same_drive: _,
+            compared: _,
             // Its own.
             today: _,
             revision: _,

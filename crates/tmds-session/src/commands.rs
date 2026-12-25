@@ -480,7 +480,7 @@ commands! {
     Drive DriveStart = "drive.start" {} optional {
         /// The car's paint, from 0 to 15, which the app shows as 1 to 16. One that no ghost here wears, if it is left out.
         skin: Option<i32>,
-        /// The ghost whose times are compared. The followed one, if it is left out.
+        /// The ghost whose times are compared. If it is left out, the followed one, and for the person in the app whom they have chosen to race.
         against: Option<GhostRef>,
         /// Only to try something: the car is put down in this cell, or on the next block below it, and drives at once. **Nothing counts then:** there is no countdown,
         /// no checkpoint, lap, retry or finish, and no ghost can be made of it.

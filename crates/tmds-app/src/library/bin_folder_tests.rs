@@ -16,6 +16,7 @@ fn ghost(name: &str, bytes: &[u8]) -> NewItem {
         name: name.into(),
         look: Some(serde_json::json!({ "skin": 3, "tags": [name] })),
         on: Some("sta/easy/0".into()),
+        from: Some(crate::library::index::DRIVE),
         ..thing(GHOST, bytes)
     }
 }
@@ -749,6 +750,9 @@ fn the_live_version_destroys_nothing_in_the_bin() {
     f.load().map(drop).expect("reads");
     let looks = |place: &Place| -> Vec<Option<serde_json::Value>> {
         let items = ok(place.open().load()).index.items;
+        // Where they are from is no matter of that version either, and stays.
+        let ours = items.iter().filter(|i| i.name != "B there");
+        assert!(ours.clone().all(|i| i.from.as_deref() == Some("drive")));
         items.into_iter().map(|i| i.look).collect()
     };
     let was = looks(&place);
@@ -947,6 +951,8 @@ fn retries_come_back_after_the_live_version() {
             track: Some(super::super::ghost::Print([7; 20])),
             retries,
             kind: None,
+            // Any number: it only has to come along.
+            going: retries,
             more: more.as_object().expect("a map").clone(),
         }
     };
@@ -992,15 +998,24 @@ fn retries_come_back_after_the_live_version() {
     assert_eq!(listed(&place), [bare.clone(), bare.clone()]);
     is_whole(&place, "after the live version");
     // One that nobody has read stays as it is.
-    let known = vec![(file, 2), (hash_of(NEW), 9)];
-    ok(f.change(&Edit::Retries(known), &[]));
+    let known = vec![(file, knows(2)), (hash_of(NEW), knows(9))];
+    ok(f.change(&Edit::Know(known), &[]));
     let two = Facts {
         retries: Some(2),
+        going: Some(2),
         ..bare.clone()
     };
     assert_eq!(listed(&place), [two, bare]);
-    ok(f.change(&Edit::Retries(vec![(hash_of(B), 3)]), &[]));
-    let retries: Vec<_> = listed(&place).into_iter().map(|f| f.retries).collect();
-    assert_eq!(retries, [Some(2), Some(3)], "in the bin, too");
+    ok(f.change(&Edit::Know(vec![(hash_of(B), knows(3))]), &[]));
+    let both: Vec<_> = listed(&place).into_iter().map(|f| f.known()).collect();
+    assert_eq!(both, [knows(2), knows(3)], "in the bin, too");
     is_whole(&place, "with the retries again");
+}
+
+/// What a file of a platform drive says.
+fn knows(retries: u32) -> crate::library::ghost::Learnt {
+    crate::library::ghost::Learnt {
+        retries: Some(retries),
+        going: Some(retries),
+    }
 }

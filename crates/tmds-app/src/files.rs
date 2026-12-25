@@ -9,6 +9,7 @@ use eframe::egui_wgpu;
 
 use crate::data_source::DataSource;
 use crate::hex_view::HexView;
+use crate::rom_source::RomSource;
 use crate::viewers::{self, OpenContext, Panels, Viewer};
 
 struct TreeNode {
@@ -86,7 +87,8 @@ pub struct Files {
     /// Whether the list is open, and the width in the last frame ([`Panels::begin`]).
     panels: Option<Panels>,
     width: f32,
-    /// The app's wgpu state, handed to viewers that draw with the GPU.
+    /// The game beside a single file, and the app's wgpu state, for the viewers that need them.
+    game: Option<Rc<RomSource>>,
     render_state: Option<egui_wgpu::RenderState>,
     /// Why the chosen file cannot be read.
     pub error: Option<String>,
@@ -94,6 +96,15 @@ pub struct Files {
 
 impl Files {
     pub fn new(source: Rc<dyn DataSource>, render_state: Option<egui_wgpu::RenderState>) -> Self {
+        Self::beside(source, None, render_state)
+    }
+
+    /// The same for a single file beside a game.
+    pub fn beside(
+        source: Rc<dyn DataSource>,
+        game: Option<Rc<RomSource>>,
+        render_state: Option<egui_wgpu::RenderState>,
+    ) -> Self {
         let mut files = Self {
             tree: build_tree(source.as_ref()),
             source,
@@ -104,6 +115,7 @@ impl Files {
             hex: HexView::default(),
             panels: None,
             width: 0.0,
+            game,
             render_state,
             error: None,
         };
@@ -144,6 +156,7 @@ impl Files {
                     path: &entry.path,
                     bytes: &bytes,
                     source: Some(Rc::clone(source)),
+                    game: self.game.clone(),
                     render_state: self.render_state.clone(),
                 });
                 self.selected = Some(Selected {

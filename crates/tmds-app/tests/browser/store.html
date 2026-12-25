@@ -360,6 +360,8 @@ async function first() {
   await a.library_clear();
   same('nothing of ours is left beside the database', Object.keys(localStorage), ['other']);
   await othersAreThere('after forgetting everything');
+  await neverAnswers(a, b);
+
   // The choice, for the other tab as well. It outlives what is forgotten, and a list that is made again.
   same('without a choice things are kept', await b.library_keeps(), 'true');
   same('the choice', [await a.library_choose(false), await b.library_keeps()], ['chosen', 'false']);
@@ -536,6 +538,64 @@ async function recycleBin(a, b) {
   same('the bin leaves nothing', [await keys(), files(await a.library_load())], [had, files(before)]);
 }
 
+// A database that does not answer. Nobody waits for ever, and what was meant is there once, whether it had been done after all or not.
+async function neverAnswers(a, b) {
+  const one = made(2000, 91), hash = await sha1(one), [had, before] = [await keys(), files(await a.library_load())];
+  const there = async () => [await keys(), files(await a.library_load())];
+  const once = [[...had, hash].sort(), [...before, hash]];
+  const forget = async () => a.library_forget(list(await a.library_load()).find((i) => i.file === hash).id, hash);
+  a.library_second(40);
+  // It is done, and nobody says so.
+  const complete = Object.getOwnPropertyDescriptor(IDBTransaction.prototype, 'oncomplete');
+  Object.defineProperty(IDBTransaction.prototype, 'oncomplete', { ...complete, set() {} });
+  same('nobody tells the end: it counts as not stored', await timed('given up', () => a.library_keep(one)), 'Busy');
+  Object.defineProperty(IDBTransaction.prototype, 'oncomplete', complete);
+  same('it was stored after all', await there(), once);
+  same('asked again, it is there once', [files(await a.library_keep(one)), await there()], [once[1], once]);
+  await forget();
+  // It goes on without an end.
+  const { transaction } = IDBDatabase.prototype;
+  let asked = 0;
+  const goesOn = (store) => { try { store.get('').onsuccess = () => { asked += 1; goesOn(store); }; } catch { /* It was taken back. */ } };
+  IDBDatabase.prototype.transaction = function (...x) {
+    const t = transaction.apply(this, x);
+    if (x[1] === 'readwrite') goesOn(t.objectStore('lists'));
+    return t;
+  };
+  same('it never ends: it is not stored', await a.library_keep(one), 'Busy');
+  IDBDatabase.prototype.transaction = transaction;
+  same('it is taken back', await there(), [had, before]);
+  const then = asked;
+  same('another tab does not wait for it', files(await b.library_keep(one)), once[1]);
+  same('nor does it go on', [asked, then > 0], [then, true]);
+  same('and here it is there once', [files(await a.library_keep(one)), await there()], [once[1], once]);
+  await forget();
+  // The database does not open, and then it does.
+  await remove(NAME);
+  localStorage.removeItem('tmds-toolkit.library-kept');
+  const { get, set } = Object.getOwnPropertyDescriptor(IDBRequest.prototype, 'onsuccess');
+  let request, late;
+  Object.defineProperty(IDBRequest.prototype, 'onsuccess', { configurable: true, enumerable: true, get, set(f) {
+    if (this instanceof IDBOpenDBRequest) [request, late] = [this, f]; else set.call(this, f);
+  } });
+  same('it does not open', await a.library_keep(one), 'Busy');
+  Object.defineProperty(IDBRequest.prototype, 'onsuccess', { configurable: true, enumerable: true, get, set });
+  await new Promise((r) => setTimeout(r, 100));
+  same('it has its form all the same', [...request.result.objectStoreNames], ['files', 'lists']);
+  late.call(request, new Event('success'));
+  const isClosed = (() => { try { request.result.transaction('lists'); return false; } catch (e) { return e.name; } })();
+  same('one that comes late is closed', isClosed, 'InvalidStateError');
+  same('and the next one stores it', [files(await a.library_keep(one)), await keys()], [[hash], [hash]]);
+  // A file that nobody can read to its end.
+  const read = Blob.prototype.arrayBuffer;
+  Blob.prototype.arrayBuffer = () => new Promise(() => {});
+  same('a file that does not come', await a.library_read(hash, 2000), 'Busy');
+  Blob.prototype.arrayBuffer = read;
+  same('the next time it does', await a.library_read(hash, 2000), hash);
+  a.library_second(1000);
+  await a.library_clear();
+}
+
 /// The live site beside this one, at the same address: `--live` has a build of it (run.py).
 async function live() {
   const now = await instance('one');
@@ -553,6 +613,8 @@ async function live() {
   same('forgotten there, by the name it knows', [await old.library_forget(id, hash), await theList(), await keys()], ['Changed', full, there]);
   same('renamed there', [await old.library_rename(id, hash, 'x'), await theList()], ['Changed', full]);
   same('it does not find it', await old.library_read(hash, 3000), 'Damaged');
+  if (typeof old.library_bin_name === 'function') return taking_turns(now, old, id, bytes, hash, bin);
+  // One that does not know the bin yet.
   const more = list(await old.library_keep(bytes));
   same('kept there again, it is another thing', more.map((i) => i.file), [bin, hash]);
   await old.library_forget(more[1].id, hash);
@@ -565,6 +627,26 @@ async function live() {
   await now.library_put_back(found.id, bin);
   same('and can be put back', await old.library_read(hash, 3000), hash);
   await now.library_move(found.id, hash);
+  same('everything forgotten there takes the bin along', [await old.library_clear(), await keys(), (await ours('lists', (s) => s.getAllKeys())).filter((k) => k !== 'settings')], ['cleared', [], []]);
+}
+
+// The live version knows the bin. Whatever one of them does with it, the other one finds it, and nothing is there twice.
+async function taking_turns(now, old, id, bytes, hash, bin) {
+  const is = async (t, file) => [files(await t.library_load()), await keys(), await t.library_read(file, 3000)];
+  same('kept there again, it comes out of the bin', files(await old.library_keep(bytes)), [hash]);
+  same('here, too', await is(now, hash), [[hash], [hash], hash]);
+  for (const [name, one, other] of [['there', old, now], ['here', now, old]]) {
+    await one.library_move(id, hash);
+    same(`moved ${name}`, await is(other, bin), [[bin], [bin], hash]);
+    await other.library_put_back(id, bin);
+    same(`moved ${name}, and put back by the other one`, await is(one, hash), [[hash], [hash], hash]);
+  }
+  await now.library_move(id, hash);
+  // A damaged list, made again by each of them: the bin is back.
+  for (const [name, t] of [['there', old], ['here', now]]) {
+    await ours('lists', (s) => s.put('{', 'library'));
+    same(`made again ${name}`, [await t.library_load_remade(), inBin(await now.library_load()).map((i) => i.file), await keys()], ['true', [bin], [bin]]);
+  }
   same('everything forgotten there takes the bin along', [await old.library_clear(), await keys(), (await ours('lists', (s) => s.getAllKeys())).filter((k) => k !== 'settings')], ['cleared', [], []]);
 }
 
