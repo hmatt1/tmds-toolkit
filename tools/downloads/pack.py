@@ -48,9 +48,8 @@ def read(path):
 # --- building ---
 
 
-def build(commit):
-    """The folder with the programs."""
-    target_dir = os.path.join(ROOT, "target", "downloads")
+def without_paths(target_dir):
+    """What the compiler has to be told so that no path of this computer gets into what it builds, and these paths."""
     home = os.path.expanduser("~")
     cargo = os.environ.get("CARGO_HOME") or os.path.join(home, ".cargo")
     rustup = os.environ.get("RUSTUP_HOME") or os.path.join(home, ".rustup")
@@ -62,13 +61,20 @@ def build(commit):
     if WINDOWS:
         # Else it would need Microsoft's Visual C++ files, which many computers do not have.
         flags += ["-C", "target-feature=+crt-static"]
+    return flags, [was for was, _ in places]
+
+
+def build(commit):
+    """The folder with the programs."""
+    target_dir = os.path.join(ROOT, "target", "downloads")
+    flags, places = without_paths(target_dir)
     env = {**os.environ, "CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags), "CARGO_PROFILE_RELEASE_STRIP": "true", "TMDS_COMMIT": commit}
     env.pop("RUSTFLAGS", None)
     command = ["cargo", "build", "--release", "--locked", "--target", TARGET, "--target-dir", target_dir, "-p", "tmds-app", "-p", "tmds-cli", "--features", "tmds-app/no-console"]
     start = time.time()
     subprocess.run(command, cwd=ROOT, check=True, env=env)
     print(f"built in {time.time() - start:.0f} s", flush=True)
-    return os.path.join(target_dir, TARGET, "release"), [was for was, _ in places]
+    return os.path.join(target_dir, TARGET, "release"), places
 
 
 def look_into(name, data, places):
@@ -86,7 +92,7 @@ def look_into(name, data, places):
             sys.exit(f"{name}: it needs {found[0].decode()}, which not every computer has")
         return
     versions = {tuple(map(int, v.split(b"."))) for v in re.findall(rb"GLIBC_(\d+\.\d+)", data)}
-    if max(versions) > GLIBC:
+    if max(versions, default=(0,)) > GLIBC:
         sys.exit(f"{name}: it needs glibc {max(versions)}, newer than {GLIBC}. Build it on an older system")
 
 
@@ -100,13 +106,17 @@ def linux_libraries(path):
 
 
 def licences_text(practice):
-    listed, texts = licences.collect(TARGET, ["tmds-app", "tmds-cli"], practice)
+    return written(*licences.collect(TARGET, ["tmds-app", "tmds-cli"], practice))
+
+
+def written(listed, texts):
+    """What `licences.collect` has found, as a text for people."""
     lines = []
     for p, chosen, numbers in listed:
         choice = "" if all(len(part) == 1 for part in licences.offers(p["license"])) else f", chosen out of {p['license']}"
         lines.append(f"{p['name']} {p['version']}: {' and '.join(chosen)}{choice} (text {', '.join(map(str, numbers))})\n    {p['repository'] or ''}")
     head = (
-        "The toolkit is made with these libraries, and the fonts in them. Thank you to everybody who has made them.\n"
+        "The toolkit is made with these libraries, and the fonts that some of them bring. Thank you to everybody who has made them.\n"
         "Their licences are below, each once, with the numbers that are named here. Many can be used under one licence or another: then it says which one we have chosen.\n"
         "Rust's own library is in \"Rust.html\".\n"
     )

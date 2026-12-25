@@ -76,8 +76,9 @@ What is still open:
 - Save a race as a video, with its sound, on Windows and in the browser (M19).
 - Hunt for a time: every finished drive is stored by itself, and you race your own best.
 - Scripts, programs and AI assistants can drive, compare and edit ghosts with the command-line tool, or join the desktop app that is open and work there while you watch (M18; tried on Windows).
+- Training an AI in Python: a kit to pick what it sees and is paid for, one fair test, and an example that learns a race by itself (the first part of M20).
 
-**Still plans:** AI drivers. What each step contains and in which order: [docs/studio/requirements.md](docs/studio/requirements.md).
+**Still plans:** AI drivers that you can watch while they learn, on any track ([the plan](docs/studio/training-plan.md)). What each step contains and in which order: [docs/studio/requirements.md](docs/studio/requirements.md).
 
 ## M21 to M25: build your own tracks and blocks
 A track builder, 3D models out and in, a block editor, a converter for tracks from other TrackMania games, and all of it on a real DS.

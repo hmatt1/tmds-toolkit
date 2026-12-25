@@ -28,6 +28,7 @@ You need your own game file, **TrackMania DS (USA)**. It never leaves your compu
 - **Look inside:** [every track, block, car, picture, sound and text](docs/guide.md#what-else-you-can-look-at) of the game, and the tracks in your own save.
 - **Take it into Blender,** and see your changed block on the track. [3D models](docs/guide.md#take-a-model-into-blender)
 - **Make your own blocks,** and put them into a copy of the real game, with the command line. [Blocks of your own](docs/guide.md#blocks-of-your-own)
+- **Teach a computer to drive:** with Python, an AI learns a race by itself, without a ghost to copy. [Training](docs/training.md)
 
 Your game file and your save are never changed. What is exactly as in the game, and what is not: [the list](docs/guide.md#what-is-exact-and-what-is-not).
 

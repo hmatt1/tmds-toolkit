@@ -11,7 +11,9 @@
 //!   number of threads can share it.
 //! - [`State`]: everything that does. Copy it to save it, assign it to restore it.
 //! - [`step`]: one update of 1/59.83 of a second, from the [`Buttons`] held in it.
+//! - [`step_batch`]: one update of many cars, on all cores with the feature `parallel`.
 //! - [`Drive`]: a whole drive with its buttons, to change, go back in, and write as a ghost ([`ghost`]). [`Driver`]: driving one live.
+//! - [`pack`]: thousands of drives on one track in one file, buttons only.
 //! - [`trial`]: a car that tries one block by itself.
 //! - [`Trace`]: a look into the step, stage by stage and value by value. `&mut ()` looks at nothing and costs nothing.
 //!
@@ -38,6 +40,7 @@
 
 #![deny(clippy::float_arithmetic)]
 
+mod batch;
 mod buttons;
 mod car;
 mod drive;
@@ -47,6 +50,7 @@ pub mod ghost;
 mod map;
 pub mod math;
 mod near;
+pub mod pack;
 mod physics;
 mod race;
 mod rays;
@@ -58,6 +62,7 @@ mod words;
 
 use std::sync::Arc;
 
+pub use batch::{CARS_A_THREAD, Worlds, step_batch};
 pub use buttons::Buttons;
 pub use car::{CarChanges, CarModel, NETWORK_BOUNCE, model_height};
 pub use drive::{Attempt, Drive, DriveError, MAX_UPDATES, Mark, Progress, SAVE_EVERY};

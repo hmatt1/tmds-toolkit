@@ -1,5 +1,10 @@
 # Training on the GPU: is it worth it?
 
+**Decided by the owner on 2026-12-23: yes, all of it on the card.** Not for its speed, which was not measured: they want it this way. How it was built, and its limits: [training.md](training.md) 12. It is an option; the
+processor's version stays and is the same to the last bit.
+
+What follows is the older estimate, from before that.
+
 Researched on 2026-12-23. **Not yet.** Nothing here was measured except the first row; the rest are estimates (E) or published figures (P).
 
 | | Physics steps per second | A simple agent, 100 million decisions* | Effort |

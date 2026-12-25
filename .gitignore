@@ -15,5 +15,8 @@ firmware*.bin
 /extract/
 /out/
 
+# What training leaves behind (docs/training.md)
+/runs/
+
 # Local tool state
 .opencode/work/

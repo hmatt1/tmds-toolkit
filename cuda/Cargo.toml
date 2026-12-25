@@ -1,0 +1,25 @@
+[workspace]
+members = ["same/*", "python"]
+exclude = ["tools"]
+resolver = "3"
+
+[package]
+name = "gpu-sim"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Experiment: tmds-sim, compiled from the same source, as a CUDA kernel. See docs/studio/gpu-experiment.md."
+
+[dependencies]
+# The reference: the crate as it is, on the CPU.
+cpu-sim = { package = "tmds-sim", path = "same/tmds-sim" }
+tmds-core = { path = "same/tmds-core" }
+# The same source files once more, for the GPU.
+tmds-sim-gpu = { path = "same/tmds-sim-gpu" }
+tmds-py-gpu = { path = "same/tmds-py-gpu" }
+cuda-core = { path = "tools/cuda-rust/cuda-core" }
+cuda-device = { path = "tools/cuda-rust/cuda-oxide/crates/cuda-device" }
+cuda-host = { path = "tools/cuda-rust/cuda-oxide/crates/cuda-host" }
+
+[profile.release]
+debug = false

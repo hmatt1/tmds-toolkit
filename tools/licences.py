@@ -74,9 +74,10 @@ def offers(expression):
     return [[one.strip() for one in part.split(" OR ")] for part in parts]
 
 
-def packages(target, roots):
+def packages(target, roots, features=()):
     """Everything that is in these programs of ours for this system, but not what only helps to build them."""
     of = [word for root in roots for word in ("-p", root)]
+    of += [word for one in features for word in ("--features", one)]
     listed = run("cargo", "tree", "--locked", "--target", target, *of, "-e", "normal,no-proc-macro", "--prefix", "none", "-f", "{p}")
     names = {tuple(line.split(" ")[:2]) for line in listed.splitlines() if line.strip()}
     all_ = json.loads(run("cargo", "metadata", "--locked", "--format-version", "1"))["packages"]
@@ -107,11 +108,11 @@ def texts_of(package):
     return own, fonts
 
 
-def collect(target, roots, practice=False):
+def collect(target, roots, practice=False, features=()):
     """The packages, each with the licences that were chosen and the numbers of its texts, and the texts, each once. The first one has the number 1.
 
     `practice`: what comes of it is given to nobody, so an open question is only said."""
-    all_ = packages(target, roots)
+    all_ = packages(target, roots, features)
     texts = {p["id"]: texts_of(p) for p in all_}
     numbers, order = {}, []
 

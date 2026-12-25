@@ -633,7 +633,8 @@ fn steer_and_move<T: Trace>(model: &CarModel, car: &mut CarState, now: &Now<'_>,
     }
     // 5: the edges of the world.
     for axis in [0, 2] {
-        for (beyond, edge) in [
+        // By reference: the compiler for graphics cards cannot move pairs with a `bool` out of an array (docs/studio/gpu-experiment.md).
+        for &(beyond, edge) in &[
             (car.body.position[axis] < WORLD_LOW, WORLD_LOW),
             (car.body.position[axis] > WORLD_HIGH, WORLD_HIGH),
         ] {

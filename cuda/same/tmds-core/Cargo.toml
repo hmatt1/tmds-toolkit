@@ -1,0 +1,19 @@
+# crates/tmds-core as it is. A manifest of its own, because cargo mixes up the workspaces of this repository and of cuda-oxide (which
+# lies in tools/) when both are asked for by path.
+[package]
+name = "tmds-core"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "../../../crates/tmds-core/src/lib.rs"
+doctest = false
+test = false
+
+# As in crates/tmds-core/Cargo.toml.
+[dependencies]
+thiserror = "2.0"
+sha1_smol = "1.0"
+miniz_oxide = "0.9"
+crc32fast = "1.5"

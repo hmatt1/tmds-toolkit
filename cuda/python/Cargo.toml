@@ -1,0 +1,20 @@
+# `backend="cuda"` of tmds-py: a module for Python that has the kernels in it (gpu_sim.ptx, made by build.ps1) and starts them on
+# torch's memory and streams. Built with plain cargo, by build-python.ps1.
+[package]
+name = "tmds-py-cuda"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "_cuda"
+crate-type = ["cdylib"]
+doctest = false
+test = false
+
+[dependencies]
+tmds-core = { path = "../same/tmds-core" }
+tmds-sim-gpu = { path = "../same/tmds-sim-gpu" }
+tmds-py-gpu = { path = "../same/tmds-py-gpu" }
+cuda-core = { path = "../tools/cuda-rust/cuda-core" }
+pyo3 = { version = "0.30.1", features = ["abi3-py311"] }

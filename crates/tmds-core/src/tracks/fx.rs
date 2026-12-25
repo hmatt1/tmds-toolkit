@@ -3,8 +3,6 @@
 //! ARM code does (64-bit products, truncating casts), and a division by zero or a table index outside the sine
 //! table is a `None`, never a panic.
 
-use std::sync::OnceLock;
-
 /// `FX32_ONE`.
 pub const ONE: i32 = 0x1000;
 /// 2π in fx32 radians, the modulus of the angle helpers.
@@ -93,18 +91,36 @@ pub fn angle_index_folded(rad: i32) -> Option<i32> {
 /// The generated `FX_SinCosTable_`: entry k is (round(4096·sin(2πk/4096)), round(4096·cos(2πk/4096)))
 /// (`docs/formats/tracks.md` §3.2, §7 item 8).
 pub fn sin_cos_table() -> &'static [(i16, i16); SIN_COS_ENTRIES] {
-    static TABLE: OnceLock<[(i16, i16); SIN_COS_ENTRIES]> = OnceLock::new();
-    TABLE.get_or_init(|| {
-        let mut t = [(0i16, 0i16); SIN_COS_ENTRIES];
-        for (k, e) in t.iter_mut().enumerate() {
-            let a = 2.0 * std::f64::consts::PI * (k as f64) / (SIN_COS_ENTRIES as f64);
-            *e = (
-                (4096.0 * a.sin()).round() as i16,
-                (4096.0 * a.cos()).round() as i16,
-            );
-        }
-        t
-    })
+    // Made by the compiler, so that a graphics card, which has no `std`, finds it too.
+    static TABLE: [(i16, i16); SIN_COS_ENTRIES] = made_table();
+    &TABLE
+}
+
+/// round(4096·sin(2πk/4096)) for k from 0 to 1024: the series, which is exact to about 1e-16 there.
+const fn made_sine(k: usize) -> i16 {
+    let x = 2.0 * std::f64::consts::PI * (k as f64) / (SIN_COS_ENTRIES as f64);
+    let (mut term, mut sum, mut n) = (x, x, 1);
+    while n < 14 {
+        term = -term * x * x / ((2 * n * (2 * n + 1)) as f64);
+        sum += term;
+        n += 1;
+    }
+    (4096.0 * sum + 0.5) as i16
+}
+
+const fn made_table() -> [(i16, i16); SIN_COS_ENTRIES] {
+    const QUARTER: usize = SIN_COS_ENTRIES / 4;
+    let mut t = [(0, 0); SIN_COS_ENTRIES];
+    let mut k = 0;
+    while k < QUARTER {
+        let (s, c) = (made_sine(k), made_sine(QUARTER - k));
+        t[k] = (s, c);
+        t[k + QUARTER] = (c, -s);
+        t[k + 2 * QUARTER] = (-s, -c);
+        t[k + 3 * QUARTER] = (-c, s);
+        k += 1;
+    }
+    t
 }
 
 /// The table as the ROM stores it: 4096 × (s16 sin, s16 cos), little endian (16 384 bytes).
