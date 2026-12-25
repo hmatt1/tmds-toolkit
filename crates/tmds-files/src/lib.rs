@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod naming;
 mod new_file;
 mod own_save;
 mod read;
@@ -17,7 +18,7 @@ mod saves_of;
 #[path = "../../tmds-core/tests/common/custom.rs"]
 mod made_up;
 
-pub use new_file::{Left, NewFileError, write_new};
+pub use new_file::{Left, NewFileError, Whole, prepare, write_new};
 pub use own_save::{OwnSave, StoreError, Written};
 pub use read::{ReadError, read};
 pub use saves_of::{belongs_to, saves_of};

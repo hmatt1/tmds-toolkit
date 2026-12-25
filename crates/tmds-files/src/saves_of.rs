@@ -2,8 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
-/// Endings of saves: most programs, DeSmuME, and some flash cards.
-const SAVES: [&str; 3] = ["sav", "dsv", "duc"];
+/// Endings of saves: most programs, DeSmuME, RetroArch, and some flash cards.
+const SAVES: [&str; 4] = ["sav", "dsv", "srm", "duc"];
 
 /// `Mine.NDS` is `mine`.
 fn bare(path: &Path) -> Option<String> {
@@ -69,11 +69,17 @@ mod tests {
             all.iter().map(name).collect()
         };
         assert_eq!(of("mine.nds"), [""; 0]);
-        for name in ["Mine.sav", "mine.DSV", "mine.nds.sav", "saves/mine.duc"] {
+        for name in [
+            "Mine.sav",
+            "mine.DSV",
+            "mine.srm",
+            "mine.nds.sav",
+            "saves/mine.duc",
+        ] {
             put(name);
         }
         let all = of("MINE.nds");
-        assert_eq!(all.len(), 4, "{all:?}");
+        assert_eq!(all.len(), 5, "{all:?}");
         assert_eq!(of("other.nds"), ["other.sav"]);
         assert_eq!(of("none.nds"), [""; 0]);
         assert!(saves_of(&dir.join("nowhere").join("mine.nds")).is_empty());

@@ -31,6 +31,11 @@ pub const TITLE: &str = "Into the real game";
 /// What the new files are called if nobody says anything else. **Not after the track:** its name can be personal.
 const WITH_MY_TRACK: &str = "trackmania-ds with my track";
 const WITH_MY_BLOCK: &str = "trackmania-ds with my block";
+/// So a sentence begins that says why.
+const NO_COPY: &str = "There is no copy. ";
+/// So long a window that is to be closed waits for the disk.
+#[cfg(not(target_arch = "wasm32"))]
+const LONGEST: std::time::Duration = std::time::Duration::from_secs(60);
 /// The save is another one than when it was picked.
 const CHANGED: &str = "Your save has changed since you picked it. Close the game, look once more at what is said here, and press the button again.";
 
@@ -91,6 +96,8 @@ enum Asks {
 struct Made {
     save: Option<String>,
     game: Option<String>,
+    /// What the person's old save can be called from now on, so that the new one can have its name.
+    old: Option<String>,
 }
 
 /// Which of the files the button is for. On a computer both come at once.
@@ -121,9 +128,12 @@ pub struct IntoGame {
     folder: Option<std::path::PathBuf>,
     /// What the new files are called, without an ending.
     file: String,
-    /// Why this name can't be there, for this folder and name: the disk is not asked in every picture.
+    /// Why this name can't be there, for these folders and name: the disk is not asked in every picture.
     #[cfg(not(target_arch = "wasm32"))]
-    looked_at: Option<(std::path::PathBuf, String, Option<&'static str>)>,
+    looked_at: Option<(Vec<std::path::PathBuf>, String, Option<&'static str>)>,
+    /// The window is to be closed, and waits since then for what is being written.
+    #[cfg(not(target_arch = "wasm32"))]
+    closes: Option<std::time::Instant>,
     pub files: Files,
     /// It is made as soon as this picture is drawn.
     wanted: Option<Wanted>,
@@ -148,6 +158,8 @@ impl IntoGame {
             file: file.into(),
             #[cfg(not(target_arch = "wasm32"))]
             looked_at: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            closes: None,
             files: Files::default(),
             wanted: None,
             trouble: None,
@@ -193,10 +205,18 @@ impl IntoGame {
         Some(Put { track, instead })
     }
 
-    /// The new file has the kind of the old one.
+    /// How the picked save ends, in small letters.
+    fn old_ending(&self) -> Option<String> {
+        let name = std::path::Path::new(&self.save.as_ref()?.picked.name);
+        let ending = name.extension().unwrap_or_default();
+        Some(ending.to_string_lossy().to_lowercase())
+    }
+
+    /// The new file has the kind of the old one, and its ending if emulators look for that.
     fn ending(&self) -> &'static str {
         match self.copy().map(SaveCopy::container) {
             Some(Container::Desmume) => "dsv",
+            _ if self.old_ending().as_deref() == Some("srm") => "srm",
             _ => "sav",
         }
     }
@@ -249,25 +269,64 @@ impl IntoGame {
         #[cfg(not(target_arch = "wasm32"))]
         if self.folder.is_none() {
             self.folder = picked.source.parent().map(std::path::Path::to_owned);
-            self.find_a_name();
         }
         (self.taken, self.over) = (None, None);
         self.save = Some(Save { picked, copy });
+        // The copy that was downloaded is one of another save.
+        if let Some(made) = &mut self.made {
+            made.save = None;
+        }
+        self.made = self.made.take().filter(|m| m.game.is_some());
+        #[cfg(not(target_arch = "wasm32"))]
+        self.find_a_name();
     }
 
-    /// The first one of our own names that is free in the folder. What somebody has typed stays.
+    /// Where a name has to be free: the new save is to go to the old one, and there may be the copies of before that somebody plays with.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn folders(&self) -> Vec<std::path::PathBuf> {
+        let of_save = self.save.as_ref().and_then(|s| s.picked.source.parent());
+        let of_save = of_save.filter(|f| self.folder.as_deref() != Some(f));
+        let of_save = of_save.map(std::path::Path::to_owned);
+        self.folder.iter().cloned().chain(of_save).collect()
+    }
+
+    /// The first one of our own names that is free. What somebody has typed stays.
     #[cfg(not(target_arch = "wasm32"))]
     fn find_a_name(&mut self) {
-        let mut ours = [WITH_MY_TRACK, WITH_MY_BLOCK].into_iter();
-        let base = ours.find(|b| self.file.starts_with(b));
-        let (Some(base), Some(folder)) = (base, &self.folder) else {
+        let is_number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+        let is_ours = |b: &&str| {
+            let rest = self.file.strip_prefix(b);
+            rest.is_some_and(|r| r.is_empty() || r.strip_prefix(' ').is_some_and(is_number))
+        };
+        let base = [WITH_MY_TRACK, WITH_MY_BLOCK].into_iter().find(is_ours);
+        let (Some(base), folders) = (base, self.folders()) else {
             return;
         };
         let more = (2..100).map(|n| format!("{base} {n}"));
         let mut all = std::iter::once(base.to_owned()).chain(more);
-        if let Some(free) = all.find(|name| is_free(folder, name)) {
+        if let Some(free) = all.find(|name| folders.iter().all(|f| is_free(f, name))) {
             self.file = free;
         }
+    }
+
+    /// What the person's old save can be called, so that the new one can take its place. In a browser nobody knows what else is there.
+    fn name_for_the_old(&self) -> Option<String> {
+        let picked = &self.save.as_ref()?.picked;
+        let old = &picked.name;
+        let (bare, ending) = old.rsplit_once('.').unwrap_or((old, self.ending()));
+        let first = format!("{bare} old");
+        let more = (2..100).map(|n| format!("{bare} old {n}"));
+        let mut all = std::iter::once(first.clone()).chain(more);
+        #[cfg(not(target_arch = "wasm32"))]
+        let free = all.find(|name| {
+            let folder = picked.source.parent();
+            let is_one =
+                |f| is_free(f, name) && !files::is_there(&f.join(format!("{name}.{ending}")));
+            folder.is_none_or(is_one)
+        });
+        #[cfg(target_arch = "wasm32")]
+        let free = all.next();
+        Some(format!("{}.{ending}", free.unwrap_or(first)))
     }
 
     /// Why the files can't be called this.
@@ -283,17 +342,24 @@ impl IntoGame {
             );
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(folder) = &self.folder {
+        {
             const THERE: &str = "There is a game or a save of this name already, and nothing is ever written over. Choose another name.";
+            const BESIDE: &str = "Beside your own save there is a game or a save of this name already. Choose another name, so that nothing gets mixed up.";
+            let folders = self.folders();
             let known = self.looked_at.as_ref();
-            let known = known.filter(|(f, n, _)| (f, n) == (folder, &self.file));
+            let known = known.filter(|(f, n, _)| (f, n) == (&folders, &self.file));
             let why = match known {
                 Some((.., why)) => *why,
-                None => (!is_free(folder, &self.file)).then_some(THERE),
+                None => {
+                    let taken = folders.iter().find(|f| !is_free(f, &self.file));
+                    let is_chosen = |f| self.folder.as_ref() == Some(f);
+                    taken.map(|f| if is_chosen(f) { THERE } else { BESIDE })
+                }
             };
-            self.looked_at = Some((folder.clone(), self.file.clone(), why));
-            return why;
+            self.looked_at = Some((folders, self.file.clone(), why));
+            why
         }
+        #[cfg(target_arch = "wasm32")]
         None
     }
 
@@ -303,6 +369,26 @@ impl IntoGame {
             Some(_) => Page::Views,
             None => Page::Single,
         }
+    }
+
+    /// One of two files was downloaded. The other one has to fit it, so the name and the blocks stay as they are.
+    fn is_half_way(&self) -> bool {
+        self.made.is_some() && !self.is_all_made()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn is_closing(&self) -> bool {
+        self.closes.is_some()
+    }
+
+    /// As if a browser had been given the copy of the game, and not that of the save yet.
+    #[cfg(test)]
+    pub fn has_downloaded_the_game(&mut self) {
+        let game = Some(self.game_name());
+        self.made = Some(Made {
+            game,
+            ..Made::default()
+        });
     }
 
     /// Whether all is there that belongs together.
@@ -328,17 +414,45 @@ fn is_free(folder: &std::path::Path, name: &str) -> bool {
     !files::is_there(&game) && tmds_files::saves_of(&game).is_empty()
 }
 
+impl super::Desk {
+    /// Whether a message leads to copies that nobody has seen yet.
+    fn tells_of_copies(&self) -> bool {
+        self.notices.iter().any(super::Notice::shows_copies)
+    }
+
+    fn copies_are_seen(&mut self) {
+        self.notices.retain(|n| !n.shows_copies());
+    }
+}
+
 impl TmdsApp {
     /// Somebody wants a track of theirs in the real game.
     pub(super) fn track_into_game(&mut self, number: u32) {
+        if self.shows_the_last_copies() {
+            return;
+        }
         if let Some(one) = self.look_at_it(number) {
             self.desk.into_game = Some(Box::new(one));
             self.desk.page = Page::IntoGame;
         }
     }
 
+    /// What is being written, or what nobody has seen yet, comes before anything new. Whether there is such a thing.
+    fn shows_the_last_copies(&mut self) -> bool {
+        let is_writing = |i: &IntoGame| i.files.is_writing;
+        let is_it = self.desk.into_game.as_deref().is_some_and(is_writing)
+            || self.desk.into_game.is_some() && self.desk.tells_of_copies();
+        if is_it {
+            self.desk.page = Page::IntoGame;
+        }
+        is_it
+    }
+
     /// The same for a block of theirs, from its page.
     pub(in crate::app) fn block_into_game(&mut self, file: &Rc<BlockFile>) {
+        if self.shows_the_last_copies() {
+            return;
+        }
         let of = file.stands_for();
         let session = self.host.shell().session();
         let kit = session.state().building.kit();
@@ -390,14 +504,22 @@ impl TmdsApp {
             ctx.request_repaint();
         }
         let is_shown = self.desk.page == Page::IntoGame;
-        let is_seen_later = one.files.is_busy;
-        if self.desk.game.is_none() || !is_shown && !is_seen_later {
+        if is_shown {
+            self.desk.copies_are_seen();
+        }
+        // What has become of the copies stays until somebody has seen it, also if the game was closed meanwhile.
+        let is_awaited = one.files.is_writing || self.desk.tells_of_copies();
+        let has_result = one.made.is_some() || one.trouble.is_some();
+        let has_game = self.desk.game.is_some();
+        let is_of_use = has_game && (is_shown || one.files.is_busy) || is_shown && has_result;
+        if !is_awaited && !is_of_use {
             if is_shown {
                 self.desk.page = Page::Views;
             }
             return;
         }
-        if one.made.is_none() && !one.files.is_busy && !self.is_as_it_was(&mut one) {
+        let may_have_changed = is_shown && has_game && one.made.is_none() && !one.files.is_busy;
+        if may_have_changed && !self.is_as_it_was(&mut one) {
             if is_shown {
                 self.desk.page = Page::Views;
             }
@@ -502,19 +624,68 @@ impl TmdsApp {
                     true => "made copies for the real game",
                     false => "there are no copies for the real game",
                 });
-                if self.desk.page != Page::IntoGame {
-                    let text = match is_good {
-                        true => "The copies for the real game are ready.",
-                        false => {
-                            "The copies for the real game could not be made. Your own files were not changed."
-                        }
-                    };
-                    self.notice(text.into(), !is_good, None);
-                }
+                self.tells_elsewhere(one);
             }
             #[cfg(target_arch = "wasm32")]
-            Msg::Again(read) => one.hand_over(read),
+            Msg::Again(read) => {
+                one.hand_over(read);
+                self.tells_elsewhere(one);
+            }
         }
+    }
+
+    /// Whoever has left the page is told what has become of the copies, with all that is left behind, and gets back there.
+    fn tells_elsewhere(&mut self, one: &IntoGame) {
+        if self.desk.page == Page::IntoGame {
+            return;
+        }
+        let text = match &one.trouble {
+            // It names no file.
+            Some(why) => {
+                let why = why.strip_prefix(NO_COPY).unwrap_or(why);
+                format!("The copies for the real game could not be made. {why}")
+            }
+            None if one.is_all_made() => "The copies for the real game are ready.".to_owned(),
+            None => "One of the two copies for the real game is still missing.".to_owned(),
+        };
+        self.notice(text, !one.is_all_made(), Some(super::Do::ShowCopies));
+    }
+
+    /// The window is to be closed: what is being written is written to its end first. Not for ever, as a drive that has gone may never answer; what is not whole then does not have the name of a
+    /// save or a game.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::app) fn waits_for_copies(&mut self) -> bool {
+        let one = self.desk.into_game.as_mut();
+        let Some(one) = one.filter(|i| i.files.is_writing) else {
+            return false;
+        };
+        let since = one.closes.get_or_insert_with(std::time::Instant::now);
+        since.elapsed() < LONGEST
+    }
+
+    /// It was to be closed, and all is written. If that has gone wrong it stays, and says so.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::app) fn can_close_after_copies(&mut self, ctx: &egui::Context) -> bool {
+        let closes = |a: &Self| a.desk.into_game.as_ref().and_then(|i| i.closes);
+        let Some(since) = closes(self) else {
+            return false;
+        };
+        // A window that is minimized has no other pass than this one.
+        self.follow_into_game(ctx);
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        let Some(one) = &mut self.desk.into_game else {
+            return true;
+        };
+        if one.files.is_writing {
+            return since.elapsed() >= LONGEST;
+        }
+        one.closes = None;
+        if one.made.is_none() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            ctx.request_repaint();
+        }
+        one.made.is_some()
     }
 
     /// The copy of the game, whole and compared with the original. `None`: the person's own game has all that it takes.
@@ -579,9 +750,7 @@ impl TmdsApp {
 
 impl IntoGame {
     fn fails(&mut self, why: &str) {
-        self.trouble = Some(format!(
-            "There is no copy. {why} Your own files were not changed."
-        ));
+        self.trouble = Some(format!("{NO_COPY}{why} Your own files were not changed."));
     }
 
     /// What has become of the writing.
@@ -589,9 +758,11 @@ impl IntoGame {
     fn was_stored(&mut self, done: Result<(), files::NotStored>) {
         let no = match done {
             Ok(()) => {
+                self.trouble = None;
                 self.made = Some(Made {
                     save: self.save.is_some().then(|| self.save_name()),
                     game: self.blocks.needs_a_copy().then(|| self.game_name()),
+                    old: self.name_for_the_old(),
                 });
                 return;
             }
@@ -600,7 +771,7 @@ impl IntoGame {
         self.fails(&no.why);
         if no.is_half {
             self.trouble = Some(format!(
-                "There is no copy of your save. {} The copy of your game is there, but it needs the save: delete it before you try again, or choose another name. Your own files were not changed.",
+                "There is no copy of your game. {} The copy of your save is there already, and of no use without it: delete that copy before you try again, or choose another name. Your own files were not changed.",
                 no.why
             ));
         }
@@ -643,7 +814,9 @@ impl IntoGame {
             return self.fails(&sentence(&why));
         }
         say("handed over a copy for the real game");
+        let old = self.name_for_the_old();
         let made = self.made.get_or_insert_default();
+        made.old = old;
         *(if is_save {
             &mut made.save
         } else {

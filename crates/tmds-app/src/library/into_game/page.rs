@@ -7,6 +7,7 @@ use tmds_files::Written;
 use tmds_session::build::DrivenHere;
 
 use super::blocks::{Choice, Kind};
+use super::files::{Beside, Picked, ago};
 use super::{
     Asks, Goes, IntoGame, Made, Page, Save, TITLE, Taken, TmdsApp, TrackPart, Wanted, beside,
 };
@@ -17,6 +18,8 @@ const FOR_YOURSELF: &str =
     "The copy of the game is for yourself, made from your own. Don't give it to anybody.";
 const TRIED: &str =
     "Such copies were tried in the emulator melonDS. Nobody has tried them on a real DS yet.";
+/// What is in the old save since then is not in the new one.
+const PLAYED: &str = "If you have played since, make the copy again.";
 /// How wide the lines get: longer ones are hard to read.
 const WIDEST: f32 = 760.0;
 
@@ -168,13 +171,16 @@ impl IntoGame {
                     "Your block"
                 },
             );
-            self.blocks_part(ui);
+            let is_free = !self.is_half_way();
+            ui.add_enabled_ui(is_free, |ui| self.blocks_part(ui));
         }
         next(ui, "Your save");
         self.save_part(ui);
         if has_track {
             next(ui, "The track in the game");
-            self.track_part(ui);
+            // Not after the copy of the save was downloaded: that has it as it was then.
+            let has_save = self.made.as_ref().is_some_and(|m| m.save.is_some());
+            ui.add_enabled_ui(!has_save, |ui| self.track_part(ui));
         }
         next(ui, "The new files");
         self.files_part(ui);
@@ -346,11 +352,12 @@ impl IntoGame {
     fn files_part(&mut self, ui: &mut egui::Ui) {
         let needs_a_copy = self.blocks.needs_a_copy();
         let has_save = self.save.is_some() || self.track.is_some();
+        let is_half_way = self.is_half_way();
         ui.horizontal_wrapped(|ui| {
             ui.label("Name");
             let wide = ui.available_width().min(300.0);
             let field = egui::TextEdit::singleline(&mut self.file).char_limit(120);
-            ui.add(field.desired_width(wide));
+            ui.add_enabled(!is_half_way, field.desired_width(wide));
         });
         let why = self.name_trouble();
         let (game, save) = (self.game_name(), self.save_name());
@@ -364,6 +371,21 @@ impl IntoGame {
             ),
             (None, true, false) => wrapped(ui, format!("You get \"{save}\".")),
             (None, false, _) => wrapped(ui, format!("You get \"{game}\".")),
+        }
+        let old = self.old_ending().filter(|_| self.copy().is_some());
+        if let Some(old) = old.filter(|old| old != self.ending()) {
+            let now = self.ending();
+            wrapped(
+                ui,
+                match &old[..] {
+                    "" => format!(
+                        "Your save's name has no ending. The new one ends in .{now}, as saves of this kind do."
+                    ),
+                    _ => format!(
+                        "Your save ends in .{old}, but the new one ends in .{now}, as saves of this kind do."
+                    ),
+                },
+            );
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.folder_part(ui);
@@ -385,6 +407,13 @@ impl IntoGame {
                 ui,
                 "One of the two files is on its way. The other one is still missing.",
             );
+            wrapped(
+                ui,
+                "They belong together, so the name and the blocks stay as they are until you have both.",
+            );
+            if button(ui, !self.files.is_busy, "Begin anew") {
+                (self.made, self.trouble) = (None, None);
+            }
         }
         if let Some(waits) = waits {
             ui.weak(waits);
@@ -443,7 +472,12 @@ impl IntoGame {
 
     /// Once all of it is there.
     fn how_to_play(&self, ui: &mut egui::Ui) {
-        let Some(Made { save, game }) = &self.made else {
+        let Some(Made {
+            save,
+            game,
+            old: kept,
+        }) = &self.made
+        else {
             return;
         };
         let is_two = save.is_some() && game.is_some();
@@ -486,6 +520,7 @@ impl IntoGame {
                         "Leave both files in one folder and open \"{game}\": the emulator finds the new save by itself. If your emulator keeps all saves in a folder of their own, put the new save there. Don't load a save state from before: the old save is in it."
                     ),
                 );
+                wrapped(ui, PLAYED);
                 step(ui, "On a flash card");
                 wrapped(
                     ui,
@@ -507,11 +542,15 @@ impl IntoGame {
                 );
             }
             (None, Some(save), Some(old)) => {
-                let (bare, ending) = old.rsplit_once('.').unwrap_or((old, self.ending()));
+                let kept = kept.as_deref().unwrap_or_default();
+                let or_another = match IS_WEB {
+                    true => " If there is such a file already, take another name.",
+                    false => "",
+                };
                 step(ui, "In an emulator or on a flash card");
                 for (n, text) in [
-                    "Close the game.".to_owned(),
-                    format!("Rename your old save \"{old}\" to \"{bare} old.{ending}\", and keep it."),
+                    format!("Close the game. {PLAYED}"),
+                    format!("Rename your old save \"{old}\" to \"{kept}\", and keep it.{or_another}"),
                     format!("Rename the new one, \"{save}\", to \"{old}\", and put it where the old one was."),
                     "Start the game anew. Don't load a save state from before: the old save is in it.".to_owned(),
                 ].iter().enumerate() {
@@ -616,11 +655,53 @@ fn save_facts(ui: &mut egui::Ui, s: &Save, has_track: bool) {
     }
     const THEN: &str = "If the game is still running, close it, and pick the save again.";
     match s.picked.written {
-        Written::LongAgo => {}
+        Written::LongAgo => {
+            if let Some(age) = s.picked.age {
+                wrapped(ui, format!("It was last written {}.", ago(age)));
+            }
+        }
         Written::JustNow => warning(ui, &format!("It was written only minutes ago. {THEN}")),
         Written::NoTelling => warning(
             ui,
             &format!("Its date can't be right, so it may have been written just now. {THEN}"),
+        ),
+    }
+    others_beside(ui, &s.picked);
+}
+
+/// Another save belongs to the same game: only one of them goes on, and it may be the other one.
+fn others_beside(ui: &mut egui::Ui, picked: &Picked) {
+    let youngest = |b: &&Beside| b.age.unwrap_or(u64::MAX);
+    let Some(other) = picked.beside.iter().min_by_key(youngest) else {
+        return;
+    };
+    let name = &other.name;
+    let there = match picked.beside.len() {
+        1 => format!("There are two saves of this name here: this one and \"{name}\"."),
+        n => format!(
+            "There are {} saves of this name here. The newest of the others is \"{name}\".",
+            n + 1
+        ),
+    };
+    const PICK: &str = "Pick the one that you play with.";
+    match (picked.age, other.age) {
+        (Some(this), Some(that)) if that < this => warning(
+            ui,
+            &format!(
+                "{there} The other one is newer: it was last written {}. {PICK}",
+                ago(that)
+            ),
+        ),
+        (Some(this), Some(that)) if this < that => wrapped(
+            ui,
+            format!(
+                "{there} This one is newer: the other one was last written {}.",
+                ago(that)
+            ),
+        ),
+        _ => warning(
+            ui,
+            &format!("{there} Their dates don't say which one is newer. {PICK}"),
         ),
     }
 }

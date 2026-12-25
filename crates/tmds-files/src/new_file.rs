@@ -2,11 +2,18 @@
 
 use std::fs::File;
 use std::io::{Error, ErrorKind, Read, Seek, Write};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
-/// What is left on the disk of a file that is no good. It is never deleted: by its name one could hit a file that somebody else has put there meanwhile.
+use crate::naming;
+
+/// What our files end in until they are whole, before a number. Long, so that nobody else has files that are called so.
+const PART: &str = ".tmds-part";
+
+/// What is left on the disk of a file that is no good.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Left {
+    #[error("Nothing of it is left")]
+    Nothing,
     #[error("The new file is no good and was emptied; you can delete it")]
     Emptied,
     #[error("The new file is no good: don't use it, delete it")]
@@ -23,12 +30,12 @@ pub enum NewFileError {
     Colon,
     #[error("{0}")]
     NotMade(Error),
-    /// It was made, and something of it is still there.
+    /// It was made, and is no good.
     #[error("{why}. {left}")]
     NoGood { why: String, left: Left },
 }
 
-/// Stores a file that is not there yet and reads it again. `still`: whether it is still wanted then, or why not.
+/// Stores a file that is not there yet and reads it again. `still`: whether it is still wanted then, or why not. Nothing has the name before all of it is on the disk.
 ///
 /// # Errors
 /// [`NewFileError`]. All but [`NewFileError::NoGood`] leave nothing behind.
@@ -37,7 +44,103 @@ pub fn write_new(
     bytes: &[u8],
     still: &dyn Fn() -> Result<(), String>,
 ) -> Result<(), NewFileError> {
-    fill(&mut create_new(path)?, bytes, still)
+    prepare(path, bytes, still)?.name()
+}
+
+/// A new file that is whole and was read again, under a name of ours beside the one that it is to have. It goes when this goes. Files that belong together are all prepared first, and then get
+/// their names.
+#[derive(Debug)]
+pub struct Whole {
+    part: PathBuf,
+    to: PathBuf,
+    bytes: u64,
+}
+
+/// The first half of [`write_new`].
+///
+/// # Errors
+/// As there.
+pub fn prepare(
+    path: &Path,
+    bytes: &[u8],
+    still: &dyn Fn() -> Result<(), String>,
+) -> Result<Whole, NewFileError> {
+    prepare_in(path, bytes, still, |file| file)
+}
+
+/// `wrap`: tests put a bad disk around the file, or somebody who plays on.
+pub(crate) fn prepare_in<F: NewFile>(
+    path: &Path,
+    bytes: &[u8],
+    still: &dyn Fn() -> Result<(), String>,
+    wrap: impl FnOnce(File) -> F,
+) -> Result<Whole, NewFileError> {
+    if has_a_colon(path) {
+        return Err(NewFileError::Colon);
+    }
+    if path.symlink_metadata().is_ok() {
+        return Err(NewFileError::Exists);
+    }
+    let (part, file) = part_of(path)?;
+    let whole = Whole {
+        part,
+        to: path.to_owned(),
+        bytes: bytes.len() as u64,
+    };
+    let mut file = wrap(file);
+    let done = fill(&mut file, bytes, still);
+    drop(file);
+    match done {
+        Ok(()) => Ok(whole),
+        Err(NewFileError::NoGood { why, left }) => {
+            let is_gone = std::fs::remove_file(&whole.part).is_ok();
+            let left = if is_gone { Left::Nothing } else { left };
+            Err(NewFileError::NoGood { why, left })
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// A new file beside this one. What a program that was ended has left there stays.
+fn part_of(path: &Path) -> Result<(PathBuf, File), NewFileError> {
+    for n in 1..100 {
+        let mut name = path.as_os_str().to_owned();
+        name.push(format!("{PART}{n}"));
+        let part = PathBuf::from(name);
+        match create_new(&part) {
+            Ok(file) => return Ok((part, file)),
+            Err(NewFileError::Exists) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let why = "too many files are left here that end in \".tmds-part\" and a number: delete them";
+    Err(NewFileError::NotMade(Error::other(why)))
+}
+
+impl Whole {
+    /// Gives it its name.
+    ///
+    /// # Errors
+    /// [`NewFileError::Exists`]: somebody has put something there meanwhile, and it stays. The others only on a disk that can give no file another name without replacing what is there: on
+    /// that it is written once more, under its name.
+    pub fn name(self) -> Result<(), NewFileError> {
+        match naming::name(&self.part, &self.to, self.bytes) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => Err(NewFileError::Exists),
+            Err(_) => self.write_under_its_name(),
+        }
+    }
+
+    fn write_under_its_name(&self) -> Result<(), NewFileError> {
+        let bytes = std::fs::read(&self.part).map_err(NewFileError::NotMade)?;
+        fill(&mut create_new(&self.to)?, &bytes, &|| Ok(()))
+    }
+}
+
+impl Drop for Whole {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.part);
+    }
 }
 
 /// A file that was made a moment ago and is still open.
@@ -59,12 +162,16 @@ impl NewFile for File {
     }
 }
 
-/// Makes a file that is not there yet. Nothing that exists is ever opened for writing. On Windows nobody else can write to it, rename or delete it
-/// as long as it is open here.
-pub(crate) fn create_new(path: &Path) -> Result<File, NewFileError> {
+fn has_a_colon(path: &Path) -> bool {
     let hidden =
         |c: Component<'_>| matches!(c, Component::Normal(n) if n.to_string_lossy().contains(':'));
-    if cfg!(windows) && path.components().any(hidden) {
+    cfg!(windows) && path.components().any(hidden)
+}
+
+/// Makes a file that is not there yet. Nothing that exists is ever opened for writing. On Windows nobody else can write to it, rename or delete it
+/// as long as it is open here.
+fn create_new(path: &Path) -> Result<File, NewFileError> {
+    if has_a_colon(path) {
         return Err(NewFileError::Colon);
     }
     let mut options = std::fs::OpenOptions::new();
@@ -81,7 +188,7 @@ pub(crate) fn create_new(path: &Path) -> Result<File, NewFileError> {
 }
 
 /// Writes a new file and reads it back **through the same handle**. If something is wrong, it is emptied through it, too.
-pub(crate) fn fill(
+fn fill(
     file: &mut impl NewFile,
     bytes: &[u8],
     still: &dyn Fn() -> Result<(), String>,
@@ -235,6 +342,70 @@ pub(crate) mod tests {
         fill(&mut slow, &bytes, &good).expect("a good file");
         drop(slow);
         assert!(std::fs::read(&path).expect("a file") == bytes);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Nothing has the name before all of it is there, and nothing of ours is left if it does not get so far.
+    #[test]
+    fn a_name_stands_for_a_whole_file() {
+        let dir = folder("whole");
+        let names = || {
+            let all = std::fs::read_dir(&dir).expect("the folder").flatten();
+            let mut all: Vec<String> = all
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            all.sort();
+            all
+        };
+        let path = dir.join("a.sav");
+        let part = "a.sav.tmds-part1";
+        // While it is written, somebody ends the program.
+        let looks = || {
+            assert_eq!(names(), [part]);
+            Ok(())
+        };
+        let whole = prepare(&path, b"new", &looks).expect("it is whole");
+        assert_eq!(names(), [part]);
+        drop(whole);
+        assert_eq!(names(), [""; 0], "nobody wants it any more");
+        write_new(&path, b"new", &looks).expect("a file");
+        assert_eq!(names(), ["a.sav"]);
+        assert!(std::fs::read(&path).expect("a file") == b"new");
+
+        // What an ended program has left is in nobody's way, and stays.
+        let path = dir.join("b.sav");
+        std::fs::write(dir.join("b.sav.tmds-part1"), b"half").expect("a file");
+        write_new(&path, b"new", &|| Ok(())).expect("a file");
+        assert_eq!(names(), ["a.sav", "b.sav", "b.sav.tmds-part1"]);
+
+        // It is not wanted, or the disk is bad: nothing is left, and that is said.
+        let path = dir.join("c.sav");
+        let e = write_new(&path, b"new", &|| Err("not wanted".into())).expect_err("no file");
+        assert_eq!(e.to_string(), "not wanted. Nothing of it is left");
+        let bad = |file| Bad {
+            file,
+            path: &path,
+            what: "stuck",
+        };
+        prepare_in(&path, b"new", &|| Err("no".into()), bad).expect_err("no file");
+        assert_eq!(names().len(), 3);
+
+        // Somebody puts something there in the last moment.
+        let whole = prepare(&path, b"new", &|| Ok(())).expect("it is whole");
+        std::fs::write(&path, b"theirs").expect("a file");
+        assert!(matches!(whole.name(), Err(NewFileError::Exists)));
+        assert!(std::fs::read(&path).expect("a file") == b"theirs");
+        assert_eq!(names().len(), 4);
+
+        // A disk on which no file can get another name: it is written once more, and never over something.
+        let path = dir.join("d.sav");
+        let whole = prepare(&path, b"new", &|| Ok(())).expect("it is whole");
+        whole.write_under_its_name().expect("a file");
+        assert!(std::fs::read(&path).expect("a file") == b"new");
+        let again = whole.write_under_its_name();
+        assert!(matches!(again, Err(NewFileError::Exists)));
+        drop(whole);
+        assert_eq!(names().len(), 5);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

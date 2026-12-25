@@ -354,7 +354,9 @@ fn built(
     vfs: &Vfs<'_>,
     bytes: &[u8],
 ) -> Result<(BlockKit, ForASave, String)> {
-    let kit = BlockKit::new(Arc::new(library));
+    // Without the puzzles a friend's solution of one would be read as a race of its own.
+    let puzzles = library.puzzles(vfs);
+    let kit = BlockKit::new(Arc::new(library)).with_puzzles(puzzles);
     // One that somebody has shared can go on from a track of the game.
     kit.set_games_tracks(GameTrack::all(vfs)?);
     // The few that lie below hills of somebody's own, which are made to be checked.

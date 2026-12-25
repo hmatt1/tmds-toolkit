@@ -80,9 +80,11 @@ There is only one version of the save's form, and nothing in it says so. A save 
 
    If one of these fails there is no file, but an error.
 4. Whoever writes the file (the command line, the app) makes a **new** one, never over anything that is there. `tmds-files` does it for both: `OwnSave::store`, and `write_new` for any other file.
+   - **Nothing has its name before it is whole.** It is written as `my.sav.tmds-part1`, read again, and only then named, in one go and never over something that is there (`naming.rs`, which the videos use as well: a second name for the file, or on a USB stick Windows' `RenameAsync` with `FailIfExists`). Whoever ends the program in the middle finds a file with that long ending, and none that looks like a save. Where a disk can do neither, it is written once more under its name.
+   - **Two that belong together** are both written first. Then the save gets its name, and after it the game: a game never stands there without its save.
    - The save is **read once more** before the new file is made, and again when it is written. If it has changed, somebody is playing: there is no copy, and the person is told to close the game first. If it was written less than ten minutes ago, there is a warning; also if its date is in the future or missing, since then nobody can tell (a flash card's clock can be wrong).
    - The new file is read back **through the handle it was written with**. On Windows nobody else can write, rename or delete it meanwhile.
-   - If something is wrong it is **emptied through that handle and stays there.** Nothing is ever deleted: by its name one could hit a file that an emulator has put there meanwhile.
+   - If something is wrong it is **emptied through that handle,** and then removed: under the long ending there is nothing but ours. If that can't be done, it is said what is left. Nothing with a name of its own is ever deleted.
    - `my.sav:x` is refused. On Windows that is a hidden part of `my.sav`.
 
 ### 2.1 What the person is told
@@ -190,7 +192,9 @@ tmds saves list <SAVE>
 |---|---|---|
 | the bytes of a track | `custom/write.rs`, `NewTrack::pack` | nothing the game's editor could not have saved |
 | the bytes of a save | `save/copy.rs`, `SaveCopy::finish`; `save/record.rs`, `write_record` | nothing is given out that `check` has not compared with the original. That `check` can fail is a test of its own: every bit of all that was written, a byte outside, in another track, in what the file grew by |
-| a file | `new_file.rs` of `tmds-files`, `write_new`, **the only place** | `create_new`: what is there is never opened for writing. Read back through the same handle and compared; if that fails, it is emptied through it. **Nothing is deleted** |
+| a file | `new_file.rs` and `naming.rs` of `tmds-files`, `write_new` or `prepare` and `name`, **the only place** | `create_new`: what is there is never opened for writing. Read back through the same handle and compared; if that fails, it is emptied through it. The name comes last, and never replaces anything. **Only our own file with the long ending is deleted** |
+
+**A safety review on 2026-12-25** found no way to write over, change or shorten a save, a game or an earlier copy. It found four cases in which somebody ends up with files that look right and are not, and five smaller points. All nine were so, and are mended, each with a test: the window that closes too early (6.2, 9), names of copies that are in use (7), two downloads with two names (10), a result that nobody sees (12), two saves of one game (5), the endings (8), the steps after it (11), and a friend's solution of a puzzle, which `add-track --track` took for a race.
 
 ### 6.2 The page (built)
 
@@ -208,20 +212,20 @@ tmds saves list <SAVE>
 
 **Before the button can be pressed**
 
-5. The card has said everything: name and slot, what is missing, the memory, what is odd about the save, that it was written minutes ago or has a date nobody can go by.
+5. The card has said everything: name and slot, what is missing, the memory, what is odd about the save, that it was written minutes ago or has a date nobody can go by. *Built, too:* how long ago it was written, and whether there is another save of the same name beside it, such as DeSmuME's `.dsv` beside a `.sav`, and which of the two is newer. A browser doesn't tell what else is in the folder.
 6. If a name is taken it asks, and nothing is chosen beforehand (4). The replaced track's **name, blocks and date are on the card only**, in no message, log or list of commands (`SaveCopy::track_at`). If it cannot be read, the card says that something is there.
-7. **Where to: a folder is picked, and the name is typed in the app.** *Built: the folder of the picked save is taken until somebody chooses another one, so there is one dialog less.* The system's own dialog for saving asks *Replace?* by itself and then replaces. Here the answer to a name that is there is another name.
-8. The app suggests a name without the track's or the profile's name in it: `trackmania-ds with my track`. **Its ending follows the kind of the save** (`SaveCopy::container`) and is not typed: `.sav`, or `.dsv` for DeSmuME's.
+7. **Where to: a folder is picked, and the name is typed in the app.** *Built: the folder of the picked save is taken until somebody chooses another one, so there is one dialog less.* The system's own dialog for saving asks *Replace?* by itself and then replaces. Here the answer to a name that is there is another name. *Built: a name has to be free in the folder of the picked save as well, whatever folder was chosen.* There may be a copy of before with which somebody plays, and the new save is to go there.
+8. The app suggests a name without the track's or the profile's name in it: `trackmania-ds with my track`. **Its ending follows the kind of the save** (`SaveCopy::container`) and is not typed: `.sav`, or `.dsv` for DeSmuME's. A raw save that ends in `.srm` (RetroArch) keeps that. If the ending is another one than the old save's, the page says so.
 
 **When it is pressed**
 
-9. The save is read **then**, not when it was picked: a card can stay open for an hour. And again before and after the new file is written (`OwnSave::open`, `store`).
-10. **In a browser** there is only what the person has picked and a download. The picked file is read again **just before the download**; if the browser no longer gives it, or it is another one, there is none. The card does not say that the new file was read back, since the page cannot do that. It says: *The copy was checked before it was handed over.*
+9. The save is read **then**, not when it was picked: a card can stay open for an hour. And again before and after the new file is written (`OwnSave::open`, `prepare`). **Whoever closes the window meanwhile** waits until both files have their names, a minute at most; then it closes by itself. If it has gone wrong, it stays and says so.
+10. **In a browser** there is only what the person has picked and a download. The picked file is read again **just before the download**; if the browser no longer gives it, or it is another one, there is none. The card does not say that the new file was read back, since the page cannot do that. It says: *The copy was checked before it was handed over.* **After the first of two downloads** the name and the blocks can't be changed any more, as the two would not fit each other; another save can be picked, and **Begin anew** begins anew.
 
 **After it**
 
-11. The card asks where the new file goes (melonDS, DeSmuME, a flash card, something else) and shows the steps of 2.1 for that. *Built: nothing is asked, since the steps are the same for all of them.* **They call the old file by its name:** *Rename "TrackMania.sav" to "TrackMania old.sav".*
-12. **If it failed,** the card says so first and in plain words: *There is no copy*, then why, then *Your own save was not changed*. If something was left behind (`NewFileError::NoGood`), it says where and what: an **empty** file that can be deleted, or one that is no good and must not be used. The app does not delete it.
+11. The card asks where the new file goes (melonDS, DeSmuME, a flash card, something else) and shows the steps of 2.1 for that. *Built: nothing is asked, since the steps are the same for all of them.* **They call the old file by its name:** *Rename "TrackMania.sav" to "TrackMania old.sav".* If there is such a file, it is *TrackMania old 2.sav*; in a browser nobody can look, and it says so. And: *If you have played since, make the copy again.*
+12. **If it failed,** the card says so first and in plain words: *There is no copy*, then why, then *Your own save was not changed*. If something was left behind (`NewFileError::NoGood`), it says where and what: an **empty** file that can be deleted, or one that is no good and must not be used. The app does not delete it. **Whoever has left the page** gets a message with the same words and the button **Show it**, and the page stays until they have seen it.
 13. **No program may press it.** It is no command of the session for others than the person ([commands.md](commands.md)).
 
 **Two things that were not decided before:**

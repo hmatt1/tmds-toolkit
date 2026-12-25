@@ -26,6 +26,8 @@ wgpu = { version = "30.0", default-features = false, features = ["std", "wgsl", 
 # Windows' own encoder (MIT or Apache-2.0). In the tree for wgpu anyway; this adds the features it does not use. Everything used here is
 # from the Windows Runtime, whose functions the crate declares as safe.
 [target.'cfg(windows)'.dependencies]
+# A finished file gets its name, and never in place of something else.
+tmds-files = { path = "../tmds-files" }
 windows = { version = "0.62.2", features = [
     "Foundation",
     "Foundation_Collections",

@@ -161,7 +161,9 @@ impl TmdsApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn closing_line(&self, ctx: &egui::Context) {
         let waits = [self.desk.built.closing, self.made_blocks.closing];
-        if !self.desk.hunt.is_closing() && waits == [None, None] {
+        let copies = self.desk.into_game.as_ref();
+        let waits_for_copies = copies.is_some_and(|i| i.is_closing());
+        if !self.desk.hunt.is_closing() && !waits_for_copies && waits == [None, None] {
             return;
         }
         egui::Area::new(egui::Id::unique("closing"))
@@ -178,7 +180,8 @@ impl TmdsApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn asks_before_closing(&mut self, ctx: &egui::Context) {
         // All that wait go on in passes in which nobody asks: the drives first, then the tracks, then the blocks. Then it asks itself to close.
-        if self.can_close_now(ctx) {
+        let after_copies = self.can_close_after_copies(ctx);
+        if self.can_close_now(ctx) || after_copies {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         let is_asked = ctx.input(|i| i.viewport().close_requested());
@@ -192,7 +195,7 @@ impl TmdsApp {
             }
         };
         // Before any question, and also after "Close anyway": that is no answer about a drive that is on its way.
-        if self.waits_for_finished(ctx) {
+        if self.waits_for_finished(ctx) || self.waits_for_copies() {
             // Only for a moment: it closes by itself.
             stay(ctx);
             return ctx.request_repaint();

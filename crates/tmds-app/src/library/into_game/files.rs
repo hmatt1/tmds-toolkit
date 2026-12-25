@@ -23,6 +23,16 @@ pub struct Picked {
     pub bytes: Vec<u8>,
     pub source: Source,
     pub written: Written,
+    /// So many seconds ago, if the file's date can be right.
+    pub age: Option<u64>,
+    /// Other saves that belong to the same game, by their names. In a browser nobody knows them.
+    pub beside: Vec<Beside>,
+}
+
+/// A save that has the name of the picked one, but for the ending or the folder.
+pub struct Beside {
+    pub name: String,
+    pub age: Option<u64>,
 }
 
 /// What becomes of a save's copy.
@@ -66,13 +76,19 @@ pub struct Files {
     rx: Receiver<Msg>,
     /// A dialog is open, or something is read or written.
     pub is_busy: bool,
+    /// Copies are on their way: it has to be told what becomes of them.
+    pub is_writing: bool,
 }
 
 impl Default for Files {
     fn default() -> Self {
         let (tx, rx) = channel();
-        let is_busy = false;
-        Self { tx, rx, is_busy }
+        Self {
+            tx,
+            rx,
+            is_busy: false,
+            is_writing: false,
+        }
     }
 }
 
@@ -85,7 +101,7 @@ fn send(tx: &Sender<Msg>, ctx: &egui::Context, msg: Msg) {
 impl Files {
     pub fn poll(&mut self) -> Option<Msg> {
         let msg = self.rx.try_recv().ok()?;
-        self.is_busy = false;
+        (self.is_busy, self.is_writing) = (false, false);
         Some(msg)
     }
 
@@ -114,6 +130,8 @@ impl Files {
     }
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub use here::others;
 #[cfg(not(target_arch = "wasm32"))]
 pub use here::{Job, NotStored, SaveJob, is_there, read};
 
@@ -121,7 +139,7 @@ pub use here::{Job, NotStored, SaveJob, is_there, read};
 mod here {
     use std::path::{Path, PathBuf};
 
-    use tmds_files::{Left, NewFileError, OwnSave, StoreError, Written, saves_of, write_new};
+    use tmds_files::{Left, NewFileError, OwnSave, StoreError, Whole, Written, prepare, saves_of};
 
     use super::super::CHANGED;
     use super::*;
@@ -134,7 +152,7 @@ mod here {
         pub why: String,
         /// The save is another one than when it was picked.
         pub is_changed: bool,
-        /// The copy of the game is there, and that of the save is not.
+        /// The copy of the save is there, and that of the game is not.
         pub is_half: bool,
     }
 
@@ -158,6 +176,35 @@ mod here {
         path.symlink_metadata().is_ok()
     }
 
+    /// How old a file is, in seconds.
+    fn age(path: &Path) -> Option<u64> {
+        let date = path.metadata().and_then(|m| m.modified()).ok()?;
+        Some(date.elapsed().ok()?.as_secs())
+    }
+
+    /// The other saves that a game of this one's name could get: DeSmuME has a `.dsv` beside the `.sav` of others, and only one of them goes on.
+    pub fn others(path: &Path) -> Vec<Beside> {
+        let mut game = path.with_extension("");
+        if !game
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("nds"))
+        {
+            let mut name = game.into_os_string();
+            name.push(".nds");
+            game = name.into();
+        }
+        let same = |a: &Path| match (a.canonicalize(), path.canonicalize()) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => a == path,
+        };
+        let all = saves_of(&game).into_iter().filter(|p| !same(p));
+        let one = |p: PathBuf| Beside {
+            name: (p.file_name().unwrap_or_default().to_string_lossy()).into_owned(),
+            age: age(&p),
+        };
+        all.map(one).collect()
+    }
+
     pub fn read(path: PathBuf) -> Result<Picked, String> {
         let name = path.file_name().unwrap_or_default();
         let name = name.to_string_lossy().into_owned();
@@ -168,8 +215,10 @@ mod here {
         Ok(Picked {
             name,
             bytes,
-            source: path,
             written,
+            age: age(&path),
+            beside: others(&path),
+            source: path,
         })
     }
 
@@ -198,9 +247,37 @@ mod here {
         }
     }
 
+    /// All of it is on the disk and good, and nothing has its name yet.
+    pub struct Ready {
+        save: Option<Whole>,
+        game: Option<Whole>,
+    }
+
+    impl Ready {
+        /// The save comes first: a game with this name and without its save would begin anew, and somebody could play on in that.
+        pub fn name(self) -> Result<(), NotStored> {
+            let is_half = self.save.is_some();
+            if let Some(save) = self.save {
+                let named = save.name();
+                named.map_err(|e| not_written(e, "the copy of your save"))?;
+            }
+            let Some(game) = self.game else {
+                return Ok(());
+            };
+            game.name().map_err(|e| NotStored {
+                is_half,
+                ..not_written(e, "the copy of your game")
+            })
+        }
+    }
+
     impl Job {
-        /// Everything that can be wrong is found before anything is written. The game comes first: it is the larger one, and without the save beside it nothing is lost.
         pub fn run(&self) -> Result<(), NotStored> {
+            self.prepare()?.name()
+        }
+
+        /// Everything that can be wrong is found before anything is written. The game is written first, as it takes longer: the save is looked at once more after that.
+        pub fn prepare(&self) -> Result<Ready, NotStored> {
             let save = self.save.as_ref().map(|s| Ok((s, s.begin()?)));
             let save = save.transpose()?;
             let game = self.game.as_ref();
@@ -218,27 +295,19 @@ mod here {
                     "a save of that name is there already, and the copy of the game would write over it. Choose another name",
                 ));
             }
-            if let Some((to, bytes)) = game {
-                let written = write_new(to, bytes, &|| Ok(()));
-                written.map_err(|e| not_written(e, "the copy of your game"))?;
-            }
-            let Some((job, save)) = save else {
-                return Ok(());
-            };
-            save.store(&job.to).map_err(|e| {
-                let no = match e {
-                    StoreError::NewFile(e) => not_written(e, "the copy of your save"),
-                    StoreError::Changed => NotStored {
-                        is_changed: true,
-                        ..failed(CHANGED)
-                    },
-                    e => failed(&e.to_string()),
-                };
-                NotStored {
-                    is_half: game.is_some(),
-                    ..no
-                }
-            })
+            let game = game.map(|(to, bytes)| prepare(to, bytes, &|| Ok(())));
+            let game = game.transpose();
+            let game = game.map_err(|e| not_written(e, "the copy of your game"))?;
+            let save = save.map(|(job, save)| save.prepare(&job.to)).transpose();
+            let save = save.map_err(|e| match e {
+                StoreError::NewFile(e) => not_written(e, "the copy of your save"),
+                StoreError::Changed => NotStored {
+                    is_changed: true,
+                    ..failed(CHANGED)
+                },
+                e => failed(&e.to_string()),
+            })?;
+            Ok(Ready { save, game })
         }
     }
 
@@ -246,8 +315,11 @@ mod here {
         match e {
             NewFileError::NoGood { why, left } => {
                 let left = match left {
-                    Left::Emptied => "An empty file of that name is left. You can delete it.",
-                    Left::Full => "The file of that name is no good: don't use it, delete it.",
+                    Left::Nothing => return failed(&why),
+                    Left::Emptied => "An empty new file is left there. You can delete it.",
+                    Left::Full => {
+                        "A new file is left there that is no good: don't use it, delete it."
+                    }
                 };
                 let no = failed(&why);
                 NotStored {
@@ -273,11 +345,15 @@ mod here {
             });
         }
 
-        /// Writes what is new.
+        /// Writes what is new, on a thread for which the program waits before it ends.
         pub fn store(&mut self, ctx: &egui::Context, job: Job) {
-            self.is_busy = true;
-            let (tx, ctx) = (self.tx.clone(), ctx.clone());
-            std::thread::spawn(move || send(&tx, &ctx, Msg::Stored(job.run())));
+            (self.is_busy, self.is_writing) = (true, true);
+            let (tx, to) = (self.tx.clone(), ctx.clone());
+            let work = move || send(&tx, &to, Msg::Stored(job.run()));
+            if tmds_video::beside::beside(work).is_err() {
+                let no = failed("this computer has no room for one more task: try again");
+                send(&self.tx, ctx, Msg::Stored(Err(no)));
+            }
         }
 
         /// As if the dialog had been closed with this file.
@@ -285,6 +361,13 @@ mod here {
         pub fn picked(&self, path: &Path) {
             let read = read(path.to_owned());
             self.tx.send(Msg::Save(Some(read))).expect("somebody waits");
+        }
+
+        /// As if the disk had taken what is new, or not.
+        #[cfg(test)]
+        pub fn has_stored(&self, done: Result<(), &str>) {
+            let done = Msg::Stored(done.map_err(failed));
+            self.tx.send(done).expect("somebody waits");
         }
 
         #[cfg(test)]
@@ -312,6 +395,7 @@ mod web {
         let bytes = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await;
         let bytes = Uint8Array::new(&bytes.map_err(|_| LOST.to_owned())?).to_vec();
         let age = store::now() as f64 - file.last_modified() / 1000.0;
+        // A browser gives a file without a date the present one.
         let written = match age {
             a if a >= 600.0 => Written::LongAgo,
             a if a >= 0.0 => Written::JustNow,
@@ -322,13 +406,15 @@ mod web {
             bytes,
             source: file,
             written,
+            age: (age >= 0.0).then_some(age as u64),
+            beside: Vec::new(),
         })
     }
 
     impl Files {
         /// Reads the picked file as it is now.
         pub fn read_again(&mut self, ctx: &egui::Context, file: &Source) {
-            self.is_busy = true;
+            (self.is_busy, self.is_writing) = (true, true);
             let (tx, ctx, file) = (self.tx.clone(), ctx.clone(), file.clone());
             wasm_bindgen_futures::spawn_local(async move {
                 let read = read(file).await;
@@ -361,6 +447,17 @@ pub fn wrong_name(name: &str) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// "3 days ago". There is no date in it, as nobody tells us a computer's time zone.
+pub fn ago(seconds: u64) -> String {
+    let (n, what) = match seconds {
+        0..60 => return "less than a minute ago".to_owned(),
+        60..3600 => (seconds / 60, "minute"),
+        3600..172_800 => (seconds / 3600, "hour"),
+        _ => (seconds / 86400, "day"),
+    };
+    format!("{n} {what}{} ago", if n == 1 { "" } else { "s" })
 }
 
 /// `game.sav` and `Game.nds` have one name, and would belong together.
@@ -441,19 +538,35 @@ mod tests {
         assert_eq!(there("a.sav").as_deref(), Some(&b"x"[..]));
         assert_eq!(std::fs::read_dir(&dir).expect("the folder").count(), 4);
 
-        // The save can't be written, after the game was.
+        // The save can't be written: then the game does not come either.
         let no = job(Some("d.nds"), "nowhere/d.sav")
             .run()
             .expect_err("there is no such folder");
         assert!(
-            no.is_half
+            !no.is_half
                 && no
                     .why
                     .starts_with("The copy of your save can't be written there"),
             "{}",
             no.why
         );
-        assert!(there("d.nds").is_some() && !no.why.contains("FOLDERNAME"));
+        assert!(there("d.nds").is_none() && !no.why.contains("FOLDERNAME"));
+        assert_eq!(std::fs::read_dir(&dir).expect("the folder").count(), 4);
+
+        // Until both are whole nothing has its name. Then somebody puts a game there: it stays, and the copy of the save is what is left.
+        let ready = job(Some("d.nds"), "d.sav").prepare().expect("both");
+        assert!(there("d.nds").is_none() && there("d.sav").is_none());
+        std::fs::write(dir.join("d.nds"), "x").expect("a file");
+        let no = ready.name().expect_err("it is there");
+        assert!(no.is_half && !no.is_changed, "{}", no.why);
+        assert_eq!(there("d.nds").as_deref(), Some(&b"x"[..]));
+        assert_eq!(there("d.sav").as_ref(), Some(&save));
+        // The other way round no game is there without its save.
+        let ready = job(Some("g.nds"), "g.sav").prepare().expect("both");
+        std::fs::write(dir.join("g.sav"), "x").expect("a file");
+        assert!(!ready.name().expect_err("it is there").is_half);
+        assert!(there("g.nds").is_none());
+        assert_eq!(std::fs::read_dir(&dir).expect("the folder").count(), 7);
         let no = job(Some("nowhere/e.nds"), "e.sav")
             .run()
             .expect_err("there is no such folder");
@@ -473,6 +586,45 @@ mod tests {
             (there("f.nds"), there("f.sav")),
             (Some(b"a game".to_vec()), Some(save.clone()))
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// DeSmuME's save and that of another emulator beside each other: both are named, and how old they are.
+    #[test]
+    fn saves_of_one_name_are_found() {
+        let dir = folder("beside");
+        let put = |name: &str, hours: u64| {
+            let path = dir.join(name);
+            std::fs::write(&path, b"x").expect("a file");
+            let date =
+                std::time::SystemTime::now() - std::time::Duration::from_secs(hours * 3600 + 60);
+            let file = std::fs::File::options().write(true).open(&path);
+            file.and_then(|f| f.set_modified(date)).expect("a date");
+            path
+        };
+        let mine = put("Game.sav", 72);
+        assert!(others(&mine).is_empty());
+        put("game.dsv", 5);
+        put("game 2.sav", 1);
+        let of = |path: &std::path::Path| -> Vec<(String, String)> {
+            let all = others(path).into_iter();
+            all.map(|b| (b.name, ago(b.age.expect("a date")))).collect()
+        };
+        assert_eq!(of(&mine), [("game.dsv".into(), "5 hours ago".into())]);
+        let other = [("Game.sav".into(), "3 days ago".into())];
+        assert_eq!(of(&dir.join("game.dsv")), other);
+        let long = put("Game.nds.sav", 24);
+        assert_eq!(of(&long).len(), 2);
+        let said = [0, 60, 3599, 3600, 172_799, 172_800].map(ago);
+        let want = [
+            "less than a minute ago",
+            "1 minute ago",
+            "59 minutes ago",
+            "1 hour ago",
+            "47 hours ago",
+            "2 days ago",
+        ];
+        assert_eq!(said, want);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
