@@ -135,7 +135,7 @@ def _knowledge(task, reads: dict) -> dict:
             elif p.hidden:
                 hidden.append(f"{who}{p.name}: {p.hidden}")
             used = uses & set(read)
-            if p.name in ("to_finish", "everything") and not p.function:
+            if p.name in ("road", "to_finish", "everything") and not p.function:
                 route.append(f"seen by {who or 'the agent: '}{p.name}")
             elif p.name == "compass" and not p.function:
                 route.append(f"seen by {who or 'the agent: '}compass, for the order of the checkpoints")

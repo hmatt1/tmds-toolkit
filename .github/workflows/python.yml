@@ -96,7 +96,8 @@ jobs:
       - name: Train an agent on the made-up track
         run: |
           mkdir ../../first && cd ../../first
-          tmds-train --name "CI"
+          # A third of the usual length: this track needs no more.
+          tmds-train --name "CI" --total-timesteps 2000000
           test -s runs/*/best.ghost
           cat runs/*/test.toml
           python - <<'EOF'

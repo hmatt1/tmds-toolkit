@@ -71,6 +71,7 @@ both processors then have it.
 | `pressed` | last x actions | nothing | a 1 at what was done, the newest first; all 0 before the first decision |
 | `compass` | 4 | **which checkpoint to take next,** where several count: that order comes from the distances | direction to the middle of the next checkpoint as seen from the car, and how far / 200 m, at most 3. As the crow flies |
 | `lidar` | heights x rays x 1 to 3 | nothing, but no player measures so well | `1 / (1 + metres / 20)`, 0 for nothing within `far_m`; with `slope` how the thing hit lies to the car, with `surface` its kind / 10 |
+| `road` | 5 x 3 | where the road leads, behind bends as well | places 10, 20, 40, 70 and 110 m on along the distances' way, as seen from the car, each / its metres. In the air it goes on from where the car took off; behind the next checkpoint towards the one after it |
 | `to_finish` | 1 | all of it | metres to the finish over the track, all laps, / 1000 |
 | `everything` | 44 and one for each checkpoint and finish, so it is for one track | place, distance, which checkpoints count, clocks | `car`; place, axes, velocity in the world; clock; `to_finish`; laps; **the clocks of the ends**, 0 to 1; respawns; which checkpoints still count |
 
@@ -108,6 +109,9 @@ last reward. `infos["end"]` says which, as a number; `envs.end_name(number)` is 
 on. It takes up to 0.4 s for a track, once in a program.
 
 - **It has a version of its own** (`distances=1`), in every file and table. Every ready-made set names the one it has, so `tmds/Beginner-v1` stays what it is: when A4 brings a better one, that comes with sets of other names, and both run side by side. A file that does not say which one it wants is told which it gets.
+- **Version 2** (`distances=2`, since 1.0.0) knows more of what a car can't do: be faster at an edge than the road before it lets it (25 m/s and what 16 m/s² gather on it), go where there is not 1.4 m of room to each side, drive up something steep where a road leads on, and **turn round behind a gate**. None of that is forbidden, it only counts as a detour, so that every
+  track keeps a way. The last one mattered most: the way of version 1 went through a checkpoint and back again on many tracks, and an agent that is shown this drives into the wall. Against gold: its order on 66 races rather than 52, legs that are much too short 19 rather than 28 of 423. Most of those left are in Rally, where one can drive straight across.
+  Version 1 is the same to the last bit as before.
 - **Nothing of it is stored in a file.** It is worked out from the visitor's own game when it is needed, so it neither goes stale nor gets into the repository.
 - **The next goal** is the first checkpoint, in the order found, that the race still counts. The list's own order is taken if it is at most 15 % longer than the best one; else the best, beginning the way the car looks.
 
@@ -181,11 +185,12 @@ too; `new_chance=True` changes that.
 
 | Name | Sees | |
 |---|---|---|
+| `tmds/Beginner-v2` | `car`, `lidar`, `road` | the usual one since 1.0.0, with `distances=2` and `time_limit(300)` |
 | `tmds/Beginner-v1` | `car`, `compass`, `lidar` | |
 | `tmds/SensorsOnly-v1` | `car`, `pressed`, `lidar`, the last 4 moments of each | no compass, so nothing of the way |
 | `tmds/KnowsEverything-v1` | `lidar`, `everything` | much that no player could know |
 
-All are paid with `closer` and `finish`, end with `stuck` and `time_limit`, and drive on the made-up track unless told otherwise. With `gym.make` (one car) and `gym.make_vec`. **The number behind v** goes up when the same seed and actions give other numbers. A test pins a drive's checksum with the parts of version 1, so it cannot be forgotten; a new part does not touch it.
+All are paid with `closer` and `finish`, end with `stuck` and `time_limit`, and drive on the made-up track unless told otherwise. The ones with `-v1` have `distances=1` and stay what they are. With `gym.make` (one car) and `gym.make_vec`. **The number behind v** goes up when the same seed and actions give other numbers. A test pins a drive's checksum with the parts of version 1, so it cannot be forgotten; a new part does not touch it.
 
 **Autoreset:** all three modes of Gymnasium. `NEXT_STEP` is the default, as in Gymnasium, because all its wrappers know it. **`SAME_STEP`** is what CleanRL's loop was written for: every step is a real one. `DISABLED` takes `reset(options={"reset_mask": mask})`, booleans, one for each car. `final_obs` is made like what is seen, one table or dictionary for all cars, not Gymnasium's list of objects.
 
@@ -240,7 +245,31 @@ sees the state's layout, only named fields. What decides whether one is worth it
 
 ## 9. Measured
 
-### With the kit, without any ghost
+### Version 1.0.0: `Beginner-v2`, 6 million decisions
+
+On 2026-12-25, seed 1, 8 threads, one training for each track. With chance in the actions; in brackets the likeliest. *Before* is `Beginner-v1` with 2 million decisions.
+
+| Track | Before | Now | | Track | Before | Now |
+|---|---|---|---|---|---|---|
+| `sta/practice/0` | 63 % | 95 (98) % | | `des/easy/0` | 0 % | 82 (99) % |
+| `sta/practice/3` | 34 % | 97 (99) % | | `des/easy/4` | 0 % | 0 % |
+| `sta/easy/0` | 68 % | 95 (90) % | | `des/extreme/1` | 0 % | 0 % |
+| `sta/easy/2` | 0 % | 0 % | | `ral/practice/0` | 84 % | 99 (99) % |
+| `sta/easy/3` | 2 % | 99 (100) % | | `ral/easy/1` | 100 % | 100 (100) % |
+| `sta/hard/0` | 0 % | 82 (97) % | | `ral/easy/2` | 32 % | 98 (98) % |
+| `des/practice/0` | 82 % | 100 (100) % | | `ral/medium/4` | 0 % | 86 (86) % |
+| `des/practice/4` | 16 % | 90 (98) % | | `ral/extreme/2`, `pla/practice/0` | 0 % | 0 % |
+
+**What made the difference,** each tried with 2 million decisions on the ten tracks that did worst:
+
+- **The sense `road`:** nearly all of it. `sta/easy/3` from 2 to 95 %, `des/practice/4` from 16 to 84, `des/easy/0` from 0 to 53, `sta/hard/0` from 0 to 16. The compass points at the next checkpoint through all walls, and agents stood before the wall.
+- **Three times as many decisions:** `sta/hard/0` from 21 to 82 %, `ral/medium/4` from 2 to 86, `sta/easy/0` from 64 to 95. To go on with a finished training helps nearly as much (73 and 72 %).
+
+**What did not help:** version 2 of the distances alone, without showing them; ending a try one second after leaving the track; beginning half of all tries at moments that cars had reached before (`envs.moments`, `envs.put`): all of them stood before the same obstacle; another seed on the four races that fail.
+
+**What is wrong on those that fail:** on `sta/easy/2` and `des/extreme/1` the way still turned back behind the first checkpoint when it was last looked at; `des/easy/4` wants 67 m/s up a bank; on `ral/extreme/2` it leads down from the road and up again elsewhere.
+
+### The kit before 1.0.0, without any ghost
 
 `tmds-train` on the processor, 256 cars, 2 million decisions, the network with two layers of 64, `Beginner` unless said otherwise. Each value is one training; the test (version 1, see 4) is 256 tries, and the best is that of both ways to choose.
 

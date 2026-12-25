@@ -8,7 +8,7 @@ use tmds_sim::{Buttons, Events, PutBack, State, Stop, World, step};
 
 use crate::kit::{End, Kit, PRESSED, STRETCH, Term, UPDATES_PER_S};
 use crate::tree::{Tree, V3, add, length, minus, plain};
-use crate::way::Way;
+use crate::way::{NO_POINT, Way};
 
 /// Faster than this no car is: more metres at once are a respawn, a fall or a jump in the distances.
 const FASTEST_M_PER_S: f32 = 150.0;
@@ -91,6 +91,8 @@ pub struct Car {
     pub gained_m: f32,
     /// Where `to_finish_m` would be if only what has been paid had been driven: behind it while more is lost or won than a car can drive.
     settled_m: f32,
+    /// The last point of the way that it was at. In the air it stays.
+    pub(crate) road: u32,
     /// Whether the last decision had a crash in it that is paid for.
     pub crashed: bool,
     /// Checkpoints and laps that counted in the last decision, each only once in a try: a restart does not make them new.
@@ -227,6 +229,7 @@ impl Car {
             to_finish_m: 0.0,
             gained_m: 0.0,
             settled_m: 0.0,
+            road: NO_POINT,
             crashed: false,
             counted: 0,
             far_lap: 0,
@@ -506,6 +509,10 @@ impl Car {
         let (goal, rest) = next(world, way, &self.state);
         let place = self.place();
         let mut far = way.to(goal, place);
+        let at = way.at(place);
+        if at != NO_POINT {
+            self.road = at;
+        }
         if far.is_none()
             && let Some(hit) = tree.hit(place, [0.0, -1.0, 0.0], 100.0)
         {

@@ -259,7 +259,7 @@ browser; it is tried on Windows, and not yet on macOS and Linux.
 
 ## Teach a computer to drive
 
-With Python you can train a small AI that learns a race by itself, without a ghost to copy: 256 cars try at once, with the game's exact physics. On Stadium B1 the first ones finish after some seconds, and after a minute or so about two of three tries do. Then you open the file with its tries here and see them all drive. Loops and many other tracks still defeat it.
+With Python you can train a small AI that learns a race by itself, without a ghost to copy: 256 cars try at once, with the game's exact physics. On Stadium B1 the first ones finish after some seconds, and after two minutes or so nearly all tries do, the best faster than gold. Then you open the file with its tries here and see them all drive. Of 17 tracks that we have tried it learned 12; loops, steep walls and platform tracks still defeat it.
 
 You pick what it sees, what it is paid for and when a try ends. **[training.md](training.md)** begins with three steps that fit on one page.
 

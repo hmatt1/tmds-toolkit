@@ -98,7 +98,7 @@ We are no lawyers. The ways, as we see them:
 
 ## The Python package
 
-`tools/wheel.py` builds `tmds_py-0.1.0-cp311-abi3-….whl` for Windows and Linux, 1.2 MB each, with the same care: no path of a computer, no library that is not everywhere, everybody's licences in it. One file does for every Python from 3.11 on. The workflow *Python* builds both and keeps them for 14 days, for people with an account at GitHub.
+`tools/wheel.py` builds `tmds_py-1.0.0-cp311-abi3-….whl` for Windows and Linux, 1.2 MB each, with the same care: no path of a computer, no library that is not everywhere, everybody's licences in it. One file does for every Python from 3.11 on. The workflow *Python* builds both and keeps them for 14 days, for people with an account at GitHub.
 **They are in the draft of a release** beside the Windows archive, so a beginner needs neither Git nor Rust ([training.md](../training.md)). None of the libraries in them has an open question like the one above.
 
 **maturin builds them,** the only program from elsewhere that touches what is handed out: `tools/wheel.txt` has the checksums of the two files that may be used, so nobody can swap it. For another version, look it up and change both. The job that builds a wheel does not try it, as that would run numpy and others beside the finished file; `python.yml` tries the same wheel, and has to be through before.

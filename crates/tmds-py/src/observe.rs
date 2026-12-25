@@ -5,8 +5,9 @@ use tmds_sim::State;
 use tmds_sim::math::to_f64;
 
 use crate::episode::{Car, Given, next, speedometer};
-use crate::kit::{CAR, End, LIMIT, PRESSED, See, Sense, UPDATES_PER_S};
+use crate::kit::{CAR, End, LIMIT, PRESSED, ROAD_M, See, Sense, UPDATES_PER_S};
 use crate::tree::{V3, add, cross, dot, length, minus, plain, times, unit};
+use crate::way::NO_POINT;
 
 fn number(raw: i32) -> f32 {
     to_f64(raw) as f32
@@ -70,6 +71,7 @@ pub fn observe(given: Given<'_>, car: &Car, sees: &[See], out: &mut [f32]) {
                 pen.put((far / 200.0).min(3.0));
             }
             Sense::Lidar => lidar(given, car, see, &axes, &mut pen),
+            Sense::Road => road(given, car, &axes, &mut pen),
             Sense::ToFinish => pen.put(car.to_finish_m / 1000.0),
             Sense::Everything => everything(given, car, &axes, &mut pen),
         }
@@ -147,6 +149,60 @@ fn lidar(given: Given<'_>, car: &Car, see: &See, axes: &Axes, pen: &mut Pen<'_>)
             });
         }
         k += 1;
+    }
+}
+
+/// Places on the way ahead. Behind the next checkpoint it goes on to the one after it.
+fn road(given: Given<'_>, car: &Car, axes: &Axes, pen: &mut Pen<'_>) {
+    let way = given.way;
+    let triggers = car.state.race.triggers(&given.world.track);
+    let (goal, _) = next(given.world, way, &car.state);
+    let last = way.order.len() - 1;
+    let mut k = 0;
+    while way.order[k] != goal {
+        k += 1;
+    }
+    let mut laps = car.state.race.laps_left;
+    let (mut at, mut gone, mut knows) = (car.road, 0.0, true);
+    let mut i = 0;
+    while i < ROAD_M.len() {
+        let mut metres = ROAD_M[i] - gone;
+        let mut legs = 0;
+        while knows && metres > 0.0 && legs < 3 {
+            match way.along(way.order[k], at, metres) {
+                Some((there, missing)) => {
+                    (at, metres) = (there, missing);
+                    if metres > 0.0 {
+                        // The next one that still counts; behind the line all of them do, if there is another lap.
+                        if k == last {
+                            laps -= 1;
+                            if laps < 1 {
+                                break;
+                            }
+                            k = 0;
+                        } else {
+                            k += 1;
+                            while laps == car.state.race.laps_left
+                                && k < last
+                                && !triggers[way.order[k] as usize].armed
+                            {
+                                k += 1;
+                            }
+                        }
+                        legs += 1;
+                    }
+                }
+                None => knows = false,
+            }
+        }
+        gone = ROAD_M[i];
+        let to = if at == NO_POINT || !knows && i == 0 {
+            [0.0; 3]
+        } else {
+            minus(way.point(at), car.place())
+        };
+        pen.three(axes.seen(to), ROAD_M[i]);
+        i += 1;
     }
 }
 

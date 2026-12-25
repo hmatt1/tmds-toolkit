@@ -18,7 +18,7 @@ $env:TMDS_ROM = "C:\path\to\TrackMania DS (U).nds"
 tmds\Scripts\tmds-train --track "Stadium B1"
 ```
 
-**After 10 to 20 seconds the first cars finish, and after half a minute it is done** (measured on 4 cores of a fast desktop computer; a laptop may take a minute or two). Then about two of three tries reach the finish.
+**After 10 to 20 seconds the first cars finish, and after about two minutes it is done** (8 threads of a fast desktop computer that was busy with other things as well; a laptop may take five). Then 19 of 20 tries reach the finish, and the best is faster than gold. It learned 12 of the 17 tracks that we have tried like this: [which ones](#which-tracks-work).
 
 **3. Watch it learn.** Open the [toolkit](https://hmatt1.github.io/tmds-toolkit/) with your game and add the file `tries.ghostpack` from the folder `runs`, which is now beside `tmds`: up to 1000 tries of the training drive at once, from the first crash to the best drive.
 
@@ -34,15 +34,15 @@ From here on only `tmds-train` is written. It is in `tmds\Scripts` (on Linux `tm
 ## While it trains
 
 ```text
-it writes at most 5 MB, all of it into runs/Beginner-v1-StadiumB1__ppo__1__1798210116
-step   655,360  33%    11 s    41 episodes,  73% finished,   288 m short of the finish on average, half of the finished within 105.98 s
+it writes at most 5 MB, all of it into runs/Beginner-v2-StadiumB1__ppo__1__1798223224
+step   589,824  10%    14 s   120 episodes,  94% finished,    39 m short of the finish on average, half of the finished within 129.38 s
 ```
 
-Every line is a round of 32 768 decisions of all cars together. Watch **finished** go up, and the time and the metres go down. An *episode* is a try.
+Every line is a round of 32 768 decisions of all cars together. Watch **finished** go up, and the time and the metres go down. An *episode* is a try. The share goes up and down at first.
 
 - **To stop: Ctrl+C.** It finishes the round and saves everything. Pressed twice, it ends at once.
 - **To go on:** `tmds-train --resume runs/NAME`. The last line tells you the name. After a crash it goes on from the last minute.
-- **To train longer:** `tmds-train --total-timesteps 4000000`, or with `--resume` for a training that is done. The usual number is 2 million decisions.
+- **To train longer:** `tmds-train --total-timesteps 12000000`, or with `--resume` for a training that is done. The usual number is 6 million decisions. If few cars finish, the last lines say whether that is worth it.
 - **What it writes** has a limit, which the first lines say. 1000 tries take about half a MB. `--ghosts 10000 --ghosts-mb 8` keeps more of them, `--ghosts 0` none. If there are too many, those that stay lie evenly over the training, with the first, the last and the best ones.
 - **A name for it:** `--name "My first"`. The toolkit shows it.
 
@@ -50,25 +50,39 @@ At the end the finished agent takes a test of 256 tries, without learning from t
 
 ## Which tracks work
 
-**Start with Stadium B1.** Many other tracks don't work yet. The kit works out by itself how far it is to the finish, over the track's own roads. Where that needs a long jump it may believe in a shortcut that no car can take, and then the agent tries that forever.
-For most such tracks you get a warning, but **not for four whose distances are wrong:** Rally B1, Stadium C3, Desert C5 and Desert E3. And of the 61 tracks with a warning about half are fine.
+**Start with Stadium B1.** We have trained on 17 tracks, one training each with the usual settings, 6 million decisions, one and a half to four minutes. On 12 of them more than four of five tries finish afterwards, and on 10 the best drive is faster than gold:
 
-The test is the same for every agent: each try begins a little differently, and has twice the bronze medal's time. Once there is chance in its actions, as in the training. Once it always takes the likeliest action. This is what to expect after 2 million decisions:
-
-| | Tries that finish, with chance | The likeliest action | Best in the test | Gold |
+| Track | Tries that finish | Best drive | Bronze | Gold |
 |---|---|---|---|---|
-| **Stadium B1,** `Beginner`, ten trainings | **62 to 69 %** | 37 to 62 % | 61.1 to 63.5 s | 62.2 s |
-| Stadium B1, `SensorsOnly`, two trainings | 85, 89 % | 73, 82 % | 64.0 and 64.9 s | |
-| Stadium B1, `KnowsEverything`, two trainings | 80, 83 % | 82, 74 % | 66.5 and 64.4 s | |
-| Rally B2, `Beginner`, one training | 100 %* | 96 % | 14.9 s | 19.9 s |
-| Desert B1, one training | **0 %** | 2 % | 29.0 s | 24.6 s |
-| Desert B1, one with 4 million decisions | 16 % | 8 % | 27.2 s | |
-| Stadium B3, with a loop, and Stadium D1, one each | **0 %** | 0 % | | |
-| The made-up track, one training | 100 % | 100 % | 14.9 s | |
+| Stadium A1 | **95 %** | **16.95 s** | 21.07 | 17.53 |
+| Stadium A4 | **97 %** | **19.47 s** | 26.05 | 21.23 |
+| Stadium B1, 3 laps | **95 %** | **57.39 s** | 73.41 | 62.19 |
+| Stadium B4 | **99 %** | **16.50 s** | 22.58 | 18.13 |
+| Stadium D1, 2 laps, with jumps | **82 %** | 70.19 s | 73.88 | 64.43 |
+| Desert A1 | **100 %** | **18.58 s** | 22.78 | 18.89 |
+| Desert A5 | **90 %** | 20.74 s | 23.23 | 20.34 |
+| Desert B1, with a jump | **82 %** | **24.17 s** | 29.25 | 24.60 |
+| Rally A1 | **99 %** | **15.71 s** | 19.59 | 16.97 |
+| Rally B2 | **100 %** | **13.58 s** | 24.04 | 19.91 |
+| Rally B3, 3 laps | **98 %** | **69.00 s** | 84.55 | 73.13 |
+| Rally C5, long | **86 %** | **49.24 s** | 57.52 | 52.29 |
+| Stadium B3, with a loop | 0 % | | 47.26 | 39.00 |
+| Desert B5, up a steep bank | 0 % | | 63.72 | 53.19 |
+| Desert E2, a sharp bend behind a steep slope | 0 % | | 49.11 | 41.09 |
+| Rally E3, a narrow road high above the ground | 0 % | | 41.45 | 35.48 |
+| Platform A1 | 0 % | 50.17 s | | |
 
-*In the test a car may stand still for a while and then go on; in the training a try ends after five seconds without getting closer. By that rule 188 of the 256 tries on Rally B2 would have finished, 73 %.
+**What works:** short and long races of all three environments, with several laps, and with jumps that lead straight on.
 
-So one try in three still fails on Stadium B1: the car gets stuck somewhere. **Without chance about half fail:** only 2 of the 10 agents bring at least 60 % of their tries to the finish then. With everything on a graphics card it was 66 and 49 % in one training.
+**What doesn't yet:**
+
+- **Loops, and steep walls and banks** that one has to drive up. The agent comes too slowly, or turns away.
+- **Platform tracks,** and roads high above the ground where a fall can't be made good. On Platform A1 a few cars got to the finish while they learned, and none in the test.
+- **Tracks where the kit doesn't understand the way.** It works out by itself where the road leads, from the shapes of the blocks. Sometimes that is wrong, and nobody can tell beforehand.
+
+The other tracks we haven't tried. If hardly any car finishes, `tmds-train` says so at the end, and whether it is worth going on: `--resume` with more steps helped where they were getting better, another `--seed` did not help anywhere.
+
+**How this was measured:** every finished agent drives 256 tries that it doesn't learn from. Each begins a little differently and has twice the bronze medal's time. The best drive is that of the training or the test. One training says little about a few per cent more or less.
 
 **The same seed gives the same agent,** if `--torch-threads` is the same as well: PyTorch adds up a little differently with another number of threads. The usual number is that of your processor, 8 at most, and these trainings had 8. `--seed 2` is another training.
 
@@ -77,7 +91,7 @@ So one try in three still fails on Stadium B1: the car gets stuck somewhere. **W
 You put a driving school together. On the command line, where settings go into brackets and quotes:
 
 ```powershell
-tmds-train --track "Stadium B1" --sees car compass "lidar(rays=32, far_m=120)" --pays closer "finish(10)" "time(-0.2)" --ends "stuck(seconds=5)" "time_limit(120)"
+tmds-train --track "Stadium B1" --sees car road "lidar(rays=32, far_m=120)" --pays closer "finish(10)" "time(-0.2)" --ends "stuck(seconds=5)" "time_limit(120)"
 ```
 
 `tmds-train --list` lists every part with all its settings. A wrong name gives an error that says what you may have meant.
@@ -86,7 +100,8 @@ tmds-train --track "Stadium B1" --sees car compass "lidar(rays=32, far_m=120)" -
 |---|---|---|
 | `car` | its speed, spin, tilt, wheels, steering, gear | *no player sees two of its numbers: how much grip is lost, how the engine pulls* |
 | `lidar` | how far it is to things all around, like a robot vacuum: road, edges, walls | |
-| `compass` | in which direction the next checkpoint is, and how far | *where you may take several, it gives away which one is best* |
+| `road` | where the road leads: five places on it, 10 to 110 m ahead. Without it many tracks can't be learned | *no player sees behind bends* |
+| `compass` | in which direction the next checkpoint is, straight through all walls, and how far | *where you may take several, it gives away which one is best* |
 | `pressed` | which buttons it held last | |
 | `to_finish` | how far it still is to drive to the finish | *no player knows that* |
 | `everything` | the car, its place on the map, the clock, the checkpoints | *no player knows all that* |
@@ -110,10 +125,11 @@ tmds-train --track "Stadium B1" --sees car compass "lidar(rays=32, far_m=120)" -
 
 | Name | It sees | |
 |---|---|---|
-| `tmds/Beginner-v1` | car, lidar, compass | the usual one |
+| `tmds/Beginner-v2` | car, lidar, road | the usual one |
 | `tmds/SensorsOnly-v1` | car, lidar, its last buttons, and what was a moment ago | no hint where to go: it needs walls or edges to follow |
 | `tmds/KnowsEverything-v1` | everything, lidar | more than a player could know |
 
+`tmds/Beginner-v1`, with the compass in place of the road, is there for agents from before 1.0.0.
 Take one with `--env tmds/SensorsOnly-v1`. Every training writes what you have picked into `environment.toml`, and `--env` takes such a file, too.
 
 ## What is in the folder
@@ -173,7 +189,7 @@ To train with them:
 3. Further down is a line `envs = tmds_py.make(`. Put this right below it:
 
 ```python
-        sees=[sees.car(), sees.lidar(), sees.compass(), slip],
+        sees=[sees.car(), sees.lidar(), sees.road(), slip],
         pays=[pays.closer(), pays.finish(), flying],
 ```
 
@@ -190,7 +206,7 @@ An end of your own works in the same way, with `@ends.part` and a yes or no for 
 from tmds_py import make, sees, pays, ends
 
 envs = make(
-    sees=[sees.car(), sees.lidar(), sees.compass()],     # its speed and wheels, distances around it, where the next checkpoint is
+    sees=[sees.car(), sees.lidar(), sees.road()],        # its speed and wheels, distances around it, where the road leads
     pays=[pays.closer(), pays.finish(10)],               # points for every metre closer to the finish, and 10 for the finish
     ends=[ends.stuck(seconds=5), ends.time_limit(120)],  # a try ends when it gets no closer, or takes too long
     tracks="Stadium B1",
@@ -204,7 +220,7 @@ What there is to know about the cars, such as `cars.steps_in_air`, is [in a tabl
 
 **Any agent can take the same test:** `print(envs.test(policy))`, where `policy` is a function from what the cars see to an action for each.
 
-The environments follow [Gymnasium](https://gymnasium.farama.org/) 1.1 or newer, so other training programs can use them as well: `gym.make_vec("tmds/Beginner-v1", num_envs=256, tracks="Stadium B1", flat=True)`. CleanRL's own files need the older 0.29.1, so they can't run in the same
+The environments follow [Gymnasium](https://gymnasium.farama.org/) 1.1 or newer, so other training programs can use them as well: `gym.make_vec("tmds/Beginner-v2", num_envs=256, tracks="Stadium B1", flat=True)`. CleanRL's own files need the older 0.29.1, so they can't run in the same
 Python environment. How all of it works: [studio/training.md](studio/training.md).
 
 ## Build it yourself
@@ -254,4 +270,4 @@ The first line of a training says what runs where. With a card too old for the b
 | `there is no track …` | Tracks are called as in the toolkit: `"Stadium B1"`, with quotes |
 | `cargo` or `rustc` is not found while installing | Install Rust, and open a new window |
 | `link.exe` is not found | The C compiler is missing: [above](#build-it-yourself) |
-| `0% finished` until the end | [Many tracks don't work yet](#which-tracks-work). On Stadium B1 try `--seed 2` |
+| `0% finished` until the end | [Many tracks don't work yet](#which-tracks-work). On Stadium B1 most should: then tell us |

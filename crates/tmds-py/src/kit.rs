@@ -17,6 +17,8 @@ pub const UPDATES_PER_S: f32 = 59.826_17;
 pub const PRESSED: usize = 16;
 /// Nothing that an agent sees is larger.
 pub const LIMIT: f32 = 5.0;
+/// How far on the places of [`Sense::Road`] are.
+pub const ROAD_M: [f32; 5] = [10.0, 20.0, 40.0, 70.0, 110.0];
 /// Numbers of [`Sense::Car`].
 pub const CAR: usize = 20;
 /// Updates that the buttons drawn for the begin of a try are held at a time. Not a decision: agents that decide more often or hold other
@@ -153,6 +155,13 @@ pub const CATALOGUE: &[Entry] = &[
         "distances to the track around the car: 1 / (1 + metres / 20), 0 for nothing in sight",
     ),
     sees(
+        "road",
+        "where the road leads, behind bends as well",
+        &[],
+        "the way ahead, over the track's surfaces: five places 10, 20, 40, 70 and 110 m on, each forward, left and up as seen from the car, in parts of its metres. In the air it \
+         goes on from where the car took off",
+    ),
+    sees(
         "to_finish",
         "how far it is to the finish",
         &[],
@@ -264,6 +273,7 @@ pub enum Sense {
     Lidar,
     ToFinish,
     Everything,
+    Road,
 }
 
 impl Sense {
@@ -273,6 +283,7 @@ impl Sense {
             Sense::Pressed => "pressed",
             Sense::Compass => "compass",
             Sense::Lidar => "lidar",
+            Sense::Road => "road",
             Sense::ToFinish => "to_finish",
             Sense::Everything => "everything",
         }
@@ -474,6 +485,7 @@ fn senses(
                 (Sense::Pressed, [last, actions as u32, 0])
             }
             "compass" => (Sense::Compass, [4, 0, 0]),
+            "road" => (Sense::Road, [ROAD_M.len() as u32, 3, 0]),
             "to_finish" => (Sense::ToFinish, [1, 0, 0]),
             "everything" => (
                 Sense::Everything,

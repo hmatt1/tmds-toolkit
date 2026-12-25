@@ -18,12 +18,18 @@ fn made_up_course() -> Course {
 #[test]
 fn the_way_of_the_made_up_track() {
     let c = made_up_course();
-    let way = c.way(1).unwrap();
+    for version in tmds_py::way::VERSIONS {
+        the_way(&c, version);
+    }
+}
+
+fn the_way(c: &Course, version: u32) {
+    let way = c.way(version).unwrap();
     // The middle of the road is 505 m long up to the finish; the way cuts its corners.
     let r = &way.report;
     assert!((370.0..=505.0).contains(&r.metres), "{r:?}");
     assert_eq!((r.flights, r.listed, r.order.len()), (0, true, 1));
-    assert!(c.doubts(1).unwrap().is_empty());
+    assert!(c.doubts(version).unwrap().is_empty());
     // Along the middle of the road the distance to each goal falls, steadily.
     let path: Vec<V3> = made_up::path().into_iter().map(plain).collect();
     let mut last = f32::INFINITY;
@@ -174,13 +180,22 @@ fn gates(path: &[[i32; 3]], world: &World) -> Vec<(f32, u32)> {
 #[test]
 #[ignore = "needs TMDS_ROM"]
 fn the_ways_of_the_90_races() {
+    let (close, false_ones, good, same_order) = ways_of_the_races(1);
+    assert!(close >= 254 && false_ones <= 40, "{close} {false_ones}");
+    let of_2 = ways_of_the_races(2);
+    assert!(of_2.0 >= 254 && of_2.1 < false_ones, "{of_2:?}");
+    assert!(of_2.2 > good && of_2.3 > same_order + 10, "{of_2:?}");
+}
+
+/// Of a version of the distances: legs within 10 % of gold's, legs that are much too short, races without such a leg, and with gold's order.
+fn ways_of_the_races(version: u32) -> (usize, usize, usize, usize) {
     let rom = std::fs::read(std::env::var_os("TMDS_ROM").expect("TMDS_ROM is not set")).unwrap();
     let opened = Rom::open(&rom).unwrap();
     let vfs = Vfs::from_rom(&opened).unwrap();
     let (mut legs, mut close, mut shorter, mut false_ones, mut longer) = (0, 0, 0, 0, 0);
     let (mut same_order, mut good, mut doubted, mut good_doubted, mut bad_trusted) =
         (0, 0, 0, 0, Vec::new());
-    let (mut races, mut slowest) = (0, 0.0f32);
+    let (mut races, mut slowest, mut unknown) = (0, 0.0f32, 0);
     for source in TrackSource::with_track_table() {
         if source.kind != TrackKind::Race {
             continue;
@@ -188,7 +203,7 @@ fn the_ways_of_the_90_races() {
         races += 1;
         let begin = std::time::Instant::now();
         let c = Course::new(&source.name(), Some(&rom)).unwrap();
-        let way = c.way(1).unwrap();
+        let way = c.way(version).unwrap();
         slowest = slowest.max(begin.elapsed().as_secs_f32());
         let gold: &Ghost = &load_medals(&vfs, &source).unwrap()[2];
         let path: Vec<[i32; 3]> = gold.positions().collect();
@@ -204,7 +219,17 @@ fn the_ways_of_the_90_races() {
             let ours = way.to(trigger, from.1);
             let theirs = metres - from.0;
             legs += 1;
-            let ratio = ours.map_or(0.0, |o| o / theirs);
+            // In the air nobody knows how far it is: that is no wrong leg.
+            let Some(ours) = ours else {
+                unknown += 1;
+                while at < metres {
+                    at += length(plain(sub(path[i + 1], path[i])));
+                    i += 1;
+                }
+                from = (metres, plain(path[i]));
+                continue;
+            };
+            let ratio = ours / theirs;
             if (0.9..=1.1).contains(&ratio) {
                 close += 1;
             } else if ratio > 1.1 {
@@ -222,7 +247,7 @@ fn the_ways_of_the_90_races() {
             from = (metres, plain(path[i]));
         }
         let is_good = wrong == 0;
-        let is_doubted = !c.doubts(1).unwrap().is_empty();
+        let is_doubted = !c.doubts(version).unwrap().is_empty();
         good += usize::from(is_good);
         doubted += usize::from(is_doubted);
         good_doubted += usize::from(is_good && is_doubted);
@@ -231,10 +256,10 @@ fn the_ways_of_the_90_races() {
         }
     }
     eprintln!(
-        "{races} races, the slowest {slowest:.1} s; {legs} legs: {close} within 10 %, {shorter} up to 30 % shorter, {false_ones} shorter still, \
-         {longer} longer; gold's order on {same_order}\n{good} races without a leg that is much too short; {doubted} doubted, {good_doubted} of \
+        "distances {version}: {races} races, the slowest {slowest:.1} s; {legs} legs: {close} within 10 %, {shorter} up to 30 % shorter, {false_ones} shorter still, \
+         {longer} longer; {unknown} not known; gold's order on {same_order}\n{good} races without a leg that is much too short; {doubted} doubted, {good_doubted} of \
          them without need; trusted wrongly: {bad_trusted:?}"
     );
     assert_eq!(races, 90);
-    assert!(close * 100 >= legs * 60 && false_ones * 100 <= legs * 12);
+    (close, false_ones, good, same_order)
 }

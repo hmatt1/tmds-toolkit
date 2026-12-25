@@ -201,7 +201,7 @@ def test_a_decision_can_be_one_step_and_time_is_in_seconds():
 @pytest.mark.parametrize(
     ("what", "error", "says"),
     [
-        (lambda: make("tmds/Beginer-v1"), ValueError, 'did you mean "tmds/Beginner-v1"'),
+        (lambda: make("tmds/Beginer-v2"), ValueError, 'did you mean "tmds/Beginner-v2"'),
         (lambda: make(sees=["lidr"]), ValueError, 'no sense "lidr"; did you mean "lidar"'),
         (lambda: sees.ladar(), AttributeError, 'did you mean "lidar"'),
         (lambda: sees.lidar(ray=3), ValueError, 'did you mean "rays"'),
@@ -357,17 +357,18 @@ def test_a_name_with_a_version_stays_what_it_is(tmp_path, monkeypatch):
     source = pathlib.Path(tmds_py.task.__file__).read_text(encoding="utf-8")
     assert "max(_native.DISTANCES)" not in source
     for name, task in PRESETS.items():
-        assert task.distances == 1 and name.endswith("-v1")
+        assert task.distances == (2 if name == "tmds/Beginner-v2" else 1)
+    assert [p.name for p in PRESETS["tmds/Beginner-v1"].sees] == ["car", "compass", "lidar"]
     path = tmp_path / "s.toml"
     path.write_text('sees = ["car"]\n')
     with pytest.warns(
-        UserWarning, match="does not say which version of the distances it wants, and gets 1, that of tmds/Beginner-v1"
+        UserWarning, match="does not say which version of the distances it wants, and gets 2, that of tmds/Beginner-v2"
     ):
         envs = make(path, num_envs=1)
     envs.save(tmp_path / "t.toml")
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        assert make(tmp_path / "t.toml", num_envs=1).task.distances == 1
+        assert make(tmp_path / "t.toml", num_envs=1).task.distances == 2
 
 
 def test_a_failed_beginning_says_one_thing_only():
@@ -1081,7 +1082,10 @@ def test_the_table_says_what_an_agent_knew():
         "seen by the agent: to_finish",
         "in the reward: near, which reads gained_m, to_finish_m",
     ]
-    assert about["distances"] == 1
+    assert about["distances"] == 2
+    about = make(num_envs=1).test(lambda seen: np.full(3, 4), tries=3).about
+    assert about["distances_used"][0] == "seen by the agent: road"
+    assert "road: where the road leads, behind bends as well" in about["no_player_could_know"]
 
     @pays.part
     def twice(cars):
@@ -1374,7 +1378,7 @@ def test_the_visitors_own_race():
     with warnings.catch_warnings():
         # Its distances are as good as they get.
         warnings.simplefilter("error")
-        envs = make("tmds/Beginner-v1", tracks="Stadium B1", num_envs=8)
+        envs = make(tracks="Stadium B1", num_envs=8)
     assert envs.track["name"] == "sta/easy/0" and envs.track["laps"] == 3
     assert abs(envs.track["medals_s"][2] - 62.19) < 0.01
     envs.reset(seed=0)
@@ -1384,6 +1388,6 @@ def test_the_visitors_own_race():
     assert (envs.get("to_finish_m") < begin - 40).all()
     # The loop's distances believe in a shortcut, and it says so.
     with pytest.warns(UserWarning, match="nobody has proven"):
-        make(tracks="sta/easy/2", num_envs=1)
+        make("tmds/Beginner-v1", tracks="sta/easy/2", num_envs=1)
     # A platform track has no medals, but cars can drive there.
     assert Sim("pla/easy/0", 2).get("position_m").shape == (2, 3)

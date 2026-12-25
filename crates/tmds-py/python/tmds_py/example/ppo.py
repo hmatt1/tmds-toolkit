@@ -77,8 +77,8 @@ class Args:
     """the folder of a training that was stopped, such as runs/NAME: it goes on. More --total-timesteps make it longer"""
 
     # Algorithm specific arguments
-    env: str = tmds_py.PRESETS["tmds/Beginner-v1"].preset
-    """the environment: tmds/Beginner-v1, tmds/SensorsOnly-v1, tmds/KnowsEverything-v1, or a .toml file"""
+    env: str = tmds_py.PRESETS["tmds/Beginner-v2"].preset
+    """the environment: tmds/Beginner-v2, tmds/SensorsOnly-v1, tmds/KnowsEverything-v1, or a .toml file"""
     track: Optional[str] = None
     """the track, such as "Stadium B1"; without it the environment's own, which is a made-up one"""
     sees: Optional[List[str]] = None
@@ -89,7 +89,7 @@ class Args:
     """when a try ends besides at the finish, such as "stuck(seconds=5)" "time_limit(120)" """
     load: Optional[str] = None
     """the agent.pt of an earlier run to begin with; with --total-timesteps 0 it only takes the test"""
-    total_timesteps: int = 2_000_000
+    total_timesteps: int = 6_000_000
     """total timesteps of the experiments"""
     learning_rate: float = 1e-3
     """the learning rate of the optimizer"""
@@ -272,6 +272,26 @@ def save_whole(what, path):
     kept = io.BytesIO()
     torch.save(what, kept)
     write_whole(path, kept.getvalue())
+
+
+def hint(told, all_m, test_finished, go_on):
+    """What to do about a training in which fewer than half of the tries finish; None if more do. `told`: of each round the share that finished, and the metres that
+    were left. `test_finished`: the better share of the test, if there was one. Tried on 17 tracks: longer helps where cars get better, another seed did not help anywhere."""
+    if len(told) < 8:
+        return None
+    share, left = np.array(told).T
+    quarter = len(left) // 4
+    if max(share[-quarter:].mean(), test_finished or 0.0) >= 0.5:
+        return None
+    what = "few cars finish yet" if test_finished or share.max() > 0 else "no car has finished yet"
+    farther = left[quarter : 2 * quarter].mean() - left[-quarter:].mean()
+    oftener = share[-quarter:].mean() - share[quarter : 2 * quarter].mean()
+    if farther > 0.05 * all_m or oftener > 0.02:
+        return f"{what}, but they are getting better. Let them go on for longer:\n  {go_on}"
+    return (
+        f"{what}, and they have stopped getting better. Some tracks can't be learned yet, such as many with loops or steep walls, and platform tracks.\n"
+        "  What works: https://github.com/hmatt1/tmds-toolkit/blob/main/docs/training.md#which-tracks-work"
+    )
 
 
 class NoCurves:
@@ -513,6 +533,8 @@ if __name__ == "__main__":
     rows.writerows([head, *old])
     table.flush()
     best_time_s = before["best_time_s"] if before else float("inf")
+    # Of every round, for the hint at the end.
+    told_rounds = []
 
     def save():
         """The agent, and all that it takes to go on. The pack first: it may know more than the rest, but not less."""
@@ -539,6 +561,7 @@ if __name__ == "__main__":
     stop = Stop()
     # Car i begins with the seed + i, so the seeds of two runs must lie further apart than there are cars.
     next_obs, infos = envs.reset(seed=args.seed * args.num_envs + part * 2**32)
+    all_m = float(torch.as_tensor(envs.get("to_finish_m")).max())
     next_obs = torch.as_tensor(next_obs, device=device)
     next_more = torch.as_tensor(infos["critic"], device=device) if critic else next_obs
     next_done = torch.zeros(args.num_envs).to(device)
@@ -698,6 +721,7 @@ if __name__ == "__main__":
             finished = np.isfinite(times)
             middle = float(np.median(times[finished])) if finished.any() else float("nan")
             seconds = before_s + time.time() - start_time
+            told_rounds.append((finished.mean(), to_go.mean()))
             line = [len(episodes), finished.mean(), earned.sum(), to_go.mean(), middle, *earned]
             if is_logged:
                 rows.writerow([global_step, f"{seconds:.1f}", line[0], *(f"{v:.3f}" for v in line[1:])])
@@ -726,8 +750,9 @@ if __name__ == "__main__":
     print(f"training, all episodes: {best}")
     if pack:
         print(f"{run}/tries.ghostpack has {pack}: open it in the toolkit to see them drive together")
+    program = "tmds-train" if sys.argv[0] == "tmds-train" else f"python {sys.argv[0]}"
+    test_finished = None
     if stop.asked:
-        program = "tmds-train" if sys.argv[0] == "tmds-train" else f"python {sys.argv[0]}"
         print(f"stopped at step {global_step:,} of {args.total_timesteps:,}. To go on: {program} --resume {run}")
     elif args.test_episodes > 0:
         table_of_test = envs.test(
@@ -747,6 +772,11 @@ if __name__ == "__main__":
         if table_of_test.ghost:
             table_of_test.save_ghost(f"{run}/test.ghost")
         print(f"test, nothing learned from it:\n{table_of_test}")
+        test_finished = max(r["finished"] / r["tries"] for r in table_of_test.results)
+    longer = f"{program} --resume {run} --total-timesteps {2 * args.total_timesteps}"
+    advice = None if stop.asked else hint(told_rounds, all_m, test_finished, longer)
+    if advice:
+        print(f"\n{advice}\n")
     print(f"everything is in {run}")
     table.close()
     envs.close()

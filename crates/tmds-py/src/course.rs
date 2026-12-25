@@ -100,7 +100,7 @@ impl Course {
                 "there is no version {version} of the distances, only {VERSIONS:?}: this toolkit is older than what asks for it"
             )
         })?;
-        let way = self.ways[i].get_or_init(|| Way::new(&self.world, &self.tree));
+        let way = self.ways[i].get_or_init(|| Way::new(&self.world, &self.tree, version));
         way.as_ref().map_err(|e| format!("{}: {e}", self.name))
     }
 
@@ -137,7 +137,8 @@ impl Course {
         let r = &way.report;
         let mut out = Vec::new();
         // Shorter ones are nearly always real jumps: measured in `tests/way.rs` against the ways that gold drove.
-        if r.longest_m > LONG_FLIGHT_M {
+        // From version 2 on it says too little: `tmds-train` tells what came of it.
+        if version == 1 && r.longest_m > LONG_FLIGHT_M {
             out.push(format!(
                 "its way rests on a flight of {:.0} m, and nobody has proven that a car can make it",
                 r.longest_m

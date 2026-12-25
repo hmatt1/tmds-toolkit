@@ -92,7 +92,7 @@ def test_two_runs_at_once_a_seed_from_a_file_and_an_agent_that_is_kept(tmp_path)
     # It does not fit to other senses, and says why.
     p = run(PPO, tmp_path, "--load", agent, "--total-timesteps", "0")
     said = p.communicate(timeout=300)[0]
-    assert p.returncode != 0 and "made for another environment. sees: None there, lidar" in said
+    assert p.returncode != 0 and "made for another environment. sees: compass" in said
 
 
 def the_example():
@@ -152,7 +152,7 @@ def test_an_agent_of_other_versions_is_warned_of():
 
     envs = tmds_py.make(num_envs=1)
     envs.check_interface(envs.interface())
-    with pytest.warns(UserWarning, match="other versions.*distances: 0 there, 1 here"):
+    with pytest.warns(UserWarning, match="other versions.*distances: 0 there, 2 here"):
         envs.check_interface({**envs.interface(), "distances": 0})
     # The same shape, but another meaning; and other last moments.
     one, other = (tmds_py.make(num_envs=1, sees=[tmds_py.sees.lidar(**{k: 1})]) for k in ("slope", "surface"))
@@ -264,7 +264,7 @@ def test_what_the_guide_says_can_be_typed(tmp_path):
     words[words.index("--track") + 1] = "made-up"
     folder, _ = done(run(PPO, tmp_path, *words))
     told = tomllib.loads((tmp_path / folder / "environment.toml").read_text())
-    assert [p["name"] for p in told["sees"]] == ["car", "compass", "lidar"] and told["sees"][2]["far_m"] == 120
+    assert [p["name"] for p in told["sees"]] == ["car", "road", "lidar"] and told["sees"][2]["far_m"] == 120
     # The first page is one: as long as a screen.
     assert text.index("\n---\n") and len(text.split("\n---\n")[0].splitlines()) < 32
 
@@ -302,6 +302,27 @@ def test_nothing_of_the_computer_is_in_what_is_kept(tmp_path):
     read = EventAccumulator(str(folder))
     read.Reload()
     assert [e.step for e in read.Scalars("losses/entropy")] == [4096, 8192, 12288, 16384]
+
+
+def test_who_does_not_finish_gets_a_hint(tmp_path):
+    ppo = the_example()
+    stuck = [(0.0, 900.0 - i * 0.1) for i in range(60)]
+    farther = [(0.0, 900.0 - i * 8) for i in range(60)]
+    oftener = [(0.0, 900.0)] * 40 + [(0.05, 890.0)] * 20
+    by_chance = [(0.0, 900.0)] * 20 + [(0.01, 890.0)] * 40
+    go_on = "tmds-train --resume runs/x --total-timesteps 12000000"
+    said = [ppo.hint(told, 1000.0, 0.0, go_on) for told in (stuck, farther, oftener, by_chance)]
+    assert "no car has finished yet, and they have stopped" in said[0]
+    assert "no car has finished yet, but" in said[1] and said[1].endswith(go_on)
+    assert "few cars finish yet, but" in said[2] and "few cars finish yet, and they have stopped" in said[3]
+    good = [(0.0, 900.0)] * 30 + [(0.6, 300.0)] * 30
+    assert ppo.hint(good, 1000.0, 0.5, go_on) is None and ppo.hint(stuck, 1000.0, 0.9, go_on) is None
+    assert ppo.hint(stuck[:5], 1000.0, None, go_on) is None
+    # The place that it sends people to is there.
+    assert "## Which tracks work" in GUIDE.read_text(encoding="utf-8")
+    # And in a real run, too short to learn anything.
+    _, said = done(run(PPO, tmp_path, "--total-timesteps", "49152", "--test-episodes", "0"))
+    assert "no car has finished yet" in said
 
 
 def test_the_command(tmp_path):
