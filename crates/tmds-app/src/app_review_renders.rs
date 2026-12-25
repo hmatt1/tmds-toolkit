@@ -1500,6 +1500,155 @@ fn write_shared_hills_review_renders() {
     }
 }
 
+/// *Into the real game*: a track with hills in some places, on every step of its way, a plain one, and a block.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
+fn write_into_game_review_renders() {
+    use crate::app::save_tests::flow_tests::with_tracks;
+    use crate::app::save_tests::on_track_tests::own_block_tests::hill;
+    let dir = folder();
+    let Some(shared) = gpu("write_into_game_review_renders") else {
+        return;
+    };
+    for size in [DESKTOP, PHONE] {
+        let mut a = App::new(&shared, size, &dir);
+        if size != DESKTOP {
+            crate::phone::has_no_mouse(&a.w.ctx);
+        }
+        a.add_the_game();
+        a.click_if_there("OK");
+        let saves = dir.join(format!("roms {}", size[0]));
+        let _ = std::fs::remove_dir_all(&saves);
+        std::fs::create_dir_all(&saves).expect("a folder");
+        let mine = saves.join("TrackMania.sav");
+        std::fs::write(&mine, with_tracks(&["SUMMER", "HILL CLIMB"])).expect("writes");
+        let of = json!({ "of": "sta/practice/0", "name": "Hill climb", "open": true });
+        a.call("build.copy", of);
+        a.settle();
+        let page = |a: &mut App| {
+            a.app
+                .desk
+                .into_game
+                .as_mut()
+                .expect("the page")
+                .files
+                .picked(&mine)
+        };
+        a.click("More");
+        if a.w.find("Into the real game").is_none() {
+            a.reach_in_list("Into the real game");
+        }
+        a.save("i1_more");
+        if a.w.find("Into the real game").is_none() {
+            a.reach_in_list("Into the real game");
+        }
+        a.click("Into the real game");
+        a.save("i2_plain");
+        page(&mut a);
+        a.settle();
+        if a.w.find("Put the new one in its place").is_none() {
+            a.reach_in_list("Put the new one in its place");
+        }
+        a.click("Put the new one in its place");
+        a.save("i3_plain_ready");
+        a.tell("i3_plain_ready");
+        if a.w.find("Make the copy").is_none() {
+            a.reach_in_list("Make the copy");
+        }
+        a.click("Make the copy");
+        a.until(|a| {
+            !a.app
+                .desk
+                .into_game
+                .as_ref()
+                .expect("the page")
+                .files
+                .is_busy
+        });
+        a.settle();
+        a.save("i4_plain_made");
+        a.tell("i4_plain_made");
+        a.click("Back");
+
+        let list = {
+            let mut session = a.app.host.shell().session();
+            let got = session.call(Caller::Person, "build.get", json!({ "track": "t1" }));
+            let list = got.expect("an answer")["list"]
+                .as_array()
+                .expect("a list")
+                .clone();
+            list.into_iter().filter(|b| b["block"] == "sta/0x02")
+        };
+        let all: Vec<_> = list
+            .map(|b| json!({ "block": b["block"], "cell": b["cell"] }))
+            .collect();
+        let own = |file| {
+            tmds_core::build::Carried::of(&file)
+                .expect("a recipe")
+                .json()
+                .clone()
+        };
+        let (low, high) = (
+            own(hill("Small hill", 1, 80)),
+            own(hill("Large hill", 2, 200)),
+        );
+        a.call("build.wear", json!({ "blocks": all[..3], "own": low }));
+        a.call("build.wear", json!({ "blocks": all[3..4], "own": high }));
+        a.settle();
+        a.click("More");
+        if a.w.find("Into the real game").is_none() {
+            a.reach_in_list("Into the real game");
+        }
+        a.click("Into the real game");
+        page(&mut a);
+        a.settle();
+        a.save("i5_hills_asked");
+        if a.w.find("\"Small hill\", now in 3 places").is_none() {
+            a.reach_in_list("\"Small hill\", now in 3 places");
+        }
+        a.click("\"Small hill\", now in 3 places");
+        a.settle();
+        if a.w
+            .find("Keep both: the new one is called HILL CLI 2")
+            .is_none()
+        {
+            a.reach_in_list("Keep both: the new one is called HILL CLI 2");
+        }
+        a.click("Keep both: the new one is called HILL CLI 2");
+        a.save("i6_hills_ready");
+        if a.w.find("Make both copies").is_none() {
+            a.reach_in_list("Make both copies");
+        }
+        a.save("i7_hills_ready_below");
+        a.click("Make both copies");
+        a.until(|a| {
+            !a.app
+                .desk
+                .into_game
+                .as_ref()
+                .expect("the page")
+                .files
+                .is_busy
+        });
+        a.settle();
+        a.save("i8_hills_made");
+        a.click("Back");
+        let file = saves.join("hill.tmdsblock");
+        std::fs::write(&file, hill("Small hill", 1, 80).write().expect("a file")).expect("writes");
+        a.app.loader.load_path(&a.w.ctx, file);
+        a.until(|a| a.app.desk.page == Page::Single);
+        a.settle();
+        a.save("i9_block");
+        if a.w.find("Into the real game").is_none() {
+            a.reach_in_list("Into the real game");
+        }
+        a.click("Into the real game");
+        a.save("i10_block_page");
+        drop(a);
+        std::fs::remove_dir_all(&saves).expect("removed");
+    }
+}
+
 /// A track of TrackMania Nations Forever: its page, whole, with gaps and too large; the builder with a gap, and with what was put there.
 #[test]
 #[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]

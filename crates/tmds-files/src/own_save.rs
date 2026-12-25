@@ -58,6 +58,11 @@ impl OwnSave {
         })
     }
 
+    /// The file as it was when it was opened.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
     pub fn written(&self) -> Written {
         let date = std::fs::metadata(&self.path).and_then(|m| m.modified());
         date.map_or(Written::NoTelling, |d| how_long_ago(d, SystemTime::now()))

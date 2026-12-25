@@ -20,11 +20,15 @@ use tmds_core::tracks::{PILLARS_NOTE, TrackLibrary};
 use tmds_core::vfs::Vfs;
 use tmds_models::open::{FromGame, Whose, ds_looks, is_lifted};
 
-use crate::block_looks::{
-    AboutLooks, Looks, Seen, about_looks, compared, from_the_game, looks_of, of_shape, on_the_ds,
-    other_ground_of, sentences, together, unseen_paint, why_not,
+use tmds_models::into_game::{
+    Looks, OnTrack, looks_of, medals, on_tracks, other_ground_of, room, shown, together, too_full,
+    why_not,
 };
-use crate::into_game_cmd::{OnTrack, medals, on_tracks, room, too_full};
+
+use crate::block_looks::{
+    AboutLooks, Seen, about_looks, compared, from_the_game, of_shape, on_the_ds, sentences,
+    unseen_paint,
+};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -123,13 +127,6 @@ fn hex(b: &[u8]) -> String {
 
 fn surface(s: i16) -> &'static str {
     SurfaceType::from_value(s).map_or("no surface", SurfaceType::name)
-}
-
-/// Somebody else's words: without what turns or hides text.
-pub fn shown(s: &str) -> String {
-    let never = tmds_core::names::is_never_in_a_name;
-    let s = s.chars().take(120);
-    s.map(|c| if never(c) { '?' } else { c }).collect()
 }
 
 /// What the game says about a block.

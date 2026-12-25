@@ -165,17 +165,24 @@ The shapes are `hill`, `ramp`, `jump`, `waves`, `table`, `bank` and `dip`. A tri
 
 **Without the command line:** open a block on the page **Blocks** and press **Change this block**. Choose a ready shape, such as *Hill* or *Jump*, or pull at the points yourself. Under *Ground* you paint grass, or a boost. After each change trial cars drive over it at three speeds and you see their ways, and a test drive puts you at the wheel. The block is stored by itself.
 
-**To build with it,** click on a straight in your own track and press **Change this block**. **Back** puts your hill in that place, and nowhere else; **Everywhere on this track** puts it in place of all blocks of that kind. Later you find it under **All blocks**, in **Yours**. If you change it again, your tracks stay as they were, and the builder asks whether you want the new one there. You can share such a track: the file has only what you have done to the game's blocks, and your friend's own game makes your blocks from that. It can't go into the real game yet.
+**To build with it,** click on a straight in your own track and press **Change this block**. **Back** puts your hill in that place, and nowhere else; **Everywhere on this track** puts it in place of all blocks of that kind. Later you find it under **All blocks**, in **Yours**. If you change it again, your tracks stay as they were, and the builder asks whether you want the new one there. You can share such a track: the file has only what you have done to the game's blocks, and your friend's own game makes your blocks from that.
 
-**Into the real game:** this makes a copy of your game in which your block takes the place of the game's on every track. Your own file stays as it is.
+**Into the real game:** open your block's page and press **Into the real game**. You get a copy of your game in which your block takes the place of the game's on every track. Your own file stays as it is. The same with the command line:
 
 ```sh
 tmds blocks into-game hill.tmdsblock --game "path/to/rom.nds" -o my-blocks.nds
 ```
 
-First it says which tracks change and whether there is room. Your hill and your paint are in the copy, near and far, but nobody has looked at them in the real game yet. A block that you made with an older version has to be changed once before that. The copy itself is tried in an emulator, not on a real console. The copy is for yourself and must not be passed on. Neither is a block made like this, as something of the game's block is still in it.
+First it says which tracks change and whether there is room. Your hill and your paint are in the copy, near and far. The copies are tried in the emulator melonDS, not on a real console. With the command line, a block that you made with an older version has to be changed once before that. The copy is for yourself and must not be passed on. Neither is a block made like this, as something of the game's block is still in it.
 
-**A track into the real game:** `tmds saves add-track --help` says how a track from one save gets into a copy of another. A track that you have built in the toolkit can't go that way yet.
+**A track into the real game:** open your track in the builder and press **More**, then **Into the real game**. Close the game, pick your save, and you get a copy of it with the track in it. If blocks of your own are on the track, you get a copy of your game as well, with these blocks. The page says how to play them, in an emulator or on a flash card.
+
+- Your own save and your own game are never changed.
+- If you have driven the track to the finish here in one go, your time goes along and you can race it at once. If not, it is in the game's editor first, and you drive it there.
+- In a copy of the game all blocks of one kind are the same. If your track has different ones, the page asks you which one they all become.
+- The copy of the game is for yourself: don't give it to anybody.
+
+`tmds saves add-track --track my-track.tmdstrack` does it for a track without blocks of your own, and `tmds saves add-track --help` says the rest.
 
 ## Take a model into Blender
 

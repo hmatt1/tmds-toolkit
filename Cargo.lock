@@ -3845,6 +3845,7 @@ dependencies = [
  "serde_json",
  "sha1_smol",
  "tmds-core",
+ "tmds-files",
  "tmds-models",
  "tmds-render",
  "tmds-rpc",

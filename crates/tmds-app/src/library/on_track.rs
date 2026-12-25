@@ -1191,7 +1191,7 @@ impl TmdsApp {
             Wish::Keep(n) => (n, true),
             Wish::DontKeep(n) => (n, false),
             // Granted before.
-            Wish::BinTrack(_) | Wish::ShareTrack(_) => return,
+            Wish::BinTrack(_) | Wish::ShareTrack(_) | Wish::TrackIntoGame(_) => return,
             Wish::Older => {
                 self.desk.links.all_of = self.open_race();
                 return;
