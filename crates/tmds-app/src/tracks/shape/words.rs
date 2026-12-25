@@ -212,37 +212,76 @@ pub fn tamer(now: Ready) -> Option<(Ready, String)> {
 
 /// What a block of a plain road has room for on a DS: polygons near and far, and triangles to drive on (`docs/studio/block-editor.md` 5).
 const GOOD: Counts = [120, 50, 100];
+/// And corners near and far, which run out first in Stadium's races: half of its blocks have up to as many.
+const GOOD_CORNERS: [usize; 2] = [330, 140];
 
-/// Whether the block is richer than that.
-pub fn is_rich(now: Counts) -> bool {
-    now.iter().zip(GOOD).any(|(n, good)| *n > good)
+/// What a copy of the real game would show of the block.
+pub enum InACopy<'a> {
+    /// What is there: the game's own block, or this one as soon as it is stored. Counted by what is seen here.
+    AsItIs,
+    /// This block, with so many polygons and corners near and in the distance.
+    Seen([[usize; 2]; 2]),
+    /// The game's own block in its place. Why, in a whole sentence.
+    NotSeen(&'a str),
 }
 
-/// What that means, in one line. The numbers are for whoever clicks on it. `is_level`: the block is as the game has it.
-pub fn real_ds(now: Counts, is_level: bool) -> &'static str {
-    match (is_level, is_rich(now)) {
-        (false, _) => "Real DS: not yet",
+/// A copy is made out of a file.
+pub const NOT_IN_A_FILE: &str = "A copy of the real game is made with the stored block, and this one is not stored as it is now.";
+/// Nobody has looked at one in the real game yet (own-blocks.md 7).
+const SEEN: &str = "A copy of the real game has this block in it as you see it here, near and far. How that looks on a DS nobody has tried yet.";
+
+/// Whether the block is richer than what is good.
+pub fn is_rich(now: Counts, copy: &InACopy<'_>) -> bool {
+    let mut now = now;
+    let mut has_many_corners = false;
+    if let InACopy::Seen(all) = copy {
+        (now[0], now[1]) = (all[0][0], all[1][0]);
+        has_many_corners = all.iter().zip(GOOD_CORNERS).any(|(n, good)| n[1] > good);
+    }
+    has_many_corners || now.iter().zip(GOOD).any(|(n, good)| *n > good)
+}
+
+/// What that means, in one line. The numbers are for whoever clicks on it.
+pub fn real_ds(now: Counts, copy: &InACopy<'_>) -> &'static str {
+    match (copy, is_rich(now, copy)) {
+        (InACopy::NotSeen(_), _) => "Real DS: not yet",
         (_, true) => "Real DS: may stutter",
         (_, false) => "Real DS: fine",
     }
 }
 
-/// Nothing writes the look of a changed block into its file, so a copy has the game's.
-pub const NOT_YET: &str = "This block is not ready for a copy of the real game yet: there one would see the game's own block and drive on yours. A hill would not be seen, and grass would look like road.";
+/// First whether a copy shows it at all, if there is anything to say about that.
+pub fn real_ds_first<'a>(copy: &InACopy<'a>) -> Option<&'a str> {
+    match copy {
+        InACopy::AsItIs => None,
+        InACopy::Seen(_) => Some(SEEN),
+        InACopy::NotSeen(why) => Some(why),
+    }
+}
 
-pub fn real_ds_more(now: Counts) -> [String; 5] {
-    let means = match is_rich(now) {
+pub fn real_ds_more(now: Counts, copy: &InACopy<'_>) -> [String; 5] {
+    let means = match is_rich(now, copy) {
         true => {
-            "A real DS can draw and work out much less than this device. With this block the game may stutter there."
+            "A real DS can draw and work out much less than this device. With this block the game may stutter there, or leave something out."
         }
         false => "This block is small enough for a real DS.",
+    };
+    let seen = |k: usize, from: &str| match copy {
+        InACopy::Seen(all) => format!(
+            "Seen from {from}: {} polygons with {} corners. Up to about {} and {} are good",
+            all[k][0], all[k][1], GOOD[k], GOOD_CORNERS[k]
+        ),
+        _ => format!(
+            "Seen from {from}: {} polygons. Up to about {} are good",
+            now[k], GOOD[k]
+        ),
     };
     [
         means.to_owned(),
         "It only matters if you want to put the block into a copy of the real game. Here it makes no difference."
             .to_owned(),
-        format!("Seen from near: {} polygons. Up to about {} are good", now[0], GOOD[0]),
-        format!("Seen from far: {}. Up to about {} are good", now[1], GOOD[1]),
+        seen(0, "near"),
+        seen(1, "far"),
         format!("To drive on: {} triangles. Up to about {} are good", now[2], GOOD[2]),
     ]
 }
@@ -257,10 +296,22 @@ mod tests {
             [100, 150, 98, -100, 0].map(metres),
             ["1 m", "1.5 m", "0.98 m", "-1 m", "0 m"]
         );
-        assert_eq!(real_ds([112, 40, 90], true), "Real DS: fine");
-        assert_eq!(real_ds([84, 40, 144], true), "Real DS: may stutter");
-        assert_eq!(real_ds([84, 40, 90], false), "Real DS: not yet");
-        assert!(is_rich([112, 60, 90]));
+        let here = InACopy::AsItIs;
+        assert_eq!(real_ds([112, 40, 90], &here), "Real DS: fine");
+        assert_eq!(real_ds([84, 40, 144], &here), "Real DS: may stutter");
+        assert!(is_rich([112, 60, 90], &here) && real_ds_first(&here).is_none());
+        // What is in the file counts, and corners as well.
+        let seen = |near, far| InACopy::Seen([near, far]);
+        assert_eq!(
+            real_ds([999, 999, 90], &seen([88, 204], [18, 42])),
+            "Real DS: fine"
+        );
+        let many = seen([88, 331], [18, 42]);
+        assert_eq!(real_ds([88, 18, 90], &many), "Real DS: may stutter");
+        assert!(real_ds_more([88, 18, 90], &many)[2].contains("88 polygons with 331 corners"));
+        let not = InACopy::NotSeen("No.");
+        assert_eq!(real_ds([84, 40, 90], &not), "Real DS: not yet");
+        assert_eq!(real_ds_first(&not), Some("No."));
         // Even slopes rise by whole centimetres from point to point.
         assert_eq!([98, 152, 100, 335].map(about), [100, 150, 100, 335]);
         let hill = |height| Ready {

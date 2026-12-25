@@ -73,7 +73,7 @@ impl BlockFacts {
             ground: sum(file.block.ground.shape.as_ref()),
             raised: sum(file.block.raised.shape.as_ref()),
             of_the_game: is_known.then(|| answer.code().to_owned()),
-            has_look: file.looks().next().is_some(),
+            has_look: file.looks_from_elsewhere().next().is_some(),
             more: serde_json::Map::new(),
         }
     }

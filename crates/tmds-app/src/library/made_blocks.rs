@@ -2,6 +2,8 @@
 //! as a whole file (`own_blocks.rs`), at once when somebody leaves the editor, and before the game or the window is closed. What is stored of it the session knows
 //! (`tmds-session`, `own_blocks/keeping.rs`).
 //!
+//! With what is driven on goes the block's look ([`made_looks`]), one height for each picture. Where there is no room for that the block is stored without: nobody loses their work for a look.
+//!
 //! **One version of a block at a time is on its way.** The next one takes the place of the last, and the library only lets it if that is the one it has. If the game is closed in
 //! between, the last version waits here for its turn ([`Aside`]): for that no game is needed.
 
@@ -11,9 +13,11 @@ use std::sync::{Arc, Weak};
 
 use eframe::egui;
 use tmds_core::blocks::{BlockFile, BlockId, BlockName, Day};
+use tmds_core::build::Fits;
 use tmds_core::pieces::Catalog;
+use tmds_core::tracks::TrackLibrary;
 use tmds_session::build::BlockKit;
-use tmds_session::own_blocks::{BlockKept, LeftBlock, MadeBlock, Stored};
+use tmds_session::own_blocks::{BlockKept, LeftBlock, Made, MadeBlock, OnTheDs, Stored};
 use web_time::{Duration, Instant};
 
 use super::flow::{FIRST_VIEW, Page};
@@ -21,6 +25,8 @@ use super::{TmdsApp, say, view_named};
 use crate::library::Library;
 use crate::library::block_facts::BlockFacts;
 use crate::library::index::{BLOCK, Index, Item, Meant};
+use crate::library::made_looks::{self, MadeLooks};
+use crate::rom_source::RomSource;
 
 /// So long after the last change a block is stored.
 const REST: Duration = Duration::from_secs(1);
@@ -88,6 +94,10 @@ pub struct MadeBlocks {
     seen: BTreeMap<u32, (Arc<MadeBlock>, Instant)>,
     writing: Vec<Writing>,
     aside: Vec<Aside>,
+    /// The block that is made ready to be stored, or was last.
+    pub looks: Option<MadeLooks>,
+    /// States for whose look there was no room: they are stored without.
+    bare: Vec<Arc<MadeBlock>>,
     /// The list of the library with which the blocks were compared last.
     compared: Option<u64>,
     again: Again,
@@ -182,22 +192,138 @@ impl TmdsApp {
         self.bring_left_blocks();
         let mut next: Option<Duration> = None;
         if self.desk.library.keeps_new() {
-            for (number, _) in self.blocks_that_wait() {
+            for (number, block) in self.blocks_that_wait() {
                 let since = self.made_blocks.seen.get(&number).map(|s| s.1.elapsed());
                 let left = REST.saturating_sub(since.unwrap_or_default());
                 if self.made_blocks.open != Some(number) || left.is_zero() {
+                    if !self.make_ready(&block, false) {
+                        // The next height with the next picture, and nothing else before that.
+                        next = Some(Duration::ZERO);
+                        break;
+                    }
                     self.store_block(number);
                 } else {
                     next = Some(next.map_or(left, |n| n.min(left)));
                 }
             }
         }
+        self.look_at_the_ds();
         self.put_on_the_tracks();
         self.tell_blocks();
         // Nobody has to move the mouse for it.
         if let Some(left) = next {
             ctx.request_repaint_after(left);
         }
+    }
+
+    /// Makes a block and its look for its file: one height, or `at_once` all that is left of it. Whether it can be stored now. If it can't be made at all, that is said there.
+    fn make_ready(&mut self, block: &Arc<MadeBlock>, at_once: bool) -> bool {
+        if self.made_blocks.bare.contains(block) {
+            return true;
+        }
+        let Some(rom) = self.desk.game.clone() else {
+            return true;
+        };
+        let kit = self.host.shell().session().state().building.kit().cloned();
+        let Some(kit) = kit else { return true };
+        let catalog = &kit.library().catalog;
+        let known = self.made_blocks.looks.take();
+        let looks = match known.filter(|l| l.is_for(block)) {
+            Some(looks) => Ok(Ok(looks)),
+            None => {
+                let turn = way_of(&kit, &rom, block);
+                rom.with_views(|_, vfs| MadeLooks::begin(block, turn, catalog, vfs))
+            }
+        };
+        let Ok(Ok(mut looks)) = looks else {
+            return true;
+        };
+        while !looks.is_ready() {
+            if rom
+                .with_views(|_, vfs| looks.next_piece(catalog, vfs))
+                .is_err()
+            {
+                // The game can't be read any more. That is said when it is stored, and nothing waits for a look.
+                return true;
+            }
+            if !at_once {
+                break;
+            }
+        }
+        let is_ready = looks.is_ready();
+        self.made_blocks.looks = Some(looks);
+        is_ready
+    }
+
+    /// The block as it goes into its file, with its look if that was made.
+    fn made_of(&self, block: &MadeBlock, catalog: &Catalog) -> Result<Made, String> {
+        let made = &self.made_blocks;
+        let looks = made.looks.as_ref().filter(|l| l.is_for(block));
+        match looks {
+            Some(looks) if looks.is_ready() && !made.bare.iter().any(|b| **b == *block) => {
+                Ok(looks.finished())
+            }
+            Some(looks) => Ok(looks.bare()),
+            None => {
+                let rom = self.desk.game.as_ref().ok_or(NO_GAME)?;
+                rom.with_views(|_, vfs| block.made_for_a_file(catalog, vfs))?
+            }
+        }
+    }
+
+    /// There is no room for this file. If it has a look, it is tried without: whether it is.
+    pub(super) fn goes_on_without_its_look(&mut self, sum: &str) -> bool {
+        let made = &mut self.made_blocks;
+        let mut writing = made.writing.iter();
+        let one = writing.find(|w| w.sum == sum && w.file.without_made_looks().is_some());
+        if let Some(w) = one {
+            let (number, of) = (w.number, Arc::clone(&w.of));
+            made.bare.push(of);
+            self.host.shell().session().try_blocks_again(Some(number));
+            return true;
+        }
+        let mut aside = made.aside.iter_mut();
+        if let Some(a) = aside.find(|a| a.sum.as_deref() == Some(sum))
+            && let Some(bare) = a.file.without_made_looks()
+        {
+            (a.file, a.sum, a.has_failed) = (bare, None, false);
+            return true;
+        }
+        false
+    }
+
+    /// What a copy of the real game shows of the block in the editor, as soon as that is stored: by its file, which is what a copy is made of.
+    fn look_at_the_ds(&mut self) {
+        let Some(number) = self.made_blocks.open else {
+            return;
+        };
+        let found = {
+            let session = self.host.shell().session();
+            let s = session.state();
+            let is_stored = matches!(
+                s.block_kept(number),
+                Some(BlockKept::Kept | BlockKept::Nothing)
+            );
+            let block = s.doc.own_block(number).filter(|b| !b.is_level());
+            let file = s.building.blocks.record(number).and_then(|r| r.file());
+            let is_new = is_stored && s.on_the_ds(number).is_none();
+            let all = block.zip(file).zip(s.building.kit());
+            all.filter(|_| is_new)
+                .map(|((b, f), k)| (Arc::clone(b), Arc::clone(f), Arc::clone(k)))
+        };
+        let (Some((block, file, kit)), Some(rom)) = (found, &self.desk.game) else {
+            return;
+        };
+        let catalog = &kit.library().catalog;
+        let on = match self.made_blocks.bare.contains(&block) {
+            true => OnTheDs::NotSeen(made_looks::NO_ROOM.into()),
+            false => {
+                let on = rom.with_views(|_, vfs| made_looks::on_the_ds(&file, catalog, vfs));
+                on.unwrap_or_else(|_| OnTheDs::NotSeen(NOT_NOW.into()))
+            }
+        };
+        let mut session = self.host.shell().session();
+        session.block_is_on_the_ds(number, block, on);
     }
 
     /// Those that are to be stored, and are not on their way.
@@ -221,6 +347,7 @@ impl TmdsApp {
             // What was on its way is aside by now.
             (made.kit, made.seen, made.writing) = (kit, BTreeMap::new(), Vec::new());
             (made.compared, made.open, made.puts_on) = (None, None, None);
+            (made.looks, made.bare) = (None, Vec::new());
         }
         for (n, block) in session.state().doc.own_blocks() {
             let is_same = made.seen.get(&n).is_some_and(|(b, _)| b == block);
@@ -236,7 +363,10 @@ impl TmdsApp {
             }
             if !w.has_failed && !library.is_changing() {
                 (w.has_failed, made.again.is_settling) = (true, true);
-                session.block_is_not_stored(w.number, Arc::clone(&w.of), NOT_NOW);
+                // Else it is tried without its look in a moment.
+                if !(made.bare.contains(&w.of) && w.file.looks().next().is_some()) {
+                    session.block_is_not_stored(w.number, Arc::clone(&w.of), NOT_NOW);
+                }
             }
             made.writing.push(w);
         }
@@ -267,6 +397,8 @@ impl TmdsApp {
         if made.again.is_due(library) {
             session.try_blocks_again(None);
             made.aside.iter_mut().for_each(|a| a.has_failed = false);
+            // Perhaps there is room for looks now.
+            made.bare.clear();
         }
         drop(session);
         self.follow_asides();
@@ -303,10 +435,14 @@ impl TmdsApp {
                 let sum = hash_of(&a.file);
                 match sum.and_then(|s| self.keep_block(&a.file, a.before.as_ref()).map(|_| s)) {
                     Ok(sum) => a.sum = Some(sum),
-                    Err(why) => {
-                        say(&format!("a block cannot be stored: {why}"));
-                        a.has_failed = true;
-                    }
+                    Err(why) => match a.file.without_made_looks() {
+                        // With the next turn.
+                        Some(bare) => a.file = bare,
+                        None => {
+                            say(&format!("a block cannot be stored: {why}"));
+                            a.has_failed = true;
+                        }
+                    },
                 }
             }
             stay.push(a);
@@ -325,7 +461,11 @@ impl TmdsApp {
             let one = |a: &Aside| {
                 Some(LeftBlock {
                     item: a.before.clone(),
-                    file: Some(a.file.write().ok()?),
+                    file: Some({
+                        // The next visit makes the look again: there is little room in that place.
+                        let bare = a.file.without_made_looks();
+                        bare.as_ref().unwrap_or(&a.file).write().ok()?
+                    }),
                     now: None,
                 })
             };
@@ -358,10 +498,17 @@ impl TmdsApp {
                 is_beside,
             )
         };
-        let kept = file.and_then(|(file, before)| {
-            let sum = hash_of(&file)?;
-            let called = self.keep_block(&file, before.as_ref())?;
-            Ok((file, before, sum, called))
+        let kept = file.and_then(|(mut file, before)| {
+            let called = match self.keep_block(&file, before.as_ref()) {
+                Ok(called) => called,
+                Err(why) => {
+                    file = file.without_made_looks().ok_or(why)?;
+                    let called = self.keep_block(&file, before.as_ref())?;
+                    self.made_blocks.bare.push(Arc::clone(&block));
+                    called
+                }
+            };
+            Ok((file.clone(), before, hash_of(&file)?, called))
         });
         match kept {
             Ok((file, before, sum, called)) => {
@@ -401,9 +548,8 @@ impl TmdsApp {
         block: &MadeBlock,
         last: Option<&BlockFile>,
     ) -> Result<(BlockFile, Option<Meant>), String> {
-        let rom = self.desk.game.as_ref().ok_or(NO_GAME)?;
         let catalog = &s.building.kit().ok_or(NO_GAME)?.library().catalog;
-        let made = rom.with_views(|_, vfs| block.made_for_a_file(catalog, vfs))??;
+        let made = self.made_of(block, catalog)?;
         let size = size_of(catalog, block.base)?;
         let next = s.next_file(number, &made, size, (new_id(), day()), last);
         let (mut file, before) = next.ok_or("it is not there any more")?;
@@ -419,7 +565,8 @@ impl TmdsApp {
         if !self.desk.library.keeps_new() {
             return;
         }
-        for (number, _) in self.blocks_that_wait() {
+        for (number, block) in self.blocks_that_wait() {
+            self.make_ready(&block, true);
             self.store_block(number);
         }
     }
@@ -456,12 +603,16 @@ impl TmdsApp {
                 // Whoever has closed the game was asked.
                 continue;
             }
-            let newer = {
+            let now = {
                 let session = self.host.shell().session();
-                let s = session.state();
-                let now = s.doc.own_block(w.number).filter(|b| **b != w.of);
-                now.map(|b| self.next_file_of(s, w.number, b, Some(&w.file)))
+                let now = session.state().doc.own_block(w.number).cloned();
+                now.filter(|b| *b != w.of)
             };
+            let newer = now.map(|b| {
+                self.make_ready(&b, true);
+                let session = self.host.shell().session();
+                self.next_file_of(session.state(), w.number, &b, Some(&w.file))
+            });
             let one = match newer {
                 Some(Ok((file, _))) => Aside {
                     file,
@@ -535,21 +686,32 @@ impl TmdsApp {
             let there = index.item(id).filter(|i| !i.is_in_bin());
             there.is_some_and(|i| i.file == *file)
         });
-        if one.now.is_none() {
-            let bytes = one.file.as_ref().ok_or("there is nothing in it")?;
-            let file = BlockFile::read(bytes).map_err(|e| e.to_string())?;
-            let is_there = self.desk.library.with_file(&hash_of(&file)?).is_some();
-            return Ok((!is_there).then_some((file, before)));
-        }
         let (block, last) = one.read()?;
         let rom = self.desk.game.as_ref().ok_or(NO_GAME)?;
-        let next = rom.with_views(|rom, vfs| {
-            let catalog = Catalog::from_rom(rom, vfs).map_err(|e| e.to_string())?;
-            let made = block.made_for_a_file(&catalog, vfs)?;
-            let size = size_of(&catalog, block.base)?;
-            Ok::<_, String>(block.next_file(last.as_ref(), &made, size, (new_id(), day())))
+        // They are left without their look.
+        let (made, size) = rom.with_views(|rom, vfs| {
+            let library = TrackLibrary::from_rom(rom, vfs).map_err(|e| e.to_string())?;
+            let kit = BlockKit::new(Arc::new(library));
+            let catalog = &kit.library().catalog;
+            let mut looks =
+                MadeLooks::begin(&block, way_of(&kit, rom_of(self)?, &block), catalog, vfs)?;
+            while !looks.is_ready() {
+                looks.next_piece(catalog, vfs);
+            }
+            Ok::<_, String>((looks.finished(), size_of(catalog, block.base)?))
         })??;
-        let (mut file, is_next) = next;
+        if let (None, Some(mut file)) = (&one.now, last.clone()) {
+            // This very version, or a later one.
+            let id = file.id.to_string();
+            let is_it = |b: &BlockFacts| b.id == id && b.revision >= file.revision;
+            let mut all = index.kept().filter_map(|i| i.block.as_ref());
+            if all.any(is_it) {
+                return Ok(None);
+            }
+            block.put_into(&mut file, &made);
+            return Ok(Some((file, before)));
+        }
+        let (mut file, is_next) = block.next_file(last.as_ref(), &made, size, (new_id(), day()));
         let before = before.filter(|_| is_next);
         let facts = self.facts_of_block(&file);
         let is_it = |b: &BlockFacts| b.has_same_shapes(&facts) && b.name == facts.name;
@@ -659,6 +821,25 @@ impl TmdsApp {
             }
         }
     }
+}
+
+fn rom_of(app: &TmdsApp) -> Result<&RomSource, String> {
+    app.desk.game.as_deref().ok_or_else(|| NO_GAME.into())
+}
+
+/// The way the road of a block goes: only the arrows of a boost need it. Where nobody has worked that out yet, it takes some hundredths of a second, once for each environment.
+fn way_of(kit: &BlockKit, rom: &RomSource, block: &MadeBlock) -> u8 {
+    if !block.is_painted() {
+        return 1;
+    }
+    let env = block.base.environment;
+    if kit.fits(env).is_none() {
+        let fits = rom.with_views(|_, vfs| Fits::from_game(kit.library(), vfs, env));
+        if let Ok(Ok(fits)) = fits {
+            kit.set_fits(fits);
+        }
+    }
+    kit.ends_of(block).map_or(1, |e| e.turn())
 }
 
 fn new_id() -> BlockId {

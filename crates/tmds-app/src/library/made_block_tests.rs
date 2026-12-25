@@ -3,12 +3,13 @@
 use std::rc::Rc;
 
 use tmds_core::blocks::{BlockFile, BlockId, BlockName};
-use tmds_session::own_blocks::{BlockKept, LeftBlock, MadeBlock};
+use tmds_session::own_blocks::{BlockKept, LeftBlock, MadeBlock, OnTheDs};
 
 use super::own_block_tests::hill;
 use super::*;
 use crate::library::index::{BLOCK, Meant};
 use crate::library::left_tracks::Left as _;
+use crate::library::made_looks::MadeLooks;
 
 /// One second, and a little more: the rest after which a block is stored.
 const REST: std::time::Duration = std::time::Duration::from_millis(1100);
@@ -68,6 +69,183 @@ impl App {
 fn file_in(memory: &Memory, item: &Item) -> BlockFile {
     let kept = memory.0.lock().expect("the memory");
     BlockFile::read(&kept.files[&item.file]).expect("a block")
+}
+
+/// The look that a copy of the game shows of a file, as that is made.
+fn in_a_copy(file: &BlockFile) -> Vec<tmds_models::open::BlockLook> {
+    let done = rom().with_views(|rom, vfs| {
+        let read = |p: &str| vfs.read_path(p).ok().map(|b| b.into_owned());
+        let game = tmds_models::open::Game {
+            catalog: &tmds_core::pieces::Catalog::from_rom(rom, vfs).expect("the catalog"),
+            cars: &tmds_core::cars::CarLibrary::from_vfs(vfs).expect("the cars"),
+            colours: &tmds_models::race_colours(&read).expect("the colours"),
+            read: &read,
+        };
+        // It is what comes out of the heights in this very file, and of no others.
+        let recipe = file.recipe().expect("a recipe").expect("a recipe");
+        let mut bare = recipe.clone();
+        bare.made.clear();
+        for (is_raised, part) in [(false, &file.block.ground), (true, &file.block.raised)] {
+            let look = part.look.as_ref().expect("a look");
+            assert!(recipe.has_made_look(is_raised, look));
+            let of = file.stands_for();
+            let again = tmds_models::lifted::look_file(of, is_raised, &bare, 1, &game);
+            assert!(again.expect("a look") == look.bytes());
+        }
+        tmds_models::open::block_looks(file, &game).expect("they can be put into a copy")
+    });
+    done.expect("the game")
+}
+
+/// A block is stored with its look, one height for each picture, and always with that of its own heights. The line for the DS counts what a copy would have.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_block_is_stored_with_its_look() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.begin();
+    let stored = |a: &App| file_in(&memory, &a.made()[0]);
+    a.shape("hill");
+    a.call(
+        "own.ground",
+        json!({ "ground": "grass", "fields": [[3, 3], [4, 3]] }),
+    );
+    a.turns(1);
+    std::thread::sleep(REST);
+    a.turns(1);
+    assert_eq!(a.block_kept(), "Waits");
+    let is_ready = |a: &App| a.app.made_blocks.looks.as_ref().map(MadeLooks::is_ready);
+    assert_eq!(is_ready(&a), Some(false), "the second height comes next");
+    // Somebody goes on in between: what was begun is of no use any more.
+    a.shape("waves");
+    a.wait_a_second();
+    assert_eq!(a.block_kept(), "Kept");
+    let file = stored(&a);
+    assert_eq!(
+        file.revision, 1,
+        "one version, and not one more for its look"
+    );
+    let looks = in_a_copy(&file);
+    assert_eq!(looks.len(), 4);
+    let most = |far: bool| {
+        let all = || looks.iter().filter(move |l| l.far == far);
+        let polygons = all().map(|l| l.polygons).max().unwrap_or_default();
+        [polygons, all().map(|l| l.corners).max().unwrap_or_default()]
+    };
+    let seen = |a: &App| {
+        let session = a.app.host.shell().session();
+        let s = session.state();
+        s.on_the_ds(s.building.blocks.open()?).cloned()
+    };
+    assert_eq!(seen(&a), Some(OnTheDs::Seen([most(false), most(true)])));
+    assert!(!a.w.text.contains("Real DS: not yet"));
+    // It is somebody's own computer that it is for.
+    assert_eq!(
+        file.origin(None).answer(),
+        tmds_core::blocks::FromTheGame::Yes
+    );
+
+    // Another name, and undo: each version has what belongs to it.
+    a.call("own.set", json!({ "name": "Anna's waves" }));
+    a.turns(1);
+    a.wait_a_second();
+    let named = stored(&a);
+    assert_eq!((named.revision, &named.name[..]), (2, "Anna's waves"));
+    assert_eq!(named.block, file.block);
+    a.call("edit.undo", json!({}));
+    a.call("edit.undo", json!({}));
+    a.turns(1);
+    a.wait_a_second();
+    let back = stored(&a);
+    assert_ne!(back.block.ground.look, file.block.ground.look);
+    in_a_copy(&back);
+    // Whoever leaves at once has it, too, and so has a window that is closed.
+    a.shape("table");
+    a.press("< Back");
+    a.rest();
+    in_a_copy(&stored(&a));
+    a.call("own.open", json!({ "block": "last" }));
+    a.turns(3);
+    a.shape("ramp");
+    a.app.store_the_last();
+    drop(a);
+    let a = with_game(&memory);
+    let last = stored(&a);
+    assert_eq!(last.revision, back.revision + 2);
+    in_a_copy(&last);
+}
+
+/// A block from before there were looks says that a copy would not show it, and gets its look with the next change. One with a look from elsewhere stays what it is.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn an_old_block_gets_its_look() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    let old = hill("Old hill", 7, 100);
+    assert_eq!(old.looks().count(), 0);
+    a.app.keep_block(&old, None).expect("there is room");
+    a.rest();
+    let item = a.made()[0].clone();
+    assert!(
+        a.change(file_in(&memory, &item), Some(&item.meant())),
+        "{}",
+        a.w.text
+    );
+    a.says("Real DS: not yet");
+    let before = memory.0.lock().expect("the memory").changes;
+    a.wait_a_second();
+    let now = memory.0.lock().expect("the memory").changes;
+    assert_eq!(now, before, "only opened");
+    a.shape("waves");
+    a.wait_a_second();
+    assert_eq!(a.made().len(), 1);
+    let file = file_in(&memory, &a.made()[0]);
+    assert_eq!((file.id, file.revision), (old.id, old.revision + 1));
+    in_a_copy(&file);
+    assert!(!a.w.text.contains("Real DS: not yet"), "{}", a.w.text);
+
+    let mut theirs = file.clone();
+    let mut own = tmds_core::blocks::OwnBlock::clone(&theirs.block);
+    own.ground.look = own.raised.look.clone();
+    theirs.block = std::sync::Arc::new(own);
+    a.app.desk.notices.clear();
+    assert!(!a.change(theirs, None));
+    a.says("it has a look of its own");
+}
+
+/// No room for the look: then the block is stored without, nobody is frightened, and the line for the DS says it. As soon as there is room the next version has one.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_look_without_room() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.begin();
+    memory.0.lock().expect("the memory").most = Some(20_000);
+    a.shape("hill");
+    a.wait_a_second();
+    a.rest();
+    assert_eq!(a.block_kept(), "Kept", "{}", a.w.text);
+    let file = file_in(&memory, &a.made()[0]);
+    assert_eq!((file.looks().count(), file.revision), (0, 1));
+    assert!(a.app.desk.notices.is_empty(), "{}", a.w.text);
+    a.says("Real DS: not yet");
+    a.says("Stored on this device");
+    memory.0.lock().expect("the memory").most = None;
+    a.shape("waves");
+    a.wait_a_second();
+    let file = file_in(&memory, &a.made()[0]);
+    assert_eq!((a.made().len(), file.revision), (1, 2));
+    in_a_copy(&file);
+    // A game that is closed meanwhile: the same.
+    memory.0.lock().expect("the memory").most = Some(20_000);
+    a.shape("table");
+    let ctx = a.w.ctx.clone();
+    a.app.act(&pages::Act::Close(pages::Thing::Game), &ctx);
+    a.rest();
+    a.rest();
+    let file = file_in(&memory, &a.made()[0]);
+    assert_eq!((file.looks().count(), file.revision), (0, 3));
+    assert_eq!(a.app.host.unsaved(), [""; 0]);
 }
 
 /// The first hill, a second later in the library; the next one takes its place; and the next day it goes on out of its file.
@@ -174,7 +352,7 @@ fn paint_is_there_the_next_day() {
     let file = file_in(&memory, &item);
     assert_eq!(file.revision, 2);
     assert!(a.change(file, Some(&item.meant())), "{}", a.w.text);
-    a.says("Real DS: not yet");
+    a.says("Real DS: fine");
     let block = |a: &App| {
         let session = a.app.host.shell().session();
         let s = session.state();
@@ -458,14 +636,37 @@ fn a_tab_that_goes_leaves_its_blocks() {
     a.call("own.set", json!({ "name": "Anna's waves" }));
     a.turns(1);
     let changed = left(&a);
+    // A browser has little room there: looks are not among it, and are made again.
+    assert!(changed.len() < 30_000, "{}", changed.len());
+    assert!(file_in(&memory, &item).looks().count() == 2);
     drop(a);
     let a = next(&changed);
+    in_a_copy(&file_in(&memory, &a.made()[0]));
     let all = a.made();
     assert_eq!((all.len(), all[0].name.as_str()), (1, "Anna's waves"));
     assert_eq!(file_in(&memory, &all[0]).revision, 2);
     drop(a);
     let a = next(&changed);
     assert_eq!((a.made().len(), a.block_count()), (1, 0), "it was there");
+    // One whose game was closed is left as a whole file, and that without its look, too.
+    let mut file = file_in(&memory, &a.made()[0]);
+    let of = |file: &BlockFile| {
+        let bare = file.without_made_looks().expect("it has one");
+        LeftBlock::to_text(&[LeftBlock {
+            item: None,
+            file: Some(bare.write().expect("a file")),
+            now: None,
+        }])
+    };
+    drop(a);
+    let a = next(&of(&file));
+    assert_eq!(a.made().len(), 1, "it was there");
+    (file.id, file.name) = (BlockId([5; 8]), "Another".into());
+    drop(a);
+    let a = next(&of(&file));
+    let all = a.made();
+    let another = all.iter().find(|i| i.name == "Another").expect("stored");
+    in_a_copy(&file_in(&memory, another));
 }
 
 /// Whoever deletes a block in the library sees that it is gone, and has it again with the next change. If it is not in the editor it goes out of the project at once.

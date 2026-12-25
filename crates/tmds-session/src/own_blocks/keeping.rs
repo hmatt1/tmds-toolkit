@@ -58,6 +58,17 @@ pub struct BlockRecord {
     called: Option<(Arc<str>, Arc<str>)>,
     /// Which state of it could not be stored, and why.
     trouble: Option<(Arc<MadeBlock>, Arc<str>)>,
+    /// What a copy of the real game shows of that state.
+    on_the_ds: Option<(Arc<MadeBlock>, OnTheDs)>,
+}
+
+/// What a copy of the real game shows of a block that is stored: only what is in its file. The host tells it, which has the game's files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OnTheDs {
+    /// The block as it is here. Polygons and corners, near and in the distance: the most of its heights.
+    Seen([[usize; 2]; 2]),
+    /// The game's own. Why, in a whole sentence.
+    NotSeen(Arc<str>),
 }
 
 impl BlockRecord {
@@ -70,6 +81,7 @@ impl BlockRecord {
             filed: None,
             called: None,
             trouble: None,
+            on_the_ds: None,
         }
     }
 
@@ -140,6 +152,13 @@ impl State {
             None if self.building.are_stored() => BlockKept::Waits,
             None => BlockKept::Open(None),
         })
+    }
+
+    /// `None`: the host has not told it for the block as it is now.
+    pub fn on_the_ds(&self, number: u32) -> Option<&OnTheDs> {
+        let block = self.doc.own_block(number)?;
+        let told = self.building.blocks.record(number)?.on_the_ds.as_ref();
+        told.filter(|(of, _)| of == block).map(|(_, on)| on)
     }
 
     /// What a block is called for the person. In the host's storage somebody may have given it another name, and that one counts until it gets a new one here.
@@ -271,13 +290,19 @@ impl MadeBlock {
                 next
             }
         };
-        file.block = Arc::clone(&made.own);
-        file.remove_old_ready_looks();
+        self.put_into(&mut file, made);
         file.name = self.name.to_string();
         file.changed = today.or(file.changed);
-        file.made_from.add(Thing::Block(self.base), true, false);
-        file.set_recipe(&made.recipe);
         (file, is_next)
+    }
+
+    /// What was made of it, in place of what is in this file.
+    pub fn put_into(&self, file: &mut BlockFile, made: &Made) {
+        file.block = Arc::clone(&made.own);
+        file.remove_old_ready_looks();
+        let has_look = file.looks().next().is_some();
+        file.made_from.add(Thing::Block(self.base), true, has_look);
+        file.set_recipe(&made.recipe);
     }
 
     /// Out of its file, as it can be changed here.
@@ -295,11 +320,8 @@ impl MadeBlock {
         if recipe.base != Base::Game(file.stands_for()) {
             return Err("it was not made of the game's block for which it stands".into());
         }
-        // One that came out of the recipe is made anew. This version does not write any, so the next one it stores has none.
-        if file
-            .looks()
-            .any(|(name, l)| !recipe.has_made_look(name == "raised.glb", l))
-        {
+        // One that came out of the recipe is made anew with each change.
+        if file.looks_from_elsewhere().next().is_some() {
             return Err(
                 "it has a look of its own, and the block editor can't change that along yet".into(),
             );
@@ -423,14 +445,17 @@ impl Session {
         }
     }
 
-    /// The blocks that are not stored as they are now. For that no file of the game is needed.
+    /// The blocks that are not stored as they are now. For that no file of the game is needed. Without looks: a browser has little room there, and the next visit makes them again.
     pub fn blocks_to_put_aside(&self) -> Vec<LeftBlock> {
         let s = self.state();
         let one = |(n, b): (u32, &Arc<MadeBlock>)| {
             let record = s.building.blocks.record(n)?;
             Some(LeftBlock {
                 item: record.item.clone(),
-                file: record.file.as_ref().and_then(|f| f.write().ok()),
+                file: record.file.as_ref().and_then(|f| {
+                    let bare = f.without_made_looks();
+                    bare.as_ref().unwrap_or(f).write().ok()
+                }),
                 now: Some((b.name.to_string(), b.recipe().write())),
             })
         };
@@ -473,6 +498,16 @@ impl Session {
             (r.file, r.item) = (Some(Arc::new(file)), Some(item));
             r.place = Place::Here;
             (r.filed, r.trouble) = (Some(of), None);
+            r.on_the_ds = None;
+            self.turned();
+        }
+    }
+
+    /// What a copy of the real game shows of this state of it.
+    pub fn block_is_on_the_ds(&mut self, number: u32, of: Arc<MadeBlock>, on: OnTheDs) {
+        let records = &mut self.state_mut().building.blocks.records;
+        if let Some(r) = records.get_mut(&number) {
+            r.on_the_ds = Some((of, on));
             self.turned();
         }
     }

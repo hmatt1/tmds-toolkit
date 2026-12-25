@@ -17,7 +17,9 @@ use tmds_render::{
 };
 
 use crate::convert::{Converter, Spec, Use};
-use crate::open::{Game, block_at};
+use crate::open::{
+    DsModel, Game, Opening, OwnPictures, Subject, block_at, for_the_ds, open, write,
+};
 use crate::things::{Read, changed_block, low_path};
 use crate::write::Light;
 
@@ -199,6 +201,47 @@ pub fn look_file(
     );
     let written = thing.write(Light::Game, thing.first_look());
     Ok(written.map_err(|e| e.to_string())?.bytes)
+}
+
+/// Triangles and squares, and the corners that are sent for them.
+pub type Drawn = [usize; 2];
+
+/// What a DS draws of a look that [`look_file`] has made, near and in the distance. `None`: the game has no simple model there, and shows the near one.
+///
+/// These are the numbers of [`crate::open::block_looks`]. That one also looks which pictures the environment has already, through all of its blocks, which takes thirty times as long.
+///
+/// # Errors
+/// In words: it is not such a look.
+pub fn drawn_on_the_ds(
+    glb: &[u8],
+    name: BlockName,
+    is_raised: bool,
+    game: &Game<'_>,
+) -> Result<(Drawn, Option<Drawn>), String> {
+    let mut alone = game.catalog.clone();
+    for env in &mut alone.envs {
+        let is_its = env.env == name.environment;
+        env.pieces.retain(|id, _| is_its && *id == name.id);
+    }
+    let game = Game {
+        catalog: &alone,
+        ..*game
+    };
+    let how = Opening {
+        slot: game.colours[name.environment.index()].track_slot,
+        ..Opening::default()
+    };
+    let opened = open(glb, &how).map_err(|e| e.to_string())?;
+    let subject = Subject::Block {
+        environment: name.environment,
+        id: name.id,
+        turn: 0,
+        raised: is_raised.then_some(0),
+    };
+    let ds = for_the_ds(&opened, &subject, &game, OwnPictures::default())?;
+    let count = |m: &DsModel| write(m, &[]).map(|l| [l.polygons, l.corners]);
+    let far = ds.far.as_ref().map(count).transpose()?;
+    Ok((count(&ds.near)?, far))
 }
 
 fn converted(
