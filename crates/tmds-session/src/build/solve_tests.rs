@@ -439,9 +439,26 @@ fn a_drive_on_it_leaves_its_time_with_the_solution() {
     let (_, record) = read(&serde_json::to_vec(&f).unwrap()).expect("ours");
     assert_eq!(record.times, is(&s, 1).2.times);
 
+    // Raced, with the builder closed: the time stays with the solution as well, if it is the best there.
+    let (kit, t, record) = is(&s, 1);
+    let (print, source) = (kit.fingerprint(t), kit.source(t, record));
+    s.state_mut()
+        .building
+        .records
+        .get_mut(&1)
+        .expect("t1")
+        .times
+        .pop();
+    assert!(is(&s, 1).2.best(print).is_none());
+    ok(&mut s, "build.close", json!({}));
+    open_the_road(&mut s, source);
+    let time = to_the_finish(&mut s);
+    assert!(!s.state().drive.wheel().is_some_and(crate::Wheel::is_test));
+    ok(&mut s, "drive.stop", json!({}));
+    assert_eq!(is(&s, 1).2.best(print).map(|b| b.time_raw), Some(time));
+    ok(&mut s, "build.open", json!({ "track": "t1" }));
+
     // A race with the same blocks is another track: a drive there is one like any other.
-    let (kit, t, _) = is(&s, 1);
-    let print = kit.fingerprint(t);
     let as_race = TrackSource::custom(CustomSource::Layout(print), Environment::Stadium, false);
     open_the_road(&mut s, as_race);
     to_the_finish(&mut s);
@@ -465,7 +482,7 @@ fn a_finish_on_it_is_stored_like_any_other() {
         open_the_road(&mut s, source);
         let time = to_the_finish(&mut s);
         let w = s.state().drive.wheel().expect("at the wheel");
-        assert!(w.is_test() && !w.is_a_try());
+        assert!(w.is_test() && !w.is_a_try() && s.state().stores_this_drive());
         assert!(s.state().at_finish().is_some());
         ok(&mut s, "drive.stop", json!({}));
         let all = s.take_finished();
@@ -502,6 +519,7 @@ fn a_finish_on_it_is_stored_like_any_other() {
     // The switch is off.
     s.want_finished_stored(false);
     to_the_finish(&mut s);
+    assert!(!s.state().stores_this_drive());
     assert!(
         s.state().at_finish().is_none() && !s.state().unsaved().iter().any(|t| t.contains("last"))
     );

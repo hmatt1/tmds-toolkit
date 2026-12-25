@@ -1276,6 +1276,7 @@ mod tests {
 
     /// A drive on the solution of a puzzle, and one that was moved to the bin to make room: the version that is live knows neither such a name nor a bin. It opens the
     /// list, changes something and writes it, and both are still there, with where they were driven and with their bytes.
+    /// **Not compared,** since that version may drop it: `kind`, `going` and whatever else it does not know in `ghost`.
     #[test]
     fn an_older_version_loses_no_solutions_drive() {
         use super::super::live;

@@ -278,6 +278,12 @@ impl State {
         self.kept_last.filter(there)
     }
 
+    /// Whether the finish of the drive at the wheel is stored by itself, or will be as soon as there is one.
+    pub fn stores_this_drive(&self) -> bool {
+        let w = self.drive.wheel();
+        self.stores_finished() && w.is_some_and(|w| w.counts() || w.solves())
+    }
+
     /// The person is at the wheel, has finished, and has not kept it.
     fn persons_finish(&self) -> Option<Score> {
         persons_finish(self.drive.wheel()?, self.stores_finished())

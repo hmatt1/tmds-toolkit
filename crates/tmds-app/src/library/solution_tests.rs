@@ -308,15 +308,202 @@ fn a_drive_on_a_solution_is_the_solutions() {
         (track.name(), Some("Drive 1".to_owned()))
     );
 
+    // Its time is in the solution as well, as if it had been driven in the builder.
+    let time = |a: &App| {
+        let session = a.app.host.shell().session();
+        let s = session.state();
+        let record = s.building.record(1).expect("t1");
+        record
+            .best(track.layout.expect("a layout"))
+            .map(|b| b.time_raw)
+    };
+    assert_eq!(time(&a), item.ghost.as_ref().map(|g| g.time));
+
     // With another block it is another one: this ghost is on an earlier state of it.
     let last = json!({ "block": "sta/0x02", "cell": [12, 0, 9] });
     a.call("build.remove", json!({ "track": "t1", "blocks": [last] }));
     a.track(PUZZLE);
     a.app.watch(&item.file);
     a.turns(3);
+    a.rest();
+    // It has the layout in its own file, so it can be watched all the same, and by whatever else was driven there.
+    assert_eq!(
+        (a.open_race(), a.watched()),
+        (track.name(), Some("Drive 1".to_owned()))
+    );
+    a.says("As it was laid out when this was driven.");
+    a.says("Go on building");
+    a.go_to_library();
+    a.says("an earlier state of your solution of Puzzle A1");
+    drop(a);
+
+    // An older version has written the list and dropped what it does not know. The file is read once, and it goes on like that.
+    {
+        let mut kept = memory.0.lock().expect("the memory");
+        let items = &mut kept.index.as_mut().expect("a list").items;
+        for facts in items.iter_mut().filter_map(|i| i.ghost.as_mut()) {
+            assert!(crate::library::laid_out::given_away(facts).is_some());
+            facts.more.clear();
+            facts.kind = None;
+        }
+    }
+    let mut a = with_game(&memory);
+    a.app.watch(&item.file);
+    a.rest();
+    assert_eq!(
+        (a.open_race(), a.watched()),
+        (track.name(), Some("Drive 1".to_owned()))
+    );
+    drop(a);
+
+    // Without a layout anywhere it is said what it is, also where the list does not know the kind any more.
+    {
+        let mut kept = memory.0.lock().expect("the memory");
+        let kept = &mut *kept;
+        let items = &mut kept.index.as_mut().expect("a list").items;
+        let i = items.iter_mut().find(|i| i.file == item.file).expect("it");
+        let bare = tmds_sim::ghost::to_give_away(&kept.files[&i.file]).expect("a layout");
+        let facts = i.ghost.as_mut().expect("a ghost");
+        facts.more.clear();
+        facts.kind = None;
+        i.file = sha1_smol::Sha1::from(&bare).digest().to_string();
+        i.len = bare.len() as u64;
+        kept.files.insert(i.file.clone(), bare);
+    }
+    let mut a = with_game(&memory);
+    let file = a.items()[0].file.clone();
+    a.app.watch(&file);
+    a.turns(3);
     a.says("It was driven on a solution of yours as that was before you changed it.");
     a.go_to_library();
     a.says("on an earlier state of your solution \"Puzzle A1, my solution\"");
+}
+
+/// The layout is for the person's own library: the blocks that a puzzle gives are the game's. A file and a whole library go out without it, and a program gets
+/// none either. What was given away and comes back is known. The version that is live reads the file with the layout like any other.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn no_layout_of_a_solution_leaves_the_library() {
+    use crate::library::laid_out::{is_read_by_the_live_version, layout_in};
+    let dir = Folder::new("solution-out");
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    let track = a.solve(Caller::Person);
+    a.on_built(track);
+    a.drive_the_solution();
+    a.call("drive.stop", json!({}));
+    a.rest();
+    let item = a.items().remove(0);
+    let stored = memory.0.lock().expect("the memory").files[&item.file].clone();
+    let layout = layout_in(&stored).expect("the layout");
+    assert_eq!(Some(layout.fingerprint()), track.layout);
+    let facts = item.ghost.as_ref().expect("a ghost");
+    assert!(is_read_by_the_live_version(&stored, facts));
+    let has_it = |bytes: &[u8]| {
+        bytes
+            .windows(layout.bytes().len())
+            .any(|w| w == layout.bytes())
+    };
+    assert!(has_it(&stored));
+
+    let number = a.on_track()[0].0;
+    let file = a.app.host.studio().read().file_of(number).expect("a file");
+    assert!(!has_it(&file) && layout_in(&file).is_none());
+    let got = a.call(
+        "ghosts.export",
+        json!({ "ghost": format!("g{number}"), "to": "return" }),
+    );
+    let got = got["bytes"].as_str().and_then(tmds_session::from_base64);
+    assert_eq!(got.expect("a file"), file);
+    // Its buttons are in it as before.
+    let ghost = tmds_core::ghosts::Ghost::decode(&file).expect("a ghost");
+    let tmds_sim::ghost::Extra::Good(block) = tmds_sim::ghost::read_extra(&file, &ghost) else {
+        panic!("our part is gone");
+    };
+    assert!(!block.buttons.is_empty() && block.not_in_one_go() == Some(0));
+
+    a.open(&dir.file("Again.ghost", &file));
+    a.rest();
+    a.says("You already have this file.");
+    assert_eq!(a.items().len(), 1);
+
+    a.go_to_library();
+    a.press("Export my library\u{2026}");
+    a.turns(2);
+    a.press("Save the file\u{2026}");
+    a.rest();
+    let (_, zip) = a.app.desk.saver.saved.pop().expect("a file");
+    assert!(!has_it(&zip));
+    // Here nothing of it is new, and nothing has changed.
+    a.open(&dir.file("all.zip", &zip));
+    a.rest();
+    assert_eq!(a.items().len(), 1);
+    assert_eq!(a.items()[0].file, item.file);
+    // Elsewhere the drive is there with all but that.
+    let mut b = with_game(&Memory::default());
+    b.open(&dir.file("all.zip", &zip));
+    b.rest();
+    let there = b.items().remove(0);
+    let facts = there.ghost.as_ref().expect("a ghost");
+    assert_eq!(there.on.as_deref(), Some(track.name().as_str()));
+    assert!(crate::library::laid_out::given_away(facts).is_none() && there.file != item.file);
+    b.app.watch(&there.file);
+    b.rest();
+    assert_eq!(
+        (b.open_race(), b.watched()),
+        (track.name(), Some("Drive 1".to_owned())),
+        "the solution has come along"
+    );
+}
+
+/// Ten better ones on older layouts: the best on the solution as it is now stays all the same, since that is the one to race.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_best_on_the_present_layout_makes_no_room() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    let track = a.solve(Caller::Person);
+    let print = track.layout.expect("a layout");
+    a.on_built(track);
+    a.drive_the_solution();
+    a.call("drive.stop", json!({}));
+    a.rest();
+    a.app.store_the_last();
+    a.rest();
+    let real = a.items().remove(0);
+    drop(a);
+    {
+        let mut kept = memory.0.lock().expect("the memory");
+        let kept = &mut *kept;
+        let index = kept.index.as_mut().expect("a list");
+        let facts = real.ghost.expect("a ghost");
+        let mut keep = |new: NewItem| {
+            let n = new.name.trim_start_matches("Drive ").to_owned();
+            let bytes = format!("a solution's drive {n}").into_bytes();
+            kept.files.insert(new.file.clone(), bytes);
+            index.apply(&Edit::Keep(new), 1).expect("keeps");
+        };
+        // The real one, 0:10.75, is the first. Ten faster ones on layouts that are gone, and then three on the present one.
+        for n in 2..=11 {
+            keep(puzzle_drive(n, n as u8, 40_000 - n as u32, &facts));
+        }
+        for (n, time) in [(12, 47_000), (13, 45_500), (14, 46_000)] {
+            let mut new = puzzle_drive(n, 0, time, &facts);
+            new.on = Some(track.name());
+            let facts = new.ghost.as_mut().expect("a ghost");
+            facts.track = Some(crate::library::ghost::Print(print));
+            keep(new);
+        }
+        // The first one was slower: it stays as the first, and is not the best here.
+        let first = index.items.iter_mut().find(|i| i.file == real.file);
+        let facts = first.and_then(|i| i.ghost.as_mut()).expect("the first");
+        facts.time = 60_000;
+    }
+    let mut a = with_game(&memory);
+    a.track("des/easy/1");
+    let all = a.app.untouched_drives().into_iter();
+    let goes: Vec<String> = all.map(|i| i.name).collect();
+    assert_eq!(goes, ["Drive 12", "Drive 14"]);
 }
 
 /// Somebody else has only the ghost: they are told which puzzle it is, by the place where the car starts. With the solution it can be watched.
@@ -331,6 +518,7 @@ fn a_ghost_without_its_solution_says_which_puzzle() {
     a.call("drive.stop", json!({}));
     a.rest();
     let number = a.on_track()[0].0;
+    // As it is given away: without the layout.
     let ghost = a.app.host.studio().read().file_of(number).expect("a file");
     let solution = a.app.host.shell().session().track_file(1).expect("a file");
 

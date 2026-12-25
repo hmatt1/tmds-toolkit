@@ -1411,11 +1411,21 @@ pub(crate) fn misfit(m: Misfit) -> &'static str {
     }
 }
 
+/// Whether a drive there takes the track's layout along: on the solution of a puzzle, which most people change after each drive, and nobody could watch it any more.
+/// It is for the person's own library only ([`tmds_sim::ghost::to_give_away`]). Not on one of the game's tracks, nor on one with blocks of one's own.
+pub(crate) fn takes_layout(world: &World) -> bool {
+    let id = world.track.id.as_ref();
+    let is_a_solution =
+        |id: &tmds_sim::TrackId| id.name.is_none() && id.layout.own_kinds().is_empty();
+    world.rules == tmds_sim::Rules::Puzzle && id.is_some_and(is_a_solution)
+}
+
 /// The ghost file of what is driven, with its buttons, and the day if it is known.
 pub(crate) fn file_of(w: &Wheel, today: Option<u32>) -> Result<Vec<u8>, Error> {
     let about = About {
         skin: Some(w.skin),
         date_utc: today,
+        with_track: takes_layout(w.world()),
         ..About::default()
     };
     let driven = Some(w.not_in_one_go);
@@ -1428,8 +1438,13 @@ pub(crate) fn file_of(w: &Wheel, today: Option<u32>) -> Result<Vec<u8>, Error> {
 }
 
 impl State {
-    /// A ghost of the project as a file, with the paint it wears now.
+    /// A ghost of the project as a file, with the paint it wears now, for whoever wants it outside: without what is the game's.
     pub fn file_of(&self, number: u32) -> Option<Vec<u8>> {
+        let file = self.whole_file_of(number)?;
+        Some(tmds_sim::ghost::to_give_away(&file).unwrap_or(file))
+    }
+
+    fn whole_file_of(&self, number: u32) -> Option<Vec<u8>> {
         if self.doc.run(number).is_some() {
             return self.run_file(number);
         }

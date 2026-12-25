@@ -212,10 +212,21 @@ impl TracksView {
     }
 
     /// A solution that is only looked at, in plain words.
-    pub(in crate::tracks) fn solution_about(&self, ui: &mut egui::Ui, o: &Opened, number: u32) {
-        self.built_heading(ui, number);
+    pub(in crate::tracks) fn solution_about(
+        &self,
+        ui: &mut egui::Ui,
+        o: &Opened,
+        number: Option<u32>,
+    ) {
         let t = &o.track;
         let Some(of) = t.source.puzzle() else { return };
+        if let Some(number) = number {
+            self.built_heading(ui, number);
+        } else {
+            ui.heading(track_title(&t.source));
+            ui.label("As it was laid out when this was driven. It is here to watch and to drive on, and not in the builder.");
+            self.solve_button(ui, of);
+        }
         let given = {
             let s = self.playback.state();
             let puzzle = s.building.kit().and_then(|k| k.puzzle(of));

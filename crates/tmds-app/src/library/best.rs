@@ -348,6 +348,17 @@ impl TmdsApp {
                     stay.insert(&i.id);
                 }
             }
+            // And of each solution as it is laid out now the best one there: that is the one to race.
+            if let Judged::Solving(puzzle) = on {
+                for is in self.solutions_now().filter(|t| t.puzzle() == Some(*puzzle)) {
+                    let is_there = |i: &Item| {
+                        let print = i.ghost.as_ref().and_then(|g| g.track);
+                        print.map(|p| p.0) == is.layout
+                    };
+                    let there = finished().filter(|f| is_there(f.1));
+                    stay.extend(there.min_by_key(|f| f.0).map(|f| f.1.id.as_str()));
+                }
+            }
         }
         let links = &self.desk.links;
         let is_rated = |i: &Item| {

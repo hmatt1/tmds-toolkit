@@ -112,16 +112,18 @@ and on their tracks they are there like any other, as only open; what they are n
 | **Nobody drives along,** and it is no try | for that there is *Race it* | the game has nobody there either |
 
 - **Never stored:** *Drive from here*, a program's drive, and a test drive on a track of one's own. The time in the solution stays besides: it is there also when the ghost is in the bin.
-- **A stored drive can only be watched while the solution is laid out as it was then.** After another block the library says *on an earlier state of your solution*. It stays stored all the same.
+- **It can always be watched,** also once the solution was changed or deleted: a stored drive on a solution has the layout in its own file (part 1 of our block, [studio-ghost.md](../formats/studio-ghost.md) 2.3). *Watch it* opens the solution as it was then, to look at and to drive on, but not in the builder. In the library it is *an earlier state of your solution of Puzzle A1*. Drives from before this (2026-12-25) have none: they wait until the solution is like that again, and it says so.
+- **The layout never leaves the library.** The blocks that a puzzle gives are the game's. *Save as a file*, an exported library and `ghosts.export` leave it out (`tmds_sim::ghost::to_give_away`, asked in `State::file_of` and `bundle::write`), without a question. So somebody else needs the solution, as before. What was given away and comes back is known: the list has its hash (`library/laid_out.rs`). **A version from before does not know this rule:** it opens and keeps such a file, but if a drive is saved as a file there, the layout is in it.
 - **In the code:** `Wheel::solves` in the session says which drive it is, and `persons_finish` in `kept.rs` lets it through where finished drives are stored. All that asks `Wheel::is_test` is as before.
 
 **Making room goes by the puzzle** (`Judged` in `library/best.rs`). Every block that somebody moves makes another layout, and so another track. If each of them kept its ten best, and those on a layout that is gone could not be judged, whoever builds and drives by turns would fill the library with what nobody can clear away in one step. So:
 
 - **All solutions of one puzzle count as one track,** also those that were changed or deleted since: of all of them together the ten best stay, the first finish, and every one that was the best when it was driven. The puzzle's best never goes. The card says so: *All your solutions of one puzzle count as one track.*
-- **What follows from it:** the best drive on one certain layout can go, if ten others on that puzzle are better and it was never the best of them all. Its time stays in the solution, which has those of 50 layouts.
+- **And the best one on each solution as it is laid out now:** that is the one that somebody races, however slow it is beside those on other layouts.
+- **What follows from it:** the best drive on a layout that a solution does not have any more can go, if ten others on that puzzle are better and it was never the best of them all. Its time stays in the solution, which has those of 50 layouts, also of *Race it*: whoever drives on a solution that is here leaves the time there, in the builder or not.
 - **The puzzle as it is given is a track of its own,** as before. A drive there is much slower, and would otherwise be the first to go.
 - **Which puzzle it was** is in `on`, and if that is missing the car's start says it, as in [more-tracks.md](more-tracks.md) 3.7. As long as neither is known, the drive stays.
-- As everywhere, what goes is in the recycle bin, with one **Undo**, until a person empties that.
+- As everywhere, what goes is in the recycle bin, with one **Undo**, until a person empties that. **If drives were waiting for that room,** they take it at once, since they are nowhere else; Undo then brings back as many as there is room for, says so, and the others stay in the bin.
 
 ## 4. R from anywhere
 
