@@ -367,6 +367,10 @@ const MAX_SHOWN_GPU_ERRORS: usize = 4;
 
 impl TmdsApp {
     pub fn new(cc: &eframe::CreationContext<'_>, library: Library) -> Self {
+        // Clicks count however long they take. egui forgets those of more than 0.8 seconds, by the pictures and not by the finger: one while a busy computer was
+        // loading something was lost. Nothing here means anything else by a long press.
+        cc.egui_ctx
+            .options_mut(|o| o.input_options.max_click_duration = f64::INFINITY);
         let (backend, adapter) = match &cc.wgpu_render_state {
             Some(rs) => {
                 let info = rs.adapter.get_info();

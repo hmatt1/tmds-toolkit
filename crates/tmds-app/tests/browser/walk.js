@@ -27,32 +27,41 @@ const point = (type, x, y, buttons) => {
   const how = { clientX: x, clientY: y, button: 0, buttons, pointerId: 1, isPrimary: true, bubbles: true, cancelable: true };
   canvas().dispatchEvent(type.startsWith('pointer') ? new PointerEvent(type, how) : new MouseEvent(type, how));
 };
-// Clicks on the text that is exactly this, or begins with this line: the last one, or the one with this number. `right`: so far beside it.
-const click = async (text, nth = -1, right = 0) => {
+// Waits, and until the app has painted since: on a busy machine a press, a move and the release would else come between two of its pictures.
+const painted = async (ms) => {
+  await wait(ms);
+  for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
+};
+// Clicks on the text that is exactly this, or begins with this line: the last one, or the one with this number. `right`: so far beside it. `busy`: for so many
+// milliseconds the page stands still before it is let go, as on a slow device that is loading something.
+const click = async (text, nth = -1, right = 0, busy = 0) => {
   const is = (t) => t === text || t.startsWith(`${text}\n`);
   await until(() => seen().filter(([t]) => is(t)).at(nth));
-  await wait(120);
+  await painted(120);
   const [, [middle, y]] = seen().filter(([t]) => is(t)).at(nth);
   const x = middle + right;
-  point('mousemove', x, y, 0); await wait(60);
-  point('pointerdown', x, y, 1); await wait(60);
-  point('pointerup', x, y, 0); await wait(60);
-  point('mousemove', 5, 795, 0); await wait(120);
+  point('mousemove', x, y, 0); await painted(60);
+  point('pointerdown', x, y, 1); await painted(60);
+  for (const until = performance.now() + busy; performance.now() < until;);
+  point('pointerup', x, y, 0); await painted(60);
+  point('mousemove', 5, 795, 0); await painted(120);
 };
 // Presses here, moves there, lets go.
 const drag = async (way) => {
-  point('mousemove', ...way[0], 0); await wait(60);
-  point('pointerdown', ...way[0], 1); await wait(60);
-  for (const at of way.slice(1)) { point('mousemove', ...at, 1); await wait(60); }
-  point('pointerup', ...way.at(-1), 0); await wait(120);
+  point('mousemove', ...way[0], 0); await painted(60);
+  point('pointerdown', ...way[0], 1); await painted(60);
+  for (const at of way.slice(1)) { point('mousemove', ...at, 1); await painted(60); }
+  point('pointerup', ...way.at(-1), 0); await painted(120);
 };
-// Unfolds this, and scrolls so that all of it can be seen.
-const unfold = async (text) => {
+// Unfolds this, and scrolls so that all of it can be seen, or on until this one of it can.
+const unfold = async (text, wanted = null) => {
   await click(text);
   const [x, y] = place(text);
   point('mousemove', x, y, 0); await wait(60);
-  canvas().dispatchEvent(new WheelEvent('wheel', { clientX: x, clientY: y, deltaY: 300, bubbles: true, cancelable: true }));
-  await wait(400);
+  for (let n = 0; n === 0 || wanted && n < 8 && !seen().some(([t]) => t === wanted); n++) {
+    canvas().dispatchEvent(new WheelEvent('wheel', { clientX: x, clientY: y, deltaY: 300, bubbles: true, cancelable: true }));
+    await wait(400);
+  }
 };
 // Chooses a camera: by its button, or out of the list that stands there when the buttons don't fit (Edge's window is a little narrower).
 const camera = async (name, now) => {
@@ -538,7 +547,8 @@ const walks = {
     if (devices) throw new Error('a device for sound before anybody wants one');
     await click('Stadium A2');
     await until('Gold');
-    await click('Sound');
+    // A press counts however long the page has no time for it: this one was lost now and then.
+    await click('Sound', -1, 0, 1500);
     if (devices !== 1) throw new Error(`${devices} devices for sound`);
     // The small arrow beside it, which has no text (`TO_THE_ARROW` in src/sounds/panel.rs).
     await click('Sound', -1, 37);
@@ -559,7 +569,7 @@ const walks = {
     await click('Edit');
     await until('Still the same as Drive 1.');
     await wait(500);
-    const [[, y], [x]] = [place('Left'), place('0:01')];
+    const [[, y], [x]] = [place('Left'), place(seen().some(([t]) => t === '0:01') ? '0:01' : '0:01.0')];
     await drag([[x, y], [x + 20, y], [x + 60, y]]);
     await until('Not the same as Drive 1 from');
     step('a press is added');
@@ -720,7 +730,7 @@ const walks = {
     await click('Tracks');
     await click('Stadium A1');
     await until('Gold');
-    await unfold('More options');
+    await unfold('More options', 'Save as 3D model\u2026');
     await click('Save as 3D model\u2026');
     for (const [light, says] of [['Light as in the game', 'Light and reflections stay'], ['Light of the other program', 'Reflections stay']]) {
       await click(light);
