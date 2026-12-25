@@ -58,7 +58,8 @@ fn name_field(
         let field = egui::TextEdit::singleline(typed)
             .char_limit(40)
             .hint_text(hint);
-        has_changed = ui.add(field.desired_width(140.0)).changed();
+        let field = crate::widgets::in_the_middle(ui, field.desired_width(140.0));
+        has_changed = ui.add(field).changed();
     });
     let Some(e) = problem(typed) else {
         return has_changed;
@@ -357,7 +358,8 @@ impl IntoGame {
             ui.label("Name");
             let wide = ui.available_width().min(300.0);
             let field = egui::TextEdit::singleline(&mut self.file).char_limit(120);
-            ui.add_enabled(!is_half_way, field.desired_width(wide));
+            let field = crate::widgets::in_the_middle(ui, field.desired_width(wide));
+            ui.add_enabled(!is_half_way, field);
         });
         let why = self.name_trouble();
         let (game, save) = (self.game_name(), self.save_name());
@@ -712,11 +714,8 @@ impl TmdsApp {
             self.desk.page = Page::Views;
             return;
         };
-        let mut leaves = false;
         let page = egui::ScrollArea::vertical().id_salt("into_game");
         page.auto_shrink([false, false]).show(ui, |ui| {
-            leaves = ui.button("Back").clicked();
-            ui.add_space(4.0);
             ui.heading(TITLE);
             wrapped(ui, format!("\"{}\". {}.", one.name, one.about));
             ui.add_space(4.0);
@@ -726,9 +725,6 @@ impl TmdsApp {
             });
             ui.add_space(12.0);
         });
-        if leaves {
-            self.desk.page = one.back();
-        }
         self.desk.into_game = Some(one);
     }
 }

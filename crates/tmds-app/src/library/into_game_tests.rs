@@ -234,7 +234,7 @@ fn a_built_track_goes_into_a_copy_of_the_save() {
 
     // It is in nobody's library, and in no message.
     assert!(a.app.desk.saves.is_empty() && a.app.desk.notices.is_empty());
-    a.press("Back");
+    a.goes_back("The builder");
     a.rest();
     assert_eq!(a.view(), "Tracks");
 
@@ -386,7 +386,7 @@ fn hills_go_into_a_copy_of_the_game() {
     let shape = low.block.ground.shape.as_ref().expect("a hill").bytes();
     assert!(is[0] == shape && Hzc::parse(&is[3]).is_ok());
     assert_eq!(names_in(&save_in(&dir, ours[2])).len(), 2);
-    a.press("Back");
+    a.goes_back("The builder");
     a.rest();
 
     // The game's own block everywhere takes no copy of the game.
@@ -396,7 +396,7 @@ fn hills_go_into_a_copy_of_the_game() {
     a.looked_at();
     assert!(!a.sees("Don't give it to anybody") && !a.sees("Make both copies"));
     a.says("Here you make a copy of your save with this track in it");
-    a.press("Back");
+    a.goes_back("The builder");
     a.rest();
 
     // Everywhere the same hill: nothing is asked, and it is the track as it is built.
@@ -468,7 +468,7 @@ fn a_block_goes_into_a_copy_of_the_game() {
     a.says("The game begins anew there, with a save of its own.");
     let ours = ["hill.tmdsblock", "trackmania-ds with my block.nds"];
     assert_eq!(App::there(&dir), ours);
-    a.press("Back");
+    a.goes_back("The block");
     a.turns(3);
     assert_eq!(a.app.desk.page, Page::Single);
 
@@ -573,13 +573,13 @@ fn what_nobody_has_seen_is_kept() {
         ),
     ] {
         a.is_writing();
-        a.press("Back");
+        a.goes_back("The builder");
         a.turns(3);
         assert_eq!(a.app.desk.page, Page::Views);
         // Somebody wants the same once more: first comes what is on its way.
         a.press_the_menu();
         assert_eq!(a.app.desk.page, Page::IntoGame);
-        a.press("Back");
+        a.goes_back("The builder");
         a.page_files().has_stored(result);
         a.turns(3);
         a.says(says);
@@ -593,7 +593,7 @@ fn what_nobody_has_seen_is_kept() {
         assert!(!a.sees("Show it") && a.app.desk.notices.is_empty());
     }
     // It was seen, and the next time the page begins anew.
-    a.press("Back");
+    a.goes_back("The builder");
     a.turns(3);
     assert!(a.app.desk.into_game.is_none());
 }
@@ -638,7 +638,7 @@ fn a_copy_gets_no_name_that_is_in_use() {
     a.says("Rename the new one, \"good.srm\", to \"Mine.srm\"");
     a.says("Close the game. If you have played since, make the copy again.");
     assert_eq!(App::there(&other), ["good.srm"]);
-    a.press("Back");
+    a.goes_back("The builder");
     a.rest();
 
     // An ending that no emulator looks for, and two saves of one game.
@@ -752,7 +752,7 @@ fn write_two_hills_to_play() {
         a.looked_at();
         a.says("Both copies are ready");
         println!("{}", a.w.text);
-        a.press("Back");
+        a.goes_back("The builder");
         a.rest();
     }
     let track = a
