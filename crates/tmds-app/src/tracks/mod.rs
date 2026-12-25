@@ -1913,6 +1913,11 @@ impl SourceView for TracksView {
         self.closes_the_last(does)
     }
 
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn back_deep(&mut self) -> usize {
+        self.closes_one_after_the_other()
+    }
+
     fn beside(&mut self, ui: &mut egui::Ui) {
         let is_shown = matches!(self.state, DataState::Ready(_));
         // The builder has a layout of its own.
