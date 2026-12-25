@@ -5,6 +5,7 @@
 //!   anything is allocated and every index checked (spec §2.1). L1: the fields must end exactly at the end of the
 //!   file; [`Hzc::layout`] lists them.
 //! - [`material`]: the material value-string grammar (`parseMaterialValues`).
+//! - [`Grid::build`]: the grid that the game makes of a mesh; [`write`] and [`Hzc::to_bytes`]: the file.
 //! - [`SurfaceType`]: what the per-triangle value means (the car's surface, not a material index).
 //!
 //! Coordinates stay fx32 (`1.0 = 4096`).
@@ -19,11 +20,14 @@
 //! ```
 
 pub mod material;
+mod write;
 
 pub use material::{
     BoolProperty, FloatProperty, Malformed, MaterialProperties, StringProperty, StrtodValue,
     atof_fx32, c_strtod, normalize_name, parse_material_values,
 };
+
+pub use write::{GridError, Parts, write};
 
 use crate::bytes;
 
@@ -63,6 +67,11 @@ pub enum HzcError {
     },
     #[error("grid link {link} is on a cycle of `next` links")]
     LinkCycle { link: usize },
+    /// In each of the game's files a link belongs to one cell. If cells could share them, a small file would unfold to gigabytes.
+    #[error("grid link {link} belongs to more than one cell")]
+    SharedLink { link: usize },
+    #[error("grid link {link} belongs to no cell")]
+    UnusedLink { link: usize },
     #[error("{trailing} trailing bytes after the last field at {offset:#x}")]
     TrailingBytes { offset: usize, trailing: usize },
 }
@@ -320,7 +329,7 @@ fn u16s(s: &[u8]) -> impl Iterator<Item = u16> + '_ {
 
 impl Hzc {
     /// Parses a whole file and checks the decoder rules of spec §2.1: magic, nonzero vertex and triangle counts,
-    /// vertex indices, `nCells` = 0 or the product of `dims`, cells and links in range, link chains acyclic,
+    /// vertex indices, `nCells` = 0 or the product of `dims`, cells and links in range, each link in the chain of exactly one cell,
     /// material lengths within the file, and no trailing bytes (L1).
     ///
     /// # Errors
@@ -484,7 +493,7 @@ impl Hzc {
                 });
             }
         }
-        check_acyclic(&links)?;
+        check_links(&cells, &links)?;
         Ok(Grid {
             cells,
             dims,
@@ -549,38 +558,27 @@ impl Hzc {
     }
 }
 
-/// Every `next` chain ends at [`NONE`]: the links form a functional graph; colour it in O(links).
-fn check_acyclic(links: &[Link]) -> Result<(), HzcError> {
-    const NEW: u8 = 0;
-    const ON_PATH: u8 = 1;
-    const DONE: u8 = 2;
-    let mut state = vec![NEW; links.len()];
-    let mut path = Vec::new();
-    for start in 0..links.len() {
-        if state[start] != NEW {
-            continue;
-        }
-        let mut at = start;
-        loop {
-            match state.get(at).copied() {
-                Some(NEW) => {
-                    state[at] = ON_PATH;
-                    path.push(at);
-                    let next = links[at].next;
-                    if next == NONE {
-                        break;
-                    }
-                    at = usize::from(next);
-                }
-                Some(ON_PATH) => return Err(HzcError::LinkCycle { link: at }),
-                _ => break,
+/// Each link is in the chain of one cell, once. So all chains together are no longer than the list of links. The indices are in range.
+fn check_links(cells: &[u16], links: &[Link]) -> Result<(), HzcError> {
+    let mut owner = vec![usize::MAX; links.len()];
+    for (cell, &head) in cells.iter().enumerate() {
+        let mut at = head;
+        while at != NONE {
+            let link = usize::from(at);
+            if owner[link] == cell {
+                return Err(HzcError::LinkCycle { link });
             }
-        }
-        for p in path.drain(..) {
-            state[p] = DONE;
+            if owner[link] != usize::MAX {
+                return Err(HzcError::SharedLink { link });
+            }
+            owner[link] = cell;
+            at = links[link].next;
         }
     }
-    Ok(())
+    match owner.iter().position(|o| *o == usize::MAX) {
+        Some(link) => Err(HzcError::UnusedLink { link }),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]
@@ -592,16 +590,42 @@ mod tests {
     }
 
     #[test]
-    fn cycles_are_found_in_linear_time() {
-        assert!(check_acyclic(&[link(0, 1), link(0, NONE), link(0, 0)]).is_ok());
-        assert_eq!(
-            check_acyclic(&[link(0, 1), link(0, 2), link(0, 1)]),
-            Err(HzcError::LinkCycle { link: 1 })
-        );
-        assert_eq!(
-            check_acyclic(&[link(0, 0)]),
-            Err(HzcError::LinkCycle { link: 0 })
-        );
+    fn each_link_belongs_to_one_cell() {
+        let two = [link(0, 1), link(0, NONE), link(0, NONE)];
+        assert!(check_links(&[0, NONE, 2], &two).is_ok());
+        let e = |cells: &[u16], links: &[Link]| check_links(cells, links).unwrap_err();
+        assert_eq!(e(&[0, NONE], &two), HzcError::UnusedLink { link: 2 });
+        assert_eq!(e(&[0, 2, 1], &two), HzcError::SharedLink { link: 1 });
+        let round = [link(0, 1), link(0, 2), link(0, 1)];
+        assert_eq!(e(&[0], &round), HzcError::LinkCycle { link: 1 });
+        assert_eq!(e(&[0], &[link(0, 0)]), HzcError::LinkCycle { link: 0 });
+        // A cycle that no cell leads to.
+        let apart = [link(0, NONE), link(0, 1)];
+        assert_eq!(e(&[0], &apart), HzcError::UnusedLink { link: 1 });
+    }
+
+    /// 64 000 cells with one chain of 32 000 links between them: about 200 KB, which would be 2 thousand million entries.
+    #[test]
+    fn a_small_file_cannot_unfold_to_a_large_one() {
+        let grid = Grid {
+            cells: vec![0; 64_000],
+            dims: [64, 10, 100],
+            min: [0; 3],
+            size: [4096; 3],
+            links: (1..=32_000)
+                .map(|n| link(0, if n == 32_000 { NONE } else { n }))
+                .collect(),
+        };
+        let bytes = write(&Parts {
+            vertices: &[[0; 3], [4096, 0, 0], [0, 0, 4096]],
+            triangles: &[[0, 1, 2]],
+            grid: Some(&grid),
+            surfaces: &[],
+            materials: &[],
+        });
+        let bytes = bytes.unwrap();
+        assert!(bytes.len() < 256 << 10);
+        assert_eq!(Hzc::parse(&bytes), Err(HzcError::SharedLink { link: 0 }));
     }
 
     #[test]

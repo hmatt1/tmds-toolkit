@@ -8,9 +8,10 @@ use super::TrackError;
 use super::fx::{self, Mtx43};
 use super::source::env_short;
 use super::table::{GRID_SIZE, MAX_PIECES, TrackTable};
+use super::wear::{self, OwnPieces, ShapeSource, Wears, Worn};
 use crate::bytes::{slice, u32_at, usize_from};
 use crate::pieces::code::{OVERLAY2_RAM, OVERLAY2_SIZE};
-use crate::pieces::{Catalog, EnvCatalog, Environment, Piece, Role, collision_file, model_file};
+use crate::pieces::{Catalog, EnvCatalog, Environment, Piece, Role, model_file};
 use crate::rom::Rom;
 
 /// `pieceYOffsetByEnvironment` (overlay 2 `.rodata`, three fx32), read by `trackLoaderLoadTrack`.
@@ -228,7 +229,8 @@ pub struct PlacedPiece {
     /// The shape `getShape(shapeId)` gives.
     pub shape_id: u8,
     pub raised: bool,
-    /// Model name as the game builds it: `Tracks/<env>/<name>` (lower-case env; VFS lookups ignore case).
+    /// Model name as the game builds it: `Tracks/<env>/<name>` (lower-case env; VFS lookups ignore case). With a look of one's own its name, which no
+    /// file of the game has ([`Placement::own_look`]).
     pub model: String,
     /// `<model>_low`, when the caller's `model_exists` says it exists.
     pub low_model: Option<String>,
@@ -249,6 +251,12 @@ pub struct PlacedPiece {
     pub dup: DupIndex,
     /// `<model><dup>_dup` (`trackPieceSetDupCollision`); `None` when the game sets none.
     pub collision_name: Option<String>,
+    /// What it is driven on as: 0 the game's block, else one of the own kinds, counted from 1 ([`super::wear::OwnPieces::kinds`]).
+    pub kind: u8,
+    /// The block of one's own that it wears, an index into [`super::wear::OwnPieces::blocks`], whether that is driven on or only seen.
+    pub wears: Option<usize>,
+    /// It stands raised, and the game has a shape of its own for that.
+    pub is_on_raised_shape: bool,
     /// Roles by the environment's predicates.
     pub roles: Vec<Role>,
     /// `checkpointNumber` (§5.1): checkpoints 0.., a multilap start the next one; `None` for 0xFF.
@@ -316,11 +324,13 @@ pub struct Placement {
     /// Whether the piece at index 0 has a same-id piece within the 3 × 3 window of one of its cells on its own
     /// layer (it would have found it without the index-0 quirk, §3.5).
     pub index0_has_same_id_neighbour: bool,
+    /// The blocks of one's own on it.
+    pub own: OwnPieces,
 }
 
 impl Placement {
     /// How many bytes of the game's files its blocks need while it is loaded: each model once, however often it stands there, and each shape once per collision
-    /// variant. `size`: of a file, by its path. What that means for the
+    /// variant. `size`: of a file, by its path. Of one's own only the shapes count: a look is no file of the DS. What that means for the
     /// original game: [`Placement::game_memory`].
     pub fn bytes_to_load(&self, size: &dyn Fn(&str) -> usize) -> usize {
         let (mut models, mut shapes) = (BTreeSet::new(), BTreeSet::new());
@@ -333,8 +343,13 @@ impl Placement {
             }
         }
         let models = models.into_iter();
-        let models = models.map(|m| size(&model_file(m)));
-        let shapes = shapes.into_iter().map(|s| size(&collision_file(s)));
+        let models = models
+            .filter(|m| !wear::is_own_look(m))
+            .map(|m| size(&model_file(m)));
+        let shapes = shapes.into_iter().map(|s| match self.shape_source(s) {
+            ShapeSource::Own(shape) => shape.bytes().len(),
+            ShapeSource::Game(path) => size(&path),
+        });
         models.chain(shapes).sum()
     }
 
@@ -620,6 +635,24 @@ pub fn place(
     options: PlaceOptions,
     model_exists: &dyn Fn(&str) -> bool,
 ) -> Result<Placement, TrackError> {
+    let none = Wears::default();
+    place_wearing(path, table, catalog, code, options, model_exists, &none)
+}
+
+/// [`place`] with blocks of one's own on some of the pieces. Everything about them is as with the game's block whose number they wear, but the
+/// names of their shapes, and that neighbours are counted by kind ([`super::wear`]).
+///
+/// # Errors
+/// As [`place`], and for a piece that wears a block which stands for another one.
+pub fn place_wearing(
+    path: &str,
+    table: &TrackTable,
+    catalog: &Catalog,
+    code: &TrackCode,
+    options: PlaceOptions,
+    model_exists: &dyn Fn(&str) -> bool,
+    wears: &Wears,
+) -> Result<Placement, TrackError> {
     if table.pieces.len() > MAX_PIECES {
         return Err(TrackError::Limit {
             path: path.to_owned(),
@@ -648,6 +681,7 @@ pub fn place(
         body: Body,
         combo: Option<[u8; 4]>,
         pillars: Vec<Pillar>,
+        is_on_raised_shape: bool,
     }
     let empty = Grid::default();
     let mut loaded = Vec::with_capacity(table.pieces.len());
@@ -671,7 +705,9 @@ pub fn place(
             grid_axis(r.raw[4], CELL_XZ),
         ];
         let (body, info) = ctx.body(k, r.row, r.id, r.rotation, position)?;
+        wear::check(wears, env, k, r.id, &|why| ctx.err(k, r.row, why))?;
         let combo = info.combo_parts;
+        let is_on_raised_shape = body.raised && !info.has_one_shape();
         let state = State {
             id: r.id,
             rotation: r.rotation,
@@ -694,6 +730,7 @@ pub fn place(
             body,
             combo,
             pillars,
+            is_on_raised_shape,
         });
     }
 
@@ -831,14 +868,30 @@ pub fn place(
         });
     }
 
+    let worn: Vec<Worn> = loaded
+        .iter()
+        .map(|l| Worn {
+            block: wears.at(l.file_index),
+            raised: l.is_on_raised_shape,
+        })
+        .collect();
+    let (own_kinds, kinds) = wear::kinds(wears, &worn);
+    // What the game compares is the number. An own kind counts as one of its own.
+    let numbers: Vec<(u8, u8)> = loaded.iter().zip(&kinds).map(|(l, k)| (l.id, *k)).collect();
+
+    let pillar_kinds: Vec<u8> = numbers
+        .iter()
+        .map(|n| wear::pillar_kind(&numbers, *n))
+        .collect();
+
     // The dup pass (raceTrackFillGrid's second loop, raceTrackFindNeighboursOfKind).
     let n = loaded.len();
     let mut dup_index = vec![0u8; n];
     let mut dups = Vec::with_capacity(n);
     let mut index0_neighbour = false;
     for i in 0..n {
-        let id = loaded[i].id;
-        let same_id = loaded.iter().filter(|l| l.id == id).count();
+        let number = numbers[i];
+        let same_id = numbers.iter().filter(|n| **n == number).count();
         let mut seen = [false; DUP_SLOTS];
         let mut phantom = PhantomRead::default();
         let gy = i32::from(loaded[i].body.grid_pos[1]);
@@ -870,7 +923,7 @@ pub fn place(
                             if k == Grid::EMPTY || usize::from(k) == i {
                                 continue;
                             }
-                            if loaded.get(usize::from(k)).map(|o| o.id) == Some(id) {
+                            if numbers.get(usize::from(k)) == Some(&number) {
                                 found = true;
                                 if let Some(s) =
                                     seen.get_mut(usize::from(dup_index[usize::from(k)]))
@@ -895,8 +948,7 @@ pub fn place(
             }
         };
         if i == 0 && same_id > 1 {
-            index0_neighbour =
-                index0_would_find(&grid, &loaded.iter().map(|l| l.id).collect::<Vec<_>>(), gy);
+            index0_neighbour = index0_would_find(&grid, &numbers, gy);
         }
         dups.push(DupIndex {
             index: dup_index[i],
@@ -933,7 +985,7 @@ pub fn place(
 
     // Assemble.
     let mut pieces = Vec::with_capacity(n);
-    for (i, (l, f)) in loaded.into_iter().zip(fill).enumerate() {
+    for (i, (mut l, f)) in loaded.into_iter().zip(fill).enumerate() {
         let Filled {
             footprint,
             pillar_cells,
@@ -942,18 +994,26 @@ pub fn place(
             pillar_layers,
         } = f;
         let dup = dups[i].clone();
-        let collision_name = (dup.outcome != DupOutcome::Exhausted)
-            .then(|| format!("{}{}_dup", l.body.model, dup.index));
+        let collision_name = (dup.outcome != DupOutcome::Exhausted).then(|| {
+            format!(
+                "{}{}_dup",
+                wear::shape_name(&l.body.model, kinds[i]),
+                dup.index
+            )
+        });
         let pillars = l
             .pillars
             .into_iter()
             .map(|mut p| {
+                let name = wear::shape_name(&p.model, pillar_kinds[i]);
                 p.collision_name = collision_name
                     .as_ref()
-                    .map(|_| format!("{}{}_dup", p.model, dup.index));
+                    .map(|_| format!("{name}{}_dup", dup.index));
                 p
             })
             .collect();
+        // Last, since the names above are made of the game's.
+        wear::dress(wears, &worn[i], &mut l.body.model, &mut l.body.low_model);
         pieces.push(PlacedPiece {
             file_index: l.file_index,
             row: l.row,
@@ -975,6 +1035,9 @@ pub fn place(
             cells_over_57: over_57,
             dup,
             collision_name,
+            kind: kinds[i],
+            wears: worn[i].block,
+            is_on_raised_shape: l.is_on_raised_shape,
             roles: roles.roles_of(l.id),
             checkpoint_number: numbers[i],
         });
@@ -1017,11 +1080,15 @@ pub fn place(
         overlaps,
         phantom_word,
         index0_has_same_id_neighbour: index0_neighbour,
+        own: OwnPieces {
+            wears: wears.clone(),
+            kinds: own_kinds,
+        },
     })
 }
 
 /// Whether piece 0 would find a same-id neighbour on layer `gy` without the `idx != 0` test.
-fn index0_would_find(grid: &Grid, ids: &[u8], gy: i32) -> bool {
+fn index0_would_find(grid: &Grid, ids: &[(u8, u8)], gy: i32) -> bool {
     let Some(&id) = ids.first() else {
         return false;
     };

@@ -12,6 +12,7 @@
 //! - [`State`]: everything that does. Copy it to save it, assign it to restore it.
 //! - [`step`]: one update of 1/59.83 of a second, from the [`Buttons`] held in it.
 //! - [`Drive`]: a whole drive with its buttons, to change, go back in, and write as a ghost ([`ghost`]). [`Driver`]: driving one live.
+//! - [`trial`]: a car that tries one block by itself.
 //! - [`Trace`]: a look into the step, stage by stage and value by value. `&mut ()` looks at nothing and costs nothing.
 //!
 //! The rules are `docs/formats/physics.md` and `docs/formats/collision.md`; how they were compared with the game's own code is
@@ -52,6 +53,7 @@ mod rays;
 pub mod record;
 mod state;
 pub mod trace;
+pub mod trial;
 mod words;
 
 use std::sync::Arc;

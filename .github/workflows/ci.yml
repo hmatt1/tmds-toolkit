@@ -63,6 +63,12 @@ jobs:
       - name: WebAssembly build of tmds-core
         run: cargo build -p tmds-core --target wasm32-unknown-unknown --locked
 
+      # The rule that makes lifted blocks gives the same files there as here: drives hang on them.
+      - name: WebAssembly check of the lifted blocks
+        run: |
+          cargo build -p tmds-core --example lifted_shapes --target wasm32-unknown-unknown --release --locked
+          node crates/tmds-sim/tests/run_wasm.mjs target/wasm32-unknown-unknown/release/examples/lifted_shapes.wasm
+
       # The simulation in WebAssembly: builds, and gives the pinned drives on a made-up track.
       - name: WebAssembly check of tmds-sim
         run: |

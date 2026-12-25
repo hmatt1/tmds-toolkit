@@ -69,6 +69,15 @@ pub enum CustomError {
         path: String,
         problems: Vec<Problem>,
     },
+    #[error("it has blocks of your own on it, which only the toolkit knows")]
+    OwnBlocks,
+    /// The number of the game's block that it stands for.
+    #[error(
+        "a block of your own is missing that stands for {0:#04x} there, or it is another version of it"
+    )]
+    MissingBlock(u8),
+    #[error("this layout is not written as it should be")]
+    Layout,
     #[error(transparent)]
     Track(#[from] TrackError),
 }

@@ -1757,7 +1757,10 @@ fn every_instrument_is_read_the_same() {
             let i = g.instrument(b as u16, p as u8, 60).unwrap().unwrap();
             assert_eq!(i.kind, 1);
             let slot = usize::from(core.wave_archive_slot);
-            assert_eq!(i.wave, [core.wave.into(), core.wave_archive_slot.into()]);
+            assert_eq!(
+                i.wave,
+                [i32::from(core.wave), i32::from(core.wave_archive_slot)]
+            );
             assert_eq!(i.wave_archive, i32::from(bank.wave_archives[slot]));
             let envelope = [core.attack, core.decay, core.sustain, core.release];
             assert_eq!(i.envelope, envelope.map(i32::from));

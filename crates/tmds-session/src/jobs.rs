@@ -189,6 +189,40 @@ fn rank(s: &Slice) -> u8 {
     }
 }
 
+/// Why a ghost somebody has brought does not go onto the open track, with the fingerprint `here`, as far as our own part of its file tells.
+fn not_of_this_track(extra: Extra, here: impl Fn() -> [u8; 20]) -> Option<Error> {
+    let block = match extra {
+        Extra::Good(block) => block,
+        // It was driven in the toolkit, and which track that was, or on which blocks of somebody's own, cannot be read any more. Laps and checkpoints would
+        // often fit the game's track, too.
+        Extra::Damaged(why) => {
+            let text = format!(
+                "This ghost is damaged ({why}), so nobody can tell which track it was driven on. Try to get the file again."
+            );
+            let e = Error::new(Kind::RefusedFile, text);
+            return Some(e.with("why", "damaged"));
+        }
+        Extra::Newer { .. } => {
+            let text = "This ghost is from a newer version of this app, which this one can't read. So it can't tell which track it was driven on.";
+            let e = Error::new(Kind::RefusedFile, text);
+            return Some(e.with("why", "newer"));
+        }
+        Extra::None => return None,
+    };
+    if block.track.fingerprint == here() {
+        return None;
+    }
+    // Only a name that is one of the game's: any other text is somebody else's.
+    let name = block.track.name.as_deref().and_then(TrackSource::parse);
+    let name = name.map(|t| t.name());
+    let text = "This ghost was driven on another track.";
+    let e = Error::new(Kind::RefusedFile, text).with("why", "another_track");
+    Some(match name {
+        Some(name) => e.with("track", name),
+        None => e,
+    })
+}
+
 impl Slice {
     /// Whether it has to stand back while somebody drives, or wants to: a check. Whoever works on it stops then and gives it back.
     pub fn can_wait(&self) -> bool {
@@ -198,22 +232,8 @@ impl Slice {
     /// Our block names the track by its layout, which is more exact than laps, checkpoints and lines.
     fn other_track(&self, bytes: &[u8], ghost: &Ghost) -> Option<Error> {
         let track = self.track.as_ref().filter(|_| self.is_new)?;
-        let Extra::Good(block) = read_extra(bytes, ghost) else {
-            return None;
-        };
-        let here = tmds_core::ghosts::TrackLayout::of(track).fingerprint();
-        if block.track.fingerprint == here {
-            return None;
-        }
-        // Only a name that is one of the game's: any other text is somebody else's.
-        let name = block.track.name.as_deref().and_then(TrackSource::parse);
-        let name = name.map(|t| t.name());
-        let text = "This ghost was driven on another track.";
-        let e = Error::new(Kind::RefusedFile, text).with("why", "another_track");
-        Some(match name {
-            Some(name) => e.with("track", name),
-            None => e,
-        })
+        let here = || tmds_core::ghosts::TrackLayout::of(track).fingerprint();
+        not_of_this_track(read_extra(bytes, ghost), here)
     }
 
     fn decode(&self, bytes: &[u8]) -> Result<Ghost, Error> {
@@ -618,4 +638,24 @@ impl Jobs {
 pub(crate) fn gone(why: &str) -> Error {
     let text = format!("What this was for is no longer there: {why}.");
     Error::new(Kind::Conflict, text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// It may have been driven on one of the game's tracks with other blocks on it, and laps and checkpoints would name the game's.
+    #[test]
+    fn a_ghost_whose_own_part_cannot_be_read_goes_onto_no_track() {
+        let why = |extra| {
+            let e = not_of_this_track(extra, || [7; 20])?;
+            let (_, why) = e.data.iter().find(|(k, _)| *k == "why")?;
+            Some(why.clone())
+        };
+        assert_eq!(why(Extra::None), None);
+        assert_eq!(why(Extra::Damaged("its length")), Some("damaged".into()));
+        for (version, part) in [(2, None), (1, Some(9))] {
+            assert_eq!(why(Extra::Newer { version, part }), Some("newer".into()));
+        }
+    }
 }

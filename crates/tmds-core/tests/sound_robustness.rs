@@ -260,7 +260,7 @@ fn samples_worked_out_by_hand() {
         [0, 0x100, 0x7F00, -0x8000]
     );
     // Only the starting state: no sound.
-    assert_eq!(decode(wave(2, 0, 1, 0, &[1, 0, 0, 0])), []);
+    assert_eq!(decode(wave(2, 0, 1, 0, &[1, 0, 0, 0])), [0i16; 0]);
 
     // The peaks of a waveform.
     let w = wave(2, 0, 1, 0, &[0, 0, 0, 0, 0xF7, 0x80, 0, 0]);

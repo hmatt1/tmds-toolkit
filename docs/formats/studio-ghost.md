@@ -1,6 +1,6 @@
 # Studio ghosts: a drive with its buttons
 
-Status: spec for M15, written 2026-12-23, version 1. Implemented in `tmds_core::ghosts` (`RecordingHeader`, `RecordWriter`: the game's
+Status: spec for M15, written 2026-12-23, version 1; blocks of one's own (2.3 part 4, 2.5) added on 2026-12-24. Implemented in `tmds_core::ghosts` (`RecordingHeader`, `RecordWriter`: the game's
 part; `TrackLayout`) and `tmds_sim` (`Drive`: driving; `ghost`: our block, writing and checking); `tmds ghosts drive`, `tmds ghosts check`. How it was compared with the game's own
 code: [oracle.md](../oracle.md), "M15".
 
@@ -15,7 +15,8 @@ one of the countdown.
 - The game's reader stops at `dataSize` and never sees the block. Most medal ghosts have leftover bytes at the same place.
 - Buttons, track and start give the whole drive again, to the last bit. So the file can be **checked**, and a drive can be taken over at
   any moment.
-- Without the block, with a damaged one, or with one from a newer version, the ghost is still watched like any other.
+- Without the block the ghost is watched like any other. **With a damaged one, or one from a newer version, nobody can tell on which track it was driven,** so it is put
+  on none.
 
 ## 1. The game's part
 
@@ -87,7 +88,10 @@ A reader goes through these steps, and nothing else decides:
 None of the 270 medal ghosts has `TMDSg` anywhere **(ROM)**. A text transfer often damages the game's part too, so a program looks for it also when
 the ghost cannot be read at all.
 
-In the cases "no block", "damaged" and "newer" the game's part is used as it is.
+In the case "no block" the game's part is used as it is.
+
+**In the cases "damaged" and "newer" no track is named,** whatever laps, checkpoints and start would fit: the drive was made in the toolkit, and perhaps on blocks of one's own (2.5) in place of the game's. Versions
+from before 2026-12-24 go by those three, and can take it for a drive on the game's track.
 
 - The mark cannot be taken for leftovers: 0xFF is the flag byte of no valid record (it would hold three positions at once), and none of
   the 270 medal ghosts has the mark there **(ROM)**. The line end in it shows a file that went through a text transfer.
@@ -137,6 +141,8 @@ change with Unicode:
 A name that breaks this, or is not UTF-8, is **left out and the reader says so; everything else in the file counts**. The same holds for the hint of
 the track's name. A writer refuses to write one.
 
+**The balloon** says which of the game's three shapes was driven on. A balloon that has a shape of one's own (2.5) has only that one: then it is 0.
+
 **There is one way to write a block.** Neighbours in the list of buttons differ, unless the first of them has 65 535 updates. The counts add up to
 `updates`. Everything unused is 0. A reader writes what it read again and compares the bytes.
 
@@ -168,12 +174,17 @@ After the check values comes a list of parts, up to the SHA-1:
 
 | Part | |
 |---|---|
-| 1 | **The track's layout**: the bytes of §2.5, at most 653. Without bit 15. Its SHA-1 has to be the fingerprint; if not, it is of no use, and is kept as an unknown part is |
-| 2 | Taken for *driven by a program* |
+| 1 | **The track's layout**: the bytes of 2.5. Without bit 15. Its SHA-1 has to be the fingerprint; if not, it is of no use, and is kept as an unknown part is |
+| 2 | Driven by a program (training) |
 | 3 | **Why it was not driven in one go**: a u32 of bits, 0 if it was. 1: somebody went back in time in it. 2: it goes on from another drive. 4: its buttons were changed by hand. Whoever does not know a bit keeps it. Without bit 15: the buttons are the drive all the same. Without the part nobody knows, which is so for every file from before there was one. It is only what the file says: anybody can write that |
+| 4 | **The blocks of one's own that were driven on**: always there if the track has any, without bit 15. The fingerprint of the same track with the game's blocks (20 bytes, `tmds-layout-1`), how many own kinds (u8, 1 or more), and the 41 bytes of each as in 2.5. **It only helps to find track and blocks:** whether they are the right ones is decided by the fingerprint. If it is not written like this, or says something else than part 1, it is ignored and kept as an unknown part is |
 
 **The layout is put in only when whoever makes the file agrees**, and never for one of the game's own tracks: that is the game's data. It is
 the track itself, for everybody who gets the file. Without it a ghost of an own track can only be watched and checked by somebody who has the track.
+**One of the game's tracks with blocks of one's own on it is still the game's:** whether it is one is asked of the same layout with the game's blocks. The shapes themselves are never in a ghost. And whoever gets several
+ghosts sees by the fingerprint which of them belong to one track; that is said where somebody is asked.
+
+**The game's part alone is not given away for a drive on own blocks:** it would look like a drive on the game's track.
 
 ### 2.4 What a run is
 
@@ -224,6 +235,45 @@ in a save.
 - **The laps count even where nothing is driven in laps:** the size of the game's table depends on them.
 - **Race or platform is not in it.** The drive is the same; what is rated is in `kind`.
 
+**With blocks of one's own** ([own-blocks.md](../studio/own-blocks.md)) that a car is driven on, it is the SHA-1 of a second form, with P pieces and K own kinds:
+
+| Offset | Bytes | |
+|---|---|---|
+| 0 | 14 | `tmds-layout-2` and a 0 byte |
+| 14 | 4 + 5 P | As above: environment, laps, number of pieces, and each piece **with the number of the game's block that it stands for** |
+| 18 + 5 P | 1 | K, 1 or more |
+| 19 + 5 P | 41 K | For each own kind: the number it stands for (1), the checksum of its shape on the ground (20), of the raised one (20) |
+| 19 + 5 P + 41 K | P | For each piece: 0 for the game's block, n for the nth own kind |
+
+- **A checksum** is the SHA-1 of the whole `.hzc` file ([hzc.md](hzc.md)). It is 20 zero bytes if the block has no such shape, or if no piece of this block on this track is driven on it. A block with one shape for both heights has it as
+  the one on the ground.
+- **A kind** is a number and its two checksums. Blocks whose kinds are then equal are one. One with two zeros is the game's block and not in the list, and so is a block that only looks different.
+- **Kinds are numbered** from 1 by their first use in the order of the race.
+- **There is one way to write it.** A reader refuses two equal entries, two zeros, a kind without a piece or not in its order, and a piece whose number is not that of its kind. And after placing, the same bytes have to come out again: only
+  then is it known what is driven on.
+- **A track without an own kind has the first form, always.** Whatever these two cannot say gets a new head, never a new meaning.
+
+**How own kinds are placed** decides drives as well, and is as permanent. There are two rules, one for the variants and one for the names; everything else is as in the game ([tracks.md](tracks.md) 3.5, [collision.md](collision.md) 2.1).
+
+1. **Neighbours are counted by kind.** Where the game gives pieces of one number that touch each other separate meshes, two pieces are alike here if they have the same number **and the same kind**.
+2. **Names decide who shares a mesh,** and are compared without regard to case. The piece is of the nth own kind, and v is its variant after rule 1:
+
+| | Name |
+|---|---|
+| **Its shape,** at both heights, also where the kind has no shape there and is driven on the game's | `<folder>/own-n-<model>v_dup` |
+| **Each of its pillars, if all pieces of its number on this track are of the nth kind** | `<folder>/<pillar's model>v_dup`, as in the game |
+| **Each of its pillars, if there is a piece of its number of another kind,** also of kind 0 | `<folder>/own-n-<pillar's model>v_dup` |
+| Shape and pillars of a piece of kind 0 | as in the game |
+
+`<model>` is the game's for this block at this height. Pillars always have the game's shapes.
+
+- **What follows from that:** two kinds never share the mesh of a shape, and two kinds of one *number* never that of a pillar. Blocks of different numbers can share a pillar's mesh, as in the game: in Rally 0x2d, 0x38, 0x3f and 0x4c have the same pillars, and so have 0x5e and 0x5f. Two of them near each other can take one
+  away from each other. That is part of the drive.
+- **A block that is replaced everywhere on a track is driven on exactly as in a copy of the game with other files for it.** Compared with the game's own code and with the real game, those pillars included ([oracle.md](../oracle.md), "M23").
+- **Mixed kinds are what the game does with an added block that has pillars of its own.** This part of the rule is ours, since the game has no such blocks. If an added one stands on a track *without* the block it was made after, the track is the same as one on which that block was replaced, and
+  its pillars are the game's.
+- **By number, not by kind,** the game treats 0x39, which it loads first, and 0x2d, whose pillars stop above a 0x39 ([tracks.md](tracks.md) 3.4). An own kind of one of them has its number, so the same holds for it.
+
 ### 2.6 Car and meshes
 
 The fingerprint says which track it is, `car` which kind of car. These two hashes say with **which numbers** they were driven, so that another
@@ -239,7 +289,8 @@ side friction, steering when fast, when slow, angular friction, drag; then the 5
 **The meshes**, `tmds-meshes-1` and a 0 byte, then: number of bodies; per body (every piece, then its pillars) the number of its mesh, counted by
 first use; per mesh: number of vertices, x, y, z of each; number of triangles, three vertex numbers of each; a surface for each triangle, -1 for none; 0 without a
 grid, else 1, cells in x, y, z, origin, cells per unit (three i64), where each cell's triangles begin and where the last end, and the triangles
-of all cells.
+of all cells. **A mesh is counted once for each name without its variant** (`_dup`), names compared without regard to case. So each own kind has meshes of its own, one for each height it stands at, even where it is driven on the game's
+shape, and pillars of its own only where 2.5 gives them a name of their own.
 
 **A drive with changed physics is never written**, not even without the block: the game's format cannot say that its time is not real.
 Track, kind and balloon variant are not asked for when writing. They are those of the world that was driven in.

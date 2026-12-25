@@ -53,6 +53,8 @@ mod ghosts;
 mod glass_tests;
 mod held_lines;
 mod held_over;
+#[cfg(all(test, feature = "review-renders"))]
+mod lift_renders;
 mod looks;
 pub mod my_block;
 #[cfg(all(test, not(target_arch = "wasm32")))]

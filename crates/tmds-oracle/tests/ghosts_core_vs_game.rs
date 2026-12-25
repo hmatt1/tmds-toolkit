@@ -836,7 +836,7 @@ fn the_games_writer_stops_at_the_end_of_its_buffer() {
     for size in sizes {
         g.write_begin(true, 1, 1, size).unwrap();
         let mut core = RecordWriter::default();
-        let mut bytes = Vec::new();
+        let mut bytes = Vec::<u8>::new();
         for _ in 0..120 {
             let car = wild_sample(&mut rng, &core);
             let full = bytes.len() as u32 + 0x30 >= size;

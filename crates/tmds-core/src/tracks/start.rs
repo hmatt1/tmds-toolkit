@@ -202,6 +202,12 @@ fn segment_triangle(
 /// at most 17.
 pub const MAX_WALK_CELLS: usize = 1 << 16;
 
+/// The drop would go through more than [`MAX_WALK_CELLS`] cells of a mesh, so nobody can say here where the game's car lands. Straight down that cannot happen: with so many cells the game's
+/// `VEC_Normalize` gives no direction any more, and it stays in the first one, as [`drop_start`] does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the grid of a shape under the car has cells far too small to drop the car through them")]
+pub struct TooManyCells;
+
 /// `walkGridSegment` (`collision_grid.cpp`): the cells of a unit grid along the segment from `a` to `b` (fx32 cell
 /// units), `visit` called for each, `a`'s cell first, until `b`'s cell is reached or the segment's length is
 /// passed. Returns whether it ended by itself, i.e. within [`MAX_WALK_CELLS`] cells.
@@ -265,9 +271,13 @@ fn walk_cells(a: [i32; 3], b: [i32; 3], mut visit: impl FnMut([i32; 3])) -> bool
 /// `CollisionMesh::queryTrianglesAlongSegment` for the drop segment from `start` (world space): the triangles of the
 /// mesh's grid cells along it, each once, in the order the game collects them (cell by cell, each cell's link
 /// chain in order), or every triangle in file order for a mesh without a grid.
-fn segment_candidates(start: [i32; 3], mesh: &Hzc, matrix: &Mtx43) -> Vec<usize> {
+fn segment_candidates(
+    start: [i32; 3],
+    mesh: &Hzc,
+    matrix: &Mtx43,
+) -> Result<Vec<usize>, TooManyCells> {
     let Some(grid) = &mesh.grid else {
-        return (0..mesh.triangles.len()).collect();
+        return Ok((0..mesh.triangles.len()).collect());
     };
     let end = fx::add3(start, DROP_DIRECTION.map(|c| fx::mul(c, DROP_LENGTH)));
     // `TrackPiece::inverseMatrix`: with a zero determinant MTX_Inverse43 writes nothing, leaving the matrix itself.
@@ -291,7 +301,7 @@ fn segment_candidates(start: [i32; 3], mesh: &Hzc, matrix: &Mtx43) -> Vec<usize>
     // A link seen before had its whole chain collected then, so stopping there changes nothing and bounds the
     // work by the number of links (also for a chain with a cycle, which `Hzc::parse` rejects).
     let mut seen = vec![false; grid.links.len()];
-    walk_cells(to_cells(start), to_cells(end), |c| {
+    let is_whole = walk_cells(to_cells(start), to_cells(end), |c| {
         // collectCellTriangles compares as u32, so a negative index is outside.
         let Some(cell) = grid.cell_index(c[0] as u32, c[1] as u32, c[2] as u32) else {
             return;
@@ -314,14 +324,18 @@ fn segment_candidates(start: [i32; 3], mesh: &Hzc, matrix: &Mtx43) -> Vec<usize>
             at = link.next;
         }
     });
-    out
+    is_whole.then_some(out).ok_or(TooManyCells)
 }
 
 /// `TrimeshPrimitive::intersectSegment` for the drop segment: among [`segment_candidates`], the smallest **signed**
 /// distance (the first candidate on a tie). Returns (triangle, distance).
-fn segment_mesh(start: [i32; 3], mesh: &Hzc, matrix: &Mtx43) -> Option<(usize, i32)> {
+fn segment_mesh(
+    start: [i32; 3],
+    mesh: &Hzc,
+    matrix: &Mtx43,
+) -> Result<Option<(usize, i32)>, TooManyCells> {
     let mut best: Option<(usize, i32)> = None;
-    for t in segment_candidates(start, mesh, matrix) {
+    for t in segment_candidates(start, mesh, matrix)? {
         let vertex = |k: u16| {
             mesh.vertices
                 .get(usize::from(k))
@@ -342,7 +356,7 @@ fn segment_mesh(start: [i32; 3], mesh: &Hzc, matrix: &Mtx43) -> Option<(usize, i
             best = Some((t, dist));
         }
     }
-    best
+    Ok(best)
 }
 
 /// `PlaneShape::intersectSegment` for the ground plane (normal (0, 1, 0)).
@@ -378,23 +392,25 @@ fn segment_ground(start: [i32; 3]) -> Option<([i32; 3], i32)> {
 /// one hit gives `hits[0]` (`CollisionWorld::castSegment`); the ground plane was added before them all.
 ///
 /// Within a mesh the candidates are the triangles of the mesh's own grid cells along the segment
-/// (`queryTrianglesAlongSegment`), or every triangle when the mesh has no grid. The walk stops after
-/// [`MAX_WALK_CELLS`] cells; only a hostile mesh or a start point far outside it gets there.
-pub fn drop_start(point: [i32; 3], meshes: &[(Mtx43, &Hzc)]) -> Drop {
+/// (`queryTrianglesAlongSegment`), or every triangle when the mesh has no grid.
+///
+/// # Errors
+/// [`TooManyCells`]: only a hostile mesh, or a start point far outside it. **Never another place than the game's.**
+pub fn drop_start(point: [i32; 3], meshes: &[(Mtx43, &Hzc)]) -> Result<Drop, TooManyCells> {
     for (k, (m, mesh)) in meshes.iter().enumerate().rev() {
-        if let Some((triangle, distance)) = segment_mesh(point, mesh, m) {
+        if let Some((triangle, distance)) = segment_mesh(point, mesh, m)? {
             let hit = fx::add3(point, DROP_DIRECTION.map(|c| fx::mul(c, distance)));
-            return lifted(
+            return Ok(lifted(
                 hit,
                 DropHit {
                     surface: DropSurface::Mesh { body: k, triangle },
                     point: hit,
                     distance,
                 },
-            );
+            ));
         }
     }
-    match segment_ground(point) {
+    Ok(match segment_ground(point) {
         Some((hit, distance)) => lifted(
             hit,
             DropHit {
@@ -404,7 +420,7 @@ pub fn drop_start(point: [i32; 3], meshes: &[(Mtx43, &Hzc)]) -> Drop {
             },
         ),
         None => Drop { point, hit: None },
-    }
+    })
 }
 
 fn lifted(hit: [i32; 3], h: DropHit) -> Drop {
@@ -624,14 +640,30 @@ mod tests {
 
     #[test]
     fn ground_plane_drop() {
-        let d = drop_start([0, 0x2000, 0], &[]);
+        let d = drop_start([0, 0x2000, 0], &[]).unwrap();
         let h = d.hit.unwrap();
         assert_eq!(h.surface, DropSurface::Ground);
         // The game's plane arithmetic (FX_Div of the sides, then FX_Mul) lands 4 raw units above y = 0.
         assert_eq!(h.point[1], 4);
         assert_eq!(d.point[1], 4 - DROP_LIFT);
         // Out of reach: start 20 units up.
-        assert_eq!(drop_start([0, 20 << 12, 0], &[]).hit, None);
+        assert_eq!(drop_start([0, 20 << 12, 0], &[]).unwrap().hit, None);
+    }
+
+    /// Along one axis there is an end before the limit. Through more cells than that the walk is refused, never cut short in silence.
+    #[test]
+    fn a_walk_through_too_many_cells_is_told() {
+        let walk = |to: [i32; 3]| {
+            let mut n = 0;
+            (walk_cells([0; 3], to.map(|c| c << 12), |_| n += 1), n)
+        };
+        assert_eq!(walk([0, -30, 0]), (true, 31));
+        // Its direction is rounded, so a long one ends a little early, as in the game.
+        let (is_whole, n) = walk([0, -65_000, 0]);
+        assert!(is_whole && (60_000..65_002).contains(&n), "{n}");
+        // Its length is more than `VEC_Normalize` can take: the first cell alone, as in the game.
+        assert_eq!(walk([0, -245_760, 0]), (true, 1));
+        assert_eq!(walk([0, -46_000, 45_000]), (false, MAX_WALK_CELLS));
     }
 
     #[test]
