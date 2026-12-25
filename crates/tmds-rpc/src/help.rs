@@ -458,6 +458,11 @@ pub const HELP: &[Help] = &[
         "As `build.place`: `track`, `replaced`.",
     ),
     row(
+        "build.wear",
+        r#"{ "blocks": [{ "block": "sta/0x07", "cell": [8, 0, 14] }] }"#,
+        NOTHING,
+    ),
+    row(
         "build.remove",
         r#"{ "blocks": [{ "block": "sta/0x07", "cell": [8, 0, 14] }] }"#,
         NOTHING,
@@ -481,7 +486,7 @@ pub const HELP: &[Help] = &[
         row(
             "build.get",
             "{}",
-            "`track`, `name`, `environment`, `blocks`, `open`, `may_change`; `list`: its blocks in the game's order, each with `block`, `cell`, `rotation`; `most_blocks` there can be; `laps`; `missing`: what it still needs; `best_s`: the best time on exactly these blocks, or `null`; `best_in_one_go`: whether it was driven without going back in time; `before`: the states for `build.go_back`, each with `when` and its number of `blocks`. A solution of a puzzle also has `solves` and `puzzle`: its `track`; `given`: so many blocks of `list`, the first ones, belong to the puzzle and stay; `to_build_with`: each `block` with how many are `left` `of` those there are; `medal`: what the best time wins, or `null`. `no_solution`: why a file that says it is one is none.",
+            "`track`, `name`, `environment`, `blocks`, `open`, `may_change`; `list`: its blocks in the game's order, each with `block`, `cell`, `rotation`, and `own` where a block of your own stands; `own`: those, if there are any, each with its `own`, the game's `block` that it stands for, the `count` of its places and its `name`; `most_blocks` there can be; `laps`; `missing`: what it still needs; `best_s`: the best time on exactly these blocks, or `null`; `best_in_one_go`: whether it was driven without going back in time; `before`: the states for `build.go_back`, each with `when` and its number of `blocks`. A solution of a puzzle also has `solves` and `puzzle`: its `track`; `given`: so many blocks of `list`, the first ones, belong to the puzzle and stay; `to_build_with`: each `block` with how many are `left` `of` those there are; `medal`: what the best time wins, or `null`. `no_solution`: why a file that says it is one is none.",
         ),
     ),
     row(

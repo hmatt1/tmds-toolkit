@@ -1,6 +1,6 @@
 //! What is driven on: the shape of a block of one's own, in the game's own form (`docs/studio/own-blocks.md` 1).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::hzc::{Grid, GridError, Hzc, HzcError, Parts, write};
@@ -334,6 +334,17 @@ fn sorted(m: &Hzc) -> Result<(Sorted, LeftOut), ShapeError> {
     sort(&m.vertices, &triangles)
 }
 
+/// How many of these triangles [`sort`] keeps, if there are more than a shape can have. More of them never make that fewer.
+pub(super) fn too_many(triangles: impl Iterator<Item = [[i32; 3]; 3]>) -> Option<usize> {
+    let mut all = BTreeSet::new();
+    for mut at in triangles.filter(|at| !is_line(*at)) {
+        let first = (0..3).min_by_key(|k| at[*k]).unwrap_or(0);
+        at.rotate_left(first);
+        all.insert(at);
+    }
+    (all.len() > MAX_TRIANGLES).then_some(all.len())
+}
+
 /// Part of writer 1: each corner and each triangle once, in one order.
 fn sort(
     corners: &[[i32; 3]],
@@ -416,6 +427,29 @@ mod tests {
             ([3, 4, 2], 11),
         ];
         (corners, triangles)
+    }
+
+    /// Only those that would be written are counted: each once, and none without area. So nothing is refused that has been a shape until now.
+    #[test]
+    fn too_many_are_those_that_would_be_written() {
+        let one = |n: usize| [[n as i32 * 100, 0, 0], [n as i32 * 100, 0, 50], [50, 90, 0]];
+        let line = [[0, 0, 0], [1, 1, 1], [2, 2, 2]];
+        let turned = |n: usize| {
+            let [a, b, c] = one(n);
+            [b, c, a]
+        };
+        let most = || (0..MAX_TRIANGLES).map(one);
+        let twice = most().chain((0..MAX_TRIANGLES).map(turned));
+        assert_eq!(too_many(twice.chain([line; 9])), None);
+        let more = most().chain([one(MAX_TRIANGLES)]);
+        let found = too_many(more.clone());
+        assert_eq!(found, Some(MAX_TRIANGLES + 1));
+        // As the writer says it.
+        let corners: Vec<[i32; 3]> = more.flatten().collect();
+        let names = (0..corners.len() as u32 / 3).map(|t| ([3 * t, 3 * t + 1, 3 * t + 2], 0));
+        let names: Vec<([u32; 3], i16)> = names.collect();
+        let e = Shape::by_writer_1(&corners, &names).unwrap_err();
+        assert_eq!(e, ShapeError::TooManyTriangles(MAX_TRIANGLES + 1));
     }
 
     fn built(c: &[[i32; 3]], t: &[([u32; 3], i16)]) -> Shape {

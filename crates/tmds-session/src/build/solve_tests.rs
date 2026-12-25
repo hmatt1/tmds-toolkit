@@ -270,7 +270,7 @@ fn its_file_says_what_it_solves() {
     assert_eq!((&race["needs"], &race["version"]), (&json!(1), &json!(1)));
     // A newer one is not read by guessing.
     let mut newer = f.clone();
-    newer["needs"] = 4.into();
+    newer["needs"] = 5.into();
     let e = bring(&mut other, &newer).unwrap_err();
     assert_eq!(e.data, [("why", json!("newer"))]);
     // Laps that somebody has written there mean nothing.
@@ -379,7 +379,7 @@ fn a_copy_is_another_solution_and_a_free_one_is_a_race() {
     assert_eq!(kit.source(t, &Record::default()), as_race);
     let name = kit.source(t, record).name();
     let found = s.own_track(&name, PERSON).expect("it names one");
-    assert_eq!(found.expect("it is built here").pieces.len(), 4);
+    assert_eq!(found.expect("it is built here").packed.pieces.len(), 4);
     let race = s.own_track(&as_race.name(), PERSON).expect("it names one");
     assert_eq!(race.unwrap_err().kind, Kind::NotFound);
 }

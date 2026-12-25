@@ -74,6 +74,7 @@ impl TracksView {
             labels,
             stock: None,
             own: None,
+            hills: Default::default(),
             bare: Arc::clone(&track),
             track,
         });

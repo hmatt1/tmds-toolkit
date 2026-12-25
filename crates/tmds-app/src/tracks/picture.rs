@@ -373,13 +373,18 @@ impl TrackPicture {
             }
         }
         let worn: Vec<Vec<usize>> = self.worn.iter().map(|w| w.draws(&stage.plan)).collect();
+        let hills: Vec<Vec<usize>> = stage.worn.iter().map(|w| w.draws(&stage.plan)).collect();
         for (w, draws) in self.worn.iter().zip(&worn) {
+            w.extend(&mut world, &stage.plan, draws);
+        }
+        for (w, draws) in stage.worn.iter().zip(&hills) {
             w.extend(&mut world, &stage.plan, draws);
         }
         let mine = self.my_block.iter().flat_map(|b| b.stands(&places));
         let mine: Vec<_> = mine.map(|(s, p)| (s as &dyn InPlace, p)).collect();
         let has_mine = !mine.is_empty();
         let made = self.worn.iter().zip(&worn);
+        let made = made.chain(stage.worn.iter().zip(&hills));
         let made = made.map(|(w, draws)| (&*w.model as &dyn InPlace, draws.as_slice()));
         let others = made.chain(mine).filter(|(_, draws)| !draws.is_empty());
         let others: Vec<Stand<'_>> = others.map(|(who, draws)| Stand { who, draws }).collect();
@@ -426,6 +431,10 @@ impl TrackPicture {
             if worn.iter().any(|draws| !draws.is_empty()) {
                 self.worn.clear();
                 self.errors.worn = Some(why);
+            }
+            if !stage.worn.is_empty() {
+                stage.worn.clear();
+                stage.unworn = Some(super::hills::FLAT.into());
             }
         }
     }

@@ -15,6 +15,7 @@ use tmds_core::pieces::{Catalog, Environment};
 use tmds_core::save::{IMAGE_LEN, SaveFile, Slot, SlotProblem};
 use tmds_core::tracks::{CustomSource, PlaceOptions, TimeOfDay, Track, TrackLibrary, TrackSource};
 
+use super::hills::Hills;
 use super::scene::{self, Goal};
 use super::{DataState, Opened, TracksView, list_row};
 use crate::rom_source::RomSource;
@@ -84,6 +85,8 @@ pub struct OwnTrack {
     pub shop: Vec<u8>,
     /// It is in no save, but was built here: its number there.
     pub built: Option<u32>,
+    /// Which of its blocks are somebody's own: only one that was built here can have any.
+    pub hills: Hills,
 }
 
 impl OwnTrack {
@@ -213,6 +216,7 @@ impl OwnTrack {
             slot_notes,
             shop,
             built: None,
+            hills: Hills::default(),
         };
         (placed.track, own)
     }

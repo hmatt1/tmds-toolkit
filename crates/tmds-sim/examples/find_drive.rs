@@ -316,7 +316,12 @@ fn block(text: &str) -> Block {
     let mut next = || n.next().expect("number:x,y,z:turn");
     let (id, cell) = (next(), [next(), next(), next()]);
     let turn = next();
-    Block { id, cell, turn }
+    Block {
+        id,
+        cell,
+        turn,
+        own: None,
+    }
 }
 
 /// `a+left:12 a:3`, as `tools/emulator-trace` reads it.

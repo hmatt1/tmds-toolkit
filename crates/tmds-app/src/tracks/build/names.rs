@@ -1,15 +1,21 @@
 //! What a block is called in the builder (`docs/studio/track-builder.md` 2.6): as the game's shop calls it, in the chosen language, or with a name of ours
 //! for the many that the game has no text for.
 
+use tmds_core::build::OwnKey;
 use tmds_core::pieces::{EnvCatalog, Environment, Piece, Role};
 use tmds_core::strings::{TextTable, latin1};
 
+use super::hand::What;
 use crate::blocks::scene::internal_name;
 
 /// A block in the lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Named {
     pub id: u8,
+    /// One of somebody's own, which is made from that.
+    pub own: Option<OwnKey>,
+    /// Why it can't be put on the track.
+    pub why_not: Option<&'static str>,
     pub name: String,
     pub group: Group,
     /// More about it, for whoever points at it.
@@ -21,6 +27,8 @@ pub struct Named {
 /// Which list it is in. In the order in which they are shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Group {
+    /// Blocks of one's own. Whoever has any looks for them first.
+    Yours,
     Straight,
     Curve,
     Junction,
@@ -36,7 +44,8 @@ pub enum Group {
 }
 
 impl Group {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
+        Self::Yours,
         Self::Straight,
         Self::Curve,
         Self::Junction,
@@ -53,6 +62,7 @@ impl Group {
 
     pub fn title(self) -> &'static str {
         match self {
+            Self::Yours => "Yours",
             Self::Straight => "Straights",
             Self::Curve => "Curves",
             Self::Junction => "Junctions",
@@ -383,6 +393,8 @@ fn one(cat: &EnvCatalog, p: &Piece, texts: Option<&TextTable>) -> Named {
     );
     Named {
         id: p.id,
+        own: None,
+        why_not: None,
         name,
         group,
         hint: match file.contains("Trap") {
@@ -394,6 +406,33 @@ fn one(cat: &EnvCatalog, p: &Piece, texts: Option<&TextTable>) -> Named {
 }
 
 impl Named {
+    /// One of somebody's own. `base`: the game's that it is made from, if that has a name.
+    pub fn yours(
+        base: Option<&Self>,
+        id: u8,
+        own: Option<OwnKey>,
+        name: &str,
+        why_not: Option<&'static str>,
+    ) -> Self {
+        let from = base.map_or("", |b| &b.find);
+        Self {
+            id,
+            own,
+            why_not,
+            name: name.to_owned(),
+            group: Group::Yours,
+            hint: "",
+            find: format!("{} yours own {from}", name.to_lowercase()),
+        }
+    }
+
+    pub fn what(&self) -> What {
+        What {
+            id: self.id,
+            own: self.own,
+        }
+    }
+
     /// Whether every word that was typed is in one of its names.
     pub fn is_found(&self, typed: &str) -> bool {
         let typed = typed.to_lowercase();

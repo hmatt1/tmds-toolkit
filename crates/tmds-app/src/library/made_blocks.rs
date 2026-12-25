@@ -761,12 +761,12 @@ impl TmdsApp {
                         let file = record.and_then(|r| r.file());
                         file.map(|f| BlockFile::clone(f))
                     }
-                    // Nothing is stored here: then nothing is waited for either.
-                    (Some(b), Some(BlockKept::Open(None))) => {
+                    // It is not stored: then nothing is waited for either.
+                    (Some(b), Some(BlockKept::Open(_))) => {
                         let next = self.next_file_of(s, number, b, None);
                         next.ok().map(|(file, _)| file)
                     }
-                    (Some(_), Some(BlockKept::Waits | BlockKept::Open(_))) => return,
+                    (Some(_), Some(BlockKept::Waits)) => return,
                     _ => None,
                 }
             }

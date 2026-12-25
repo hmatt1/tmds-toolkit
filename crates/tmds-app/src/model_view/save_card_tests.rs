@@ -340,6 +340,7 @@ fn tracks_of_ones_own_and_puzzles_are_saved() {
         s.own_track("last", tmds_session::Caller::Person)
             .expect("a name")
             .expect("a track")
+            .packed
             .identity()
             .expect("an environment")
     };

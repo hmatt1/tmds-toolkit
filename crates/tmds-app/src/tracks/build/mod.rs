@@ -19,6 +19,7 @@ mod shown;
 mod solving;
 mod trial;
 mod words;
+mod yours;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -26,7 +27,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 use tmds_core::build::{
-    Block, Cells, Crowd, End, Fits, Layout, Offer, Puzzle, WORTH_A_WORD, fullest,
+    Block, Carried, Cells, Crowd, End, Fits, Layout, Offer, OwnKey, Puzzle, WORTH_A_WORD, fullest,
 };
 use tmds_core::custom::Missing;
 use tmds_core::pieces::Environment;
@@ -36,7 +37,7 @@ use tmds_session::build::{BlockAt, BlockKit, BuiltTrack, TrackKept};
 use tmds_session::{BuildClose, BuildNew, BuildOpen, BuildRemove, EnvironmentName};
 
 pub use self::bars::DRIVE;
-use self::hand::{Hand, Seen, around, next_end, next_hand};
+use self::hand::{Hand, Seen, What, around, next_end, next_hand};
 use self::heard::Cue;
 use self::list::Shows;
 use self::names::{Group, Named, has_direction, is_plain};
@@ -45,6 +46,7 @@ use self::solving::Solves;
 pub(super) use self::trial::BACK;
 use self::trial::Trial;
 use self::words::{Help, Learnt};
+use self::yours::Yours;
 use super::{DataState, TracksView};
 use crate::blocks::icons::Icons;
 use crate::keys::BuilderKey;
@@ -78,6 +80,8 @@ pub struct Builder {
     stands_still: bool,
     learnt: Learnt,
     shows: Shows,
+    /// The blocks of one's own, and the way into their editor and back.
+    yours: Yours,
     /// Another name that is being typed.
     typed: Option<String>,
     /// The time of the last frame, and when a picture was clicked on.
@@ -158,7 +162,9 @@ struct Work {
     /// What was in the hand for each block that was put down in this visit: undo gives it back.
     hands: Vec<(Block, Hand)>,
     /// The blocks that were put down last, each once, the latest first.
-    used: Vec<u8>,
+    used: Vec<What>,
+    /// Those of one's own that were in the hand in this visit: the track does not have each of them.
+    known: Vec<Arc<Carried>>,
     /// The height at which it stands freely.
     row: u8,
     /// The column under the pointer, or the one that was tapped.
@@ -224,7 +230,15 @@ enum Act {
     NextEnd,
     FromAbove,
     ShowAll,
-    Pick(u8),
+    Pick(What),
+    /// Why it can't be done.
+    Say(&'static str),
+    /// The chosen block goes into the block editor.
+    Change,
+    /// All of its kind become as the chosen one is.
+    Everywhere,
+    /// Whether the newer one is to be used here.
+    Newer(bool),
     Help(Help),
     TestDrive,
     /// A test drive from the chosen block, or from the one in the middle of the picture.
@@ -280,6 +294,7 @@ impl Work {
             was_emptied: false,
             hands: Vec::new(),
             used: Vec::new(),
+            known: Vec::new(),
             row: 0,
             over: None,
             held_at: [0, 0],
@@ -348,7 +363,12 @@ impl Work {
         self.crowd = crowd.filter(|c| c.places.len() >= WORTH_A_WORD);
         self.is_known = kit.fits(l.environment()).is_some();
         let old_ends = std::mem::replace(&mut self.ends, kit.ends(l).unwrap_or_default());
-        self.chosen = self.chosen.filter(|c| l.blocks().any(|(_, b)| b == *c));
+        // Also if it has become a hill meanwhile, or is none any more.
+        let all = || l.blocks().map(|(_, b)| b);
+        let same = |c: Block| all().find(|b| b.plain() == c.plain());
+        self.chosen = self
+            .chosen
+            .and_then(|c| all().find(|b| *b == c).or_else(|| same(c)));
         let put = self.put.take();
         let put = put.filter(|(p, _)| l.blocks().any(|(_, b)| b == *p));
         let ends = &self.ends;
@@ -449,8 +469,8 @@ impl Work {
     /// The person's own block is where the road goes on, or goes on somewhere else.
     fn has_put(&mut self, block: Block, hand: Hand) {
         self.hands.push((block, hand));
-        self.used.retain(|id| *id != block.id);
-        self.used.insert(0, block.id);
+        self.used.retain(|what| *what != What::of(block));
+        self.used.insert(0, What::of(block));
         self.used.truncate(4);
     }
 
@@ -495,6 +515,12 @@ impl Work {
         (self.goes_round, self.was_emptied) = (false, false);
     }
 
+    /// A block of one's own that the track has, or that was in the hand.
+    fn carried(&self, key: OwnKey) -> Option<Arc<Carried>> {
+        let known = || self.known.iter().find(|o| o.key() == key);
+        self.track.layout.carried(key).or_else(known).cloned()
+    }
+
     /// The block that is being moved, as it stands in the track.
     fn moved(&self) -> Option<Block> {
         self.hand.and_then(|h| h.from)
@@ -537,7 +563,9 @@ impl Work {
     fn round(&self, h: &Hand) -> Vec<(Option<usize>, Block)> {
         let (env, cat) = (self.env(), self.catalog());
         let is_alike = |a: Block, b: Block| {
-            a == b || !has_direction(cat, h.id) && self.kit.is_alike(env, a, b)
+            // A hill can be steeper on one side.
+            let can_be = h.own.is_none() && !has_direction(cat, h.id);
+            a == b || can_be && self.kit.is_alike(env, a, b)
         };
         let ways = self.offers.iter().find(|o| o.id == h.id);
         let mut all: Vec<(Option<usize>, Block)> = Vec::new();
@@ -572,7 +600,8 @@ impl Work {
         let (Some(h), Some(seen)) = (self.hand, &self.seen) else {
             return;
         };
-        let (now, snaps) = (seen.block, seen.snaps);
+        // The places are those of the game's block.
+        let (now, snaps) = (seen.block.plain(), seen.snaps);
         let mut new = Hand {
             is_picked: true,
             ..h
@@ -603,7 +632,7 @@ impl Work {
         // Freely: the next one that looks different.
         let (env, over) = (self.env(), middle(&self.kit, self.env(), now));
         let turns = (1..4).map(|k| (now.turn + if back { 4 - k } else { k }) % 4);
-        let can_be_alike = !has_direction(self.catalog(), h.id);
+        let can_be_alike = h.own.is_none() && !has_direction(self.catalog(), h.id);
         let mut turns = turns.filter(|turn| {
             let turned = Hand { turn: *turn, ..h };
             let b = around(&self.kit, &self.track.layout, &turned, over, now.cell[1]);
@@ -650,7 +679,9 @@ impl Work {
 
     /// Somebody has clicked on a picture: takes the block into the hand. The one that they have there goes back; one that has come there by itself is theirs
     /// from now on.
-    fn pick(&mut self, id: u8) {
+    fn pick(&mut self, what: impl Into<What>) {
+        let what = what.into();
+        let id = what.id;
         if !self.has_more_of(id) {
             self.said = Some(words::USED_UP.to_owned());
             return;
@@ -663,13 +694,14 @@ impl Work {
         self.chosen = None;
         self.was_emptied = false;
         match &mut self.hand {
-            Some(h) if h.id == id && !h.is_theirs => {
+            Some(h) if h.what() == what && !h.is_theirs => {
                 (h.is_picked, h.is_theirs) = (true, true);
                 return;
             }
-            Some(h) if h.id == id => self.hand = None,
+            Some(h) if h.what() == what => self.hand = None,
             _ => {
                 self.hand = Some(Hand {
+                    own: what.own,
                     is_theirs: true,
                     ..Hand::new(id, true)
                 });
@@ -951,6 +983,7 @@ impl TracksView {
         self.builder.last.clear();
         (self.builder.trial, self.builder.came_from) = (None, None);
         self.builder.icons = None;
+        self.builder.yours.close();
         self.nobody_builds_heard();
         self.playback.studio.send(BuildClose {});
     }
@@ -961,6 +994,7 @@ impl TracksView {
         self.builder.last.clear();
         self.screen.picture.close();
         self.builder.icons = None;
+        self.builder.yours.close();
         // A solution is on the list below its puzzle.
         self.own.listed = !solved;
         self.view_id = None;
@@ -985,6 +1019,7 @@ impl TracksView {
             return false;
         }
         self.name_the_blocks(ui.ctx());
+        self.follow_yours();
         if self.sound_open.get() && crate::keys::leaves_card(ui.ctx()) {
             self.sound_open.set(false);
         }
@@ -1020,6 +1055,10 @@ impl TracksView {
         }
         let rect = ui.available_rect_before_wrap();
         self.building_place(ui, acts);
+        self.picture_yours(ui.ctx());
+        if self.builder.yours.begins.take() {
+            self.begin_yours();
+        }
         self.builder_sound_card(ui, rect);
         self.builder_heard(ui.ctx());
         if std::mem::take(&mut self.builder.wants_from_here) {
@@ -1102,17 +1141,32 @@ impl TracksView {
             Act::NextEnd => w.next_end(),
             Act::FromAbove => w.look_down(),
             Act::ShowAll => w.shows_all = true,
-            Act::Pick(id) => {
+            Act::Pick(what) => {
                 // A double click on a picture does not put it back.
                 if self.builder.now - self.builder.picked_at >= PAUSE {
-                    let is_left = w.has_more_of(id);
-                    w.pick(id);
+                    let is_left = w.has_more_of(what.id);
+                    let own = what.own.and_then(|key| self.builder.yours.carried(key));
+                    if let Some(own) = own.filter(|o| w.carried(o.key()).is_none()) {
+                        if let Err(e) = w.kit.shapes_of(own) {
+                            w.said = Some(e.message);
+                            return self.cue(Cue::NotPossible);
+                        }
+                        w.known.push(Arc::clone(own));
+                    }
+                    w.pick(what);
                     self.builder.picked_at = self.builder.now;
                     if !is_left {
                         self.cue(Cue::NotPossible);
                     }
                 }
             }
+            Act::Say(why) => {
+                w.said = Some(why.to_owned());
+                self.cue(Cue::NotPossible);
+            }
+            Act::Change => self.change_chosen(),
+            Act::Everywhere => self.wear_everywhere(),
+            Act::Newer(takes) => self.answer_newer(takes),
             Act::Help(help) => self.help(help),
             Act::TestDrive => self.builder.wants_trial = true,
             Act::FromHere => match w.block_here(self.aspect) {

@@ -99,6 +99,7 @@ fn in_the_games_slots(l: &Layout, e: &GameEditor) -> Layout {
             id,
             cell: [x, y, z],
             turn,
+            own: None,
         });
         new.put(block.unwrap_or(filler)).expect("few enough");
     }
@@ -192,6 +193,7 @@ fn somewhere(r: &mut Rng, p: &Puzzle, id: u8) -> Block {
             z.clamp(0, 19) as u8,
         ],
         turn: r.below(4) as u8,
+        own: None,
     }
 }
 

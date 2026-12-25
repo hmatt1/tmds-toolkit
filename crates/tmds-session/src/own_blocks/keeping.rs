@@ -389,6 +389,13 @@ impl Session {
         self.turned();
     }
 
+    /// Somebody has changed it for a place on a track, and has gone back there. **From then on it is one step together with its place:** undo goes on with the track, and does not stop at each
+    /// point that was pulled.
+    pub fn settle_block(&mut self, number: u32) {
+        self.settle_steps_of(number);
+        self.turned();
+    }
+
     /// The host's storage has changed. `all`: what blocks it has, the newest first. What is deleted or newer there goes out of the project, unless it is in the
     /// editor or somebody has changed it here since.
     pub fn compare_blocks(&mut self, all: Vec<Stored>) {

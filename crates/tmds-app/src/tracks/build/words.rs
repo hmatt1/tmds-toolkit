@@ -130,9 +130,39 @@ pub const NOT_IN_ONE_GO: &str = "It was not driven in one go, so it doesn't coun
 /// Beside a place where many blocks are close together.
 pub const CROWDED: &str = "Many blocks are close together at one place. If 6 of them are near the car at once, the game goes wrong, and a test drive stops there.";
 
+/// Of blocks of one's own there are none.
+pub const NONE_YET: &str = "You have none yet.";
+
+/// Why one of one's own can't be put on a track.
+pub const OPEN_END: &str =
+    "One of its roads ends higher or lower than the game's, so no other block would fit there yet.";
+pub const NOT_THIS_KIND: &str = "So far you can only build with blocks of your own that fill one cell and are no start, checkpoint or finish.";
+pub const FROM_ELSEWHERE: &str =
+    "It has a shape or a look from another program. You can't build with such blocks yet.";
+pub const MADE_BY_NEWER: &str =
+    "A newer version of TMDS Studio has made it. This one can't build with it.";
+pub const NOBODY_KNOWS: &str =
+    "Nobody can tell yet whether it fits: where its roads end isn't known.";
+
+/// One on the track has been changed since. `n`: how often it stands there.
+pub fn newer(name: &str, n: usize) -> String {
+    let places = match n {
+        1 => "1 place".to_owned(),
+        n => format!("{n} places"),
+    };
+    format!("{name} has changed since. Use the new one here? It is in {places}.")
+}
+
+/// For whoever wants the track in the real game.
+pub const NOT_IN_THE_GAME: &str =
+    "It has blocks of your own, so it can't go into the real game yet.";
+
 /// Why the block in the hand can't be there.
 pub fn cannot(e: &Error) -> String {
     let text = match (e.kind, e.why()) {
+        (_, Some("own_blocks_full")) => {
+            "The track has no room for another block of your own: it can have 32 different ones."
+        }
         (Kind::TooLarge, _) => "The game takes no more than 126 blocks.",
         (_, Some("outside")) => "It would stick out of the building area.",
         (_, Some("too_high")) => "This block can't stand any higher.",

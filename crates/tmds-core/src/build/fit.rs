@@ -176,6 +176,7 @@ impl Fits {
                 id: p.id,
                 cell: p.cell,
                 turn: p.rotation,
+                own: None,
             };
             let blocks: Vec<Block> = table.pieces.iter().map(block).collect();
             tracks.extend(Layout::from_blocks(environment, &blocks));
@@ -218,6 +219,7 @@ impl Fits {
                         id: p.id,
                         cell: [AT[0], row, AT[1]],
                         turn,
+                        own: None,
                     };
                     let mut one = Layout::new(environment);
                     one.put(block);
@@ -530,6 +532,7 @@ impl Fits {
                         id: s.form.0,
                         cell: [x, y, z],
                         turn: s.turn,
+                        own: None,
                     };
                     if rules.is_raised(env, new) != Ok(s.form.1)
                         || rules.can_stand(env, new).is_err()

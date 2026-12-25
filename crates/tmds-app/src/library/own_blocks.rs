@@ -188,7 +188,8 @@ impl TmdsApp {
             || own.any(on_it)
     }
 
-    /// What becomes of the drives on these blocks when they go for good. Nothing, if there is another block with the same shapes that stays.
+    /// What becomes of the drives on these blocks when they go for good. Nothing, if there is another block with the same shapes that stays, or a track that is built here carries what
+    /// they were made on.
     pub(super) fn driven_on_these(&self, items: &[Item]) -> String {
         let index = self.desk.library.index();
         let stays = |i: &&Item| !items.iter().any(|gone| gone.id == i.id);
@@ -212,6 +213,7 @@ impl TmdsApp {
         let drives: Vec<&Item> = others()
             .filter(|i| i.own_kind() == GHOST)
             .filter(is_on)
+            .filter(|i| !i.ghost.as_ref().is_some_and(|g| self.is_carried(g)))
             .collect();
         let binned = drives.iter().filter(|i| i.is_in_bin()).count();
         let (it, that) = match items.len() {

@@ -159,7 +159,7 @@ impl OwnPieces {
 }
 
 /// A piece as far as its kind depends on it, in the order of the race.
-pub(super) struct Worn {
+pub(crate) struct Worn {
     /// Its place in [`Wears`]'s blocks.
     pub block: Option<usize>,
     /// Whether it is driven on as the raised one: it stands raised, and the block has a shape of its own for that.
@@ -168,21 +168,48 @@ pub(super) struct Worn {
 
 /// The kinds of a track, and that of each piece: 0 for the game's block.
 pub(super) fn kinds(wears: &Wears, pieces: &[Worn]) -> (Vec<Kind>, Vec<u8>) {
-    let of_block = |i: usize| -> Option<Kind> {
+    let of_block = |i: usize, [on_ground, raised]: [bool; 2]| -> Option<Kind> {
         let block = wears.block(i)?;
+        let kind = Kind {
+            stands_for: block.stands_for,
+            ground: block.ground.shape.clone().filter(|_| on_ground),
+            raised: block.raised.shape.clone().filter(|_| raised),
+        };
+        (kind.ground.is_some() || kind.raised.is_some()).then_some(kind)
+    };
+    numbered(wears.blocks.len(), &of_block, pieces)
+}
+
+/// [`kinds`] of blocks whose shapes nobody has made, by their checksums. **The same rule:** two shapes with the same checksum are the same.
+pub(crate) fn kinds_by_sums(blocks: &[KindSums], pieces: &[Worn]) -> (Vec<KindSums>, Vec<u8>) {
+    let of_block = |i: usize, [on_ground, raised]: [bool; 2]| -> Option<KindSums> {
+        let block = blocks.get(i)?;
+        let met = |sum: [u8; 20], is_met: bool| if is_met { sum } else { KindSums::NONE };
+        let kind = KindSums {
+            stands_for: block.stands_for,
+            ground: met(block.ground, on_ground),
+            raised: met(block.raised, raised),
+        };
+        ((kind.ground, kind.raised) != (KindSums::NONE, KindSums::NONE)).then_some(kind)
+    };
+    numbered(blocks.len(), &of_block, pieces)
+}
+
+/// `of_block`: what a block is driven on as, if a piece with it stands on the ground, and if one is raised.
+fn numbered<K: PartialEq + Clone>(
+    count: usize,
+    of_block: &dyn Fn(usize, [bool; 2]) -> Option<K>,
+    pieces: &[Worn],
+) -> (Vec<K>, Vec<u8>) {
+    let of_block = |i: usize| {
         let is_met = |raised: bool| {
             let mut all = pieces.iter();
             all.any(|p| p.block == Some(i) && p.raised == raised)
         };
-        let kind = Kind {
-            stands_for: block.stands_for,
-            ground: block.ground.shape.clone().filter(|_| is_met(false)),
-            raised: block.raised.shape.clone().filter(|_| is_met(true)),
-        };
-        (kind.ground.is_some() || kind.raised.is_some()).then_some(kind)
+        of_block(i, [is_met(false), is_met(true)])
     };
-    let of_block: Vec<Option<Kind>> = (0..wears.blocks.len()).map(of_block).collect();
-    let mut all: Vec<Kind> = Vec::new();
+    let of_block: Vec<Option<K>> = (0..count).map(of_block).collect();
+    let mut all: Vec<K> = Vec::new();
     let numbers = pieces.iter().map(|p| {
         let Some(kind) = p.block.and_then(|i| of_block[i].as_ref()) else {
             return 0;

@@ -13,15 +13,16 @@ use tmds_core::tracks::{
     vfs_model_exists,
 };
 use tmds_render::{Camera, LineOverlay};
-use tmds_session::build::{BlockAt, BlockKit, NewBlock};
+use tmds_session::build::{BlockAt, BlockKit, NewBlock, OwnRef};
 use tmds_session::{BuildMove, BuildPlace};
 
 use super::super::camera::{OVERVIEW_PITCH, Part, keep_above_ground, overview_in};
 use super::super::held_lines::{LineDraw, LineId};
+use super::super::hills::Hills;
 use super::super::over::project;
 use super::super::picture::Frame;
 use super::super::scene;
-use super::super::shape::{cannot_change, change};
+use super::super::shape::cannot_change;
 use super::super::stage::Stage;
 use super::hand::{self, Eye, Hand, Seen};
 use super::heard::Cue;
@@ -606,17 +607,19 @@ impl TracksView {
         self.say_over(ui, rect, has_buttons);
         // What they do is seen in the next frame.
         let corner = self.buttons_over(ui, rect, has_buttons);
+        let is_split = crate::phone::held(ui.ctx()) != crate::phone::Held::No
+            && !self.is_one_row(ui.ctx(), rect.width() - 16.0);
         if let Some(w) = self.builder.work.as_mut()
             && std::mem::take(&mut w.shows_all)
         {
             let by_finger = has_buttons || crate::phone::is_for_fingers(ui.ctx());
-            // With nothing in the hand there are buttons as soon as a block is chosen, and a line until then.
-            let held = crate::phone::held(ui.ctx());
-            let has_two = match w.hand.is_some() {
-                true => has_buttons && held != crate::phone::Held::Lying,
-                false => held == crate::phone::Held::Upright,
+            // With nothing in the hand they are there as soon as a block is chosen, and a line until then.
+            let is_lying = crate::phone::held(ui.ctx()) == crate::phone::Held::Lying;
+            let rows = if is_split || w.hand.is_some() && has_buttons && !is_lying {
+                2.0
+            } else {
+                1.0
             };
-            let rows = if has_two { 2.0 } else { 1.0 };
             let row = crate::phone::at_least(ui, BUTTON);
             let below = 8.0 + rows * (row + ui.spacing().item_spacing.y);
             w.show_all(rect, corner, below, by_finger);
@@ -685,10 +688,18 @@ impl TracksView {
         if w.seen_for.replace(new) == Some(new) {
             return;
         }
+        // One of one's own that is in the hand the track does not have yet.
+        let new = hand.and_then(|h| w.carried(h.own?));
+        let new = new.filter(|own| w.track.layout.carried(own.key()).is_none());
+        let with_it = new.map(|own| {
+            let mut l = w.track.layout.clone();
+            l.carry(own);
+            l
+        });
         w.seen = hand.and_then(|h| {
             hand::see(
                 (&w.kit, w.puzzle()),
-                &w.track.layout,
+                with_it.as_ref().unwrap_or(&w.track.layout),
                 &h,
                 w.end.as_ref(),
                 &w.offers,
@@ -794,7 +805,9 @@ impl TracksView {
             self.screen.render_needed = true;
             return;
         }
-        let new = NewBlock::of(w.env(), block);
+        let mut new = NewBlock::of(w.env(), block);
+        let own = block.own.and_then(|key| w.carried(key));
+        new.own = own.map(OwnRef::This);
         self.playback.studio.send(BuildPlace {
             replace: true,
             ..BuildPlace::of(vec![new])
@@ -886,11 +899,17 @@ impl TracksView {
             let last = track.table.pieces.len().saturating_sub(1);
             let mut all = track.placement.pieces.iter();
             stage.held = all.position(|p| p.file_index == last).filter(|_| has_hand);
-            Ok::<_, String>(stage)
+            Ok::<_, String>((stage, track))
+        });
+        let on_it = |hand| Hills::with(&new.layout, hand, &|key| w.carried(key));
+        let made = made.map(|(stage, track)| {
+            let hand = new.hand.filter(|_| stage.held.is_some());
+            (stage, track, on_it(hand))
         });
         w.staged = Some(new);
         match made {
-            Ok(stage) => {
+            Ok((mut stage, track, hills)) => {
+                self.dress(&mut stage, &track, &hills);
                 self.open_error = None;
                 self.screen.start(stage, beside);
             }
@@ -999,12 +1018,12 @@ impl TracksView {
         let below = egui::UiBuilder::new().max_rect(place).layout(below);
         ui.scope_builder(below, |ui| {
             ui.spacing_mut().interact_size.y = crate::phone::at_least(ui, BUTTON);
-            if crate::phone::held(ui.ctx()) == crate::phone::Held::Lying {
+            if self.is_one_row(ui.ctx(), place.width()) {
                 // One row, or nothing would be left of the block that somebody puts down.
                 ui.spacing_mut().button_padding.x = 4.0;
                 ui.horizontal(|ui| {
                     for is_first in [true, false] {
-                        self.hand_buttons(ui, &studio, (has_buttons, is_first), &mut acts);
+                        self.hand_buttons(ui, &studio, (has_buttons, is_first, true), &mut acts);
                     }
                 });
                 return;
@@ -1012,7 +1031,7 @@ impl TracksView {
             // What puts it down is nearest to the thumb, and what turns it above.
             for is_first in [true, false] {
                 ui.horizontal(|ui| {
-                    self.hand_buttons(ui, &studio, (has_buttons, is_first), &mut acts)
+                    self.hand_buttons(ui, &studio, (has_buttons, is_first, false), &mut acts)
                 });
             }
         });
@@ -1026,6 +1045,18 @@ impl TracksView {
         corner.inner
     }
 
+    /// Whether all buttons of the hand, or of a chosen block, are beside each other: on a phone on its side, unless its picture is too narrow for that.
+    /// `wide`: the room for them.
+    fn is_one_row(&self, ctx: &egui::Context, wide: f32) -> bool {
+        /// So wide the four of a chosen block are, and all five of one's own.
+        const ALL: [f32; 2] = [330.0, 490.0];
+        let work = self.builder.work.as_ref();
+        let has_hand = work.is_some_and(|w| w.hand.is_some());
+        let has_more = work.is_some_and(|w| !Self::others_of_its_kind(w).is_empty());
+        let is_lying = crate::phone::held(ctx) == crate::phone::Held::Lying;
+        is_lying && (has_hand || wide >= ALL[usize::from(has_more)])
+    }
+
     fn can_put_now(&self) -> bool {
         let now = self.builder.now;
         let w = self.builder.work.as_ref();
@@ -1036,42 +1067,67 @@ impl TracksView {
         &self,
         ui: &mut egui::Ui,
         studio: &tmds_session::Studio,
-        (has_buttons, is_first): (bool, bool),
+        (has_buttons, is_first, is_one_row): (bool, bool, bool),
         acts: &mut Vec<Act>,
     ) {
         let Some(work) = &self.builder.work else {
             return;
         };
         let mut w = Widgets::new(ui, studio);
+        // On a phone there are two rows of them, or one with all.
+        let is_split = crate::phone::held(w.ui.ctx()) != crate::phone::Held::No && !is_one_row;
+        let least = egui::vec2(crate::phone::at_least(w.ui, 0.0), 0.0);
+        let from_here = |w: &mut Widgets<'_>, acts: &mut Vec<Act>| {
+            let button = egui::Button::new("Drive from here");
+            let hover = "Shift+Enter. Puts the car down on it, without a countdown; nothing counts";
+            let can = work.chosen.is_some() && work.has_start();
+            if can && w.button_here(button, hover) {
+                acts.push(Act::FromHere);
+            }
+        };
+        if work.hand.is_none() && !is_first {
+            let others = Self::others_of_its_kind(work).len();
+            let all = egui::Button::new("Everywhere on this track");
+            let hover = format!(
+                "Puts it in place of the other {} of this kind as well. One undo takes it back",
+                words::blocks(others)
+            );
+            if others > 0 && w.button_here(all, &hover) {
+                acts.push(Act::Everywhere);
+            }
+            if is_split {
+                from_here(&mut w, acts);
+            }
+            return;
+        }
         if work.hand.is_none() {
-            // Held upright a phone has no room for all of them beside each other.
-            let is_upright = crate::phone::held(w.ui.ctx()) == crate::phone::Held::Upright;
             let can = is_first && work.chosen.is_some();
-            let can_drive = is_first != is_upright && work.chosen.is_some();
             let is_own = can && !work.chosen.is_some_and(|b| work.is_given(b));
-            let move_it = egui::Button::new("Move");
+            let move_it = egui::Button::new("Move").min_size(least);
             if is_own && w.button_here(move_it, "Or click on it once more") {
                 acts.push(Act::PickUp);
             }
             if is_own && w.button_here(egui::Button::new("Remove"), "Del") {
                 acts.push(Act::TakeAway);
             }
-            if let Some(b) = work.chosen.filter(|_| is_own) {
+            // A puzzle is solved with its own blocks.
+            if let Some(b) = work.chosen.filter(|_| is_own && work.solves.is_none()) {
                 let of = tmds_core::blocks::BlockName {
                     environment: work.env(),
                     id: b.id,
                 };
                 let why = cannot_change(&work.kit.library().catalog, of);
                 w.enabled = why.is_none();
-                let hover = why.unwrap_or("Make a block of your own of it, with a hill for one. The track keeps the game's");
-                let make = || change(&studio.read(), of);
-                w.button(egui::Button::new("Change this block"), hover, make);
+                let hover = why.unwrap_or(
+                    "Into the block editor, for a hill or a jump. Back puts it here, and nowhere else",
+                );
+                if w.button_here(egui::Button::new("Change this block"), hover) {
+                    acts.push(Act::Change);
+                }
                 w.enabled = true;
             }
-            let from_here = egui::Button::new("Drive from here");
-            let hover = "Shift+Enter. Puts the car down on it, without a countdown; nothing counts";
-            if can_drive && work.has_start() && w.button_here(from_here, hover) {
-                acts.push(Act::FromHere);
+            if can && !is_split {
+                from_here(&mut w, acts);
             }
             return;
         }
@@ -1141,7 +1197,8 @@ impl TracksView {
                 "Esc: leave it where it was",
             ];
         }
-        let is_helped = has_buttons && (w.hand.is_some() || w.chosen.is_some());
+        // The buttons of a chosen block are there, and say more.
+        let is_helped = w.chosen.is_some() || has_buttons && w.hand.is_some();
         if !is_helped && !hints.is_empty() {
             let at = rect.center_bottom() - egui::vec2(0.0, 10.0);
             pill(&p, at, &hints.join("     "), rect.width() - 24.0);

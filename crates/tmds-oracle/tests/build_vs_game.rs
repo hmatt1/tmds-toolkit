@@ -142,6 +142,7 @@ fn round(
                 id,
                 cell: [r.below(wide) as u8, y as u8, r.below(wide) as u8],
                 turn: r.below(4) as u8,
+                own: None,
             };
             // A full track takes no new block in the game, not even for another one (ours does).
             let full = now.len() == MAX_BLOCKS && from.is_none();
@@ -268,6 +269,7 @@ fn building_is_the_same_as_in_the_games_editor() {
                         id: *id,
                         cell: [9, 1, 9],
                         turn: 0,
+                        own: None,
                     }],
                 )
                 .unwrap();
@@ -351,7 +353,16 @@ fn a_built_track_fits_a_real_save() {
             let y = usize::from(low) + r.below(usize::from(top - low) + 1) / 3;
             let cell = [r.below(20) as u8, y as u8, r.below(20) as u8];
             let turn = r.below(4) as u8;
-            if let Ok((new, _)) = rules.place(&l, Block { id, cell, turn }, None) {
+            if let Ok((new, _)) = rules.place(
+                &l,
+                Block {
+                    id,
+                    cell,
+                    turn,
+                    own: None,
+                },
+                None,
+            ) {
                 l = new;
             }
             if l.len() > 3 && r.below(6) == 0 {

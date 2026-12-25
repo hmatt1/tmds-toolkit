@@ -12,6 +12,8 @@ use crate::viewers::SourceView as _;
 
 #[path = "solving_tests.rs"]
 mod solving_tests;
+#[path = "yours_tests.rs"]
+mod yours_tests;
 
 const DESKTOP: [u32; 2] = [1280, 800];
 const PHONE: [u32; 2] = [390, 700];
@@ -327,6 +329,7 @@ fn a_crowded_place_is_told_once() {
                 id,
                 cell: [3, y, 3],
                 turn: 0,
+                own: None,
             };
             rules.can_stand(w.env(), b).is_ok()
                 && rules.footprint(w.env(), b).is_ok_and(|c| c.len() == 1)
@@ -1726,6 +1729,7 @@ fn a_track_that_is_too_much_for_the_original_game() {
                 id,
                 cell: [(i % 20) as u8, low, (i / 20) as u8],
                 turn: 0,
+                own: None,
             });
             let is_free = |b: &Block| rules.is_free(&layout, &cells, *b) == Ok(true);
             let found = places.into_iter().find(is_free);
@@ -1832,6 +1836,7 @@ fn a_track_that_is_too_much_for_the_games_editor() {
                 id,
                 cell: [(i % 20) as u8, low, (i / 20) as u8],
                 turn: 0,
+                own: None,
             });
             let is_beside = |b: &Block| {
                 let all = rules.footprint(env, *b).unwrap_or_default();
@@ -2289,6 +2294,7 @@ fn from_here_is_on_the_road() {
                     id: p.id,
                     cell: p.cell,
                     turn: p.rotation,
+                    own: None,
                 };
                 for ahead in [[0.1, -1.0], [-0.1, 1.0], [1.0, 0.1], [-1.0, -0.1]] {
                     let begun = std::time::Instant::now();

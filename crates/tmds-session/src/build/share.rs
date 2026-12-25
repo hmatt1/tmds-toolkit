@@ -15,14 +15,14 @@ use serde_json::{Map, Value as Json, json};
 use tmds_core::blocks::{BlockFile, BlockName};
 use tmds_core::build::shared::{Found, GameTrack, NotWhole, Part, Row, Shared, Shift};
 use tmds_core::build::shared::{find, pack, unpack};
-use tmds_core::build::{Block, MAX_BLOCKS};
+use tmds_core::build::{Block, Carried, MAX_BLOCKS};
 use tmds_core::ghosts::Ghost;
 use tmds_core::pieces::Environment;
 use tmds_core::tracks::{Difficulty, KindSums, TimeOfDay, TrackKind, TrackSource};
 use tmds_sim::ghost::{Extra, Kind as Driven, read_extra, write_to_share};
 
 use super::commands::{free_name, kit};
-use super::file::{self, FORMAT, KINDS, WITH_PUZZLES, refused};
+use super::file::{self, FORMAT, KINDS, WITH_OWN, refused};
 use super::{BlockKit, BuiltTrack, LAPS, Record, block_name, parse_block_name, track_key};
 use crate::commands::{BuildExport, BuildImport, Target};
 use crate::error::{Error, Kind};
@@ -283,11 +283,15 @@ impl BlockKit {
     /// What of a track is the game's, and that the rest is enough to be given away.
     ///
     /// # Errors
-    /// `why`: `empty`, `the_games` with the `track`, or `nothing_placed` in a puzzle.
+    /// `why`: `empty`, `own_blocks`, `the_games` with the `track`, or `nothing_placed` in a puzzle.
     pub fn games_part(&self, of: &BuiltTrack, record: &Record) -> Result<GamesPart, Error> {
         let no = |why: &'static str, text: String| Err(Error::invalid(text).with("why", why));
         if of.layout.is_empty() {
             return no("empty", "there is no block on this track yet".into());
+        }
+        if of.layout.has_own() {
+            let text = "this track has a block of your own on it. That can't be shared yet";
+            return no("own_blocks", text.into());
         }
         let games = self.games_tracks()?;
         let (solves, begun_from) = (record.solves(), record.begun_from());
@@ -438,7 +442,7 @@ impl BlockKit {
     /// `too_large`, or `refused_file`: `not_recognised`, `newer`, `damaged`, `block`, or `other_game` if this game cannot give what the file lacks.
     pub fn read_shared(&self, bytes: &[u8]) -> Result<TrackFromFile, Error> {
         let head = head(bytes)?;
-        if head.needs <= WITH_PUZZLES.into() && head.from.is_none() {
+        if head.needs != u64::from(SHARED) && head.from.is_none() {
             return self.read_plain(bytes);
         }
         let damaged = || refused("damaged", "this track is damaged");
@@ -529,12 +533,14 @@ impl BlockKit {
             author: Option<Json>,
         }
         let (track, record) = file::read(bytes)?;
+        let layout = track.layout.with_each_own(Carried::only_known);
         let damaged = |_| refused("damaged", "this track is damaged");
         let n: Names = serde_json::from_slice(bytes).map_err(damaged)?;
         let has_name = n.name.as_deref().and_then(text).is_some();
         let name = if has_name { &*track.name } else { NO_NAME };
         let track = BuiltTrack {
             name: name.into(),
+            layout,
             ..track
         };
         let mut rest = record.rest;
@@ -651,13 +657,16 @@ fn plain(of: &BuiltTrack, record: &Record, name: bool, author: Option<String>) -
 
 fn head(bytes: &[u8]) -> Result<Head, Error> {
     if bytes.len() > MAX_SHARED_FILE {
-        return Err(Error::too_large("bytes in a shared track", MAX_SHARED_FILE));
+        let what = "bytes in a shared track";
+        return Err(file::too_long(bytes, what, MAX_SHARED_FILE));
     }
     let head = serde_json::from_slice::<Head>(bytes).ok();
     let head = head.filter(|h| h.format == FORMAT);
     let not_ours = || refused("not_recognised", "this is no track of TMDS Studio");
     let head = head.ok_or_else(not_ours)?;
-    if head.needs > SHARED.into() {
+    // The shared form with blocks of one's own is for later.
+    let is_later = head.needs > SHARED.into() && head.from.is_some();
+    if head.needs > WITH_OWN.into() || is_later {
         return Err(file::is_newer());
     }
     Ok(head)
@@ -679,7 +688,7 @@ pub fn is_a_track(bytes: &[u8]) -> bool {
     }
     let looks_like_json = bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{');
     looks_like_json
-        && bytes.len() <= MAX_SHARED_FILE
+        && bytes.len() <= file::MAX_LOOKED_AT
         && serde_json::from_slice::<Format>(bytes).is_ok_and(|h| h.format == FORMAT)
 }
 
@@ -694,7 +703,12 @@ fn own_block(env: Environment, name: &str, cell: [u8; 3], turn: u8) -> Result<Bl
         let text = "this track has a block outside the building area";
         return Err(refused("block", text));
     }
-    Ok(Block { id, cell, turn })
+    Ok(Block {
+        id,
+        cell,
+        turn,
+        own: None,
+    })
 }
 
 /// The game's block in whose place a block of one's own stands, for a person: `Stadium 0x02`.

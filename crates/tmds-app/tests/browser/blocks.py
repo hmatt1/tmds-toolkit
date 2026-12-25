@@ -10,7 +10,9 @@ Without windows, muted, with throwaway profiles, from 127.0.0.1 (`run.py`). On a
 
 `block`: a straight of the page *Blocks* gets a hill, half a metre more, a test drive, grass and a boost. The page is loaded again, and the same block goes on. A point is
 pulled, and the tab is closed before that is stored: the next one has it, and there is still one block. Then it is on a track. `share`: a small track is built and made into a
-file, which another browser opens that has never seen it, with a game of its own: it is driven there, and all of it is stored.
+file, which another browser opens that has never seen it, with a game of its own: it is driven there, and all of it is stored. `hill`: somebody builds with a hill of their own.
+A straight on the track becomes one, a second one is put down, both are driven over and are there after the page was loaded again. The block is changed in the library, the
+track takes the new one when it is asked, and keeps it when the block is deleted.
 
 `--keep` keeps pictures in a folder. Only Python's own library is needed. Nothing leaves this computer.
 """
@@ -65,7 +67,7 @@ DROP = """(() => {
   for (const type of ['dragenter', 'dragover', 'drop'])
     document.getElementById('tmds_canvas').dispatchEvent(new DragEvent(type, { dataTransfer: data, bubbles: true, cancelable: true }));
 })()"""
-KEYS = {"ArrowUp": 38, "Escape": 27}
+KEYS = {"ArrowUp": 38, "Space": 32, "Escape": 27}
 
 
 class Person:
@@ -193,7 +195,8 @@ class Page(Person, touch.Page):
 
     def key(self, key, down):
         code = KEYS[key]
-        self.ask("Input.dispatchKeyEvent", type="rawKeyDown" if down else "keyUp", key=key, code=key, windowsVirtualKeyCode=code, nativeVirtualKeyCode=code)
+        name = " " if key == "Space" else key
+        self.ask("Input.dispatchKeyEvent", type="rawKeyDown" if down else "keyUp", key=name, code=key, windowsVirtualKeyCode=code, nativeVirtualKeyCode=code)
 
     def asks(self):
         return self.run(ASKS)
@@ -282,8 +285,10 @@ def straight(p):
 
 
 def picture(p):
-    """The middle of the block editor's picture, as long as its hint is there: that stands 10 points above the lower edge, in the middle."""
-    hint = next(at for t, at in p.seen() if t.startswith(("Tap a point", "Drag a point", "Tap a field", "Drag over the block to")))
+    """The middle of the picture in which somebody builds or changes a block, as long as its hint is there: that stands 10 points above the lower edge, in the middle."""
+    hints = ("Tap a point", "Drag a point", "Tap a field", "Drag over the block to", "Tap a block", "Click on a block")
+    p.until(lambda all: any(t.startswith(hints) for t in all))
+    hint = next(at for t, at in p.seen() if t.startswith(hints))
     # The button is as high as a finger, and 8 points below the upper edge.
     top = p.all("View")[-1][1] - (30 if p.by_finger else 18)
     return (hint[0], (top + hint[1] + 22) / 2)
@@ -465,6 +470,11 @@ def higher(p, at, down=False):
 
 
 def show_in_the_library(p, name):
+    in_the_library(p, name, "Open")
+
+
+def in_the_library(p, name, does):
+    """Presses this button of a thing in the library."""
     p.until("Your game")
     if p.by_finger:
         touch.reach(p, name, "Your game")
@@ -477,30 +487,227 @@ def show_in_the_library(p, name):
     # Its button is in its row, or on a phone below it.
     def button():
         y = p.all(name)[-1][1] if p.all(name) else 0
-        return min((at for at in p.all("Open") if at[1] > y - 16), default=None, key=lambda at: at[1])
+        return min((at for at in p.all(does) if at[1] > y - 16), default=None, key=lambda at: at[1])
 
     if not button():
         touch.reach(p, lambda _: button(), name)
     p.press(button())
 
 
-def build(p):
-    """A start, a straight and a finish."""
+def begin_a_track(p):
     if not p.all("Build a track"):
         p.tap("Stadium A1")
     p.tap("Build a track")
     p.until("1 of 126")
-    for n in (2, 3):
-        if n == 3:
-            p.tap("Show finish blocks")
-        time.sleep(0.6)
-        if p.by_finger:
-            p.tap("Put it here")
-        else:
-            # Beside the list of blocks, 334 points wide.
-            p.press((334 + (p.size[0] - 334) / 2, p.size[1] / 2))
-        p.until(f"{n} of 126")
+
+
+def put(p, n, by_key=False):
+    """What is in the hand, where the road goes on. The track has so many blocks then. `by_key`: wherever that is in the picture by now."""
+    # A second tap right after one is none of its own.
+    time.sleep(0.6)
+    if p.by_finger:
+        p.tap("Put it here")
+    elif by_key:
+        p.key("Space", True)
+        p.key("Space", False)
+    else:
+        # Beside the list of blocks, 334 points wide.
+        p.press((334 + (p.size[0] - 334) / 2, p.size[1] / 2))
+    p.until(f"{n} of 126")
+
+
+def build(p):
+    """A start, a straight and a finish."""
+    begin_a_track(p)
+    put(p, 2)
+    p.tap("Show finish blocks")
+    put(p, 3)
     p.fine("the track is stored by itself")
+
+
+def empty_the_hand(p):
+    if p.by_finger:
+        if p.all("Put back"):
+            p.tap("Put back")
+    else:
+        p.key("Escape", True)
+        p.key("Escape", False)
+    time.sleep(0.3)
+
+
+def choose_a_block(p, is_it):
+    """Along the road, which goes up the middle of the picture, until this is true of the chosen one."""
+    empty_the_hand(p)
+    p.tap("View")
+    p.tap("Show all of it")
+    time.sleep(0.3)
+    # The first tap beside a menu only closes it.
+    x, y = picture(p)
+    p.press((x, y))
+    if p.all("Move"):
+        empty_the_hand(p)
+    # In a large picture the blocks are larger, too.
+    step = 14 if p.size[1] < 500 else 20 if p.by_finger else 32
+    places = [(x + a * step, y + b * step) for b in range(-6, 7) for a in range(-6, 7)]
+    # From the middle outwards: seen as a whole the road goes across the picture.
+    for at in sorted(places, key=lambda q: (q[0] - x) ** 2 + (q[1] - y) ** 2)[:90]:
+        p.press(at)
+        if p.all("Put back"):
+            # It was the chosen one once more, and is in the hand now.
+            empty_the_hand(p)
+            continue
+        if p.all("Move") and is_it():
+            return at
+    raise RuntimeError("no such block is hit\n" + "\n".join(t for t, _ in p.seen())[:1200])
+
+
+def is_own(p):
+    """Whether the chosen one is a hill: only those have this button, as long as there are plain straights beside them."""
+    return bool(p.all("Everywhere on this track"))
+
+
+def out_of_the_editor(p):
+    p.tap(next(t for t in ("< Track", "< Back", "<") if p.all(t)))
+
+
+def over_the_track(p, keep, name):
+    """A test drive from the start over the finish."""
+    p.tap("Test drive")
+    if p.by_finger:
+        p.until(lambda all: "Gas" in all and "Library" not in all)
+    else:
+        p.until("Back to building")
+    p.pedal(True)
+    p.shot(keep, name)
+    until_the_finish(p, name, "Drive again")
+    p.pedal(False)
+    p.tap("Back to building")
+    p.until("Your best time: ")
+
+
+def until_the_finish(p, name, text):
+    """A browser that gets no turn for a second pauses the drive, as for a tab that was hidden, and what is still held does not go on with it."""
+    for _ in range(5):
+        if any(text in t for t in p.until(lambda all: "Paused" in all or any(text in t for t in all), 60)):
+            break
+        print(f"{name}: the browser had no turn, a pause", flush=True)
+        p.pedal(False)
+        p.pedal(True)
+        time.sleep(0.5)
+    p.until(text)
+
+
+def hill(p, keep, name):
+    with_the_game(p)
+    begin_a_track(p)
+    for n in (2, 3, 4):
+        put(p, n)
+
+    # A straight of the track becomes a hill, there and nowhere else.
+    def opens():
+        if p.all("Change this block"):
+            p.tap("Change this block")
+            time.sleep(0.4)
+        return bool(p.all("Hill"))
+
+    choose_a_block(p, opens)
+    p.until("Still as the game has it")
+    p.tap("Hill")
+    p.until("All three cars get over it well")
+    out_of_the_editor(p)
+    p.until("4 of 126")
+    p.until("Everywhere on this track")
+    p.shot(keep, f"{name}_there")
+    # That was one step. The one before it is the last straight.
+    p.tap("Undo")
+    p.until(lambda all: "Everywhere on this track" not in all)
+    p.until("4 of 126")
+    p.tap("Undo")
+    p.until("3 of 126")
+    p.tap("Redo")
+    p.until("4 of 126")
+    p.without("Everywhere on this track", "it is a plain straight still")
+    p.tap("Redo")
+    p.until("Everywhere on this track")
+    p.fine("the hill and the track are stored")
+
+    # Another one out of the list, at the end of the road, and a finish behind it.
+    p.tap("All blocks")
+    p.until("Yours" if not p.by_finger else "My block")
+    p.without("You have none yet", "there is one")
+    p.shot(keep, f"{name}_list")
+    p.tap("My block")
+    put(p, 5, by_key=True)
+    p.tap("Fits here")
+    p.tap("Show finish blocks")
+    put(p, 6, by_key=True)
+    over_the_track(p, keep, f"{name}_drives")
+    p.fine("the time is stored")
+
+    # The next day somebody goes on there, and the hills are on the track.
+    p.load_again()
+    p.until("6 of 126", 90)
+    p.ok()
+    p.without("has changed since", "nobody has changed it")
+    choose_a_block(p, lambda: is_own(p))
+    p.shot(keep, f"{name}_the_next_day")
+
+    # In the library it becomes another one. The track asks.
+    empty_the_hand(p)
+    p.tap("< Tracks" if p.all("< Tracks") else "<")
+    p.until(lambda all: not any("of 126" in t for t in all))
+    p.tap("Library")
+    show_in_the_library(p, "My block")
+    p.tap("Change this block")
+    p.until("Hill")
+    p.tap("Jump")
+    p.until(lambda _: p.value("Height") != "1 m")
+    stored(p)
+    out_of_the_editor(p)
+    p.until("Your game")
+    p.fine("the jump is stored")
+    go_to(p, "Tracks")
+    open_my_track(p)
+    p.until("My block has changed since. Use the new one here? It is in 2 places.")
+    p.shot(keep, f"{name}_asks")
+    p.tap("Use it here")
+    p.until(lambda all: not any("has changed since" in t for t in all))
+    p.tap("Undo")
+    p.until("has changed since")
+    p.tap("Redo")
+    p.until(lambda all: not any("has changed since" in t for t in all))
+    p.fine("the track is stored with it")
+    over_the_track(p, keep, f"{name}_drives_again")
+
+    # It is deleted, and the track keeps it, also on the next day.
+    p.tap("Library")
+    in_the_library(p, "My block", "Move to the bin")
+    p.until("recycle bin")
+    p.ok()
+    p.fine("it is in the bin")
+    go_to(p, "Tracks")
+    p.until("6 of 126")
+    p.tap("All blocks")
+    p.until("You have none yet.")
+    p.load_again()
+    p.until("6 of 126", 90)
+    p.ok()
+    choose_a_block(p, lambda: is_own(p))
+    p.without("has changed since", "there is no newer one")
+    p.shot(keep, f"{name}_kept")
+    p.fine("nothing is left")
+    p.check_the_log()
+    return "a hill was built with, driven over, changed and deleted, and the track has it"
+
+
+def open_my_track(p):
+    """From the list of the tracks that somebody has built."""
+    if not p.says("Your tracks ("):
+        p.tap(next(t for t, at in p.seen() if t.startswith("Stadium A1")))
+    if not p.all("My track"):
+        p.tap("Your tracks (1)")
+    p.tap("My track")
+    p.until("6 of 126")
 
 
 def give(p, keep, name):
@@ -560,15 +767,7 @@ def take(p, file, keep, name):
         p.pedal(False)
         p.until(lambda all: "How to drive" not in all and "Restart" in all)
     p.pedal(True)
-    # A browser that gets no turn for a second pauses the drive, as for a tab that was hidden, and what is still held does not go on with it.
-    for _ in range(5):
-        if any("Stored as Drive 1" in t for t in p.until(lambda all: "Paused" in all or any("Stored as Drive 1" in t for t in all), 60)):
-            break
-        print(f"{name}: the browser had no turn, a pause", flush=True)
-        p.pedal(False)
-        p.pedal(True)
-        time.sleep(0.5)
-    p.until("Stored as Drive 1")
+    until_the_finish(p, name, "Stored as Drive 1")
     p.pedal(False)
     p.shot(keep, f"{name}_driven")
     p.fine("the drive is stored")
@@ -635,7 +834,7 @@ def main():
     a.add_argument("--rom", required=True)
     a.add_argument("--only", help="one browser")
     a.add_argument("--size", choices=SIZES, help="one size")
-    a.add_argument("--what", choices=("block", "share"), help="one of the two")
+    a.add_argument("--what", choices=("block", "share", "hill"), help="one of the three")
     a.add_argument("--keep", help="a folder for pictures, outside the repository")
     a.add_argument("--port", type=int, default=PORT, help="where the pages come from; a free one if it is taken")
     a = a.parse_args()
@@ -649,7 +848,7 @@ def main():
         for which, size in SIZES.items():
             if a.size and a.size != which:
                 continue
-            for what in ("block", "share"):
+            for what in ("block", "share", "hill"):
                 if a.what and a.what != what:
                     continue
                 label = f"{name}_{which}_{what}"
@@ -662,7 +861,7 @@ def main():
                         done = share(new, a.keep, label)
                     else:
                         with new() as p:
-                            done = block(p, a.keep, label)
+                            done = {"block": block, "hill": hill}[what](p, a.keep, label)
                     print(f"{name}, {which}, {what}: ok. {done}", flush=True)
                 except Exception as e:  # noqa: BLE001
                     failed += 1

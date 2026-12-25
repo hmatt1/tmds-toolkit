@@ -345,6 +345,7 @@ fn standing(rules: Rules<'_>, id: u8, b: &Placed, rest: u8) -> (Standing, [u8; 3
         id,
         cell: [0; 3],
         turn,
+        own: None,
     };
     let size = rules.size(Environment::Stadium, block).unwrap_or([1; 3]);
     let cell = cell(b.cell, size);

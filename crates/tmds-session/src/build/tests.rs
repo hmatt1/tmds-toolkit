@@ -453,7 +453,7 @@ fn a_file_from_a_stranger_is_refused_or_put_right() {
     );
     // The form for others is never stored, and is said to be what it is.
     assert_eq!(why(&|j| j["needs"] = 3.into()), refused("shared"));
-    assert_eq!(why(&|j| j["needs"] = 4.into()), refused("newer"));
+    assert_eq!(why(&|j| j["needs"] = 5.into()), refused("newer"));
     assert_eq!(why(&|j| j["needs"] = Json::Null), refused("damaged"));
     assert_eq!(why(&|j| j["laps"] = 300.into()), refused("damaged"));
     assert_eq!(
@@ -532,6 +532,7 @@ fn the_longest_track_fits_its_limit() {
             id: 0x7f,
             cell: [19, i / 7, 10 + i % 7],
             turn: 3,
+            own: None,
         })
         .collect();
     let layout = Layout::from_blocks(Environment::Stadium, &blocks).unwrap();
@@ -552,7 +553,7 @@ fn the_longest_track_fits_its_limit() {
             laps: 40 + when as u8,
             ..track.clone()
         };
-        record.keep_state(&other, when);
+        record.keep_state(&other, when, &no_drives());
     }
     assert_eq!(record.before.len(), MAX_BEFORE);
     let file = write(&track, &record);
@@ -612,6 +613,7 @@ fn trying_and_sending() {
             id: 1,
             cell: [1, 0, 1],
             turn: 1,
+            own: None,
         },
     );
     let place: Command = crate::BuildPlace::of(vec![b]).into();
@@ -730,7 +732,7 @@ fn what_nobody_can_read_yet_is_written_back() {
 fn a_file_is_read_before_it_is_stored() {
     let mut s = with_a_track();
     let mut json: Json = serde_json::from_slice(&s.track_file(1).unwrap()).unwrap();
-    json["from_later"] = "x".repeat(super::MAX_TRACK_FILE - 900).into();
+    json["from_later"] = "x".repeat(super::file::BESIDES - 900).into();
     s.bring_track(&serde_json::to_vec(&json).unwrap()).unwrap();
     for z in 0..6 {
         let blocks = json!([block(1, 8, 0, z)]);
@@ -743,11 +745,15 @@ fn a_file_is_read_before_it_is_stored() {
         s.keep_track_state(2, 86_400 * z as u64);
     }
     // There is room for the track, and for as many states as fit.
-    let bytes = s.track_to_store(2).unwrap();
-    assert!(bytes.len() <= super::MAX_TRACK_FILE);
+    let (bytes, left_out) = s.track_with_left_out(2).unwrap();
+    assert!(
+        bytes.len() <= super::file::BESIDES,
+        "older versions read no more"
+    );
     let (track, record) = read(&bytes).unwrap();
     assert_eq!(track.layout.len(), 7);
     assert!(record.before.len() < states(&s, 2).len());
+    assert_eq!(left_out.states, states(&s, 2).len() - record.before.len());
     // With more, there is none: nothing is written over the good file.
     let mut all = Vec::new();
     for x in 0..20 {
@@ -943,7 +949,7 @@ fn drives_go_before_earlier_states() {
     let s = with_a_track();
     let track = s.state().doc.built(1).expect("a track").clone();
     let mut record = Record::default();
-    record.keep_state(&track, 5);
+    record.keep_state(&track, 5, &no_drives());
     let nervous: Vec<Buttons> = (0..9000).map(|i| Buttons(1 + i % 2)).collect();
     let drive = super::TestDrive {
         sim: 1,
@@ -955,12 +961,18 @@ fn drives_go_before_earlier_states() {
     for i in 0..8 {
         assert!(record.add_time([i; 20], &finished(1000, 0, Some(&drive)), &[]));
     }
-    assert!(write(&track, &record).len() > super::MAX_TRACK_FILE);
-    let file = super::write_to_store(&track, &record, &[]).expect("without some");
+    assert!(write(&track, &record).len() > super::file::BESIDES);
+    let stored = super::write_to_store(&track, &record, &[]);
+    let (file, left_out) = stored.expect("without some");
     let (_, less) = read(&file).expect("ours");
     assert_eq!((less.times.len(), less.before.len()), (8, 1));
     let has: Vec<bool> = less.times.iter().map(|t| t.drive().is_some()).collect();
     assert!(!has[0] && has[7], "the oldest went first: {has:?}");
+    let gone = has.iter().filter(|h| !**h).count();
+    assert_eq!(
+        (left_out.drives, left_out.times, left_out.states),
+        (gone, 0, 0)
+    );
     // What nobody can read is no drive, and stays in the file as it was.
     let mut odd: Json = serde_json::from_slice(&file).unwrap();
     for bad in [
@@ -974,6 +986,12 @@ fn drives_go_before_earlier_states() {
         let again: Json = serde_json::from_slice(&write(&track, &record)).unwrap();
         assert_eq!(again["times"][7]["drive"], bad);
     }
+}
+
+/// Nobody has driven anywhere.
+fn no_drives() -> super::DrivenOn<'static> {
+    static NONE: std::collections::BTreeSet<[u8; 20]> = std::collections::BTreeSet::new();
+    super::DrivenOn::new(None, &NONE, std::iter::empty())
 }
 
 fn finished(
@@ -1190,4 +1208,128 @@ fn from_here_nothing_counts() {
         assert!(call(&mut s, PERSON, "drive.start", json!({ "place": bad })).is_err());
         assert!(!s.state().drive.is_on());
     }
+}
+
+/// A state that a drive was made on is kept when the track changes, wherever that drive is, and goes last. Blocks that were only moved are worth it as well.
+#[test]
+fn a_state_with_a_drive_stays() {
+    const DAY: u64 = 86_400;
+    let mut s = with_a_track();
+    let print = |s: &Session| {
+        let kit = s.state().building.kit().expect("blocks");
+        kit.fingerprint(s.state().doc.built(1).expect("a track"))
+    };
+    put(&mut s, PERSON, 1, 8, 16);
+    assert_eq!(states(&s, 1), [0; 0], "nobody has driven there");
+    let driven = print(&s);
+    s.set_driven([driven].into());
+    let there = json!({ "block": block(1, 8, 0, 16), "cell": [3, 0, 3] });
+    ok(&mut s, PERSON, "build.move", there);
+    assert_eq!(states(&s, 1), [2]);
+    let is_there = |s: &Session| {
+        let state = s.state();
+        let kit = state.building.kit().expect("blocks");
+        let record = state.building.record(1).expect("its record");
+        kit.at_hand(state.doc.built(1).expect("a track"), record)
+            .contains(&driven)
+    };
+    // Back, and away again: it is there once.
+    undo(&mut s, PERSON).unwrap();
+    ok(&mut s, PERSON, "edit.redo", Json::Null);
+    assert_eq!(states(&s, 1), [2]);
+    // Ten more visits, each on a day of its own. All others go before it.
+    for z in 0..10 {
+        put(&mut s, PERSON, 1, 5, z);
+        s.keep_track_state(1, DAY * (1 + z as u64));
+    }
+    assert_eq!(states(&s, 1), [2, 9, 10, 11, 12]);
+    assert!(is_there(&s));
+    let file = s.track_file(1).unwrap();
+    let mut other = session();
+    other.bring_track(&file).unwrap();
+    assert!(is_there(&other));
+    // If all have a drive, the oldest goes; and the newest never, also if it has none.
+    let mut all = std::collections::BTreeSet::from([driven]);
+    for z in 10..15 {
+        all.insert(print(&s));
+        s.set_driven(all.clone());
+        s.set_now(DAY * (20 + z as u64));
+        put(&mut s, PERSON, 1, 5, z);
+    }
+    assert_eq!(states(&s, 1), [12, 13, 14, 15, 16]);
+    put(&mut s, PERSON, 1, 6, 1);
+    s.keep_track_state(1, DAY * 40);
+    assert_eq!(states(&s, 1), [13, 14, 15, 16, 18]);
+}
+
+/// **To the byte:** these two files were written by the version before there were blocks of one's own in tracks (1225c28), out of made-up blocks. This one reads them, writes the same,
+/// and builds the same again.
+#[test]
+fn files_from_before_are_written_the_same() {
+    let race = include_bytes!("../../tests/data/before-own-blocks-race.tmdstrack");
+    let solution = include_bytes!("../../tests/data/before-own-blocks-solution.tmdstrack");
+    for old in [&race[..], &solution[..]] {
+        let (track, record) = read(old).expect("ours");
+        assert_eq!(write(&track, &record), old);
+        let mut s = session();
+        s.bring_track(old).unwrap();
+        assert_eq!(
+            s.track_with_left_out(1).unwrap(),
+            (old.to_vec(), Default::default())
+        );
+    }
+    // The same steps as there.
+    let mut s = with_a_track();
+    let blocks = [
+        block(1, 8, 0, 16),
+        block(2, 8, 1, 15),
+        block(0x18, 8, 0, 14),
+        block(7, 8, 0, 13),
+    ];
+    ok(&mut s, PERSON, "build.place", json!({ "blocks": blocks }));
+    ok(
+        &mut s,
+        PERSON,
+        "build.set",
+        json!({ "name": "Night ride", "laps": 5 }),
+    );
+    s.keep_track_state(1, 86_400);
+    let turn = json!({ "block": block(1, 8, 0, 16), "rotation": 2 });
+    ok(&mut s, PERSON, "build.move", turn);
+    s.keep_track_state(1, 172_800);
+    ok(
+        &mut s,
+        PERSON,
+        "build.remove",
+        json!({ "blocks": [block(2, 8, 1, 15)] }),
+    );
+    let held = [(0, 170), (1, 900), (5, 40)];
+    let held = held.into_iter().flat_map(|(b, n)| vec![Buttons(b); n]);
+    let drive = super::TestDrive {
+        sim: 1,
+        skin: 3,
+        balloon: 1,
+        start: Default::default(),
+        buttons: held.collect(),
+    };
+    let kit = Arc::clone(s.state().building.kit().expect("blocks"));
+    let print = kit.fingerprint(s.state().doc.built(1).expect("a track"));
+    let record = s
+        .state_mut()
+        .building
+        .records
+        .get_mut(&1)
+        .expect("its record");
+    record.add_time(print, &finished(171_622, 0, Some(&drive)), &[]);
+    record.add_time([7; 20], &finished(5000, 1, None), &[]);
+    assert_eq!(s.track_to_store(1).unwrap(), race);
+    let solve = json!({ "puzzle": "puz/easy/0", "open": true });
+    ok(&mut s, PERSON, "build.solve", solve);
+    ok(
+        &mut s,
+        PERSON,
+        "build.place",
+        json!({ "blocks": [block(1, 8, 0, 16)] }),
+    );
+    assert_eq!(s.track_to_store(2).unwrap(), solution);
 }

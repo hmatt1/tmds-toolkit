@@ -52,6 +52,7 @@ fn with_more(rules: &Rules<'_>, layout: &Layout, more: usize) -> Layout {
             id,
             cell: [(n * 3 % 19) as u8, 19, (n / 6 * 3) as u8],
             turn: 0,
+            own: None,
         }
     };
     let fits = |id: &u8| (0..more).all(|n| rules.footprint(env, of(*id)(n)).is_ok());

@@ -81,6 +81,10 @@ fn not_this(puzzle: &Puzzle, why: NotThis) -> Error {
             format!("{title} gives no more blocks {}", block(id)),
         ),
         NotThis::CannotStand { why, .. } => return cannot(why),
+        NotThis::OnesOwn(_) => (
+            "own_blocks",
+            format!("{title} is solved with the game's blocks"),
+        ),
         NotThis::OnGiven(_) => (
             "on_given",
             "it can't stand on a block that belongs to the puzzle".to_owned(),

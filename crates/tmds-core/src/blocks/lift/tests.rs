@@ -409,3 +409,24 @@ fn the_look_in_the_distance_has_the_same_shape() {
     }
     assert!(far.lines().len() < near.lines().len());
 }
+
+/// Looking for sides takes the square of the number of pieces, so what is too many is refused before that. What is not is the same as ever.
+#[test]
+fn too_many_are_refused_before_the_sides() {
+    let (pieces, wild) = (pieces_of(&base()), wild());
+    let whole = wild.apply(&pieces, Fields::default(), true, 0).unwrap();
+    let is_side = |p: &&Piece<0>| p.is_side;
+    assert!(whole.iter().filter(is_side).count() > 10);
+    let seen = std::cell::RefCell::new(Vec::new());
+    let look = |all: &[Piece<0>]| {
+        seen.borrow_mut().extend(all.to_vec());
+        Ok(())
+    };
+    let again = wild.apply_if(&pieces, Fields::default(), true, 0, &look);
+    assert_eq!(again.unwrap(), whole);
+    let without: Vec<Piece<0>> = whole.iter().filter(|p| !p.is_side).cloned().collect();
+    assert_eq!(*seen.borrow(), without, "lifted, and no side yet");
+    let no = |_: &[Piece<0>]| Err(LiftError::TooMany);
+    let refused = wild.apply_if(&pieces, Fields::default(), true, 0, &no);
+    assert_eq!(refused, Err(LiftError::TooMany));
+}

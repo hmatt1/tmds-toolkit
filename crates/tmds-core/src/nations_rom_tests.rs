@@ -131,6 +131,7 @@ fn as_theirs(
                 id: p.id,
                 cell: p.cell,
                 turn: p.rotation,
+                own: None,
             };
             let size = rules.size(env, block).expect("a size");
             let (name, variant) = name(p.id);

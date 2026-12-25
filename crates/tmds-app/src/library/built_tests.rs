@@ -298,7 +298,7 @@ fn a_track_among_the_others_is_known() {
         let session = a.app.host.shell().session();
         let bytes = session.track_file(1).expect("a file");
         let mut json: Json = serde_json::from_slice(&bytes).expect("JSON");
-        json["needs"] = 4.into();
+        json["needs"] = 5.into();
         serde_json::to_vec(&json).expect("JSON")
     };
     let new = crate::library::rules::recognise(

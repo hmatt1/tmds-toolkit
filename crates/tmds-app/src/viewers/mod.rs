@@ -148,6 +148,8 @@ pub trait SourceView {
     fn wear_next(&mut self, _file: &Rc<BlockFile>) -> bool {
         true
     }
+    /// The blocks of one's own that the library has now, the one that was changed last first, if somebody builds in this view.
+    fn your_blocks(&mut self, _all: &Rc<[YourBlock]>) {}
     /// Shows this block in place of the game's, if it is a view of tracks.
     fn show_block(&mut self, _block: &Rc<ChangedBlock>) {}
     /// A block of the game that somebody wants to change, since the last call.
@@ -239,6 +241,16 @@ pub struct OpenSave {
     pub source: Option<String>,
     /// Its place in the library, if it is kept: the id, and since when, as ids begin anew after "Forget everything".
     pub kept: Option<(String, u64)>,
+}
+
+/// A block of one's own in the library, for whoever builds with it. No `Debug`: names are personal.
+pub struct YourBlock {
+    pub item: Meant,
+    /// What it is called there.
+    pub name: String,
+    pub of: tmds_core::blocks::BlockName,
+    /// As a track carries it, or why none can.
+    pub block: Result<std::sync::Arc<tmds_core::build::Carried>, tmds_core::build::NotCarried>,
 }
 
 /// What a view asks the app to do about saves.

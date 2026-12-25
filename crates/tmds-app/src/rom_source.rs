@@ -14,6 +14,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use tmds_core::rom::{Rom, RomLayout, SUPPORTED_SHA1_HEX, SUPPORTED_SIZE, unsupported_error};
 use tmds_core::vfs::{NodeId, VFS_ZIP, Vfs, VfsIndex, ZipArchive, ZipLayout};
@@ -48,15 +49,47 @@ enum Target {
 
 pub struct RomSource {
     sha1_hex: String,
-    bytes: Vec<u8>,
     entries: Vec<Entry>,
     targets: HashMap<String, Target>,
     title: String,
+    files: Arc<GameFiles>,
+}
+
+/// The game's bytes and how they are laid out: all that it takes to read a file of it. There is one of it, whoever holds it.
+pub struct GameFiles {
+    bytes: Vec<u8>,
     layout: RomLayout,
     index: VfsIndex,
     /// NitroFS file ID of `vfs.zip`.
     zip_file: u16,
     zip_layout: ZipLayout,
+}
+
+impl GameFiles {
+    /// The ROM view over the bytes (no parsing).
+    fn rom(&self) -> Result<Rom<'_>, String> {
+        Rom::with_layout(&self.bytes, &self.layout)
+            .ok_or_else(|| "the ROM's layout does not match its bytes".to_owned())
+    }
+
+    /// The VFS view over the bytes (no parsing).
+    fn vfs(&self) -> Result<Vfs<'_>, String> {
+        let rom = self.rom()?;
+        let zip = rom
+            .file_by_id(self.zip_file)
+            .and_then(|bytes| ZipArchive::with_layout(bytes, &self.zip_layout))
+            .ok_or_else(|| format!("{VFS_ZIP} does not match its parsed layout"))?;
+        Ok(Vfs::from_parts(&self.index, zip))
+    }
+
+    /// A file inside `vfs.zip` by its path in the game.
+    ///
+    /// # Errors
+    /// There is none, or it cannot be read.
+    pub fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+        let bytes = self.vfs()?.read_path(path).map(Vec::from);
+        bytes.map_err(|e| e.to_string())
+    }
 }
 
 impl RomSource {
@@ -73,14 +106,16 @@ impl RomSource {
                 let (_, bytes, sha1_hex) = file.into_parts();
                 Ok(Self {
                     sha1_hex,
-                    bytes,
                     entries: p.entries,
                     targets: p.targets,
                     title: p.title,
-                    layout: p.layout,
-                    index: p.index,
-                    zip_file: p.zip_file,
-                    zip_layout: p.zip_layout,
+                    files: Arc::new(GameFiles {
+                        bytes,
+                        layout: p.layout,
+                        index: p.index,
+                        zip_file: p.zip_file,
+                        zip_layout: p.zip_layout,
+                    }),
                 })
             }
             Err(reason) => Err((file, reason)),
@@ -149,7 +184,12 @@ impl RomSource {
 
     /// The whole file.
     pub fn bytes(&self) -> &[u8] {
-        &self.bytes
+        &self.files.bytes
+    }
+
+    /// For whoever has to read files of the game later, wherever that is.
+    pub fn files(&self) -> Arc<GameFiles> {
+        Arc::clone(&self.files)
     }
 
     pub fn summary(&self) -> String {
@@ -175,20 +215,12 @@ impl RomSource {
         Ok(f(&rom, &vfs))
     }
 
-    /// The ROM view over `self.bytes` (no parsing).
     fn rom(&self) -> Result<Rom<'_>, String> {
-        Rom::with_layout(&self.bytes, &self.layout)
-            .ok_or_else(|| "the ROM's layout does not match its bytes".to_owned())
+        self.files.rom()
     }
 
-    /// The VFS view over `self.bytes` (no parsing).
     fn vfs(&self) -> Result<Vfs<'_>, String> {
-        let rom = self.rom()?;
-        let zip = rom
-            .file_by_id(self.zip_file)
-            .and_then(|bytes| ZipArchive::with_layout(bytes, &self.zip_layout))
-            .ok_or_else(|| format!("{VFS_ZIP} does not match its parsed layout"))?;
-        Ok(Vfs::from_parts(&self.index, zip))
+        self.files.vfs()
     }
 }
 

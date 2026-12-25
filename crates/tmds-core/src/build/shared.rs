@@ -37,6 +37,7 @@ impl GameTrack {
             id: p.id,
             cell: p.cell,
             turn: p.rotation,
+            own: None,
         });
         let blocks: Vec<Block> = blocks.collect();
         let layout = Layout::from_blocks(table.environment, &blocks)?;
@@ -225,7 +226,8 @@ fn as_the_game_has_it(left: &[(usize, Block)], game: &[Block]) -> Same {
     same
 }
 
-/// What of this track is the game's. `solves`: the puzzle that it is a solution of. Its blocks are the game's then, however few they are.
+/// What of this track is the game's. **One's own blocks are compared as the game's block that they stand for:** a track of the game with hills on it is still laid out as the
+/// game has it. `solves`: the puzzle that it is a solution of. Its blocks are the game's then, however few they are.
 ///
 /// A track of the game with fewer than [`OF_A_SMALL_ONE`] blocks is found if all of it is there: there are three, and each is a puzzle. `begun_from`: what the track says
 /// that it was begun from. **That is only a hint, and only makes it stricter:** of such a small one a pair of its blocks is enough then, and of all others it changes nothing.
@@ -241,7 +243,8 @@ pub fn find(
     let games: Vec<(&GameTrack, Vec<Block>)> = of_env
         .map(|g| (g, g.layout.blocks().map(|(_, b)| b).collect()))
         .collect();
-    let mut left: Vec<(usize, Block)> = layout.blocks().collect();
+    let plain = layout.blocks().map(|(place, b)| (place, b.plain()));
+    let mut left: Vec<(usize, Block)> = plain.collect();
     let mut parts: Vec<(Part, Same)> = Vec::new();
     let mut changed = None;
     if let Some((g, blocks)) = games.iter().find(|(g, _)| Some(g.source) == solves) {

@@ -8,6 +8,9 @@ mod commands;
 mod file;
 #[cfg(any(test, feature = "made-up"))]
 pub mod made_up;
+mod own;
+#[cfg(test)]
+mod own_tests;
 mod share;
 mod solve;
 #[cfg(test)]
@@ -24,7 +27,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value as Json};
 use tmds_core::build::shared::GameTrack;
 use tmds_core::build::{Block, End, Fits, Layout, Offer, Puzzle, Rules};
-use tmds_core::custom::{Missing, PackedTrack, missing};
+use tmds_core::custom::{Missing, PackedTrack, WornTrack, missing};
 use tmds_core::ghosts::TrackLayout;
 use tmds_core::pieces::{Environment, Role};
 use tmds_core::tracks::{TimeOfDay, Track, TrackKind, TrackLibrary, TrackSource, env_short};
@@ -36,8 +39,9 @@ use crate::own_blocks::{MadeBlock, OwnBlocks, TriedOut, TryOut};
 use crate::score::{Retries, Score};
 
 pub use commands::{BlockAt, EndAt, NewBlock, PlaceAt, SideName, TrackRef};
-pub use file::{MAX_TRACK_FILE, is_ours, name_of};
+pub use file::{LeftOut, MAX_TRACK_FILE, is_ours, name_of};
 pub(crate) use file::{read, write, write_to_store};
+pub use own::{OwnRef, ReadFile};
 pub use share::{
     GamesPart, GoesAlong, MAX_SHARED_FILE, MAX_SHARED_GHOSTS, SharedTrack, TrackFromFile,
     can_be_read, is_a_track, missing_in_words,
@@ -73,7 +77,9 @@ impl fmt::Debug for BuiltTrack {
 
 impl BuiltTrack {
     pub(crate) fn size(&self) -> usize {
-        self.name.len() + size_of::<Self>() + tmds_core::build::MAX_BLOCKS * size_of::<Block>()
+        let own: usize = self.layout.own().iter().map(|(o, _)| o.size()).sum();
+        let blocks = tmds_core::build::MAX_BLOCKS * size_of::<Block>();
+        self.name.len() + size_of::<Self>() + blocks + own
     }
 
     /// The laps a race on it has: one without a multilap start.
@@ -156,6 +162,8 @@ pub struct Record {
     /// Times and states from before that this version can't read, as they were: a newer one may.
     other_times: Vec<Json>,
     other_before: Vec<Json>,
+    /// The blocks of one's own as they were in the file, if there is such a state: it names them by their places in this list.
+    other_own: Vec<Json>,
     /// The state at the beginning of this visit is among those from before, or there was none.
     pub(crate) is_state_kept: bool,
     /// Who has made it in this project. `None`: it came from the person's library or a file of theirs.
@@ -273,7 +281,8 @@ impl Record {
     }
 
     /// Keeps a state, unless it is the newest one that is there. If one has to go for it, days are what counts: see [`too_many`].
-    pub(crate) fn keep_state(&mut self, of: &BuiltTrack, when: u64) {
+    /// `drives`: which layouts a drive was made on. **Those states go last.**
+    pub(crate) fn keep_state(&mut self, of: &BuiltTrack, when: u64, drives: &DrivenOn<'_>) {
         self.is_state_kept = true;
         let same = |b: &Before| (&b.layout, b.laps) == (&of.layout, of.laps);
         if self.before.last().is_some_and(same) {
@@ -286,7 +295,8 @@ impl Record {
             more: Map::new(),
         });
         while self.before.len() > MAX_BEFORE {
-            self.before.remove(too_many(&self.before));
+            let has_drive = |b: &Before| drives.are_on(&b.layout, b.laps);
+            self.before.remove(too_many(&self.before, &has_drive));
         }
     }
 }
@@ -294,13 +304,56 @@ impl Record {
 /// Which of the states goes when there is one too many. Five short visits of one day must not push out how the track was yesterday: of the days that have
 /// several, one goes that is neither the first of its day nor the newest of all, and that is the closest to the one before it. If each has a day of its
 /// own, the oldest goes.
-fn too_many(all: &[Before]) -> usize {
+///
+/// **One that a drive was made on only goes if all others have one, too:** without its state nobody can watch it any more, and what the track had of one's own is gone. The newest
+/// stays in any case: whoever has kept it just now wants to go back there.
+fn too_many(all: &[Before], has_drive: &dyn Fn(&Before) -> bool) -> usize {
     const DAY: u64 = 86_400;
     let gap = |i: usize| all[i].when.saturating_sub(all[i - 1].when);
-    let same_day = |i: &usize| all[*i].when / DAY == all[*i - 1].when / DAY;
-    let between = 1..all.len().saturating_sub(1);
-    let closest = between.filter(same_day).min_by_key(|i| gap(*i));
-    closest.unwrap_or(0)
+    let same_day = |i: &usize| *i > 0 && all[*i].when / DAY == all[*i - 1].when / DAY;
+    let old = 0..all.len().saturating_sub(1);
+    let without: Vec<usize> = old.clone().filter(|i| !has_drive(&all[*i])).collect();
+    let can_go = if without.is_empty() {
+        old.collect()
+    } else {
+        without
+    };
+    let of_a_day = can_go.iter().copied().filter(same_day);
+    let closest = of_a_day.min_by_key(|i| gap(*i));
+    closest.or(can_go.first().copied()).unwrap_or(0)
+}
+
+/// The layouts that a drive was made on which somebody has, or can still keep.
+pub(crate) struct DrivenOn<'a> {
+    kit: Option<&'a BlockKit>,
+    /// In the host's storage.
+    stored: &'a BTreeSet<[u8; 20]>,
+    here: BTreeSet<[u8; 20]>,
+}
+
+impl<'a> DrivenOn<'a> {
+    pub fn new(
+        kit: Option<&'a BlockKit>,
+        stored: &'a BTreeSet<[u8; 20]>,
+        here: impl Iterator<Item = TrackSource>,
+    ) -> Self {
+        let here = here.filter_map(|t| t.layout).collect();
+        Self { kit, stored, here }
+    }
+
+    pub fn are_on(&self, layout: &Layout, laps: u8) -> bool {
+        let is_on = |kit: &BlockKit| {
+            let track = BuiltTrack {
+                name: "".into(),
+                layout: layout.clone(),
+                laps,
+            };
+            let print = kit.fingerprint(&track);
+            self.stored.contains(&print) || self.here.contains(&print)
+        };
+        // Most tracks are changed before anybody has driven there.
+        !(self.stored.is_empty() && self.here.is_empty()) && self.kit.is_some_and(is_on)
+    }
 }
 
 /// The blocks of the open game, and what is known of how they go together.
@@ -314,6 +367,8 @@ pub struct BlockKit {
     puzzles: BTreeMap<TrackSource, Arc<Puzzle>>,
     /// The game's own tracks, to tell what of another one is theirs.
     games: OnceLock<Vec<GameTrack>>,
+    /// What blocks of one's own are made with, and those that were made.
+    shapes: own::Shapes,
     /// Drives the trial cars over a changed block.
     try_out: Option<TryOut>,
 }
@@ -333,6 +388,7 @@ impl BlockKit {
             read_track: None,
             puzzles: BTreeMap::new(),
             games: OnceLock::new(),
+            shapes: own::Shapes::default(),
             try_out: None,
         }
     }
@@ -433,8 +489,8 @@ impl BlockKit {
 
     /// Whether a block looks the same in both places. Without the game's own shapes nobody knows.
     pub fn is_alike(&self, env: Environment, a: Block, b: Block) -> bool {
-        self.fits(env)
-            .is_some_and(|f| f.is_alike(a, b, &self.rules()))
+        let fits = self.fits(env).filter(|_| a.own == b.own);
+        fits.is_some_and(|f| f.is_alike(a, b, &self.rules()))
     }
 
     /// Whether the start of a track is its finish, too: the first start or multilap block counts.
@@ -446,11 +502,31 @@ impl BlockKit {
         start.is_some_and(|id| is(Role::Multilap, id))
     }
 
-    /// The track to place and to drive on.
+    /// The track to place and to drive on, with its own blocks.
     ///
     /// # Errors
-    /// None that a track could cause.
+    /// One of its own blocks can't be made with this game.
+    pub fn to_place(&self, of: &BuiltTrack, record: &Record) -> Result<WornTrack, Error> {
+        Ok(WornTrack {
+            packed: self.with_the_games(of, record)?,
+            wears: of.layout.wears(&|own| self.shapes_of(own))?,
+        })
+    }
+
+    /// The track for whatever has room for the game's blocks only, as a save.
+    ///
+    /// # Errors
+    /// `why`: `own_blocks` if it has others. Nobody gets it without them.
     pub fn packed(&self, of: &BuiltTrack, record: &Record) -> Result<PackedTrack, Error> {
+        if of.layout.has_own() {
+            return Err(own::only_the_games(
+                "it has blocks of your own, so it can't go into the real game yet",
+            ));
+        }
+        self.with_the_games(of, record)
+    }
+
+    fn with_the_games(&self, of: &BuiltTrack, record: &Record) -> Result<PackedTrack, Error> {
         let packed = of
             .layout
             .to_track(of.laps_driven(self), record.is_platform());
@@ -471,12 +547,12 @@ impl BlockKit {
 
     /// Which track it is for a ghost.
     pub fn fingerprint(&self, of: &BuiltTrack) -> [u8; 20] {
-        let blocks = of.layout.blocks().map(|(_, b)| b);
-        TrackLayout::of_blocks(of.layout.environment(), of.laps_driven(self), blocks).fingerprint()
+        let (laps, catalog) = (of.laps_driven(self), &self.library.catalog);
+        TrackLayout::of_layout(&of.layout, laps, catalog).fingerprint()
     }
 
-    /// The layouts to which somebody can go back at any time: the present one, and those of the states from before.
-    pub(crate) fn at_hand(&self, of: &BuiltTrack, record: &Record) -> Vec<[u8; 20]> {
+    /// The layouts to which somebody can go back at any time: the present one, and those of the states from before. All that is needed to drive there is in the track.
+    pub fn at_hand(&self, of: &BuiltTrack, record: &Record) -> Vec<[u8; 20]> {
         let before = record.before.iter().map(|b| BuiltTrack {
             name: Arc::clone(&of.name),
             layout: b.layout.clone(),
@@ -492,13 +568,13 @@ impl BlockKit {
         self.at_hand(of, record).into_iter().chain(driven).collect()
     }
 
-    /// Whether this game has every block, each where it can be.
+    /// Whether this game has every block, each where it can be, and can make those of one's own.
     ///
     /// # Errors
     /// `refused_file` with the block's name.
     pub fn check(&self, layout: &Layout) -> Result<(), Error> {
         let Err((place, why)) = self.rules().cells(layout) else {
-            return Ok(());
+            return self.can_make_all(layout);
         };
         let block = layout.get(place).map(|b| b.id).unwrap_or_default();
         let name = block_name(layout.environment(), block);
@@ -515,7 +591,7 @@ pub fn block_name(env: Environment, id: u8) -> String {
     format!("{}/0x{id:02x}", env_short(env))
 }
 
-/// The block of a name like `sta/0x07`. Nothing else is one: blocks of one's own will have other names.
+/// The block of a name like `sta/0x07`. Nothing else is one. What stands there of one's own is said beside it ([`OwnRef`]).
 pub fn parse_block_name(name: &str) -> Option<(Environment, u8)> {
     let (env, id) = name.split_once("/0x")?;
     let env = Environment::ALL.into_iter().find(|e| env_short(*e) == env);
@@ -546,6 +622,8 @@ pub struct Building {
     pub(crate) also_undone: Option<crate::Also>,
     /// The host stores tracks by itself.
     pub(crate) are_stored: bool,
+    /// See [`crate::Session::set_driven`].
+    pub(crate) driven: BTreeSet<[u8; 20]>,
     /// The blocks that are changed here.
     pub blocks: OwnBlocks,
 }
@@ -566,6 +644,11 @@ impl Building {
     pub fn with_id(&self, id: &str) -> Option<u32> {
         let mut all = self.records.keys().copied();
         all.find(|n| self.id_of(*n).as_deref() == Some(id))
+    }
+
+    /// See [`crate::Session::set_driven`].
+    pub fn driven(&self) -> &BTreeSet<[u8; 20]> {
+        &self.driven
     }
 
     /// The number of the track in the builder.

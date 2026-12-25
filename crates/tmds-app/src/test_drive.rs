@@ -103,6 +103,7 @@ pub fn blocks_of(file: &str) -> Vec<tmds_core::build::Block> {
             id: id.parse().expect("a block"),
             cell: cell.collect::<Vec<u8>>().try_into().expect("three"),
             turn: turn.parse().expect("a turn"),
+            own: None,
         }
     };
     line.expect("blocks").split_whitespace().map(one).collect()

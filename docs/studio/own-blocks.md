@@ -151,7 +151,7 @@ let (model, low) = piece.games_models();                   // what the game has 
 |---|---|---|
 | What | On this track every `sta/0x02` is mine | `sta/0x02` and mine stand side by side |
 | Where | Any race or platform track, the game's or an own one | A track that was built here |
-| Kept where | Nowhere: chosen for the open track. The drive says which (4.2) | In the track's file: `needs` 4 (2 is for solutions of puzzles, 3 for the shared track file), a list `own` with `id`, `name`, `stands_for` and both checksums, and `["own/1", 8, 0, 16, 1]` in `blocks` |
+| Kept where | Nowhere: chosen for the open track. The drive says which (4.2) | In the track's file: `needs` 4 (2 is for solutions of puzzles, 3 for the shared track file), a list `own` with `id`, `name`, `stands_for`, both checksums and the recipe, and a list `wears` that says which of `blocks` wear them ([track-builder.md](track-builder.md) 9.3) |
 | On a real DS | M25 *replace*: exactly this, for all tracks (7) | M25 *add*: possible, tried in an emulator, not offered yet (7.7, 7.8) |
 | Proven | 43 drives in the real game | 6 drives in the real game, beside the old block and alone (7.7) |
 | Waits for | nothing | the builder's merge |

@@ -45,11 +45,13 @@ struct TrackPage {
 }
 
 /// What it takes to put a track together, out of the reader's own game.
-fn kit(rom: &RomSource) -> Option<BlockKit> {
-    let read = rom.with_views(|rom, vfs| {
+fn kit(game: &RomSource) -> Option<BlockKit> {
+    let read = game.with_views(|rom, vfs| {
         let library = TrackLibrary::from_rom(rom, vfs).ok()?;
         let puzzles = library.puzzles(vfs);
         let kit = BlockKit::new(Arc::new(library)).with_puzzles(puzzles);
+        let files = game.files();
+        let kit = kit.with_files(Box::new(move |path| files.read(path)));
         kit.set_games_tracks(GameTrack::all(vfs).ok()?);
         Some(kit)
     });
