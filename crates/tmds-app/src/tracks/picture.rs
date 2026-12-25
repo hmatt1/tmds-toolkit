@@ -28,6 +28,7 @@ use super::fit::{Fit, fit};
 use super::garage::{Car, Garage, far_first};
 use super::held_lines::{HeldLines, LineDraw};
 use super::held_over::{HeldOver, PictureDraw};
+use super::in_place::{InPlace, Stand, Worn};
 use super::my_block::MyBlock;
 use super::physics::held::HeldLab;
 use super::scene::{self, Converter, Lamp};
@@ -83,6 +84,8 @@ pub struct Frame<'a> {
 pub struct Errors {
     pub overlay: Option<String>,
     pub render: Option<String>,
+    /// Why models that were made here are not shown ([`TrackPicture::wear`]). The game's are there then.
+    pub worn: Option<String>,
 }
 
 /// What has turned out not to fit since the last [`TrackPicture::take_failed`]. It is not tried again by itself: whoever wants it shown
@@ -108,6 +111,8 @@ pub struct TrackPicture {
     pub over: HeldOver,
     /// A block of somebody's own in place of the game's.
     pub my_block: Option<MyBlock>,
+    /// See [`TrackPicture::wear`].
+    worn: Vec<Worn>,
     /// What the physics lab shows of a step. Empty while it is closed.
     pub lab: HeldLab,
     pub errors: Errors,
@@ -129,6 +134,7 @@ impl TrackPicture {
             lines: HeldLines::default(),
             over: HeldOver::default(),
             my_block: None,
+            worn: Vec::new(),
             lab: HeldLab::default(),
             errors: Errors::default(),
             failed: [false; 3],
@@ -144,6 +150,7 @@ impl TrackPicture {
             loading,
             // As it is in the window.
             my_block,
+            worn,
             track: _,
             converter: _,
             overlays: _,
@@ -158,6 +165,7 @@ impl TrackPicture {
         let mut new = Self::new(library.clone());
         new.shown = Some(shown.as_ref().filter(|_| loading.is_none())?.shared());
         new.my_block.clone_from(my_block);
+        new.worn.clone_from(worn);
         Some(new)
     }
 
@@ -193,6 +201,17 @@ impl TrackPicture {
             self.shown = None;
         }
         self.loading = Some(stage);
+    }
+
+    /// Models that were made here, in place of the game's at some pieces, instead of those from before. Whoever places the track anew has to say anew which pieces those are, and at
+    /// another time of day they have to be made anew.
+    #[cfg_attr(
+        not(all(test, not(target_arch = "wasm32"))),
+        allow(dead_code, reason = "the block editor's window comes next")
+    )]
+    pub fn wear(&mut self, worn: Vec<Worn>) {
+        self.worn = worn;
+        self.errors.worn = None;
     }
 
     /// No track is shown.
@@ -293,6 +312,11 @@ impl TrackPicture {
             any |= stage.drop_failed();
         }
         any |= self.my_block.as_mut().is_some_and(MyBlock::drop_failed);
+        if let Some(e) = self.worn.iter().find_map(Worn::error) {
+            self.worn.clear();
+            self.errors.worn = Some(e);
+            any = true;
+        }
         for (g, failed) in self.overlays.iter_mut().zip(&mut self.failed) {
             if let Some(e) = g.as_ref().and_then(|g| g.work().error()) {
                 *g = None;
@@ -339,8 +363,17 @@ impl TrackPicture {
                 b.extend(&mut world, &stage.plan, &places);
             }
         }
+        let worn: Vec<Vec<usize>> = self.worn.iter().map(|w| w.draws(&stage.plan)).collect();
+        for (w, draws) in self.worn.iter().zip(&worn) {
+            w.extend(&mut world, &stage.plan, draws);
+        }
         let mine = self.my_block.as_ref().filter(|b| b.is_drawn());
-        let mine = mine.map(|b| (b, places.as_slice()));
+        let mine = mine.map(|b| (b as &dyn InPlace, places.as_slice()));
+        let has_mine = mine.is_some() && !places.is_empty();
+        let made = self.worn.iter().zip(&worn);
+        let made = made.map(|(w, draws)| (&*w.model as &dyn InPlace, draws.as_slice()));
+        let others = made.chain(mine).filter(|(_, draws)| !draws.is_empty());
+        let others: Vec<Stand<'_>> = others.map(|(who, draws)| Stand { who, draws }).collect();
         let fit = fit(f.camera.eye, world, stage.sky_radius, f.close);
         let s = frame_scene(stage, f.camera, fit, f.clears_black, f.haze, f.wireframe);
         let overlays = self.overlays.iter().zip(f.overlays);
@@ -361,14 +394,14 @@ impl TrackPicture {
         // By their `drawOrder`: the smoke comes after the cars, but before those that can be seen through.
         cars.sort_by_key(|(order, _)| *order);
         // Too much in a picture is not drawn at all. The track is not to go because of somebody's block.
-        let without = mine.is_some().then(|| cars.clone());
-        let mut instances = stage.instances(&f.camera, f.sky_angle, fit.sky, cars, mine);
+        let without = (!others.is_empty()).then(|| cars.clone());
+        let mut instances = stage.instances(&f.camera, f.sky_angle, fit.sky, cars, &others);
         let mut too_much = None;
         if let Some(cars) = without
             && let Err(e) = tr::validate_instances(&instances)
         {
             too_much = Some(e.to_string());
-            instances = stage.instances(&f.camera, f.sky_angle, fit.sky, cars, None);
+            instances = stage.instances(&f.camera, f.sky_angle, fit.sky, cars, &[]);
         }
         #[cfg(all(test, not(target_arch = "wasm32")))]
         super::draw_log::note(target, &instances, &s, &draws, f.over);
@@ -377,8 +410,14 @@ impl TrackPicture {
         self.errors.render = drawn
             .err()
             .map(|e| format!("The track cannot be drawn: {e}"));
-        if let (Some(why), Some(b)) = (too_much, &mut self.my_block) {
-            b.is_too_much(&why, places.len());
+        if let Some(why) = too_much {
+            if let Some(b) = self.my_block.as_mut().filter(|_| has_mine) {
+                b.is_too_much(&why, places.len());
+            }
+            if worn.iter().any(|draws| !draws.is_empty()) {
+                self.worn.clear();
+                self.errors.worn = Some(why);
+            }
         }
     }
 }
