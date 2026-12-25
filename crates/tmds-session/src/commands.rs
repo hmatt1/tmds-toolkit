@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use tmds_core::ghosts::{Medal, Split, SplitPoint, split_difference};
 
-use crate::build::{BlockAt, Building, EndAt, NewBlock, PlaceAt, TrackRef};
+use crate::build::{BlockAt, Building, EndAt, NewBlock, OwnRef, PlaceAt, TrackRef};
 use crate::cameras::{CameraChoice, CarCamera, Habits};
 use crate::clock::{Sight, WhenHidden};
 use crate::document::{Document, EditCx, StepId, Whose};
@@ -798,7 +798,7 @@ commands! {
     /// `used_up`, if none of that kind is left; or `not_in_stock`.
     Edit BuildPlace = "build.place" {
         /// `{ "block": "sta/0x07", "cell": [12, 0, 6], "rotation": 0 }`, from 1 to 126 of them. A cell is x, y and z from 0 to 19, with the ground at y 0.
-        /// A larger block reaches from its cell towards lower x and higher z.
+        /// A larger block reaches from its cell towards lower x and higher z. With `own` a block of your own stands there, as in `build.wear`.
         blocks: Vec<NewBlock>,
     } optional {
         /// Whether what is in the way is taken away. Without it that is the error `occupied`, and `by` names the blocks.
@@ -818,6 +818,19 @@ commands! {
         rotation: Option<i32>,
         /// Whether what is in the way is taken away.
         replace: bool,
+        /// Which track. The one in the builder, if it is left out.
+        track: Option<TrackRef>,
+    }
+
+    /// Puts a block of your own in the place of blocks that are there, or the game's again: in all of them, or in none if one can't have it. It has to stand for the same block:
+    /// otherwise `why` is `stands_for_another`. The track keeps what the block is made of, so whatever becomes of the block elsewhere changes nothing here. A track has 32
+    /// different ones at most, and a puzzle none.
+    Edit BuildWear = "build.wear" {
+        /// Which ones, each by what it is and its cell.
+        blocks: Vec<BlockAt>,
+    } optional {
+        /// One that the track has already, by its `own` in `build.get`, or a new one, as a track's file has it. The game's block, if it is left out.
+        own: Option<OwnRef>,
         /// Which track. The one in the builder, if it is left out.
         track: Option<TrackRef>,
     }
@@ -1058,6 +1071,8 @@ queries! {
         name: bool,
         /// Who has built it, in 1 to 64 letters. If it is left out, the file does not say.
         author: Option<String>,
+        /// Whether it goes along what the blocks of your own on it are called and who has made them. Those names can be personal, too. Where a licence asks for them they always do.
+        block_names: bool,
         /// The ghosts that go along, like `["g12"]`, at most 10: driven on the track as it is now. Their names and the day stay here.
         ghosts: Vec<GhostRef>,
         /// Whether ghosts may go along that somebody else has driven, or of which nobody has said whose they are. Without it they are refused with `why`: `not_yours`.

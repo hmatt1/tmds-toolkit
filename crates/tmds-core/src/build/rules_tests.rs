@@ -78,7 +78,12 @@ pub fn catalog() -> Catalog {
 }
 
 pub fn at(id: u8, cell: [u8; 3], turn: u8) -> Block {
-    Block { id, cell, turn }
+    Block {
+        id,
+        cell,
+        turn,
+        own: None,
+    }
 }
 
 /// Puts blocks one after the other, each of which has to go in without taking anything away.

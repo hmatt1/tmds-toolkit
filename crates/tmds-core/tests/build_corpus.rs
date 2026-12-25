@@ -80,6 +80,7 @@ fn blocks(t: &Track) -> Vec<Block> {
         id: p.id,
         cell: p.cell,
         turn: p.rotation,
+        own: None,
     };
     pieces.map(block).collect()
 }
@@ -134,6 +135,7 @@ fn random_building_leaves_no_block_in_another() {
                 id: ids[r.below(ids.len())],
                 cell: [r.below(wide) as u8, r.below(20) as u8, r.below(wide) as u8],
                 turn: r.below(4) as u8,
+                own: None,
             };
             let there: Vec<usize> = l.blocks().map(|(p, _)| p).collect();
             let from = (r.below(4) == 0 && !there.is_empty()).then(|| there[r.below(there.len())]);

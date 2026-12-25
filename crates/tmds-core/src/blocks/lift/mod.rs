@@ -22,6 +22,7 @@ mod tests;
 
 use std::collections::BTreeSet;
 
+use super::shape::too_many;
 use super::{MAX_TRIANGLES, Shape, ShapeError};
 use crate::hzc::Hzc;
 use crate::tracks::fx::isqrt_u64;
@@ -352,9 +353,23 @@ impl Lift {
         is_on_the_ground: bool,
         unseen: i64,
     ) -> Result<Vec<Piece<N>>, LiftError> {
+        self.apply_if(pieces, fields, is_on_the_ground, unseen, &|_| Ok(()))
+    }
+
+    /// The same, if `fits` finds nothing against the lifted pieces before their sides are looked for: that takes the square of their number. It has to refuse only what would be
+    /// refused with sides as well.
+    fn apply_if<const N: usize>(
+        &self,
+        pieces: &[Piece<N>],
+        fields: Fields<'_>,
+        is_on_the_ground: bool,
+        unseen: i64,
+        fits: &dyn Fn(&[Piece<N>]) -> Result<(), LiftError>,
+    ) -> Result<Vec<Piece<N>>, LiftError> {
         let fields = fields.for_form(is_on_the_ground);
         if is_on_the_ground && self.cm.iter().any(|h| *h < 0) {
-            return self.for_form(true).apply(pieces, fields, true, unseen);
+            let form = self.for_form(true);
+            return form.apply_if(pieces, fields, true, unseen, fits);
         }
         if self.is_level() && fields.is_empty() {
             return Ok(pieces.to_vec());
@@ -389,16 +404,15 @@ impl Lift {
                 return Err(LiftError::TooMany);
             }
         }
-        let sides = if is_on_the_ground {
-            self.sides(&cut)
-        } else {
-            Vec::new()
-        };
-        for c in cut.iter_mut().flat_map(|p| &mut p.corners) {
+        let mut lifted = cut.clone();
+        for c in lifted.iter_mut().flat_map(|p| &mut p.corners) {
             c.at[1] += self.at(c.at[0], c.at[2]);
         }
-        cut.extend(sides);
-        Ok(cut)
+        fits(&lifted)?;
+        if is_on_the_ground {
+            lifted.extend(self.sides(&cut));
+        }
+        Ok(lifted)
     }
 
     /// A piece inside of one field, along the field's fold.
@@ -699,7 +713,14 @@ pub fn change_ground(
     fields: Fields<'_>,
     is_on_the_ground: bool,
 ) -> Result<Shape, LiftError> {
-    let lifted = lift.apply(&pieces_of(base), fields, is_on_the_ground, 0)?;
+    let fits = |lifted: &[Piece<0>]| {
+        let all = lifted.iter().flat_map(triangles);
+        match too_many(all.map(|t| t.map(|c| c.at))) {
+            Some(n) => Err(ShapeError::TooManyTriangles(n).into()),
+            None => Ok(()),
+        }
+    };
+    let lifted = lift.apply_if(&pieces_of(base), fields, is_on_the_ground, 0, &fits)?;
     if lifted.is_empty() {
         return Err(LiftError::NothingLeft);
     }

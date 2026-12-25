@@ -35,6 +35,7 @@ fn block([id, x, y, z, turn]: [u8; 5]) -> Block {
         id,
         cell: [x, y, z],
         turn,
+        own: None,
     }
 }
 
@@ -277,6 +278,7 @@ fn a_road_ends_where_one_would_say() {
                     id: p.id,
                     cell: [10, y, 8],
                     turn: 0,
+                    own: None,
                 };
                 if rules.can_stand(env, b).is_err() {
                     continue;

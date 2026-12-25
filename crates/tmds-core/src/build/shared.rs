@@ -7,8 +7,9 @@
 //! that was cut in two, with its halves moved apart, is found in two rounds.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
-use super::{Block, Layout, MAX_BLOCKS, Rules};
+use super::{Block, Carried, Layout, MAX_BLOCKS, OwnKey, Rules};
 use crate::pieces::Environment;
 use crate::tracks::{
     GRID_SIZE, TrackError, TrackSource, TrackTable, evaluate_chunk, read, read_track_table,
@@ -37,6 +38,7 @@ impl GameTrack {
             id: p.id,
             cell: p.cell,
             turn: p.rotation,
+            own: None,
         });
         let blocks: Vec<Block> = blocks.collect();
         let layout = Layout::from_blocks(table.environment, &blocks)?;
@@ -81,12 +83,19 @@ pub struct Part {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Row {
     /// Blocks of the game: which of the [`Shared::from`], the first one in the game's order, and how many follow each other.
-    Run {
-        of: usize,
-        first: usize,
-        len: usize,
-    },
+    Run { of: usize, first: usize, len: usize },
+    /// Always as the game's block: what stands there of one's own [`Shared::wears`] says.
     Own(Block),
+}
+
+/// Blocks that follow each other in the list and wear the same one of one's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Worn {
+    /// By its place in the list of all blocks, those of runs included.
+    pub first: usize,
+    pub len: usize,
+    /// Which of the [`Shared::own`].
+    pub of: usize,
 }
 
 /// A track without what is the game's. One row after the other they are its list of blocks.
@@ -95,6 +104,9 @@ pub struct Shared {
     pub environment: Environment,
     pub from: Vec<Part>,
     pub rows: Vec<Row>,
+    /// The blocks of one's own that stand on it, each once.
+    pub own: Vec<Arc<Carried>>,
+    pub wears: Vec<Worn>,
 }
 
 /// Blocks in common: the place in the track, and the number in the game track.
@@ -105,8 +117,8 @@ pub type Same = Vec<(usize, usize)>;
 pub struct Found {
     /// The largest part first, each with the blocks in common.
     pub parts: Vec<(Part, Same)>,
-    /// So many blocks are different from the game track of the largest part, moved and turned as that lies: one's own, somewhere else, or taken away. `None`:
-    /// nothing is the game's.
+    /// So many blocks are different from the game track of the largest part, moved and turned as that lies: one's own, somewhere else, or taken away; and those in whose place one of
+    /// one's own stands. `None`: nothing is the game's.
     pub changed: Option<usize>,
 }
 
@@ -127,6 +139,8 @@ pub enum NotWhole {
     TooMany,
     #[error("a block of {0} would be outside the building area")]
     Outside(String),
+    #[error("a block of somebody's own stands where it can't")]
+    Worn,
 }
 
 /// Twice the middle of what a block fills, on the ground, in cells; its height; and how it is turned. A block's cell lies in another corner after a turn, and its
@@ -225,7 +239,8 @@ fn as_the_game_has_it(left: &[(usize, Block)], game: &[Block]) -> Same {
     same
 }
 
-/// What of this track is the game's. `solves`: the puzzle that it is a solution of. Its blocks are the game's then, however few they are.
+/// What of this track is the game's. **One's own blocks are compared as the game's block that they stand for:** a track of the game with hills on it is still laid out as the
+/// game has it. `solves`: the puzzle that it is a solution of. Its blocks are the game's then, however few they are.
 ///
 /// A track of the game with fewer than [`OF_A_SMALL_ONE`] blocks is found if all of it is there: there are three, and each is a puzzle. `begun_from`: what the track says
 /// that it was begun from. **That is only a hint, and only makes it stricter:** of such a small one a pair of its blocks is enough then, and of all others it changes nothing.
@@ -241,13 +256,20 @@ pub fn find(
     let games: Vec<(&GameTrack, Vec<Block>)> = of_env
         .map(|g| (g, g.layout.blocks().map(|(_, b)| b).collect()))
         .collect();
-    let mut left: Vec<(usize, Block)> = layout.blocks().collect();
+    let plain = layout.blocks().map(|(place, b)| (place, b.plain()));
+    let mut left: Vec<(usize, Block)> = plain.collect();
     let mut parts: Vec<(Part, Same)> = Vec::new();
+    // Each place with one of one's own is another one to drive on.
+    let differs = |same: &Same, of: usize| {
+        let wears =
+            |(place, _): &&(usize, usize)| layout.get(*place).is_some_and(|b| b.own.is_some());
+        layout.len() - same.len() + of - same.len() + same.iter().filter(wears).count()
+    };
     let mut changed = None;
     if let Some((g, blocks)) = games.iter().find(|(g, _)| Some(g.source) == solves) {
         let same = as_the_game_has_it(&left, blocks);
         left.retain(|(place, _)| !same.iter().any(|(p, _)| p == place));
-        changed = Some(layout.len() - same.len() + blocks.len() - same.len());
+        changed = Some(differs(&same, blocks.len()));
         let shift = Shift {
             rotation: 0,
             moved: [0; 3],
@@ -274,7 +296,7 @@ pub fn find(
         }
         if let Some((g, of, shift, same)) = best {
             left.retain(|(place, _)| !same.iter().any(|(p, _)| p == place));
-            changed.get_or_insert(layout.len() - same.len() + of - same.len());
+            changed.get_or_insert_with(|| differs(&same, of));
             let track = g.source;
             parts.push((Part { track, shift }, same));
         } else if !are_small {
@@ -288,16 +310,35 @@ pub fn find(
     }
 }
 
-/// The track without what is the game's.
+/// The track without what is the game's. **Its own blocks are as the layout has them:** whoever gives it away has made them ready for that ([`Carried::to_give`]).
 pub fn pack(layout: &Layout, found: &Found) -> Shared {
     let mut of: HashMap<usize, (usize, usize)> = HashMap::new();
     for (part, (_, same)) in found.parts.iter().enumerate() {
         of.extend(same.iter().map(|(place, n)| (*place, (part, *n))));
     }
     let mut rows: Vec<Row> = Vec::new();
-    for (place, b) in layout.blocks() {
+    let own: Vec<Arc<Carried>> = layout
+        .own()
+        .into_iter()
+        .map(|(o, _)| Arc::clone(o))
+        .collect();
+    let mut wears: Vec<Worn> = Vec::new();
+    for (i, (place, b)) in layout.blocks().enumerate() {
+        if let Some(of) = b
+            .own
+            .and_then(|key| own.iter().position(|o| o.key() == key))
+        {
+            match wears.last_mut() {
+                Some(w) if w.of == of && w.first + w.len == i => w.len += 1,
+                _ => wears.push(Worn {
+                    first: i,
+                    len: 1,
+                    of,
+                }),
+            }
+        }
         let Some(&(part, n)) = of.get(&place) else {
-            rows.push(Row::Own(b));
+            rows.push(Row::Own(b.plain()));
             continue;
         };
         match rows.last_mut() {
@@ -313,6 +354,8 @@ pub fn pack(layout: &Layout, found: &Found) -> Shared {
         environment: layout.environment(),
         from: found.parts.iter().map(|(p, _)| p.clone()).collect(),
         rows,
+        own,
+        wears,
     }
 }
 
@@ -354,10 +397,11 @@ pub fn unpack(rules: &Rules<'_>, s: &Shared, games: &[GameTrack]) -> Result<Layo
             return Err(NotWhole::TooMany);
         }
     }
+    let worn = who_wears(s, count)?;
     let mut all = Vec::with_capacity(count);
     for r in &s.rows {
         match r {
-            Row::Own(b) => all.push(*b),
+            Row::Own(b) => all.push(b.plain()),
             Row::Run { of, first, len } => {
                 let (name, shift, blocks) = &from[*of];
                 for b in &blocks[*first..*first + *len] {
@@ -367,7 +411,34 @@ pub fn unpack(rules: &Rules<'_>, s: &Shared, games: &[GameTrack]) -> Result<Layo
             }
         }
     }
-    Layout::from_blocks(env, &all).ok_or(NotWhole::TooMany)
+    // Before the layout puts them in the game's order.
+    for (b, own) in all.iter_mut().zip(worn) {
+        b.own = own;
+    }
+    // Not too many any more: one of them stands for another block than the one that it is worn by.
+    Layout::with_own(env, &all, s.own.iter().cloned()).ok_or(NotWhole::Worn)
+}
+
+/// For each of so many blocks the one of one's own that stands there. Nobody writes a place twice, nor a block that stands nowhere.
+fn who_wears(s: &Shared, count: usize) -> Result<Vec<Option<OwnKey>>, NotWhole> {
+    let mut worn = vec![None; count];
+    let mut is_used = vec![false; s.own.len()];
+    for w in &s.wears {
+        let own = s.own.get(w.of).ok_or(NotWhole::Worn)?;
+        is_used[w.of] = true;
+        let end = w.first.checked_add(w.len).filter(|_| w.len > 0);
+        let places = end.and_then(|end| worn.get_mut(w.first..end));
+        for place in places.ok_or(NotWhole::Worn)? {
+            if place.replace(own.key()).is_some() {
+                return Err(NotWhole::Worn);
+            }
+        }
+    }
+    is_used
+        .iter()
+        .all(|is| *is)
+        .then_some(worn)
+        .ok_or(NotWhole::Worn)
 }
 
 #[cfg(test)]

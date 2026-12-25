@@ -48,6 +48,17 @@ pub enum RecipeError {
     Lift(#[from] LiftError),
 }
 
+impl RecipeError {
+    /// Whether nothing is wrong with it, but only a later version can make the block.
+    pub fn is_newer(&self) -> bool {
+        use LiftError::{GroundRule, HoleRule, Rule};
+        matches!(
+            self,
+            Self::Newer(_) | Self::Lift(Rule(_) | GroundRule(_) | HoleRule(_))
+        )
+    }
+}
+
 /// What is lifted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Base {
@@ -94,6 +105,11 @@ impl Recipe {
             open_ends: None,
             more: Map::new(),
         }
+    }
+
+    /// Without what is only a word for the editor: it changes no shape, and can be any text.
+    pub(crate) fn forget_open_ends(&mut self) {
+        self.open_ends = None;
     }
 
     /// Whether everything in it is known here. Only then the shapes can be made anew.

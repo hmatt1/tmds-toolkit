@@ -10,12 +10,13 @@ use std::sync::Arc;
 
 use eframe::egui;
 use tmds_core::build::{Block, Cells};
-use tmds_core::custom::{CustomTrack, Missing};
+use tmds_core::custom::Missing;
 use tmds_core::tracks::{CustomSource, HudTime, Track};
 use tmds_session::build::PlaceAt;
 use tmds_session::{Buttons, Does, DriveStart, DriveStop, Wheel};
 
 use super::super::drive::card;
+use super::super::hills::Hills;
 use super::super::{DataState, Opened, TracksView, scene};
 use super::{Work, hand, solving, words};
 use crate::touch::SMALL;
@@ -87,20 +88,19 @@ impl Work {
         let (DataState::Ready(data), Some(rom)) = (&v.state, &v.rom) else {
             return Err("no game is open".into());
         };
-        let packed = {
+        let built = {
             let s = v.playback.state();
             let record = s.building.record(self.number).ok_or("it is gone")?;
             let (track, game) = ((&*self.track, record), (&*data.library, &**rom));
             if let Some(solution) = solving::placed(&self.kit, track, game, v.options)? {
                 return Ok(solution);
             }
-            self.kit.packed(&self.track, record)
+            self.kit.to_place(&self.track, record)
         };
-        let packed = packed.map_err(|e| e.message)?;
-        let (from, time) = (CustomSource::PackedFile, packed.header.time_of_day);
-        let placed = rom.with_views(|_, vfs| {
-            CustomTrack::load(&data.library, vfs, from, &packed, time, v.options)
-        })?;
+        let built = built.map_err(|e| e.message)?;
+        let (from, time) = (CustomSource::PackedFile, built.packed.header.time_of_day);
+        let placed =
+            rom.with_views(|_, vfs| built.load(&data.library, vfs, from, time, v.options))?;
         Ok(placed.map_err(|e| e.to_string())?.track)
     }
 }
@@ -155,8 +155,10 @@ impl TracksView {
             place => place.flatten(),
         };
         self.time_of_day = track.table.time_of_day;
+        let work = self.builder.work.as_ref();
+        let hills = work.map(|w| Hills::of(&w.track.layout)).unwrap_or_default();
         let bare = track;
-        // Whoever tries out what they build drives on the game's blocks: with another ground it would be another track than the one that is built.
+        // Whoever tries out what they build drives on what the track says: with a block from *Use it on a track* it would be another one.
         let track = self.dressed_in_looks(&bare);
         let (markers, labels) = scene::markers(&track);
         let marked = (Arc::clone(&track), markers);
@@ -167,6 +169,7 @@ impl TracksView {
             labels,
             stock: None,
             own: None,
+            hills,
             track,
             bare,
         });

@@ -660,6 +660,13 @@ fn models_export(host: &dyn Host, who: Caller, params: Json) -> Result<Json, Err
     let p: ModelsExport = read(params)?;
     let own = host.session().own_track(&p.what, who);
     let own = own.transpose().map_err(|e| e.with("field", "what"))?;
+    // A model of it would have the game's blocks in their place.
+    if own.as_ref().is_some_and(|t| !t.wears.is_empty()) {
+        let text =
+            "this track has blocks of your own: such a track can't be saved as a 3D model yet";
+        let e = Error::invalid(text).with("field", "what");
+        return Err(e.with("why", "own_blocks"));
+    }
     let what = crate::what(&p.what);
     if own.is_none() && what.is_none() {
         let text = format!("what: name {}", wanted::EXAMPLES);
@@ -674,7 +681,7 @@ fn models_export(host: &dyn Host, who: Caller, params: Json) -> Result<Json, Err
     };
     let game = host.tracks()?;
     let made = match (&own, &what) {
-        (Some(track), _) => game.model_of_own(track, &wishes),
+        (Some(track), _) => game.model_of_own(&track.packed, &wishes),
         (None, Some(what)) => game.model(what, &wishes),
         (None, None) => Err(Refused::NotFound("there is no such thing".into())),
     };

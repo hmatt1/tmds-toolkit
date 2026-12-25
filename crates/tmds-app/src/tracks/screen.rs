@@ -257,6 +257,7 @@ impl Screen {
         drop(renderer);
         let more = more(&self.picture);
         let e = &self.picture.errors;
+        let unworn = self.picture.stage().and_then(|s| s.unworn.clone());
         gpu.paint(
             ui,
             rect,
@@ -265,6 +266,7 @@ impl Screen {
                 &self.picture.lines.error,
                 &self.picture.lab.error,
                 &e.render,
+                &unworn,
                 &more,
             ],
         );

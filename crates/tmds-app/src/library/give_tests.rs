@@ -1,6 +1,8 @@
 //! Giving a track away and taking one in the whole app (`docs/studio/track-builder.md` 4.6): the way of the file from one library to another. What it is made of is in the game, so these need
 //! the ROM.
 
+use tmds_core::blocks::BlockFile;
+
 use super::super::own_block_tests::{hill, made_up};
 use super::*;
 use crate::library::index::{ASKED, FILE, PROGRAM, how};
@@ -573,4 +575,187 @@ fn a_block_of_ones_own_goes_to_a_friend() {
         b.w.text.contains("is in your library now")
     });
     b.says("Its block \"Bumps 2\" is in your library as well.");
+}
+
+impl App {
+    /// Stadium A1 as it is, with this block in place of so many of its straights.
+    fn hilly_track(&mut self, file: &BlockFile, count: usize) -> TrackSource {
+        self.call("build.copy", json!({ "of": OF, "name": "Annas Hof" }));
+        let got = self.call("build.get", json!({ "track": "t1" }));
+        let list = got["list"].as_array().expect("a list").iter();
+        let all = list.filter(|b| b["block"] == "sta/0x02").take(count);
+        let all: Vec<Json> = all
+            .map(|b| json!({ "block": b["block"], "cell": b["cell"] }))
+            .collect();
+        assert_eq!(all.len(), count);
+        let own = tmds_core::build::Carried::of(file).expect("a recipe");
+        let wear = json!({ "track": "t1", "blocks": all, "own": own.json() });
+        self.call("build.wear", wear);
+        self.rest();
+        self.race_of(1)
+    }
+
+    fn own_blocks(&self) -> Vec<String> {
+        let index = self.app.desk.library.index().into_iter();
+        let all = index.flat_map(Index::kept);
+        let all = all.filter(|i| i.kind == crate::library::index::BLOCK);
+        all.map(|i| i.name.clone()).collect()
+    }
+
+    fn more(&mut self) {
+        let mut all = self.w.places.iter();
+        let more = all
+            .find(|(t, _)| t.trim() == "More")
+            .map(|(t, _)| t.clone());
+        self.press(&more.expect("the menu"));
+        self.turns(2);
+    }
+}
+
+/// The whole way of a track of the game with hills on it: the file has neither the layout nor a shape, the friend's game makes the hills, and they drive on the very same track.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_track_with_hills_goes_to_a_friend() {
+    let mut a = with_game(&Memory::default());
+    let file = hill("Annas Huegel", 1, 150);
+    let track = a.hilly_track(&file, 5);
+    a.on_built(track);
+    a.drive(420);
+    a.share();
+    a.says("This track goes on from Stadium A1.");
+    a.says("\"Annas Huegel\", in 5 places.");
+    a.says("Only what you have done to the game's blocks goes along.");
+    assert!(!a.w.text.contains("That can't be shared yet"));
+    let (_, plain) = a.save_it();
+    let text = text_of(&plain);
+    assert!(
+        !text.contains("Annas") && !text.contains("sta/0x04"),
+        "{text}"
+    );
+    let j: Json = serde_json::from_str(&text).expect("JSON");
+    let rows = j["blocks"].as_array().expect("a list");
+    let is_run = |r: &Json| r.as_array().is_some_and(|r| r.len() == 3);
+    assert!(rows.iter().all(is_run), "none of the game's blocks: {text}");
+    // Nor the shape, however somebody would write it down.
+    let shape = file.block.ground.shape.as_ref().expect("a shape").bytes();
+    for i in 0..3 {
+        let part = tmds_session::to_base64(&shape[i..i + 24]);
+        assert!(!text.contains(&part));
+    }
+    println!("{} bytes", plain.len());
+    a.press("What this block is called");
+    a.press("not finished, \"Drive 1\"");
+    assert!(
+        !a.sees("Blocks of your own"),
+        "the drive needs none beside the track"
+    );
+    let (_, whole) = a.save_it();
+    assert!(text_of(&whole).contains("Annas Huegel"));
+    drop(a);
+
+    let memory = Memory::default();
+    let mut b = with_game(&memory);
+    b.add_file("Hof.tmdstrack", &plain);
+    b.says("A block without a name, in 5 places.");
+    b.add_file("Hof.tmdstrack", &whole);
+    b.says("\"Annas Huegel\", in 5 places.");
+    b.says("Your own game has just made them.");
+    assert!(!b.w.text.contains("That block is not in the file"));
+    b.press("Keep this block");
+    b.rest();
+    assert_eq!(b.own_blocks(), ["Annas Huegel"]);
+    b.says("The block \"Annas Huegel\" is in your library now.");
+    assert!(
+        !b.w.text.contains("This file is stored"),
+        "the track is not"
+    );
+    assert!(
+        b.names_of_tracks().is_empty(),
+        "the track is not taken by that"
+    );
+    b.app.desk.notices.clear();
+    b.turns(1);
+    b.press("Keep this block");
+    b.rest();
+    b.says("You have this block already: \"Annas Huegel\".");
+    assert_eq!(b.own_blocks().len(), 1);
+    b.press("Open this track");
+    b.rest();
+    assert_eq!(b.open_race(), track.name(), "the same one to drive on");
+    assert_eq!(b.names_there(), ["From a friend"]);
+    b.drive(300);
+    b.app.store_the_last();
+    drop(b);
+    // It is stored with all it needs.
+    let b = with_game(&memory);
+    assert_eq!(b.race_of(1), track);
+}
+
+/// Who has opened the track first finds the block in the builder.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_builder_offers_the_friends_block() {
+    let mut a = with_game(&Memory::default());
+    a.hilly_track(&hill("Annas Huegel", 1, 150), 5);
+    a.share();
+    a.press("What this block is called");
+    let (_, file) = a.save_it();
+    let mut b = with_game(&Memory::default());
+    b.add_file("Hof.tmdstrack", &file);
+    b.press("Open this track");
+    b.rest();
+    b.call("build.open", json!({ "track": "t1" }));
+    b.rest();
+    b.more();
+    b.says("Blocks that only this track has");
+    b.press("Keep this block");
+    b.rest();
+    assert_eq!(b.own_blocks(), ["Annas Huegel"]);
+    if !b.sees("Share it") {
+        b.more();
+    }
+    assert!(
+        b.sees("Share it") && !b.sees("Keep this block"),
+        "{}",
+        b.w.text
+    );
+}
+
+/// Whoever wants to be asked is asked: then the track stays here, and the page says for which block.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_block_whose_maker_wants_to_be_asked_keeps_the_track_here() {
+    use tmds_core::blocks::Licence;
+    let mut file = hill("Theirs", 1, 150);
+    (file.author, file.licence) = (Some("Jo".into()), Some(Licence::Ask));
+    let mut a = with_game(&Memory::default());
+    a.hilly_track(&file, 5);
+    a.share();
+    a.says(
+        "Your block \"Theirs\" can't be given to others: whoever made it wants to be asked first.",
+    );
+    assert!(!a.sees("Save the file"));
+    drop(a);
+    // One that has said so may go, with their name, whatever is ticked.
+    file.licence = Some(Licence::CcBy);
+    let mut a = with_game(&Memory::default());
+    a.hilly_track(&file, 5);
+    a.share();
+    a.says("It goes along with its name, who made it (Jo) and its licence (CC-BY-4.0)");
+    assert!(!a.sees("What this block is called"));
+    let (_, file) = a.save_it();
+    let mut b = with_game(&Memory::default());
+    b.add_file("a.tmdstrack", &file);
+    b.says("\"Theirs\" by Jo (CC-BY-4.0), in 5 places.");
+}
+
+/// Four hills are too few: it is still the game's track, and says so.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn four_hills_are_still_the_games_track() {
+    let mut a = with_game(&Memory::default());
+    a.hilly_track(&hill("Hill", 1, 150), 4);
+    a.share();
+    a.says("This is Stadium A1 as the game has it, but for 4 blocks.");
+    assert!(!a.sees("Save the file"));
 }

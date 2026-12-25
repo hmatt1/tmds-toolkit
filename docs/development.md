@@ -113,6 +113,7 @@ cargo run -p tmds-cli -- vfs ls    "C:\path\to\TrackMania DS (U).nds" Scripts/co
 cargo run -p tmds-cli -- vfs cat   "C:\path\to\TrackMania DS (U).nds" Scripts/config/vehicles.luac > vehicles.luac
 cargo run -p tmds-cli -- vfs extract "C:\path\to\TrackMania DS (U).nds" out\vfs   # --force to reuse a non-empty dir
 cargo run -p tmds-cli -- models export "C:\path\to\TrackMania DS (U).nds" sta/easy/0 out\track.glb   # for Blender; also a block, a car, a model
+cargo run -p tmds-cli -- gbx check Hills.Challenge.Gbx --game "C:\path\to\TrackMania DS (U).nds"   # how much of a track of Nations Forever there is here
 cargo run -p tmds-cli -- models check out\track.glb   # what a .glb is, and what is different here; needs no ROM
 ```
 

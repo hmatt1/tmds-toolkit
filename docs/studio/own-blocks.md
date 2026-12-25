@@ -89,7 +89,7 @@ A plain zip file, not squeezed, laid out as strictly as the exported library, by
 - **It is not believed, but compared:** with a game open, how many triangles have all three corners exactly where one of the game's blocks has them. `tmds blocks check` says it in its first line: *212 of 270 triangles are exactly those of the game's block sta/0x02.* Without a game it says what the file says of itself, and that nobody has compared it. **A look** is known by our notes in the `.glb`, if they are still there, and by comparing (1.2). Of a note only names like `sta/0x02` and `rally/3` are ever shown; anything else is *something unknown of the game*, since a stranger can write there what they like.
 - **From 4 equal triangles on it is *made from* (measured).** The game's corners lie on no round numbers: shapes made of corners on whole metres, flat fields and hills have 2 in common with one of its blocks at most, and all 560 shapes of the game with at least 4 triangles are told as what they are. Which way a triangle faces does not matter. **A shape that somebody has moved or turned as a whole is not found,** and `check` says so.
 - **A lifted block of the game is found as well,** though hardly a triangle of it is left: a hill keeps the corners of the block it was made of, seen from above, also where its triangles were folded. From 8 such places on, if they are half of those where the block has corners, it is *made from* it. Measured with the game's own shapes, every corner lifted and every triangle cut into four: 528 of 560 are told. Of 1120 made-up shapes none is: dense fields meet up to 10 places by chance, but never more than a sixth of a block's.
-- **A block with something of the game in it is for one's own computer.** The page about models (model-import.md 9) says so already: it cannot be shared. The file may exist, the toolkit marks it, and *Share* refuses it. **Later** it can be shared as a difference: only the changed corners, put together from the other person's own game, as the builder does with tracks.
+- **A block with something of the game in it is for one's own computer.** The page about models (model-import.md 9) says so already: it cannot be shared. The file may exist, the toolkit marks it, and *Share* refuses it. **On a track it goes along as a difference** (**built**, [track-builder.md](track-builder.md) 9.6): what was done to its points and grounds, put together by the other person's own game. **Later** also by itself.
 
 ### 1.2 A look beside the game's
 
@@ -151,7 +151,7 @@ let (model, low) = piece.games_models();                   // what the game has 
 |---|---|---|
 | What | On this track every `sta/0x02` is mine | `sta/0x02` and mine stand side by side |
 | Where | Any race or platform track, the game's or an own one | A track that was built here |
-| Kept where | Nowhere: chosen for the open track. The drive says which (4.2) | In the track's file: `needs` 4 (2 is for solutions of puzzles, 3 for the shared track file), a list `own` with `id`, `name`, `stands_for` and both checksums, and `["own/1", 8, 0, 16, 1]` in `blocks` |
+| Kept where | Nowhere: chosen for the open track. The drive says which (4.2) | In the track's file: `needs` 4 (2 is for solutions of puzzles, 3 for the shared track file), a list `own` with `id`, `name`, `stands_for`, both checksums and the recipe, and a list `wears` that says which of `blocks` wear them ([track-builder.md](track-builder.md) 9.3) |
 | On a real DS | M25 *replace*: exactly this, for all tracks (7) | M25 *add*: possible, tried in an emulator, not offered yet (7.7, 7.8) |
 | Proven | 43 drives in the real game | 6 drives in the real game, beside the old block and alone (7.7) |
 | Waits for | nothing | the builder's merge |
@@ -314,7 +314,7 @@ None of it is forbidden. The numbers are how many of the game's own 474 shapes f
 | `outside` | Triangles that reach out of the block's cells by more than 3 m | 0 |
 | `only_from_below` | Triangles that face down where nothing faces up. Loops are left out | 8 |
 | `holes` | Places within the block's cells without ground with ground all around, looked for every half metre; the largest one with its size | 27, all of its blocks called *ObstacleHole* among them |
-| `cracks` | Corners at an open edge less than 5 cm apart | 15 |
+| `cracks` | Corners at an open edge less than 5 cm apart. Not said of a shape that the lifting rule has made (`made` in its recipe): 1 mm at most there, over all blocks | 15 |
 | `many_triangles` | More than any block of the environment has: 360, 372 and 197 | |
 | `not_in_grid`, `grid_not_compared`, `other_grid` | The grid leaves out a triangle; that cannot be said; it is not as it is written today | |
 | `not_what_is_seen` | The block has no look of its own, and what is driven on is more than 5 cm from the game's ground, which is seen: how far at most, and where | |
@@ -354,7 +354,7 @@ For each height with a look of its own, and for a block that has only a recipe: 
 | 2 | Does another **look alone** keep the track, its medals and its best times? | yes: the drive is the same to the last bit |
 | 3 | Part 4 always, or only if somebody agrees? | always. It has checksums only; without it a stored drive could not find its blocks again |
 | 4 | Which way first? | in place of a game's block, chosen for each track |
-| 5 | A block made by changing one of the game's | may exist, is marked, is not shared; later as a difference |
+| 5 | A block made by changing one of the game's | may exist, is marked, is not shared as a file; on a track as a difference |
 
 ## 7. Into the real game: a copy with blocks replaced
 
@@ -396,7 +396,22 @@ Saves elsewhere cannot be seen, so the sentence is always said: *Give the copy a
   `Placement::game_memory` alone would promise too much there: it was made for tracks without ghosts, and in the game's races, with their three medal ghosts, it is 37 to 457 KB too high (compared with the measured ones).
 - **The look comes along** ([model-import.md](model-import.md) 14): near, and in the distance wherever the game has a model for that; without one of its own for the distance the near one is there. `tmds_models::open::block_looks` makes them, and `changes` in `game_copy/blocks.rs` gets them as they are (`ForTheGame`), since `tmds-core` cannot make any.
   **A block that somebody has painted in the block editor is refused without a look that shows it:** it would drive like grass or boost and look like road. A hill without a look is not refused, and it is said that the real game shows its own block as it was. A shape made by hand with another ground than the game's gets the finding of 5.2 and is not refused.
-  What is different on a DS is said for each: fewer colours, too many triangles, pictures that a race has no room for. **A look that cannot be made is refused,** with the way out (`--without ground-look`), and never left out in silence. A block with a look only is fine.
+  What is different on a DS is said for each: fewer colours, too many triangles. **A look that cannot be made is refused,** with the way out (`--without ground-look`), and never left out in silence. A block with a look only is fine.
+
+**Refused with a reason, before anything is written,** because the real game would do it in silence:
+
+| What runs out | When there is no copy | What the game would do |
+|---|---|---|
+| **Room for pictures,** of all blocks of an environment together | more than 34,800 bytes in the Stadium, 47,920 in the Desert, 17,392 in Rally; or more than 13,480, 10,528 and 10,128 for their colours; or more than 45, 48 and 38 pictures ([real-ds.md](real-ds.md) 3.2) | show the block without a picture |
+| **Names** | two different pictures with one name. Ours are named after what is in them, so this takes a ready look from somewhere else | show one of them on both |
+| **Main memory** | one of the game's own tracks would have less than nothing left, by the estimate that is rather too hopeful | freeze |
+| **Room in the archive** | as before: so many bytes are missing | |
+| **What a frame of the DS holds** | one look alone has more than 2048 triangles or squares, or 6144 corners | leave out what comes last |
+
+- **The same picture counts once,** in however many blocks, near and in the distance (`tmds_models::open::pictures_together`). It is counted in the finished files, so also in ready looks of a newer version.
+- **All blocks of an environment are counted as if they stood on one track,** although nobody has to build that. Else a track could lose pictures long after the copy was made, and nothing would say why. Whoever wants more makes two copies.
+- **Only said, not refused:** less than 40 KB of main memory left on a track of the game, or in the game's editor with all of the blocks on one track. That is an estimate.
+- `check` says the same of one block: `fits_into_the_game` is `false` then.
 
 ### 7.3 The patch
 
@@ -533,10 +548,51 @@ The meshes were read out of the running game's memory in all four. Nobody has dr
 
 **Two things came out of that,** and hold for every look, not only for lifted ones ([model-import.md](model-import.md) 14):
 
-- **The landscape's ground costs nothing:** the game loads `misc/<ground>` before the blocks and keeps it (read, `trackSceneLoad`). So grass in the Stadium and sand in the Desert take no room for pictures, and keep their size.
+- **The landscape's ground costs nothing:** the game loads `misc/<ground>` before the blocks and keeps it (read, `trackSceneLoad`; and measured: in the memory of the running game it lies before the first picture of a block, in all 90 races). So grass in the Stadium and sand in the Desert take no room for pictures, and keep their size.
 - **Gloss goes by the material's name:** the game has a list of eleven that do not shine, `DirtRoad` and `RallyGrass` among them. A second material made from such a one was called `own_...` and shone. It gets another name of that list now.
 
-**Not seen yet in the real game** (the emulator is off): any of this. What to look at first: a hill, near and far, and the moment one takes over from the other; two side by side; grass and boost in each environment, with the landscape's grass still there; the same at sunset and one level up; in the game's editor; and a track with ten hills.
+**Rally's raised blocks stand on pillars** (23 blocks), and the game leaves those as high as they were. So where such a block goes up, its look has walls down to the pillar (`lift::down_to_its_pillar`), near and in the distance. Without them one saw the sky in between; that was found in the real game (7.11). Only the look has them: what is driven on is as before, and so are drives.
+**A file that was made before that has the gap in its look,** and a copy of the game is made with that look. The window shows such a block by its recipe, so without the gap. Making it anew helps: `tmds blocks lift` with its `recipe.json`.
+
+### 7.11 Seen in the real game (melonDS, 2026-12-25)
+
+**The game's own code drew it, in an emulator. No DS, DSi or 3DS has shown it,** and what an emulator draws can differ from a console in single pixels, and in how fast it is.
+
+`tools/emulator-trace/looks_in_game.py` plays 34 scenes, hidden and silent, in 10 minutes ([emulator-trace.md](emulator-trace.md)). The sheets of all scenes with own blocks were looked at.
+
+| Copy | Its blocks |
+|---|---|
+| `hills` | the plain straight as a hill of 1 m: `sta/0x02`, `des/0x02`, `ral/0x02` |
+| `paint` | the boost block as a hill, with a stripe of the landscape's ground and a boost in the middle: `sta/0x08`, `des/0x08`, `ral/0x4c` |
+| the original | nothing: to compare with |
+
+| Scenes | What was seen |
+|---|---|
+| `hills-sta`, `-des`, `-ral`: eleven hills in the road, three abreast at one place | The hills are there from afar. **No gap** where two meet, side by side or one behind the other. Kerbs and rails go over them |
+| **The change from the simple model to the near one,** a picture at each frame, and the game's own number for each block (`TrackPiece::detailLevel`) | It comes at the same distances as in the original, mostly 64 to 101 m away. No hill jumps |
+| `paint-...` at day, sunset and sunrise | Paint near and far, on the slope as well. The arrows point the way the car drives. Nothing white, grey or without a picture, no gloss |
+| `air-sta`, `-des`, `-ral`: five cells up | As on the ground. Rally's pillars: see 7.10, repaired and seen again |
+| `editor-...` | The hills in the game's editor from above and from the side, and in its test drive. **The bar still has the old icon** |
+
+**Three things that look like mistakes and are the game's own:**
+
+- **Painted sand is redder at sunset than the desert beside it.** The game lights blocks, but not the landscape: that has one fixed colour for each time of day. So painted ground has the light of the road that it is on. It shows most in the Desert at sunset, hardly in the Stadium and not in Rally.
+- **A dark line, one pixel high, between two raised blocks** in some pictures: in 17 of 449 of the original in Rally, in 14 of 459 with hills.
+- **A boost block has a direction.** Put down the other way round its arrows point at the car, as with the game's own.
+
+**Read out of the running game** in each scene, all as expected:
+
+- **The finish at the same time as in our simulation, to the last bit,** in all 27 races, 15 of them with own blocks.
+- As many own pictures as the toolkit has counted, with as many bytes more than in the original at the same time of day.
+- The landscape's ground is loaded, and nothing was left out of a picture for want of room. **But it came close:** 1986 of 2048 triangles and squares, and 5658 of 6144 corners, with the Stadium's boost block as a hill seven times on one track, raised, in the editor's test drive (`editor-air-sta`). That block is a rich one before anybody lifts it. Eleven hills of the plain straight and three beside them had 1012 and 3058 at most.
+
+**Not seen in the real game:**
+
+- a real DS;
+- other shapes than a hill of 1 m, holes, gravel and *engine off*;
+- other blocks than these six, and none of more than one cell;
+- a look that is not made by lifting, on a block of the Desert or Rally;
+- a race against the three medal ghosts with such blocks, and two consoles with each other.
 
 ## 8. In the window
 

@@ -1,7 +1,7 @@
 //! What the builder's hand does, without a window: which block it holds, where that would stand, which open end is next, and what is seen of it under the
 //! pointer.
 
-use tmds_core::build::{Block, Cells, End, Layout, Offer, Puzzle};
+use tmds_core::build::{Block, Cells, End, Layout, Offer, OwnKey, Puzzle};
 use tmds_core::pieces::{EnvCatalog, Environment, Role};
 use tmds_render::Camera;
 use tmds_render::math::{cross, normalize, sub};
@@ -16,10 +16,35 @@ const GRID: i32 = 20;
 /// So many columns from where a block goes on from the end it still snaps to it.
 const SNAPS: i32 = 2;
 
+/// Which block: one of the game, or one of somebody's own that is made from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct What {
+    pub id: u8,
+    pub own: Option<OwnKey>,
+}
+
+/// The game's.
+impl From<u8> for What {
+    fn from(id: u8) -> Self {
+        Self { id, own: None }
+    }
+}
+
+impl What {
+    pub fn of(b: Block) -> Self {
+        Self {
+            id: b.id,
+            own: b.own,
+        }
+    }
+}
+
 /// A block in the hand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hand {
     pub id: u8,
+    /// The one of somebody's own that it is.
+    pub own: Option<OwnKey>,
     /// Quarter turns, where it stands freely.
     pub turn: u8,
     /// Which of the ways to go on from the end.
@@ -44,6 +69,7 @@ impl Hand {
     pub fn new(id: u8, is_picked: bool) -> Self {
         Self {
             id,
+            own: None,
             turn: 0,
             way: 0,
             is_picked,
@@ -59,11 +85,19 @@ impl Hand {
     /// One that stands there, picked up as it stands.
     pub fn picked_up(b: Block) -> Self {
         Self {
+            own: b.own,
             turn: b.turn,
             is_free: true,
             is_turned: true,
             from: Some(b),
             ..Self::new(b.id, true)
+        }
+    }
+
+    pub fn what(&self) -> What {
+        What {
+            id: self.id,
+            own: self.own,
         }
     }
 }
@@ -172,6 +206,7 @@ pub fn around(
         id: hand.id,
         cell: [u8::try_from(x).ok()?, row.max(low), u8::try_from(z).ok()?],
         turn: hand.turn,
+        own: None,
     })
 }
 
@@ -207,7 +242,7 @@ fn instead(kit: &BlockKit, layout: &Layout, hand: &Hand, [x, z]: [i32; 2]) -> Op
     })
 }
 
-/// `puzzle`: the one that the track is to solve, whose rules hold as well. `over`: the column under the pointer; `None` while it is elsewhere, or on a phone
+/// `layout`: has the block of one's own that is in the hand. `puzzle`: the one that the track is to solve, whose rules hold as well. `over`: the column under the pointer; `None` while it is elsewhere, or on a phone
 /// before the first tap.
 pub fn see(
     (kit, puzzle): (&BlockKit, Option<&Puzzle>),
@@ -225,7 +260,8 @@ pub fn see(
         cells.is_ok_and(|all| all.iter().any(|c| away(c) <= SNAPS))
     };
     let env = layout.environment();
-    let is_one_way = has_direction(kit.library().catalog.env(env), hand.id);
+    // A hill can be steeper on one side.
+    let is_one_way = hand.own.is_some() || has_direction(kit.library().catalog.env(env), hand.id);
     // Whoever has turned or raised it has it back on the road as soon as it is there as the road goes.
     let is_as_it_goes = |b: &Block| {
         let turned = Block {
@@ -254,6 +290,11 @@ pub fn see(
             (instead(kit, layout, hand, over?).unwrap_or(free), false)
         }
     };
+    // It fits as the game's block does, from which it is made.
+    let block = Block {
+        own: hand.own,
+        ..block
+    };
     // Where it was it can always stay. In two tracks of the game a block stands on the ground that the editor only lets stand above it.
     if let Some(from) = hand.from {
         let is_there =
@@ -269,13 +310,15 @@ pub fn see(
     Some(Seen {
         block,
         snaps,
-        result: kit.put_in(
-            puzzle,
-            layout,
-            block,
-            hand.from.and_then(|b| place_of(layout, b)),
-            true,
-        ),
+        result: kit
+            .put_in(
+                puzzle,
+                layout,
+                block,
+                hand.from.and_then(|b| place_of(layout, b)),
+                true,
+            )
+            .and_then(|(new, gone)| kit.has_room_for(&new).map(|()| (new, gone))),
     })
 }
 
@@ -453,6 +496,7 @@ mod tests {
             id: 4,
             cell: [8, 0, 12],
             turn: 0,
+            own: None,
         });
         (kit, l)
     }
@@ -477,6 +521,7 @@ mod tests {
             id: 1,
             cell: [8, 0, 11],
             turn: 0,
+            own: None,
         };
         // Also while the pointer is over the list.
         assert_eq!(see(&hand, None, 0), Some((next, true)));
@@ -509,6 +554,7 @@ mod tests {
                 id,
                 cell: [8, 0, z],
                 turn: 0,
+                own: None,
             };
             l.put(b);
             b
@@ -583,6 +629,7 @@ mod tests {
                 id: 1,
                 cell: [8, 0, z],
                 turn: 0,
+                own: None,
             });
         }
         let cells = kit.rules().cells(&l).expect("whole");

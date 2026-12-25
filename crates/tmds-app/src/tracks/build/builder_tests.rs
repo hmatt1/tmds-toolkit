@@ -12,6 +12,8 @@ use crate::viewers::SourceView as _;
 
 #[path = "solving_tests.rs"]
 mod solving_tests;
+#[path = "yours_tests.rs"]
+mod yours_tests;
 
 const DESKTOP: [u32; 2] = [1280, 800];
 const PHONE: [u32; 2] = [390, 700];
@@ -327,6 +329,7 @@ fn a_crowded_place_is_told_once() {
                 id,
                 cell: [3, y, 3],
                 turn: 0,
+                own: None,
             };
             rules.can_stand(w.env(), b).is_ok()
                 && rules.footprint(w.env(), b).is_ok_and(|c| c.len() == 1)
@@ -540,6 +543,38 @@ fn a_finger_gets_at_both_ends_of_a_road() {
         for i in 0..=last {
             s.tap_block(i);
         }
+    }
+}
+
+/// What can be done with a chosen block is in the picture, on every phone.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_buttons_of_a_chosen_block_fit() {
+    for size in [[360, 560], PHONE, [640, 300], [844, 390], [820, 1180]] {
+        let w = Window::new(None, size);
+        crate::phone::has_no_mouse(&w.ctx);
+        crate::touch::set_used(&w.ctx, true);
+        let mut s = Site::with(w);
+        for _ in 0..3 {
+            s.tap_on("Put it here");
+            s.wait();
+        }
+        s.tap_on("Put back");
+        // A straight: a start has fewer.
+        s.tap_block(3);
+        let id = s.v.view_id.expect("a picture");
+        let picture = s.w.ctx.read_response(id).expect("drawn").rect;
+        for name in ["Move", "Remove", "Change this block", "Drive from here"] {
+            let at = s.w.find(name);
+            let is_in = at.is_some_and(|at| picture.contains_rect(at.expand(6.0)));
+            assert!(
+                is_in,
+                "{size:?}: {name} is at {at:?}, and the picture {picture:?}"
+            );
+        }
+        s.tap_on("Change this block");
+        s.frames(3);
+        assert!(s.v.shaper.is_open(), "{size:?}");
     }
 }
 
@@ -1694,6 +1729,7 @@ fn a_track_that_is_too_much_for_the_original_game() {
                 id,
                 cell: [(i % 20) as u8, low, (i / 20) as u8],
                 turn: 0,
+                own: None,
             });
             let is_free = |b: &Block| rules.is_free(&layout, &cells, *b) == Ok(true);
             let found = places.into_iter().find(is_free);
@@ -1800,6 +1836,7 @@ fn a_track_that_is_too_much_for_the_games_editor() {
                 id,
                 cell: [(i % 20) as u8, low, (i / 20) as u8],
                 turn: 0,
+                own: None,
             });
             let is_beside = |b: &Block| {
                 let all = rules.footprint(env, *b).unwrap_or_default();
@@ -2257,6 +2294,7 @@ fn from_here_is_on_the_road() {
                     id: p.id,
                     cell: p.cell,
                     turn: p.rotation,
+                    own: None,
                 };
                 for ahead in [[0.1, -1.0], [-0.1, 1.0], [1.0, 0.1], [-1.0, -0.1]] {
                     let begun = std::time::Instant::now();

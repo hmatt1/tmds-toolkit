@@ -1476,6 +1476,95 @@ fn a_file_of_the_game_with_a_picture_of_ones_own() {
     }
 }
 
+/// The game goes by a picture's name, has places for so many, and says nothing if one does not fit.
+#[test]
+fn pictures_of_several_blocks_are_counted_together() {
+    use together::{NotTogether, Pictures, beside};
+    let look = |model: &DsModel, far| BlockLook {
+        raised: false,
+        far,
+        bytes: write(model, &[]).expect("written").bytes.into(),
+        writer: LOOK_WRITER,
+        said: Vec::new(),
+        has_the_games_lamps: false,
+        polygons: 1,
+        corners: 4,
+    };
+    let named = |name: &str, colours| {
+        let mut model = two_materials(colours, false);
+        let DsPicture::Own { name: own, .. } = &mut model.pictures[1] else {
+            panic!("ours");
+        };
+        *own = name.into();
+        model
+    };
+    let games = BTreeSet::from(["t0".to_owned()]);
+    let count = |blocks: &[&[BlockLook]]| beside(Environment::Stadium, blocks, &games);
+    // Near and in the distance, and in another block as well: once. 16 x 8 in 16 colours, and in 4.
+    let one = two_materials(16, false);
+    let one = [look(&one, false), look(&one, true)];
+    let two = [look(&named("own_other", 4), false)];
+    let sum = |count, bytes, colours| Pictures {
+        count,
+        bytes,
+        colours,
+    };
+    assert_eq!(count(&[]), Ok(sum(0, 0, 0)));
+    assert_eq!(count(&[&one, &one, &[]]), Ok(sum(1, 64, 32)));
+    assert_eq!(count(&[&one, &two]), Ok(sum(2, 96, 48)));
+    // One name for two pictures: other pixels, and also if only a colour is another one.
+    let mut painted = two_materials(16, false);
+    let DsPicture::Own { colours, .. } = &mut painted.pictures[1] else {
+        panic!("ours");
+    };
+    colours[3] = Rgb5::new(1, 2, 3);
+    for other in [named("own_12345678", 4), painted] {
+        let no = NotTogether::OneName {
+            picture: "own_12345678".into(),
+            blocks: [0, 2],
+        };
+        assert_eq!(count(&[&one, &two, &[look(&other, false)]]), Err(no));
+    }
+    // As many as there are places, and one more.
+    let many = |n: usize| -> Vec<Vec<BlockLook>> {
+        let one = |i| vec![look(&named(&format!("own_{i}"), 4), false)];
+        (0..n).map(one).collect()
+    };
+    let all = |looks: &[Vec<BlockLook>], e| {
+        beside(
+            e,
+            &looks.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+            &games,
+        )
+    };
+    for e in Environment::ALL {
+        let left = Pictures::left(e).count;
+        assert!(all(&many(left), e).is_ok(), "{e:?}");
+        let no = Err(NotTogether::TooMany(sum(
+            left + 1,
+            32 * (left + 1),
+            16 * (left + 1),
+        )));
+        assert_eq!(all(&many(left + 1), e), no);
+    }
+    // Large ones, 64 x 64 in 16 colours: 16 of them in the Stadium (real-ds.md 3.2).
+    let large = |n: usize| -> Vec<Vec<BlockLook>> {
+        let one = |i| {
+            let mut model = named(&format!("own_{i}"), 16);
+            let DsPicture::Own { size, texels, .. } = &mut model.pictures[1] else {
+                panic!("ours");
+            };
+            *size = [64, 64];
+            *texels = (0..64 * 64).map(|k| (k % 16) as u8).collect();
+            vec![look(&model, false)]
+        };
+        (0..n).map(one).collect()
+    };
+    let e = Environment::Stadium;
+    assert_eq!(all(&large(16), e), Ok(sum(16, 32_768, 512)));
+    assert!(matches!(all(&large(17), e), Err(NotTogether::TooMany(_))));
+}
+
 /// **If this fails, the writer makes something else of the same input. Then [`LOOK_WRITER`] has to go up, and these numbers change with it.**
 #[test]
 fn the_same_bytes_for_ever() {

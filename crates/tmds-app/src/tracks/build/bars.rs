@@ -15,6 +15,7 @@ use super::words::{self, Help};
 use super::{Act, TracksView, Work};
 use crate::library::store;
 use crate::sounds::panel::{WITH_CARD, button_with_card};
+use crate::viewers::track::KEEP;
 use crate::widgets::{Scale, Widgets};
 
 /// See [`Act::FromHere`].
@@ -251,10 +252,34 @@ impl TracksView {
             // A list spreads its words over the whole width otherwise.
             w.ui.vertical(|ui| ui.weak(details));
         }
+        self.keep_its_blocks(w);
         w.ui.separator();
         let bin = egui::Button::new("Move to the recycle bin");
         if w.button_here(bin, "It can be put back from there") {
             w.studio().wish(Wish::BinTrack(number));
+        }
+    }
+
+    /// Those that have come with it, and are not in the library: *Yours* has them once they are.
+    fn keep_its_blocks(&self, w: &mut Widgets<'_>) {
+        let Some(work) = &self.builder.work else {
+            return;
+        };
+        let yours = &self.builder.yours;
+        let all = yours.not_kept(&work.track.layout);
+        if all.is_empty() {
+            return;
+        }
+        w.ui.separator();
+        w.ui.strong("Blocks that only this track has");
+        for own in all {
+            w.ui.label(format!("\"{}\"", own.about().name));
+            let hover = "Into your library, to build with it on your other tracks";
+            if w.button_here(egui::Button::new(KEEP), hover)
+                && let Ok(file) = work.kit.file_of(&own)
+            {
+                yours.keeps.replace(Some(std::rc::Rc::new(file)));
+            }
         }
     }
 
@@ -286,7 +311,14 @@ impl TracksView {
         if let Some((said, is_solved)) = self.solving_line(w) {
             (text, color) = (said, if is_solved { READY } else { NEEDS });
         }
-        let is_dead_end = w.dead_end.is_some();
+        // It asks, and stands back behind whatever was just to be said.
+        let newer = self.builder.yours.newer.first();
+        let newer = newer.filter(|_| w.said.is_none() && w.solves.is_none());
+        let asks = newer.is_some();
+        if let Some(n) = newer {
+            (text, color) = (words::newer(&n.name, n.count), NEEDS);
+        }
+        let is_dead_end = w.dead_end.is_some() && !asks;
         let dead_end = is_dead_end.then(|| words::DEAD_END.to_owned());
         let said = w.said.clone().or(dead_end);
         let has_said = said.is_some();
@@ -324,8 +356,21 @@ impl TracksView {
             format!("{n} of {MAX_BLOCKS} blocks")
         };
         let can_go_back = is_dead_end && can_undo;
-        let has_button = !has_said && help != Help::Drive;
-        if held == crate::phone::Held::Upright && (can_go_back || has_button) {
+        let has_button = !has_said && help != Help::Drive && !asks;
+        let answers = |ui: &mut egui::Ui, acts: &mut Vec<Act>| {
+            if !asks {
+                return;
+            }
+            let mut w = Widgets::new(ui, &studio);
+            let hover = "Wherever it stands on this track. One undo takes it back";
+            if w.button_here(egui::Button::new("Use it here"), hover) {
+                acts.push(Act::Newer(true));
+            }
+            if w.button_here(egui::Button::new("Leave it"), "This track stays as it is") {
+                acts.push(Act::Newer(false));
+            }
+        };
+        if held == crate::phone::Held::Upright && (can_go_back || has_button || asks) {
             // The sentence above: beside large buttons its lines would be far apart, and the count needs no row of its own.
             ui.colored_label(color, &text);
             text = String::new();
@@ -351,6 +396,7 @@ impl TracksView {
                         if has_button && w.button_here(egui::Button::new(button), "") {
                             acts.push(Act::Help(help));
                         }
+                        answers(ui, acts);
                         if !text.is_empty() {
                             ui.add(egui::Label::new(egui::RichText::new(text).color(color)).wrap());
                         }
@@ -375,6 +421,7 @@ impl TracksView {
                     if has_button && w.button_here(egui::Button::new(button), "") {
                         acts.push(Act::Help(help));
                     }
+                    answers(ui, acts);
                 });
             });
         });
@@ -385,6 +432,9 @@ impl TracksView {
 /// What the game itself makes of the track: its two budgets and its shop end once everything is unlocked, and no finished track is refused for them.
 fn details(w: &Work) -> String {
     let cat: &EnvCatalog = w.catalog();
+    if w.track.layout.has_own() {
+        return words::NOT_IN_THE_GAME.to_owned();
+    }
     let ids = || w.track.layout.blocks().map(|(_, b)| b.id);
     let mut sold: Vec<u8> = ids().filter(|id| cat.shop_entry(*id).is_some()).collect();
     sold.sort_unstable();

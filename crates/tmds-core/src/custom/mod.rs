@@ -45,7 +45,7 @@ pub use packed::{
     HEADER_BITS, MAX_PACKED_LEN, MIN_PACKED_LEN, PIECE_BITS, PackedPiece, PackedTrack, Problem,
     packed_len,
 };
-pub use track::{CustomTrack, Missing, missing};
+pub use track::{CustomTrack, Missing, WornTrack, missing};
 pub use write::{
     GAME_NAME_LEN, GameName, MAX_AUTHOR_RETRIES, MAX_GAME_LAPS, MAX_GAME_PIECES, NameProblem,
     NewTrack, PackProblem,

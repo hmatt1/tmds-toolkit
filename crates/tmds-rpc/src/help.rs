@@ -458,6 +458,11 @@ pub const HELP: &[Help] = &[
         "As `build.place`: `track`, `replaced`.",
     ),
     row(
+        "build.wear",
+        r#"{ "blocks": [{ "block": "sta/0x07", "cell": [8, 0, 14] }] }"#,
+        NOTHING,
+    ),
+    row(
         "build.remove",
         r#"{ "blocks": [{ "block": "sta/0x07", "cell": [8, 0, 14] }] }"#,
         NOTHING,
@@ -481,7 +486,7 @@ pub const HELP: &[Help] = &[
         row(
             "build.get",
             "{}",
-            "`track`, `name`, `environment`, `blocks`, `open`, `may_change`; `list`: its blocks in the game's order, each with `block`, `cell`, `rotation`; `most_blocks` there can be; `laps`; `missing`: what it still needs; `best_s`: the best time on exactly these blocks, or `null`; `best_in_one_go`: whether it was driven without going back in time; `before`: the states for `build.go_back`, each with `when` and its number of `blocks`. A solution of a puzzle also has `solves` and `puzzle`: its `track`; `given`: so many blocks of `list`, the first ones, belong to the puzzle and stay; `to_build_with`: each `block` with how many are `left` `of` those there are; `medal`: what the best time wins, or `null`. `no_solution`: why a file that says it is one is none.",
+            "`track`, `name`, `environment`, `blocks`, `open`, `may_change`; `list`: its blocks in the game's order, each with `block`, `cell`, `rotation`, and `own` where a block of your own stands; `own`: those, if there are any, each with its `own`, the game's `block` that it stands for, the `count` of its places and its `name`; `most_blocks` there can be; `laps`; `missing`: what it still needs; `best_s`: the best time on exactly these blocks, or `null`; `best_in_one_go`: whether it was driven without going back in time; `before`: the states for `build.go_back`, each with `when` and its number of `blocks`. A solution of a puzzle also has `solves` and `puzzle`: its `track`; `given`: so many blocks of `list`, the first ones, belong to the puzzle and stay; `to_build_with`: each `block` with how many are `left` `of` those there are; `medal`: what the best time wins, or `null`. `no_solution`: why a file that says it is one is none.",
         ),
     ),
     row(
@@ -498,12 +503,12 @@ pub const HELP: &[Help] = &[
     row(
         "build.export",
         r#"{ "track": "last", "to": { "path": "ghosts/hills.tmdstrack" } }"#,
-        "`track`; `path` and `size` of the file, and whether one was `replaced`, or with `return` its `bytes` in base64; `goes_on_from`: the tracks of the game that it goes on from, whose part is not in the file; how many `ghosts` are in it, and in `not_yours` those that somebody else has driven or of which nobody has said whose they are; `missing_blocks`: the game's blocks in whose place a ghost has driven on one of somebody's own that is not in the file.",
+        "`track`; `path` and `size` of the file, and whether one was `replaced`, or with `return` its `bytes` in base64; `goes_on_from`: the tracks of the game that it goes on from, whose part is not in the file; `own`: the blocks of your own that are on it and go along, each with its `count`, and its `name` with `block_names`; how many `ghosts` are in it, and in `not_yours` those that somebody else has driven or of which nobody has said whose they are; `missing_blocks`: the game's blocks in whose place a ghost has driven on one of somebody's own that is not in the file.",
     ),
     row(
         "build.import",
         r#"{ "from": { "path": "ghosts/hills.tmdstrack" } }"#,
-        "`track`: its name from now on, like `t4`; `is_new`: whether it was not there already; `goes_on_from` and `missing_blocks` as in `build.export`; how many `ghosts` are in the file; `left_out`: so many ghosts and blocks in it could not be used; with `with_ghosts` also `ghost_files`, each for the `from` of `ghosts.import`.",
+        "`track`: its name from now on, like `t4`; `is_new`: whether it was not there already; `goes_on_from`, `own` and `missing_blocks` as in `build.export`; how many `ghosts` are in the file; `left_out`: so many ghosts and blocks in it could not be used; with `with_ghosts` also `ghost_files`, each for the `from` of `ghosts.import`.",
     ),
     row("build.clear", r#"{ "track": "last" }"#, NOTHING),
     row(

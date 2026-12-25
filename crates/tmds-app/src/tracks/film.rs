@@ -293,6 +293,8 @@ impl TracksView {
             my_block_seen: _,
             // The track itself is taken along.
             laid_out: _,
+            // On the stage already.
+            looks: _,
         } = self;
         let gpu = screen.gpu.as_ref().filter(|_| !screen.device_lost());
         let gpu = gpu.ok_or_else(|| {
@@ -336,6 +338,7 @@ impl TracksView {
                 labels: o.labels.clone(),
                 stock: None,
                 own: None,
+                hills: o.hills.clone(),
             });
         }
         (v.options, v.time_of_day) = (*options, *time_of_day);

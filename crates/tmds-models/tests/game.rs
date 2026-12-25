@@ -2150,6 +2150,112 @@ fn every_colour(m: &RenderModel) -> usize {
         .count()
 }
 
+/// A raised block of Rally's stands on a pillar that stays as high as it was. Where the block goes up, walls go down to that: seen in the real game, there was sky between the two.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_lifted_block_still_stands_on_its_pillar() {
+    use tmds_core::blocks::lift::{forms, stands_on_a_pillar};
+    let g = game();
+    let read = |p: &str| read_file(g, p);
+    let all = whole_game(g, &read);
+    let e = Environment::Rally;
+    let light = (all.colours[e.index()], Rgb5::default());
+    let (mut count, mut feet) = ([0; 2], 0);
+    for (id, piece) in &g.library.catalog.env(e).pieces {
+        let [_, Some(form)] = forms(e, piece).map(|f| f.filter(|f| stands_on_a_pillar(piece, f)))
+        else {
+            continue;
+        };
+        let name = tmds_core::blocks::BlockName {
+            environment: e,
+            id: *id,
+        };
+        let (recipe, _) = recipe_for(name, 100, None);
+        for far in [false, true] {
+            let make = match far {
+                false => tmds_models::lifted::LiftedBase::new(
+                    name,
+                    true,
+                    &g.library.catalog,
+                    light,
+                    &read,
+                )
+                .map(Some),
+                true => tmds_models::lifted::LiftedBase::for_the_distance(
+                    name,
+                    true,
+                    &g.library.catalog,
+                    light,
+                    &read,
+                ),
+            };
+            let Some(base) = make.expect("a base") else {
+                continue;
+            };
+            // Along each side of the block, every metre: how low it comes there.
+            let low = |level: bool| -> Vec<Option<f32>> {
+                let mut r = recipe.clone();
+                if level {
+                    r.heights.fill(0);
+                }
+                let m = base.model(&r, &read).expect("a model");
+                let edges = drawn_edges(&m);
+                let [w, d] = recipe.cells.map(|c| f32::from(c) * 32.0);
+                let places = (1..32).flat_map(|k| {
+                    let t = k as f32;
+                    [
+                        [-16.0, t - 16.0],
+                        [w - 16.0, t - 16.0],
+                        [t - 16.0, -16.0],
+                        [t - 16.0, d - 16.0],
+                    ]
+                });
+                places.map(|at| lowest_at(&edges, at)).collect()
+            };
+            let (was, is) = (low(true), low(false));
+            for (was, is) in was.iter().zip(&is) {
+                let (Some(was), Some(is)) = (was, is) else {
+                    continue;
+                };
+                // Its feet. Higher up there are open ends of the road, where the next block goes on.
+                if *was < 0.05 {
+                    assert!(
+                        is - was < 0.06,
+                        "{name} far {far} in {}: {was} m before, {is} m now",
+                        form.model
+                    );
+                    feet += 1;
+                }
+            }
+            count[usize::from(far)] += 1;
+        }
+    }
+    println!("SAY {count:?} raised blocks of Rally on pillars, looked at in {feet} places");
+    assert!(count[0] > 20 && feet > 500, "{count:?} {feet}");
+}
+
+/// The edges of all polygons that are drawn, from the block's own place, in metres.
+fn drawn_edges(m: &RenderModel) -> Vec<[[f32; 3]; 2]> {
+    let all = tmds_models::open::drawn(std::slice::from_ref(m));
+    let all = all.iter().map(|t| t.map(|c| c.map(|v| v as f32 / 4096.0)));
+    all.flat_map(|t| [[t[0], t[1]], [t[1], t[2]], [t[2], t[0]]])
+        .collect()
+}
+
+/// How low an edge comes over this place of an outer side, 30 cm to each side of it.
+fn lowest_at(edges: &[[[f32; 3]; 2]], at: [f32; 2]) -> Option<f32> {
+    let k = if at[0].abs() < at[1].abs() { 0 } else { 2 };
+    let (across, side) = (2 - k, [at[0], at[1]]);
+    let on = edges
+        .iter()
+        .filter(|e| e.iter().all(|c| (c[across] - side[across / 2]).abs() < 0.3));
+    let high = on.filter_map(|[a, b]| {
+        let t = (side[k / 2] - a[k]) / (b[k] - a[k]);
+        (0.0..=1.0).contains(&t).then(|| a[1] + t * (b[1] - a[1]))
+    });
+    high.min_by(f32::total_cmp)
+}
+
 /// What the DS gets of a hill with paint on it, drawn beside what the window shows of its recipe: the same picture in the light of each time of day.
 #[test]
 #[ignore = "needs TMDS_ROM"]

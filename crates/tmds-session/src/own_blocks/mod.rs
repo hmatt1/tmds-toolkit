@@ -243,6 +243,7 @@ impl BlockKit {
             id,
             cell: [AT, low, AT],
             turn: 0,
+            own: None,
         };
         let layout = Layout::from_blocks(environment, &[alone])?;
         let all = self.ends(&layout)?;

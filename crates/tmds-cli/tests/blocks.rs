@@ -124,6 +124,261 @@ fn red_square() -> Vec<u8> {
     out
 }
 
+/// The different blocks of one of the game's tracks, and whether each has one shape for both heights.
+fn kinds_of(rom: &str, track: &str) -> std::collections::BTreeMap<String, bool> {
+    use tmds_core::{
+        rom::Rom,
+        tracks::{PlaceOptions, TrackLibrary, TrackSource},
+        vfs::Vfs,
+    };
+    let game = std::fs::read(rom).unwrap();
+    let game = Rom::open(&game).unwrap();
+    let vfs = Vfs::from_rom(&game).unwrap();
+    let library = TrackLibrary::from_rom(&game, &vfs).unwrap();
+    let mut all = TrackSource::with_track_table().into_iter();
+    let source = all.find(|s| s.name() == track).expect("a track");
+    let there = library
+        .load(&vfs, &source, PlaceOptions::default())
+        .unwrap();
+    let e = there.placement.environment;
+    let of = &library.catalog.env(e).pieces;
+    let ids = there.placement.pieces.iter().map(|p| p.id);
+    let name = |id: u8| format!("{}/0x{id:02x}", track.split('/').next().unwrap());
+    ids.map(|id| (name(id), of[&id].has_one_shape())).collect()
+}
+
+/// Many flat squares above each other, each with a colour of its own: each becomes a small picture. No two of the first 124 colours are the same on a DS.
+fn colours(from: usize, n: usize) -> Vec<u8> {
+    let level = |k: usize| [0.0, 0.05, 0.2, 0.5, 1.0][k % 5];
+    let red = red_square();
+    let long = u32::from_le_bytes(red[12..16].try_into().unwrap()) as usize;
+    let mut d: Value = serde_json::from_slice(&red[20..20 + long]).unwrap();
+    let all = || 0..n;
+    let mesh =
+        |i| json!({"primitives": [{"attributes": {"POSITION": 0}, "indices": 1, "material": i}]});
+    let paint = |i: usize| {
+        let i = from + i;
+        json!({"name": format!("c{i}"), "pbrMetallicRoughness": {"baseColorFactor": [level(i), level(i / 5), level(i / 25), 1]}})
+    };
+    d["scenes"][0]["nodes"] = all().collect::<Vec<_>>().into();
+    d["nodes"] = all()
+        .map(|i| json!({"mesh": i, "translation": [0, i, 0]}))
+        .collect();
+    d["meshes"] = all().map(mesh).collect();
+    d["materials"] = all().map(paint).collect();
+    let mut text = d.to_string().into_bytes();
+    text.resize(text.len().next_multiple_of(4), b' ');
+    let bin = &red[20 + long..];
+    let mut out = b"glTF\x02\0\0\0".to_vec();
+    out.extend(((20 + text.len() + bin.len()) as u32).to_le_bytes());
+    out.extend((text.len() as u32).to_le_bytes());
+    out.extend(b"JSON");
+    out.extend(text);
+    out.extend(bin);
+    out
+}
+
+/// The person's own copy: lifted and painted blocks of all three environments at once, near and in the distance, on the ground and raised. The game's file stays as it is.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn several_painted_blocks_come_into_one_copy() {
+    use tmds_core::{
+        blocks::{BlockFile, Ground, lift::FIELDS},
+        nsbmd::Nsbmd,
+        rom::Rom,
+        vfs::Vfs,
+    };
+    let (f, rom) = (Folder::new("several"), rom());
+    let game = std::fs::read(&rom).unwrap();
+    let all = [
+        (
+            "sta/0x02",
+            "hill",
+            Ground::Grass,
+            ["straightground", "straightair"],
+        ),
+        (
+            "sta/0xc9",
+            "waves",
+            Ground::Boost,
+            ["speedtrapleftground", "speedtrapleftair"],
+        ),
+        ("des/0x02", "ramp", Ground::Sand, ["", ""]),
+        ("ral/0x02", "hill", Ground::Boost, ["", ""]),
+    ];
+    let mut files = Vec::new();
+    for (block, shape, ground, _) in &all {
+        let file = |what: &str| f.path(&format!("{}-{what}.tmdsblock", block.replace('/', "-")));
+        let (plain, painted) = (file("plain"), file("painted"));
+        let lift = |more: &[&str], out: &str| {
+            let args = ["blocks", "lift", "--game", &rom, "--name", block, "-o", out];
+            good(&[&args, more].concat());
+        };
+        lift(&["--block", block, "--shape", shape], &plain);
+        let first = BlockFile::read(&std::fs::read(&plain).unwrap()).unwrap();
+        let mut recipe = first.recipe().unwrap().unwrap();
+        recipe.made.clear();
+        let mut fields = vec![None; FIELDS * FIELDS];
+        fields[3 * FIELDS + 4] = Some(*ground);
+        recipe.grounds = Some((1, fields));
+        lift(&[&f.file("recipe.json", &recipe.write())], &painted);
+        files.push(painted);
+    }
+    let copy = f.path("mine.nds");
+    let mut args = vec!["blocks", "into-game", "--game", &rom, "-o", &copy];
+    args.extend(files.iter().map(String::as_str));
+    let text = good(&args);
+    assert_eq!(text.matches("  Seen: yours.\n").count(), 4, "{text}");
+    for part in [
+        "All 2 of these blocks there on one track, on the ground and raised, take ",
+        "The editor has about 787 for all that is on a track.",
+        "All of them fit into a race together: it has room for 38 pictures of your own with 17392 bytes",
+        "It is a whole game: for yourself, not for giving away",
+    ] {
+        assert!(text.contains(part), "no {part:?} in {text}");
+    }
+    // Nothing that the lifting rule has made is called a gap.
+    assert!(!text.contains("almost meet"), "{text}");
+    assert!(std::fs::read(&rom).unwrap() == game, "the game's file");
+
+    let made = std::fs::read(&copy).unwrap();
+    let (old, new) = (
+        Rom::open(&game).unwrap(),
+        Rom::parse_unverified(&made).unwrap(),
+    );
+    let (old, new) = (Vfs::from_rom(&old).unwrap(), Vfs::from_rom(&new).unwrap());
+    let mut others = 0;
+    for ((block, .., names), file) in all.iter().zip(&files) {
+        let file = BlockFile::read(&std::fs::read(file).unwrap()).unwrap();
+        for (raised, name) in names.iter().enumerate().filter(|n| !n.1.is_empty()) {
+            let path = |end: &str| format!("graphics/tracks/{}/{name}{end}", &block[..3]);
+            let read = |end: &str| new.read_path(&path(end)).unwrap();
+            let shape = file.block.part(raised == 1).shape.as_ref().unwrap();
+            assert!(read(".hzc")[..] == *shape.bytes(), "{}", path(".hzc"));
+            for end in [".nsbmd", "_low.nsbmd"] {
+                let (was, is) = (old.read_path(&path(end)).unwrap(), read(end));
+                assert!(was != is, "{}", path(end));
+                let count = |b: &[u8]| Nsbmd::parse(b).unwrap().model().unwrap().info.num_polygon;
+                assert!(count(&is) > count(&was), "{}", path(end));
+                others += 1;
+            }
+        }
+    }
+    assert_eq!(others, 8);
+}
+
+/// What the real game would do in silence is said here, and there is no copy: a picture that is missing, one block in the colours of another, a console that stands still.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn what_is_too_much_for_the_game_is_refused() {
+    let (f, rom) = (Folder::new("too-much"), rom());
+    let look = |name: &str, stands_for: &str, glb: Vec<u8>| {
+        let v = json!({ "stands_for": stands_for, "name": name });
+        let shapes = f.file("x.json", v.to_string().as_bytes());
+        let (look, out) = (f.file("x.glb", &glb), f.path(&format!("{name}.tmdsblock")));
+        good(&[
+            "blocks",
+            "make",
+            &shapes,
+            "-o",
+            &out,
+            "--game",
+            &rom,
+            "--ground-look",
+            &look,
+        ]);
+        out
+    };
+    let copy = f.path("copy.nds");
+    let into = |files: &[&str]| {
+        tmds(&[&["blocks", "into-game", "--game", &rom, "-o", &copy], files].concat())
+    };
+    // 45 places in the Stadium: 25 pictures are fine, and 50 are not. The same 25 twice are.
+    let (a, b) = (
+        look("First", "sta/0x02", colours(0, 25)),
+        look("Second", "sta/0xc9", colours(25, 25)),
+    );
+    let same = look("Same", "sta/0xca", colours(0, 25));
+    let (code, _, err) = into(&[&a, &b]);
+    for part in [
+        "First, Second need 50 pictures of your own with ",
+        " together. A race in Stadium has room for 45 pictures of your own with 34800 bytes",
+        "is shown without a picture",
+        "Leave a block out",
+    ] {
+        assert!(code == 1 && err.contains(part), "no {part:?} in {err}");
+    }
+    assert!(!Path::new(&copy).exists());
+    let (code, text, err) = into(&[&a, &same]);
+    assert_eq!((code, &err[..]), (0, ""));
+    assert!(
+        text.contains("They have 25 pictures of your own with "),
+        "{text}"
+    );
+    std::fs::remove_file(&copy).unwrap();
+    // One alone, and `check` says the same.
+    let much = look("Much", "ral/0x4a", colours(0, 39));
+    let (code, _, err) = into(&[&much]);
+    assert!(code == 1 && err.contains("Much needs 39 pictures"), "{err}");
+    let text = good(&["blocks", "check", &much, "--game", &rom]);
+    assert!(
+        text.contains("It does not come into a copy of the game as it is: Much needs 39 pictures"),
+        "{text}"
+    );
+    let j = good(&["blocks", "check", &much, "--game", &rom, "--json"]);
+    let j: Value = serde_json::from_str(&j).unwrap();
+    assert_eq!(j["fits_into_the_game"], false);
+
+    // Flat, so they pack well and there is room for them in the file. As many triangles as a block can have, in place of every block of one of the game's tracks.
+    const N: usize = 32;
+    let at = |i: usize| i as f64 * 32.0 / N as f64 - 16.0;
+    let corners: Vec<Value> = (0..(N + 1) * (N + 1))
+        .map(|k| json!([at(k / (N + 1)), 0, at(k % (N + 1))]))
+        .collect();
+    let mut triangles = Vec::new();
+    for k in (0..N * (N + 1)).filter(|k| k % (N + 1) != N) {
+        triangles.push(json!([k, k + 1, k + N + 2, "tarmac"]));
+        triangles.push(json!([k, k + N + 2, k + N + 1, "tarmac"]));
+    }
+    let shape = json!({ "corners": corners, "triangles": triangles });
+    let heavy: Vec<String> = kinds_of(&rom, "sta/extreme/4")
+        .iter()
+        .map(|(block, has_one)| {
+            let mut v =
+                json!({ "stands_for": block, "name": "Heavy", "unit": "m", "ground": shape });
+            if !has_one {
+                v["raised"] = shape.clone();
+            }
+            let v = f.file("x.json", v.to_string().as_bytes());
+            let out = f.path(&format!("{}.tmdsblock", block.replace('/', "-")));
+            good(&["blocks", "make", &v, "--game", &rom, "-o", &out]);
+            out
+        })
+        .collect();
+    let heavy: Vec<&str> = heavy.iter().map(String::as_str).collect();
+    let (code, _, err) = into(&heavy);
+    assert!(
+        code == 1
+            && err.contains("the game's track sta/")
+            && err.contains(" KB more of its memory than before")
+            && err.contains("freezes"),
+        "{err}"
+    );
+    assert!(!Path::new(&copy).exists());
+
+    // A gap in a shape that nobody has lifted is still said.
+    let gap = json!({ "stands_for": "sta/0xc9", "name": "Gap", "unit": "m", "ground": {
+        "corners": [[-16, 0, -16], [-16, 0, 16], [0, 0, 16], [0, 0, -16], [0.02, 0, -16], [0.02, 0, 16], [16, 0, 16], [16, 0, -16]],
+        "triangles": [[0, 1, 2, 0], [0, 2, 3, 0], [4, 5, 6, 0], [4, 6, 7, 0]] } });
+    let (v, gap) = (
+        f.file("x.json", gap.to_string().as_bytes()),
+        f.path("gap.tmdsblock"),
+    );
+    good(&["blocks", "make", &v, "--game", &rom, "-o", &gap]);
+    let (code, text, _) = into(&[&gap]);
+    assert!(code == 0 && text.contains("corners almost meet"), "{text}");
+}
+
 /// A look comes along into a copy of the game, also alone, and the block's file has it ready.
 #[test]
 #[ignore = "needs TMDS_ROM"]

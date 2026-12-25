@@ -6,11 +6,11 @@
 use eframe::egui;
 use tmds_session::Studio;
 
-use super::hand::Hand;
+use super::hand::{Hand, What};
 use super::names::{Group, Named};
 use super::words::Help;
 use super::{Act, Builder, TracksView, Work};
-use crate::blocks::icons::{Icons, SIDE};
+use crate::blocks::icons::SIDE;
 use crate::widgets::Widgets;
 
 /// So many of the blocks that fit come first, as those that are the most likely.
@@ -81,11 +81,25 @@ pub fn two_lines(ui: &egui::Ui, name: &str, small: &str) -> egui::text::LayoutJo
     job
 }
 
-/// One block. Whether it was pressed.
+/// A road that goes up and down again, where there is no picture of a hill: a flat one would be wrong.
+fn a_hill(p: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
+    let at = |k: usize| {
+        let x = k as f32 / 16.0;
+        let up = (1.0 - (x * std::f32::consts::TAU).cos()) / 2.0;
+        egui::pos2(
+            rect.left() + rect.width() * (0.1 + 0.8 * x),
+            rect.bottom() - rect.height() * (0.3 + 0.35 * up),
+        )
+    };
+    let line: Vec<egui::Pos2> = (0..=16).map(at).collect();
+    p.add(egui::Shape::line(line, egui::Stroke::new(4.0, color)));
+}
+
+/// One block. Whether it was pressed. `picture`: its texture, and where in that it is.
 /// `in_hand`: whether it is there, and whether somebody has put it there by hand. `left`: in a puzzle, how many of them are left, and of how many.
 pub fn tile(
     w: &mut Widgets<'_>,
-    icons: Option<&Icons>,
+    icon: Option<(egui::TextureId, egui::Rect)>,
     block: &Named,
     (in_hand, is_theirs): (bool, bool),
     left: Option<(usize, usize)>,
@@ -101,7 +115,11 @@ pub fn tile(
         Some((n, all)) => format!("{hover}. {}", super::words::left(n, all)),
         None => hover,
     };
-    let is_gone = left.is_some_and(|(n, _)| n == 0);
+    let hover = match block.why_not {
+        Some(why) => format!("{name}. {why}"),
+        None => hover,
+    };
+    let is_gone = left.is_some_and(|(n, _)| n == 0) || block.why_not.is_some();
     let visuals = w.ui.visuals();
     let color = match is_gone {
         true => visuals.weak_text_color(),
@@ -114,12 +132,23 @@ pub fn tile(
     w.picture_here(TILE, in_hand, &called, &hover, |p, rect| {
         let at = rect.min + egui::vec2(4.0, 4.0);
         let picture = egui::Rect::from_min_size(at, egui::Vec2::splat(PICTURE));
-        if let Some((texture, uv)) = icons.and_then(|i| i.get(block.id)) {
+        let is_yours = block.group == Group::Yours || block.own.is_some();
+        if is_yours {
+            // As the game's pictures have it.
+            let white = match is_gone {
+                true => egui::Color32::from_gray(120),
+                false => egui::Color32::WHITE,
+            };
+            p.rect_filled(picture, 0.0, white);
+        }
+        if let Some((texture, uv)) = icon {
             let tint = match is_gone {
                 true => egui::Color32::from_white_alpha(60),
                 false => egui::Color32::WHITE,
             };
             p.image(texture, picture, uv, tint);
+        } else if is_yours {
+            a_hill(p, picture, egui::Color32::from_gray(90));
         }
         if let Some((n, _)) = left {
             let font = egui::FontId::proportional(17.0);
@@ -154,12 +183,22 @@ struct Tiles<'a> {
 
 impl Tiles<'_> {
     fn one(&mut self, ui: &mut egui::Ui, block: &Named) {
-        let icons = self.builder.icons.as_ref();
-        let hand = self.in_hand.filter(|h| h.id == block.id);
+        let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+        let is_seen = ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, TILE));
+        let icon = match (block.group, block.own) {
+            // Those of all others would be made for nothing.
+            (_, Some(key)) if is_seen => self.builder.yours.picture(key).map(|p| (p, whole)),
+            (Group::Yours, _) | (_, Some(_)) => None,
+            _ => self.builder.icons.as_ref().and_then(|i| i.get(block.id)),
+        };
+        let hand = self.in_hand.filter(|h| h.what() == block.what());
         let in_hand = (hand.is_some(), hand.is_some_and(|h| h.is_theirs));
         let w = &mut Widgets::new(ui, self.studio);
-        if tile(w, icons, block, in_hand, None) {
-            self.acts.push(Act::Pick(block.id));
+        if tile(w, icon, block, in_hand, None) {
+            self.acts.push(match block.why_not {
+                Some(why) => Act::Say(why),
+                None => Act::Pick(block.what()),
+            });
         }
     }
 
@@ -191,19 +230,20 @@ fn is_ready(w: &Work) -> bool {
     w.is_known && w.ends.is_empty() && w.missing.is_empty()
 }
 
-/// The blocks that go on from the chosen end, the most likely first.
-fn that_fit<'a>(w: &Work, names: &'a [Named]) -> Vec<&'a Named> {
-    let of = |id: u8| names.iter().find(|n| n.id == id);
-    w.offers.iter().filter_map(|o| of(o.id)).collect()
+/// The blocks that go on from the chosen end, the most likely first, and behind each those that somebody has made from it.
+fn that_fit<'a>(w: &Work, b: &'a Builder) -> Vec<&'a Named> {
+    let of = |id: u8| b.names.iter().find(|n| n.id == id);
+    let with_yours = |id: u8| of(id).into_iter().chain(b.yours.made_from(id));
+    w.offers.iter().flat_map(|o| with_yours(o.id)).collect()
 }
 
 /// What somebody has just used stays among the first: whoever builds a chicane wants the curve again. It takes the last of their places.
-fn with_used<'a>(mut blocks: Vec<&'a Named>, used: &[u8]) -> Vec<&'a Named> {
+fn with_used<'a>(mut blocks: Vec<&'a Named>, used: &[What]) -> Vec<&'a Named> {
     const MOST: usize = 2;
-    let is_behind = |id: &&u8| blocks.iter().position(|b| b.id == **id) >= Some(FIRST);
-    let again: Vec<u8> = used.iter().filter(is_behind).take(MOST).copied().collect();
-    for (i, id) in again.iter().rev().enumerate() {
-        if let Some(at) = blocks.iter().position(|b| b.id == *id) {
+    let is_behind = |what: &&What| blocks.iter().position(|b| b.what() == **what) >= Some(FIRST);
+    let again: Vec<What> = used.iter().filter(is_behind).take(MOST).copied().collect();
+    for (i, what) in again.iter().rev().enumerate() {
+        if let Some(at) = blocks.iter().position(|b| b.what() == *what) {
             let block = blocks.remove(at);
             blocks.insert(FIRST - again.len() + i, block);
         }
@@ -211,15 +251,28 @@ fn with_used<'a>(mut blocks: Vec<&'a Named>, used: &[u8]) -> Vec<&'a Named> {
     blocks
 }
 
-/// All that are asked for.
-fn that_are_asked_for<'a>(w: &Work, names: &'a [Named], s: &Shows) -> Vec<&'a Named> {
-    let is_used = |id: u8| w.track.layout.blocks().any(|(_, b)| b.id == id);
+/// All that are asked for, those of one's own first. Of those that are in use the track knows itself, also if the library has lost them.
+fn that_are_asked_for<'a>(w: &Work, b: &'a Builder, s: &Shows) -> Vec<&'a Named> {
+    let is_used = |what: What| {
+        let mut all = w.track.layout.blocks();
+        all.any(|(_, b)| What::of(b) == what)
+    };
     let wanted = |n: &&Named| {
         s.group.is_none_or(|g| g == n.group)
             && n.is_found(&s.typed)
-            && (!s.only_used || is_used(n.id))
+            && (!s.only_used || is_used(n.what()))
     };
-    names.iter().filter(wanted).collect()
+    let yours = match s.only_used {
+        true => &b.yours.on_track,
+        false => &b.yours.all,
+    };
+    yours.iter().chain(&b.names).filter(wanted).collect()
+}
+
+/// Whether the place of one's own blocks is to say that there are none.
+fn lacks_yours(b: &Builder, s: &Shows) -> bool {
+    let wants = s.group.is_none_or(|g| g == Group::Yours) && s.typed.is_empty();
+    wants && !s.only_used && b.yours.all.is_empty()
 }
 
 impl TracksView {
@@ -246,13 +299,13 @@ impl TracksView {
                 in_hand: w.hand,
                 acts,
             };
-            let names = &self.builder.names;
+            let b = &self.builder;
             let is_fits = shows.page == Page::Fits && shows.typed.is_empty();
             if in_a_row {
                 let blocks = if is_fits {
-                    with_used(that_fit(w, names), &w.used)
+                    with_used(that_fit(w, b), &w.used)
                 } else {
-                    that_are_asked_for(w, names, &shows)
+                    that_are_asked_for(w, b, &shows)
                 };
                 let mut scroll = egui::ScrollArea::horizontal()
                     .id_salt(("builder_row", is_fits, shows.group))
@@ -264,12 +317,18 @@ impl TracksView {
                     ui.horizontal(|ui| {
                         ui.set_min_height(TILE.y);
                         ui.spacing_mut().item_spacing.x = GAP;
+                        let lacks = !is_fits && lacks_yours(b, &shows);
+                        if lacks {
+                            let size = egui::vec2(148.0, TILE.y);
+                            let down = egui::Layout::top_down(egui::Align::Min);
+                            ui.allocate_ui_with_layout(size, down, |ui| self.none_yet(ui));
+                        }
                         for b in &blocks {
                             tiles.one(ui, b);
                         }
                         if is_ready(w) && is_fits {
                             goes_on = self.ready(ui, w, tiles.acts);
-                        } else if blocks.is_empty() {
+                        } else if blocks.is_empty() && !lacks {
                             ui.weak(self.nothing(w, is_fits));
                         }
                     });
@@ -287,8 +346,14 @@ impl TracksView {
                             self.fitting(ui, w, &mut tiles);
                             return;
                         }
-                        let blocks = that_are_asked_for(w, names, &shows);
-                        if blocks.is_empty() {
+                        let blocks = that_are_asked_for(w, b, &shows);
+                        let lacks = lacks_yours(b, &shows);
+                        if lacks {
+                            ui.add_space(6.0);
+                            ui.strong(Group::Yours.title());
+                            self.none_yet(ui);
+                        }
+                        if blocks.is_empty() && !lacks {
                             ui.weak(self.nothing(w, false));
                         }
                         tiles.by_group(ui, &blocks);
@@ -299,6 +364,16 @@ impl TracksView {
             shows.page = Page::All;
         }
         self.builder.shows = shows;
+    }
+
+    /// In the place of one's own blocks, as long as there are none: the way to the first one.
+    fn none_yet(&self, ui: &mut egui::Ui) {
+        ui.add(egui::Label::new(super::words::NONE_YET).selectable(false));
+        let mut w = Widgets::new(ui, &self.playback.studio);
+        let hover = "A straight in the block editor, for a hill, a jump or a bank. It comes back into your hand";
+        if w.button_here(egui::Button::new("Make a hill"), hover) {
+            self.builder.yours.begins.set(true);
+        }
     }
 
     /// The track is whole: that is worth more than an empty list. Whether somebody wants to see all blocks.
@@ -414,7 +489,7 @@ impl TracksView {
     }
 
     fn fitting(&self, ui: &mut egui::Ui, w: &Work, tiles: &mut Tiles<'_>) {
-        let blocks = that_fit(w, &self.builder.names);
+        let blocks = that_fit(w, &self.builder);
         if blocks.is_empty() {
             ui.weak(self.nothing(w, true));
             return;

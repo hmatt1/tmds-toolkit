@@ -762,7 +762,7 @@ impl TmdsApp {
 
     /// By its id two files are versions of one block. So no second thing gets the id of one that is there, be it in the recycle bin; and an older version that somebody has put back beside the
     /// newer one becomes a block of its own when they change it.
-    fn settle_id(&self, file: &mut BlockFile, before: Option<&Meant>) {
+    pub(super) fn settle_id(&self, file: &mut BlockFile, before: Option<&Meant>) {
         let index = self.desk.library.index();
         let mut all = index.into_iter().flat_map(|i: &Index| &i.items);
         let is = file.id.to_string();
@@ -798,12 +798,12 @@ impl TmdsApp {
                         let file = record.and_then(|r| r.file());
                         file.map(|f| BlockFile::clone(f))
                     }
-                    // Nothing is stored here: then nothing is waited for either.
-                    (Some(b), Some(BlockKept::Open(None))) => {
+                    // It is not stored: then nothing is waited for either.
+                    (Some(b), Some(BlockKept::Open(_))) => {
                         let next = self.next_file_of(s, number, b, None);
                         next.ok().map(|(file, _)| file)
                     }
-                    (Some(_), Some(BlockKept::Waits | BlockKept::Open(_))) => return,
+                    (Some(_), Some(BlockKept::Waits)) => return,
                     _ => None,
                 }
             }

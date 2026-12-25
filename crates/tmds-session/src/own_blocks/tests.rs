@@ -46,6 +46,46 @@ fn along(s: &Session) -> Vec<i16> {
     (0..9).map(|j| b.heights[4 * 9 + j]).collect()
 }
 
+/// Whoever has changed a block for a place on their track goes on there: undo takes back what was done to the track, and not each point that was pulled.
+#[test]
+fn undo_goes_on_with_the_track() {
+    let mut s = session();
+    let new = json!({ "environment": "stadium", "open": true });
+    ok(&mut s, PERSON, "build.new", new);
+    let at = json!({ "block": "sta/0x01", "cell": [8, 0, 16] });
+    ok(&mut s, PERSON, "build.place", json!({ "blocks": [at] }));
+    let from = json!({ "of": "sta/0x01", "open": true });
+    ok(&mut s, PERSON, "own.new", from);
+    for kind in ["hill", "table", "hill"] {
+        ok(&mut s, PERSON, "own.shape", json!({ "kind": kind }));
+    }
+    ok(&mut s, PERSON, "own.close", json!({}));
+    let own = crate::build::made_up::hill("Hill", tmds_core::pieces::Environment::Stadium, 1, 100);
+    let wear = json!({ "blocks": [at], "own": own.json() });
+    let (number, _) = s.state().doc.own_blocks().last().expect("a block");
+    s.settle_block(number);
+    ok(&mut s, PERSON, "build.wear", wear);
+    let blocks = |s: &Session| s.state().doc.built(1).expect("a track").layout.len();
+    let before = blocks(&s);
+    for left in [before, before - 1] {
+        assert!(s.state().building.can_undo());
+        ok(&mut s, PERSON, "edit.undo", json!({}));
+        assert_eq!(blocks(&s), left);
+    }
+    // The block is as it was left, and can be changed again.
+    let high = |s: &Session| {
+        let block = s.state().doc.own_block(number).expect("a block");
+        block.heights.iter().max().copied()
+    };
+    assert_eq!(high(&s), Some(100));
+    let it = json!({ "block": format!("b{number}") });
+    ok(&mut s, PERSON, "own.open", it);
+    assert!(!s.state().building.blocks.can_undo());
+    ok(&mut s, PERSON, "own.shape", json!({ "kind": "flat" }));
+    ok(&mut s, PERSON, "edit.undo", json!({}));
+    assert_eq!(high(&s), Some(100));
+}
+
 #[test]
 fn a_hill_and_back() {
     let mut s = with_a_block();

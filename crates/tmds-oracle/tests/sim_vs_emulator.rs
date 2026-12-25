@@ -723,7 +723,12 @@ fn solved(pieces: &[[i64; 5]]) -> Option<(Puzzle, Layout)> {
         .map(|p| {
             let [id, x, y, z, turn] = p.map(|v| v as u8);
             let cell = [x, y, z];
-            Block { id, cell, turn }
+            Block {
+                id,
+                cell,
+                turn,
+                own: None,
+            }
         })
         .collect();
     let rules = Rules::new(&tracks().catalog);

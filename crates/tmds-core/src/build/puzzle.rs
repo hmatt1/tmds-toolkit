@@ -41,6 +41,8 @@ pub enum NotThis {
     NotInStock(u8),
     #[error("it has more blocks of one kind than the puzzle gives")]
     TooMany(u8),
+    #[error("a puzzle is solved with its own blocks")]
+    OnesOwn(usize),
     #[error("a block stands where none can: {why}")]
     CannotStand { place: usize, why: Cannot },
     #[error("a block stands on one that belongs to the puzzle")]
@@ -104,6 +106,9 @@ impl Puzzle {
         let cells = rules.cells(&given).map_err(|_| NotThis::Environment)?;
         let mut filled = vec![false; GRID_CELLS];
         for (place, block) in layout.blocks().filter(|(p, _)| !self.is_given(*p)) {
+            if block.own.is_some() {
+                return Err(NotThis::OnesOwn(place));
+            }
             let stock = left.iter_mut().find(|s| s.id == block.id);
             let stock = stock.ok_or(NotThis::NotInStock(block.id))?;
             stock.count = (stock.count.checked_sub(1)).ok_or(NotThis::TooMany(block.id))?;
@@ -179,6 +184,7 @@ impl TrackLibrary {
                 id: p.id,
                 cell: p.cell,
                 turn: p.rotation,
+                own: None,
             })
             .collect();
         let in_order = Layout::from_blocks(table.environment, &given);

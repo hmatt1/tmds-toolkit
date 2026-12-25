@@ -3,12 +3,12 @@
 
 use std::rc::Rc;
 
-use tmds_render::{DrawInstance, GpuModel, ModelTransform, RenderModel, Renderer};
+use tmds_render::{DrawInstance, GpuModel, Material, ModelTransform, RenderModel, Renderer};
 
 use super::my_block::Seen;
 use super::order::Order;
 use super::scene::{Bounds, Lamp, Motion, Plan, extend_box};
-use super::stage::Loaded;
+use super::stage::{Loaded, faint};
 
 /// Something that can be drawn in the place of a model of the game.
 pub trait InPlace {
@@ -18,6 +18,11 @@ pub trait InPlace {
         at: ModelTransform,
         gate: Option<(&Rc<Loaded>, Lamp)>,
     ) -> Vec<DrawInstance<'_>>;
+
+    /// The same while the piece is only held where it would stand ([`super::stage::Stage::held`]).
+    fn held(&self, at: ModelTransform) -> Vec<DrawInstance<'_>> {
+        self.instances(at, None)
+    }
 }
 
 impl InPlace for Seen {
@@ -41,6 +46,8 @@ pub struct Stand<'a> {
 /// A model that was made here, on the graphics card. Its materials are for one light: at another time of day it has to be made again.
 pub struct OwnModel {
     gpu: GpuModel,
+    /// Its materials while it is only held.
+    faint: Vec<Material>,
     bounds: Option<Bounds>,
 }
 
@@ -54,10 +61,16 @@ impl OwnModel {
         match gpu.work().error() {
             Some(e) => Err(e),
             None => Ok(Self {
+                faint: faint(gpu.materials()),
                 gpu,
                 bounds: tmds_models::bounds(model),
             }),
         }
+    }
+
+    /// Why the graphics card has not taken it, once that is known.
+    pub fn error(&self) -> Option<String> {
+        self.gpu.work().error()
     }
 }
 
@@ -69,6 +82,13 @@ impl InPlace for OwnModel {
         _: Option<(&Rc<Loaded>, Lamp)>,
     ) -> Vec<DrawInstance<'_>> {
         vec![DrawInstance::new(&self.gpu, at)]
+    }
+
+    fn held(&self, at: ModelTransform) -> Vec<DrawInstance<'_>> {
+        vec![DrawInstance {
+            materials: Some(&self.faint),
+            ..DrawInstance::new(&self.gpu, at)
+        }]
     }
 }
 
@@ -106,6 +126,6 @@ impl Worn {
 
     /// Why the graphics card has not taken it, once that is known.
     pub fn error(&self) -> Option<String> {
-        self.model.gpu.work().error()
+        self.model.error()
     }
 }

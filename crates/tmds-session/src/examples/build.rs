@@ -1,6 +1,7 @@
 //! Tracks that are built here. A program works on what it has made.
 
 use serde_json::json;
+use tmds_core::pieces::Environment;
 
 use super::Area;
 
@@ -14,6 +15,8 @@ fn shared_example() -> String {
 pub fn area() -> Area {
     let curve = json!({ "blocks": [{ "block": "sta/0x01", "cell": [8, 0, 16], "rotation": 1 }], "track": "t1" });
     let there = json!({ "block": "sta/0x01", "cell": [8, 0, 16] });
+    let own = crate::build::made_up::hill("Hill", Environment::Stadium, 1, 200);
+    let hill = json!({ "blocks": [there], "own": own.json() });
     Area {
         before: vec![],
         examples: vec![
@@ -41,6 +44,9 @@ pub fn area() -> Area {
                 json!({ "end": { "cell": [8, 0, 16], "side": "-z" }, "limit": 3 }),
                 |r, _| r["fits"].as_array().is_some_and(|f| f.len() == 3) && r["total"] == 7,
             ),
+            ("build.wear", hill, |_, s| {
+                s.doc.built(1).is_some_and(|t| t.layout.has_own())
+            }),
             ("build.set", json!({ "laps": 5 }), |_, s| {
                 s.doc.built(1).is_some_and(|t| t.laps == 5)
             }),

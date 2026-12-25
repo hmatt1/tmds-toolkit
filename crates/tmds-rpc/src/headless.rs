@@ -10,7 +10,7 @@ use tmds_core::blocks::BlockName;
 use tmds_core::build::Fits;
 use tmds_core::build::shared::GameTrack;
 use tmds_core::cars::CarLibrary;
-use tmds_core::custom::{CustomTrack, PackedTrack};
+use tmds_core::custom::{PackedTrack, WornTrack};
 use tmds_core::pieces::Environment;
 use tmds_core::rom::Rom;
 use tmds_core::tracks::{
@@ -49,7 +49,7 @@ pub trait Tracks {
     ///
     /// # Errors
     /// It cannot be placed or driven, or there is no game to place it with.
-    fn open_own(&self, _track: &PackedTrack, _balloon: u8) -> Result<Opened, Error> {
+    fn open_own(&self, _track: &WornTrack, _balloon: u8) -> Result<Opened, Error> {
         Err(Error::unavailable("no_game", "no game is open"))
     }
     /// What `tracks.get` tells.
@@ -194,14 +194,14 @@ impl Tracks for &'static Game {
         self.placed(self.load(source, balloon).map_err(failed)?, balloon)
     }
 
-    fn open_own(&self, track: &PackedTrack, balloon: u8) -> Result<Opened, Error> {
+    fn open_own(&self, track: &WornTrack, balloon: u8) -> Result<Opened, Error> {
         let options = PlaceOptions {
             balloon_variant: balloon,
         };
         let from = CustomSource::PackedFile;
         // It may have no time of day yet. Nobody looks at it here.
         let time = Some(TimeOfDay::Day);
-        let own = CustomTrack::load(&self.library, &self.vfs, from, track, time, options);
+        let own = track.load(&self.library, &self.vfs, from, time, options);
         self.placed(own.map_err(|e| failed(e.to_string()))?.track, balloon)
     }
 
@@ -216,6 +216,10 @@ impl Tracks for &'static Game {
         let kit = BlockKit::with_game(Arc::clone(&game.library), Box::new(work_out));
         let read = |of: TrackSource| of.has_track_table().then(|| game.load(of, 0).ok())?;
         let kit = kit.with_puzzles(self.library.puzzles(&self.vfs));
+        let kit = kit.with_files(Box::new(|path| {
+            let bytes = game.vfs.read_path(path);
+            bytes.map(|b| b.to_vec()).map_err(|e| e.to_string())
+        }));
         if let Ok(all) = GameTrack::all(&self.vfs) {
             kit.set_games_tracks(all);
         }
@@ -247,7 +251,8 @@ impl Tracks for &'static Game {
     fn model_of_own(&self, track: &PackedTrack, wishes: &Wishes) -> Result<Thing, Refused> {
         let (from, options) = (CustomSource::PackedFile, PlaceOptions::default());
         let time = track.header.time_of_day.or(Some(TimeOfDay::Day));
-        let own = CustomTrack::load(&self.library, &self.vfs, from, track, time, options);
+        let track = WornTrack::from(track.clone());
+        let own = track.load(&self.library, &self.vfs, from, time, options);
         let own = own.map_err(|e| Refused::Unreadable(e.to_string()))?;
         let title = tmds_session::track_title;
         wanted::track(&own.track, wishes, &self.vfs, &self.library, title)
@@ -398,7 +403,7 @@ impl Headless {
     ///
     /// # Errors
     /// No game, or the track's.
-    pub fn open_own(&self, track: &PackedTrack, balloon: u8) -> Result<JobId, Error> {
+    pub fn open_own(&self, track: &WornTrack, balloon: u8) -> Result<JobId, Error> {
         let opened = self.tracks()?.open_own(track, balloon)?;
         Ok(self.bring(opened, balloon))
     }

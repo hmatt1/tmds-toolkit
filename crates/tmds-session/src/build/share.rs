@@ -13,16 +13,17 @@ use serde::de::{IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value as Json, json};
 use tmds_core::blocks::{BlockFile, BlockName};
-use tmds_core::build::shared::{Found, GameTrack, NotWhole, Part, Row, Shared, Shift};
+use tmds_core::build::shared::{Found, GameTrack, NotWhole, Part, Row, Shared, Shift, Worn};
 use tmds_core::build::shared::{find, pack, unpack};
-use tmds_core::build::{Block, MAX_BLOCKS};
+use tmds_core::build::{Block, Carried, Layout, MAX_BLOCKS, MAX_OWN};
 use tmds_core::ghosts::Ghost;
 use tmds_core::pieces::Environment;
 use tmds_core::tracks::{Difficulty, KindSums, TimeOfDay, TrackKind, TrackSource};
 use tmds_sim::ghost::{Extra, Kind as Driven, read_extra, write_to_share};
 
 use super::commands::{free_name, kit};
-use super::file::{self, FORMAT, KINDS, WITH_PUZZLES, refused};
+use super::file::{self, FORMAT, KINDS, WITH_OWN, refused};
+use super::own::{cannot_be_read, told};
 use super::{BlockKit, BuiltTrack, LAPS, Record, block_name, parse_block_name, track_key};
 use crate::commands::{BuildExport, BuildImport, Target};
 use crate::error::{Error, Kind};
@@ -32,7 +33,7 @@ use crate::own::{MAX_NAME, clean_name, clean_text, from_base64, to_base64};
 use crate::rival::Whence;
 use crate::session::{Session, State};
 
-/// What the shared form needs. A version that knows only solutions would take the runs for broken blocks.
+/// What the shared form needs. A version that knows only solutions would take the runs for broken blocks. With blocks of one's own on the track it is [`WITH_OWN`], as in the plain form.
 pub(super) const SHARED: u32 = 3;
 /// Of a shared file with ghosts. Without any it takes one or two KB.
 pub const MAX_SHARED_FILE: usize = 3 << 20;
@@ -133,6 +134,12 @@ struct Written {
     #[serde(default)]
     from: Few<WrittenPart, MAX_PARTS>,
     blocks: Few<WrittenRow, MAX_BLOCKS>,
+    /// Which places of the whole list wear a block of one's own, those of runs included: the first, how many, which of `own`.
+    #[serde(default, skip_serializing_if = "is_empty")]
+    wears: Few<(usize, usize, usize), MAX_BLOCKS>,
+    /// Those blocks, each as what was done to one of the game's ([`Carried::to_give`]).
+    #[serde(default, skip_serializing_if = "is_empty")]
+    own: Few<Json, MAX_OWN>,
     /// In base64.
     #[serde(default, skip_serializing_if = "is_empty")]
     ghosts: Few<String, MAX_SHARED_GHOSTS>,
@@ -152,6 +159,8 @@ pub struct GoesAlong {
     pub name: bool,
     /// Who has built it, as they want to be called.
     pub author: Option<String>,
+    /// What the blocks of one's own on it are called, and who has made them. Where their makers have to be named, that goes along in any case ([`Carried::names_its_makers`]).
+    pub block_names: bool,
     /// Whole ghost files that were driven on this layout.
     pub ghosts: Vec<Vec<u8>>,
     /// Whole `.tmdsblock` files, for the ghosts that were driven on them. **Whether they may be given away the host has asked.**
@@ -208,7 +217,8 @@ impl TrackFromFile {
     }
 }
 
-/// The kinds of blocks of one's own that a ghost was driven on, if it was driven on this layout and by these rules.
+/// The kinds of blocks of one's own that a ghost was driven on and the track does not have, if it was driven on this layout and by these rules. **On a track with blocks of its own only the
+/// very same layout counts:** with other hills in the same places it is another track.
 fn driven_here(ghost: &[u8], print: [u8; 20], kind: TrackKind) -> Option<Vec<KindSums>> {
     let read = Ghost::decode(ghost).ok()?;
     let Extra::Good(b) = read_extra(ghost, &read) else {
@@ -222,10 +232,12 @@ fn driven_here(ghost: &[u8], print: [u8; 20], kind: TrackKind) -> Option<Vec<Kin
     if !is_as_rated {
         return None;
     }
-    match b.own_ground {
-        Some(own) => (own.plain == print).then_some(own.kinds),
-        None => (b.track.fingerprint == print).then(Vec::new),
+    if b.track.fingerprint == print {
+        return Some(Vec::new());
     }
+    // No track with blocks of its own has the fingerprint of a plain one.
+    let own = b.own_ground.filter(|own| own.plain == print);
+    own.map(|own| own.kinds)
 }
 
 /// Those of the kinds that none of these blocks has, by the game's block in whose place they stand.
@@ -283,12 +295,13 @@ impl BlockKit {
     /// What of a track is the game's, and that the rest is enough to be given away.
     ///
     /// # Errors
-    /// `why`: `empty`, `the_games` with the `track`, or `nothing_placed` in a puzzle.
+    /// `why`: `empty`, `block_stays` with the block's `own`, `the_games` with the `track`, or `nothing_placed` in a puzzle.
     pub fn games_part(&self, of: &BuiltTrack, record: &Record) -> Result<GamesPart, Error> {
         let no = |why: &'static str, text: String| Err(Error::invalid(text).with("why", why));
         if of.layout.is_empty() {
             return no("empty", "there is no block on this track yet".into());
         }
+        to_give(&of.layout, false)?;
         let games = self.games_tracks()?;
         let (solves, begun_from) = (record.solves(), record.begun_from());
         let found = find(&self.rules(), &of.layout, games, solves, begun_from);
@@ -343,6 +356,11 @@ impl BlockKit {
         with: &GoesAlong,
     ) -> Result<SharedTrack, Error> {
         let GamesPart { found, tracks } = self.games_part(of, record)?;
+        // From here on nothing knows of the blocks as they are in the project.
+        let of = &BuiltTrack {
+            layout: to_give(&of.layout, with.block_names)?,
+            ..of.clone()
+        };
         let (env, print, kind) = (of.layout.environment(), self.fingerprint(of), record.kind());
         if with.ghosts.len() > MAX_SHARED_GHOSTS {
             return Err(Error::too_large(
@@ -395,10 +413,14 @@ impl BlockKit {
                     WrittenRow::Own(block_name(env, b.id), x, y, z, b.turn)
                 }
             };
+            let needs = match packed.own.is_empty() {
+                true => SHARED,
+                false => WITH_OWN,
+            };
             let w = Written {
                 format: FORMAT.to_owned(),
-                version: SHARED,
-                needs: SHARED,
+                version: needs,
+                needs,
                 name: with.name.then(|| of.name.to_string()),
                 author,
                 environment: file::env_word(env),
@@ -409,6 +431,12 @@ impl BlockKit {
                 layout: file::to_hex(&print),
                 from: Few(packed.from.iter().map(part).collect()),
                 blocks: Few(packed.rows.iter().map(row).collect()),
+                wears: Few(packed
+                    .wears
+                    .iter()
+                    .map(|w| (w.first, w.len, w.of))
+                    .collect()),
+                own: Few(packed.own.iter().map(|o| o.json().clone()).collect()),
                 ghosts: Few(ghosts),
                 own_blocks: Few(own_blocks),
             };
@@ -417,6 +445,7 @@ impl BlockKit {
         };
         let again = self.read_shared(&bytes)?;
         if self.fingerprint(&again.track) != print
+            || again.track.layout.own() != of.layout.own()
             || (again.ghosts.len(), again.left_out) != (with.ghosts.len(), 0)
         {
             return Err(Error::new(
@@ -438,7 +467,7 @@ impl BlockKit {
     /// `too_large`, or `refused_file`: `not_recognised`, `newer`, `damaged`, `block`, or `other_game` if this game cannot give what the file lacks.
     pub fn read_shared(&self, bytes: &[u8]) -> Result<TrackFromFile, Error> {
         let head = head(bytes)?;
-        if head.needs <= WITH_PUZZLES.into() && head.from.is_none() {
+        if head.needs != u64::from(SHARED) && head.from.is_none() {
             return self.read_plain(bytes);
         }
         let damaged = || refused("damaged", "this track is damaged");
@@ -480,17 +509,27 @@ impl BlockKit {
                 own_block(env, name, [*x, *y, *z], *turn).map(Row::Own)
             }
         });
+        // Before that number nobody has written any: a version that doesn't know them doesn't see them either.
+        let has_own = w.needs >= WITH_OWN;
+        let own = w.own.0.iter().filter(|_| has_own).map(|j| {
+            let own = Carried::read(j).map_err(|e| cannot_be_read(&e))?;
+            Ok(std::sync::Arc::new(own.only_known()))
+        });
+        let wears = w.wears.0.iter().filter(|_| has_own);
+        let wears = wears.map(|&(first, len, of)| Worn { first, len, of });
         let shared = Shared {
             environment: env,
             from,
             rows: rows.collect::<Result<_, _>>()?,
+            own: own.collect::<Result<_, Error>>()?,
+            wears: wears.collect(),
         };
         let games: &[GameTrack] = match shared.from.is_empty() {
             true => &[],
             false => self.games_tracks()?,
         };
         let whole = unpack(&self.rules(), &shared, games).map_err(|e| match e {
-            NotWhole::NoPart | NotWhole::Turn(_) | NotWhole::TooMany => damaged(),
+            NotWhole::NoPart | NotWhole::Turn(_) | NotWhole::TooMany | NotWhole::Worn => damaged(),
             e => other_game(&e.to_string()),
         })?;
         let named = w.name.as_deref().and_then(text);
@@ -529,12 +568,14 @@ impl BlockKit {
             author: Option<Json>,
         }
         let (track, record) = file::read(bytes)?;
+        let layout = track.layout.with_each_own(Carried::only_known);
         let damaged = |_| refused("damaged", "this track is damaged");
         let n: Names = serde_json::from_slice(bytes).map_err(damaged)?;
         let has_name = n.name.as_deref().and_then(text).is_some();
         let name = if has_name { &*track.name } else { NO_NAME };
         let track = BuiltTrack {
             name: name.into(),
+            layout,
             ..track
         };
         let mut rest = record.rest;
@@ -630,6 +671,22 @@ fn is_known(field: &str, word: &str) -> bool {
     }
 }
 
+/// The layout as others get it.
+///
+/// # Errors
+/// `why`: `block_stays`, with which of its own blocks that is. Its name is not said: that can be personal.
+fn to_give(layout: &Layout, with_names: bool) -> Result<Layout, Error> {
+    layout.to_give(with_names).map_err(|(key, why)| {
+        let of = layout.carried(key).map(|o| o.stands_for().to_string());
+        let of = missing_in_words(of.as_slice());
+        let text = format!(
+            "a block of your own on this track, in place of {of}, can't be given to others: {why}. Without it this would be another track"
+        );
+        let e = Error::invalid(text).with("why", "block_stays");
+        e.with("own", key.to_string())
+    })
+}
+
 /// A track with nothing of the game in it, in the form that every version reads.
 fn plain(of: &BuiltTrack, record: &Record, name: bool, author: Option<String>) -> Vec<u8> {
     let rest = record.rest.iter();
@@ -651,13 +708,14 @@ fn plain(of: &BuiltTrack, record: &Record, name: bool, author: Option<String>) -
 
 fn head(bytes: &[u8]) -> Result<Head, Error> {
     if bytes.len() > MAX_SHARED_FILE {
-        return Err(Error::too_large("bytes in a shared track", MAX_SHARED_FILE));
+        let what = "bytes in a shared track";
+        return Err(file::too_long(bytes, what, MAX_SHARED_FILE));
     }
     let head = serde_json::from_slice::<Head>(bytes).ok();
     let head = head.filter(|h| h.format == FORMAT);
     let not_ours = || refused("not_recognised", "this is no track of TMDS Studio");
     let head = head.ok_or_else(not_ours)?;
-    if head.needs > SHARED.into() {
+    if head.needs > WITH_OWN.into() {
         return Err(file::is_newer());
     }
     Ok(head)
@@ -679,7 +737,7 @@ pub fn is_a_track(bytes: &[u8]) -> bool {
     }
     let looks_like_json = bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{');
     looks_like_json
-        && bytes.len() <= MAX_SHARED_FILE
+        && bytes.len() <= file::MAX_LOOKED_AT
         && serde_json::from_slice::<Format>(bytes).is_ok_and(|h| h.format == FORMAT)
 }
 
@@ -694,7 +752,12 @@ fn own_block(env: Environment, name: &str, cell: [u8; 3], turn: u8) -> Result<Bl
         let text = "this track has a block outside the building area";
         return Err(refused("block", text));
     }
-    Ok(Block { id, cell, turn })
+    Ok(Block {
+        id,
+        cell,
+        turn,
+        own: None,
+    })
 }
 
 /// The game's block in whose place a block of one's own stands, for a person: `Stadium 0x02`.
@@ -768,6 +831,8 @@ pub struct TrackExported {
     pub bytes: String,
     /// The tracks of the game that it goes on from: that part is not in the file.
     pub goes_on_from: Vec<String>,
+    /// The blocks of one's own that are on it and go along.
+    pub own: Vec<Json>,
     /// So many ghosts are in it.
     pub ghosts: usize,
     /// Those of them that somebody else has driven, or of which nobody has said whose they are.
@@ -822,11 +887,14 @@ impl BuildExport {
         let with = GoesAlong {
             name: self.name,
             author: author.map(|a| a.to_string()),
+            block_names: self.block_names,
             ghosts,
             blocks: Vec::new(),
         };
         let shared = s.share_track(number, &with)?;
+        let layout = state.doc.built(number).map(|t| &t.layout);
         Ok(TrackExported {
+            own: layout.map_or_else(Vec::new, |l| told(l, self.block_names)),
             track: track_key(number),
             bytes: to_base64(&shared.bytes),
             goes_on_from: names(&shared.goes_on_from),
@@ -844,6 +912,8 @@ pub struct TrackImported {
     /// Otherwise one that is laid out like it was there already.
     pub is_new: bool,
     pub goes_on_from: Vec<String>,
+    /// The blocks of somebody's own that have come with it, each made with this game.
+    pub own: Vec<Json>,
     /// So many ghosts are in the file.
     pub ghosts: usize,
     pub missing_blocks: Vec<String>,
@@ -872,6 +942,7 @@ impl BuildImport {
             track: track_key(number),
             is_new,
             goes_on_from: names(&one.goes_on_from),
+            own: told(&one.track.layout, false),
             ghosts: one.ghosts.len(),
             missing_blocks: one.missing_blocks,
             left_out: one.left_out,

@@ -283,10 +283,10 @@ impl TracksView {
                 let hand = work.hand.filter(|h| h.id == s.id);
                 let in_hand = (hand.is_some(), hand.is_some_and(|h| h.is_theirs));
                 let left = Some((solves.left_of(s.id), usize::from(s.count)));
-                let icons = self.builder.icons.as_ref();
+                let icon = self.builder.icons.as_ref().and_then(|i| i.get(s.id));
                 let w = &mut Widgets::new(ui, studio);
-                if super::list::tile(w, icons, block, in_hand, left) {
-                    acts.push(Act::Pick(s.id));
+                if super::list::tile(w, icon, block, in_hand, left) {
+                    acts.push(Act::Pick(s.id.into()));
                 }
             }
         };

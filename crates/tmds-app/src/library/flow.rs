@@ -68,6 +68,9 @@ pub(super) use own_blocks::Packed;
 /// How often somebody has begun on each track.
 #[path = "tries.rs"]
 mod tries;
+/// Blocks of one's own for the builder.
+#[path = "yours.rs"]
+mod yours;
 
 use bin::{Bin, Leaving, Others};
 use hunting::Hunt;
@@ -514,6 +517,7 @@ pub struct Desk {
     pub bin: Bin,
     pub hunt: Hunt,
     pub tries: Tries,
+    your_blocks: yours::KnownBlocks,
     /// Drives that would go into the bin, while somebody looks at them.
     room: Option<Vec<Meant>>,
     pub remembered: Remembered,
@@ -593,6 +597,7 @@ impl Desk {
             bin: Bin::default(),
             hunt: Hunt::default(),
             tries: Tries::default(),
+            your_blocks: Default::default(),
             room: None,
             remembered: Remembered::default(),
             is_for_oneself: false,
@@ -740,6 +745,7 @@ impl TmdsApp {
             studio: self.host.studio(),
             films: self.films.clone(),
         });
+        self.tell_your_blocks_again();
         self.files = Some(Files::new(source, self.render_state.clone()));
         self.host.bring_drives_back();
         self.mode = self.views_as_before();
@@ -942,6 +948,14 @@ impl TmdsApp {
         if new.kind == BLOCK && self.is_made_here(&new.file) {
             // The editor says it, and nobody has asked.
             return say("stored a block");
+        }
+        if new.kind == BLOCK && !self.is_open(new) {
+            // It came with a track: "this file" would be the track's, which is on the page.
+            let item = self.desk.library.with_file(&new.file);
+            let name = item.map(|i| i.name.clone()).unwrap_or_default();
+            say("stored a block out of a track");
+            let text = format!("The block \"{name}\" is in your library now.");
+            return self.name_it(text, false, vec![Do::OpenLibrary]);
         }
         match new.kind {
             GAME => self.tell(HERE.game_kept().into(), None),
@@ -2463,6 +2477,7 @@ impl TmdsApp {
         self.follow_ghosts(ctx);
         self.follow_tracks(ctx);
         self.follow_giving(ctx);
+        self.know_your_blocks();
         if !ctx.input(|i| i.pointer.any_down()) {
             self.keep_looks();
         }
@@ -2630,6 +2645,7 @@ impl TmdsApp {
                 self.look_at_failures(false);
             }
             Done::Read(item, bytes, _) if self.learns_of_a_drive(&item, &bytes) => {}
+            Done::Read(item, bytes, _) if self.learns_of_a_block(&item, &bytes) => {}
             Done::Read(item, bytes, took) => {
                 if item.kind == GAME {
                     self.desk.reading = false;

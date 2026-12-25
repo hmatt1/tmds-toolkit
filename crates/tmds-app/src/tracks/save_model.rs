@@ -19,7 +19,9 @@ impl TracksView {
                 distance: true,
                 landscape: true,
                 // It is a file of its own already, and what is made from the game's block is not to go on with a track.
-                not_in_it: if self.has_my_block() {
+                not_in_it: if !o.hills.is_empty() {
+                    ", and haze, ghosts and lines are not in the file. Neither are the blocks of your own on this track: the game's flat ones are in their place"
+                } else if self.has_my_block() {
                     ", and haze, ghosts and lines are not in the file. Neither is your own block: the game's is in its place"
                 } else {
                     ", and haze, ghosts and lines are not in the file"

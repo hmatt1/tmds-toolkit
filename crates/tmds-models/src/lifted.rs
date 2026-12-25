@@ -32,6 +32,8 @@ pub struct LiftedBase {
     /// The way the road goes, as [`tmds_core::blocks::lift::Ready::turn`]: the arrows of a boost go along it. 1, if nobody has said so.
     pub turn: u8,
     is_on_the_ground: bool,
+    /// A pillar of the game is below it, which stays as it is.
+    has_a_pillar: bool,
     /// The simple model that is shown some cells away.
     is_far: bool,
     model: RenderModel,
@@ -99,6 +101,7 @@ impl LiftedBase {
             name,
             colours,
             is_on_the_ground: form.is_on_the_ground,
+            has_a_pillar: lift::stands_on_a_pillar(piece, &form),
             is_far,
             turn: 1,
             model: converted(&path, colours, read)?,
@@ -141,8 +144,12 @@ impl LiftedBase {
         };
         let (base, driven) = (&self.pieces, &self.driven);
         let all = change_look(base, driven, &lift, fields, self.is_on_the_ground);
+        let mut all = all.map_err(words)?;
+        if self.has_a_pillar {
+            all.extend(lift::down_to_its_pillar(&all, &lift));
+        }
         let paint = |ground| self.paint(ground, read);
-        model_of(&self.model, &all.map_err(words)?, self.turn, &paint)
+        model_of(&self.model, &all, self.turn, &paint)
     }
 
     fn paint(

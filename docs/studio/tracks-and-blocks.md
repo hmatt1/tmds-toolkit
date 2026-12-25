@@ -1,6 +1,6 @@
 # Building tracks and blocks: future milestones
 
-**Nothing of this is built yet.** These milestones come after [TMDS Studio](requirements.md) (M10 to M20). Each one gets a design
+**Much of this is built by now; [the guide](../guide.md) says what.** These milestones come after [TMDS Studio](requirements.md) (M10 to M20). Each one gets a design
 and a review of its own before any code.
 
 The goal: build your own tracks and your own blocks, bring in 3D models, and turn tracks from other TrackMania games into tracks
@@ -82,8 +82,8 @@ does not contain or host models, textures or converted tracks. Whoever wants to 
 Looked up in December 2026. What is marked with (?) is a guess.
 
 - **Blocks have the same size:** 32 × 8 × 32 units for a cell in both games ([track-pieces.md](../formats/track-pieces.md)), and many have nearly the same names. So
-  the converter is mostly a table of names, places and joined blocks. Shapes have not been compared yet, and turbo, start and finish line
-  have no partner by name.
+  the converter is mostly a table of names, places and joined blocks. Shapes have not been compared yet. Turbo, start and finish line
+  are called otherwise here (`SpeedBoost`, `StartDonut`, `FinishDonut`), but they are there: each of the DS's 124 Stadium blocks has a partner by name ([tmnf-import.md](tmnf-import.md) 2).
 - **Size is the real hurdle.** The first campaign track of Nations Forever has 397 blocks on a grid of 32 × 32 × 32. That is why the first version aims at
   the studio. How many tracks fit a DS is open; probably few without changes (?).
 - **The older tracks can be read:** their format is described by the community. We write a small reader of our own, since the one complete reader in Rust

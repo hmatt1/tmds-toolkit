@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use serde_json::Value as Json;
 use tmds_core::ghosts::{Medal, MedalGhost};
-use tmds_core::tracks::{Track, fx};
+use tmds_core::tracks::{Track, TrackSource, fx};
 
-use crate::build::{BlockKit, Building, BuiltTrack, Finished};
+use crate::build::{BlockKit, Building, BuiltTrack, DrivenOn, Finished};
 use crate::cameras::{CameraChoice, Following};
 use crate::clock::{Sight, Transport};
 use crate::commands::{
@@ -325,6 +325,29 @@ impl Default for Session {
             asker: Caller::Person,
             drives: Drives::default(),
         }
+    }
+}
+
+/// The document, the records of its tracks, what time it is, the layouts with a drive, and the number of the last version.
+type WithDrives<'a> = (
+    &'a Document,
+    &'a mut BTreeMap<u32, crate::build::Record>,
+    u64,
+    DrivenOn<'a>,
+    &'a mut u64,
+);
+
+impl State {
+    /// `was`: the document before the edit. A drive that is taken away in the same moment still counts.
+    fn with_drives(&mut self, was: &Document) -> WithDrives<'_> {
+        let ghosts =
+            |d: &Document| -> Vec<TrackSource> { d.own_ghosts().map(|(_, f)| f.track).collect() };
+        let held = self.last.iter().chain(&self.earlier).chain(&self.undone);
+        let here = held.map(|d| d.track).chain(ghosts(was));
+        let here: Vec<TrackSource> = here.chain(ghosts(&self.doc)).collect();
+        let b = &mut self.building;
+        let drives = DrivenOn::new(b.kit.as_deref(), &b.driven, here.into_iter());
+        (&self.doc, &mut b.records, b.now, drives, &mut b.versions)
     }
 }
 
@@ -951,33 +974,36 @@ impl Session {
 
     /// A track was put back to an earlier state: how it was until now is kept, unless it is there already.
     fn keep_what_was(&mut self, was: &Document) {
-        let State { doc, building, .. } = &mut self.state;
-        let now = building.now;
-        for (n, record) in &mut building.records {
+        let (doc, records, now, drives, _) = self.state.with_drives(was);
+        for (n, record) in records {
             if let (Some(old), Some(new)) = (was.built(*n), doc.built(*n))
                 && !Arc::ptr_eq(old, new)
                 && !record.has_state(old)
             {
-                record.keep_state(old, now);
+                record.keep_state(old, now, &drives);
             }
         }
     }
 
-    /// Tracks may have changed. The state before the first change of a visit is kept with the track, whoever makes that change.
+    /// Tracks may have changed. The state before the first change of a visit is kept with the track, whoever makes that change; and any other that a drive was made on, so that it can
+    /// be watched again.
     fn tracks_changed(&mut self, was: &Document) {
-        let State { doc, building, .. } = &mut self.state;
-        let now = building.now;
-        for (n, record) in &mut building.records {
+        let (doc, records, now, drives, versions) = self.state.with_drives(was);
+        for (n, record) in records {
             let (Some(old), Some(new)) = (was.built(*n), doc.built(*n)) else {
                 continue;
             };
             if Arc::ptr_eq(old, new) || old == new {
                 continue;
             }
-            building.versions += 1;
-            (record.changed, record.version) = (now, building.versions);
-            if !record.is_state_kept && (&old.layout, old.laps) != (&new.layout, new.laps) {
-                record.keep_state(old, now);
+            *versions += 1;
+            (record.changed, record.version) = (now, *versions);
+            if (&old.layout, old.laps) == (&new.layout, new.laps) {
+                continue;
+            }
+            let has_drive = || !record.has_state(old) && drives.are_on(&old.layout, old.laps);
+            if !record.is_state_kept || has_drive() {
+                record.keep_state(old, now, &drives);
             }
         }
     }
@@ -1089,6 +1115,11 @@ impl Session {
         }
     }
 
+    /// The layouts of all drives that the host has in its storage. A state of a track that one was made on is kept with the track when that changes, and goes last.
+    pub fn set_driven(&mut self, layouts: BTreeSet<[u8; 20]>) {
+        self.state.building.driven = layouts;
+    }
+
     /// Whether the host stores tracks by itself.
     pub fn set_tracks_are_stored(&mut self, yes: bool) {
         let building = &mut self.state.building;
@@ -1128,12 +1159,23 @@ impl Session {
     /// # Errors
     /// `not_found`; `too_large`; `refused_file` if this version would refuse it.
     pub fn track_to_store(&self, number: u32) -> Result<Vec<u8>, Error> {
+        self.track_with_left_out(number).map(|(bytes, _)| bytes)
+    }
+
+    /// The same, and what of the track had no room in it.
+    ///
+    /// # Errors
+    /// Those of [`Session::track_to_store`].
+    pub fn track_with_left_out(
+        &self,
+        number: u32,
+    ) -> Result<(Vec<u8>, crate::build::LeftOut), Error> {
         let not_there = || Error::new(Kind::NotFound, "there is no such track");
         let track = self.state.doc.built(number).ok_or_else(not_there)?;
         let record = self.state.building.record(number).ok_or_else(not_there)?;
         let kit = self.state.building.kit.as_ref();
         let spared = kit.map_or_else(Vec::new, |k| k.at_hand(track, record));
-        let bytes = crate::build::write_to_store(track, record, &spared)?;
+        let (bytes, left_out) = crate::build::write_to_store(track, record, &spared)?;
         let (again, _) = crate::build::read(&bytes)?;
         if let Some(kit) = &self.state.building.kit {
             kit.check(&again.layout)?;
@@ -1144,7 +1186,7 @@ impl Session {
                 "the track is not whole in its file",
             ));
         }
-        Ok(bytes)
+        Ok((bytes, left_out))
     }
 
     /// Whether this file has the track exactly as it is here, however the file is written.
@@ -1208,15 +1250,19 @@ impl Session {
         self.state.doc.put(Part::Block(number), None);
     }
 
+    /// The block stays as it is, and no step is about it any longer.
+    pub(crate) fn settle_steps_of(&mut self, number: u32) {
+        self.history.forget_part(Part::Block(number));
+    }
+
     /// The person has let a program into a track of theirs. The state it has now can be gone back to.
     pub fn let_into_track(&mut self, number: u32, who: Caller) {
-        let State { doc, building, .. } = &mut self.state;
-        let now = building.now;
-        if let (Some(track), Some(record)) = (doc.built(number), building.records.get_mut(&number))
-        {
-            building.versions += 1;
-            record.version = building.versions;
-            record.keep_state(track, now);
+        let was = self.state.doc.clone();
+        let (doc, records, now, drives, versions) = self.state.with_drives(&was);
+        if let (Some(track), Some(record)) = (doc.built(number), records.get_mut(&number)) {
+            *versions += 1;
+            record.version = *versions;
+            record.keep_state(track, now, &drives);
             record.let_in.insert(who);
         }
     }
@@ -1224,9 +1270,10 @@ impl Session {
     /// Keeps the state that a track has now, as at the beginning of another visit.
     #[cfg(test)]
     pub(crate) fn keep_track_state(&mut self, number: u32, when: u64) {
-        let State { doc, building, .. } = &mut self.state;
-        if let (Some(t), Some(r)) = (doc.built(number), building.records.get_mut(&number)) {
-            r.keep_state(t, when);
+        let was = self.state.doc.clone();
+        let (doc, records, _, drives, _) = self.state.with_drives(&was);
+        if let (Some(t), Some(r)) = (doc.built(number), records.get_mut(&number)) {
+            r.keep_state(t, when, &drives);
         }
     }
 

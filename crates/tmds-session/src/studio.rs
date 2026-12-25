@@ -216,6 +216,11 @@ impl Studio {
         self.0.session.borrow_mut().bring_block(file, item)
     }
 
+    /// See [`Session::settle_block`].
+    pub fn settle_block(&self, number: u32) {
+        self.0.session.borrow_mut().settle_block(number);
+    }
+
     /// The blocks that the host has not stored as they are now. None, if somebody is at the session just now.
     pub fn blocks_to_put_aside(&self) -> Vec<crate::own_blocks::LeftBlock> {
         let s = self.0.session.try_borrow();

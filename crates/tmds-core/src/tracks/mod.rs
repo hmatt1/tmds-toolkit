@@ -76,6 +76,7 @@ pub use table::{
     read_track_table,
 };
 pub use wear::{Kind, KindSums, OwnPieces, PILLARS_NOTE, ShapeSource, Wears};
+pub(crate) use wear::{Worn, kinds_by_sums};
 
 use crate::hzc::{Hzc, HzcError};
 use crate::lua::{self, Evaluated, LuaError};

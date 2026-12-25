@@ -223,6 +223,27 @@ impl<'g> App<'g> {
         }
     }
 
+    /// Drags the view around from there.
+    fn look_from_the_side(&mut self, from: eframe::egui::Pos2) {
+        use eframe::egui::{Event, Modifiers, PointerButton, vec2};
+        let to = |i: i32| from + vec2(14.0, -5.0) * i as f32;
+        let press = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let moves = (1..=12).map(|i| Event::PointerMoved(to(i)));
+        let all = [Event::PointerMoved(from), press(from, true)].into_iter();
+        for event in all.chain(moves).chain([press(to(12), false)]) {
+            let app = &mut self.app;
+            self.w.frame(vec![event], |ui| {
+                eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+            });
+        }
+        self.settle();
+    }
+
     /// Opens and closes the card beside **Sound**.
     fn sound_card(&mut self) {
         let at = self.w.sound_arrow().expect("an arrow");
@@ -1281,6 +1302,201 @@ fn write_finding_review_renders() {
             eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
         });
         a.save("find_8_library_below");
+    }
+}
+
+/// Building with a hill of one's own: from a straight on the track into the block editor and back, out of the list, into the hand, and the newer one.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
+fn write_hill_review_renders() {
+    let dir = folder();
+    let Some(shared) = gpu("write_hill_review_renders") else {
+        return;
+    };
+    for size in [DESKTOP, PHONE, LYING] {
+        let mut a = App::new(&shared, size, &dir);
+        if size != DESKTOP {
+            crate::phone::has_no_mouse(&a.w.ctx);
+        }
+        a.add_the_game();
+        a.click_if_there("OK");
+        let new = json!({ "environment": "stadium", "open": true });
+        a.call("build.new", new);
+        a.settle();
+        a.click("All blocks");
+        a.save("h0_none_yet");
+        a.tell("h0_none_yet");
+        if size != DESKTOP {
+            a.finger("Fits here", true);
+            a.finger("Fits here", false);
+        }
+        a.click("Fits here");
+        a.grow(5, |_, fits| {
+            let is_straight = |f: &serde_json::Value| f["block"] == "sta/0x02";
+            fits.iter().position(is_straight).unwrap_or(0)
+        });
+        a.settle();
+        let empty = if size == DESKTOP {
+            None
+        } else {
+            Some("Put back")
+        };
+        match empty {
+            Some(text) => a.click(text),
+            None => {
+                for pressed in [true, false] {
+                    a.hold(eframe::egui::Key::Escape, pressed);
+                }
+                a.settle();
+            }
+        }
+        // Somewhere on the road.
+        let [w, h] = size.map(|v| v as f32);
+        let left = match size {
+            DESKTOP => 334.0,
+            LYING => 300.0,
+            _ => 0.0,
+        };
+        for down in [0.42, 0.46, 0.5, 0.54, 0.38] {
+            if a.w.find("Change this block").is_none() {
+                a.click_at(eframe::egui::pos2(left + (w - left) / 2.0, h * down));
+            }
+        }
+        a.save("h1_chosen");
+        a.click("Change this block");
+        a.click("Hill");
+        // High enough to be seen from afar.
+        a.call("own.shape", json!({ "kind": "hill", "height_m": 3 }));
+        a.settle();
+        a.save("h2_editor");
+        a.tell("h2_editor");
+        a.click(if size == DESKTOP { "< Track" } else { "<" });
+        a.settle();
+        a.look_from_the_side(eframe::egui::pos2(left + (w - left) * 0.3, h * 0.3));
+        a.save("h3_back");
+        a.tell("h3_back");
+        a.click("Everywhere on this track");
+        a.save("h4_everywhere");
+        a.click("Undo");
+        a.click("All blocks");
+        a.save("h5_yours");
+        a.tell("h5_yours");
+        let hill = {
+            let session = a.app.host.shell().session();
+            let s = session.state();
+            let own = s.doc.own_blocks().last().map(|(n, _)| n);
+            own.expect("a hill")
+        };
+        let name = {
+            let session = a.app.host.shell().session();
+            session
+                .state()
+                .block_name(hill)
+                .expect("a name")
+                .to_string()
+        };
+        a.click(&name);
+        a.save("h6_in_the_hand");
+        a.call("own.open", json!({ "block": format!("b{hill}") }));
+        a.settle();
+        a.click("Jump");
+        a.click(if size == DESKTOP { "< Track" } else { "<" });
+        a.settle();
+        a.save("h7_newer");
+        a.tell("h7_newer");
+        a.click("Use it here");
+        a.save("h8_used");
+        a.press_only("Test drive");
+        a.until(|a| a.step() >= Some(-60));
+        a.save("h9_test_drive");
+    }
+}
+
+/// Giving away a track with hills on it: the page of whoever gives, and that of the friend.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
+fn write_shared_hills_review_renders() {
+    let dir = folder();
+    let Some(shared) = gpu("write_shared_hills_review_renders") else {
+        return;
+    };
+    for size in [DESKTOP, PHONE] {
+        let start = || {
+            let mut a = App::new(&shared, size, &dir);
+            if size != DESKTOP {
+                crate::phone::has_no_mouse(&a.w.ctx);
+            }
+            a.add_the_game();
+            a.click_if_there("OK");
+            a
+        };
+        let mut a = start();
+        let of = json!({ "of": "sta/practice/0", "name": "Hill climb", "open": true });
+        a.call("build.copy", of);
+        a.settle();
+        let list = {
+            let ask = |name: &str, params| {
+                let mut session = a.app.host.shell().session();
+                session
+                    .call(Caller::Person, name, params)
+                    .expect("an answer")
+            };
+            let got = ask("build.get", json!({ "track": "t1" }));
+            let list = got["list"].as_array().expect("a list").clone();
+            ask("own.new", json!({ "of": "sta/0x02", "open": true }));
+            list
+        };
+        a.settle();
+        a.click("Hill");
+        a.call("own.shape", json!({ "kind": "hill", "height_m": 3 }));
+        a.call("own.set", json!({ "name": "Small hill" }));
+        a.settle();
+        let own = {
+            let session = a.app.host.shell().session();
+            let s = session.state();
+            let kit = s.building.kit().expect("a game").clone();
+            let (_, block) = s.doc.own_blocks().last().expect("a block");
+            let rom = a.app.desk.game.clone().expect("a game");
+            let made = rom.with_views(|_, vfs| block.made_for_a_file(&kit.library().catalog, vfs));
+            let made = made.expect("the game").expect("a hill");
+            let id = tmds_core::blocks::BlockId([7; 8]);
+            let (file, _) = block.next_file(None, &made, [1; 3], (id, None));
+            let own = tmds_core::build::Carried::of(&file).expect("a recipe");
+            own.json().clone()
+        };
+        a.call("own.close", json!({}));
+        a.settle();
+        let all = list.iter().filter(|b| b["block"] == "sta/0x02").take(6);
+        let all: Vec<_> = all
+            .map(|b| json!({ "block": b["block"], "cell": b["cell"] }))
+            .collect();
+        a.call("build.wear", json!({ "blocks": all, "own": own }));
+        a.settle();
+        a.click("More");
+        a.click("Share it");
+        a.click("What this block is called");
+        a.click("Its name");
+        a.save("g1_give");
+        a.tell("g1_give");
+        if a.w.find("Save the file").is_none() {
+            a.reach_in_list("Save the file");
+        }
+        a.click("Save the file");
+        let (name, bytes) = a.app.desk.saver.saved.pop().expect("a file");
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).expect("writes");
+        drop(a);
+        let mut b = start();
+        b.app.loader.load_path(&b.w.ctx, path);
+        b.until(|a| a.app.desk.page == Page::Single);
+        b.settle();
+        b.save("g2_take");
+        b.tell("g2_take");
+        b.click("Keep this block");
+        b.save("g3_kept");
+        b.click("Open this track");
+        b.settle();
+        b.save("g4_open");
     }
 }
 

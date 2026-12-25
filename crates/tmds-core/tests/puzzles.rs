@@ -62,6 +62,7 @@ fn some_solution(p: &Puzzle, rules: &Rules<'_>, r: &mut Rng, steps: usize) -> La
             id,
             cell: [r.below(20) as u8, low + high / 3, r.below(20) as u8],
             turn: r.below(4) as u8,
+            own: None,
         };
         if rules.can_stand(p.environment, block).is_ok()
             && p.is_clear_of_given(rules, block) == Ok(true)
