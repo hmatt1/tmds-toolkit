@@ -41,10 +41,11 @@ COPIES = {
 # what lies in the landscape there, and costs no picture; Rally's own is on its blocks as well
 PAINT = {"sta": "grass", "des": "sand", "ral": "grass"}
 
-# number and quarter turns of the blocks of a straight road towards smaller z: start, the plain straight, the other one that is lifted, checkpoint, finish
+# number and quarter turns of the blocks of a straight road towards smaller z: start, the plain straight, the other one that is lifted, checkpoint, finish. The boost blocks
+# lie as in the game's own tracks: its gold ghosts drive over them in this direction, and so the arrows point ahead
 ROADS = {
-    "sta": {"S": (0x04, 0), "h": (0x02, 1), "b": (0x08, 0), "C": (0x18, 0), "F": (0x07, 0)},
-    "des": {"S": (0x04, 0), "h": (0x02, 1), "b": (0x08, 0), "C": (0x18, 0), "F": (0x07, 0)},
+    "sta": {"S": (0x04, 0), "h": (0x02, 1), "b": (0x08, 2), "C": (0x18, 0), "F": (0x07, 0)},
+    "des": {"S": (0x04, 0), "h": (0x02, 1), "b": (0x08, 2), "C": (0x18, 0), "F": (0x07, 0)},
     "ral": {"S": (0x04, 0), "h": (0x02, 1), "C": (0x18, 2), "F": (0x07, 0)},
     "castle": {"S": (0x3A, 0), "h": (0x2D, 1), "b": (0x4C, 1), "C": (0x3D, 0), "F": (0x3B, 0)},
 }
@@ -81,7 +82,7 @@ def tracks():
 HILLS = "Eleven hills in the road, and at the fourth one hills to the left and right. From afar the hills are there already, and do not jump when the car comes near. " \
     "No gap and no line where two of them meet, side by side or one behind the other. The kerbs go over them. Light and shade are as on the game's road."
 MIXED = "Hills with a stripe of %s and a boost, and the game's own straight before, behind and beside them. The paint is on the hill from afar as well as near. The arrows of the boost " \
-    "point the way the car drives. The painted %s is as bright as that of the landscape and does not shine. Nothing is white, grey or without a picture. " \
+    "point the way the car drives. The painted %s has the light of the road beside it: the landscape has none, only a colour for each time of day, so that can be lighter or yellower. Nothing is white, grey or without a picture. " \
     "The ground around the track is all there."
 
 
@@ -89,8 +90,9 @@ def scenes():
     """[(name, copy, track, place, what to look for)]"""
     out = []
     for e in ENVIRONMENTS:
-        out.append(("game-mix-" + e, "game", "mix-%s-day" % e, "race", "The original, to compare with: flat."))
-    out.append(("game-ten-sta", "game", "ten-sta", "race", "The original, to compare with: flat."))
+        for light in ("day", "set", "rise"):
+            out.append(("game-mix-%s-%s" % (e, light), "game", "mix-%s-%s" % (e, light), "race", "The original, to compare with: flat."))
+        out.append(("game-ten-" + e, "game", "ten-" + e, "race", "The original, to compare with: flat."))
     for e in ENVIRONMENTS:
         out.append(("hills-" + e, "hills", "ten-" + e, "race", HILLS))
     for e in ENVIRONMENTS:
@@ -101,8 +103,10 @@ def scenes():
         out.append(("air-" + e, "paint", "air-" + e, "race", look + " All of it five cells up, with what the game puts below raised blocks."))
     out.append(("editor-hills-sta", "hills", "ten-sta", "editor", "The hills in the game's editor, and then in its test drive."))
     for e in ENVIRONMENTS:
-        text = "The painted hills in the game's editor, beside its own straights, and then in its test drive. Its bar still shows the old icon."
+        text = "The painted hills in the game's editor, beside its own straights: from above, and near from the side. Its bar still shows the old icon. Then in its test drive."
         out.append(("editor-paint-" + e, "paint", "mix-%s-day" % e, "editor", text))
+        text = "The same five cells up. No sky between a hill and what is below it: in Rally the pillars stay as high as they were, and the walls of the hill go down to them."
+        out.append(("editor-air-" + e, "paint", "air-" + e, "editor", text))
     return out
 
 
@@ -250,11 +254,16 @@ def finish_of(j):
 # ---------------------------------------------------------------- the running game
 
 PLAYERS, PLAYER_INDEX, FINISH_TIME, STARTED = 0x027E0BB4, 0x34, 0xA8, 0xE6
+# the player has its time without the lowest five bits (Player::setFinishTime), the recording has all of it, and so does our simulation
+RECORDINGS, RECORDING_NOW, RECORDING_LAST, RECORDING_TIME = 0x020FFC60, 0x10, 0x14, 0xB0
+DETAIL = 0x60                  # of a block on the track: 0 near, more for the simple model
 GRAPHICS, POLYGONS, OVERFLOW = 0x027E04A0, 0x770, 0x784
 TEXTURES = 0x020FC150          # TextureManager*: three counters of bytes, and at 0x18 the 96 places for pictures
 PLACES, PICTURE_NAME = 0x60, 8  # a picture has its name behind two words
 FLAG = 244, 12
-EVERY = 8                      # a picture after so many frames
+# on the bar of the editor: the folders that lead to the block that is lifted in the copy "paint"
+BAR, FOLDERS = 176, {"sta": (38, 105), "des": (38, 138), "ral": (138, 138)}
+EVERY = 8                      # a picture after so many frames; in the scenes of the hills after each one, to see the simple model go
 IN_RAM = range(0x02000000, 0x02400000)
 
 
@@ -284,6 +293,13 @@ class Playing:
             self.b.call("input.send", buttons=[], frames=1, touch={"x": x, "y": y}, capture=False)
             self.b.wait_paused()
         self.b.hold([], wait)
+
+    def drag(self, a, b, buttons=()):
+        for i in range(20):
+            x, y = (round(p + (q - p) * i / 19) for p, q in zip(a, b))
+            self.b.call("input.send", buttons=list(buttons), frames=1, touch={"x": x, "y": y}, capture=False)
+            self.b.wait_paused()
+        self.b.hold([], 20)
 
     def shot(self, folder, name):
         T.shots(self.b, folder, name)
@@ -330,23 +346,48 @@ class Playing:
         polygons, corners = struct.unpack("<2i", self.b.read(g + POLYGONS, 8))
         return polygons, corners, bool(self.b.read(g + OVERFLOW, 1)[0])
 
-    def drive(self, folder, seconds=45):
-        """Full throttle to the finish. What was drawn at most, where the car was in each picture, and its time."""
+    def finish_time(self, player):
+        """In full, as the recording has it. None before the finish."""
+        cut = self.b.word(player + FINISH_TIME)
+        if not cut:
+            return None
+        manager = self.b.word(RECORDINGS)
+        times = [self.b.word(r + RECORDING_TIME) for r in (self.b.word(manager + RECORDING_NOW), self.b.word(manager + RECORDING_LAST)) if r in IN_RAM]
+        return next((t for t in times if t & ~31 == cut), cut)
+
+    def details(self, blocks):
+        calls = [("memory.read", {"addr": a + DETAIL, "size": 4}) for a in blocks]
+        return [T.u32(bytes.fromhex(r["hex"])) for r in self.b.connection.calls(calls)]
+
+    def drive(self, folder, every=EVERY, seconds=45):
+        """Full throttle to the finish. What was drawn at most, where the car was in each picture, and its time.
+
+        switches: the pictures in which a block has its near model for the first time after its simple one, and how far away it is then.
+        """
         p, car = self.player()
-        frames, most, over, way = 0, [0, 0], 0, []
+        track = self.b.word(T.ADDRESSES["race_track"])
+        blocks = struct.unpack("<%dI" % self.b.word(track + T.TRACK_PIECE_COUNT), self.b.read(track + T.TRACK_PIECES, 4 * self.b.word(track + T.TRACK_PIECE_COUNT)))
+        places = [struct.unpack("<3i", self.b.read(a + 0x28, 12)) for a in blocks]
+        frames, most, over, way, switches, before = 0, [0, 0], 0, [], [], None
         while frames < seconds * 60:
-            self.b.hold(["a"], EVERY)
-            frames += EVERY
+            self.b.hold(["a"], every)
+            frames += every
             polygons, corners, is_over = self.drawn()
             most, over = [max(most[0], polygons), max(most[1], corners)], over + is_over
             name = "%04d" % frames
             # of the countdown only a few
             if self.b.read(p + STARTED, 1)[0] or frames % (5 * EVERY) == 0:
                 self.shot(folder, name)
-            way.append([name, *(round(v / 4096, 1) for v in struct.unpack("<3i", self.b.read(car + 0xF8, 12)))])
+            at = [v / 4096 for v in struct.unpack("<3i", self.b.read(car + 0xF8, 12))]
+            way.append([name, *(round(v, 1) for v in at)])
+            now = self.details(blocks)
+            for i, (a, b) in enumerate(zip(before or now, now)):
+                if a and not b:
+                    switches.append([name, i, round(((places[i][0] / 4096 - at[0]) ** 2 + (places[i][2] / 4096 - at[2]) ** 2) ** 0.5)])
+            before = now
             if self.b.word(p + FINISH_TIME):
                 break
-        return {"finish_raw": self.b.word(p + FINISH_TIME) or None, "polygons": most[0], "corners": most[1], "frames_with_too_much": over, "car": way}
+        return {"finish_raw": self.finish_time(p), "switches": switches, "polygons": most[0], "corners": most[1], "frames_with_too_much": over, "car": way}
 
     def menu(self):
         self.b.hold([], 750)                              # logos
@@ -365,15 +406,20 @@ class Playing:
         self.b.wait_paused()
         self.b.hold([], frames - 1)
 
-    def editor(self, folder):
-        """Editor > Load, the only track, a look around, and the flag."""
+    def editor(self, folder, environment):
+        """Editor > Load, the only track, the folder with the block, a look around, and the flag."""
         self.menu()
         self.press("down", 30), self.press("a", 90), self.press("down", 30), self.press("a", 120)
         self.press("a", 630)
         self.shot(folder, "0000-editor")
-        for i in range(3):
-            self.b.hold(["up"], 30), self.b.hold([], 30)
-            self.shot(folder, "0000-editor-%d" % (i + 1))
+        for x in FOLDERS[environment]:
+            self.touch(x, BAR, 40)
+        self.shot(folder, "0000-folder")
+        # nearer, down to the ground, and round to the side of the road
+        self.drag((244, 92), (244, 62)), self.drag((120, 100), (120, 70), "l"), self.drag((120, 90), (60, 90), "l")
+        for i, (buttons, frames) in enumerate(((["up"], 1), (["up"], 25), (["l", "up"], 25), (["up"], 20))):
+            self.b.hold(buttons, frames), self.b.hold([], 20)
+            self.shot(folder, "0000-side-%d" % (i + 1))
         self.touch(*FLAG, 420)
 
 
@@ -389,7 +435,10 @@ def play(scene, tmds, ready, exe, port, running):
         game = Playing(exe, rom, tmds.at("saves", track + ".sav"), port, os.path.join(temporary, "emulator"))
         running.append(game.b)
         try:
-            (game.race if place == "race" else game.editor)(folder)
+            if place == "race":
+                game.race(folder)
+            else:
+                game.editor(folder, known["environment"])
             b, out = game.b, {}
             if place == "race":
                 b.hold([], WAIT)
@@ -397,7 +446,7 @@ def play(scene, tmds, ready, exe, port, running):
             setup = b.word(T.ADDRESSES["race_setup"])
             out["time_of_day"] = b.word(setup + T.SETUP_TIME_OF_DAY)
             out.update(game.in_memory())
-            out.update(game.drive(folder))
+            out.update(game.drive(folder, 1 if track.startswith("ten-") and place == "race" else EVERY))
             out["pictures_taken"] = game.pictures
             return out
         finally:
@@ -426,10 +475,10 @@ def judge(scene, got, ready, results):
     out.append((len(set(own)) == count, "own pictures in the game's memory: %d, the toolkit says %d" % (len(set(own)), count)))
     out.append((ENVIRONMENTS[e][2] in [p.lower() for p in got["pictures"]], "the landscape's ground is loaded"))
     out.append((len(got["pictures"]) < PLACES, "%d of the %d places for pictures are taken" % (len(got["pictures"]), PLACES)))
-    plain = results.get("game-mix-" + e)
+    plain = results.get("game-mix-%s-%s" % (e, known["light"]))
     if plain and copy != "game" and place == "race":
         more = got["picture_bytes"] - plain["picture_bytes"], got["colour_bytes"] - plain["colour_bytes"]
-        # four colours are counted by the game with 8 bytes, and take 16
+        # each time of day has a sky of its own, so only the same one can be compared. Four colours are counted by the game with 8 bytes, and take 16
         out.append((more[0] == size and more[1] <= colours, "%d bytes of pictures and %d of colours more than the original, the toolkit says %d and at most %d" % (*more, size, colours)))
     out.append((got["frames_with_too_much"] == 0, "at most %d triangles and squares (2048) and %d corners (6144) in a picture; %d pictures with too much" % (
         got["polygons"], got["corners"], got["frames_with_too_much"])))
@@ -490,9 +539,10 @@ def write_png(path, w, rows):
 
 
 def sheet(folder, names, sides, path, across=5, most=30):
-    """The pictures in their order, from left to right; of more than `most` every so many. Returns the names that are on it."""
-    step = -(-len(names) // most)
-    names = names[::step]
+    """The pictures in their order, from left to right; of more than `most` of a drive every so many. Returns the names that are on it."""
+    first = [n for n in names if n.startswith("0000")]
+    names = names[len(first):]
+    names = first + names[::-(-len(names) // (most - len(first)))]
     tiles = [read_png(os.path.join(folder, "%s_%s.png" % (n, side))) for n in names for side in sides]
     w, h = tiles[0][0], tiles[0][1]
     across = across - across % len(sides)
@@ -524,6 +574,8 @@ def report(tmds, ready, results):
         for is_so, text in judge(scene, got, ready, results):
             bad += not is_so
             lines.append("- %s %s" % ("ok:" if is_so else "**NOT AS EXPECTED:**", text))
+        if got.get("switches"):
+            lines.append("- From the simple model to the near one: " + ", ".join("%s (block %d, %d m away)" % tuple(s) for s in got["switches"]))
         lines += ["", "![%s](sheets/%s.png)" % (name, name), "", "On it: " + ", ".join(got["on_sheet"]), ""]
     lines[2:2] = ["**%d of %d scenes played, %d things not as expected.** What is seen nobody has judged yet." % (len(results), len(scenes()), bad), ""]
     with open(tmds.at("report.md"), "w", encoding="utf-8", newline="\n") as f:

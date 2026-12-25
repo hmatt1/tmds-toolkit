@@ -294,4 +294,6 @@ pub fn block_looks(file: &BlockFile, game: &Game) -> Result<Vec<BlockLook>, NoLo
 
 One call takes 72 ms (release, one core), most of it for finding out what is painted.
 
-**Not proven:** a real console, Desert and Rally in the real game, a block with holes in its picture there.
+**Seen since:** lifted and painted blocks in all three environments, near and far, at each time of day ([own-blocks.md](own-blocks.md) 7.11).
+
+**Not proven:** a real console, a photo on a block of the Desert or Rally in the real game, a block with holes in its picture there.

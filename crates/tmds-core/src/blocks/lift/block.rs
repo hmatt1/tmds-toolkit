@@ -37,6 +37,11 @@ pub fn forms(environment: Environment, piece: &Piece) -> [Option<Form>; 2] {
     ]
 }
 
+/// Whether the game puts a pillar below this form: some of Rally's raised ones.
+pub fn stands_on_a_pillar(piece: &Piece, form: &Form) -> bool {
+    !form.is_on_the_ground && piece.combo_parts.is_some()
+}
+
 /// Whether anything of it can be below its level: only a form that is always raised. Without one *Dip* and *Hole* are grey.
 pub fn can_dip(environment: Environment, piece: &Piece) -> bool {
     let mut all = forms(environment, piece).into_iter().flatten();
@@ -174,7 +179,7 @@ pub fn change_block(
         let base = Hzc::parse(&read(&path).map_err(fail)?).map_err(|e| fail(e.to_string()))?;
         let shape = change_ground(&base, &lift, fields, form.is_on_the_ground)?;
         let limit = (i32::from(footprint.sy()) - 1) * LAYER + FOUND;
-        let has_pillars = !form.is_on_the_ground && piece.combo_parts.is_some();
+        let has_pillars = stands_on_a_pillar(piece, &form);
         told.look_at(&shape, &lift, &form, limit);
         told.is_in_its_pillar |= has_pillars && told.lowest < 0;
         *to = Some(shape);
