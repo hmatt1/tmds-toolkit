@@ -476,7 +476,7 @@ fn a_phone_says_it_too() {
         s.call("own.shape", json!({ "kind": "hill" }));
         s.frames(3);
         assert!(s.says("All three cars get over it well."), "{}", s.w.text);
-        assert!(s.says("Real DS: not yet") && !s.says("Stored"));
+        assert!(s.says("Real DS: may stutter") && !s.says("Stored"));
         let (number, block) = (s.work().number, s.work().block.clone());
         let kit = s.work().kit.clone();
         let rom = s.v.rom.as_ref().expect("the game");
@@ -529,7 +529,7 @@ fn grounds_by_mouse() {
         "{}",
         s.w.text
     );
-    assert!(s.says("Real DS: not yet") && s.says(" behind"));
+    assert!(s.says("Real DS: fine") && s.says(" behind"));
     // The same once more is no step.
     s.drag(from, to - from);
     assert_eq!(s.steps(), before + 1);
@@ -577,11 +577,9 @@ fn grounds_by_mouse() {
     s.press("As it was");
     s.press("The whole block");
     assert_eq!((s.height(MIDDLE), painted(&s).len()), (100, 0));
-    // A hill is not in a copy either. Only what the game has itself is.
-    assert!(s.says("Real DS: not yet"));
     s.press("Shape");
     s.press("Flat");
-    assert!(s.work().block.is_level() && !s.says("Real DS: not yet"));
+    assert!(s.work().block.is_level() && s.says("Real DS: fine"));
 }
 
 /// From above, a field with each tap, and "back" leads out of it first.
@@ -615,7 +613,7 @@ fn grounds_by_finger() {
         assert_eq!(painted(&s), [0, 27, 35, 63], "{size:?}");
         assert_eq!(s.steps(), steps + 4);
         assert!(
-            s.says("They don't steer") && s.says("Real DS: not yet"),
+            s.says("They don't steer") && s.says("Real DS: "),
             "{}",
             s.w.text
         );

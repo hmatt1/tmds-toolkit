@@ -24,7 +24,7 @@ use crate::build::BlockKit;
 use crate::document::{Document, Part, Value};
 
 pub use commands::{BlockRef, FieldAt, GroundName, PointAt, ShapeName};
-pub use keeping::{BlockKept, BlockRecord, Item, LeftBlock, Stored};
+pub use keeping::{BlockKept, BlockRecord, Item, LeftBlock, OnTheDs, Stored};
 pub use trial::{Made, TriedOut, TryOut, try_out};
 
 /// Changed blocks in a project.

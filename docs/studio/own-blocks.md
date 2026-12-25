@@ -314,7 +314,7 @@ None of it is forbidden. The numbers are how many of the game's own 474 shapes f
 | `outside` | Triangles that reach out of the block's cells by more than 3 m | 0 |
 | `only_from_below` | Triangles that face down where nothing faces up. Loops are left out | 8 |
 | `holes` | Places within the block's cells without ground with ground all around, looked for every half metre; the largest one with its size | 27, all of its blocks called *ObstacleHole* among them |
-| `cracks` | Corners at an open edge less than 5 cm apart | 15 |
+| `cracks` | Corners at an open edge less than 5 cm apart. Not said of a shape that the lifting rule has made (`made` in its recipe): 1 mm at most there, over all blocks | 15 |
 | `many_triangles` | More than any block of the environment has: 360, 372 and 197 | |
 | `not_in_grid`, `grid_not_compared`, `other_grid` | The grid leaves out a triangle; that cannot be said; it is not as it is written today | |
 | `not_what_is_seen` | The block has no look of its own, and what is driven on is more than 5 cm from the game's ground, which is seen: how far at most, and where | |
@@ -396,7 +396,22 @@ Saves elsewhere cannot be seen, so the sentence is always said: *Give the copy a
   `Placement::game_memory` alone would promise too much there: it was made for tracks without ghosts, and in the game's races, with their three medal ghosts, it is 37 to 457 KB too high (compared with the measured ones).
 - **The look comes along** ([model-import.md](model-import.md) 14): near, and in the distance wherever the game has a model for that; without one of its own for the distance the near one is there. `tmds_models::open::block_looks` makes them, and `changes` in `game_copy/blocks.rs` gets them as they are (`ForTheGame`), since `tmds-core` cannot make any.
   **A block that somebody has painted in the block editor is refused without a look that shows it:** it would drive like grass or boost and look like road. A hill without a look is not refused, and it is said that the real game shows its own block as it was. A shape made by hand with another ground than the game's gets the finding of 5.2 and is not refused.
-  What is different on a DS is said for each: fewer colours, too many triangles, pictures that a race has no room for. **A look that cannot be made is refused,** with the way out (`--without ground-look`), and never left out in silence. A block with a look only is fine.
+  What is different on a DS is said for each: fewer colours, too many triangles. **A look that cannot be made is refused,** with the way out (`--without ground-look`), and never left out in silence. A block with a look only is fine.
+
+**Refused with a reason, before anything is written,** because the real game would do it in silence:
+
+| What runs out | When there is no copy | What the game would do |
+|---|---|---|
+| **Room for pictures,** of all blocks of an environment together | more than 34,800 bytes in the Stadium, 47,920 in the Desert, 17,392 in Rally; or more than 13,480, 10,528 and 10,128 for their colours; or more than 45, 48 and 38 pictures ([real-ds.md](real-ds.md) 3.2) | show the block without a picture |
+| **Names** | two different pictures with one name. Ours are named after what is in them, so this takes a ready look from somewhere else | show one of them on both |
+| **Main memory** | one of the game's own tracks would have less than nothing left, by the estimate that is rather too hopeful | freeze |
+| **Room in the archive** | as before: so many bytes are missing | |
+| **What a frame of the DS holds** | one look alone has more than 2048 triangles or squares, or 6144 corners | leave out what comes last |
+
+- **The same picture counts once,** in however many blocks, near and in the distance (`tmds_models::open::pictures_together`). It is counted in the finished files, so also in ready looks of a newer version.
+- **All blocks of an environment are counted as if they stood on one track,** although nobody has to build that. Else a track could lose pictures long after the copy was made, and nothing would say why. Whoever wants more makes two copies.
+- **Only said, not refused:** less than 40 KB of main memory left on a track of the game, or in the game's editor with all of the blocks on one track. That is an estimate.
+- `check` says the same of one block: `fits_into_the_game` is `false` then.
 
 ### 7.3 The patch
 
@@ -533,10 +548,38 @@ The meshes were read out of the running game's memory in all four. Nobody has dr
 
 **Two things came out of that,** and hold for every look, not only for lifted ones ([model-import.md](model-import.md) 14):
 
-- **The landscape's ground costs nothing:** the game loads `misc/<ground>` before the blocks and keeps it (read, `trackSceneLoad`). So grass in the Stadium and sand in the Desert take no room for pictures, and keep their size.
+- **The landscape's ground costs nothing:** the game loads `misc/<ground>` before the blocks and keeps it (read, `trackSceneLoad`; and measured: in the memory of the running game it lies before the first picture of a block, in all 90 races). So grass in the Stadium and sand in the Desert take no room for pictures, and keep their size.
 - **Gloss goes by the material's name:** the game has a list of eleven that do not shine, `DirtRoad` and `RallyGrass` among them. A second material made from such a one was called `own_...` and shone. It gets another name of that list now.
 
-**Not seen yet in the real game** (the emulator is off): any of this. What to look at first: a hill, near and far, and the moment one takes over from the other; two side by side; grass and boost in each environment, with the landscape's grass still there; the same at sunset and one level up; in the game's editor; and a track with ten hills.
+**Not seen yet in the real game:** any of this. Everything for it is ready (7.11).
+
+### 7.11 To be seen in the real game (ready, not played yet)
+
+`tools/emulator-trace/looks_in_game.py` does all of it, hidden and silent ([emulator-trace.md](emulator-trace.md)). `prepare` starts no emulator. `run` plays 23 scenes one after the other, and stops after 45 minutes at the latest.
+
+| Copy | Its blocks |
+|---|---|
+| `hills` | the plain straight as a hill of 1 m: `sta/0x02`, `des/0x02`, `ral/0x02` |
+| `paint` | the boost block as a hill, with a stripe of the landscape's ground and a boost in the middle: `sta/0x08`, `des/0x08`, `ral/0x4c` |
+| the original | nothing: to compare with |
+
+| Scenes | What is to be seen |
+|---|---|
+| `hills-sta`, `-des`, `-ral` | A road of eleven hills, at one place three abreast. The hills are there from afar and do not jump when the near model takes over. No gap where two meet. Light as on the game's road |
+| `paint-sta-day` and so on, each at `day`, `set` and `rise` | The painted hill between, before and beside the game's own straights. Paint near and far; the arrows of the boost the way the car drives; painted grass as bright as the landscape's, and no gloss; nothing white, grey or without a picture; the ground around the track still there |
+| `air-sta`, `-des`, `-ral` | The same five cells up, with what the game puts below raised blocks |
+| `editor-hills-sta`, `editor-paint-sta`, `-des`, `-ral` | The same in the game's editor, and in its test drive |
+| `game-...` | The original on the same tracks |
+
+**What needs no eyes is read out of the running game** and compared, for each scene:
+
+- The track has the blocks that were built, at the time of day that was wanted.
+- **The finish at the same time as in our simulation, to the last bit,** at full throttle. All tracks were tried in the simulation beforehand: each reaches the finish.
+- As many own pictures are loaded as the toolkit has counted, with as many bytes more than in the original. So none was left out for want of room.
+- The landscape's ground is loaded, and how many of the 96 places are taken.
+- The most triangles, squares and corners in a picture, and whether anything was left out.
+
+**Tried without the emulator:** the copies, saves and drives are made; the script went through all scenes with a stand-in for the emulator, with good and wrong numbers, stopped in the middle, and went on from there; what it reads out of memory and pictures was tried with savestates and pictures from before. **Not tried: the way through the menus with these saves.** It is the one of 7.4.
 
 ## 8. In the window
 

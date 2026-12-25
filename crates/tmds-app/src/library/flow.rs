@@ -969,6 +969,10 @@ impl TmdsApp {
         if self.finished_was_tried(&new.file, Err(why)) {
             return;
         }
+        let is_about_room = matches!(why, Trouble::Full | Trouble::NoRoomForBlocks);
+        if is_about_room && new.kind == BLOCK && self.goes_on_without_its_look(&new.file) {
+            return say("no room for a block with its look: it is stored without");
+        }
         match why {
             Trouble::Full => self.no_room(HERE.full()),
             Trouble::TooMany => self.list_is_full(),

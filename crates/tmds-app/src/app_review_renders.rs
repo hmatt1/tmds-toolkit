@@ -651,6 +651,15 @@ fn write_block_editor_renders() {
         a.call("own.ground", json!({ "ground": "boost", "fields": boost }));
         a.settle();
         a.save("69_boost");
+        // Stored with its look: what a copy of the game would have.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        a.settle();
+        for text in ["Real DS: fine", "Real DS: may stutter", "Real DS: not yet"] {
+            a.click_if_there(text);
+        }
+        a.save("69_real_ds");
+        eframe::egui::Popup::close_all(&a.w.ctx);
+        a.settle();
         a.click("Shape");
         a.settle();
         // It is in the library, with a page of its own. Another day, the same block of the game: go on, or begin anew.

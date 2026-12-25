@@ -170,7 +170,7 @@ The shapes are `hill`, `ramp`, `jump`, `waves`, `table`, `bank` and `dip`. A tri
 tmds blocks into-game hill.tmdsblock --game "path/to/rom.nds" -o my-blocks.nds
 ```
 
-First it says which tracks change and whether there is room. **So far nobody sees your hill there:** the car drives over it, but the game still draws its own block. A block with painted ground is refused for now. It is tried in an emulator, not on a real console. The copy is for yourself and must not be passed on. Neither is a block made like this, as something of the game's block is still in it.
+First it says which tracks change and whether there is room. Your hill and your paint are in the copy, near and far, but nobody has looked at them in the real game yet. A block that you made with an older version has to be changed once before that. The copy itself is tried in an emulator, not on a real console. The copy is for yourself and must not be passed on. Neither is a block made like this, as something of the game's block is still in it.
 
 **A track into the real game:** `tmds saves add-track --help` says how a track from one save gets into a copy of another. A track that you have built in the toolkit can't go that way yet.
 

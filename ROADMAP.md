@@ -83,7 +83,7 @@ What is still open:
 A track builder, 3D models out and in, a block editor, a converter for tracks from other TrackMania games, and all of it on a real DS.
 **There today:** the track builder, with test drives, copies of the game's tracks and the missing blocks of its puzzles ([docs/studio/track-builder.md](docs/studio/track-builder.md)), and a track into a copy of your save for the real game, with the
 command-line tool ([docs/studio/into-the-game.md](docs/studio/into-the-game.md)); 3D models of blocks, cars and tracks for Blender, and back to look at; and blocks of your own, made with the command-line tool, to drive on
-and to put into a copy of the game ([docs/studio/own-blocks.md](docs/studio/own-blocks.md)). The rest is planned: [docs/studio/tracks-and-blocks.md](docs/studio/tracks-and-blocks.md).
+and to put into a copy of the game ([docs/studio/own-blocks.md](docs/studio/own-blocks.md)). For tracks of TrackMania Nations Forever `tmds gbx check` counts how much of them there is here ([docs/studio/tmnf-import.md](docs/studio/tmnf-import.md)); it doesn't convert them yet. The rest is planned: [docs/studio/tracks-and-blocks.md](docs/studio/tracks-and-blocks.md).
 
 ## Later
 Tools that write: track export and editing, save editing, conversions. These come with their own safety rules

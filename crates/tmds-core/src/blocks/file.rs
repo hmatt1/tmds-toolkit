@@ -565,6 +565,37 @@ impl BlockFile {
             .filter_map(|(name, look)| Some((name, look?)))
     }
 
+    /// Those of them that did not come out of its recipe: somebody has made them elsewhere. In the others there is nothing but the game's.
+    pub fn looks_from_elsewhere(&self) -> impl Iterator<Item = (&'static str, &Look)> {
+        let recipe = self.recipe().and_then(Result::ok);
+        let made = recipe.filter(Recipe::is_understood).map(|r| r.made);
+        let made = made.unwrap_or_default();
+        let is_made = move |name: &str, look: &Look| made.get(name) == Some(&hex(&look.sum()));
+        self.looks()
+            .filter(move |(name, look)| !is_made(name, look))
+    }
+
+    /// The same block without the looks that came out of its recipe: they can be made again, and take many times the room of all the rest. `None`: it has none, or one from elsewhere.
+    pub fn without_made_looks(&self) -> Option<Self> {
+        self.looks().next()?;
+        if self.looks_from_elsewhere().next().is_some() {
+            return None;
+        }
+        let mut recipe = self.recipe()?.ok()?;
+        let mut out = self.clone();
+        let mut block = OwnBlock::clone(&self.block);
+        for part in [&mut block.ground, &mut block.raised] {
+            (part.look, part.far) = (None, None);
+        }
+        for name in LOOKS.into_iter().chain(FAR) {
+            recipe.made.remove(name);
+        }
+        out.block = Arc::new(block);
+        out.set_recipe(&recipe);
+        out.remove_old_ready_looks();
+        Some(out)
+    }
+
     // ---- reading ----
 
     /// Reads a file from anywhere. Everything is checked that can be checked without the game ([`BlockFile::fits`]).

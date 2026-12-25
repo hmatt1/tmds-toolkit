@@ -69,10 +69,10 @@ fn part(p: &Part, is_lifted: bool) -> String {
 const NAMES: usize = 40;
 const LONGEST: usize = 80;
 
-/// The names inside of its looks: whoever gets the file can read them, and they can be those of people and folders.
+/// The names inside of its looks, but for those that came out of its recipe and only have the game's: whoever gets the file can read them, and they can be those of people and folders.
 fn names_inside(file: &BlockFile) -> Vec<String> {
     let (mut names, mut is_unread) = (std::collections::BTreeSet::new(), false);
-    for (_, look) in file.looks() {
+    for (_, look) in file.looks_from_elsewhere() {
         match look.words() {
             Some(words) => names.extend(words.names),
             None => is_unread = true,
@@ -97,7 +97,7 @@ fn names_inside(file: &BlockFile) -> Vec<String> {
             first.join(", ")
         ));
     }
-    if file.looks().next().is_some() {
+    if file.looks_from_elsewhere().next().is_some() {
         said.push(
             "Pictures can hold more than names: a photo often says where and when it was taken."
                 .into(),
@@ -116,8 +116,8 @@ fn names_inside(file: &BlockFile) -> Vec<String> {
 fn seen_and_driven(file: &BlockFile, vfs: &Vfs<'_>, catalog: &Catalog) -> [Vec<Finding>; 2] {
     let read = |p: &str| vfs.read_path(p).ok().map(|b| b.into_owned());
     let seen = || {
-        // Without a look there is nothing new to be seen, and the rest is not read for that.
-        file.looks().next()?;
+        // Without a look there is nothing new to be seen, and the rest is not read for that. One that came out of the recipe was lifted by the same rule as the shape.
+        file.looks_from_elsewhere().next()?;
         let game = Game {
             catalog,
             cars: &CarLibrary::from_vfs(vfs).ok()?,

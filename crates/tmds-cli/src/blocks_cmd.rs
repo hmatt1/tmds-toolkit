@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tmds_core::blocks::{
     At, BlockFile, BlockId, BlockName, Day, Finding, Footprint, FromTheGame, GamesShapes,
     HALF_HAVE, Licence, Look, MAX_FILE, MAX_LOOK, MOST_TRIANGLES, Origin, OwnBlock, Part, Shape,
-    Thing, apart, findings, games_shapes, triangles_of,
+    Thing, apart, games_shapes, triangles_of,
 };
 use tmds_core::game_copy::{ForTheGame, GameCopy, changes};
 use tmds_core::hzc::SurfaceType;
@@ -21,10 +21,10 @@ use tmds_core::vfs::Vfs;
 use tmds_models::open::{FromGame, Whose, ds_looks, is_lifted};
 
 use crate::block_looks::{
-    AboutLooks, Looks, Seen, about_looks, compared, from_the_game, looks_of, on_the_ds,
-    other_ground_of, sentences, unseen_paint, why_not,
+    AboutLooks, Looks, Seen, about_looks, compared, from_the_game, looks_of, of_shape, on_the_ds,
+    other_ground_of, sentences, together, unseen_paint, why_not,
 };
-use crate::into_game_cmd::{OnTrack, medals, on_tracks, room};
+use crate::into_game_cmd::{OnTrack, medals, on_tracks, room, too_full};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -145,6 +145,8 @@ struct Beside {
     /// Whether there is room for it in the real game, and what is said about that.
     fits: bool,
     room: String,
+    /// Why it would not be seen as it is, or freeze the game: its pictures or its shape are too much.
+    too_much: Option<String>,
     /// Its looks as the real game needs them.
     looks: Looks,
     seen: Seen,
@@ -184,6 +186,9 @@ fn beside(rom: &Path, file: &BlockFile) -> Result<Beside> {
     let changed = changes(&[ready], &vfs, catalog)?;
     let (tracks, _) = on_tracks(&library, &vfs, &blocks, &changed)?;
     let copy = GameCopy::of(&rom, &changed);
+    let made = looks.as_ref().map_or(&[][..], Vec::as_slice);
+    let pictures = together(&[(file, made)], &vfs, catalog)?;
+    let too_much = pictures.err().or_else(|| too_full(&tracks));
     Ok(Beside {
         origin: Origin {
             is_in_a_look: from_game.iter().any(|f| f.2.is_certain()),
@@ -192,7 +197,8 @@ fn beside(rom: &Path, file: &BlockFile) -> Result<Beside> {
         on: Footprint::of(catalog, piece),
         apart,
         room: room(&copy, &tracks),
-        fits: copy.is_ok(),
+        fits: copy.is_ok() && too_much.is_none(),
+        too_much,
         has_pillars: piece.combo_parts.is_some(),
         tracks,
         looks,
@@ -307,7 +313,7 @@ pub fn look(file: &BlockFile, rom: Option<&Path>) -> Result<Checked> {
             let _ = writeln!(t, "  Surfaces:   {}", words.join(", "));
             let _ = writeln!(t, "  Checksum:   {sum}");
             one["shape"] = json!({ "triangles": n, "surfaces": surfaces, "sha1": sum, "bytes": shape.bytes().len() });
-            all = findings(shape, &on, environment);
+            all = of_shape(file, i == 1, &on);
         } else {
             let _ = writeln!(t, "  Driven on:  the game's own shape");
         }
@@ -509,6 +515,12 @@ pub fn look(file: &BlockFile, rom: Option<&Path>) -> Result<Checked> {
             for s in &said {
                 let _ = writeln!(t, "  - {s}");
             }
+        }
+        if let Some(why) = &g.too_much {
+            let _ = writeln!(
+                t,
+                "  It does not come into a copy of the game as it is: {why}."
+            );
         }
         if let Some(why) = unseen_paint(file, &g.other_ground) {
             let _ = writeln!(

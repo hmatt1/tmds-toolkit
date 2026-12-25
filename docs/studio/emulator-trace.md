@@ -223,6 +223,22 @@ Tyre smoke is easily missed. Each wheel lets go one small, half transparent puff
 than 10 m/s (Stadium), 12 (Desert) or 20 (Rally) at the rear, or brakes above 36, 44 or 38 m/s at the front (`playerCarUpdate`;
 [car-effects.md](../formats/car-effects.md) 2).
 
+## Blocks with a look of their own: `looks_in_game.py`
+
+```powershell
+$env:TMDS = "C:\path\to\tmds.exe"                     # and TMDS_ROM, TMDS_MELONDS as above
+$env:TMDS_MADE_UP_SAVE = "C:\scratch\made-up.sav"      # a profile in which a track was saved once: only read, and its tracks are left out
+python looks_in_game.py prepare --out C:\scratch\looks   # about half a minute, starts no emulator
+python looks_in_game.py run --out C:\scratch\looks
+```
+
+It makes copies of the game with lifted and painted blocks, tracks and saves for them, all with the toolkit's own commands, drives each scene at full throttle, and writes `report.md` with a sheet of pictures for each. What is to be seen: [own-blocks.md](own-blocks.md) 7.11, or `list`.
+
+- **It stops by itself** after the last scene, or after `--minutes` (45). The emulator ends then, whatever it is doing. The next `run` goes on with the scenes that are missing; `--only NAME ...` plays some.
+- **Everything goes into `--out`,** and a folder in the repository is refused. The person's ROM and save are only read. Each emulator has its own copies in a temporary folder that is deleted with it.
+- **One emulator at a time,** below normal priority.
+- The exit code is 0 only if all scenes were played and every number is as expected. **Nobody has looked at the pictures then.**
+
 ## The balloon
 
 Raised pieces hang on one of three balloons, drawn "at random" when a race is loaded. **The draw depends only on how long the DS has been
