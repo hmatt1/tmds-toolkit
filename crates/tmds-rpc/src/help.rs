@@ -454,7 +454,7 @@ pub const HELP: &[Help] = &[
         row(
             "build.list",
             "{}",
-            "`tracks`: each `track` with its `name`, `environment`, how many `blocks`, whether it is `open` in the builder, and whether you `may_change` it.",
+            "`tracks`: each `track` with its `name`, `environment`, how many `blocks`, whether it is `open` in the builder, and whether you `may_change` it. A solution of a puzzle has in `solves` which one.",
         ),
     ),
     with(
@@ -462,7 +462,7 @@ pub const HELP: &[Help] = &[
         row(
             "build.get",
             "{}",
-            "`track`, `name`, `environment`, `blocks`, `open`, `may_change`; `list`: its blocks in the game's order, each with `block`, `cell`, `rotation`; `most_blocks` there can be; `laps`; `missing`: what it still needs; `best_s`: the best time on exactly these blocks, or `null`; `best_in_one_go`: whether it was driven without going back in time; `before`: the states for `build.go_back`, each with `when` and its number of `blocks`.",
+            "`track`, `name`, `environment`, `blocks`, `open`, `may_change`; `list`: its blocks in the game's order, each with `block`, `cell`, `rotation`; `most_blocks` there can be; `laps`; `missing`: what it still needs; `best_s`: the best time on exactly these blocks, or `null`; `best_in_one_go`: whether it was driven without going back in time; `before`: the states for `build.go_back`, each with `when` and its number of `blocks`. A solution of a puzzle also has `solves` and `puzzle`: its `track`; `given`: so many blocks of `list`, the first ones, belong to the puzzle and stay; `to_build_with`: each `block` with how many are `left` `of` those there are; `medal`: what the best time wins, or `null`. `no_solution`: why a file that says it is one is none.",
         ),
     ),
     row(
@@ -476,6 +476,12 @@ pub const HELP: &[Help] = &[
         "`fits`: each `block`, the `ways` to put it there (`cell`, `rotation`), and how `often` the game's tracks go on like that; `total`: how many there are.",
     ),
     row("build.copy", r#"{ "track": "last" }"#, "`track`: the copy."),
+    row("build.clear", r#"{ "track": "last" }"#, NOTHING),
+    row(
+        "build.solve",
+        r#"{ "puzzle": "puz/easy/0" }"#,
+        "`track`: its name from now on, like `t4`; `is_new`: whether it was made just now.",
+    ),
     row("build.close", "{}", NOTHING),
 ];
 

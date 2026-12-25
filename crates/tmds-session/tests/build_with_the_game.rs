@@ -50,6 +50,7 @@ fn session() -> Session {
         track.ok()
     };
     let kit = kit.with_tracks(Box::new(read));
+    let kit = kit.with_puzzles(g.library.puzzles(&g.vfs));
     let mut s = Session::default();
     s.set_blocks(Some(Arc::new(kit)));
     s
@@ -339,4 +340,75 @@ fn every_track_of_the_game_can_be_built_on() {
             "{bad}"
         );
     }
+}
+
+/// All 15, by commands alone: blocks from the stock anywhere until many are used, everything else refused with its reason; the solution as it is driven, and its file.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn every_puzzle_can_be_solved_by_commands() {
+    let g = game();
+    let mut seed = 0x9B1E_0003_u64;
+    let mut below = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    let mut why = std::collections::BTreeMap::<String, usize>::new();
+    let mut placed = 0;
+    let all = TrackSource::with_track_table().into_iter();
+    for of in all.filter(|t| t.kind == TrackKind::Puzzle) {
+        let name = of.name();
+        let mut s = session();
+        let solve = json!({ "puzzle": name, "open": true });
+        assert_eq!(call(&mut s, "build.solve", solve)["track"], "t1");
+        let puzzle = g.library.puzzle(&g.vfs, &of).expect("reads");
+        let got = call(&mut s, "build.get", json!({}));
+        assert_eq!(got["blocks"], puzzle.given.len(), "{name}");
+        assert_eq!(got["puzzle"]["given"], puzzle.given.len(), "{name}");
+        assert_eq!((&got["missing"], &got["laps"]), (&json!([]), &json!(1)));
+        for _ in 0..60 {
+            let got = call(&mut s, "build.get", json!({}));
+            let stock = got["puzzle"]["to_build_with"].as_array().expect("a list");
+            let some = &stock[below(stock.len())];
+            let cell = [below(20), below(3), below(20)];
+            let block = json!({ "block": some["block"], "cell": cell, "rotation": below(4) });
+            let put = json!({ "blocks": [block], "replace": true });
+            match s.call(Caller::Person, "build.place", put) {
+                Ok(_) => placed += 1,
+                Err(e) => {
+                    let of = e.data.iter().find(|(k, _)| *k == "why");
+                    let of = of.map_or_else(|| e.kind.name().to_owned(), |(_, w)| w.to_string());
+                    assert!(of != "\"used_up\"" || some["left"] == 0, "{name}: {e}");
+                    *why.entry(of).or_default() += 1;
+                }
+            }
+        }
+        // What is driven on is what `TrackLibrary::solution` makes of it, and both call it the same.
+        let state = s.state();
+        let kit = state.building.kit().expect("a game");
+        let (track, record) = (state.doc.built(1), state.building.record(1));
+        let (track, record) = (track.expect("a track"), record.expect("its record"));
+        let options = PlaceOptions::default();
+        let driven = g.library.solution(&g.vfs, &puzzle, &track.layout, options);
+        let driven = driven.unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(kit.source(track, record), driven.source, "{name}");
+        assert_eq!(driven.medals, puzzle.medals, "{name}");
+        assert_eq!(record.time_of_day(), puzzle.time_of_day, "{name}");
+        // And its file is the same solution in another window.
+        let file = s.track_to_store(1).expect("a file");
+        let mut other = session();
+        let n = other.bring_track(&file).expect("ours");
+        let record = other.state().building.record(n).expect("its record");
+        assert_eq!((record.solves(), record.no_solution()), (Some(of), None));
+        assert_eq!(other.state().doc.built(n), s.state().doc.built(1));
+        call(&mut s, "build.clear", json!({}));
+        let state = s.state();
+        let (track, record) = (state.doc.built(1), state.building.record(1));
+        let kit = state.building.kit().expect("a game");
+        let is = kit.source(track.expect("a track"), record.expect("its record"));
+        assert_eq!(is, of, "nothing placed is the puzzle itself");
+    }
+    println!("{placed} placed; refused: {why:?}");
+    assert!(placed > 300 && why.contains_key("\"on_given\"") && why.contains_key("\"used_up\""));
 }

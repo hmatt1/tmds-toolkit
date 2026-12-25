@@ -9,7 +9,7 @@ use crate::ghosts::TrackLayout;
 use crate::pieces::Environment;
 use crate::tracks::{
     CustomSource, GRID_CELLS, GRID_SIZE, Medals, PlaceOptions, Stock, TimeOfDay, Track, TrackError,
-    TrackLibrary, TrackSource, evaluate_chunk, read, read_track_table, resolve_script,
+    TrackKind, TrackLibrary, TrackSource, evaluate_chunk, read, read_track_table, resolve_script,
 };
 use crate::vfs::Vfs;
 
@@ -147,6 +147,13 @@ fn cells_of(rules: &Rules<'_>, env: Environment, block: Block) -> Result<Vec<usi
 }
 
 impl TrackLibrary {
+    /// All puzzles of the game. One whose files cannot be read is not among them.
+    pub fn puzzles(&self, vfs: &Vfs<'_>) -> Vec<Puzzle> {
+        let all = TrackSource::with_track_table().into_iter();
+        let all = all.filter(|t| t.kind == TrackKind::Puzzle);
+        all.filter_map(|t| self.puzzle(vfs, &t).ok()).collect()
+    }
+
     /// Reads a puzzle, by its own name or by that of a solution. Nothing is placed for it.
     ///
     /// # Errors

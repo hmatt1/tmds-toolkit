@@ -368,12 +368,14 @@ Everything a hand can do, as [commands.md](commands.md) 1 wants it. `build` is w
 |---|---|---|---|
 | `build.new` | R | `environment`, `name`?, `open`? | the id, `t4`. No step (5.2) |
 | `build.copy` | R | `track`? or `of`?, `name`?, `open`? | the same, with the blocks of a track. `of`: a track of the game, `sta/easy/0`, or the one that is open, wherever it is from |
+| `build.solve` | R | `puzzle`, `name`?, `open`? | a solution of a puzzle, `puz/easy/0`: the one that is there, or a new one ([more-tracks.md](more-tracks.md) 3) |
 | `build.open`, `build.close` | V | `track` | which one is in the builder |
 | `build.list` | Q | | the tracks of the project; names only with `names: true` |
 | `build.get` | Q | `track`? | blocks, laps, what is missing, how many of 126 |
 | `build.place` | E | `blocks`, `replace`?, `track`? | puts them one after the other, all or none. Without `replace` an overlap is the error `occupied`, which names what is there. The app's click sends it |
 | `build.move` | E | `block`, `cell`?, `rotation`?, `replace`?, `track`? | |
 | `build.remove` | E | `blocks`, `track`? | all or none |
+| `build.clear` | E | `track`? | all of them; in a puzzle its own stay |
 | `build.set` | E | `name`?, `laps`?, `track`? | later `kind`, `time_of_day`, `difficulty`, `goals` |
 | `build.go_back` | E | `when`, `track`? | one of the states of 4.4 |
 | `build.ends` | Q | `track`? | the open ends |
@@ -381,7 +383,7 @@ Everything a hand can do, as [commands.md](commands.md) 1 wants it. `build` is w
 
 - **A block to put** is `{ "block": "sta/0x07", "cell": [12, 0, 6], "rotation": 0 }`.
 - **A block that is there** is named by what it is and its cell, `{ "block": "sta/0x07", "cell": [12, 0, 6] }`, never by its place in the list, which changes. If another one is there by now, or none, it is `not_found`, and nothing happens.
-- Reasons are fixed words beside the sentence (`invalid`, `why`): `outside`, `too_high`, `only_ground`, `only_raised`, `too_many_alike`; and `too_large` for the 127th.
+- Reasons are fixed words beside the sentence (`invalid`, `why`): `outside`, `too_high`, `only_ground`, `only_raised`, `too_many_alike`; and `too_large` for the 127th. In a puzzle also `given`, `on_given`, `used_up`, `not_in_stock`.
 - `occupied` is a new kind of error, code 1017, exit 7: `exists` is about files. Its `by` lists the blocks.
 - Test drive is `drive.start`, as on every track.
 - **No command deletes a track.** That is the library's, and the person's.

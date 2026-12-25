@@ -13,6 +13,7 @@ mod common;
 mod sim;
 
 use sim::*;
+use tmds_core::build::{Block, Layout, Puzzle, Rules};
 use tmds_core::pieces::Environment;
 use tmds_sim::math::div;
 use tmds_sim::trace::VelocityCause;
@@ -591,6 +592,8 @@ struct Agreed {
     track: String,
     /// A track that somebody has built, as a save has it.
     own: Option<Vec<u8>>,
+    /// A puzzle, and the blocks on it.
+    solved: Option<(Puzzle, Layout)>,
     outcome: Outcome,
     inputs: String,
     keys: Vec<Buttons>,
@@ -654,6 +657,14 @@ fn compare(text: &str) -> Result<Agreed, String> {
         a.own = Some(own.bytes());
         return Ok(a);
     }
+    // The solution of a puzzle has the puzzle's blocks first, and says nothing else of itself.
+    if let Some((puzzle, layout)) = solved(&pieces) {
+        let course = solved_course(&puzzle, &layout, balloon.unwrap_or(0))?;
+        let mut a = compare_on(&course, &steps)?;
+        a.inputs = header.get("inputs").text().into();
+        a.solved = Some((puzzle, layout));
+        return Ok(a);
+    }
     let mut best = Err("no track of the game has these pieces".to_string());
     // Loading them all takes a moment.
     static ALL: std::sync::OnceLock<Vec<Course>> = std::sync::OnceLock::new();
@@ -678,6 +689,33 @@ fn compare(text: &str) -> Result<Agreed, String> {
         }
     }
     best
+}
+
+/// The puzzle of which these blocks are a solution, with at least one block placed.
+fn solved(pieces: &[[i64; 5]]) -> Option<(Puzzle, Layout)> {
+    let blocks: Vec<Block> = pieces
+        .iter()
+        .map(|p| {
+            let [id, x, y, z, turn] = p.map(|v| v as u8);
+            let cell = [x, y, z];
+            Block { id, cell, turn }
+        })
+        .collect();
+    let rules = Rules::new(&tracks().catalog);
+    tracks().puzzles(vfs()).into_iter().find_map(|p| {
+        let layout = Layout::from_blocks(p.environment, &blocks)?;
+        let is_it = layout.len() > p.given.len() && p.left(&rules, &layout).is_ok();
+        is_it.then_some((p, layout))
+    })
+}
+
+fn solved_course(puzzle: &Puzzle, layout: &Layout, balloon: u8) -> Result<Course, String> {
+    let options = tmds_core::tracks::PlaceOptions {
+        balloon_variant: balloon,
+    };
+    let track = tracks().solution(vfs(), puzzle, layout, options);
+    let name = format!("{} solved (balloon {balloon})", puzzle.source.name());
+    Ok(Course::of(track.map_err(|e| e.to_string())?, name))
 }
 
 /// A track out of a save, with these balloons.
@@ -755,6 +793,7 @@ fn compare_on(course: &Course, steps: &[Json]) -> Result<Agreed, String> {
     let mut a = Agreed {
         track: course.name.clone(),
         own: None,
+        solved: None,
         outcome: Outcome::default(),
         inputs: String::new(),
         keys: Vec::new(),
@@ -1245,9 +1284,10 @@ fn ghost_of(a: &Agreed) {
     use tmds_sim::ghost::{self, About, Extra, Verdict};
     let name = a.track.split(' ').next().unwrap();
     let balloon = (0..3).find(|b| a.track.contains(&format!("(balloon {b})")));
-    let course = match &a.own {
-        Some(packed) => own_course(packed, balloon.unwrap()).unwrap(),
-        None => {
+    let course = match (&a.own, &a.solved) {
+        (Some(packed), _) => own_course(packed, balloon.unwrap()).unwrap(),
+        (_, Some((p, l))) => solved_course(p, l, balloon.unwrap()).unwrap(),
+        _ => {
             let source = tmds_core::tracks::TrackSource::parse(name).unwrap();
             Course::new(&source, balloon.unwrap())
         }
@@ -1339,7 +1379,7 @@ fn emulator_traces_agree() {
         );
         listed.insert(name);
     }
-    assert!(listed.len() >= 205, "the list is short: {}", listed.len());
+    assert!(listed.len() >= 206, "the list is short: {}", listed.len());
     // A trace that somebody has just made is not compared before it is in the list.
     files.retain(|(name, _)| {
         let is_listed = listed.contains(name.as_str());

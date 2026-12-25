@@ -550,14 +550,32 @@ static TrackPiece* tmdsPieceInSlot(RaceTrack* self, u8 idx) {
 
 // ---- the editor's grid (puzzles and prebuilds) ----
 
+#include "m4_editor_folder.inc"
+// The fields of the game's class (src/overlay2/ov002_editor_ui.h) that its functions here use.
 struct EditorUi {
     u8 trackValid;
+    std::vector<EditorFolder*> folders;
+    EditorFolder* currentFolder;
 };
 static EditorUi tmdsEditorUi;
 static EditorUi* editorUi = &tmdsEditorUi;
 static void editorUiEnableRedo(EditorUi*, int) {}
 static void editorUiEnableUndo(EditorUi*, int) {}
-static void editorUiUpdateMeter(EditorUi*) {}
+static void editorUiShowFolder(EditorUi*, EditorFolder*, int) {}
+// In a puzzle that somebody solves, as the game does after each change: TrackEditor::syncRaceTrack.
+static bool g_solving;
+static void editorUiUpdateMeter(EditorUi*) {
+    if (g_solving) {
+        raceTrackSetPieces(raceTrack, editorGrid->pieces, 0);
+    }
+}
+static void dropFolders() {
+    for (size_t i = 0; i < editorUi->folders.size(); i++) {
+        delete editorUi->folders[i];
+    }
+    editorUi->folders.clear();
+    editorUi->currentFolder = 0;
+}
 #include "m4_editor_grid.inc"
 EditorGrid::~EditorGrid() {
     for (size_t i = 0; i < undoPool.size(); i++) {
@@ -659,8 +677,7 @@ void loadSkinShop(Progression*) {}
 
 // ---- the editor at work (M21) ----
 
-static void editorUiOnPieceRemoved(EditorUi*, TrackPiece*) {}
-static void editorUiOnPiecePlaced(EditorUi*, TrackPiece*) {}
+#include "m4_editor_bar.inc"
 static void editorUiShowPieceMoveButtons(EditorUi*, int) {}
 // The one field editorGridIsFull reads: everything is unlocked, so that only the number of blocks counts.
 struct Unlocked {
@@ -786,6 +803,8 @@ static std::string g_text;
 
 static void endRun() {
     triggerListClear(triggerList);
+    g_solving = false;
+    dropFolders();
     if (raceTrack != 0) {
         if (editorGrid != 0) {
             // Modes 6 and 7: the editor's grid owns the pieces, and ~RaceTrack leaves them.
@@ -1225,6 +1244,55 @@ int tmds_tracks_edit_begin(void) {
     TMDS_ENTRY_END
 }
 
+// A puzzle to solve, as TrackEditor::enter opens it (mode 7): editorUiBuild's editorUiLoadLayout, trackLoaderLoadTrack,
+// editorGridAddPieces with the blocks locked. For tmds_tracks_edit. Preconditions (Rust gate): both scripts of the race setup's puzzle
+// passed; at most 126 pieces, each in the catalog.
+int tmds_tracks_solve_begin(void) {
+    TMDS_ENTRY_BEGIN
+    if (trackScene == 0 || raceTrack != 0 || raceSetup->mode != 7) {
+        return 2;
+    }
+    g_meshesLazy = true;
+    raceTrack = new RaceTrack();
+    editorGrid = new EditorGrid();
+    editorUiLoadLayout(editorUi);
+    char name[200];
+    snprintf(name, 200, "puz/%s/%d", raceSetupGetDifficultyName(raceSetup), raceSetup->trackNumber);
+    std::vector<uintptr_t> list;
+    trackLoaderLoadTrack(trackLoader, &raceTrack->trackInfo, name, &list);
+    std::vector<TrackPiece*> pieces;
+    for (size_t i = 0; i < list.size(); i++) {
+        pieces.push_back((TrackPiece*)list[i]);
+    }
+    g_solving = true;
+    editorGridAddPieces(editorGrid, &pieces, 1);
+    TMDS_ENTRY_END
+}
+
+// The bar: ten slots, two ints each (EditorFolder::pieceIds, stock). A puzzle has one folder.
+int tmds_tracks_edit_stock(int* out20) {
+    TMDS_ENTRY_BEGIN
+    if (editorUi->folders.size() != 1) {
+        return 2;
+    }
+    for (int i = 0; i < 10; i++) {
+        out20[2 * i] = editorUi->folders[0]->pieceIds[i];
+        out20[2 * i + 1] = editorUi->folders[0]->stock[i];
+    }
+    TMDS_ENTRY_END
+}
+
+// The blocks go to the race's track as EditorTestDrive::startTestDrive gives them to it, for tmds_tracks_restart.
+int tmds_tracks_edit_drive(void) {
+    TMDS_ENTRY_BEGIN
+    if (raceTrack == 0 || editorGrid == 0) {
+        return 2;
+    }
+    raceTrackSetPieces(raceTrack, editorGrid->pieces, TRUE);
+    g_meshesLazy = false;
+    TMDS_ENTRY_END
+}
+
 // The selected block in the hand: turned and set down as TrackEditor::rotatePiece and liftSelectedPiece do it, which also makes its
 // pillars anew (trackPiecePlace does not).
 static void carry(TrackPiece* piece, int rotation, VecFx32 at) {
@@ -1235,7 +1303,8 @@ static void carry(TrackPiece* piece, int rotation, VecFx32 at) {
 }
 
 // One step in the editor. `op`: 0 a new block (TrackEditor::placeNewPiece), 1 the one in `slot` moved (commitMove), 2 that one taken
-// away, 3 undo, 4 redo. `block5`: id, rotation, cell, for 0 and 1. `done`: whether the game did it. After tmds_tracks_edit_begin.
+// away, 3 undo, 4 redo, 5 all taken away (editorGridClear, TrackEditor::restart). In a puzzle the hand gets hold of no given block:
+// TrackEditor::handleInput looks at TrackPiece::fixed before 1 and 2, and tells the bar before 2. `block5`: id, rotation, cell, for 0 and 1. `done`: whether the game did it. After tmds_tracks_edit_begin.
 // Preconditions (Rust gate): the id is in the catalog, rotation 0..3, cell 0..19; a moved block keeps its id.
 int tmds_tracks_edit(int op, const int* block5, int slot, int* done) {
     TMDS_ENTRY_BEGIN
@@ -1246,7 +1315,11 @@ int tmds_tracks_edit(int op, const int* block5, int slot, int* done) {
     const int* b = block5;
     VecFx32 at = {b[2] * 0x20000, b[3] * 0x8000 + 0x59a + pieceYOffsetByEnvironment[raceSetup->environment], b[4] * 0x20000};
     TrackEditor editor = TrackEditor();
+    editor.isPuzzle = raceSetup->mode == 7;
     TrackPiece* there = slot > 0 && slot < 127 ? editorGrid->pieces[slot] : 0;
+    if (there != 0 && there->fixed) {
+        there = 0;
+    }
     if (op == 0) {
         TrackPiece* piece = new TrackPiece((u32)b[0], &at, b[1]);
         *done = editor.placeNewPiece(piece);
@@ -1264,6 +1337,7 @@ int tmds_tracks_edit(int op, const int* block5, int slot, int* done) {
             carry(there, editor.selectedFromRot, editor.selectedFromPos);
         }
     } else if (op == 2 && there != 0) {
+        editorUiOnPieceRemoved(editorUi, there);
         *done = editorGridRemovePiece(editorGrid, there, 1, 0);
     } else if (op == 3) {
         *done = !editorGrid->undoStack.empty();
@@ -1271,6 +1345,9 @@ int tmds_tracks_edit(int op, const int* block5, int slot, int* done) {
     } else if (op == 4) {
         *done = !editorGrid->redoStack.empty();
         editorGridRedo(editorGrid);
+    } else if (op == 5) {
+        *done = 1;
+        editorGridClear(editorGrid, 0);
     }
     TMDS_ENTRY_END
 }

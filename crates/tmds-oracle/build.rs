@@ -822,6 +822,25 @@ fn m4_extracts() -> Vec<M3Extract> {
                 "the game has no check for a footprint outside the grid; the glue refuses it instead of writing there",
             )],
         },
+        // ---- the editor's bar, with a puzzle's stock ----
+        extract(
+            "m4_editor_folder.inc",
+            "overlay2/ov002_editor_ui.cpp",
+            vec![One("struct EditorFolder {")],
+        ),
+        M3Extract {
+            include: "m4_editor_bar.inc",
+            file: "overlay2/ov002_editor_ui.cpp",
+            cuts: vec![
+                One("extern \"C\" void editorUiOnPiecePlaced(EditorUi* self, TrackPiece* piece) {"),
+                One(
+                    "extern \"C\" void editorUiOnPieceRemoved(EditorUi* self, TrackPiece* piece) {",
+                ),
+                One("extern \"C\" EditorFolder* editorUiReadFolder("),
+                One("extern \"C\" void editorUiLoadLayout(EditorUi* self) {"),
+            ],
+            edits: Vec::new(),
+        },
         // ---- the editor at work (M21) ----
         extract(
             "m4_editor_edits.inc",
@@ -831,6 +850,7 @@ fn m4_extracts() -> Vec<M3Extract> {
                 One("static inline void pushRedo(EditorGrid* self, EditorUndoEntry* entry) {"),
                 One("extern \"C\" BOOL editorGridRemovePiece("),
                 One("extern \"C\" u16 editorGridNewUndoGroup(EditorGrid* self) {"),
+                One("extern \"C\" void editorGridClear(EditorGrid* self, BOOL forceAll) {"),
                 One("extern \"C\" BOOL editorGridFits(EditorGrid* self, TrackPiece* piece) {"),
                 One("extern \"C\" TrackPiece* editorGridFindOverlap("),
                 One("extern \"C\" BOOL editorGridOverlapsFixed("),

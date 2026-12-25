@@ -38,12 +38,17 @@ python tmds_trace.py run --state C:\scratch\PlatformA1.state --inputs pla-practi
 
 - `--track` also takes `PlatformA1` to `PlatformE3` and `PuzzleA1` to `PuzzleE3`. A puzzle is driven **as it is given**: the state touches the
   editor's flag with nothing placed, and the game starts its test drive at once.
+- **`--blocks "2:8,0,14:1 1:8,0,11:0"`** places blocks in a puzzle first: number, cell, quarter turns; or a file with a line `# blocks ...`, such as
+  `built-puz-practice-0.txt` in the drives. `puzzle_blocks.py` does it as a person would, with the stylus: from the bar to the cell, turned with L and the pad, let go. It only reads the game's memory, to see
+  where the block hangs and what the game has made of it, and stops if the order, the cells or the game's own count of what is left are not as expected. Such a trace needs no word about it: its `pieces` are the puzzle's own and
+  then those that were placed.
 - These races have no menu of ghosts, so the state is taken **just before update 0** of the countdown ("go" is update 181). That is where the
   drives in `crates/tmds-oracle/tests/drives` begin. For the races it is update 17 or 19.
 - **`--by-update`** counts updates of the race instead of frames. The buttons change as each update begins, also where the game makes two
   updates in one frame or none. Use it for every drive that was planned by updates; long ones go wrong without it. It needs a workbench with
   `run.trace` ([below](#the-same-trace-from-inside-runtrace)). If the file says `# begins at update N` and the state is at another one, `run` warns.
-- `--roll-on N` holds nothing for N more, to see what follows the finish: 99 updates and the replay on platform, 100 in a puzzle.
+- `--roll-on N` holds nothing for N more, to see what follows the finish: 99 updates and the replay on platform, 100 in a puzzle. **A trace of a puzzle that is to be
+  compared ends 100 steps after the finish:** then the results are on the screen, and the simulation has nothing to say about them.
 - **X and Y reach the game only once per frame.** Where it makes two updates in one frame, the second can't be the first to see them. A drive that
   presses X for one update there loses it (`pla-easy-0`, X at 7370). Leave out one empty update before it: after being put back, the car stands still anyway.
 - Rally's balloon belongs to platform, too: `state --wait 22200` gives balloon 0.
@@ -265,6 +270,8 @@ ones with blocks in each other, first attempt and after Y. Later five more: thre
 the game has, one without a finish and one with 0 laps (the laps left go to -4). All 19 agree from the defined start on, 44 941 steps: with them 205 traces, 680 457 steps, no difference. They lie in the folder `own`, each with the track itself in its header. The game shows **no menu of ghosts** before a race on an own
 track, so nothing beside the start can be left on by it.
 
+**A puzzle with its missing blocks**, the same day: A1 with ten of its sixteen, eight straights and two curves, placed by `--blocks` and driven over them to the finish in 10.758 s. Twice, identical; and it agrees: 206 traces, 681 387 steps.
+
 The traces of 2026-12-24 have the game's own `retries`, `laps_left` and `checkpoints` in every step, and the pictures of `PlatformA1-finish` have them beside them.
 
 **Buttons for one update.** Where much is to be drawn the game makes two updates in one picture, and reads the buttons once for each picture. So `-:1 x:1` can lose its empty update, and X is then not pressed anew, or `x:1` can count for two. In
@@ -280,5 +287,5 @@ buttons planned per step arrive at other steps than planned. The trace shows it 
 
 ## Not checked
 
-- Puzzles with blocks placed, quick races and hot seat: `state` does not know the menus of the last two, nor that of own tracks.
+- Quick races and hot seat: `state` does not know their menus, nor that of own tracks.
 - Whether a real DS computes the same as the emulator: no console was compared.

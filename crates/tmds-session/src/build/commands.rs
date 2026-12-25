@@ -217,7 +217,7 @@ pub(super) fn cannot(why: Cannot) -> Error {
     Error::invalid(why.to_string()).with("why", word)
 }
 
-fn kit(b: &Building) -> Result<&Arc<BlockKit>, Error> {
+pub(super) fn kit(b: &Building) -> Result<&Arc<BlockKit>, Error> {
     let text = "the blocks are in the game: open that first";
     b.kit().ok_or_else(|| Error::needs("game", text))
 }
@@ -248,8 +248,12 @@ impl Session {
             });
             return Some(track.map_err(|e| Error::new(Kind::Internal, e.to_string())));
         }
-        let mut built = s.doc.all_built().filter_map(|(n, _)| packed(n).ok());
-        let found = built.find(|t| t.identity() == Some(is));
+        let is_it = |(n, t): &(u32, &Arc<BuiltTrack>)| {
+            let known = s.building.kit().zip(s.building.record(*n));
+            known.is_some_and(|(kit, record)| kit.source(t, record) == is)
+        };
+        let found = s.doc.all_built().find(is_it);
+        let found = found.and_then(|(n, _)| packed(n).ok());
         let text = "that track is not open here, and none that is built here is laid out like it";
         Some(found.ok_or_else(|| Error::new(Kind::NotFound, text)))
     }
@@ -278,8 +282,8 @@ impl Building {
     }
 }
 
-/// Changes one track. `change` makes the new one of the old one.
-fn change(
+/// Changes one track. `change` makes the new one of the old one. A solution of a puzzle has to stay one.
+pub(super) fn change(
     cx: &mut EditCx,
     around: &Around<'_>,
     track: Option<TrackRef>,
@@ -297,7 +301,11 @@ fn change(
         return Err(Error::new(Kind::NotAllowed, text).with("why", "persons_track"));
     }
     let mut new = (*old).clone();
+    let puzzle = kit.puzzle_of(record)?;
     change(kit, record, &mut new)?;
+    if let Some(puzzle) = puzzle {
+        kit.is_solution(puzzle, &new.layout)?;
+    }
     if new != *old {
         cx.set(Part::Track(number), Some(Value::Track(Arc::new(new))));
     }
@@ -393,10 +401,12 @@ impl Edit for BuildPlace {
         if self.blocks.is_empty() {
             return Err(Error::invalid("name at least one block").with("field", "blocks"));
         }
-        let number = change(cx, around, self.track, |kit, _, t| {
+        let number = change(cx, around, self.track, |kit, record, t| {
             let env = t.layout.environment();
+            let puzzle = kit.puzzle_of(record)?.map(|p| &**p);
             for b in &self.blocks {
-                let (new, gone) = kit.put(&t.layout, b.read(env)?, None, self.replace)?;
+                let b = b.read(env)?;
+                let (new, gone) = kit.put_in(puzzle, &t.layout, b, None, self.replace)?;
                 t.layout = new;
                 replaced.extend(gone.into_iter().map(|b| told(env, b)));
             }
@@ -421,9 +431,11 @@ impl Edit for BuildMove {
             return Err(Error::invalid("say `cell`, `rotation` or both"));
         }
         let mut replaced = Vec::new();
-        let number = change(cx, around, self.track, |kit, _, t| {
+        let number = change(cx, around, self.track, |kit, record, t| {
             let env = t.layout.environment();
+            let puzzle = kit.puzzle_of(record)?.map(|p| &**p);
             let place = self.block.find(&t.layout)?;
+            kit.may_take(puzzle, place)?;
             let Some(mut b) = t.layout.get(place) else {
                 return Ok(());
             };
@@ -437,7 +449,7 @@ impl Edit for BuildMove {
             if b == old {
                 return Ok(());
             }
-            let (new, gone) = kit.put(&t.layout, b, Some(place), self.replace)?;
+            let (new, gone) = kit.put_in(puzzle, &t.layout, b, Some(place), self.replace)?;
             t.layout = new;
             replaced.extend(gone.into_iter().map(|b| told(env, b)));
             Ok(())
@@ -457,9 +469,11 @@ impl Edit for BuildRemove {
     }
 
     fn run(self, cx: &mut EditCx, around: &Around<'_>) -> Result<Done, Error> {
-        change(cx, around, self.track, |_, _, t| {
+        change(cx, around, self.track, |kit, record, t| {
+            let puzzle = kit.puzzle_of(record)?.map(|p| &**p);
             for b in &self.blocks {
                 let place = b.find(&t.layout)?;
+                kit.may_take(puzzle, place)?;
                 t.layout.take(place);
             }
             Ok(())
@@ -480,9 +494,13 @@ impl Edit for BuildSet {
     }
 
     fn run(self, cx: &mut EditCx, around: &Around<'_>) -> Result<Done, Error> {
-        change(cx, around, self.track, |_, _, t| {
+        change(cx, around, self.track, |_, record, t| {
             if let Some(name) = &self.name {
                 t.name = clean_name(name).map_err(|e| e.with("field", "name"))?;
+            }
+            if self.laps.is_some() && record.solves().is_some() {
+                let e = Error::invalid("a puzzle has one lap").with("field", "laps");
+                return Err(e.with("why", "puzzle"));
             }
             if let Some(laps) = self.laps {
                 let limits = (LAPS.0.into(), LAPS.1.into());
@@ -547,7 +565,7 @@ impl Session {
     }
 
     /// `rest`: what its file says besides.
-    fn made_track(
+    pub(super) fn made_track(
         &mut self,
         track: BuiltTrack,
         rest: Map<String, Json>,
@@ -602,7 +620,7 @@ impl BuildNew {
 }
 
 /// The first of *My track*, *My track 2* and so on that no track has.
-fn free_name(doc: &Document, wanted: &str) -> Arc<str> {
+pub(super) fn free_name(doc: &Document, wanted: &str) -> Arc<str> {
     let is_free = |n: &str| doc.all_built().all(|(_, t)| &*t.name != n);
     if is_free(wanted) {
         return wanted.into();
@@ -648,7 +666,7 @@ impl BuildCopy {
 }
 
 /// What a copy has of the file of the other track, besides its blocks and laps.
-const STAYS: [&str; 4] = ["kind", "time_of_day", "difficulty", "begun_from"];
+const STAYS: [&str; 5] = ["kind", "solves", "time_of_day", "difficulty", "begun_from"];
 
 /// The blocks of a track that was not built here: one of the game, or whatever is open. What it could be called, and what its file says besides.
 fn begin_with(
@@ -737,6 +755,9 @@ pub struct TrackLine {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub environment: String,
+    /// The puzzle that it is a solution of, like `puz/easy/0`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub solves: Option<String>,
     pub blocks: usize,
     /// It is in the builder.
     pub open: bool,
@@ -755,6 +776,10 @@ fn line(s: &Session, number: u32, t: &BuiltTrack, names: bool) -> TrackLine {
         track: track_key(number),
         name: names.then(|| t.name.to_string()),
         environment: t.layout.environment().name().to_lowercase(),
+        solves: building
+            .record(number)
+            .and_then(Record::solves)
+            .map(|p| p.name()),
         blocks: t.layout.len(),
         open: building.open == Some(number),
         may_change: building
@@ -790,6 +815,12 @@ pub struct TrackIs {
     pub best_in_one_go: Option<bool>,
     /// Seconds since 1970, for `build.go_back`.
     pub before: Vec<Json>,
+    /// Of a solution of a puzzle.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub puzzle: Option<super::solve::Solving>,
+    /// Its file says that it is a solution, and this speaks against it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_solution: Option<String>,
 }
 
 pub(crate) fn missing_word(m: Missing) -> &'static str {
@@ -828,10 +859,16 @@ impl BuildGet {
             list: t.layout.blocks().map(|(_, b)| told(env, b)).collect(),
             most_blocks: tmds_core::build::MAX_BLOCKS,
             laps: t.laps_driven(kit),
-            missing: kit.missing(t).into_iter().map(missing_word).collect(),
+            missing: record
+                .map_or_else(|| kit.missing(t), |r| kit.missing_in(t, r))
+                .into_iter()
+                .map(missing_word)
+                .collect(),
             best_s: best.map(|b| seconds(b.time_raw)),
             best_in_one_go: best.map(crate::build::BestTime::is_one_go),
             before: record.map_or_else(Vec::new, |r| r.before.iter().map(state).collect()),
+            puzzle: record.and_then(|r| super::solve::Solving::of(kit, t, r)),
+            no_solution: record.and_then(Record::no_solution).map(str::to_owned),
         })
     }
 }
@@ -898,7 +935,9 @@ pub struct FitList {
 impl BuildFits {
     pub(crate) fn get(self, s: &Session) -> Result<FitList, Error> {
         let kit = kit(&s.state().building)?;
-        let (_, t) = asked(s, self.track)?;
+        let (number, t) = asked(s, self.track)?;
+        let record = s.state().building.record(number);
+        let puzzle = record.map(|r| kit.puzzle_of(r)).transpose()?.flatten();
         let env = t.layout.environment();
         let limit = within("limit", self.limit.unwrap_or(8).into(), (1.0, 200.0))
             .map_err(|e| e.with("field", "limit"))? as usize;
@@ -908,7 +947,8 @@ impl BuildFits {
             let text = "no road ends there: `build.ends` has them";
             Error::new(Kind::NotFound, text)
         })?;
-        let all = kit.offers(&t.layout, end).ok_or_else(not_yet)?;
+        let all = kit.offers_in(puzzle.map(|p| &**p), &t.layout, end);
+        let all = all.ok_or_else(not_yet)?;
         let total = all.len();
         let way = |b: &Block| json!({ "cell": b.cell, "rotation": b.turn });
         let fit = |o: tmds_core::build::Offer| Fit {

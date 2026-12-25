@@ -147,7 +147,7 @@ for programs, or `tracks.get`, where they are `to_build_with`.
 
 ### 3.5 Solving them in the builder: the plan
 
-**On paper only** (2026-12-24); nothing of 3.5 to 3.9 is built but function 6. For after the merge of the track builder: names such as `Layout`, `Block`, `Rules`, `BlockKit` and `Record` are its own, and *4.6* and the like are the sections of its document, `track-builder.md`.
+**Built** (2026-12-24): the functions 1 to 9, the names, the file and the commands. **Not yet:** the window (panel, bar, cards, sounds) and the solutions in the library. Names such as `Layout`, `Block`, `Rules`, `BlockKit` and `Record` are its own, and *4.6* and the like are the sections of its document, `track-builder.md`.
 
 **What a person does.** Beside a puzzle stands *Build the missing blocks*, and *Go on building* once there is something. The given blocks are there and cannot be picked. The bar has the puzzle's blocks and how many of each are left. *Drive* starts at the start block. At the finish the
 card has the time, the medal, *Back to building* and *Next puzzle*.
@@ -157,7 +157,7 @@ card has the time, the medal, *Back to building* and *Next puzzle*.
 - **What one hears while building** is the race's music of the environment, and none of the builder's sounds: by the game's code a puzzle is not the track editor there ([sound.md](../formats/sound.md) 2, 5.7). Blocks are put down in silence, unless we say that ours do sound.
 - **What is left is never stored, but counted:** the stock less one's own blocks on the field. The game keeps a number and changes it at every step (`ui:1088`, `:1113`). Counted, it is right after any undo, going back and opening, and nobody can write a wrong one into a file.
 
-**Functions.** 1 to 6 are **built** (`tmds-core/src/build/puzzle.rs`, `tracks/source.rs`).
+**Functions.** All nine are **built**: `tmds-core/src/build/puzzle.rs`, `tracks/source.rs`, and `tmds-session/src/build/solve.rs`.
 
 | | Function | For |
 |---|---|---|
@@ -167,12 +167,17 @@ card has the time, the medal, *Back to building* and *Next puzzle*.
 | **4** | `TrackLibrary::solution(vfs, &Puzzle, &Layout, options) -> Track` | the track to drive on: its blocks placed, its `source` as in 3.7, the puzzle's `medals`. Rules, goals, display and sound then follow by themselves, since they ask for the kind |
 | **5** | `CustomSource::Solution`, `TrackSource::puzzle()`, and `track_named` reads the name (3.7) | whoever stores a name or shows one |
 | **6** | `Facts::kind` in the library, and comparing by it (3.7): **built** | telling the three apart |
-| **7** | `Puzzle::is_clear_of_given(&Rules, Block)`, asked before `Rules::place`, which stays as it is | the rule below |
-| **8** | `Fits::offers`, less what is not left. In `core/build` | *what fits* offers nothing that is used up |
-| **9** | `State::tested_by` compares with the solution's name, not with `CustomSource::Layout`; `BestTime` has a kind instead of `is_platform`. In `session/build` | otherwise a drive on a solution is no test drive, and its time is lost |
+| **7** | `Puzzle::is_clear_of_given(&Rules, Block)`, asked before `Rules::place`, which stays as it is. `BlockKit::put_in(puzzle, ..)` does both, and looks at the stock; `may_take` for taking away and moving | the rule below |
+| **8** | `BlockKit::offers_in(puzzle, ..)`: `Fits::offers`, less what is used up or would stand on a given block | *what fits* offers nothing that cannot be placed |
+| **9** | `State::tested_by` compares with `BlockKit::source(track, record)`, the solution's name; `BestTime` has a `kind` instead of `is_platform`; `medal_of` a time | otherwise a drive on a solution is no test drive, and its time is lost |
 
 **The rule of 7, as the game has it** (`editorGridOverlapsFixed`, asked before anything is taken away): take the cells of the new block, and if pillars go down from it the same cells in **every row below, down to the ground**. If one of them belongs to a given block **or to its pillars**, the block is
 refused and nothing changes. So a raised block with pillars can never stand above a given one. Moving asks the same. Only then is one's own taken away as in the free editor. *It can't stand on a block that belongs to the puzzle.*
+
+**At 0 the bar gives none, not for the place of another block of that kind either** (`ui:525`; the real game does so, too). One has to take that away first. Ours is the same: `used_up`.
+
+**By command** ([commands.md](commands.md)): `build.solve` begins a solution or gives the one that is there, `build.clear` takes all of one's own away in a step that undo takes back, and `build.get` has in `puzzle` how many blocks are given, what is left, and the medal.
+`build.place`, `build.move` and `build.remove` refuse with `given`, `on_given`, `used_up` or `not_in_stock`. After each change `Puzzle::left` has the last word (`change`), so nothing leads around it, going back to an earlier state neither. A program has solutions of its own, like tracks.
 
 **What cannot happen here:** a full track (114 blocks at most), a second start or finish, a wrong number of checkpoints, laps.
 
@@ -189,7 +194,7 @@ So the order *every 57 first* does not matter here either, and the layout as rac
 | **Not driven in one go** (went back in time, step by step) | the time stays with its remark, but is no solution and wins no medal, as such a time cannot become an author's time |
 | **By X back to a checkpoint** | counts, and the clock runs on, as in the game |
 | **The best** | the fastest of all solutions of this puzzle and of the drives as given |
-| **A layout that breaks a rule** (a file from elsewhere, or changed by hand) | no solution. It is not refused, but opened as a track of one's own, and it says why: *This has more blocks than Puzzle B1 gives.* |
+| **A layout that breaks a rule** (a file from elsewhere, or changed by hand) | no solution. It is not refused, but opened as a track of one's own, and it says why (`Record::no_solution`): *Puzzle B1 gives no more blocks sta/0x01*. Its file stays as it is until somebody changes the track |
 
 **The game's own record** (best time, medal, how often finished) lies in the person's save, and there it stays. We write nothing into it, and what is driven here is not shown as if it came from there.
 
@@ -230,16 +235,17 @@ So the order *every 57 first* does not matter here either, and the layout as rac
 - **Shared** (4.6), the given blocks do not go along: they are the game's. The form for that is there already: `from` the puzzle, one run for the given blocks, then one's own. **One rule there needs an exception:** *fewer than 5 blocks of one's own can't be shared*. A solution may have one.
 - **Into the game's save it cannot go:** the game has no place for it. As a copy of one's own it can, like any other track. So nothing about the original game's memory is said while somebody solves a puzzle.
 
-### 3.9 How it would be checked, and what to decide
+### 3.9 How it is checked, and what was decided
 
 | | Against |
 |---|---|
-| Placing, moving, taking away, undo and what is left, at random, in all 15 | the game's own `TrackEditor` with `isPuzzle`, as `build_vs_game.rs` does it for the free editor; after each step the blocks, the cells and the stock |
-| Driving on random solutions | `PuzzleTestDrive`, as `puzzles_as_given_agree_to_the_finish` does it |
-| The real game | **one recording is missing:** any puzzle with blocks placed, driven to the finish. A1 is the smallest: 16 blocks, no checkpoint |
+| Placing, moving, turning, taking away, clearing, undo and what is left, at random, in all 15 | the game's own `TrackEditor` in puzzle mode (`tmds-oracle/tests/puzzle_vs_game.rs`); after each step the blocks, the cells and the stock. **No difference** in 49,000 changes and 109,000 steps back and forth ([oracle.md](../oracle.md), *The editor at work*) |
+| 120 of those solutions, as the test drive takes them | the same: every block, line and checkpoint, and the start |
+| A drive over ten blocks placed in A1 | the game's own code (`a_solved_puzzle_agrees_to_the_finish`), and **the real game in an emulator**, where they were placed with the stylus: 930 steps, no difference |
+| All 15 by commands, and their files | `every_puzzle_can_be_solved_by_commands` (`tmds-session/tests/build_with_the_game.rs`) |
 | `Puzzle::left` | without the game's files: each given block missing, moved, turned, in another place; one block too many of each kind; an unknown one |
 
-**For the owner,** each with what we would do:
+**Decided by the owner** (2026-12-24):
 
 1. **Several solutions of one puzzle?** One to begin with, and *Make a copy*, which is there, for another. *Take all my blocks away*, as the game has it, but as a step that undo can take back.
 2. **Does the drive from the builder count, or only *Race it*?** It counts: in the game that drive is the puzzle. It leaves its best time and its buttons with the solution, as test drives do. *Race it* is for ghosts.
@@ -280,7 +286,7 @@ So the order *every 57 first* does not matter here either, and the layout as rac
 **Own tracks in the emulator** (2026-12-24): 19 recordings, 44 941 steps, no difference. One is of a track that was built in the game's editor and driven to the finish, 13 are of odd ones (the first drive agrees at once, without Y before it), three go over the
 24 blocks below (19 801 steps), one is of a track without a finish, where the drive simply goes on, and one of a track with 0 laps, four times around: the game counts to -1, -2, -3, -4 and never ends it.
 
-**Still only the host build, no real game in an emulator:** puzzles with blocks placed. The recordings that were asked for:
+**A puzzle with blocks placed** (2026-12-24) is recorded as well (3.9). The recordings that were asked for:
 
 | | What | Why |
 |---|---|---|

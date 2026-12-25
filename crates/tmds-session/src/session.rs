@@ -782,11 +782,20 @@ impl Session {
     /// # Errors
     /// `refused_file` if it is none, or not for this game; `too_large` if there are too many.
     pub fn bring_track(&mut self, file: &[u8]) -> Result<u32, Error> {
-        let (track, record) = crate::build::read(file)?;
+        let (track, record) = self.read_track(file)?;
         if let Some(kit) = &self.state.building.kit {
             kit.check(&track.layout)?;
         }
         self.add_track(track, record)
+    }
+
+    /// A track's file as this session takes it: what says it is a solution of a puzzle and is none is a track of one's own.
+    fn read_track(&self, file: &[u8]) -> Result<(BuiltTrack, crate::build::Record), Error> {
+        let (mut track, mut record) = crate::build::read(file)?;
+        if let Some(kit) = &self.state.building.kit {
+            kit.settle(&mut track, &mut record);
+        }
+        Ok((track, record))
     }
 
     /// Another window has stored this track as it is in this file. It takes the place of the one here, which has nothing new in it; no step is about it any
@@ -795,7 +804,7 @@ impl Session {
     /// # Errors
     /// As [`Session::bring_track`]. The track stays as it is then.
     pub fn renew_track(&mut self, number: u32, file: &[u8]) -> Result<(), Error> {
-        let (track, mut record) = crate::build::read(file)?;
+        let (track, mut record) = self.read_track(file)?;
         if let Some(kit) = &self.state.building.kit {
             kit.check(&track.layout)?;
         }
@@ -895,7 +904,8 @@ impl Session {
 
     /// Whether this file has the track exactly as it is here, however the file is written.
     pub fn is_as_in(&self, number: u32, file: &[u8]) -> bool {
-        let again = crate::build::read(file).map(|(t, r)| crate::build::write(&t, &r));
+        let again = self.read_track(file);
+        let again = again.map(|(t, r)| crate::build::write(&t, &r));
         again.is_ok_and(|bytes| self.track_file(number) == Some(bytes))
     }
 

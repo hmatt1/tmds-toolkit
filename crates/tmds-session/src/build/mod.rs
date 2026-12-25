@@ -8,6 +8,9 @@ mod commands;
 mod file;
 #[cfg(any(test, feature = "made-up"))]
 pub mod made_up;
+mod solve;
+#[cfg(test)]
+mod solve_tests;
 mod tested;
 #[cfg(test)]
 mod tests;
@@ -18,11 +21,11 @@ use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value as Json};
-use tmds_core::build::{Block, End, Fits, Layout, Offer, Rules};
+use tmds_core::build::{Block, End, Fits, Layout, Offer, Puzzle, Rules};
 use tmds_core::custom::{Missing, PackedTrack, missing};
 use tmds_core::ghosts::TrackLayout;
 use tmds_core::pieces::{Environment, Role};
-use tmds_core::tracks::{TimeOfDay, Track, TrackLibrary, TrackSource, env_short};
+use tmds_core::tracks::{TimeOfDay, Track, TrackKind, TrackLibrary, TrackSource, env_short};
 
 use crate::document::{Document, Part, Value};
 use crate::error::{Error, Kind};
@@ -31,6 +34,7 @@ use crate::history::Caller;
 pub use commands::{BlockAt, EndAt, NewBlock, SideName, TrackRef};
 pub use file::{MAX_TRACK_FILE, is_ours, name_of};
 pub(crate) use file::{read, write, write_to_store};
+pub use solve::medal_of;
 pub(crate) use tested::Tested;
 pub use tested::{Finished, TestDrive};
 
@@ -90,7 +94,8 @@ pub struct Before {
 pub struct BestTime {
     /// [`TrackLayout::fingerprint`].
     pub layout: [u8; 20],
-    pub is_platform: bool,
+    /// By which rules it was driven: a race, a platform track or a puzzle.
+    pub kind: TrackKind,
     pub time_raw: u32,
     pub retries: u32,
     more: Map<String, Json>,
@@ -154,6 +159,8 @@ pub struct Record {
     pub(crate) kept_version: u64,
     /// Programs that the person has let into it.
     pub(crate) let_in: BTreeSet<Caller>,
+    /// See [`Record::no_solution`].
+    pub(crate) no_solution: Option<String>,
 }
 
 impl Record {
@@ -181,20 +188,21 @@ impl Record {
 
     /// The best time on a layout.
     pub fn best(&self, layout: [u8; 20]) -> Option<&BestTime> {
-        let kind = self.is_platform();
+        let kind = self.kind();
         let mut all = self.times.iter();
-        all.find(|t| (t.layout, t.is_platform) == (layout, kind))
+        all.find(|t| (t.layout, t.kind) == (layout, kind))
     }
 
     /// Keeps a time if it is better than the one that is there. Whether it was. One that was driven in one go is always better than one that was not.
     /// `spared`: the layouts whose times stay when there are too many.
     pub fn add_time(&mut self, layout: [u8; 20], new: &Finished<'_>, spared: &[[u8; 20]]) -> bool {
-        let is_platform = self.is_platform();
+        let kind = self.kind();
+        let is_platform = kind == TrackKind::Platform;
         let rank = |is_one_go: bool, retries: u32, time: u32| {
             (!is_one_go, if is_platform { retries } else { 0 }, time)
         };
         let is_one_go = tmds_sim::ghost::is_one_go(new.not_in_one_go);
-        let same = |t: &BestTime| (t.layout, t.is_platform) == (layout, is_platform);
+        let same = |t: &BestTime| (t.layout, t.kind) == (layout, kind);
         if let Some(at) = self.times.iter().position(same) {
             let old = &self.times[at];
             let best = rank(old.is_one_go(), old.retries, old.time_raw);
@@ -207,7 +215,7 @@ impl Record {
         let how = (!is_one_go).then(|| (NOT_IN_ONE_GO.to_owned(), new.not_in_one_go.into()));
         self.times.push(BestTime {
             layout,
-            is_platform,
+            kind,
             time_raw: new.time_raw,
             retries: new.retries,
             more: drive.into_iter().chain(how).collect(),
@@ -277,6 +285,7 @@ pub struct BlockKit {
     work_out: Option<WorkOut>,
     /// Reads a track of the game.
     read_track: Option<ReadTrack>,
+    puzzles: BTreeMap<TrackSource, Arc<Puzzle>>,
 }
 
 /// [`Fits::from_game`] of an environment, for whoever has the game's files.
@@ -292,6 +301,7 @@ impl BlockKit {
             fits: Default::default(),
             work_out: None,
             read_track: None,
+            puzzles: BTreeMap::new(),
         }
     }
 

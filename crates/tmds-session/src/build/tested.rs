@@ -119,9 +119,16 @@ impl State {
     /// What a drive of this caller would test: the open race is on the track in the builder, as it is now.
     pub(crate) fn tested_by(&self, who: Caller) -> Option<Tested> {
         let number = self.building.open().filter(|_| who == Caller::Person)?;
-        let layout = self.building.kit()?.fingerprint(&**self.doc.built(number)?);
-        let on = self.race.as_ref()?.source.as_custom();
-        (on == Some(CustomSource::Layout(layout))).then_some(Tested { number, layout })
+        let kit = self.building.kit()?;
+        let (track, record) = (self.doc.built(number)?, self.building.record(number)?);
+        let layout = kit.fingerprint(track);
+        let on = self.race.as_ref()?.source;
+        let is_it = match record.solves() {
+            // The same blocks as a race are another track, and so is the free copy of a puzzle.
+            Some(_) => on == kit.source(track, record),
+            None => on.as_custom() == Some(CustomSource::Layout(layout)),
+        };
+        is_it.then_some(Tested { number, layout })
     }
 }
 

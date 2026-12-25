@@ -3,11 +3,14 @@
 //!
 //! `cargo run --release -p tmds-sim --example find_drive -- GAME FOLDER SECONDS TRACK...`: a file of buttons for each track that was finished, in the form of
 //! `tools/emulator-trace/cases`.
+//!
+//! A puzzle can have blocks placed: `puz/practice/0+2:8,0,14:3+1:8,0,13:0`, each with its number, its cell and how often it is turned.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use tmds_core::build::Block;
 use tmds_core::cars::CarLibrary;
 use tmds_core::rom::Rom;
 use tmds_core::tracks::{PlaceOptions, TrackLibrary, TrackSource, TriggerKind};
@@ -307,6 +310,15 @@ impl Search<'_> {
     }
 }
 
+/// The blocks placed in a puzzle, `2:8,0,14:3`.
+fn block(text: &str) -> Block {
+    let mut n = text.split([':', ',']).map(|n| n.parse().expect("a number"));
+    let mut next = || n.next().expect("number:x,y,z:turn");
+    let (id, cell) = (next(), [next(), next(), next()]);
+    let turn = next();
+    Block { id, cell, turn }
+}
+
 /// `a+left:12 a:3`, as `tools/emulator-trace` reads it.
 fn written(buttons: &[Buttons]) -> String {
     let mut out: Vec<String> = Vec::new();
@@ -356,10 +368,22 @@ fn main() {
         for _ in 0..5 {
             scope.spawn(|| {
                 while let Some(name) = names.get(turn.fetch_add(1, Ordering::Relaxed)) {
-                    let source = TrackSource::parse(name).expect("a track");
-                    let track = library
-                        .load(&vfs, &source, PlaceOptions { balloon_variant: 1 })
-                        .expect("a track");
+                    let mut parts = name.split('+');
+                    let of = parts.next().unwrap_or_default();
+                    let blocks: Vec<&str> = parts.collect();
+                    let source = TrackSource::parse(of).expect("a track");
+                    let options = PlaceOptions { balloon_variant: 1 };
+                    let track = if blocks.is_empty() {
+                        library.load(&vfs, &source, options).expect("a track")
+                    } else {
+                        let puzzle = library.puzzle(&vfs, &source).expect("a puzzle");
+                        let mut layout = puzzle.begin();
+                        for b in &blocks {
+                            layout.put(block(b)).expect("few enough");
+                        }
+                        let of = library.solution(&vfs, &puzzle, &layout, options);
+                        of.expect("a solution")
+                    };
                     let world = World::load(&vfs, &library, &cars, &track).expect("a world");
                     let ways = world
                         .track
@@ -392,12 +416,13 @@ fn main() {
                         world.track.checkpoint_count
                     );
                     if let Some(b) = found {
-                        let file = format!("{folder}/{}.txt", name.replace('/', "-"));
-                        std::fs::write(
-                            file,
-                            format!("# {name}\n# begins at update 0\n{}", written(&b)),
-                        )
-                        .expect("written");
+                        let (built, line) = match blocks.is_empty() {
+                            true => ("", String::new()),
+                            false => ("built-", format!("# blocks {}\n", blocks.join(" "))),
+                        };
+                        let file = format!("{folder}/{built}{}.txt", of.replace('/', "-"));
+                        let head = format!("# {of}\n# begins at update 0\n{line}");
+                        std::fs::write(file, format!("{head}{}", written(&b))).expect("written");
                     }
                 }
             });

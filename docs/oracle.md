@@ -811,6 +811,19 @@ slots and the grid.
   `editorGridFindOverlap` does not notice, since a 45 there has no pillars and its own level is taken for one below. The test counts them,
   and fails for any other.
 
+**A puzzle to solve** (`tests/puzzle_vs_game.rs`): the same in mode 7, for all 15. `TrackGame::open_puzzle` opens one as `TrackEditor::enter` does: `editorUiLoadLayout` reads the
+stock into the bar, and `editorGridAddPieces` locks the given blocks. The game counts its stock itself (`editorUiOnPiecePlaced`, `editorUiOnPieceRemoved`).
+
+- **Compared after each step** of putting, moving, turning, taking away and *clear all* (`editorGridClear`): the blocks and their slots, the block in each cell, the ten slots of the bar with what is
+  left. After undo and redo the blocks and the stock; then both go on from the game's slots.
+- **At the end of a round** the game's blocks go to the race's track as `EditorTestDrive::startTestDrive` gives them to it, and are compared with `TrackLibrary::solution`: every block, checkpoint, line and the start.
+- **No difference:** 27,557 blocks put, 9,945 moved, 5,828 turned, 5,758 taken away, 2,000 replaced, 425 times all cleared, 70,678 steps undone and 38,559 done again; 5,494 refused for a given block or its
+  pillars, 682 for sticking out; 120 test drives begun.
+- **Two rules are read, not run,** since they are in the middle of long functions for the stylus: the hand takes no given block (`TrackEditor::handleInput`; the glue looks at the same `TrackPiece::fixed`), and the bar gives
+  none at 0 (`editorUiUpdate`). **The second one the real game has shown** in an emulator, in A1 (2026-12-24): with all 8 straights placed it gives no ninth, not for the place of another straight either. There it also
+  refused a block on the given finish and on the start, and a straight over a curve gave the curve back.
+- **What is meant to differ:** after *clear all* the game has nothing to undo; ours has.
+
 ### Not run, and why
 
 - **Read, but not compared** (tmds-core has no such value, or the test does not look): a hit's normal, surface number (pinned for the
@@ -1526,8 +1539,8 @@ the code that runs here, and we leave it alone.
 
 **Bit for bit, as far as tested.** `tmds-sim` was compared with the game without any tolerance, in two ways, and no difference was found:
 with the game's own code, rebuilt for the PC from a decompilation, on all 90 races, the 33 other built-in tracks, every block of the editor and
-550 made-up layouts; with the original game in an emulator: 205 recorded runs, all 90 races, all 15 platform tracks and 7 puzzles as they are given to the finish, and 19 tracks that are not in the game (one built in its editor, 18 made up),
-680,457 steps, with loops, half loops, a speed trap, several laps, crashes and respawns. No real Nintendo DS was compared. Where the game would write outside its own memory (a sixth nearby piece), the simulation stops.
+550 made-up layouts; with the original game in an emulator: 206 recorded runs, all 90 races, all 15 platform tracks and 7 puzzles as they are given to the finish, one puzzle with the missing blocks placed, and 19 tracks that are not in the game (one built in its editor, 18 made up),
+681,387 steps, with loops, half loops, a speed trap, several laps, crashes and respawns. No real Nintendo DS was compared. Where the game would write outside its own memory (a sixth nearby piece), the simulation stops.
 
 L2 for M10: `tmds-sim`, a race update computed exactly, against the game's own `RaceModeRace::update`, host-built, and in it
 `updateRace` with everything that can influence the drive. Module `tmds_oracle::sim` (`SimGame`); tests
@@ -1652,8 +1665,8 @@ round both to 0, for every number but the most negative one.
 The second witness is the real game in an emulator ([emulator-trace.md](studio/emulator-trace.md)). `tests/sim_vs_emulator.rs`
 reads the tool's files as they are (`tmds-emulator-trace`, version 1): exactly those in `tests/emulator_traces.txt`, all of which have to be there, unchanged. A new one is compared once it is in that list.
 
-**Result (2026-12-24): 205 traces, 680 457 steps, no difference**, with all 15 platform tracks to the finish (220 514 steps, 14 of them with retries), 7 puzzles as they are given (39 294) and 19 own tracks out of made-up saves (one built in the game's editor and driven to its finish, 18 made up by a program, among them the 24 blocks that no track of the game has, one without a finish and one with 0 laps; 44 941; their files are in the folder `own`, with the track itself in the header). In the 24 new ones the game's counts of retries, laps
-left and checkpoints are compared, too, in 267 658 steps. The numbers that follow are those of the 162 traces of 2026-12-23. In each step 139 numbers that the simulation works out, 136 of which change somewhere
+**Result (2026-12-24): 206 traces, 681 387 steps, no difference**, with all 15 platform tracks to the finish (220 514 steps, 14 of them with retries), 7 puzzles as they are given (39 294), one with ten blocks placed in the game's own editor (930) and 19 own tracks out of made-up saves (one built in the game's editor and driven to its finish, 18 made up by a program, among them the 24 blocks that no track of the game has, one without a finish and one with 0 laps; 44 941; their files are in the folder `own`, with the track itself in the header). In the 25 new ones the game's counts of retries, laps
+left and checkpoints are compared, too, in 268 588 steps. The numbers that follow are those of the 162 traces of 2026-12-23. In each step 139 numbers that the simulation works out, 136 of which change somewhere
 in the traces; the car's 127 constants; and the 5 numbers of the input. All three cars, all 90 races, each to the finish at least once; about
 320 000 different steps. In them: 46 492 steps in the air, 30 172 with air control, 2102 with a crash (781 with several corners), 6596 on a boost, 2599 on
 a loop, 3153 on a half loop, 561 under a speed trap, 970 upside down, 2229 at the world's edge, 45 813 with lost grip, 1588 in reverse, 15 that put the car
@@ -1714,7 +1727,7 @@ misses a few pictures of the button file; how many is pinned too.
 | `desert-landing` | 2600 | 1 checkpoint |
 | `rally-finish` | 1997 | 1 checkpoint, finish in step 1897 at 28.797 s, end 99 steps later |
 
-**Not reached by any trace:** a puzzle with blocks placed, the editor's own test drive.
+**Not reached by any trace:** the free editor's own test drive.
 
 ### Not run, and why
 
@@ -1791,7 +1804,7 @@ cargo test --release -p tmds-app sounds::race_tests -- --include-ignored --nocap
 
 ## M17: the explained step
 
-`tmds_sim::record` takes a step apart into the game's rules and works each of them out once more. `tests/record_vs_game.rs` of tmds-session does that in every step of all traces of the real game: 205 traces, 683 515 steps, 46 001 917 equations of 105 rules,
+`tmds_sim::record` takes a step apart into the game's rules and works each of them out once more. `tests/record_vs_game.rs` of tmds-session does that in every step of all traces of the real game: 206 traces, 684 445 steps, 46 068 038 equations of 105 rules,
 no difference (2026-12-24). The formulas that people read are worked out from their text beside it, with the same numbers and with every input changed, and agree within the game's rounding. The two rules that never come up are the spring steering, which no car of the game has; `tmds-sim/tests/record.rs` has them with a changed car. That the simulation's numbers are the game's is M10's comparison.
 
 ```powershell
@@ -1810,7 +1823,7 @@ L2 for M15: [formats/studio-ghost.md](formats/studio-ghost.md), implemented in `
 | `ghost_files_are_the_games_own` (`sim_vs_game.rs`) | Both sides drive the same buttons. Our file against the game's `RecordingManager`: every byte of the records, finish time, table. Then each file is read back, driven again from its buttons, and compared with the first drive | 213 drives on all 131 tables: 12.5 MB of records, 60 finishes, 18 with respawns, 81 after a restart, 15 with several laps, 36 longer than the game's buffer |
 | the same, second half | The game's own `loadFile` and `readFrame` on every file: header, table, the car of every record; nothing after the last one, so it never sees our block | 213 files, 877 026 records |
 | `the_six_drives_as_ghost_files` (`sim_vs_emulator.rs`) | The six button files: written, read, driven again; finish, checkpoints and respawns of the real game | 6 |
-| `emulator_traces_agree` | The buttons of every trace as a ghost file: driven again, and each record within 15 raw of the real car | 205 |
+| `emulator_traces_agree` | The buttons of every trace as a ghost file: driven again, and each record within 15 raw of the real car | 206 |
 | `medal_ghosts_have_no_block` | None of the ROM's ghosts is taken for one of ours, not for a damaged one either | 270, 259 of them with leftover bytes |
 | `own_tracks_agree`, ghosts | A ghost that brings its layout is driven again on the track made of the file alone: same places, meshes, car and drive | 160 made-up layouts |
 | the same, fingerprints | Every built-in table, and the same one with its pieces in the order in which the game's editor saves them (M8), have one fingerprint; no two tables have the same | 131 tables, 9 of them with another order |

@@ -52,6 +52,14 @@ pub fn area() -> Area {
             ("build.list", json!({ "names": true }), |r, _| {
                 r["tracks"][1]["name"] == "Hills (copy)"
             }),
+            (
+                "build.solve",
+                json!({ "puzzle": "puz/easy/0", "open": true }),
+                |r, s| r["track"] == "t3" && r["is_new"] == true && s.building.open() == Some(3),
+            ),
+            ("build.clear", json!({ "track": "t1" }), |_, s| {
+                s.doc.built(1).is_some_and(|t| t.layout.is_empty())
+            }),
             ("build.close", json!({}), |_, s| s.building.open().is_none()),
         ],
     }

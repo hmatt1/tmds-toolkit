@@ -164,6 +164,10 @@ impl TrackFiles {
             gate::piece_data(&g, ids)?;
             return Ok(true);
         }
+        if path.starts_with("scenes/puz/") && path.ends_with("-layout.dcsc") {
+            gate::puzzle_layout(&g)?;
+            return Ok(true);
+        }
         match path {
             "scripts/config/tracks.luac" => gate::tracks_config(&g)?,
             "scripts/config/platformprogression.luac" => {
@@ -557,6 +561,8 @@ pub enum EditorStep {
     Remove(usize),
     Undo,
     Redo,
+    /// `editorGridClear`, as `TrackEditor::restart` calls it.
+    Clear,
 }
 
 /// The game's `EditorGrid`.
@@ -568,6 +574,15 @@ pub struct GameEditor {
     pub grid: Vec<u8>,
     /// `editorGridIsFull` with everything unlocked.
     pub full: bool,
+}
+
+/// A slot of the editor's bar in a puzzle (`EditorFolder`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GameStock {
+    pub slot: usize,
+    pub id: i32,
+    /// How many are left.
+    pub stock: i32,
 }
 
 /// `trackLoaderUnpackInfo` on any bytes, at least a header's 52.
@@ -710,6 +725,15 @@ mod stub {
             match self.never {}
         }
         pub fn open_editor(&mut self, _: &[u8]) -> Result<(), OracleError> {
+            match self.never {}
+        }
+        pub fn open_puzzle(&mut self) -> Result<(), OracleError> {
+            match self.never {}
+        }
+        pub fn stock(&mut self) -> Result<Vec<GameStock>, OracleError> {
+            match self.never {}
+        }
+        pub fn drive(&mut self) -> Result<(), OracleError> {
             match self.never {}
         }
         pub fn edit(&mut self, _: EditorStep) -> Result<bool, OracleError> {
@@ -1110,7 +1134,40 @@ mod session {
             self.step(r, Stage::Editing)
         }
 
-        /// One step, and whether the game did it. A slot without a block is refused.
+        /// The editor with the race setup's puzzle in it (mode 7), its blocks locked and its stock in the bar, as `TrackEditor::enter` opens
+        /// it. For [`Self::edit`].
+        pub fn open_puzzle(&mut self) -> Result<(), OracleError> {
+            let setup = self.setup.ok_or_else(|| rejected("no race setup"))?;
+            let of = DIFFICULTIES.get(setup.difficulty as usize);
+            let of = of.filter(|_| setup.mode == 7);
+            let of = of.ok_or_else(|| rejected("not the setup of a puzzle"))?;
+            let name = format!("puz/{of}/{}", setup.track_number);
+            self.check_table(&name, 126)?;
+            self.files.script(&format!("{name}-Layout"))?;
+            let r = ffi::tracks_solve_begin();
+            self.step(r, Stage::Editing)
+        }
+
+        /// What is left to build with, by the game's own count. After [`Self::open_puzzle`].
+        pub fn stock(&mut self) -> Result<Vec<GameStock>, OracleError> {
+            self.at(Stage::Editing)?;
+            let r = ffi::tracks_edit_stock();
+            let all = self.kept(r)?.into_iter().enumerate();
+            // -1: `EditorFolder`'s constructor, so nothing is there.
+            let there = all.filter(|(_, [id, _])| *id != -1);
+            Ok(there
+                .map(|(slot, [id, stock])| GameStock { slot, id, stock })
+                .collect())
+        }
+
+        /// The editor's blocks as the race's track, as a test drive takes them (`EditorTestDrive::startTestDrive`): then [`Self::restart`].
+        pub fn drive(&mut self) -> Result<(), OracleError> {
+            self.at(Stage::Editing)?;
+            let r = ffi::tracks_edit_drive();
+            self.step(r, Stage::Loaded)
+        }
+
+        /// One step, and whether the game did it. A slot without a block is refused; one with a given block the game leaves alone.
         pub fn edit(&mut self, step: EditorStep) -> Result<bool, OracleError> {
             let (op, block, slot) = match step {
                 EditorStep::Place(b) => (0, b, 0),
@@ -1120,6 +1177,7 @@ mod session {
                 EditorStep::Remove(slot) => (2, [self.in_slot(slot)?, 0, 0, 0, 0], slot),
                 EditorStep::Undo => (3, [0; 5], 0),
                 EditorStep::Redo => (4, [0; 5], 0),
+                EditorStep::Clear => (5, [0; 5], 0),
             };
             self.at(Stage::Editing)?;
             let [id, rotation, cell @ ..] = block;

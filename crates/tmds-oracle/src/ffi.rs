@@ -474,6 +474,9 @@ mod imp {
         fn tmds_tracks_load_packed(editor: c_int) -> c_int;
         fn tmds_tracks_check(result: *mut c_int, valid: *mut c_int, laps: *mut c_int) -> c_int;
         fn tmds_tracks_edit_begin() -> c_int;
+        fn tmds_tracks_solve_begin() -> c_int;
+        fn tmds_tracks_edit_stock(out20: *mut c_int) -> c_int;
+        fn tmds_tracks_edit_drive() -> c_int;
         fn tmds_tracks_edit(
             op: c_int,
             block5: *const c_int,
@@ -608,6 +611,27 @@ mod imp {
     pub fn tracks_edit_begin() -> Result<(), String> {
         // SAFETY: preconditions; common precondition.
         tracks_result(unsafe { tmds_tracks_edit_begin() })
+    }
+
+    /// The race setup's puzzle in the editor. Preconditions: its table and its layout passed the gate; at most 126 pieces, all of them in
+    /// the loaded catalog.
+    pub fn tracks_solve_begin() -> Result<(), String> {
+        // SAFETY: preconditions; common precondition.
+        tracks_result(unsafe { tmds_tracks_solve_begin() })
+    }
+
+    /// The bar's ten slots: a block's id and how many are left.
+    pub fn tracks_edit_stock() -> Result<[[i32; 2]; 10], String> {
+        let mut out = [[0; 2]; 10];
+        // SAFETY: room for 20 ints, which is what the glue writes; common precondition.
+        tracks_result(unsafe { tmds_tracks_edit_stock(out.as_mut_ptr().cast()) })?;
+        Ok(out)
+    }
+
+    /// The editor's blocks as the race's track, for [`tracks_restart`].
+    pub fn tracks_edit_drive() -> Result<(), String> {
+        // SAFETY: the glue looks whether there is an editor; common precondition.
+        tracks_result(unsafe { tmds_tracks_edit_drive() })
     }
 
     /// One step in the editor (the glue lists the numbers of `op`), and whether the game did it. Preconditions: `block` (id, rotation

@@ -254,6 +254,7 @@ impl Tracks for &'static Game {
         let work_out = move |env| Fits::from_game(&game.library, &game.vfs, env).ok();
         let kit = BlockKit::with_game(Arc::clone(&game.library), Box::new(work_out));
         let read = |of: TrackSource| of.has_track_table().then(|| game.load(of, 0).ok())?;
+        let kit = kit.with_puzzles(self.library.puzzles(&self.vfs));
         Some(Arc::new(kit.with_tracks(Box::new(read))))
     }
 

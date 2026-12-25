@@ -201,10 +201,12 @@ Designed in [track-builder.md](track-builder.md) 5.3, which has the rules. **All
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
 | `build.new`, `build.copy` | R | `environment` / `track`? or `of`?, `name`?, `open`? | the track's name. No step: undo never makes a track vanish |
+| `build.solve` | R | `puzzle`, `name`?, `open`? | begins a solution of a puzzle, or gives the one that is there: `track`, `is_new` ([more-tracks.md](more-tracks.md) 3) |
 | `build.open`, `build.close` | V | `track` | |
 | `build.list`, `build.get` | Q | `track`?, `names`? | the name only with `names: true`: it can be personal |
 | `build.place` | E | `blocks`, `replace`? | all or none. `occupied` without `replace` |
 | `build.move` | E | `block`, `cell`?, `rotation`?, `replace`? | |
+| `build.clear` | E | | all blocks in one step; in a puzzle its own stay |
 | `build.remove` | E | `blocks` | a block is meant by what it is and its cell: `{ "block": "sta/0x07", "cell": [12, 0, 6] }` |
 | `build.set` | E | `name`?, `laps`? | |
 | `build.go_back` | E | `when` | a state from before an earlier visit |

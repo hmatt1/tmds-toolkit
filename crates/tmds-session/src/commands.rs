@@ -742,6 +742,18 @@ commands! {
         open: bool,
     }
 
+    /// Begins to solve a puzzle: a track with the blocks that stand there, to be built with `build.place` out of those that the puzzle gives. If you have begun
+    /// already, that one is it. The answer has its name, like `t4`. In `build.get` its `puzzle` says what is left. Undo does not take it away.
+    Run BuildSolve = "build.solve" {
+        /// Which one, like `puz/easy/0`.
+        puzzle: TrackName,
+    } optional {
+        /// What a new one is called, in 1 to 64 letters.
+        name: Option<String>,
+        /// Whether it goes into the builder.
+        open: bool,
+    }
+
     /// Puts a track into the builder.
     View BuildOpen = "build.open" {
         /// Which one, like `t4`.
@@ -752,7 +764,8 @@ commands! {
     View BuildClose = "build.close" {} optional {}
 
     /// Puts blocks down, one after the other: all of them, or none if one can't be there. `why` says it then: `outside`, `too_high`, `only_ground`,
-    /// `only_raised` or `too_many_alike`. A track has 126 blocks at most.
+    /// `only_raised` or `too_many_alike`. A track has 126 blocks at most. In a puzzle it can also be `on_given`, where a block of the puzzle or its pillars are;
+    /// `used_up`, if none of that kind is left; or `not_in_stock`.
     Edit BuildPlace = "build.place" {
         /// `{ "block": "sta/0x07", "cell": [12, 0, 6], "rotation": 0 }`, from 1 to 126 of them. A cell is x, y and z from 0 to 19, with the ground at y 0.
         /// A larger block reaches from its cell towards lower x and higher z.
@@ -764,7 +777,7 @@ commands! {
         track: Option<TrackRef>,
     }
 
-    /// Moves a block, turns it, or both.
+    /// Moves a block, turns it, or both. The blocks that belong to a puzzle stay where they are: `why` is `given` then.
     Edit BuildMove = "build.move" {
         /// The block, by what it is and its cell. If another one is there by now, nothing happens.
         block: BlockAt,
@@ -788,11 +801,17 @@ commands! {
         track: Option<TrackRef>,
     }
 
+    /// Takes all blocks away, in one step. In a puzzle its own stay, and all others can be used again.
+    Edit BuildClear = "build.clear" {} optional {
+        /// Which track. The one in the builder, if it is left out.
+        track: Option<TrackRef>,
+    }
+
     /// Changes what a track is called, or how many laps it has.
     Edit BuildSet = "build.set" {} optional {
         /// In 1 to 64 letters.
         name: Option<String>,
-        /// From 2 to 50. They only count if the track begins with a multilap block.
+        /// From 2 to 50. They only count if the track begins with a multilap block. A puzzle has one lap.
         laps: Option<i32>,
         /// Which track. The one in the builder, if it is left out.
         track: Option<TrackRef>,
@@ -889,7 +908,8 @@ queries! {
     }
 
     /// Tells about a track: its blocks, its laps, what it still needs to be raced to the end (`start`, `single_start`, `finish`, `no_other_finish`, `checkpoint`),
-    /// and the states one can go back to. Whether the road leads from the start to the finish nobody has looked.
+    /// and the states one can go back to. Of a solution of a puzzle also how many blocks belong to the puzzle, what is left to build with, and the medal of the best
+    /// time. Whether the road leads from the start to the finish nobody has looked.
     Query BuildGet = "build.get" {} optional {
         /// Which one. The one in the builder, if it is left out.
         track: Option<TrackRef>,

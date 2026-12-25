@@ -400,13 +400,14 @@ impl TracksView {
                         Entry { source, header }
                     })
                     .collect();
-                Ok::<_, String>((library, no_cull, entries))
+                let puzzles = library.puzzles(vfs);
+                Ok::<_, String>((library, no_cull, entries, puzzles))
             })
             .and_then(|r| r);
         self.state = match data {
-            Ok((library, no_cull, entries)) => {
+            Ok((library, no_cull, entries, puzzles)) => {
                 let library = Arc::new(library);
-                let kit = BlockKit::new(Arc::clone(&library));
+                let kit = BlockKit::new(Arc::clone(&library)).with_puzzles(puzzles);
                 self.playback.studio.bring_blocks(Some(Arc::new(kit)));
                 DataState::Ready(Box::new(Data {
                     library,

@@ -19,6 +19,7 @@ import tempfile
 import time
 
 sys.dont_write_bytecode = True
+from puzzle_blocks import PuzzleEditor, parse_blocks  # noqa: E402
 from workbench import Workbench, WorkbenchError  # noqa: E402
 
 ROM_SHA1 = "cb3d7bc711edd63b3a079375bbab719d8f6f1ade"
@@ -472,10 +473,11 @@ def frames_to_race(bench, limit=1500):
     raise WorkbenchError("no race began within %d frames" % limit)
 
 
-def make_state(bench, track, out, pictures=None, wait=0, alone=False, time_of_day="sunrise"):
+def make_state(bench, track, out, pictures=None, wait=0, alone=False, time_of_day="sunrise", blocks=()):
     """From a fresh save through the menus to the countdown of a race, against all three medal ghosts or none.
 
-    Platform and puzzle tracks have no menu of ghosts. Their state is taken just before update 0 of the countdown.
+    Platform and puzzle tracks have no menu of ghosts. Their state is taken just before update 0 of the countdown. blocks: what is
+    placed in a puzzle before that, by hand (puzzle_blocks.py).
     """
     mode, environment, group, number = parse_track(track)
     b = bench
@@ -524,7 +526,13 @@ def make_state(bench, track, out, pictures=None, wait=0, alone=False, time_of_da
         if mode == PUZZLE:
             b.hold([], 420)
             shots(b, pictures, track + "_editor")
-            for _ in range(6):              # nothing placed: the game tests the track as it is given
+            if blocks:
+                editor = PuzzleEditor(b)
+                editor.place_all(blocks)
+                b.hold([], 60)
+                shots(b, pictures, track + "_built")
+                print("placed %d blocks; the game has left: %r" % (len(blocks), editor.left()))
+            for _ in range(6):              # the game tests the track as it is, with nothing placed as it is given
                 b.call("input.send", buttons=[], frames=1, touch=dict(zip("xy", FLAG_BUTTON)), capture=False)
                 b.wait_paused()
         before = os.path.join(b.folder, "before.state")
@@ -591,6 +599,7 @@ def main():
     state.add_argument("--pictures", help="save pictures of the menus to this folder")
     state.add_argument("--alone", action="store_true", help="without the medal ghosts, for pictures; their engines are still heard")
     state.add_argument("--time-of-day", choices=TIMES_OF_DAY, default="sunrise", help="a new profile's first race is at sunrise")
+    state.add_argument("--blocks", help="what is placed in a puzzle first: ID:X,Y,Z:TURNS ..., or a file with a line '# blocks ...'")
     state.add_argument("--wait", type=int, default=0, help="frames to wait before the race is loaded: another moment can draw another balloon")
     run = commands.add_parser("run", help="play buttons from a state and write what the car did in every step")
     run.add_argument("--state", required=True)
@@ -616,6 +625,9 @@ def main():
     if sha1_file(a.rom) != ROM_SHA1:
         parser.error("this is not TrackMania DS (USA)")
     if a.command == "state":
+        blocks = parse_blocks(a.blocks) if a.blocks else ()
+        if blocks and parse_track(a.track)[0] != PUZZLE:
+            parser.error("--blocks are for puzzles")
         parse_track(a.track)
     else:
         inputs = load_inputs(a.inputs)
@@ -631,7 +643,7 @@ def main():
         with Workbench(a.melonds, a.rom, os.path.join(folder, "emulator"), a.port, a.command == "state") as bench:
             boot(bench)
             if a.command == "state":
-                first, balloon = make_state(bench, a.track, a.out, a.pictures, a.wait, a.alone, a.time_of_day)
+                first, balloon = make_state(bench, a.track, a.out, a.pictures, a.wait, a.alone, a.time_of_day, blocks)
                 print("%s: the race starts at step %d of this state, balloon variant %d" % (a.out, first, balloon))
             else:
                 tracer = Tracer(bench)

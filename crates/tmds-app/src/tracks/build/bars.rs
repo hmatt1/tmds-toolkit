@@ -217,7 +217,8 @@ impl TracksView {
             let best = record.and_then(|r| r.best(w.kit.fingerprint(&w.track)));
             (
                 best.map(|b| (b.time_raw, b.is_one_go())),
-                best.filter(|b| b.is_platform).map(|b| b.retries),
+                best.filter(|b| b.kind == tmds_core::tracks::TrackKind::Platform)
+                    .map(|b| b.retries),
                 record.map(|r| r.kept()),
                 s.building.can_undo(),
             )

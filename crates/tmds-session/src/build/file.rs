@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 use tmds_core::build::{Block, Layout, MAX_BLOCKS};
 use tmds_core::pieces::Environment;
-use tmds_core::tracks::{GRID_SIZE, TimeOfDay};
+use tmds_core::tracks::{GRID_SIZE, TimeOfDay, TrackKind};
 
 use super::{
     Before, BestTime, BuiltTrack, DRIVE, MAX_BEFORE, MAX_TIMES, Record, block_name,
@@ -16,8 +16,11 @@ use crate::error::{Error, Kind};
 use crate::own::{MAX_NAME, clean_text};
 
 const FORMAT: &str = "tmds-track";
-/// What this version writes, and the newest it can read.
+/// What this version writes, but for a solution.
 const VERSION: u32 = 1;
+/// What a solution of a puzzle needs, and the newest that this version can read. One that does not know them would let somebody move the puzzle's own blocks, and keep
+/// a time as a race's.
+const WITH_PUZZLES: u32 = 2;
 /// Of a file. With five states from before and fifty times one takes about 30 KB.
 pub const MAX_TRACK_FILE: usize = 256 << 10;
 /// What a track is called whose name nobody can read.
@@ -82,6 +85,16 @@ pub(super) fn time_word(t: TimeOfDay) -> &'static str {
 
 pub(super) fn kind_word(is_platform: bool) -> &'static str {
     if is_platform { "platform" } else { "race" }
+}
+
+/// What can be built.
+const KINDS: [TrackKind; 3] = [TrackKind::Race, TrackKind::Platform, TrackKind::Puzzle];
+
+pub(super) fn kind_name(kind: TrackKind) -> &'static str {
+    match kind {
+        TrackKind::Puzzle => "puzzle",
+        _ => kind_word(kind == TrackKind::Platform),
+    }
 }
 
 fn hex<const N: usize>(text: &str) -> Option<[u8; N]> {
@@ -167,7 +180,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<(BuiltTrack, Record), Error> {
         .get("needs")
         .and_then(Json::as_u64)
         .ok_or_else(damaged)?;
-    if needs > u64::from(VERSION) {
+    if needs > u64::from(WITH_PUZZLES) {
         let text =
             "this track was made with a newer version of TMDS Studio, which this one can't read";
         return Err(refused("newer", text));
@@ -189,12 +202,10 @@ pub(crate) fn read(bytes: &[u8]) -> Result<(BuiltTrack, Record), Error> {
     // What is wrong with a time or a state from before is no reason to refuse the track. Nobody sees those, and they are written back.
     let time = |t: &Json| {
         let t: WrittenTime = serde_json::from_value(t.clone()).ok()?;
-        let is_platform = [false, true]
-            .into_iter()
-            .find(|p| kind_word(*p) == t.kind)?;
+        let kind = KINDS.into_iter().find(|k| kind_name(*k) == t.kind)?;
         Some(BestTime {
             layout: hex(&t.layout)?,
-            is_platform,
+            kind,
             time_raw: t.time_raw,
             retries: t.retries,
             more: t.more,
@@ -299,10 +310,14 @@ pub(crate) fn write(track: &BuiltTrack, record: &Record) -> Vec<u8> {
     ] {
         rest.entry(name).or_insert(usual);
     }
+    let version = match record.solves() {
+        Some(_) => WITH_PUZZLES,
+        None => VERSION,
+    };
     let w = Written {
         format: FORMAT.to_owned(),
-        version: VERSION,
-        needs: VERSION,
+        version,
+        needs: version,
         id: record.id.map(|id| to_hex(&id)),
         name: track.name.to_string(),
         changed: record.changed,
@@ -315,7 +330,7 @@ pub(crate) fn write(track: &BuiltTrack, record: &Record) -> Vec<u8> {
             .map(|t| {
                 json_of(&WrittenTime {
                     layout: to_hex(&t.layout),
-                    kind: kind_word(t.is_platform).to_owned(),
+                    kind: kind_name(t.kind).to_owned(),
                     time_raw: t.time_raw,
                     retries: t.retries,
                     more: t.more.clone(),

@@ -8,7 +8,7 @@ against that code before any decoder is written (see [docs/verification.md](docs
 sharing drives, many ghosts at once, the race as the game shows and sounds it, editing a drive, the physics lab, and scripts. You can try all of it [in your browser](https://hmatt1.github.io/tmds-toolkit/).
 What is still open:
 
-- **Side-by-side comparison of the pictures** with the game running in an emulator. The driving has been compared that way, with 205 recorded
+- **Side-by-side comparison of the pictures** with the game running in an emulator. The driving has been compared that way, with 206 recorded
   drives; what is drawn, only in part.
 - **A save from a real console:** the code that reads your tracks agrees with the game's own save code, and a track built in the game's editor, in an
   emulator, was read and drives the same. Saves that somebody has filled over the years have not been tried.

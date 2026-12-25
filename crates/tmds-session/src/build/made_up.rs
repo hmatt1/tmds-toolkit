@@ -3,12 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use tmds_core::build::Fits;
+use tmds_core::build::{Block, Fits, Puzzle};
 use tmds_core::hzc::Hzc;
 use tmds_core::pieces::{
     Catalog, CodeTables, EnvCatalog, Environment, Piece, PieceList, RoleSets, Shape, Trigger,
 };
-use tmds_core::tracks::{TrackCode, TrackLibrary};
+use tmds_core::tracks::{Medals, Stock, TimeOfDay, TrackCode, TrackLibrary, TrackSource};
 
 use super::BlockKit;
 
@@ -27,6 +27,28 @@ fn road() -> Hzc {
     }
     numbers(&mut bytes, &[0, 2, 1, 1, 2, 3, 0, 0]);
     Hzc::parse(&bytes).expect("a mesh")
+}
+
+/// `puz/easy/0`: a start and a finish eleven cells from each other, with a checkpoint beside the way. To build with: three times block 1, once block 2.
+fn puzzle() -> Puzzle {
+    let block = |id, x, z| Block {
+        id,
+        cell: [x, 0, z],
+        turn: 0,
+    };
+    let stock = |(slot, (id, count))| Stock { id, count, slot };
+    Puzzle {
+        source: TrackSource::parse("puz/easy/0").expect("a puzzle"),
+        environment: Environment::Stadium,
+        time_of_day: TimeOfDay::Set,
+        given: vec![block(4, 8, 17), block(0x18, 9, 12), block(7, 8, 5)],
+        stock: (0..).zip([(1, 3), (2, 1)]).map(stock).collect(),
+        medals: Medals::Puzzle {
+            gold: 10 << 12,
+            silver: 20 << 12,
+            bronze: 30 << 12,
+        },
+    }
 }
 
 /// Every block has one cell, and on it a road that goes straight through. By their ids: 1 and 2 stand on the ground and above it, 3 only on it; 4 is a start, 7 a finish, 0x17 a
@@ -98,7 +120,7 @@ pub fn kit() -> BlockKit {
         chase1: Default::default(),
         progression: Default::default(),
     });
-    let kit = BlockKit::new(Arc::clone(&library));
+    let kit = BlockKit::new(Arc::clone(&library)).with_puzzles(vec![puzzle()]);
     let road = Arc::new(road());
     for env in Environment::ALL {
         let mesh = |_: &str| Ok(Arc::clone(&road));
