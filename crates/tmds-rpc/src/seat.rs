@@ -107,6 +107,9 @@ impl Seen {
     }
 }
 
+/// How many pictures of a video are done, of how many, and what holds it back.
+type HowFar = (u64, u64, Option<&'static str>);
+
 /// While the clock runs, it is told of so often and no more.
 const RUNNING: Duration = Duration::from_millis(250);
 
@@ -131,6 +134,8 @@ enum On {
     All,
     /// What a video would come to, until that is known. With the parameters.
     Plan(Json),
+    /// The same for a video that is only looked at.
+    Dry(Json),
     /// A video, with what it comes to.
     Film(JobId, Json),
     /// Until a job that was called off is over.
@@ -142,7 +147,7 @@ impl Waits {
         match &self.on {
             On::Call(w) => Some(w.job),
             On::Track(id, _) | On::Job(id) | On::Film(id, _) | On::Off(id) => Some(*id),
-            On::All | On::Plan(_) => None,
+            On::All | On::Plan(_) | On::Dry(_) => None,
         }
     }
 
@@ -172,7 +177,7 @@ pub struct Seat {
     /// Jobs of this caller that nobody has waited for.
     jobs: Vec<JobId>,
     /// How far this caller's videos were when that was told last.
-    films: BTreeMap<JobId, ((u64, u64), Instant)>,
+    films: BTreeMap<JobId, (HowFar, Instant)>,
     events: Vec<Event>,
 }
 
@@ -273,13 +278,17 @@ impl Seat {
             let plan = host.video_plan(params);
             return Some(plan).filter(|p| !is_not_ready(p));
         }
+        if let On::Dry(params) = &w.on {
+            let would = self.would_export(host, params.clone());
+            return Some(would).filter(|w| !is_unknown(w));
+        }
         let session = host.session();
         let mut answer = match &w.on {
             On::Call(waiting) => session.answer_of(waiting)?,
             // In the app others have work going on, too, and that is not waited for.
             On::All if session.has_window() && self.has_work(&session) => return None,
             On::All if !session.has_window() && session.is_busy() => return None,
-            On::All | On::Plan(_) => Ok(json!({ "state": "done" })),
+            On::All | On::Plan(_) | On::Dry(_) => Ok(json!({ "state": "done" })),
             On::Off(id) => match session.job(*id) {
                 Some(JobState::Running) => return None,
                 state => Ok(called_off_job(*id, state)),
@@ -351,15 +360,19 @@ impl Seat {
         let running = session.films_of(self.who);
         self.films.retain(|id, _| running.contains(id));
         for id in running {
-            let Some(now) = session.film_progress(id) else {
+            let Some((done, of)) = session.film_progress(id) else {
                 continue;
             };
+            let now: HowFar = (done, of, session.film_waits_for(id));
             let was = self.films.get(&id);
-            if was.is_none_or(|(was, told)| *was != now && told.elapsed() >= RUNNING) {
+            // That it is held back, or goes on again, is told at once.
+            if was.is_none_or(|(was, told)| {
+                was.2 != now.2 || *was != now && told.elapsed() >= RUNNING
+            }) {
                 self.films.insert(id, (now, Instant::now()));
                 tell(
                     EventName::Progress,
-                    json!({ "job": id.to_string(), "done": now.0, "of": now.1 }),
+                    json!({ "job": id.to_string(), "done": now.0, "of": now.1, "waits_for": now.2 }),
                 );
             }
         }
@@ -424,7 +437,11 @@ impl Seat {
                 let Some(job) = job else {
                     return waits(On::All);
                 };
-                if host.session().job(job).is_none() {
+                let is_known = {
+                    let session = host.session();
+                    session.job(job).is_some() && !session.is_anothers_film(job, self.who)
+                };
+                if !is_known {
                     return Err(Error::new(Kind::NotFound, "there is no such job"));
                 }
                 return waits(On::Job(job));
@@ -450,13 +467,17 @@ impl Seat {
                 // What is wrong in any case is said before any right is asked for.
                 let VideoExport { to, .. } = read(params.clone())?;
                 folders::video_name(&to.app)?;
-                let name = self.name().unwrap_or("A program");
-                let begun = host.video_export(self.who, name, params, options.dry_run)?;
-                match begun {
-                    (mut plan, None) => {
-                        plan["dry_run"] = true.into();
-                        Ok(plan)
+                if options.dry_run {
+                    let would = self.would_export(host, params.clone());
+                    if options.waits() && is_unknown(&would) {
+                        return waits(On::Dry(params));
                     }
+                    return Ok(Begun::Done(would));
+                }
+                let name = self.name().unwrap_or("A program");
+                let begun = host.video_export(self.who, name, params, false)?;
+                match begun {
+                    (plan, None) => Ok(plan),
                     (plan, Some(job)) if options.waits() => return waits(On::Film(job, plan)),
                     (plan, Some(job)) => {
                         let answer = filmed(&host.session(), job, plan);
@@ -504,6 +525,14 @@ impl Seat {
             _ => Err(Error::new(Kind::Internal, "the command is not connected")),
         };
         Ok(Begun::Done(answer))
+    }
+
+    /// What a video would be, without beginning with it. `possible` is `null` until it is known what this computer can do.
+    fn would_export(&self, host: &dyn Host, params: Json) -> Result<Json, Error> {
+        let name = self.name().unwrap_or("A program");
+        let (mut plan, _) = host.video_export(self.who, name, params, true)?;
+        plan["dry_run"] = true.into();
+        Ok(plan)
     }
 
     fn hello(&mut self, host: &dyn Host, p: AppHello) -> Result<Json, Error> {
@@ -575,6 +604,11 @@ pub(crate) fn which_is_older(api: &str, version: &str) -> String {
 
 fn is_not_ready(answer: &Result<Json, Error>) -> bool {
     matches!(answer, Err(e) if e.kind == Kind::NotReady)
+}
+
+/// It is still being found out whether this computer can make that video.
+fn is_unknown(would: &Result<Json, Error>) -> bool {
+    would.as_ref().is_ok_and(|w| w["possible"].is_null())
 }
 
 fn needs_app() -> Error {
@@ -683,6 +717,10 @@ fn filmed(session: &Session, job: JobId, mut about: Json) -> Json {
     if let Some(made) = session.film_made(job) {
         about["file"] = tmds_session::last_part(&made.film.path).into();
         about["size"] = made.film.size.into();
+        about["sound"] = made.sound_is().into();
+        if let Some(warning) = &made.warning {
+            about["warning"] = warning.as_str().into();
+        }
         if let Some(sound) = &made.sound {
             about["sound_file"] = tmds_session::last_part(&sound.path).into();
         }

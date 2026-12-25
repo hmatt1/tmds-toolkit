@@ -1,10 +1,9 @@
 //! What programs that have joined may write: videos, into the one folder that the person has chosen for them, and only so much each time they are let in
 //! (`docs/studio/scripting.md` 8.7).
 
-use std::path::PathBuf;
-
 use serde_json::{Value as Json, json};
-use tmds_session::{FilmMade, JobId, JobState, Session};
+use tmds_rpc::VideosFolder;
+use tmds_session::{FilmMade, JobId, JobState, OffBy, Session};
 
 /// So much they may write each time joining is switched on, and so much more each time the person says so: 20 GB.
 pub const AT_ONCE: u64 = 20_000_000_000;
@@ -14,7 +13,7 @@ const LITTLE: u64 = 2_000_000_000;
 #[derive(Debug)]
 pub struct Videos {
     /// `None`: they may not write anything.
-    folder: Option<PathBuf>,
+    folder: Option<VideosFolder>,
     allowed: u64,
     written: u64,
     /// Those that are being made, and what each may need at most.
@@ -48,19 +47,21 @@ impl Videos {
         };
     }
 
-    pub fn folder(&self) -> Option<&PathBuf> {
+    pub fn folder(&self) -> Option<&VideosFolder> {
         self.folder.as_ref()
     }
 
     /// The person has chosen this one, or none any more: then what is being written into it is called off.
-    pub fn choose(&mut self, folder: Option<PathBuf>, session: &mut Session) {
+    pub fn choose(&mut self, folder: Option<VideosFolder>, session: &mut Session) {
         if self.folder == folder {
             return;
         }
         if folder.is_none() {
             for (job, _) in &self.making {
-                session.call_off_film(*job);
+                session.call_off_film(*job, OffBy::Person);
             }
+            // There is nothing to be allowed any more.
+            self.was_refused = false;
         }
         self.is_news |= self.folder.is_some() != folder.is_some();
         self.folder = folder;
@@ -96,8 +97,15 @@ impl Videos {
         (self.was_refused, self.is_news) = (false, true);
     }
 
+    /// The person has read that one was refused, and it stays at that.
+    pub fn allow_no_more(&mut self) {
+        self.was_refused = false;
+    }
+
     pub fn has_begun(&mut self, job: JobId, at_most: u64) {
         self.making.push((job, at_most));
+        // There is room, if not for the one before it.
+        self.was_refused = false;
     }
 
     /// As if they had written so much already.
@@ -138,6 +146,13 @@ mod tests {
 
     use super::*;
 
+    fn folder(name: &str) -> Option<VideosFolder> {
+        Some(VideosFolder {
+            chosen: name.into(),
+            real: name.into(),
+        })
+    }
+
     const PROGRAM: Caller = Caller::Connection(1);
 
     fn film(size: u64) -> FilmMade {
@@ -145,7 +160,12 @@ mod tests {
             path: "a.mp4".into(),
             size: Some(size),
         };
-        FilmMade { film, sound: None }
+        FilmMade {
+            film,
+            sound: None,
+            is_heard: true,
+            warning: None,
+        }
     }
 
     /// What is written counts by its size, what is being made by what it may need, and what came to nothing not at all.
@@ -154,7 +174,7 @@ mod tests {
         let mut s = Session::default();
         let mut v = Videos::default();
         assert_eq!(v.rights(), json!({ "write": false }));
-        v.choose(Some("videos".into()), &mut s);
+        v.choose(folder("videos"), &mut s);
         assert_eq!(
             v.take_news(),
             Some(json!({ "write": true, "left_bytes": AT_ONCE }))
@@ -187,13 +207,32 @@ mod tests {
     fn whoever_takes_the_folder_away_stops_what_goes_there() {
         let mut s = Session::default();
         let mut v = Videos::default();
-        v.choose(Some("videos".into()), &mut s);
+        v.choose(folder("videos"), &mut s);
         let job = s.begin_film(PROGRAM);
         v.has_begun(job, 5);
         // Another folder is for those that come after it.
-        v.choose(Some("others".into()), &mut s);
+        v.choose(folder("others"), &mut s);
         assert!(!s.is_called_off(job));
         v.choose(None, &mut s);
-        assert!(s.is_called_off(job));
+        assert_eq!(s.called_off_by(job), Some(OffBy::Person));
+    }
+
+    /// The person is told that one was refused for as long as that is of any use, and no longer.
+    #[test]
+    fn a_refusal_does_not_stay_for_good() {
+        let mut s = Session::default();
+        let mut v = Videos::default();
+        for clears in [
+            |v: &mut Videos, _: &mut Session| v.allow_more(),
+            |v: &mut Videos, _: &mut Session| v.allow_no_more(),
+            |v: &mut Videos, s: &mut Session| v.choose(None, s),
+            |v: &mut Videos, s: &mut Session| v.has_begun(s.begin_film(PROGRAM), 5),
+        ] {
+            v.choose(folder("videos"), &mut s);
+            v.refuse();
+            assert!(v.was_refused() && v.is_short());
+            clears(&mut v, &mut s);
+            assert!(!v.was_refused());
+        }
     }
 }

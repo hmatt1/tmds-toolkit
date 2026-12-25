@@ -139,6 +139,7 @@ impl TmdsApp {
                     } else {
                         IfThere::Refuse
                     },
+                    folder: None,
                 };
                 let view = self.mode.and_then(|i| self.source_views.get(i));
                 let begun = match view {

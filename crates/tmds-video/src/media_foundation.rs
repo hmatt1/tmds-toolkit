@@ -318,11 +318,27 @@ impl MediaFoundation {
     /// # Errors
     /// [`Error::Invalid`] for settings that cannot be, [`Error::File`] for a path that is none.
     pub fn new(settings: &Settings, to: &Path, if_there: IfThere) -> Result<Self, Error> {
+        Self::after(settings, to, if_there, || Ok(()))
+    }
+
+    /// The same, but `look` runs first, on the thread that opens the files: it may ask the disk whether this is still the right place.
+    ///
+    /// # Errors
+    /// As [`MediaFoundation::new`]. What `look` says is told by [`Encoder::poll`].
+    pub fn after(
+        settings: &Settings,
+        to: &Path,
+        if_there: IfThere,
+        look: impl FnOnce() -> Result<(), Error> + Send + 'static,
+    ) -> Result<Self, Error> {
         settings.check()?;
         let to = plain(std::path::absolute(to)?);
         let shared = Shared::default();
         let open = (settings.clone(), Arc::clone(&shared), to.clone());
-        let opening = beside(move || open_files(&open.0, &open.1, &open.2, if_there))?;
+        let opening = beside(move || {
+            look()?;
+            open_files(&open.0, &open.1, &open.2, if_there)
+        })?;
         let mut new = Self {
             settings: settings.clone(),
             shared,
@@ -370,7 +386,12 @@ impl MediaFoundation {
         let file = file.ok_or_else(|| Error::Encoder("its file is gone".into()))?;
         let (settings, to) = (self.settings.clone(), self.to.clone());
         let (if_there, finish) = (self.if_there, Arc::clone(&self.finish));
-        let work = move || put_together(&settings, &file, &to, if_there, &finish);
+        let work = move || {
+            let saved = put_together(&settings, &file, &to, if_there, &finish);
+            drop(file);
+            // Here and not where there is a window: a folder can have thousands of files, and a drive in a network answers when it likes.
+            saved.map(Saved::with_what_was_left)
+        };
         Ok(Stage::Finishing(beside(work)?))
     }
 }

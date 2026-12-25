@@ -325,8 +325,8 @@ built.** Steps are the run's own, with the countdown from -181 on.
 
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
-| `video.get_plan` | Q  | as `video.export`, without `to` | **Built** in the app ([video.md](video.md)). Length, pictures, size in bytes at most, whether it is possible here and has sound. A program waits while the encoder is tried; with `wait: false` it is `not_ready`. `busy` while the person drives |
-| `video.export` | J  | `to`: `{ "app": NAME }`, `from_step`?, `to_step`?, `countdown`?, `size_px`?, `rate`?, `quality`?, `speed`?, `sound`?, `music`?, `without`? (`race_display`, `names`, `lines`, `markers`), `kind`? (`mp4`) | **Built** in the app, for programs that have joined ([scripting.md](scripting.md) 8.7). A copy of the race on the screen, so whatever changes meanwhile is not in it. It goes into the folder that the person has chosen, under a name that is free: `file` has the real one. 20 GB each time joining is switched on. Without a window `unavailable` (`needs_app`) |
+| `video.get_plan` | Q  | as `video.export`, without `to` | **Built** in the app ([video.md](video.md)). Length, pictures, about how many bytes (mostly fewer, and at times a little more), whether it is possible here and has sound. A program waits while the encoder is tried; with `wait: false` it is `not_ready`. `busy` while the person drives |
+| `video.export` | J  | `to`: `{ "app": NAME }`, `from_step`?, `to_step`?, `countdown`?, `size_px`?, `rate`?, `quality`?, `speed`?, `sound`?, `music`?, `without`? (`race_display`, `names`, `lines`, `markers`), `kind`? (`mp4`) | **Built** in the app, for programs that have joined ([scripting.md](scripting.md) 8.7). A copy of the race on the screen, so whatever changes meanwhile is not in it. It goes into the folder that the person has chosen, under a name that is free: `file` has the real one. 20 GB each time joining is switched on. When it is there `sound` says whether that is `inside`, a `file` beside it or `none`, and `warning` what of it is not as it was wanted. Without a window `unavailable` (`needs_app`) |
 
 ### R8 Lines (M13)
 
@@ -374,7 +374,7 @@ An event says that something changed, not what everything is now. Each has the s
 | `playback.changed` | play, pause, seek, speed, end reached, begins or ends waiting | state, step |
 | `playback.position` | while playing, at most ten per second | step, race time |
 | `files.changed`, `library.changed`, `project.changed` | | ids |
-| `jobs.changed`, `jobs.finished` | **Built.** the first for videos, at most four times a second | `job`, `done`, `of`; `job`, `state`, `ghost` |
+| `jobs.changed`, `jobs.finished` | **Built.** the first for videos, at most four times a second, and at once when something holds it back or does not any more | `job`, `done`, `of`, `waits_for`; `job`, `state`, `ghost` |
 | `rights.changed` | **Built.** the person has allowed something in the app, or taken it back | `app`, as in `app.hello` |
 | `notices.added` | | notice |
 | `drive.checkpoint`, `drive.finished` | M15 | step, race time |

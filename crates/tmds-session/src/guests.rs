@@ -13,6 +13,7 @@ use crate::choices::{Changes, Choices, changes, is_about, say_the_music};
 use crate::document::{Document, Part, Slot, StepId, Value};
 use crate::drive::Driving;
 use crate::error::{Error, Kind};
+use crate::film::OffBy;
 use crate::ghost_looks::GhostLook;
 use crate::history::Caller;
 use crate::jobs::{JobId, JobState};
@@ -247,7 +248,7 @@ impl Session {
                 Ok(())
             }
             Some(JobState::Running) if self.films_of(who).contains(&job) => {
-                self.call_off_film(job);
+                self.call_off_film(job, OffBy::Caller);
                 Ok(())
             }
             Some(JobState::Running) => {
@@ -559,7 +560,7 @@ impl Session {
     pub(crate) fn guest_left(&mut self, who: Caller) {
         self.call_off_imports(who);
         for film in self.films_of(who) {
-            self.call_off_film(film);
+            self.call_off_film(film, OffBy::Caller);
         }
         let guests = &mut self.state_mut().guests;
         let theirs = guests.visiting.iter().filter(|(_, w)| **w == who);

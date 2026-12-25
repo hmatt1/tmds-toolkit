@@ -17,7 +17,7 @@ use tmds_sim::{Drive, World};
 use crate::document::StepId;
 use crate::drive::{Check, Rest, UpTo};
 use crate::error::{Error, Kind};
-use crate::film::FilmMade;
+use crate::film::{FilmMade, OffBy};
 use crate::heard::Motion;
 use crate::history::{By, Caller};
 use crate::names::GhostKey;
@@ -128,7 +128,9 @@ pub(crate) struct FilmJob {
     /// How many of its pictures are in it, and of how many.
     pub progress: Option<(u64, u64)>,
     /// Nobody wants it any more. Whoever makes it ends it: a film that has just been finished is there all the same.
-    pub is_off: bool,
+    pub off: Option<OffBy>,
+    /// What it is held back by: `drive`, `video`, `track`.
+    pub waits_for: Option<&'static str>,
     pub made: Option<FilmMade>,
 }
 
@@ -471,6 +473,14 @@ impl Jobs {
                 What::Film(who) => Some((*id, who)),
                 _ => None,
             })
+    }
+
+    /// For whom a film is or was, if it is one.
+    pub fn whose_film(&self, id: JobId) -> Option<Caller> {
+        match self.list.get(&id)?.what {
+            What::Film(who) => Some(who),
+            _ => None,
+        }
     }
 
     pub fn film_job(&self, id: JobId) -> Option<&FilmJob> {

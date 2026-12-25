@@ -1,16 +1,18 @@
 //! `video.get_plan` and `video.export` in the app: for programs that have joined ([`Films::look_at`], [`Films::begin_later`]), and for `--film` ([`Films::export`]), which gives a path of
 //! its own. **A program names no path:** its film goes into the folder that the person has chosen, under a name that is free.
 
-use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use serde_json::{Value as Json, json};
 use tmds_core::tracks::TrackSource;
+use tmds_rpc::VideosFolder;
 use tmds_session::{
     Caller, Effect, Error, JobId, Kind, Shell, Studio, VideoExport, VideoGetPlan, VideoKind,
     VideoOver, VideoQuality, read,
 };
-use tmds_video::{IfThere, Offer, Quality, Ratio};
+use tmds_video::series::Wav;
+use tmds_video::{IfThere, Offer, Quality, Ratio, Settings};
 
 use super::{Ends, Films, Order, To, Whose, busy};
 use crate::host::Host;
@@ -119,8 +121,42 @@ fn order(studio: &Studio, p: &VideoGetPlan) -> Result<Order, Error> {
     Ok(o)
 }
 
+/// About how many bytes all of it takes: the film, and its sound where that has to be a file of its own, which is several times as large as inside. As long as nobody knows
+/// that, it counts as if it were so.
+fn about_bytes(o: &Order, offer: Option<&Offer>) -> u64 {
+    let settings = o.settings();
+    let with = |sound| {
+        let settings = Settings {
+            sound,
+            ..settings.clone()
+        };
+        settings.about_bytes()
+    };
+    let is_heard = o.sound && settings.can_be_heard();
+    if !is_heard {
+        return with(false);
+    }
+    let beside = with(false) + Wav::bytes(&settings.clock());
+    match offer {
+        Some(o) if o.sound => with(true),
+        Some(_) => beside,
+        None => beside.max(with(true)),
+    }
+}
+
+/// Where the sound will be, as `video.export` tells it.
+fn sound_is(o: &Order, offer: &Offer) -> &'static str {
+    match o.sound && o.settings().can_be_heard() {
+        false => "none",
+        true if offer.sound => "inside",
+        true => "file",
+    }
+}
+
 /// What a film comes to, for the caller, as far as nobody has to be asked.
-fn outline(o: &Order) -> Json {
+///
+/// `offer`: what this computer can do, if that is known yet.
+fn outline(o: &Order, offer: Option<&Offer>) -> Json {
     let settings = o.settings();
     let clock = settings.clock();
     json!({
@@ -131,13 +167,13 @@ fn outline(o: &Order) -> Json {
         "pictures": clock.pictures(),
         "size_px": [o.size.0, o.size.1],
         // Of numbered pictures nobody knows before the first ones.
-        "about_bytes": (!o.as_pictures).then(|| settings.about_bytes()),
+        "about_bytes": (!o.as_pictures).then(|| about_bytes(o, offer)),
     })
 }
 
 /// The same, with what this computer can do.
 fn plan(o: &Order, offer: &Offer) -> Json {
-    let mut plan = outline(o);
+    let mut plan = outline(o, Some(offer));
     plan["possible"] = offer.video.into();
     plan["sound"] = (offer.sound && o.sound).into();
     plan["music"] = (offer.sound && o.sound && o.music).into();
@@ -160,17 +196,52 @@ fn gb(bytes: u64) -> String {
 pub struct Later {
     race: Option<TrackSource>,
     order: Order,
-    path: PathBuf,
+    name: String,
+    folder: VideosFolder,
     program: String,
+    /// Since when it waits for its track. Not while something else holds it back.
+    since: Option<Instant>,
     /// How many bytes it may have.
     pub at_most: u64,
+}
+
+/// So long a film waits for its track to be built. A large one takes a few seconds, in a hidden window half a minute.
+const PATIENCE: Duration = Duration::from_secs(120);
+
+impl Later {
+    /// What it waits for, if that is why it could not begin: it is tried again then. `None`: nothing comes of it.
+    pub fn waits_for(e: &Error) -> Option<&'static str> {
+        match (e.kind, e.why()) {
+            (Kind::NotNow, Some("driving")) => Some("drive"),
+            (Kind::Busy, _) => Some("video"),
+            (Kind::NotReady, _) => Some("track"),
+            _ => None,
+        }
+    }
+
+    /// One more turn in which it waits for that.
+    ///
+    /// # Errors
+    /// It has waited too long for its track. Somebody at the wheel, or a film of theirs, is waited for however long it takes.
+    pub fn has_waited(&mut self, what_for: &str, most: Option<Duration>) -> Result<(), Error> {
+        if what_for != "track" {
+            self.since = None;
+            return Ok(());
+        }
+        let since = *self.since.get_or_insert_with(Instant::now);
+        if since.elapsed() < most.unwrap_or(PATIENCE) {
+            return Ok(());
+        }
+        let text = "the picture of this track was never finished, so no video could begin. Open the track again, or another one";
+        Err(Error::new(Kind::Failed, text).with("why", "track_not_built"))
+    }
 }
 
 /// A program that wants a film, and what the person allows it.
 pub struct ByProgram<'a> {
     /// As the person sees it.
     pub name: &'a str,
-    pub folder: &'a Path,
+    pub folder: &'a VideosFolder,
     /// How much may still be written, and how much that is each time.
     pub left: u64,
     pub at_once: u64,
@@ -196,6 +267,14 @@ impl ByProgram<'_> {
 }
 
 impl Films {
+    /// How long somebody waits for a track, if a test says so.
+    pub fn patience(&self) -> Option<Duration> {
+        #[cfg(all(test, windows))]
+        return self.0.borrow().patience;
+        #[cfg(not(all(test, windows)))]
+        None
+    }
+
     /// What this computer can do. The first time it takes some seconds, which the caller waits for in turns.
     fn offer_now(&self, ctx: &egui::Context, o: &Order) -> Result<Offer, Error> {
         self.offer(ctx, o).ok_or_else(|| {
@@ -237,10 +316,7 @@ impl Films {
         }
         let mut answer = plan(&o, &offer);
         let job = host.shell().session().begin_film(Caller::Start);
-        let whose = Whose {
-            job: Some(job),
-            program: None,
-        };
+        let whose = Whose::of(job, None);
         let begun = self.begin(ctx, o, to, whose, |order| view.film(ctx, order));
         if let Err(e) = begun {
             host.shell().session().end_job(job, Err(e.clone()));
@@ -273,10 +349,11 @@ impl Films {
             let text = "programs can save .mp4 videos, and no numbered pictures";
             return Err(Error::invalid(text).with("field", "kind"));
         }
-        let at_most = order.settings().about_bytes();
-        by.has_room(at_most)?;
         // If that is not known yet, it is found out before the film begins.
-        if let Some(offer) = self.offer(ctx, &order).filter(|o| !o.video) {
+        let offer = self.offer(ctx, &order);
+        let at_most = about_bytes(&order, offer.as_ref());
+        by.has_room(at_most)?;
+        if let Some(offer) = offer.clone().filter(|o| !o.video) {
             return Err(no_encoder(offer));
         }
         if self.is_busy() {
@@ -286,17 +363,22 @@ impl Films {
         let later = Later {
             race,
             at_most,
-            path: by.folder.join(name),
+            name,
+            folder: by.folder.clone(),
             program: by.name.to_owned(),
             order,
+            since: None,
         };
-        Ok((outline(&later.order), later))
+        let mut plan = outline(&later.order, offer.as_ref());
+        plan["possible"] = offer.as_ref().map(|o| o.video).into();
+        plan["sound"] = offer.map(|o| sound_is(&later.order, &o)).into();
+        Ok((plan, later))
     }
 
     /// Begins with it. The race is taken as it is now; if the encoder does not work here, or the folder is gone, the job says so.
     ///
     /// # Errors
-    /// `not_ready` while its track is still being built, and `busy` while the person saves one: it is tried again. All else is for good.
+    /// [`Later::waits_for`] says whether it is tried again. All else is for good.
     pub fn begin_later(
         &self,
         ctx: &egui::Context,
@@ -310,19 +392,22 @@ impl Films {
             let text = "another track was opened before the video could begin";
             return Err(Error::new(Kind::Conflict, text).with("why", "track"));
         }
+        // Before anything else: whoever has begun to drive while the track was still being built has the computer for themselves.
+        if shell.session().state().drive.is_on() {
+            let text = "somebody is driving: a video can be saved afterwards";
+            return Err(Error::not_now("driving", text));
+        }
         #[cfg(all(test, windows))]
         if self.0.borrow().track_is_late {
             return Err(Error::new(Kind::NotReady, "a test says so"));
         }
         let to = To::Path {
-            path: later.path.clone(),
+            path: later.folder.real.join(&later.name),
             // Whatever is there stays, and whatever comes there meanwhile.
             if_there: IfThere::TakeNext,
+            folder: Some(later.folder.clone()),
         };
-        let whose = Whose {
-            job: Some(job),
-            program: Some(later.program.clone()),
-        };
+        let whose = Whose::of(job, Some(later.program.clone()));
         self.begin(ctx, later.order.clone(), to, whose, |order: &FilmOrder| {
             // One of the views has the race. The others say only that they have none.
             let mut said = None;
@@ -337,5 +422,45 @@ impl Films {
             }
             Err(said.unwrap_or_else(|| Error::needs("game", "no game is open in the app")))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a video takes: with its sound inside, beside it, or with none; and as much as it can be as long as nobody knows.
+    #[test]
+    fn the_sound_beside_a_video_counts() {
+        let ends = Ends {
+            start: 0,
+            finish: 600,
+            end: 700,
+        };
+        let offer = |sound| Offer {
+            video: true,
+            sound,
+            why: None,
+        };
+        let loud = Order::usual(ends);
+        let silent = Order {
+            sound: false,
+            ..loud.clone()
+        };
+        let [none, inside, beside] = [
+            about_bytes(&silent, Some(&offer(true))),
+            about_bytes(&loud, Some(&offer(true))),
+            about_bytes(&loud, Some(&offer(false))),
+        ];
+        // Ten seconds of 16 bits, twice, and what stands before them.
+        let wav = beside - none;
+        assert_eq!(wav, Wav::bytes(&loud.settings().clock()));
+        assert!((1_920_000..1_930_000).contains(&wav), "{wav}");
+        assert!(none < inside && inside < beside);
+        assert_eq!(about_bytes(&loud, None), beside);
+        assert_eq!(about_bytes(&silent, None), none);
+        let is = [(&silent, true), (&loud, true), (&loud, false)];
+        let is = is.map(|(o, sound)| sound_is(o, &offer(sound)));
+        assert_eq!(is, ["none", "inside", "file"]);
     }
 }

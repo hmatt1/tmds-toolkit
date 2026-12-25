@@ -151,6 +151,9 @@ pub enum To {
         // Elsewhere there are only numbered pictures so far, which never replace anything.
         #[cfg_attr(not(windows), allow(dead_code))]
         if_there: IfThere,
+        /// Whose folder it is in, if that has to be looked at once more before anything is written: the one for programs.
+        #[cfg_attr(not(windows), allow(dead_code))]
+        folder: Option<tmds_rpc::VideosFolder>,
     },
 }
 
@@ -181,9 +184,54 @@ pub struct Whose {
     pub job: Option<JobId>,
     /// The name of a program that works in the app. `None`: the person.
     pub program: Option<String>,
+    /// The person has cancelled it.
+    pub is_stopped: bool,
 }
 
 impl Whose {
+    /// Of whoever has asked for it by a command.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn of(job: JobId, program: Option<String>) -> Self {
+        Self {
+            job: Some(job),
+            program,
+            is_stopped: false,
+        }
+    }
+
+    fn stopped(self) -> Self {
+        Self {
+            is_stopped: true,
+            ..self
+        }
+    }
+
+    /// Nothing comes of it: whoever has asked for it is told why.
+    fn has_failed(&self, host: &Host, e: &tmds_video::Error) {
+        let Some(job) = self.job else { return };
+        let mut session = host.shell().session();
+        #[cfg(not(target_arch = "wasm32"))]
+        let e = match e {
+            tmds_video::Error::Cancelled => cancelled(if self.is_stopped {
+                Some(tmds_session::OffBy::Person)
+            } else {
+                session.called_off_by(job)
+            }),
+            e => as_command_error(e),
+        };
+        #[cfg(target_arch = "wasm32")]
+        let e = as_command_error(e);
+        session.end_job(job, Err(e));
+    }
+
+    /// What holds it back, or that nothing does any more.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn waits(&self, host: &Host, what_for: Option<&'static str>) {
+        if let Some(job) = self.job {
+            host.shell().session().film_waits(job, what_for);
+        }
+    }
+
     /// A program's is called by its name wherever the person reads of it.
     fn words(&self, text: String) -> String {
         match &self.program {
@@ -241,7 +289,7 @@ struct Inner {
     making: Option<Current>,
     aside: Option<Aside>,
     /// Jobs of films that were called off before they had begun.
-    given_up: Vec<JobId>,
+    given_up: Vec<Whose>,
     waits_for_a_drive: bool,
     /// What became of the last one, and of those before it that somebody still has to download.
     told: Vec<Told>,
@@ -251,6 +299,9 @@ struct Inner {
     /// For tests: tracks are still being built.
     #[cfg(all(test, windows))]
     track_is_late: bool,
+    /// And so long somebody waits for one.
+    #[cfg(all(test, windows))]
+    patience: Option<Duration>,
 }
 
 /// The film that is being made, if there is one. The app and the view with the race have the same.
@@ -375,21 +426,33 @@ impl Films {
         self.0.borrow_mut().track_is_late = yes;
     }
 
+    /// So long a program waits for a track.
+    #[cfg(all(test, windows))]
+    pub fn wait_so_long(&self, most: Duration) {
+        self.0.borrow_mut().patience = Some(most);
+    }
+
+    /// This computer can make no video with its sound in it.
+    #[cfg(all(test, windows))]
+    pub fn the_encoder_is_silent(&self) {
+        self.0.borrow_mut().offers.silent = true;
+    }
+
     /// Ends the film. Nothing of it stays.
     pub fn cancel(&self) {
         let mut s = self.0.borrow_mut();
-        if let Some(c) = &s.making {
+        if let Some(c) = &mut s.making {
             c.making.cancel();
+            c.whose.is_stopped = true;
         }
         // One that has not begun just does not.
-        let waited = s.waiting.take();
-        let job = waited.and_then(|(w, _)| w.whose.job);
-        s.given_up.extend(job);
+        let waited = s.waiting.take().map(|(w, _)| w.whose);
+        s.given_up.extend(waited.map(Whose::stopped));
     }
 
     /// Ends the one that was put aside.
     fn cancel_aside(&self) {
-        self.0.borrow_mut().cancel_aside();
+        self.0.borrow_mut().cancel_aside(true);
     }
 
     /// Goes on with the film. Once before every pass of the UI, and also while the window is hidden.
@@ -397,8 +460,12 @@ impl Films {
         let mut s = self.0.borrow_mut();
         s.offers.poll();
         s.end_what_is_off(host);
-        s.take_up_again();
+        s.take_up_again(host);
         s.begin_what_waits(ctx, host);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(aside) = &s.aside {
+            aside.whose().waits(host, Some("video"));
+        }
         let Some(Current { making, whose }) = &mut s.making else {
             return;
         };
@@ -408,6 +475,8 @@ impl Films {
             other => other.is_on(),
         };
         if drives && !making.is_cancelled() {
+            #[cfg(not(target_arch = "wasm32"))]
+            whose.waits(host, Some("drive"));
             // The drive draws the next frame.
             s.waits_for_a_drive = true;
             return;
@@ -440,6 +509,7 @@ impl Films {
         if let Some(job) = whose.job {
             let (done, of) = making.pictures();
             host.shell().session().film_goes_on(job, done, of);
+            whose.waits(host, None);
         }
         #[cfg(target_arch = "wasm32")]
         let _ = whose;
@@ -573,7 +643,8 @@ impl Inner {
     }
 
     /// The person's is done, or they have changed their mind.
-    fn take_up_again(&mut self) {
+    #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
+    fn take_up_again(&mut self, host: &Host) {
         #[cfg(not(target_arch = "wasm32"))]
         if self.asking.is_some() {
             return;
@@ -583,17 +654,26 @@ impl Inner {
         }
         match self.aside.take() {
             None => {}
-            Some(Aside::Wanted(w, to)) => self.waiting = Some((w, to)),
+            Some(Aside::Wanted(w, to)) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                w.whose.waits(host, None);
+                self.waiting = Some((w, to));
+            }
             Some(Aside::Making(c)) => self.making = Some(*c),
         }
     }
 
-    fn cancel_aside(&mut self) {
+    /// `by_the_person`: with the button, and not by whoever has asked for it.
+    fn cancel_aside(&mut self, by_the_person: bool) {
         match self.aside.take() {
             None => {}
-            Some(Aside::Wanted(w, _)) => self.given_up.extend(w.whose.job),
-            Some(Aside::Making(c)) => {
+            Some(Aside::Wanted(w, _)) => self.given_up.push(Whose {
+                is_stopped: by_the_person,
+                ..w.whose
+            }),
+            Some(Aside::Making(mut c)) => {
                 c.making.cancel();
+                c.whose.is_stopped |= by_the_person;
                 self.aside = Some(Aside::Making(c));
             }
         }
@@ -610,10 +690,10 @@ impl Inner {
         }
         if self.waiting.as_ref().is_some_and(|(w, _)| is_off(&w.whose)) {
             let waited = self.waiting.take();
-            self.given_up.extend(waited.and_then(|(w, _)| w.whose.job));
+            self.given_up.extend(waited.map(|(w, _)| w.whose));
         }
         if self.aside.as_ref().is_some_and(|a| is_off(a.whose())) {
-            self.cancel_aside();
+            self.cancel_aside(false);
         }
         // One that was put aside takes away what there is of it, without waiting for its turn.
         if let Some(Aside::Making(c)) = &mut self.aside
@@ -629,9 +709,8 @@ impl Inner {
                 self.tell(host, whose, end);
             }
         }
-        for job in std::mem::take(&mut self.given_up) {
-            let e = as_command_error(&tmds_video::Error::Cancelled);
-            host.shell().session().end_job(job, Err(e));
+        for whose in std::mem::take(&mut self.given_up) {
+            whose.has_failed(host, &tmds_video::Error::Cancelled);
         }
     }
 
@@ -644,7 +723,12 @@ impl Inner {
                 Err(TryRecvError::Empty) => return,
                 Ok(Some((path, if_there))) => {
                     let wanted = self.asking.take().map(|(w, _)| w);
-                    self.waiting = wanted.map(|w| (w, To::Path { path, if_there }));
+                    let to = To::Path {
+                        path,
+                        if_there,
+                        folder: None,
+                    };
+                    self.waiting = wanted.map(|w| (w, to));
                 }
                 // They changed their mind.
                 Ok(None) | Err(TryRecvError::Disconnected) => {
@@ -704,19 +788,29 @@ impl Inner {
     }
 
     fn tell(&mut self, host: &Host, whose: Whose, end: Result<Finished, tmds_video::Error>) {
-        if let Some(job) = whose.job {
-            let mut session = host.shell().session();
-            match &end {
-                #[cfg(not(target_arch = "wasm32"))]
-                Ok(Finished { made, .. }) if !made.is_empty() => {
-                    let made = tmds_session::FilmMade {
-                        film: made[0].file(),
-                        sound: made.get(1).map(Made::file),
-                    };
-                    session.end_film(job, made);
+        match &end {
+            #[cfg(not(target_arch = "wasm32"))]
+            Ok(Finished {
+                made,
+                trouble,
+                is_heard,
+            }) if !made.is_empty() => {
+                let made = tmds_session::FilmMade {
+                    film: made[0].file(),
+                    sound: made.get(1).map(Made::file),
+                    is_heard: *is_heard,
+                    warning: trouble.clone(),
+                };
+                if let Some(job) = whose.job {
+                    host.shell().session().end_film(job, made);
                 }
-                end => session.end_job(job, end.as_ref().map(|_| ()).map_err(as_command_error)),
             }
+            Ok(_) => {
+                if let Some(job) = whose.job {
+                    host.shell().session().end_job(job, Ok(()));
+                }
+            }
+            Err(e) => whose.has_failed(host, e),
         }
         // In the system's words, which are not for everybody.
         if let Err(e) = &end {
@@ -768,31 +862,61 @@ fn as_command_error(e: &tmds_video::Error) -> Error {
     }
 }
 
-/// For whoever goes by it and not by the sentence.
+/// Nobody wants it any more. If that was the person, whoever has asked for it is not to begin again by itself.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn cancelled(by: Option<tmds_session::OffBy>) -> Error {
+    match by {
+        Some(tmds_session::OffBy::Person) => {
+            let text =
+                "the person has stopped this video: do not begin it again unless they ask you to";
+            Error::new(Kind::Cancelled, text).with("why", "the_persons")
+        }
+        _ => as_command_error(&tmds_video::Error::Cancelled),
+    }
+}
+
+/// For whoever goes by it and not by the sentence. Every error has one, but for what they have called off themselves.
 fn why_in_a_word(e: &tmds_video::Error) -> Option<&'static str> {
     use std::io::ErrorKind as K;
+    use tmds_video::Error as E;
     Some(match e {
-        tmds_video::Error::NoEncoder(_) => "no_encoder",
-        tmds_video::Error::NoRoom { .. } => "storage_full",
-        tmds_video::Error::File(e) => match e.kind() {
+        E::Cancelled => return None,
+        E::Invalid { .. } => "setting",
+        E::NoEncoder(_) => "no_encoder",
+        E::Encoder(_) | E::System(_) => "encoder",
+        E::Source(_) => "not_drawn",
+        E::Gpu(_) => "graphics",
+        E::NoRoom { .. } => "storage_full",
+        E::Place(_) => "folder_changed",
+        E::File(e) => match e.kind() {
             K::StorageFull | K::QuotaExceeded => "storage_full",
             K::NotFound | K::NotADirectory => "folder_gone",
             K::PermissionDenied | K::ReadOnlyFilesystem => "cannot_write",
-            _ => return None,
+            K::InvalidFilename => "path_too_long",
+            K::FileTooLarge => "file_too_large",
+            K::AlreadyExists => "exists",
+            _ => "disk",
         },
-        _ => return None,
     })
 }
 
 impl Told {
-    fn done(Finished { made, trouble }: Finished) -> Self {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    fn done(
+        Finished {
+            mut made, trouble, ..
+        }: Finished,
+    ) -> Self {
         let text: Vec<String> = made.iter().map(Made::words).chain(trouble).collect();
         Self {
             is_programs: false,
             text: text.join(" "),
             end: End::Saved,
             #[cfg(windows)]
-            left: made.first().map(Made::left_beside_it).unwrap_or_default(),
+            left: made
+                .first_mut()
+                .map(|m| std::mem::take(&mut m.left))
+                .unwrap_or_default(),
             made,
         }
     }
@@ -877,6 +1001,7 @@ mod tests {
             Finished {
                 made: vec![Made::new(format!("{n}.mp4").into(), None, None), sound],
                 trouble: None,
+                is_heard: false,
             }
         };
         let kept = || -> Vec<Vec<String>> {
@@ -915,22 +1040,99 @@ mod tests {
 
     /// A program goes by a word, whatever the sentence is.
     #[test]
-    fn what_a_disk_says_has_a_word() {
+    fn whatever_goes_wrong_has_a_word() {
         use std::io::ErrorKind as K;
-        let why = |e: &tmds_video::Error| as_command_error(e).why().map(str::to_owned);
-        for (kind, word) in [
-            (K::StorageFull, "storage_full"),
-            (K::NotFound, "folder_gone"),
-            (K::PermissionDenied, "cannot_write"),
+        use tmds_video::Error as E;
+        let of = |kind: K| E::File(kind.into());
+        let why = || "x".to_owned();
+        for (e, word) in [
+            (of(K::StorageFull), "storage_full"),
+            (of(K::NotFound), "folder_gone"),
+            (of(K::PermissionDenied), "cannot_write"),
+            (of(K::InvalidFilename), "path_too_long"),
+            (of(K::FileTooLarge), "file_too_large"),
+            (of(K::AlreadyExists), "exists"),
+            (of(K::Other), "disk"),
+            (E::NoRoom { needed: 9, free: 1 }, "storage_full"),
+            (E::Place(why()), "folder_changed"),
+            (E::NoEncoder(why()), "no_encoder"),
+            (E::Encoder(why()), "encoder"),
+            (E::System(why()), "encoder"),
+            (E::Source(why()), "not_drawn"),
+            (E::Gpu(why()), "graphics"),
         ] {
-            let e = tmds_video::Error::File(kind.into());
-            assert_eq!(why(&e).as_deref(), Some(word), "{e}");
-            assert_eq!(as_command_error(&e).kind, Kind::Failed);
+            let said = as_command_error(&e);
+            assert_eq!(said.why(), Some(word), "{e:?}");
         }
-        let no_room = tmds_video::Error::NoRoom { needed: 9, free: 1 };
-        assert_eq!(why(&no_room).as_deref(), Some("storage_full"));
-        let cancelled = as_command_error(&tmds_video::Error::Cancelled);
-        assert_eq!((cancelled.kind, cancelled.why()), (Kind::Cancelled, None));
+        use tmds_session::OffBy;
+        for (by, word) in [
+            (None, None),
+            (Some(OffBy::Caller), None),
+            (Some(OffBy::Person), Some("the_persons")),
+        ] {
+            let e = cancelled(by);
+            assert_eq!((e.kind, e.why()), (Kind::Cancelled, word));
+        }
+    }
+
+    /// What an earlier film has left is told by the thread that has made this one. Here nobody looks into the folder: it can have thousands of files.
+    #[cfg(windows)]
+    #[test]
+    fn nobody_waits_for_the_folder() {
+        let folder = std::env::temp_dir().join(format!("tmds-app-left-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let old = folder.join("old.mp4.tmds-video-encoding1");
+        std::fs::write(&old, b"").expect("a file");
+        let left = tmds_video::working::leftovers(&folder).expect("the folder");
+        assert_eq!(left.len(), 1);
+        let host = Host::here(&egui::Context::default());
+        for told in [Vec::new(), left] {
+            let films = Films::default();
+            let mut film = Made::new(folder.join("new.mp4"), None, Some(5));
+            film.left.clone_from(&told);
+            let made = Finished {
+                made: vec![film],
+                trouble: None,
+                is_heard: true,
+            };
+            films.0.borrow_mut().tell(&host, Whose::default(), Ok(made));
+            assert_eq!(films.0.borrow().told[0].left, told);
+        }
+        std::fs::remove_dir_all(&folder).expect("removes");
+    }
+
+    /// The film is there, and its sound is not: that is said, and not only to the person.
+    #[test]
+    fn a_lost_sound_is_told() {
+        let ctx = egui::Context::default();
+        let host = Host::here(&ctx);
+        let films = Films::default();
+        let who = tmds_session::Caller::Connection(1);
+        let end = |made: &[&str], trouble: Option<&str>, is_heard| {
+            let job = host.shell().session().begin_film(who);
+            let film = Finished {
+                made: made
+                    .iter()
+                    .map(|n| Made::new((*n).into(), None, Some(5)))
+                    .collect(),
+                trouble: trouble.map(str::to_owned),
+                is_heard,
+            };
+            let whose = Whose::of(job, Some("a program".into()));
+            films.0.borrow_mut().tell(&host, whose, Ok(film));
+            let params = serde_json::json!({ "job": job.to_string() });
+            let is = host.shell().session().call(who, "jobs.get", params);
+            let is = is.expect("known");
+            assert_eq!(is["state"], "done");
+            (is["sound"].clone(), is["warning"].clone())
+        };
+        let lost = "Its sound could not be saved. The disk is full.";
+        assert_eq!(end(&["a.mp4"], None, true).0, "inside");
+        assert_eq!(end(&["a.mp4", "a.wav"], None, false).0, "file");
+        assert_eq!(
+            end(&["a.mp4"], Some(lost), false),
+            ("none".into(), lost.into())
+        );
     }
 
     #[test]

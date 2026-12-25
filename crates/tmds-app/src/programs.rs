@@ -11,6 +11,7 @@ use eframe::egui;
 use super::TmdsApp;
 use crate::host::door::{Around, Shown};
 use crate::host::videos::AT_ONCE;
+use tmds_rpc::VideosFolder;
 use tmds_session::{Doings, LeftToAsk};
 
 /// The card with the switch, and what it says.
@@ -33,7 +34,7 @@ pub(super) struct Programs {
 }
 
 /// What came of asking for a folder. `None`: they have changed their mind.
-type Chosen = Option<Result<String, String>>;
+type Chosen = Option<Result<VideosFolder, String>>;
 
 /// Asks on a thread of its own, so that the app goes on. A drive that does not answer is waited for there as well.
 fn ask_for_a_folder(
@@ -43,7 +44,7 @@ fn ask_for_a_folder(
     let (to, answer) = channel();
     let ctx = ctx.clone();
     std::thread::spawn(move || {
-        let chosen = dialog().map(|f| tmds_rpc::videos_folder(&f));
+        let chosen = dialog().map(|f| VideosFolder::choose(&f));
         let _ = to.send(chosen);
         ctx.request_repaint();
     });
@@ -215,7 +216,7 @@ impl TmdsApp {
             said += " It plays where you cannot see it now.";
         }
         if is_on && self.host.door.videos().was_refused() {
-            said += " There is no more room for videos: More\u{2026} lets you allow it.";
+            said += " A video was refused, as there was no more room for it: More\u{2026} lets you allow it.";
         }
         let changed = changed(&doings);
         let fill = ui.visuals().selection.bg_fill.gamma_multiply(0.35);
@@ -441,7 +442,7 @@ impl TmdsApp {
             match asked.try_recv() {
                 Err(TryRecvError::Empty) => {}
                 Ok(Some(Ok(folder))) => {
-                    self.choose_videos_folder(Some(folder));
+                    self.choose_videos_folder(Some(&folder));
                     (self.programs.choosing, self.programs.no_folder) = (None, None);
                 }
                 Ok(Some(Err(why))) => {
@@ -461,7 +462,7 @@ impl TmdsApp {
             }
             Some(folder) => {
                 ui.label("They can save videos into this folder, always as a new file:");
-                ui.monospace(folder.display().to_string());
+                ui.monospace(folder.chosen.display().to_string());
                 "Another folder\u{2026}"
             }
         };
@@ -499,10 +500,23 @@ impl TmdsApp {
             gb(written),
             gb(allowed)
         ));
-        let more = format!("Allow {} more", gb(AT_ONCE));
-        if videos.is_short() && ui.button(more).clicked() {
-            videos.allow_more();
+        if !videos.is_short() {
+            return;
         }
+        let was_refused = videos.was_refused();
+        if was_refused {
+            let text = "A video was refused, as there was not enough room left for it.";
+            ui.colored_label(ui.visuals().warn_fg_color, text);
+        }
+        ui.horizontal(|ui| {
+            if ui.button(format!("Allow {} more", gb(AT_ONCE))).clicked() {
+                videos.allow_more();
+            }
+            let hover = "It stays at that. Smaller videos can still fit.";
+            if was_refused && ui.button("No").on_hover_text(hover).clicked() {
+                videos.allow_no_more();
+            }
+        });
     }
 }
 
@@ -560,7 +574,7 @@ mod tests {
         );
         assert_eq!(mcp(false, &[]), "tmds mcp is here, and only looks so far.");
         assert_eq!(mcp(true, &["drove"]), "tmds mcp is driving.");
-        let mut films = one("tmds mcp", false, &["began to save a video"]);
+        let mut films = one("tmds mcp", false, &["started a video"]);
         films.films = Some(40);
         assert_eq!(who(&[films], None), "tmds mcp is saving a video: 40 %.");
         let mut two = ["a", "b"].map(|n| one(n, false, &[]));

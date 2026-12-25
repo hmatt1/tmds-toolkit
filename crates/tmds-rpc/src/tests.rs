@@ -597,6 +597,19 @@ fn texts_of_others_are_only_in_their_fields() {
 
 // --- rights -------------------------------------------------------------------------------------------------
 
+/// An encoder keeps to its number of bits only more or less: nowhere is it said that a video has so many bytes at most.
+#[test]
+fn the_size_of_a_video_is_a_guess() {
+    let page = include_str!("../../../docs/studio/commands.md");
+    let row = page.lines().find(|l| l.starts_with("| `video.get_plan`"));
+    let row = row.expect("its row");
+    for method in ["video.get_plan", "video.export"] {
+        let says = help(method).expect("its help").returns;
+        assert!(says.contains("at times a little more"), "{method}: {says}");
+    }
+    assert!(row.contains("at times a little more") && !row.contains("at most"));
+}
+
 /// Whoever has no rights gets at no file, whatever the command.
 #[test]
 fn without_rights_there_are_no_files() {

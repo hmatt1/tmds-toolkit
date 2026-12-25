@@ -363,8 +363,9 @@ tmds call video.export to.app=race.mp4 --join
 - `to.app` is a name and no path. If there is a `race.mp4` already, it becomes `race 2.mp4`: `file` in the answer has the real name.
 - Everything that `tmds commands video.export` lists can be chosen: `from_step`, `to_step`, `size_px`, `rate`, `quality`, `speed` and more. `video.get_plan` says before how long and how large it gets, and whether this computer can make it.
 - It takes a while. `events.subscribe` with `jobs.changed` tells how far it is. With `"wait": false` you get its `job` at once: ask `jobs.get`, or stop it with `jobs.cancel`. Then your program has to stay until it is done: a video ends with whoever wanted it.
-- You see it in the app, and can cancel it at the bottom of the window. If you save a video yourself, yours comes first. While you drive, theirs waits.
-- Programs may write 20 GB each time you let them join. After that they are refused until you press **Allow 20.0 GB more** on the card.
+- While it is `running`, `waits_for` in `jobs.get` says what holds it back: your `drive`, a `video` of your own, or the `track`, which is still being built. When it is there, `sound` says whether that is `inside`, a `file` beside it or `none`, and `warning` whether something went wrong with it.
+- You see it in the app, and can cancel it at the bottom of the window. The program is told `cancelled` with `why: the_persons` then, and should not begin it again by itself. If you save a video yourself, yours comes first. While you drive, theirs waits.
+- Programs may write 20 GB each time you let them join. After that they are refused, and the card asks you: **Allow 20.0 GB more**, or **No**.
 
 **Worth knowing**
 
@@ -397,6 +398,7 @@ tmds call video.export to.app=race.mp4 --join
 | `the app has let go` | It was closed, or you have pressed **Stop**. Switch it on again, and start the script again |
 | `The toolkit runs as administrator` | Start the app as usual, without *Run as administrator* |
 | `the person has not chosen a folder` | In the app: **Programs**, then **Choose a folder for videos** |
+| `under the name of the folder for videos there is another one now` | The folder was moved, or replaced by another one. Choose it again under **Programs** |
 | `this video may need up to ...` | Make it shorter or smaller, or press **Allow 20.0 GB more** under **Programs** |
 | `this path does not work` | A path begins with the folder's own name and has only `/`: `ghosts/first.ghost` |
 

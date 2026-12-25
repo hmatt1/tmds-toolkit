@@ -4,18 +4,23 @@
 //! nor removed.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Seek};
+use std::io::{self, Read, Seek, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf, Prefix};
 
 use windows::Foundation::IPropertyValue;
-use windows::Storage::StorageFolder;
+use windows::Storage::{NameCollisionOption, StorageFile, StorageFolder};
 use windows::core::{HSTRING, Interface};
 
+use crate::beside::settle;
 use crate::{IfThere, mp4};
 
 /// What our working files end in, before their number. Long, so that nobody else has files that are called so.
-const ENDINGS: [&str; 2] = [".tmds-video-encoding", ".tmds-video-film"];
+const ENDINGS: [&str; 3] = [
+    ".tmds-video-encoding",
+    ".tmds-video-film",
+    ".tmds-video-sound",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -23,6 +28,8 @@ pub(crate) enum Kind {
     Encoding,
     /// What becomes the film.
     Film,
+    /// Or its sound, if that is a file beside it.
+    Sound,
 }
 
 /// A finished film.
@@ -33,6 +40,42 @@ pub struct Saved {
     pub why: Option<String>,
     /// How many it has.
     pub bytes: u64,
+    /// What was left in the same folder by a program that was ended in the middle.
+    pub left: Vec<Leftover>,
+}
+
+impl Saved {
+    fn at(path: PathBuf, why: Option<String>, bytes: u64) -> Self {
+        Self {
+            path,
+            why,
+            bytes,
+            left: Vec::new(),
+        }
+    }
+
+    /// Looks for that. It reads the whole folder.
+    pub(crate) fn with_what_was_left(mut self) -> Self {
+        let left = self.path.parent().map(leftovers);
+        self.left = left.and_then(Result::ok).unwrap_or_default();
+        // A whole film is somebody's.
+        self.left.retain(|l| !l.is_film);
+        self
+    }
+}
+
+/// Saves the sound of a silent film beside it, under the same name or the next free one. As with the film nothing has that name before all of it is on the disk. It
+/// waits for the disk.
+///
+/// # Errors
+/// It cannot be written. Then nothing of it is left.
+pub fn save_sound(film: &Path, file: &[u8]) -> io::Result<Saved> {
+    let to = film.with_extension("wav");
+    let (mut part, mut new) = Part::new(&to, Kind::Sound)?;
+    new.write_all(file).and_then(|()| settle(&new))?;
+    drop(new);
+    part.is_finished();
+    part.name(&to, IfThere::TakeNext, file.len() as u64)
 }
 
 /// A file of ours that is not finished. It goes when this goes.
@@ -70,13 +113,20 @@ impl Part {
     /// # Errors
     /// It is not there any more, or not all of it: the drive has gone.
     pub fn name(self, to: &Path, if_there: IfThere, bytes: u64) -> io::Result<Saved> {
+        self.name_with(to, if_there, bytes, |from, to| std::fs::hard_link(from, to))
+    }
+
+    /// `link`: gives a file a second name.
+    fn name_with(
+        self,
+        to: &Path,
+        if_there: IfThere,
+        bytes: u64,
+        link: impl Fn(&Path, &Path) -> io::Result<()>,
+    ) -> io::Result<Saved> {
         let words = |p: &Path| p.file_name().unwrap_or_default().display().to_string();
         if if_there == IfThere::Replace && self.moves_to(to, bytes) {
-            return Ok(Saved {
-                path: to.into(),
-                why: None,
-                bytes,
-            });
+            return Ok(Saved::at(to.into(), None, bytes));
         }
         for n in 1..1000 {
             let path = numbered(to, n);
@@ -87,51 +137,51 @@ impl Part {
                 )
             });
             // The whole film gets this name in one go, or nothing does: whoever ends the program in this moment finds no empty file. That never replaces anything.
-            match std::fs::hard_link(&self.path, &path) {
+            match link(&self.path, &path) {
                 Ok(()) if is_there(&path, bytes) => {
                     let _ = std::fs::remove_file(&self.path);
-                    return Ok(Saved { path, why, bytes });
+                    return Ok(Saved::at(path, why, bytes));
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 // Not every disk has a second name for a file, as those of most USB sticks.
                 _ => {}
             }
-            // There an empty file of our own is first: renaming would replace whatever is there.
-            let place = OpenOptions::new().write(true).create_new(true).open(&path);
-            match place {
-                Ok(f) => drop(f),
-                // A folder of this name is said to be forbidden.
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::AlreadyExists | io::ErrorKind::PermissionDenied
-                    ) =>
-                {
-                    continue;
-                }
-                // The drive does not answer: asking a thousand times would take as long as that a thousand times.
-                Err(_) => break,
+            if self.moves_where_nothing_is(&path, bytes) {
+                return Ok(Saved::at(path, why, bytes));
             }
-            if self.moves_to(&path, bytes) {
-                return Ok(Saved { path, why, bytes });
+            // Something is there, or has come there in this moment: the next one. Else the drive does not answer, and asking a thousand times would take as long as that
+            // a thousand times.
+            if std::fs::symlink_metadata(&path).is_err() {
+                break;
             }
-            if std::fs::metadata(&path).is_ok_and(|m| m.len() == 0) {
-                let _ = std::fs::remove_file(&path);
-            }
-            break;
         }
         if !is_there(&self.path, bytes) {
             let why = "the disk, or the connection to it, was gone at the very end";
             return Err(io::Error::new(io::ErrorKind::NotFound, why));
         }
         let name = words(&self.path);
-        Ok(Saved {
-            path: self.path.clone(),
-            why: Some(format!(
-                "The video is finished, but Windows did not let it have its name. It is called {name} now. Give it a name that ends in .mp4."
-            )),
-            bytes,
-        })
+        let why = format!(
+            "The video is finished, but Windows did not let it have its name. It is called {name} now. Give it a name that ends in .mp4."
+        );
+        Ok(Saved::at(self.path.clone(), Some(why), bytes))
+    }
+
+    /// Moves it, but never over something. `std::fs::rename` replaces whatever is there. Windows' `StorageFile.RenameAsync` with `FailIfExists` does not: it is an error
+    /// "if the file or folder already exists" (Microsoft's page about `NameCollisionOption`).
+    fn moves_where_nothing_is(&self, path: &Path, bytes: u64) -> bool {
+        // It only gives another name, and leaves the file in its folder.
+        if path.parent() != self.path.parent() {
+            return false;
+        }
+        let go = || -> windows::core::Result<()> {
+            let from = HSTRING::from(self.path.as_path());
+            let name = HSTRING::from(path.file_name().unwrap_or_default());
+            let file = StorageFile::GetFileFromPathAsync(&from)?.join()?;
+            file.RenameAsync(&name, NameCollisionOption::FailIfExists)?
+                .join()
+        };
+        let _ = go();
+        is_there(path, bytes) && matches!(self.path.try_exists(), Ok(false))
     }
 
     /// Moves it. What counts is what is there afterwards, and not what the system says: a drive in a network can do it and lose the answer, or go away with it.
@@ -216,7 +266,7 @@ pub fn leftovers(folder: &Path) -> io::Result<Vec<Leftover>> {
 impl Leftover {
     fn of(path: &Path) -> Option<Self> {
         let name = path.file_name()?.to_str()?;
-        let (kind, number) = [Kind::Encoding, Kind::Film]
+        let (kind, number) = [Kind::Encoding, Kind::Film, Kind::Sound]
             .into_iter()
             .find_map(|k| Some((k, name.rsplit_once(ENDINGS[k as usize])?.1)))?;
         if number.is_empty() || number.len() > 2 || !number.bytes().all(|b| b.is_ascii_digit()) {
@@ -231,7 +281,11 @@ impl Leftover {
         let alone = OpenOptions::new().read(true).share_mode(0).open(path);
         let mut file = alone.ok()?;
         let mut head = [0; 8];
-        if about.len() > 0 && (file.read_exact(&mut head).is_err() || &head[4..] != b"ftyp") {
+        let is_ours = |h: &[u8; 8]| match kind {
+            Kind::Sound => &h[..4] == b"RIFF",
+            Kind::Encoding | Kind::Film => &h[4..] == b"ftyp",
+        };
+        if about.len() > 0 && (file.read_exact(&mut head).is_err() || !is_ours(&head)) {
             return None;
         }
         file.rewind().ok()?;
@@ -348,6 +402,68 @@ mod tests {
         assert!(saved.why.expect("a word").contains("saved as film 3.mp4"));
         assert_eq!(std::fs::read(f.0.join("film 2.mp4")).expect("it"), b"old");
         assert_eq!(f.names(), ["film 2.mp4", "film 3.mp4", "film.mp4"]);
+    }
+
+    /// As on a USB stick: a file has one name there. Whatever is at a name, or comes there in the last moment, stays, and nothing empty is left.
+    #[test]
+    fn without_second_names_nothing_is_replaced_either() {
+        let f = Folder::new("one-name");
+        let to = f.0.join("film.mp4");
+        let none = |_: &Path, _: &Path| Err(io::ErrorKind::Unsupported.into());
+        let name = |link: &dyn Fn(&Path, &Path) -> io::Result<()>| {
+            finished(&to)
+                .name_with(&to, IfThere::TakeNext, 3, link)
+                .expect("it is there")
+        };
+        let saved = name(&none);
+        assert_eq!((saved.path.as_path(), saved.why), (to.as_path(), None));
+        assert_eq!(std::fs::read(&to).expect("the film"), b"new");
+        // Somebody writes to the next name when it was free a moment ago.
+        let next = f.0.join("film 2.mp4");
+        let comes = |_: &Path, to: &Path| {
+            if to == next {
+                std::fs::write(to, b"old").expect("a file");
+            }
+            none(to, to)
+        };
+        assert_eq!(name(&comes).path, f.0.join("film 3.mp4"));
+        assert_eq!(std::fs::read(&next).expect("theirs"), b"old");
+        std::fs::create_dir(f.0.join("film 4.mp4")).expect("a folder");
+        assert_eq!(name(&none).path, f.0.join("film 5.mp4"));
+        let want = [
+            "film 2.mp4",
+            "film 3.mp4",
+            "film 4.mp4",
+            "film 5.mp4",
+            "film.mp4",
+        ];
+        assert_eq!(f.names(), want);
+    }
+
+    /// Its sound has its name when all of it is there, and what is half done is called otherwise and is offered to be removed.
+    #[test]
+    fn a_sound_is_whole_under_its_name() {
+        let f = Folder::new("sound");
+        let film = f.0.join("film 2.mp4");
+        let wav = [&b"RIFF"[..], &[7; 100]].concat();
+        let first = save_sound(&film, &wav).expect("saved");
+        let other = save_sound(&film, &wav).expect("saved");
+        assert_eq!((first.path, first.bytes), (f.0.join("film 2.wav"), 104));
+        assert_eq!(other.path, f.0.join("film 2 2.wav"));
+        assert_eq!(std::fs::read(&other.path).expect("it"), wav);
+        assert_eq!(f.names().len(), 2);
+        let (part, mut new) = Part::new(&f.0.join("film.wav"), Kind::Sound).expect("a file");
+        new.write_all(&wav[..50]).expect("half of it");
+        drop(new);
+        let half = "film.wav.tmds-video-sound1";
+        assert!(f.names().contains(&half.to_owned()) && !f.names().contains(&"film.wav".into()));
+        let left = Saved::at(film.clone(), None, 1).with_what_was_left().left;
+        assert_eq!(left.len(), 1);
+        assert_eq!((&left[0].path, left[0].bytes), (&f.0.join(half), 50));
+        drop(part);
+        assert_eq!(f.names().len(), 2);
+        // Where nothing can be written nothing is left, and nobody is told that it is there.
+        save_sound(&f.0.join("none").join("film.mp4"), &wav).expect_err("no folder");
     }
 
     #[test]

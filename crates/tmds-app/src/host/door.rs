@@ -17,10 +17,10 @@ use serde_json::Value as Json;
 use tmds_core::cars::CarLibrary;
 use tmds_core::tracks::{PlaceOptions, TrackKind, TrackLibrary, TrackSource};
 use tmds_rpc::join::{Events, Guest, Server};
-use tmds_rpc::{Begun, Calls, Event, Seat, Tracks, Waits};
+use tmds_rpc::{Begun, Calls, Event, Seat, Tracks, VideosFolder, Waits};
 use tmds_session::{
-    Caller, CommandKind, Error, JobId, JobState, Kind, Options, Session, Shell, Spec, can_drive,
-    spec, track_title,
+    Caller, CommandKind, Error, JobId, JobState, Kind, OffBy, Options, Session, Shell, Spec,
+    can_drive, spec, track_title,
 };
 
 use super::videos::{AT_ONCE, Videos};
@@ -265,7 +265,7 @@ pub struct Around<'a> {
     pub game: Option<&'a Rc<RomSource>>,
     pub films: Option<&'a Films>,
     /// Where programs may have their videos put.
-    pub videos: Option<PathBuf>,
+    pub videos: Option<VideosFolder>,
 }
 
 /// The session as a seat needs it.
@@ -375,56 +375,78 @@ impl tmds_rpc::Host for Here<'_> {
         }
         let looked = films.look_at(self.ctx, self.shell, &by, params);
         let (plan, later) = looked.inspect_err(|e| {
-            if e.why() == Some("used_up") {
+            // Whoever only asks bothers nobody.
+            if e.why() == Some("used_up") && !dry {
                 videos.refuse();
             }
         })?;
         if dry {
             return Ok((plan, None));
         }
-        let job = self.session().begin_film(who);
+        let job = {
+            let mut session = self.session();
+            let job = session.begin_film(who);
+            // So it is told of from the start, also as long as it waits.
+            session.film_goes_on(job, 0, plan["pictures"].as_u64().unwrap_or(0));
+            job
+        };
         videos.has_begun(job, later.at_most);
         self.later.borrow_mut().push((job, later));
         drop(videos);
-        // Most begin at once, and what cannot be is the call's own error.
-        self.begin_films()?;
+        // Most begin at once, and what cannot be is the call's own error. That includes a drive: whoever drives themselves and waits for this answer would wait for ever.
+        self.begin_films(true)?;
         Ok((plan, Some(job)))
     }
 }
 
 impl Here<'_> {
-    /// Begins with the videos whose track is there by now. A track that was opened where nobody looks is built for that.
+    /// Begins with the videos whose track is there by now. A track that was opened where nobody looks is built for that. `is_new`: the last one was asked for in this
+    /// moment.
     ///
     /// # Errors
     /// What has ended the last job that nothing comes of.
-    fn begin_films(&self) -> Result<(), Error> {
+    fn begin_films(&self, is_new: bool) -> Result<(), Error> {
         let Some(films) = self.films else {
             return Ok(());
         };
         let mut last = Ok(());
-        self.later.borrow_mut().retain(|(job, later)| {
-            let is_off = self.shell.session().is_called_off(*job);
-            let begun = if is_off {
-                Err(Error::new(Kind::Cancelled, "The video was cancelled"))
-            } else {
-                let mut views = self.views.borrow_mut();
-                views.iter_mut().for_each(|v| v.load_unseen());
-                films.begin_later(self.ctx, self.shell, &views, later, *job)
+        self.later.borrow_mut().retain_mut(|(job, later)| {
+            let e = match self.begin_film(films, *job, later) {
+                Ok(()) => {
+                    self.shell.session().film_waits(*job, None);
+                    return false;
+                }
+                Err(e) => e,
             };
-            match begun {
-                Ok(()) => false,
-                Err(e) if matches!(e.kind, Kind::NotReady | Kind::Busy) => {
+            let waits_for = Later::waits_for(&e).filter(|w| !(is_new && *w == "drive"));
+            let waited = waits_for.map(|w| later.has_waited(w, films.patience()));
+            let e = match waited {
+                Some(Ok(())) => {
+                    self.shell.session().film_waits(*job, waits_for);
                     self.ctx.request_repaint();
-                    true
+                    return true;
                 }
-                Err(e) => {
-                    self.shell.session().end_job(*job, Err(e.clone()));
-                    last = Err(e);
-                    false
-                }
-            }
+                Some(Err(too_long)) => too_long,
+                None => e,
+            };
+            self.shell.session().end_job(*job, Err(e.clone()));
+            last = Err(e);
+            false
         });
         last
+    }
+
+    fn begin_film(&self, films: &Films, job: JobId, later: &Later) -> Result<(), Error> {
+        let off = self.shell.session().called_off_by(job);
+        if off.is_some() {
+            return Err(crate::films::cancelled(off));
+        }
+        let mut views = self.views.borrow_mut();
+        // Not under the hands of somebody who drives: that needs the computer.
+        if !self.shell.session().state().drive.is_on() {
+            views.iter_mut().for_each(|v| v.load_unseen());
+        }
+        films.begin_later(self.ctx, self.shell, &views, later, job)
     }
 }
 
@@ -481,7 +503,7 @@ fn deed(s: &Spec) -> Option<&'static str> {
     }
     Some(match s.name {
         "calls.cancel" | "jobs.cancel" | "events.subscribe" => return None,
-        "video.export" => "began to save a video",
+        "video.export" => "started a video",
         "edit.undo" => "took something back",
         "edit.redo" => "did something again",
         "ghosts.follow" => "chose what to watch",
@@ -620,7 +642,7 @@ impl Door {
     pub fn cancel_films(&self, session: &mut Session) {
         for g in &self.all {
             for job in session.films_of(g.seat.who()) {
-                session.call_off_film(job);
+                session.call_off_film(job, OffBy::Person);
             }
         }
     }
@@ -707,7 +729,7 @@ impl Door {
             later: &self.later,
         };
         // Whoever waits for one is told by its job.
-        let _ = here.begin_films();
+        let _ = here.begin_films(false);
         // What was done since the last turn is answered first.
         for g in &mut self.all {
             g.answer_waiting(&here);

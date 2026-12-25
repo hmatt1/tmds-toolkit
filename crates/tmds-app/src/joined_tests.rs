@@ -854,6 +854,32 @@ fn without_a_folder_programs_save_no_videos() {
     let later = later.expect("an answer");
     assert_eq!(later["possible"], false);
     assert!(later["why"].is_string(), "{later}");
+    // With a folder it can ask what it would be. That waits as well, or says that nobody knows yet.
+    let folder = tmds_rpc::VideosFolder::choose(&s.dir.0).expect("a good one");
+    s.a.app.choose_videos_folder(Some(&folder));
+    s.a.app.films.the_encoder_is_late(true);
+    let asks = std::thread::spawn(move || {
+        let dry = |wait| Options {
+            dry_run: true,
+            wait,
+            ..Options::default()
+        };
+        let to = json!({ "to": { "app": "a" } });
+        let now = p.call("video.export", to.clone(), &dry(Some(false)), &never);
+        (now, p.call("video.export", to, &dry(None), &never), p)
+    });
+    for _ in 0..30 {
+        s.turn();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!asks.is_finished(), "it waits for the encoder");
+    s.a.app.films.the_encoder_is_late(false);
+    s.until("the answers", |_| asks.is_finished());
+    let (now, later, mut p) = asks.join().expect("no panic");
+    let now = now.expect("as far as anybody knows");
+    assert_eq!(now["dry_run"], true);
+    assert!(now["possible"].is_null() && now["sound"].is_null(), "{now}");
+    assert_eq!(later.expect_err("none here").why(), Some("no_encoder"));
     s.session()
         .call(Caller::Person, "drive.start", json!({}))
         .expect("begins");
@@ -988,12 +1014,21 @@ mod videos {
                 (&would["dry_run"], &would["pictures"], &would["job"]),
                 (&json!(true), &json!(31), &Json::Null)
             );
+            // It has waited until that is known.
+            assert_eq!(
+                (&would["possible"], &would["sound"]),
+                (&json!(true), &json!("inside"))
+            );
             p.ask("video.export", small("race")).expect("saves")
         });
         assert_eq!(
             (&first["state"], &first["file"], &first["pictures"]),
             (&json!("done"), &json!("race 2.mp4"), &json!(31)),
             "{first}"
+        );
+        assert_eq!(
+            (&first["sound"], &first["warning"]),
+            (&json!("inside"), &Json::Null)
         );
         assert!(!first.to_string().contains("Videos of programs"));
         assert_eq!(names(&folder), ["race 2.mp4", "race.mp4"]);
@@ -1004,7 +1039,7 @@ mod videos {
         assert_eq!(s.a.app.host.door.videos().used().0, bytes("race 2.mp4"));
         s.turn();
         s.a.says("Film maker: ");
-        s.a.says("began to save a video");
+        s.a.says("started a video");
 
         // It goes on without being waited for.
         let mut other = s.a.app.host.caller();
@@ -1028,6 +1063,10 @@ mod videos {
         // Nobody else's business, and one at a time.
         let its = job.clone();
         let asked = std::thread::spawn(move || {
+            for ask in ["jobs.get", "jobs.wait"] {
+                let e = other.ask(ask, json!({ "job": its })).expect_err(ask);
+                assert_eq!(e.kind, Kind::NotFound, "{ask}: {e}");
+            }
             let e = other.ask("jobs.cancel", json!({ "job": its }));
             let busy = other.ask("video.export", small("other"));
             (e.expect_err("not theirs"), busy.expect_err("busy"))
@@ -1082,7 +1121,8 @@ mod videos {
             });
             assert_eq!(is.kind, Kind::Cancelled);
             assert_eq!(names(&folder), Vec::<String>::new());
-            p
+            // Whether it was the person: then it is not to begin again.
+            (is.why() == Some("the_persons"), p)
         };
         // By itself. The answer comes when it is over.
         let (job, p) = begin(&mut s);
@@ -1091,18 +1131,18 @@ mod videos {
             p.ask("jobs.cancel", json!({ "job": its })).expect("stops")
         });
         assert_eq!(off["state"], "failed");
-        drop(is_over(&mut s, p, job));
+        assert!(!is_over(&mut s, p, job).0);
         // The person, on the card, which lies over the line at the bottom; and with the button there.
         let (job, p) = begin(&mut s);
         s.a.frames(3);
         s.a.click("Cancel the video");
-        drop(is_over(&mut s, p, job));
+        assert!(is_over(&mut s, p, job).0);
         let (job, p) = begin(&mut s);
         s.a.frames(3);
         s.a.click("Programs");
         s.a.frames(3);
         s.a.click("Cancel");
-        drop(is_over(&mut s, p, job));
+        assert!(is_over(&mut s, p, job).0);
         s.a.frames(3);
         s.a.click("Programs");
         s.a.frames(3);
@@ -1110,7 +1150,8 @@ mod videos {
         let (job, p) = begin(&mut s);
         s.a.frames(3);
         s.a.click("No more videos");
-        let p = is_over(&mut s, p, job);
+        let (is_theirs, p) = is_over(&mut s, p, job);
+        assert!(is_theirs);
         let (e, p) = s.while_it(p, |p| {
             p.ask("video.export", small("race"))
                 .expect_err("not any more")
@@ -1215,9 +1256,120 @@ mod videos {
         assert_eq!(busy.why(), Some("video"));
         let (job, p) = s.while_it(p, begin);
         assert_eq!(names(&folder), Vec::<String>::new());
+        let waits_for = |s: &mut Shared, p, job: &Json| {
+            let job = job.clone();
+            s.turn();
+            s.while_it(p, move |p| {
+                let is = p.ask("jobs.get", job).expect("known");
+                assert_eq!((&is["state"], &is["done"]), (&json!("running"), &json!(0)));
+                is["waits_for"].clone()
+            })
+        };
+        let (is, p) = waits_for(&mut s, p, &job);
+        assert_eq!(is, "track");
+        // The person begins to drive before it could begin: it waits for them, however long that takes.
+        s.a.app.films.wait_so_long(Duration::from_millis(1));
+        s.session()
+            .call(Caller::Person, "drive.start", json!({}))
+            .expect("begins");
         s.a.app.films.the_track_is_late(false);
-        let (done, _p) = s.while_it(p, |p| p.ask("jobs.wait", job).expect("saves"));
+        std::thread::sleep(Duration::from_millis(20));
+        let (is, p) = waits_for(&mut s, p, &job);
+        assert_eq!(is, "drive");
+        s.a.app.films.wait_so_long(Duration::from_secs(60));
+        s.session()
+            .call(Caller::Person, "drive.stop", json!({}))
+            .expect("stops");
+        let (done, p) = s.while_it(p, |p| p.ask("jobs.wait", job).expect("saves"));
         assert_eq!(done["file"], "race.mp4");
+        // A track that is never there: this one ends, and nobody else is kept waiting because of it.
+        s.a.app.films.the_track_is_late(true);
+        s.a.app.films.wait_so_long(Duration::from_millis(50));
+        let (e, p) = s.while_it(p, |p| {
+            p.ask("video.export", small("race")).expect_err("never")
+        });
+        assert_eq!((e.kind, e.why()), (Kind::Failed, Some("track_not_built")));
+        s.a.app.films.the_track_is_late(false);
+        let (done, _p) = s.while_it(p, |p| p.ask("video.export", small("race")).expect("saves"));
+        assert_eq!(done["file"], "race 2.mp4");
+    }
+
+    /// Where the encoder can do no sound it is a file beside the film: that is said, and it counts.
+    #[test]
+    #[ignore = "needs TMDS_ROM"]
+    fn a_silent_video_has_its_sound_beside_it() {
+        let mut s = Shared::that_films("join-films-silent");
+        let folder = s.allow_videos();
+        s.a.app.films.the_encoder_is_silent();
+        // And what a killed app has left there is offered to be removed.
+        let old = "old.mp4.tmds-video-encoding1";
+        std::fs::write(folder.join(old), b"").expect("a file");
+        let p = s.a.app.host.caller();
+        let (done, _p) = s.while_it(p, |p| p.ask("video.export", small("race")).expect("saves"));
+        assert_eq!(
+            [&done["file"], &done["sound"], &done["sound_file"]],
+            [&json!("race.mp4"), &json!("file"), &json!("race.wav")],
+            "{done}"
+        );
+        assert_eq!(names(&folder), [old, "race.mp4", "race.wav"]);
+        s.turn();
+        s.a.says("An earlier video in this folder was not finished.");
+        let read = |n: &str| std::fs::read(folder.join(n)).expect("reads");
+        let (film, sound) = (read("race.mp4"), read("race.wav"));
+        assert!(sound.starts_with(b"RIFF"));
+        s.turn();
+        let written = (film.len() + sound.len()) as u64;
+        assert_eq!(s.a.app.host.door.videos().used().0, written);
+        let about = done["about_bytes"].as_u64().expect("a number");
+        assert!(about > sound.len() as u64 + 2000, "{about}");
+    }
+
+    /// Under the name of the folder that the person has chosen there is another one by now: nothing is written into that.
+    #[test]
+    #[ignore = "needs TMDS_ROM"]
+    fn a_folder_that_was_exchanged_gets_no_videos() {
+        let mut s = Shared::that_films("join-films-exchanged");
+        let [chosen, first, other] = ["chosen", "first", "other"].map(|n| s.dir.0.join(n));
+        let link = |to: &Path| {
+            let _ = std::fs::remove_dir(&chosen);
+            let mut c = Command::new("cmd");
+            let made = c.args(["/c", "mklink", "/J"]).arg(&chosen).arg(to).output();
+            assert!(made.expect("runs").status.success() && chosen.is_dir());
+        };
+        for f in [&first, &other] {
+            std::fs::create_dir(f).expect("a folder");
+        }
+        link(&first);
+        let folder = tmds_rpc::VideosFolder::choose(&chosen).expect("a good one");
+        s.a.app.choose_videos_folder(Some(&folder));
+        let p = s.a.app.host.caller();
+        let (done, p) = s.while_it(p, |p| p.ask("video.export", small("race")).expect("saves"));
+        assert_eq!(done["file"], "race.mp4");
+        link(&other);
+        let (e, _p) = s.while_it(p, |p| {
+            p.ask("video.export", small("race")).expect_err("not there")
+        });
+        assert_eq!(e.why(), Some("folder_changed"), "{e}");
+        assert!(e.message.contains("choose it again"), "{e}");
+        assert_eq!(names(&first), ["race.mp4"]);
+        assert_eq!(names(&other), Vec::<String>::new());
+        std::fs::remove_dir(&chosen).expect("the link");
+    }
+
+    /// A path that is too long for Windows' encoder is called that, and not a folder that is gone.
+    #[test]
+    #[ignore = "needs TMDS_ROM"]
+    fn a_path_can_be_too_long() {
+        let mut s = Shared::that_films("join-films-long");
+        let deep = s.dir.0.join("d".repeat(120)).join("e".repeat(60));
+        std::fs::create_dir_all(&deep).expect("a folder");
+        let folder = tmds_rpc::VideosFolder::choose(&deep).expect("a good one");
+        s.a.app.choose_videos_folder(Some(&folder));
+        let p = s.a.app.host.caller();
+        let (e, _p) = s.while_it(p, |p| p.ask("video.export", small(&"n".repeat(90))));
+        let e = e.expect_err("too long");
+        assert_eq!(e.why(), Some("path_too_long"), "{e}");
+        assert_eq!(names(&deep), Vec::<String>::new());
     }
 
     /// `tmds` with `--join`, which answers line by line.
@@ -1257,12 +1409,16 @@ mod videos {
             got.expect("there")
         }
 
+        fn send(&mut self, line: &Json) {
+            let line = line.to_string() + "\n";
+            std::io::Write::write_all(&mut self.to, line.as_bytes()).expect("writes");
+        }
+
         /// The result of this call, and the events that came before it.
         fn ask(&mut self, s: &mut Shared, method: &str, params: Json) -> (Json, Vec<Json>) {
             let line =
                 json!({ "jsonrpc": "2.0", "id": method, "method": method, "params": params });
-            let line = line.to_string() + "\n";
-            std::io::Write::write_all(&mut self.to, line.as_bytes()).expect("writes");
+            self.send(&line);
             let mut events = Vec::new();
             loop {
                 let l = self.next(s);
@@ -1307,6 +1463,30 @@ mod videos {
             assert!(now >= last, "{e}");
             last = now;
         }
+        // What holds it back is told at once, and that nothing does any more.
+        s.a.app.films.the_track_is_late(true);
+        let mut params = small("Late");
+        params["to_step"] = json!(300);
+        let line = json!({ "jsonrpc": "2.0", "id": "late", "method": "video.export", "params": params, "options": { "wait": false } });
+        rpc.send(&line);
+        let (mut lines, mut job) = (Vec::new(), Json::Null);
+        while !lines.contains(&json!("jobs.finished")) {
+            let l = rpc.next(&mut s);
+            if l["id"] == "late" {
+                job = l["result"]["job"].clone();
+            } else if l["method"] == "jobs.changed" {
+                lines.push(l["params"]["waits_for"].clone());
+                if l["params"]["waits_for"] == "track" {
+                    s.a.app.films.the_track_is_late(false);
+                }
+            } else {
+                assert_eq!(l["params"]["job"], job);
+                lines.push(l["method"].clone());
+            }
+        }
+        lines.dedup();
+        let told = [json!("track"), Json::Null, json!("jobs.finished")];
+        assert_eq!(lines, told);
         // One line of a terminal.
         let tmds = tmds().to_string_lossy().into_owned();
         let args = [
@@ -1358,7 +1538,7 @@ mod videos {
         );
         rpc.end();
         let all = names(&folder);
-        assert_eq!(all, ["Seen.mp4", "Slowly 2.mp4", "Slowly.mp4"]);
+        assert_eq!(all, ["Late.mp4", "Seen.mp4", "Slowly 2.mp4", "Slowly.mp4"]);
         assert!(all.iter().all(|n| is_film(&folder.join(n))));
     }
 
@@ -1369,20 +1549,52 @@ mod videos {
         let mut s = Shared::that_films("join-films-room");
         let folder = s.allow_videos();
         s.a.app.host.door.videos().has_written(AT_ONCE - 1000);
+        const REFUSED: &str = "A video was refused";
+        // Whoever only asks is told the same, and the person hears nothing of it.
         let p = s.a.app.host.caller();
         let (e, p) = s.while_it(p, |p| {
-            p.ask("video.export", small("race")).expect_err("no room")
+            let dry = Options {
+                dry_run: true,
+                ..Options::default()
+            };
+            let e = p.call("video.export", small("race"), &dry, &never);
+            e.expect_err("no room")
         });
+        assert_eq!(e.why(), Some("used_up"));
+        s.a.frames(2);
+        assert!(!s.a.w.text.contains(REFUSED));
+        let refused = |s: &mut Shared, p| {
+            let refused = s.while_it(p, |p| {
+                p.ask("video.export", small("race")).expect_err("no room")
+            });
+            s.a.frames(3);
+            s.a.says(REFUSED);
+            refused
+        };
+        // The person can say no. Then it is not said again, until the next one.
+        let (_, p) = refused(&mut s, p);
+        s.click_last("No");
+        s.a.frames(3);
+        assert!(!s.a.w.text.contains(REFUSED));
+        // Nor is it if there are no videos any more.
+        let (_, p) = refused(&mut s, p);
+        s.a.click("No more videos");
+        for _ in 0..3 {
+            s.turn();
+        }
+        assert!(!s.a.w.text.contains(REFUSED));
+        s.a.click("Choose a folder for videos\u{2026}");
+        s.until("the folder", |s| s.a.app.videos_folder().is_some());
+        let (e, p) = refused(&mut s, p);
         assert_eq!((e.kind, e.why()), (Kind::NotAllowed, Some("used_up")));
         for part in ["20.0 GB each time", "shorter or smaller", "ask the person"] {
             assert!(e.message.contains(part), "{e}");
         }
         assert_eq!(names(&folder), Vec::<String>::new());
         s.a.frames(2);
-        s.a.says("There is no more room for videos");
         s.a.click("Allow 20.0 GB more");
         s.a.frames(2);
-        assert!(!s.a.w.text.contains("no more room for videos"));
+        assert!(!s.a.w.text.contains(REFUSED));
         std::fs::remove_dir(&folder).expect("removes");
         let (e, p) = s.while_it(p, |p| {
             p.ask("video.export", small("race")).expect_err("no folder")
@@ -1392,6 +1604,7 @@ mod videos {
             (Kind::Failed, Some("folder_gone")),
             "{e}"
         );
+        assert!(e.message.contains("the folder is not there"), "{e}");
         assert!(!e.message.contains("Videos of programs"), "{e}");
         assert!(!folder.exists());
         std::fs::create_dir(&folder).expect("a folder");
@@ -1414,7 +1627,7 @@ mod videos {
 #[test]
 fn the_folder_for_videos_is_remembered() {
     let dir = Folder::new("join-films-folder");
-    let folder = dir.0.to_str().expect("plain").to_owned();
+    let folder = tmds_rpc::VideosFolder::choose(&dir.0).expect("a good one");
     let memory = Memory::default();
     let open = |memory: &Memory| {
         let mut a = App::with([1100, 800], Box::new(memory.clone()));
@@ -1422,13 +1635,13 @@ fn the_folder_for_videos_is_remembered() {
         a
     };
     let mut a = open(&memory);
-    a.app.choose_videos_folder(Some(folder.clone()));
+    a.app.choose_videos_folder(Some(&folder));
     a.load();
     a.app.store_the_last();
     a.load();
     drop(a);
     let mut a = open(&memory);
-    assert_eq!(a.app.videos_folder(), Some(dir.0.clone()));
+    assert_eq!(a.app.videos_folder(), Some(folder));
     assert!(!a.app.host.door.is_open());
     a.app.act(&pages::Act::UsualSettings, &a.w.ctx);
     a.load();

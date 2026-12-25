@@ -122,12 +122,12 @@ pub const HELP: &[Help] = &[
     row(
         "jobs.get",
         r#"{ "job": "j1" }"#,
-        "`job`, `state` (`running`, `done`, `failed`), `ghost` that it has made, `error`. Of a video also `done` and `of`, in pictures (after the last one the file is put together), `file`: its name, `size`, `sound_file`.",
+        "`job`, `state` (`running`, `done`, `failed`), `ghost` that it has made, `error`. Of a video also `done` and `of`, in pictures (after the last one the file is put together), `waits_for`: what holds it back, the person's `drive`, their own `video`, or its `track`, which is still being built; and when it is there `file`: its name, `size`, `sound`: `inside`, `file` or `none`, `sound_file`, and `warning` if something of it is not as you wanted.",
     ),
     row(
         "jobs.wait",
         "{}",
-        "`state`: `done`, when nothing of yours is being worked on. With a `job` also that, and the `ghost` or the `file` that it has made, with its `size` and `sound_file`. If the job has failed, its error.",
+        "`state`: `done`, when nothing of yours is being worked on. With a `job` also that, and the `ghost` or the `file` that it has made, with its `size`, `sound`, `sound_file` and `warning`. If the job has failed, its error.",
     ),
     row(
         "jobs.cancel",
@@ -421,7 +421,7 @@ pub const HELP: &[Help] = &[
         row(
             "video.get_plan",
             r#"{ "from_step": 0, "to_step": 600, "size_px": [1280, 720] }"#,
-            "`from_step`, `to_step`, `length_s`, `pictures`, `size_px`, `about_bytes` (that many or fewer; `null` for numbered pictures), whether it is `possible` here and has `sound` and `music`, and `why` if something is missing.",
+            "`from_step`, `to_step`, `length_s`, `pictures`, `size_px`, `about_bytes` (mostly fewer, and at times a little more; `null` for numbered pictures), whether it is `possible` here and has `sound` and `music`, and `why` if something is missing.",
         ),
     ),
     only(
@@ -429,7 +429,7 @@ pub const HELP: &[Help] = &[
         row(
             "video.export",
             r#"{ "to": { "app": "race.mp4" }, "without": ["names"] }"#,
-            "`from_step`, `to_step`, `countdown`, `length_s`, `pictures`, `size_px`, `about_bytes`, and `job`, `state`. When it is there also `file`: its real name, `size` in bytes, and `sound_file` if its sound had to be a file beside it.",
+            "`from_step`, `to_step`, `countdown`, `length_s`, `pictures`, `size_px`, `about_bytes` (mostly fewer, and at times a little more), and `job`, `state`. When it is there also `file`: its real name, `size` in bytes, `sound`: `inside`, `file` or `none`, `sound_file` if it is a file beside it, and `warning` if something of it is not as you wanted. With `dry_run` `possible` and `sound` too, which are `null` with `wait: false` as long as nobody knows. If it is `cancelled` and `why` is `the_persons`, the person has stopped it: do not begin it again unless they ask you to.",
         ),
     ),
     row(

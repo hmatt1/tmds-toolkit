@@ -175,16 +175,49 @@ fn allowed(dir: &str) -> Result<PathBuf, String> {
     Ok(real)
 }
 
-/// Whether programs may have their videos put into this folder, which the person has chosen in the app. As it is remembered.
-///
-/// # Errors
-/// In words for them: it is one that is too much.
-pub fn videos_folder(chosen: &Path) -> Result<String, String> {
-    let dir = chosen
-        .to_str()
-        .ok_or("this folder has a name that cannot be written down: choose another one")?;
-    allowed(dir)?;
-    Ok(dir.to_owned())
+/// The folder that the person has chosen in the app for programs' videos.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VideosFolder {
+    /// As they have chosen it.
+    pub chosen: PathBuf,
+    /// Where that was then, whatever links were on the way. Videos go there and nowhere else.
+    pub real: PathBuf,
+}
+
+/// Why no video goes into it now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotThatFolder {
+    Gone,
+    /// Under its name there is another one, or it has become one that nobody may choose.
+    Another,
+}
+
+impl VideosFolder {
+    /// # Errors
+    /// In words for them: it is one that is too much.
+    pub fn choose(chosen: &Path) -> Result<Self, String> {
+        let unwritten = "this folder has a name that cannot be written down: choose another one";
+        let real = allowed(chosen.to_str().ok_or(unwritten)?)?;
+        real.to_str().ok_or(unwritten)?;
+        Ok(Self {
+            chosen: chosen.to_owned(),
+            real,
+        })
+    }
+
+    /// Whether it is still that one. It asks the disk, which may take its time.
+    ///
+    /// # Errors
+    /// It is not.
+    pub fn check(&self) -> Result<(), NotThatFolder> {
+        let real = fs::canonicalize(&self.chosen).map_err(|_| NotThatFolder::Gone)?;
+        let is_allowed = Self::choose(&self.chosen).is_ok_and(|now| now == *self);
+        if real == self.real && is_allowed {
+            Ok(())
+        } else {
+            Err(NotThatFolder::Another)
+        }
+    }
 }
 
 /// The longest name of a video, in letters.
@@ -545,15 +578,25 @@ pub mod tests {
         let own = at.join("tmds-toolkit").join("videos");
         fs::create_dir_all(&own).expect("a folder");
         fs::write(at.join("file"), "x").expect("a file");
-        assert_eq!(
-            videos_folder(&at).as_deref(),
-            Ok(at.to_str().expect("plain"))
-        );
+        let good = VideosFolder::choose(&at).expect("a good one");
+        assert_eq!((&good.chosen, good.check()), (&at, Ok(())));
         let drive = at.ancestors().last().expect("a drive");
         for bad in [&own, &at.join("file"), &at.join("none"), &drive.into()] {
-            videos_folder(bad).expect_err("not that one");
+            VideosFolder::choose(bad).expect_err("not that one");
         }
+        // Remembered, and since then it has become another one, one that nobody may choose, or none.
+        let another = VideosFolder {
+            real: at.join("elsewhere"),
+            ..good.clone()
+        };
+        assert_eq!(another.check(), Err(NotThatFolder::Another));
+        let toolkits = VideosFolder {
+            chosen: own.clone(),
+            real: fs::canonicalize(&own).expect("there"),
+        };
+        assert_eq!(toolkits.check(), Err(NotThatFolder::Another));
         fs::remove_dir_all(&at).expect("removes");
+        assert_eq!(good.check(), Err(NotThatFolder::Gone));
     }
 
     fn ending(path: &str) -> &str {

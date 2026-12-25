@@ -60,9 +60,30 @@ pub struct FilmMade {
     pub film: FilmFile,
     /// Its sound, where that had to be a file of its own.
     pub sound: Option<FilmFile>,
+    /// Whether it has its sound in it.
+    pub is_heard: bool,
+    /// What of it is not as it was wanted, for whoever has asked for it.
+    pub warning: Option<String>,
+}
+
+/// Who does not want a film any more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OffBy {
+    /// Whoever has asked for it, or they are gone.
+    Caller,
+    Person,
 }
 
 impl FilmMade {
+    /// Where its sound is: `inside`, a `file` beside it, or `none`.
+    pub fn sound_is(&self) -> &'static str {
+        match (self.is_heard, &self.sound) {
+            (true, _) => "inside",
+            (false, Some(_)) => "file",
+            (false, None) => "none",
+        }
+    }
+
     pub fn bytes(&self) -> u64 {
         let all = [Some(&self.film), self.sound.as_ref()];
         all.into_iter().flatten().filter_map(|f| f.size).sum()
@@ -329,7 +350,15 @@ mod tests {
             path: file.clone(),
             size: Some(7),
         };
-        p.0.end_film(job, FilmMade { film, sound: None });
+        p.0.end_film(
+            job,
+            FilmMade {
+                film,
+                sound: None,
+                is_heard: true,
+                warning: None,
+            },
+        );
         assert_eq!(p.0.job(job), Some(&JobState::Done));
         assert_eq!(p.0.made_file(job), Some(file.as_path()));
         // Other programs are not told whose folder it is.
@@ -363,7 +392,19 @@ mod tests {
             let params = serde_json::json!({ "job": job.to_string() });
             s.call(one, "jobs.get", params).expect("known")
         };
+        // Nobody else is told of it, not even that there is one; the person is.
+        let ask = |s: &mut Session, who| {
+            let params = serde_json::json!({ "job": theirs.to_string() });
+            s.call(who, "jobs.get", params).map(|j| j["state"].clone())
+        };
+        let e = ask(&mut p.0, other).expect_err("another one's");
+        assert_eq!(e.kind, Kind::NotFound);
+        assert_eq!(ask(&mut p.0, Caller::Person).expect("known"), "running");
+        p.0.film_waits(theirs, Some("drive"));
+        assert_eq!(is(&mut p.0, theirs)["waits_for"], "drive");
+        p.0.film_waits(theirs, None);
         let now = is(&mut p.0, theirs);
+        assert!(now["waits_for"].is_null());
         assert_eq!(
             [&now["state"], &now["done"], &now["of"]],
             ["running".into(), 3.into(), serde_json::Value::from(90)].each_ref()
@@ -372,6 +413,9 @@ mod tests {
         let off = |s: &Session| [mine, theirs, last].map(|j| s.is_called_off(j));
         assert_eq!(off(&p.0), [false, true, false]);
         assert_eq!(is(&mut p.0, theirs)["state"], "running");
+        assert_eq!(p.0.called_off_by(theirs), Some(OffBy::Caller));
+        p.0.call_off_film(theirs, OffBy::Person);
+        assert_eq!(p.0.called_off_by(theirs), Some(OffBy::Person));
         p.0.caller_left(one);
         assert_eq!(off(&p.0), [false, true, true]);
         // Of one that is over nothing is said any more.
@@ -386,10 +430,16 @@ mod tests {
         let made = FilmMade {
             film,
             sound: Some(sound),
+            is_heard: false,
+            warning: None,
         };
         p.0.end_film(theirs, made);
         assert_eq!(p.0.film_made(theirs).map(FilmMade::bytes), Some(7));
-        assert_eq!(is(&mut p.0, theirs)["sound_file"], "a.wav");
+        let over = is(&mut p.0, theirs);
+        assert_eq!(
+            (&over["sound_file"], &over["sound"]),
+            (&"a.wav".into(), &"file".into())
+        );
         assert_eq!(off(&p.0), [false, false, true]);
     }
 

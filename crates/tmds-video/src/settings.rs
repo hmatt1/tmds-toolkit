@@ -172,7 +172,8 @@ impl Settings {
         LEVELS.iter().find(fits).map(|l| l.0)
     }
 
-    /// About how many bytes the film will have, or fewer. Encoders keep to their number of bits only more or less, and stay below it where little moves.
+    /// About how many bytes the film will have: mostly fewer, as encoders stay below their number of bits where little moves, and at times a little more, as they keep to it
+    /// only more or less.
     #[must_use]
     pub fn about_bytes(&self) -> u64 {
         let clock = self.clock();

@@ -75,6 +75,7 @@ fn path(path: &Path) -> To {
     To::Path {
         path: path.into(),
         if_there: tmds_video::IfThere::Refuse,
+        folder: None,
     }
 }
 
@@ -387,10 +388,7 @@ fn the_persons_film_comes_before_a_programs() {
     };
     let begin = |w: &Window, v: &TracksView, name: &str, to: i64, program: Option<&str>| {
         let job = w.host.shell().session().begin_film(Caller::Connection(1));
-        let whose = Whose {
-            job: Some(job),
-            program: program.map(str::to_owned),
-        };
+        let whose = Whose::of(job, program.map(str::to_owned));
         let film = |o: &crate::tracks::film::FilmOrder| v.race_film(&w.ctx, o);
         let to_there = path(&place.0.join(name));
         (
@@ -419,8 +417,14 @@ fn the_persons_film_comes_before_a_programs() {
             w.text
                 .contains("a program: This video waits until yours is saved.")
         );
+        films.turn(&w.ctx, &w.host);
+        let waits_for = |job| w.host.shell().session().film_waits_for(job);
+        assert_eq!([theirs_job, mine_job].map(waits_for), [Some("video"), None]);
         if stops {
-            w.host.shell().session().call_off_film(theirs_job);
+            w.host
+                .shell()
+                .session()
+                .call_off_film(theirs_job, tmds_session::OffBy::Caller);
         }
         let patience = Patience::new();
         while state(&w, mine_job) == Some(JobState::Running) {
@@ -1028,6 +1032,7 @@ fn write_the_browsers_film() {
         let to = To::Path {
             path: to.clone(),
             if_there: tmds_video::IfThere::Replace,
+            folder: None,
         };
         match films.export(&w.ctx, &w.host, &v, with.clone(), to) {
             Ok(_) => break,

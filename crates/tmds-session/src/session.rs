@@ -18,7 +18,7 @@ use crate::commands::{
 use crate::document::{Document, EditCx, Part, Value, Whose};
 use crate::drive::{Check, Driving, Ended, Preparing, UpTo, Wheel};
 use crate::error::{Error, Kind};
-use crate::film::FilmMade;
+use crate::film::{FilmMade, OffBy};
 use crate::history::{By, Caller, Hands, History};
 use crate::jobs::{Ask, Import, JobId, JobState, Jobs, Outcome, Over, Slice, Target, What, gone};
 use crate::kept::{Drives, LastDrive, Stored};
@@ -585,15 +585,40 @@ impl Session {
     }
 
     /// Nobody wants this film any more. It is being made until whoever makes it has ended it ([`Session::end_job`]).
-    pub fn call_off_film(&mut self, job: JobId) {
-        if let Some(f) = self.jobs.film_job_mut(job) {
-            f.is_off = true;
+    pub fn call_off_film(&mut self, job: JobId, by: OffBy) {
+        if let Some(f) = self.jobs.film_job_mut(job)
+            && f.off != Some(OffBy::Person)
+        {
+            f.off = Some(by);
         }
     }
 
     pub fn is_called_off(&self, job: JobId) -> bool {
+        self.called_off_by(job).is_some()
+    }
+
+    /// Who does not want it any more. If the person is one of them, it is they: whoever has asked for it is not to begin again.
+    pub fn called_off_by(&self, job: JobId) -> Option<OffBy> {
         let runs = matches!(self.job(job), Some(JobState::Running));
-        runs && self.jobs.film_job(job).is_some_and(|f| f.is_off)
+        self.jobs.film_job(job).filter(|_| runs)?.off
+    }
+
+    /// Whether this is a film of somebody else: they are not told that there is one. The person is.
+    pub fn is_anothers_film(&self, job: JobId, who: Caller) -> bool {
+        let whose = self.jobs.whose_film(job);
+        whose.is_some_and(|w| w != who) && who != Caller::Person
+    }
+
+    /// What holds a film back: `drive`, `video`, `track`. `None`: it goes on.
+    pub fn film_waits(&mut self, job: JobId, what_for: Option<&'static str>) {
+        if let Some(f) = self.jobs.film_job_mut(job) {
+            f.waits_for = what_for;
+        }
+    }
+
+    pub fn film_waits_for(&self, job: JobId) -> Option<&'static str> {
+        let runs = matches!(self.job(job), Some(JobState::Running));
+        self.jobs.film_job(job).filter(|_| runs)?.waits_for
     }
 
     pub fn end_job(&mut self, job: JobId, result: Result<(), Error>) {

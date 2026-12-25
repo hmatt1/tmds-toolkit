@@ -2417,6 +2417,12 @@ pub struct JobIs {
     pub done: Option<u64>,
     /// And how many it will have.
     pub of: Option<u64>,
+    /// What holds it back while it is `running`: the person's `drive`, their own `video`, or its `track`, which is still being built.
+    pub waits_for: Option<&'static str>,
+    /// Where the sound of a video that is there is: `inside`, a `file` beside it, or `none`.
+    pub sound: Option<&'static str>,
+    /// What of it is not as it was wanted.
+    pub warning: Option<String>,
     pub error: Option<Error>,
 }
 
@@ -2427,7 +2433,9 @@ pub fn last_part(path: &std::path::Path) -> Option<String> {
 
 impl JobsGet {
     fn get(self, s: &Session) -> Result<JobIs, Error> {
-        let state = s.job(self.job);
+        let state = s
+            .job(self.job)
+            .filter(|_| !s.is_anothers_film(self.job, s.asker()));
         let state = state.ok_or_else(|| Error::new(Kind::NotFound, "there is no such job"))?;
         let (state, error) = match state {
             JobState::Running => ("running", None),
@@ -2442,6 +2450,9 @@ impl JobsGet {
             sound_file: sound.and_then(|f| last_part(&f.path)),
             done: progress.map(|p| p.0),
             of: progress.map(|p| p.1),
+            waits_for: s.film_waits_for(self.job),
+            sound: made.map(crate::film::FilmMade::sound_is),
+            warning: made.and_then(|m| m.warning.clone()),
             job: self.job.to_string(),
             state,
             ghost: s.made(self.job).map(|k| k.to_string()),

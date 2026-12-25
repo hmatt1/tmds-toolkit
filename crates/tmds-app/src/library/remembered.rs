@@ -241,19 +241,29 @@ impl Remembered {
 }
 
 impl TmdsApp {
-    /// The folder that the person has chosen for programs' videos.
+    /// The folder that the person has chosen for programs' videos. What is remembered without its real place is no choice: it could be any folder by now.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn videos_folder(&self) -> Option<std::path::PathBuf> {
-        let folder = self.desk.remembered.views.get(VIDEOS)?.as_str()?;
-        Some(std::path::PathBuf::from(folder)).filter(|f| f.is_absolute())
+    pub(crate) fn videos_folder(&self) -> Option<tmds_rpc::VideosFolder> {
+        let there = self.desk.remembered.views.get(VIDEOS)?;
+        let path = |name: &str| {
+            let path = std::path::PathBuf::from(there.get(name)?.as_str()?);
+            path.is_absolute().then_some(path)
+        };
+        Some(tmds_rpc::VideosFolder {
+            chosen: path("folder")?,
+            real: path("real")?,
+        })
     }
 
     /// `None`: programs save no videos any more.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn choose_videos_folder(&mut self, folder: Option<String>) {
+    pub(crate) fn choose_videos_folder(&mut self, folder: Option<&tmds_rpc::VideosFolder>) {
         let views = &mut self.desk.remembered.views;
         match folder {
-            Some(f) => views.insert(VIDEOS.into(), f.into()),
+            Some(f) => {
+                let both = serde_json::json!({ "folder": f.chosen, "real": f.real });
+                views.insert(VIDEOS.into(), both)
+            }
             None => views.remove(VIDEOS),
         };
     }

@@ -339,6 +339,90 @@ fn write_film_review_renders() {
     }
 }
 
+/// The *Programs* card while a program saves a video, and after one was refused.
+#[cfg(windows)]
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
+fn write_programs_video_review_renders() {
+    let dir = folder();
+    let Some(shared) = gpu("write_programs_video_review_renders") else {
+        return;
+    };
+    let videos = dir.join("Videos of programs");
+    std::fs::create_dir_all(&videos).expect("a folder");
+    for size in [DESKTOP, PHONE] {
+        let mut a = App::with_the_game(&shared, size, &dir);
+        a.click_if_there("OK");
+        // As it is chosen in a dialog, without the long form of a path.
+        let shown = videos
+            .to_str()
+            .expect("plain")
+            .trim_start_matches(r"\\?\")
+            .to_owned();
+        let chosen = tmds_rpc::VideosFolder::choose(shown.as_ref()).expect("a good one");
+        a.app.choose_videos_folder(Some(&chosen));
+        a.app.host.door.folder = Some(dir.join("join"));
+        a.app.host.door.let_in().expect("on");
+        let mut program = a.app.host.caller();
+        let film = json!({ "to": { "app": "race" }, "size_px": [1280, 720], "speed": 0.25 });
+        let asks = |mut p: crate::host::door::Remote, film: serde_json::Value| {
+            std::thread::spawn(move || (p.ask("video.export", film).map(drop), p))
+        };
+        let hello = std::thread::spawn(move || {
+            let name = json!({ "name": "Film maker" });
+            program.ask("app.hello", name).expect("hello");
+            program
+        });
+        let turn = |a: &mut App<'_>| {
+            let ctx = a.w.ctx.clone();
+            a.app.serve_programs(&ctx);
+            a.frame();
+        };
+        let patience = Patience::new();
+        while !hello.is_finished() {
+            turn(&mut a);
+            patience.check("hello");
+        }
+        let work = asks(hello.join().expect("no panic"), film.clone());
+        let is_at = |a: &App<'_>| {
+            let all = a.app.host.door.guests(&a.app.host.shell().session());
+            all.first().and_then(|g| g.films)
+        };
+        while is_at(&a) < Some(12) {
+            turn(&mut a);
+            patience.check("a part of it");
+        }
+        let app = &mut a.app;
+        a.w.click("More\u{2026}", |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+        for _ in 0..40 {
+            turn(&mut a);
+        }
+        a.save("programs_1_video");
+        a.tell("programs_1_video");
+        a.press_only("Cancel the video");
+        while !work.is_finished() {
+            turn(&mut a);
+            patience.check("the end of it");
+        }
+        a.app.host.door.videos().has_written(19_999_000_000);
+        let work = asks(work.join().expect("no panic").1, film);
+        while !work.is_finished() {
+            turn(&mut a);
+            patience.check("the refusal");
+        }
+        for _ in 0..5 {
+            turn(&mut a);
+        }
+        a.save("programs_2_refused");
+        a.tell("programs_2_refused");
+        a.app.stop_programs();
+    }
+    let _ = std::fs::remove_dir_all(&videos);
+    let _ = std::fs::remove_dir_all(dir.join("join"));
+}
+
 /// The way to a race on a phone, upright and on its side, and on a tablet: from the first page to the finish and what comes after it. What can be pressed
 /// there and is smaller than a finger is written down.
 #[test]
