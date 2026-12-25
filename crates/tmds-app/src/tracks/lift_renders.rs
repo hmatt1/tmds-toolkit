@@ -305,7 +305,9 @@ fn write_lifted_blocks() {
                         path: model_file(picture.model).to_ascii_lowercase(),
                         usage: Use::Model,
                     };
-                    let all = others.borrow_mut().convert(&stage.plan, &spec, &read);
+                    let all = others
+                        .borrow_mut()
+                        .convert(stage.plan.colours(), &spec, &read);
                     (picture, cut_out(&all.expect("converts").model, &picture))
                 };
                 let gpu = r.upload(&model(&game, &lifted, &paint)).expect("upload");
