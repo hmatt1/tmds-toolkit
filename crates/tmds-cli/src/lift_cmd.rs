@@ -240,6 +240,11 @@ fn told(on: &On<'_>, recipe: &Recipe, lifted: &Lifted) -> String {
             m(lifted.told.highest)
         ));
     }
+    if lifted.told.lowest <= -400 {
+        say(
+            "It goes 4 m down or more: a car that drives below it can be pulled up through the road.",
+        );
+    }
     if lifted.told.is_in_its_pillar {
         say(&format!(
             "It goes down to {} m, into its own pillar: raised, the car hits that.",
@@ -268,6 +273,12 @@ fn told(on: &On<'_>, recipe: &Recipe, lifted: &Lifted) -> String {
         let env = on.game.tracks.catalog.env(on.block.environment);
         if env.pieces[&on.block.id].combo_parts.is_some() {
             say("Raised it stands on pillars, and one can be under the hole.");
+        }
+        let has_place = |r: &Role| *r != Role::Finish;
+        if env.roles_of(on.block.id).iter().any(has_place) {
+            say(
+                "A car is put down on this block, at the start or behind a checkpoint. If the hole is there, nobody can drive the track.",
+            );
         }
     }
     let has = |g: Ground| fields.clone().any(|f| *f == Some(g));

@@ -468,6 +468,39 @@ pub fn hole_cases() -> Vec<HoleCase> {
     let mut near = ONE_CELL.to_vec();
     near.splice(1..1, [-8 * M + NEAR, NEAR + 1, 8 * M]);
     near.sort_unstable();
+    // A plate of 1 x 2 cells with boxes of one field, all of whose walls look outwards.
+    let mut boxes = Made::default();
+    let plate = [
+        [x0, 0, -16 * M],
+        [x0, 0, 48 * M],
+        [x1, 0, 48 * M],
+        [x1, 0, -16 * M],
+    ];
+    boxes.face(plate, 0);
+    for (n, (i, j)) in [(2, 3), (4, 3), (3, 2), (3, 4), (3, 3), (5, 12)]
+        .into_iter()
+        .enumerate()
+    {
+        let [x, z] = [i, j].map(|k| (4 * k - 16) * M);
+        let round = [
+            (x, z),
+            (x, z + 4 * M),
+            (x + 4 * M, z + 4 * M),
+            (x + 4 * M, z),
+            (x, z),
+        ];
+        for w in round.windows(2) {
+            let [(ax, az), (bx, bz)] = [w[0], w[1]];
+            let high = 2 * M;
+            boxes.face(
+                [[ax, 0, az], [bx, 0, bz], [bx, high, bz], [ax, high, az]],
+                1 + n as i16,
+            );
+        }
+    }
+    let mut wide = Made::default();
+    let [x0, x1, z0, z1] = [-48 * M - 660, 16 * M + 660, -16 * M - 660, 80 * M + 660];
+    wide.face([[x0, 0, z0], [x0, 0, z1], [x1, 0, z1], [x1, 0, z0]], 6);
     vec![
         // All the way across, 8 m long, through all layers; the sign is in it.
         (
@@ -498,6 +531,52 @@ pub fn hole_cases() -> Vec<HoleCase> {
             holes(&|i, j| (i * 3 + j) % 5 == 0),
             false,
             file!("on-a-hill"),
+        ),
+        // Boxes with their walls on the lines, one beside a hole on each side, one in it, and one in another cell.
+        (
+            "boxes-on-lines",
+            boxes.hzc(),
+            lift([1, 2], &|_, _| 0),
+            Grounds::new([1, 2], &[None; 2 * FIELDS * FIELDS]).expect("fields"),
+            Holes::new(
+                [1, 2],
+                &(0..2 * FIELDS * FIELDS)
+                    .map(|n| [(3, 3), (5, 12)].contains(&(n / (2 * FIELDS), n % (2 * FIELDS))))
+                    .collect::<Vec<_>>(),
+            )
+            .expect("fields"),
+            false,
+            file!("boxes-on-lines"),
+        ),
+        // Where an end is shut and steep, so that the block is cut at its border as well.
+        (
+            "at-a-steep-end",
+            road_with_a_sign().hzc(),
+            lift(one, &|i, _| [0, 200, 300, 300, 300, 300, 300, -200, 0][i]),
+            none(),
+            holes(&|i, j| (i == 0 || i == 7) && (2..5).contains(&j)),
+            false,
+            file!("at-a-steep-end"),
+        ),
+        (
+            "two-by-three",
+            wide.hzc(),
+            lift([2, 3], &|i, j| ((i * j) % 7 * 20) as i32),
+            Grounds::new([2, 3], &[None; 6 * FIELDS * FIELDS]).expect("fields"),
+            Holes::new(
+                [2, 3],
+                &(0..6 * FIELDS * FIELDS)
+                    .map(|n| {
+                        matches!(
+                            (n / (3 * FIELDS), n % (3 * FIELDS)),
+                            (0..=1, 22..) | (9, 7..=9)
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .expect("fields"),
+            false,
+            file!("two-by-three"),
         ),
         // On the ground there are none.
         (

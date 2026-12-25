@@ -37,6 +37,8 @@ Make a block of your own without Blender, drive over it a second later, and in t
   - So a block has both forms, as in the game, and one edit is for both: **what is below 0 is simply level in the form for the ground.** *Dip* and *Hole* are grey there, and say why in one sentence. **They are grey for a block that is the same at both heights as well** (`can_dip`), as that counts as standing on the ground: Rally's plain road is one, its castle road is not.
   - A hole one level up: 4 m long every car gets over it at every speed (2.5).
 
+  - **A dip of 4 m or more,** and somebody drives on the ground below it: the game can pull that car up through the road. The editor says so.
+
 ### 1.2 How coarse
 
 **A point every 4 m: 9 x 9 for a block of one cell.** The outer rows belong to the ends and sides (3). Between the points everything is flat: *what one sees is exactly what one drives on*, corners included. Hills of the same height, cut more and less finely (tried):
@@ -192,10 +194,11 @@ DS a borrowed picture takes room of its own.
 
 - The block is cut along each line between a hole and what is none, after the lines of the lift and of the ground.
 - **Then everything whose middle is in the field is taken out,** at every height and whichever way it looks: road, kerb, underside, and a bridge above. What reaches beyond the block goes with its last field.
+- **An upright face on a line between two fields belongs to the one behind it:** a box beside a hole keeps its wall towards the hole, and one in the hole goes with all its walls. 101 of the raised forms have such faces (counted).
 - **The rim gets no wall in what is driven on.** The game's own raised roads have none, and a car that falls short by a little is lifted onto the road there. With a wall of only 30 cm it crashes at full speed instead: over a hole of 12 m Stadium's car then hits at 51 and 73 m/s, where it bumps or hits at 7 without one (tried).
 - **What is seen has a rim of 30 cm,** in the colours of its edge, so that the road does not look like paper. That is only look.
 - **On the ground there are none:** that form stays as it was, and is not in the file. *Hole* is grey where *Dip* is.
-- Four files in `tests/data/holes-*.hzc`, in WebAssembly as well; with the game one checksum over all 227 forms that are raised, with three patterns.
+- Seven files in `tests/data/holes-*.hzc`, in WebAssembly as well; with the game one checksum over all 227 forms that are raised, with three patterns.
 
 **What the car makes of it,** across the whole road, one level up (tried):
 
@@ -208,6 +211,7 @@ DS a borrowed picture takes room of its own.
 
 - **So a first click makes one field long,** and longer ones belong behind a ramp or a jump.
 - **Rally's raised blocks stand on pillars** (23 blocks), and one can be under the hole: the editor has to say so.
+- **Where a car is put down there is no hole:** on a start, a multilap or a checkpoint the game looks for the road up to 10 m below that place, and without one nobody can drive the track. The rule refuses nothing; the editor greys that field out, and `tmds blocks lift` says it.
 
 ## 3. Joins
 
@@ -351,6 +355,19 @@ Four sketches were drawn by a script, with a road of our own and with the ways t
 ```
 
 **At 390 points** the picture is above, the four tools and the ready shapes are below, and *Higher* and *Lower* are at the right edge, where a thumb is. The three sentences of the trial car become one, for the worst.
+
+### 7.2 What it is made of (step 1, planned)
+
+1. **A mode of the Tracks view, as the builder is,** and not of the page *Blocks*: the picture with its light, the test drive and the race are there. *Change this block* on the page *Blocks* and beside a chosen block in the builder lead into it, and *Back* leads to where one came from.
+2. **From the builder, unchanged:** the picture (`Screen`, `Stage`), the camera (`Orbit`, `building_place`), its bars, the phone's three layouts, the way into a test drive and back (`drive_on`, `begin_test_drive`, `end_test_drive`).
+3. **The block is the session's,** as a built track is: `Value::Block` beside `Value::Track` in the document (`tmds-session/src/document.rs`). So undo and redo are there. Commands: `own.new`, `own.open`, `own.close`, `own.shape`, `own.lift`, `own.set`, and `own.get` and `own.try` to ask.
+4. **New in `tmds-session`:** `own/mod.rs` (the block: base, recipe, name), `own/commands.rs`, `own/tests.rs`.
+5. **New in `tmds-app/src/tracks/shape/`:** `mod.rs` (the mode), `place.rs` (points, ends and the trial cars' ways as lines, and pulling a point), `bars.rs` (shapes, height, length, the sentences, the line for the DS), `trial.rs` (the three trial cars, and taking the wheel), `look.rs` (the lifted look as a model).
+6. **The track in the picture** is made for it: straight, block, straight, one level up or on the ground, wearing the block (`Track::wearing`). The same track with a longer way before it is the test drive's.
+7. **Taking the wheel** a second before the block needs one thing that is not there: a drive that begins with buttons somebody else has held. `Course::take_the_wheel` has it; the session needs a way to begin with it (`DriveStart`).
+8. **One place in common with the models' author:** the picture has to draw another model for some pieces. Today that is `mine` in `Stage::instances`, for a `.glb` in place of the game's. While a point is being pulled the look is new in each picture, so it does not go through a `.glb`: what is needed is *these draws have this model*, whoever has made it.
+9. **Theirs, not built here:** opening, storing and listing a `.tmdsblock`, *Use it on this track*, and drives on such a track. The editor gives them a `BlockFile` with shapes and recipe, and takes one. **Until then** what is made goes with the window, and the bar says so.
+10. **Not in it:** *Ground*, *Put on* and *Paint* are grey with *Later*; holes are not mentioned.
 
 ## 8. Where it is kept, and whom one can give it to
 
