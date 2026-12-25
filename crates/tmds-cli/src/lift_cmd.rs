@@ -6,13 +6,14 @@ use std::sync::Arc;
 
 use tmds_core::blocks::lift::{Border, FIELDS, Ground, Join, Kind, Lifted, Ready, can_dip, forms};
 use tmds_core::blocks::{
-    Base, BlockFile, BlockName, Day, Lift, MAX_RECIPE, OwnBlock, Part, Recipe, Thing,
+    Base, BlockFile, BlockName, Day, Lift, Look, MAX_RECIPE, OwnBlock, Part, Recipe, Shape, Thing,
 };
 use tmds_core::cars::CarLibrary;
 use tmds_core::pieces::Role;
 use tmds_core::rom::Rom;
 use tmds_core::tracks::TrackLibrary;
 use tmds_core::vfs::Vfs;
+use tmds_models::lifted::look_file;
 use tmds_sim::trial::{Course, Game, RUN_UPS, kmh};
 
 use crate::blocks_cmd::{look, new_id, read, today};
@@ -110,17 +111,43 @@ pub fn lift(args: &LiftArgs) -> Result<String> {
     let lifted = recipe.make(&tracks.catalog, &files)?;
     recipe.note(&lifted);
 
-    let part = |shape: &Option<_>| Part {
-        shape: Option::clone(shape),
-        ..Part::default()
+    let catalog = &tracks.catalog;
+    let on = On { game, block };
+    let read_file = |path: &str| files(path).ok();
+    let models = tmds_models::open::Game {
+        catalog,
+        cars: &cars,
+        colours: &tmds_models::race_colours(&read_file)?,
+        read: &read_file,
     };
+    // What is seen of it: so it is there in a copy of the game, too, and in any program that knows no recipe.
+    let part = |is_raised: bool, shape: &Option<Shape>, recipe: &Recipe| -> Result<Part> {
+        let look = match shape {
+            None => None,
+            Some(_) => {
+                let turn = on.course(is_raised).or_else(|| on.course(!is_raised));
+                let turn = turn.map_or(1, |p| p.turn);
+                let made = look_file(block, is_raised, recipe, turn, &models);
+                let made = made.map_err(|e| format!("its look can't be made: {e}"))?;
+                Some(Look::new(&made))
+            }
+        };
+        Ok(Part {
+            shape: shape.clone(),
+            look,
+            ..Part::default()
+        })
+    };
+    let ground = part(false, &lifted.ground, &recipe)?;
+    let raised = part(true, &lifted.raised, &recipe)?;
+    recipe.note_look(false, ground.look.as_ref());
+    recipe.note_look(true, raised.look.as_ref());
     let own = OwnBlock {
         environment: block.environment,
         stands_for: block.id,
-        ground: part(&lifted.ground),
-        raised: part(&lifted.raised),
+        ground,
+        raised,
     };
-    let catalog = &tracks.catalog;
     let piece = &catalog.env(block.environment).pieces[&block.id];
     let size = catalog.shape(piece).ok_or("it has no footprint")?.size;
     let mut file = BlockFile::new(own, new_id(), &args.name, size);
@@ -128,13 +155,12 @@ pub fn lift(args: &LiftArgs) -> Result<String> {
         Some(d) => Day::parse(d).ok_or_else(|| format!("{d:?} is not a date like 2026-12-24"))?,
         None => today()?,
     });
-    file.made_from.add(Thing::Block(block), true, false);
+    file.made_from.add(Thing::Block(block), true, true);
     file.set_recipe(&recipe);
     file.fits(catalog)?;
     let bytes = file.write()?;
 
     // Before anything is written: a trial that fails leaves nothing behind.
-    let on = On { game, block };
     let words = trials(&on, &file.block)? + &told(&on, &recipe, &lifted);
     let text = look(&file, Some(&args.game))?.text;
     write(&args.output, &bytes)?;

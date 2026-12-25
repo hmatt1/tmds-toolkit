@@ -46,6 +46,7 @@ use objects::{note, without_number};
 pub use of_a_block::{
     BlockLook, NoLook, block_looks, drawn, ds_looks, is_lifted, look_stands_for, not_as_seen,
 };
+pub(crate) use original::block_at;
 pub use original::{ByName, Game, box_for_size, car_for_size};
 pub use room::in_the_real_game;
 use shapes::{FARTHEST, InFile, MAX_CORNERS, Maker, Pictures};

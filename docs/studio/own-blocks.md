@@ -408,7 +408,7 @@ Saves elsewhere cannot be seen, so the sentence is always said: *Give the copy a
 
 **What is still missing before a look may go into a patch.** Comparing (1.2) is there; this is not:
 
-1. **A decision: what is enough?** Nothing found is no proof. One way: nothing found, no picture that is alike, *and* the person says that they have made all of it themselves; and that stands in the patch's remark with their name.
+1. **What is enough. Decided on 2026-12-25, not built:** nothing found, no picture that is alike, *and* the person says that they have made all of it themselves. That stands in the patch's remark with their name. Nothing found alone is no proof.
 2. **The game's other pictures:** those of its menus and its fonts are not compared.
 3. **What really goes into the patch is the file for the DS,** and not the `.glb`. Two kinds have to be refused for good, or compared themselves: one with lamps of the game's block in it (`has_the_games_lamps`), and a ready one of a newer writer, whose own pictures nobody here has looked at.
 4. **The one place that asks:** `GameCopy::patch` asks each block by itself, so that no button can forget it, and `tmds-core` opens no look. It has to get what was compared together with the checksums of exactly those looks, and refuse any other.
@@ -511,6 +511,33 @@ The meshes were read out of the running game's memory in all four. Nobody has dr
 - **The other way,** a track that was built in a copy's own editor: whoever reads its save needs that copy beside it, to know what the numbers mean. Not built either. Until then `saves track` says that there is no such block, *piece id 198 is not in the Stadium catalog*. `saves show` needs no game and cannot know it.
 - **Two copies of one person that were both made like a third** are two lines from then on. Each keeps the numbers of the third, but what came later can meet. A save belongs to its own line.
 
+### 7.10 The look of a lifted block
+
+**`tmds blocks lift` writes it into the file:** `ground.glb` and `raised.glb`, one for each form with a shape of its own, near and in the distance in the same file, with the paint, and their checksums in the recipe's `made`. So a hill is seen in a copy of the game, and by every program that knows no recipe.
+
+- **It is for one's own computer.** The game's shape and pictures are in it: `made_from` says `"look": true`, `something_of_the_game` is `yes`, and neither *Share* nor a patch takes it.
+- **The arrows of a boost** go the way of the road (`LiftedBase::turn`), as far as the trial car knows one there.
+- **Paint without a look is refused** by `into-game`, as before. The way out for a file from before: `tmds blocks lift` with the `recipe.json` out of it.
+- **What a DS has to draw** is said for each look, by `check` and `into-game`: triangles and squares, and corners. For programs `looks_on_the_ds` has `polygons`, `corners` and `bytes`. Beyond the most that one of the game's blocks has it is said, too.
+
+**Tried with all 469 forms of the editor's blocks,** level, and as a hill of 1 m with a stripe of each ground:
+
+| | |
+|---|---|
+| Through to the DS's form | all of them, near, and the 450 that have a model for the distance |
+| A level one beside the game's own look | the same polygons in all, the same corners in 466, two more or less in 3 |
+| Light | No corner has a colour of its own, unless the game's block has some, so the light is the game's at each time of day |
+| The lamps of a start | all in the file |
+| Pictures that the DS's file only names | each is loaded before the first block, with its colours: in the environment's `textureBatch`, or as the landscape's ground |
+| Drawn from the DS's form beside the window's picture, five blocks at three times of day (640 x 480) | 1312 pixels clearly different at most, single ones at edges |
+
+**Two things came out of that,** and hold for every look, not only for lifted ones ([model-import.md](model-import.md) 14):
+
+- **The landscape's ground costs nothing:** the game loads `misc/<ground>` before the blocks and keeps it (read, `trackSceneLoad`). So grass in the Stadium and sand in the Desert take no room for pictures, and keep their size.
+- **Gloss goes by the material's name:** the game has a list of eleven that do not shine, `DirtRoad` and `RallyGrass` among them. A second material made from such a one was called `own_...` and shone. It gets another name of that list now.
+
+**Not seen yet in the real game** (the emulator is off): any of this. What to look at first: a hill, near and far, and the moment one takes over from the other; two side by side; grass and boost in each environment, with the landscape's grass still there; the same at sunset and one level up; in the game's editor; and a track with ten hills.
+
 ## 8. In the window
 
 A `.tmdsblock` is opened like any file: dropped, picked, or out of the library. Its page says what it is, and **Use it on a track** puts it in place of the game's block, on the open track and on each one that is opened after it, until somebody takes it away or closes the window.
@@ -521,6 +548,7 @@ A `.tmdsblock` is opened like any file: dropped, picked, or out of the library. 
 |---|---|---|
 | `tmds_models::lifted::LiftedBase::new(BlockName, is_raised, catalog, colours, read)` | One form of a block of the game, ready to be lifted: once for each form and time of day | here, **for both** |
 | `LiftedBase::model(&self, &Recipe, read) -> Result<RenderModel, String>` | Its look by a recipe, grounds and holes included: as often as somebody pulls at a point | here, **for both** |
+| `tmds_models::lifted::look_file(BlockName, is_raised, &Recipe, turn, &Game) -> Result<Vec<u8>, String>` | That look as a `.glb`, near and in the distance, for the block's file (7.10). 35 ms at most. Then `Recipe::note_look`, and `made_from` with `look: true` | here, **for both** |
 | `SourceView::use_block(&mut self, &Rc<BlockFile>) -> Result<(), String>` | *Use it on a track.* The view goes to a track that has the block, if the open one has none | here |
 | `TracksView::wear(Option<MyBlock>)` | The one place that puts a block on the tracks of the window, or takes it away | here |
 | `TmdsApp::keep_block(&BlockFile, before: Option<&Meant>) -> Result<String, String>` | Stores it, and gives back what the library calls it then (8.4), or says why it can't. `before`: the thing in the library of which this is the next version | here; the editor calls it a second after the last change |
@@ -531,7 +559,7 @@ A `.tmdsblock` is opened like any file: dropped, picked, or out of the library. 
 
 ### 8.2 On the track
 
-- **Seen:** its look, for the ground and for raised. **A block of the editor has no look in its file, only shapes and a recipe:** then the game's block is shown, lifted by that recipe, if the shapes are still those that came out of it (`made`). Else one sees the game's block and drives on the shape, and the line above the picture says so.
+- **Seen:** its look, for the ground and for raised. **A block that was lifted is shown by its recipe,** as the game's block in the light of each time of day, if the shapes are still those that came out of it (`made`), and the look as well if the file has one. A look that `made` does not name was changed elsewhere, and is what is seen. Else one sees the game's block and drives on the shape, and the line above the picture says so.
 - **Driven on:** the track is placed with `Track::wearing`. With a shape of its own it is another track, known by its layout (4.3): no medals and no ghosts of the game, and its own best times. With a look alone nothing of that changes.
 - **A puzzle** can't have another ground yet: the game's block stays, and that is said.
 - **In the builder** a test drive has the game's block, if yours has a shape: with another ground it would be another track than the one that is being built. With a look alone it is there.

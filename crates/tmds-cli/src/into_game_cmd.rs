@@ -18,7 +18,7 @@ use tmds_core::vfs::Vfs;
 use tmds_models::open::{ds_looks, is_lifted};
 
 use crate::block_looks::{
-    looks_of, other_ground_of, seen_of, sentences, shown_long, unseen_paint, why_not,
+    looks_of, on_the_ds, other_ground_of, seen_of, sentences, shown_long, unseen_paint, why_not,
 };
 use crate::blocks_cmd::{open, read, shown};
 
@@ -424,6 +424,9 @@ pub fn into_game(args: &IntoGameArgs) -> Result<String> {
                 .unwrap_or("the game's block, since yours is only a look")
         );
         t += &seen(file, has_one);
+        if let Some(what) = on_the_ds(looks) {
+            let _ = writeln!(t, "  - A DS draws {what}.");
+        }
         for s in sentences(looks) {
             let _ = writeln!(t, "  - {s}");
         }

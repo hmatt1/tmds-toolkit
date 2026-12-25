@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use eframe::egui;
-use tmds_core::blocks::{BlockFile, Recipe};
+use tmds_core::blocks::{BlockFile, Look, Recipe};
 use tmds_core::tracks::TrackKind;
 use tmds_core::tracks::{self as core, Track, TrackSource};
 use tmds_models::open::{Game, LookAt, Opening, StandsFor, Subject, look_stands_for, open};
@@ -74,7 +74,13 @@ impl TracksView {
         let mut seen = [None, None];
         for (is_raised, seen) in [false, true].into_iter().zip(&mut seen) {
             let part = file.block.part(is_raised);
-            if let Some(look) = &part.look {
+            // A look that came out of the recipe is in the file for others. Here the recipe counts: it is seen in the light of each time of day.
+            let is_ours = |l: &Look| {
+                recipe
+                    .as_ref()
+                    .is_some_and(|r| r.has_made_look(is_raised, l))
+            };
+            if let Some(look) = part.look.as_ref().filter(|l| !is_ours(l)) {
                 let opened = open(look.bytes(), &Opening::default());
                 let opened = opened.map_err(|e| format!("its look can't be opened: {e}"))?;
                 let at = LookAt {
@@ -222,7 +228,7 @@ impl TracksView {
     }
 
     /// What of the game a `.glb` is held against.
-    fn with_game<T>(&self, f: impl FnOnce(&Game<'_>) -> T) -> Option<T> {
+    pub(super) fn with_game<T>(&self, f: impl FnOnce(&Game<'_>) -> T) -> Option<T> {
         let DataState::Ready(data) = &self.state else {
             return None;
         };

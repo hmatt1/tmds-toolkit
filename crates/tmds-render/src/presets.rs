@@ -67,8 +67,8 @@ impl ModelKind {
     }
 }
 
-/// Track material names whose specular becomes 0 (`model_resource.cpp:406-411`).
-const NO_SPECULAR: [&str; 11] = [
+/// Track material names whose specular becomes 0 (`model_resource.cpp:406-411`): the game goes by the whole name, in whatever case.
+pub const NO_SPECULAR: [&str; 11] = [
     "Cliff",
     "DirtRoad_LOD",
     "DirtRoad",

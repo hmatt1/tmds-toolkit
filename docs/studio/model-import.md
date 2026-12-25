@@ -261,7 +261,7 @@ DsPicture  = Game { name, size } | Own { name, size, colours: Vec<Rgb5>, has_hol
 ```rust
 // tmds_models::open
 pub fn game_look(glb: &[u8], at: LookAt, game: &Game, own: OwnPictures) -> Result<GameLook, String>;
-pub const LOOK_WRITER: u32 = 1;
+pub const LOOK_WRITER: u32 = 2;                                    // 2: the landscape's pictures, and what does not shine
 
 LookAt   { environment, id: u8, raised: bool, far: bool }          // where it is to go
 GameLook { bytes: Vec<u8>, replaces: Vec<String>, polygons, corners, picture_bytes, said: Vec<String>, has_the_games_lamps: bool }
@@ -275,10 +275,11 @@ pub fn block_looks(file: &BlockFile, game: &Game) -> Result<Vec<BlockLook>, NoLo
 - **The same input always gives the same bytes,** on every computer, and `LOOK_WRITER` goes up when that changes. A test holds the checksums of two files. The steps between colours are a table for that: one of 65,536 inputs lay so near to a step that a power worked out elsewhere could have fallen on the other side.
 - **Where it stands:** turned back as it was saved. A file made from another block stands in the same first cell as that did.
 - **Each material** is that of the game's block, with what somebody has changed: which sides are seen, how solid it is, how its picture goes on. Light and haze are the game's to give. Where the picture lies is worked into the corners, so no texture matrix is needed, but for the few that reflect.
+- **What does not shine** the game knows by the material's name alone (`Model::setupMaterials`): eleven names. If one of these is there in two looks, the second one gets another name of the list that is still free. If none is left, it is said that it shines.
 - **Strips:** first those that have the fewest others beside them, each as long as can be. **Only what is different is sent:** a colour, a direction or a place on the picture stays until there is another one.
-- **`TEX0`:** if a model has one, the game takes all of its pictures from there, by their number. So all are named, in the model's order. Those of the game are loaded already and found by name; in their place there is one grey picture of 8 x 8, once for all. The screens where the environment's would not be loaded yet (`isNotCanvasMode`) do not exist: nobody ever sets display mode 6
+- **`TEX0`:** if a model has one, the game takes all of its pictures from there, by their number. So all are named, in the model's order. Those of the game are loaded already and found by name: all of the environment's blocks, and the ground around the track; in their place there is one grey picture of 8 x 8, once for all. The screens where the environment's would not be loaded yet (`isNotCanvasMode`) do not exist: nobody ever sets display mode 6
   (read). 4, 16 or 256 colours, whatever is enough.
-- **Refused in words:** more than 2048 triangles or squares, or 6144 corners, which is all that a picture holds; more than 255 materials; larger than the DS can count. **Only said:** more than the largest of the game's blocks, and more bytes of pictures than are left in a race.
+- **Refused in words:** more than 2048 triangles or squares, or 6144 corners, which is all that a picture holds; more than 255 materials; larger than the DS can count. **Only said:** more polygons or corners than the largest of the game's blocks, and more bytes of pictures than are left in a race.
 - **Nobody gets a file that we cannot read ourselves:** each is read back, and every byte of it has to be accounted for.
 
 **Proven, in this order:**

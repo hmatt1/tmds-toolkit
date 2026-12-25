@@ -200,7 +200,7 @@ fn looks_come_into_a_copy_of_the_game() {
     let text = good(&["blocks", "check", &both, "--game", &rom]);
     assert!(
         text.contains(
-            "Its look comes along into a copy of the game.\n  - Its look on the ground: "
+            "Its look comes along into a copy of the game.\n  - A DS draws on the ground 1 triangles and squares with 4 corners; on the ground, in the distance 1 "
         ),
         "{text}"
     );
@@ -893,7 +893,30 @@ fn a_block_is_lifted() {
     assert!(!text.contains("newer version"), "{text}");
     let first = open(&one);
     let recipe = first.recipe().unwrap().unwrap();
-    assert_eq!(recipe.made.len(), 2);
+    // Two shapes, and what is seen of them.
+    let names: Vec<&str> = recipe.made.keys().map(String::as_str).collect();
+    assert_eq!(
+        names,
+        ["ground.glb", "ground.hzc", "raised.glb", "raised.hzc"]
+    );
+    for (raised, part) in [(false, &first.block.ground), (true, &first.block.raised)] {
+        assert!(recipe.has_made_look(raised, part.look.as_ref().unwrap()));
+        assert!(!recipe.has_made_look(!raised, part.look.as_ref().unwrap()));
+    }
+    for part in [
+        "The file says that it was made from the game's block sta/0x02.",
+        "not for giving away",
+        "Its look comes along into a copy of the game.\n  - A DS draws on the ground ",
+    ] {
+        assert!(text.contains(part), "no {part:?} in {text}");
+    }
+    // One sees what one drives on.
+    assert!(
+        !text.contains("floats")
+            && !text.contains("sinks up to")
+            && !text.contains("no look of its own"),
+        "{text}"
+    );
     let again = |recipe: &[u8], out: &str| {
         let recipe = f.file("recipe.json", recipe);
         tmds(&[
@@ -1351,7 +1374,7 @@ fn looks_are_compared_with_the_ground_and_the_game() {
     assert!(pictures.len() > 1 && pictures.iter().all(|p| p["is_the_same"] == true));
     for part in [
         "triangles of its look on the ground are exactly those of the game's ",
-        "in its look on the ground is the picture ",
+        "10 of the 11 pictures in its look on the ground are the game's.",
         "not for giving away",
     ] {
         assert!(text.contains(part), "no {part:?} in {text}");
@@ -1424,7 +1447,33 @@ fn paint_that_nobody_would_see_is_refused() {
     let into = |file: &str, more: &[&str]| {
         tmds(&[&["blocks", "into-game", file, "--game", &rom], more].concat())
     };
+    // With its look it is seen there.
     let (code, text, err) = into(&hill, &[]);
+    assert_eq!((code, &err[..]), (0, ""));
+    assert!(
+        text.contains("Seen: yours.\n") && text.contains("A DS draws on the ground "),
+        "{text}"
+    );
+    let bare = |file: &str, out: &str| {
+        let out = f.path(out);
+        good(&[
+            "blocks",
+            "make",
+            "--game",
+            &rom,
+            "--new-version-of",
+            file,
+            "--without",
+            "ground-look",
+            "--without",
+            "raised-look",
+            "-o",
+            &out,
+        ]);
+        out
+    };
+    // As the versions before made it, and the block editor still does.
+    let (code, text, err) = into(&bare(&hill, "bare.tmdsblock"), &[]);
     assert_eq!((code, &err[..]), (0, ""));
     let says = "The real game does not show what you have lifted: one sees its own block as it was, and the car drives over your hill as if through the air.";
     assert!(text.contains(says), "{text}");
@@ -1445,11 +1494,37 @@ fn paint_that_nobody_would_see_is_refused() {
     };
     let green = painted(Ground::Grass, "green.tmdsblock");
     let copy = f.path("green.nds");
+    let (code, text, err) = into(&green, &[]);
+    assert_eq!((code, &err[..]), (0, ""));
+    assert!(!text.contains("drives on grass and sees road"), "{text}");
+    let j = good(&["blocks", "check", &green, "--game", &rom, "--json"]);
+    let j: Value = serde_json::from_str(&j).unwrap();
+    assert_eq!(
+        (&j["something_of_the_game"], &j["says_made_from"]),
+        (&json!("yes"), &json!(["sta/0x02"]))
+    );
+    let ds = j["looks_on_the_ds"].as_array().unwrap();
+    assert_eq!(ds.len(), 4, "near and far, at both heights");
+    assert!(
+        ds.iter()
+            .all(|l| l["polygons"].as_u64() > Some(4)
+                && l["corners"].as_u64() > l["polygons"].as_u64()),
+        "{ds:?}"
+    );
+    // And never in a patch.
+    let patch = f.path("green.bps");
+    let (code, _, err) = into(&green, &["--patch", &patch]);
+    assert!(
+        code == 1 && err.contains("something of the game is in it") && !Path::new(&patch).exists(),
+        "{err}"
+    );
+    let green = bare(&green, "plain-green.tmdsblock");
     let (code, _, err) = into(&green, &["-o", &copy]);
     for part in [
         "Green: its painted ground would not be seen. On the ground: in the real game one drives on grass and sees road,",
         "on about 16 square metres, at x ",
-        "`--ground-look`, or take the paint away",
+        "`tmds blocks lift` with the recipe.json out of its file makes it anew",
+        "and `--ground-look`",
     ] {
         assert!(code == 1 && err.contains(part), "no {part:?} in {err}");
     }

@@ -61,6 +61,24 @@ fn hill(v: &TracksView, centimetres: i16) -> BlockFile {
     block(v, 0x02, |_| (), Kind::Hill, centimetres)
 }
 
+/// As `tmds blocks lift` writes it: with the look that comes out of the recipe.
+fn with_look(v: &TracksView, file: &BlockFile) -> BlockFile {
+    let mut file = file.clone();
+    let mut recipe = file.recipe().expect("a recipe").expect("a good one");
+    let mut block = OwnBlock::clone(&file.block);
+    let name = file.stands_for();
+    for (raised, part) in [(false, &mut block.ground), (true, &mut block.raised)] {
+        let made = v.with_game(|game| {
+            tmds_models::lifted::look_file(name, raised, &recipe, 1, game).expect("a look")
+        });
+        part.look = Some(Look::new(&made.expect("the game")));
+        recipe.note_look(raised, part.look.as_ref());
+    }
+    file.block = Arc::new(block);
+    file.set_recipe(&recipe);
+    file
+}
+
 fn use_it(w: &mut Window, v: &mut TracksView, file: BlockFile) {
     v.use_block(&Rc::new(file)).expect("it can be used");
     settle_whole(w, v);
@@ -122,6 +140,16 @@ fn a_lifted_block_is_seen() {
             println!("SAY {track} {time:?}: {off} pixels are the hill's");
             assert!((60..40_000).contains(&off), "{track} {time:?}: {off}");
             assert_eq!(differ(&mine, &shoot_as_it_is(&mut v)), 0);
+            // With the look that came out of its recipe in the file it is the same picture, in the light of this time of day.
+            let written = with_look(&v, &file);
+            use_it(&mut w, &mut v, written);
+            v.set_mode(Mode::Overview);
+            settle_whole(&mut w, &mut v);
+            assert_eq!(
+                differ(&mine, &shoot_as_it_is(&mut v)),
+                0,
+                "{track} {time:?}"
+            );
         }
         w.click("Take it away", |ui| v.ui(ui));
         settle_whole(&mut w, &mut v);

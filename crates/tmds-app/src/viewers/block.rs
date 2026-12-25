@@ -45,11 +45,11 @@ fn thing(t: &Thing) -> String {
     }
 }
 
-/// What a file has for one height.
+/// What a file has for one height. `is_lifted`: what is seen came out of its recipe.
 fn part(p: &Part, is_lifted: bool) -> String {
     let seen = match (&p.look, is_lifted) {
-        (Some(_), _) => "a look of its own",
-        (None, true) => "the game's block, lifted",
+        (_, true) => "the game's block, lifted",
+        (Some(_), false) => "a look of its own",
         (None, false) => "the game's block",
     };
     match &p.shape {
@@ -186,7 +186,10 @@ impl BlockPage {
             }
             let made = |r: &tmds_core::blocks::Recipe| {
                 let shape = p.shape.as_ref();
-                r.is_understood() && shape.is_some_and(|s| r.has_made(is_raised, s))
+                let look = p.look.as_ref();
+                r.is_understood()
+                    && shape.is_some_and(|s| r.has_made(is_raised, s))
+                    && look.is_none_or(|l| r.has_made_look(is_raised, l))
             };
             let is_lifted = recipe.as_ref().is_some_and(made);
             page.rows.push((height, part(p, is_lifted)));

@@ -175,12 +175,13 @@ enum BlocksCommand {
     /// `tmds blocks lift --game GAME --block sta/0x02 --shape hill --name "Small hill" -o hill.tmdsblock`. What was done stands in the file as `recipe.json`: the height of a point every
     /// 4 m in centimetres, and the ground of each field. Change it as you like and give it back instead of --block and --shape.
     ///
-    /// So far only what is driven on is changed: the game's own block is seen there.
+    /// Its look is written into the file as well, near and in the distance, so it is seen in a copy of the game. The game's shapes and pictures are in that: the file is for your own
+    /// computer, not for giving away.
     Lift(Box<lift_cmd::LiftArgs>),
     /// Make a copy of your game with blocks of your own in it, for an emulator. Your ROM stays as it is; the copy is a new file. It is read again and compared before this says that it worked.
     ///
-    /// First it says which block takes the place of which, which of the game's tracks change, and whether there is room. Without --output and --patch that is all it does. For now
-    /// only what is driven on comes into the copy, and the look stays the game's.
+    /// First it says which block takes the place of which, which of the game's tracks change, and whether there is room. Without --output and --patch that is all it does. What a block
+    /// looks like comes along if its file has a look; else the game's block is seen there.
     IntoGame(into_game_cmd::IntoGameArgs),
     /// Make a copy of your game with blocks of your own beside the game's. Not offered yet (docs/studio/own-blocks.md 7.8): its words and its name may change.
     #[command(hide = true)]
