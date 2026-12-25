@@ -321,15 +321,19 @@ fn another_program_works_in_the_app() {
     s.switch_on();
     let child = s.child("works");
     let mut seen = Vec::new();
-    let child = s.until_it(child, "somebody", |s| {
+    // On a quick computer it is done before the window has drawn once: then the window says that it was here.
+    s.until("somebody", |s| {
         let text = &s.a.w.text;
         seen.extend(
             text.lines()
                 .filter(|l| l.contains("the test "))
                 .map(str::to_owned),
         );
-        seen.iter()
-            .any(|l| l.contains("is driving") || l.contains("is here, and drove"))
+        seen.iter().any(|l| {
+            ["is driving", "is here, and drove", "was here and"]
+                .iter()
+                .any(|w| l.contains(w))
+        })
     });
     s.see_out(child);
     {
