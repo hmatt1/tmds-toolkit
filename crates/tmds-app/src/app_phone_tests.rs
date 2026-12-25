@@ -447,16 +447,15 @@ fn building_on_a_phone() {
         a.run(8);
         let ctx = a.w.ctx.clone();
         crate::touch::set_used(&ctx, true);
-        let call = |a: &mut App, name: &str, params: serde_json::Value| {
-            let shell = a.app.host.shell();
-            let done = shell
-                .session()
-                .call(tmds_session::Caller::Person, name, params);
-            done.unwrap_or_else(|e| panic!("{name}: {e}"));
-        };
-        let new = serde_json::json!({ "environment": "stadium", "open": true });
-        call(&mut a, "build.new", new);
+        // From the list, which is open below the builder then. A tablet has it beside the track from the beginning.
+        if !a.w.text.contains("Build a track") {
+            a.tap("Stadium A1");
+        }
+        let below = a.app.back_deep(&ctx);
+        assert_eq!(below, 1, "{size:?}");
+        a.tap("Build a track");
         a.run(40);
+        assert_eq!(a.app.back_deep(&ctx), below + 1, "{size:?}");
         a.w.is_large_enough("building");
         let is_building = |a: &App| a.w.text.contains("Fits here");
         assert!(is_building(&a), "{size:?}:\n{}", a.w.text);
@@ -480,11 +479,15 @@ fn building_on_a_phone() {
         a.at_the_wheel();
         a.run(4);
         assert!(!is_building(&a));
+        // Whoever goes back twice quickly is not away from the page: each step has its entry.
+        assert_eq!(a.app.back_deep(&ctx), below + 2, "{size:?}");
         assert!(a.app.back(&ctx, true));
         a.run(10);
         assert!(is_building(&a), "{size:?}: back at building\n{}", a.w.text);
+        assert_eq!(a.app.back_deep(&ctx), below + 1, "{size:?}");
         assert!(a.app.back(&ctx, true));
         a.run(10);
+        assert_eq!(a.app.back_deep(&ctx), below, "{size:?}");
         assert!(
             !is_building(&a) && a.view() == "Tracks",
             "{size:?}\n{}",

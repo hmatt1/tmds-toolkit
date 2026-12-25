@@ -170,10 +170,11 @@ class Page:
                 f.write(base64.b64decode(self.ask("Page.captureScreenshot", format="png")["data"]))
 
 
-def reach(p, text, beside):
-    """Moves a page with the thumb, from beside this text, until another one is seen."""
-    for _ in range(25):
-        if any(text in t for t, _ in p.seen()):
+def reach(p, what, beside):
+    """Moves a page with the thumb, from beside this text, until another one is seen. `what`: that text, or what says of all that is seen whether it is there."""
+    is_there = what if callable(what) else lambda all: any(what in t for t in all)
+    for _ in range(40):
+        if is_there([t for t, _ in p.seen()]):
             return
         x, y = p.place(beside) if any(t.startswith(beside) for t, _ in p.seen()) else at
         at = (x, y)

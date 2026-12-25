@@ -130,6 +130,14 @@ pub trait SourceView {
     fn open_track(&mut self, _track: tmds_core::tracks::TrackSource) -> bool {
         false
     }
+    /// Opens a solution of a puzzle that is not here any more by its layout, if it is a view of tracks. Whether it is shown.
+    fn open_laid_out(
+        &mut self,
+        _track: tmds_core::tracks::TrackSource,
+        _layout: &tmds_core::ghosts::TrackLayout,
+    ) -> bool {
+        false
+    }
     /// These saves are open now. `arrived`: one that is to be shown. Whether this view shows the tracks in them.
     fn set_saves(&mut self, _saves: &[OpenSave], _arrived: Option<u32>) -> bool {
         false
@@ -159,6 +167,11 @@ pub trait SourceView {
     #[cfg(any(target_arch = "wasm32", test))]
     fn back(&mut self, _does: bool) -> bool {
         false
+    }
+    /// How many times "back" closes something here, one after the other: each needs an entry of its own in the browser's history.
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn back_deep(&mut self) -> usize {
+        usize::from(self.back(false))
     }
     /// On a phone that lies on its side the app's menu is beside the view, with room below it for the view's own ways.
     fn beside(&mut self, _ui: &mut egui::Ui) {}

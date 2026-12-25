@@ -277,6 +277,8 @@ struct TracksView {
     list: ghost_list::GhostList,
     editor: editor::Editor,
     builder: build::Builder,
+    /// The solution that was opened last by the layout in a drive's file, since it is not here any more.
+    laid_out: Option<(TrackSource, tmds_core::ghosts::TrackLayout)>,
     lab: physics::LabView,
     /// What the game draws over the picture.
     foreground: foreground::Foreground,
@@ -383,6 +385,7 @@ impl TracksView {
             list: ghost_list::GhostList::default(),
             editor: editor::Editor::default(),
             builder: build::Builder::default(),
+            laid_out: None,
             lab: physics::LabView::default(),
             foreground,
             rigs: None,
@@ -1903,6 +1906,14 @@ impl SourceView for TracksView {
         true
     }
 
+    fn open_laid_out(
+        &mut self,
+        track: TrackSource,
+        layout: &tmds_core::ghosts::TrackLayout,
+    ) -> bool {
+        self.show_laid_out(track, layout)
+    }
+
     fn set_saves(&mut self, saves: &[OpenSave], arrived: Option<u32>) -> bool {
         self.replace_saves(saves, arrived);
         true
@@ -1920,6 +1931,11 @@ impl SourceView for TracksView {
     #[cfg(any(target_arch = "wasm32", test))]
     fn back(&mut self, does: bool) -> bool {
         self.closes_the_last(does)
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn back_deep(&mut self) -> usize {
+        self.closes_one_after_the_other()
     }
 
     fn beside(&mut self, ui: &mut egui::Ui) {

@@ -228,13 +228,16 @@ impl TracksView {
                 w.button(egui::Button::new("To the end"), hover, || PhysicsStep {
                     steps,
                 });
-                let (is_stored, became) = {
+                let (is_stored, is_test, became) = {
                     let s = self.playback.state();
-                    (s.stores_finished(), what_became_of_it(&s))
+                    let is_test = s.drive.wheel().is_some_and(|w| w.is_test());
+                    (s.stores_this_drive(), is_test, what_became_of_it(&s))
                 };
                 let of_it = format!(" {became}");
                 let held = if has_finish && is_stored {
                     &of_it
+                } else if has_finish && is_test {
+                    " Your best time stays with the track."
                 } else if has_finish {
                     " You can still keep the finished drive: \"Keep the last drive\"."
                 } else {

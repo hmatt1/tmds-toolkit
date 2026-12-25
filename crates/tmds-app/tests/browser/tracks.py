@@ -7,13 +7,15 @@
 Without windows, muted, with throwaway profiles, from 127.0.0.1 (`run.py`; the way is `builds`, `found` and `unticked` in `walk.js`). The page goes right
 after a change, before that is stored: the next page has to have it, and so has the browser when it is started again, twice, and always as one track. With
 the box unticked three visits leave nothing behind. A test drive and a try from the middle are stored nowhere, a race on the same track is, and a storage
-that gives no answer holds up a change and loses nothing. Then the same with fingers, as a phone upright and on its side (`touch.py`), with both thumbs' fields.
+that gives no answer holds up a change and loses nothing. Then the same with fingers, as a phone upright and on its side (`touch.py`), with both thumbs' fields,
+the phone's "back" out of the drive and out of the builder, and a puzzle whose missing blocks somebody begins to build.
 It also measures the longest frame when a block is picked for the first time, whose model has to be loaded. `--keep` keeps pictures of the phone in a
 folder. Nothing leaves this computer.
 """
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -39,7 +41,8 @@ def with_fingers(p, size, keep, name):
     p.until("It is stored in this browser")
     p.tap("OK")
     if not any(t == "Build a track" for t, _ in p.seen()):
-        p.tap("List")
+        # On a phone the name of what is open leads to the others.
+        p.tap("Stadium A1")
     p.tap("Build a track")
     for n in (2, 3):
         time.sleep(0.6)
@@ -81,7 +84,57 @@ def with_fingers(p, size, keep, name):
     p.until("Fits here")
     p.up(1)
     p.until("4 of 126")
-    return "built and driven with fingers"
+    # So does the phone's own "back". Once more without a touch in between, and it leads out of the builder to the list, and not away from the page.
+    # The track is stored by itself.
+    p.tap("Test drive")
+    p.until("Gas")
+    touch.back(p, "the test drive")
+    p.until("Fits here")
+    p.until("4 of 126")
+    touch.back(p, "the builder")
+    p.until("Your tracks (1)")
+    p.until(lambda all: "Fits here" not in all)
+    solve(p, keep, name)
+    return "built, driven, and a puzzle begun, with fingers"
+
+
+def solve(p, keep, name):
+    """From the list, which is where the builder was left, to the first puzzle, and its missing blocks."""
+    # The first one: the other makes a new track.
+    p.down(9, next(at for t, at in p.seen() if t == "Stadium"))
+    time.sleep(0.06)
+    p.up(9)
+    p.until("Races: Practice")
+
+    def puzzles(texts):
+        """The rows below that heading."""
+        return [t for t in texts[texts.index("Puzzles") + 1:] if "\n" in t] if "Puzzles" in texts else []
+
+    # Two, so that the first one is seen whole.
+    touch.reach(p, lambda all: len(puzzles(all)) > 1, "Stadium A2")
+    time.sleep(0.5)
+    p.shot(keep, f"{name}_puzzles")
+    puzzle = puzzles([t for t, _ in p.seen()])[0].split("\n")[0]
+    p.tap(puzzle)
+    p.tap("Build the missing blocks")
+    left = re.compile(r"(\d+) of (\d+) left")
+
+    def stock(texts):
+        return next((tuple(map(int, m.groups())) for t in texts if (m := left.search(t))), None)
+
+    n, of = stock(p.until(stock))
+    if n != of:
+        raise RuntimeError(f"{puzzle}: {n} of {of} are left, and nobody has built anything")
+    time.sleep(0.6)
+    p.tap("Put it here")
+    p.until(lambda all: stock(all) == (of - 1, of))
+    p.shot(keep, f"{name}_puzzle")
+    touch.back(p, "the puzzle's builder")
+    # The puzzle has the way to go on with it, and all is as it was.
+    p.until("Go on building")
+    p.shot(keep, f"{name}_puzzle_left")
+    p.tap("Go on building")
+    p.until(lambda all: stock(all) == (of - 1, of))
 
 
 def phones(name, program, keep):

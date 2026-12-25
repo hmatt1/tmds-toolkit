@@ -476,6 +476,30 @@ fn a_puzzle_with_a_finger() {
     }
 }
 
+/// Whoever leaves a puzzle in the middle of it is back at the puzzle, with the way to go on: their own tracks don't have it.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_puzzle_that_was_left_goes_on() {
+    for size in [PHONE, [844, 390], DESKTOP] {
+        let mut s = Site::beside(Window::new(None, size), A1);
+        if size != DESKTOP {
+            crate::phone::has_no_mouse(&s.w.ctx);
+            s.frames(3);
+        }
+        s.tap_on(words::SOLVE);
+        s.wait();
+        s.v.put_it_down();
+        s.wait();
+        assert!(s.says("15 of 16 left"), "{}", s.w.text);
+        s.call("build.close", json!({}));
+        s.frames(5);
+        assert!(s.v.builder.work.is_none() && !s.v.own.listed, "{size:?}");
+        s.tap_on("Go on building");
+        s.wait();
+        assert!(s.says("15 of 16 left"), "{size:?}: {}", s.w.text);
+    }
+}
+
 /// What stands there is told from the rest at a glance, also where it is much. For the pictures, and that the device takes the lines.
 #[test]
 #[ignore = "needs TMDS_ROM and a graphics card"]
@@ -493,5 +517,38 @@ fn what_is_given_has_its_edges() {
         assert!(s.work().has_edges);
         assert_eq!(s.v.screen.picture.lines.is_empty(), gpu.is_none());
         s.picture(&format!("solve-edges-{}", name.replace('/', "-")));
+    }
+}
+
+/// Where finished drives are stored, the card says what this one is called, and that it is not stored if that is so.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_card_says_what_the_drive_is_called() {
+    use tmds_session::Fate;
+    let gpu = crate::test_gpu::gpu("the_card_says_what_the_drive_is_called");
+    for (size, how) in [(DESKTOP, "desktop"), (PHONE, "phone")] {
+        let mut s = Site::solving(Window::new(gpu.as_ref(), size), A1);
+        s.w.host.shell().session().store_finished(true);
+        s.build(&blocks_of(BUILT));
+        s.press("Drive");
+        s.drive_to_the_finish(&buttons_of(BUILT), None);
+        let id = {
+            let mut session = s.w.host.shell().session();
+            let all = session.take_finished();
+            assert_eq!(all.len(), 1);
+            all[0].id()
+        };
+        let tell = |s: &mut Site, fate| {
+            let mut session = s.w.host.shell().session();
+            session.tell_finish(id, "Drive 12", fate);
+            drop(session);
+            s.frames(3);
+        };
+        tell(&mut s, Fate::OnlyHere);
+        assert!(s.says("Drive 12 is not stored"), "{}", s.w.text);
+        tell(&mut s, Fate::Stored);
+        assert!(s.says("Stored as Drive 12"), "{}", s.w.text);
+        s.picture(&format!("solve-stored-{how}"));
+        assert_eq!(s.w.problems, Vec::<String>::new(), "{how}");
     }
 }

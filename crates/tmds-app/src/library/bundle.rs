@@ -5,6 +5,7 @@
 //! other without gaps or overlaps, nothing squeezed, only the names above, each once. So nothing in it can be larger than the file, nothing
 //! can be hidden in it, and no name of it is ever used as a path. What is in an entry is told by its contents, not by what the list says.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -29,18 +30,39 @@ pub fn is_one(file: &[u8]) -> bool {
 
 // --- writing ------------------------------------------------------------------------------------------------
 
+/// A file's hash and its bytes.
+type Packed<'a> = (String, Cow<'a, [u8]>);
+
+/// The list and the files as they can be given to somebody else: no drive on the solution of a puzzle has its layout in it ([`super::laid_out`]).
+fn to_give_away<'a>(index: &Index, files: &'a [(String, Vec<u8>)]) -> (Index, Vec<Packed<'a>>) {
+    let mut index = index.clone();
+    let mut out = Vec::with_capacity(files.len());
+    for (hash, bytes) in files {
+        let Some(other) = tmds_sim::ghost::to_give_away(bytes) else {
+            // The game is among them: it is not copied for this.
+            out.push((hash.clone(), Cow::Borrowed(&bytes[..])));
+            continue;
+        };
+        let new = sha1_smol::Sha1::from(&other).digest().to_string();
+        for i in index.items.iter_mut().filter(|i| i.file == *hash) {
+            (i.file, i.len) = (new.clone(), other.len() as u64);
+            i.ghost.iter_mut().for_each(super::laid_out::forget);
+        }
+        out.push((new, Cow::Owned(other)));
+    }
+    (index, out)
+}
+
 /// The file. `files`: the bytes of every item in the list, by their hash. `None`: it would be larger than what is read again.
 pub fn write(index: &Index, files: &[(String, Vec<u8>)]) -> Option<Vec<u8>> {
+    let (index, files) = &to_give_away(index, files);
     let sum: usize = files.iter().map(|f| f.1.len() + 256).sum();
     if sum as u64 > MAX_LEN || files.len() > MAX_THINGS {
         return None;
     }
     let list = index.to_json();
     let names: Vec<String> = files.iter().map(|f| format!("{FILES}{}", f.0)).collect();
-    let named = names
-        .iter()
-        .zip(files)
-        .map(|(n, f)| (n.as_str(), f.1.as_slice()));
+    let named = names.iter().zip(files).map(|(n, f)| (n.as_str(), &f.1[..]));
     let all: Vec<(&str, &[u8])> = std::iter::once((LIST, list.as_slice()))
         .chain(named)
         .collect();

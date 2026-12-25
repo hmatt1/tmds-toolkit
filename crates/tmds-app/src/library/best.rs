@@ -19,6 +19,24 @@ use super::*;
 use crate::library::ghost::Facts;
 use crate::library::index::{ASKED, DRIVE, FILE, PROGRAM};
 
+/// What counts as one track when drives go.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Judged {
+    On(TrackSource),
+    /// All solutions of this puzzle together, those that have been changed since as well: with every block that somebody moves, a solution is another track. The
+    /// puzzle as it is given is a track of its own.
+    Solving(TrackSource),
+}
+
+impl Judged {
+    /// By whose rules a drive there is rated.
+    fn track(&self) -> &TrackSource {
+        match self {
+            Self::On(t) | Self::Solving(t) => t,
+        }
+    }
+}
+
 /// As many of the best drives of each track stay when drives go.
 const BEST_ONES_STAY: usize = 10;
 /// So many go at once.
@@ -293,18 +311,19 @@ impl TmdsApp {
     /// The oldest drives that were stored by themselves and that nobody has touched since, of all tracks. What stays: a name of its own, looks, tags, a lock;
     /// what was put back out of the bin, kept by a click, or is a file; what is on its track now, or on its way there; the best ones of each track; and every drive that was the best when it was
     /// driven, and so the first of each medal; and the very first finish. **Only what is known to be driven in one go takes one of these places,** and nothing goes
-    /// of which nobody knows how it was driven.
+    /// of which nobody knows how it was driven. All solutions of a puzzle are one track here ([`Judged`]).
     pub(in crate::app) fn untouched_drives(&self) -> Vec<Item> {
         let items = self.desk.library.index().into_iter().flat_map(|i| &i.items);
         let mine = items.filter(|i| i.kind == GHOST && i.from.as_deref() == Some(DRIVE));
-        let mut tracks: BTreeMap<TrackSource, Vec<&Item>> = BTreeMap::new();
+        let mut tracks: BTreeMap<Judged, Vec<&Item>> = BTreeMap::new();
         for i in mine {
-            if let ([track], Some(_)) = (&self.places(&i.file, i.on.as_deref())[..], &i.ghost) {
-                tracks.entry(*track).or_default().push(i);
+            if let Some(on) = self.judged_on(i) {
+                tracks.entry(on).or_default().push(i);
             }
         }
         let mut stay: HashSet<&str> = HashSet::new();
-        for (track, all) in &tracks {
+        for (on, all) in &tracks {
+            let track = on.track();
             let finished = || {
                 let all = all.iter().copied();
                 all.filter_map(|i| Some((i.ghost.as_ref()?.score_on(track)?, i)))
@@ -329,11 +348,22 @@ impl TmdsApp {
                     stay.insert(&i.id);
                 }
             }
+            // And of each solution as it is laid out now the best one there: that is the one to race.
+            if let Judged::Solving(puzzle) = on {
+                for is in self.solutions_now().filter(|t| t.puzzle() == Some(*puzzle)) {
+                    let is_there = |i: &Item| {
+                        let print = i.ghost.as_ref().and_then(|g| g.track);
+                        print.map(|p| p.0) == is.layout
+                    };
+                    let there = finished().filter(|f| is_there(f.1));
+                    stay.extend(there.min_by_key(|f| f.0).map(|f| f.1.id.as_str()));
+                }
+            }
         }
         let links = &self.desk.links;
         let is_rated = |i: &Item| {
-            let places = self.places(&i.file, i.on.as_deref());
-            let score = i.ghost.as_ref().and_then(|g| g.score_on(places.first()?));
+            let on = self.judged_on(i);
+            let score = i.ghost.as_ref().and_then(|g| g.score_on(on?.track()));
             score.is_some_and(|s| s.retries != Retries::Unknown)
         };
         let can_go = |i: &&&Item| {
@@ -355,12 +385,30 @@ impl TmdsApp {
         all
     }
 
+    /// Beside which drives this one is judged. `None`: nobody can say now where it was driven.
+    fn judged_on(&self, i: &Item) -> Option<Judged> {
+        let (facts, on) = (i.ghost.as_ref()?, i.on.as_deref());
+        match self.places(&i.file, on)[..] {
+            [track] => {
+                let puzzle = track.puzzle().filter(|_| track.layout.is_some());
+                Some(puzzle.map_or(Judged::On(track), Judged::Solving))
+            }
+            // The solution is another one by now, or is gone. Before it is known where a drive belongs, nothing is said of it.
+            [] => {
+                let is_known =
+                    self.desk.races.is_some() && self.desk.links.places.contains_key(&i.file);
+                let puzzle = is_known.then(|| self.puzzle_solved(facts, on))?;
+                puzzle.map(Judged::Solving)
+            }
+            _ => None,
+        }
+    }
+
     /// How many drives that nobody has touched can't be judged: the track they were made on is in no open save, in the recycle bin, or was changed since.
     fn not_judged(&self) -> usize {
         let items = self.desk.library.index().into_iter().flat_map(|i| &i.items);
         let mine = items.filter(|i| i.is_untouched_drive());
-        let has_no_place = |i: &&Item| self.places(&i.file, i.on.as_deref()).len() != 1;
-        mine.filter(has_no_place).count()
+        mine.filter(|i| self.judged_on(i).is_none()).count()
     }
 
     /// Shows which would go. Nothing has gone yet.
@@ -379,6 +427,8 @@ impl TmdsApp {
         // Whatever has happened to one since, it stays: opened, watched, raced, or the best by now.
         let there = self.untouched_drives().into_iter();
         let there: Vec<Item> = there.filter(|i| wanted.contains(&i.meant())).collect();
+        let is_a_solutions = |i: &Item| matches!(self.judged_on(i), Some(Judged::Solving(_)));
+        let with_solutions = there.iter().any(is_a_solutions);
         let has_game = self.desk.game.is_some();
         let not_judged = match self.not_judged() {
             0 => None,
@@ -409,6 +459,9 @@ impl TmdsApp {
                 n => format!("Move your {n} oldest untouched drives to the recycle bin?"),
             });
             ui.label("They were stored by themselves, and you have not named, painted or tagged them. On each track your ten best stay, and every drive that was your best when you drove it.");
+            if with_solutions {
+                ui.label("All your solutions of one puzzle count as one track.");
+            }
             if let Some(text) = &not_judged {
                 ui.label(text);
             }
@@ -420,8 +473,11 @@ impl TmdsApp {
                     for i in &there[rows] {
                         let time = i.ghost.as_ref().map(Facts::time_text);
                         let time = time.unwrap_or_default();
-                        let places = names(&self.places(&i.file, i.on.as_deref()));
-                        ui.weak(format!("{} \u{b7} {time} \u{b7} {places}", i.name));
+                        let on = i.on.as_deref();
+                        let solution = i.ghost.as_ref().filter(|_| is_a_solutions(i));
+                        let place = solution.and_then(|facts| self.solution_of(facts, on));
+                        let place = place.unwrap_or_else(|| names(&self.places(&i.file, on)));
+                        ui.weak(format!("{} \u{b7} {time} \u{b7} {place}", i.name));
                     }
                 });
             ui.horizontal_wrapped(|ui| {

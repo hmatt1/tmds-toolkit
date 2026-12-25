@@ -796,6 +796,7 @@ impl Driven {
         let about = About {
             skin,
             date_utc: today,
+            with_track: crate::drive::takes_layout(self.drive.world()),
             ..About::default()
         };
         // As its original was driven, and changed. Where that does not say, only a change is known.

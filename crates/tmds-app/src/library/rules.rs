@@ -256,7 +256,8 @@ pub fn recognise(file: &str, bytes: &[u8]) -> NewItem {
         (MODEL, "A model")
     } else if Chunk::parse(bytes).is_ok() {
         (SCRIPT, "A script")
-    } else if let Look::Ghost(f) = ghost::look(bytes) {
+    } else if let Look::Ghost(mut f) = ghost::look(bytes) {
+        super::laid_out::note(&mut f, bytes);
         facts = Some(f);
         (GHOST, "A ghost")
     } else if tmds_session::build::is_ours(bytes) {

@@ -1592,6 +1592,58 @@ mod tests {
         }
     }
 
+    /// A drive on the solution of a puzzle, and one that was moved to the bin to make room: the version that is live knows neither such a name nor a bin. It opens the
+    /// list, changes something and writes it, and both are still there, with where they were driven and with their bytes.
+    /// **Not compared,** since that version may drop it: `kind`, `going` and whatever else it does not know in `ghost`.
+    #[test]
+    fn an_older_version_loses_no_solutions_drive() {
+        use super::super::live;
+        let on = |digit: char| {
+            let print = digit.to_string().repeat(40);
+            let facts = format!(
+                r#"{{"time":44000,"laps":1,"checkpoints":0,"start":[1,2,3],"track":"{print}","going":0,"kind":"puzzle"}}"#
+            );
+            NewItem {
+                ghost: serde_json::from_str(&facts).expect("facts"),
+                on: Some(format!("puz/practice/0/{print}")),
+                from: Some(DRIVE),
+                by_itself: true,
+                ..new(GHOST, digit)
+            }
+        };
+        let mut i = Index::default();
+        i.keep(&on('a'), 1);
+        i.keep(&on('b'), 2);
+        let meant = vec![i.items[1].meant()];
+        let bin = Edit::Move {
+            items: meant,
+            how: how::MOVED,
+            by: by::PERSON,
+        };
+        i.make(&bin, 3).unwrap_or_else(|e| panic!("{e:?}"));
+        let of = |i: &Index| -> Vec<_> {
+            let one = |i: &Item| {
+                let facts = i.ghost.as_ref().map(|g| (g.time, g.track));
+                let bytes = (i.file.clone(), i.own_file().to_owned());
+                (i.id.clone(), i.kind.clone(), bytes, i.on.clone(), facts)
+            };
+            i.items.iter().map(one).collect()
+        };
+        let before = of(&i);
+        assert_eq!((before.len(), i.binned().count()), (2, 1));
+        let old = live::index::Index::parse(&i.to_json());
+        let mut old = old.unwrap_or_else(|e| panic!("{e:?}"));
+        let edit = live::index::Edit::Rename {
+            id: i.items[0].id.clone(),
+            file: i.items[0].file.clone(),
+            name: "My line".into(),
+        };
+        old.apply(&edit, 4).unwrap_or_else(|e| panic!("{e:?}"));
+        let back = Index::parse(&old.to_json()).unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(of(&back), before);
+        assert_eq!(back.items[0].name, "My line");
+    }
+
     /// The list comes from outside: whatever stands there, nothing breaks, and what is not ours stays.
     #[test]
     fn strange_tries_do_no_harm() {
