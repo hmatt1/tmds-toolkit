@@ -14,6 +14,9 @@ pub mod bundle;
 pub mod folder;
 pub mod ghost;
 pub mod index;
+#[cfg(any(test, target_arch = "wasm32"))]
+pub mod left;
+pub mod left_tracks;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod live;
 pub mod pages;
@@ -99,6 +102,7 @@ struct Listed {
     binned: HashMap<String, usize>,
     bin: InBin,
     is_full: bool,
+    is_full_for_drives: bool,
     /// The highest number in the name of a drive, also of one in the bin: that can come back.
     highest_drive: u32,
 }
@@ -153,6 +157,7 @@ impl Listed {
         Self {
             highest_drive: numbers.max().unwrap_or(0),
             is_full: index.is_full(),
+            is_full_for_drives: index.is_full_for_drives(),
             files,
             binned,
             bin,
@@ -319,6 +324,17 @@ impl Library {
         self.ask(Job::Change(edit, bytes));
     }
 
+    /// Sends this change later, from where nobody has the library: a page that is being hidden. Its answer comes like any other.
+    #[cfg(target_arch = "wasm32")]
+    pub fn sends(&self, edit: Edit) -> Box<dyn FnOnce()> {
+        let jobs = self.jobs.clone();
+        Box::new(move || {
+            if jobs.is_some_and(|j| j.send(Job::Change(edit, None)).is_ok()) {
+                web::wake();
+            }
+        })
+    }
+
     pub fn clear(&mut self) {
         self.ask(Job::Clear);
     }
@@ -380,6 +396,16 @@ impl Library {
         self.index.is_none() && self.trouble().is_none() && !self.is_busy()
     }
 
+    /// There is no list, and there will be none: nothing can be stored here.
+    pub fn has_no_place(&self) -> bool {
+        self.index.is_none() && !self.silent && self.trouble == Some(Trouble::Refused)
+    }
+
+    /// Nobody knows yet what is stored, nor whether anything is to be: the list has not come, or could not be read just now.
+    pub fn is_unknown(&self) -> bool {
+        self.index.is_none() && (self.silent || self.trouble.is_none())
+    }
+
     /// The list as it was last seen. `None`: it has not been read, or cannot be.
     pub fn index(&self) -> Option<&Index> {
         self.index.as_ref().map(|l| &l.index)
@@ -400,6 +426,11 @@ impl Library {
     /// [`Index::is_full`], for every frame.
     pub fn is_full(&self) -> bool {
         self.index.as_ref().is_some_and(|l| l.is_full)
+    }
+
+    /// [`Index::is_full_for_drives`], for every frame.
+    pub fn is_full_for_drives(&self) -> bool {
+        self.index.as_ref().is_some_and(|l| l.is_full_for_drives)
     }
 
     pub fn bin(&self) -> Option<&InBin> {

@@ -5,7 +5,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value as Json, json};
 
 use crate::clock::WhenHidden;
-use crate::commands::{Target, When, WhichCamera, WhichCar};
+use crate::commands::{ModelLight, Target, TimeOfDayName, When, WhichCamera, WhichCar};
 use crate::error::{Error, Kind};
 use crate::film::{VideoKind, VideoOver, VideoQuality, VideoSize};
 use crate::ghost_looks::{GapsBy, SelectHow};
@@ -149,6 +149,13 @@ impl Shape for [f64; 2] {
 impl Shape for i32 {
     fn schema() -> Json {
         json!({ "type": "integer" })
+    }
+}
+
+/// A cell of the building grid.
+impl Shape for [i32; 3] {
+    fn schema() -> Json {
+        json!({ "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 19 }, "minItems": 3, "maxItems": 3 })
     }
 }
 
@@ -408,6 +415,9 @@ pub(crate) const LIMITS: &[(&str, &str, f64, f64)] = &[
     ("tracks.open", "balloon", 0.0, 2.0),
     ("tracks.look", "radius_m", 1.0, 5000.0),
     ("tracks.look", "size_px", 200.0, 1200.0),
+    ("build.move", "rotation", 0.0, 3.0),
+    ("build.set", "laps", 2.0, 50.0),
+    ("build.fits", "limit", 1.0, 200.0),
     ("video.get_plan", "rate", 1.0, 240.0),
     ("video.get_plan", "speed", 0.0625, 16.0),
     ("video.export", "rate", 1.0, 240.0),
@@ -486,6 +496,8 @@ words! {
     Does: "left" "right" "accelerate" "brake" "air_brake" "respawn" "horn" "restart" "back" "pause" "camera";
     EventName: "document.changed" "track.opened" "playback.changed" "jobs.finished";
     EnvironmentName: "stadium" "desert" "rally";
+    ModelLight: "game" "program";
+    TimeOfDayName: "rise" "day" "set";
     VideoQuality: "small" "good" "best";
     VideoKind: "mp4" "pictures";
     VideoOver: "race_display" "names" "lines" "markers";
@@ -507,7 +519,27 @@ pub enum EnvironmentName {
     Rally,
 }
 
+impl From<tmds_core::pieces::Environment> for EnvironmentName {
+    fn from(e: tmds_core::pieces::Environment) -> Self {
+        use tmds_core::pieces::Environment as E;
+        match e {
+            E::Stadium => Self::Stadium,
+            E::Desert => Self::Desert,
+            E::Rally => Self::Rally,
+        }
+    }
+}
+
 impl EnvironmentName {
+    pub(crate) fn core(self) -> tmds_core::pieces::Environment {
+        use tmds_core::pieces::Environment as E;
+        match self {
+            Self::Stadium => E::Stadium,
+            Self::Desert => E::Desert,
+            Self::Rally => E::Rally,
+        }
+    }
+
     pub fn is(self, e: tmds_core::pieces::Environment) -> bool {
         use tmds_core::pieces::Environment as E;
         matches!(

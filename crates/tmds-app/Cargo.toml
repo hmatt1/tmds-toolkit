@@ -18,7 +18,9 @@ browser-tests = []
 
 [dependencies]
 tmds-core = { path = "../tmds-core" }
-# The DS-style model renderer (its own input types; the adapter is in src/model_view/).
+# The game's models as the renderer draws them, and as files.
+tmds-models = { path = "../tmds-models" }
+# The DS-style model renderer (its own input types; the adapter is in tmds-models).
 tmds-render = { path = "../tmds-render" }
 # The open project: state, commands, undo, clock and jobs.
 tmds-session = { path = "../tmds-session" }
@@ -66,6 +68,8 @@ wgpu = { version = "30.0", default-features = false, features = ["std", "wgsl", 
 # Blocks on the GPU in the model viewer's ROM tests (headless renders). Already in the tree.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 pollster = "1.0"
+# With its made-up model files.
+tmds-models = { path = "../tmds-models", features = ["made-up"] }
 # With its made-up ghosts and races.
 tmds-session = { path = "../tmds-session", features = ["made-up"] }
 # To look into the ghosts that were driven.
@@ -115,6 +119,7 @@ web-sys = { version = "0.3.103", features = [
     "GamepadButton",
     "GamepadMappingType",
     "GainNode",
+    "History",
     "HtmlAnchorElement",
     "IdbDatabase",
     "IdbFactory",
@@ -124,8 +129,10 @@ web-sys = { version = "0.3.103", features = [
     "IdbTransaction",
     "IdbTransactionMode",
     "Location",
+    "MediaQueryList",
     "Navigator",
     "PointerEvent",
+    "PopStateEvent",
     "Storage",
     "StorageManager",
     "SubtleCrypto",

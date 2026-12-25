@@ -13,6 +13,7 @@ use crate::films::Films;
 use crate::host::Host;
 use crate::library::Library;
 use crate::loader::{LoadTimings, Loader};
+use crate::phone::Held;
 use crate::viewers::SourceView;
 use flow::Desk;
 #[cfg(not(target_arch = "wasm32"))]
@@ -373,6 +374,7 @@ const MAX_SHOWN_GPU_ERRORS: usize = 4;
 
 impl TmdsApp {
     pub fn new(cc: &eframe::CreationContext<'_>, library: Library) -> Self {
+        crate::phone::is_patient(&cc.egui_ctx);
         let (backend, adapter) = match &cc.wgpu_render_state {
             Some(rs) => {
                 let info = rs.adapter.get_info();
@@ -533,10 +535,71 @@ impl TmdsApp {
         }
     }
 
+    /// What a phone's "back" does: it closes what is open, the last first, or pauses the race. Whether there is something. `does`: do it.
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn back(&mut self, ctx: &egui::Context, does: bool) -> bool {
+        if crate::phone::has_mouse(ctx) {
+            return false;
+        }
+        if egui::Popup::is_any_open(ctx) {
+            if does {
+                egui::Popup::close_all(ctx);
+            }
+            return true;
+        }
+        if crate::model_view::save_card::back(ctx, does) || self.leaves_page(does) {
+            return true;
+        }
+        let shown = self.mode.and_then(|i| self.source_views.get_mut(i));
+        shown.is_some_and(|v| v.back(does))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn goes_back(&mut self, ctx: &egui::Context) {
+        for _ in 0..crate::back_web::was_pressed() {
+            self.back(ctx, true);
+        }
+        crate::back_web::is_open(self.back_deep(ctx));
+    }
+
+    /// How many times "back" has something to close, one after the other, as far as each needs an entry of its own in the browser's history.
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn back_deep(&mut self, ctx: &egui::Context) -> usize {
+        if crate::phone::has_mouse(ctx) {
+            return 0;
+        }
+        let over = [
+            egui::Popup::is_any_open(ctx),
+            crate::model_view::save_card::back(ctx, false),
+        ];
+        let over = over.into_iter().filter(|is| *is).count();
+        let pages = self.pages_deep();
+        let shown = self.mode.and_then(|i| self.source_views.get_mut(i));
+        let in_view = pages == 0 && shown.is_some_and(|v| v.back(false));
+        over + pages + usize::from(in_view)
+    }
+
+    /// Somebody has asked for it on the page of a changed block.
+    fn show_block_on_track(&mut self, ctx: &egui::Context) {
+        let single = self.desk.single.as_mut();
+        let Some(block) = single.and_then(|s| s.files.wants_on_track()) else {
+            return;
+        };
+        let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
+        self.mode = view_named(&titles, flow::FIRST_VIEW);
+        self.desk.page = flow::Page::Views;
+        for v in &mut self.source_views {
+            v.show_block(&block);
+        }
+        ctx.request_repaint();
+    }
+
     /// Whether the line at the bottom says more than how things are.
     fn has_something_to_say(&self) -> bool {
         let of_files = self.files.as_ref().and_then(|f| f.error.as_ref());
+        let lost = self.gpu_health.as_ref().and_then(|h| h.device_lost());
         self.error.is_some()
+            || lost.is_some()
             || of_files.is_some()
             || self.films.has_a_line()
             || self.loader.progress().is_some()
@@ -562,14 +625,17 @@ impl TmdsApp {
                 }
                 ui.separator();
             }
+            let is_phone = crate::phone::held(ui.ctx()) != Held::No;
             #[cfg(not(target_arch = "wasm32"))]
-            {
+            if !is_phone {
                 self.programs_button(ui);
                 ui.separator();
             }
-            ui.label(format!("Renderer: wgpu / {}", self.backend))
-                .on_hover_text(&self.adapter);
-            if busy {
+            if !is_phone {
+                ui.label(format!("Renderer: wgpu / {}", self.backend))
+                    .on_hover_text(&self.adapter);
+            }
+            if busy || is_phone {
                 // Said already.
             } else if let Some(took) = self.desk.from_library {
                 ui.separator();
@@ -653,6 +719,9 @@ impl Drop for TmdsApp {
 impl eframe::App for TmdsApp {
     /// Before every pass of the UI, and without one while the window is hidden.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        crate::phone::dress(ctx);
+        #[cfg(target_arch = "wasm32")]
+        self.goes_back(ctx);
         self.host.turn(ctx);
         self.films.turn(ctx, &self.host);
         self.host.films = self.films.would_be_lost();
@@ -662,6 +731,10 @@ impl eframe::App for TmdsApp {
         {
             self.serve_programs(ctx);
             self.asks_before_closing(ctx);
+            // Nothing is painted there, but a track that was built just before is stored all the same.
+            if crate::widgets::window_is_hidden(ctx) {
+                self.follow_unseen(ctx);
+            }
         }
     }
 
@@ -673,6 +746,8 @@ impl eframe::App for TmdsApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.closing_line(&ctx);
         let full = ui.max_rect();
         crate::sounds::has_clicked(&ctx);
         self.handle_input(&ctx);
@@ -687,16 +762,20 @@ impl eframe::App for TmdsApp {
             Some(stands) => lost.is_none() && !(stands && self.has_something_to_say()),
             None => false,
         };
-        if !is_raced {
+        if is_raced {
+            // Over the picture: with the bars it would get smaller just when somebody has finished.
+            self.over_the_race(ui);
+        } else {
             self.bars(ui);
         }
         self.hide_others();
-        if !is_raced {
+        if !is_raced && (self.has_something_to_say() || crate::phone::held(&ctx) == Held::No) {
             egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         }
         self.page(ui);
         #[cfg(not(target_arch = "wasm32"))]
         self.programs_card(&ctx);
+        self.show_block_on_track(&ctx);
         for problem in self.host.after_ui(&ctx) {
             self.notice(problem, true, None);
         }

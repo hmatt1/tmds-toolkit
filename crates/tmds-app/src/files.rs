@@ -9,6 +9,8 @@ use eframe::egui_wgpu;
 
 use crate::data_source::DataSource;
 use crate::hex_view::HexView;
+use crate::rom_source::RomSource;
+use crate::tracks::my_block::ChangedBlock;
 use crate::viewers::{self, OpenContext, Panels, Viewer};
 
 struct TreeNode {
@@ -86,7 +88,8 @@ pub struct Files {
     /// Whether the list is open, and the width in the last frame ([`Panels::begin`]).
     panels: Option<Panels>,
     width: f32,
-    /// The app's wgpu state, handed to viewers that draw with the GPU.
+    /// The game beside a single file, and the app's wgpu state, for the viewers that need them.
+    game: Option<Rc<RomSource>>,
     render_state: Option<egui_wgpu::RenderState>,
     /// Why the chosen file cannot be read.
     pub error: Option<String>,
@@ -94,6 +97,15 @@ pub struct Files {
 
 impl Files {
     pub fn new(source: Rc<dyn DataSource>, render_state: Option<egui_wgpu::RenderState>) -> Self {
+        Self::beside(source, None, render_state)
+    }
+
+    /// The same for a single file beside a game.
+    pub fn beside(
+        source: Rc<dyn DataSource>,
+        game: Option<Rc<RomSource>>,
+        render_state: Option<egui_wgpu::RenderState>,
+    ) -> Self {
         let mut files = Self {
             tree: build_tree(source.as_ref()),
             source,
@@ -104,6 +116,7 @@ impl Files {
             hex: HexView::default(),
             panels: None,
             width: 0.0,
+            game,
             render_state,
             error: None,
         };
@@ -144,6 +157,7 @@ impl Files {
                     path: &entry.path,
                     bytes: &bytes,
                     source: Some(Rc::clone(source)),
+                    game: self.game.clone(),
                     render_state: self.render_state.clone(),
                 });
                 self.selected = Some(Selected {
@@ -161,6 +175,12 @@ impl Files {
         self.hex.reset();
     }
 
+    /// See [`Viewer::wants_on_track`].
+    pub fn wants_on_track(&mut self) -> Option<Rc<ChangedBlock>> {
+        let viewers = self.selected.iter_mut().flat_map(|s| &mut s.viewers);
+        viewers.filter_map(|v| v.wants_on_track()).next()
+    }
+
     /// Tells the tabs that are not shown. `shown`: this browser is.
     pub fn hide_others(&mut self, shown: bool) {
         if let Some(sel) = &mut self.selected {
@@ -173,6 +193,7 @@ impl Files {
 
     /// Fills the window below the bars. A source with one file needs no list.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        crate::phone::dress_usual(ui);
         let texts = ["Show or hide the list of files", Panels::NO_DETAILS];
         let listed = self.source.entries().len() > 1;
         let panels = listed.then(|| Panels::begin(&mut self.panels, &mut self.width, ui, texts));
@@ -265,7 +286,13 @@ impl Files {
             ui.weak("This file can't be shown.");
             return;
         };
-        ui.strong(&sel.path);
+        let hex_tab = sel.viewers.len();
+        // On its side a phone has room for the picture or for this, which is beside the bytes then.
+        let is_low = crate::phone::held(ui.ctx()) == crate::phone::Held::Lying;
+        let has_no_room = is_low && sel.tab < hex_tab;
+        if !has_no_room {
+            ui.strong(&sel.path);
+        }
         let info = |ui: &mut egui::Ui| {
             egui::Grid::new("entry_info")
                 .num_columns(2)
@@ -279,7 +306,9 @@ impl Files {
                     }
                 });
         };
-        if viewers::on_a_phone(ui) {
+        if has_no_room {
+            // The app's own line has its name.
+        } else if viewers::on_a_phone(ui) {
             // Not at the cost of the picture: the last lines matter least.
             egui::ScrollArea::both()
                 .id_salt(("entry_info_area", sel.index))
@@ -289,7 +318,6 @@ impl Files {
             info(ui);
         }
         ui.separator();
-        let hex_tab = sel.viewers.len();
         ui.horizontal(|ui| {
             for (i, v) in sel.viewers.iter().enumerate() {
                 ui.selectable_value(&mut sel.tab, i, v.title());

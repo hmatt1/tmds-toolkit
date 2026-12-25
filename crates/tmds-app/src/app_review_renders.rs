@@ -17,6 +17,11 @@ const LAPTOP: [u32; 2] = [1000, 700];
 const PHONE: [u32; 2] = [390, 844];
 /// The same one on its side.
 const LYING: [u32; 2] = [844, 390];
+const SMALL_PHONE: [u32; 2] = [360, 640];
+const TABLET: [u32; 2] = [820, 1180];
+const SMALL_TABLET: [u32; 2] = [960, 520];
+/// The lowest one, with all bars of the browser.
+const LOWEST: [u32; 2] = [640, 300];
 
 struct App<'g> {
     app: TmdsApp,
@@ -67,15 +72,6 @@ impl<'g> App<'g> {
         })
     }
 
-    /// A frame in which this happens.
-    fn with(&mut self, events: Vec<egui::Event>) {
-        let app = &mut self.app;
-        self.w.frame(events, |ui| {
-            app.host.turn_by(ui.ctx(), 1.0 / 60.0);
-            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
-        });
-    }
-
     /// Until nothing moves, or for so long that it does not matter: these pictures are for looking at.
     fn settle(&mut self) {
         let (start, mut calm) = (Instant::now(), 0);
@@ -99,6 +95,64 @@ impl<'g> App<'g> {
         self.settle();
     }
 
+    /// Clicks, and does not wait until nothing moves.
+    fn press_only(&mut self, text: &str) {
+        let app = &mut self.app;
+        self.w.click(text, |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+    }
+
+    fn hold(&mut self, key: eframe::egui::Key, pressed: bool) {
+        let event = eframe::egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: eframe::egui::Modifiers::NONE,
+        };
+        let app = &mut self.app;
+        self.w.frame(vec![event], |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+    }
+
+    /// A finger comes down in the middle of this text, or is lifted there.
+    fn finger(&mut self, text: &str, down: bool) {
+        use eframe::egui::{Event, TouchDeviceId, TouchId, TouchPhase};
+        let at = self.w.find(text).map(|r| r.center());
+        let event = Event::Touch {
+            device_id: TouchDeviceId(1),
+            id: TouchId(1),
+            phase: if down {
+                TouchPhase::Start
+            } else {
+                TouchPhase::End
+            },
+            pos: at.unwrap_or_else(|| panic!("no {text}:\n{}", self.w.text)),
+            force: None,
+        };
+        let app = &mut self.app;
+        self.w.frame(vec![event], |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+    }
+
+    /// The step of whoever drives, once the race has begun.
+    fn step(&self) -> Option<i64> {
+        let session = self.app.host.shell().session();
+        let w = session.state().drive.wheel()?;
+        w.has_begun().then(|| w.step_now())
+    }
+
+    fn until(&mut self, is_so: impl Fn(&Self) -> bool) {
+        let patience = Patience::new();
+        while !is_so(self) {
+            self.frame();
+            patience.check("what is waited for");
+        }
+    }
+
     /// Unfolds the card's **More**, and not the options beside the picture.
     fn more(&mut self) {
         let all = self.w.places.iter().rev();
@@ -117,6 +171,55 @@ impl<'g> App<'g> {
     fn click_if_there(&mut self, text: &str) {
         if self.w.find(text).is_some() {
             self.click(text);
+        }
+    }
+
+    fn click_at(&mut self, at: eframe::egui::Pos2) {
+        let app = &mut self.app;
+        self.w.click_at(at, |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+        self.settle();
+    }
+
+    /// Puts the block down that is in the hand.
+    fn put(&mut self, is_phone: bool) {
+        for _ in 0..25 {
+            self.frame();
+        }
+        if is_phone {
+            return self.click("Put it here");
+        }
+        // Not far from where the road goes on, which is about the middle.
+        let [w, h] = self.w.size.map(|v| v as f32);
+        self.click_at(eframe::egui::pos2(334.0 + (w - 334.0) / 2.0, h / 2.0));
+    }
+
+    /// Builds on by itself: `which` of the blocks that fit, for each step.
+    fn grow(&mut self, steps: usize, which: impl Fn(usize, &[serde_json::Value]) -> usize) {
+        self.settle();
+        for i in 0..steps {
+            let ask = |a: &Self, name: &str, params| {
+                let mut session = a.app.host.shell().session();
+                session
+                    .call(Caller::Person, name, params)
+                    .unwrap_or_else(|e| panic!("{name}: {e}"))
+            };
+            let ends = ask(self, "build.ends", json!({}));
+            let Some(end) = ends["ends"].as_array().and_then(|e| e.last()) else {
+                return;
+            };
+            let end = json!({ "cell": end["cell"], "side": end["side"] });
+            let fits = ask(self, "build.fits", json!({ "end": end, "limit": 60 }));
+            let fits = fits["fits"].as_array().cloned().unwrap_or_default();
+            let Some(f) = fits.get(which(i, &fits)) else {
+                return;
+            };
+            let way = &f["ways"][0];
+            let block =
+                json!({ "block": f["block"], "cell": way["cell"], "rotation": way["rotation"] });
+            self.call("build.place", json!({ "blocks": [block] }));
+            self.frame();
         }
     }
 
@@ -200,12 +303,10 @@ fn write_film_review_renders() {
         a.call("playback.pause", json!({}));
         a.settle();
         a.save("film_1_button");
-        let button = if size == PHONE {
-            "Video"
-        } else {
-            "Save as video"
-        };
-        a.click(button);
+        if size == PHONE {
+            a.press("More");
+        }
+        a.click("Save as video");
         a.save("film_2_card");
         a.more();
         a.save("film_3_more");
@@ -238,7 +339,8 @@ fn write_film_review_renders() {
     }
 }
 
-/// The way to a race on a phone, upright and on its side.
+/// The way to a race on a phone, upright and on its side, and on a tablet: from the first page to the finish and what comes after it. What can be pressed
+/// there and is smaller than a finger is written down.
 #[test]
 #[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
 fn write_phone_review_renders() {
@@ -246,56 +348,210 @@ fn write_phone_review_renders() {
     let Some(shared) = gpu("write_phone_review_renders") else {
         return;
     };
-    for size in [PHONE, LYING] {
+    let only = std::env::var("TMDS_RENDER_ONLY").unwrap_or_default();
+    for size in [SMALL_PHONE, PHONE, LYING, TABLET, SMALL_TABLET, LOWEST] {
+        if !only.is_empty() && only != size[0].to_string() {
+            continue;
+        }
         let mut a = App::new(&shared, size, &dir);
-        a.save("phone_1_start");
+        crate::phone::has_no_mouse(&a.w.ctx);
+        a.settle();
+        a.look("01_start");
         a.add_the_game();
-        a.save("phone_2_game");
+        a.look("02_game");
         a.click_if_there("OK");
-        a.save("phone_3_race");
-        a.tell("phone_3_race");
-        a.click_if_there("List");
-        a.save("phone_4_list");
-        a.click_if_there("Stadium A2");
-        a.save("phone_5_chosen");
-        // As if the button had been touched.
+        a.look("03_race");
+        if a.w.find("Stadium A2").is_none() {
+            a.press("Stadium A1");
+        }
+        a.look("04_list");
+        a.press("Stadium A2");
+        a.look("05_chosen");
+        a.press("Overview");
+        a.look("06_cameras");
+        a.close();
+        a.press("More");
+        a.look("07_more");
+        a.close();
+        a.press("Details");
+        a.look("08_details");
+        a.press("Ghosts (3)");
+        a.look("09_ghosts");
+        a.press("Details");
+        a.press("Tracks");
+        a.look("10_views");
+        a.close();
+        a.press("Library");
+        a.look("11_library");
+        a.app.desk.page = crate::app::Page::Views;
+        a.settle();
+        a.call("playback.play", json!({ "go_behind": true }));
+        for _ in 0..300 {
+            a.frame();
+        }
+        a.look("12_playing");
+        a.call("playback.pause", json!({}));
+        a.settle();
+        if a.w.sound_arrow().is_some() {
+            a.sound_card();
+            a.look("13_sound");
+            a.sound_card();
+        }
         crate::touch::set_used(&a.w.ctx, true);
         a.at_the_wheel();
-        for _ in 0..30 {
-            a.frame();
-        }
-        a.save("phone_6_countdown");
-        let [w, h] = size.map(|v| v as f32);
-        let whole = egui::Rect::from_min_max(egui::pos2(8.0, 8.0), egui::pos2(w - 8.0, h - 8.0));
-        let layout = crate::touch::Layout::of(whole);
-        let at = |part| {
-            let place = layout.parts.iter().find(|(p, _)| *p == part);
-            place.expect("there").1.center()
-        };
-        let touch = |id, pos| egui::Event::Touch {
-            device_id: egui::TouchDeviceId(0),
-            id: egui::TouchId(id),
-            phase: egui::TouchPhase::Start,
-            pos,
-            force: None,
-        };
-        use crate::touch::Part;
-        a.with(vec![touch(1, at(Part::Gas))]);
-        for _ in 0..420 {
-            a.frame();
-        }
-        let left = at(Part::Steer) - egui::vec2(40.0, 0.0);
-        a.with(vec![touch(2, left)]);
-        for _ in 0..12 {
-            a.frame();
-        }
-        a.save("phone_7_driving");
-        a.tell("phone_7_driving");
-        a.with(vec![touch(3, at(Part::Button(tmds_session::Does::Pause)))]);
+        a.call("drive.hold", json!({ "accelerate": true }));
+        a.call("drive.step", json!({ "steps": 420 }));
         a.settle();
-        a.save("phone_8_paused");
-        a.click_if_there("Stop");
-        a.save("phone_9_stopped");
+        a.look("14_paused");
+        a.press("Stop");
+        a.look("15_stopped");
+        a.call("drive.stop", json!({ "keep": true, "name": "Mine" }));
+        a.settle();
+        a.look("16_kept");
+        a.click_if_there("OK");
+        a.look("17_after");
+        a.press("Edit");
+        a.look("18_edit");
+        a.press("Close");
+        a.press("Save as video\u{2026}");
+        if a.w.find("Save as video\u{2026}").is_none() {
+            a.press("More");
+            a.press("Save as video\u{2026}");
+        }
+        a.look("19_video");
+        a.press("Close");
+        a.press("Details");
+        a.press("Ghosts (4)");
+        a.look("20_against");
+        a.press("Against: My best");
+        a.look("21_rivals");
+        a.close();
+        a.press("Close");
+        let is_phone = crate::phone::held(&a.w.ctx) != crate::phone::Held::No;
+        a.press(if is_phone { "Stadium A2" } else { "List" });
+        a.press("Stadium A1");
+        a.hunt(1, 0);
+        a.look("22_finish_rolls");
+        for _ in 0..200 {
+            a.frame();
+        }
+        a.look("23_finish_stored");
+        a.press("Watch it");
+        a.look("24_watched");
+        if a.w.find("Checkpoints").is_none() && a.w.find("Ghosts (").is_none() {
+            a.press("Details");
+        }
+        a.press("Track");
+        a.reach("More options");
+        a.press("More options");
+        a.save_model();
+    }
+}
+
+impl App<'_> {
+    /// Drives to the finish by thumbs, as far as the app knows.
+    fn hunt(&mut self, n: usize, lifts: usize) {
+        crate::touch::set_used(&self.w.ctx, true);
+        self.at_the_wheel();
+        let done = {
+            let shell = self.app.host.shell();
+            let mut s = shell.session();
+            crate::test_drive::to_the_line(&mut s, n, lifts)
+        };
+        assert!(done, "gets there");
+        for _ in 0..3 {
+            self.frame();
+        }
+    }
+
+    fn reach(&mut self, text: &str) {
+        let app = &mut self.app;
+        let tab = self.w.find("Ghosts (").expect("the tabs").center();
+        self.w.scroll_at(tab + egui::vec2(0.0, 90.0), text, |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+    }
+
+    fn save_model(&mut self) {
+        self.reach("Save as 3D model\u{2026}");
+        self.press("Save as 3D model\u{2026}");
+        self.look("25_3d_model");
+        self.press("Save\u{2026}");
+        self.settle();
+        self.look("26_3d_saved");
+        self.press("Close");
+        let saved = crate::model_view::save_card::take_saved().pop();
+        let Some((name, bytes)) = saved else {
+            println!("no file");
+            return;
+        };
+        let file = folder().join(name);
+        std::fs::write(&file, bytes).expect("a file");
+        self.app.loader.load_path(&self.w.ctx, file);
+        let patience = Patience::new();
+        while self.app.loader.is_busy() {
+            self.frame();
+            patience.check("the model");
+        }
+        self.settle();
+        self.look("27_glb");
+    }
+}
+
+impl App<'_> {
+    /// Presses the last of these: what lies on top is painted last.
+    fn press(&mut self, text: &str) {
+        let all = self.w.places.iter().rev();
+        let is_it = |t: &str| t.lines().next() == Some(text);
+        let at = all
+            .filter(|(t, _)| is_it(t.trim()))
+            .map(|(_, r)| r.center());
+        let Some(at) = at.clone().next() else {
+            println!("no {text} at {}", self.w.size[0]);
+            return;
+        };
+        let app = &mut self.app;
+        self.w.click_at(at, |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+        self.settle();
+    }
+
+    /// Closes what has opened over the rest.
+    fn close(&mut self) {
+        let app = &mut self.app;
+        egui::Popup::close_all(&self.w.ctx);
+        self.w.frame(Vec::new(), |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+        self.settle();
+    }
+
+    /// A picture, and what is too small for a finger in it.
+    fn look(&mut self, name: &str) {
+        self.save(&format!("phone_{name}"));
+        let window = egui::vec2(self.w.size[0] as f32, self.w.size[1] as f32);
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, window);
+        let mut small: Vec<String> = Vec::new();
+        self.w.ctx.viewport(|v| {
+            for (_, all) in v.prev_pass.widgets.layers() {
+                for w in all {
+                    let at = w.interact_rect.intersect(window);
+                    let is_seen = w.enabled
+                        && w.sense.is_focusable()
+                        && w.sense.senses_click()
+                        && at.is_positive();
+                    let least = at.width().min(at.height());
+                    if is_seen && least < crate::phone::FINGER - 0.5 {
+                        let mut texts = self.w.places.iter();
+                        let text = texts.find(|(_, r)| at.expand(1.0).contains(r.center()));
+                        let text = text.map_or("?", |(t, _)| t.lines().next().unwrap_or("?"));
+                        small.push(format!("{text} {:.0}x{:.0}", at.width(), at.height()));
+                    }
+                }
+            }
+        });
+        println!("SMALL {name} {}: {}", self.w.size[0], small.join(" | "));
     }
 }
 
@@ -306,7 +562,8 @@ fn write_app_review_renders() {
     let Some(shared) = gpu("write_app_review_renders") else {
         return;
     };
-    for size in [DESKTOP, LAPTOP, PHONE] {
+    // Phones have a walk of their own, above.
+    for size in [DESKTOP, LAPTOP] {
         let mut a = App::new(&shared, size, &dir);
         a.save("1_start");
         a.add_the_game();
@@ -495,5 +752,315 @@ fn write_programs_review_renders() {
         a.click("Stop");
         a.save("programs_11_stopped");
         a.tell("programs_11_stopped");
+    }
+}
+
+/// Building and driving with fingers, upright and on its side.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
+fn write_builder_touch_review_renders() {
+    let dir = folder();
+    let Some(shared) = gpu("write_builder_touch_review_renders") else {
+        return;
+    };
+    for (size, name) in [(PHONE, "upright"), ([844, 390], "lying")] {
+        let w = Window::new(Some(&shared), size);
+        let mut cc = eframe::CreationContext::_new_kittest(w.ctx.clone());
+        cc.wgpu_render_state.clone_from(&w.render_state);
+        let mut a = App {
+            app: TmdsApp::new(&cc, Library::new(Box::new(Memory::default()))),
+            w,
+            gpu: &shared,
+            dir: dir.clone(),
+        };
+        let rom = std::env::var_os("TMDS_ROM").expect("TMDS_ROM");
+        a.app.loader.load_path(&a.w.ctx, rom.into());
+        let patience = Patience::new();
+        while a.app.source_views.is_empty() || a.app.loader.is_busy() {
+            a.frame();
+            patience.check("the game");
+        }
+        a.settle();
+        a.click_if_there("OK");
+        a.call(
+            "build.new",
+            json!({ "environment": "stadium", "open": true }),
+        );
+        a.settle();
+        a.finger("Fits here", true);
+        a.finger("Fits here", false);
+        a.settle();
+        a.save(&format!("f0_{name}_building"));
+        a.grow(3, |_, fits| {
+            let is_straight = |f: &serde_json::Value| f["block"] == "sta/0x02";
+            fits.iter().position(is_straight).unwrap_or(0)
+        });
+        a.grow(1, |_, fits| {
+            let is_finish = |f: &serde_json::Value| f["block"] == "sta/0x07";
+            fits.iter().position(is_finish).unwrap_or(0)
+        });
+        a.settle();
+        a.finger("Test drive", true);
+        a.finger("Test drive", false);
+        a.press_only("Test drive");
+        a.until(|a| a.step() >= Some(-100));
+        a.finger("Gas", true);
+        a.until(|a| a.step() >= Some(60));
+        a.save(&format!("f1_{name}_driving"));
+        a.until(|a| a.w.text.contains("Drive again"));
+        a.finger("Gas", false);
+        for _ in 0..40 {
+            a.frame();
+        }
+        a.save(&format!("f2_{name}_finish"));
+        // From the middle of it: what counts there and what leads back, without the keys.
+        a.press_only("Back to building");
+        a.settle();
+        a.click_at(eframe::egui::pos2(
+            size[0] as f32 * 0.5,
+            size[1] as f32 * 0.45,
+        ));
+        a.settle();
+        a.tell("f3");
+        if a.w.find("Drive from here").is_some() {
+            a.finger("Drive from here", true);
+            a.finger("Drive from here", false);
+            a.press_only("Drive from here");
+            a.until(|a| a.step() >= Some(40));
+            a.finger("Gas", true);
+            a.finger("Gas", false);
+            a.save(&format!("f3_{name}_from_here"));
+        }
+    }
+}
+
+/// The builder: from nothing to a track with a start, a curve and a finish, and what is seen on the way.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
+fn write_builder_review_renders() {
+    let dir = folder();
+    let Some(shared) = gpu("write_builder_review_renders") else {
+        return;
+    };
+    for size in [DESKTOP, LAPTOP, PHONE] {
+        let w = Window::new(Some(&shared), size);
+        let mut cc = eframe::CreationContext::_new_kittest(w.ctx.clone());
+        cc.wgpu_render_state.clone_from(&w.render_state);
+        let mut a = App {
+            app: TmdsApp::new(&cc, Library::new(Box::new(Memory::default()))),
+            w,
+            gpu: &shared,
+            dir: dir.clone(),
+        };
+        let rom = std::env::var_os("TMDS_ROM").expect("TMDS_ROM");
+        a.app.loader.load_path(&a.w.ctx, rom.into());
+        let patience = Patience::new();
+        while a.app.source_views.is_empty() || a.app.loader.is_busy() {
+            a.frame();
+            patience.check("the game");
+        }
+        a.settle();
+        a.click_if_there("OK");
+        let is_phone = size == PHONE;
+        if is_phone {
+            a.click("List");
+        }
+        a.save("b0_list");
+        a.click("Build a track");
+        a.save("b1_new");
+        a.tell("b1_new");
+        a.put(is_phone);
+        a.put(is_phone);
+        a.save("b2_two");
+        a.click("Tight curve");
+        a.save("b3_other");
+        a.put(is_phone);
+        a.put(is_phone);
+        a.save("b4_curve");
+        a.click("Show finish blocks");
+        a.save("b5_finish");
+        a.put(is_phone);
+        a.save("b6_done");
+        a.tell("b6_done");
+        a.press_only("Test drive");
+        a.until(|a| a.step() >= Some(-100));
+        a.save("d0_countdown");
+        a.hold(eframe::egui::Key::ArrowUp, true);
+        a.until(|a| a.step() >= Some(60));
+        a.save("d1_driving");
+        // It may need somebody who steers: then there is only the way back.
+        a.until(|a| a.w.text.contains("Drive again") || a.step() >= Some(1500));
+        a.save("d2_finish");
+        a.hold(eframe::egui::Key::ArrowUp, false);
+        a.click("Back to building");
+        a.settle();
+        a.save("d3_back");
+        a.click("View");
+        a.save("b7_view");
+        a.click("Show all of it");
+        a.click_at(eframe::egui::pos2(size[0] as f32 - 60.0, 330.0));
+        a.save("b8_all");
+        a.click("More");
+        a.save("b9_more");
+        a.click("More");
+        for (env, name) in [("desert", "c1_desert"), ("rally", "c2_rally")] {
+            a.call("build.new", json!({ "environment": env, "open": true }));
+            a.grow(7, |i, fits| if i % 3 == 1 { fits.len() / 2 } else { 1 });
+            a.settle();
+            a.click("View");
+            a.click("Show all of it");
+            a.click_at(eframe::egui::pos2(size[0] as f32 - 60.0, 330.0));
+            a.save(name);
+        }
+        // As high as it goes.
+        a.call(
+            "build.new",
+            json!({ "environment": "stadium", "open": true }),
+        );
+        let top = |f: &serde_json::Value| f["ways"][0]["cell"][1].as_u64().unwrap_or(0);
+        a.grow(24, |_, fits| {
+            let highest = fits.iter().map(top).max();
+            let steep = fits.iter().position(|f| f["block"] == "sta/0x05");
+            let up = fits.iter().position(|f| Some(top(f)) == highest);
+            steep.or(up).unwrap_or(0)
+        });
+        a.settle();
+        a.click("View");
+        a.click("Show all of it");
+        a.click_at(eframe::egui::pos2(size[0] as f32 - 60.0, 330.0));
+        a.save("c3_tall");
+        // Over the end of the road.
+        a.call(
+            "build.new",
+            json!({ "environment": "stadium", "open": true }),
+        );
+        a.grow(4, |_, fits| {
+            let is_straight = |f: &serde_json::Value| f["block"] == "sta/0x02";
+            fits.iter().position(is_straight).unwrap_or(0)
+        });
+        a.settle();
+        a.press_only("Test drive");
+        a.hold(eframe::egui::Key::ArrowUp, true);
+        a.until(|a| a.step() >= Some(330));
+        a.hold(eframe::egui::Key::ArrowUp, false);
+        a.click("Back to building");
+        a.settle();
+        a.save("d4_left_the_road");
+        a.call("build.close", json!({}));
+        a.settle();
+        if a.w.find("Your tracks (").is_none() {
+            a.click("List");
+        }
+        a.click("Your tracks (");
+        a.save("c4_your_tracks");
+        // Beside two from a save, which is made up.
+        let mut image = crate::test_saves::Image::default();
+        for (slot, name) in [(0, "BIG JUMP"), (4, "NIGHT RUN")] {
+            let mut p = crate::test_saves::Packed::roads(6 + slot);
+            p.track_name = crate::test_saves::name(name);
+            image.save(slot.into(), &p.pack());
+        }
+        let file = a.dir.join("made up.sav");
+        std::fs::write(&file, image.build()).expect("writes");
+        a.app.loader.load_path(&a.w.ctx, file);
+        a.settle();
+        if a.w.find("Your tracks (").is_none() {
+            a.click("List");
+        }
+        a.save("c5_with_a_save");
+        let layout = {
+            let session = a.app.host.shell().session();
+            let s = session.state();
+            let kit = s.building.kit().expect("the game");
+            let (number, track) = s.doc.all_built().last().expect("a track");
+            let record = s.building.record(number).expect("its record");
+            kit.packed(track, record).expect("packs").identity()
+        };
+        for v in &mut a.app.source_views {
+            v.open_track(layout.expect("a layout"));
+        }
+        a.settle();
+        a.save("c6_shown");
+        if size == PHONE {
+            a.click("Details");
+            a.save("c7_shown_info");
+        }
+        // A track of the game, a copy of it, and a block of that which is being moved.
+        let race = tmds_core::tracks::TrackSource::parse("des/practice/2").expect("a race");
+        for v in &mut a.app.source_views {
+            v.open_track(race);
+        }
+        a.settle();
+        if a.w.find("Build on this track").is_none() {
+            a.click("Details");
+        }
+        a.save("g0_of_the_game");
+        a.click("Build on this track");
+        a.settle();
+        a.save("g1_copy");
+        let middle = eframe::egui::pos2(size[0] as f32 * 0.5, size[1] as f32 * 0.45);
+        a.click_at(middle);
+        a.settle();
+        a.save("g2_chosen");
+        if a.w.find("Drive from here").is_some() {
+            a.press_only("Drive from here");
+            a.until(|a| a.step() >= Some(40));
+            a.save("g5_from_here");
+            a.press_only("Back to building");
+            a.settle();
+        }
+        if a.w.find("Move").is_some() {
+            a.click("Move");
+            let app = &mut a.app;
+            let to = middle + eframe::egui::vec2(60.0, 50.0);
+            for _ in 0..3 {
+                let there = eframe::egui::Event::PointerMoved(to);
+                a.w.frame(vec![there], |ui| {
+                    eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+                });
+            }
+            a.settle();
+            a.save("g3_moved");
+        }
+        a.click("More");
+        a.save("g4_more");
+        a.click("More");
+        if size != DESKTOP {
+            continue;
+        }
+        // For the README.
+        a.call(
+            "build.new",
+            json!({ "environment": "stadium", "open": true, "name": "My first track" }),
+        );
+        let way = [0x02, 0x0c, 0x02, 0x18, 0x0f, 0x02, 0x0c, 0x08, 0x02];
+        a.grow(way.len(), |i, fits| {
+            let is_it = |f: &serde_json::Value| f["block"] == format!("sta/0x{:02x}", way[i]);
+            fits.iter().position(is_it).unwrap_or(0)
+        });
+        a.settle();
+        a.click("View");
+        a.click("Show all of it");
+        a.click_at(eframe::egui::pos2(size[0] as f32 - 60.0, 330.0));
+        let middle = eframe::egui::pos2(1150.0, 380.0);
+        for _ in 0..3 {
+            let wheel = eframe::egui::Event::MouseWheel {
+                unit: eframe::egui::MouseWheelUnit::Point,
+                delta: eframe::egui::vec2(0.0, 60.0),
+                phase: eframe::egui::TouchPhase::Move,
+                source: eframe::egui::MouseWheelSource::Wheel,
+                modifiers: eframe::egui::Modifiers::NONE,
+            };
+            let events = vec![eframe::egui::Event::PointerMoved(middle), wheel];
+            let app = &mut a.app;
+            a.w.frame(events, |ui| {
+                eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+            });
+        }
+        a.settle();
+        a.save("e0_readme");
+        let arrow = a.w.sound_arrow().expect("the arrow");
+        a.click_at(arrow);
+        a.save("e1_sound");
     }
 }

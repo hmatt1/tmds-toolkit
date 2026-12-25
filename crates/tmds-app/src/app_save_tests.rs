@@ -27,6 +27,9 @@ mod joined_tests;
 /// One ghost in the library and on its track.
 #[path = "library/on_track_tests.rs"]
 mod on_track_tests;
+/// Phones and small tablets.
+#[path = "app_phone_tests.rs"]
+mod phone_tests;
 /// Exporting and importing it, and ghosts in it.
 #[path = "library/share_tests.rs"]
 mod share_tests;
@@ -87,8 +90,14 @@ impl App {
     }
 
     fn with(size: [u32; 2], store: Box<dyn Store>) -> Self {
-        let w = Window::new(None, size);
-        let cc = eframe::CreationContext::_new_kittest(w.ctx.clone());
+        Self::on(None, size, store)
+    }
+
+    /// With a graphics card there is a picture: only then does a race begin for a person.
+    fn on(gpu: Option<&crate::test_gpu::Gpu>, size: [u32; 2], store: Box<dyn Store>) -> Self {
+        let w = Window::new(gpu, size);
+        let mut cc = eframe::CreationContext::_new_kittest(w.ctx.clone());
+        cc.wgpu_render_state.clone_from(&w.render_state);
         Self {
             app: TmdsApp::new(&cc, Library::new(store)),
             w,
@@ -184,6 +193,17 @@ impl App {
             1 => self.drop_files(&[path.to_owned()]),
             _ => self.pick(path),
         }
+    }
+
+    /// The same, or it is said after the one that is on the screen: a phone has room for one message.
+    fn tells(&self, text: &str) {
+        let mut all = self.app.desk.notices.iter();
+        let waits = all.any(|n| n.text.contains(text));
+        assert!(
+            waits || self.w.text.contains(text),
+            "{text}\n{}",
+            self.w.text
+        );
     }
 
     fn says(&self, text: &str) {
@@ -746,13 +766,18 @@ fn a_single_file_on_a_phone() {
         }
         // It is still open, and can be looked at again.
         a.click("Library");
-        a.frames(1);
-        assert!(a.sees("car.nsbmd") && a.w.find("only open now").is_some());
+        // The list is below what can be done here: on a phone somebody scrolls to it.
+        let size = a.w.size;
+        a.w.size[1] = 1000;
+        a.frames(2);
+        assert!(a.sees("car.nsbmd") && a.w.text.contains("not stored"));
         a.click("Open");
+        a.w.size = size;
         a.frames(2);
         assert!(a.sees("Reset view"));
         a.click("Back to the library");
-        a.frames(1);
+        a.w.size[1] = 1000;
+        a.frames(2);
         assert!(a.sees("Single files"));
     }
 }
@@ -1008,6 +1033,10 @@ fn nothing_personal_is_shown_or_logged_without_a_rom() {
     // The search does find a piece, here cut out of the middle.
     let found = |t: &str| !leaks.search.find(t).is_empty();
     assert!(found(&format!("by {}...", &HIDDEN[0].1[3..7])) && !found("by nobody"));
+    // A node's number can look like one. It is not looked at, and the text beside it is.
+    let spoken = |text| crate::test_ui::without_numbers(&format!("(#8947161662556698905, {text})"));
+    assert!(found("#8947161662556698905") && !found(&spoken("nobody")));
+    assert!(found(&spoken(HIDDEN[0].1)));
 }
 
 #[test]
@@ -1127,6 +1156,48 @@ fn nothing_personal_is_shown_or_logged_with_the_rom() {
     }
 }
 
+/// Whoever looks at a changed block adds the game to see the original beside it, and is not taken away from it.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_3d_model_stays_in_sight_when_the_game_comes() {
+    let dir = Folder::new("model");
+    let mut a = App::new([1280, 800]);
+    a.open(&dir.file("mine.glb", &crate::model_view::made_up_glb()));
+    a.says("Saved from the game");
+    assert!(a.app.desk.page == Page::Single);
+    a.open(&rom_path());
+    assert!(a.app.desk.game.is_some() && a.app.desk.page == Page::Single);
+    a.says("Saved from the game");
+    // Any other single file makes room for the tracks, as before.
+    let mut a = App::new([1280, 800]);
+    a.open(&dir.file("a.nsbmd", &synth::Spec::new(1).with_tex0().build()));
+    assert!(a.app.desk.page == Page::Single);
+    a.open(&rom_path());
+    assert_eq!(a.view(), "Tracks");
+}
+
+/// From the page of a changed block to the first track that has it, and back.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_changed_block_goes_to_the_track() {
+    let dir = Folder::new("block");
+    let t = crate::model_view::glb_view_tests::thing(&rom(), "sta/0x07");
+    let file = t.write(tmds_models::Light::Game, t.first_look());
+    let file = dir.file("mine.glb", &file.expect("saved").bytes);
+    let mut a = App::new([1280, 800]);
+    a.open(&rom_path());
+    a.open(&file);
+    assert!(a.app.desk.page == Page::Single);
+    a.click("Show it on the track");
+    assert!(a.app.desk.page == Page::Views);
+    assert_eq!(a.view(), "Tracks");
+    a.frames(4);
+    a.says("Your block is here once.");
+    a.click("Take it away");
+    a.frames(2);
+    assert!(!a.w.text.contains("Your block"), "{}", a.w.text);
+}
+
 // --- with the ROM -------------------------------------------------------------------------------------------
 
 /// The command line's two files in either order, through the real loader; then other files, and another save.
@@ -1171,7 +1242,7 @@ fn a_rom_and_a_save_open_together_in_any_order() {
         }
         // The game again, now by hand: it was open already, and from now on it is kept. Once more changes nothing.
         a.open(&rom_path());
-        a.says("It is kept on this computer");
+        a.says("It is stored on this computer");
         a.open(&rom_path());
         a.says("You already have this file.");
         a.says("SECOND");
@@ -1249,8 +1320,9 @@ fn your_tracks_work_on_a_phone() {
         assert!(a.w.find(said).is_some(), "{said}\n{}", a.w.text);
     }
     // So with the game's own tracks: the first tap opens one, the second only leaves the list.
-    for _ in 0..2 {
-        a.click("List");
+    // The button with the name of the track that is open leads to the others.
+    for open in ["FIRST", "Stadium A2"] {
+        a.click(open);
         a.click("Stadium");
         a.click("Stadium A2");
         a.frames(1);
@@ -1341,7 +1413,7 @@ fn drives_do_not_go_with_the_game_unasked() {
     a.frames(2);
     a.click("Close");
     a.frames(2);
-    a.says("My best is not kept on this device. It goes with the game, and comes back if you open it again");
+    a.says("My best is not stored on this device. It goes with the game, and comes back if you open it again");
     assert!(
         a.app.desk.game.is_some() && has_drive(&a),
         "nothing has happened yet"

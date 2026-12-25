@@ -497,7 +497,11 @@ const M4_INCLUDE_DIRS: &[&str] = &[
 ];
 
 /// Our glue for M4 (see docs/oracle.md, "M4"): the track oracle, and the SDK and matrix maths it runs on.
-const M4_GLUE_SOURCES: &[&str] = &["cpp/tracks_harness.cpp", "cpp/tracks_math.cpp"];
+const M4_GLUE_SOURCES: &[&str] = &[
+    "cpp/tracks_harness.cpp",
+    "cpp/tracks_math.cpp",
+    "cpp/tracks_clip.cpp",
+];
 
 /// Game files the M4 glue `#include`s whole from the checkout (tracked so that edits trigger a rebuild).
 const M4_WHOLE_FILES: &[&str] = &[
@@ -822,6 +826,69 @@ fn m4_extracts() -> Vec<M3Extract> {
                 "the game has no check for a footprint outside the grid; the glue refuses it instead of writing there",
             )],
         },
+        // ---- the editor's bar, with a puzzle's stock ----
+        extract(
+            "m4_editor_folder.inc",
+            "overlay2/ov002_editor_ui.cpp",
+            vec![One("struct EditorFolder {")],
+        ),
+        M3Extract {
+            include: "m4_editor_bar.inc",
+            file: "overlay2/ov002_editor_ui.cpp",
+            cuts: vec![
+                One("extern \"C\" void editorUiOnPiecePlaced(EditorUi* self, TrackPiece* piece) {"),
+                One(
+                    "extern \"C\" void editorUiOnPieceRemoved(EditorUi* self, TrackPiece* piece) {",
+                ),
+                One("extern \"C\" EditorFolder* editorUiReadFolder("),
+                One("extern \"C\" void editorUiLoadLayout(EditorUi* self) {"),
+            ],
+            edits: Vec::new(),
+        },
+        // ---- the editor at work (M21) ----
+        extract(
+            "m4_editor_edits.inc",
+            "overlay2/ov002_editor_grid.cpp",
+            vec![
+                One("static const s32 envCostLimits[3] ="),
+                One("static inline void pushRedo(EditorGrid* self, EditorUndoEntry* entry) {"),
+                One("extern \"C\" BOOL editorGridRemovePiece("),
+                One("extern \"C\" u16 editorGridNewUndoGroup(EditorGrid* self) {"),
+                One("extern \"C\" void editorGridClear(EditorGrid* self, BOOL forceAll) {"),
+                One("extern \"C\" BOOL editorGridFits(EditorGrid* self, TrackPiece* piece) {"),
+                One("extern \"C\" TrackPiece* editorGridFindOverlap("),
+                One("extern \"C\" BOOL editorGridOverlapsFixed("),
+                One("extern \"C\" BOOL editorGridIsFull(EditorGrid* self) {"),
+                One("extern \"C\" void editorGridPushUndo("),
+                One("extern \"C\" void editorGridUndo(EditorGrid* self) {"),
+                One("extern \"C\" void editorGridRedo(EditorGrid* self) {"),
+                One("extern \"C\" TrackPiece* editorGridFindUndoPiece("),
+            ],
+        ),
+        extract(
+            "m4_editor_hand.inc",
+            "editor/track_editor.cpp",
+            vec![
+                One("BOOL TrackEditor::placeNewPiece(TrackPiece* piece) {"),
+                One("BOOL TrackEditor::commitMove() {"),
+            ],
+        ),
+        extract(
+            "m4_editor_heights.inc",
+            "editor/track_editor.cpp",
+            vec![
+                One("static inline TrackPieceInfo* getPiece(void* table, u32 id) {"),
+                One("static inline TrackPieceShape* getShape(void* table, u32 id) {"),
+                One("static inline BOOL hasCombo(void* table, u32 id) {"),
+                One("static inline fx32 intToFx32(int a) {"),
+                One("static inline fx32 trackPieceMaxHeight(TrackPiece* self) {"),
+            ],
+        ),
+        extract(
+            "m4_author_retries.inc",
+            "race/track_info.cpp",
+            vec![One("void TrackInfo::setAuthorRetries(")],
+        ),
         extract(
             "m4_race_state.inc",
             "race/race_state.cpp",
@@ -960,6 +1027,41 @@ fn m4_extracts() -> Vec<M3Extract> {
             ],
             edits: vec![(Edit::VariableLengthArray { name: "buf" }, NO_VLA)],
         },
+        extract(
+            "m4_build_grid.inc",
+            mesh,
+            vec![
+                One("static u32 gridInsertTriangle;"),
+                One("static BOOL addTriangleToCell(u32* cell, CollisionMesh* mesh);"),
+                One("void CollisionMesh::buildGrid(const u32* dims) {"),
+                One("static BOOL addTriangleToCell(u32* cell, CollisionMesh* mesh) {"),
+                One("void CollisionMesh::createGrid(u32 x, u32 y, u32 z) {"),
+            ],
+        ),
+        extract(
+            "m4_unit_cube.inc",
+            "collision/collision_tests.cpp",
+            vec![
+                One("struct CollidePlane {"),
+                One("struct CollideTriangle {"),
+                One("struct ClipPolygon {"),
+                One("extern \"C\" BOOL clipPolygonToPlane("),
+                One("static FxVec3 cubeAxisX("),
+                One("static FxVec3 cubeAxisY("),
+                One("static FxVec3 cubeAxisZ("),
+                One("extern \"C\" BOOL triangleOverlapsUnitCube("),
+            ],
+        ),
+        extract(
+            "m4_clip_polygon.inc",
+            "collision/collision_geometry.cpp",
+            vec![
+                One("struct ClipPolygon {"),
+                One("struct ClipPlane {"),
+                One("static inline fx32 dotFx("),
+                One("extern \"C\" BOOL clipPolygonToPlane("),
+            ],
+        ),
         M3Extract {
             include: "m4_trimesh.inc",
             file: "collision/trimesh_primitive.cpp",
@@ -2457,6 +2559,7 @@ fn sim_extracts() -> Vec<M3Extract> {
                 One("void raceTrackOnCheckpoint("),
                 One("void raceTrackOnFinishLine("),
                 One("BOOL raceTrackIsPieceNear("),
+                One("BOOL raceTrackSetCurrentPieceAt("),
                 One("TrackPiece* raceTrackSetCurrentPiece("),
                 One("void raceTrackUpdate("),
                 One("s32 raceTrackIndexOf("),

@@ -213,12 +213,10 @@ fn the_rate_of_pictures_changes_nothing() {
             pictures += 1;
             assert!(pictures < 20_000, "{rate}");
         }
-        // Exactly as far as the others.
-        let over = wheel(&s).step_now() - 260;
+        // Exactly as far as the others, and all of them by going back, which their files say.
+        let over = wheel(&s).step_now() - 259;
         call(&mut s, ME, "drive.pause", json!({}));
-        if over > 0 {
-            call(&mut s, ME, "drive.back", json!({ "steps": over }));
-        }
+        call(&mut s, ME, "drive.back", json!({ "steps": over }));
         call(&mut s, ME, "drive.stop", json!({ "keep": true }));
         s.state().file_of(1).expect("kept")
     };
@@ -286,6 +284,15 @@ fn it_waits_while_nobody_can_drive() {
     assert_eq!(held, Buttons::NONE, "typing somewhere: it rolls on");
     s.let_go(true);
     assert_eq!(wheel(&s).status(), Status::Paused);
+    // Somebody is in the middle of it: a page asks before it is left. Not in the countdown, where nothing is lost.
+    let mut s = driving();
+    call(&mut s, ME, "drive.restart", json!({}));
+    call(&mut s, ME, "drive.resume", json!({}));
+    assert!(!s.state().is_on_the_way());
+    until(&mut s, 5);
+    assert!(s.state().is_on_the_way());
+    s.let_go(true);
+    assert!(s.state().is_on_the_way(), "also while it is paused");
     // Whoever drives by commands needs no picture.
     let mut s = session();
     call(&mut s, SCRIPT, "drive.start", json!({}));

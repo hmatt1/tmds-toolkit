@@ -347,7 +347,7 @@ It looks for the app when it opens its studio, so the order in which you start t
 - **Leave it so** makes the settings yours as they are now. Before ghosts in your library get another name or look by it, you are asked, and so you are, by its name, if a ghost or a run would be gone for good.
 - **Your library and its recycle bin.** Whatever a program renames, repaints or takes off the track, your stored ghosts stay as they are, and nothing goes into the bin or comes out of it. Nobody but you can delete one.
 - **Your settings.** The speed, the camera, the lines or the sounds that a program chooses are not remembered for the next time.
-- **Your drive.** While you drive, a program can look, but it cannot touch the clock, the camera, the track or the ghost that you race against. It is told `busy` and tries again later.
+- **Your drive.** While you drive, a program can look, but it cannot touch the clock, the camera, the track or the ghost that you race against. It is told `busy` and tries again later. The same holds while you build a track.
 - **What a program makes** is on the track and only open, also after the game was closed and opened again. Choose **Keep it on this device** if you want to have it the next time.
 - **What it can see.** With a track that it opens come your stored ghosts of it, as when you open it yourself, and it can ask for their names and tags.
 - **Your files.** The app reads and writes none for a program. `--allow-read`, `--allow-write` and `--library` count for `tmds` itself, as in the other sections.
@@ -363,6 +363,7 @@ It looks for the app when it opens its studio, so the order in which you start t
 - The first call opens the line and the last one ends it. A script with many calls is faster with `tmds run` or `tmds rpc`.
 - If two apps are open and both let programs join, `--join 1234` says which one, by the number of its process.
 - `jobs.wait` without a job waits for what you have begun, not for what others are doing. While the person drives, what takes long, like `runs.try` or `tracks.look`, is `busy` as well.
+- Building tracks, solving puzzles and saving 3D models is yours in the app for now. A program can do all of that in a studio of its own, without `--join`.
 - Programs cannot save videos yet. Ask the person to press **Save as video**; it saves what is on the screen. `video.get_plan` says how long and how large one would be, and whether this computer can make it.
 - `jobs.cancel` stops an import that you have begun with `"wait": false`.
 - `playback.play` answers with `shown`: whether the race is on the screen.

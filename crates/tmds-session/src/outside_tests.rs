@@ -259,7 +259,7 @@ fn every_from_and_to_is_seen() {
             seen += usize::from(is_file);
         }
     }
-    assert_eq!(seen, 6, "ghosts.import, two for tables, three for writing");
+    assert_eq!(seen, 7, "ghosts.import, two for tables, four for writing");
 }
 
 #[test]
@@ -489,6 +489,12 @@ fn removing_is_not_the_end() {
 fn limits_are_as_the_schemas_say() {
     use crate::shape::LIMITS;
     let mut s = with_a_run();
+    s.set_blocks(Some(std::sync::Arc::new(crate::build::made_up::kit())));
+    call(
+        &mut s,
+        "build.new",
+        json!({ "environment": "rally", "open": true }),
+    );
     // Those of the host's commands are tried where the host is.
     let is_ours = |method: &str| spec(method).is_some_and(|s| !s.of_the_host);
     for (method, field, min, max) in LIMITS.iter().filter(|l| is_ours(l.0)) {
@@ -506,6 +512,8 @@ fn limits_are_as_the_schemas_say() {
             "runs.insert_steps" => json!({ "run": "g2", "at_step": 0, "steps": 1 }),
             "runs.delete_steps" => json!({ "run": "g2", "from_step": 0, "to_step": 10 }),
             "runs.try" => json!({ "run": "g2", "variants": [] }),
+            "build.move" => json!({ "block": { "block": "ral/0x04", "cell": [8, 0, 17] } }),
+            "build.fits" => json!({ "end": { "cell": [8, 0, 17], "side": "-z" } }),
             _ => json!({}),
         };
         if method.starts_with("drive.") && *method != "drive.start" && !s.state().drive.is_on() {

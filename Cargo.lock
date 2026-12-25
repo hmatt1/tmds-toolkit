@@ -1937,6 +1937,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "jpeg-decoder"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
+
+[[package]]
 name = "js-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3667,6 +3673,7 @@ dependencies = [
  "serde_json",
  "sha1_smol",
  "tmds-core",
+ "tmds-models",
  "tmds-render",
  "tmds-rpc",
  "tmds-session",
@@ -3687,6 +3694,8 @@ dependencies = [
  "clap",
  "serde_json",
  "tmds-core",
+ "tmds-files",
+ "tmds-models",
  "tmds-rpc",
  "tmds-session",
  "tmds-sim",
@@ -3698,9 +3707,33 @@ version = "0.0.0"
 dependencies = [
  "crc32fast",
  "miniz_oxide 0.9.1",
+ "serde_json",
  "sha1_smol",
  "thiserror 2.0.21",
  "zip",
+]
+
+[[package]]
+name = "tmds-files"
+version = "0.0.0"
+dependencies = [
+ "thiserror 2.0.21",
+ "tmds-core",
+]
+
+[[package]]
+name = "tmds-models"
+version = "0.0.0"
+dependencies = [
+ "crc32fast",
+ "jpeg-decoder",
+ "miniz_oxide 0.9.1",
+ "png",
+ "pollster",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tmds-core",
+ "tmds-render",
 ]
 
 [[package]]
@@ -3735,6 +3768,8 @@ dependencies = [
  "serde",
  "serde_json",
  "tmds-core",
+ "tmds-models",
+ "tmds-render",
  "tmds-session",
  "tmds-sim",
  "widestring",

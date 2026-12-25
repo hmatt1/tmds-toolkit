@@ -136,6 +136,36 @@ fn a_folder_with_every_picture_and_the_sound() {
     std::fs::remove_dir_all(&path).expect("the folder");
 }
 
+/// A picture cannot be written in the middle: those before it go as well, and what is somebody else's stays.
+#[test]
+fn an_error_in_the_middle_leaves_nothing_of_ours() {
+    let path = std::env::temp_dir().join(format!("tmds-video-middle-{}", std::process::id()));
+    let mut shelf = Folder::new(&path).expect("a thread");
+    shelf.put("a.png", b"a").expect("room");
+    let start = std::time::Instant::now();
+    let is_late = || assert!(start.elapsed() < PATIENCE);
+    while !path.join("a.png").exists() {
+        is_late();
+        std::thread::yield_now();
+    }
+    // Something of this name is there, and it is no file.
+    std::fs::create_dir(path.join("b.png")).expect("a folder");
+    shelf.put("b.png", b"b").expect("room");
+    let e = loop {
+        match shelf.check() {
+            Err(e) => break e,
+            Ok(()) => is_late(),
+        }
+        std::thread::yield_now();
+    };
+    assert!(matches!(e, Error::File(_)), "{e:?}");
+    assert!(beside::wait_for_all(PATIENCE));
+    let left = std::fs::read_dir(&path).expect("the folder");
+    let left: Vec<_> = left.map(|f| f.expect("a file").file_name()).collect();
+    assert_eq!(left, ["b.png"]);
+    std::fs::remove_dir_all(&path).expect("the folder");
+}
+
 #[test]
 fn a_zip_that_others_can_read() {
     let all = [

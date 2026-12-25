@@ -26,7 +26,7 @@ pub enum Trouble {
     Left,
     /// The library was written by a newer version, and is left alone.
     Newer,
-    /// It cannot be read just now: another window holds it and does not let go, or a file cannot be read of which a damaged list would be
+    /// It cannot be read or changed just now: another window holds it and does not let go, the browser does not answer, or a file cannot be read of which a damaged list would be
     /// made again.
     Busy,
 }
@@ -71,6 +71,17 @@ pub trait Store: Send {
     fn choose(&mut self, choice: &Setting) -> Answer<()>;
     /// Forgets everything that is ours, and nothing else. Whether something is to be kept stays: it says nothing of anybody.
     fn clear(&mut self) -> Answer<()>;
+}
+
+/// How long ago, for people. The clock's own time would need the time zone, which nobody tells us on a desktop.
+pub fn ago(then: u64, now: u64) -> String {
+    let (n, what) = match now.saturating_sub(then) {
+        0..60 => return "just now".into(),
+        s @ 60..3600 => (s / 60, "minute"),
+        s @ 3600..86_400 => (s / 3600, "hour"),
+        s => (s / 86_400, "day"),
+    };
+    format!("{n} {what}{} ago", if n == 1 { "" } else { "s" })
 }
 
 /// The clock, in seconds since 1970.
@@ -142,6 +153,8 @@ pub struct Kept {
     /// Loading the list does, or reading bytes, or a change that brings bytes, or one that brings none.
     pub on_load: Option<Trouble>,
     pub on_read: Option<Trouble>,
+    /// Nobody gets an answer about these files.
+    pub silent: std::collections::BTreeSet<String>,
     pub on_keep: Option<Trouble>,
     pub on_forget: Option<Trouble>,
     /// Or storing what somebody has chosen.
@@ -215,6 +228,9 @@ impl Store for Memory {
     fn read(&mut self, file: &str, len: u64) -> Answer<Vec<u8>> {
         let kept = self.kept()?;
         kept.on_read.map_or(Ok(()), Err)?;
+        if kept.silent.contains(file) {
+            return Err(Trouble::Busy);
+        }
         let bytes = kept.files.get(file).ok_or(Trouble::Damaged)?;
         let hash = sha1_smol::Sha1::from(bytes).digest().to_string();
         if bytes.len() as u64 != len || hash != file && bin_name(&hash) != file {

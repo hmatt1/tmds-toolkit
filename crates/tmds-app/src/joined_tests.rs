@@ -856,6 +856,41 @@ fn programs_save_no_videos() {
     assert_eq!((e.kind, e.why()), (Kind::Busy, Some("driving")));
 }
 
+/// What nobody has thought through beside a person is refused with a sentence, is in no list, and `commands.get` says so.
+#[test]
+fn programs_do_not_build_in_the_app() {
+    let mut s = Shared::with_race("join-build");
+    let mut p = s.a.app.host.caller();
+    let asks = std::thread::spawn(move || {
+        let model = json!({ "what": "sta/0x07", "to": "return" });
+        let place = json!({ "place": { "cell": [8, 0, 8] } });
+        let refused = [
+            ("build.list", json!({})),
+            ("build.new", json!({ "environment": "stadium" })),
+            ("build.solve", json!({ "puzzle": "puz/easy/0" })),
+            ("models.export", model),
+            ("drive.start", place),
+        ]
+        .map(|(name, params)| (name, p.ask(name, params).expect_err(name)));
+        let list = p.ask("commands.list", json!({})).expect("a list");
+        let about = json!({ "method": "build.new" });
+        let about = p.ask("commands.get", about).expect("about it");
+        (refused, list, about)
+    });
+    s.until("the answers", |_| asks.is_finished());
+    let (refused, list, about) = asks.join().expect("no panic");
+    for (name, e) in refused {
+        assert_eq!(e.why(), Some("the_persons"), "{name}");
+    }
+    let is_there = |name: &str| {
+        let mut all = list["commands"].as_array().expect("a list").iter();
+        all.any(|c| c["method"] == name)
+    };
+    assert!(is_there("drive.start") && !is_there("build.new") && !is_there("models.export"));
+    let needs = about["needs"].as_str().expect("a sentence");
+    assert!(needs.contains("without joining"), "{needs}");
+}
+
 /// Nobody is waited for: `jobs.wait` without a job is about the caller's own.
 #[test]
 fn others_work_is_not_waited_for() {
@@ -1224,10 +1259,9 @@ fn a_program_opens_tracks_wherever_somebody_is() {
     };
     assert_eq!(kept(&s), Json::Null);
     let there = tmds_core::tracks::TrackSource::parse("ral/easy/0").expect("a track");
-    s.a.app
-        .source_views
-        .iter_mut()
-        .for_each(|v| v.open_track(there));
+    for v in &mut s.a.app.source_views {
+        v.open_track(there);
+    }
     s.a.app.mode = Some(0);
     s.a.load();
     s.a.app.store_the_last();

@@ -18,6 +18,7 @@
 //! # Ok(()) }
 //! ```
 
+mod add;
 pub mod code;
 // pub(crate) so that `tracks` reads its tables with the same field rules (M4).
 pub(crate) mod lua_read;
@@ -25,6 +26,7 @@ mod shape;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+pub use add::{Row, free_slot, with_pillars, with_row};
 pub use code::{CodeTables, ModelOffsetTable, Role, RoleSets};
 pub use lua_read::{MAX_FIELDS, MAX_NAME_LEN, parse_id};
 pub use shape::{RotatedGrid, Shape};
@@ -252,6 +254,14 @@ impl Piece {
             }
         }
         vec![format!("{dir}{n2}")]
+    }
+
+    /// Whether it is the same on the ground and raised. (The balloon and the zeppelin have three models, but not one for each height.)
+    pub fn has_one_shape(&self) -> bool {
+        match (&self.name1, &self.name2) {
+            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+            _ => true,
+        }
     }
 
     /// The shop preview's model: `name2` when present, else `name1` (`ShopBlockListScreen::readLayoutFolder`).

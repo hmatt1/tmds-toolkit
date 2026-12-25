@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use eframe::egui;
 use tmds_core::ghosts::{Medal, SplitPoint, TICK};
+use tmds_core::tracks::TrackSource;
 use tmds_session::{
     Change, CsvChange, CsvPreview, Driver, FileFrom, GhostKey, GhostKind, Ghosts, GhostsDuplicate,
     GhostsFollow, GhostsImportCsv, GhostsMove, GhostsRemove, GhostsSelect, GhostsSet, LinesSet,
@@ -123,6 +124,8 @@ pub struct GhostList {
     anchor: Cell<Option<GhostKey>>,
     /// Steps between each and the next one, for a row of starts.
     each: i32,
+    /// Whether all older ghosts are to come into the list.
+    asks_for_all: bool,
     kept: RefCell<Option<Kept>>,
     loader: Loader,
     saver: Saver,
@@ -144,6 +147,7 @@ impl Default for GhostList {
             told: Told::default(),
             anchor: Cell::new(None),
             each: 10,
+            asks_for_all: false,
             kept: RefCell::new(None),
             loader: Loader::default(),
             saver: Saver::default(),
@@ -205,7 +209,10 @@ pub fn id(what: &str, key: GhostKey) -> egui::Id {
 /// Why a table cannot be used, with the track's name for people.
 fn in_words(e: &tmds_session::Error) -> String {
     let track = e.data.iter().find(|(k, _)| *k == "track");
-    let track = track.and_then(|(_, t)| tmds_core::tracks::TrackSource::parse(t.as_str()?));
+    let track = track.and_then(|(_, t)| {
+        let name = t.as_str()?;
+        TrackSource::parse(name).or_else(|| TrackSource::parse_own(name))
+    });
     track.map_or_else(
         || e.message.clone(),
         |t| {
@@ -421,10 +428,10 @@ impl Chosen {
             if open == 1 { "is" } else { "are" },
         );
         let where_to = match (kept, open) {
-            (0, _) => "They are not kept: Undo in the message brings them back.".to_owned(),
+            (0, _) => "They are not stored: Undo in the message brings them back.".to_owned(),
             (_, 0) => "They go into the library's recycle bin.".into(),
             _ => format!(
-                "{kept} {go} into the library's recycle bin. {open} {are} not kept: Undo in the message brings back what was only open."
+                "{kept} {go} into the library's recycle bin. {open} {are} not stored: Undo in the message brings back what was only open."
             ),
         };
         let hover = format!(
@@ -481,7 +488,13 @@ impl TracksView {
             return false;
         }
         let count = self.playback.list().len();
-        ui.horizontal(|ui| {
+        let is_phone = crate::phone::held(ui.ctx()) != crate::phone::Held::No;
+        let mut closes = false;
+        ui.horizontal_wrapped(|ui| {
+            if is_phone {
+                // Four of them in the narrowest sheet.
+                ui.spacing_mut().button_padding.x = 7.0;
+            }
             let studio = self.playback.studio.clone();
             let w = &mut Widgets::new(ui, &studio);
             for (page, text, hover) in [
@@ -493,14 +506,29 @@ impl TracksView {
                 ),
             ] {
                 let button = egui::Button::selectable(self.list.page == page, text);
-                if w.button_here(button.min_size(egui::vec2(70.0, 24.0)), hover) {
+                let least = if is_phone { 48.0 } else { 70.0 };
+                if w.button_here(button.min_size(egui::vec2(least, 24.0)), hover) {
                     self.list.page = page;
                 }
             }
+            if is_phone {
+                // The bar with it is gone, and the race may be playing.
+                self.play_button(w, false);
+                closes = w.button_here(egui::Button::new("Close"), "");
+            }
         });
+        if closes {
+            self.panels = Some(crate::viewers::Panels::CLOSED);
+        }
         ui.add_space(4.0);
         if self.list.page == Page::Track {
             return false;
+        }
+        if is_phone {
+            // Else it is in the bar of whoever drives, and on the card with the keys.
+            let studio = self.playback.studio.clone();
+            let w = &mut Widgets::new(ui, &studio);
+            super::drive::against_list(&self.playback, w, crate::phone::FINGER);
         }
         self.ghosts_page(ui);
         true
@@ -511,22 +539,87 @@ impl TracksView {
         if self.list.table.is_some() {
             return self.table_card(ui);
         }
+        let area = egui::ScrollArea::vertical()
+            .id_salt("tracks_ghosts_below")
+            .auto_shrink([false, false]);
+        if crate::phone::held(ui.ctx()) != crate::phone::Held::No {
+            // There it is too low for a list that moves by itself: all of it moves.
+            area.show(ui, |ui| {
+                self.list_head(ui);
+                self.rows_at_once(ui);
+                self.select_line(ui);
+                self.older_line(ui);
+                self.below_the_list(ui);
+            });
+            return;
+        }
         self.list_head(ui);
         self.list_rows(ui);
         self.select_line(ui);
         self.older_line(ui);
         ui.add_space(4.0);
-        egui::ScrollArea::vertical()
-            .id_salt("tracks_ghosts_below")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                self.own_ghost(ui);
-                self.selected_card(ui);
-                ui.add_space(6.0);
-                ui.strong("Lines, cars and times");
-                self.ghost_more(ui);
-                self.table_buttons(ui);
+        area.show(ui, |ui| self.below_the_list(ui));
+    }
+
+    fn below_the_list(&mut self, ui: &mut egui::Ui) {
+        self.own_ghost(ui);
+        self.selected_card(ui);
+        ui.add_space(6.0);
+        ui.strong("Lines, cars and times");
+        self.ghost_more(ui);
+        self.table_buttons(ui);
+    }
+
+    /// The rows as a part of a page that moves as a whole.
+    fn rows_at_once(&mut self, ui: &mut egui::Ui) {
+        let (rows, _) = self.kept_rows();
+        self.titles(ui);
+        let high = crate::phone::at_least(ui, ROW);
+        let size = egui::vec2(ui.available_width(), high * rows.len() as f32);
+        let (all, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let row = |i: usize| {
+            let top = all.top() + high * i as f32;
+            egui::Rect::from_min_size(egui::pos2(all.left(), top), egui::vec2(size.x, high))
+        };
+        let seen = ui.clip_rect();
+        self.list.told.seen = (seen.top() - all.top(), seen.bottom() - all.top());
+        if let Some(to) = self.where_to(&rows, 0.0, high) {
+            ui.scroll_to_rect(row((to / high) as usize), Some(egui::Align::Center));
+        }
+        // Of a crowd only those that can be seen.
+        for (i, what) in rows.iter().enumerate() {
+            if row(i).intersects(seen) {
+                self.row(ui, row(i), what);
+            }
+        }
+    }
+
+    fn titles(&self, ui: &mut egui::Ui) {
+        let row = &mut ui.spacing_mut().interact_size.y;
+        let usual = std::mem::replace(row, crate::phone::TEXT_ROW);
+        ui.horizontal(|ui| {
+            let text = |t: &str| egui::RichText::new(t.to_owned()).size(11.0).weak();
+            ui.add(egui::Label::new(text("Show")).selectable(false));
+            let right = egui::Layout::right_to_left(egui::Align::Center);
+            ui.with_layout(right, |ui| {
+                ui.add(egui::Label::new(text("Follow")).selectable(false));
             });
+        });
+        ui.spacing_mut().interact_size.y = usual;
+    }
+
+    fn row(&self, ui: &mut egui::Ui, rect: egui::Rect, what: &Row) {
+        match what {
+            Row::Head(title, n) => {
+                let at = rect.left_bottom() + egui::vec2(4.0, -6.0);
+                let text = format!("{title} ({n})");
+                let font = egui::FontId::proportional(13.0);
+                let color = ui.visuals().strong_text_color();
+                ui.painter()
+                    .text(at, egui::Align2::LEFT_BOTTOM, text, font, color);
+            }
+            Row::Ghost(key) => self.list_row(ui, rect, *key),
+        }
     }
 
     // --- the list ---------------------------------------------------------------------------------------------
@@ -561,7 +654,12 @@ impl TracksView {
                 ("Show all", true, "Every ghost of this track"),
                 ("Hide all", false, "Nobody is left on the track"),
             ] {
-                w.button(egui::Button::new(text).small(), hover, || GhostsSet {
+                let button = egui::Button::new(text);
+                let button = match crate::phone::is_for_fingers(w.ui.ctx()) {
+                    true => button,
+                    false => button.small(),
+                };
+                w.button(button, hover, || GhostsSet {
                     shown: on.into(),
                     ..GhostsSet::of(Which::All)
                 });
@@ -665,44 +763,28 @@ impl TracksView {
 
     fn list_rows(&mut self, ui: &mut egui::Ui) {
         let (rows, _) = self.kept_rows();
-        ui.horizontal(|ui| {
-            let text = |t: &str| egui::RichText::new(t.to_owned()).size(11.0).weak();
-            ui.add(egui::Label::new(text("Show")).selectable(false));
-            let right = egui::Layout::right_to_left(egui::Align::Center);
-            ui.with_layout(right, |ui| {
-                ui.add(egui::Label::new(text("Follow")).selectable(false));
-            });
-        });
+        self.titles(ui);
         if rows.is_empty() {
             ui.weak("No ghost is like that.");
             return;
         }
         let room = ui.available_height();
-        let most = (room * MOST_OF_PAGE).max(LEAST_ROWS * ROW);
+        let high = crate::phone::at_least(ui, ROW);
+        let most = (room * MOST_OF_PAGE).max(LEAST_ROWS * high);
         let space = ui.spacing().item_spacing;
         ui.spacing_mut().item_spacing.y = 0.0;
         let mut area = egui::ScrollArea::vertical()
             .id_salt("tracks_ghosts_rows")
             .max_height(most)
             .auto_shrink([false, true]);
-        if let Some(to) = self.where_to(&rows, most) {
+        if let Some(to) = self.where_to(&rows, most, high) {
             area = area.vertical_scroll_offset(to);
         }
-        let shown = area.show_rows(ui, ROW, rows.len(), |ui, seen| {
+        let shown = area.show_rows(ui, high, rows.len(), |ui, seen| {
             for i in seen {
-                let size = egui::vec2(ui.available_width(), ROW);
+                let size = egui::vec2(ui.available_width(), high);
                 let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                match &rows[i] {
-                    Row::Head(title, n) => {
-                        let at = rect.left_bottom() + egui::vec2(4.0, -6.0);
-                        let text = format!("{title} ({n})");
-                        let font = egui::FontId::proportional(13.0);
-                        let color = ui.visuals().strong_text_color();
-                        ui.painter()
-                            .text(at, egui::Align2::LEFT_BOTTOM, text, font, color);
-                    }
-                    Row::Ghost(key) => self.list_row(ui, rect, *key),
-                }
+                self.row(ui, rect, &rows[i]);
             }
         });
         let top = shown.state.clamped_offset().y;
@@ -711,7 +793,7 @@ impl TracksView {
     }
 
     /// Where the list has to be moved, if somebody else is followed or selected now who is out of sight. Whoever moves it themselves is left alone.
-    fn where_to(&mut self, rows: &[Row], height: f32) -> Option<f32> {
+    fn where_to(&mut self, rows: &[Row], height: f32, row: f32) -> Option<f32> {
         let (followed, selected) = {
             let s = self.playback.state();
             let one = &s.stage.selected;
@@ -728,11 +810,11 @@ impl TracksView {
             .filter(|_| new_one)
             .or(followed.filter(|_| new_followed))?;
         let at = rows.iter().position(|r| *r == Row::Ghost(to))?;
-        let top = at as f32 * ROW;
+        let top = at as f32 * row;
         let (from, end) = told.seen;
-        let is_seen = top >= from && top + ROW <= end;
+        let is_seen = top >= from && top + row <= end;
         // In the middle, with others around it.
-        (!is_seen).then(|| (top + ROW * 0.5 - height * 0.5).max(0.0))
+        (!is_seen).then(|| (top + row * 0.5 - height * 0.5).max(0.0))
     }
 
     /// Right below the rows: selecting without a keyboard.
@@ -755,8 +837,11 @@ impl TracksView {
 
     /// The library has more ghosts of this track than come by themselves.
     fn older_line(&mut self, ui: &mut egui::Ui) {
+        /// So many fill the list: that is asked first.
+        const MANY: usize = 20;
         let older = self.playback.state().older;
         if older == 0 {
+            self.list.asks_for_all = false;
             return;
         }
         let (s, are, text) = match older {
@@ -764,13 +849,28 @@ impl TracksView {
             _ => ("s", "are", "Bring all here"),
         };
         let studio = self.playback.studio.clone();
+        let asks = &mut self.list.asks_for_all;
         ui.horizontal_wrapped(|ui| {
             let said = format!("{older} older ghost{s} of this track {are} in the library.");
             ui.add(egui::Label::new(egui::RichText::new(said).weak()).selectable(false));
-            let hover =
-                "They are put into this list. \"Watch it\" in the library brings a single one.";
-            if Widgets::new(ui, &studio).button_here(egui::Button::new(text), hover) {
-                studio.wish(tmds_session::Wish::Older);
+            let w = &mut Widgets::new(ui, &studio);
+            if *asks {
+                w.ui.label(format!("Put all {older} into this list?"));
+                let yes = w.button_here(egui::Button::new("Yes, all"), "They come switched off");
+                if yes {
+                    studio.wish(tmds_session::Wish::Older);
+                }
+                let no = w.button_here(egui::Button::new("No"), "The list stays as it is");
+                *asks = !yes && !no;
+                return;
+            }
+            let hover = "They are put into this list, switched off. \"Watch it\" in the library brings a single one.";
+            if w.button_here(egui::Button::new(text), hover) {
+                if older < MANY {
+                    studio.wish(tmds_session::Wish::Older);
+                } else {
+                    *asks = true;
+                }
             }
         });
     }
@@ -844,24 +944,24 @@ impl TracksView {
         } else {
             v.weak_text_color()
         };
-        let left = egui::Rect::from_min_size(rect.min, egui::vec2(SWITCH, ROW));
-        let right = egui::Rect::from_min_size(
-            egui::pos2(rect.right() - CIRCLE, rect.top()),
-            egui::vec2(CIRCLE, ROW),
-        );
+        let [switch, circle] = [SWITCH, CIRCLE].map(|w| crate::phone::at_least(ui, w));
+        let left = rect.with_max_x(rect.left() + switch);
+        let right = rect.with_min_x(rect.right() - circle);
+        // The two lines of text are in the middle, however high the row is.
+        let top = rect.center().y - ROW * 0.5;
         let square = egui::Rect::from_center_size(
-            egui::pos2(left.right() + 6.0, rect.top() + 12.0),
+            egui::pos2(left.right() + 6.0, top + 12.0),
             egui::Vec2::splat(10.0),
         );
         let p = ui.painter();
         p.rect_filled(square, 2.0, egui::Color32::from_rgb(r, g, b));
         let x = square.right() + 6.0;
         let above = |text: std::sync::Arc<egui::Galley>, x: f32| {
-            let y = rect.top() + 12.0 - text.size().y * 0.5;
+            let y = top + 12.0 - text.size().y * 0.5;
             p.galley(egui::pos2(x, y), text, strong);
         };
         let below = |text: std::sync::Arc<egui::Galley>, x: f32| {
-            let y = rect.top() + 27.0 - text.size().y * 0.5;
+            let y = top + 27.0 - text.size().y * 0.5;
             p.galley(egui::pos2(x, y), text, weak);
         };
         let end = right.left() - 2.0;
@@ -1055,7 +1155,7 @@ impl TracksView {
         ui.indent("tracks_seldom", |ui| {
             ui.horizontal_wrapped(|ui| {
                 let w = &mut Widgets::new(ui, studio);
-                let hover = "Another one with the same drive, to give it other looks or another start. The library does not keep copies.";
+                let hover = "Another one with the same drive, to give it other looks or another start. The library does not store copies.";
                 w.button(egui::Button::new("Copy"), hover, || GhostsDuplicate::of(c.ghosts.clone()));
                 if !is_locked {
                     let hover = "Nothing changes it by mistake: only showing it and its place in the list still work";
@@ -1349,6 +1449,7 @@ impl TracksView {
     fn table_card(&mut self, ui: &mut egui::Ui) {
         let studio = self.playback.studio.clone();
         let Some(t) = &self.list.table else { return };
+        crate::keys::waits_for_an_answer(ui.ctx());
         ui.label(
             egui::RichText::new("What this table changes")
                 .size(18.0)

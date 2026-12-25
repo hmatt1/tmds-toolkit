@@ -7,6 +7,7 @@ use tmds_core::tracks::{self as core, TimeOfDay};
 use tmds_render::{self as tr, Camera, DrawInstance, ModelTransform, Renderer};
 use web_time::{Duration, Instant};
 
+use super::my_block::MyBlock;
 use super::order::{DrawOrder, Order};
 use super::scene::{self, Bounds, Converter, Lamp, Motion, Plan};
 use crate::cars::draw::Read;
@@ -16,7 +17,7 @@ pub struct Loaded {
     /// Not shown at all: it could not be read, converted or uploaded (`problems` says why).
     pub failed: bool,
     pub gpu: Option<tr::GpuModel>,
-    /// The start piece's materials with the other lamps ([`scene::Converted::lit`]).
+    /// The start piece's materials with the other lamps ([`tmds_models::Converted::lit`]).
     pub lit: Option<[Vec<tr::Material>; 2]>,
     pub bounds: Option<Bounds>,
     pub problems: Vec<String>,
@@ -38,7 +39,16 @@ pub struct Stage {
     pub sky_radius: f32,
     /// Which lamp of the start is lit.
     pub lamp: Lamp,
+    /// The piece that is only held where it would stand, by its place in [`Plan::pieces`]. It can be seen through.
+    pub held: Option<usize>,
+    /// The materials of its models for that, by the model.
+    faint: HashMap<usize, Vec<tr::Material>>,
 }
+
+/// How much of a held piece is seen, of 31.
+const FAINT: u8 = 19;
+/// No model of the game has this polygon ID: of all that is translucent, only a piece's own parts don't show through it.
+const FAINT_ID: u8 = 61;
 
 impl Stage {
     pub fn new(plan: Plan, time_of_day: TimeOfDay) -> Self {
@@ -49,6 +59,8 @@ impl Stage {
             world: None,
             sky_radius: 0.0,
             lamp: Lamp::Red,
+            held: None,
+            faint: HashMap::new(),
             order: DrawOrder::default(),
             plan,
         }
@@ -85,6 +97,15 @@ impl Stage {
             }
         }
         self.measure();
+    }
+
+    /// The models of the held piece, and those that are only waiting for it.
+    pub fn held_specs(&self) -> Vec<scene::Spec> {
+        let is_held = |o: Order| matches!(o, Order::Piece(i) if Some(i) == self.held);
+        let drawn = |i: usize| self.plan.draws.iter().filter(move |d| d.spec == i);
+        let all = self.plan.specs.iter().enumerate();
+        let wanted = |(i, _): &(usize, &scene::Spec)| drawn(*i).all(|d| is_held(d.order));
+        all.filter(wanted).map(|(_, s)| s.clone()).collect()
     }
 
     /// Leaves out the models whose upload turned out to have failed (on the web that is known later, when another track may
@@ -143,7 +164,7 @@ impl Stage {
                 problems: Vec::new(),
                 stats: tr::ModelStats::default(),
             };
-            match converter.convert(&self.plan, spec, read) {
+            match converter.convert(self.plan.colours(), spec, read) {
                 Ok(c) => {
                     loaded.bounds = c.bounds;
                     loaded.lit = c.lit;
@@ -236,16 +257,37 @@ impl Stage {
             from,
             game,
         );
+        self.make_faint();
+    }
+
+    /// The materials of the held piece, once its models are there.
+    fn make_faint(&mut self) {
+        let Some(held) = self.held else { return };
+        let draws = self.plan.draws.iter();
+        for d in draws.filter(|d| d.order == Order::Piece(held)) {
+            let gpu = self.models[d.spec].as_ref().and_then(|m| m.gpu.as_ref());
+            let Some(gpu) = gpu.filter(|_| !self.faint.contains_key(&d.spec)) else {
+                continue;
+            };
+            let mut all = gpu.materials().to_vec();
+            for m in &mut all {
+                m.alpha = (u32::from(m.alpha) * u32::from(FAINT) / 31) as u8;
+                (m.polygon_id, m.translucent_depth_update) = (FAINT_ID, true);
+            }
+            self.faint.insert(d.spec, all);
+        }
     }
 
     /// The instances of the models loaded so far, in the order last set, with `cars` (their `drawOrder` first, in that order)
     /// where the game draws them: after the backdrop of the same value, before every piece (cars.md §2.7).
+    /// `mine`: a block of somebody's own, and the draws in whose place it stands.
     pub fn instances<'a>(
         &'a self,
         camera: &Camera,
         sky_angle: Option<i32>,
         sky_scale: f32,
         cars: Vec<(u8, DrawInstance<'a>)>,
+        mine: Option<(&'a MyBlock, &[usize])>,
     ) -> Vec<DrawInstance<'a>> {
         let mut out = Vec::with_capacity(self.plan.draws.len() + cars.len());
         let mut cars = cars.into_iter().peekable();
@@ -264,9 +306,19 @@ impl Stage {
                 && let Some(gpu) = &m.gpu
             {
                 let place = self.transform(&d.motion, camera, sky_angle, sky_scale);
+                if let Some((block, places)) = mine
+                    && places.contains(&i)
+                {
+                    let is_gate = self.plan.specs[d.spec].usage == scene::Use::StartGate;
+                    out.extend(block.instances(place, is_gate.then_some((m, self.lamp))));
+                    continue;
+                }
                 let lit = m.lit.as_ref();
+                let is_held = matches!(d.order, Order::Piece(i) if Some(i) == self.held);
+                let faint = self.faint.get(&d.spec).filter(|_| is_held);
                 out.push(DrawInstance {
                     materials: match self.lamp {
+                        _ if faint.is_some() => faint.map(Vec::as_slice),
                         Lamp::Red => None,
                         Lamp::Amber => lit.map(|[amber, _]| amber.as_slice()),
                         Lamp::Green => lit.map(|[_, green]| green.as_slice()),

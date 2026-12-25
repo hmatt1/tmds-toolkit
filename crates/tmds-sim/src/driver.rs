@@ -191,6 +191,11 @@ impl Driver {
         self.held.release_all();
     }
 
+    /// The buttons that are down now, whatever the next update reads of them.
+    pub fn held(&self) -> Buttons {
+        self.held.now
+    }
+
     // ---- time ----
 
     /// Real time went by. Drives what is due, at most [`MOST_PER_TURN`] updates.
@@ -305,9 +310,10 @@ impl Driver {
         self.drive.state()
     }
 
-    /// Where the race is, in the steps of a ghost: step *n* is what record *n* shows. Negative in the countdown.
+    /// Where the race is, in the steps of a ghost: step *n* is what record *n* shows. Negative in the countdown. A test drive from the middle of a track
+    /// ([`World::from_here`]) has none, and begins with 0.
     pub fn step(&self) -> i64 {
         let first = self.drive.attempt().first;
-        (self.drive.progress().driven - first) as i64 - COUNTDOWN as i64
+        (self.drive.progress().driven - first) as i64 - self.drive.world().countdown() as i64
     }
 }

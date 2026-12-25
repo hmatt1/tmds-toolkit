@@ -19,7 +19,7 @@ use crate::folders::{self, Folder};
 use crate::headless::{Headless, Tracks};
 use crate::help::leave_out_names;
 use crate::join::{Events, Joined};
-use crate::seat::{Begun, Event, Host, Seat, called_off, known, no_videos};
+use crate::seat::{Begun, Event, Host, Seat, called_off, known, not_for_programs};
 use crate::stored;
 
 pub use crate::seat::first_sentence;
@@ -122,6 +122,10 @@ impl Host for Headless {
     fn open(&self, track: TrackSource, balloon: Option<u8>) -> Result<JobId, Error> {
         Self::open(self, track, balloon.unwrap_or(0))
     }
+
+    fn world(&self, balloon: u8) -> Result<tmds_sim::World, Error> {
+        Self::world(self, balloon)
+    }
 }
 
 impl Calls for Own {
@@ -190,6 +194,15 @@ impl Desk {
         }
     }
 
+    /// The studio of its own.
+    #[cfg(test)]
+    pub fn host(&mut self) -> &mut Headless {
+        match &mut self.behind {
+            Behind::Own(own) => &mut own.host,
+            Behind::Joined(_) => panic!("the app has its own"),
+        }
+    }
+
     /// And whether it is there still.
     pub fn is_joined_still(&self) -> bool {
         matches!(&self.behind, Behind::Joined(app) if !app.is_gone())
@@ -242,7 +255,7 @@ impl Desk {
         };
         if self.is_joined() {
             // Before any right is asked for: with none of them would it work.
-            no_videos(method, true)?;
+            not_for_programs(method, &params, true)?;
         }
         let needs = spec.needs(&mut params);
         self.rights.check(&needs)?;
@@ -475,6 +488,7 @@ fn ending(method: &str, params: &Json) -> &'static str {
         "ghosts.import" | "ghosts.export" => "ghost",
         "video.export" if params["kind"] == "pictures" => "",
         "video.export" => "mp4",
+        "models.export" => "glb",
         _ => "csv",
     }
 }

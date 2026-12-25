@@ -927,3 +927,43 @@ fn a_programs_ghosts_are_its_work_until_they_are_ready() {
         made_up::finish_jobs(&mut s);
     }
 }
+
+/// While the person builds a track nothing is opened, turned or driven under their hands. Questions are answered, and ghosts can be edited.
+#[test]
+fn nobody_gets_in_the_way_of_the_person_who_builds() {
+    let mut s = shared();
+    s.set_blocks(Some(std::sync::Arc::new(build::made_up::kit())));
+    let new = json!({ "environment": "stadium", "open": true });
+    call(&mut s, ME, "build.new", new);
+    for (name, params) in [
+        ("playback.play", json!({})),
+        ("camera.choose", json!({ "camera": "far" })),
+        ("drive.start", json!({})),
+    ] {
+        let e = refused(&mut s, name, params);
+        assert_eq!((e.kind, e.why()), (Kind::Busy, Some("building")), "{name}");
+    }
+    call(&mut s, SCRIPT, "ghosts.list", json!({}));
+    let set = json!({ "ghosts": "g1", "opacity": 0.5 });
+    call(&mut s, SCRIPT, "ghosts.set", set);
+    call(&mut s, ME, "build.close", json!({}));
+    call(&mut s, SCRIPT, "camera.choose", json!({ "camera": "far" }));
+}
+
+/// The host remembers which ghosts the person has switched on or off. What a program switches is not among them.
+#[test]
+fn a_programs_ticks_are_not_the_persons() {
+    let mut s = shared();
+    let file = made_up::file(made_up::Drive::Straight, 200);
+    let n = s.bring_ghost("Carla", &file).expect("a ghost");
+    let tick = |s: &mut Session, who, on: bool| {
+        let set = json!({ "ghosts": format!("g{n}"), "shown": on });
+        call(s, who, "ghosts.set", set);
+    };
+    tick(&mut s, SCRIPT, false);
+    assert_eq!((s.ticked(n), s.state().doc.shown(n)), (None, false));
+    tick(&mut s, ME, true);
+    assert_eq!(s.ticked(n), Some(true));
+    tick(&mut s, SCRIPT, false);
+    assert_eq!((s.ticked(n), s.state().doc.shown(n)), (Some(true), false));
+}

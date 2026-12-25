@@ -81,6 +81,9 @@ mixer. So nothing is opened anew for a test drive, and the background sound does
 **Its switch is the one for the music.** In the game it has one of its own (`ambient` in the profile), but nobody hears both at once, and whoever wants no music while they drive will hardly want this. So it is off with **Signals only**, too, and for whoever had no
 music before. The short sounds have no switch: they are heard as long as the sound is on.
 
+**In a puzzle they are our addition.** There the game has the race's music while somebody builds, and none of these sounds: blocks are put down in silence ([formats/sound.md](../formats/sound.md) 2, 5.7). With us a puzzle sounds as the rest of the builder does, and the card beside **Sound** says that
+it is ours (`while_building` in `sounds/panel.rs`).
+
 **What the builder calls,** all on `TracksView`:
 
 | When | Call |

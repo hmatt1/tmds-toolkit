@@ -34,7 +34,16 @@ jobs:
         working-directory: crates/tmds-app
         # The site is served from https://<user>.github.io/<repo>/, so asset URLs need that prefix.
         run: trunk build --release --locked --public-url "/${{ github.event.repository.name }}/"
+      # Ends every service worker of this page that a browser may have. This version has none, and the one before may have had one: without an sw.js here the
+      # browsers would keep it, and with it an old version. So this stays, also when nothing else of it does.
+      - name: The switch for service workers
+        run: cp crates/tmds-app/web/sw-off.js crates/tmds-app/dist/sw.js
+      - name: There is an sw.js
+        run: test -s crates/tmds-app/dist/sw.js
       - uses: actions/configure-pages@v5
+      # Made anew each time, so it cannot get stale. After everything else: no service worker is to store it.
+      - name: The page with the licences of all libraries and fonts
+        run: python3 tools/licences.py crates/tmds-app/dist
       - uses: actions/upload-pages-artifact@v3
         with:
           path: crates/tmds-app/dist

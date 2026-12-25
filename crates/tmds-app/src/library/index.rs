@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 use tmds_session::choices::{self, Changes, Choices};
 
 pub use super::ghost::Facts;
+use super::ghost::Learnt;
 use super::store::Trouble;
 
 pub const FORMAT: &str = "tmds-library";
@@ -28,6 +29,8 @@ const MAX_TO_CHANGE: usize = 3_900_000;
 pub const MAX_ITEMS: usize = 5000;
 /// Things that are kept. No more than one exported file can hold, as long as there can be only one.
 pub const MAX_KEPT: usize = super::bundle::MAX_THINGS;
+/// So many of these places no drive takes that is stored by itself: a library full of them must not keep out a track that somebody has built.
+pub const FOR_TRACKS: usize = 50;
 /// Saves that are kept or open: all of them are read at the start.
 pub const MAX_SAVES: usize = 20;
 
@@ -37,8 +40,26 @@ pub const SAVE: &str = "save";
 pub const GHOST: &str = "ghost";
 pub const MODEL: &str = "model";
 pub const SCRIPT: &str = "script";
+/// A track that was built here. Its name on this list is ours, and not the one that somebody has given it.
+pub const TRACK: &str = "track";
 /// Something that was in the storage when the list was lost, and is none of these.
 pub const OTHER: &str = "other";
+/// Where a ghost is from ([`Item::from`]): the person has driven it here.
+pub const DRIVE: &str = "drive";
+/// Somebody has added its file.
+pub const FILE: &str = "file";
+/// A program has made it.
+pub const PROGRAM: &str = "program";
+/// Somebody was asked whose it is, and wants to say that another time.
+pub const ASKED: &str = "asked";
+
+/// One of these words, if somebody else has written it.
+pub fn whence(word: &str) -> Option<&'static str> {
+    let all = [DRIVE, FILE, PROGRAM, ASKED];
+    all.into_iter().find(|w| *w == word)
+}
+/// Where the list has how often somebody has begun on each track: `{ "sta/practice/0": 137 }`. Versions that do not know it leave it as it is.
+const TRIES: &str = "tries";
 /// Before the kind of a thing that is in the recycle bin, whatever kind that is. Older versions know no such kind, and show it nowhere.
 const DELETED: &str = "deleted_";
 
@@ -100,6 +121,13 @@ pub struct Item {
     /// How a ghost looks on its track, if somebody has chosen anything (`docs/studio/ghost-list.md` 5). The session checks what is in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<Value>,
+    /// Where a ghost is from: [`DRIVE`], [`FILE`] or [`PROGRAM`]. Without it nobody knows, as with all that were kept before there was this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// It was stored by itself after its finish, and nobody has done anything with it since: only such drives go when somebody makes room
+    /// (`docs/studio/hunting.md` 7). Whatever a person does with it takes the mark away for good.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_itself: bool,
     /// Only in the recycle bin: when it got there (`since`), [`how`], by whom ([`by`]), and what its file was called (`was`). An older version of a save
     /// has the id of that save, too (`of`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -199,6 +227,10 @@ pub struct NewItem {
     pub on: Option<String>,
     /// As [`Item::look`].
     pub look: Option<Value>,
+    /// As [`Item::from`].
+    pub from: Option<&'static str>,
+    /// As [`Item::by_itself`].
+    pub by_itself: bool,
 }
 
 /// One change to the library. Things that are there are meant by their id **and** their bytes, so that a window that has not noticed
@@ -213,6 +245,12 @@ pub enum Edit {
         file: String,
         new: NewItem,
         how: &'static str,
+    },
+    /// Newer bytes of a track, which changes all the time. What it was goes at once: its file has the states that somebody can go back to.
+    Rewrite {
+        id: String,
+        file: String,
+        new: NewItem,
     },
     Rename {
         id: String,
@@ -241,11 +279,20 @@ pub enum Edit {
     PutBack(Vec<Meant>),
     /// For good, out of the bin or out of the library. Whatever is not as it was meant stays.
     Delete(Vec<Meant>),
+    /// Where these ghosts are from ([`Item::from`]). What is not there any more is left out.
+    From {
+        items: Vec<Meant>,
+        /// `None`: nobody has said anything.
+        from: Option<&'static str>,
+    },
+    /// Somebody cares for these: they were not only stored by themselves.
+    Touch(Vec<Meant>),
     /// How ghosts look now, by the hash of their files. What is not there any more is left out.
     Look(Vec<(String, Option<Value>)>),
-    /// The retries of drives on platform tracks, as they are in the files with these hashes, where the list does not have them: an older version has
-    /// written it anew.
-    Retries(Vec<(String, u32)>),
+    /// What is in the files with these hashes and not on the list: an older version has written it anew.
+    Know(Vec<(String, Learnt)>),
+    /// So many more tries on these tracks, by their names in the files: [`Index::tries`].
+    Tries(Vec<(String, u32)>),
 }
 
 impl Edit {
@@ -259,15 +306,18 @@ impl Edit {
     /// What comes with bytes.
     pub fn new_item(&self) -> Option<&NewItem> {
         match self {
-            Self::Keep(new) | Self::Replace { new, .. } => Some(new),
+            Self::Keep(new) | Self::Replace { new, .. } | Self::Rewrite { new, .. } => Some(new),
             Self::Rename { .. }
             | Self::Place { .. }
             | Self::Forget { .. }
             | Self::Move { .. }
             | Self::PutBack(_)
             | Self::Delete(_)
+            | Self::From { .. }
+            | Self::Touch(_)
             | Self::Look(_)
-            | Self::Retries(_) => None,
+            | Self::Know(_)
+            | Self::Tries(_) => None,
         }
     }
 
@@ -586,9 +636,26 @@ impl Index {
             .max_by_key(|i| i.binned_at())
     }
 
+    /// How often the person has begun on this track, by its name in the files, as far as that was written.
+    pub fn tries(&self, track: &str) -> u64 {
+        let there = self.more.get(TRIES).and_then(|t| t.get(track));
+        there.and_then(Value::as_u64).unwrap_or(0)
+    }
+
     /// Whether nothing more can be kept, as far as the number tells.
     pub fn is_full(&self) -> bool {
         self.kept().count() >= MAX_KEPT || self.items.len() >= MAX_ITEMS
+    }
+
+    /// The same for a drive that is to be stored by itself: see [`FOR_TRACKS`].
+    pub fn is_full_for_drives(&self) -> bool {
+        self.is_full() || self.has_all_drives()
+    }
+
+    /// Whether that is so because of what is kept, and not of what is in the bin.
+    pub fn has_all_drives(&self) -> bool {
+        let others = self.kept().filter(|i| i.kind != TRACK).count();
+        others >= MAX_KEPT - FOR_TRACKS || self.kept().count() >= MAX_KEPT
     }
 
     /// How many bytes these have together. Several things in the bin can have the same.
@@ -737,6 +804,7 @@ impl Index {
         i.kind = i.own_kind().to_owned();
         i.bin = None;
         i.put_back = Some(now);
+        i.by_itself = false;
         let file = std::mem::replace(&mut i.file, was.clone());
         self.wants(&was);
         self.lets_go(&file);
@@ -806,12 +874,49 @@ impl Index {
                 self.lets_go(&name);
                 self.changed(now);
             }
+            Edit::Rewrite { id, file, new } => {
+                if self.item(id).is_some_and(|i| i.file == new.file) {
+                    // Another window has stored exactly this.
+                    return Ok(());
+                }
+                if self.with_file(&new.file).is_some() {
+                    return Err(Trouble::Changed);
+                }
+                let item = self.meant(id, file)?;
+                item.kind = new.kind.into();
+                item.name.clone_from(&new.name);
+                item.file.clone_from(&new.file);
+                item.len = new.len;
+                item.updated = Some(now);
+                self.wants(&new.file);
+                self.lets_go(file);
+                self.changed(now);
+            }
             Edit::Rename { id, file, name } => {
-                self.meant(id, file)?.name.clone_from(name);
+                let i = self.meant(id, file)?;
+                i.name.clone_from(name);
+                i.by_itself = false;
                 self.changed(now);
             }
             Edit::Place { id, file, on } => {
                 self.meant(id, file)?.on = Some(on.clone());
+                self.changed(now);
+            }
+            Edit::From { items, from } => {
+                for (id, file) in items {
+                    if let Ok(i) = self.meant(id, file) {
+                        i.from = from.map(str::to_owned);
+                        i.by_itself = false;
+                    }
+                }
+                self.changed(now);
+            }
+            Edit::Touch(items) => {
+                for (id, file) in items {
+                    if let Ok(i) = self.meant(id, file) {
+                        i.by_itself = false;
+                    }
+                }
                 self.changed(now);
             }
             Edit::Look(looks) => {
@@ -821,16 +926,32 @@ impl Index {
                     let id = id.map(|i| i.id.clone());
                     if let Some(i) = self.items.iter_mut().find(|i| Some(&i.id) == id.as_ref()) {
                         i.look.clone_from(look);
+                        i.by_itself = false;
                     }
                 }
                 self.changed(now);
             }
-            Edit::Retries(all) => {
+            Edit::Know(all) => {
                 for i in &mut self.items {
                     let known = all.iter().find(|(file, _)| file == i.own_file());
-                    let known = known.map(|(_, n)| *n);
-                    if let Some(facts) = i.ghost.as_mut().filter(|g| g.retries.is_none()) {
-                        facts.retries = known;
+                    let known = known.map(|(_, k)| *k);
+                    if let (Some(known), Some(facts)) = (known, i.ghost.as_mut()) {
+                        facts.retries = facts.retries.or(known.retries);
+                        facts.going = facts.going.or(known.going);
+                    }
+                }
+                self.changed(now);
+            }
+            Edit::Tries(all) => {
+                let there = self.more.entry(TRIES).or_insert_with(|| Map::new().into());
+                // Whatever else a newer version has there is not ours to change.
+                if let Some(there) = there.as_object_mut() {
+                    for (track, n) in all {
+                        let before = there.get(track).map_or(Some(0), Value::as_u64);
+                        if let Some(before) = before {
+                            let now = before.saturating_add((*n).into());
+                            there.insert(track.clone(), now.into());
+                        }
                     }
                 }
                 self.changed(now);
@@ -961,6 +1082,8 @@ impl Index {
             SAVE => format!("s{number}"),
             // A file, not a ghost of an open project: those are `g1`.
             GHOST => format!("gf{number}"),
+            // The same for a track.
+            TRACK => format!("tf{number}"),
             _ => format!("f{number}"),
         };
         self.made = Some(id.clone());
@@ -976,6 +1099,8 @@ impl Index {
             ghost: new.ghost.clone(),
             on: new.on.clone(),
             look: new.look.clone(),
+            from: new.from.map(str::to_owned),
+            by_itself: new.by_itself,
             bin: None,
             put_back: None,
             more: Map::new(),
@@ -1000,6 +1125,7 @@ impl Index {
             added: 0,
             updated: None,
             look: None,
+            by_itself: false,
             bin: None,
             put_back: None,
             more: Map::new(),
@@ -1023,6 +1149,7 @@ impl Index {
             };
             self.is_deleted(&i.file, own);
         }
+        self.more.remove(TRIES);
         self.changed(now);
     }
 }
@@ -1041,6 +1168,8 @@ mod tests {
             ghost: None,
             on: None,
             look: None,
+            from: None,
+            by_itself: false,
         }
     }
 
@@ -1053,6 +1182,77 @@ mod tests {
         match Index::parse(json.as_bytes()) {
             Err(e) => e,
             Ok(_) => panic!("it is used"),
+        }
+    }
+
+    /// They are added, an older version keeps them, nobody gets them with a file, and they go with everything else.
+    #[test]
+    fn tries_are_added() {
+        let of = |i: &Index| (i.tries("sta/practice/0"), i.tries("sta/easy/0"));
+        let more = |a, b| {
+            let all = [("sta/practice/0", a), ("sta/easy/0", b)];
+            Edit::Tries(all.map(|(t, n)| (t.to_owned(), n)).to_vec())
+        };
+        let mut i = Index::default();
+        i.keep(&new(GHOST, 'a'), 1);
+        assert_eq!(of(&i), (0, 0));
+        assert!(!String::from_utf8_lossy(&i.to_json()).contains(TRIES));
+        i.make(&more(136, 0), 2).unwrap_or_else(|e| panic!("{e:?}"));
+        let before = i.generation;
+        i.make(&more(1, 5), 2).unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!((of(&i), i.items.len()), ((137, 5), 1));
+        assert!(i.generation > before, "another window notices");
+        let back = Index::parse(&i.to_json()).unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(of(&back), (137, 5));
+        // The version that is live.
+        use super::super::live;
+        let old = live::index::Index::parse(&i.to_json());
+        let mut old = old.unwrap_or_else(|e| panic!("{e:?}"));
+        let id = old.items[0].id.clone();
+        let edit = live::index::Edit::Rename {
+            id,
+            file: "a".repeat(40),
+            name: "another".into(),
+        };
+        old.apply(&edit, 3).unwrap_or_else(|e| panic!("{e:?}"));
+        let back = Index::parse(&old.to_json()).unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(
+            (of(&back), back.items[0].name.as_str()),
+            ((137, 5), "another")
+        );
+        assert_eq!(of(&i.only(|_| true)), (0, 0));
+        i.forget_all(4);
+        assert_eq!(of(&i), (0, 0));
+    }
+
+    /// The list comes from outside: whatever stands there, nothing breaks, and what is not ours stays.
+    #[test]
+    fn strange_tries_do_no_harm() {
+        let edit = Edit::Tries(vec![("sta/practice/0".into(), 2)]);
+        for (there, after, tries) in [
+            ("7", "7", 0),
+            (r#"{"sta/practice/0":"x"}"#, r#"{"sta/practice/0":"x"}"#, 0),
+            (r#"{"sta/practice/0":-3}"#, r#"{"sta/practice/0":-3}"#, 0),
+            (
+                r#"{"sta/practice/0":18446744073709551615}"#,
+                r#"{"sta/practice/0":18446744073709551615}"#,
+                u64::MAX,
+            ),
+            (
+                r#"{"new":{"a":1}}"#,
+                r#"{"new":{"a":1},"sta/practice/0":2}"#,
+                2,
+            ),
+        ] {
+            let json = format!(
+                r#"{{"format":"tmds-library","version":1,"generation":1,"next":1,"items":[],"tries":{there}}}"#
+            );
+            let mut i = Index::parse(json.as_bytes()).unwrap_or_else(|e| panic!("{e:?}"));
+            i.make(&edit, 2).unwrap_or_else(|e| panic!("{e:?}"));
+            assert_eq!(i.tries("sta/practice/0"), tries, "{there}");
+            let now: Value = serde_json::from_slice(&i.to_json()).expect("JSON");
+            let after: Value = serde_json::from_str(after).expect("JSON");
+            assert_eq!(now[TRIES], after, "{there}");
         }
     }
 

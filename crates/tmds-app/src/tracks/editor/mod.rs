@@ -16,11 +16,10 @@ use eframe::egui;
 use tmds_core::ghosts::{Split, SplitPoint, TICK};
 use tmds_render::Camera;
 use tmds_session::{
-    Buttons, Check, Command, DriveStart, DriveTakeOver, Driven, Driver, EditRedo, EditUndo, Ending,
-    GhostKey, GhostsSet, LineBy, MAX_STEPS, Moment, OwnMoment, PlaybackPause, PlaybackSeek,
-    PlaybackSet, PlaybackStep, Rewrite, RunsAdd, RunsDeleteSteps, RunsDiscard, RunsHoldLast,
-    RunsInsertSteps, RunsKeep, SPEEDS, TimelineClose, TimelineOpen, gap, point_name, retries_text,
-    to_make,
+    Buttons, Check, Command, DriveStart, DriveTakeOver, Driven, Driver, EditRedo, Ending, GhostKey,
+    GhostsSet, LineBy, MAX_STEPS, Moment, OwnMoment, PlaybackPause, PlaybackSeek, PlaybackSet,
+    PlaybackStep, Rewrite, RunsAdd, RunsDeleteSteps, RunsDiscard, RunsHoldLast, RunsInsertSteps,
+    RunsKeep, SPEEDS, TimelineClose, TimelineOpen, gap, point_name, retries_text, to_make,
 };
 
 use self::clip::Clip;
@@ -334,6 +333,10 @@ impl TracksView {
 
     /// Opens the editor for a ghost: with its buttons, or with its steering. It keeps its width whatever it says.
     pub(super) fn edit_button(&self, w: &mut Widgets<'_>, key: GhostKey) {
+        // It needs the height.
+        if crate::phone::is_too_low_to_edit(w.ui.ctx()) {
+            return;
+        }
         let (can_edit, has_buttons) = {
             let s = self.playback.state();
             (s.can_take_over(key).is_ok(), s.buttons(key).is_some())
@@ -465,6 +468,7 @@ impl TracksView {
             }
         }
         egui::Panel::bottom("tracks_editor").show(ui, |ui| {
+            crate::phone::dress_small(ui);
             ui.add_space(4.0);
             let simple = ui.available_width() < SIMPLE;
             self.tools(ui, &now, simple);
@@ -656,7 +660,10 @@ impl TracksView {
             DriveTakeOver::of(ghost, Moment::Of(at))
         });
         w.enabled = true;
-        w.button(egui::Button::new("Undo"), "Ctrl+Z", || EditUndo {});
+        let studio = w.studio();
+        w.button(egui::Button::new("Undo"), "Ctrl+Z", || {
+            crate::keys::undo(studio)
+        });
         w.enabled = self.playback.state().can_redo;
         w.button(
             egui::Button::new("Redo"),

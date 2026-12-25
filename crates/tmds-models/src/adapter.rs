@@ -372,7 +372,9 @@ pub fn adapt_with(
                 hi[k] = hi[k].max(q[k]);
             }
         }
+        let named = |s: u8| Some(model.shapes.shapes.get(usize::from(s))?.name.to_text());
         out.model.meshes.push(tr::Mesh {
+            name: item.shape().and_then(named).unwrap_or_default(),
             material: out.model.materials.len(),
             matrix,
             normal_matrix,
@@ -1036,8 +1038,8 @@ fn gallery(out: &mut Adapted, file: &Nsbmd) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::synth::{self, Mat, Spec, Tex, Tex0Spec};
     use super::*;
+    use crate::synth::{self, Mat, Spec, Tex, Tex0Spec};
 
     fn parse(bytes: &[u8]) -> Nsbmd {
         Nsbmd::parse(bytes).expect("synthetic file parses")
@@ -1353,6 +1355,7 @@ mod tests {
         let mut model = tr::RenderModel::default();
         model.materials.push(tr::Material::default());
         model.meshes.push(tr::Mesh {
+            name: String::new(),
             material: 0,
             matrix: IDENTITY4,
             normal_matrix: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],

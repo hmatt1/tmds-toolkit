@@ -510,7 +510,7 @@ fn what_is_not_there_any_more_is_said_to_be_gone() {
         (kept.index, kept.files) = Default::default();
     }
     a.move_named("Lap");
-    a.says("What you had kept is not on this computer any more");
+    a.says("What you had stored is not on this computer any more");
     assert!(!a.w.text.contains("still in your library"), "{}", a.w.text);
     // What was open is so still, and can be kept anew.
     assert_eq!(a.saves(), ["s1x Summer open"]);
@@ -544,7 +544,7 @@ fn what_nobody_could_read_is_not_called_gone() {
             for never in [
                 "not there any more",
                 "is deleted",
-                "had kept is not",
+                "had stored is not",
                 "is back",
             ] {
                 assert!(!text.contains(never), "{what}, {why:?}: {never}\n{text}");
@@ -570,7 +570,7 @@ fn what_nobody_could_read_is_not_called_gone() {
 #[test]
 fn a_cleared_storage_is_noticed_by_what_comes_next() {
     let dir = Folder::new("bin-cleared");
-    let gone = "What you had kept is not on this computer any more";
+    let gone = "What you had stored is not on this computer any more";
     for (is_cleared, is_look) in [(true, false), (true, true), (false, false), (false, true)] {
         let memory = Memory::default();
         let mut a = some(Box::new(memory.clone()), [1280, 900], &dir);
@@ -765,7 +765,7 @@ fn ghosts_that_are_only_open_come_back_from_the_track() {
     let all = ["Drive 1", "Drive 2", "Mine"];
     a.press("Move 2 to the bin, remove 1");
     a.rest();
-    a.says("2 ghosts are in the recycle bin, and 1 ghost that was not kept is closed.");
+    a.says("2 ghosts are in the recycle bin, and 1 ghost that was not stored is closed.");
     assert_eq!((a.app.desk.notices.len(), a.buttons("Undo")), (1, 1));
     assert!(a.on_track().is_empty() && a.app.desk.ghosts.is_empty());
     assert_eq!(a.binned(), ["Drive 1", "Drive 2"]);
@@ -781,11 +781,11 @@ fn ghosts_that_are_only_open_come_back_from_the_track() {
     // Something else is removed after that: the message is about the last action, and still nobody loses the one that is in no bin.
     a.call("ghosts.remove", json!({ "ghosts": ["g1", "g3"] }));
     a.rest();
-    a.says("\"Drive 1\" is in the recycle bin, and 1 ghost that was not kept is closed.");
+    a.says("\"Drive 1\" is in the recycle bin, and 1 ghost that was not stored is closed.");
     a.call("ghosts.remove", json!({ "ghosts": "g2" }));
     a.rest();
     a.says("\"Drive 2\" is in the recycle bin.");
-    a.says("Closed. It was not kept.");
+    a.says("Closed. It was not stored.");
     for _ in 0..2 {
         a.press("Undo");
         a.rest();
@@ -807,7 +807,7 @@ fn ghosts_that_are_only_open_come_back_from_the_track() {
     a.call("ghosts.remove", json!({ "ghosts": "own" }));
     a.rest();
     a.says("They are still in your library.");
-    a.says("Closed. It was not kept.");
+    a.says("Closed. It was not stored.");
     memory.0.lock().expect("the memory").on_forget = None;
     a.app.desk.library.load();
     a.rest();
@@ -819,7 +819,7 @@ fn ghosts_that_are_only_open_come_back_from_the_track() {
     let was = a.app.host.studio().read().look_of(3);
     a.call("ghosts.remove", json!({ "ghosts": "g3" }));
     a.rest();
-    a.says("Closed. It was not kept.");
+    a.says("Closed. It was not stored.");
     assert!(!a.w.text.contains("in the recycle bin."), "{}", a.w.text);
     a.track("des/easy/1");
     a.press("Undo");
@@ -1189,7 +1189,7 @@ fn deleting_does_not_reach_what_is_still_open() {
     a.empty_the_bin();
     a.app.desk.page = Page::Views;
     a.rest();
-    a.says("Drive 1 is a ghost now, and not kept on this device.");
+    a.says("Drive 1 is a ghost now, and not stored on this device.");
     assert_eq!(
         (a.names_there(), a.unsaved()),
         (vec!["Drive 1".into()], vec!["Drive 1".into()])
@@ -1245,6 +1245,21 @@ fn the_fastest_is_spoken_of() {
         a.open(&dir.file(name, &medal("sta/practice/0", m)));
         a.rest();
     }
+    // As long as they are somebody's, neither is "your fastest".
+    let fast = a.items().into_iter().find(|i| i.name == "Fast");
+    a.app.remove(&pages::Thing::Stored(fast.expect("kept").id));
+    a.rest();
+    a.says("\"Fast\" is in the recycle bin.");
+    assert!(!a.w.text.contains("your fastest"));
+    a.press("Undo");
+    a.rest();
+    for (number, ..) in a.on_track() {
+        a.app
+            .host
+            .studio()
+            .wish(tmds_session::Wish::Mine(number, true));
+    }
+    a.rest();
     a.app.desk.notices.clear();
     let bin = |a: &mut App, name: &str| {
         let id = a
@@ -1270,7 +1285,7 @@ fn the_fastest_is_spoken_of() {
     a.press("Delete for good…");
     a.turns(2);
     a.says(
-        "on Stadium A1. None that you keep there is faster. Nobody can bring it back after that.",
+        "on Stadium A1. None that you have stored there is faster. Nobody can bring it back after that.",
     );
     // A faster one is there again: then that is not so any more, and nobody says it.
     a.app.desk.notices.clear();
@@ -1293,7 +1308,7 @@ fn the_fastest_is_spoken_of() {
         .library
         .change(Edit::Move { items, how, by }, None);
     a.rest();
-    a.says("Delete \"Slow\" for good? 0:18.44 on Stadium A1. None that you keep there is faster.");
+    a.says("Delete \"Slow\" for good? 0:18.44 on Stadium A1. None that you have stored there is faster.");
     a.app.desk.notices.clear();
     a.turns(2);
     a.press("Empty the bin…");
@@ -1434,7 +1449,7 @@ fn something_can_be_open_and_in_the_bin() {
     a.says("Your ghost is in the recycle bin now. It is open until you close this window.");
     a.page_of(&pages::Act::OpenLibrary);
     a.says("open, and in the recycle bin");
-    assert!(!a.w.text.contains("only open now"));
+    assert!(!a.w.text.contains("not stored"));
     a.press("Close");
     a.load();
     a.says("\"Lap\" is in the recycle bin.");
@@ -1450,10 +1465,10 @@ fn something_can_be_open_and_in_the_bin() {
     a.app.desk.notices.clear();
     a.empty_the_bin();
     a.page_of(&pages::Act::OpenLibrary);
-    a.says("only open now");
+    a.says("not stored");
     a.press("Close");
     a.load();
-    a.says("Closed. It was not kept.");
+    a.says("Closed. It was not stored.");
     assert!(stored(&memory).1.is_empty());
 }
 
@@ -1467,6 +1482,8 @@ fn many(kept: usize, binned: usize) -> Index {
         ghost: None,
         on: None,
         look: None,
+        from: None,
+        by_itself: false,
     };
     let mut index = Index::of((0..kept + binned).map(new), 1);
     let items = index.items[..binned].iter().map(Item::meant).collect();
@@ -1507,7 +1524,7 @@ fn a_full_library_says_what_helps() {
     let mut a = App::with([1280, 900], Box::new(memory.clone()));
     a.load();
     a.open(&file);
-    a.says("Your ghost is kept on this device.");
+    a.says("Your ghost is stored on this device.");
 }
 
 /// Each row costs time in every picture, so not all are there at once; but the buttons at the top mean all of them.
@@ -1540,14 +1557,14 @@ fn only_what_has_just_come_is_deleted_at_once() {
     a.open(&save);
     a.press("Don't keep it");
     a.load();
-    a.says("Your save is no longer kept.");
+    a.says("Your save is no longer stored.");
     assert!(stored(&memory).1.is_empty() && a.binned().is_empty());
     a.press("Keep it");
     a.load();
     a.move_named("Summer");
     a.app.desk.notices.clear();
     a.open(&save);
-    a.says("Your save is open, and kept on this device.");
+    a.says("Your save is open, and stored on this device.");
     assert_eq!(
         (a.kept_names(), a.binned()),
         (vec!["Summer".into()], vec![])
@@ -1666,7 +1683,7 @@ fn nothing_is_left_of_what_is_deleted() {
 #[test]
 #[ignore = "needs TMDS_ROM"]
 fn the_best_on_a_platform_track_is_spoken_of() {
-    use crate::tracks::drive_tests::platform::{drive_of, held};
+    use crate::tracks::drive_tests::platform::drive_of;
     let memory = Memory::default();
     let mut a = with_game(&memory);
     a.track("pla/practice/0");
@@ -1674,6 +1691,7 @@ fn the_best_on_a_platform_track_is_spoken_of() {
     let has_x = |(_, b): &(usize, Vec<String>)| b.iter().any(|b| b == "x");
     let last = all.iter().rposition(has_x).expect("it goes back");
     // Whatever is before X, behind it the car stands at the checkpoint: one drive waits there for ten seconds, the other one presses X once more.
+    // In real time, as somebody drives: what is driven step by step is nobody's best.
     let waits = vec![(600, vec![])];
     let again = vec![(1, vec!["x".to_owned()]), (1, vec![])];
     for before in [waits, again] {
@@ -1681,11 +1699,12 @@ fn the_best_on_a_platform_track_is_spoken_of() {
         a.turn_until("the wheel", |a| {
             a.app.host.studio().read().drive.wheel().is_some()
         });
-        for (n, now) in all[..last].iter().chain(&before).chain(&all[last..]) {
-            a.call("drive.hold", held(now));
-            a.call("drive.step", json!({ "steps": n }));
-        }
-        a.call("drive.stop", json!({ "keep": true }));
+        let whole = [&all[..last], &before, &all[last..]].concat();
+        let held = crate::test_drive::buttons(&whole);
+        let mut session = a.app.host.shell().session();
+        assert!(crate::test_drive::follow(&mut session, &held, None));
+        drop(session);
+        a.call("drive.stop", json!({}));
         a.rest();
     }
     let facts: Vec<_> = a
@@ -1713,7 +1732,7 @@ fn the_best_on_a_platform_track_is_spoken_of() {
     a.app.act(&pages::Act::AskDelete(vec![best]), &a.w.ctx);
     a.turns(2);
     a.says("Delete \"Drive 1\" for good? 2 retries, ");
-    a.says("on Platform A1. None that you keep there is better.");
+    a.says("on Platform A1. None that you have stored there is better.");
 
     // The version that is on the site has written the list since, and does not know retries. Whoever opens it now reads the files once, that in the bin,
     // too, and the list has them again.
@@ -1745,7 +1764,7 @@ fn the_best_on_a_platform_track_is_spoken_of() {
     a.app.act(&pages::Act::AskDelete(vec![best]), &a.w.ctx);
     a.turns(2);
     a.says("Delete \"Drive 1\" for good? 2 retries, ");
-    a.says("None that you keep there is better.");
+    a.says("None that you have stored there is better.");
     // An old tab does it again, beside this window. Its files are not needed any more: they are gone from the store, and it knows all the same.
     let files = std::mem::take(&mut memory.0.lock().expect("the memory").files);
     strip(&memory);

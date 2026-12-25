@@ -115,7 +115,7 @@ Only the person, for now: a program can look at the stored ghosts (`library.list
 ## Otherwise in the app
 
 `library.list`, and everything that names a file or a stored ghost, is done by the program `tmds` with the rights that it was started with, also when it has joined the app ([scripting.md](../scripting.md) 8.2). `playback.advance` and `drive.step` work in
-both; without a window they are the only way in which time goes by.
+both; without a window they are the only way in which time goes by. What is built, solved or saved as a 3D model works in `tmds` only: in the app it is the person's for now, and a program that has joined hears that (`the_persons`).
 
 ## Only in the app
 

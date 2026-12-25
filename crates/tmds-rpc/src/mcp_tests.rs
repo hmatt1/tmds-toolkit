@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use serde_json::{Value as Json, json};
 use tmds_core::tracks::TrackSource;
+use tmds_models::Thing;
+use tmds_models::wanted::{Refused, What, Wishes};
 use tmds_session::Error;
-use tmds_sim::World;
 
 use crate::folders::tests::Room;
 use crate::protocol::{End, serve_mcp};
@@ -234,7 +235,8 @@ fn names_every_command(joined: bool) {
         let is_there = both.contains(s.name)
             || both.contains(&format!(".{verb}"))
             || s.name == "tracks.look"
-            || s.name == "jobs.cancel";
+            || s.name == "jobs.cancel"
+            || joined && crate::seat::is_refused(s.name).is_some();
         assert!(
             is_there
                 || ["calls", "events", "app", "commands", "video"]
@@ -537,7 +539,7 @@ fn a_mistake_of_ours_ends_one_studio() {
         fn about(&self, _: TrackSource) -> Result<Json, Error> {
             unreachable!()
         }
-        fn world(&self, _: TrackSource, _: u8) -> Result<World, Error> {
+        fn model(&self, _: &What, _: &Wishes) -> Result<Thing, Refused> {
             unreachable!()
         }
     }

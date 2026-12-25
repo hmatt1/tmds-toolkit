@@ -49,7 +49,7 @@ pub fn rom_source() -> Rc<RomSource> {
 }
 
 /// The view with its data read, without a GPU.
-fn view() -> TracksView {
+pub fn view() -> TracksView {
     let rom = rom_source();
     let source: Rc<dyn DataSource> = rom.clone();
     let mut v = TracksView::new(&SourceContext {
@@ -78,7 +78,7 @@ fn entries(v: &TracksView) -> Vec<TrackSource> {
     }
 }
 
-fn load_all(v: &mut TracksView) {
+pub fn load_all(v: &mut TracksView) {
     while v.screen.picture.loading.is_some() {
         v.screen.load(std::time::Duration::from_secs(60));
     }
@@ -417,7 +417,7 @@ fn track_limits_cover_the_rom() {
                     usage,
                 };
                 let c = converter
-                    .convert(&plan, &spec, &read)
+                    .convert(plan.colours(), &spec, &read)
                     .unwrap_or_else(|e| panic!("{e}"));
                 models += 1;
                 validate_model(&c.model).expect("valid").meshes
@@ -687,7 +687,7 @@ fn models_are_shared_between_tracks_with_the_same_colours() {
         }
         kept
     };
-    assert!(kept > 4, "only {kept} models kept");
+    assert!(kept > 4, "only {kept} models stored");
     // ... and the rest is freed.
     drop(old);
     let alive = weak.iter().filter(|w| w.strong_count() > 0).count();
@@ -1022,7 +1022,7 @@ fn shoot(
     let mut converter = scene::Converter::default();
     for (spec, slot) in stage.plan.specs.iter().zip(&mut stage.models) {
         let c = converter
-            .convert(&stage.plan, spec, &read)
+            .convert(stage.plan.colours(), spec, &read)
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         let old = slot.as_ref().expect("loaded");
         *slot = Some(Rc::new(Loaded {
@@ -1067,7 +1067,7 @@ fn shoot(
     s.clear_alpha = shot.clear_alpha;
     let target = r.create_target(size[0], size[1]).expect("target");
     stage.set_order(v.order_origin(&camera), shot.mode == Mode::Start);
-    let instances = stage.instances(&camera, None, fit.sky, Vec::new());
+    let instances = stage.instances(&camera, None, fit.sky, Vec::new(), None);
     assert_eq!(instances.len(), stage.plan.draws.len(), "{name}");
     r.render_scene(&target, &instances, &s, &draws)
         .unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -1179,14 +1179,10 @@ fn tracks_render_headless() {
     }
 }
 
-/// Writes review renders (960×600) to `TMDS_RENDER_DIR`, which must be outside the repository:
-/// `cargo test -p tmds-app --features review-renders -- --ignored write_track_review_renders`.
+/// Where pictures of the game may be written: never into the repository.
 #[cfg(feature = "review-renders")]
-#[test]
-#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
-fn write_track_review_renders() {
+pub fn render_dir() -> std::path::PathBuf {
     use std::path::{Path, PathBuf};
-    let mut v = view();
     let dir = match std::env::var_os("TMDS_RENDER_DIR") {
         Some(d) if !d.is_empty() => PathBuf::from(d),
         _ => panic!("TMDS_RENDER_DIR is not set (a directory outside the repository)"),
@@ -1204,6 +1200,17 @@ fn write_track_review_renders() {
         "refusing to write renders inside the repository ({})",
         dir.display()
     );
+    dir
+}
+
+/// Writes review renders (960×600) to `TMDS_RENDER_DIR`, which must be outside the repository:
+/// `cargo test -p tmds-app --features review-renders -- --ignored write_track_review_renders`.
+#[cfg(feature = "review-renders")]
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
+fn write_track_review_renders() {
+    let mut v = view();
+    let dir = render_dir();
     let Some(shared) = gpu("write_track_review_renders") else {
         return;
     };

@@ -53,6 +53,8 @@ pub enum GameRules {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GameRaceTrack {
     pub rules: GameRules,
+    /// Somebody has built it: then a race has no ghost menu before it.
+    pub is_own: bool,
     /// 0 Stadium, 1 Desert, 2 Rally.
     pub environment: usize,
     pub laps: u8,
@@ -64,6 +66,8 @@ pub struct GameRaceTrack {
     pub grid: Vec<u8>,
     /// Finish lines, then checkpoints.
     pub triggers: Vec<GameTrigger>,
+    /// Only of a [`GameRules::TestDrive`]: it begins in this cell, with this rotation, and counts nothing.
+    pub from: Option<([u8; 3], u8)>,
 }
 
 /// How a call of the game's code ended.
@@ -232,7 +236,7 @@ mod session {
         ) -> Result<GameEnd, OracleError> {
             let rejected = |why: &str| Err(OracleError::SimRejected(why.into()));
             let n = t.pieces.len();
-            if t.environment > 2 || !(1..=126).contains(&n) || t.laps == 0 {
+            if t.environment > 2 || !(1..=126).contains(&n) {
                 return rejected("the track's numbers");
             }
             if t.pieces
@@ -256,6 +260,7 @@ mod session {
                 t.checkpoint_count.into(),
                 t.model_height,
                 t.rules as i32,
+                t.is_own,
             )
             .map_err(fault)?;
             for p in &t.pieces {
@@ -281,6 +286,15 @@ mod session {
             }
             for x in &t.triggers {
                 ffi::trigger(x.checkpoint, x.piece as i32, &flat(&x.matrix)).map_err(fault)?;
+            }
+            if let Some((cell, rotation)) = t.from {
+                if cell.iter().any(|c| *c >= 20) || rotation > 3 {
+                    return rejected("the place to begin at");
+                }
+                // The cursor's place, and 2 u above it (`TrackEditor::toggleTestDrive`).
+                let [x, y, z] = cell.map(i32::from);
+                let point = [x * 0x20000, y * 0x8000 + 0x2000, z * 0x20000];
+                ffi::from(&point, rotation.into()).map_err(fault)?;
             }
             ended(ffi::race(grid, menu_updates.min(100_000) as i32))
         }

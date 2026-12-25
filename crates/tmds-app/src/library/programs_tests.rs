@@ -2,6 +2,7 @@
 //! (`docs/studio/scripting.md` 8.1). Each of these has the person do the same thing as well, and then the library follows.
 
 use super::*;
+use crate::library::index::{FILE, PROGRAM};
 
 const SCRIPT: Caller = Caller::Connection(1);
 
@@ -188,6 +189,13 @@ fn what_a_program_makes_is_kept_by_the_person() {
         "ghosts.set",
         json!({ "ghosts": "g3", "skin": 6, "name": "Fast" }),
     );
+    // Nobody has said that this one is the person's own drive, and no best is made of it.
+    let from = |number: u32| {
+        let links = &a.app.desk.links;
+        let file = links.there().find(|(n, _)| *n == number)?.1;
+        links.whence(file)
+    };
+    assert_eq!((from(3), from(4)), (Some(FILE), Some(PROGRAM)));
     a.rest();
     assert_eq!(a.on_track().len(), 4);
     assert!(everything(&place) == before, "nothing is kept by itself");

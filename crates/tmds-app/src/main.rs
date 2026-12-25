@@ -5,6 +5,8 @@
 // The views that have not moved to the session yet may use egui's own widgets and input (clippy.toml). A test keeps this list.
 #[allow(clippy::disallowed_methods)]
 mod app;
+#[cfg(target_arch = "wasm32")]
+mod back_web;
 #[allow(clippy::disallowed_methods)]
 mod blocks;
 #[cfg(all(feature = "browser-tests", target_arch = "wasm32"))]
@@ -25,6 +27,7 @@ mod library;
 mod loader;
 #[allow(clippy::disallowed_methods)]
 mod model_view;
+mod phone;
 #[allow(clippy::disallowed_methods)]
 mod pictures;
 mod rom_source;
@@ -35,6 +38,11 @@ mod sounds;
 mod stays;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod stays_tests;
+#[cfg(any(
+    all(test, not(target_arch = "wasm32")),
+    all(feature = "browser-tests", target_arch = "wasm32")
+))]
+mod test_drive;
 /// The one GPU device the ROM tests share (see there for why).
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "../../tmds-render/tests/common/mod.rs"]
@@ -164,6 +172,12 @@ mod web {
                 web_options,
                 Box::new(|cc| {
                     crate::touch_web::listen(&cc.egui_ctx);
+                    crate::back_web::listen(&cc.egui_ctx);
+                    // Of a laptop whose screen can be touched, too, the browser says "fine".
+                    let coarse = web_sys::window().map(|w| w.match_media("(pointer: coarse)"));
+                    if coarse.is_some_and(|c| c.ok().flatten().is_some_and(|c| c.matches())) {
+                        crate::phone::has_no_mouse(&cc.egui_ctx);
+                    }
                     #[cfg(feature = "browser-tests")]
                     crate::browser_eyes::open(&cc.egui_ctx);
                     let library = crate::library::Library::of_this_user();

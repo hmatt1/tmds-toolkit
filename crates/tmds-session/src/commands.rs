@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use tmds_core::ghosts::{Medal, Split, SplitPoint, split_difference};
 
+use crate::build::{BlockAt, Building, EndAt, NewBlock, PlaceAt, TrackRef};
 use crate::cameras::{CameraChoice, CarCamera, Habits};
 use crate::clock::{Sight, WhenHidden};
 use crate::document::{Document, EditCx, StepId, Whose};
@@ -28,8 +29,12 @@ use crate::session::{Behind, Session, Stage, State};
 use crate::shape::{EnvironmentName, EventName, Overwrite};
 use crate::sounds::{EffectChange, Preset, SeenPreset};
 
-/// What an edit is told besides the document.
-pub struct Around<'a>(pub(crate) Sight<'a>);
+/// What an edit is told besides the document: what is open, the tracks that are built here, and who makes the edit.
+pub struct Around<'a>(
+    pub(crate) Sight<'a>,
+    pub(crate) &'a Building,
+    pub(crate) Caller,
+);
 
 /// A command that changes the document, and nothing else.
 pub trait Edit {
@@ -39,6 +44,10 @@ pub trait Edit {
     /// # Errors
     /// Why it does not work. Nothing has changed then.
     fn run(self, cx: &mut EditCx, around: &Around<'_>) -> Result<Self::Out, Error>;
+    /// Whether it puts a track back to how it was: what it is now is kept with its earlier states then.
+    fn goes_back(&self) -> bool {
+        false
+    }
     /// What more there is to say once it has taken effect, for whoever reads the answer.
     fn after(out: Self::Out, _: &mut Session) -> Self::Out {
         out
@@ -50,6 +59,7 @@ pub struct ViewCx<'a> {
     pub(crate) sight: Sight<'a>,
     pub(crate) stage: &'a mut Stage,
     pub(crate) drive: &'a mut Driving,
+    pub(crate) building: &'a mut Building,
     pub(crate) by: Caller,
     /// What could be seen in the last turn.
     pub(crate) seen: crate::Report,
@@ -474,8 +484,13 @@ commands! {
     Drive DriveStart = "drive.start" {} optional {
         /// The car's paint, from 0 to 15, which the app shows as 1 to 16. One that no ghost here wears, if it is left out.
         skin: Option<i32>,
-        /// The ghost whose times are compared. The followed one, if it is left out.
+        /// The ghost whose times are compared. If it is left out, the followed one, and for the person in the app whom they have chosen to race.
         against: Option<GhostRef>,
+        /// Only to try something: the car is put down in this cell, or on the next block below it, and drives at once. **Nothing counts then:** there is no countdown,
+        /// no checkpoint, lap, retry or finish, and no ghost can be made of it.
+        place: Option<PlaceAt>,
+        /// Begins with the last second of the countdown, as in `drive.restart`.
+        short: bool,
     }
 
     /// Gets the caller to the wheel in the middle of a ghost's drive: everything before that moment is the ghost's. Only for a ghost whose
@@ -540,6 +555,9 @@ commands! {
     Drive DriveRestart = "drive.restart" {} optional {
         /// Keeps what was driven until now as a ghost first.
         keep: bool,
+        /// Begins with the last second of the countdown. The two before it are driven at once with the pedals that are held now, and the drive has them like
+        /// any other. Steering that is held counts from then on.
+        short: bool,
     }
 
     /// Ends driving. The race can be watched again.
@@ -712,8 +730,117 @@ commands! {
         stages: i32,
     } optional {}
 
-    /// Takes back the caller's own last edit. If somebody else has changed the same thing since, nothing happens. Whoever joins the app is somebody new each time:
-    /// what a program has done that is gone, the person takes back there.
+    /// Makes a new track with a start block on it, to be built with `build.place`. The answer has its name, like `t4`. Undo does not take it away.
+    Run BuildNew = "build.new" {
+        /// `stadium`, `desert` or `rally`.
+        environment: EnvironmentName,
+    } optional {
+        /// What it is called, in 1 to 64 letters. `My track`, if it is left out.
+        name: Option<String>,
+        /// Whether it goes into the builder; the app's own button asks for it.
+        open: bool,
+    }
+
+    /// Makes a copy of a track that is built here, without its earlier states and times, or with `of` of another one. A track of the person's takes no edits
+    /// from a program: this is the way to go on from one.
+    Run BuildCopy = "build.copy" {} optional {
+        /// Which one. The one in the builder, if it is left out.
+        track: Option<TrackRef>,
+        /// Instead of `track`: a track of the game, like `sta/easy/0`, or the one that is open, wherever it is from.
+        of: Option<TrackName>,
+        /// What the copy is called, in 1 to 64 letters.
+        name: Option<String>,
+        /// Whether the copy goes into the builder.
+        open: bool,
+    }
+
+    /// Begins to solve a puzzle: a track with the blocks that stand there, to be built with `build.place` out of those that the puzzle gives. If you have begun
+    /// already, that one is it. The answer has its name, like `t4`. In `build.get` its `puzzle` says what is left. Undo does not take it away.
+    Run BuildSolve = "build.solve" {
+        /// Which one, like `puz/easy/0`.
+        puzzle: TrackName,
+    } optional {
+        /// What a new one is called, in 1 to 64 letters.
+        name: Option<String>,
+        /// Whether it goes into the builder.
+        open: bool,
+    }
+
+    /// Puts a track into the builder.
+    View BuildOpen = "build.open" {
+        /// Which one, like `t4`.
+        track: TrackRef,
+    } optional {}
+
+    /// Leaves the builder. The track stays as it is.
+    View BuildClose = "build.close" {} optional {}
+
+    /// Puts blocks down, one after the other: all of them, or none if one can't be there. `why` says it then: `outside`, `too_high`, `only_ground`,
+    /// `only_raised` or `too_many_alike`. A track has 126 blocks at most. In a puzzle it can also be `on_given`, where a block of the puzzle or its pillars are;
+    /// `used_up`, if none of that kind is left; or `not_in_stock`.
+    Edit BuildPlace = "build.place" {
+        /// `{ "block": "sta/0x07", "cell": [12, 0, 6], "rotation": 0 }`, from 1 to 126 of them. A cell is x, y and z from 0 to 19, with the ground at y 0.
+        /// A larger block reaches from its cell towards lower x and higher z.
+        blocks: Vec<NewBlock>,
+    } optional {
+        /// Whether what is in the way is taken away. Without it that is the error `occupied`, and `by` names the blocks.
+        replace: bool,
+        /// Which track. The one in the builder, if it is left out.
+        track: Option<TrackRef>,
+    }
+
+    /// Moves a block, turns it, or both. The blocks that belong to a puzzle stay where they are: `why` is `given` then.
+    Edit BuildMove = "build.move" {
+        /// The block, by what it is and its cell. If another one is there by now, nothing happens.
+        block: BlockAt,
+    } optional {
+        /// Where it is to be.
+        cell: Option<[i32; 3]>,
+        /// How often it is to be turned by a quarter, from 0 to 3.
+        rotation: Option<i32>,
+        /// Whether what is in the way is taken away.
+        replace: bool,
+        /// Which track. The one in the builder, if it is left out.
+        track: Option<TrackRef>,
+    }
+
+    /// Takes blocks away: all of them, or none if one is not there any more.
+    Edit BuildRemove = "build.remove" {
+        /// Which ones, each by what it is and its cell.
+        blocks: Vec<BlockAt>,
+    } optional {
+        /// Which track. The one in the builder, if it is left out.
+        track: Option<TrackRef>,
+    }
+
+    /// Takes all blocks away, in one step. In a puzzle its own stay, and all others can be used again.
+    Edit BuildClear = "build.clear" {} optional {
+        /// Which track. The one in the builder, if it is left out.
+        track: Option<TrackRef>,
+    }
+
+    /// Changes what a track is called, or how many laps it has.
+    Edit BuildSet = "build.set" {} optional {
+        /// In 1 to 64 letters.
+        name: Option<String>,
+        /// From 2 to 50. They only count if the track begins with a multilap block. A puzzle has one lap.
+        laps: Option<i32>,
+        /// Which track. The one in the builder, if it is left out.
+        track: Option<TrackRef>,
+    }
+
+    /// Goes back to how a track was before an earlier visit. That is an edit like any other, so undo leads forward again.
+    Edit BuildGoBack = "build.go_back" {
+        /// The `when` of one of the states in `build.get`.
+        when: u32,
+    } optional {
+        /// Which track. The one in the builder, if it is left out.
+        track: Option<TrackRef>,
+    }
+
+    /// Takes back the caller's own last edit. If somebody else has changed the same thing since, nothing happens. Only the person's undo in a track that
+    /// is built here goes back to how it was before, whoever has changed it since; `also` says what else that has taken back. Whoever joins the app is somebody new each
+    /// time: what a program has done that is gone, the person takes back there.
     Undo EditUndo = "edit.undo" {} optional {}
 
     /// Does again what the caller has undone last, step by step, until their next edit. If somebody else has changed the same thing since, nothing
@@ -786,6 +913,40 @@ queries! {
         /// The table, as in `ghosts.import_csv`.
         from: FileFrom,
     } optional {}
+
+    /// Lists the tracks that are built here.
+    Query BuildList = "build.list" {} optional {
+        /// Whether their names are told, too. They can be personal.
+        names: bool,
+    }
+
+    /// Tells about a track: its blocks, its laps, what it still needs to be raced to the end (`start`, `single_start`, `finish`, `no_other_finish`, `checkpoint`),
+    /// and the states one can go back to. Of a solution of a puzzle also how many blocks belong to the puzzle, what is left to build with, and the medal of the best
+    /// time. Whether the road leads from the start to the finish nobody has looked.
+    Query BuildGet = "build.get" {} optional {
+        /// Which one. The one in the builder, if it is left out.
+        track: Option<TrackRef>,
+        /// Whether its name is told, too. It can be personal.
+        names: bool,
+    }
+
+    /// Lists the open ends of a track: places where a road ends and nothing goes on. Worked out from the shape of the road.
+    Query BuildEnds = "build.ends" {} optional {
+        /// Which track. The one in the builder, if it is left out.
+        track: Option<TrackRef>,
+    }
+
+    /// Tells which blocks go on from an open end, each with its cell and rotation, those first that follow most often in the game's own tracks. Worked out from
+    /// the shape of the road, not by the game: whether a car can take it nobody has looked.
+    Query BuildFits = "build.fits" {
+        /// One of `build.ends`, as `{ "cell": [8, 0, 17], "side": "-z" }`.
+        end: EndAt,
+    } optional {
+        /// How many blocks, from 1 to 200; 8 if it is left out.
+        limit: Option<i32>,
+        /// Which track. The one in the builder, if it is left out.
+        track: Option<TrackRef>,
+    }
 
     /// Tells which sounds of the race are on, whose they are, and how sure they are for the followed ghost: `exact`, `worked_out` from where
     /// its car was, or `ours`, which the game does not play for a ghost.
@@ -969,13 +1130,39 @@ of_the_host! {
         size_px: Option<u32>,
     }
 
-    /// Opens a race, with its medal ghosts and the project's own, or a platform track, which has only the project's. Whoever drives on the one before does not any more; the ghosts stay in the project.
+    /// Opens a race, with its medal ghosts and the project's own, or a platform track or a puzzle as it is given, which have only the project's. Whoever drives on the one before does not any more; the ghosts stay in the project.
     Job TracksOpen = "tracks.open" {
         /// Which one, like `sta/easy/0`, or by its name in the app, like `Stadium B1`.
         track: TrackName,
     } optional {
         /// Which balloons it has, from 0 to 2: the game picks them at random, and on eight tracks cars can hit them. 0, if it is left out.
         balloon: Option<u32>,
+    }
+
+    /// Saves something of the game as a 3D model for Blender and other programs: a model, a block, a car or a whole track, as one `.glb` file (glTF 2.0). One
+    /// unit is a metre, up is Y. Light and reflections stand still, as seen from in front of it. The models belong to the makers of the game.
+    Query ModelsExport = "models.export" {
+        /// What: a block like `sta/0x07`, a car like `desert/3` or `desert/3/shop` (its skin from 1 to 16; then `race`, `others`, `shop` or `choose`), a track
+        /// like `sta/easy/0` or `Stadium B1`, one that is built here like `t4` or `last`, one that somebody has built by the name it has while it is open, or the
+        /// path of a model like `graphics/tracks/sta/road.nsbmd`.
+        what: String,
+        /// Where it goes: a file ending in `.glb`. With `return` the answer has the `bytes`, in base64; a track can have a megabyte.
+        to: Target,
+    } optional {
+        /// Whose light it has. `game`, if it is left out.
+        light: ModelLight,
+        /// A block or a track: also what cars really drive on, in a scene of its own, which most programs don't show at first.
+        collision: bool,
+        /// Also the simpler models that the game shows from far away, in a scene of their own. Not every block has one; of cars only the one of a race.
+        distance: bool,
+        /// A track: also its ground, its sky and what stands around it. They are far larger than the track.
+        landscape: bool,
+        /// A block as it is above the ground.
+        raised: bool,
+        /// Only for a track. Its own, if it is left out.
+        time_of_day: Option<TimeOfDayName>,
+        /// Whether a file that is there already is replaced.
+        overwrite: Overwrite,
     }
 
     /// Tells about a video of the race as it is on the screen now, without making it: how long and about how big it gets, and whether this computer can make it.
@@ -1060,6 +1247,36 @@ impl<'de> Deserialize<'de> for CallId {
 impl crate::shape::Shape for CallId {
     fn schema() -> Json {
         serde_json::json!({ "type": ["string", "integer"] })
+    }
+}
+
+/// Whose light a saved model has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelLight {
+    /// The game's, in the colours: it looks as in the game everywhere.
+    #[default]
+    Game,
+    /// That of the program that opens it, for a scene with lamps of its own.
+    Program,
+}
+
+/// A time of day, as the game's files call it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeOfDayName {
+    Rise,
+    Day,
+    Set,
+}
+
+impl From<TimeOfDayName> for tmds_core::tracks::TimeOfDay {
+    fn from(t: TimeOfDayName) -> Self {
+        match t {
+            TimeOfDayName::Rise => Self::Rise,
+            TimeOfDayName::Day => Self::Day,
+            TimeOfDayName::Set => Self::Set,
+        }
     }
 }
 
@@ -1558,6 +1775,16 @@ pub struct Undone {
     /// Why there was nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<&'static str>,
+    /// What others had done to the same track since, which is gone with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub also: Option<Also>,
+}
+
+/// What undo has taken back besides.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Also {
+    pub blocks: usize,
+    pub by: Vec<String>,
 }
 
 /// What was done again.

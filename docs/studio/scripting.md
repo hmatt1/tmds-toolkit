@@ -92,6 +92,7 @@ No right comes from the environment, a script or the current folder. `TMDS_GAME`
 **Nobody but the person deletes a ghost for good** (the owner's rule, [requirements.md](requirements.md) R1.11). Deleted ghosts go to a recycle bin, and only emptying it deletes.
 
 - **No command and no tool deletes a stored ghost for good or empties the bin**, whatever rights a program has. That is the person's, in the app.
+- **A DS game and a save are never replaced,** whatever was allowed and whatever they are called: their contents tell (`tmds_rpc::never_over`; `not_allowed`, `game` or `save`). `tmds` asks the same function wherever it writes, also with `--force`.
 - `--allow-overwrite` is about files in allowed folders, never about the library. The library's folder cannot be allowed, neither for reading nor for writing: not where the system or `TMDS_LIBRARY_DIR` says
   it is, not before it is there, and, since the app may have been told another place than `tmds`, no folder with a part called `tmds-toolkit` or `tmds-toolkit-library`, in any case. Somebody whose copy of
   the source code is called that has to take a folder outside of it.
@@ -282,6 +283,10 @@ and nothing in it has to be chosen or shown about that. `tmds` reads the file th
 - **`tracks.open` asks the Tracks view**, which opens the track at once, also when another page is shown or none is drawn; the job ends when the ghosts have been read. The design had moved the reading of tracks out of the view first. That would have been a larger
   change of the app for the same result, and can still come. The balloons of a track are chosen in the app: naming others is `unavailable`.
 - **While the person drives,** a program can still edit ghosts that do not belong to the drive. A list of all that belongs to it (8.3) is what keeps them apart, and a test goes through every command that changes the view.
+- **Building, puzzles and 3D models are the person's, for now.** They came after this design, and nobody has thought through yet what it means if a program builds in the project of somebody who builds there, too. So whoever has joined is told `unavailable`
+  (`the_persons`) for `build.*`, `models.export`, `drive.start` with `place`, and for `tracks.open` with a puzzle or a track that somebody has built. One place says all of it (`not_for_programs` in `seat.rs`); these commands are not in `commands.list` there, and
+  `commands.get` says why. In a studio of its own a program has all of them. **While the person builds,** nothing is opened, played, turned or driven by a program: `busy` (`why: building`).
+- **Finished drives that are stored by themselves** are the person's own and nobody else's (`Wheel::counts`). A ghost file that a program brings is one from elsewhere, and never the person's best; which ghosts are switched on is remembered only from the person's own hand.
 - **Saving a video is the person's, for now.** `video.export` is `unavailable` (`the_persons`) for whoever has joined, and the answer says that the person can press **Save as video**. What it takes to give it to programs is in 8.7. What a video would come to they can ask: `video.get_plan`.
 - **`tracks.look` is new:** the picture of the tool `look` had to come through the pipe. So everybody has it.
 - **`edit.undo` of a program that has gone** is nobody's. **Put back** is the way, and the answer to an `edit.undo` with nothing to undo says so.
@@ -297,7 +302,7 @@ and nothing in it has to be chosen or shown about that. `tmds` reads the file th
 - **Progress and calling off.** Such a command is a job like others. With `wait: false` it answers at once with its `job`; `jobs.changed` is the event for `done` and `of`, told at most four times a second and only the last one, like the clock; and
   `jobs.cancel` with the job's number stops it and takes away the half-written file. Whoever goes calls off their jobs, as today.
 - **Decided since:** the person chooses the folder on the card once, and it is remembered; it counts only while joining is switched on, the card always shows it, one click takes it away, and *Forget everything* does as well. Nothing is ever replaced, whatever
-  `overwrite` says, and what is a game, a save or an input is no target. The person's own video and drive come first. **Still open:** what happens if the name is taken, and whether there is a limit to how much programs may write.
+  `overwrite` says, and what is a game, a save or an input is no target. The person's own video and drive come first. If the name is taken, the video gets the next free one, as with **Save as video**, and the answer has it. Each time joining is switched on, programs may write 20 GB; after that they are refused until the person allows more.
 
 ## 9. Training
 

@@ -367,7 +367,8 @@ fn silence_has_a_reason() {
 /// The card has everything in it, also on a phone, and none of its texts lies outside of it.
 #[test]
 fn the_card_works_in_small_windows_too() {
-    for size in [[1700, 900], [390, 760]] {
+    // On a phone it scrolls. As high as this all of it is seen.
+    for size in [[1700, 900], [390, 1400]] {
         let mut h = Hall::new(size);
         h.card();
         // It is higher than it is at first taken to be, and moves to the middle again.
@@ -618,6 +619,79 @@ fn the_music_goes_on_when_somebody_begins_again() {
     let told = h.told.borrow();
     assert_eq!(told.silences, silences);
     assert!(never_stops(&told.samples), "at the wheel");
+}
+
+/// Finish, R while the car still rolls, and that again and again: the music does not stop for a moment. Behind the finish it stands with the race, and the next
+/// start has it again, once. So has whoever watches the drive then.
+#[test]
+fn the_music_goes_on_while_somebody_hunts() {
+    let mut h = Hall::new([1280, 800]);
+    h.only(Effect::Music);
+    h.w.host.shell().session().store_finished(true);
+    h.click("Sound");
+    h.click("Drive");
+    let patience = Patience::new();
+    while !h.w.text.contains("How to drive") {
+        h.frame(Vec::new());
+        patience.check("the keys");
+    }
+    h.key(Key::ArrowUp, true);
+    let wheel = |h: &Hall| {
+        let s = h.v.playback.state();
+        let w = s.drive.wheel().filter(|w| w.has_begun());
+        w.map(|w| (w.finish_raw().is_some(), w.is_running()))
+    };
+    let until = |h: &mut Hall, want: (bool, bool), what: &str| {
+        while wheel(h) != Some(want) {
+            h.frame(Vec::new());
+            patience.check(what);
+        }
+    };
+    until(&mut h, (false, true), "the start");
+    h.frames(20);
+    h.told.borrow_mut().steps.clear();
+    let silences = h.told.borrow().silences;
+    for _ in 0..3 {
+        until(&mut h, (true, true), "the finish");
+        // The made-up piece itself begins anew in the middle of the race, with an edge.
+        h.told.borrow_mut().samples.clear();
+        h.frames(10);
+        for _ in 0..3 {
+            h.key(Key::R, true);
+            h.key(Key::R, false);
+            h.frames(5);
+        }
+        h.frames(40);
+        assert_eq!(wheel(&h), Some((false, true)), "anew");
+        assert!(never_stops(&h.told.borrow().samples), "again and again");
+    }
+    let once = |h: &Hall| {
+        let told = h.told.borrow();
+        let is_music =
+            |s: &Vec<tmds_session::heard::Heard>| s.len() == 1 && s[0].sound == Sound::Music(ENV);
+        !told.steps.is_empty() && told.steps.iter().all(is_music)
+    };
+    assert_eq!(h.told.borrow().silences, silences);
+    assert!(once(&h));
+    // The car has rolled out.
+    until(&mut h, (true, false), "the end");
+    h.frames(3);
+    assert_eq!(h.told.borrow().silences, silences + 1);
+    assert_eq!(h.steps_in(20), 0);
+    h.key(Key::R, true);
+    h.key(Key::R, false);
+    assert!(h.steps_in(20) > 15, "it is there again");
+    until(&mut h, (true, false), "the end");
+    h.frames(40);
+    h.click("Watch it");
+    h.frames(20);
+    assert!(!h.v.is_driving());
+    // What the app does with the wish.
+    h.click("Play");
+    h.told.borrow_mut().samples.clear();
+    h.told.borrow_mut().steps.clear();
+    h.frames(60);
+    assert!(once(&h) && never_stops(&h.told.borrow().samples));
 }
 
 const ENV: Environment = Environment::Stadium;

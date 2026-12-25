@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use serde_json::Value as Json;
 use tmds_core::cars::CarLibrary;
-use tmds_core::tracks::{PlaceOptions, TrackLibrary, TrackSource};
+use tmds_core::tracks::{PlaceOptions, TrackKind, TrackLibrary, TrackSource};
 use tmds_rpc::join::{Events, Guest, Server};
 use tmds_rpc::{Begun, Calls, Event, Seat, Tracks, Waits};
 use tmds_session::{
@@ -246,14 +246,10 @@ impl Game {
 }
 
 impl Tracks for Game {
-    fn world(&self, track: TrackSource, balloon: u8) -> Result<tmds_sim::World, Error> {
-        self.with(track, balloon, |vfs, (tracks, cars), t| {
-            tmds_sim::World::load(vfs, tracks, cars, t).map_err(|e| e.to_string())
-        })
-    }
-
     fn about(&self, track: TrackSource) -> Result<Json, Error> {
-        self.with(track, 0, |_, _, t| Ok(tmds_rpc::about(&track, t)))
+        self.with(track, 0, |vfs, (tracks, _), t| {
+            tmds_rpc::about(&track, t, tracks, vfs)
+        })
     }
 }
 
@@ -292,6 +288,10 @@ impl tmds_rpc::Host for Here<'_> {
 
     fn open(&self, track: TrackSource, balloon: Option<u8>) -> Result<JobId, Error> {
         self.tracks()?;
+        if track.kind == TrackKind::Puzzle || track.as_custom().is_some() {
+            let text = "puzzles and tracks that somebody has built are the person's for now: they open them in the app";
+            return Err(Error::unavailable("the_persons", text));
+        }
         if !can_drive(&track) {
             let text = "only races and platform tracks can be opened here; in tracks.list they have can_drive";
             return Err(Error::unavailable("no_race", text));
@@ -303,7 +303,9 @@ impl tmds_rpc::Host for Here<'_> {
         let is_open = race(&self.session()).is_some_and(|r| r.0 == track);
         if !is_open {
             let mut views = self.views.borrow_mut();
-            views.iter_mut().for_each(|v| v.open_track(track));
+            for v in views.iter_mut() {
+                v.open_track(track);
+            }
             self.opened.set(true);
         }
         let now = race(&self.session()).filter(|r| r.0 == track);
@@ -317,6 +319,10 @@ impl tmds_rpc::Host for Here<'_> {
         let job = self.session().begin_job();
         self.opening.borrow_mut().push((job, track));
         Ok(job)
+    }
+
+    fn world(&self, balloon: u8) -> Result<tmds_sim::World, Error> {
+        self.shell.world(balloon).map_err(tmds_rpc::failed)
     }
 
     fn video_plan(&self, params: &Json) -> Result<Json, Error> {
@@ -383,6 +389,7 @@ fn deed(s: &Spec) -> Option<&'static str> {
         "ghosts.follow" => "chose what to watch",
         "tracks.open" => "opened a track",
         name => match name.split('.').next()? {
+            "build" => "built",
             "camera" => "moved the camera",
             "drive" => "drove",
             "effects" => "changed effects",

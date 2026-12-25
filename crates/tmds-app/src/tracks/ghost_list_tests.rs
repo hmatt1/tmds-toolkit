@@ -666,11 +666,12 @@ fn five_hundred_are_no_trouble() {
 
 // --- against the ROM ----------------------------------------------------------------------------------------
 
-/// On a phone the bar's button opens the list over the picture, and closes it again.
+/// On a phone the bar's button opens the list below a part of the picture, and *Details* closes it again.
 #[test]
 #[ignore = "needs TMDS_ROM"]
-fn on_a_phone_the_list_has_the_window() {
-    let w = Window::new(None, [390, 844]);
+fn on_a_phone_the_list_is_below_the_picture() {
+    // So high that nothing has to be scrolled.
+    let w = Window::new(None, [390, 2400]);
     let v = rom_view(&w);
     let mut d = Desk { w, v };
     d.v.select("sta/easy/0").expect("a race");
@@ -690,16 +691,14 @@ fn on_a_phone_the_list_has_the_window() {
     settle(&mut d);
     let button = "Ghosts: 2 of 5 shown";
     click(&mut d, button);
-    for text in [
-        "Ghosts (5)",
-        "Gold, copy",
-        "Silver, copy",
-        "Show all",
-        "Follow",
-    ] {
+    for text in ["Ghosts (5)", "Gold, copy", "Show all", "Follow"] {
         assert!(d.w.find(text).is_some(), "no {text}:\n{}", d.w.text);
     }
-    assert!(!d.w.text.contains("Play"), "the list has the window");
+    let mut all = d.w.places.iter();
+    assert!(
+        !all.any(|(t, _)| t.trim() == "Drive"),
+        "only the picture is above it"
+    );
     click(&mut d, "Gold, copy");
     click(&mut d, "Looks");
     click(&mut d, "More");
@@ -837,4 +836,65 @@ fn a_crowd_with_its_list_takes() {
             pulled[50], pulled[95]
         );
     }
+}
+
+/// All older ghosts come with one click, but from twenty on that is asked first.
+#[test]
+fn many_older_ghosts_are_asked_about() {
+    let mut d = Desk::new(2);
+    let wishes = |d: &Desk| {
+        let shell = d.w.host.shell();
+        shell.take_wishes()
+    };
+    let older = |d: &mut Desk, n: usize| {
+        d.w.host.shell().session().set_older(n);
+        d.rest();
+    };
+    older(&mut d, 19);
+    d.click("Bring all here");
+    assert_eq!(wishes(&d), [tmds_session::Wish::Older]);
+    older(&mut d, 20);
+    d.click("Bring all here");
+    assert!(d.w.text.contains("Put all 20 into this list?") && wishes(&d).is_empty());
+    d.click("No");
+    assert!(d.w.text.contains("Bring all here") && wishes(&d).is_empty());
+    d.click("Bring all here");
+    d.click("Yes, all");
+    assert_eq!(wishes(&d), [tmds_session::Wish::Older]);
+}
+
+/// Whoever reads what a table would change does not mean to drive: the key for a restart does nothing until that is decided.
+#[test]
+fn nobody_drives_under_a_table() {
+    let mut d = Desk::new(3);
+    let r = |pressed| Event::Key {
+        key: Key::R,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    let is_driving = |d: &Desk| d.v.playback.state().drive.is_on();
+    let dir = std::env::temp_dir().join(format!("tmds-app-csv-r-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let path = dir.join("table.csv");
+    std::fs::write(&path, "no table").expect("writes");
+    let ctx = d.w.ctx.clone();
+    d.v.open_table(&ctx, path);
+    let patience = Patience::new();
+    while !d.w.text.contains("What this table changes") {
+        d.frame(Vec::new());
+        patience.check("the table");
+    }
+    for _ in 0..3 {
+        d.frame(vec![r(true)]);
+        d.frame(vec![r(false)]);
+    }
+    assert!(!is_driving(&d));
+    d.click("Not now");
+    assert!(!is_driving(&d));
+    d.frame(vec![r(true)]);
+    d.frame(vec![r(false)]);
+    assert!(is_driving(&d));
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -932,6 +932,7 @@ impl SourceView for SoundsView {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {
+        crate::phone::dress_usual(ui);
         if matches!(self.state, State::NotRead) {
             self.read();
         }

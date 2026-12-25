@@ -67,6 +67,8 @@ pub struct Window {
     pub painted: Vec<egui::Rect>,
     /// How many filled polygons were painted in the last frame (the triangles of play buttons).
     pub polygons: usize,
+    /// The rectangles of the last frame with a ground of their own, and its colour.
+    pub grounds: Vec<(egui::Rect, egui::Color32)>,
     /// What was copied last.
     pub copied: Option<String>,
     /// What screen readers were told in the last frame, once `ctx.enable_accesskit()` has been called.
@@ -103,6 +105,16 @@ impl Drop for Window {
     }
 }
 
+/// Without the numbers of the nodes, as in "#8947161662556698905": nobody reads them out. Some are others in every run, and whoever takes such digits for
+/// letters finds a piece of any word in them now and then.
+pub fn without_numbers(spoken: &str) -> String {
+    let mut parts = spoken.split('#');
+    let first = parts.next().unwrap_or_default().to_owned();
+    parts.fold(first, |all, part| {
+        all + "#" + part.trim_start_matches(|c: char| c.is_ascii_digit())
+    })
+}
+
 impl Window {
     pub fn new(gpu: Option<&Gpu>, size: [u32; 2]) -> Self {
         crate::model_view::forget_shared_gpu();
@@ -117,6 +129,7 @@ impl Window {
             places: Vec::new(),
             painted: Vec::new(),
             polygons: 0,
+            grounds: Vec::new(),
             copied: None,
             spoken: String::new(),
             dropped: Vec::new(),
@@ -175,6 +188,7 @@ impl Window {
             window.events.push(egui::ViewportEvent::Close);
         }
         crate::widgets::check::forget();
+        crate::phone::dress(&self.ctx);
         let (host, problems) = (&mut self.host, &mut self.problems);
         let mut out = self.ctx.run_ui(input, |ui| {
             let ctx = ui.ctx().clone();
@@ -190,7 +204,7 @@ impl Window {
             }
         }
         let spoken = out.platform_output.accesskit_update.as_ref();
-        self.spoken = spoken.map_or_else(String::new, |s| format!("{s:?}"));
+        self.spoken = spoken.map_or_else(String::new, |s| without_numbers(&format!("{s:?}")));
         self.text.clear();
         self.places.clear();
         self.painted.clear();
@@ -198,6 +212,11 @@ impl Window {
             |s: &&epaint::ClippedShape| matches!(&s.shape, epaint::Shape::Path(p) if p.closed);
         self.polygons = out.shapes.iter().filter(filled).count();
         let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32));
+        let ground = |s: &epaint::ClippedShape| match &s.shape {
+            epaint::Shape::Rect(r) => Some((r.rect, r.fill)),
+            _ => None,
+        };
+        self.grounds = out.shapes.iter().filter_map(ground).collect();
         for s in &out.shapes {
             let seen = s.clip_rect.intersect(window).expand(1.0);
             collect_text(&s.shape, &mut |text, at| {
@@ -222,6 +241,37 @@ impl Window {
             .map(|v| v.repaint_delay)
             .min()
             .unwrap_or(Duration::MAX)
+    }
+
+    /// Scrolls what is on top until this is seen whole. It is somewhere in it.
+    pub fn scroll_until(&mut self, text: &str, ui: impl FnMut(&mut egui::Ui)) {
+        let at = self.places.last().expect("a text").1.center();
+        self.scroll_at(at, text, ui);
+    }
+
+    /// The same with what is there.
+    pub fn scroll_at(&mut self, at: egui::Pos2, text: &str, mut ui: impl FnMut(&mut egui::Ui)) {
+        let is_it = |t: &str| t.lines().next().is_some_and(|t| t.trim() == text);
+        for _ in 0..60 {
+            if self.places.iter().any(|(t, _)| is_it(t)) {
+                return;
+            }
+            let down = egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -30.0),
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+            };
+            self.frame(vec![egui::Event::PointerMoved(at), down], &mut ui);
+            for _ in 0..4 {
+                self.frame(Vec::new(), &mut ui);
+            }
+        }
+        panic!(
+            "{text} cannot be reached at {:?}:\n{}",
+            self.size, self.text
+        );
     }
 
     /// The middle of the first text painted in the last frame that is exactly `text`.
@@ -319,12 +369,26 @@ impl Window {
         &mut self,
         v: &mut V,
         open: impl Fn(&mut V, Panels),
+        texts: [&str; 3],
+    ) where
+        V: SourceView,
+    {
+        let sizes = [([390, 700], true), ([788, 851], false)];
+        self.check_side_panels_in(&sizes, v, open, texts);
+    }
+
+    /// The same for one that has a layout of its own on a phone. `sizes`: small windows, and whether an open panel is alone there.
+    pub fn check_side_panels_in<V>(
+        &mut self,
+        sizes: &[([u32; 2], bool)],
+        v: &mut V,
+        open: impl Fn(&mut V, Panels),
         [list, info, picture]: [&str; 3],
     ) where
         V: SourceView,
     {
         let there = |w: &Self| [list, info, picture].map(|t| w.find(t).is_some());
-        for (size, alone) in [([390, 700], true), ([788, 851], false)] {
+        for &(size, alone) in sizes {
             self.size = size;
             for start in [(false, false), (true, false), (false, true), (true, true)] {
                 let what = format!("{size:?} {start:?}");

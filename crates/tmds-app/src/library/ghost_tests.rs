@@ -56,16 +56,34 @@ fn a_ghost_is_told_whatever_follows_it() {
             ..facts.clone()
         };
         assert_eq!(platform(1).time_text(), "1 retry, 0:04.98");
-        // Our own block, which is not settled yet, or anything else.
-        for behind in [
-            &b"\xFFTMDSg\r\n and more"[..],
-            &[0; 5000],
-            &[0xFF; 5000],
-            &Dice(1).bytes(5000),
-        ] {
+        // Anything else but our own block.
+        for behind in [&[0; 5000][..], &[0xFF; 5000], &Dice(1).bytes(5000)] {
             let long = [&good, behind].concat();
             assert_eq!(look(&long), Look::Ghost(facts.clone()));
         }
+        // Our mark, and nothing that was written behind it: it is watched, but nobody says on which track it was driven.
+        let broken = [&good[..], b"\xFFTMDSg\r\n and more"].concat();
+        let Look::Ghost(told) = look(&broken) else {
+            panic!("not told");
+        };
+        assert_eq!(
+            (told.time, told.track, told.more.len()),
+            (facts.time, None, 1)
+        );
+        // The same with a whole block of a newer version.
+        let mut newer = [
+            &good[..],
+            b"\xFFTMDSg\r\n\x02\0\0\0",
+            &200u32.to_le_bytes(),
+            &[1; 164],
+        ]
+        .concat();
+        newer.extend(sha1_smol::Sha1::from(&newer).digest().bytes());
+        let Look::Ghost(told) = look(&newer) else {
+            panic!("not told");
+        };
+        assert_eq!((told.track, told.retries), (None, None));
+        assert_eq!(told.more.keys().collect::<Vec<_>>(), ["newer"]);
         let kept = recognise("", &good);
         assert_eq!((kept.kind, kept.ghost), (GHOST, Some(facts.clone())));
         // One that has given up.
@@ -292,7 +310,9 @@ fn a_race_is_known_by_its_start() {
             checkpoints: 2,
             start: [x, 0, 0],
             track: None,
+            going: None,
             retries: None,
+            kind: None,
             more: serde_json::Map::new(),
         };
         (TrackSource::parse(name).expect("a race"), facts)
@@ -310,9 +330,14 @@ fn a_race_is_known_by_its_start() {
     let print = |t: &TrackSource| Print([t.number + 1; 20]);
     let prints = move |t: &TrackSource| {
         counts.set(counts.get() + 1);
-        if t.kind == TrackKind::Platform {
+        if t.kind != TrackKind::Race {
             let n = t.progress_index().expect("one of 15");
-            return Some(Print([100 + n; 20]));
+            let first = if t.kind == TrackKind::Platform {
+                100
+            } else {
+                150
+            };
+            return Some(Print([first + n; 20]));
         }
         (t.number != 1).then(|| Print([t.number + 1; 20]))
     };
@@ -330,6 +355,13 @@ fn a_race_is_known_by_its_start() {
         assert_eq!(names(&races.places(&ghost)), fits);
     }
     assert_eq!(asked.get(), 0, "only when it is needed");
+    // One with our mark whose block is broken fits none: it may have been driven on that track with other blocks on it.
+    let mut broken = ghost(22, 1);
+    broken.more.insert("broken".into(), true.into());
+    assert!(races.places(&broken).is_empty());
+    let mut newer = ghost(22, 1);
+    newer.more.insert("newer".into(), true.into());
+    assert!(races.places(&newer).is_empty());
     // With a fingerprint there is no doubt, and no other track is taken for it.
     let driven = |x, laps, by: Print| Facts {
         track: Some(by),
@@ -346,8 +378,10 @@ fn a_race_is_known_by_its_start() {
     // The game has no ghosts on its platform tracks: only the fingerprint tells.
     let fifth = TrackSource::parse("pla/easy/1").expect("a track");
     assert_eq!(races.places(&driven(2048, 1, Print([104; 20]))), [fifth]);
+    let puzzle = TrackSource::parse("puz/easy/1").expect("a puzzle");
+    assert_eq!(races.places(&driven(2048, 1, Print([154; 20]))), [puzzle]);
     assert!(races.places(&ghost(2048, 1)).is_empty());
-    assert_eq!(asked.get(), 3 + 15, "each once");
+    assert_eq!(asked.get(), 3 + 15 + 15, "each once");
 }
 
 #[test]
@@ -361,7 +395,14 @@ fn a_fingerprint_is_forty_digits() {
     }
     assert!(race("sta/extreme/4").is_some());
     assert!(race("pla/easy/1").is_some());
-    for no_race in ["puz/easy/1", "slot 3", "../sta/easy/0", ""] {
+    assert!(race("puz/easy/1").is_some());
+    for no_race in [
+        "puz/easy/1-Layout",
+        "tracks/prebuild0",
+        "slot 3",
+        "../sta/easy/0",
+        "",
+    ] {
         assert!(race(no_race).is_none(), "{no_race}");
     }
 }

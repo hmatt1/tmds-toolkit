@@ -11,6 +11,8 @@ use tmds_core::graphics2d::{
 use tmds_core::rom::Rom;
 use tmds_core::vfs::Vfs;
 
+use crate::writing::Writer;
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 // ---- JSON pieces, also for `tmds sounds`: each returns a complete value. ----
@@ -255,11 +257,10 @@ impl FileNames {
     }
 }
 
-fn write_png(outdir: &Path, file_name: &str, image: &Image) -> Result<()> {
+fn write_png((to, outdir): (&Writer<'_>, &Path), file_name: &str, image: &Image) -> Result<()> {
     let png = crate::model_cmd::png_rgba(image.width(), image.height(), image.rgba())?;
     let path = outdir.join(file_name);
-    std::fs::write(&path, png).map_err(|e| format!("writing {}: {e}", path.display()))?;
-    Ok(())
+    to.write(&path, &png)
 }
 
 /// Writes the pictures as PNG with transparency, one after the other.
@@ -268,7 +269,7 @@ pub fn export(
     vfs: &Vfs<'_>,
     entries: &[ImageEntry],
     options: &ExportOptions,
-    outdir: &Path,
+    to: (&Writer<'_>, &Path),
 ) -> Result<Exported> {
     let mut done = Exported::default();
     let mut names = FileNames::default();
@@ -286,12 +287,12 @@ pub fn export(
                     continue;
                 }
                 let file = names.next(&format!("{} {i:03}", e.name), "png");
-                write_png(outdir, &file, &cell)?;
+                write_png(to, &file, &cell)?;
                 done.files += 1;
             }
         } else {
             let file = names.next(e.name, "png");
-            write_png(outdir, &file, &art.compose(&palette)?)?;
+            write_png(to, &file, &art.compose(&palette)?)?;
             done.files += 1;
         }
     }
@@ -570,7 +571,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tmds-images-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let run = |entries: &[ImageEntry], options: &ExportOptions| {
-            export(&rom, &vfs, entries, options, &dir)
+            export(&rom, &vfs, entries, options, (&Writer::new([]), &dir))
         };
         let whole = run(&images(), &ExportOptions::default());
         let cells = run(

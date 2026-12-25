@@ -91,6 +91,8 @@ game".
   the environment's ambience, which then plays **instead of music all through the editor and its test drive** (`:441-457`).
 - **Puzzles** are played with the editor's tools but are not mode 6, so by the code neither `EDITOR` nor `MENU` is loaded and
   `EDITOR_STAMP`, `EDITOR_DELETE` and `EDITOR_ROTATE` are not found. Read from code, not heard.
+- **At the finish of a puzzle all sounds of the car fade away** (`carAudioFadeOut(30)`, `src/race/puzzle_test_drive.cpp:130`): what they are capped at falls by 4 of 127 in each update, so nothing is left after 32. After a race they go on
+  until its end. Read from code, not compared with a log of the running game; `heard.rs` does the same.
 - **Crashes.** `LocalPlayer::update` picks one of the four `COLLISION_*` at random, whatever the car hits
   (`src/car/local_player_update.cpp:133`): "metal" and "wood" say nothing about the obstacle. Driving against the edge of
   the world always plays `COLLISION_METAL_1` (`:121-125`; `carAudioPlayBoundsHit`, `src/overlay2/ov002_car_audio.cpp:860`).

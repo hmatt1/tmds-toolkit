@@ -111,10 +111,10 @@ impl Place {
     pub fn game_kept(self) -> &'static str {
         match self {
             Self::Browser => {
-                "Your game is ready. It is kept in this browser and opens by itself next time."
+                "Your game is ready. It is stored in this browser and opens by itself next time."
             }
             Self::Computer => {
-                "Your game is ready. It is kept on this computer and opens by itself next time."
+                "Your game is ready. It is stored on this computer and opens by itself next time."
             }
         }
     }
@@ -142,11 +142,11 @@ impl Place {
         match how {
             Saves::Kept => {
                 format!(
-                    "{your} {are} open, and kept on this device. {hold} player names; {who} can see {them}."
+                    "{your} {are} open, and stored on this device. {hold} player names; {who} can see {them}."
                 )
             }
             Saves::Open => format!("{your} {are} open {closing}."),
-            Saves::NotKept => format!("{your} {are} no longer kept. {they} open {closing}."),
+            Saves::NotKept => format!("{your} {are} no longer stored. {they} open {closing}."),
             Saves::InBin => {
                 format!(
                     "{your} {are} in the recycle bin, and open {closing}. {hold} player names there, too."
@@ -172,7 +172,7 @@ impl Place {
         } else {
             (format!("Your {n} ghosts"), "are")
         };
-        format!("{your} {are} kept on this device.")
+        format!("{your} {are} stored on this device.")
     }
 
     /// Ghosts have not been kept, or are not any more.
@@ -197,6 +197,24 @@ impl Place {
         )
     }
 
+    /// A track that is built here can't be stored.
+    pub fn no_room_for_track(self) -> &'static str {
+        match self {
+            Self::Browser => {
+                "Your track is not stored: this browser has no room left for it. It stays open until you close this tab, and is tried again as soon as you \
+                 delete something or come back here."
+            }
+            Self::Computer => {
+                "Your track is not stored: there is no room left on this device. It stays open until you close this window, and is tried again as soon as \
+                 you delete something or come back here."
+            }
+        }
+    }
+
+    pub fn track_waits(self) -> &'static str {
+        "Your track is not stored yet: another window is using the library. It is tried again as soon as you come back here, or build on."
+    }
+
     pub fn full_for_update(self) -> String {
         format!(
             "There is no room to keep the newer version of your save. It is open beside the old one {}.",
@@ -219,10 +237,25 @@ impl Place {
     pub fn silent(self) -> &'static str {
         match self {
             Self::Browser => {
-                "This browser's storage doesn't answer, so nothing can be kept now. Everything works until you close this tab."
+                "This browser's storage doesn't answer, so nothing can be stored now. Everything works until you close this tab. If it stays so, save what you \
+                 need as files, close the whole browser and open it again: loading the page again is not enough."
             }
             Self::Computer => {
-                "The folder of the toolkit doesn't answer, so nothing can be kept now. Everything works until you close this window."
+                "The folder of the toolkit doesn't answer, so nothing can be stored now. Everything works until you close this window."
+            }
+        }
+    }
+
+    /// There is a library, but it cannot be read.
+    fn unread(self) -> &'static str {
+        match self {
+            // Where Chrome's storage has stopped, only another start of the browser brings it back (`web.rs`).
+            Self::Browser => {
+                "What you have stored can't be read just now: your browser's storage doesn't answer. If trying again doesn't help, close the whole browser and \
+                 open it again. Loading the page again is not enough."
+            }
+            Self::Computer => {
+                "What you have stored can't be read just now. Another window or program may be using it."
             }
         }
     }
@@ -251,11 +284,11 @@ impl Place {
     pub fn all_gone(self) -> &'static str {
         match self {
             Self::Browser => {
-                "What you had kept is not in this browser any more: another tab has forgotten everything, or the browser has cleared its storage. What is \
+                "What you had stored is not in this browser any more: another tab has forgotten everything, or the browser has cleared its storage. What is \
                  open now stays open until you close this tab."
             }
             Self::Computer => {
-                "What you had kept is not on this computer any more: another window has forgotten everything, or its folder has been emptied. What is open \
+                "What you had stored is not on this computer any more: another window has forgotten everything, or its folder has been emptied. What is open \
                  now stays open until you close this window."
             }
         }
@@ -285,11 +318,14 @@ impl Place {
             (Trouble::TooMany, _) => {
                 "the list of your library is as long as it can be. Delete something for good first."
             }
-            (Trouble::Damaged, _) if n > 1 => "they were damaged while they were kept.",
-            (Trouble::Damaged, _) => "it was damaged while it was kept.",
-            (Trouble::Busy, _) => "another window is using the library. Try again.",
+            (Trouble::Damaged, _) if n > 1 => "they were damaged while they were stored.",
+            (Trouble::Damaged, _) => "it was damaged while it was stored.",
+            (Trouble::Busy, Self::Browser) => {
+                "your browser's storage doesn't answer. Try again. If that doesn't help, close the whole browser and open it again."
+            }
+            (Trouble::Busy, Self::Computer) => "another window is using the library. Try again.",
             (Trouble::Refused, Self::Browser) => {
-                "your browser doesn't let this page change what it has kept."
+                "your browser doesn't let this page change what it has stored."
             }
             (Trouble::Refused, Self::Computer) => "the toolkit may not change its folder.",
         };
@@ -324,10 +360,7 @@ const NO_ORIGINAL: &str = "A drive that you have made here has no original elsew
 const KEEP: &str = "Keep my game, saves, drives and settings for next time";
 const SHARED: &str = "Untick this on a shared computer.";
 
-/// Another window holds the library.
-const LOST: &str = "You have kept files in this browser before, and they are not here any more.";
-const UNREAD: &str =
-    "What you have kept can't be read just now. Another window or program may be using it.";
+const LOST: &str = "You have stored files in this browser before, and they are not here any more.";
 
 // --- the start page -----------------------------------------------------------------------------------------
 
@@ -353,7 +386,11 @@ pub fn start(ui: &mut egui::Ui, s: &mut Start<'_>) -> Option<Act> {
     let mut act = None;
     let area = ui.available_rect_before_wrap();
     let width = area.width().min(460.0);
-    let top = (area.height() * 0.2).clamp(12.0, 170.0);
+    let held = crate::phone::held(ui.ctx());
+    let top = match held {
+        crate::phone::Held::Lying => 6.0,
+        _ => (area.height() * 0.2).clamp(12.0, 170.0),
+    };
     let middle = egui::Rect::from_min_max(
         egui::pos2(area.center().x - width / 2.0, area.top()),
         egui::pos2(area.center().x + width / 2.0, area.bottom()),
@@ -372,7 +409,7 @@ pub fn start(ui: &mut egui::Ui, s: &mut Start<'_>) -> Option<Act> {
             let below = if s.save_waits {
                 "Your save is here. Your tracks are built from the blocks in the game."
             } else {
-                "Drive on the tracks in your own copy of the game, edit your drives, and look at everything that is in it."
+                "Drive on the tracks in your own copy of the game, build your own, edit your drives, and look at everything that is in it."
             };
             ui.label(egui::RichText::new(below).size(15.0));
             ui.add_space(24.0);
@@ -384,7 +421,9 @@ pub fn start(ui: &mut egui::Ui, s: &mut Start<'_>) -> Option<Act> {
                 act = Some(Act::Add);
             }
             ui.add_space(4.0);
+            let for_fingers = "Your device then shows its files. Choose the one that ends in .nds. If it is a .zip, tap it in your files first: that unpacks it.";
             ui.weak(match s.place {
+                _ if crate::phone::is_for_fingers(ui.ctx()) => for_fingers,
                 Place::Browser => "or drop the file anywhere on this page",
                 Place::Computer => "or drop the file anywhere on this window",
             });
@@ -398,7 +437,7 @@ pub fn start(ui: &mut egui::Ui, s: &mut Start<'_>) -> Option<Act> {
                     }
                 }
                 None if s.unread => {
-                    ui.colored_label(ui.visuals().warn_fg_color, UNREAD);
+                    ui.colored_label(ui.visuals().warn_fg_color, s.place.unread());
                     if ui.button("Try again").clicked() {
                         act = Some(Act::TryAgain);
                     }
@@ -421,13 +460,14 @@ pub fn start(ui: &mut egui::Ui, s: &mut Start<'_>) -> Option<Act> {
                 }
                 if *s.gone || s.lost {
                     ui.label(
-                        "Browsers sometimes clear what pages have kept. Add your game and your saves again, or a library that you have exported: the button \
+                        "Browsers sometimes clear what pages have stored. Add your game and your saves again, or a library that you have exported: the button \
                          above takes all of them.",
                     );
                 } else if ui.link("Been here before, and your files are gone?").clicked() {
                     *s.gone = true;
                 }
             }
+            licences(ui, s.place);
             ui.add_space(12.0);
         });
     });
@@ -514,6 +554,8 @@ pub enum State {
     Kept,
     /// Only until the window is closed.
     Open,
+    /// The same, and it can't be kept.
+    Loose,
     /// The same, but it is in the recycle bin as well.
     Binned,
     /// Kept, but its file is damaged.
@@ -588,15 +630,15 @@ fn count(n: usize, one: &str, many: &str) -> String {
     }
 }
 
-const CLOSE: &str = "It is not kept. Your own file stays as it is.";
+const CLOSE: &str = "It is not stored. Your own file stays as it is.";
 /// The same for a ghost, which may have been driven here.
 const CLOSE_GHOST: &str =
-    "It is not kept. If you have not saved it as a file, there is no other copy.";
+    "It is not stored. If you have not saved it as a file, there is no other copy.";
 const REMOVE_GHOST: &str = "Out of the library and off its track, into the recycle bin. It stays there until you delete it.";
 const REMOVE: &str =
     "The toolkit's copy goes into the recycle bin, and stays there until you delete it.";
-const DAMAGED: &str = "This file was damaged while it was kept. Delete it, or add it again.";
-const DAMAGED_GAME: &str = "This file was damaged while it was kept. Forget it, or add it again.";
+const DAMAGED: &str = "This file was damaged while it was stored. Delete it, or add it again.";
+const DAMAGED_GAME: &str = "This file was damaged while it was stored. Forget it, or add it again.";
 const DELETE: &str = "Delete for good…";
 const DELETE_HOVER: &str = "Without the recycle bin. You are asked once more.";
 
@@ -604,8 +646,9 @@ impl Row<'_> {
     /// What is said about it, and whether that is a warning.
     fn about(&self) -> (String, bool) {
         match self.state {
-            State::Kept => (format!("{} · kept", self.what), false),
-            State::Open => (format!("{} · only open now", self.what), false),
+            State::Kept => (format!("{} · stored", self.what), false),
+            State::Open => (format!("{} · not stored", self.what), false),
+            State::Loose => (format!("{} · only open now", self.what), false),
             State::Binned => (
                 format!("{} · open, and in the recycle bin", self.what),
                 false,
@@ -620,7 +663,10 @@ impl Row<'_> {
     fn buttons(&self, can_keep: bool) -> Vec<(&'static str, &'static str, Act, bool)> {
         let thing = || self.thing.clone();
         let mut all = Vec::new();
-        let is_whole = matches!(self.state, State::Kept | State::Open | State::Binned);
+        let is_whole = matches!(
+            self.state,
+            State::Kept | State::Open | State::Loose | State::Binned
+        );
         if is_whole && self.can_show {
             let is_file = matches!(
                 self.thing,
@@ -661,7 +707,7 @@ impl Row<'_> {
             let hover = if self.is_ghost { REMOVE_GHOST } else { REMOVE };
             all.push(("Move to the bin", hover, Act::Remove(thing()), true));
         } else {
-            if can_keep {
+            if can_keep && self.state != State::Loose {
                 let hover = "Then it is there next time";
                 all.push(("Keep it", hover, Act::Keep(thing()), true));
             }
@@ -794,7 +840,21 @@ fn item(
 }
 
 pub fn library(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
-    page(ui, "library", |ui| contents(ui, s))
+    page(ui, "library", |ui| {
+        let act = contents(ui, s);
+        licences(ui, s.place);
+        ui.add_space(12.0);
+        act
+    })
+}
+
+/// Whose work is in the website. The page is made when it is published (`tools/licences.py`), so a build of one's own has none.
+fn licences(ui: &mut egui::Ui, place: Place) {
+    if place == Place::Browser {
+        let text = egui::RichText::new("Libraries and fonts in the toolkit").weak();
+        // In a tab of its own: nobody leaves what is open here for that.
+        ui.add(egui::Hyperlink::from_label_and_url(text, "licences.html").open_in_new_tab(true));
+    }
 }
 
 /// A column in the middle of the window, which scrolls.
@@ -947,7 +1007,24 @@ fn contents(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
         }
         ui.add_space(8.0);
     }
-    // At the top: below hundreds of ghosts nobody would find it.
+    // All of this is at the top: below hundreds of ghosts nobody would find it.
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .add_enabled(!s.busy, egui::Button::new("Add a file…"))
+            .clicked()
+        {
+            act = Some(Act::Add);
+        }
+        let or_drop = match crate::phone::is_for_fingers(ui.ctx()) {
+            true => "",
+            false => "or drop files anywhere: ",
+        };
+        ui.weak(format!("{or_drop}your game, saves and ghosts of it, single models and scripts, 3D models (.glb), or an exported library"));
+    });
+    if s.trouble.is_none() {
+        act = act.or(storing(ui, s));
+    }
+    ui.add_space(10.0);
     if let Some(bin) = s.bin {
         ui.horizontal_wrapped(|ui| {
             ui.strong("Recycle bin");
@@ -980,17 +1057,7 @@ fn contents(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
             act = act.or(clicked.inner);
         }
     }
-    ui.add_space(12.0);
-    ui.horizontal_wrapped(|ui| {
-        if ui
-            .add_enabled(!s.busy, egui::Button::new("Add a file…"))
-            .clicked()
-        {
-            act = Some(Act::Add);
-        }
-        ui.weak("or drop files anywhere: your game, saves and ghosts of it, single models and scripts, or an exported library");
-    });
-    if s.trouble.is_none() {
+    if s.trouble.is_none() && s.kept.is_some() {
         ui.add_space(10.0);
         ui.separator();
         act = act.or(storage(ui, s));
@@ -1106,8 +1173,16 @@ fn export(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
     act
 }
 
-/// How much is kept, and how to be rid of it.
-fn storage(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
+/// Whether there is nothing in the storage but settings.
+fn is_empty(s: &Shown<'_>) -> bool {
+    let rows = s.game.iter().chain(&s.saves).chain(&s.ghosts);
+    let mut rows = rows.chain(&s.singles);
+    let nothing = !rows.any(|r| r.state.is_kept()) && s.others == 0 && !s.left;
+    nothing && s.bin.is_none()
+}
+
+/// How much is stored, the file to take it along, and whether anything is stored at all.
+fn storing(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
     let mut act = None;
     let here = match s.place {
         Place::Browser => "in this browser, on this device only",
@@ -1115,10 +1190,10 @@ fn storage(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
     };
     let Some(kept) = s.kept else {
         if s.loading {
-            ui.weak("Reading what is kept…");
+            ui.weak("Reading what is stored…");
         } else {
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(ui.visuals().warn_fg_color, UNREAD);
+                ui.colored_label(ui.visuals().warn_fg_color, s.place.unread());
                 if ui.button("Try again").clicked() {
                     act = Some(Act::TryAgain);
                 }
@@ -1126,24 +1201,27 @@ fn storage(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
         }
         return act;
     };
-    let rows = s
-        .game
-        .iter()
-        .chain(&s.saves)
-        .chain(&s.ghosts)
-        .chain(&s.singles);
-    let nothing = !rows.into_iter().any(|r| r.state.is_kept()) && s.others == 0 && !s.left;
-    let is_empty = nothing && s.bin.is_none();
+    let is_empty = is_empty(s);
+    ui.label(match (is_empty, s.choices) {
+        (true, false) => format!("Nothing is stored {here}."),
+        (true, true) => format!("Only your settings are stored {here}."),
+        (false, _) => format!("{} stored {here}.", size(kept)),
+    });
+    if !is_empty {
+        act = act.or(export(ui, s));
+    }
+    ui.add_enabled(!s.changing, egui::Checkbox::new(s.keep, KEEP));
+    act
+}
+
+/// What else there is to say about the storage, and how to be rid of everything.
+fn storage(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
+    let mut act = None;
+    let is_empty = is_empty(s);
     ui.horizontal_wrapped(|ui| {
         if is_empty && !s.choices {
-            ui.label(format!("Nothing is kept {here}."));
             *s.confirm = false;
             return;
-        }
-        if is_empty {
-            ui.label(format!("Only your settings are kept {here}."));
-        } else {
-            ui.label(format!("{} kept {here}.", size(kept)));
         }
         if !*s.confirm {
             let button = egui::Button::new("Forget everything…");
@@ -1159,12 +1237,8 @@ fn storage(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
             *s.confirm = false;
         }
     });
-    if !is_empty {
-        act = act.or(export(ui, s));
-    }
-    ui.add_enabled(!s.changing, egui::Checkbox::new(s.keep, KEEP));
     ui.weak(format!(
-        "{SHARED} What you have set (the camera, the speed, sound, keys and so on) is forgotten at once then. Files that are kept already stay until you delete them, \
+        "\"{KEEP}\": {SHARED} What you have set (the camera, the speed, sound, keys and so on) is forgotten at once then. Files that are stored already stay until you delete them, \
          and so does what is in the recycle bin."
     ));
     let usual = ui.add_enabled(s.own_settings, egui::Button::new("Usual settings"));

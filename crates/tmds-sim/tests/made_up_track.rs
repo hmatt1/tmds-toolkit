@@ -6,7 +6,7 @@ mod made_up;
 use std::sync::Arc;
 
 use made_up::{CELL, ROAD, Rng, SCENES, Scene, U, at, plate, wall};
-use tmds_core::ghosts::{CarSample, Ghost, StreamEnd};
+use tmds_core::ghosts::{CarSample, Ghost, StreamEnd, TrackLayout};
 use tmds_core::pieces::Environment;
 use tmds_core::tracks::TriggerKind;
 use tmds_sim::ghost::{self, About, Block, Extra, Kind, Verdict, What};
@@ -333,11 +333,14 @@ fn what_cannot_be_driven_is_refused() {
         &|p| p.triggers[0].piece = 77,
         &|p| p.triggers = vec![p.triggers[0]; 65],
         &|p| p.pieces = vec![road([0, 0, 0]); 255],
-        &|p| (p.multilap, p.laps) = (true, 0),
     ] {
         let e = refused(change);
         assert!(matches!(e, SetupError::Track(_)), "{e:?}");
     }
+    // 0 laps are none of these: such a race only never ends, as in the game.
+    let mut endless = parts();
+    (endless.multilap, endless.laps) = (true, 0);
+    assert_eq!(TrackMap::from_parts(endless).map(|m| m.laps), Ok(0));
     let corners = vec![[0; 3]; 3];
     for (triangles, surfaces) in [
         (vec![[0, 1, 3]], vec![0]),
@@ -1233,6 +1236,111 @@ fn a_track_goes_with_its_ghost_only_when_asked() {
     assert_eq!(name.as_deref(), Some("sta/easy/0"));
 }
 
+/// The world of the other tests, as if pieces 1 and 5 were a hill of somebody's own. (That the shapes are others does not matter here.)
+fn world_with_a_hill() -> World {
+    let mut p = parts();
+    let id = p.id.as_mut().unwrap();
+    let mut bytes = id.layout.bytes().to_vec();
+    let pieces = id.layout.piece_count();
+    bytes[12] = b'2';
+    bytes.push(1);
+    // Its number, a shape for the ground, none that is driven on for the raised one.
+    let number = bytes[18 + 5];
+    bytes.extend([&[number][..], &[0x5A; 20], &[0; 20]].concat());
+    bytes.extend((0..pieces).map(|i| u8::from(i == 1 || i == 5)));
+    id.layout = TrackLayout::parse(&bytes).expect("a layout of the second form");
+    World::new(Arc::new(TrackMap::from_parts(p).unwrap()), world().car)
+}
+
+#[test]
+fn a_ghost_says_on_which_own_blocks_it_was_driven() {
+    let (w, plain_world) = (world_with_a_hill(), world());
+    let layout = &w.track.id.as_ref().unwrap().layout;
+    let plain = &plain_world.track.id.as_ref().unwrap().layout;
+    assert_eq!(&layout.plain(), plain);
+    let d = finished(&w);
+    // The game's part alone would look like a drive on the plain track.
+    assert_eq!(ghost::write_plain(&d), Err(ghost::WriteError::OwnGround));
+    assert!(ghost::games_part(&d).is_ok());
+    let file = ghost::write_ghost(&d, &about()).unwrap();
+    let b = block_of(&file);
+    assert_eq!(b.track.fingerprint, layout.fingerprint());
+    let own = b.own_ground.clone().expect("part 4");
+    assert_eq!(
+        (own.plain, &own.kinds),
+        (plain.fingerprint(), &layout.own_kinds())
+    );
+    assert_eq!(
+        (&b.other_parts[..], b.track.layout.is_none()),
+        (&[][..], true)
+    );
+    assert_eq!(verdict(&b, &w, &file), Verdict::Same);
+    // Not on the plain track, and not on another version of the hill.
+    assert_eq!(b.fits(&w), Ok(()));
+    assert_eq!(b.fits(&plain_world), Err(ghost::Misfit::Track));
+    // A drive without own blocks has no such part, and is as it always was.
+    let without = ghost::write_ghost(&finished(&plain_world), &about()).unwrap();
+    assert_eq!(block_of(&without).own_ground, None);
+    assert_eq!(file.len(), without.len() + 6 + 20 + 1 + 41);
+    // It stays when the file gets another name, and goes along with the layout.
+    let asked = About {
+        with_track: true,
+        ..about()
+    };
+    let with_track = ghost::write_ghost(&d, &asked).unwrap();
+    let c = block_of(&with_track);
+    assert_eq!(
+        (c.track.layout.as_ref(), &c.own_ground),
+        (Some(layout), &b.own_ground)
+    );
+    let again = ghost::write_again(&with_track, &about()).unwrap().unwrap();
+    assert_eq!(again, file);
+
+    // Together with how it was driven, also after another name.
+    let bits = ghost::WENT_BACK | ghost::STEPPED;
+    let both = ghost::write_ghost_driven(&d, &about(), Some(bits)).unwrap();
+    for f in [
+        &both,
+        &ghost::write_again(&both, &about()).unwrap().unwrap(),
+    ] {
+        let c = block_of(f);
+        assert_eq!(
+            (c.not_in_one_go(), &c.own_ground),
+            (Some(bits), &b.own_ground)
+        );
+        assert_eq!(verdict(&c, &w, f), Verdict::Same);
+    }
+    assert_eq!(both.len(), file.len() + 6 + 4);
+
+    // One that is not written as it should be, or says something else than the layout, is ignored and kept.
+    let part = file.len() - 20 - 62;
+    let g = Ghost::decode(&file).unwrap();
+    let begin = g.stream_offset() + g.stream_len();
+    // The number of kinds; both checksums 0.
+    for (at, bytes) in [(20, &[2u8][..]), (20, &[0]), (22, &[0; 20])] {
+        let f = changed(&file, |b| {
+            b[part - begin + at..][..bytes.len()].copy_from_slice(bytes)
+        });
+        let b = block_of(&f);
+        assert_eq!(
+            (b.own_ground.is_none(), b.other_parts.len()),
+            (true, 1),
+            "{at}"
+        );
+        assert_eq!(b.other_parts[0].number, 4);
+        assert_eq!(verdict(&b, &w, &f), Verdict::Same);
+        let again = ghost::write_again(&f, &about()).unwrap().unwrap();
+        assert_eq!(again, f);
+    }
+    let part = with_track.len() - 20 - 62;
+    let f = changed(&with_track, |b| b[part - begin] ^= 1);
+    let b = block_of(&f);
+    assert_eq!(
+        (b.own_ground.is_none(), b.track.layout.is_some()),
+        (true, true)
+    );
+}
+
 #[test]
 fn a_ghost_knows_the_world_it_was_driven_in() {
     use ghost::Misfit;
@@ -1747,4 +1855,33 @@ fn the_desert_car_hops_between_two_limits() {
     for limit in [0xE3D, 0xE3E, 0xFAD, 0xFAE] {
         assert!(seen.contains_key(&limit), "never {limit:#x}: {seen:x?}");
     }
+}
+
+/// A test drive from the middle of the track: it drives at once and is put back there, no crossing counts, and there is nothing to make a ghost of.
+#[test]
+fn from_the_middle_nothing_is_left() {
+    let place = tmds_sim::Place {
+        cell: [8, 0, 8],
+        turn: 0,
+    };
+    let w = world().from_here(place);
+    assert_eq!((w.countdown(), w.laps()), (0, 1));
+    let mut d = Drive::new(w.clone(), RunStart::default());
+    let first = d.state().race.shown.position;
+    assert!(d.state().race.started, "without a countdown");
+    d.extend(&[Buttons::ACCELERATE; 900]).unwrap();
+    d.extend(&[Buttons::RESPAWN]).unwrap();
+    assert_eq!(d.advance(usize::MAX).driven, 901, "nothing ends it");
+    let near = d.state().race.shown.position;
+    assert!(
+        (0..3).all(|i| (near[i] - first[i]).abs() < 0x1000),
+        "{near:?}"
+    );
+    assert!(d.marks().iter().all(|m| {
+        let e = &m.events;
+        !e.started && (e.checkpoints, e.laps_ended, e.finish) == (0, 0, None)
+    }));
+    assert_eq!((d.finish_time(), d.record_count()), (None, 0));
+    let refused = tmds_sim::ghost::write_ghost(&d, &tmds_sim::ghost::About::default());
+    assert_eq!(refused, Err(tmds_sim::ghost::WriteError::NotStarted));
 }

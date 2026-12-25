@@ -21,13 +21,14 @@ use crate::intake::{self, Intake, WholeGhost};
 use crate::library::bundle::{self, Bundle};
 use crate::library::ghost::{Facts, Races, names, race_name};
 use crate::library::index::{
-    Edit, GAME, GHOST, Index, Item, MAX_SAVES, MODEL, Meant, NewItem, OTHER, SAVE, SCRIPT, Setting,
-    how,
+    ASKED, DRIVE, Edit, FILE, GAME, GHOST, Index, Item, MAX_SAVES, MODEL, Meant, NewItem, OTHER,
+    SAVE, SCRIPT, Setting, TRACK, how,
 };
 use crate::library::pages::{self, Act, Export, HERE, Place, Promise, Saves, State, Thing};
 use crate::library::store::{Answer, Before, Trouble, now};
 use crate::library::{Done, Exported, Library, bytes_to_keep, rules};
 use crate::loader::{LoadEvent, LoadTimings};
+use crate::phone;
 use crate::rom_source::RomSource;
 use crate::save::{Kind, Saver};
 use crate::viewers::{self, OpenSave, SaveRequest, SourceContext, extension};
@@ -40,12 +41,29 @@ mod on_track;
 #[path = "bin.rs"]
 mod bin;
 
+/// Finished drives that are stored by themselves.
+#[path = "hunting.rs"]
+mod hunting;
+
+/// The person's best drives, and whose the ghosts are.
+#[path = "best.rs"]
+mod best;
+
 #[path = "remembered.rs"]
 mod remembered;
 
+/// Tracks that are built here.
+#[path = "built.rs"]
+mod built;
+/// How often somebody has begun on each track.
+#[path = "tries.rs"]
+mod tries;
+
 use bin::{Bin, Leaving, Others};
+use hunting::Hunt;
 use on_track::Links;
 use remembered::Remembered;
+use tries::Tries;
 
 /// Files taken from one drop: a ROM, a save, and some more to explain. The others are only counted.
 const MAX_DROPPED: usize = 4;
@@ -56,14 +74,27 @@ const MAX_OFFERED: usize = 3;
 const SAY_AGAIN_AFTER: Duration = Duration::from_secs(4);
 /// From then on the empty window says that something is being done.
 const SAY_AFTER: Duration = Duration::from_millis(700);
+/// How wide the menu is beside a view, on a phone that lies on its side.
+const BESIDE: f32 = 112.0;
 /// How often the empty window looks at the clock.
 const LOOK_EVERY: Duration = Duration::from_millis(250);
 /// A save that comes is compared with those that are kept. It waits for them, but not for ever.
 const WAIT_FOR_LIBRARY: Duration = Duration::from_secs(2);
 
 /// Why a ghost cannot be watched.
-const NO_RACE: &str =
-    "It fits none of the game's races and platform tracks, so there is no track to show it on.";
+/// Of a ghost that says which layout it was driven on, and that is none of the game's, nor one in an open save.
+const NOT_OPEN: &str = "It was driven on a track that somebody has built. Open the save which has that track to watch it.";
+
+/// Why a ghost of a track that is built here cannot be watched: it is laid out in another way by now. Its name is not said: this is written into the log.
+const EARLIER: &str = "It was driven on a track of yours as that was before you changed it. It can be watched as soon as the track is like that again.";
+
+/// The same of a solution of a puzzle.
+const EARLIER_SOLUTION: &str = "It was driven on a solution of yours as that was before you changed it. It can be watched as soon as the solution is like that again.";
+/// The same where that track is in the recycle bin.
+const BINNED: &str =
+    "It was driven on a track of yours that is in the recycle bin. Put that back to watch it.";
+
+const NO_RACE: &str = "It fits none of the game's races, platform tracks and puzzles, so there is no track to show it on.";
 
 /// The view a game opens on, by title: what most people come for.
 pub const FIRST_VIEW: &str = "Tracks";
@@ -81,10 +112,30 @@ pub enum Page {
     Single,
 }
 
+/// What a single file is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SingleKind {
+    /// Of the game.
+    Model,
+    Script,
+    /// A `.glb`, which somebody has changed or found. It can't be kept yet: `docs/studio/model-import.md` 10, step 3.
+    Glb,
+}
+
+impl SingleKind {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Model => "Model",
+            Self::Script => "Script",
+            Self::Glb => "3D model",
+        }
+    }
+}
+
 /// A single file that is open beside the game.
 pub struct Single {
     name: String,
-    is_model: bool,
+    kind: SingleKind,
     len: u64,
     /// The file itself, to keep it. A test may show something else.
     file: Option<Rc<LoadedFile>>,
@@ -200,22 +251,32 @@ pub enum Do {
     /// Kept drives go with it (`drives.rs`).
     Anyway(Act),
     Reopen(Rc<RomSource>),
+    /// Asks the browser not to clear what is kept.
+    AskToKeep,
+    /// The drives with these files are the person's, or somebody else's.
+    Whose(Vec<String>, bool),
+    /// They are not the person's after all: what was known before.
+    NotYours(Vec<Meant>, Option<&'static str>),
     /// Everything that was chosen before "Usual settings".
     Settings(tmds_session::choices::Choices),
     /// The same with the window.
     #[cfg(not(target_arch = "wasm32"))]
     CloseWindow,
+    /// A track that is stored nowhere, by its number: for good.
+    DeleteTrack(u32),
 }
 
 impl Do {
     /// `many`: there are several saves to choose from.
     fn label(&self, saves: &[OpenSave], many: bool) -> String {
         let label = match self {
-            Self::Undo(_) | Self::PutBack(..) | Self::MoveBack(_) => "Undo",
+            Self::Undo(_) | Self::PutBack(..) | Self::MoveBack(_) | Self::NotYours(..) => "Undo",
             Self::AskDelete(_) => "Delete for good…",
             Self::Delete(all) if all.len() > 1 => "Delete them for good",
-            Self::Delete(_) => "Delete it for good",
+            Self::Delete(_) | Self::DeleteTrack(_) => "Delete it for good",
             Self::OpenBin => "Open the recycle bin",
+            Self::Whose(_, true) => "Mine",
+            Self::Whose(_, false) => "A friend's",
             Self::Keep(all) if all.len() > 1 => "Keep them",
             Self::Keep(_) => "Keep it",
             Self::DontKeep(all, _) if all.len() > 1 => "Don't keep them",
@@ -242,6 +303,7 @@ impl Do {
             Self::WhichFile => "Which file do I need?",
             Self::OpenLibrary => "Open the library",
             Self::Reload => "Reload",
+            Self::AskToKeep => "Ask my browser to keep them",
             Self::Anyway(Act::Close(_)) => "Close it anyway",
             Self::Anyway(_) => "Forget anyway",
             Self::Reopen(_) | Self::Settings(_) => "Undo",
@@ -260,12 +322,13 @@ impl Do {
                 | Self::OpenBin
                 | Self::AskDelete(_)
                 | Self::Reload
+                | Self::AskToKeep
                 | Self::Watch(_)
         )
     }
 
     fn is_answer(&self) -> bool {
-        matches!(self, Self::Update(..) | Self::IsNew(_))
+        matches!(self, Self::Update(..) | Self::IsNew(_) | Self::Whose(..))
     }
 }
 
@@ -281,6 +344,8 @@ pub struct Notice {
     saves: Option<(Saves, Vec<u32>)>,
     /// The same for ghosts that are only open, and whether they were kept before.
     ghosts: Option<(bool, Vec<u32>)>,
+    /// It has been on the screen. On a phone they come one after the other.
+    seen: std::cell::Cell<bool>,
 }
 
 impl Notice {
@@ -293,6 +358,7 @@ impl Notice {
             what,
             saves: None,
             ghosts: None,
+            seen: Default::default(),
         }
     }
 
@@ -301,9 +367,20 @@ impl Notice {
         self.what.iter().any(Do::is_answer)
     }
 
+    /// Somebody has begun something that goes on only when they have answered.
+    fn is_waited_for(&self) -> bool {
+        let is_it = |d: &Do| match d {
+            Do::Anyway(_) => true,
+            #[cfg(not(target_arch = "wasm32"))]
+            Do::CloseWindow => true,
+            _ => false,
+        };
+        self.is_question() || self.asks_to_delete() || self.what.iter().any(is_it)
+    }
+
     /// It asks whether something is to be deleted for good.
     fn asks_to_delete(&self) -> bool {
-        matches!(self.what.first(), Some(Do::Delete(_)))
+        matches!(self.what.first(), Some(Do::Delete(_) | Do::DeleteTrack(_)))
     }
 
     /// It has ghosts that are nowhere else.
@@ -397,7 +474,13 @@ pub struct Desk {
     races: Option<Races>,
     /// Which of the ghosts are on their track.
     pub links: Links,
+    /// Which of the tracks are in the project.
+    pub built: built::Built,
     pub bin: Bin,
+    pub hunt: Hunt,
+    pub tries: Tries,
+    /// Drives that would go into the bin, while somebody looks at them.
+    room: Option<Vec<Meant>>,
     pub remembered: Remembered,
     /// What is to be exported, while that is being chosen.
     export: Option<Export>,
@@ -468,7 +551,11 @@ impl Desk {
             importing: None,
             races: None,
             links: Links::default(),
+            built: built::Built::default(),
             bin: Bin::default(),
+            hunt: Hunt::default(),
+            tries: Tries::default(),
+            room: None,
             remembered: Remembered::default(),
             export: None,
             is_exporting: false,
@@ -591,6 +678,8 @@ fn item_of(name: &str, v: &Version) -> NewItem {
         ghost: None,
         on: None,
         look: None,
+        from: None,
+        by_itself: false,
     }
 }
 
@@ -615,18 +704,21 @@ impl TmdsApp {
         self.host.bring_drives_back();
         self.mode = self.views_as_before();
         self.desk.game = Some(rom);
+        self.compare_again();
         // A save that has waited for the game is what is wanted; those that are only kept are not.
         let arrived = self.desk.arrived.take();
         self.hand_over_saves(arrived);
     }
 
     fn close_game(&mut self) {
+        self.put_tracks_aside();
         self.source_views.clear();
         self.hold_looks();
         self.host.close_game();
         self.files = None;
         self.mode = None;
         self.desk.game = None;
+        self.compare_again();
         self.desk.races = None;
         self.desk.links.close();
         self.desk.from_library = None;
@@ -644,7 +736,11 @@ impl TmdsApp {
             }
             self.show_game(Rc::new(rom));
         }
-        self.desk.page = Page::Views;
+        // Whoever looks at a 3D model has added the game for it: now its original stands beside it.
+        let is_glb = |s: &Single| s.kind == SingleKind::Glb;
+        if self.desk.page != Page::Single || !self.desk.single.as_ref().is_some_and(is_glb) {
+            self.desk.page = Page::Views;
+        }
         if by_hand {
             self.desk.added = Some(!fresh);
             self.keep_added_game();
@@ -698,7 +794,11 @@ impl TmdsApp {
                 let items = self.desk.library.index().into_iter().flat_map(Index::kept);
                 let taken: Vec<&str> = items.map(|i| i.name.as_str()).collect();
                 let new = NewItem {
-                    kind: if single.is_model { MODEL } else { SCRIPT },
+                    kind: match single.kind {
+                        SingleKind::Model => MODEL,
+                        SingleKind::Script => SCRIPT,
+                        SingleKind::Glb => return,
+                    },
                     name: rules::accepted(&single.name, &taken).unwrap_or_else(|| "A file".into()),
                     file: file.sha1_hex().to_owned(),
                     len: single.len,
@@ -706,6 +806,8 @@ impl TmdsApp {
                     ghost: None,
                     on: None,
                     look: None,
+                    from: None,
+                    by_itself: false,
                 };
                 (new, bytes_to_keep(file.bytes()))
             }
@@ -726,6 +828,8 @@ impl TmdsApp {
                         ghost: Some(file.facts.clone()),
                         on: on.clone(),
                         look: look.clone(),
+                        from: self.desk.links.whence(&file.sha1),
+                        by_itself: self.desk.hunt.is_writing(&file.sha1),
                     };
                     (new, bytes_to_keep(&file.bytes))
                 }
@@ -754,6 +858,7 @@ impl TmdsApp {
 
     fn has_kept(&mut self, new: &NewItem) {
         let keeping = self.desk.keeping.remove(&new.file);
+        self.finished_was_tried(&new.file, Ok(()));
         let index = self.desk.library.index();
         // The store says whether it was here before, or in the recycle bin.
         let made = index.and_then(|i| i.made.clone());
@@ -763,7 +868,7 @@ impl TmdsApp {
             // It was said that it could not be kept, and it was closed since: then it does not come back. Unless another window has
             // kept it, too.
             if keeping.is_some_and(|k| k.given_up) && is_new && !self.is_open(new) {
-                say("something was kept after it had been closed");
+                say("something was stored after it had been closed");
                 return self.move_to_bin(vec![(item, Leaving::Close)], how::CLOSED);
             }
             self.desk.bin.just_added.remove(&item.id);
@@ -788,7 +893,7 @@ impl TmdsApp {
                 }
             }
             _ => {
-                let text = "This file is kept. You find it again on the page Library.";
+                let text = "This file is stored. You find it again on the page Library.";
                 self.tell(text.into(), None);
             }
         }
@@ -797,6 +902,9 @@ impl TmdsApp {
     fn has_not_kept(&mut self, new: &NewItem, why: Trouble) {
         self.desk.keeping.remove(&new.file);
         self.desk.links.was_quiet(&new.file);
+        if self.finished_was_tried(&new.file, Err(why)) {
+            return;
+        }
         match why {
             Trouble::Full => self.no_room(HERE.full()),
             Trouble::TooMany => self.list_is_full(),
@@ -811,7 +919,7 @@ impl TmdsApp {
                     (_, _, Some(g)) => Thing::Ghost(g.id),
                     _ => Thing::Single,
                 };
-                let text = "It is open, but it could not be kept just now.";
+                let text = "It is open, but it could not be stored just now.";
                 self.warn(text.into(), Some(Do::Keep(vec![thing])));
             }
         }
@@ -911,8 +1019,8 @@ impl TmdsApp {
         }
         let text = match all.len() {
             0 => return,
-            1 => "Closed. It was not kept.".into(),
-            n => format!("{n} ghosts are closed. They were not kept."),
+            1 => "Closed. It was not stored.".into(),
+            n => format!("{n} ghosts are closed. They were not stored."),
         };
         self.tell(text, Some(Do::Undo(Back::Ghosts(all))));
     }
@@ -1008,10 +1116,12 @@ impl TmdsApp {
             && let Some((file, number)) = self.desk.ghosts_waiting.pop_front()
         {
             let by_hand = number >= self.desk.by_hand_from;
-            let (hash, places) = (file.sha1.clone(), self.places_for(&file.facts));
+            let (hash, places) = (file.sha1.clone(), self.places_for(&file.facts, None));
+            let here = self.open_race();
+            let here = here.filter(|t| self.is_of(&file.facts, *t));
             self.has_file(&hash);
+            self.desk.links.is_from(&hash, FILE);
             // Where it can be seen at once.
-            let here = self.open_race().filter(|t| places.contains(t));
             let index = self.desk.library.index();
             if index.is_some_and(|i| i.with_file(&hash).is_some()) {
                 let what = if places.is_empty() {
@@ -1069,7 +1179,7 @@ impl TmdsApp {
         let mut watch = None;
         if let Some(held) = alone {
             text.push_str(&self.where_it_fits(&held.file, held.on.as_deref()));
-            let places = self.places_for(&held.file.facts);
+            let places = self.places_for(&held.file.facts, held.on.as_deref());
             watch = (!places.is_empty()).then(|| Do::Watch(held.file.sha1.clone()));
         }
         let full = self.full_text();
@@ -1099,8 +1209,8 @@ impl TmdsApp {
         let mut text = HERE.ghosts_kept(ids.len());
         let mut watch = None;
         if let (1, Some(facts)) = (ids.len(), item.ghost.clone()) {
-            let places = self.places_for(&facts);
-            text.push_str(&self.fits(&facts, &places));
+            let places = self.places_for(&facts, item.on.as_deref());
+            text.push_str(&self.fits(&facts, item.on.as_deref(), &places));
             watch = (!places.is_empty()).then(|| Do::Watch(item.file.clone()));
         }
         self.tell(text, Some(Do::DontKeepGhosts(ids)));
@@ -1111,22 +1221,22 @@ impl TmdsApp {
     }
 
     fn where_it_fits(&mut self, file: &WholeGhost, on: Option<&str>) -> String {
-        let mut places = self.places_for(&file.facts);
-        if let Some(on) = on.and_then(crate::library::ghost::race) {
-            places.retain(|t| *t == on);
-        }
-        self.fits(&file.facts, &places)
+        let places = self.places_for(&file.facts, on);
+        self.fits(&file.facts, on, &places)
     }
 
     /// " It was driven on Desert B2.", for the end of a message.
-    fn fits(&self, facts: &Facts, places: &[TrackSource]) -> String {
+    fn fits(&self, facts: &Facts, on: Option<&str>, places: &[TrackSource]) -> String {
         if self.desk.game.is_none() {
             return " Add your game to watch it.".into();
         }
-        if places.is_empty() {
-            return format!(" {NO_RACE}");
-        }
         let is_sure = facts.track.is_some();
+        if places.is_empty() {
+            return match is_sure {
+                true => format!(" {}", self.why_not_here(facts, on)),
+                false => format!(" {NO_RACE}"),
+            };
+        }
         let how = if is_sure { "was driven on" } else { "fits" };
         format!(" It {how} {}.", names(places))
     }
@@ -1140,8 +1250,23 @@ impl TmdsApp {
         if self.desk.game.is_some() {
             let places = self.places(file, on);
             all.push(match (&places[..], facts.track) {
-                ([], _) => "fits none of the game's races and platform tracks".into(),
-                ([one], Some(_)) => race_name(one),
+                ([], Some(_)) => match (self.had_layout(facts), self.solution_of(facts, on)) {
+                    (Some(was), None) => format!("on an earlier state of your track \"{was}\""),
+                    (Some(was), Some(_)) => {
+                        format!("on an earlier state of your solution \"{was}\"")
+                    }
+                    (None, _) if self.is_in_the_bin(facts) => {
+                        let name = facts.track.and_then(|t| self.binned_with_layout(t));
+                        let name = name.unwrap_or_default();
+                        format!("on your track \"{name}\", which is in the recycle bin")
+                    }
+                    (None, None) => {
+                        "on a track that somebody has built, in none of the open saves".into()
+                    }
+                    (None, Some(what)) => format!("on {what} that isn't here"),
+                },
+                ([], None) => "fits none of the game's races, platform tracks and puzzles".into(),
+                ([one], Some(_)) => self.place_name(one),
                 (several, _) => format!("fits {}", names(several)),
             });
         }
@@ -1192,6 +1317,13 @@ impl TmdsApp {
                 new.name = rules::accepted(&new.name, &taken).unwrap_or(new.name);
             }
             if new.kind == GHOST {
+                // It can be one's own that has come back, or a friend's: that is asked once for the whole file, and until then it is nobody's best.
+                if new.from == Some(DRIVE) {
+                    new.from = Some(ASKED);
+                }
+                if let Some(from) = new.from {
+                    self.desk.links.is_from(&new.file, from);
+                }
                 let bytes = im.bundle.bytes(thing);
                 self.host.shell().session().came_back(bytes);
                 self.desk.links.comes_again(&new.file);
@@ -1237,6 +1369,16 @@ impl TmdsApp {
                 self.hand_over_saves(None);
                 true
             }
+            // Without the game nobody can say what its blocks are: it waits for it.
+            TRACK if self.desk.game.is_none() => {
+                let base = None;
+                self.desk
+                    .built
+                    .left
+                    .push(crate::library::left_tracks::LeftTrack { base, bytes });
+                true
+            }
+            TRACK => self.host.shell().session().bring_track(&bytes).is_ok(),
             GHOST => {
                 let Some(facts) = new.ghost.clone() else {
                     return false;
@@ -1325,7 +1467,7 @@ impl TmdsApp {
         }
         if im.not_opened > 0 {
             text.push_str(&format!(
-                " {} {} left out: models and scripts of a library can only be added where they can be kept.",
+                " {} {} left out: models and scripts of a library can only be added where they can be stored.",
                 im.not_opened,
                 is(im.not_opened)
             ));
@@ -1342,6 +1484,72 @@ impl TmdsApp {
         let is_fine = im.stopped.is_none() && im.no_room + im.not_opened + out == 0;
         let what = Some(Do::OpenLibrary);
         self.notice(text, !is_fine, what);
+        self.ask_whose(im);
+    }
+
+    /// Whoever has made this library has driven some of its ghosts. Whether that is the person is asked once, and not again on each track. Without an answer
+    /// they stay as they are: nobody's best, each with its box **Mine**.
+    fn ask_whose(&mut self, im: &Importing) {
+        let ghosts = im.bundle.things.iter().map(|t| &t.new);
+        let mut all: Vec<String> = Vec::new();
+        for new in ghosts.filter(|n| n.kind == GHOST && matches!(n.from, Some(DRIVE | ASKED))) {
+            // What was here before, and is known to be somebody's, is not in question.
+            if self.whence(&new.file) == Some(ASKED) {
+                all.push(new.file.clone());
+            }
+        }
+        if all.is_empty() {
+            return;
+        }
+        let there = match all.len() {
+            1 => "1 of them is".to_owned(),
+            n => format!("{n} of them are"),
+        };
+        let text = format!("Whose drives are these? {there} in the library that you have added.");
+        self.notice(text, false, Some(Do::Whose(all.clone(), true)));
+        if let Some(n) = self.desk.notices.last_mut() {
+            n.what.push(Do::Whose(all, false));
+        }
+    }
+
+    /// The answer to that.
+    fn is_whose(&mut self, files: &[String], mine: bool) {
+        let from = Some(if mine { DRIVE } else { FILE });
+        let mut items = Vec::new();
+        for file in files {
+            self.desk.links.is_really_from(file, from);
+            items.extend(self.desk.library.with_file(file).map(Item::meant));
+        }
+        if !items.is_empty() {
+            self.desk.library.change(
+                Edit::From {
+                    items: items.clone(),
+                    from,
+                },
+                None,
+            );
+        }
+        if mine {
+            self.are_yours_now(files.len(), items, Some(ASKED));
+        }
+    }
+
+    /// Said after one click for several. `before`: what was known of them until then.
+    fn are_yours_now(&mut self, n: usize, items: Vec<Meant>, before: Option<&'static str>) {
+        let text = match n {
+            1 => "1 drive is yours now.".to_owned(),
+            n => format!("{n} drives are yours now."),
+        };
+        self.tell(text, Some(Do::NotYours(items, before)));
+    }
+
+    /// Undo of that.
+    fn were_not_yours(&mut self, items: Vec<Meant>, before: Option<&'static str>) {
+        for (_, file) in &items {
+            self.desk.links.is_really_from(file, before);
+        }
+        let from = before;
+        self.desk.library.change(Edit::From { items, from }, None);
     }
 
     /// Takes the libraries that have come.
@@ -1381,7 +1589,7 @@ impl TmdsApp {
         let index = index.only(|i| match i.kind.as_str() {
             GAME => what.game,
             SAVE => what.saves,
-            GHOST | MODEL | SCRIPT | OTHER => true,
+            GHOST | MODEL | SCRIPT | OTHER | TRACK => true,
             _ => false,
         });
         self.desk.is_exporting = true;
@@ -1665,7 +1873,7 @@ impl TmdsApp {
             return self.tell(text, Some(undo));
         }
         // Not what the box says: the old version was kept, and this one has taken its place.
-        text.push_str(" The new one is kept on this device, as the old one was.");
+        text.push_str(" The new one is stored on this device, as the old one was.");
         self.tell(text, Some(undo));
         if let Some(n) = self.desk.notices.last_mut() {
             n.what.push(Do::DontKeep(vec![id], false));
@@ -1690,12 +1898,12 @@ impl TmdsApp {
                 set_version(s, &newer);
             }
             self.show_save(id);
-            let text = "The newer version of your save is kept after all.";
+            let text = "The newer version of your save is stored after all.";
             let back = Back::Version(id, Box::new(version));
             return self.tell(text.into(), Some(Do::Undo(back)));
         }
         // It was closed since. The old one is what is open, and what is to be kept.
-        say("put back a version, as the newer one was closed before it was kept");
+        say("put back a version, as the newer one was closed before it was stored");
         let edit = Edit::Replace {
             id: item.to_owned(),
             file: new.file.clone(),
@@ -1722,7 +1930,7 @@ impl TmdsApp {
                     Trouble::TooMany => self.list_is_full(),
                     Trouble::Refused | Trouble::Newer => self.library_trouble(why),
                     _ => {
-                        let text = "The newer version of your save could not be kept just now. It is open beside the old one.";
+                        let text = "The newer version of your save could not be stored just now. It is open beside the old one.";
                         self.warn(text.into(), Some(Do::OpenLibrary));
                     }
                 }
@@ -1766,7 +1974,14 @@ impl TmdsApp {
         let len = source.entries().iter().map(|e| e.size).sum();
         let first = source.entries().first();
         let bytes = first.and_then(|e| source.read(&e.path).ok());
-        let is_model = bytes.is_some_and(|b| b.starts_with(b"BMD0")) || extension(&name) == "nsbmd";
+        let begins = |with: &[u8]| bytes.as_ref().is_some_and(|b| b.starts_with(with));
+        let kind = if begins(b"glTF") {
+            SingleKind::Glb
+        } else if begins(b"BMD0") || extension(&name) == "nsbmd" {
+            SingleKind::Model
+        } else {
+            SingleKind::Script
+        };
         if self.desk.page != Page::Single {
             self.desk.back = self.desk.page;
         }
@@ -1774,12 +1989,24 @@ impl TmdsApp {
         self.desk.single = None;
         self.desk.single = Some(Single {
             name,
-            is_model,
+            kind,
             len,
             file,
-            files: Files::new(source, self.render_state.clone()),
+            files: Files::beside(source, self.desk.game.clone(), self.render_state.clone()),
         });
         self.desk.page = Page::Single;
+    }
+
+    /// The game has come or gone: a changed block has its original beside it only while there is one.
+    fn compare_again(&mut self) {
+        let game = self.desk.game.clone();
+        if let Some(single) = &mut self.desk.single
+            && single.kind == SingleKind::Glb
+            && let Some(file) = &single.file
+        {
+            let source: Rc<dyn DataSource> = file.clone();
+            single.files = Files::beside(source, game, self.render_state.clone());
+        }
     }
 
     /// What "Back" calls the place it leads to.
@@ -1850,9 +2077,9 @@ impl TmdsApp {
         });
     }
 
-    /// Something new begins. Questions stay, and so do ghosts that can come back: what they are about is open nowhere else.
-    fn clear_notices(&mut self) {
-        let stays = |n: &Notice| n.is_question() || n.holds_ghosts();
+    /// Something new begins. Questions stay, and so do ghosts that can come back: what they are about is open nowhere else. And what nobody has seen yet.
+    pub(super) fn clear_notices(&mut self) {
+        let stays = |n: &Notice| n.is_question() || n.holds_ghosts() || !n.seen.get();
         self.desk.notices.retain(stays);
     }
 
@@ -1862,16 +2089,41 @@ impl TmdsApp {
     }
 
     /// Each message until it is dismissed, or until what it offers has been chosen.
-    fn notice_bar(&mut self, ui: &mut egui::Ui) {
+    /// `only_questions`: the others wait.
+    fn notice_bar(&mut self, ui: &mut egui::Ui, only_questions: bool) {
         let changing = self.desk.library.is_changing();
         let mut chosen = None;
-        for (i, n) in self.desk.notices.iter().enumerate() {
+        let all = self.desk.notices.iter().enumerate();
+        let all = all.filter(|(_, n)| !only_questions || n.is_waited_for());
+        let mut all: Vec<_> = all.collect();
+        let count = all.len();
+        let is_phone = phone::held(ui.ctx()) != phone::Held::No;
+        if is_phone {
+            // What waits for an answer, then what did not work, else the newest: it is about what somebody has just done. The others come after it.
+            let waits = all.iter().rposition(|(_, n)| n.is_waited_for());
+            let warns = || all.iter().rposition(|(_, n)| n.warn);
+            let first = waits.or_else(warns).or(count.checked_sub(1));
+            all = first.map(|k| all.swap_remove(k)).into_iter().collect();
+        }
+        for (i, n) in all {
+            phone::says(ui.ctx());
+            n.seen.set(true);
             ui.push_id(n.id, |ui| {
-                ui.horizontal_wrapped(|ui| {
+                let says = |ui: &mut egui::Ui| {
                     if n.warn {
                         ui.colored_label(ui.visuals().warn_fg_color, &n.text);
                     } else {
                         ui.strong(&n.text);
+                    }
+                };
+                // Between large buttons the lines of a text would be far apart.
+                let is_above = phone::held(ui.ctx()) == phone::Held::Upright;
+                if is_above {
+                    says(ui);
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if !is_above {
+                        says(ui);
                     }
                     if n.asks_to_delete() {
                         let yes = n.what[0].label(&self.desk.saves, false);
@@ -1892,6 +2144,9 @@ impl TmdsApp {
                     // A question is answered, not dismissed.
                     if !n.is_question() && ui.button("OK").clicked() {
                         chosen = Some((i, None));
+                    }
+                    if is_phone && count > 1 {
+                        ui.weak(format!("1 of {count}"));
                     }
                 });
             });
@@ -1916,6 +2171,8 @@ impl TmdsApp {
             Some(Do::AskDelete(items)) => self.ask_delete(&items),
             Some(Do::Delete(items)) => self.delete(items),
             Some(Do::OpenBin) => self.desk.page = Page::Bin,
+            Some(Do::Whose(files, mine)) => self.is_whose(&files, mine),
+            Some(Do::NotYours(items, before)) => self.were_not_yours(items, before),
             Some(Do::DontKeepGhosts(ids)) => {
                 ids.into_iter().for_each(|id| self.want(id, Want::LetGo));
             }
@@ -1947,11 +2204,16 @@ impl TmdsApp {
             }
             Some(Do::OpenLibrary) => self.desk.page = Page::Library,
             Some(Do::Reload) => reload(),
+            Some(Do::AskToKeep) => self.ask_to_keep(ui.ctx()),
             #[cfg(not(target_arch = "wasm32"))]
             Some(Do::CloseWindow) => {
-                self.host.window_may_close = true;
+                self.host.window_may_close = Some(self.host.asked_about.clone());
+                let versions = self.host.shell().session().track_versions();
+                self.host.tracks_may_go = Some(versions.clone());
+                self.host.tracks_tried = Some(versions);
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
+            Some(Do::DeleteTrack(number)) => self.delete_track(number),
             None => {}
         }
     }
@@ -2047,11 +2309,20 @@ impl TmdsApp {
 
     // --- the library ----------------------------------------------------------------------------------------
 
-    fn poll_library(&mut self, ctx: &egui::Context) {
+    /// A window that nobody sees has no frames: what is on its way into the library goes on all the same.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn follow_unseen(&mut self, ctx: &egui::Context) {
+        if self.desk.library.is_busy() || self.desk.built.waits() {
+            self.poll_library(ctx);
+        }
+    }
+
+    pub(super) fn poll_library(&mut self, ctx: &egui::Context) {
         // Another window may have changed something while this one was not looked at.
         let focus = ctx.input(|i| i.focused);
         if focus && !self.desk.had_focus && !self.desk.library.is_busy() {
             self.desk.library.load();
+            self.desk.hunt.try_again();
         }
         self.desk.had_focus = focus;
         while let Some(done) = self.desk.library.poll() {
@@ -2066,7 +2337,10 @@ impl TmdsApp {
         self.take_ghosts();
         self.take_bundles();
         self.save_exported(ctx);
+        self.follow_finished(ctx);
+        self.follow_tries(ctx);
         self.follow_ghosts(ctx);
+        self.follow_tracks(ctx);
         if !ctx.input(|i| i.pointer.any_down()) {
             self.keep_looks();
         }
@@ -2074,6 +2348,10 @@ impl TmdsApp {
         if let Some(item) = self.next_read() {
             self.desk.reading = item.kind == GAME;
             self.desk.library.read(&item);
+        } else if let Some(item) = self.next_name() {
+            self.desk.library.read(&item);
+        } else {
+            self.names_are_known();
         }
         #[cfg(target_arch = "wasm32")]
         if let Some(answer) = self.desk.promised.take() {
@@ -2109,7 +2387,8 @@ impl TmdsApp {
             desk.saves.iter().any(is_it)
         };
         let mut saves = index.items.iter().filter(|i| i.kind == SAVE);
-        saves.find(|i| is_good(i) && !is_open(i)).cloned()
+        let save = saves.find(|i| is_good(i) && !is_open(i)).cloned();
+        save.or_else(|| self.next_track())
     }
 
     /// Whether everything that is kept is open, as far as it can be.
@@ -2200,10 +2479,14 @@ impl TmdsApp {
         }
         match done {
             Done::Loaded(Ok((remade, before))) => {
+                // Somebody has looked here again, or another window has made room.
+                if !self.desk.built.was_own_load() {
+                    self.desk.built.try_again();
+                }
                 let n = self.desk.library.index().map_or(0, |i| i.items.len());
                 let there = match before {
                     Before::None => "there was none before".to_owned(),
-                    Before::Lost => "it is empty, although something was kept here".into(),
+                    Before::Lost => "it is empty, although something was stored here".into(),
                     Before::There => format!("{n} things"),
                 };
                 say(&format!("read the library: {there}"));
@@ -2215,6 +2498,7 @@ impl TmdsApp {
                 self.look_at_failures(true);
             }
             Done::Loaded(Err(why)) => {
+                self.desk.built.was_own_load();
                 if why == Trouble::Newer {
                     self.library_trouble(why);
                 } else {
@@ -2223,7 +2507,7 @@ impl TmdsApp {
                 }
                 self.look_at_failures(false);
             }
-            Done::Read(item, bytes, _) if self.learns_retries(&item, &bytes) => {}
+            Done::Read(item, bytes, _) if self.learns_of_a_drive(&item, &bytes) => {}
             Done::Read(item, bytes, took) => {
                 if item.kind == GAME {
                     self.desk.reading = false;
@@ -2231,7 +2515,10 @@ impl TmdsApp {
                 self.has_read(&item, bytes, took);
             }
             Done::Changed(edit, answer) => self.has_changed(edit, answer),
-            Done::Chosen(Setting::Keep(_), Ok(())) => say("remembered whether to keep files"),
+            Done::Chosen(Setting::Keep(_), Ok(())) => {
+                self.desk.built.try_again();
+                say("remembered whether to keep files");
+            }
             Done::Chosen(Setting::Choices(c), Ok(())) => {
                 self.desk.remembered.has_stored(&c, true);
             }
@@ -2265,9 +2552,37 @@ impl TmdsApp {
         }
     }
 
+    /// The storage answers again: ghosts and built tracks that it had no answer for can be read now. An older version files a track among the others.
+    fn answers_again(&mut self) {
+        let desk = &mut self.desk;
+        let index = desk.library.index();
+        let is_one = |id: &str| {
+            let item = index.and_then(|i| i.item(id));
+            item.is_some_and(|i| [GHOST, TRACK, OTHER].contains(&i.own_kind()))
+        };
+        let before = desk.unread.len();
+        desk.unread
+            .retain(|id, why| *why != Trouble::Busy || !is_one(id));
+        if desk.unread.len() < before {
+            desk.links.look_again();
+        }
+    }
+
     fn has_changed(&mut self, edit: Edit, answer: Answer<()>) {
+        if answer.is_ok() {
+            self.answers_again();
+            if !matches!(edit, Edit::Tries(_)) {
+                self.try_tries_again();
+            }
+        }
+        if let (Edit::Move { .. } | Edit::Delete(_) | Edit::Forget { .. }, Ok(())) = (&edit, answer)
+        {
+            // There may be room now.
+            self.desk.hunt.try_again();
+        }
         // The list here may be an old one, or something has happened all the same.
         match (&edit, answer) {
+            (Edit::Delete(_) | Edit::Forget { .. }, Ok(())) => self.desk.built.try_again(),
             (_, Ok(())) => {}
             (Edit::Delete(_) | Edit::Forget { .. }, Err(Trouble::Left)) => self.desk.library.load(),
             (
@@ -2283,7 +2598,12 @@ impl TmdsApp {
         {
             return;
         }
+        if self.track_is_stored(&edit, answer) {
+            return;
+        }
         match (edit, answer) {
+            // Only tracks are.
+            (Edit::Rewrite { .. }, _) => {}
             (Edit::Keep(new), Ok(())) => self.has_kept(&new),
             (Edit::Keep(new), Err(why)) => self.has_not_kept(&new, why),
             (Edit::Replace { id: item, new, .. }, answer) => {
@@ -2305,16 +2625,24 @@ impl TmdsApp {
             (Edit::Rename { .. }, Ok(())) => say("renamed something"),
             (Edit::Place { .. }, Ok(())) => say("remembered which track a ghost is on"),
             (Edit::Look(looks), Ok(())) => self.has_kept_looks(&looks),
-            (Edit::Retries(_), Ok(())) => say("remembered the retries of drives"),
+            (Edit::From { .. }, Ok(())) => say("remembered whose ghosts are"),
+            // Then it can go when somebody makes room, as before: the bin has it.
+            (Edit::Touch(_), _) => {}
+            (Edit::From { .. }, Err(_)) => {
+                let text = "Whose these ghosts are could not be stored just now.";
+                self.warn(text.into(), None);
+            }
+            (Edit::Know(_), Ok(())) => say("remembered what is in the files of drives"),
             // The next time.
-            (Edit::Retries(_), Err(_)) => {}
+            (Edit::Know(_), Err(_)) => {}
+            (Edit::Tries(new), answer) => self.has_written_tries(&new, answer),
             (Edit::Look(_), Err(_)) => self.has_not_kept_looks(),
             (Edit::Place { .. }, Err(_)) => {
                 self.stop_watching();
                 self.warn("Its track could not be remembered just now.".into(), None);
             }
             (Edit::Rename { .. }, Err(_)) => {
-                self.warn("The new name could not be kept just now.".into(), None);
+                self.warn("The new name could not be stored just now.".into(), None);
             }
             (Edit::Forget { id, .. }, Ok(())) => self.has_forgotten(&id),
             (Edit::Forget { id, .. }, Err(why)) => {
@@ -2338,6 +2666,11 @@ impl TmdsApp {
         let wanted = &mut self.desk.wanted;
         let at = wanted.iter().position(|(id, _)| *id == item.id);
         let want = at.and_then(|at| wanted.remove(at)).map(|(_, w)| w);
+        if item.own_kind() == TRACK && item.is_in_bin() {
+            let bytes = bytes.ok();
+            let layouts = self.layouts_in(bytes.as_deref());
+            return self.desk.built.learn(item, bytes.as_deref(), layouts);
+        }
         // Forgotten meanwhile, or replaced.
         let index = self.desk.library.index();
         if index.and_then(|i| i.item(&item.id)).map(|i| &i.file) != Some(&item.file) {
@@ -2351,6 +2684,7 @@ impl TmdsApp {
         match (item.kind.as_str(), want) {
             (GAME, _) => self.game_out_of_library(item, bytes, took),
             (SAVE, _) => self.save_out_of_library(item, bytes),
+            (TRACK, _) | (OTHER, None) => self.track_out_of_library(item, &bytes),
             (_, None) => {}
             (GHOST, Some(want)) => self.ghost_out_of_library(item, bytes, want),
             (_, Some(_)) => {
@@ -2367,6 +2701,13 @@ impl TmdsApp {
         let Some(file) = on_track::whole_ghost(&item.name, bytes) else {
             return self.has_not_read(item, Trouble::Damaged);
         };
+        let is_one_go = best::is_in_one_go(&file.bytes);
+        self.desk.links.going.insert(file.sha1.clone(), is_one_go);
+        // Read once is enough, whatever for: what the list lacks of it comes with the next change.
+        let known = file.facts.known();
+        if self.desk.links.known.insert(file.sha1.clone(), known) != Some(known) {
+            self.desk.links.look_again();
+        }
         let held = Held {
             file: Rc::new(file),
             name: item.name.clone(),
@@ -2391,12 +2732,12 @@ impl TmdsApp {
         if why == Trouble::Damaged {
             let (text, what) = if is_game {
                 (
-                    "Your game was damaged while it was kept. Forget it, or add it again.",
+                    "Your game was damaged while it was stored. Forget it, or add it again.",
                     Do::ForgetGame,
                 )
             } else {
                 (
-                    "Something in your library was damaged while it was kept. Delete it there, or add it again.",
+                    "Something in your library was damaged while it was stored. Delete it there, or add it again.",
                     Do::OpenLibrary,
                 )
             };
@@ -2461,8 +2802,12 @@ impl TmdsApp {
 
     /// Everything has been forgotten: as for a new visitor.
     fn start_anew(&mut self) {
+        // Before the game is closed: that stores what is not stored yet.
+        self.forget_tracks();
         self.close_game();
         self.host.forget_drives();
+        #[cfg(target_arch = "wasm32")]
+        self.host.forget_left_tracks();
         self.forget_settings();
         let desk = &mut self.desk;
         desk.saves.clear();
@@ -2475,7 +2820,13 @@ impl TmdsApp {
         desk.wanted.clear();
         desk.ghosts.clear();
         desk.links = Links::default();
+        desk.built.forget();
         desk.bin = Bin::default();
+        desk.hunt = Hunt::default();
+        desk.tries = Tries::default();
+        desk.room = None;
+        #[cfg(target_arch = "wasm32")]
+        self.host.goes.forget();
         desk.ghosts_waiting.clear();
         desk.bundles.clear();
         desk.importing = None;
@@ -2563,17 +2914,19 @@ impl TmdsApp {
         }
     }
 
+    fn show_first_view(&mut self) {
+        let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
+        self.mode = view_named(&titles, FIRST_VIEW);
+        self.desk.page = Page::Views;
+    }
+
     pub(super) fn act(&mut self, act: &Act, ctx: &egui::Context) {
         if self.asks_about_drives(act) {
             return;
         }
         match act {
             Act::Add => self.pick_file(ctx),
-            Act::Show(Thing::Game) => {
-                let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
-                self.mode = view_named(&titles, FIRST_VIEW);
-                self.desk.page = Page::Views;
-            }
+            Act::Show(Thing::Game) => self.show_first_view(),
             Act::Show(Thing::Save(id)) => self.show_save(*id),
             Act::Show(Thing::Single) => {
                 self.desk.back = Page::Library;
@@ -2582,9 +2935,10 @@ impl TmdsApp {
             Act::Show(Thing::Stored(id)) => {
                 let index = self.desk.library.index();
                 let item = index.and_then(|i| i.item(id));
-                match item.filter(|i| i.kind == GHOST).map(|i| i.file.clone()) {
-                    Some(file) => self.watch(&file),
-                    None => self.want(id.clone(), Want::Show),
+                match item.map(|i| (i.kind.as_str(), i.file.clone())) {
+                    Some((GHOST, file)) => self.watch(&file),
+                    Some((TRACK, _)) => self.show_track(id),
+                    _ => self.want(id.clone(), Want::Show),
                 }
             }
             Act::Show(Thing::Ghost(id)) => {
@@ -2657,39 +3011,201 @@ impl TmdsApp {
         // At the start it comes with the game, or not at all.
         let starting = self.desk.is_starting() && self.desk.page == Page::Views;
         if !self.desk.is_bare() && !starting {
-            egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+            match phone::held(ui.ctx()) {
+                phone::Held::No => {
+                    egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+                }
+                phone::Held::Upright => {
+                    let row = egui::Panel::top("menu");
+                    row.show(ui, |ui| ui.horizontal(|ui| self.small_menu(ui)));
+                }
+                phone::Held::Lying => {
+                    let beside = egui::Panel::left("menu_beside").exact_size(BESIDE);
+                    beside.resizable(false).show(ui, |ui| self.menu_beside(ui));
+                }
+            }
         }
         if self.desk.page == Page::Single {
             egui::Panel::top("single").show(ui, |ui| self.single_bar(ui));
         }
-        if !self.desk.notices.is_empty() {
-            egui::Panel::top("notices").show(ui, |ui| self.notice_bar(ui));
+        if self.is_at_the_race() {
+            return self.over_the_race(ui);
         }
-        self.undone_bar(ui);
+        let (first, view_first) = self.not_stored_comes_first(ui.ctx());
+        if !self.desk.notices.is_empty() && !first {
+            egui::Panel::top("notices").show(ui, |ui| self.notice_bar(ui, false));
+        }
+        if self.has_only_here() && !view_first && !phone::has_said(ui.ctx()) {
+            egui::Panel::top("only_here").show(ui, |ui| self.only_here_bar(ui, true));
+            phone::says(ui.ctx());
+        }
+        if !phone::has_said(ui.ctx()) {
+            self.undone_bar(ui);
+        }
+    }
+
+    /// On a phone, where only one message has room: whether "not stored" comes before what the app has to tell, which is so unless that is a question or did not
+    /// work; and whether it is the view that says it, below.
+    fn not_stored_comes_first(&mut self, ctx: &egui::Context) -> (bool, bool) {
+        if phone::held(ctx) == phone::Held::No {
+            return (false, false);
+        }
+        let is_new = self.only_here_is_new();
+        let mut all = self.desk.notices.iter();
+        let is_urgent = all.any(|n| n.is_waited_for() || n.warn);
+        let by_the_view = phone::is_wanted(ctx) && !is_new;
+        (
+            !is_urgent && (is_new || by_the_view),
+            !is_urgent && by_the_view,
+        )
+    }
+
+    /// How many pages somebody has opened from another one, as the recycle bin from the library: each has its own "back".
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(super) fn pages_deep(&self) -> usize {
+        let of = |page| match page {
+            Page::Views => 0,
+            Page::Library | Page::Single => 1,
+            Page::Bin => 2,
+        };
+        let card = usize::from(self.desk.page == Page::Library && self.desk.room.is_some());
+        match self.desk.page {
+            Page::Single => 1 + of(self.desk.back),
+            page => of(page) + card,
+        }
+    }
+
+    /// From the library, or from a single file, to where one came from. Whether there is such a page. `does`: do it.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(super) fn leaves_page(&mut self, does: bool) -> bool {
+        // The card with what would go into the bin.
+        if self.desk.page == Page::Library && self.desk.room.is_some() {
+            if does {
+                self.desk.room = None;
+            }
+            return true;
+        }
+        let to = match self.desk.page {
+            Page::Views => return false,
+            Page::Library => Page::Views,
+            Page::Bin => Page::Library,
+            Page::Single => self.desk.back,
+        };
+        if does {
+            self.desk.page = to;
+        }
+        true
+    }
+
+    /// For a phone: the views are in a list, so that all of it is one row.
+    fn small_menu(&mut self, ui: &mut egui::Ui) {
+        self.library_buttons(ui);
+        if self.source_views.is_empty() {
+            return;
+        }
+        let shown = (self.desk.page == Page::Views).then_some(self.mode);
+        let title = |mode: Option<usize>| match mode.and_then(|i| self.source_views.get(i)) {
+            Some(v) => v.title(),
+            None => FILES_VIEW,
+        };
+        let now = shown.map_or("Go to", title);
+        let titles = self.source_views.iter().map(|v| v.title());
+        let mut chosen = shown;
+        let wide = ui.available_width();
+        let button = crate::widgets::opens(ui, now, shown.is_some(), wide);
+        let list = egui::Popup::menu(&button).show(|ui| {
+            phone::dress_list(ui);
+            phone::scrolls(ui, |ui| mode_buttons(ui, &mut chosen, titles))
+        });
+        if list.is_some_and(|l| l.inner)
+            && let Some(mode) = chosen
+        {
+            self.mode = mode;
+            self.desk.page = Page::Views;
+        }
+    }
+
+    /// The same on its side, and below it what belongs to the view.
+    fn menu_beside(&mut self, ui: &mut egui::Ui) {
+        let layout = egui::Layout::top_down_justified(egui::Align::Center);
+        let area = egui::ScrollArea::vertical().id_salt("menu_beside");
+        area.show(ui, |ui| {
+            ui.with_layout(layout, |ui| {
+                // The names of tracks need all of the width.
+                ui.spacing_mut().button_padding.x = 6.0;
+                self.small_menu(ui);
+                if self.desk.page == Page::Views
+                    && let Some(view) = self.mode.and_then(|i| self.source_views.get_mut(i))
+                {
+                    ui.separator();
+                    view.beside(ui);
+                }
+            })
+        });
+    }
+
+    /// Somebody drives, and sees it.
+    fn is_at_the_race(&self) -> bool {
+        let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
+        let tracks = view_named(&titles, FIRST_VIEW);
+        let is_seen = tracks.is_some() && self.mode == tracks && self.desk.page == Page::Views;
+        is_seen && self.host.shell().session().state().drive.is_on()
+    }
+
+    /// **Nothing that comes by itself changes the size of the picture while somebody drives.** So messages lie over it, and those that can wait come as soon as
+    /// the car stands still: at a pause, or behind the finish.
+    pub fn over_the_race(&mut self, ui: &mut egui::Ui) {
+        let stands = {
+            let shell = self.host.shell();
+            let session = shell.session();
+            let wheel = session.state().drive.wheel();
+            wheel.is_some_and(|w| w.has_begun() && !w.is_running())
+        };
+        // Above the clock: at the top are the times at the checkpoints, and at the finish. Under a card only what somebody has to answer is worth a place.
+        let free = crate::tracks::free_place(ui.ctx());
+        let (stands, room) = match free {
+            Some(room) => (stands, room),
+            None => (false, ui.available_rect_before_wrap()),
+        };
+        let (first, _) = self.not_stored_comes_first(ui.ctx());
+        let any = self
+            .desk
+            .notices
+            .iter()
+            .any(|n| stands || n.is_waited_for());
+        let only_here = self.has_only_here() && free.is_some();
+        let any = any && !(first && only_here);
+        if !any && !only_here {
+            return;
+        }
+        egui::Area::new(crate::tracks::over_the_race())
+            .order(egui::Order::Foreground)
+            .pivot(egui::Align2::LEFT_BOTTOM)
+            .fixed_pos(room.left_bottom() + egui::vec2(8.0, 0.0))
+            .constrain_to(room)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_max_width((room.width() - 40.0).max(120.0));
+                    if crate::touch::is_used(ui.ctx()) {
+                        ui.spacing_mut().interact_size.y = crate::touch::SMALL;
+                    }
+                    if any {
+                        self.notice_bar(ui, !stands);
+                    }
+                    if only_here && !phone::has_said(ui.ctx()) {
+                        self.only_here_bar(ui, stands);
+                    }
+                    // It has come up under the fingers of whoever still drives.
+                    if crate::touch::waits_for_fingers(ui.ctx(), "over_the_race") {
+                        crate::widgets::cover(ui);
+                    }
+                });
+            });
     }
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            let is_there = matches!(self.desk.page, Page::Library | Page::Bin);
-            let library = ui.selectable_label(is_there, "Library");
-            let hover = "Your game, your saves, and what is kept on this device";
-            if library.on_hover_text(hover).clicked() {
-                self.desk.page = Page::Library;
-            }
-            let text = if viewers::on_a_phone(ui) {
-                " + "
-            } else {
-                "+ Add file"
-            };
-            let enabled = !self.loader.is_busy();
-            let add = ui.add_enabled(enabled, egui::Button::new(text));
-            add.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Add a file")
-            });
-            let hover = "Add a file: your game, a save or a ghost of it, a single model or script, an exported library. Or drop it anywhere.";
-            if add.on_hover_text(hover).clicked() {
-                self.pick_file(ui.ctx());
-            }
+            self.library_buttons(ui);
             if self.source_views.is_empty() {
                 return;
             }
@@ -2705,6 +3221,28 @@ impl TmdsApp {
         });
     }
 
+    fn library_buttons(&mut self, ui: &mut egui::Ui) {
+        let is_there = matches!(self.desk.page, Page::Library | Page::Bin);
+        let library = ui.selectable_label(is_there, "Library");
+        let hover = "Your game, your saves, and what is stored on this device";
+        if library.on_hover_text(hover).clicked() {
+            self.desk.page = Page::Library;
+        }
+        let text = if viewers::on_a_phone(ui) {
+            " + "
+        } else {
+            "+ Add file"
+        };
+        let enabled = !self.loader.is_busy();
+        let least = egui::vec2(phone::at_least(ui, 0.0), 0.0);
+        let add = ui.add_enabled(enabled, egui::Button::new(text).min_size(least));
+        add.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Add a file"));
+        let hover = "Add a file: your game, a save or a ghost of it, a single model or script, an exported library. Or drop it anywhere.";
+        if add.on_hover_text(hover).clicked() {
+            self.pick_file(ui.ctx());
+        }
+    }
+
     fn single_bar(&mut self, ui: &mut egui::Ui) {
         let back = self.back_to();
         let Some(single) = &self.desk.single else {
@@ -2712,13 +3250,18 @@ impl TmdsApp {
         };
         let is_kept = self.desk.kept_single().is_some();
         let can_keep = single.file.is_some() && !is_kept && self.desk.can_keep();
+        let can_keep = can_keep && single.kind != SingleKind::Glb;
         let changing = self.desk.library.is_changing();
         let (leave, keep) = ui
             .horizontal_wrapped(|ui| {
                 let leave = ui.button(back).clicked();
                 ui.strong(&single.name);
-                let what = if single.is_model { "model" } else { "script" };
-                let kept = if is_kept { " · kept" } else { "" };
+                let what = match single.kind {
+                    SingleKind::Model => "model",
+                    SingleKind::Script => "script",
+                    SingleKind::Glb => "3D model",
+                };
+                let kept = if is_kept { " · stored" } else { "" };
                 ui.weak(format!("a single {what}{kept}"));
                 let button = egui::Button::new("Keep it");
                 let keep = can_keep && ui.add_enabled(!changing, button).clicked();
@@ -2797,6 +3340,7 @@ impl TmdsApp {
     }
 
     fn library_page(&mut self, ui: &mut egui::Ui) -> Option<Act> {
+        self.room_card(ui);
         // What is typed is not part of what is shown beside it.
         let mut renaming = self.desk.renaming.take();
         let mut confirm = self.desk.confirm;
@@ -2869,12 +3413,11 @@ impl TmdsApp {
             pages::Row {
                 thing: Thing::Single,
                 name: &s.name,
-                what: format!(
-                    "{} · {}",
-                    if s.is_model { "Model" } else { "Script" },
-                    rules::size(s.len)
-                ),
-                state: state(kept),
+                what: format!("{} · {}", s.kind.word(), rules::size(s.len)),
+                state: match s.kind {
+                    SingleKind::Glb => State::Loose,
+                    _ => state(kept),
+                },
                 can_show: true,
                 can_rename: kept.is_some(),
                 is_ghost: false,
@@ -2882,8 +3425,43 @@ impl TmdsApp {
         });
         let shown = desk.kept_single().map(|i| &i.id);
         let singles = items().filter(|i| Some(&i.id) != shown);
+        // The name that somebody has given a track is only known where it is open, and nowhere on the list.
+        let names: HashMap<&str, std::sync::Arc<str>> = {
+            let session = self.host.shell().session();
+            let doc = &session.state().doc;
+            let tracks = items().filter(|i| i.kind == TRACK);
+            let name = |i: &'_ Item| Some(doc.built(desk.built.number_of(&i.id)?)?.name.clone());
+            tracks
+                .filter_map(|i| Some((i.id.as_str(), name(i)?)))
+                .collect()
+        };
+        // Of which puzzle a track is a solution.
+        let solved: HashMap<&str, String> = {
+            let session = self.host.shell().session();
+            let building = &session.state().building;
+            let tracks = items().filter(|i| i.kind == TRACK);
+            let of = |i: &'_ Item| building.record(desk.built.number_of(&i.id)?)?.solves();
+            let of = |i: &Item| Some(format!("Solution of {}", race_name(&of(i)?)));
+            tracks
+                .filter_map(|i| Some((i.id.as_str(), of(i)?)))
+                .collect()
+        };
         let singles = singles.filter_map(|i| {
             let kind = match i.kind.as_str() {
+                TRACK => {
+                    let what = solved.get(i.id.as_str());
+                    let what = what.map_or("Track that you have built", String::as_str);
+                    let (thing, what, state) = stored(i, what);
+                    return Some(pages::Row {
+                        thing,
+                        name: names.get(i.id.as_str()).map_or(i.name.as_str(), |n| &**n),
+                        what,
+                        state,
+                        can_show: desk.game.is_some(),
+                        can_rename: false,
+                        is_ghost: false,
+                    });
+                }
                 MODEL => "Model",
                 SCRIPT => "Script",
                 OTHER => "File",
@@ -2921,6 +3499,7 @@ impl TmdsApp {
                 open_state(&file.sha1),
             )
         });
+        // The newest first, and before them all that are not stored.
         let kept = items().filter(|i| i.kind == GHOST);
         let ghosts = kept
             .map(|i| {
@@ -2928,8 +3507,9 @@ impl TmdsApp {
                 let what = self.ghost_text(&i.file, i.ghost.as_ref(), i.on.as_deref(), i.len);
                 row(thing, i.name.as_str(), &i.file, what, state(Some(i)))
             })
-            .chain(open);
-        let known = [GAME, SAVE, GHOST, MODEL, SCRIPT, OTHER];
+            .chain(open)
+            .rev();
+        let known = [GAME, SAVE, GHOST, MODEL, SCRIPT, OTHER, TRACK];
         let mut page = pages::Shown {
             place: HERE,
             game,
@@ -2976,9 +3556,9 @@ impl TmdsApp {
                 (true, ..) => "Opening your file…",
                 (_, true, false) => "Opening your game…",
                 (_, true, true) => "Your game is still being opened. This takes longer than usual…",
-                (_, false, false) => "Looking for the files you have kept…",
+                (_, false, false) => "Looking for the files you have stored…",
                 (_, false, true) => {
-                    "Still looking for the files you have kept. This takes longer than usual…"
+                    "Still looking for the files you have stored. This takes longer than usual…"
                 }
             };
             let next = if waited > SAY_AFTER {

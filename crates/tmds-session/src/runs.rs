@@ -12,7 +12,7 @@ use tmds_core::ghosts::{
     Ghost, GhostRecord, RECORDS_PER_SECOND, Split, speed_between, split_difference,
 };
 use tmds_core::tracks::{Track, TrackSource, fx};
-use tmds_sim::ghost::{About, write_ghost, write_plain};
+use tmds_sim::ghost::{About, BY_HAND, games_part, write_ghost_driven};
 use tmds_sim::{Buttons, Drive, MAX_UPDATES, PutBack, RunStart, SAVE_EVERY, Stop, World};
 
 use crate::commands::{
@@ -545,7 +545,7 @@ impl Driven {
 
     fn read(&mut self) {
         self.to_the_finish = OnceLock::new();
-        let plain = write_plain(&self.drive).ok();
+        let plain = games_part(&self.drive).ok();
         let result = plain.and_then(|file| read(&file, self.track.as_deref()).ok());
         let retries = Some(self.drive.state().race.respawn_count);
         let result = result.map(|mut d| {
@@ -798,7 +798,14 @@ impl Driven {
             date_utc: today,
             ..About::default()
         };
-        write_ghost(&self.drive, &about).map_err(|e| match e {
+        // As its original was driven, and changed. Where that does not say, only a change is known.
+        let original = self.run.original.block();
+        let original = original.and_then(tmds_sim::ghost::Block::not_in_one_go);
+        let driven = match self.run.changed_from() {
+            Some(_) => Some(original.unwrap_or(0) | BY_HAND),
+            None => original,
+        };
+        write_ghost_driven(&self.drive, &about, driven).map_err(|e| match e {
             tmds_sim::ghost::WriteError::NotStarted => Error::not_now(
                 "not_started",
                 "this run does not get past the countdown, so there is nothing to keep",
@@ -1369,9 +1376,12 @@ impl RunsKeep {
         let ghost = Ghost::decode(&bytes);
         let ghost = ghost.map_err(|e| Error::new(Kind::Internal, e.to_string()))?;
         let file = GhostFile::new(track, &bytes, &ghost);
+        let original = Arc::clone(&d.run.original.bytes);
+        let original = d.run.changed_from().is_none().then_some(original);
         let hide = s.too_many(track);
         let is_saved = d.is_whole() && !state.unsaved_runs().any(|other| other == n);
         let is_saved = is_saved && state.saved_runs.contains_key(&n);
+        s.is_driven_by(n, by.who);
         s.edit_as(by, &format!("Keep g{n}"), |cx| {
             cx.set(Part::Run(n), None);
             cx.set(Part::File(n), Some(Value::Ghost(file.into())));
@@ -1385,6 +1395,10 @@ impl RunsKeep {
         })?;
         // It may have been a ghost before, with other buttons: what the person has as a file is that one.
         s.state_mut().saved.remove(&n);
+        match original {
+            Some(original) => s.state_mut().same_drive.insert(n, original),
+            None => s.state_mut().same_drive.remove(&n),
+        };
         s.has_drive(n);
         if is_saved {
             s.mark_saved(n);

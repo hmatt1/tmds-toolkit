@@ -217,6 +217,18 @@ mod imp {
             medal: *mut c_int,
         ) -> c_int;
         fn tmds_tracks_author_time(author: c_int, out3: *mut c_int);
+        fn tmds_tracks_build_grid(
+            vertices3: *const i32,
+            vertex_count: c_int,
+            triangles3: *const u16,
+            triangle_count: c_int,
+            dims3: *const u32,
+            cells: *mut u16,
+            min3size3: *mut i32,
+            links2: *mut u16,
+            link_room: c_int,
+            link_count: *mut c_int,
+        ) -> c_int;
         fn tmds_tracks_hud_digits(seconds: c_int, out8: *mut c_int);
         // M4: cpp/tracks_math.cpp
         fn tmds_tracks_divide(
@@ -473,6 +485,22 @@ mod imp {
         ) -> c_int;
         fn tmds_tracks_load_packed(editor: c_int) -> c_int;
         fn tmds_tracks_check(result: *mut c_int, valid: *mut c_int, laps: *mut c_int) -> c_int;
+        fn tmds_tracks_edit_begin() -> c_int;
+        fn tmds_tracks_solve_begin() -> c_int;
+        fn tmds_tracks_edit_stock(out20: *mut c_int) -> c_int;
+        fn tmds_tracks_edit_drive() -> c_int;
+        fn tmds_tracks_edit(
+            op: c_int,
+            block5: *const c_int,
+            slot: c_int,
+            done: *mut c_int,
+        ) -> c_int;
+        fn tmds_tracks_edit_state(
+            rows635: *mut c_int,
+            grid8000: *mut u8,
+            full: *mut c_int,
+        ) -> c_int;
+        fn tmds_tracks_top_row(id: c_int, row: *mut c_int) -> c_int;
         fn tmds_tracks_custom_medal(platform: c_int, value: c_int, medal: *mut c_int) -> c_int;
         // M8: cpp/saves_harness.cpp
         fn tmds_saves_chip(bytes: *const u8);
@@ -589,6 +617,63 @@ mod imp {
         // SAFETY: writable ints; common precondition.
         tracks_result(unsafe { tmds_tracks_check(&mut result, &mut valid, &mut laps) })?;
         Ok((result, valid != 0, laps))
+    }
+
+    /// The editor with the last [`tracks_packed`]. Preconditions: as [`tracks_load_packed`] for the editor.
+    pub fn tracks_edit_begin() -> Result<(), String> {
+        // SAFETY: preconditions; common precondition.
+        tracks_result(unsafe { tmds_tracks_edit_begin() })
+    }
+
+    /// The race setup's puzzle in the editor. Preconditions: its table and its layout passed the gate; at most 126 pieces, all of them in
+    /// the loaded catalog.
+    pub fn tracks_solve_begin() -> Result<(), String> {
+        // SAFETY: preconditions; common precondition.
+        tracks_result(unsafe { tmds_tracks_solve_begin() })
+    }
+
+    /// The bar's ten slots: a block's id and how many are left.
+    pub fn tracks_edit_stock() -> Result<[[i32; 2]; 10], String> {
+        let mut out = [[0; 2]; 10];
+        // SAFETY: room for 20 ints, which is what the glue writes; common precondition.
+        tracks_result(unsafe { tmds_tracks_edit_stock(out.as_mut_ptr().cast()) })?;
+        Ok(out)
+    }
+
+    /// The editor's blocks as the race's track, for [`tracks_restart`].
+    pub fn tracks_edit_drive() -> Result<(), String> {
+        // SAFETY: the glue looks whether there is an editor; common precondition.
+        tracks_result(unsafe { tmds_tracks_edit_drive() })
+    }
+
+    /// One step in the editor (the glue lists the numbers of `op`), and whether the game did it. Preconditions: `block` (id, rotation
+    /// 0..=3, cell 0..=19) is in the loaded catalog; a moved block keeps its id.
+    pub fn tracks_edit(op: i32, block: [i32; 5], slot: i32) -> Result<bool, String> {
+        let mut done = 0;
+        // SAFETY: five readable ints, one writable; the glue checks the slot; preconditions; common precondition.
+        tracks_result(unsafe { tmds_tracks_edit(op, block.as_ptr(), slot, &mut done) })?;
+        Ok(done != 0)
+    }
+
+    /// The editor's 127 slots (id, rotation, cell; id 0: empty), its grid (y, x, z), and whether it is full.
+    #[allow(clippy::type_complexity)]
+    pub fn tracks_edit_state() -> Result<(Vec<[i32; 5]>, Vec<u8>, bool), String> {
+        let mut rows = vec![[0; 5]; 127];
+        let mut grid = vec![0; 8000];
+        let mut full = 0;
+        // SAFETY: room for 127 x 5 ints and for 8000 bytes, which is what the glue writes; common precondition.
+        tracks_result(unsafe {
+            tmds_tracks_edit_state(rows.as_mut_ptr().cast(), grid.as_mut_ptr(), &mut full)
+        })?;
+        Ok((rows, grid, full != 0))
+    }
+
+    /// The highest row of a block. Precondition: the id is in the loaded catalog.
+    pub fn tracks_top_row(id: i32) -> Result<i32, String> {
+        let mut row = 0;
+        // SAFETY: a writable int; precondition; common precondition.
+        tracks_result(unsafe { tmds_tracks_top_row(id, &mut row) })?;
+        Ok(row)
     }
 
     /// The medal on the last [`tracks_packed`], of which only the header is read.
@@ -1077,6 +1162,38 @@ mod imp {
         // SAFETY: eight writable ints; common precondition.
         unsafe { tmds_tracks_walk_steps(out.as_mut_ptr()) };
         out
+    }
+
+    /// `CollisionMesh::createGrid`: cells, origin and size, links. Precondition (checked by `tracks::game_build_grid`): the corners of the
+    /// triangles exist, no triangle lies in a cell outside, no dimension is 0, and there are fewer than 65 535 links.
+    #[expect(clippy::type_complexity, reason = "three lists of the glue")]
+    pub fn tracks_build_grid(
+        vertices: &[[i32; 3]],
+        triangles: &[[u16; 3]],
+        dims: [u32; 3],
+    ) -> Result<(Vec<u16>, [[i32; 3]; 2], Vec<[u16; 2]>), String> {
+        let mut cells = vec![0; dims.iter().map(|d| *d as usize).product()];
+        let mut room = [[0; 3]; 2];
+        let mut links = vec![[0; 2]; 0xFFFF];
+        let mut count = 0;
+        // SAFETY: the lists are as long as the counts say, `cells` holds the product of `dims`, `links` as many as `link_room`; the rest
+        // is the precondition; common precondition.
+        tracks_result(unsafe {
+            tmds_tracks_build_grid(
+                vertices.as_ptr().cast(),
+                vertices.len() as c_int,
+                triangles.as_ptr().cast(),
+                triangles.len() as c_int,
+                dims.as_ptr(),
+                cells.as_mut_ptr(),
+                room.as_mut_ptr().cast(),
+                links.as_mut_ptr().cast(),
+                links.len() as c_int,
+                &mut count,
+            )
+        })?;
+        links.truncate(count as usize);
+        Ok((cells, room, links))
     }
 
     /// The glue's divider unit: `mode` 0 32/32, 1 64/32, 2 64/64. (quotient, the remainder's low word).

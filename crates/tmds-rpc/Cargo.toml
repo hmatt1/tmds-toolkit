@@ -14,6 +14,8 @@ tmds-core = { path = "../tmds-core" }
 tmds-session = { path = "../tmds-session" }
 # Making what a car drives on.
 tmds-sim = { path = "../tmds-sim" }
+# `models.export`. Without its graphics half: no GPU here.
+tmds-models = { path = "../tmds-models" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 # The picture of a track as a PNG. `tmds-core` has it already.
@@ -28,3 +30,6 @@ widestring = "1.2"
 [dev-dependencies]
 # Made-up ghosts and a made-up race, for tests without a game.
 tmds-session = { path = "../tmds-session", features = ["made-up"] }
+# A made-up model.
+tmds-models = { path = "../tmds-models", features = ["made-up"] }
+tmds-render = { path = "../tmds-render", default-features = false }

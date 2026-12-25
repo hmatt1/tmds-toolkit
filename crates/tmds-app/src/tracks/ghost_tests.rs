@@ -267,7 +267,7 @@ fn cars_come_after_the_backdrop() {
         );
         let orders: Vec<u8> = draws.iter().map(|d| d.0).collect();
         let c = v.orbit.camera();
-        let all = s.instances(&c, None, 1.0, draws);
+        let all = s.instances(&c, None, 1.0, draws, None);
         (
             orders,
             all.len(),
@@ -637,12 +637,12 @@ fn a_picked_camera_outlasts_the_tracks() {
     };
     let new = [("tracks.camera".to_owned(), Some("above".into()))].into();
     v.choices(&mut crate::stays::Stays::take(&new));
-    // A puzzle has no car to look down on.
+    // One of the editor's starter tracks has no car to look down on.
     let all = TrackSource::with_track_table();
-    let puzzle = all
+    let starter = all
         .into_iter()
-        .find(|t| t.kind == tmds_core::tracks::TrackKind::Puzzle);
-    v.open(puzzle.expect("a puzzle"));
+        .find(|t| t.kind == tmds_core::tracks::TrackKind::Prebuild);
+    v.open(starter.expect("a starter track"));
     go(&mut w, &mut v);
     assert_eq!(
         (v.mode, told(&mut v)),
@@ -889,7 +889,8 @@ fn nothing_of_the_bar_is_out_of_reach() {
         "A name of just about forty letters, really",
         "Drive 5",
     ];
-    for width in [340, 390, 560, 640, 788, 1000, 1280, 1579, 1600, 1920] {
+    // Below that is `on_phone.rs`.
+    for width in [560, 640, 788, 1000, 1280, 1579, 1600, 1920] {
         for own in [0, 1, 5] {
             let mut w = Window::new(None, [width, 800]);
             let mut v = view(&w);
@@ -1103,7 +1104,7 @@ fn the_start_light_turns_green() {
         v.screen.render_needed = true;
         frame(w, v, Vec::new());
         let s = v.screen.picture.shown.as_ref().expect("complete");
-        let all = s.instances(&v.orbit.camera(), None, 1.0, Vec::new());
+        let all = s.instances(&v.orbit.camera(), None, 1.0, Vec::new(), None);
         let model = s.models[0].as_ref().and_then(|m| m.gpu.as_ref());
         let own = model.expect("uploaded").materials();
         let materials = all[0].materials.unwrap_or(own);
@@ -1276,8 +1277,12 @@ fn every_ghost_is_ready_to_drive() {
         }
     }
     assert_eq!(short, ["ral/medium/2 bronze", "des/extreme/4 bronze"]);
-    // Other tracks have no ghosts, and say so; a platform track can be driven all the same.
-    for (track, can_drive) in [("pla/easy/0", true), ("puz/easy/0", false)] {
+    // Other tracks have no ghosts, and say so; a platform track and a puzzle can be driven all the same.
+    for (track, can_drive) in [
+        ("pla/easy/0", true),
+        ("puz/easy/0", true),
+        ("tracks/prebuild0", false),
+    ] {
         v.open(TrackSource::parse(track).expect("a track"));
         assert_eq!(v.playback.has_race(), can_drive, "{track}");
         assert!(v.playback.list().is_empty(), "{track}");
@@ -1871,20 +1876,24 @@ fn side_panels_open_and_close_in_a_small_window() {
     let mut v = rom_view(&w);
     v.select("sta/easy/0").expect("selects");
     let texts = ["Names in", "Set in the file", "Overview"];
-    w.check_side_panels(&mut v, |v, p| v.panels = Some(p), texts);
+    let sizes = [([788, 851], false)];
+    w.check_side_panels_in(&sizes, &mut v, |v, p| v.panels = Some(p), texts);
     w.size = [390, 700];
     v.panels = None;
     full_settle_without_gpu(&mut w, &mut v);
+    // On a phone the race goes on beside the details: some of the picture is still there.
     v.playback.toggle();
     w.click("Details", |ui| v.ui(ui));
     let at = v.playback.ticks();
     for _ in 0..30 {
         full_frame(&mut w, &mut v);
     }
-    assert_eq!(v.playback.ticks(), at);
-    assert_eq!(full_frame(&mut w, &mut v), Duration::MAX, "nothing moves");
+    assert!(v.playback.ticks() > at);
+    v.playback.toggle();
     // A track that is chosen from the list is shown.
-    w.click("List", |ui| v.ui(ui));
+    w.click("Stadium B1", |ui| v.ui(ui));
+    w.click("Stadium A1", |ui| v.ui(ui));
+    w.click("Stadium A1", |ui| v.ui(ui));
     w.click("Stadium A2", |ui| v.ui(ui));
     full_settle_without_gpu(&mut w, &mut v);
     assert_eq!(v.selected, TrackSource::parse("sta/practice/1"));

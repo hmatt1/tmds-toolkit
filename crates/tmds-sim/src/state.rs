@@ -193,6 +193,8 @@ pub struct RaceState {
     pub respawn_piece: u8,
     pub last_checkpoint_piece: u8,
     pub respawn_count: u32,
+    /// Only of [`crate::World::from_here`]: the point the next restart looks down from. It is not in [`crate::World::to_words`], since no file has such a drive.
+    pub(crate) from: Vec3,
     pub(crate) triggers: [TriggerState; MAX_TRIGGERS],
 }
 
@@ -227,6 +229,7 @@ impl RaceState {
             respawn_piece: map.start,
             last_checkpoint_piece: map.start,
             respawn_count: 0,
+            from: [0; 3],
             triggers: [TriggerState::UNUSED; MAX_TRIGGERS],
         }
     }

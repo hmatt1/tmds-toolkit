@@ -11,6 +11,7 @@ pub mod draw;
 pub mod figures;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod rom_tests;
+mod save_model;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) mod view_tests;
 
@@ -185,6 +186,7 @@ struct CarsView {
     width: f32,
     /// Bring the selected skin into view (it was not chosen by clicking it).
     reveal: bool,
+    save_card: crate::model_view::save_card::SaveCard,
 }
 
 impl CarsView {
@@ -230,6 +232,7 @@ impl CarsView {
             panels: None,
             width: 0.0,
             reveal: false,
+            save_card: Default::default(),
         }
     }
 
@@ -660,6 +663,7 @@ impl CarsView {
             if ui.button("Reset view").clicked() {
                 self.reset_view();
             }
+            self.save_model(ui);
             ui.weak(
                 "Drag to turn, right-drag to move, wheel or pinch to zoom. After a click, the arrow keys and + and - do \
                  the same.",
@@ -1401,6 +1405,7 @@ impl SourceView for CarsView {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {
+        crate::phone::dress_usual(ui);
         if matches!(self.state, DataState::NotRead) {
             // Show a message this frame; read on the next.
             self.state = DataState::Reading;

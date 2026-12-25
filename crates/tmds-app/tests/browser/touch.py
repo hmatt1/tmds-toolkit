@@ -30,7 +30,7 @@ import run as app  # noqa: E402
 PORT = 8824
 # Pixels in a point. Said to the browser itself: one that is only emulated does not reach the size of the canvas.
 SHARP = 2
-SIZES = {"upright": (390, 844), "lying": (844, 390)}
+SIZES = {"small": (360, 640), "upright": (390, 844), "lying": (844, 390), "tablet": (820, 1180), "fold": (960, 520)}
 
 ADD = """(async () => {
   const game = await (await fetch('/rom')).blob();
@@ -170,6 +170,80 @@ class Page:
                 f.write(base64.b64decode(self.ask("Page.captureScreenshot", format="png")["data"]))
 
 
+def reach(p, text, beside):
+    """Moves a page with the thumb, from beside this text, until another one is seen."""
+    for _ in range(25):
+        if any(text in t for t, _ in p.seen()):
+            return
+        x, y = p.place(beside) if any(t.startswith(beside) for t, _ in p.seen()) else at
+        at = (x, y)
+        p.down(4, at)
+        for i in range(6):
+            p.move(4, (x, y - 12 * (i + 1)))
+            time.sleep(0.02)
+        time.sleep(0.15)
+        p.up(4)
+        time.sleep(0.2)
+
+
+def back(p, what):
+    """The phone's "back", as far as a page can press it. It must not leave the page."""
+    before = p.run("[location.href, history.state !== null]")
+    if not before[1]:
+        raise RuntimeError(f"{what}: there is no entry for it, and it would leave the page")
+    p.run("history.back()")
+    time.sleep(0.5)
+    if p.run("location.href") != before[0]:
+        raise RuntimeError(f"{what}: it has left the page")
+
+
+def choose(p, size, keep, name):
+    """Another race: the list opens, moves with the thumb and not with a tap, and what is tapped is there."""
+    if not any(t.startswith("Stadium A3") for t, _ in p.seen()):
+        p.tap("Stadium A1")
+    at = p.until(lambda all: any(t.startswith("Stadium A3") for t in all)) and p.place("Stadium A3")
+    p.shot(keep, f"{name}_list")
+    p.down(4, at)
+    for y in range(12):
+        p.move(4, (at[0], at[1] - 15 * (y + 1)))
+        time.sleep(0.02)
+    # It stays where it is let go, and nothing was chosen.
+    time.sleep(0.2)
+    p.up(4)
+    time.sleep(0.4)
+    moved = [xy for t, xy in p.seen() if t.startswith("Stadium A3\n")]
+    if moved and at[1] - moved[0][1] < 100:
+        raise RuntimeError(f"the list does not move: {at}, {moved}")
+    if size[0] < 560 or size[1] < 700:
+        # "Back" closes the list, and the entry for it is used up. It opens again, where somebody was in it, and *Close* takes the entry along.
+        there = lambda all: any(t.startswith("Stadium B1\n") for t in all)
+        back(p, "the list")
+        p.until(lambda all: not there(all))
+        for _ in range(2):
+            p.tap("Stadium A1")
+            p.until(there)
+            p.tap("Close")
+            p.until(lambda all: not there(all))
+        time.sleep(0.5)
+        if p.run("history.state") is not None:
+            raise RuntimeError("nothing is open, and somebody who wants to leave is held back")
+        # Two "backs" without a touch in between: each closes one, the list of cameras and then the sheet below it.
+        p.tap("Stadium A1")
+        p.until(there)
+        p.tap("Overview")
+        p.until("Above the car")
+        page = p.run("location.href")
+        p.run("history.back(); setTimeout(() => history.back(), 120)")
+        p.until(lambda all: not there(all) and "Above the car" not in all)
+        time.sleep(0.5)
+        if p.run("[location.href, history.state]") != [page, None]:
+            raise RuntimeError("two quick backs have left the page, or an entry is left over")
+        p.tap("Stadium A1")
+        p.until(there)
+    p.tap("Stadium B1")
+    p.until(lambda all: "Drive" in all and any("0:52.84" in t or t == "Stadium B1" for t in all))
+
+
 def interrupt(p, size, gas):
     """With a thumb on the gas: the system takes it away, the phone is turned, another tab comes to the front. Never is anything held afterwards."""
     spot = (gas[0], gas[1] + 25)
@@ -215,6 +289,13 @@ def interrupt(p, size, gas):
     gas_is(False, "back again")
     p.up(1)
     p.down(1, gas)
+    gas_is(True, "before going back")
+    p.until(lambda all: "Paused" not in all)
+    # The race runs: "back" pauses it, and the drive is still there.
+    back(p, "the race")
+    p.until("Paused")
+    p.up(1)
+    p.down(1, gas)
     gas_is(True, "and on")
     p.until(lambda all: "Paused" not in all)
 
@@ -223,7 +304,11 @@ def drive(p, size, keep, name):
     w, h = size
     p.ask("Page.enable")
     # What the page has asked the browser not to do, and what reached it nevertheless.
-    p.ask("Page.addScriptToEvaluateOnNewDocument", source="""window.tmdsTouches = [];
+    p.ask("Page.addScriptToEvaluateOnNewDocument", source="""window.tmdsTouches = []; window.tmdsStood = 0;
+      let last = 0;
+      document.addEventListener('visibilitychange', () => { last = 0; });
+      const see = (t) => { if (last) window.tmdsStood = Math.max(window.tmdsStood, t - last); last = document.hidden ? 0 : t; requestAnimationFrame(see); };
+      requestAnimationFrame(see);
       for (const t of ['touchstart', 'touchmove', 'touchend', 'touchcancel'])
         window.addEventListener(t, (e) => window.tmdsTouches.push([t, e.isTrusted, e.touches.length]), { capture: true, passive: true });""")
     p.turn(w, h)
@@ -237,11 +322,16 @@ def drive(p, size, keep, name):
     if canvas != [w * SHARP, h * SHARP]:
         raise RuntimeError(f"the canvas is {canvas}")
     p.run(ADD)
-    p.until("It is kept in this browser")
+    p.until("It is stored in this browser")
     p.tap("OK")
+    p.shot(keep, f"{name}_race")
+    choose(p, size, keep, name)
+    p.run("window.tmdsStood = 0")
     p.tap("Drive")
-    texts = p.until("Gas")
-    if any("How to drive" in t for t in texts) or "Library" in texts:
+    # In the picture in which it begins the app's bars are still there.
+    p.until("Gas")
+    texts = p.until(lambda all: "Gas" in all and "Library" not in all)
+    if any("How to drive" in t for t in texts):
         raise RuntimeError(f"it is not alone: {texts}")
     gas, brake = p.place("Gas"), p.place("Brake")
     # The arrows have no text. The field is on the other side of the window, as high as the pedals.
@@ -266,6 +356,9 @@ def drive(p, size, keep, name):
         raise RuntimeError("the gas is not held")
     p.up(2)
     steers((False, False))
+    # In the middle of a race nobody leaves by mistake.
+    if not p.run("(() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; })()"):
+        raise RuntimeError("the page would be left without a question, and the drive with it")
     interrupt(p, size, gas)
     # Both thumbs: left, over to right without being lifted, up; and once from the gas to the brake.
     for i in range(6):
@@ -304,15 +397,13 @@ def drive(p, size, keep, name):
     p.up(1)
     p.shot(keep, f"{name}_stopped")
     p.tap("Keep it")
-    p.until("Drive 1 is kept on this device.")
+    p.until("Drive 1 is stored on this device.")
     p.until("Library")
     p.shot(keep, f"{name}_kept")
-    # On its side there is no room for the list. So the phone is turned.
-    p.turn(*SIZES["upright"])
-    time.sleep(1)
     p.tap("Details")
     ghosts = p.until(lambda all: any(t.startswith("Ghosts (") for t in all))
     p.tap(next(t for t in ghosts if t.startswith("Ghosts (")))
+    reach(p, "Checked: its buttons give exactly this drive.", "Drive 1")
     p.until("Checked: its buttons give exactly this drive.")
     p.shot(keep, f"{name}_checked")
     touches = p.run("window.tmdsTouches")
@@ -322,6 +413,8 @@ def drive(p, size, keep, name):
     if not all(trusted for _, trusted, _ in touches) or most != 2 or not all_lifted:
         raise RuntimeError(f"{kinds}, up to {most} fingers")
     lose_the_card(p, keep, name)
+    if name.endswith("_small"):
+        no_answer(p)
     return f"{kinds}, up to {most} fingers"
 
 
@@ -339,9 +432,50 @@ def lose_the_card(p, keep, name):
     p.shot(keep, f"{name}_lost")
     p.run("document.getElementById('home_reload').click()")
     time.sleep(1)
+    # Whoever wants to leave can.
+    p.until("Drive")
+    if p.run("history.state") is not None:
+        raise RuntimeError("an entry is left over")
     # The game and the drive are still there.
     p.until("Drive")
-    p.until("of 4 shown")
+    p.until("of 4")
+
+
+def no_answer(p):
+    """A card that says nothing any more, not even that it is gone: the page has asked it for a while then."""
+    p.run("""window.tmdsAnswers = [];
+      window.tmdsAsked = GPUQueue.prototype.onSubmittedWorkDone;
+      GPUQueue.prototype.onSubmittedWorkDone = () => new Promise((yes) => window.tmdsAnswers.push(yes))""")
+    gone = "document.getElementById('home_reload').offsetParent !== null"
+    time.sleep(12)
+    if p.run(gone):
+        raise RuntimeError("the page gives up too soon")
+    end = time.time() + 40
+    while not p.run(gone):
+        if time.time() > end:
+            raise RuntimeError("nobody says that the graphics card doesn't answer")
+        time.sleep(0.5)
+    # It was only very busy: all is as it was, and can be touched.
+    p.run("GPUQueue.prototype.onSubmittedWorkDone = window.tmdsAsked; window.tmdsAnswers.forEach((yes) => yes())")
+    time.sleep(1)
+    if p.run(gone) or p.run("document.getElementById('tmds_canvas').offsetParent === null"):
+        raise RuntimeError("it has answered, and the page still says that it doesn't")
+    p.tap("Library")
+    p.until("Your game")
+
+
+# The app holds the race if no picture came for so long (`AWAY` in tmds-session's drive.rs), and lets go of everything. On a machine that is so busy
+# nothing is learnt of the fingers.
+AWAY = 1000
+
+
+def stood_still(page):
+    """How long the page had no picture, in ms, if that is why a visit has failed."""
+    try:
+        stood = page.run("window.tmdsStood")
+    except Exception:  # noqa: BLE001
+        return None
+    return round(stood) if stood and stood > AWAY else None
 
 
 def main():
@@ -359,25 +493,32 @@ def main():
         if name == "Firefox" or a.only and a.only != name:
             continue
         for which, size in SIZES.items():
-            profile = tempfile.mkdtemp(prefix=f"tmds-{name}-")
-            command = app.command(name, program, profile, "about:blank", False)
-            command[1:1] = ["--remote-debugging-port=0", f"--force-device-scale-factor={SHARP}", "--remote-allow-origins=*"]
-            process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            page = None
-            try:
-                page = Page(profile)
-                print(f"{name}, {which}: ok.", drive(page, size, a.keep, f"{name}_{which}"), flush=True)
-            except Exception as e:  # noqa: BLE001
-                failed += 1
-                print(f"{name}, {which}: FAILED: {e}", flush=True)
-                if page and a.keep:
-                    try:
-                        page.shot(a.keep, f"{name}_{which}_failed")
-                    except Exception:  # noqa: BLE001
-                        pass
-            finally:
-                app.stop(process, profile)
-                shutil.rmtree(profile, ignore_errors=True)
+            for again in (2, 1, 0):
+                profile = tempfile.mkdtemp(prefix=f"tmds-{name}-")
+                command = app.command(name, program, profile, "about:blank", False)
+                command[1:1] = ["--remote-debugging-port=0", f"--force-device-scale-factor={SHARP}", "--remote-allow-origins=*"]
+                process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                page = None
+                try:
+                    page = Page(profile)
+                    print(f"{name}, {which}: ok.", drive(page, size, a.keep, f"{name}_{which}"), flush=True)
+                    break
+                except Exception as e:  # noqa: BLE001
+                    stood = page and stood_still(page)
+                    if again and stood:
+                        print(f"{name}, {which}: once more, this computer is too busy: no picture for {stood} ms. {str(e)[:100]!r}", flush=True)
+                        continue
+                    failed += 1
+                    print(f"{name}, {which}: FAILED: {e}", flush=True)
+                    if page and a.keep:
+                        try:
+                            page.shot(a.keep, f"{name}_{which}_failed")
+                        except Exception:  # noqa: BLE001
+                            pass
+                    break
+                finally:
+                    app.stop(process, profile)
+                    shutil.rmtree(profile, ignore_errors=True)
     print("failed:", failed)
     return failed != 0
 

@@ -14,7 +14,9 @@ and the tests of `tmds-video`. `macos.yml` does the same check on macOS, weekly 
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy -p tmds-app --target wasm32-unknown-unknown -- -D warnings   # the app's web-only code
+PKG_CONFIG_ALLOW_CROSS=1 cargo clippy --workspace --target x86_64-unknown-linux-gnu --all-targets --locked -- -D warnings   # Linux, from any system
 cargo clippy -p tmds-video --target wasm32-unknown-unknown -- -D warnings # the browser's video encoder
+cargo clippy -p tmds-models -- -D warnings  # alone, so without wgpu
 cargo test --workspace
 cargo build -p tmds-core --target wasm32-unknown-unknown
 ```
@@ -30,6 +32,8 @@ them and says so. Include them with `--include-ignored`. They read:
 |---|---|
 | `TMDS_ROM` | path to your TrackMania DS (USA) ROM, SHA-1 `cb3d7bc711edd63b3a079375bbab719d8f6f1ade` |
 | `TMDS_DECOMP_DIR` | path to a local checkout of the decompilation (uses its `extract/` and `src/`) |
+| `TMDS_GLB_DIR` | `.glb` files to look at in the app's viewer, such as the test with Blender leaves in `TMDS_RENDER_DIR`. Without it `files_that_are_there` checks nothing, and says so |
+| `TMDS_BLENDER` | Blender's program, or several with `;` between them, for `tmds-models`' test with real files (`tests/blender.rs`). Nothing of it is shown |
 
 When they are included and a variable is missing, they **fail**, they never pass silently.
 
@@ -84,9 +88,12 @@ The `tmds` binary (`crates/tmds-cli`) reads your ROM; it refuses any other image
 cargo run -p tmds-cli -- rom info  "C:\path\to\TrackMania DS (U).nds"
 cargo run -p tmds-cli -- rom ls    "C:\path\to\TrackMania DS (U).nds"
 cargo run -p tmds-cli -- saves show "C:\path\to\save.sav"   # the tracks in a save; it is only read
+cargo run -p tmds-cli -- saves add-track --help             # a copy of a save with one more track in it
 cargo run -p tmds-cli -- vfs ls    "C:\path\to\TrackMania DS (U).nds" Scripts/config
 cargo run -p tmds-cli -- vfs cat   "C:\path\to\TrackMania DS (U).nds" Scripts/config/vehicles.luac > vehicles.luac
 cargo run -p tmds-cli -- vfs extract "C:\path\to\TrackMania DS (U).nds" out\vfs   # --force to reuse a non-empty dir
+cargo run -p tmds-cli -- models export "C:\path\to\TrackMania DS (U).nds" sta/easy/0 out\track.glb   # for Blender; also a block, a car, a model
+cargo run -p tmds-cli -- models check out\track.glb   # what a .glb is, and what is different here; needs no ROM
 ```
 
 VFS paths are matched as the game matches them: case-insensitive, `/` or `\` separators. Note that PowerShell 5's
@@ -94,6 +101,8 @@ VFS paths are matched as the game matches them: case-insensitive, `/` or `\` sep
 
 ## Rules
 
+- `tmds` never writes over a DS game, a save, or a file that it reads, also not with `--force`. So every command writes through `crates/tmds-cli/src/writing.rs`, and what programs ask for through
+  `folders.rs` in `tmds-rpc`; both ask `never_over`. A test looks that no command has a way of its own.
 - Never commit game content: no ROM bytes, extracted files, ROM-derived fixtures, or decompilation source.
   Tests read the ROM from `TMDS_ROM`; synthetic test data is built in the test.
 - Formats are specified in `docs/formats/` from the game's code before they are implemented

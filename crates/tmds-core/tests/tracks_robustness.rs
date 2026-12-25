@@ -557,7 +557,7 @@ fn start_point_drop_and_camera() {
     assert_eq!(bodies[0].hzc_path, "graphics/Tracks/sta/Start.hzc");
     // A floor 0.25 above the piece position: the drop hits it, not the ground plane.
     let mesh = floor_hzc(0x400);
-    let d = tracks::drop_start(sp.point, &[(bodies[0].matrix, &mesh)]);
+    let d = tracks::drop_start(sp.point, &[(bodies[0].matrix, &mesh)]).unwrap();
     let hit = d.hit.unwrap();
     assert!(matches!(
         hit.surface,
@@ -573,7 +573,10 @@ fn start_point_drop_and_camera() {
     assert_eq!(d.point[1], hit.point[1] - tracks::DROP_LIFT);
     // Without meshes: the ground plane.
     assert_eq!(
-        tracks::drop_start(sp.point, &[]).hit.map(|h| h.surface),
+        tracks::drop_start(sp.point, &[])
+            .unwrap()
+            .hit
+            .map(|h| h.surface),
         Some(DropSurface::Ground)
     );
     let m = tracks::start_matrix(d.point, sp.direction).unwrap();
@@ -1017,7 +1020,9 @@ fn roles_follow_the_environment() {
 
 /// The drop from the origin onto one mesh at the origin: (triangle, distance).
 fn drop_on(mesh: &Hzc) -> Option<(usize, i32)> {
-    let hit = tracks::drop_start([0; 3], &[(Mtx43::IDENTITY, mesh)]).hit?;
+    let hit = tracks::drop_start([0; 3], &[(Mtx43::IDENTITY, mesh)])
+        .unwrap()
+        .hit?;
     match hit.surface {
         DropSurface::Mesh { body: 0, triangle } => Some((triangle, hit.distance)),
         other => panic!("{other:?}"),
@@ -1068,7 +1073,7 @@ fn the_drop_follows_a_moved_and_turned_body() {
     let mesh = layered_hzc(&[-(1 << 12), 8 << 12], &[0, 1]);
     let mut m = Mtx43::rot_y(4096, 6);
     m.m[3] = [300 << 12, 40 << 12, 500 << 12];
-    let d = tracks::drop_start(m.m[3], &[(m, &mesh)]);
+    let d = tracks::drop_start(m.m[3], &[(m, &mesh)]).unwrap();
     let hit = d.hit.expect("a hit");
     assert_eq!(
         hit.surface,
@@ -1091,8 +1096,12 @@ fn the_last_added_body_hit_wins() {
     let far = floor_hzc(-(5 << 12));
     let below = floor_hzc(-(50 << 12));
     let id = Mtx43::IDENTITY;
-    let surface =
-        |meshes: &[(Mtx43, &Hzc)]| tracks::drop_start([0; 3], meshes).hit.map(|h| h.surface);
+    let surface = |meshes: &[(Mtx43, &Hzc)]| {
+        tracks::drop_start([0; 3], meshes)
+            .unwrap()
+            .hit
+            .map(|h| h.surface)
+    };
     let body = |body| Some(DropSurface::Mesh { body, triangle: 0 });
     assert_eq!(surface(&[(id, &near), (id, &far)]), body(1));
     assert_eq!(surface(&[(id, &far), (id, &near)]), body(1));
@@ -1513,6 +1522,7 @@ fn extreme_drops_never_panic() {
     let base = layered_hzc(&[-(1 << 12), 8 << 12, -(9 << 12)], &[0, 1, 2]);
     let mut points = hostile_vectors(&mut rng, 600);
     points.push([0; 3]);
+    let mut too_many = 0;
     let (mut meshes, mut grounds) = (0usize, 0usize);
     for (i, &point) in points.iter().enumerate() {
         for hostility in 0..4 {
@@ -1554,12 +1564,14 @@ fn extreme_drops_never_panic() {
             } else {
                 hostile_matrix(&mut rng)
             };
-            match tracks::drop_start(p, &[(m, &mesh), (Mtx43::IDENTITY, &base)]).hit {
-                Some(h) if h.surface == DropSurface::Ground => grounds += 1,
-                Some(_) => meshes += 1,
-                None => {}
+            match tracks::drop_start(p, &[(m, &mesh), (Mtx43::IDENTITY, &base)]).map(|d| d.hit) {
+                Ok(Some(h)) if h.surface == DropSurface::Ground => grounds += 1,
+                Ok(Some(_)) => meshes += 1,
+                Ok(None) => {}
+                Err(tracks::TooManyCells) => too_many += 1,
             }
         }
     }
     assert!(meshes > 100 && grounds > 0, "{meshes} {grounds}");
+    eprintln!("{too_many} through too many cells");
 }

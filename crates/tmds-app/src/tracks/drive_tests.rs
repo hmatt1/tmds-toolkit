@@ -6,7 +6,7 @@ use serde_json::{Value as Json, json};
 use tmds_core::ghosts::{Ghost, Medal};
 use tmds_session::made_up;
 use tmds_session::{Buttons, Caller, CarCamera, Check, Does, GhostKey, Status, World};
-use tmds_sim::ghost::{About, Extra, Verdict, read_extra, write_ghost};
+use tmds_sim::ghost::{About, Extra, Verdict, read_extra, write_ghost_driven};
 
 use super::TracksView;
 use super::camera::Mode;
@@ -17,8 +17,16 @@ use crate::test_gpu::gpu;
 use crate::test_ui::{Patience, Window};
 use crate::viewers::SourceView as _;
 
+#[path = "layout_tests.rs"]
+mod layouts;
 #[path = "platform_tests.rs"]
 pub(crate) mod platform;
+#[path = "puzzle_tests.rs"]
+mod puzzles;
+
+/// Beginning again: from where, how shortly, and which try it is.
+#[path = "tries_tests.rs"]
+mod tries_tests;
 
 const SCRIPT: Caller = Caller::Connection(1);
 
@@ -255,7 +263,7 @@ fn from_drive_to_a_file() {
     h.click("Keep it");
     h.up(Key::ArrowUp);
     h.frames(3);
-    h.says("Drive 1 is a ghost now, and not kept on this device.");
+    h.says("Drive 1 is a ghost now, and not stored on this device.");
     h.says("until you close");
     assert!(!h.v.is_driving());
     // Its buttons are tried, and it says so.
@@ -342,7 +350,8 @@ fn the_rate_of_pictures_changes_nothing() {
         let mut h = Hall::made_up();
         h.drive();
         h.up(Key::ArrowUp);
-        // From the beginning, now with this rate.
+        // From the beginning, now with this rate, and with all of the countdown.
+        h.w.host.studio().want_short_countdown(false);
         h.w.seconds = 1.0 / rate as f64;
         h.down(Key::R);
         assert_eq!(h.step(), -181);
@@ -484,10 +493,11 @@ fn the_small_bar() {
     assert!(h.step() < at - 200 && h.status() == Status::Paused);
     h.tap(Key::R);
     h.frames(2);
-    assert!(h.step() < -170 && h.status() == Status::Driving);
+    assert!((-60..-50).contains(&h.step()) && h.status() == Status::Driving);
     h.until(30);
     h.click("Restart");
-    assert!(h.step() < -170);
+    h.frames(1);
+    assert!((-60..-50).contains(&h.step()), "{}", h.step());
     h.until(30);
     h.click("Stop");
     h.says("Stopped before the finish");
@@ -696,7 +706,8 @@ fn the_race_begins_again_from_anywhere() {
     let again = |h: &mut Hall, what: &str| {
         h.tap(Key::R);
         h.frames(3);
-        assert!(h.step() < -160 && h.status() == Status::Driving, "{what}");
+        assert!((-60..-50).contains(&h.step()), "{what}: {}", h.step());
+        assert_eq!(h.status(), Status::Driving, "{what}");
         for card in ["Drive again", "How to drive", "What you hear"] {
             assert!(!h.w.text.contains(card), "{what}: {card}");
         }
@@ -745,7 +756,7 @@ fn the_race_begins_again_from_anywhere() {
         ..Pad::default()
     });
     h.frames(3);
-    assert!(h.step() < -160 && h.status() == Status::Driving);
+    assert!((-60..-50).contains(&h.step()) && h.status() == Status::Driving);
     h.no_problems();
 }
 
@@ -1057,6 +1068,11 @@ fn the_card_has_the_camera_of_whoever_drives() {
         assert!((button.center().y - line(&h, "Smoother picture").center().y).abs() < 6.0);
         assert!(button.right() <= size[0] as f32);
         h.click("Behind the car");
+        // In its first picture egui only measures it, and shows nothing. From the next one on it stays where it is.
+        h.frames(1);
+        let at = line(&h, "Far behind");
+        h.frames(3);
+        assert_eq!(line(&h, "Far behind"), at, "{size:?}: the list jumps");
         h.click("Stays at the finish");
         h.click("Far behind");
         h.frames(2);
@@ -1374,12 +1390,12 @@ fn the_last_drive_can_still_be_kept() {
     finish(&mut h);
     h.click("Leave");
     h.frames(2);
-    h.says("is not kept.");
+    h.says("is not stored.");
     h.says("Drive 1 is a ghost now");
     h.click("Keep the last drive");
     h.frames(3);
     h.says("Drive 2 is a ghost now");
-    assert!(!h.w.text.contains("is not kept."));
+    assert!(!h.w.text.contains("is not stored."));
     h.wait("the check", |h| {
         h.v.playback.state().checks.get(&2) == Some(&Check::Same)
     });
@@ -1434,14 +1450,14 @@ fn leave_offers_the_drive_that_was_left() {
     h.click("Leave");
     h.frames(2);
     h.says(&format!(
-        "Your last drive, {middle}, and your fastest, {fast}, are not kept."
+        "Your last drive, {middle}, and your fastest, {fast}, are not stored."
     ));
     for (i, waits) in [90, 60, 120, 90, 60, 120].into_iter().enumerate() {
         // Every other time nobody hides it.
         if i % 2 == 0 {
             h.click("OK");
             h.frames(2);
-            assert!(!h.w.text.contains("are not kept."));
+            assert!(!h.w.text.contains("are not stored."));
         }
         h.up(Key::ArrowUp);
         h.click("Drive");
@@ -1603,7 +1619,8 @@ fn alone_and_on_a_phone() {
 fn the_keys_fit_a_phone() {
     for width in [340, 390, 519, 560, 1000] {
         let mut h = Hall::made_up();
-        h.w.size = [width, 800];
+        // In a lower one the list of keys scrolls.
+        h.w.size = [width, 880];
         h.frames(3);
         h.click("Drive");
         h.wait("the keys", |h| h.w.text.contains("How to drive"));
@@ -1854,7 +1871,9 @@ fn the_six_cases_by_commands() {
             ..About::default()
         };
         assert!(about.date_utc > Some(20_000), "the day is in it");
-        assert!(file == write_ghost(&d, &about).expect("a file"), "{name}");
+        // Step by step, which nobody can do on the console.
+        let again = write_ghost_driven(&d, &about, Some(tmds_sim::ghost::STEPPED));
+        assert!(file == again.expect("a file"), "{name}");
         println!("{name} on {track}: {is}");
     }
     assert_eq!(h.w.problems, Vec::<String>::new());
@@ -1872,6 +1891,7 @@ fn a_race_by_keys_to_the_finish() {
     h.select(&tracks_by_code(&race));
     h.drive();
     h.up(Key::ArrowUp);
+    h.w.host.studio().want_short_countdown(false);
     h.down(Key::R);
     // The half keeps it away from the edge between two updates.
     h.w.seconds = 1.5 * UPDATE;
@@ -2075,17 +2095,18 @@ fn a_drive_belongs_to_its_track() {
     assert_eq!(import("sta/practice/0")["state"], "done");
 }
 
-/// Races and platform tracks can be driven.
+/// Races, platform tracks and puzzles can be driven. The editor's starter tracks cannot.
 #[test]
 #[ignore = "needs TMDS_ROM"]
-fn drive_is_on_races_and_platform_tracks() {
+fn drive_is_on_every_kind_of_track() {
     let mut h = rom_hall(None);
     for (track, can) in [
         ("sta/extreme/0", true),
         ("des/easy/2", true),
         ("ral/hard/1", true),
         ("pla/practice/0", true),
-        ("puz/practice/0", false),
+        ("puz/practice/0", true),
+        ("tracks/prebuild0", false),
     ] {
         if h.v.select(track).is_err() {
             panic!("no {track}");
@@ -2093,4 +2114,60 @@ fn drive_is_on_races_and_platform_tracks() {
         h.frames(5);
         assert_eq!(h.w.middle_of("Drive").is_some(), can, "{track}");
     }
+}
+
+/// **Only the look.** The same fingers on the same track give the same drive to the last bit, whatever stands in the place of the game's block: the file with its
+/// buttons and its checksums, the ground, and where the medal ghosts are.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_changed_block_changes_no_drive() {
+    use super::my_block_tests::{block, lifted, saved};
+    use tmds_core::pieces::Environment::Stadium;
+
+    let drive = |with_block: bool| {
+        let mut h = rom_hall(None);
+        h.select("sta/practice/0");
+        if with_block {
+            // The start itself, three metres higher.
+            let file = lifted(&saved(&h.v, (Stadium, 0x04), None, false), 3.0);
+            h.v.show_block(&block(file));
+            h.frames(3);
+            h.says("Your block is here");
+            h.says("You have moved the road or a wall.");
+        }
+        h.call("drive.start", json!({ "skin": 0 }));
+        h.frame(Vec::new());
+        h.call("drive.step", json!({ "steps": 180 }));
+        for (steps, left, right) in [
+            (150, false, false),
+            (25, true, false),
+            (120, false, false),
+            (40, false, true),
+            (300, false, false),
+        ] {
+            let held = json!({ "accelerate": true, "left": left, "right": right });
+            h.call("drive.hold", held);
+            h.call("drive.step", json!({ "steps": steps }));
+        }
+        let at = h.wheel(|w| (w.position(), w.kmh(), w.step_now()));
+        let ground = h.ground();
+        h.call("drive.stop", json!({ "keep": true }));
+        h.frame(Vec::new());
+        // Which cars are listed goes by the camera, and that goes to the block at first.
+        h.v.set_mode(Mode::Overview);
+        h.v.playback.seek(400.0);
+        h.frames(3);
+        let ghosts = h.v.ghost_cars();
+        let ghosts: Vec<_> = ghosts.iter().map(|c| (c.key, c.parts)).collect();
+        (at, ghosts, h.file(1), ground)
+    };
+    let (games, mine) = (drive(false), drive(true));
+    assert!(games.0.2 > 400, "it has driven: {:?}", games.0);
+    assert!(!games.1.is_empty(), "there are ghosts");
+    assert_eq!(games.0, mine.0);
+    assert!(games.1 == mine.1, "the ghosts are elsewhere");
+    // Each file is the same drive on the other's ground.
+    assert_eq!(verdict(&games.2, mine.3), Verdict::Same);
+    assert_eq!(verdict(&mine.2, games.3), Verdict::Same);
+    assert!(games.2 == mine.2, "byte for byte");
 }

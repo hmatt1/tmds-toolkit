@@ -603,7 +603,7 @@ One static library `tmds_oracle_m3` (C++). Nothing is copied into the repository
 ### Not run, and why
 
 - Normals (`computeNormals`, `VEC_*`), the grid's derived scales (`initCollisionGrid`'s `FX_Div`/`FX_DivFx64c`/
-  `FX_InvFx64c`), `buildGrid` (spec open question 1): no tmds-core counterpart.
+  `FX_InvFx64c`): no tmds-core counterpart. (`buildGrid` has one since M23, see there.)
 - `atof`: MSL's is not in the decompilation; the host C library's runs in `parseMaterialValues`.
 - The `:tarmac ` value strings: undefined behaviour in the game (no `(`).
 - `TrackPiece` beyond the shape table (models, markers, the detail centre, the inverse matrix), the catalog's Lua
@@ -793,6 +793,36 @@ By reading the editor's code, case 2 can come from a track built in the game, th
 
 The tests also pass optimized, and under MSVC's AddressSanitizer (`CFLAGS` and `CXXFLAGS` = `/fsanitize=address`), each
 test alone and all together.
+
+### The editor at work (M21)
+
+`tests/build_vs_game.rs` builds at random with the ROM's blocks, in the game's editor and with `tmds_core::build`. What runs is the
+game's: `TrackEditor::placeNewPiece` and `commitMove` (`src/editor/track_editor.cpp`), the functions of `EditorGrid` they call, undo and
+redo, and `trackPieceMaxHeight`. A run: `TrackGame::open_editor` with a packed track, then `edit` step by step, and `editor` for the
+slots and the grid.
+
+- **Stand-ins:** the editor's buttons and sounds (empty); `progression->unlockAll` is 1, so that `editorGridIsFull` goes by the number
+  of blocks alone. **The two costs are not compared.**
+- **The hand is ours:** a selected block is turned with `trackPieceRotate` and set down with `trackPieceSetPosition`, as the editor's
+  buttons do it. `trackPiecePlace` would not do: it leaves the pillars as they were.
+- **Compared after each step:** whether the game did it, the blocks and their slots, the block in each cell, full or not. After undo and
+  redo only the blocks: the game puts them into other slots.
+- **Known difference:** Rally's 45 and 57 in one column, in three forms: the two above, and a 45 put into a 57 or its pillars, which
+  `editorGridFindOverlap` does not notice, since a 45 there has no pillars and its own level is taken for one below. The test counts them,
+  and fails for any other.
+
+**A puzzle to solve** (`tests/puzzle_vs_game.rs`): the same in mode 7, for all 15. `TrackGame::open_puzzle` opens one as `TrackEditor::enter` does: `editorUiLoadLayout` reads the
+stock into the bar, and `editorGridAddPieces` locks the given blocks. The game counts its stock itself (`editorUiOnPiecePlaced`, `editorUiOnPieceRemoved`).
+
+- **Compared after each step** of putting, moving, turning, taking away and *clear all* (`editorGridClear`): the blocks and their slots, the block in each cell, the ten slots of the bar with what is
+  left. After undo and redo the blocks and the stock; then both go on from the game's slots.
+- **At the end of a round** the game's blocks go to the race's track as `EditorTestDrive::startTestDrive` gives them to it, and are compared with `TrackLibrary::solution`: every block, checkpoint, line and the start.
+- **No difference:** 27,557 blocks put, 9,945 moved, 5,828 turned, 5,758 taken away, 2,000 replaced, 425 times all cleared, 70,678 steps undone and 38,559 done again; 5,494 refused for a given block or its
+  pillars, 682 for sticking out; 120 test drives begun.
+- **Two rules are read, not run,** since they are in the middle of long functions for the stylus: the hand takes no given block (`TrackEditor::handleInput`; the glue looks at the same `TrackPiece::fixed`), and the bar gives
+  none at 0 (`editorUiUpdate`). **The second one the real game has shown** in an emulator, in A1 (2026-12-24): with all 8 straights placed it gives no ninth, not for the place of another straight either. There it also
+  refused a block on the given finish and on the start, and a straight over a curve gave the curve back.
+- **What is meant to differ:** after *clear all* the game has nothing to undo; ours has.
 
 ### Not run, and why
 
@@ -1488,12 +1518,29 @@ $env:TMDS_ROM = "C:\path\to\TrackMania DS (U).nds"
 cargo test -p tmds-oracle --test custom_core_vs_game --test saves_core_vs_game -- --include-ignored
 ```
 
+## M21: tracks into a copy of a save
+
+L2 for `NewTrack::pack` and `SaveCopy` ([studio/into-the-game.md](studio/into-the-game.md)), on the libraries of M4 and M8; nothing new is built for it. Tests:
+`tests/into_the_game.rs`.
+
+| tmds-core | The game's code |
+|---|---|
+| `NewTrack::pack`: all bytes | `trackLoaderPack`, for the 123 tables through `editorGridAddPieces` |
+| `SaveCopy::add`, `replace`, `remove`: **the whole chip**, 65 536 bytes, and the place | `storeTrack`, `deleteTrack`, `writeTrack`, `SaveTables::save` |
+| what comes out is a good save | `SaveTables::load` resets and repairs nothing, `readTrack` gives every track |
+
+**What it established (2026-12-24): no difference.** 123 tables with 6478 pieces, 9000 made-up tracks with all 402 ids, 7560 tracks at every place in every size, 1200
+changes in any order with 55 400 tracks read back.
+
+**Not the game's word:** the letters of its keyboard and the 10 characters are read from its source, not run. The bit "a track has been saved" is set by the editor, not by
+the code that runs here, and we leave it alone.
+
 ## M10: driving
 
 **Bit for bit, as far as tested.** `tmds-sim` was compared with the game without any tolerance, in two ways, and no difference was found:
 with the game's own code, rebuilt for the PC from a decompilation, on all 90 races, the 33 other built-in tracks, every block of the editor and
-400 made-up layouts; with the original game in an emulator: 186 recorded runs, all 90 races, all 15 platform tracks and 7 puzzles as they are given to the finish,
-635,516 steps, with loops, half loops, a speed trap, several laps, crashes and respawns. The emulator runs did not include your own tracks. No real Nintendo DS was compared. Where the game would write outside its own memory (a sixth nearby piece), the simulation stops.
+550 made-up layouts; with the original game in an emulator: 206 recorded runs, all 90 races, all 15 platform tracks and 7 puzzles as they are given to the finish, one puzzle with the missing blocks placed, and 19 tracks that are not in the game (one built in its editor, 18 made up),
+681,387 steps, with loops, half loops, a speed trap, several laps, crashes and respawns. No real Nintendo DS was compared. Where the game would write outside its own memory (a sixth nearby piece), the simulation stops.
 
 L2 for M10: `tmds-sim`, a race update computed exactly, against the game's own `RaceModeRace::update`, host-built, and in it
 `updateRace` with everything that can influence the drive. Module `tmds_oracle::sim` (`SimGame`); tests
@@ -1577,7 +1624,10 @@ the start. In the order they were made:
 | `platform_tracks_agree_to_the_finish`, `puzzles_as_given_agree_to_the_finish` (`drives_vs_game.rs`, 2026-12-24) | whole drives to the finish that a search has found (`tmds-sim/examples/find_drive.rs`): all 15 platform tracks, and 7 puzzles without a block placed | 220 514 and 39 528 updates; 14 with respawns |
 | `x_at_the_first_ring_begins_again` (the same) | X at a ring that is the only checkpoint so far, on StadiumC2, and then to the finish; and `pla-practice-0-y`: Y after two respawns, and two more that count | 3788 and 9169 updates |
 | `every_block_agrees` (`blocks_vs_game.rs`, 2026-12-24) | all 469 collision shapes that the editor offers, turned each way: 1876, each touched at least 10 times by a wheel and once by a corner of the body, or the test fails | 22 560 moments and more, 2 928 939 updates |
-| `blocks_that_no_track_has_agree`, `odd_tracks_agree`, `which_blocks_no_track_has` (`blocks_vs_game.rs`, 2026-12-24) | the 71 collision shapes that can be built with and are on none of the 123 tables; 240 layouts of any blocks anywhere, also in each other, without a finish or a checkpoint | 2 213 358 and 1 347 988 updates. On 15 layouts a block stays on beside the start ([physics.md](formats/physics.md) 9.4) |
+| `blocks_that_no_track_has_agree`, `odd_tracks_agree`, `which_blocks_no_track_has` (`blocks_vs_game.rs`, 2026-12-24) | the 71 collision shapes that can be built with and are on none of the 123 tables; 240 layouts of any blocks anywhere, also in each other, without a finish or a checkpoint | 2 213 358 and 1 347 988 updates, from the defined start on |
+| `odd_tracks_with_laps_agree` (the same) | 150 more of them that begin with a multilap block: 119 with a finish of its own beside it, 79 without a checkpoint, 28 with 0 laps, some with a second such start | 1 138 716 updates; 1891 laps ended at a start and 1710 at a finish |
+| `blocks_in_no_track_are_driven_over_in_one_go` (the same) | the 24 blocks that no table has in any form, on three tracks of ours, each touched | 19 201 updates; the same in the emulator |
+| `a_track_with_0_laps_never_ends` (`sim_vs_game.rs`, 2026-12-24) | the 26 tables with laps, set to 0 laps | 818 913 updates, 108 laps, no finish |
 | `saved_states_go_on_exactly` | the state put into a race just begun: now and then, and after every single update | 290 642 updates with 1975 restores; 24 500 updates with one each |
 | `long_random_runs_agree` | 20 000 updates per drive, any driver | 1 129 620 updates in 20 s; longer runs on demand. 2026-12-23: **1 443 801 923 updates** (6700 hours of driving) in 103 423 drives, 46 853 finishes, 105 sixth pieces |
 
@@ -1607,16 +1657,16 @@ round both to 0, for every number but the most negative one.
   stays on `des/hard/0` until about update 346. The car is the same all the time (`a_reset_in_the_first_update_after_the_menu`, 12 drives on
   each of 131 tables; found by the long random runs). So on every built-in track the defined start (physics.md 9.4) gives the same drive as
   the game's own way through the menu.
-- On an own track the second piece can also move the car as it settles: on 1 of 160 made-up layouts, by a few raw units. On 3 of them a second piece
-  was on, and on 2 of those it stayed on after Y. The comparison of the drives begins at the defined start on both sides.
+- An own track is led past the ghost menu (`RaceModeRace::enter`), so none of this is there. The host build does the same since 2026-12-24 (`GameRaceTrack::is_own`); before that it led them through the menu, and on 10 of 240
+  odd layouts the car then stood a few raw units elsewhere.
 
 ### Traces from an emulator
 
 The second witness is the real game in an emulator ([emulator-trace.md](studio/emulator-trace.md)). `tests/sim_vs_emulator.rs`
 reads the tool's files as they are (`tmds-emulator-trace`, version 1): exactly those in `tests/emulator_traces.txt`, all of which have to be there, unchanged. A new one is compared once it is in that list.
 
-**Result (2026-12-24): 186 traces, 635 516 steps, no difference**, with all 15 platform tracks to the finish (220 514 steps, 14 of them with retries) and 7 puzzles as they are given (39 294). In the 24 new ones the game's counts of retries, laps
-left and checkpoints are compared, too, in 267 658 steps. The numbers that follow are those of the 162 traces of 2026-12-23. In each step 139 numbers that the simulation works out, 136 of which change somewhere
+**Result (2026-12-24): 206 traces, 681 387 steps, no difference**, with all 15 platform tracks to the finish (220 514 steps, 14 of them with retries), 7 puzzles as they are given (39 294), one with ten blocks placed in the game's own editor (930) and 19 own tracks out of made-up saves (one built in the game's editor and driven to its finish, 18 made up by a program, among them the 24 blocks that no track of the game has, one without a finish and one with 0 laps; 44 941; their files are in the folder `own`, with the track itself in the header). In the 25 new ones the game's counts of retries, laps
+left and checkpoints are compared, too, in 268 588 steps. The numbers that follow are those of the 162 traces of 2026-12-23. In each step 139 numbers that the simulation works out, 136 of which change somewhere
 in the traces; the car's 127 constants; and the 5 numbers of the input. All three cars, all 90 races, each to the finish at least once; about
 320 000 different steps. In them: 46 492 steps in the air, 30 172 with air control, 2102 with a crash (781 with several corners), 6596 on a boost, 2599 on
 a loop, 3153 on a half loop, 561 under a speed trap, 970 upside down, 2229 at the world's edge, 45 813 with lost grip, 1588 in reverse, 15 that put the car
@@ -1677,13 +1727,13 @@ misses a few pictures of the button file; how many is pinned too.
 | `desert-landing` | 2600 | 1 checkpoint |
 | `rally-finish` | 1997 | 1 checkpoint, finish in step 1897 at 28.797 s, end 99 steps later |
 
-**Not reached by any trace:** a puzzle with blocks placed, the editor's own test drive, your own tracks.
+**Not reached by any trace:** the free editor's own test drive.
 
 ### Not run, and why
 
 - **Wireless and hot seat:** later rounds. **A test drive from a placed piece** (physics.md 8.4).
 - **Your own tracks in the emulator.** With the host build they are compared (`own_tracks_agree`), but the layouts are made of the game's
-  tables; no track that a person built was driven. Puzzle and test drive get the race's placement; the editor's grid can place pieces 57 and 45 otherwise ("The editor's route").
+  tables; of tracks that were built by hand one was driven, in an emulator as well. Puzzle and test drive get the race's placement; the editor's grid can place pieces 57 and 45 otherwise ("The editor's route").
 - **After a sixth near piece:** the game's behaviour is undefined, both sides stop.
 - **The model's height:** see above. **Surface 4** is on no mesh of the game; only made-up wheels stand on it.
 - **`castSegment`, box and sphere shapes, debug drawing:** no part of an update in a race.
@@ -1708,6 +1758,42 @@ cargo run --release -p tmds-sim --example speed -- $env:TMDS_ROM
 # How often a sixth near piece ends a drive (needs no decompilation):
 $env:TMDS_SIM_DRIVES = 3000
 cargo test --release -p tmds-oracle --test sim_census -- --ignored --nocapture
+```
+
+## M23: blocks of one's own
+
+What [own-blocks.md](studio/own-blocks.md) rests on (2026-12-24).
+
+**The grid of a `.hzc`** (`tests/hzc_core_vs_game.rs`): the game's own `createGrid` with `buildGrid`, `triangleOverlapsUnitCube` and `clipPolygonToPlane`, cut from the decompilation into the track reference, which has its real
+`initCollisionGrid` and the divider (`tracks::game_build_grid`). It is asked for a mesh only if no triangle can come to lie in a cell outside: the game has no check there.
+
+- All 771 files: the 328 678 links and 208 008 cells are the same from the game's code, from `Grid::build`, and in the file. Each file is written again byte for byte.
+- 4000 made-up meshes, 2847 of them flat along an axis: 1 556 237 links, no difference.
+
+**Own kinds beside the game's blocks** (`tests/own_kinds_vs_game.rs`). In a copy of the catalog's script, in memory, spare blocks of the same footprint get other models, and in Rally other pillars. So the game's own `raceTrackLoad` has blocks with numbers and shapes of
+their own, as if they had been added; or one with other shapes, as if it had been replaced.
+
+- One replaced number, 63 blocks in the three environments, among them every start, finish and checkpoint: 3494 tracks, 145 631 pieces, 23 140 pillar parts. Places, variants, names of the shapes, whose mesh each pillar has, and the grid are the same. Only the block's own shapes are others there, as in a real copy.
+- **Rally's numbers with common pillars,** each of the six and 0x39 replaced, close together: 1013 tracks, 12 365 pillar parts, 2292 times an own kind and another number with one pillar's mesh, the same.
+- **On the game's own tracks,** at all 29 pairs of such blocks within two cells (10 tracks), one of the two replaced and then the other: 55 tracks placed the same, and 3480 drives from made-up moments with both of them near, 417 600 updates, no difference. In 343 543 of them a pillar was where another block's is. **983 of the 3480 drives would come out otherwise if
+  the replaced block had pillars for itself.**
+- One and two added numbers beside the block they stand for, 24 blocks: 4800 tracks, 199 475 pieces, 24 495 pillar parts, the same. **Counted by the number of the game's block alone, 3912 of these tracks would come out otherwise,** and 4595 times an own kind without a shape of its
+  own would share its mesh with the game's block beside it. There no mesh, of a block or a pillar, is ever shared by two kinds of one number.
+- 300 such tracks driven in the game's race code and in `tmds-sim`, on shapes made from seeds: 2 249 491 updates, 509 184 of them on an own kind and 7401 on two kinds at once, no difference in any number.
+- **Own shapes under starts and checkpoints:** 360 tracks, 32 blocks with such a role. The first place of the car after the game's own drop, 174 times onto an own shape, and 1189 returns onto one, each followed by a drive: 702 000 updates, no difference.
+- **The drop through ever smaller cells** (`tracks_core_vs_game.rs`, `drops_through_tiny_cells_agree`): the same place in the game's code and here, from cells of 1 m down to a sixth of 1/4096 m. Above 65 536 cells on the way `VEC_Normalize` gives no direction, and the shape is missed on both sides.
+- **Not compared:** Rally's 0x39 and 0x2d, where the game goes by the number (the 0x39 first, and pillars of a 0x2d that stop above one), as added blocks; and the balloons.
+
+**The real game in an emulator** (`own_blocks_agree_with_the_real_game`): the 34 drives over nine changed copies of [real-ds.md](studio/real-ds.md) 2, and six over two more: Rally A4 with 0x2d replaced beside the game's 0x4c, and the other way round, where the car runs into the pillars that both have. And three over a copy made by `tmds blocks into-game` with two blocks at once ([own-blocks.md](studio/own-blocks.md) 7.4). Now the simulation has the unchanged game with the same shapes laid over the track. 61 955 steps, 16 789 805 numbers, no difference. **On the game's own blocks
+each of the 43 is another drive,** also those in Desert and Rally; and each of the six with common pillars is another one if the replaced block has pillars for itself.
+
+**Lifted blocks in the real game** (`lifted_blocks_agree_with_the_real_game`, [studio/block-editor.md](studio/block-editor.md) 2.3): 13 copies with blocks that were changed by the block editor's three rules. In eleven it is the plain straight: five are lifted, three in Stadium, one in Desert, one in Rally; and in each environment one has a hill with the engine off, grass, gravel, sand and a boost on it, and one is level with gravel and sand. Two more have five kinds of blocks changed at once, on a track made for them, with dips, holes, a block of two cells and an end 8 m up; the test makes those out of their `recipe.json`. The test makes the shapes anew out of the game's own by the rule, holds them against
+the files in the copies byte for byte, and drives the 31 drives on them: 28 254 steps, 7 656 834 numbers, no difference, among them 146 steps with a crash, 1015 on a boost, 578 with the engine off, and with most wheels on grass, gravel and sand 6506, 432 and 2044. On the game's own straight each is another drive. Traces and shapes are in `lifted` in the folder below; the list is `tests/lifted_block_traces.txt`.
+
+```powershell
+cargo test --release -p tmds-oracle --test hzc_core_vs_game --test own_kinds_vs_game -- --include-ignored --nocapture   # TMDS_ROM, TMDS_DECOMP_DIR
+$env:TMDS_OWN_BLOCK_TRACES = "C:\path\to\folder"   # with `traces` and `shapes`; the list is tests/own_block_traces.txt
+cargo test --release -p tmds-oracle --test sim_vs_emulator -- --ignored --nocapture own_blocks lifted_blocks
 ```
 
 ## M14: the sounds of a race
@@ -1754,7 +1840,7 @@ cargo test --release -p tmds-app sounds::race_tests -- --include-ignored --nocap
 
 ## M17: the explained step
 
-`tmds_sim::record` takes a step apart into the game's rules and works each of them out once more. `tests/record_vs_game.rs` of tmds-session does that in every step of all traces of the real game: 186 traces, 638 573 steps, 42 957 820 equations of 105 rules,
+`tmds_sim::record` takes a step apart into the game's rules and works each of them out once more. `tests/record_vs_game.rs` of tmds-session does that in every step of all traces of the real game: 206 traces, 684 445 steps, 46 068 038 equations of 105 rules,
 no difference (2026-12-24). The formulas that people read are worked out from their text beside it, with the same numbers and with every input changed, and agree within the game's rounding. The two rules that never come up are the spring steering, which no car of the game has; `tmds-sim/tests/record.rs` has them with a changed car. That the simulation's numbers are the game's is M10's comparison.
 
 ```powershell
@@ -1773,7 +1859,7 @@ L2 for M15: [formats/studio-ghost.md](formats/studio-ghost.md), implemented in `
 | `ghost_files_are_the_games_own` (`sim_vs_game.rs`) | Both sides drive the same buttons. Our file against the game's `RecordingManager`: every byte of the records, finish time, table. Then each file is read back, driven again from its buttons, and compared with the first drive | 213 drives on all 131 tables: 12.5 MB of records, 60 finishes, 18 with respawns, 81 after a restart, 15 with several laps, 36 longer than the game's buffer |
 | the same, second half | The game's own `loadFile` and `readFrame` on every file: header, table, the car of every record; nothing after the last one, so it never sees our block | 213 files, 877 026 records |
 | `the_six_drives_as_ghost_files` (`sim_vs_emulator.rs`) | The six button files: written, read, driven again; finish, checkpoints and respawns of the real game | 6 |
-| `emulator_traces_agree` | The buttons of every trace as a ghost file: driven again, and each record within 15 raw of the real car | 186 |
+| `emulator_traces_agree` | The buttons of every trace as a ghost file: driven again, and each record within 15 raw of the real car | 206 |
 | `medal_ghosts_have_no_block` | None of the ROM's ghosts is taken for one of ours, not for a damaged one either | 270, 259 of them with leftover bytes |
 | `own_tracks_agree`, ghosts | A ghost that brings its layout is driven again on the track made of the file alone: same places, meshes, car and drive | 160 made-up layouts |
 | the same, fingerprints | Every built-in table, and the same one with its pieces in the order in which the game's editor saves them (M8), have one fingerprint; no two tables have the same | 131 tables, 9 of them with another order |

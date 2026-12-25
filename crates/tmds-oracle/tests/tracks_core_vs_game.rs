@@ -387,7 +387,7 @@ fn same_drop(
         .drop_from(from)
         .unwrap_or_else(|e| panic!("{what}: drop from {from:?}: {e}"))
         .map(|h| (h.on, h.triangle, h.distance, h.point));
-    let core = tracks::drop_start(from, meshes).hit.map(|h| {
+    let core = tracks::drop_start(from, meshes).unwrap().hit.map(|h| {
         (
             core_surface(h.surface),
             core_triangle(h.surface),
@@ -470,6 +470,76 @@ fn start_and_drop_agree_on_every_rom_track() {
     eprintln!(
         "starts: 123 respawn points, directions, drops and start matrices identical; hits on {on:?}"
     );
+}
+
+/// The drop onto a start whose grid has ever smaller cells, down to a sixth of 1/4096. The game walks through each of them, up to 65 536: from there on its own
+/// `VEC_Normalize` has no direction any more, so it stays in the first cell and misses the shape. Both must land in the same place all the way.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_DECOMP_DIR"]
+fn drops_through_tiny_cells_agree() {
+    use tmds_core::hzc::{Grid, Link, NONE};
+    built();
+    let t = &core_tracks()[0];
+    let start = t.start.as_ref().expect("a start");
+    let (body, hit) = (&start.bodies[0], start.drop.hit.expect("a hit"));
+    let file = mesh(&body.hzc_path);
+    // The road is level there, and the track does not turn a piece about any other axis than the vertical.
+    let road = hit.point[1] - body.matrix.m[3][1];
+    let mut hits = Vec::new();
+    let mut from = start.point.point;
+    from[1] += 0x1800;
+    for (size, cells) in [
+        (0x4000, 4u32),
+        (0x1000, 16),
+        (0x400, 64),
+        (0x100, 32),
+        (0x100, 256),
+        (64, 100),
+        (64, 102),
+        (64, 128),
+        (1, 6),
+    ] {
+        let mut odd = file.clone();
+        let last = file.triangles.len() as u16 - 1;
+        let mut grid = Grid {
+            cells: vec![NONE; cells as usize],
+            dims: [1, cells, 1],
+            min: [-0x100000, road - size / 2, -0x100000],
+            size: [0x200000, size, 0x200000],
+            // Every triangle in the cell with the road.
+            links: (0..=last)
+                .map(|t| Link {
+                    triangle: t,
+                    next: if t == last { NONE } else { t + 1 },
+                })
+                .collect(),
+        };
+        grid.cells[cells as usize / 2] = 0;
+        odd.grid = Some(grid);
+        let bytes = odd.to_bytes().expect("a file");
+        let mut files = vfs_files(|p| {
+            [".luac", ".dcsc", ".hzc", ".bin"]
+                .iter()
+                .any(|e| p.ends_with(e))
+        });
+        for (path, data) in &mut files {
+            if path.eq_ignore_ascii_case(&body.hzc_path) {
+                *data = Some(bytes.clone());
+            }
+        }
+        let files = TrackFiles::new(files, sine_table()).unwrap();
+        assert_eq!(files.refused(), []);
+        let mut g = open(&files);
+        game_load(&mut g, &t.source, &t.table, 0);
+        g.restart().unwrap();
+        let what = format!("{cells} cells in {size}");
+        let on = same_drop(&what, &g, from, &[(body.matrix, &odd)]);
+        hits.push(on.unwrap_or_else(|e| panic!("{e}")).map(|h| h.0));
+    }
+    eprintln!("drops through tiny cells: {hits:?}");
+    let road = Some(GameSurface::StartPiece);
+    assert_eq!(hits[..7], [road; 7]);
+    assert!(!hits[7..].contains(&road));
 }
 
 /// The drop from many points around each start piece, not only the one the race uses: shape order, equal distances and

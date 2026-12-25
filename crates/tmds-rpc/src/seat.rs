@@ -10,16 +10,18 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value as Json, json};
 use tmds_core::tracks::{TrackKind, TrackSource};
+use tmds_models::Light;
+use tmds_models::wanted::{self, Refused, Wishes};
 use tmds_session::{
     Answer, AppHello, Caller, CommandKind, CommandsGet, CommandsList, Error, EventName,
-    EventsSubscribe, JobId, JobState, JobsCancel, JobsWait, Kind, Moment, Options, Session, Spec,
-    TracksGet, TracksList, TracksLook, TracksOpen, Waiting, can_drive, clean_text, read, spec,
-    specs, to_base64, track_title,
+    EventsSubscribe, JobId, JobState, JobsCancel, JobsWait, Kind, ModelLight, ModelsExport, Moment,
+    Options, Session, Spec, TracksGet, TracksList, TracksLook, TracksOpen, Waiting, can_drive,
+    clean_text, read, spec, specs, to_base64, track_title,
 };
 
 use crate::desk::{API, Rights};
 use crate::folders;
-use crate::headless::{Tracks, environment, kind};
+use crate::headless::{Tracks, environment, failed, kind};
 use crate::help::{help, leave_out_names};
 use crate::picture::Look;
 
@@ -36,6 +38,12 @@ pub trait Host {
     /// # Errors
     /// The track's, or no game is open.
     fn open(&self, track: TrackSource, balloon: Option<u8>) -> Result<JobId, Error>;
+
+    /// What cars drive on where the open track lies, with these balloons.
+    ///
+    /// # Errors
+    /// No track is open, or it cannot be driven on.
+    fn world(&self, balloon: u8) -> Result<tmds_sim::World, Error>;
 
     /// What a video would come to, by the parameters of `video.get_plan`. `not_ready`: it is asked again.
     ///
@@ -185,7 +193,7 @@ impl Seat {
         if params.is_null() {
             params = json!({});
         }
-        no_videos(spec.name, host.session().has_window())?;
+        not_for_programs(spec.name, &params, host.session().has_window())?;
         Rights::default().check(&spec.needs(&mut params))?;
         if spec.of_the_host {
             return self.of_the_host(host, spec, params, options);
@@ -341,8 +349,8 @@ impl Seat {
         };
         let answer = match spec.name {
             "app.hello" => self.hello(host, read(params)?),
-            "commands.list" => Ok(list(&read(params)?)),
-            "commands.get" => get(&read(params)?),
+            "commands.list" => Ok(list(&read(params)?, host.session().has_window())),
+            "commands.get" => get(&read(params)?, host.session().has_window()),
             "jobs.wait" => {
                 let JobsWait { job } = read(params)?;
                 let Some(job) = job else {
@@ -397,6 +405,7 @@ impl Seat {
                 self.remember(&answer);
                 Ok(answer)
             }
+            "models.export" => models_export(host, self.who, params),
             "library.list" => {
                 let text = "the library is read by the program that the person has started";
                 Err(Error::unavailable("no_library", text))
@@ -483,19 +492,83 @@ fn needs_app() -> Error {
     Error::unavailable("needs_app", text)
 }
 
-/// Saving videos is not for programs yet, wherever they are (`docs/studio/scripting.md` 8.7): the app would write a large file for them, and nobody can say there where it may.
+/// What a program cannot do yet where it has joined the app, each with a sentence that says what can be done instead. **Whatever nobody has thought through for a
+/// project that a person works in belongs here,** and not into the app untried (`docs/studio/scripting.md` 8.6). And what needs the app, without it.
 ///
 /// # Errors
 /// `unavailable`, for these commands.
-pub(crate) fn no_videos(method: &str, joined: bool) -> Result<(), Error> {
-    match (method, joined) {
-        ("video.export", true) => {
-            let text = "programs cannot save videos yet: ask the person to press Save as video in the app, which saves what is on the screen";
-            Err(Error::unavailable("the_persons", text))
-        }
-        ("video.get_plan" | "video.export", false) => Err(needs_app()),
-        _ => Ok(()),
+pub(crate) fn not_for_programs(method: &str, params: &Json, joined: bool) -> Result<(), Error> {
+    if !joined {
+        return match method {
+            "video.get_plan" | "video.export" => Err(needs_app()),
+            _ => Ok(()),
+        };
     }
+    let text = match method {
+        "video.export" => {
+            "programs cannot save videos yet: ask the person to press Save as video in the app, which saves what is on the screen"
+        }
+        "models.export" => {
+            "programs cannot save 3D models out of the app yet: do it in a studio of your own, without joining, or ask the person to press Save as 3D model"
+        }
+        m if m.starts_with("build.") => {
+            "tracks and puzzles that are built in the app are the person's for now: build in a studio of your own, without joining"
+        }
+        "drive.start" if !params["place"].is_null() => {
+            "trying a track from any place belongs to the builder, which is the person's for now: leave place out"
+        }
+        _ => return Ok(()),
+    };
+    Err(Error::unavailable("the_persons", text))
+}
+
+/// Whether a program that has joined cannot use this command at all.
+pub(crate) fn is_refused(method: &str) -> Option<String> {
+    let e = not_for_programs(method, &Json::Null, true).err()?;
+    Some(e.message)
+}
+
+/// A 3D model, as the bytes of its file.
+fn models_export(host: &dyn Host, who: Caller, params: Json) -> Result<Json, Error> {
+    let p: ModelsExport = read(params)?;
+    let own = host.session().own_track(&p.what, who);
+    let own = own.transpose().map_err(|e| e.with("field", "what"))?;
+    let what = crate::what(&p.what);
+    if own.is_none() && what.is_none() {
+        let text = format!("what: name {}", wanted::EXAMPLES);
+        return Err(Error::invalid(text).with("field", "what"));
+    }
+    let wishes = Wishes {
+        raised: p.raised,
+        distance: p.distance,
+        collision: p.collision,
+        landscape: p.landscape,
+        time_of_day: p.time_of_day.map(Into::into),
+    };
+    let game = host.tracks()?;
+    let made = match (&own, &what) {
+        (Some(track), _) => game.model_of_own(track, &wishes),
+        (None, Some(what)) => game.model(what, &wishes),
+        (None, None) => Err(Refused::NotFound("there is no such thing".into())),
+    };
+    let made = made.map_err(|e| match e {
+        Refused::NotFound(why) => Error::new(Kind::NotFound, why),
+        Refused::Wish(why) => Error::invalid(why),
+        Refused::Unreadable(why) => failed(why),
+    })?;
+    // Never a file with something missing that nobody was told of.
+    if let Some(problem) = made.problems.first() {
+        return Err(failed(problem.clone()));
+    }
+    let light = match p.light {
+        ModelLight::Game => Light::Game,
+        ModelLight::Program => Light::Program,
+    };
+    let file = made.write(light, made.first_look());
+    let file = file.map_err(|e| failed(e.to_string()))?;
+    Ok(
+        json!({ "name": made.name, "triangles": file.triangles, "lost": file.lost, "bytes": to_base64(&file.bytes) }),
+    )
 }
 
 /// The command, or that there is none.
@@ -555,7 +628,7 @@ fn tracks_look(host: &dyn Host, p: TracksLook) -> Result<Json, Error> {
     let race = race.ok_or_else(|| Error::needs("track", "no track is open"))?;
     let world = match race.world() {
         Some(w) => w.clone(),
-        None => host.tracks()?.world(race.source, race.balloon)?,
+        None => host.world(race.balloon)?,
     };
     let (png, mut told) = crate::picture::draw(session.state(), &world, &look)?;
     told["png"] = to_base64(&png).into();
@@ -571,7 +644,7 @@ fn word(s: &JobState) -> &'static str {
 }
 
 /// The commands that fit, with a sentence each.
-fn list(p: &CommandsList) -> Json {
+fn list(p: &CommandsList, joined: bool) -> Json {
     let words: Vec<String> = p
         .find
         .iter()
@@ -584,7 +657,8 @@ fn list(p: &CommandsList) -> Json {
             .as_ref()
             .is_none_or(|g| s.name.split('.').next() == Some(g));
         let text = format!("{} {}", s.name, s.words()).to_lowercase();
-        in_group && words.iter().all(|w| text.contains(w.as_str()))
+        let is_there = !joined || is_refused(s.name).is_none();
+        is_there && in_group && words.iter().all(|w| text.contains(w.as_str()))
     };
     let one = |s: &Spec| json!({ "method": s.name, "changes": s.changes(), "undo": s.can_be_undone(), "words": first_sentence(&s.words()) });
     let all: Vec<Json> = specs().filter(fits).map(one).collect();
@@ -597,7 +671,7 @@ pub fn first_sentence(text: &str) -> &str {
 }
 
 /// Everything about a command.
-fn get(p: &CommandsGet) -> Result<Json, Error> {
+fn get(p: &CommandsGet, joined: bool) -> Result<Json, Error> {
     let found = spec(&p.method).and_then(|s| Some((s, help(s.name)?)));
     let (s, h) = found.ok_or_else(|| {
         Error::new(
@@ -606,6 +680,8 @@ fn get(p: &CommandsGet) -> Result<Json, Error> {
         )
     })?;
     let example: Json = serde_json::from_str(h.example).unwrap_or_default();
+    let refused = joined.then(|| is_refused(s.name)).flatten();
+    let needs = refused.or_else(|| h.place.words().map(str::to_owned));
     Ok(json!({
         "method": s.name,
         "changes": s.changes(),
@@ -616,7 +692,7 @@ fn get(p: &CommandsGet) -> Result<Json, Error> {
         "returns": h.returns,
         "example": { "method": s.name, "params": example },
         "dry_run": s.has_dry_run(),
-        "needs": h.place.words(),
+        "needs": needs,
         "strangers": h.strangers,
     }))
 }

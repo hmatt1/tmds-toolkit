@@ -1,13 +1,17 @@
 //! From a packed track to a placed one, and what it lacks for a race to the end (`docs/formats/custom-tracks.md` §2, §5).
 
+use std::sync::Arc;
+
 use super::CustomError;
 use super::header::{Note, TrackHeader};
 use super::packed::PackedTrack;
+use crate::blocks::OwnBlock;
+use crate::ghosts::TrackLayout;
 use crate::hzc::Hzc;
 use crate::pieces::{Catalog, Role};
 use crate::tracks::{
-    CollisionBody, CustomSource, PlaceOptions, TimeOfDay, Track, TrackError, TrackLibrary,
-    TrackSource, place, vfs_model_exists,
+    CollisionBody, CustomSource, KindSums, Medals, PlaceOptions, Placement, TimeOfDay, Track,
+    TrackError, TrackKind, TrackLibrary, TrackSource, Wears, place_wearing, vfs_model_exists,
 };
 use crate::vfs::Vfs;
 
@@ -48,7 +52,7 @@ fn count(t: &PackedTrack, catalog: &Catalog, roles: &[Role]) -> usize {
 }
 
 /// Whether the start is a multilap block: the first start or multilap piece is the start.
-fn starts_multilap(t: &PackedTrack, catalog: &Catalog) -> bool {
+pub(super) fn starts_multilap(t: &PackedTrack, catalog: &Catalog) -> bool {
     let Some(env) = t.header.environment else {
         return false;
     };
@@ -127,15 +131,52 @@ impl CustomTrack {
         time_of_day: Option<TimeOfDay>,
         options: PlaceOptions,
     ) -> Result<Self, CustomError> {
-        Self::load_with(
+        Self::load_wearing(
             lib,
             source,
             packed,
             time_of_day,
             options,
             &vfs_model_exists(vfs),
-            &|b| crate::tracks::read_collision(vfs, b),
+            &|p, b| crate::tracks::read_collision(vfs, p, b),
+            &Wears::default(),
         )
+    }
+
+    /// The track of a layout, with the blocks of one's own that it names, out of `blocks`. It is shown by day, and has no goals.
+    ///
+    /// # Errors
+    /// As [`CustomTrack::load`]; [`CustomError::MissingBlock`]; and [`CustomError::Layout`] if [`TrackLayout::of`] would not write it like that: only now is it
+    /// known which shapes are driven on.
+    pub fn load_layout(
+        lib: &TrackLibrary,
+        vfs: &Vfs<'_>,
+        layout: &TrackLayout,
+        is_platform: bool,
+        options: PlaceOptions,
+        blocks: &[Arc<OwnBlock>],
+    ) -> Result<Self, CustomError> {
+        let environment = layout.environment();
+        let mut find = |kind: &KindSums| {
+            let mut all = blocks.iter().filter(|b| Some(b.environment) == environment);
+            let found = all.find_map(|b| kind.found_in(b));
+            found.ok_or(CustomError::MissingBlock(kind.stands_for))
+        };
+        let (packed, wears) = layout.to_track_with(is_platform, &mut find)?;
+        let own = Self::load_wearing(
+            lib,
+            CustomSource::Layout(layout.fingerprint()),
+            &packed,
+            None,
+            options,
+            &vfs_model_exists(vfs),
+            &|p, b| crate::tracks::read_collision(vfs, p, b),
+            &wears,
+        )?;
+        if TrackLayout::of(&own.track) != *layout {
+            return Err(CustomError::Layout);
+        }
+        Ok(own)
     }
 
     /// [`CustomTrack::load`] with the two questions it has for the game's files: whether a model exists, and the
@@ -152,17 +193,44 @@ impl CustomTrack {
         model_exists: &dyn Fn(&str) -> bool,
         meshes: &dyn Fn(&CollisionBody) -> Result<Hzc, TrackError>,
     ) -> Result<Self, CustomError> {
+        Self::load_wearing(
+            lib,
+            source,
+            packed,
+            time_of_day,
+            options,
+            model_exists,
+            &|_, b| meshes(b),
+            &Wears::default(),
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the last three are what `load` knows by itself"
+    )]
+    fn load_wearing(
+        lib: &TrackLibrary,
+        source: CustomSource,
+        packed: &PackedTrack,
+        time_of_day: Option<TimeOfDay>,
+        options: PlaceOptions,
+        model_exists: &dyn Fn(&str) -> bool,
+        meshes: &dyn Fn(&Placement, &CollisionBody) -> Result<Hzc, TrackError>,
+        wears: &Wears,
+    ) -> Result<Self, CustomError> {
         let path = source.name();
         let table = packed.table(&path, time_of_day)?;
-        let placement = place(
+        let placement = place_wearing(
             &path,
             &table,
             &lib.catalog,
             &lib.code,
             options,
             model_exists,
+            wears,
         )?;
-        let start = lib.start(&placement, meshes)?;
+        let start = lib.start(&placement, &|b| meshes(&placement, b))?;
         let header = packed.header.clone();
         let multilap = starts_multilap(packed, &lib.catalog);
         let mut notes = packed.notes();
@@ -192,5 +260,113 @@ impl CustomTrack {
     /// Whether nothing is [`CustomTrack::missing`] for a race to the end.
     pub fn is_raceable(&self) -> bool {
         self.missing.is_empty()
+    }
+}
+
+impl PackedTrack {
+    /// What it will be known by once it is placed ([`Track::identity`]): quick enough for a list. `None` without a known environment.
+    pub fn identity(&self) -> Option<TrackSource> {
+        let layout = CustomSource::Layout(TrackLayout::of_packed(self)?.fingerprint());
+        let h = &self.header;
+        Some(TrackSource::custom(layout, h.environment?, h.is_platform))
+    }
+}
+
+impl Track {
+    /// Which track it is, for whoever drives on it and for the ghosts there: one of the game by its name, and one that somebody has built by its layout,
+    /// wherever it lies. The solution of a puzzle has both in its name already ([`TrackLibrary::solution`]).
+    pub fn identity(&self) -> TrackSource {
+        if let None | Some(CustomSource::Solution { .. }) = self.source.as_custom() {
+            return self.source;
+        }
+        let print = TrackLayout::of(self).fingerprint();
+        TrackSource::custom(
+            CustomSource::Layout(print),
+            self.placement.environment,
+            self.source.kind == TrackKind::Platform,
+        )
+    }
+
+    /// The same track with other balloons. Nothing but itself is needed, neither the save it is from nor its place among the game's.
+    ///
+    /// # Errors
+    /// The game's files cannot be read.
+    pub fn with_balloons(
+        &self,
+        lib: &TrackLibrary,
+        vfs: &Vfs<'_>,
+        balloon_variant: u8,
+    ) -> Result<Track, TrackError> {
+        let options = PlaceOptions { balloon_variant };
+        let exists = vfs_model_exists(vfs);
+        let (table, catalog) = (&self.table, &lib.catalog);
+        let wears = self.placement.own.wears();
+        let placement = place_wearing(
+            &self.path, table, catalog, &lib.code, options, &exists, wears,
+        )?;
+        let start = lib.start(&placement, &|b| {
+            crate::tracks::read_collision(vfs, &placement, b)
+        })?;
+        Ok(Track {
+            placement,
+            start,
+            ..self.clone()
+        })
+    }
+
+    /// The same track with these blocks of one's own **in place of the game's** that they stand for, everywhere on it. A piece that wears one already keeps it. Of two that stand
+    /// for the same block the first counts.
+    ///
+    /// **If a car is driven on any of it, it is another track:** one that somebody has built, known by its layout, without medals and without ghosts of the game. With other
+    /// looks alone it stays what it was.
+    ///
+    /// # Errors
+    /// The game's files cannot be read; and for a puzzle, which is not driven on own blocks yet.
+    pub fn wearing(
+        &self,
+        lib: &TrackLibrary,
+        vfs: &Vfs<'_>,
+        blocks: &[Arc<OwnBlock>],
+    ) -> Result<Track, CustomError> {
+        let environment = self.placement.environment;
+        let mut wears = self.placement.own.wears().clone();
+        let ids: Vec<u8> = self.table.pieces.iter().map(|p| p.id).collect();
+        wears.add_in_place(blocks, environment, &ids);
+        let options = PlaceOptions {
+            balloon_variant: self.placement.balloons_placed(),
+        };
+        let exists = vfs_model_exists(vfs);
+        let placement = place_wearing(
+            &self.path,
+            &self.table,
+            &lib.catalog,
+            &lib.code,
+            options,
+            &exists,
+            &wears,
+        )?;
+        let start = lib.start(&placement, &|b| {
+            crate::tracks::read_collision(vfs, &placement, b)
+        })?;
+        let mut track = Track {
+            placement,
+            start,
+            ..self.clone()
+        };
+        if track.placement.has_own_ground() {
+            let kind = self.source.kind;
+            if !matches!(kind, TrackKind::Race | TrackKind::Platform) {
+                return Err(CustomError::OwnBlocks);
+            }
+            let print = TrackLayout::of(&track).fingerprint();
+            track.source = TrackSource::custom(
+                CustomSource::Layout(print),
+                environment,
+                kind == TrackKind::Platform,
+            );
+            track.path = track.source.name();
+            track.medals = Medals::None;
+        }
+        Ok(track)
     }
 }

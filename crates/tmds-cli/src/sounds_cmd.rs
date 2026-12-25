@@ -12,6 +12,8 @@ use tmds_core::sound::{
 
 use crate::images_cmd::{FileNames, array, object, or_null, quoted};
 
+use crate::writing::Writer;
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// The game's archive, and what is in it.
@@ -233,12 +235,15 @@ fn riff(
 }
 
 /// Writes them as WAV, one after the other. Returns how many.
-pub fn export(archive: &[u8], sounds: &[Sound<'_>], outdir: &Path) -> Result<usize> {
+pub fn export(
+    archive: &[u8],
+    sounds: &[Sound<'_>],
+    (to, outdir): (&Writer<'_>, &Path),
+) -> Result<usize> {
     let mut names = FileNames::default();
     for s in sounds {
         let path = outdir.join(names.next(s.id(), "wav"));
-        std::fs::write(&path, s.file(archive)?)
-            .map_err(|e| format!("writing {}: {e}", path.display()))?;
+        to.write(&path, &s.file(archive)?)?;
     }
     Ok(sounds.len())
 }
@@ -360,7 +365,11 @@ mod tests {
         l.effects[0].wave = plain;
         let dir = std::env::temp_dir().join(format!("tmds-sounds-names-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let count = export(&bytes, &select(&l, &[], false).unwrap(), &dir);
+        let count = export(
+            &bytes,
+            &select(&l, &[], false).unwrap(),
+            (&Writer::new([]), &dir),
+        );
         let files = ["x_lap.wav", "x_lap_2.wav"].map(|f| dir.join(f).is_file());
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!((count.unwrap(), files), (2, [true, true]));
@@ -433,7 +442,7 @@ mod tests {
         let mut all = select(&l, &[], false).unwrap();
         assert_eq!(all.len(), 47, "without a word only the effects");
         all.extend(select(&l, &[], true).unwrap());
-        let count = export(archive, &all, &dir);
+        let count = export(archive, &all, (&Writer::new([]), &dir));
         let sizes: Vec<u64> = std::fs::read_dir(&dir)
             .unwrap()
             .map(|f| f.unwrap().metadata().unwrap().len())

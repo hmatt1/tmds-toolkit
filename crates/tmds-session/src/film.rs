@@ -128,10 +128,19 @@ impl Session {
             last: _,
             earlier: _,
             held_so_far: _,
+            // Whom somebody races, their best, their tries, whose the ghosts are, and the finished drives that are being stored: for whoever drives, and for the host.
+            finished: _,
+            rivals: _,
+            tries: _,
+            by_program: _,
+            same_drive: _,
+            compared: _,
             // Its own.
             today: _,
             revision: _,
             seen: _,
+            // What is built is a project's, and in no film.
+            building: _,
         } = self.state();
         let Stage {
             transport,

@@ -104,7 +104,10 @@ impl Spec {
     pub fn can_be_undone(&self) -> bool {
         self.changes() == "project"
             && self.kind != CommandKind::Undo
-            && self.name != "timeline.close"
+            && !matches!(
+                self.name,
+                "timeline.close" | "build.new" | "build.copy" | "build.solve"
+            )
     }
 
     /// What it does, on one line.

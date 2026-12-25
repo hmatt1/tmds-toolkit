@@ -183,6 +183,15 @@ impl Session {
             Some(other) if other != who && method == "tracks.open" => return Err(driving()),
             _ => {}
         }
+        // Nor is anything opened, turned or driven under the hands of somebody who builds a track.
+        let is_theirs = self.state().drive.who() == Some(who);
+        if self.state().building.open().is_some()
+            && !is_theirs
+            && (is_in_the_way || kind == CommandKind::Drive)
+        {
+            let text = "the person is building a track: wait until they have left the builder";
+            return Err(Error::new(Kind::Busy, text).with("why", "building"));
+        }
         if self.state().seen.held && method.starts_with("playback.") {
             let text = "the person holds the timeline";
             return Err(Error::new(Kind::Busy, text).with("why", "held"));
@@ -207,6 +216,19 @@ impl Session {
             return Err(driving());
         }
         Ok(())
+    }
+
+    /// Whether a ghost is switched on, as the person had it before any program came.
+    pub(crate) fn is_shown_for_the_person(&self, number: u32) -> bool {
+        let doc = &self.state().doc;
+        match self.history().before.of(doc, Part::Shown(number)) {
+            None => doc.shown(number),
+            // Without a word about it, it is.
+            Some(had) => !matches!(
+                had.as_ref().and_then(|s| s.value.as_ref()),
+                Some(Value::Flag(false))
+            ),
+        }
     }
 
     /// Calls off a job that this caller has begun. What is done stays done.

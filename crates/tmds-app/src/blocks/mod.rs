@@ -11,9 +11,10 @@
 //! overlays once, frees the previous piece's GPU buffers, and uploads on the shared renderer; frames are drawn only
 //! when something changed. The view model (no GPU) is in [`scene`].
 
-mod icons;
+pub mod icons;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod rom_tests;
+mod save_model;
 pub mod scene;
 
 use std::collections::HashMap;
@@ -27,7 +28,6 @@ use tmds_render::math::IDENTITY4;
 use tmds_render::presets::{Preset, RaceConfig};
 use tmds_render::{self as tr, ViewMode, Wireframe};
 
-use crate::model_view::adapter::AdaptCache;
 use crate::model_view::camera::Orbit;
 use crate::model_view::{GpuView, Library, repaint_waker, scene_for, target_size};
 use crate::rom_source::RomSource;
@@ -35,6 +35,7 @@ use crate::stays::{ENVIRONMENTS, LANGUAGES, Stays};
 use crate::tracks::scene::readable;
 use crate::viewers::{Panels, SourceContext, SourceView, swatch};
 use scene::{NameSource, PieceRow, PieceView, Placement, Texts, Variant};
+use tmds_models::adapter::AdaptCache;
 
 /// Largest offscreen target side, in pixels (as the model viewer).
 const MAX_VIEW_SIDE: u32 = 4096;
@@ -141,6 +142,7 @@ struct BlocksView {
     width: f32,
     /// The list's small pictures.
     icons: Option<icons::Icons>,
+    save_card: crate::model_view::save_card::SaveCard,
 }
 
 /// What the buttons of the side panels say when pointed at.
@@ -186,6 +188,7 @@ impl BlocksView {
             panels: None,
             width: 0.0,
             icons: None,
+            save_card: Default::default(),
         }
     }
 
@@ -637,6 +640,7 @@ impl BlocksView {
                 self.orbit.reset(self.view.as_ref().and_then(|v| v.bounds));
                 self.render_needed = true;
             }
+            self.save_model(ui);
         });
         if next != p {
             self.place(next, next.variant != p.variant);
@@ -1436,6 +1440,7 @@ impl SourceView for BlocksView {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {
+        crate::phone::dress_usual(ui);
         if matches!(self.state, DataState::NotRead) {
             // Show a message this frame; read on the next.
             self.state = DataState::Reading;
@@ -1514,6 +1519,7 @@ mod tests {
         let mut w = crate::test_ui::Window::new(None, [330, 600]);
         for selected in [false, true] {
             w.frame(Vec::new(), |ui| {
+                crate::phone::dress_usual(ui);
                 let h = row_height(ui);
                 let step = h + ui.spacing().item_spacing.y;
                 let mut top = ui.next_widget_position().y;

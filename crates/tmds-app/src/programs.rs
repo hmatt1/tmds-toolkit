@@ -247,7 +247,8 @@ impl TmdsApp {
             }
             None => {
                 let question = format!("Let {} go for good?", list(&left.gone));
-                let why = "A program has taken it away or changed it, and it is kept nowhere else.";
+                let why =
+                    "A program has taken it away or changed it, and it is stored nowhere else.";
                 (question, why, ["Not now", "Put back", "Let it go for good"])
             }
         };

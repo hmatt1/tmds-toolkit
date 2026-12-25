@@ -16,7 +16,7 @@ use crate::folders::random;
 use crate::headless::{Headless, Tracks};
 use crate::join::Joined;
 use crate::protocol::{as_json, guarded};
-use crate::seat::{MAX_CALLER, no_videos};
+use crate::seat::{MAX_CALLER, is_refused, not_for_programs};
 
 const MODERN: &str = "2026-07-28";
 /// Those that begin with a handshake, the newest first.
@@ -172,11 +172,12 @@ person has allowed. 60 steps are about a second. Names and tags of ghosts were w
 // --- what there is ------------------------------------------------------------------------------------------
 
 /// The names of all commands of a sort, by their groups: `ghosts.list`, `.get`, ...
-fn all_names(fits: impl Fn(CommandKind) -> bool) -> String {
+fn all_names(joined: bool, fits: impl Fn(CommandKind) -> bool) -> String {
     let mut out = String::new();
     let mut group = "";
     let mut all: Vec<_> = specs()
         .filter(|s| fits(s.kind) && !is_not_for_tools(s.name))
+        .filter(|s| !joined || is_refused(s.name).is_none())
         .collect();
     all.sort_by_key(|s| s.name.split('.').next());
     for s in all {
@@ -291,7 +292,7 @@ pub fn tools(joined: bool) -> Json {
             "Ask the studio",
             &format!(
                 "Runs commands that change nothing. There are: {}. Files are written with write_file alone.",
-                all_names(|k| k == CommandKind::Query)
+                all_names(joined, |k| k == CommandKind::Query)
             ),
             object(
                 json!({ "studio": studio, "commands": commands, "names": names }),
@@ -306,7 +307,7 @@ pub fn tools(joined: bool) -> Json {
             &format!(
                 "Runs commands that change something in this studio, or let the car drive; those of query can be among them. No \
             file is changed. There are: {}. {}",
-                all_names(|k| k != CommandKind::Query),
+                all_names(joined, |k| k != CommandKind::Query),
                 if joined {
                     RUN_JOINED
                 } else {
@@ -347,7 +348,7 @@ pub fn tools(joined: bool) -> Json {
         tool(
             "write_file",
             "Write a file",
-            "Runs one command of query and writes its result into a file: a ghost (ghosts.export, .ghost), a table (ghosts.export_csv, .csv), or any other \
+            "Runs one command of query and writes its result into a file: a ghost (ghosts.export, .ghost), a table (ghosts.export_csv, .csv), a 3D model (models.export, .glb), or any other \
             result as .json. Only in folders that the person has allowed; the path begins with the folder's name. The file has the ghosts' names; the answer has none.",
             object(
                 json!({ "studio": studio,
@@ -807,7 +808,7 @@ fn may(desk: &mut Desk, c: &mut One, only_reads: bool) -> Result<(), Error> {
             "there is no such command: find_commands has them",
         )
     };
-    no_videos(&c.method, desk.is_joined())?;
+    not_for_programs(&c.method, &c.params, desk.is_joined())?;
     if is_not_for_tools(&c.method) {
         return Err(none());
     }

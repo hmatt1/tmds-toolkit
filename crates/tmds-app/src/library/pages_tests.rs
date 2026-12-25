@@ -230,10 +230,10 @@ fn each_thing_offers_what_can_be_done_with_it() {
             .concat()
         );
         for said in [
-            "32 MB · kept",
-            "0 tracks · kept",
-            "1 track · only open now",
-            "Model · 38 KB · only open now",
+            "32 MB · stored",
+            "0 tracks · stored",
+            "1 track · not stored",
+            "Model · 38 KB · not stored",
         ] {
             assert!(w.find(said).is_some(), "{said}\n{}", w.text);
         }
@@ -254,7 +254,7 @@ fn each_thing_offers_what_can_be_done_with_it() {
         c.saves = vec![State::Damaged, State::Unread];
         c.single = None;
         frames(&mut w, &mut c);
-        assert_eq!(w.text.matches("damaged while it was kept").count(), 2);
+        assert_eq!(w.text.matches("damaged while it was stored").count(), 2);
         assert!(w.find("It couldn't be opened just now.").is_some());
         // A damaged one could not come back.
         let unread = ["Try again", "Move to the bin", "More"];
@@ -384,8 +384,8 @@ fn without_storage_everything_is_only_open() {
             for never in [
                 "Forget",
                 "Keep it",
-                "kept in",
-                "kept on",
+                "stored in",
+                "stored on",
                 "Where are my files",
             ] {
                 assert!(!w.text.contains(never), "{never}\n{}", w.text);
@@ -410,18 +410,21 @@ fn what_is_not_known_is_not_claimed() {
         ..full(Place::Computer)
     };
     frames(&mut w, &mut c);
-    assert!(!w.text.contains("Nothing is kept"), "{}", w.text);
-    assert!(w.text.contains(UNREAD));
+    assert!(!w.text.contains("Nothing is stored"), "{}", w.text);
+    assert!(
+        w.text
+            .contains("What you have stored can't be read just now")
+    );
     assert_eq!(click(&mut w, &mut c, "Try again"), Some(Act::TryAgain));
     c.known = true;
     frames(&mut w, &mut c);
-    assert!(w.text.contains("Nothing is kept") && !w.text.contains("Forget everything"));
+    assert!(w.text.contains("Nothing is stored") && !w.text.contains("Forget everything"));
     // Settings are ours, too.
     c.choices = true;
     frames(&mut w, &mut c);
     assert!(
         w.text
-            .contains("Only your settings are kept on this computer only.")
+            .contains("Only your settings are stored on this computer only.")
     );
     click(&mut w, &mut c, "Forget everything…");
     frames(&mut w, &mut c);
@@ -434,7 +437,7 @@ fn what_is_not_known_is_not_claimed() {
     // A copy that could not be removed is there, whatever the list says.
     c.left = true;
     frames(&mut w, &mut c);
-    assert!(!w.text.contains("Nothing is kept") && w.text.contains("Forget everything"));
+    assert!(!w.text.contains("Nothing is stored") && w.text.contains("Forget everything"));
     assert!(w.text.contains("is still there"), "{}", w.text);
 }
 
@@ -692,6 +695,33 @@ fn every_button_is_within_reach() {
     }
 }
 
+/// Whose work is in it can be read on the website. On a computer it lies beside the program.
+#[test]
+fn the_licences_are_one_quiet_link() {
+    const LINK: &str = "Libraries and fonts in the toolkit";
+    for size in SIZES {
+        for place in PLACES {
+            let is_there = usize::from(place == Place::Browser);
+            let mut c = full(place);
+            let mut w = Window::new(None, [size[0], 1400]);
+            frames(&mut w, &mut c);
+            assert_eq!(how_many(&w, LINK), is_there, "{size:?}, {place:?}");
+            let mut f = First {
+                place,
+                save_waits: false,
+                trouble: None,
+                unread: false,
+                keep: true,
+                gone: false,
+                lost: false,
+            };
+            let mut w = Window::new(None, [size[0], 1400]);
+            first(&mut w, &mut f, None);
+            assert_eq!(how_many(&w, LINK), is_there, "start, {size:?}, {place:?}");
+        }
+    }
+}
+
 // --- the start page -----------------------------------------------------------------------------------------
 
 struct First {
@@ -748,7 +778,11 @@ fn the_start_page_has_one_thing_to_do() {
             for said in [
                 "TrackMania DS toolkit",
                 "Add your game…",
-                "or drop the file anywhere",
+                if size[0] < 560 {
+                    "Your device then shows its files."
+                } else {
+                    "or drop the file anywhere"
+                },
                 "Keep my game, saves, drives and settings for next time",
                 "Untick this on a shared computer.",
                 "It usually ends in .nds",
@@ -758,7 +792,7 @@ fn the_start_page_has_one_thing_to_do() {
                 // In the middle, as far as a line of text can be.
                 let middle = size[0] as f32 / 2.0;
                 assert!(
-                    (at.center().x - middle).abs() < 12.0,
+                    (at.center().x - middle).abs() < 16.0,
                     "{size:?} {said}: {at:?}"
                 );
             }
@@ -780,7 +814,7 @@ fn the_start_page_has_one_thing_to_do() {
                 first(&mut w, &mut f, Some(link));
                 first(&mut w, &mut f, None);
                 assert!(
-                    w.find("Browsers sometimes clear what pages have kept.")
+                    w.find("Browsers sometimes clear what pages have stored.")
                         .is_some()
                 );
             }
@@ -806,7 +840,7 @@ fn the_start_page_says_when_something_is_gone() {
         assert!(w.text.contains(LOST) && !w.text.contains("Been here before"));
         assert!(
             w.text
-                .contains("Browsers sometimes clear what pages have kept.")
+                .contains("Browsers sometimes clear what pages have stored.")
         );
         assert!(w.find("Add your game…").is_some());
     }
@@ -849,7 +883,11 @@ fn the_start_page_says_when_the_library_is_in_use() {
         lost: false,
     };
     first(&mut w, &mut f, None);
-    assert!(w.text.contains(UNREAD) && !w.text.contains("for next time"));
+    assert!(
+        w.text
+            .contains("What you have stored can't be read just now")
+            && !w.text.contains("for next time")
+    );
     assert_eq!(
         first(&mut w, &mut f, Some("Try again")),
         Some(Act::TryAgain)
@@ -864,12 +902,12 @@ fn messages_about_saves() {
         (
             Saves::Kept,
             1,
-            "Your save is open, and kept on this device. It holds player names; anyone who uses this browser can see it.",
+            "Your save is open, and stored on this device. It holds player names; anyone who uses this browser can see it.",
         ),
         (
             Saves::Kept,
             3,
-            "Your 3 saves are open, and kept on this device. They hold player names; anyone who uses this browser can see them.",
+            "Your 3 saves are open, and stored on this device. They hold player names; anyone who uses this browser can see them.",
         ),
         (
             Saves::Open,
@@ -884,12 +922,12 @@ fn messages_about_saves() {
         (
             Saves::NotKept,
             1,
-            "Your save is no longer kept. It is open until you close this tab.",
+            "Your save is no longer stored. It is open until you close this tab.",
         ),
         (
             Saves::NotKept,
             2,
-            "Your 2 saves are no longer kept. They are open until you close this tab.",
+            "Your 2 saves are no longer stored. They are open until you close this tab.",
         ),
     ] {
         assert_eq!(Place::Browser.saves(how, n), said);

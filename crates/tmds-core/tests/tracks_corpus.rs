@@ -538,6 +538,71 @@ fn medals_follow_the_ghosts() {
 
 #[test]
 #[ignore = "needs TMDS_ROM"]
+fn the_puzzles_are_as_the_document_says() {
+    // The table of `docs/studio/more-tracks.md` 3.2, row by row, and what the text around it says of all 15: whoever builds on it has nothing else to go by.
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/studio/more-tracks.md"
+    );
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let (_, table) = text.split_once("### 3.2 ").expect("the section");
+    let (table, _) = table.split_once("### 3.3 ").expect("its end");
+    let rows: Vec<Vec<&str>> = table
+        .lines()
+        .filter(|l| l.starts_with("| **"))
+        .map(|l| l.split('|').map(str::trim).collect())
+        .collect();
+    let puzzles: Vec<&Track> = tracks()
+        .iter()
+        .filter(|t| t.source.kind == TrackKind::Puzzle)
+        .collect();
+    assert_eq!((rows.len(), puzzles.len()), (15, 15));
+    let vfs = vfs();
+    let mut starts: Vec<[i32; 3]> = Vec::new();
+    for (row, t) in rows.iter().zip(&puzzles) {
+        let name = t.source.name();
+        let stock = library().puzzle_stock(&vfs, &t.source).unwrap();
+        let blocks: usize = stock.iter().map(|s| usize::from(s.count)).sum();
+        let given = t.table.pieces.len();
+        let is = [
+            format!("**{}**", t.source.display_suffix().expect("a name")),
+            t.table.environment.name().to_owned(),
+            given.to_string(),
+            t.placement.checkpoints.len().to_string(),
+            format!("{}, {blocks}", stock.len()),
+        ];
+        assert_eq!(row[1..6], is, "{name}");
+        // A start and a finish, no multilap block, and one lap.
+        let of = |role| {
+            let pieces = t.placement.pieces.iter();
+            pieces.filter(|p| p.has_role(role)).count()
+        };
+        let ends = [Role::Start, Role::Finish, Role::Multilap].map(of);
+        assert_eq!((ends, t.table.lap_count), ([1, 1, 0], 1), "{name}");
+        assert!(blocks + given <= 114 && blocks <= 104, "{name}");
+        // Each kind once, in the order of the bar and without a gap.
+        let slots: Vec<usize> = stock.iter().map(|s| s.slot.into()).collect();
+        assert_eq!(slots, (0..stock.len()).collect::<Vec<_>>(), "{name}");
+        let kinds: BTreeSet<u8> = stock.iter().map(|s| s.id).collect();
+        assert_eq!(kinds.len(), stock.len(), "{name}");
+        // Neither a start nor a finish nor a checkpoint can be built, and there is no 57 on which the pillars of a 45 could end (custom-tracks.md 2.3).
+        let roles = &library().catalog.env(t.table.environment).roles;
+        for role in [Role::Start, Role::Finish, Role::Multilap, Role::Checkpoint] {
+            let mut all = kinds.iter();
+            assert!(all.all(|id| !roles.get(role).contains(id)), "{name}");
+        }
+        let given = t.table.pieces.iter().map(|p| p.id);
+        assert!(kinds.into_iter().chain(given).all(|id| id != 57), "{name}");
+        // By where the car stands one knows which puzzle it is.
+        let at = t.start.as_ref().expect("a start").matrix.m[3];
+        let is_far = |o: &[i32; 3]| o.iter().zip(at).any(|(a, b)| a.abs_diff(b) > 4096);
+        assert!(starts.iter().all(is_far), "{name}");
+        starts.push(at);
+    }
+}
+
+#[test]
+#[ignore = "needs TMDS_ROM"]
 fn every_file_a_track_needs_exists() {
     let vfs = vfs();
     let lib = library();

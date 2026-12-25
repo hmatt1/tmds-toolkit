@@ -58,7 +58,7 @@ The loader trusts the file more than a tool may:
 | vertices, triangles | each read must return nonzero (`FileStream::read` returns the byte count, `src/io/file_stream.h:21`), so `nVerts = 0` or `nTris = 0` makes load fail | reject 0 counts (the game would have no collision) |
 | triangle indices | not checked | each index < nVerts |
 | `nCells` | read unchecked; not compared with `dims`; a negative value is used as an allocation size | require 0 or `dims` product, and every count bounded by the remaining bytes before allocating |
-| cells, links | not checked | every non-empty cell and `next` < nLinks; every `triangle` < nTris; chains acyclic |
+| cells, links | not checked | every non-empty cell and `next` < nLinks; every `triangle` < nTris; **each link in the chain of exactly one cell**: chains that share links could unfold 256 KB to gigabytes |
 | materials | the surfaces read must succeed or **all** materials are skipped (`:418`); name/value reads unchecked | lengths within the file |
 | end of file | not checked | zero trailing bytes (L1) |
 
@@ -87,8 +87,9 @@ When `nMats = 0` the file ends after the grid; `triangleSurfaces` stays empty.
   (1/100 of the extent) on each side; every triangle is linked into each cell of its bounding box (in grid units)
   that `triangleOverlapsUnitCube` says it touches, the new link going to the **head** of the cell's chain.
 - **(ROM)** Every stored grid's margin is between 0.94 and 1.05 hundredths of the extent on each side, consistent
-  with `buildGrid` having produced the files' grids (the deviation is the fx32 rounding of small extents). Whether
-  each stored grid is bit-identical to what `buildGrid` would produce is open (§8). **(ROM)** Every link is reached
+  with `buildGrid` having produced the files' grids (the deviation is the fx32 rounding of small extents). **Each
+  stored grid is what `buildGrid` makes of the same vertices, triangles and `dims`, bit for bit,** in all 771 files
+  (`docs/oracle.md`, "M23"). **(ROM)** Every link is reached
   from exactly one cell; 132 282 of 208 008 cells are empty; dims reach 42, 34 and 36 cells on x, y and z (per-axis
   maxima, from different files; the largest grid is 24 × 14 × 30 = 10 080 cells), most often 6 × 2 × 6 (490 files).
 
@@ -202,9 +203,10 @@ case, up to about 2.6 units. This is the original game data, not a decoding erro
 
 ## 8. Open questions
 
-1. **Stored grid vs `buildGrid`.** Whether each file's cells and link order equal what `buildGrid` makes from the
-   same vertices (with `dims` as given). Testable against the game's code on the host (`docs/oracle.md`); needs the
-   fx64c helpers and `triangleOverlapsUnitCube`. If equal, a writer can rebuild grids instead of keeping them.
+1. **Stored grid vs `buildGrid`: answered on 2026-12-24.** They are equal, cells and order of the links included. `tmds_core::hzc::Grid::build` makes the same.
+   - **How the files' `dims` were chosen (ROM):** 6 cells for every 32 units along x and z, 2 for every 16 of height, rounded, at least one such lot: 760 of the 771. The others have more, by one lot in nine files and by two and four in height in one each.
+   - **A mesh that is flat along an axis** gets the size 0 there, and all its triangles the first row. **One that is thinner than 51 raw (1.2 cm) but not flat** gets no margin: the
+     game would then write behind its last cell. Nothing in the ROM is like that.
 2. **Material names.** They look like 3ds Max material names from export; the game ignores them (§6). Nothing in
    code ties a name to a surface number.
 3. **Values ≥ 12 or < −1 in `triangleSurfaces`** would index past `surfaceParams[12]`; none occur. A decoder should

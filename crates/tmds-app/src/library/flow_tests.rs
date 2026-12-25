@@ -29,21 +29,43 @@ impl Place {
         found.next().unwrap_or_else(|| panic!("no such file"))
     }
 
-    /// The names and contents of all files in it.
+    /// The names and contents of all files in it. The library may still be writing something, and Windows lets nobody read what is locked: then all of them are
+    /// read once more. None is left out: whatever stays locked is the end of the test.
     pub(super) fn files(&self) -> Vec<(String, Vec<u8>)> {
+        let patience = crate::test_ui::Patience::new();
+        loop {
+            match self.files_now() {
+                Ok(all) => return all,
+                Err(why) => patience.check(&why),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// Or which one cannot be read just now.
+    fn files_now(&self) -> Result<Vec<(String, Vec<u8>)>, String> {
         let mut out = Vec::new();
         let mut dirs = vec![self.path()];
         while let Some(dir) = dirs.pop() {
-            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-                if e.path().is_dir() {
-                    dirs.push(e.path());
-                } else {
-                    let name = e.file_name().to_string_lossy().into_owned();
-                    out.push((name, std::fs::read(e.path()).expect("reads")));
+            let why = |e: std::io::Error| format!("what is in {}: {e}", dir.display());
+            let entries = match std::fs::read_dir(&dir) {
+                // Nothing was ever stored.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && dir == self.path() => break,
+                entries => entries.map_err(why)?,
+            };
+            for e in entries {
+                let path = e.map_err(why)?.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
                 }
+                let bytes = std::fs::read(&path);
+                let bytes = bytes.map_err(|e| format!("{}: {e}", path.display()))?;
+                let name = path.file_name().expect("a name").to_string_lossy();
+                out.push((name.into_owned(), bytes));
             }
         }
-        out
+        Ok(out)
     }
 }
 
@@ -140,8 +162,8 @@ fn two_actions_the_first_time_and_none_after_that() {
         assert!(a.app.loader.is_busy(), "the dialog is open");
         a.pick(&rom_path());
         assert_eq!(a.view(), "Tracks");
-        a.says("Your game is ready. It is kept on this computer and opens by itself next time.");
-        assert!(a.is_kept() && a.sees("Overview"), "{}", a.w.text);
+        a.says("Your game is ready. It is stored on this computer and opens by itself next time.");
+        assert!(a.is_kept() && a.w.text.contains("Overview"), "{}", a.w.text);
         drop(a);
 
         // The next visit. Nothing but the empty window comes before the game: no start page, no question, no message.
@@ -152,9 +174,13 @@ fn two_actions_the_first_time_and_none_after_that() {
                 assert!(!before.contains(never), "{never} flashes up:\n{before}");
             }
             assert_eq!(a.view(), "Tracks");
-            assert!(a.app.desk.notices.is_empty() && a.sees("Overview"));
-            a.says("Your game came out of the library in");
-            assert!(a.sees("Library") && a.sees("Game files"));
+            assert!(a.app.desk.notices.is_empty() && a.w.text.contains("Overview"));
+            // On a phone there is room only for what is wanted there.
+            if size[0] > 560 {
+                a.says("Your game came out of the library in");
+                assert!(a.sees("Game files"));
+            }
+            assert!(a.sees("Library") && a.w.text.contains("Tracks"));
         }
     }
 }
@@ -178,8 +204,8 @@ fn a_slow_start_does_not_flash_either() {
     let mut a = App::with([390, 700], Box::new(memory));
     let before = a.until_the_game();
     for said in [
-        "Looking for the files you have kept…",
-        "Still looking for the files you have kept.",
+        "Looking for the files you have stored…",
+        "Still looking for the files you have stored.",
         "Your game is still being opened.",
     ] {
         assert!(before.contains(said), "{said}");
@@ -221,14 +247,14 @@ fn a_game_that_is_not_to_be_kept_is_not() {
     a.press("Library");
     a.frames(1);
     assert!(
-        a.sees("32 MB · only open now") && !a.sees("Forget"),
+        a.sees("32 MB · not stored") && !a.sees("Forget"),
         "{}",
         a.w.text
     );
     // One can think better of it.
     a.press("Keep it");
     a.load();
-    assert!(a.is_kept() && a.sees("32 MB · kept") && a.sees("Forget"));
+    assert!(a.is_kept() && a.sees("32 MB · stored") && a.sees("Forget"));
     // And of that, too: then it is gone from the disk, and from the window.
     a.press("Forget");
     a.load();
@@ -401,12 +427,12 @@ fn a_full_disk_costs_nothing_but_the_next_visit() {
     a.says("There is no room to keep this file on this device. You can use it until you close this window.");
     a.press("Open the library");
     a.frames(1);
-    assert!(a.sees("32 MB · only open now") && a.sees("Close"));
+    assert!(a.sees("32 MB · not stored") && a.sees("Close"));
     // There is room again.
     set(None);
     a.press("Keep it");
     a.load();
-    a.says("It is kept on this computer");
+    a.says("It is stored on this computer");
     assert!(a.is_kept());
     // Somebody else is busy: it can be tried again.
     a.press("Forget");
@@ -414,7 +440,7 @@ fn a_full_disk_costs_nothing_but_the_next_visit() {
     set(Some(Trouble::Busy));
     a.press("Undo");
     a.load();
-    a.says("it could not be kept just now");
+    a.says("it could not be stored just now");
     set(None);
     a.press("Keep it");
     a.load();
@@ -433,23 +459,23 @@ fn a_damaged_game_is_explained_and_repaired() {
         .join("files")
         .join(tmds_core::rom::SUPPORTED_SHA1_HEX);
     let damage = || {
-        let mut bytes = std::fs::read(&file).expect("the kept game");
+        let mut bytes = std::fs::read(&file).expect("the stored game");
         bytes[20_000_000] ^= 1;
         std::fs::write(&file, bytes).expect("writes");
     };
     damage();
     let mut a = App::with([390, 700], place.open());
     a.load();
-    a.says("Your game was damaged while it was kept. Forget it, or add it again.");
+    a.says("Your game was damaged while it was stored. Forget it, or add it again.");
     assert!(a.sees("Add your game…") && a.app.desk.game.is_none());
     a.press("Library");
     a.frames(1);
-    a.says("This file was damaged while it was kept.");
+    a.says("This file was damaged while it was stored.");
     // Added again, it is whole, also with the box unticked: it is kept already.
     a.app.desk.library.choose(false);
     a.open(&rom_path());
     assert_eq!(a.view(), "Tracks");
-    a.says("It is kept on this computer");
+    a.tells("It is stored on this computer");
     drop(a);
     let mut a = App::with([390, 700], place.open());
     a.until_the_game();
@@ -486,7 +512,7 @@ fn a_newer_library_is_left_alone_by_the_app() {
 
 // --- saves --------------------------------------------------------------------------------------------------
 
-const KEPT: &str = "Your save is open, and kept on this device. It holds player names; anyone who uses this computer account can see it.";
+const KEPT: &str = "Your save is open, and stored on this device. It holds player names; anyone who uses this computer account can see it.";
 
 /// Without a question, and it says so at once; the next time it is there, with its name.
 #[test]
@@ -526,7 +552,7 @@ fn a_save_can_be_open_without_being_kept() {
     a.open(&dir.file("Summer.sav", &with_tracks(&["ONE"])));
     a.press("Don't keep it");
     a.load();
-    a.says("Your save is no longer kept. It is open until you close this window.");
+    a.says("Your save is no longer stored. It is open until you close this window.");
     assert_eq!(a.saves(), ["s1x Summer open"]);
     assert_eq!(
         place.files().len(),
@@ -577,11 +603,11 @@ fn saves_that_come_together_get_one_message() {
     let files = ["a", "b", "c"].map(|n| dir.file(&format!("{n}.sav"), &with_tracks(&[n])));
     let mut a = App::with([390, 700], place.open());
     a.drop_files(&files);
-    a.says("Your 3 saves are open, and kept on this device. They hold player names; anyone");
+    a.says("Your 3 saves are open, and stored on this device. They hold player names; anyone");
     assert_eq!(a.app.desk.notices.len(), 1);
     a.press("Don't keep them");
     a.load();
-    a.says("Your 3 saves are no longer kept.");
+    a.says("Your 3 saves are no longer stored.");
     assert_eq!(a.app.desk.notices.len(), 1);
     assert_eq!(a.saves(), ["s1x a open", "s2x b open", "s3x c open"]);
     a.press("Keep them");
@@ -627,16 +653,21 @@ fn a_newer_version_takes_its_place() {
     a.says("Is this a newer version of a save you have?");
     assert_eq!(a.saves(), ["s1 Summer kept"]);
     a.drop_files(&[dir.file("notes.txt", b"some notes")]);
-    a.says("can't open this file");
+    // On a phone one message at a time, and a question before all others.
+    a.says("Is this a newer version of a save you have?");
     a.press("No, it's another one");
     a.load();
+    while !a.w.text.contains("can't open this file") {
+        a.press("OK");
+        a.load();
+    }
     assert_eq!(a.saves(), ["s1 Summer kept", "s4 My save kept"]);
     // Another name, a track in common: perhaps a copy.
     a.open(&dir.file("copy.sav", &with_tracks(&["OTHER", "LAST"])));
     assert!(!a.w.text.contains("update \"Summer\""));
     a.press("Yes, update \"My save\"");
     a.load();
-    a.says("Your save was updated: 1 new track.");
+    a.tells("Your save was updated: 1 new track.");
     assert_eq!(a.tracks("s4"), ["OTHER", "LAST"]);
     // Nothing in common at all: another save.
     a.open(&dir.file("new.sav", &with_tracks(&["", "", "", "", "FRESH"])));
@@ -786,7 +817,7 @@ fn the_box_is_remembered() {
     // On the Library page, too. What is open is not kept by that.
     a.press("Library");
     a.frames(1);
-    a.says("Files that are kept already stay until you delete them, and so does what is in the recycle bin.");
+    a.says("Files that are stored already stay until you delete them, and so does what is in the recycle bin.");
     a.click(BOX);
     a.load();
     assert_eq!(a.saves(), ["s1x a open"]);
@@ -849,7 +880,7 @@ fn an_update_against_the_box_is_said() {
     a.load();
     a.open(&dir.file("Summer.sav", &with_tracks(&["ONE", "TWO"])));
     a.says("Your save was updated: 1 new track. The version before it is in the recycle bin");
-    a.says("The new one is kept on this device, as the old one was.");
+    a.says("The new one is stored on this device, as the old one was.");
     for button in ["Undo", "Don't keep it", "OK"] {
         assert!(a.sees(button), "{button}\n{}", a.w.text);
     }
@@ -957,12 +988,12 @@ fn twenty_saves_come_back() {
     let mut newer = vec!["T0"];
     newer.push("MORE");
     a.open(&dir.file("save 0.sav", &with_tracks(&newer)));
-    a.says("Your save was updated: 1 new track.");
+    a.tells("Your save was updated: 1 new track.");
     assert_eq!(a.saves(), all);
     a.w.size = [390, 2600];
     a.press("Library");
     a.frames(2);
-    assert_eq!(a.w.text.matches("1 track · kept").count(), 19);
+    assert_eq!(a.w.text.matches("1 track · stored").count(), 19);
     a.says("Forget everything…");
 }
 
@@ -1051,8 +1082,8 @@ fn a_single_file_is_kept_on_demand() {
     assert!(!place.path().exists());
     a.press("Keep it");
     a.load();
-    a.says("This file is kept.");
-    a.says("a single model · kept");
+    a.says("This file is stored.");
+    a.says("a single model · stored");
     assert!(!a.sees("Keep it"));
     drop(a);
     let mut a = App::with([390, 900], place.open());
@@ -1060,7 +1091,7 @@ fn a_single_file_is_kept_on_demand() {
     assert!(a.app.desk.single.is_none(), "nobody has asked for it");
     a.press("Library");
     a.frames(1);
-    a.says("Model · 472 bytes · kept");
+    a.says("Model · 472 bytes · stored");
     a.press("Rename");
     a.frames(1);
     a.app.desk.renaming.as_mut().expect("typed").1 = "My car".into();
@@ -1299,9 +1330,11 @@ fn storage_that_never_answers_is_given_up() {
     a.app.desk.library.patience = SHORT;
     // This would never come back if it were waited for.
     a.open(&dir.file("Summer.sav", &with_tracks(&["ONE"])));
-    a.says("doesn't answer, so nothing can be kept now.");
-    a.says("Your save is open until you close this window.");
+    a.tells("Your save is open until you close this window.");
     a.says("The toolkit can't keep files on this computer");
+    let all = a.app.desk.notices.iter();
+    let mut all = all.map(|n| n.text.as_str());
+    assert!(all.any(|t| t.contains("doesn't answer, so nothing can be stored now.")));
     assert!(!a.sees("Keep it") && !a.w.text.contains("for next time"));
     assert_eq!(a.saves(), ["s1x Summer open"]);
     // It is not asked again when the window is looked at.
@@ -1355,7 +1388,7 @@ fn an_answer_that_comes_late_is_put_right() {
         a.app.desk.library.patience = SHORT;
         let silence = memory.shut();
         a.open(&file(&["ONE"]));
-        a.says("doesn't answer, so nothing can be kept now.");
+        a.says("doesn't answer, so nothing can be stored now.");
         if closed {
             a.app.close_save(1);
         }
@@ -1364,7 +1397,7 @@ fn an_answer_that_comes_late_is_put_right() {
         if closed {
             // Nobody has said that it may be deleted.
             assert!(a.saves().is_empty() && stored(&memory).len() == 1);
-            assert!(!a.w.text.contains("kept on this device"));
+            assert!(!a.w.text.contains("stored on this device"));
             a.says("\"Summer\" is in the recycle bin.");
         } else {
             assert_eq!(a.saves(), ["s1 Summer kept"]);
@@ -1397,7 +1430,7 @@ fn an_answer_that_comes_late_is_put_right() {
         let index = a.app.desk.library.index().expect("a list");
         let how: Vec<&str> = index.binned().map(Item::how).collect();
         assert_eq!(how, [if closed { "closed" } else { "updated" }]);
-        assert_eq!(a.w.text.contains("is kept after all."), !closed);
+        assert_eq!(a.w.text.contains("is stored after all."), !closed);
     }
 }
 
@@ -1410,13 +1443,9 @@ fn the_empty_window_counts_from_when_it_is_seen() {
     assert!(a.app.desk.since.is_none());
     std::thread::sleep(std::time::Duration::from_millis(50));
     assert!(a.app.desk.is_starting());
+    let before = std::time::Instant::now();
     a.frames(1);
-    assert!(
-        a.app
-            .desk
-            .since
-            .is_some_and(|s| s.elapsed().as_millis() < 50)
-    );
+    assert!(a.app.desk.since.is_some_and(|s| s >= before));
     // It looks at the clock now and then, not all the time.
     a.frames(3);
     let delay = a.w.frame(Vec::new(), |ui| {
@@ -1438,7 +1467,7 @@ fn each_failure_is_said_as_it_is() {
     };
     a.open(&file(&["ONE"]));
     for (why, said) in [
-        (Trouble::Damaged, "it was damaged while it was kept"),
+        (Trouble::Damaged, "it was damaged while it was stored"),
         (Trouble::TooMany, "as long as it can be"),
         (Trouble::Full, "no room left at all"),
         (Trouble::Busy, "another window is using the library"),
@@ -1485,7 +1514,7 @@ fn a_library_in_use_is_not_called_empty() {
     a.press("Library");
     a.frames(1);
     a.says(IN_USE);
-    assert!(!a.w.text.contains("Nothing is kept"), "{}", a.w.text);
+    assert!(!a.w.text.contains("Nothing is stored"), "{}", a.w.text);
     set(None);
     a.press("Try again");
     a.load();
@@ -1538,7 +1567,7 @@ fn two_windows_see_each_others_changes() {
     b.click("Library");
     b.comes_back();
     assert!(b.app.desk.game.is_some() && !b.is_kept());
-    assert!(b.sees("32 MB · only open now"), "{}", b.w.text);
+    assert!(b.sees("32 MB · not stored"), "{}", b.w.text);
 }
 
 // --- privacy ------------------------------------------------------------------------------------------------
@@ -1616,7 +1645,7 @@ fn only_what_is_kept_is_stored() {
         // Not to be kept, it leaves nothing: neither its bytes, nor its name, nor a hash.
         a.press("Don't keep it");
         a.load();
-        leaks.check(&a, "it is not kept", false);
+        leaks.check(&a, "it is not stored", false);
         let nothing = |list: &[u8]| {
             let index = Index::parse(list).unwrap_or_else(|e| panic!("{e:?}"));
             let (generation, next) = (index.generation, 2);
@@ -1668,6 +1697,8 @@ fn nothing_personal_is_stored_or_shown_elsewhere() {
     a.click("Game files");
     a.frames(2);
     leaks.check(&a, "the game's files", false);
+    // What is open is written a moment later.
+    a.load();
     assert_eq!(place.files().len(), 5, "with the view that is open");
     for (name, bytes) in place.files() {
         leaks.check_text(&name, "a stored file's name", false);
@@ -1754,4 +1785,26 @@ fn the_real_library_is_out_of_reach() {
         let opened = std::panic::catch_unwind(|| Disk::new(real));
         assert!(opened.is_err());
     }
+}
+
+/// Looking at all files waits for one that is locked, and leaves none out.
+#[cfg(windows)]
+#[test]
+fn a_locked_file_is_waited_for() {
+    let place = Place::new("locked");
+    std::fs::create_dir_all(place.path()).expect("a folder");
+    let path = place.path().join("locked");
+    std::fs::write(&path, b"all of it").expect("writes");
+    let file = std::fs::File::open(&path).expect("opens");
+    file.lock().expect("locks");
+    assert!(place.files_now().is_err_and(|why| why.contains("locked")));
+    let lets_go = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        drop(file);
+    });
+    assert_eq!(
+        place.files(),
+        [("locked".to_owned(), b"all of it".to_vec())]
+    );
+    lets_go.join().expect("ends");
 }

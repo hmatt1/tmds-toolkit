@@ -13,6 +13,7 @@ pub mod join;
 mod mcp;
 #[cfg(test)]
 mod mcp_tests;
+mod never_over;
 mod picture;
 pub mod protocol;
 mod seat;
@@ -23,7 +24,8 @@ pub mod typed;
 
 pub use desk::{API, Calls, Desk, Rights, never};
 pub use folders::Folder;
-pub use headless::{Game, Headless, Opened, Tracks, about, failed};
+pub use headless::{Game, Headless, Opened, Tracks, about, failed, what};
 pub use mcp::Mcp;
+pub use never_over::{Kept, never_over};
 pub use seat::{Begun, Event, Host, Seat, Waits};
 pub use stored::place as library_place;

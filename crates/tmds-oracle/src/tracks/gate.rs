@@ -12,6 +12,8 @@
 //! - Tables `LuaRef::first` starts a walk on (`Track`, `tracks`, folders): not empty. It pops the key and the value that
 //!   `lua_next` did not push, and leaves Lua's stack below its start (`PieceData`'s tables are counted first).
 //! - `TrackPieceLayout` (`loadLayout`): folders and pieces of the shape `loadFolder` reads, no cycles, model names present.
+//! - a puzzle's `-Layout` (`editorUiReadFolder`): the same, one folder without others in it, its slots below ten (`EditorFolder`'s arrays), a
+//!   number for the stock.
 //! - `PieceData` (`loadPieceData`): its four tables, ids of the layout's pieces (the game dereferences the lookup), and
 //!   combo parts that exist and have no combo of their own (their pillars would recurse).
 //! - `config/tracks`, the three progression tables: string keys, tables of numbers, indices inside the arrays, every index
@@ -211,6 +213,22 @@ pub(super) fn layout(g: &GameGlobals) -> Result<BTreeSet<i32>, String> {
         folder(g, name.as_bytes(), 0, &mut walks, &mut ids)?;
     }
     Ok(ids)
+}
+
+/// The blocks to build with that `editorUiLoadLayout` reads in a puzzle.
+pub(super) fn puzzle_layout(g: &GameGlobals) -> Result<(), String> {
+    let what = "TopFolder";
+    folder(g, what.as_bytes(), 0, &mut 0, &mut BTreeSet::new())?;
+    for (_, entry) in walked(global(g, what)?, what)? {
+        let entry = table(g, entry, what)?;
+        table(g, field(entry, 2), what)?;
+        let slot = number(entry, 1, what)? >> 12;
+        if slot > 9 {
+            return Err(format!("{what}: slot {slot}"));
+        }
+        number(entry, 3, what)?;
+    }
+    Ok(())
 }
 
 fn folder(

@@ -16,6 +16,7 @@ use tmds_core::save::SaveFile;
 
 use crate::data_source::DataSource;
 use crate::stays::Stays;
+use crate::tracks::my_block::ChangedBlock;
 
 /// One tab of the centre panel for the selected file.
 pub trait Viewer {
@@ -25,6 +26,10 @@ pub trait Viewer {
     fn ui(&mut self, ui: &mut egui::Ui, bytes: &[u8]);
     /// Something else is shown (called in every frame while it is): let go of what only the shown picture needs.
     fn hide(&mut self) {}
+    /// A changed block that somebody wants to see on a track, since the last call.
+    fn wants_on_track(&mut self) -> Option<Rc<ChangedBlock>> {
+        None
+    }
 }
 
 /// The tabs a registration builds for one file.
@@ -37,6 +42,8 @@ pub struct OpenContext<'a> {
     pub bytes: &'a [u8],
     /// The source the file comes from (to read related files).
     pub source: Option<Rc<dyn DataSource>>,
+    /// The game that is open beside a single file, for what the file is compared with.
+    pub game: Option<Rc<crate::rom_source::RomSource>>,
     /// The app's wgpu state (device, queue, egui renderer), if it runs on wgpu.
     pub render_state: Option<egui_wgpu::RenderState>,
 }
@@ -71,6 +78,11 @@ pub const REGISTRY: &[Registration] = &[
         matches: crate::model_view::matches,
         open: Open::WithContext(crate::model_view::open),
     },
+    Registration {
+        name: "3D model (.glb)",
+        matches: crate::model_view::glb_view::matches,
+        open: Open::WithContext(crate::model_view::glb_view::tabs),
+    },
 ];
 
 /// A view over the whole loaded ROM rather than one file (the block catalog, ...). The app shows each as a
@@ -94,8 +106,12 @@ pub trait SourceView {
     fn ghosts(&mut self, _medals: Option<&str>, _seconds: Option<f64>) -> Result<(), String> {
         Err("only the Tracks view has ghosts".to_owned())
     }
+    /// Shows this block in place of the game's, if it is a view of tracks.
+    fn show_block(&mut self, _block: &Rc<ChangedBlock>) {}
     /// Opens this track, if it is a view of tracks, reading what it needs at once.
-    fn open_track(&mut self, _track: tmds_core::tracks::TrackSource) {}
+    fn open_track(&mut self, _track: tmds_core::tracks::TrackSource) -> bool {
+        false
+    }
     /// These saves are open now. `arrived`: one that is to be shown. Whether this view shows the tracks in them.
     fn set_saves(&mut self, _saves: &[OpenSave], _arrived: Option<u32>) -> bool {
         false
@@ -121,6 +137,13 @@ pub trait SourceView {
     fn choices(&mut self, s: &mut Stays<'_>);
     /// Another view is shown (called in every frame while it is): let go of what only the shown picture needs.
     fn hide(&mut self);
+    /// Whether something is open that a phone's "back" closes. `does`: close it.
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn back(&mut self, _does: bool) -> bool {
+        false
+    }
+    /// On a phone that lies on its side the app's menu is beside the view, with room below it for the view's own ways.
+    fn beside(&mut self, _ui: &mut egui::Ui) {}
     /// Draw the whole view (it fills the window below the menu bar, above the status bar).
     fn ui(&mut self, ui: &mut egui::Ui);
 }
@@ -246,6 +269,10 @@ impl Panels {
     pub const NO_LIST: &str = "";
     /// The same for the details. Its list is always beside the picture where it fits, so that only a phone has the bar.
     pub const NO_DETAILS: &str = "";
+    pub const CLOSED: Self = Self {
+        list: false,
+        info: false,
+    };
     /// The view's width before its first frame, if the panels are as somebody has left them another time.
     pub const LEFT_SO: f32 = -1.0;
 
@@ -274,6 +301,7 @@ impl Panels {
         [list, info]: [&str; 2],
     ) -> Self {
         let now = ui.available_width();
+        ui.data_mut(|d| d.insert_temp(on_phone_id(), false));
         let p = open.get_or_insert_with(|| Self::for_width(now));
         p.shrink(*width, now);
         let beside = egui::Id::unique(("panels beside the picture", list, info));
@@ -311,6 +339,21 @@ impl Panels {
         *p
     }
 
+    /// The same in a window as small as a phone's, for a view with a layout of its own there. A panel is opened for a moment then: whatever was open
+    /// where there was more room is closed.
+    pub fn begin_on_phone(open: &mut Option<Self>, width: &mut f32, ui: &egui::Ui) -> Self {
+        let is_new = !ui.data(|d| d.get_temp(on_phone_id())).unwrap_or(false);
+        let p = open.get_or_insert(Self::CLOSED);
+        if *width == Self::LEFT_SO || is_new && *width > 0.0 {
+            *p = Self::CLOSED;
+        }
+        // There is room for one.
+        p.info &= !p.list;
+        ui.data_mut(|d| d.insert_temp(on_phone_id(), true));
+        *width = ui.available_width();
+        *p
+    }
+
     /// Whether the buttons go among the view's other controls.
     pub fn toggles_beside(width: f32) -> bool {
         width >= Self::BOTH
@@ -331,6 +374,11 @@ impl Panels {
                 .on_hover_text(info);
         }
     }
+}
+
+/// Whether a view was shown in a layout for phones last ([`Panels::begin_on_phone`]).
+fn on_phone_id() -> egui::Id {
+    egui::Id::unique("a view was on a phone")
 }
 
 /// Whether the whole window is as narrow as a phone. The viewers of single files, which have a part of it, go by this: beside
@@ -365,6 +413,7 @@ mod tests {
             path,
             bytes,
             source: None,
+            game: None,
             render_state: None,
         }
     }

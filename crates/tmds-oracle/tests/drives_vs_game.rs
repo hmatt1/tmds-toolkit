@@ -10,7 +10,8 @@ mod sim;
 use std::path::Path;
 
 use sim::*;
-use tmds_core::tracks::{Medals, TrackKind, TrackSource};
+use tmds_core::build::Block;
+use tmds_core::tracks::{Medals, PlaceOptions, TrackKind, TrackSource};
 use tmds_oracle::sim::GameRules;
 use tmds_sim::Buttons;
 
@@ -27,20 +28,54 @@ fn button(name: &str) -> Buttons {
     }
 }
 
-/// The track in the first line, and what is held in each update from the first of the countdown on.
-fn read(path: &Path) -> (TrackSource, Vec<Buttons>) {
+/// A block placed in a puzzle, `2:8,0,14:1`: its number, its cell and how often it is turned.
+fn block(text: &str) -> Block {
+    let n: Vec<u8> = text.split([':', ',']).map(|n| n.parse().unwrap()).collect();
+    let [id, x, y, z, turn] = n[..] else {
+        panic!("no block {text}");
+    };
+    let cell = [x, y, z];
+    Block { id, cell, turn }
+}
+
+/// The track in the first line, the blocks that are placed there, and what is held in each update from the first of the countdown on.
+fn read(path: &Path) -> (TrackSource, Vec<Block>, Vec<Buttons>) {
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let mut lines = text.lines();
     let track = lines.next().and_then(|l| l.strip_prefix("# ")).unwrap();
     assert_eq!(lines.next(), Some("# begins at update 0"), "{track}");
-    let mut out = Vec::new();
+    let (mut out, mut blocks) = (Vec::new(), Vec::new());
+    let lines = lines.filter(|l| match l.strip_prefix("# blocks ") {
+        Some(all) => {
+            blocks = all.split_whitespace().map(block).collect();
+            false
+        }
+        None => true,
+    });
     for part in lines.flat_map(str::split_whitespace) {
         let (names, n) = part.split_once(':').unwrap();
         let held = names.split('+').map(button);
         let held = held.fold(Buttons::NONE, |a, b| a | b);
         out.extend(std::iter::repeat_n(held, n.parse().unwrap()));
     }
-    (TrackSource::parse(track).unwrap(), out)
+    (TrackSource::parse(track).unwrap(), blocks, out)
+}
+
+/// The track with these blocks placed on it, if there are any.
+fn course(source: &TrackSource, blocks: &[Block]) -> Course {
+    if blocks.is_empty() {
+        return Course::new(source, 0);
+    }
+    let puzzle = tracks().puzzle(vfs(), source).expect("a puzzle");
+    let mut layout = puzzle.begin();
+    for b in blocks {
+        layout.put(*b).expect("few enough");
+    }
+    let options = PlaceOptions::default();
+    let track = tracks().solution(vfs(), &puzzle, &layout, options);
+    let track = track.unwrap_or_else(|e| panic!("{}: {e}", source.name()));
+    let name = track.source.name();
+    Course::of(track, name)
 }
 
 /// What came of a drive.
@@ -64,9 +99,9 @@ fn all_agree(prefix: &str, kind: TrackKind, rules: GameRules) -> Vec<Driven> {
     let mut out = Vec::new();
     let mut updates = 0;
     for path in &files {
-        let (source, buttons) = read(path);
+        let (source, blocks, buttons) = read(path);
         assert_eq!(source.kind, kind);
-        let course = Course::new(&source, 0);
+        let course = course(&source, &blocks);
         assert_eq!(course.game.rules, rules);
         let mut s = course.world.start(Buttons::NONE);
         g.track(&course.game, 0).unwrap();
@@ -152,6 +187,14 @@ fn platform_tracks_agree_to_the_finish() {
 fn puzzles_as_given_agree_to_the_finish() {
     let driven = all_agree("puz-", TrackKind::Puzzle, GameRules::Puzzle);
     assert_eq!(driven.len(), 7);
+}
+
+/// A puzzle with its missing blocks: a road from the start to the finish, ten blocks of the sixteen.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_DECOMP_DIR"]
+fn a_solved_puzzle_agrees_to_the_finish() {
+    let driven = all_agree("built-", TrackKind::Puzzle, GameRules::Puzzle);
+    assert_eq!(driven.len(), 1);
 }
 
 /// X at a ring that is the only checkpoint so far, in the Stadium: the race begins again, and nothing counts (`updateRace`). No platform track has its ring

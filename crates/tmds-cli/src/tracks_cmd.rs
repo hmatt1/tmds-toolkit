@@ -5,7 +5,8 @@ use std::fmt::Write as _;
 use tmds_core::lua::fx32_decimal;
 use tmds_core::strings::TextTable;
 use tmds_core::tracks::{
-    DropSurface, HudTime, Medals, PlaceOptions, Track, TrackLibrary, TrackSource, TriggerKind, fx,
+    DropSurface, HudTime, Medals, PlaceOptions, Stock, Track, TrackLibrary, TrackSource,
+    TriggerKind, fx,
 };
 use tmds_core::vfs::Vfs;
 
@@ -273,7 +274,13 @@ fn medals_text(m: &Medals) -> String {
 }
 
 /// `tmds tracks show`.
-pub fn show_text(lib: &TrackLibrary, t: &Track, display: &str) -> Result<String> {
+/// `stock`: what a puzzle gives to build with.
+pub fn show_text(
+    lib: &TrackLibrary,
+    t: &Track,
+    display: &str,
+    stock: Option<&[Stock]>,
+) -> Result<String> {
     let mut o = String::new();
     let tab = &t.table;
     let p = &t.placement;
@@ -318,6 +325,13 @@ pub fn show_text(lib: &TrackLibrary, t: &Track, display: &str) -> Result<String>
         }
     )?;
     writeln!(o, "  medals:      {}", medals_text(&t.medals))?;
+    if let Some(stock) = stock {
+        let all: Vec<String> = stock
+            .iter()
+            .map(|s| format!("{} x {}", s.count, s.id))
+            .collect();
+        writeln!(o, "  to build with (count x id): {}", all.join(", "))?;
+    }
     let bounds = p.bounds().map_or_else(
         || "-".to_owned(),
         |(lo, hi)| {
@@ -475,7 +489,12 @@ pub fn show_text(lib: &TrackLibrary, t: &Track, display: &str) -> Result<String>
 }
 
 /// `tmds tracks show --json`: every value raw (fx32 as integers).
-pub fn show_json(lib: &TrackLibrary, t: &Track, display: &str) -> Result<String> {
+pub fn show_json(
+    lib: &TrackLibrary,
+    t: &Track,
+    display: &str,
+    stock: Option<&[Stock]>,
+) -> Result<String> {
     let tab = &t.table;
     let p = &t.placement;
     let mut o = String::from("{\"name\": ");
@@ -540,6 +559,18 @@ pub fn show_json(lib: &TrackLibrary, t: &Track, display: &str) -> Result<String>
         Medals::None => "null".into(),
     };
     write!(o, ",\n \"medals\": {medals}")?;
+    if let Some(stock) = stock {
+        let all: Vec<String> = stock
+            .iter()
+            .map(|s| {
+                format!(
+                    "{{\"id\": {}, \"count\": {}, \"slot\": {}}}",
+                    s.id, s.count, s.slot
+                )
+            })
+            .collect();
+        write!(o, ",\n \"stock\": [{}]", all.join(", "))?;
+    }
     match &t.start {
         Some(s) => {
             let hit = match s.drop.hit {
@@ -904,7 +935,7 @@ mod tests {
         Catalog, CodeTables, EnvCatalog, Environment, Piece, PieceList, RoleSets, Shape,
     };
     use tmds_core::tracks::{
-        PieceRow, Progression, ScenePreset, TimeOfDay, TrackCode, TrackTable, place,
+        PieceRow, Progression, ScenePreset, Stock, TimeOfDay, TrackCode, TrackTable, place,
     };
 
     fn library() -> TrackLibrary {
@@ -1067,7 +1098,19 @@ mod tests {
             ("tracks/prebuild1", None, Medals::None, "Firebrand"),
         ] {
             let t = track(&lib, name, author, medals);
-            let j = parse(&show_json(&lib, &t, "D\u{e9}sert \"A\"\t1").unwrap());
+            let j = parse(
+                &show_json(
+                    &lib,
+                    &t,
+                    "D\u{e9}sert \"A\"\t1",
+                    Some(&[Stock {
+                        id: 7,
+                        count: 3,
+                        slot: 0,
+                    }]),
+                )
+                .unwrap(),
+            );
             assert_eq!(j.get("name"), &J::Str(name.to_owned()));
             assert_eq!(j.get("display"), &J::Str("D\u{e9}sert \"A\"\t1".into()));
             assert_eq!(j.get("path"), &J::Str("scenes/\"x\".dcsc".into()));
@@ -1096,7 +1139,7 @@ mod tests {
         let mut t = track(&lib, "sta/easy/0", None, race(None));
         t.start = None;
         assert_eq!(
-            parse(&show_json(&lib, &t, "").unwrap()).get("start"),
+            parse(&show_json(&lib, &t, "", None).unwrap()).get("start"),
             &J::Null
         );
     }
@@ -1150,7 +1193,7 @@ mod tests {
         for (l, row) in all.iter().zip(list.arr()) {
             assert_eq!(row.get("track_table"), &J::Bool(l.track.is_some()));
             let Some(t) = &l.track else { continue };
-            let j = parse(&show_json(&lib, t, &l.display).expect("json"));
+            let j = parse(&show_json(&lib, t, &l.display, None).expect("json"));
             assert_eq!(j.get("pieces").arr().len(), t.placement.pieces.len());
             shown += 1;
         }
