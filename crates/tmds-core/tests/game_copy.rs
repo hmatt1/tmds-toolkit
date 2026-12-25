@@ -38,26 +38,26 @@ fn every_byte_of_a_copy_is_looked_at() {
         vec![change(first, b"")],
     ] {
         let copy = GameCopy::of(&rom, &changes).unwrap();
-        compare(&rom, copy.bytes(), &changes).unwrap();
+        compare(&rom, copy.bytes(), &changes, &[]).unwrap();
         moved += copy.moved;
         let mut slipped = Vec::new();
         for at in 0..copy.bytes().len() {
             for bit in [1, 0x80] {
                 let mut bad = copy.bytes().to_vec();
                 bad[at] ^= bit;
-                if compare(&rom, &bad, &changes).is_ok() {
+                if compare(&rom, &bad, &changes, &[]).is_ok() {
                     slipped.push(at);
                 }
             }
         }
         assert_eq!(slipped, [0usize; 0], "nobody looked at these");
         // Not all that was meant, or something more.
-        assert!(compare(&rom, copy.bytes(), &changes[1..]).is_err());
-        assert!(compare(&rom, &game, &changes).is_err());
-        assert!(compare(&rom, &copy.bytes()[..game.len() - 1], &changes).is_err());
+        assert!(compare(&rom, copy.bytes(), &changes[1..], &[]).is_err());
+        assert!(compare(&rom, &game, &changes, &[]).is_err());
+        assert!(compare(&rom, &copy.bytes()[..game.len() - 1], &changes, &[]).is_err());
     }
     assert!(moved > 0);
-    compare(&rom, &game, &[]).unwrap();
+    compare(&rom, &game, &[], &[]).unwrap();
 }
 
 /// Two entries of the list that lead to one place, each with good contents.
@@ -94,7 +94,34 @@ fn files_over_each_other_are_found() {
         "it can be read all the same"
     );
     assert_eq!(
-        compare(&rom, &bad, &changes),
+        compare(&rom, &bad, &changes, &[]),
         Err(CopyError::Wrong("two files lie over each other"))
     );
+}
+
+/// The same with files that the game does not have: every byte of the archive, of its index and of all else.
+#[test]
+fn every_byte_is_looked_at_with_new_files_too() {
+    let game = build_rom();
+    let rom = Rom::parse_unverified(&game).unwrap();
+    let old = sample_files()[0].name;
+    let folder = old.rsplit_once('/').unwrap().0;
+    // Its name is the end of one that is there, so that it needs no letters of its own.
+    let name = &old.rsplit_once('/').unwrap().1[1..];
+    let added = [change(&format!("{folder}/{name}"), b"new")];
+    let changes = [change(old, b"")];
+    let copy = match GameCopy::with_new(&rom, &changes, &added) {
+        Ok(copy) => copy,
+        Err(e) => panic!("{e}"),
+    };
+    compare(&rom, copy.bytes(), &changes, &added).unwrap();
+    assert!(compare(&rom, copy.bytes(), &changes, &[]).is_err());
+    let slipped: Vec<usize> = (0..copy.bytes().len())
+        .filter(|&at| {
+            let mut bad = copy.bytes().to_vec();
+            bad[at] ^= 1;
+            compare(&rom, &bad, &changes, &added).is_ok()
+        })
+        .collect();
+    assert_eq!(slipped, [0usize; 0]);
 }

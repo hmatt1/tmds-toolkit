@@ -1,0 +1,8 @@
+# Drives in copies of the game with a block that was added beside the one it was made after (docs/studio/own-blocks.md 7.7): copy, drive, the new number, steps up to the end of the race,
+# whether the replay behind it is compared as well, SHA-1 of the trace. The traces and the shapes stay outside of the repository.
+b1-added mixed-full 0xc6 761 replay 0a974dfb0f47712d21eda9c6c979382a262bad11
+b1-added mixed-tap1 0xc6 1432 replay 6b48a05be8a0416aa53903d7396b8c6553db4491
+b1-added mixed-tap2 0xc6 1438 replay 3457a983fb6bc19e8a123fca014a89d7ca7b0d04
+b1-added only-full 0xc6 813 replay 80cc08131b4b0eb88d43cc0d250090d2096d0869
+b1-added only-tap1 0xc6 1432 replay a00caabbc03fc86b8641ef31b54381c8467ea9eb
+b1-added only-tap2 0xc6 1438 replay 0dffd472f9d5fdedbb39852850ee3d103cdd3de4

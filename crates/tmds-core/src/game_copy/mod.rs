@@ -5,9 +5,11 @@
 //! second copy of their name, which stands in front of each file and which the game skips (`docs/formats/vfs.md` 5.4). Their contents are never packed anew: a patch can say
 //! *copy from there*, and has nothing of the game in it.
 
+mod beside;
 mod blocks;
 pub mod bps;
 
+pub use beside::{Beside, beside};
 pub use blocks::{SAVE, TRIED, changes, size_with};
 
 use std::collections::BTreeMap;
@@ -15,7 +17,7 @@ use std::collections::BTreeMap;
 use crate::blocks::{BlockFile, BlockName, FromTheGame, GamesShapes};
 use crate::pieces::Catalog;
 use crate::rom::{Rom, RomError};
-use crate::vfs::{VFS_ZIP, Vfs, VfsError};
+use crate::vfs::{GrowError, VFS_BIN, VFS_DAT, VFS_ZIP, Vfs, VfsError};
 
 /// A file of the game with other contents.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +34,10 @@ pub enum CopyError {
     Rom(#[from] RomError),
     #[error(transparent)]
     Vfs(#[from] VfsError),
+    #[error(transparent)]
+    Grow(#[from] GrowError),
+    #[error("{0} cannot be added: {1}")]
+    CannotAdd(BlockName, &'static str),
     #[error("the game has no file {0}")]
     NoSuchFile(String),
     #[error("the game has no block {0}")]
@@ -131,6 +137,8 @@ pub struct GameCopy {
     bytes: Vec<u8>,
     stretches: Vec<Stretch>,
     changes: Vec<Change>,
+    /// How many files the game does not have.
+    added: usize,
     /// How many bytes of new files would still fit.
     pub room_left: usize,
     /// How many files of the game are in another place.
@@ -148,6 +156,16 @@ impl GameCopy {
 
     /// The same of a game that somebody has identified already.
     pub fn of(rom: &Rom<'_>, changes: &[Change]) -> Result<Self, CopyError> {
+        Self::with_new(rom, changes, &[])
+    }
+
+    /// The same with files that the game does not have, in folders that it has. The archive keeps its place and its size, and so does its index beside it: of all that lies outside of
+    /// the archive only the contents of `vfs.bin` and `vfs.dat` change.
+    pub fn with_new(
+        rom: &Rom<'_>,
+        changes: &[Change],
+        added: &[Change],
+    ) -> Result<Self, CopyError> {
         let vfs = Vfs::from_rom(rom)?;
         let wrong = CopyError::Wrong;
         let id = rom.fs().find(VFS_ZIP).ok_or(wrong("no archive"))?;
@@ -192,9 +210,45 @@ impl GameCopy {
             }
         }
 
-        let plan = plan(&records, &new, list)?;
+        // Files that are new stand behind the others, without a name, and their entries behind those of the others. The list begins earlier for that.
+        let mut later = Vec::new();
+        let (mut words, mut entries) = (Vec::new(), eocd.cd_size as usize);
+        for c in added {
+            words.push((&c.path[..], entries as u32));
+            entries += CENTRAL_LEN + c.path.len();
+            later.push((c, pack(&c.bytes)?));
+        }
+        let room_for_new: usize = later.iter().map(|l| LOCAL_LEN + l.1.data.len()).sum();
+        let is_full = |missing| CopyError::NoRoom { missing };
+        let list_is = eocd
+            .offset
+            .checked_sub(entries)
+            .ok_or(is_full(entries - eocd.offset.min(entries)))?;
+        let end = list_is.checked_sub(room_for_new);
+        let end = end.ok_or(is_full(room_for_new.saturating_sub(list_is)))?;
+
+        let plan = plan(&records, &new, end)?;
         let mut out = Writer::default();
-        out.same(0, begin);
+        if added.is_empty() {
+            out.same(0, begin);
+        } else {
+            let (bin, dat) = vfs.index().with_files(&words)?;
+            let mut both = [
+                (place_of(rom, VFS_BIN)?, bin),
+                (place_of(rom, VFS_DAT)?, dat),
+            ];
+            both.sort_by_key(|b| b.0.0);
+            let mut at = 0;
+            for ((from, to), bytes) in &both {
+                if *from < at || *to > begin || bytes.len() != to - from {
+                    return Err(wrong("the index is not where it was"));
+                }
+                out.same(at, from - at);
+                out.add(bytes);
+                at = *to;
+            }
+            out.same(at, begin - at);
+        }
         let mut moved = 0;
         for (i, (r, to)) in records.iter().zip(&plan).enumerate() {
             out.empty_up_to(begin + to.at);
@@ -220,7 +274,11 @@ impl GameCopy {
             }
             moved += usize::from(to.at != r.at);
         }
-        out.empty_up_to(begin + list);
+        out.empty_up_to(begin + end);
+        for (_, p) in &later {
+            out.add(&p.header());
+            out.add(&p.data);
+        }
         for (i, (r, to)) in records.iter().zip(&plan).enumerate() {
             let from = begin + r.entry;
             if let Some(p) = new.get(&i) {
@@ -240,17 +298,29 @@ impl GameCopy {
             }
             out.same(from + CENTRAL_LEN, r.name);
         }
+        let mut at = end;
+        for (c, p) in &later {
+            out.add(&p.entry(&c.path, at));
+            at += LOCAL_LEN + p.data.len();
+        }
         let behind = begin + eocd.offset;
-        out.same(behind, rom.data().len() - behind);
+        if added.is_empty() {
+            out.same(behind, rom.data().len() - behind);
+        } else {
+            out.same(behind, 8);
+            out.add(&end_of_list(records.len() + later.len(), entries, list_is));
+            out.same(behind + 20, rom.data().len() - behind - 20);
+        }
 
         let made = Self {
             bytes: out.bytes(rom.data()),
             stretches: out.0,
             changes: changes.to_vec(),
-            room_left: room_left(&records, &new, list),
+            added: added.len(),
+            room_left: room_left(&records, &new, end),
             moved,
         };
-        compare(rom, &made.bytes, changes)?;
+        compare(rom, &made.bytes, changes, added)?;
         Ok(made)
     }
 
@@ -283,7 +353,8 @@ impl GameCopy {
             }
         }
         let own: Vec<_> = blocks.iter().map(|f| f.block.clone()).collect();
-        if changes(&own, catalog)? != self.changes {
+        // Whoever adds a block changes the game's own catalogue, and that would be in the patch.
+        if self.added > 0 || changes(&own, catalog)? != self.changes {
             return Err(CopyError::Wrong("it was made of other blocks"));
         }
         self.patch_without_asking(original, &blocks::remark(blocks))
@@ -308,30 +379,65 @@ impl GameCopy {
 ///
 /// # Errors
 /// What is wrong with it.
-pub fn compare(rom: &Rom<'_>, copy: &[u8], changes: &[Change]) -> Result<(), CopyError> {
+pub fn compare(
+    rom: &Rom<'_>,
+    copy: &[u8],
+    changes: &[Change],
+    added: &[Change],
+) -> Result<(), CopyError> {
     let wrong = |what| Err(CopyError::Wrong(what));
     let vfs = Vfs::from_rom(rom)?;
     let (old, new) = (rom.data(), copy);
-    let place = rom.fs().find(VFS_ZIP);
-    let place = place.and_then(|id| rom.fs().fat.get(usize::from(id)));
-    let Some((begin, end)) = place.map(|p| (p.start as usize, p.end as usize)) else {
-        return wrong("no archive");
-    };
-    if new.len() != old.len() || new[..begin] != old[..begin] || new[end..] != old[end..] {
-        // The game's index of the archive, `vfs.bin`, is one of these files.
+    let (begin, end) = place_of(rom, VFS_ZIP)?;
+    let (bin, dat) = (place_of(rom, VFS_BIN)?, place_of(rom, VFS_DAT)?);
+    let is_index =
+        |at: usize| !added.is_empty() && [bin, dat].iter().any(|p| (p.0..p.1).contains(&at));
+    let outside = (0..begin).chain(end..old.len());
+    if new.len() != old.len()
+        || outside
+            .into_iter()
+            .any(|at| new[at] != old[at] && !is_index(at))
+    {
         return wrong("something outside of the archive changed");
     }
     let copy = Rom::parse_unverified(new)?;
     let there = Vfs::from_rom(&copy)?;
     let (zip, copied) = (vfs.zip().data(), there.zip().data());
-    let eocd = vfs.zip().eocd();
-    if there.zip().eocd() != eocd || copied[eocd.offset..] != zip[eocd.offset..] {
+    let (eocd, is) = (vfs.zip().eocd(), there.zip().eocd());
+    let grown: usize = added.iter().map(|c| CENTRAL_LEN + c.path.len()).sum();
+    let mut tail = zip[eocd.offset..].to_vec();
+    if !added.is_empty() {
+        let entries = eocd.cd_size as usize + grown;
+        let count = usize::from(eocd.entry_count) + added.len();
+        let list = eocd.offset.saturating_sub(entries);
+        tail[8..20].copy_from_slice(&end_of_list(count, entries, list));
+    }
+    if is.offset != eocd.offset || copied[is.offset..] != tail {
         return wrong("the end of the archive");
+    }
+    // The index: what was there is the same as before, down to the last byte of the names and of the room behind them.
+    let words: Vec<(&str, u32)> = added
+        .iter()
+        .scan(eocd.cd_size, |at, c| {
+            let word = *at;
+            *at += (CENTRAL_LEN + c.path.len()) as u32;
+            Some((&c.path[..], word))
+        })
+        .collect();
+    let good = vfs.index().with_files(&words)?;
+    if !added.is_empty() && (new[bin.0..bin.1] != good.0 || new[dat.0..dat.1] != good.1) {
+        return wrong("the index");
+    }
+    if there.files().count() != vfs.files().count() + added.len() {
+        return wrong("the number of files");
     }
     let mut met = 0;
     let mut places = Vec::new();
     for node in vfs.files() {
         let (a, b) = (vfs.file_info(node)?, there.file_info(node)?);
+        if a.path != b.path {
+            return wrong("a file's name");
+        }
         let (r, s) = (&a.record, &b.record);
         let rest = |r: &crate::vfs::CentralRecord<'_>| {
             let versions = (r.version_made_by, r.version_needed, r.flags);
@@ -349,7 +455,8 @@ pub fn compare(rom: &Rom<'_>, copy: &[u8], changes: &[Change]) -> Result<(), Cop
         if !same_entry {
             return wrong("the list of files");
         }
-        places.push((b.local.header_offset, a.local, b.local, b.record));
+        let was = zip[a.local.header_offset..a.local.data_offset].to_vec();
+        places.push((b.local.header_offset, was, b.local, b.record));
         if let Some(c) = changes.iter().find(|c| vfs.find(&c.path) == Some(node)) {
             if there.read(node)?[..] != c.bytes[..] {
                 return wrong("a new file");
@@ -370,12 +477,31 @@ pub fn compare(rom: &Rom<'_>, copy: &[u8], changes: &[Change]) -> Result<(), Cop
     if met != changes.len() {
         return wrong("a new file is not there");
     }
+    for (c, (_, word)) in added.iter().zip(&words) {
+        let node = there.find(&c.path);
+        let node = node.filter(|_| vfs.find(&c.path).is_none());
+        let node = node.ok_or(CopyError::Wrong("a new file is not there"))?;
+        let b = there.file_info(node)?;
+        let p = pack(&c.bytes)?;
+        let entry = &copied[b.record.offset..b.record.offset + b.record.record_len()];
+        if there.read(node)?[..] != c.bytes[..]
+            || b.record.cd_relative_offset != *word
+            || entry != p.entry(&c.path, b.local.header_offset)
+        {
+            return wrong("a new file");
+        }
+        places.push((
+            b.local.header_offset,
+            p.header().to_vec(),
+            b.local,
+            b.record,
+        ));
+    }
     // What the game skips: the headers in front of the files, and the room between them.
     places.sort_unstable_by_key(|p| p.0);
     let mut free = 0;
-    for (at, a, b, record) in &places {
+    for (at, was, b, record) in &places {
         let head = &copied[*at..b.data_offset];
-        let was = &zip[a.header_offset..a.data_offset];
         if *at < free {
             return wrong("two files lie over each other");
         }
@@ -394,14 +520,66 @@ pub fn compare(rom: &Rom<'_>, copy: &[u8], changes: &[Change]) -> Result<(), Cop
         }
         free = b.data_offset + b.data_len;
     }
-    let list = eocd.cd_offset as usize;
+    let list = is.cd_offset as usize;
     if free > list || copied[free..list].iter().any(|b| *b != 0) {
         return wrong("something behind the files");
     }
     Ok(())
 }
 
+/// Where a file of the ROM is, by its table of files.
+fn place_of(rom: &Rom<'_>, name: &str) -> Result<(usize, usize), CopyError> {
+    let place = rom.fs().find(name);
+    let place = place.and_then(|id| rom.fs().fat.get(usize::from(id)));
+    let place = place.ok_or(CopyError::Wrong("no archive"))?;
+    Ok((place.start as usize, place.end as usize))
+}
+
+/// What the end of an archive says about its list: the number of files twice, its length and its place.
+fn end_of_list(count: usize, len: usize, at: usize) -> [u8; 12] {
+    let count = (count as u16).to_le_bytes();
+    let (len, at) = ((len as u32).to_le_bytes(), (at as u32).to_le_bytes());
+    let all = [&count[..], &count, &len, &at].concat();
+    std::array::from_fn(|i| all[i])
+}
+
+/// 1 January 1980, the first day there is in an archive: a copy says nothing of when it was made.
+const DAY: [u8; 4] = [0, 0, 0x21, 0];
+
 impl Packed {
+    /// What stands in front of a file that the game does not have. Without its name, as in front of every file that has moved.
+    fn header(&self) -> [u8; LOCAL_LEN] {
+        let method = self.method.to_le_bytes();
+        let all = [
+            &b"PK\x03\x04\x14\0\0\0"[..],
+            &method,
+            &DAY,
+            &self.sums(),
+            &[0; 4],
+        ]
+        .concat();
+        std::array::from_fn(|i| all[i])
+    }
+
+    /// Its entry in the list.
+    fn entry(&self, path: &str, at: usize) -> Vec<u8> {
+        let method = self.method.to_le_bytes();
+        let name = (path.len() as u16).to_le_bytes();
+        let at = (at as u32).to_le_bytes();
+        let head = &b"PK\x01\x02\x14\0\x14\0\0\0"[..];
+        [
+            head,
+            &method,
+            &DAY,
+            &self.sums(),
+            &name,
+            &[0; 12],
+            &at,
+            path.as_bytes(),
+        ]
+        .concat()
+    }
+
     /// Check value and both lengths, as both headers have them behind each other.
     fn sums(&self) -> [u8; 12] {
         let packed = u32::try_from(self.data.len()).unwrap_or(u32::MAX);

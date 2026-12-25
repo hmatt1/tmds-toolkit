@@ -380,3 +380,24 @@ The toolkit takes the original only. A file with its size and its header, but an
 - **`ghosts drive --block`:** the block files belong to the `inputs` of its `Writer`, or `-o hill.tmdsblock --force` writes the ghost over the block.
 - **A changed copy in the app:** `intake.rs` still says *This isn't the right game file*. `tmds_core::rom::unsupported_error` gives `RomError::ChangedCopy` for one.
 - **A button for the copy** has to ask `belongs_to` and `saves_of` as well. In a browser nobody can see the person's folders: there the sentence has to be enough.
+
+### 7.7 Beside the game's blocks: a number of its own (an experiment, not offered yet)
+
+`game_copy::beside` and `GameCopy::with_new` put a block into a copy **beside** the one it was made after. **No program code changes.** Tried in melonDS: driven in the game's editor, saved by the game, loaded again and raced.
+
+- **What it needs:** a free number; a row in `TrackPieceLayout`, in the same folder of the editor as the old block; files with new names; an icon, for now the old one with a figure in the corner. The two chunks get a few instructions before their last `RETURN`, no more of a writer for Lua is needed.
+- **The archive keeps its place and its size, and so do `vfs.bin` and `vfs.dat`,** so the table of files and the seals (7.1) stay whole. New entries need 12 bytes each in `vfs.bin`. They come from names that are the end of another name and are now stored once: 2931 bytes, enough for 60 files at least (tried), ten blocks.
+- **Never as a patch:** the game's own catalogue and its icons are changed and would be in it. `GameCopy::patch` refuses. What people pass on is the block's file.
+- **Not possible:** start, finish and checkpoints, balloons, and Rally's 0x2d and 0x39, which the program knows by their numbers.
+
+**What the game says about the rule of kinds (3.1), measured:**
+
+| | The rule | The game |
+|---|---|---|
+| The added block beside and touching the old one | two kinds, each counted for itself | the same meshes for the same pieces; 3 drives, 3631 steps, no difference |
+| Only the added block on the track | as if the old one were replaced | the same; 3 drives, 3683 steps, no difference |
+| **Rally, raised, on the game's pillars,** beside *another* number with the same pillars | they share a pillar's mesh | the same |
+| **Rally, raised, on the game's pillars, beside the block it was made after** | **pillars of its own** | **not so: they share a pillar's mesh** |
+
+The last two were read out of the running game's memory, and nobody has driven there. What follows from a shared mesh is known from the game's code: it can only be in one place, so one of the two pillars is not there for a car ([collision.md](../formats/collision.md) 2.1).
+With pillars of its own, an added block would do the fourth as the rule says, but then not the third (read, not tried). **So with the rule as it is, no copy of the game agrees with it in both.**

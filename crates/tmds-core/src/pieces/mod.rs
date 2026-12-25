@@ -18,6 +18,7 @@
 //! # Ok(()) }
 //! ```
 
+mod add;
 pub mod code;
 // pub(crate) so that `tracks` reads its tables with the same field rules (M4).
 pub(crate) mod lua_read;
@@ -25,6 +26,7 @@ mod shape;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+pub use add::{Row, free_slot, with_pillars, with_row};
 pub use code::{CodeTables, ModelOffsetTable, Role, RoleSets};
 pub use lua_read::{MAX_FIELDS, MAX_NAME_LEN, parse_id};
 pub use shape::{RotatedGrid, Shape};

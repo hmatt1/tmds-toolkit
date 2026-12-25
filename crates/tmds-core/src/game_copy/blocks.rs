@@ -61,7 +61,7 @@ pub fn changes(blocks: &[Arc<OwnBlock>], catalog: &Catalog) -> Result<Vec<Change
 
 /// A look as the DS needs it, a `.nsbmd` file. **There is no writer for that yet: `None`, and the game's own look stays.** Whoever brings one puts it here; everything
 /// else that a copy needs is there.
-fn look_for_a_ds(_: &Look) -> Option<Vec<u8>> {
+pub(super) fn look_for_a_ds(_: &Look) -> Option<Vec<u8>> {
     None
 }
 
