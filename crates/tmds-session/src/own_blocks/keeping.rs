@@ -4,8 +4,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use tmds_core::blocks::lift::points;
-use tmds_core::blocks::{Base, BlockFile, BlockId, BlockName, Day, OwnBlock, Recipe, Thing};
+use tmds_core::blocks::lift::{fields, points};
+use tmds_core::blocks::{
+    Base, BlockFile, BlockId, BlockName, Day, Ground, OwnBlock, Recipe, Thing,
+};
 use tmds_core::pieces::Catalog;
 use tmds_core::vfs::Vfs;
 
@@ -206,6 +208,13 @@ impl State {
     }
 }
 
+fn grounds_of(recipe: &Recipe) -> Arc<[Option<Ground>]> {
+    match &recipe.grounds {
+        Some((_, all)) => all.clone().into(),
+        None => vec![None; fields(recipe.cells)].into(),
+    }
+}
+
 impl LeftBlock {
     /// The block as it was, and the file that was stored of it last.
     ///
@@ -223,13 +232,14 @@ impl LeftBlock {
                 let Base::Game(base) = recipe.base else {
                     return Err("it is not made of a block of the game".into());
                 };
-                let has_more = recipe.grounds.is_some() || recipe.holes.is_some();
+                let has_more = recipe.holes.is_some();
                 let opened = filed.as_ref().and_then(|f| f.opened.clone());
                 MadeBlock {
                     name: name.as_str().into(),
                     base,
                     cells: recipe.cells,
                     heights: recipe.heights.clone().into(),
+                    grounds: grounds_of(&recipe),
                     opened: opened.or_else(|| has_more.then(|| Arc::new(recipe))),
                 }
             }
@@ -295,6 +305,7 @@ impl MadeBlock {
             base: file.stands_for(),
             cells: recipe.cells,
             heights: recipe.heights.clone().into(),
+            grounds: grounds_of(&recipe),
             opened: Some(Arc::new(recipe)),
         })
     }

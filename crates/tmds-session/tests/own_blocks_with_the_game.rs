@@ -155,6 +155,68 @@ fn every_road_that_goes_straight_through() {
     }
 }
 
+/// Grass and a boost with the game's own blocks: every one that the editor offers takes them, the cars say nothing of the grass, and a boost is seen in their speeds.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn paint_on_every_block() {
+    let f = files();
+    let mut ways = std::collections::BTreeMap::new();
+    for env in Environment::ALL {
+        let mut s = session();
+        let cat = f.library.catalog.env(env);
+        let mut speeds = Vec::new();
+        for p in cat.pieces_in_walk_order() {
+            let shape = f.library.catalog.shape(p).expect("a footprint");
+            let is_one = p.list == PieceList::TopFolder && [shape.sx(), shape.sz()] == [1, 1];
+            if !is_one || !cat.roles_of(p.id).is_empty() {
+                continue;
+            }
+            let of = BlockName {
+                environment: env,
+                id: p.id,
+            };
+            let new = json!({ "of": of.to_string(), "open": true });
+            call(&mut s, "own.new", new);
+            let is = call(&mut s, "own.get", json!({}));
+            *ways.entry(is["way"].to_string()).or_insert(0) += 1;
+            let number = s.state().building.blocks.open().unwrap();
+            for ground in ["grass", "boost"] {
+                call(&mut s, "own.ground", json!({ "ground": ground }));
+                let block = s.state().doc.own_block(number).unwrap();
+                let made = block.made(&f.library.catalog, &f.vfs);
+                made.unwrap_or_else(|e| panic!("{of} {ground}: {e}"));
+            }
+            call(&mut s, "own.delete", json!({}));
+            speeds.push(of);
+        }
+        println!("{env:?}: {} blocks", speeds.len());
+    }
+    println!("ways: {ways:?}");
+    for of in ["sta/0x02", "des/0x02", "ral/0x02"] {
+        let mut s = session();
+        call(&mut s, "own.new", json!({ "of": of, "open": true }));
+        let behind = |s: &mut Session| -> Vec<i64> {
+            let is = call(s, "own.try", json!({}));
+            let cars = is["cars"].as_array().unwrap().iter();
+            cars.map(|c| {
+                assert_eq!(c["verdict"], "rolls", "{of}: {is}");
+                c["speed_behind_km_h"].as_i64().unwrap()
+            })
+            .collect()
+        };
+        let plain = behind(&mut s);
+        call(&mut s, "own.ground", json!({ "ground": "grass" }));
+        let grass = behind(&mut s);
+        call(&mut s, "own.ground", json!({ "ground": "boost" }));
+        let boost = behind(&mut s);
+        println!("{of}: {plain:?}, grass {grass:?}, boost {boost:?}");
+        // The fastest car can be as fast as a car gets already.
+        assert!(boost.iter().zip(&plain).all(|(b, p)| b >= p));
+        assert!(boost[0] >= plain[0] + 10);
+        assert!(grass.iter().zip(&plain).all(|(g, p)| g <= p));
+    }
+}
+
 /// A block out of a file: what this version doesn't show of it stays in there, whoever has made it stays named, and what can't be changed here is refused in words.
 #[test]
 #[ignore = "needs TMDS_ROM"]

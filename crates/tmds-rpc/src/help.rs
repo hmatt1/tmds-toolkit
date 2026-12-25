@@ -514,13 +514,18 @@ pub const HELP: &[Help] = &[
         r#"{ "points": [[4, 4]], "by_m": 0.5 }"#,
         NOTHING,
     ),
+    row(
+        "own.ground",
+        r#"{ "ground": "grass", "fields": [[3, 3], [4, 3]] }"#,
+        NOTHING,
+    ),
     row("own.set", r#"{ "name": "Mine" }"#, NOTHING),
     with(
         &["name"],
         row(
             "own.get",
             "{}",
-            "`block`, `name`; `of`: the game's block that is changed; `open`: whether it is in the editor; `may_change`; `can_dip`: whether anything of it can be below the road's level; `way`: the way of a road that goes straight through it, as `turn` in `own.shape`, or `null`; `shape`: the ready shape it has, with `kind`, `height_m`, `length_m` and `turn`, or `null`; `points`: how many there are by x and by z; `heights_cm`: a row for each point by x, in it one for each by z; `shut`: the points that stay where they are.",
+            "`block`, `name`; `of`: the game's block that is changed; `open`: whether it is in the editor; `may_change`; `can_dip`: whether anything of it can be below the road's level; `way`: the way of a road that goes straight through it, as `turn` in `own.shape`, or `null`; `shape`: the ready shape it has, with `kind`, `height_m`, `length_m` and `turn`, or `null`; `points`: how many there are by x and by z; `heights_cm`: a row for each point by x, in it one for each by z; `shut`: the points that stay where they are; `grounds`: if anything is painted, a row for each field by x, in it one for each by z, `null` where it is as the game has it.",
         ),
     ),
     row(

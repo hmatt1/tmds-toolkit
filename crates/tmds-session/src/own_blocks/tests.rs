@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use serde_json::{Value as Json, json};
-use tmds_core::blocks::BlockName;
 use tmds_core::blocks::lift::{HIGHEST, LOWEST};
+use tmds_core::blocks::{BlockName, Ground};
 
 use super::Pull;
 use crate::error::{Error, Kind};
@@ -81,6 +81,54 @@ fn a_hill_and_back() {
     let steps = s.history().len();
     ok(&mut s, PERSON, "own.shape", json!({ "kind": "hill" }));
     assert_eq!(s.history().len(), steps);
+}
+
+/// Paint is one step for each click, lies beside the heights, and goes again without a trace.
+#[test]
+fn fields_are_painted() {
+    let mut s = with_a_block();
+    let fresh = s.state().doc.own_block(1).unwrap().clone();
+    let grass = json!({ "ground": "grass", "fields": [[0, 7], [3, 3]] });
+    ok(&mut s, PERSON, "own.ground", grass);
+    let block = |s: &Session| s.state().doc.own_block(1).unwrap().clone();
+    let b = block(&s);
+    assert!(b.is_painted() && !b.is_level());
+    let painted: Vec<usize> = (0..64).filter(|n| b.grounds[*n].is_some()).collect();
+    assert_eq!(painted, [7, 27]);
+    let is = ok(&mut s, PERSON, "own.get", json!({}));
+    assert_eq!(is["grounds"][3][3], "grass");
+    assert_eq!(is["grounds"][3][4], Json::Null);
+    // The shape changes, and the paint stays; the other way round as well.
+    ok(&mut s, PERSON, "own.shape", json!({ "kind": "hill" }));
+    ok(&mut s, PERSON, "own.ground", json!({ "ground": "boost" }));
+    let b = block(&s);
+    assert!(b.grounds.iter().all(|g| *g == Some(Ground::Boost)));
+    assert_eq!(along(&s)[4], 100);
+    let recipe = b.recipe();
+    assert_eq!(
+        recipe.grounds.map(|(rule, all)| (rule, all.len())),
+        Some((1, 64))
+    );
+    for _ in 0..3 {
+        ok(&mut s, PERSON, "edit.undo", json!({}));
+    }
+    assert_eq!(block(&s), fresh);
+    ok(&mut s, PERSON, "own.ground", json!({ "ground": "grass" }));
+    ok(
+        &mut s,
+        PERSON,
+        "own.ground",
+        json!({ "ground": "as_it_was" }),
+    );
+    assert_eq!(block(&s), fresh);
+    assert_eq!(block(&s).recipe().grounds, None);
+    let is = ok(&mut s, PERSON, "own.get", json!({}));
+    assert_eq!(is["grounds"], Json::Null);
+    let beyond = json!({ "ground": "grass", "fields": [[8, 0]] });
+    let e = s
+        .call(PERSON, "own.ground", beyond)
+        .expect_err("no such field");
+    assert!(e.message.contains("[7, 7]"), "{e:?}");
 }
 
 #[test]

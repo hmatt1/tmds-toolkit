@@ -531,6 +531,23 @@ fn write_block_editor_renders() {
         a.save("68_back");
         a.tell("68_back");
 
+        // Its ground: a strip of grass, and a boost behind it.
+        a.call("own.shape", json!({ "kind": "hill" }));
+        a.settle();
+        a.click("Ground");
+        a.settle();
+        a.save("68_ground");
+        let row = |x: i32| (0..8).map(move |z| [x, z]);
+        let grass: Vec<[i32; 2]> = row(2).chain(row(3)).collect();
+        a.call("own.ground", json!({ "ground": "grass", "fields": grass }));
+        a.settle();
+        a.save("69_grass");
+        let boost: Vec<[i32; 2]> = row(5).collect();
+        a.call("own.ground", json!({ "ground": "boost", "fields": boost }));
+        a.settle();
+        a.save("69_boost");
+        a.click("Shape");
+        a.settle();
         // It is in the library, with a page of its own. Another day, the same block of the game: go on, or begin anew.
         std::thread::sleep(std::time::Duration::from_millis(1100));
         a.settle();

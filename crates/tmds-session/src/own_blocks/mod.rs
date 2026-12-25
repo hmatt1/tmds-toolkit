@@ -1,5 +1,5 @@
 //! Blocks of the game that somebody changes here (`docs/studio/block-editor.md`): what is undone of them, and what commands do with them. So far that is how
-//! high they are lifted.
+//! high they are lifted, and which ground is where.
 //!
 //! **What undo is about** is one value of the document for a whole block, [`MadeBlock`], as for a track that is built here. What else is in its file is in its
 //! [`BlockRecord`], and so is what the host has stored of it (`keeping.rs`).
@@ -15,15 +15,15 @@ use std::fmt;
 use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer};
-use tmds_core::blocks::lift::{FIELDS, HIGHEST, Kind, LOWEST, Ready, can_dip, points};
-use tmds_core::blocks::{BlockName, Ground, Recipe};
+use tmds_core::blocks::lift::{FIELDS, HIGHEST, Kind, LOWEST, Ready, can_dip, fields, points};
+use tmds_core::blocks::{BlockName, GROUND_RULE, Ground, Recipe};
 use tmds_core::build::{Block, Layout};
 use tmds_core::pieces::Piece;
 
 use crate::build::BlockKit;
 use crate::document::{Document, Part, Value};
 
-pub use commands::{BlockRef, PointAt, ShapeName};
+pub use commands::{BlockRef, FieldAt, GroundName, PointAt, ShapeName};
 pub use keeping::{BlockKept, BlockRecord, Item, LeftBlock, Stored};
 pub use trial::{Made, TriedOut, TryOut, try_out};
 
@@ -46,7 +46,9 @@ pub struct MadeBlock {
     pub cells: [u8; 2],
     /// How high each point is lifted, as [`tmds_core::blocks::Lift::new`] takes it.
     pub heights: Arc<[i16]>,
-    /// What it was opened with, out of its file: the grounds and holes in there stay, though nothing here changes them yet.
+    /// The ground of each field, by x and then by z, as [`tmds_core::blocks::Grounds::new`] takes it. `None`: as the game has it.
+    pub grounds: Arc<[Option<Ground>]>,
+    /// What it was opened with, out of its file: the holes in there stay, though nothing here changes them yet.
     pub(crate) opened: Option<Arc<Recipe>>,
 }
 
@@ -68,30 +70,44 @@ pub enum Pull {
 impl MadeBlock {
     pub(crate) fn size(&self) -> usize {
         // All blocks that come from one file have the same recipe, but nobody has to know that here.
-        let fields = self.heights.len() * size_of::<Option<Ground>>();
-        let opened = self.opened.as_ref().map_or(0, |_| 4 * fields);
-        self.name.len() + size_of::<Self>() + size_of_val(&*self.heights) + opened
+        let grounds = size_of_val(&*self.grounds);
+        let opened = self.opened.as_ref().map_or(0, |_| 4 * self.heights.len());
+        let heights = size_of_val(&*self.heights);
+        self.name.len() + size_of::<Self>() + heights + grounds + opened
     }
 
     /// Whether it is still as the game has it.
     pub fn is_level(&self) -> bool {
-        let more = self.opened.as_ref().is_some_and(|r| {
-            let mut grounds = r.grounds.iter().flat_map(|(_, all)| all);
-            grounds.any(Option::is_some) || r.holes.iter().any(|(_, all)| all.contains(&true))
-        });
-        !more && self.heights.iter().all(|h| *h == 0)
+        let holes = self.opened.iter().filter_map(|r| r.holes.as_ref());
+        let has_holes = holes.flat_map(|(_, all)| all).any(|is_one| *is_one);
+        !has_holes && !self.is_painted() && self.heights.iter().all(|h| *h == 0)
+    }
+
+    /// Whether any field has another ground.
+    pub fn is_painted(&self) -> bool {
+        self.grounds.iter().any(Option::is_some)
+    }
+
+    pub fn has_ground(&self, ground: Ground) -> bool {
+        self.grounds.contains(&Some(ground))
     }
 
     /// For the block's file, and for making its shapes.
     pub fn recipe(&self) -> Recipe {
         let heights = self.heights.to_vec();
-        let Some(opened) = &self.opened else {
-            return Recipe::new(self.base, self.cells, heights);
+        let mut recipe = match &self.opened {
+            None => Recipe::new(self.base, self.cells, heights),
+            Some(opened) => {
+                let mut recipe = Recipe::clone(opened);
+                recipe.heights = heights;
+                // What came out of it was made of others.
+                recipe.made.clear();
+                recipe
+            }
         };
-        let mut recipe = Recipe::clone(opened);
-        recipe.heights = heights;
-        // What came out of it was made of other heights.
-        recipe.made.clear();
+        // One whose paint was taken away is as one that was never painted.
+        let grounds = self.is_painted().then(|| self.grounds.to_vec());
+        recipe.grounds = grounds.map(|all| (GROUND_RULE, all));
         recipe
     }
 
@@ -204,6 +220,7 @@ impl BlockKit {
             base,
             cells,
             heights: vec![0; points(cells)].into(),
+            grounds: vec![None; fields(cells)].into(),
             opened: None,
         })
     }

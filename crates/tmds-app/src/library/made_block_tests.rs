@@ -150,6 +150,53 @@ fn a_changed_block_is_there_the_next_time() {
     a.says("You drive on it.");
 }
 
+/// Paint is stored like a shape, is there the next day, goes again with undo, and comes onto a track.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn paint_is_there_the_next_day() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.begin();
+    a.call(
+        "own.ground",
+        json!({ "ground": "grass", "fields": [[3, 3], [4, 3]] }),
+    );
+    a.turns(2);
+    a.wait_a_second();
+    assert_eq!(a.block_kept(), "Kept");
+    a.call("own.ground", json!({ "ground": "boost" }));
+    a.turns(2);
+    a.wait_a_second();
+    let item = a.made()[0].clone();
+    drop(a);
+
+    let mut a = with_game(&memory);
+    let file = file_in(&memory, &item);
+    assert_eq!(file.revision, 2);
+    assert!(a.change(file, Some(&item.meant())), "{}", a.w.text);
+    a.says("Real DS: not yet");
+    let block = |a: &App| {
+        let session = a.app.host.shell().session();
+        let s = session.state();
+        let open = s.building.blocks.open().expect("a block in the editor");
+        s.doc.own_block(open).expect("the block").clone()
+    };
+    let boost = Some(tmds_core::blocks::Ground::Boost);
+    assert!(block(&a).grounds.iter().all(|g| *g == boost));
+    // Without its paint it is as it was, and that is stored too.
+    a.call("own.ground", json!({ "ground": "as_it_was" }));
+    a.turns(2);
+    assert!(block(&a).is_level());
+    a.call("edit.undo", json!({}));
+    a.turns(2);
+    a.wait_a_second();
+    assert_eq!(a.made().len(), 1);
+    let file = Rc::new(file_in(&memory, &a.made()[0]));
+    assert!(a.app.use_block(&file));
+    a.rest();
+    a.says("You drive on it.");
+}
+
 /// What can't be stored is said, and named before anything closes. Whoever stores nothing on this device is told so as well.
 #[test]
 #[ignore = "needs TMDS_ROM"]

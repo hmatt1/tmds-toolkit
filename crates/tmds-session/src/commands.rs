@@ -21,7 +21,7 @@ use crate::names::{
     Change, GhostKey, GhostRef, Ghosts, Moment, TrackName, Which, seconds, steps_of,
 };
 use crate::own::{FileFrom, MAX_FILE, MAX_GHOSTS, MAX_MEMORY, clean_name};
-use crate::own_blocks::{BlockRef, PointAt, ShapeName};
+use crate::own_blocks::{BlockRef, FieldAt, GroundName, PointAt, ShapeName};
 use crate::physics::StageName;
 use crate::race::{Driver, Race, Recording};
 use crate::registry::{Spec, commands, of_the_host, queries};
@@ -892,6 +892,18 @@ commands! {
         width_m: Option<i32>,
         /// Instead of all that: the height of every point in whole centimetres, one row of z after the other by x, as `own.get` has them.
         heights_cm: Option<Vec<i32>>,
+        /// Which block. The one in the editor, if it is left out.
+        block: Option<BlockRef>,
+    }
+
+    /// Paints fields of a block, each 4 x 4 m, with what they look like and how they drive. On grass a car has 30 % of its grip. A boost gives full throttle and more, as soon as one wheel is on
+    /// it. Both heights of the block are painted at once, and every road above another one in that field.
+    Edit OwnGround = "own.ground" {
+        /// `grass`, `boost`, or `as_it_was`: what the game has there.
+        ground: GroundName,
+    } optional {
+        /// Which fields, each as `[x, z]` from `[0, 0]` on, in the block's own directions. A block of one cell has 8 x 8. All of them, if it is left out.
+        fields: Option<Vec<FieldAt>>,
         /// Which block. The one in the editor, if it is left out.
         block: Option<BlockRef>,
     }

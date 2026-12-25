@@ -14,7 +14,7 @@ use crate::keys::Does;
 use crate::lines::{LineColour, LinePart, Rgb, Through, WidthIn};
 use crate::names::{Change, GhostRef, Ghosts, Moment, TrackName};
 use crate::own::FileFrom;
-use crate::own_blocks::ShapeName;
+use crate::own_blocks::{GroundName, ShapeName};
 use crate::physics::StageName;
 use crate::runs::{Press, RunButton, Variant, VariantChange};
 use crate::sounds::{EffectChange, Preset, SeenPreset};
@@ -505,6 +505,7 @@ words! {
     EventName: "document.changed" "track.opened" "playback.changed" "jobs.finished";
     EnvironmentName: "stadium" "desert" "rally";
     ShapeName: "hill" "ramp" "jump" "waves" "table" "bank" "dip" "flat";
+    GroundName: "as_it_was" "grass" "boost";
     ModelLight: "game" "program";
     TimeOfDayName: "rise" "day" "set";
     VideoQuality: "small" "good" "best";

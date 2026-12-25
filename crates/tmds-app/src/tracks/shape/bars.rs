@@ -10,7 +10,7 @@ use tmds_session::own_blocks::{BlockKept, MAX_WIDTH};
 use tmds_session::{EditRedo, EditUndo, OwnClose, OwnDelete, OwnSet, Studio};
 
 use super::place::{CARS, is_bad};
-use super::{Act, STEP, TracksView, Work, anew, words};
+use super::{Act, STEP, Tool, TracksView, Work, anew, words};
 use crate::widgets::Widgets;
 
 /// The one large button, as in the builder.
@@ -86,6 +86,23 @@ fn stepper(w: &mut Widgets<'_>, name: &str, now: &str, can: [bool; 2], hover: &s
     by
 }
 
+/// Which tool it is. On a phone on its side they are above, as each row beside the picture counts there.
+fn tabs(w: &mut Widgets<'_>, now: Tool, acts: &mut Vec<Act>) {
+    let least = egui::vec2(0.0, crate::phone::at_least(w.ui, 0.0));
+    for (tool, text, hover) in [
+        (Tool::Shape, "Shape", "How high the block is"),
+        (
+            Tool::Ground,
+            "Ground",
+            "Grass and boosts: what one sees there is what one drives on",
+        ),
+    ] {
+        let button = egui::Button::selectable(now == tool, text).min_size(least);
+        if w.button_here(button, hover) {
+            acts.push(Act::Tool(tool));
+        }
+    }
+}
 impl Work {
     /// Another height for the ready shape that is there: up or down to the next half metre.
     fn higher(&self, now: Ready, by: i32) -> Ready {
@@ -115,7 +132,7 @@ impl TracksView {
             (name, b.can_undo(), b.can_redo(), is_open, is_kept)
         };
         let base = w.block.base;
-        let can_drive = matches!(w.tried, Some(Ok(_)));
+        let (can_drive, tool) = (matches!(w.tried, Some(Ok(_))), w.tool);
         let in_builder = self.builder.is_open();
         ui.add_space(3.0);
         ui.horizontal(|ui| {
@@ -137,6 +154,9 @@ impl TracksView {
             Widgets::new(ui, &studio).button(back, &hover, || OwnClose {});
             if !is_small {
                 ui.separator();
+            }
+            if crate::phone::held(ui.ctx()) == crate::phone::Held::Lying {
+                tabs(&mut Widgets::new(ui, &studio), tool, acts);
             }
             // From the right, so that the name has what is left.
             let right = egui::Layout::right_to_left(egui::Align::Center);
@@ -266,7 +286,7 @@ impl TracksView {
         });
     }
 
-    /// The tools: so far only *Shape*. `below`: under the picture of a phone, where each row counts.
+    /// The tools: so far *Shape* and *Ground*. `below`: under the picture of a phone, where each row counts.
     pub(super) fn shaper_tools(&mut self, ui: &mut egui::Ui, below: bool, acts: &mut Vec<Act>) {
         let studio = self.playback.studio.clone();
         ui.add_space(4.0);
@@ -289,11 +309,22 @@ impl TracksView {
         let Some(work) = &self.shaper.work else {
             return;
         };
+        if crate::phone::held(ui.ctx()) != crate::phone::Held::Lying {
+            ui.horizontal(|ui| tabs(&mut Widgets::new(ui, studio), work.tool, acts));
+            ui.add_space(4.0);
+        }
         let ready = work.ready();
-        self.shape_buttons(ui, studio, ready.map(|r| r.kind), below, acts);
-        ui.add_space(4.0);
+        match work.tool {
+            Tool::Shape => {
+                self.shape_buttons(ui, studio, ready.map(|r| r.kind), below, acts);
+                ui.add_space(4.0);
+            }
+            Tool::Ground => self.ground_buttons(ui, studio, work, self.shaper.by_finger, acts),
+        }
         let mut w = Widgets::new(ui, studio);
-        self.sizes(&mut w, work, ready, width, below, acts);
+        if work.tool == Tool::Shape {
+            self.sizes(&mut w, work, ready, width, below, acts);
+        }
         let has_both = work.heights == [true, true];
         w.ui.horizontal(|ui| {
             let mut w = Widgets::new(ui, studio);
@@ -446,7 +477,8 @@ impl TracksView {
         ui.strong("Three trial cars")
             .on_hover_text("They drive straight on with the accelerator down. Dashed: in the air. A red cross: hits hard");
         for (n, (_, trial)) in tried.cars.iter().enumerate() {
-            let text = egui::RichText::new(words::of_a_car(trial));
+            let is_painted = work.block.is_painted();
+            let text = egui::RichText::new(words::of_a_car(trial, is_painted));
             let text = text.color(if is_bad(trial) { WARNS } else { CARS[n % 3] });
             let button = egui::Button::selectable(n == speed, text);
             let hover = format!(
@@ -482,15 +514,20 @@ impl TracksView {
             (_, Some(Err(e))) => (format!("This can't be made: {e}."), WARNS),
             _ if trouble.is_some() => (trouble.clone().unwrap_or_default(), WARNS),
             (_, Some(Ok(tried))) => {
-                let is_level = w.block.is_level();
-                let (text, warns) = words::sentence(tried, is_level, w.is_level_here(), ends);
+                let about = words::About {
+                    block: &w.block,
+                    is_level_here: w.is_level_here(),
+                    ends,
+                    paints: w.tool == Tool::Ground,
+                };
+                let (text, warns) = words::sentence(tried, &about);
                 let hits = tried.cars.iter().any(|(_, t)| is_bad(t));
                 lower = w.ready().filter(|_| hits).and_then(words::tamer);
                 (text, if warns { WARNS } else { GOOD })
             }
             _ => ("Getting the block…".to_owned(), GOOD),
         };
-        let counts = w.counts;
+        let (counts, is_painted) = (w.counts, w.block.is_painted());
         let name = {
             let s = self.playback.state();
             Arc::clone(s.block_name(w.number).unwrap_or(&w.block.name))
@@ -505,7 +542,7 @@ impl TracksView {
             let right = egui::Layout::right_to_left(egui::Align::Center);
             ui.with_layout(right, |ui| {
                 if let Some(counts) = counts {
-                    let text = words::real_ds(counts);
+                    let text = words::real_ds(counts, is_painted);
                     let hover = "Only if you want to put the block into a copy of the real game. Here it makes no difference";
                     let before = ui.visuals().override_text_color;
                     let weak = ui.visuals().weak_text_color();
@@ -516,6 +553,9 @@ impl TracksView {
                         w.ui.visuals_mut().override_text_color = None;
                         w.ui.set_max_width(280.0);
                         w.ui.vertical(|ui| {
+                            if is_painted {
+                                ui.strong(words::NOT_PAINTED);
+                            }
                             for line in words::real_ds_more(counts) {
                                 ui.label(line);
                             }

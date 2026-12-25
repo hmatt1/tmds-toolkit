@@ -26,6 +26,14 @@ pub fn area() -> Area {
                 json!({ "points": [[4, 4]], "by_m": 0.5 }),
                 |_, s| s.doc.own_block(1).is_some_and(|b| b.heights[40] == 200),
             ),
+            (
+                "own.ground",
+                json!({ "ground": "grass", "fields": [[3, 3], [4, 3]] }),
+                |_, s| {
+                    let b = s.doc.own_block(1);
+                    b.is_some_and(|b| b.grounds.iter().flatten().count() == 2)
+                },
+            ),
             ("own.set", json!({ "name": "A spike" }), |_, s| {
                 s.doc.own_block(1).is_some_and(|b| &*b.name == "A spike")
             }),

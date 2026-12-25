@@ -495,6 +495,171 @@ fn a_phone_says_it_too() {
     }
 }
 
+/// The middle of a field, in the window.
+fn field(s: &Site, x: usize, z: usize) -> egui::Pos2 {
+    let corners = [x * 9 + z, x * 9 + z + 1, x * 9 + z + 9, x * 9 + z + 10];
+    let sum = corners.iter().map(|n| s.at(*n).to_vec2());
+    (sum.fold(egui::Vec2::ZERO, |a, b| a + b) / 4.0).to_pos2()
+}
+
+fn painted(s: &Site) -> Vec<usize> {
+    let all = s.work().block.grounds.iter().enumerate();
+    all.filter_map(|(n, g)| g.map(|_| n)).collect()
+}
+
+/// One drag over the block is one step, however quick; beside it one looks around, whatever comes under the mouse. The cars say how fast they leave it.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn grounds_by_mouse() {
+    let mut s = Site::new(DESKTOP, "sta/0x02");
+    s.press("Ground");
+    assert!(s.says("Choose a ground, and drag over the block."));
+    assert_eq!(
+        s.v.shaper.swatches.values().flatten().count(),
+        2,
+        "pictures"
+    );
+    let (fresh, before) = (s.work().block.clone(), s.steps());
+    let (from, to) = (field(&s, 1, 3), field(&s, 6, 3));
+    s.drag(from, to - from);
+    assert_eq!(painted(&s), [11, 19, 27, 35, 43, 51]);
+    assert_eq!(s.steps(), before + 1);
+    assert!(
+        s.says("They don't steer: try a turn on it yourself."),
+        "{}",
+        s.w.text
+    );
+    assert!(s.says("Real DS: not yet") && s.says(" behind"));
+    // The same once more is no step.
+    s.drag(from, to - from);
+    assert_eq!(s.steps(), before + 1);
+    // It is painted at both heights.
+    s.press("One level up");
+    assert!(matches!(s.work().stand, Some(Ok(_))) && painted(&s).len() == 6);
+    s.press("On the ground");
+    s.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(s.work().block, fresh);
+    s.key(Key::Y, Modifiers::COMMAND);
+    // A click takes one of them away, and is one step.
+    s.press("As it was");
+    let at = field(&s, 3, 3);
+    s.button(at, true);
+    s.button(at, false);
+    s.frames(2);
+    assert_eq!(painted(&s), [11, 19, 35, 43, 51]);
+    assert_eq!(s.steps(), before + 2);
+
+    let (steps, yaw) = (s.steps(), s.work().orbit.yaw);
+    let rect = s.w.ctx.read_response(s.v.view_id.unwrap()).unwrap().rect;
+    let beside = rect.left_bottom() + vec2(40.0, -60.0);
+    s.drag(beside, field(&s, 4, 4) - beside);
+    assert!((s.work().orbit.yaw - yaw).abs() > 0.1);
+    assert_eq!((s.steps(), painted(&s).len()), (steps, 5));
+
+    let speeds = |s: &Site| -> Vec<i32> {
+        let tried = s.work().tried.as_ref().expect("tried").as_ref();
+        let cars = &tried.expect("it can be made").cars;
+        cars.iter().map(|(_, t)| t.speed_behind).collect()
+    };
+    s.press("The whole block");
+    assert_eq!(s.work().block, fresh);
+    let plain = speeds(&s);
+    s.press("Boost");
+    s.press("The whole block");
+    assert_eq!(painted(&s).len(), 64);
+    assert!(speeds(&s).iter().zip(&plain).all(|(b, p)| b > p));
+    assert!(s.says("and leave it with "), "{}", s.w.text);
+    // The other tool keeps the paint, and has its points again.
+    s.press("Shape");
+    s.press("Hill");
+    assert_eq!((s.height(MIDDLE), painted(&s).len()), (100, 64));
+    s.press("Ground");
+    s.press("As it was");
+    s.press("The whole block");
+    assert_eq!((s.height(MIDDLE), painted(&s).len()), (100, 0));
+    assert!(!s.says("Real DS: not yet"));
+}
+
+/// From above, a field with each tap, and "back" leads out of it first.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn grounds_by_finger() {
+    for size in [PHONE, [844, 390]] {
+        let mut s = Site::new(size, "sta/0x02");
+        crate::phone::has_no_mouse(&s.w.ctx);
+        crate::touch::set_used(&s.w.ctx, true);
+        s.frames(3);
+        let pitch = s.work().orbit.pitch;
+        let tap = |s: &mut Site, text: &str| {
+            let at = s.w.places.iter().find(|(t, _)| t == text);
+            let at = at.unwrap_or_else(|| panic!("no {text}:\n{}", s.w.text));
+            let at = at.1.center();
+            s.tap(at);
+        };
+        tap(&mut s, "Ground");
+        s.frames(2);
+        assert!(s.work().orbit.pitch != pitch && s.says("Tap a field to paint it"));
+        assert!(!s.says("Drag") && !s.says("drag"), "{}", s.w.text);
+        let steps = s.steps();
+        // As large as a finger needs it, about.
+        let wide = field(&s, 3, 3).distance(field(&s, 3, 4));
+        assert!(wide > 18.0, "{size:?}: {wide}");
+        for (x, z) in [(3, 3), (4, 3), (0, 0), (7, 7)] {
+            let at = field(&s, x, z);
+            s.tap(at);
+        }
+        assert_eq!(painted(&s), [0, 27, 35, 63], "{size:?}");
+        assert_eq!(s.steps(), steps + 4);
+        assert!(
+            s.says("They don't steer") && s.says("Real DS: not yet"),
+            "{}",
+            s.w.text
+        );
+        tap(&mut s, "Boost");
+        let at = field(&s, 3, 3);
+        s.tap(at);
+        assert!(s.work().block.has_ground(tmds_core::blocks::Ground::Boost));
+        s.v.shaper_goes_back();
+        s.frames(2);
+        assert_eq!(s.work().orbit.pitch, pitch);
+        assert!(s.work().tool == super::Tool::Shape && painted(&s).len() == 4);
+        s.v.shaper_goes_back();
+        s.frames(3);
+        assert!(s.v.shaper.work.is_none());
+    }
+}
+
+/// At the wheel paint counts as for the trial cars: over a boost somebody gets faster than over the road.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_test_drive_on_a_boost() {
+    let mut s = Site::new(DESKTOP, "sta/0x02");
+    let mut speed_after = |ground: &str| {
+        s.call("own.ground", json!({ "ground": ground }));
+        s.frames(2);
+        s.key(Key::Enter, Modifiers::NONE);
+        let patience = Patience::new();
+        while s.w.host.studio().read().drive.wheel().is_none() {
+            s.w.host.turn_by(&s.w.ctx, 1.0 / 60.0);
+            s.frames(1);
+            patience.check("the wheel");
+        }
+        let press = tmds_session::Buttons::ACCELERATE;
+        s.w.host.shell().session().press(press);
+        s.call("drive.step", json!({ "steps": 120 }));
+        let speed = {
+            let studio = s.w.host.studio();
+            let state = studio.read();
+            let wheel = state.drive.wheel().expect("the wheel");
+            wheel.drive().state().car.speed / 4096
+        };
+        s.key(Key::Escape, Modifiers::NONE);
+        s.frames(3);
+        speed
+    };
+    let (road, boost) = (speed_after("as_it_was"), speed_after("boost"));
+    assert!(boost > road + 5, "{boost} m/s, and {road} on the road");
+}
 /// A test drive that can't begin says so below, and not over a block that is there to be seen.
 #[test]
 #[ignore = "needs TMDS_ROM"]

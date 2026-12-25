@@ -209,7 +209,7 @@ fn write_lifted_blocks() {
                     Ok((picture, cut_out(&all, &picture).expect("its picture")))
                 };
                 let gpu = r
-                    .upload(&model_of(&game, &lifted, &paint).expect("its model"))
+                    .upload(&model_of(&game, &lifted, 1, &paint).expect("its model"))
                     .expect("upload");
                 let old = stage.models[stage.plan.draws[draw].spec]
                     .clone()

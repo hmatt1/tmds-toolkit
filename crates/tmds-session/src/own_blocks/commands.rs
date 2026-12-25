@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
-use tmds_core::blocks::BlockName;
 use tmds_core::blocks::lift::{FIELDS, HIGHEST, Kind, LENGTH_STEP};
+use tmds_core::blocks::{BlockName, Ground};
 use tmds_sim::trial::{Verdict, kmh};
 
 use super::{
@@ -15,8 +15,8 @@ use super::{
 };
 use crate::build::{BlockKit, Building};
 use crate::commands::{
-    Around, Done, Edit, OwnClose, OwnDelete, OwnGet, OwnLift, OwnNew, OwnOpen, OwnSet, OwnShape,
-    OwnTry, View, ViewCx, within,
+    Around, Done, Edit, OwnClose, OwnDelete, OwnGet, OwnGround, OwnLift, OwnNew, OwnOpen, OwnSet,
+    OwnShape, OwnTry, View, ViewCx, within,
 };
 use crate::document::{Document, EditCx, Part, Value};
 use crate::error::{Error, Kind as Why};
@@ -92,6 +92,38 @@ pub struct PointAt(pub [i32; 2]);
 impl Shape for PointAt {
     fn schema() -> Json {
         json!({ "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 56 }, "minItems": 2, "maxItems": 2 })
+    }
+}
+
+/// A field of 4 x 4 m of a block: by x and by z, from the lower side on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(transparent)]
+pub struct FieldAt(pub [i32; 2]);
+
+impl Shape for FieldAt {
+    fn schema() -> Json {
+        json!({ "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 55 }, "minItems": 2, "maxItems": 2 })
+    }
+}
+
+/// What can be painted so far.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroundName {
+    AsItWas,
+    Grass,
+    Boost,
+}
+
+impl GroundName {
+    pub const ALL: [Self; 3] = [Self::AsItWas, Self::Grass, Self::Boost];
+
+    pub fn core(self) -> Option<Ground> {
+        match self {
+            Self::AsItWas => None,
+            Self::Grass => Some(Ground::Grass),
+            Self::Boost => Some(Ground::Boost),
+        }
     }
 }
 
@@ -298,6 +330,40 @@ impl Edit for OwnLift {
     }
 }
 
+impl Edit for OwnGround {
+    type Out = Done;
+
+    fn words(&self) -> String {
+        match self.ground {
+            GroundName::AsItWas => "Take paint away",
+            GroundName::Grass => "Paint grass",
+            GroundName::Boost => "Paint a boost",
+        }
+        .to_owned()
+    }
+
+    fn run(self, cx: &mut EditCx, around: &Around<'_>) -> Result<Done, Error> {
+        change(cx, around, self.block, |_, b| {
+            let mut grounds = b.grounds.to_vec();
+            let most = b.cells.map(|c| i32::from(c) * FIELDS as i32 - 1);
+            match self.fields {
+                None => grounds.fill(self.ground.core()),
+                Some(all) => {
+                    for FieldAt([i, j]) in all {
+                        if !(0..=most[0]).contains(&i) || !(0..=most[1]).contains(&j) {
+                            let text = format!("its fields go from [0, 0] to {most:?}");
+                            return Err(Error::invalid(text).with("field", "fields"));
+                        }
+                        grounds[(i * (most[1] + 1) + j) as usize] = self.ground.core();
+                    }
+                }
+            }
+            b.grounds = grounds.into();
+            Ok(())
+        })
+    }
+}
+
 impl Edit for OwnSet {
     type Out = Done;
 
@@ -430,6 +496,8 @@ pub struct BlockIs {
     pub heights_cm: Vec<Vec<i16>>,
     /// Points that stay where they are.
     pub shut: Vec<[usize; 2]>,
+    /// If anything is painted: a row for each field by x, in it one for each by z, `None` where it is as the game has it.
+    pub grounds: Option<Vec<Vec<Option<&'static str>>>>,
 }
 
 /// The block that a query is about.
@@ -470,6 +538,11 @@ impl OwnGet {
                 .points()
                 .map(|n| [n / points[1], n % points[1]])
                 .collect(),
+            grounds: b.is_painted().then(|| {
+                let rows = b.grounds.chunks(points[1] - 1);
+                rows.map(|r| r.iter().map(|g| g.map(Ground::name)).collect())
+                    .collect()
+            }),
         })
     }
 }

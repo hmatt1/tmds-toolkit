@@ -41,6 +41,8 @@ pub struct Stand {
     far: Vec<LookPiece>,
     /// Of the game's own shape.
     triangles: usize,
+    /// The way its road goes.
+    turn: u8,
     /// Which form of which block it is.
     form: (BlockName, bool),
     /// That, in the picture's light.
@@ -88,6 +90,7 @@ impl Stand {
             // Not every block has one for the distance.
             far: pieces(&low_model(&form.model)).unwrap_or_default(),
             triangles: driven.triangles.len(),
+            turn: place.turn,
             form: (block.base, is_raised),
             base: RefCell::new(None),
             track: course.track,
@@ -112,7 +115,9 @@ impl Stand {
             Some(base) => base,
             none => {
                 let (name, is_raised) = self.form;
-                none.insert(LiftedBase::new(name, is_raised, catalog, colours, read)?)
+                let mut base = LiftedBase::new(name, is_raised, catalog, colours, read)?;
+                base.turn = self.turn;
+                none.insert(base)
             }
         };
         let model = base.model(&block.recipe(), read)?;
@@ -145,6 +150,11 @@ impl Stand {
         let all = all.zip(block.heights.iter());
         all.map(|(([x, z], road), cm)| self.world([x, road + self.lifted(*cm), z]))
             .collect()
+    }
+
+    /// How many points there are by z.
+    pub fn wide(&self) -> usize {
+        self.wide
     }
 
     /// One metre up from there.

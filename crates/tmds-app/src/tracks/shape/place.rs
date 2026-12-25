@@ -11,7 +11,7 @@ use super::super::camera::keep_above_ground;
 use super::super::held_lines::{LineDraw, LineId};
 use super::super::over::project;
 use super::super::picture::Frame;
-use super::{Act, Held, SMALL_STEP, STEP, TracksView, Work, words};
+use super::{Act, Held, SMALL_STEP, STEP, Tool, TracksView, Work, words};
 use crate::model_view::camera::{Orbit, Pointer, focus_ring};
 use crate::widgets::{Over, Widgets, before_the_picture};
 
@@ -69,7 +69,7 @@ impl Work {
             self.orbit = before;
         }
         let o = &mut self.orbit;
-        let is_pulled = self.pull.is_some();
+        let is_pulled = self.pull.is_some() || self.brush.is_some();
         if over.turn != egui::Vec2::ZERO && !is_pulled {
             let p = Pointer {
                 drag: over.turn,
@@ -202,6 +202,11 @@ impl TracksView {
         for act in acts {
             self.shape_act(act);
         }
+        let ctx = ui.ctx();
+        self.shaper.by_finger =
+            over.by_touch || crate::touch::is_used(ctx) || crate::phone::is_for_fingers(ctx);
+        self.read_swatches(ui.ctx());
+        self.paint_fields(&over, rect);
         if let Some(w) = &mut self.shaper.work {
             self.screen.render_needed |= w.look(ui, &over, rect);
         }
@@ -223,7 +228,7 @@ impl TracksView {
         }
         self.draw_the_block(ui, rect);
         self.tell_picture();
-        let by_finger = over.by_touch || crate::touch::is_used(ui.ctx());
+        let by_finger = self.shaper.by_finger;
         self.points_over(ui, rect, by_finger);
         self.shaper_buttons(ui, rect, by_finger);
         focus_ring(ui, rect, &over.response);
@@ -233,7 +238,7 @@ impl TracksView {
     fn pull_a_point(&mut self, over: &Over, rect: egui::Rect) {
         let width = self.shaper.width();
         let studio = &self.playback.studio;
-        let Some(w) = &mut self.shaper.work else {
+        let Some(w) = self.shaper.work.as_mut().filter(|w| w.tool == Tool::Shape) else {
             return;
         };
         let camera = w.orbit.camera_for(rect.width() / rect.height());
@@ -350,6 +355,18 @@ impl TracksView {
         let (Some(Ok(stand)), Some(ends)) = (&w.stand, &w.ends) else {
             return;
         };
+        if w.tool == Tool::Ground {
+            self.field_over(&p, rect);
+            if !w.block.is_painted() {
+                let text = match by_finger {
+                    true => words::PAINT_FINGER.to_owned(),
+                    false => words::PAINT_MOUSE.join("     "),
+                };
+                let at = rect.center_bottom() - egui::vec2(0.0, 10.0);
+                sign(&p, rect, at, &text);
+            }
+            return;
+        }
         let camera = w.orbit.camera_for(rect.width() / rect.height());
         let held = w.pull.as_ref().map(|h| h.point);
         let dark = egui::Stroke::new(1.0, Color32::from_black_alpha(170));

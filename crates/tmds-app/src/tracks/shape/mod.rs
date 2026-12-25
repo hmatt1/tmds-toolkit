@@ -1,12 +1,13 @@
 //! The block editor (`docs/studio/block-editor.md` 7): a mode of the Tracks view, as the builder is, with the same picture. The block itself is the session's; which point
 //! is chosen, where the camera is and at which height the block stands are this window's.
 //!
-//! [`stand`] has the small track with the block on it, [`place`] the picture with the points to pull, [`bars`] what is around it,
+//! [`stand`] has the small track with the block on it, [`place`] the picture with the points to pull, [`paint`] the grounds, [`bars`] what is around it,
 //! [`trial`] the test drive, and [`words`] what is said.
 
 #![forbid(clippy::disallowed_methods)]
 
 mod bars;
+mod paint;
 mod place;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod shaper_tests;
@@ -25,11 +26,14 @@ use tmds_core::pieces::{Catalog, PieceList};
 use tmds_core::tracks::TrackSource;
 use tmds_core::vfs::Vfs;
 use tmds_session::build::BlockKit;
-use tmds_session::own_blocks::{BlockRef, Ends, MadeBlock, Pull, TriedOut, USUAL_WIDTH, try_out};
-use tmds_session::{Command, OwnClose, OwnLift, OwnNew, OwnOpen, OwnShape, State};
+use tmds_session::own_blocks::{
+    BlockRef, Ends, GroundName, MadeBlock, Pull, TriedOut, USUAL_WIDTH, try_out,
+};
+use tmds_session::{Command, OwnClose, OwnGround, OwnLift, OwnNew, OwnOpen, OwnShape, State};
 use tmds_sim::trial::{Course, Game, Place};
 use web_time::{Duration, Instant};
 
+use self::paint::{Brush, Swatches};
 use self::place::Drawn;
 use self::stand::{Counts, Stand};
 use self::trial::TestDrive;
@@ -65,8 +69,11 @@ pub struct Shaper {
     /// With which of the trial cars somebody drives, from the slowest one on.
     speed: Option<usize>,
     wants_drive: bool,
+    /// Whoever is there has a finger, and no mouse.
+    by_finger: bool,
     pub(in crate::tracks) drive: Option<TestDrive>,
     cars: Option<Arc<CarLibrary>>,
+    swatches: Swatches,
 }
 
 impl Shaper {
@@ -81,6 +88,16 @@ impl Shaper {
     fn speed(&self) -> usize {
         self.speed.unwrap_or(1)
     }
+}
+
+/// What the hand does with the block.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Tool {
+    /// Pulls its points, and gives it ready shapes.
+    #[default]
+    Shape,
+    /// Paints its fields.
+    Ground,
 }
 
 /// The block in the editor, and what somebody is doing with it.
@@ -107,9 +124,19 @@ struct Work {
     /// The point under the mouse.
     over: Option<usize>,
     pull: Option<Held>,
+    tool: Tool,
+    /// The ground that is painted next.
+    paint: GroundName,
+    brush: Option<Brush>,
+    /// The button went down beside the block: until it is up again nothing is painted, whatever comes under the mouse.
+    looks_around: bool,
+    /// The field under the mouse.
+    over_field: Option<usize>,
     orbit: Orbit,
     /// How it was turned before it looked from above.
     turned: Option<(f32, f32)>,
+    /// It looks from above because somebody paints with a finger.
+    is_above_to_paint: bool,
     shows_all: bool,
     drawn: Option<Drawn>,
     /// Something to say until the next change.
@@ -141,6 +168,10 @@ enum Act {
     Width(i32),
     Raised(bool),
     Speed(usize),
+    Tool(Tool),
+    Paint(GroundName),
+    /// Every field at once.
+    PaintAll,
     Nothing,
     FromAbove,
     ShowAll,
@@ -190,8 +221,14 @@ impl Work {
             chosen: None,
             over: None,
             pull: None,
+            tool: Tool::Shape,
+            paint: GroundName::Grass,
+            brush: None,
+            looks_around: false,
+            over_field: None,
             orbit: Orbit::default(),
             turned: None,
+            is_above_to_paint: false,
             shows_all: true,
             drawn: None,
             said: None,
@@ -463,16 +500,19 @@ impl TracksView {
         true
     }
 
-    /// A phone's "back": the way out, also of a point that is chosen.
+    /// A phone's "back": the way out, also of a point that is chosen, and of painting.
     #[cfg(any(target_arch = "wasm32", test))]
     pub(super) fn shaper_goes_back(&mut self) {
-        match self.shaper.work.as_mut().and_then(|w| w.chosen.take()) {
-            Some(_) => self.screen.render_needed = true,
-            None => self.playback.studio.send(OwnClose {}),
+        self.screen.render_needed = true;
+        match &mut self.shaper.work {
+            Some(w) if w.tool != Tool::Shape => w.take(Tool::Shape, true),
+            Some(w) if w.chosen.is_some() => w.chosen = None,
+            _ => self.playback.studio.send(OwnClose {}),
         }
     }
 
     fn shape_act(&mut self, act: Act) {
+        let by_finger = self.shaper.by_finger;
         let width = self.shaper.width();
         let studio = self.playback.studio.clone();
         let Some(w) = &mut self.shaper.work else {
@@ -495,6 +535,11 @@ impl TracksView {
                 turn: Some(r.turn.into()),
                 ..OwnShape::of(tmds_session::own_blocks::ShapeName::from(r.kind))
             }),
+            // Those points are not to be seen.
+            Act::Pull(_) | Act::Width(_) if w.tool != Tool::Shape => {}
+            Act::Tool(tool) => w.take(tool, by_finger),
+            Act::Paint(ground) => w.paint = ground,
+            Act::PaintAll => studio.send(OwnGround::of(w.paint)),
             Act::Pull(by) => {
                 let Some(point) = w.chosen else {
                     w.said = Some(words::FINGER.to_owned());
@@ -540,7 +585,8 @@ impl TracksView {
         if !w.tried_for.as_ref().is_none_or(is_new) {
             return;
         }
-        if w.ends.is_none() || w.pull.is_some() && w.took > SLOW {
+        let is_held = w.pull.is_some() || w.brush.is_some();
+        if w.ends.is_none() || is_held && w.took > SLOW {
             return;
         }
         let began = Instant::now();
@@ -564,7 +610,7 @@ impl TracksView {
         let is_other = w
             .tried_for
             .as_ref()
-            .is_none_or(|b| b.heights != block.heights);
+            .is_none_or(|b| b.heights != block.heights || b.grounds != block.grounds);
         w.tried_for = Some(Arc::clone(&block));
         match done {
             Ok((way, stand, tried)) => {

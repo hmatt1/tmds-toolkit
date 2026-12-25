@@ -223,9 +223,10 @@ Designed in [block-editor.md](block-editor.md) 9. **All of it is built;** what i
 | `own.open`, `own.close` | V | `block` | |
 | `own.shape` | E | `kind`, `height_m`?, `length_m`?, `turn`? | a ready shape in place of the one that is there. `below_the_ground` for a dip where there can be none |
 | `own.lift` | E | `points` with `by_m` or `to_m`, `width_m`?; or `heights_cm` | points and their neighbours, or all heights at once. `end_is_shut` where a road ends |
+| `own.ground` | E | `ground`, `fields`? | `grass`, `boost` or `as_it_was` for these fields of 4 x 4 m, or for all of them |
 | `own.set` | E | `name`? | |
 | `own.delete` | R | `block`? | out of the project; undo brings it back. What the app has stored of it stays |
-| `own.get` | Q | `names`? | heights, ready shape, the points that stay |
+| `own.get` | Q | `names`? | heights, ready shape, the points that stay, the grounds if anything is painted |
 | `own.try` | Q | `raised`? | three trial cars. In the app only the editor has them: `unavailable` (`no_trial`) |
 
 ### R1 Library (M12)
