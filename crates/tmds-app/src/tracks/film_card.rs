@@ -259,6 +259,10 @@ impl TracksView {
         }
     }
 
+    pub(super) fn has_film_card(&self) -> bool {
+        self.film_card.is_open.get()
+    }
+
     /// Escape closes the card, an open list in it first. Before anything is drawn.
     pub(super) fn leave_the_film_card(&self, ctx: &egui::Context) {
         if self.film_card.is_open.get() && crate::keys::leaves_card(ctx) {

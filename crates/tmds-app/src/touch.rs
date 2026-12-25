@@ -304,7 +304,8 @@ impl Fingers {
                 (TouchPhase::Start, _) => {
                     // One whose end nobody has told.
                     self.down.retain(|(f, _)| *f != finger);
-                    let on = placed.as_ref().and_then(|p| p.meant(pos));
+                    let on = placed.as_ref().filter(|_| !is_on_a_list(ctx, pos));
+                    let on = on.and_then(|p| p.meant(pos));
                     let Some((part, rect)) = on else { continue };
                     touched.presses(part);
                     let role = Role::new(part, rect, pos);
@@ -325,7 +326,7 @@ impl Fingers {
         }
         let is_mouse = self.last.is_none_or(|last| now - last > NO_MOUSE);
         // For a laptop whose screen can be touched, too. Driving with a mouse makes no sense, but the small buttons are there to be pressed.
-        if let Some(at) = mouse.filter(|_| is_mouse)
+        if let Some(at) = mouse.filter(|at| is_mouse && !is_on_a_list(ctx, *at))
             && let Some((part @ (Part::Button(_) | Part::Stop), _)) =
                 placed.as_ref().and_then(|p| p.on(at))
         {
@@ -418,6 +419,12 @@ pub fn waits_for_fingers(ctx: &egui::Context, card: &str) -> bool {
     let waits = has_waited && any_down(ctx);
     ctx.data_mut(|d| d.insert_temp(id, (pass, waits)));
     waits
+}
+
+/// An open list lies over the fields there: whoever chooses something in it does not drive.
+fn is_on_a_list(ctx: &egui::Context, at: Pos2) -> bool {
+    let layer = ctx.layer_id_at(at);
+    egui::Popup::is_any_open(ctx) && layer.is_some_and(|l| l.order > egui::Order::Middle)
 }
 
 struct There {

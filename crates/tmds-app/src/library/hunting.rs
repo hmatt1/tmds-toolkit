@@ -80,6 +80,11 @@ impl Hunt {
         self.closes
     }
 
+    /// Whether one is being written just now.
+    pub fn is_busy(&self) -> bool {
+        self.busy.is_some()
+    }
+
     /// Whether this one is not written yet.
     pub fn waits(&self, file: &str) -> bool {
         self.waiting.iter().any(|w| w.file == file)
@@ -493,6 +498,8 @@ impl TmdsApp {
     pub(in crate::app) fn waits_for_finished(&mut self, ctx: &egui::Context) -> bool {
         self.host.shell().session().hand_over();
         self.follow_finished(ctx);
+        // The library writes to its end what it has begun.
+        self.write_tries();
         self.desk.hunt.closes = self.is_writing_finished();
         self.desk.hunt.closes
     }

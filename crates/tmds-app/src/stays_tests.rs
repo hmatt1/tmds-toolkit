@@ -42,7 +42,7 @@ const DECIDED: [(&str, usize); 28] = [
     ("tracks/build/mod.rs", 1),
     ("tracks/build/place.rs", 2),
     ("tracks/camera_menu.rs", 2),
-    ("tracks/drive.rs", 6),
+    ("tracks/drive.rs", 7),
     ("tracks/editor/mod.rs", 4),
     ("tracks/film_card.rs", 9),
     ("tracks/ghost_bar.rs", 3),

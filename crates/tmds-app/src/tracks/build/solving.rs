@@ -340,6 +340,7 @@ impl TracksView {
         let Some(puzzle) = work.and_then(Work::puzzle).map(|p| p.source) else {
             return false;
         };
+        let is_short = self.playback.state().wants_short_countdown();
         let (title, lines, again_key) = {
             let s = self.playback.state();
             let Some(w) = s.drive.wheel() else {
@@ -388,7 +389,7 @@ impl TracksView {
                 if let Some(key) = &again_key {
                     again = again.shortcut_text(small(key));
                 }
-                w.button_for_all(again, "", crate::keys::again());
+                w.button_for_all(again, "", crate::keys::again(is_short));
                 if let Some(next) = next {
                     let button = egui::Button::new(big("Next puzzle")).min_size(size);
                     let both = [DriveStop::of().into(), solve(next).into()];

@@ -82,6 +82,7 @@ mod stage;
 mod touch_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod trial_tests;
+mod tries_line;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod view_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -1744,6 +1745,9 @@ impl SourceView for TracksView {
         let mut stores = p.state().wants_finished_stored();
         s.flag("tracks.store_finished", &mut stores, true);
         p.studio.want_finished_stored(stores);
+        let mut is_short = p.state().wants_short_countdown();
+        s.flag("tracks.short_countdown", &mut is_short, true);
+        p.studio.want_short_countdown(is_short);
         let mut against = p.state().against();
         const RACED: [(&str, Against); 3] = [
             ("my_best", Against::MyBest),

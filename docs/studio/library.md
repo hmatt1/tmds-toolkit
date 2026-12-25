@@ -374,6 +374,7 @@ The same JSON on both sides, as `library.json` or as one record in the database:
 - **`id`** is never used again, but after *Forget everything* they begin anew. Windows therefore compare `added` as well. Commands use it, so renaming breaks nothing. The letters are those of [session.md](session.md): `s` for a save, `f` for
   a single file; `gf` for a ghost file, since `g1` is a ghost of an open project; and `game`, since there is one.
 - **`gone`** (only while it is not empty): files that are forgotten and still have to be removed (§7.3).
+- **`tries`** (only if there are some): how often the person has begun on each track, `{ "sta/practice/0": 137 }` ([hunting.md](hunting.md) 6.2). A change only ever adds to it. Older versions leave it as it is, *Forget everything* takes it along, and an exported library does not have it.
 - **`generation`** goes up with each change, and is never below the clock in milliseconds, so that an index made anew is not taken for an old one. Windows and tabs compare it when they get the focus, and read the index again. No messages between
   tabs are needed.
 - **`track`** is the kind of a track that is built here, with ids like `tf4` ([track-builder.md](track-builder.md) 4.2). Its `name` here is only what it is, like *A Stadium track, 12 blocks*: the name somebody has given it is in its file. It is the one thing that changes while it is kept: `Edit::Rewrite` stores the new bytes, then the list, and then the old bytes go, all under the same id. If another window has changed it meanwhile, that is refused (`Changed`), and both are kept. Versions that don't know it leave it alone; one that somebody opens there is filed under `other`, and this version finds it there.
@@ -458,6 +459,7 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | What somebody has done there once, so that its hint goes | `tracks.build_knows_*` | yes: a hint that comes back is in the way |
 | Its list (Fits here, All blocks, one kind, Only blocks in use), the search, the block in the hand, the camera | | no: that is what somebody is doing |
 | Store finished drives | `tracks.store_finished` | yes |
+| A short countdown after a restart | `tracks.short_countdown` | yes |
 | Which medals' ghosts are shown | `medals.*` | yes |
 | Whom one races: my best, gold or nobody | `tracks.race` | yes. A followed ghost of somebody else's is raced besides, but not kept in mind |
 | Mine, on the card of a ghost | | yes, but with the ghost: `from` in the list (7.4) |

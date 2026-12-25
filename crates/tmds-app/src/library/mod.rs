@@ -324,6 +324,17 @@ impl Library {
         self.ask(Job::Change(edit, bytes));
     }
 
+    /// Sends this change later, from where nobody has the library: a page that is being hidden. Its answer comes like any other.
+    #[cfg(target_arch = "wasm32")]
+    pub fn sends(&self, edit: Edit) -> Box<dyn FnOnce()> {
+        let jobs = self.jobs.clone();
+        Box::new(move || {
+            if jobs.is_some_and(|j| j.send(Job::Change(edit, None)).is_ok()) {
+                web::wake();
+            }
+        })
+    }
+
     pub fn clear(&mut self) {
         self.ask(Job::Clear);
     }

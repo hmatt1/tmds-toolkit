@@ -15,6 +15,9 @@ use crate::test_drive::{TIME, to_the_line};
 /// The same on tracks that somebody has built, and what is not stored: test drives.
 #[path = "hunting_on_built_tests.rs"]
 mod on_built;
+/// How often somebody has begun.
+#[path = "tries_tests.rs"]
+mod tries_tests;
 
 impl App {
     /// Turns with real time in them.

@@ -140,6 +140,8 @@ pub struct State {
     pub(crate) finished: crate::finished::Finished,
     /// Whom the person races, and their best.
     pub(crate) rivals: crate::rival::Rivals,
+    /// How often they have begun, and how.
+    pub(crate) tries: crate::tries::Tries,
     /// The kept drives that undo has taken away, the last one at the end. They are nowhere else.
     pub undone: Vec<LastDrive>,
     /// The numbers of kept drives, and which of them are nowhere but here.
@@ -1121,6 +1123,7 @@ impl Session {
             self.state.stage.transport.follow(step, to_go);
             self.note_test_drive();
             self.note_best_before();
+            self.count_tries();
             if is_done {
                 // It has rolled out, or stands behind the line: paused, or nobody looks. What is still to come of it is no loss.
                 self.hand_over();
@@ -1409,6 +1412,7 @@ impl Session {
 
     /// Something about the wheel has changed.
     pub(crate) fn turned(&mut self) {
+        self.count_tries();
         self.settle();
     }
 
@@ -1419,6 +1423,7 @@ impl Session {
         skin: u8,
         (against, is_fixed): (Option<GhostKey>, bool),
         from: Option<tmds_sim::Place>,
+        is_short: bool,
     ) -> JobId {
         self.leave_the_wheel(false);
         let tests = self.state.tested_by(by.who).filter(|_| over.is_none());
@@ -1429,6 +1434,7 @@ impl Session {
             skin,
             against,
             is_fixed,
+            is_short,
             over,
             begun: false,
             turns: 0,

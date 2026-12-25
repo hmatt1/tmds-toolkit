@@ -66,6 +66,9 @@ mod sounds;
 mod studio;
 #[cfg(test)]
 mod tests;
+mod tries;
+#[cfg(test)]
+mod tries_tests;
 mod vec3;
 
 pub use cameras::{
@@ -127,3 +130,4 @@ pub use studio::{Build, Grounds, Picture, Reader, Report, Shell, Studio, Wish};
 pub use tmds_sim::record;
 /// What the keys of whoever drives press, how the drive stands, and what it is driven on.
 pub use tmds_sim::{Buttons, Status, World};
+pub use tries::LastTry;

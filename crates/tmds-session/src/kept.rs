@@ -297,8 +297,7 @@ pub(crate) fn hold(last: &mut Option<LastDrive>, earlier: &mut Vec<LastDrive>, n
 fn persons_finish(w: &Wheel) -> Option<Score> {
     // Whoever tries their own track twenty times is not asked twenty times what is to become of it.
     // Nor does it go into the library: this is what everything asks that stores, holds or names a finished drive.
-    let is_free = !w.is_kept && !w.is_handed && !w.is_test();
-    let open = w.who == Caller::Person && is_free;
+    let open = w.counts() && !w.is_kept && !w.is_handed;
     open.then(|| w.score()).flatten()
 }
 
@@ -686,6 +685,7 @@ impl Session {
         s.earlier.clear();
         s.finished.forget();
         s.rivals.forget();
+        s.tries.forget();
         s.undone = Vec::new();
         s.drives = BTreeSet::new();
         s.unsaved = BTreeSet::new();

@@ -292,6 +292,7 @@ impl TracksView {
         if self.solved_card(ui, rect) {
             return;
         }
+        let is_short = self.playback.state().wants_short_countdown();
         let (time, again_key) = {
             let s = self.playback.state();
             let Some(w) = s.drive.wheel() else { return };
@@ -319,7 +320,7 @@ impl TracksView {
                 if let Some(key) = &again_key {
                     again = again.shortcut_text(small(key));
                 }
-                w.button_for_all(again, "", crate::keys::again());
+                w.button_for_all(again, "", crate::keys::again(is_short));
             });
             ui.add_space(4.0);
             ui.weak("Only your best time stays, with the track.");

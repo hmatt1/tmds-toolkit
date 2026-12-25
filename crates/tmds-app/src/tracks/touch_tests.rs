@@ -255,7 +255,15 @@ fn the_small_buttons() {
     assert_eq!(p.held(), Buttons::ACCELERATE | Buttons::LEFT);
     assert_eq!(p.status(), Status::Driving);
     p.tap_a_button(Does::Restart);
-    assert!(p.wheel(Wheel::step_now) < -170, "from the countdown");
+    let step = p.wheel(Wheel::step_now);
+    assert!((-61..-50).contains(&step), "the last second: {step}");
+    // Both thumbs lie there: the gas counts for all three, the steering from the last one on.
+    let (first, last) = p.wheel(|w| {
+        let all = w.drive().buttons();
+        (all[0], all[all.len() - 1])
+    });
+    assert_eq!(first, Buttons::ACCELERATE);
+    assert_eq!(last, Buttons::ACCELERATE | Buttons::LEFT);
     p.frame(vec![touch(3, TouchPhase::End, left)]);
     p.frames(3);
     p.tap_a_button(Does::Pause);
@@ -271,8 +279,60 @@ fn the_small_buttons() {
     p.tap_a_button(Does::Pause);
     p.frames(2);
     p.tap_a_button(Does::Restart);
-    assert!(p.wheel(Wheel::step_now) < -170);
+    assert!((-61..-50).contains(&p.wheel(Wheel::step_now)));
     assert_eq!(p.status(), Status::Driving);
+}
+
+/// What the button says that opens it.
+fn open_list(p: &Phone) -> String {
+    let list = p.w.places.iter().find(|(t, _)| t.starts_with("Against: "));
+    list.expect("the list").0.clone()
+}
+
+/// Whoever has no keys has no card with them: the switch for the short countdown is where the one for storing is, and in the window.
+#[test]
+fn a_thumb_chooses_the_countdown() {
+    for size in [UPRIGHT, LYING] {
+        let mut p = Phone::on_the_way(size);
+        p.tap_a_button(Does::Pause);
+        p.frame(vec![touch(1, TouchPhase::End, p.at(Part::Gas))]);
+        p.frames(2);
+        p.tap(&open_list(&p));
+        p.frames(3);
+        let switch = p.w.find("A short countdown after a restart");
+        let switch = switch.unwrap_or_else(|| panic!("{size:?}: {}", p.w.text));
+        assert!(switch.top() >= 0.0 && switch.bottom() <= size[1] as f32);
+        p.tap_at(switch.center());
+        p.frames(2);
+        assert!(!p.v.playback.state().wants_short_countdown(), "{size:?}");
+        // The list lies over the fields: nobody has meant those.
+        assert_eq!((p.status(), p.held()), (Status::Paused, Buttons::NONE));
+        for choice in ["Nobody", "Gold", "My best"] {
+            if p.w
+                .find("A new best is raced from the next start on.")
+                .is_none()
+            {
+                p.tap(&open_list(&p));
+                p.frames(2);
+            }
+            let all = p.w.places.iter();
+            let mut all = all.filter(|(t, _)| t.starts_with(choice));
+            let at = all.next().expect("in the list").1.center();
+            let step = p.wheel(Wheel::step_now);
+            p.tap_at(at);
+            assert_eq!(p.wheel(Wheel::step_now), step, "{size:?}: {choice}");
+            assert_eq!(p.status(), Status::Paused, "{size:?}: {choice}");
+        }
+        if p.w
+            .find("A new best is raced from the next start on.")
+            .is_some()
+        {
+            p.tap_at(pos2(size[0] as f32 / 2.0, 12.0));
+            p.frames(2);
+        }
+        p.tap_a_button(Does::Restart);
+        assert!(p.wheel(Wheel::step_now) < -170, "{size:?}");
+    }
 }
 
 /// The card with the switch for the music opens for a thumb, also at the arrow's far edge, and does not switch the sound off by mistake.

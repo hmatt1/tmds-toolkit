@@ -52,7 +52,19 @@ pub fn to_the_line_with_going_back(s: &mut Session, n: usize) -> bool {
     drives(s, n, 0, true)
 }
 
-fn drives(s: &mut Session, n: usize, lifts: usize, goes_back: bool) -> bool {
+/// Only so many steps of it, the countdown included, with the gas let go for a moment: somebody who has given up on the way.
+#[cfg(test)]
+pub fn on_the_way(s: &mut Session, steps: usize) {
+    let mut held = held();
+    held.truncate(steps);
+    for b in &mut held[300..306] {
+        *b = b.without(Buttons::ACCELERATE);
+    }
+    assert!(!follow(s, &held, None), "it is not at the finish");
+}
+
+/// What is held in each step.
+fn held() -> Vec<Buttons> {
     let mut held = Vec::new();
     for word in PRESSES.split_whitespace() {
         let (bits, steps) = word.split_once('*').expect("bits*steps");
@@ -60,6 +72,11 @@ fn drives(s: &mut Session, n: usize, lifts: usize, goes_back: bool) -> bool {
         let steps: usize = steps.parse().expect("a number");
         held.extend(std::iter::repeat_n(Buttons(bits), steps));
     }
+    held
+}
+
+fn drives(s: &mut Session, n: usize, lifts: usize, goes_back: bool) -> bool {
+    let mut held = held();
     held[20 + n % 150] = held[20 + n % 150] | Buttons::HORN;
     // Where the last straight begins.
     let straight = held.len() - 112;

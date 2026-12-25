@@ -95,6 +95,7 @@ impl SaveCard {
             self.is_open = false;
             return;
         }
+        crate::keys::waits_for_an_answer(ui.ctx());
         let name = "save_3d_model";
         // At the edge: one still sees what is to be saved, and can turn it, since light and reflections stay as they are seen. At its top, below the app's own
         // bar, so that no button moves away when the card gets longer.

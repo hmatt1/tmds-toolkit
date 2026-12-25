@@ -1,6 +1,6 @@
 # Hunting a track
 
-Design, reviewed. **Built so far: the keys on the buttons, Checkpoint, and the hint after a crash** (5), **storing by itself** (3, what came out differently is in 3.1), **and my best, *Against* and *Mine*** (6.1). For somebody who drives the same track fifty times to be a tenth of a second faster. The recycle bin
+Design, reviewed. **Built so far: the keys on the buttons, Checkpoint, and the hint after a crash** (5), **storing by itself** (3, what came out differently is in 3.1), **my best, *Against* and *Mine*** (6.1), **and R from anywhere, the short countdown and the tries** (6.2). For somebody who drives the same track fifty times to be a tenth of a second faster. The recycle bin
 ([library.md](library.md#15-the-recycle-bin)) has to be live before the rest: nothing here deletes, it only moves things there.
 
 ## 1. In short
@@ -37,7 +37,7 @@ So the app costs nothing. **All of it is the game's countdown,** 181 steps. What
 | Steering for one second | not the same: what the car feels of the steering follows slowly. After 1.7 s it is all there in 60 races, in the other 30 only at the end |
 
 So the gas needs no time, and whoever steers straight away loses nothing if the two seconds are worked out **with the pedals and the steering that are held when R is pressed**: who holds a direction then has all of it. Only who begins to steer in the last second has less of it than with three. The switch says so:
-*A short countdown after a restart. If you like to turn the wheels before the start, switch it off or hold the key while you press R.* It is in **Keys**, on, and stays. The first drive on a track, and **Drive**, keep the whole countdown.
+*A short countdown after a restart. If you like to turn the wheels before the start, switch it off or hold the key while you press R.* (Steering came out differently: 6.2.) It is in **Keys**, on, and stays. The first drive on a track, and **Drive**, keep the whole countdown.
 
 ## 3. Storing by itself
 
@@ -152,7 +152,7 @@ On branch `bin`; how it works is in [app.md](../app.md) and `tracks/drive_hint.r
 
 ### 6.1 What came out
 
-Built, but for the tries and what is beside the clock. In the code: `rival.rs` in the session, `library/best.rs` in the app.
+Built. In the code: `rival.rs` in the session, `library/best.rs` in the app. The tries and what is beside the clock are in 6.2.
 
 **What is better is said in one place,** `score.rs` in the session: `Score::rank`, less is better, and the words beside it (*0:00.42 faster*, *0:00.05 to gold*). Nothing else compares two of one's drives: not the finish line, not whom one races, not the bin, not making room.
 
@@ -177,6 +177,41 @@ Built, but for the tries and what is beside the clock. In the code: `rival.rs` i
 | *Gold* on a platform track | It is not in the list: the game has no ghosts there. Without a best nobody is raced |
 | **All mine** | With one **Undo** in its message, as **Mine** for a whole library has |
 | Two that are as fast as each other | To the last bit, not to the hundredth that is shown |
+
+### 6.2 R from anywhere, the short countdown, the tries: what came out
+
+In the code: `tries.rs` in the session, `library/tries.rs` and `tracks/tries_line.rs` in the app.
+
+**The short countdown is a drive like any other.** The first 120 steps go the way every step goes, only at once, with the pedals that are held at R. The next one comes with the first picture: it says *1*, beeps, and the clock runs a second later. Nothing marks such a drive, neither its file nor the lists. `a_short_countdown_gives_the_same_drive_on_every_track` compares it on all 105 tracks that can be driven with one of three seconds in which somebody holds the same pedals all the time and steers from the last second on: buttons, every state, checkpoints, cameras and the ghost's file.
+
+**Steering that is held only counts from the last second on.** 2 had it for all three, so that whoever holds a direction has all of it. But somebody who crashes in a left bend and presses R still has *Left* down, and lets go of it a moment later. Two seconds of full left were in the car then all at once. The wheels straighten in time; what does not is a value that follows the steering slowly and brakes the car in fast bends (`slowed_steering`). Measured with *Left* let go 0.2 s after R and the recorded drives from the go on, on 90 races and a platform track:
+
+| Left over from the bend | Of that value at the go | 0.01 s or more apart after 3 s | 90% of the tracks no farther behind than |
+|---|---|---|---|
+| Two seconds of it at once | 39% | on 27 of 91, from 0.011 s ahead to 0.045 s behind | 0.022 s |
+| **Only from the last second on** | 5% | on 1 | 0.003 s |
+| All three seconds, let go after 0.2 s | 2% | on 1, the same one | 0.001 s |
+
+On that one track the drive is so close to something that any difference is enough. In the first second after the go nobody loses anything in any case: it only brakes a car that is fast. Whoever likes to turn the wheels for longer before the start has the switch.
+
+| Design | Built, and why |
+|---|---|
+| R while watching begins a drive | The very first one on a track has the whole countdown, as the button **Drive** always has; whoever has tried there before, also in another visit, has the short one. The gas that is held then counts for all of the countdown |
+| Not with a run open, nor while a text is typed | Nor with a list open or a card that waits for an answer: **Save as video**, **Save as 3D model**, *What this table changes*. A new card of that kind calls `keys::waits_for_an_answer` in every pass in which it is seen |
+| *or hold the key while you press R* | No more, see above |
+| The switch is in **Keys** | By touch it is in the list *Against*, beside *Store finished drives* |
+| Programs | `drive.restart` has all of the countdown, unless they ask for `short` |
+| *Try 37 · best 0:17.58* beside the clock | Right above it, where there is room at every width. In the countdown it is the try that is about to begin. Without a best there is only the number; the first try needs none, and there is never a try 0. Nothing is said as long as the library's list has not been read |
+| | **How far, and how close:** at a new start, until two seconds after it, *Try 36: to checkpoint 2 of 3* and below it *0:00.15 behind your best* are above that; in a narrow picture *Checkpoint 2 of 3* and *0:00.15 behind*. No line reaches the car, which is in the middle. It is about the try before, if that has not finished: the last checkpoint or end of a lap that it has got to, compared with one's own best there, whomever one races. A try that has got to no checkpoint has no line. On a platform track, after going back, or if the best is not on the track, the time is left out. It is stored nowhere |
+| X before the first checkpoint, or at the only ring | A new try, as the game sees it. It has the game's own countdown, which is in the drive |
+| What counts | `Wheel::counts` says it for storing, holding and tries alike. A drive that goes on from another one is stored, but is no try; begun again it is one |
+| Written with the next stored drive, when somebody leaves, after a minute | Never in the middle of a bend. With the next stored drive, in a pause, when somebody leaves the wheel or closes the window, and when the page is hidden (`host/goes.rs`). At a restart, if they have waited for a minute: not at every one of twenty. After five minutes without any of that also underway |
+| With the box unticked they are only counted until the window is closed | If somebody ticks it before that, those of this window are written as well, as with everything else that waits for the box |
+| Two windows add up | What is written is always added (`Edit::Tries`), never set |
+| | An exported library does not have the tries. If the list is damaged and made again, they are lost |
+| By a gamepad alone | RB begins again at the wheel, but not while watching: the pad is only read while somebody drives |
+
+**For the merge with the phone** (`touch.md` has its list): R while watching is in `keys::race`, and belongs into `ghost_keys` there, with `may_drive` and `keys::is_asked`. How high the line above the clock is, is in `TracksView::lower_edge`, and with it in the free place for messages (`FreePlace`): whoever works that out anew has to count it in.
 
 ## 7. Hundreds of ghosts
 
@@ -245,7 +280,7 @@ Not read for this: the branches themselves. The table goes by what was said of t
 1. **The keys** (5). Built.
 2. Who removed a ghost; the bin (library.md 15.9), and that live.
 3. (a) **Storing by itself:** every way out, all held until written, the line, ghosts that go back to the library, part 3 and `from` written. Built (`finished_tests.rs`, `hunting_tests.rs`, and the visitor who hunts in `walk.js`).
-   (b) My best, what the line says of it, *Against*, *Mine*. Built (`rival_tests.rs`). (c) R while watching, the short countdown, tries.
+   (b) My best, what the line says of it, *Against*, *Mine*. Built (`rival_tests.rs`). (c) R while watching, the short countdown, tries. Built (`tries_tests.rs`, one in the session and two in the app).
 4. **The library by track,** and tidying up last.
 
 Tests: whole-app ones for each line of 3; **each way out of a finished drive stores it once, with a run open and without**; storage that fails at drive 20 and works again at 48, with R all the time: forty-eight are stored, in order, and none twice; R in every state; a ghost with the short countdown is, step by step, the same as

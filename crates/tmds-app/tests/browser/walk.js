@@ -76,6 +76,7 @@ const unfold = async (text, wanted = null) => {
     canvas().dispatchEvent(new WheelEvent('wheel', { clientX: x, clientY: y, deltaY: 300, bubbles: true, cancelable: true }));
     await wait(400);
   }
+  return [x, y];
 };
 // Chooses a camera: by its button, or out of the list that stands there when the buttons don't fit (Edge's window is a little narrower).
 const camera = async (name, now) => {
@@ -213,6 +214,19 @@ const goes_silent = () => {
   };
   return () => { IDBDatabase.prototype.transaction = transaction; };
 };
+// How often the first track was tried, as it is stored.
+const tries_stored = () => new Promise((ok, no) => {
+  const r = indexedDB.open('tmds-toolkit.library');
+  r.onerror = () => no(r.error);
+  r.onsuccess = () => {
+    const get = r.result.transaction('lists').objectStore('lists').get('library');
+    get.onerror = () => no(get.error);
+    get.onsuccess = () => { r.result.close(); ok(JSON.parse(get.result ?? '{}').tries?.['sta/practice/0'] ?? 0); };
+  };
+});
+const tried_so_far = () => Number(texts().match(/Try (\d+)/)?.[1] ?? 0);
+// The time of the finish is gone. As the best one it stays beside the clock.
+const begins_anew = () => !texts().replaceAll('best 0:16.70', '').includes('0:16.70');
 const press_r = () => { key('keydown', 'r'); key('keyup', 'r'); };
 // What a tab that went has left behind.
 const left_behind = () => Object.keys(localStorage).filter((k) => k.startsWith('tmds-toolkit.finished.'));
@@ -342,6 +356,9 @@ const walks = {
     step('stored without a click');
     press_r();
     await until(() => !texts().includes('Stored as'));
+    // Which try it is depends on how quickly the first clock ran.
+    await until(() => /Try [2-9] \u00b7 best 0:16\.70/.test(texts()));
+    step('R begins the next try');
     // A pause right behind the line: whoever stands there is done with it.
     tmdsFinish(2, false);
     await until('As fast as your best');
@@ -351,7 +368,7 @@ const walks = {
     tmdsFinish(3, true);
     await until('It is stored in a moment');
     press_r();
-    await until(() => !texts().includes('0:16.70'));
+    await until(begins_anew);
     await safe(true, 'the third is stored as well');
     step('R right behind the line');
     const put = IDBObjectStore.prototype.put;
@@ -362,7 +379,7 @@ const walks = {
     await until('Drive 4 is not stored');
     await safe(false, 'it is only here');
     press_r();
-    await until(() => !texts().includes('0:16.70'));
+    await until(begins_anew);
     // Then a storage that takes everything and never says that it is done.
     const answers_again = goes_silent();
     IDBObjectStore.prototype.put = function (...a) { tried += 1; return put.apply(this, a); };
@@ -376,7 +393,7 @@ const walks = {
     IDBObjectStore.prototype.put = put;
     answers_again();
     press_r();
-    await until(() => !texts().includes('0:16.70'));
+    await until(begins_anew);
     tmdsFinish(6, true);
     await until('Stored as Drive 6');
     never('not stored');
@@ -385,6 +402,22 @@ const walks = {
     await click('Watch it');
     await until('Pause');
     await until('Drive 6');
+    // While somebody watches it begins a drive.
+    press_r();
+    await until(() => tried_so_far() >= 7);
+    // Another tab comes to the front underway: the try that has begun is written at once, since no picture comes any more.
+    await wait(2500);
+    const tries = await tries_stored();
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    delete document.hidden;
+    let now = tries;
+    for (let n = 0; n < 100 && now <= tries; n++) { await wait(50); now = await tries_stored(); }
+    if (now <= tries) throw new Error(`tries on the list: ${tries}, and after the page was hidden ${now}`);
+    step('tries are written when the page is hidden');
+    await click('Stop');
+    await click('Leave');
+    step('R while watching');
     await click('Library');
     await until('Your ghosts');
     await listed(6, 5, 4, 3, 2, 1);
@@ -395,13 +428,15 @@ const walks = {
     // Three medals, the best and the newest five.
     await until('Ghosts (9)');
     await take_the_wheel();
+    // Those of the visit before are on the list: each finish was one.
+    await until(() => tried_so_far() >= 7);
     if (left_behind().length) throw new Error('something is left although all was stored');
     // Two of them: nothing gets into the library any more.
     IDBObjectStore.prototype.put = function () { throw new DOMException('no room', 'QuotaExceededError'); };
     tmdsFinish(8, true);
     await until('Drive 7 is not stored');
     press_r();
-    await until(() => !texts().includes('0:16.70'));
+    await until(begins_anew);
     tmdsFinish(7, true);
     await until('It is stored in a moment');
     await safe(false, 'it is only here');
@@ -768,7 +803,7 @@ const walks = {
       await until('0:16.70');
       await wait(300);
       press_r();
-      await until(() => !texts().includes('0:16.70'));
+      await until(begins_anew);
       await wait(300);
       press_r();
       await is_heard();

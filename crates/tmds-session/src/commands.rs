@@ -485,6 +485,8 @@ commands! {
         /// Only to try something: the car is put down in this cell, or on the next block below it, and drives at once. **Nothing counts then:** there is no countdown,
         /// no checkpoint, lap, retry or finish, and no ghost can be made of it.
         place: Option<PlaceAt>,
+        /// Begins with the last second of the countdown, as in `drive.restart`.
+        short: bool,
     }
 
     /// Gets the caller to the wheel in the middle of a ghost's drive: everything before that moment is the ghost's. Only for a ghost whose
@@ -549,6 +551,9 @@ commands! {
     Drive DriveRestart = "drive.restart" {} optional {
         /// Keeps what was driven until now as a ghost first.
         keep: bool,
+        /// Begins with the last second of the countdown. The two before it are driven at once with the pedals that are held now, and the drive has them like
+        /// any other. Steering that is held counts from then on.
+        short: bool,
     }
 
     /// Ends driving. The race can be watched again.

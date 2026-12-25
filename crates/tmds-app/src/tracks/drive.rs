@@ -316,7 +316,10 @@ fn words(d: Does) -> (&'static str, &'static str) {
             "Horn",
             "R on the console. A stored drive has it, too, whether the sound is on or not.",
         ),
-        Does::Restart => ("Restart", "From the countdown, also after the finish"),
+        Does::Restart => (
+            "Restart",
+            "From the countdown, also after the finish. While you watch a race it begins a drive.",
+        ),
         Does::Back => (
             "Back 2 seconds",
             "Undoes a mistake. What was driven since is gone.",
@@ -494,9 +497,22 @@ fn rivals(p: &Playback, w: &mut Widgets<'_>) {
     w.ui.set_max_width(250.0);
     w.ui.weak("A new best is raced from the next start on.");
     if by_touch {
-        // The card with the keys, where this is otherwise, is not there for whoever has none.
+        // The card with the keys, where these are otherwise, is not there for whoever has none.
         w.ui.separator();
+        countdown_switch(p, w);
         store_switch(p, w);
+    }
+}
+
+/// Whether a restart has only the last second of the countdown.
+fn countdown_switch(p: &Playback, w: &mut Widgets<'_>) {
+    let was_short = p.state().wants_short_countdown();
+    let mut is_short = was_short;
+    let hover = "One second instead of three. Steering counts from that second on: if you like to turn the wheels for longer before the start, switch it \
+                 off. The button Drive always has the whole countdown.";
+    w.checkbox_here(&mut is_short, "A short countdown after a restart", hover);
+    if is_short != was_short {
+        w.studio().want_short_countdown(is_short);
     }
 }
 
@@ -539,7 +555,12 @@ impl TracksView {
         let text = egui::RichText::new("Drive").size(size).strong();
         let button = egui::Button::new(text).min_size(egui::vec2(wide, 30.0));
         let hover = "Drive this track yourself, against the ghosts that are shown";
-        w.button(button, hover, DriveStart::of);
+        let key = {
+            let s = self.playback.state();
+            crate::keys::shown(w.ui.ctx(), &s.keys, Does::Restart)
+        };
+        let key = key.map(|k| format!(". Key: {k}")).unwrap_or_default();
+        w.button(button, &format!("{hover}{key}"), DriveStart::of);
     }
 
     /// Pictures between the steps: for whoever watches, and for whoever drives.
@@ -653,7 +674,7 @@ impl TracksView {
         let taken = if has_finished && rect.height() < LOW {
             0.0
         } else {
-            self.lower_edge(rect)[2]
+            self.lower_edge(ctx, rect)[2]
         };
         let mut free = rect;
         free.set_bottom(rect.bottom() - taken - 8.0);
@@ -664,7 +685,14 @@ impl TracksView {
         ctx.data_mut(|d| d.insert_temp(FreePlace::id(), place));
     }
 
-    fn lower_edge(&self, rect: egui::Rect) -> [f32; 3] {
+    /// What stands at the lower edge: how far it reaches from the left, from the right, and upwards.
+    fn lower_edge(&self, ctx: &egui::Context, rect: egui::Rect) -> [f32; 3] {
+        let [clock, speed, high] = self.display_edge(rect);
+        [clock, speed, high + self.tries_height(ctx, rect)]
+    }
+
+    /// The same for the race display alone.
+    pub(super) fn display_edge(&self, rect: egui::Rect) -> [f32; 3] {
         let s = self.playback.state();
         let has_laps = s.drive.wheel().is_some_and(|w| w.lap().1 > 1);
         if self.has_games_display() {
@@ -781,6 +809,7 @@ impl TracksView {
             )
         };
         let looks_back = crate::keys::looks_back(&self.playback.state());
+        let is_short = self.playback.state().wants_short_countdown();
         // Nothing has to be decided then, and nothing is left to be paused.
         let is_stored = needs_no_card(&self.playback.state());
         let too_soon = self.has_just_finished(&ctx);
@@ -839,7 +868,11 @@ impl TracksView {
                 });
             }
             w.enabled = began;
-            w.button_for_all(fit.button("Restart", key(1)), &hint(Does::Restart), again());
+            w.button_for_all(
+                fit.button("Restart", key(1)),
+                &hint(Does::Restart),
+                again(is_short),
+            );
             // Behind the finish the game does nothing with it.
             w.enabled = began && !paused && !finished;
             let why = match (finished, paused) {
@@ -942,6 +975,7 @@ impl TracksView {
         }
         self.driving.stopping &= !runs;
         self.race_display(ui, rect);
+        self.show_tries(ui, rect);
         self.show_hint(ui, rect);
         // Fields for the thumbs say themselves what they are.
         let has_keys = !crate::touch::is_used(ui.ctx());
@@ -1000,7 +1034,7 @@ impl TracksView {
         // Whoever has the lab open looks at something else, and stops wherever they like.
         if self.driving.hint.follow(w, !self.has_lab()) {
             let text = drive_hint::text(w, |d| crate::keys::shown(ui.ctx(), &s.keys, d));
-            let taken = self.lower_edge(rect);
+            let taken = self.lower_edge(ui.ctx(), rect);
             // Above what is said of a slow computer, and above what else is said.
             let lift = if w.late() > TOO_LATE { 26.0 } else { 0.0 };
             let lift = lift + over_the_race_height(ui.ctx());
@@ -1179,6 +1213,7 @@ impl TracksView {
         // With the countdown, if that is wanted.
         let start = s.start();
         let again_key = crate::keys::shown(ui.ctx(), &s.keys, Does::Restart);
+        let is_short = s.wants_short_countdown();
         let can_keep = w.drive().record_count() > 0;
         let can_go_on = w.status() == Status::Paused;
         let finished = w.finish_raw().is_some();
@@ -1239,7 +1274,7 @@ impl TracksView {
                 if let Some(key) = &again_key {
                     drive_again = drive_again.shortcut_text(small(key));
                 }
-                w.button_for_all(drive_again, hover, again());
+                w.button_for_all(drive_again, hover, again(is_short));
                 w.enabled = can_keep;
                 let hover = "Keeps it, too, so that there is something to watch";
                 let watch = [
@@ -1297,7 +1332,7 @@ impl TracksView {
         // Beside each other they need more than a phone has.
         let is_narrow = rect.width() < NARROW;
         // What is always in sight.
-        let mut around = 210.0;
+        let mut around = 234.0;
         around += if can_store { 0.0 } else { 34.0 };
         around += if rect.width() < HAS_AGAINST {
             30.0
@@ -1387,6 +1422,7 @@ impl TracksView {
                          when you have used the one for the last checkpoint.";
             let w = &mut Widgets::new(ui, studio);
             w.checkbox_here(&mut remind, "Remind me of the keys after a crash", hover);
+            countdown_switch(playback, w);
             store_switch(playback, w);
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {

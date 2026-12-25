@@ -1,10 +1,12 @@
 //! A tab that is hidden or closed: a finished drive at the wheel is handed over as it is, and what is not in the library yet is put where a browser keeps it
 //! at once (`library/left.rs`). No frame comes any more then, and the database answers too late.
 //!
+//! How often somebody has tried goes on its way into the library in that moment, too. If the browser stops it, that is no drive.
+//!
 //! Each window has its own place, so that two do not write over each other. If this one comes back, it goes on storing, and empties its place when
 //! everything is written. If not, the next visit finds it.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use tmds_session::Studio;
@@ -25,8 +27,14 @@ fn places(storage: &web_sys::Storage) -> Vec<String> {
     all.filter(|k| k.starts_with(PLACE)).collect()
 }
 
+/// Something to be sent once.
+type Send = Box<dyn FnOnce()>;
+
 pub struct Goes {
     own: Rc<str>,
+    /// The tries that nobody has written yet, and whether the page has sent them.
+    tries: Rc<RefCell<Option<Send>>>,
+    has_sent: Rc<Cell<bool>>,
     /// Something is in it.
     is_used: Rc<Cell<bool>>,
     /// Those of others that were read, with what was in them: they are emptied when their drives are written.
@@ -40,6 +48,8 @@ impl Goes {
         let own: Rc<str> = format!("{PLACE}{number}").into();
         let mut goes = Self {
             own: Rc::clone(&own),
+            tries: Rc::default(),
+            has_sent: Rc::default(),
             is_used: Rc::default(),
             others: Vec::new(),
             listener: None,
@@ -52,10 +62,16 @@ impl Goes {
         };
         let page = document.clone();
         let is_used = Rc::clone(&goes.is_used);
+        let (tries, has_sent) = (Rc::clone(&goes.tries), Rc::clone(&goes.has_sent));
         let listener = Closure::<dyn FnMut(web_sys::Event)>::new(move |e: web_sys::Event| {
             // The same for a tab that is shown again: then there is nothing to do. One that goes need not have been hidden before.
             if e.type_() == "visibilitychange" && !page.hidden() {
                 return;
+            }
+            let send = tries.try_borrow_mut().ok().and_then(|mut t| t.take());
+            if let Some(send) = send {
+                has_sent.set(true);
+                send();
             }
             let Some(all) = studio.before_it_goes() else {
                 return;
@@ -79,6 +95,16 @@ impl Goes {
         }
         goes.listener = Some(listener);
         goes
+    }
+
+    /// What is to be sent when the page is hidden: the tries that are not written yet.
+    pub fn send_tries(&self, send: Option<Send>) {
+        *self.tries.borrow_mut() = send;
+    }
+
+    /// Whether they have been sent since the last time that somebody asked.
+    pub fn has_sent_tries(&self) -> bool {
+        self.has_sent.take()
     }
 
     /// Everything is written. Whether another tab has left more since: then its place is as it was, and has to be read again.
@@ -129,6 +155,7 @@ impl Goes {
     /// Everything is forgotten, whoever has put it there.
     pub fn forget(&mut self) {
         self.others.clear();
+        self.send_tries(None);
         if let Some(storage) = storage() {
             for place in places(&storage) {
                 let _ = storage.remove_item(&place);

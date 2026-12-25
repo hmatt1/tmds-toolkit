@@ -6,7 +6,7 @@ use eframe::egui::{self, Key, Modifiers};
 use tmds_session::build::TrackRef;
 use tmds_session::{
     BuildOpen, Buttons, Caller, CameraChoose, Command, Does, DriveBack, DriveHold, DrivePause,
-    DriveRestart, DriveResume, Driving, EditRedo, EditUndo, PhysicsStep, PlaybackPause,
+    DriveRestart, DriveResume, DriveStart, Driving, EditRedo, EditUndo, PhysicsStep, PlaybackPause,
     PlaybackPlay, PlaybackStep, Report, Session, Status, Studio, Wheel, WhenHidden, WhichCar,
 };
 
@@ -19,8 +19,29 @@ const LONG_STEP: i32 = 60;
 /// A race's: Space plays and pauses, comma and full stop go one moment back and on. So do the arrow keys, unless the picture has the
 /// keyboard, where they move the camera. Not while a text field, a button or a list has the keyboard: Space and the arrows are theirs.
 /// Ctrl+Z (Cmd+Z) undoes, and Ctrl+Y or Ctrl+Shift+Z does it again; only a text field has those for itself.
-pub fn race(ctx: &egui::Context, studio: &Studio, timeline: egui::Id, picture: Option<egui::Id>) {
+///
+/// The key for a restart begins a drive, if `may_drive`: whatever has the keyboard, but for a text field.
+pub fn race(
+    ctx: &egui::Context,
+    studio: &Studio,
+    timeline: egui::Id,
+    picture: Option<egui::Id>,
+    may_drive: bool,
+) {
     if ctx.text_edit_focused() {
+        return;
+    }
+    if wants_to_drive(ctx, studio, may_drive) {
+        ctx.data_mut(|d| d.insert_temp(begun_id(), true));
+        let short = {
+            let s = studio.read();
+            // The first time on a track there is something to look at.
+            s.wants_short_countdown() && s.has_tried_here()
+        };
+        studio.send(DriveStart {
+            short,
+            ..DriveStart::of()
+        });
         return;
     }
     for undoes in undo_presses(ctx) {
@@ -76,6 +97,54 @@ pub fn race(ctx: &egui::Context, studio: &Studio, timeline: egui::Id, picture: O
     if steps != 0 {
         studio.send(PlaybackStep { steps });
     }
+}
+
+fn begun_id() -> egui::Id {
+    egui::Id::unique("a drive was begun by a key")
+}
+
+fn asks_id() -> egui::Id {
+    egui::Id::unique("something waits for an answer")
+}
+
+/// A card or a question is there, and whoever has it open means that: the key for a restart begins no drive under it. To be called in every pass in which it
+/// is seen.
+pub fn waits_for_an_answer(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(asks_id(), pass));
+}
+
+/// Whether one is there now.
+pub fn is_asked(ctx: &egui::Context) -> bool {
+    let last = ctx.data(|d| d.get_temp::<u64>(asks_id()));
+    last.is_some_and(|last| ctx.cumulative_pass_nr() <= last + 1)
+}
+
+/// Whether the key for a restart was pressed. Not one that a card, a list or the browser wants for itself.
+fn wants_to_drive(ctx: &egui::Context, studio: &Studio, may: bool) -> bool {
+    if !may || is_asked(ctx) || egui::Popup::is_any_open(ctx) {
+        return false;
+    }
+    let s = studio.read();
+    let mut is_pressed = false;
+    ctx.input_mut(|i| {
+        i.events.retain(|e| match e {
+            egui::Event::Key {
+                key,
+                physical_key,
+                pressed: true,
+                repeat: false,
+                modifiers: m,
+            } if !(m.ctrl || m.alt || m.command || m.mac_cmd)
+                && does(&s.keys, *key, *physical_key) == Some(Does::Restart) =>
+            {
+                is_pressed = true;
+                false
+            }
+            _ => true,
+        });
+    });
+    is_pressed
 }
 
 /// What a key does in the editor of a run, besides those of [`race`].
@@ -384,6 +453,8 @@ pub struct Hands {
     pad_holds: Buttons,
     /// This drive has been driven with a pad.
     pad_drives: bool,
+    /// Somebody drives, or is about to.
+    are_on: bool,
     fingers: touch::Fingers,
 }
 
@@ -394,6 +465,25 @@ fn does(keys: &tmds_session::Keys, key: Key, place: Option<Key>) -> Option<Does>
     by_place.or_else(|| {
         let has_meaning = key.name().len() > 1;
         has_meaning.then(|| keys.does(key.name())).flatten()
+    })
+}
+
+/// The keys for the pedals and the steering that are down already. The system only tells the places of keys as they go down, so they are known by what is
+/// printed on them.
+fn held_pedals(ctx: &egui::Context, keys: &tmds_session::Keys) -> Vec<(Key, Does)> {
+    let known = ctx.data(|d| d.get_temp::<Printed>(printed_id()));
+    let place = |key: Key| {
+        let mut known = known.iter().flat_map(|k| k.iter());
+        let place = known.find(|(_, letter)| **letter == key.name());
+        place.and_then(|(place, _)| Key::from_name(place))
+    };
+    ctx.input(|i| {
+        let all = i.keys_down.iter().filter_map(|k| {
+            let d = does(keys, *k, place(*k))?;
+            let is_held = d.button().is_some_and(|b| PEDALS_AND_WHEEL.has(b));
+            is_held.then_some((*k, d))
+        });
+        all.collect()
     })
 }
 
@@ -413,6 +503,14 @@ impl Hands {
             self.fingers.forget(ctx);
             *self = Self::default();
             return false;
+        }
+        if !std::mem::replace(&mut self.are_on, true)
+            && ctx
+                .data_mut(|d| d.remove_temp::<bool>(begun_id()))
+                .is_some()
+        {
+            // Whoever holds the gas and presses the key that begins a drive means the gas.
+            self.down = held_pedals(ctx, &s.state().keys);
         }
         if was_hidden {
             self.fingers.forget(ctx);
@@ -571,6 +669,7 @@ fn command(s: &mut Session, does: Does) {
     };
     let can_change = s.state().can_change_camera();
     let looks_back = looks_back(s.state());
+    let is_short = s.state().wants_short_countdown();
     let mut run = |c: Command| {
         if let Err(e) = s.run(Caller::Person, c) {
             log::warn!("a driving key did nothing: {e}");
@@ -579,7 +678,7 @@ fn command(s: &mut Session, does: Does) {
     match (does, status) {
         (Does::Pause, Status::Driving) => run(DrivePause {}.into()),
         (Does::Pause, Status::Paused) if !refused => run(DriveResume {}.into()),
-        (Does::Restart, _) => again().into_iter().for_each(run),
+        (Does::Restart, _) => again(is_short).into_iter().for_each(run),
         (Does::Back, _) => back(looks_back).into_iter().for_each(run),
         // As in the game, not in a loop, where the camera is on board anyway, nor when it stands still after the finish.
         (Does::Camera, _) if can_change => run(next_camera().into()),
@@ -595,9 +694,13 @@ fn next_camera() -> CameraChoose {
     }
 }
 
-/// From the countdown, which runs at once whatever was before.
-pub fn again() -> [Command; 2] {
-    [DriveRestart::of().into(), DriveResume {}.into()]
+/// From the countdown, which runs at once whatever was before. `short`: from its last second, as [`tmds_session::State::wants_short_countdown`] has it.
+pub fn again(short: bool) -> [Command; 2] {
+    let restart = DriveRestart {
+        short,
+        ..DriveRestart::of()
+    };
+    [restart.into(), DriveResume {}.into()]
 }
 
 /// What goes on after a pause.
