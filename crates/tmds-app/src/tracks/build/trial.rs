@@ -16,6 +16,7 @@ use tmds_session::build::PlaceAt;
 use tmds_session::{Buttons, Does, DriveStart, DriveStop, Wheel};
 
 use super::super::drive::card;
+use super::super::hills::Hills;
 use super::super::{DataState, Opened, TracksView, scene};
 use super::{Work, hand, solving, words};
 use crate::touch::SMALL;
@@ -154,6 +155,8 @@ impl TracksView {
             place => place.flatten(),
         };
         self.time_of_day = track.table.time_of_day;
+        let work = self.builder.work.as_ref();
+        let hills = work.map(|w| Hills::of(&w.track.layout)).unwrap_or_default();
         let bare = track;
         // Whoever tries out what they build drives on what the track says: with a block from *Use it on a track* it would be another one.
         let track = self.dressed_in_looks(&bare);
@@ -166,6 +169,7 @@ impl TracksView {
             labels,
             stock: None,
             own: None,
+            hills,
             track,
             bare,
         });

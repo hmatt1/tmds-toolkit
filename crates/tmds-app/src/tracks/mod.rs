@@ -56,6 +56,7 @@ mod ghosts;
 mod glass_tests;
 mod held_lines;
 mod held_over;
+mod hills;
 mod in_place;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod in_place_tests;
@@ -133,7 +134,7 @@ use crate::phone::Held;
 use crate::rom_source::RomSource;
 use crate::sounds::race::RaceSound;
 use crate::stays::{LANGUAGES, Stays};
-use crate::viewers::{OpenSave, Panels, SaveRequest, SourceContext, SourceView};
+use crate::viewers::{OpenSave, Panels, SaveRequest, SourceContext, SourceView, YourBlock};
 use crate::widgets::{self, Widgets};
 pub use build::DRIVE;
 use camera::{Fly, Mode};
@@ -142,6 +143,7 @@ pub use drive::{free_place, over_the_race};
 pub use ghost_bar::box_id;
 use ghost_lines::GhostLines;
 use ghosts::Playback;
+use hills::Hills;
 use order::NoCull;
 use over::draw_labels;
 use own::{Own, OwnTrack};
@@ -201,6 +203,8 @@ struct Opened {
     stock: Option<Result<Vec<core::Stock>, String>>,
     /// A track of the visitor's own.
     own: Option<OwnTrack>,
+    /// Which of its blocks are somebody's own that the track carries.
+    hills: Hills,
 }
 
 /// What the buttons of the side panels say when pointed at.
@@ -249,6 +253,8 @@ struct TracksView {
     takes_picked: bool,
     /// The picture, with all that is on the GPU.
     screen: Screen,
+    /// The models of the blocks of one's own that tracks carry.
+    looks: hills::Looks,
     mode: Mode,
     orbit: Orbit,
     /// Whether the overview is still as opened (it then follows the window's shape).
@@ -348,6 +354,7 @@ impl TracksView {
         Self {
             rom,
             screen: Screen::new(gpu, library.clone()),
+            looks: hills::Looks::default(),
             library,
             state: DataState::NotRead,
             language: blocks::default_language(),
@@ -573,6 +580,7 @@ impl TracksView {
                 let marked = (Arc::clone(&track), markers);
                 self.screen.picture.set_track(Some(marked));
                 self.opened = Some(Opened {
+                    hills: own.as_ref().map(|o| o.hills.clone()).unwrap_or_default(),
                     track,
                     bare,
                     bounds,
@@ -633,10 +641,12 @@ impl TracksView {
                 return;
             }
         };
-        let stage = Stage::new(
+        let mut stage = Stage::new(
             scene::plan(&o.track, &scene, &data.library.catalog.code, &data.no_cull),
             self.time_of_day,
         );
+        let (track, hills) = (Arc::clone(&o.track), o.hills.clone());
+        self.dress(&mut stage, &track, &hills);
         self.open_error = None;
         self.screen.start(stage, beside);
     }
@@ -1966,7 +1976,15 @@ impl SourceView for TracksView {
     }
 
     fn wear_next(&mut self, file: &Rc<tmds_core::blocks::BlockFile>) -> bool {
-        self.wear_next_version(file)
+        let is_done = self.wear_next_version(file);
+        if is_done {
+            self.take_from_the_editor(file);
+        }
+        is_done
+    }
+
+    fn your_blocks(&mut self, all: &Rc<[YourBlock]>) {
+        self.take_your_blocks(all);
     }
 
     fn wants_to_go_on(&mut self) -> Option<String> {
@@ -2070,6 +2088,7 @@ impl SourceView for TracksView {
             return;
         }
         self.open_the_last_built();
+        self.follow_the_editor();
         if self.shaper_ui(ui) || self.builder_ui(ui) {
             return;
         }

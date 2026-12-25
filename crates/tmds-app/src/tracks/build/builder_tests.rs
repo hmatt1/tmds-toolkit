@@ -12,6 +12,8 @@ use crate::viewers::SourceView as _;
 
 #[path = "solving_tests.rs"]
 mod solving_tests;
+#[path = "yours_tests.rs"]
+mod yours_tests;
 
 const DESKTOP: [u32; 2] = [1280, 800];
 const PHONE: [u32; 2] = [390, 700];

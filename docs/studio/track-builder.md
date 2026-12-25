@@ -526,12 +526,12 @@ Puzzles with their stock of blocks (`more-tracks.md` 3) can follow after step 2.
 
 **After the review,** before anything was built on it: undo goes back to a state, whoever made it (5.2); a way back over visits already in step 1 (4.4); two windows, and programs on a copy (4.3); ids of three kinds (5.4); a block is named by what it is and its cell (5.3); names like `sta/0x07`, `rotation`, `occupied`, lists (5.3); times as a list, and all of the game's own fields in the file from the start (4.5); sharing compares with the game's tracks and never believes a file (4.6).
 
-## 9. Blocks of one's own in the builder (decided; of step A everything but the window is built)
+## 9. Blocks of one's own in the builder (decided; step A is built)
 
 *I made a hill, now I want to build with it.* It is way 2 of [own-blocks.md](own-blocks.md) 3: beside the game's block, at other places of the same track. The blocks come from the block editor (`block-editor.md`, on its own branch). **(read)** is from the code or those pages, **(?)** is a guess.
 
-**Built** (step A without the window): what a track carries (`tmds-core/src/build/own.rs`), which block stands where (`Block::own`, `Layout`), the fingerprint out of the checksums (`TrackLayout::of_layout`), the file with `needs` 4, states from before, undo, the
-commands (`build.wear`, `own` in `build.place` and `build.get`), and the app's test drive, race and *Watch it* over the track's own blocks. **Not built:** everything one sees. The builder's picture still has the game's block there, and nothing in the window puts a hill down.
+**Built** (step A): what a track carries (`tmds-core/src/build/own.rs`), which block stands where (`Block::own`, `Layout`), the fingerprint out of the checksums (`TrackLayout::of_layout`), the file with `needs` 4, states from before, undo, the
+commands (`build.wear`, `own` in `build.place` and `build.get`), and the app's test drive, race and *Watch it* over the track's own blocks. **In the window** all of 9.1, 9.4 and 9.5, as 9.11 says.
 
 **In short**
 
@@ -607,7 +607,7 @@ commands (`build.wear`, `own` in `build.place` and `build.get`), and the app's t
 
 ### 9.5 Test drive, race and ghosts
 
-- **Test drive, *From here* and *Race it* go over the track's own blocks.** Today a test drive has the game's block instead ([own-blocks.md](own-blocks.md) 8.2), since it would be another track than the one being built. With the block in the track it is the same one.
+- **Test drive, *From here* and *Race it* go over the track's own blocks,** and show them. *Use it on a track* counts for none of it in the builder: only the track says there what stands where.
 - **Ghosts find it by the layout,** and the track has the shapes. So watching asks the track before the library.
 - **A copy for *Build on this track*,** which has the game's blocks today, keeps the own ones.
 
@@ -645,7 +645,7 @@ commands (`build.wear`, `own` in `build.place` and `build.get`), and the app's t
 
 **Why A is the smallest that is worth something:** without the test drive over the hill it is a toy, and without storing nobody does it twice. Without sharing it still is what somebody has wished for. B follows directly, since the file is made for it from the start.
 
-**What A needs here** (built, but for the picture and the hand): `Block` says which of the track's own blocks stands there. With it undo, comparing and *is it still there* are right by themselves. Then `BlockKit::packed`, `fingerprint`, `source`, the check for nine alike, the file, and the picture and hand in the builder. `find` of 4.6 has to compare without the number from the first day on, though it is only asked in B.
+**What A needs here** (built): `Block` says which of the track's own blocks stands there. With it undo, comparing and *is it still there* are right by themselves. Then `BlockKit::packed`, `fingerprint`, `source`, the check for nine alike, the file, and the picture and hand in the builder. `find` of 4.6 has to compare without the number from the first day on, though it is only asked in B.
 
 **Measured** (`tests/own_in_a_track.rs`; every race and platform track of the game with blocks changed by chance, 874 of them): the fingerprint out of the checksums is always that of the placed track; making a block takes 0.7 ms, and 8 ms at most; the largest one is 8 KB in the file.
 
@@ -676,3 +676,22 @@ commands (`build.wear`, `own` in `build.place` and `build.get`), and the app's t
 | 1 | **Does a track carry the recipe of its own blocks, or only point at the library?** | Carry it. Changing, deleting, two windows, export and sharing then need no rule of their own |
 | 2 | **Does *Back* from the editor change the one block somebody chose, or all of that kind on the track?** | The one. *Everywhere on this track* is a button beside it. Whoever wants a hill wants it in one place, and all at once is undone less easily by eye |
 | 3 | **May a copy of a game track be shared if only its hills are new?** | Yes, from five places on. Nothing of the game's layout is in the file, and it is another track to drive on |
+
+### 9.11 The window, as built
+
+- **The looks belong to the stage** (`tracks/hills.rs`, `Stage::worn`), and not to the picture: a stage that is still being loaded has other pieces and perhaps another light. So the builder, the test drive, a race at each time of day and a film of it have
+  them by one way. What was made is kept by the block's key, its height and the light; the hand moves without anything being made again. In the hand a hill can be seen through, as the game's blocks (`InPlace::held`).
+- **If a look can't be drawn, that is said over the picture:** *A block of your own can't be drawn here, so the game's flat one is shown in its place. Cars drive on yours all the same.*
+- **What the library has** the app tells the view (`SourceView::your_blocks`, `library/yours.rs`): each file is read once, and only while a track is in the builder. What has just come out of the editor is in the list at once, also where nothing is stored
+  (`build/yours.rs`).
+- **The pictures in the list** are the model by day on white, as the game's are, **and twice as high as it is:** else nobody could tell a hill of 1 m from a straight. One is made in each frame, and only of what is in view.
+- ***Yours* has all of the environment's, also those that can't be put down yet:** they are grey, and say why. Those are blocks with an open end (`BlockKit::has_open_end`, by the editor's `ends_of`), with more than one cell or a role, from another program, or
+  from a newer version. *Fits here* has only those that can be put down.
+- **A hill has four turns** where a straight has two: one side can be steeper.
+- ***Change this block* opens what stands there:** the block of the library if that is still the same, else the track's own as a new block (`Carried::file`); for the game's block a new one. **Whoever makes it flat has the game's block again.**
+- **The way into the editor and back is one step** (`Session::settle_block`): undo then goes on with the track, and does not stop at each point that was pulled.
+- **A block that could not be stored** goes onto the track all the same.
+- ***Everywhere on this track*** is beside *Change this block* as long as the chosen block is one's own and others of its kind are not the same.
+- **The question about a newer one** takes the place of the sentence below the picture, with *Use it here* and *Leave it*. Whoever has left it is asked again when there is a still newer one, or the next time the toolkit is opened.
+- **A track as a 3D model** has the game's flat blocks in place of one's own, and its card says so.
+- **Checked by** `build/yours_tests.rs` (seen pixel by pixel on the track, in the hand, in a test drive, in a race at each time of day, and for a film; 390, 360, 844 and 667 points) and `library/own_on_built_tests.rs` (the whole way through the library).

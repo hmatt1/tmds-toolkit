@@ -89,6 +89,28 @@ fn it_comes_back_as_it_was() {
     assert_eq!(one.only_known(), one);
 }
 
+/// Whoever changes it further gets a file of it, and nothing of what is known is lost on the way.
+#[test]
+fn it_is_a_file_again() {
+    let mut mine = file("Hill", "sta/0x02", 200);
+    mine.author = Some("Jo".into());
+    mine.licence = Some(Licence::CcBy);
+    let mut mine = mine.as_ones_own(BlockId([9; 8]));
+    (mine.revision, mine.author) = (4, Some("Al".into()));
+    let one = Carried::of(&mine).expect("a hill");
+    let back = one.file((*mine.block).clone(), [1; 3]);
+    let back = BlockFile::read(&back.write().expect("a file")).expect("ours");
+    assert_eq!(Carried::of(&back), Ok(one));
+    assert_eq!((back.id, back.revision), (mine.id, 4));
+    assert_eq!(
+        (&back.author, &back.based_on),
+        (&mine.author, &mine.based_on)
+    );
+    // It says that it was made of the game's block, as every file out of the editor does.
+    let from = |f: &BlockFile| f.origin(None).answer();
+    assert_eq!(from(&back), crate::blocks::FromTheGame::Yes);
+}
+
 #[test]
 fn what_is_no_recipe_is_not_carried() {
     let good = file("Hill", "sta/0x02", 200);

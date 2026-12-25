@@ -190,7 +190,7 @@ fn what_cannot_stand_there_is_refused() {
     let all: Vec<Json> = (0..32).map(block).collect();
     ok(&mut s, "build.place", json!({ "blocks": all }));
     let e = call(&mut s, "build.place", json!({ "blocks": [block(32)] })).expect_err("too many");
-    assert_eq!(e.kind, Kind::TooLarge);
+    assert_eq!((e.kind, why(&e)), (Kind::TooLarge, "own_blocks_full"));
     let instead = json!({ "blocks": [block(0)], "replace": true });
     ok(&mut s, "build.place", instead);
 }

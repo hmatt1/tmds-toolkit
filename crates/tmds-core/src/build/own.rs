@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 
 use crate::blocks::{
     Base, Before, BlockFile, BlockId, BlockName, Licence, OwnBlock, Part, Recipe, RecipeError,
-    about,
+    Thing, about,
 };
 use crate::pieces::Catalog;
 use crate::rom::sha1;
@@ -257,6 +257,29 @@ impl Carried {
         size_of::<Self>() + 4 * self.len
     }
 
+    /// A block's file again, for whoever changes it further. `block`: what [`Carried::make`] has made of it. `size`: its footprint in the game.
+    pub fn file(&self, block: OwnBlock, size: [u8; 3]) -> BlockFile {
+        let mut file = BlockFile::new(block, self.about.id, &self.about.name, size);
+        file.revision = self.about.revision;
+        file.author.clone_from(&self.about.author);
+        file.licence.clone_from(&self.about.licence);
+        file.based_on.clone_from(&self.about.based_on);
+        file.made_from
+            .add(Thing::Block(self.stands_for), true, false);
+        file.set_recipe(&self.recipe_with_sums());
+        file
+    }
+
+    /// The recipe, and what has to come out of it.
+    fn recipe_with_sums(&self) -> Recipe {
+        let mut recipe = self.recipe.clone();
+        let sums = [&self.sums.ground, &self.sums.raised];
+        let sums = SHAPES.iter().zip(sums);
+        let sums = sums.filter_map(|(name, s)| Some(((*name).to_owned(), said(s)?)));
+        recipe.made = sums.collect();
+        recipe
+    }
+
     /// Makes what is driven on out of a game. It has the game's looks. `read`: a file of the game by its path.
     ///
     /// # Errors
@@ -266,12 +289,7 @@ impl Carried {
         catalog: &Catalog,
         read: &dyn Fn(&str) -> Result<Vec<u8>, String>,
     ) -> Result<OwnBlock, RecipeError> {
-        let mut recipe = self.recipe.clone();
-        let sums = [&self.sums.ground, &self.sums.raised];
-        let sums = SHAPES.iter().zip(sums);
-        let sums = sums.filter_map(|(name, s)| Some(((*name).to_owned(), said(s)?)));
-        recipe.made = sums.collect();
-        let lifted = recipe.make(catalog, read)?;
+        let lifted = self.recipe_with_sums().make(catalog, read)?;
         let part = |shape| Part {
             shape,
             ..Part::default()

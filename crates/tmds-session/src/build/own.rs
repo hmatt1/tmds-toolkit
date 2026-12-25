@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value as Json, json};
-use tmds_core::blocks::{OwnBlock, RecipeError};
+use tmds_core::blocks::{BlockFile, OwnBlock, RecipeError};
 use tmds_core::build::{Carried, Layout, MAX_OWN, NotCarried, OwnKey};
 
 use super::commands::change;
@@ -22,6 +22,9 @@ pub type ReadFile = Box<dyn Fn(&str) -> Result<Vec<u8>, String> + Send + Sync>;
 /// So many bytes the own blocks of a track can take in its file, and as many those of each state from before ([`super::MAX_TRACK_FILE`] has room for all). A hill on one cell takes 0.5
 /// to 2 KB, so 32 of them always fit, painted all over; and 16 of the largest blocks that anybody has made so far.
 pub(super) const ROOM: usize = 128 << 10;
+
+/// `why` a track takes no more of them.
+const FULL: &str = "own_blocks_full";
 
 /// So many are kept once they are made. A track has 32 at most, and one is about 20 KB.
 const MADE: usize = 300;
@@ -125,6 +128,38 @@ impl BlockKit {
         })
     }
 
+    /// A block that a track carries as a file of its own, for whoever changes it further.
+    ///
+    /// # Errors
+    /// Those of [`BlockKit::shapes_of`].
+    pub fn file_of(&self, own: &Arc<Carried>) -> Result<BlockFile, Error> {
+        let block = self.shapes_of(own)?;
+        let of = own.stands_for();
+        let catalog = &self.library.catalog;
+        let piece = catalog.env(of.environment).pieces.get(&of.id);
+        let shape = piece.and_then(|p| catalog.shape(p));
+        let shape = shape.ok_or_else(|| Error::new(Kind::Internal, "there is no such block"))?;
+        Ok(own.file(OwnBlock::clone(&block), shape.size))
+    }
+
+    /// Whether a road of it ends higher or lower than that of the game's block does: whatever is beside it would not meet it. `None`: nobody has worked out yet where the roads end
+    /// ([`BlockKit::fits`]).
+    pub fn has_open_end(&self, own: &Carried) -> Option<bool> {
+        let level = self.to_change(own.stands_for(), "".into())?;
+        let ends = self.ends_of(&level)?;
+        let recipe = own.recipe();
+        let is_up = |p: usize| recipe.heights.get(p).is_none_or(|h| *h != 0);
+        Some(level.cells != recipe.cells || ends.points().any(is_up))
+    }
+
+    /// Whether a track with these blocks can be stored.
+    ///
+    /// # Errors
+    /// `too_large`, with `why`: `own_blocks_full`.
+    pub fn has_room_for(&self, layout: &Layout) -> Result<(), Error> {
+        have_room(layout)
+    }
+
     /// Whether all of a layout's own blocks can be made, and are not too many.
     pub(super) fn can_make_all(&self, layout: &Layout) -> Result<(), Error> {
         have_room(layout)?;
@@ -156,11 +191,11 @@ impl BlockKit {
 pub(super) fn have_room(layout: &Layout) -> Result<(), Error> {
     if layout.own().len() > MAX_OWN {
         let what = "different blocks of one's own on a track";
-        return Err(Error::too_large(what, MAX_OWN));
+        return Err(Error::too_large(what, MAX_OWN).with("why", FULL));
     }
     if layout.own_len() > ROOM {
         let what = "bytes in what the blocks of one's own on a track are made of";
-        return Err(Error::too_large(what, ROOM));
+        return Err(Error::too_large(what, ROOM).with("why", FULL));
     }
     Ok(())
 }

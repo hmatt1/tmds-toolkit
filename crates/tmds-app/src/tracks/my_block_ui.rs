@@ -124,7 +124,7 @@ impl TracksView {
     }
 
     /// The way the road of a block of the game goes. Where nobody has worked it out yet, that takes a few hundredths of a second, once for each environment.
-    fn way_of(&self, name: BlockName) -> u8 {
+    pub(super) fn way_of(&self, name: BlockName) -> u8 {
         let kit = self.playback.state().building.kit().cloned();
         let (Some(kit), Some(rom), DataState::Ready(data)) = (kit, &self.rom, &self.state) else {
             return 1;

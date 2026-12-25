@@ -7,7 +7,7 @@ use tmds_core::tracks::{self as core, TimeOfDay};
 use tmds_render::{self as tr, Camera, DrawInstance, ModelTransform, Renderer};
 use web_time::{Duration, Instant};
 
-use super::in_place::Stand;
+use super::in_place::{Stand, Worn};
 use super::order::{DrawOrder, Order};
 use super::scene::{self, Bounds, Converter, Lamp, Motion, Plan};
 use crate::cars::draw::Read;
@@ -43,12 +43,26 @@ pub struct Stage {
     pub held: Option<usize>,
     /// The materials of its models for that, by the model.
     faint: HashMap<usize, Vec<tr::Material>>,
+    /// The blocks of one's own that the track carries, in this light and at these pieces ([`super::hills`]).
+    pub worn: Vec<Worn>,
+    /// Why some of them are not seen, for the person: the game's are there then.
+    pub unworn: Option<String>,
 }
 
 /// How much of a held piece is seen, of 31.
 const FAINT: u8 = 19;
 /// No model of the game has this polygon ID: of all that is translucent, only a piece's own parts don't show through it.
 const FAINT_ID: u8 = 61;
+
+/// The materials of something that is only held.
+pub fn faint(materials: &[tr::Material]) -> Vec<tr::Material> {
+    let mut all = materials.to_vec();
+    for m in &mut all {
+        m.alpha = (u32::from(m.alpha) * u32::from(FAINT) / 31) as u8;
+        (m.polygon_id, m.translucent_depth_update) = (FAINT_ID, true);
+    }
+    all
+}
 
 impl Stage {
     pub fn new(plan: Plan, time_of_day: TimeOfDay) -> Self {
@@ -61,6 +75,8 @@ impl Stage {
             lamp: Lamp::Red,
             held: None,
             faint: HashMap::new(),
+            worn: Vec::new(),
+            unworn: None,
             order: DrawOrder::default(),
             plan,
         }
@@ -73,6 +89,8 @@ impl Stage {
             next: self.next,
             world: self.world,
             sky_radius: self.sky_radius,
+            worn: self.worn.clone(),
+            unworn: self.unworn.clone(),
             ..Self::new(self.plan.clone(), self.time_of_day)
         }
     }
@@ -127,6 +145,12 @@ impl Stage {
                 problems,
                 stats: m.stats,
             }));
+            any = true;
+        }
+        if let Some(e) = self.worn.iter().find_map(Worn::error) {
+            log::warn!("the look of a block of somebody's own on a track: {e}");
+            self.worn.retain(|w| w.error().is_none());
+            self.unworn = Some(super::hills::FLAT.into());
             any = true;
         }
         any
@@ -269,11 +293,7 @@ impl Stage {
             let Some(gpu) = gpu.filter(|_| !self.faint.contains_key(&d.spec)) else {
                 continue;
             };
-            let mut all = gpu.materials().to_vec();
-            for m in &mut all {
-                m.alpha = (u32::from(m.alpha) * u32::from(FAINT) / 31) as u8;
-                (m.polygon_id, m.translucent_depth_update) = (FAINT_ID, true);
-            }
+            let all = faint(gpu.materials());
             self.faint.insert(d.spec, all);
         }
     }
@@ -306,14 +326,17 @@ impl Stage {
                 && let Some(gpu) = &m.gpu
             {
                 let place = self.transform(&d.motion, camera, sky_angle, sky_scale);
+                let is_held = matches!(d.order, Order::Piece(i) if Some(i) == self.held);
                 if let Some(other) = others.iter().find(|s| s.draws.contains(&i)) {
                     let is_gate = self.plan.specs[d.spec].usage == scene::Use::StartGate;
                     let gate = is_gate.then_some((m, self.lamp));
-                    out.extend(other.who.instances(place, gate));
+                    out.extend(match is_held {
+                        true => other.who.held(place),
+                        false => other.who.instances(place, gate),
+                    });
                     continue;
                 }
                 let lit = m.lit.as_ref();
-                let is_held = matches!(d.order, Order::Piece(i) if Some(i) == self.held);
                 let faint = self.faint.get(&d.spec).filter(|_| is_held);
                 out.push(DrawInstance {
                     materials: match self.lamp {

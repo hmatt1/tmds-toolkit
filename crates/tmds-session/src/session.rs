@@ -1250,6 +1250,11 @@ impl Session {
         self.state.doc.put(Part::Block(number), None);
     }
 
+    /// The block stays as it is, and no step is about it any longer.
+    pub(crate) fn settle_steps_of(&mut self, number: u32) {
+        self.history.forget_part(Part::Block(number));
+    }
+
     /// The person has let a program into a track of theirs. The state it has now can be gone back to.
     pub fn let_into_track(&mut self, number: u32, who: Caller) {
         let was = self.state.doc.clone();

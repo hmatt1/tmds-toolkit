@@ -345,3 +345,217 @@ fn what_has_no_room_is_said() {
     a.rest();
     assert!(!a.w.text.contains(SAYS), "{}", a.w.text);
 }
+
+/// What the list of the builder's blocks says of the library.
+const NONE: &str = "You have none yet.";
+
+impl App {
+    /// A Stadium track with so many straights behind its start, and nothing in the hand.
+    fn with_a_road(&mut self, straights: i32) {
+        let new = json!({ "environment": "stadium", "name": "Annas Hof", "open": true });
+        self.call("build.new", new);
+        self.turns(3);
+        for z in 0..straights {
+            let block = json!({ "block": "sta/0x02", "cell": [8, 0, 16 - z] });
+            self.call("build.place", json!({ "blocks": [block] }));
+        }
+        self.turns(30);
+        self.empty_the_hand();
+    }
+
+    fn empty_the_hand(&mut self) {
+        self.press_key(egui::Key::Escape);
+    }
+
+    fn press_key(&mut self, key: egui::Key) {
+        for pressed in [true, false] {
+            let event = egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let app = &mut self.app;
+            self.w.frame(vec![event], |ui| {
+                eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+            });
+        }
+        self.turns(30);
+    }
+
+    /// Clicks up the middle of the picture until this is so. The first block there is the start, which nobody can change yet.
+    fn click_until(&mut self, is_so: impl Fn(&mut Self) -> bool) {
+        let [w, h] = self.w.size.map(|v| v as f32);
+        let middle = 334.0 + (w - 334.0) / 2.0;
+        // All of it in view.
+        self.press_key(egui::Key::F);
+        for i in 0..40 {
+            let at = egui::pos2(middle, h * (0.8 - 0.015 * i as f32));
+            let app = &mut self.app;
+            self.w.click_at(at, |ui| {
+                eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+            });
+            self.turns(30);
+            if is_so(self) {
+                return;
+            }
+            // A second click on the same one would pick it up.
+            self.empty_the_hand();
+        }
+        panic!("no such block there:\n{}", self.w.text);
+    }
+
+    /// Takes one of them into the block editor.
+    fn change_a_straight(&mut self) {
+        self.click_until(|a| {
+            if a.sees("Change this block") {
+                a.press("Change this block");
+                a.turns(4);
+            }
+            a.sees("< Track")
+        });
+    }
+
+    /// How often each block of one's own stands on the track, by its name.
+    fn own_there(&mut self) -> Vec<(String, u64)> {
+        let got = self.call("build.get", json!({ "track": "t1", "names": true }));
+        let all = got["own"].as_array().cloned().unwrap_or_default();
+        let one = |o: &Json| {
+            let name = o["name"].as_str().expect("a name").to_owned();
+            (name, o["count"].as_u64().expect("how often"))
+        };
+        all.iter().map(one).collect()
+    }
+
+    fn makes(&mut self, shape: &str) {
+        self.turns(4);
+        self.press(shape);
+        self.press("< Track");
+        self.rest();
+    }
+}
+
+fn once(name: &str) -> Vec<(String, u64)> {
+    vec![(name.to_owned(), 1)]
+}
+
+/// The shortest way: a straight is chosen, changed, and *Back* puts the hill there. The next day it is in the list out of the library, changes there, and is on the track also when it is deleted.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn from_the_track_into_the_editor_and_back() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.with_a_road(4);
+    a.press("All blocks");
+    a.turns(2);
+    a.says(NONE);
+    a.change_a_straight();
+    a.makes("Hill");
+    assert_eq!(a.own_there(), once("My block"));
+    assert_eq!(a.blocks_kept(), ["My block"], "and it is stored");
+    let first = a.is_built();
+    assert!(!a.w.text.contains(NONE));
+    a.sees("Everywhere on this track");
+    // The same one goes on from there, and no second one is made.
+    a.press("Change this block");
+    a.makes("Jump");
+    assert_ne!(a.is_built(), first);
+    assert_eq!(a.own_there(), once("My block"));
+    assert_eq!(a.blocks_kept().len(), 1);
+    assert!(!a.w.text.contains("has changed since"), "{}", a.w.text);
+    // Undo goes through the track, and not through the points of the block.
+    a.press("Undo");
+    assert_eq!(a.is_built(), first);
+    a.press("Undo");
+    assert!(a.own_there().is_empty());
+    a.press("Undo");
+    let straights = a.straights(0, 3).len();
+    assert_eq!((straights, a.own_there().len()), (3, 0));
+    for _ in 0..2 {
+        a.call("edit.redo", json!({}));
+    }
+    assert_eq!(a.is_built(), first);
+    a.call("build.close", json!({}));
+    a.rest();
+    drop(a);
+
+    // The library has the jump, and the track the hill.
+    let mut a = with_game(&memory);
+    a.call("build.open", json!({ "track": "t1" }));
+    a.rest();
+    a.empty_the_hand();
+    assert_eq!(a.is_built(), first);
+    a.says("My block has changed since. Use the new one here? It is in 1 place.");
+    a.press("Use it here");
+    a.rest();
+    assert_ne!(a.is_built(), first);
+    assert!(!a.w.text.contains("has changed since"));
+    a.call("edit.undo", json!({}));
+    a.turns(2);
+    a.press("Leave it");
+    a.press("All blocks");
+    a.turns(3);
+    assert!(a.sees("My block"));
+
+    // Gone from the library: the list says so, and the track keeps it.
+    let index = a.app.desk.library.index().expect("a list");
+    let block = index
+        .kept()
+        .find(|i| i.kind == crate::library::index::BLOCK);
+    let block = vec![block.expect("it").meant()];
+    a.app
+        .desk
+        .library
+        .change(crate::library::index::Edit::Delete(block), None);
+    a.rest();
+    a.says(NONE);
+    assert_eq!((a.is_built(), a.own_there()), (first, once("My block")));
+    // And whoever changes that one gets a block of their own of it, which is stored again.
+    a.click_until(|a| a.sees("Everywhere on this track"));
+    a.press("Everywhere on this track");
+    a.turns(2);
+    a.press("Change this block");
+    a.makes("Waves");
+    let all = a.own_there();
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert_eq!(a.blocks_kept().len(), 1);
+}
+
+/// The library can't take it just now: it comes onto the track all the same.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_hill_that_is_not_stored_is_on_the_track() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.with_a_road(3);
+    memory.0.lock().expect("the memory").on_keep = Some(crate::library::store::Trouble::Busy);
+    a.change_a_straight();
+    a.makes("Hill");
+    assert_eq!(a.own_there(), once("My block"));
+    assert!(a.blocks_kept().is_empty());
+    a.press("All blocks");
+    a.turns(3);
+    assert!(a.sees("My block"), "{}", a.w.text);
+}
+
+/// Whoever has none begins with a piece of plain road, and has it in the hand afterwards.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_first_one_comes_into_the_hand() {
+    let mut a = with_game(&Memory::default());
+    a.with_a_road(2);
+    a.press("All blocks");
+    a.turns(2);
+    a.press("Make a hill");
+    a.makes("Hill");
+    assert!(a.own_there().is_empty(), "nobody has put it down");
+    a.says("Click: put it here");
+    let middle = egui::pos2(800.0, 520.0);
+    let app = &mut a.app;
+    a.w.click_at(middle, |ui| {
+        eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+    });
+    a.turns(3);
+    assert_eq!(a.own_there(), once("My block"));
+}
