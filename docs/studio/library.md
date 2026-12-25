@@ -377,6 +377,7 @@ The same JSON on both sides, as `library.json` or as one record in the database:
 - **`tries`** (only if there are some): how often the person has begun on each track, `{ "sta/practice/0": 137 }` ([hunting.md](hunting.md) 6.2). A change only ever adds to it. Older versions leave it as it is, *Forget everything* takes it along, and an exported library does not have it.
 - **`generation`** goes up with each change, and is never below the clock in milliseconds, so that an index made anew is not taken for an old one. Windows and tabs compare it when they get the focus, and read the index again. No messages between
   tabs are needed.
+- **`pack`** is the kind of a `.ghostpack`, the tries of a training ([crowds.md](crowds.md)), with ids like `pf4`. The field `pack` says how many tries it has and how many have finished, and `on` its track, if that is one of the game's: both are read from the file whenever it comes in. One can have 8 MB, all together 64, with those in the bin; blocks have as much for themselves. Versions that don't know it leave it alone and say that there is something they can't show. One that has made the list anew files it under `other`, and this version finds it there (`Edit::RecognisePack`).
 - **`track`** is the kind of a track that is built here, with ids like `tf4` ([track-builder.md](track-builder.md) 4.2). Its `name` here is only what it is, like *A Stadium track, 12 blocks*: the name somebody has given it is in its file. It is the one thing that changes while it is kept: `Edit::Rewrite` stores the new bytes, then the list, and then the old bytes go, all under the same id. If another window has changed it meanwhile, that is refused (`Changed`), and both are kept. Versions that don't know it leave it alone; one that somebody opens there is filed under `other`, and this version finds it there.
 - **`ghost`** (only for ghosts): finish time, laps, checkpoints, where the car starts, the fingerprint of its track if it has one (`track`), and on a platform track its retries (`retries`), which decide there what the best one is: so the page need not read them all; and by which rules it was driven (`kind`: `race`, `platform`, `puzzle`), since a race that somebody has built can have a puzzle's fingerprint ([more-tracks.md](more-tracks.md) 3.7). It is read from the file again whenever that comes in. Fields in it that a version does not know stay, from 2026-12-24 on. Versions before that drop them, and with them `retries`: where a
   drive on a platform track has none on the list, its file is read once, and the list gets them back (`Edit::Know`, which brings back how it was driven, by which rules and on which blocks as well, and `given_away`: a drive with `track` and without `kind` is read once for that). If that can't be stored, it waits until something else has changed the list.
@@ -497,6 +498,8 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | The physics lab: whether it is open, and what it draws into the picture | `physics.*` | yes. On a phone there is no room for it, and it stays as it was chosen elsewhere |
 | Whether its parts and formulas are unfolded | `tracks.physics_*` | yes: whoever wants them wants them for every step |
 | How the line of one ghost looks | | no: it is the project's |
+| What the colours of a training stand for, its driven lines, and how many of its tries are shown | `crowds.colour`, `crowds.lines`, `crowds.most` | yes, for the next training that is opened; one that is open stays as it is. *All* of a small training is as usual, or a large one would show only so few |
+| From where to where in a training its tries are; whether a training is shown; whose card is open | | no: that is about one training, and in the next one it would hide tries without anybody knowing why |
 | **Blocks** | | |
 | All blocks or Folders; the environment; the language | `blocks.browse`, `blocks.environment`, `blocks.language` | yes |
 | The space it takes, collision shape, checkpoint line; lines through the block | `blocks.space`, `blocks.collision`, `blocks.triggers`, `blocks.lines_on_top` | yes |
@@ -523,7 +526,9 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | **Library** | | |
 | The box | `keep` | yes, also after *Forget everything* |
 | What is to be exported | | no: that is asked every time |
-| What goes along with a track for a friend: its name, who has built it, drives, blocks | | no: nothing of the person goes along because they have once said so for another file |
+| Which part of a track of Nations Forever that is too large | | no: it belongs to that one file |
+| What goes along with a track for a friend: its name, who has built it, drives, blocks, and what its blocks are called | | no: nothing of the person goes along because they have once said so for another file |
+| *Into the real game*: which block all of a kind become, whether a track of the same name is replaced, and the save | | no: it belongs to this one track and this one copy |
 | *Blocks with something of the game in them*, for an export | | no, like *The game, too*: nobody is to pass them on by accident, because of a tick from weeks ago |
 
 What the command line asks for (`--view`, `--select`, `--ghosts`, `--time`) is for this one start: it is stored only when somebody changes it.
@@ -557,7 +562,7 @@ One sentence says what happened, a second what it means or what to do. "Game", n
 | Already here | You already have this file. | OK |
 | Another version of the game | This isn't the right game file. The toolkit works with TrackMania DS (USA) only, not with other versions or changed copies. | Which file do I need? · OK |
 | Packed | This file is packed (zip). Unpack it first, then add the file that is inside. | OK |
-| Something else | The toolkit can't open this file. It takes your game, saves and ghosts of it, and single models and scripts from it. It also takes 3D models as .glb files, blocks as .tmdsblock files, and tracks as .tmdstrack files. | OK |
+| Something else | The toolkit can't open this file. It takes your game, saves and ghosts of it, and single models and scripts from it. It also takes 3D models as .glb files, blocks as .tmdsblock files, and tracks as .tmdstrack files or, from TrackMania Nations Forever, as .Challenge.Gbx files. | OK |
 | A track from a friend (`.tmdstrack`) | its page opens, with **Open this track** ([track-builder.md](track-builder.md) 4.6) | |
 | The same, from a newer version | This track was made with a newer version of TMDS Studio, which this one can't read. | OK |
 | A 3D model in another form (`.blend`, `.obj`, `.fbx` and others) | The toolkit takes 3D models as .glb files. Open this one in Blender, and save it there with File, Export, glTF 2.0. | OK |

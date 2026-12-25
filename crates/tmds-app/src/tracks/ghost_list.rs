@@ -119,6 +119,8 @@ pub struct GhostList {
     /// What is seldom wanted of a single ghost: copies, locks, its place and its start.
     more: bool,
     table_open: bool,
+    /// The training whose card is open.
+    pub(super) crowd: Option<u32>,
     told: Told,
     /// The one that was clicked last, from which Shift takes all.
     anchor: Cell<Option<GhostKey>>,
@@ -144,6 +146,7 @@ impl Default for GhostList {
             tags: false,
             more: false,
             table_open: false,
+            crowd: None,
             told: Told::default(),
             anchor: Cell::new(None),
             each: 10,
@@ -573,6 +576,7 @@ impl TracksView {
         if crate::phone::held(ui.ctx()) != crate::phone::Held::No {
             // There it is too low for a list that moves by itself: all of it moves.
             area.show(ui, |ui| {
+                self.crowd_rows(ui);
                 self.list_head(ui);
                 self.rows_at_once(ui);
                 self.select_line(ui);
@@ -581,6 +585,7 @@ impl TracksView {
             });
             return;
         }
+        self.crowd_rows(ui);
         self.list_head(ui);
         self.list_rows(ui);
         self.select_line(ui);
@@ -590,6 +595,7 @@ impl TracksView {
     }
 
     fn below_the_list(&mut self, ui: &mut egui::Ui) {
+        self.crowd_card(ui);
         self.own_ghost(ui);
         self.selected_card(ui);
         ui.add_space(6.0);

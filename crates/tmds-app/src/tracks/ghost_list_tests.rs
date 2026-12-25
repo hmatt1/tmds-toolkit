@@ -143,6 +143,67 @@ impl Desk {
     }
 }
 
+/// The tries of a training: one row above the ghosts, and a card with all that can be done with them. Undo knows nothing of it.
+#[test]
+fn a_training_is_one_row() {
+    use tmds_session::CrowdBy;
+    let mut d = Desk::new(0);
+    let pack = made_up::pack(&made_up::ground(), 130);
+    let opened =
+        d.w.host
+            .shell()
+            .session()
+            .open_crowd("Night run", pack.into());
+    assert_eq!(opened, Ok(1));
+    d.rest();
+    let crowd = |d: &Desk| d.v.playback.state().crowds()[0].clone();
+    // One in ten is not what the pack says of it.
+    d.says("Night run");
+    d.says("117 of 130");
+    d.says("training, ");
+    assert_eq!(
+        d.v.playback.list().len(),
+        3,
+        "they are no ghosts of the list"
+    );
+    let steps = d.steps();
+    d.click("Night run");
+    d.says("117 of 130 tries are shown. 13 tries did not come out as in the training, and are left out.");
+    d.says("Best to worst");
+    d.click("Best to worst");
+    d.click("Early to late");
+    assert_eq!(crowd(&d).look().by, CrowdBy::Training);
+    d.says("first");
+    d.click("Driven lines");
+    assert!(crowd(&d).look().lines);
+    d.click("100");
+    assert_eq!(crowd(&d).most(), 100);
+    d.click("All 130");
+    assert_eq!(crowd(&d).count().shown, 117);
+    // The best one becomes a ghost like any other.
+    d.says("The best tries");
+    let best = crowd(&d).best(1)[0].number;
+    d.says(&format!("(try {best})"));
+    d.click("Keep this one");
+    assert_eq!(d.v.playback.list().len(), 4);
+    d.says(&format!("Night run, try {best}"));
+    assert_eq!(d.steps(), steps + 1, "only that is a step");
+    // Off and on again, and away.
+    let switch = egui::Id::unique(("tracks_crowd", 1_u32));
+    let at =
+        d.w.ctx
+            .read_response(switch)
+            .expect("a switch")
+            .rect
+            .center();
+    d.click_at(at, Modifiers::NONE);
+    assert!(!crowd(&d).on);
+    d.says("0 of 130");
+    d.click("Take it off this track");
+    assert!(d.v.playback.state().crowds().is_empty());
+    assert!(!d.w.text.contains("(try "), "its card is gone");
+}
+
 /// With the medals alone there is a name, a time and a switch for each, and nothing that has to be understood first.
 #[test]
 fn it_begins_simply() {

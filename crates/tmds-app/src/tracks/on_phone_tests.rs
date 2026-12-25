@@ -6,7 +6,7 @@ use eframe::egui::{self, Rect, vec2};
 use super::TracksView;
 use super::ghost_tests::rom_view;
 use crate::phone::{Held, held};
-use crate::test_ui::Window;
+use crate::test_ui::{Patience, Window};
 use crate::viewers::SourceView as _;
 
 /// With the bars of a browser and, as an installed app, without them.
@@ -48,11 +48,27 @@ impl Phone {
         p
     }
 
-    fn settle(&mut self) {
-        for _ in 0..8 {
+    fn frames(&mut self, n: usize) {
+        for _ in 0..n {
             let v = &mut self.v;
             self.w.frame(Vec::new(), |ui| draw(v, ui));
         }
+    }
+
+    /// Until the track and its ghosts are there: how much of them is loaded in a frame depends on how much time it has.
+    fn settle(&mut self) {
+        self.frames(8);
+        let patience = Patience::new();
+        loop {
+            let studio = self.w.host.studio();
+            let is_there = studio.read().race.is_none() || studio.read().is_ready();
+            if is_there && self.v.screen.picture.loading.is_none() {
+                break;
+            }
+            self.frames(1);
+            patience.check("the track");
+        }
+        self.frames(2);
     }
 
     fn press(&mut self, text: &str) {

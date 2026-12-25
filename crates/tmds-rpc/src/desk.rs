@@ -487,7 +487,9 @@ impl Calls for Desk {
 fn ending(method: &str) -> &'static str {
     match method {
         "ghosts.import" | "ghosts.export" => "ghost",
+        "crowds.open" => "ghostpack",
         "build.import" | "build.export" => "tmdstrack",
+        "build.import_nations" | "build.preview_nations" => "gbx",
         "models.export" => "glb",
         _ => "csv",
     }

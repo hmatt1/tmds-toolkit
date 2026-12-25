@@ -9,7 +9,7 @@ of saves for the next visit, on this device, unless that is not wanted ([Files a
 ## Run natively
 
 ```powershell
-$env:CARGO_TARGET_DIR = "target/tmds-app"      # optional, any target dir works
+$env:CARGO_TARGET_DIR = "target/w"      # the one build folder
 cargo run -p tmds-app                            # the game it has kept, or the start page
 cargo run -p tmds-app --release -- <file>        # opens <file> at start (handy for large files)
 cargo run -p tmds-app --release -- <file> --view Tracks          # then shows a whole-ROM view by its title
@@ -67,7 +67,7 @@ You need the wasm target (already in `rust-toolchain.toml`) and [trunk](https://
 
 ```powershell
 cd crates/tmds-app
-$env:CARGO_TARGET_DIR = "../../target/tmds-app"   # optional; relative to crates/tmds-app
+$env:CARGO_TARGET_DIR = "../../target/w"   # optional; relative to crates/tmds-app
 trunk serve --release                             # http://127.0.0.1:8080/
 trunk build --release                             # static site in crates/tmds-app/dist/
 ```
@@ -616,7 +616,7 @@ trigger positions are in a collapsed **Technical details** section.
   the game's rule allows (always the same for a track), lit by the track's colours and drawn where the game draws other cars: after the
   backdrop, before the pieces. That its wheels roll with the road (`roll_wheels`) is an addition. A recording holds less spring
   travel than the car has, so after hard landings the wheels can sink into the road. Without **Detailed cars** it is `lod3`, which
-  the game draws for the ghosts you race against.
+  the game draws for the ghosts you race against; with more than 200 cars the farther ones are that as well, without shadows.
   Until another look, light or skin is loaded, the cars stay as they were. Of cars in one place one is drawn,
   the followed one or the lower medal, and shadows near the followed car are left out (ghosts.md §5.5); **More options** switches
   that off.

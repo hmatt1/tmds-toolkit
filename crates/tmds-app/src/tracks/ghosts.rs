@@ -180,6 +180,11 @@ impl Playback {
         Some((k, Arc::clone(d)))
     }
 
+    /// Whether there is anything to play: a ghost, or the tries of a training.
+    pub fn anyone(&self) -> bool {
+        self.focus().is_some() || self.studio.read().shows_crowds()
+    }
+
     /// The ghost [`Playback::focus`] is compared with: the chosen one, or the first other one that could be read. It need not be shown.
     pub fn versus(&self) -> Option<(GhostKey, Arc<Driver>)> {
         let (focus, _) = self.focus()?;

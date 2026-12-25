@@ -14,7 +14,7 @@ use tmds_core::nsbmd::bind::{self, LoadedModel};
 use tmds_core::pieces::{Environment, model_file};
 use tmds_core::tracks::Mtx43;
 use tmds_render::presets::{Lamps, apply_lamps};
-use tmds_render::{self as tr, DrawInstance, GpuImage, Preset};
+use tmds_render::{self as tr, Crowd, CrowdPlace, DrawInstance, GpuImage, Preset};
 
 use crate::model_view::library::load_set;
 use crate::tracks::scene::{Bounds, extend_box, transform};
@@ -209,6 +209,40 @@ impl CarModel {
 
     fn solid(&self) -> impl Iterator<Item = &PartDraw> {
         self.parts.iter().filter(|p| p.part != Part::Shadow)
+    }
+
+    /// Cars that are all alike, with nothing but their bodies: in [`Look::RaceFar`] the wheels are part of that. They have no shadows. `glass`: how they
+    /// can be seen through ([`CarModel::need`]).
+    pub fn crowd<'a>(
+        &'a self,
+        paint: Option<&'a GpuImage>,
+        glass: Option<Glass>,
+        places: &'a [CrowdPlace],
+    ) -> Vec<Crowd<'a>> {
+        let body = self.parts.iter().find(|p| p.part == Part::Body);
+        let Some((file, gpu)) = body.and_then(|p| {
+            let f = &self.files[p.file];
+            Some((p.file, f.gpu.as_ref()?))
+        }) else {
+            return Vec::new();
+        };
+        let all = Crowd {
+            model: gpu,
+            places,
+            materials: None,
+            texture: self.files[file].paint.zip(paint),
+            before: usize::MAX,
+        };
+        let Some(glass) = glass.and_then(|g| self.glass.get(&(g, None))) else {
+            return vec![all];
+        };
+        let fits = |m: &&Vec<tr::Material>| m.len() == gpu.materials().len();
+        let [whole, lamps] = glass.each_ref().map(|m| m.0.get(file).filter(fits));
+        let with = |m: &'a Vec<tr::Material>| Crowd {
+            materials: Some(m.as_slice()),
+            ..all
+        };
+        whole.into_iter().chain(lamps).map(with).collect()
     }
 
     /// The body's lowest point, from the car's origin.
@@ -483,6 +517,8 @@ pub struct CarDraw<'a, 'p> {
     pub materials: Option<&'a CarMaterials>,
     /// With its shadow (if the look has one), which needs something to fall on.
     pub shadow: bool,
+    /// A colour on its body, and how much of it (0 to 255).
+    pub tint: [u8; 4],
     /// It can be seen through ([`CarModel::need`]), and from where it is seen. Such a car is drawn whole, after everything else, and not part by part with
     /// the others. Only its shadow is where all shadows are: a shadow darkens no car, and goes by what was drawn before it. After a car that can be seen
     /// through it would leave out the ground behind that.
@@ -526,6 +562,7 @@ pub fn draws<'a, 'p>(
                 shadow,
                 // It has no depth of its own, and a trail behind it would be painted over it.
                 hides_ribbons: is_last,
+                tint: if p.part == Part::Body { c.tint } else { [0; 4] },
                 ..DrawInstance::new(gpu, transform(c.parts.matrix(p.part)))
             };
             out.push((if is_last { LAST } else { p.order }, instance));

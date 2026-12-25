@@ -175,9 +175,12 @@ After the check values comes a list of parts, up to the SHA-1:
 | Part | |
 |---|---|
 | 1 | **The track's layout**: the bytes of 2.5. Without bit 15. Its SHA-1 has to be the fingerprint; if not, it is of no use, and is kept as an unknown part is |
-| 2 | Driven by a program (training) |
+| 2 | **Who held the buttons**: one byte, 1 for a program, such as an agent that was trained. Without bit 15. Any other content says nothing and is kept. A person's drive has no such part |
 | 3 | **Why it was not driven in one go**: a u32 of bits, 0 if it was. 1: somebody went back in time in it. 2: it goes on from another drive. 4: its buttons were changed by hand. Whoever does not know a bit keeps it. Without bit 15: the buttons are the drive all the same. Without the part nobody knows, which is so for every file from before there was one. It is only what the file says: anybody can write that |
 | 4 | **The blocks of one's own that were driven on**: always there if the track has any, without bit 15. The fingerprint of the same track with the game's blocks (20 bytes, `tmds-layout-1`), how many own kinds (u8, 1 or more), and the 41 bytes of each as in 2.5. **It only helps to find track and blocks:** whether they are the right ones is decided by the fingerprint. If it is not written like this, or says something else than part 1, it is ignored and kept as an unknown part is |
+
+**Part 2 is a word, not a proof:** whoever writes the file can leave it out, and files from before it do not have it. `tmds-py` always writes it (`write_ghost_of_program`);
+`Block::driven_by_program` reads it. It stays when the file is written again with another name, and when a drive is given away.
 
 **The layout is put in only when whoever makes the file agrees**, and never for one of the game's own tracks: that is the game's data. *One exception, which never leaves the person's library:* a drive on a solution of a puzzle has it there, and `to_give_away` takes it out of whatever is saved, exported or given to a program, since some of these blocks are the game's. It is
 the track itself, for everybody who gets the file. Without it a ghost of an own track can only be watched and checked by somebody who has the track.

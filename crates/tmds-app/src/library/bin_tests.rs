@@ -1481,6 +1481,7 @@ fn many(kept: usize, binned: usize) -> Index {
         source: None,
         ghost: None,
         block: None,
+        pack: None,
         on: None,
         look: None,
         from: None,

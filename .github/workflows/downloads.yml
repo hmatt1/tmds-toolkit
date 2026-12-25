@@ -1,4 +1,4 @@
-# Builds the ready-made programs for Windows, and puts them into a DRAFT of a release, which only the owners of the repository see (docs/studio/downloads.md).
+# Builds the ready-made programs for Windows and the Python package for Windows and Linux, and puts them into a DRAFT of a release, which only the owners of the repository see (docs/studio/downloads.md).
 # Only by hand: Actions > Downloads > Run workflow. Nothing here publishes anything: a person does that, on the draft's page.
 #
 # Two steps wait until the owner has approved them (the environment "downloads"): the draft, and, if somebody has asked for it, GitHub's word that these files were
@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "The version, as in Cargo.toml, such as 0.1.0"
+        description: "The version, as in Cargo.toml, such as 1.0.0"
         required: true
         type: string
       vouch:
@@ -40,7 +40,7 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
         run: |
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::A version is three numbers, such as 0.1.0"; exit 1; }
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::A version is three numbers, such as 1.0.0"; exit 1; }
           grep -qx "version = \"$VERSION\"" Cargo.toml || { echo "::error::Cargo.toml has another version. Change it there first"; exit 1; }
           # 2 says that there is none. Everything else, such as no connection, says nothing.
           there=0; git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" || there=$?
@@ -64,13 +64,18 @@ jobs:
     needs: version
     uses: ./.github/workflows/ci.yml
 
-  # No caches here: what is in the downloads comes from the source and from crates.io, and from nothing that another run has left.
+  python:
+    needs: version
+    uses: ./.github/workflows/python.yml
+
+  # No caches here: what is in the downloads comes from the source and from crates.io, and from nothing that another run has left. The wheels are built by maturin, and only by the
+  # very file whose checksum is in tools/wheel.txt. They are not tried here: that would run packages of others beside them. `python` above has tried the same.
   windows:
-    needs: tests
+    needs: [tests, python]
     runs-on: windows-latest
     timeout-minutes: 60
     outputs:
-      sha256: ${{ steps.sum.outputs.sha256 }}
+      sums: ${{ steps.sum.outputs.sums }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,13 +84,51 @@ jobs:
       - run: python tools/downloads/pack.py --out out --version "$env:VERSION"
         env:
           VERSION: ${{ inputs.version }}
+      - run: |
+          python -m pip install --require-hashes --only-binary :all: -r tools/wheel.txt
+          if ($LASTEXITCODE) { exit 1 }
+          python tools/wheel.py --out out
       # Other jobs of this run could put another file in its place. What this one says about itself they can't change.
       - id: sum
         shell: bash
-        run: echo "sha256=$(cd out && sha256sum *.zip | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+        run: |
+          { echo "sums<<END"; (cd out && sha256sum -- *); echo END; } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows
+          path: out
+          if-no-files-found: error
+
+  # The Python package for Linux. None of the libraries in it has a licence that is not settled. On the same old system as below, so that it runs on old ones as well.
+  wheel-linux:
+    needs: [tests, python]
+    runs-on: ubuntu-latest
+    container: almalinux:8
+    timeout-minutes: 30
+    outputs:
+      sums: ${{ steps.sum.outputs.sums }}
+    steps:
+      - run: dnf -y install gcc git binutils python3.12
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          rustup toolchain install && rustup show
+      - run: |
+          python3.12 -m venv /tmp/build
+          /tmp/build/bin/pip install --require-hashes --only-binary :all: -r tools/wheel.txt
+          /tmp/build/bin/python tools/wheel.py --out out
+      - id: sum
+        shell: bash
+        run: |
+          { echo "sums<<END"; (cd out && sha256sum -- *); echo END; } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheel-linux
           path: out
           if-no-files-found: error
 
@@ -110,7 +153,7 @@ jobs:
       - run: python3.12 tools/downloads/pack.py --practice
 
   draft:
-    needs: windows
+    needs: [windows, wheel-linux]
     runs-on: ubuntu-latest
     environment: downloads
     # Only this job may write, and it runs nothing that was built.
@@ -118,7 +161,9 @@ jobs:
       contents: write
     env:
       VERSION: ${{ inputs.version }}
-      SHA256: ${{ needs.windows.outputs.sha256 }}
+      SUMS: |
+        ${{ needs.windows.outputs.sums }}
+        ${{ needs.wheel-linux.outputs.sums }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -127,12 +172,20 @@ jobs:
         with:
           name: windows
           path: out
-      - name: It is the file that was built
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wheel-linux
+          path: out
+      - name: They are the files that were built, all three and no other
         run: |
           cd out
-          test "$(ls)" = "tmds-toolkit-$VERSION-windows-x64.zip"
-          echo "$SHA256  $(ls)" | sha256sum --check --strict -
-          sha256sum -- *.zip > SHA256SUMS.txt
+          test -f "tmds-toolkit-$VERSION-windows-x64.zip"
+          test -f "tmds_py-$VERSION-cp311-abi3-win_amd64.whl"
+          compgen -G "tmds_py-$VERSION-cp311-abi3-manylinux*.whl"
+          test "$(ls | wc -l)" = 3
+          test "$(grep -c . <<< "$SUMS")" = 3
+          grep . <<< "$SUMS" | sha256sum --check --strict -
+          sha256sum -- * > ../SHA256SUMS.txt && mv ../SHA256SUMS.txt .
       - name: A draft
         env:
           GH_TOKEN: ${{ github.token }}
@@ -148,20 +201,28 @@ jobs:
   # Waits for the owner once more: until the draft has been tried. Whoever does not want it any more says no, and the draft stays as it is.
   vouch:
     if: inputs.vouch && github.ref == 'refs/heads/main'
-    needs: [windows, draft]
+    needs: [windows, wheel-linux, draft]
     runs-on: ubuntu-latest
     environment: downloads
     permissions:
       id-token: write
       attestations: write
     env:
-      SHA256: ${{ needs.windows.outputs.sha256 }}
+      SUMS: |
+        ${{ needs.windows.outputs.sums }}
+        ${{ needs.wheel-linux.outputs.sums }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows
           path: out
-      - run: cd out && echo "$SHA256  $(ls)" | sha256sum --check --strict -
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wheel-linux
+          path: out
+      - run: cd out && test "$(ls | wc -l)" = 3 && grep . <<< "$SUMS" | sha256sum --check --strict -
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: out/*.zip
+          subject-path: |
+            out/*.zip
+            out/*.whl

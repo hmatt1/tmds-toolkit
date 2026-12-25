@@ -4,7 +4,7 @@
 use eframe::egui;
 
 use super::flow::{FILES_VIEW, FIRST_VIEW, Page};
-use super::{TmdsApp, view_named};
+use super::{INTO_THE_GAME, TmdsApp, view_named};
 use crate::library::index::{BLOCK, DRIVE, GHOST, Item, PROGRAM, TRACK};
 use crate::library::pages::{self, Act, State, Thing};
 use crate::library::store::Trouble;
@@ -82,6 +82,7 @@ fn name_of(page: Page) -> &'static str {
         Page::Bin => "Recycle bin",
         Page::Share => "Share this track",
         Page::Settings => "Settings",
+        Page::IntoGame => INTO_THE_GAME,
         _ => all.map_or("", |(_, name)| name),
     }
 }
@@ -100,7 +101,9 @@ impl TmdsApp {
         if desk.page != desk.was_on && is_place | (desk.was_on == Page::More) {
             desk.by_more = desk.was_on == Page::More;
         }
-        desk.for_building &= desk.page == Page::Views || desk.was_on != Page::Views;
+        // What belongs to a track that is in the builder lies over that, and leads back into it.
+        let is_there = |page| matches!(page, Page::Views | Page::Share | Page::IntoGame);
+        desk.for_building &= is_there(desk.page) || !is_there(desk.was_on);
         desk.was_on = desk.page;
     }
 
@@ -127,10 +130,13 @@ impl TmdsApp {
             Page::Views if !self.is_at_tracks() => Page::Explore,
             // An open track is of the place where it was opened; Home only leads there.
             Page::Views if self.desk.from == Page::Home => Page::Tracks,
-            Page::Views | Page::Share => self.desk.from,
+            Page::Views | Page::Share | Page::IntoGame => self.desk.from,
             page => page,
         };
         match self.desk.page {
+            Page::IntoGame if self.behind(Page::IntoGame) == Some(Page::Single) => {
+                of(self.desk.back)
+            }
             Page::Single => of(self.desk.back),
             page => of(page),
         }
@@ -148,10 +154,15 @@ impl TmdsApp {
             Page::Views => Some(self.desk.from),
             Page::Bin => Some(Page::Library),
             Page::Share => Some(Page::Views),
+            // To the builder, or to the page of the block.
+            Page::IntoGame => {
+                let one = self.desk.into_game.as_ref();
+                Some(one.map_or(Page::Views, |one| one.back()))
+            }
+            Page::Single => Some(self.desk.back),
             page if self.desk.by_more && !FOR_A_THUMB.contains(&page) && page != Page::More => {
                 Some(Page::More)
             }
-            Page::Single => Some(self.desk.back),
             _ => Some(Page::Home),
         }
     }
@@ -196,6 +207,7 @@ impl TmdsApp {
             }
             Some(Page::Views) if self.is_building() => "The builder".into(),
             Some(Page::Views) => self.view_name(),
+            Some(Page::Single) => "The block".into(),
             Some(page) => name_of(page).into(),
             None => String::new(),
         }
@@ -576,7 +588,13 @@ impl TmdsApp {
         match thing {
             Thing::Ghost(id) => {
                 let open = self.desk.ghosts.iter().find(|g| g.id == *id);
-                let file = open.map(|g| (g.held.name.clone(), g.held.file.bytes.to_vec()));
+                let file =
+                    open.map(|g| (g.held.name.clone(), Kind::Ghost, g.held.file.bytes.to_vec()));
+                self.desk.leaves = file.or(self.desk.leaves.take());
+            }
+            Thing::Pack(file) => {
+                let file = self.pack_as_file(file);
+                let file = file.map(|(name, bytes)| (name, Kind::Pack, bytes));
                 self.desk.leaves = file.or(self.desk.leaves.take());
             }
             Thing::Stored(id) => self.want(id.clone(), super::flow::Want::Save),
@@ -589,9 +607,9 @@ impl TmdsApp {
         let saver = &mut self.desk.ghost_saver;
         saver.poll();
         if !saver.is_busy()
-            && let Some((name, bytes)) = self.desk.leaves.take()
+            && let Some((name, kind, bytes)) = self.desk.leaves.take()
         {
-            saver.start(ctx, &name, Kind::Ghost, bytes);
+            saver.start(ctx, &name, kind, bytes);
         }
         match self.desk.ghost_saver.take_message() {
             // With the name in it: that is said, and not logged.

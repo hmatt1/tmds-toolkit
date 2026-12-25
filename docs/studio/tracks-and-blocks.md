@@ -109,7 +109,7 @@ this project nor an AI assistant that works on it fetches files there. For conve
 is on these sites belongs to those who made it.
 
 ## To find out first
-1. **First experiment (M24):** one campaign track from a person's own Nations Forever, for the studio only: how many blocks find a partner, how many pieces
+1. **First experiment (M24, the tools are there: [tmnf-import.md](tmnf-import.md)):** one campaign track from a person's own Nations Forever, for the studio only: how many blocks find a partner, how many pieces
    are left after joining, how large it is. Then the same count for the whole campaign.
 2. Whether the exact physics hold on tracks and blocks that the game never had. So far they are proven on the 90 races.
 3. **First experiment (M25):** replace the model of one Stadium block in a copy of the game and look at it in an emulator.

@@ -142,6 +142,7 @@ fn puzzle_drive(n: usize, print: u8, time: u32, facts: &Facts) -> NewItem {
         len: bytes.len() as u64,
         source: None,
         block: None,
+        pack: None,
         ghost: Some(Facts {
             time,
             track: Some(crate::library::ghost::Print(print)),

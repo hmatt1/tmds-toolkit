@@ -1,21 +1,29 @@
-//! `tmds gbx check`: how much of a track of TrackMania Nations Forever there is here (`docs/studio/tmnf-import.md` 6). It reads and counts, and writes nothing.
+//! `tmds gbx check`: how much of a track of TrackMania Nations Forever there is here (`docs/studio/tmnf-import.md` 6). It reads and counts, and writes nothing. `tmds gbx open` makes a track
+//! for the builder out of one (8).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 use tmds_core::build::{Fits, MOST_FOLLOWED};
 use tmds_core::gbx::{self, Challenge};
-use tmds_core::nations::{self, Counted, Here, Kind, Left, MOST_BLOCKS, RoadFound, Turns};
+use tmds_core::nations::{
+    self, Converted, Counted, Gap, Here, Kind, Left, MOST_BLOCKS, RoadFound, Turns,
+};
 use tmds_core::pieces::Environment;
 use tmds_core::rom::Rom;
 use tmds_core::tracks::{GRID_SIZE, TrackLibrary};
 use tmds_core::vfs::Vfs;
+use tmds_session::build::{BlockKit, TrackFromFile};
 
-use crate::blocks_cmd::{read, shown};
+use tmds_models::into_game::shown;
+
+use crate::blocks_cmd::read;
+use crate::writing::Writer;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -45,6 +53,31 @@ pub struct CheckArgs {
     names: bool,
 }
 
+#[derive(clap::Args)]
+pub struct OpenArgs {
+    /// The track, a file like `Hills.Challenge.Gbx`. It is only read.
+    #[arg(value_name = "FILE")]
+    file: PathBuf,
+    /// Your ROM of the DS game, which has the blocks. `TMDS_GAME` can name it instead.
+    #[arg(long, value_name = "ROM")]
+    game: Option<PathBuf>,
+    /// The new file, like `Hills.tmdstrack`. It must not be there yet. Without it nothing is written.
+    #[arg(short, long, value_name = "TRACK")]
+    output: Option<PathBuf>,
+    /// Which part of a track that is too large, from 1 on.
+    #[arg(long, default_value_t = 1)]
+    part: usize,
+    /// Put the nearest block wherever one of this name is missing, like `StadiumRoadDirt`. It drives differently. Can be said several times.
+    #[arg(long, value_name = "BLOCK")]
+    close: Vec<String>,
+    /// More tracks of that game, files or folders: they help to tell which way its blocks look.
+    #[arg(long, value_name = "FILE", num_args = 1..)]
+    with: Vec<PathBuf>,
+    /// Print JSON instead of text, without the names of the track and its author.
+    #[arg(long)]
+    json: bool,
+}
+
 /// One file: what came of it.
 struct Looked {
     file: String,
@@ -69,12 +102,188 @@ pub fn check(args: &CheckArgs) -> ExitCode {
     }
 }
 
+fn the_game(named: Option<&PathBuf>) -> Result<Option<Vec<u8>>> {
+    let known = std::env::var_os("TMDS_GAME").filter(|v| !v.is_empty());
+    let named = named.cloned().or(known.map(PathBuf::from));
+    let data = named.map(|p| read(&p, "your game file", 64 << 20));
+    data.transpose()
+}
+
+pub fn open(args: &OpenArgs) -> ExitCode {
+    match make(args) {
+        Ok(text) => {
+            let _ = std::io::stdout().write_all(text.as_bytes());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn make(args: &OpenArgs) -> Result<String> {
+    let inputs = std::iter::once(&args.file)
+        .chain(&args.game)
+        .chain(&args.with);
+    let writer = Writer::new(inputs.map(PathBuf::as_path));
+    let writes = args.output.as_ref().map(|path| {
+        // Never over anything: a track that somebody has built on since would be gone.
+        match path.exists() {
+            true => Err(format!(
+                "{} is there already: name another file",
+                clean(path)
+            )),
+            false => Ok((path, writer)),
+        }
+    });
+    let writes = writes.transpose()?;
+    let data = the_game(args.game.as_ref())?;
+    let data =
+        data.ok_or("the blocks are in your DS game: name it with --game ROM, or in TMDS_GAME")?;
+    let rom = Rom::open(&data)?;
+    let vfs = Vfs::from_rom(&rom)?;
+    let library = TrackLibrary::from_rom(&rom, &vfs)?;
+    let fits = Fits::from_game(&library, &vfs, Environment::Stadium)?;
+    let kit = BlockKit::new(Arc::new(library));
+    kit.set_fits(fits);
+    let bytes = read(&args.file, "the file", gbx::MAX_FILE)?;
+    let others = read_all(&files(&args.with)?, MOST_AT_ONCE)?;
+    let others: Vec<Challenge> = others.into_iter().flatten().take(MOST_TO_LEARN).collect();
+    let one = kit.look_at_nations(&bytes, &others)?;
+    let told = one.told()?;
+    let which = args
+        .part
+        .checked_sub(1)
+        .ok_or("parts are counted from 1 on")?;
+    let mut track = kit.part_of_nations(&one, which)?;
+    let mut closed = Vec::new();
+    for name in &args.close {
+        let n = kit.close_gaps(&mut track, name)?;
+        closed.push((name.as_str(), n));
+    }
+    let open = kit.open_gaps_of(&track);
+    if let Some((path, writer)) = &writes {
+        writer.write(path, &track.to_file())?;
+    }
+    if args.json {
+        let mut out = serde_json::to_value(&told)?;
+        // Others have written them.
+        for theirs in ["name", "author"] {
+            out.as_object_mut().map(|o| o.remove(theirs));
+        }
+        out["part"] = json!(args.part);
+        out["written"] = json!(args.output.is_some());
+        out["blocks_on_it"] = json!(track.track.layout.len());
+        out["gaps"] = open
+            .iter()
+            .map(|g| json!({ "block": g.name, "kind": g.kind.code(), "cell": g.cell }))
+            .collect();
+        out["closed"] = closed
+            .iter()
+            .map(|(name, n)| json!({ "block": name, "count": n }))
+            .collect();
+        return Ok(format!("{out:#}\n"));
+    }
+    let converted = one.converted.as_ref().map_err(Clone::clone)?;
+    Ok(what_came(args, &track, converted, &closed, &open))
+}
+
+fn what_came(
+    args: &OpenArgs,
+    track: &TrackFromFile,
+    converted: &Converted,
+    closed: &[(&str, usize)],
+    open: &[Gap],
+) -> String {
+    let mut t = String::new();
+    let is = &converted.counted;
+    let by = track
+        .author
+        .as_deref()
+        .map(|a| format!(", by {}", shown(a)));
+    let _ = writeln!(t, "{}{}", shown(&track.track.name), by.unwrap_or_default());
+    let on_it = plural(track.track.layout.len(), "block", "blocks");
+    let _ = writeln!(
+        t,
+        "  {} of its {} fit here. {on_it} are on this track.",
+        is.fit,
+        plural(is.blocks, "block", "blocks")
+    );
+    let many = converted.parts.len();
+    if !converted.has_room {
+        let [x, y, z] = is.size;
+        let _ = writeln!(
+            t,
+            "  It is too large: {x} x {z} squares and {}, with {}. There is room for {GRID_SIZE} x {GRID_SIZE}, {GRID_SIZE} rows and {MOST_BLOCKS} blocks.",
+            plural(y as usize, "row", "rows"),
+            plural(is.driven_on, "block", "blocks"),
+        );
+        let part = &converted.parts[args.part - 1];
+        let what = match part.has_start {
+            true => "the part that begins at the start".to_owned(),
+            false => format!(
+                "the part that begins after {} of the road. It has no start: put one there in the builder",
+                plural(part.begins_after, "block", "blocks")
+            ),
+        };
+        let _ = match many {
+            1 => writeln!(
+                t,
+                "  This is {what}. The rest is too little for a part of its own."
+            ),
+            _ => writeln!(t, "  This is part {} of {many}, {what}.", args.part),
+        };
+    }
+    for (name, n) in closed {
+        let _ = writeln!(
+            t,
+            "  {} put where {} is missing. It drives differently.",
+            plural(*n, "nearest block", "nearest blocks"),
+            block(name)
+        );
+    }
+    let mut kinds: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+    open.iter()
+        .for_each(|g| *kinds.entry((&g.name, g.kind.word())).or_default() += 1);
+    for ((name, kind), n) in kinds {
+        let _ = writeln!(
+            t,
+            "  Missing in {}: {name} ({kind}).",
+            plural(n, "place", "places")
+        );
+    }
+    if !converted.unsure_ways.is_empty() {
+        let all = converted
+            .unsure_ways
+            .iter()
+            .map(|(n, k)| format!("{} {k}", block(n)));
+        let _ = writeln!(
+            t,
+            "  Which way these look is not certain: {}. Turn them in the builder if they are wrong.",
+            all.collect::<Vec<_>>().join(", ")
+        );
+    }
+    match &args.output {
+        Some(p) => {
+            let _ = writeln!(
+                t,
+                "Written: {}. Add it to the app to build on it. It is its author's work: keep it for yourself.",
+                clean(p)
+            );
+        }
+        None => {
+            let _ = writeln!(
+                t,
+                "Nothing was written. With -o Hills.tmdstrack it becomes a track that you can add to the app."
+            );
+        }
+    }
+    t
+}
+
 fn look(args: &CheckArgs) -> Result<(String, bool)> {
-    let named = std::env::var_os("TMDS_GAME").filter(|v| !v.is_empty());
-    let named = args.game.clone().or(named.map(PathBuf::from));
-    let data = named
-        .map(|p| read(&p, "your game file", 64 << 20))
-        .transpose()?;
+    let data = the_game(args.game.as_ref())?;
     let known = data.as_deref().map(|data| {
         let rom = Rom::open(data)?;
         let vfs = Vfs::from_rom(&rom)?;
@@ -189,14 +398,7 @@ fn text(s: &str) -> String {
     s.chars().map(|c| if never(c) { '?' } else { c }).collect()
 }
 
-/// The name of a block as a file has it. That can be any words of a stranger: only what looks like a name of the game is repeated.
-fn block(name: &str) -> &str {
-    let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    match name.len() <= 64 && !name.is_empty() && name.chars().all(is_name) {
-        true => name,
-        false => "(another name)",
-    }
-}
+use nations::plain_name as block;
 
 // ---- for people ----
 

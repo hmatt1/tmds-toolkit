@@ -11,6 +11,8 @@ use web_time::{Duration, Instant};
 use crate::keys::Hands;
 
 #[cfg(not(target_arch = "wasm32"))]
+pub mod crew;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod door;
 #[cfg(target_arch = "wasm32")]
 mod goes;
@@ -25,6 +27,8 @@ pub mod videos;
 
 /// Time for the session's work in one turn between two frames.
 const JOBS_BUDGET: Duration = Duration::from_millis(4);
+/// The same with the tries of trainings, where there are no threads for them and nothing plays or is driven: somebody waits for them then, and little moves.
+const TRIES_BUDGET: Duration = Duration::from_millis(12);
 /// So much before a step is due the next picture may already come: rather one too many than one too late.
 const EARLY: Duration = Duration::from_millis(1);
 /// How often a gamepad is looked at while the race waits. While it runs, that is once a frame.
@@ -60,6 +64,9 @@ enum Runner {
 pub struct Host {
     shell: Shell,
     runner: Runner,
+    /// They drive the tries of crowds. `None`: this thread does, or there have been none.
+    #[cfg(not(target_arch = "wasm32"))]
+    crew: Option<crew::Crew>,
     /// The last turn's time.
     last: Option<Instant>,
     pace: pace::Pace,
@@ -107,8 +114,8 @@ pub struct Host {
     pub door: door::Door,
 }
 
-/// A session's jobs on this thread, for as long as `more` says so.
-fn go_on(shell: &Shell, more: impl Fn() -> bool + Copy) {
+/// A session's jobs on this thread, for as long as `more` says so. `more_tries`: the same for the tries of trainings.
+fn go_on(shell: &Shell, more: impl Fn() -> bool + Copy, more_tries: impl Fn() -> bool + Copy) {
     loop {
         let slice = shell.session().next_slice();
         let Some(mut slice) = slice else { break };
@@ -118,13 +125,20 @@ fn go_on(shell: &Shell, more: impl Fn() -> bool + Copy) {
             break;
         }
     }
+    // The tries of crowds, once nothing else is to be done.
+    while more_tries() {
+        let next = shell.session().next_portion();
+        let Some(mut portion) = next else { break };
+        portion.go(more_tries);
+        shell.session().give_portion(portion);
+    }
 }
 
 /// A turn of the jobs of a session that has no window, as a film's: all on this thread.
 pub fn work_here(shell: &Shell, more: impl Fn() -> bool + Copy) {
     shell.session().start_jobs();
     shell.answer_asks(more);
-    go_on(shell, more);
+    go_on(shell, more, more);
 }
 
 impl Host {
@@ -161,6 +175,8 @@ impl Host {
             goes: goes::Goes::new(shell.studio()),
             shell,
             runner,
+            #[cfg(not(target_arch = "wasm32"))]
+            crew: None,
             last: None,
             pace: pace::Pace::default(),
             hands: Hands::default(),
@@ -329,7 +345,7 @@ impl Host {
         // The track comes first, unless nobody looks.
         let waits = seen.picture == Some(Picture::Loading);
         if !waits {
-            self.work();
+            self.work(ctx);
         }
         let session = self.shell.session();
         // A thread that works on a job asks for a turn itself when it is done.
@@ -354,13 +370,22 @@ impl Host {
     }
 
     /// Runs the jobs, or takes back what the thread has done.
-    fn work(&mut self) {
+    #[cfg_attr(target_arch = "wasm32", expect(unused_variables))]
+    fn work(&mut self, ctx: &egui::Context) {
         let start = Instant::now();
         let more = || start.elapsed() < JOBS_BUDGET;
         self.shell.session().start_jobs();
         self.shell.answer_asks(more);
         match &mut self.runner {
-            Runner::Here => go_on(&self.shell, more),
+            Runner::Here => {
+                let is_quiet = {
+                    let session = self.shell.session();
+                    let s = session.state();
+                    !s.stage.transport.playing && !s.drive.is_on()
+                };
+                let most = if is_quiet { TRIES_BUDGET } else { JOBS_BUDGET };
+                go_on(&self.shell, more, || start.elapsed() < most);
+            }
             #[cfg(not(target_arch = "wasm32"))]
             Runner::Thread(w) => {
                 let mut session = self.shell.session();
@@ -373,6 +398,10 @@ impl Host {
                         Ok(slice) => session.give_back(slice),
                         Err(job) => session.job_broke(job),
                     }
+                }
+                if self.crew.is_some() || session.is_driving_crowds() {
+                    let crew = self.crew.get_or_insert_with(|| crew::Crew::new(ctx));
+                    crew.turn(&mut session);
                 }
             }
         }

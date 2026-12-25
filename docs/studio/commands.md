@@ -211,6 +211,10 @@ Designed in [track-builder.md](track-builder.md) 5.3, which has the rules. **All
 | `build.wear` | E | `blocks`, `own`? | a block of your own in place of the game's, in all of these places or in none; without `own` the game's again ([track-builder.md](track-builder.md) 9) |
 | `build.move` | E | `block`, `cell`?, `rotation`?, `replace`? | |
 | `build.clear` | E | | all blocks in one step; in a puzzle its own stay |
+| `build.preview_nations` | Q | `from` | what becomes of a `.Challenge.Gbx` of TrackMania Nations Forever: what fits, what is missing, how far the road goes, and its `parts` ([tmnf-import.md](tmnf-import.md) 8) |
+| `build.import_nations` | R | `from`, `part`?, `name`?, `open`? | a track of one's own out of it: `track`, `gaps`. No step, and never shared: `build.export` refuses it as `converted` |
+| `build.gaps` | Q | `track`? | the places where a block is still missing, each with the `nearest` one that would go on there |
+| `build.close_gaps` | E | `blocks`, `cells`?, `track`? | puts the nearest ones there, for the kinds that are named. `nothing_goes_on` if no road leads there |
 | `build.remove` | E | `blocks` | a block is meant by what it is and its cell: `{ "block": "sta/0x07", "cell": [12, 0, 6] }` |
 | `build.set` | E | `name`?, `laps`? | |
 | `build.go_back` | E | `when` | a state from before an earlier visit |
@@ -305,6 +309,11 @@ Designed in M12's `library.md` §9. It and this page agree on names and kinds.
 | `ghosts.preview_csv` | Q | `from` | **Built**: per row the ghost, its `name`, and `changes` with `column`, `from` and `to`, or a `problem`; `unsure`: how many are named by nothing but their number; `elsewhere`: rows of other tracks. Changes nothing |
 | `ghosts.import_csv` | E | `from` | **Built**: one edit; none if a row is wrong. Ghosts are found by the lasting `id` in the table; `refused_file` with `why`: `another_track` |
 | `ghosts.get_gaps` | Q | `ghost`, `against`, `by` (`race`, `timeline`) | **Built**: at every checkpoint, and what was lost in the section before it |
+| `crowds.open` | R | `from`, `name`? | **Built.** A ghost pack ([crowds.md](crowds.md)) of up to 8 MiB onto the open track: `refused_file` with `why`: `another_track`, `damaged`, `newer`, `not_recognised`. Not undone |
+| `crowds.set` | R | `crowd`, `shown`?, `most`?, `part`?, `colour`? (`rank`, `training`, `time`, `points`, `paint`), `lines`? | **Built.** Not undone. If one of them is wrong, nothing changes |
+| `crowds.list` | Q | `best`? | **Built.** How many of how many are seen, what is still to come and what is left out, and the best tries |
+| `crowds.keep` | R | `crowd`, `number`, `name`? | **Built.** One try as an ordinary ghost, with its buttons and the word that a program drove it. Its step is that of `ghosts.import` |
+| `crowds.remove` | R | `crowd` | **Built.** Off the track; no file is touched |
 
 **How many were meant:** `ghosts.set`, `.move`, `.remove`, `.import_csv` and `lines.set` answer with `count`. A filter may find nobody: that is 0, and no error.
 

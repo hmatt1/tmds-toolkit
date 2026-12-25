@@ -15,8 +15,9 @@ use made_up::{Beeper, Painter};
 use place::{Place, film, settings};
 use tmds_video::media_foundation::MediaFoundation;
 use tmds_video::mp4::{Kind, find_index, is_whole, read_index};
+use tmds_video::working::Saved;
 use tmds_video::working::leftovers;
-use tmds_video::{Error, Film, IfThere, Ratio, Stage, Turn, look};
+use tmds_video::{Encoder, Error, Film, IfThere, Pixels, Ratio, Stage, Turn, look};
 
 #[test]
 #[ignore = "needs Windows' encoder"]
@@ -54,6 +55,94 @@ fn a_cancelled_film_leaves_nothing() {
             assert!(matches!(film.go(&mut || true), Err(Error::Cancelled)));
         }
         assert_eq!(place.files(), [""; 0], "after {pictures}");
+    }
+}
+
+/// Windows' encoder, which gets no more after so many pictures and is not told. From outside that is the same as one that is stuck: it stands still in the middle of a film, with
+/// its file open.
+struct Starved(MediaFoundation, u64);
+
+impl Encoder for Starved {
+    type Made = Saved;
+
+    fn pixels(&self) -> Pixels {
+        self.0.pixels()
+    }
+    fn wants_picture(&self) -> bool {
+        self.0.wants_picture()
+    }
+    fn wants_sound(&self) -> bool {
+        self.0.wants_sound()
+    }
+    fn picture(&mut self, number: u64, pixels: &[u8]) -> Result<(), Error> {
+        if number < self.1 {
+            self.0.picture(number, pixels)?;
+        }
+        Ok(())
+    }
+    fn sound(&mut self, samples: &[[f32; 2]]) -> Result<(), Error> {
+        self.0.sound(samples)
+    }
+    fn end_of_pictures(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
+    fn end_of_sound(&mut self) -> Result<(), Error> {
+        self.0.end_of_sound()
+    }
+    fn poll(&mut self) -> Result<Option<Saved>, Error> {
+        self.0.poll()
+    }
+    fn can_stop(&mut self) -> bool {
+        self.0.can_stop()
+    }
+    fn stop(&mut self) {
+        self.0.stop();
+    }
+    fn saving(&self) -> Option<(u64, u64)> {
+        self.0.saving()
+    }
+    fn pulse(&self) -> u64 {
+        self.0.pulse()
+    }
+    fn is_encoding(&self) -> bool {
+        self.0.is_encoding()
+    }
+}
+
+/// A film gives up on it, or somebody cancels it before that: its working file goes at once, although Windows still waits.
+#[test]
+#[ignore = "needs Windows' encoder"]
+fn a_stuck_encoder_leaves_nothing() {
+    for is_cancelled in [false, true] {
+        let place = Place::new(&format!("stuck{is_cancelled}"));
+        let s = settings((640, 360), 60, 0..599);
+        let to = place.0.join("film.mp4");
+        let encoder = MediaFoundation::new(&s, &to, IfThere::Refuse).expect("an encoder");
+        let sound = Some(Beeper { clock: s.clock() });
+        let film = Film::new(&s, Painter::new(s.size), sound, Starved(encoder, 100), None);
+        // Twenty times as fast as it is.
+        let start = std::time::Instant::now();
+        let mut film = film
+            .expect("a film")
+            .with_time(move || 20 * start.elapsed());
+        let e = loop {
+            match film.go(&mut || true) {
+                Ok(Turn::Done(_)) => panic!("a film without its pictures"),
+                Ok(_) => std::thread::sleep(std::time::Duration::from_millis(1)),
+                Err(e) => break e,
+            }
+            if is_cancelled && film.progress().warning.is_some() {
+                film.cancel().cancel();
+            }
+            assert!(start.elapsed().as_secs() < 60, "it waits for ever");
+        };
+        match e {
+            Error::Cancelled => assert!(is_cancelled),
+            Error::Stuck => assert!(!is_cancelled),
+            e => panic!("{e:?}"),
+        }
+        assert_eq!(film.progress().pictures, s.clock().pictures());
+        assert_eq!(place.files(), [""; 0], "cancelled: {is_cancelled}");
     }
 }
 
@@ -230,6 +319,27 @@ fn progress_goes_on_after_the_last_picture() {
     assert_eq!(done, of);
     let size = std::fs::metadata(&to).expect("the film").len();
     assert!(of > 0 && of < size && size < of + 10_000, "{of} of {size}");
+}
+
+/// Also where the film was put together before anybody has looked: the last word is not "0 of 0".
+#[test]
+#[ignore = "needs Windows' encoder"]
+fn a_film_that_is_saved_quickly_has_its_numbers() {
+    let place = Place::new("quickly");
+    let s = settings((640, 360), 60, 0..119);
+    let mut film = film(&s, &place.0.join("film.mp4"), IfThere::Refuse);
+    while !matches!(film.progress().stage, Stage::Saving { .. }) {
+        assert!(!matches!(film.go(&mut || true), Ok(Turn::Done(_))));
+        std::thread::yield_now();
+    }
+    assert!(tmds_video::beside::wait_for_all(
+        std::time::Duration::from_secs(60)
+    ));
+    assert!(matches!(film.go(&mut || true), Ok(Turn::Done(_))));
+    let Stage::Saving { bytes, of } = film.progress().stage else {
+        panic!("{:?}", film.progress());
+    };
+    assert!(bytes == of && of > 0, "{bytes} of {of}");
 }
 
 /// Firefox puts its description into the pictures, and we take it out there. Windows does not: nothing has to be taken out here.

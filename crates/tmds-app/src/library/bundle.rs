@@ -33,12 +33,14 @@ pub fn is_one(file: &[u8]) -> bool {
 /// A file's hash and its bytes.
 type Packed<'a> = (String, Cow<'a, [u8]>);
 
-/// The list and the files as they can be given to somebody else: no drive on the solution of a puzzle has its layout in it ([`super::laid_out`]).
+/// The list and the files as they can be given to somebody else: no drive on the solution of a puzzle has its layout in it ([`super::laid_out`]), nor has a pack
+/// of such drives.
 fn to_give_away<'a>(index: &Index, files: &'a [(String, Vec<u8>)]) -> (Index, Vec<Packed<'a>>) {
     let mut index = index.clone();
     let mut out = Vec::with_capacity(files.len());
     for (hash, bytes) in files {
-        let Some(other) = tmds_sim::ghost::to_give_away(bytes) else {
+        let other = tmds_sim::ghost::to_give_away(bytes);
+        let Some(other) = other.or_else(|| tmds_sim::pack::to_give_away(bytes)) else {
             // The game is among them: it is not copied for this.
             out.push((hash.clone(), Cow::Borrowed(&bytes[..])));
             continue;
@@ -165,14 +167,16 @@ impl Bundle {
             if new.kind != GAME {
                 new.name = rules::accepted(&item.name, &[]).unwrap_or(new.name);
                 new.source = item.source.clone().filter(|s| rules::is_source(s));
-                // Nothing but the name of a race.
-                let on = item.on.as_deref().filter(|_| new.kind == GHOST);
-                new.on = on
-                    .and_then(|n| {
-                        super::ghost::race(n)
-                            .or_else(|| tmds_core::tracks::TrackSource::parse_own(n))
-                    })
-                    .map(|t| t.name());
+                // Nothing but the name of a race. That of a pack is in its file.
+                if new.kind == GHOST {
+                    let on = item.on.as_deref();
+                    new.on = on
+                        .and_then(|n| {
+                            super::ghost::race(n)
+                                .or_else(|| tmds_core::tracks::TrackSource::parse_own(n))
+                        })
+                        .map(|t| t.name());
+                }
                 // Whoever reads it decides what that is worth.
                 let from = item.from.as_deref().filter(|_| new.kind == GHOST);
                 new.from = from.and_then(super::index::whence);

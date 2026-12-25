@@ -1,0 +1,30 @@
+[package]
+name = "tmds-py"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Training agents to drive TrackMania DS: many cars at once, for Python and Gymnasium. docs/studio/training.md"
+publish = false
+
+[lib]
+name = "tmds_py"
+# The first for Python (maturin builds it, with the feature `python`), the second for the tests and examples in Rust.
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# The Python module. Off by default, so that the workspace builds and tests without Python.
+python = ["dep:pyo3", "dep:numpy"]
+
+[dependencies]
+tmds-core = { path = "../tmds-core" }
+tmds-sim = { path = "../tmds-sim", features = ["parallel"] }
+# Threads for the cars. MIT or Apache-2.0.
+rayon = "1.12"
+# The bridge to Python, for every version from 3.11 on. MIT or Apache-2.0.
+pyo3 = { version = "0.30.1", features = ["abi3-py311"], optional = true }
+# Python's arrays, without copying. BSD-2-Clause.
+numpy = { version = "0.30", optional = true }
+
+[lints]
+workspace = true

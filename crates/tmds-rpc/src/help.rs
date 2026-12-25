@@ -510,6 +510,29 @@ pub const HELP: &[Help] = &[
         r#"{ "from": { "path": "ghosts/hills.tmdstrack" } }"#,
         "`track`: its name from now on, like `t4`; `is_new`: whether it was not there already; `goes_on_from`, `own` and `missing_blocks` as in `build.export`; how many `ghosts` are in the file; `left_out`: so many ghosts and blocks in it could not be used; with `with_ghosts` also `ghost_files`, each for the `from` of `ghosts.import`.",
     ),
+    with(
+        &["name", "author"],
+        row(
+            "build.preview_nations",
+            r#"{ "from": { "path": "ghosts/hills.Challenge.Gbx" } }"#,
+            "`name` and `author`, as the file has them; `blocks`: how many it has, without those that the game there puts down by itself; `fit`: how many of them there are here, `unsure` of these not for certain; `left` and `misplaced`: those that there are not, or not at that height, each `block` with its `kind` (`dirt`, `trench`, `scenery` and so on) and `count`; `road`: from the start over how many `blocks` and `jumps` it goes, whether it `reaches_finish`, whether that is `likely`, and what is `missing` where it stops; `size` in cells, `driven_on`: how many blocks, the `room` there is here, `has_room`; `parts`: what can be opened, each `part` with its `blocks`, how many of the road it `begins_after`, how many are `driven` one after the other, `has_start`, `has_finish`, `gaps`, and how many were left out as another block or its pillar is there (`crowded`); `unsure_ways`: blocks that may look another way here; `has_mod`; `tmunlimiter`: most of the track may be missing.",
+        ),
+    ),
+    row(
+        "build.import_nations",
+        r#"{ "from": { "path": "ghosts/hills.Challenge.Gbx" } }"#,
+        "`track`: its name from now on, like `t4`; `is_new`: whether it was not there already; how many `blocks` it has; which `part` of how many `parts`; how many `gaps` are open; `unsure_ways` as in `build.preview_nations`.",
+    ),
+    row(
+        "build.gaps",
+        r#"{ "track": "last" }"#,
+        "`track`; `gaps`: each `block` that is missing, by its name in the other game, with its `kind`, its `cell`, and `nearest`: the `block` and `rotation` that go on best there, or `null`; `closed`: how many there were besides.",
+    ),
+    row(
+        "build.close_gaps",
+        r#"{ "blocks": ["StadiumRoadDirt"], "track": "last" }"#,
+        "`track`; `put`: each `block` with its `cell` and `rotation`; `open`: how many of those that were meant are still missing.",
+    ),
     row("build.clear", r#"{ "track": "last" }"#, NOTHING),
     row(
         "build.solve",
@@ -550,6 +573,30 @@ pub const HELP: &[Help] = &[
     ),
     row("own.close", "{}", NOTHING),
     row("own.delete", r#"{ "block": "last" }"#, NOTHING),
+    row(
+        "crowds.open",
+        r#"{ "from": { "path": "ghosts/training.ghostpack" } }"#,
+        "`crowd`: its number, `tries`: how many are in it. They are driven after that: `jobs.wait` waits for them where there is no window.",
+    ),
+    row(
+        "crowds.set",
+        r#"{ "crowd": 1, "most": 1000, "colour": "training", "lines": true }"#,
+        NOTHING,
+    ),
+    with(
+        &["crowds[].name"],
+        row(
+            "crowds.list",
+            r#"{ "best": 3 }"#,
+            "`crowds`: for each `crowd` its `name`, `shown`, `tries` in all, `finished` of them, `tries_shown`, `tries_coming` that are still to be driven, `tries_left_out` that did not come out as in the training, `most`, `part`, `colour`, `lines`, `why` none can be shown, and `best`: for each `try`, which is its number, `finish_time_s` and `finish_time_raw` (`null`: not finished), `to_finish_m`, `points`, `retries`, and whether it is `shown`.",
+        ),
+    ),
+    row(
+        "crowds.keep",
+        r#"{ "crowd": 1, "number": 4 }"#,
+        "`ghost`: its number in this project, `job`, `state`.",
+    ),
+    row("crowds.remove", r#"{ "crowd": 1 }"#, NOTHING),
 ];
 
 /// What is done in the visit between the examples: before this method, these calls.

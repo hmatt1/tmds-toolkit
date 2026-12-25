@@ -1,0 +1,14 @@
+# crates/tmds-sim as it is: the reference on the CPU.
+[package]
+name = "tmds-sim"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "../../../crates/tmds-sim/src/lib.rs"
+doctest = false
+test = false
+
+[dependencies]
+tmds-core = { path = "../tmds-core" }

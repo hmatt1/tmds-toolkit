@@ -3,12 +3,13 @@
 M21, step 6: a copy of the person's save with their track in it. What the game stores, how the copy is made, and what it would not take.
 `file:line` is the decompilation, except where a file of this repository is named. **(measured)** was tried in the real game in an emulator, with made-up saves.
 
-**State (2026-12-24):** packing and the copy are built in `tmds-core` and proven against the game's own code (7), and so are the figures for the memory (3.2) and the command line (6). Three reviews of everything that writes a save (6.1) are worked in. Not built yet: the button (6.2).
+**State (2026-12-24):** packing and the copy are built in `tmds-core` and proven against the game's own code (7), and so are the figures for the memory (3.2) and the command line (6). Three reviews of everything that writes a save (6.1) are worked in. **2026-12-25:** the page in the app (6.2), also for tracks with blocks of one's own, and `add-track --track`.
 
 **In short**
 
 - **Yes, it works (measured).** Four tracks packed by us were in the game's lists with their names, goals and dates. One was raced: 3334 steps, no value different from the same track built in the game itself. Two were opened in the game's editor and saved there again; what we read back then was the same track, but for the author and the date, which the game sets itself.
 - **A track of the builder goes the whole way (measured):** built, stored as its file, into a copy of a save, opened in the game's editor, driven to the finish, saved there, raced from *Solo > Custom*; race and platform, in all three environments. In DeSmuME, too.
+- **With hills, too (measured):** a track with two hills, built in the app, was raced from the two copies that the app made: at the finish in the same time as here, to the last bit (6.3).
 - **The person's file is never written.** The result is a new file beside it.
 - **All other bytes stay.** The game's own code, given the same track, writes exactly the same save.
 
@@ -164,14 +165,16 @@ numbers of blocks and pillars. How it was made: [custom-tracks.md](../formats/cu
 **The command line,** new files only:
 
 ```
-tmds saves add-track <ROM> <SAVE> --out <NEW> (--packed <FILE> | --from-save <SAVE> --from-slot <SLOT>)
+tmds saves add-track <ROM> <SAVE> --out <NEW> (--track <FILE.tmdstrack> | --packed <FILE> | --from-save <SAVE> --from-slot <SLOT>)
                      [--name NAME] [--author NAME] [--replace SLOT] [--time-of-day rise|day|set] [--date "2026-12-24 11:05"]
 tmds saves remove-track <SAVE> <SLOT> --out <NEW>
 tmds saves list <SAVE>
 ```
 
-- **Where the track is from** is always said. A packed track cannot be recognised, so nobody guesses that a file is one. The builder's file gets an option of its own when that branch is merged.
-- **The name** stays, if the game can have it. A name that was typed and does not fit is answered with one that does; one out of a file is in no message, neither of an error nor of success (save.md §6).
+- **Where the track is from** is always said. A packed track cannot be recognised, so nobody guesses that a file is one.
+- **`--track`** takes a track of the builder, one's own or one that somebody has shared. **The best time goes along only if it is driven again:** in one go, on exactly this layout and these laps, and the stored buttons have to give the same time once more, just now, with the physics
+  of this version (`BlockKit::for_a_save`). So nobody's file can claim a time. If it stays, the command says why. A track with blocks of one's own is refused, with the way to the page of 6.2; so is the solution of a puzzle.
+- **The name** stays, if the game can have it. One of the builder's becomes the nearest name that the game can have. A name that was typed and does not fit is answered with one that does; one out of a file is in no message, neither of an error nor of success (save.md §6).
 - **The author** is empty unless one is typed, also when the track is from another save: it is somebody's name.
 - **The date** is the computer's in UTC, since nothing here knows the time zone. The app has to give its own.
 - **If something is missing for a race to the end,** the goals stay behind, and it says that, what is missing, and where the track is in the game.
@@ -189,9 +192,9 @@ tmds saves list <SAVE>
 | the bytes of a save | `save/copy.rs`, `SaveCopy::finish`; `save/record.rs`, `write_record` | nothing is given out that `check` has not compared with the original. That `check` can fail is a test of its own: every bit of all that was written, a byte outside, in another track, in what the file grew by |
 | a file | `new_file.rs` of `tmds-files`, `write_new`, **the only place** | `create_new`: what is there is never opened for writing. Read back through the same handle and compared; if that fails, it is emptied through it. **Nothing is deleted** |
 
-### 6.2 The button
+### 6.2 The page (built)
 
-*Make a copy of my save with this track*, at the track. It opens a card.
+***Into the real game***, under *More* in the builder and on the page of a block. A page of its own like *Share it*: `library/into_game/` of `tmds-app` (`page.rs` is what one sees, `files.rs` reads and writes, `blocks.rs` is about 6.3). What follows was decided before; where it was built in another way, that is said behind it.
 
 **What goes along**
 
@@ -207,7 +210,7 @@ tmds saves list <SAVE>
 
 5. The card has said everything: name and slot, what is missing, the memory, what is odd about the save, that it was written minutes ago or has a date nobody can go by.
 6. If a name is taken it asks, and nothing is chosen beforehand (4). The replaced track's **name, blocks and date are on the card only**, in no message, log or list of commands (`SaveCopy::track_at`). If it cannot be read, the card says that something is there.
-7. **Where to: a folder is picked, and the name is typed in the app.** The system's own dialog for saving asks *Replace?* by itself and then replaces. Here the answer to a name that is there is another name.
+7. **Where to: a folder is picked, and the name is typed in the app.** *Built: the folder of the picked save is taken until somebody chooses another one, so there is one dialog less.* The system's own dialog for saving asks *Replace?* by itself and then replaces. Here the answer to a name that is there is another name.
 8. The app suggests a name without the track's or the profile's name in it: `trackmania-ds with my track`. **Its ending follows the kind of the save** (`SaveCopy::container`) and is not typed: `.sav`, or `.dsv` for DeSmuME's.
 
 **When it is pressed**
@@ -217,9 +220,36 @@ tmds saves list <SAVE>
 
 **After it**
 
-11. The card asks where the new file goes (melonDS, DeSmuME, a flash card, something else) and shows the steps of 2.1 for that. **They call the old file by its name:** *Rename "TrackMania.sav" to "TrackMania old.sav".*
+11. The card asks where the new file goes (melonDS, DeSmuME, a flash card, something else) and shows the steps of 2.1 for that. *Built: nothing is asked, since the steps are the same for all of them.* **They call the old file by its name:** *Rename "TrackMania.sav" to "TrackMania old.sav".*
 12. **If it failed,** the card says so first and in plain words: *There is no copy*, then why, then *Your own save was not changed*. If something was left behind (`NewFileError::NoGood`), it says where and what: an **empty** file that can be deleted, or one that is no good and must not be used. The app does not delete it.
 13. **No program may press it.** It is no command of the session for others than the person ([commands.md](commands.md)).
+
+**Two things that were not decided before:**
+
+- **The date is in UTC on a computer:** nothing in the toolkit knows a computer's time zone, and it takes no new library for that. A browser gives the person's own.
+- **A save that is full** asks which track makes room. Nothing is chosen beforehand.
+
+### 6.3 With blocks of one's own: two copies
+
+The game knows only its own blocks. So a track with hills or paint needs a copy of the game with them in it (way 1 of [track-builder.md](track-builder.md) 9.7, [own-blocks.md](own-blocks.md) 7), and the page makes both.
+
+- **Both have one name, in one folder.** Emulators and flash cards find a save by the name of its game. So nothing has to be renamed, and the person's own game keeps its own save. A name that the picked save has, or any game or save in the folder, is refused.
+- **In the copy all blocks of one number are the same.** If the track has several there, the page says which and in how many places, and asks which one all of them get; the game's own is always among them. **Nothing is chosen beforehand.** If that changes any place, nobody has driven that
+  track, and it goes as *not driven yet*.
+- **Their looks are made here,** near and far, out of the recipe that the track carries (`tmds_models::into_game::with_its_looks`). What can't be seen in the game can't go along, and that is said with the block's name.
+- **The same checks as `tmds blocks into-game`, from the same place** (`tmds_models::into_game`): room for pictures, names of pictures, the memory on each of the game's 123 tracks, room in the archive. For the track itself the memory is counted with the new files.
+- **What changes besides:** how many of the game's own tracks have such a block, and what becomes of their medals. Other tracks of one's own change as well.
+- **From the page of a block** there is a copy of the game with this one. The save is asked for as well, but not needed: without it the game begins anew in the copy.
+- **In a browser, too:** the copy of 32 MB is made there. Two blocks take 0.65 s on a computer without a browser, in pieces, so that the page stays alive (measured); in a browser it was not measured. **There are two buttons,** because browsers stop a second download that begins by itself.
+- It is said each time that the copy is for oneself, and that it was tried in melonDS and not on a DS.
+
+**The proof (2026-12-25):** `write_two_hills_to_play` goes the way through the app: a straight track in the Stadium with two hills of 1.5 m, as nobody has driven it and then with a time. Both pairs of copies were played in melonDS, with `Playing` of `tools/emulator-trace/looks_in_game.py`, which plays in the race and in the editor.
+
+| | |
+|---|---|
+| *Solo > Custom*, full throttle as in the test drive | the track as it was built; **finish at 28492 of 4096 a second, the very time that was driven in the app** |
+| *Editor > Load*, flag, full throttle | the track as it was built; the test drive reaches the finish |
+| What is seen | both hills, from afar and near, with their kerbs; at most 986 triangles and squares and 3120 corners |
 
 ## 7. How it is checked
 
@@ -257,8 +287,8 @@ tmds saves list <SAVE>
 2. **The figure of 3.2,** with the measured tracks as its test (built).
 3. **The command line** (built).
 4. **Three reviews of 6.1** (worked in).
-5. **The whole circle in the emulator** with tracks of the builder (done, from its branch). When that is merged, its file gets an option of its own: `--track FILE.tmdstrack`.
-6. The button (6.2).
+5. **The whole circle in the emulator** with tracks of the builder (done, from its branch). Its file has an option of its own by now: `--track FILE.tmdstrack` (built).
+6. The page (6.2), and with it the copy of the game (6.3) (built).
 
 ## 9. Decided
 

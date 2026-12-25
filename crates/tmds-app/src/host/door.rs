@@ -511,6 +511,7 @@ fn deed(s: &Spec) -> Option<&'static str> {
         name => match name.split('.').next()? {
             "build" | "own" => "built",
             "camera" => "moved the camera",
+            "crowds" => "changed a training",
             "drive" => "drove",
             "effects" => "changed effects",
             "ghosts" => "changed ghosts",

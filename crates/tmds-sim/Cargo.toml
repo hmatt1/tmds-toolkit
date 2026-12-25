@@ -11,9 +11,15 @@ license.workspace = true
 # tracks. No real Nintendo DS was compared. Where the game would write outside its own memory (a sixth nearby piece), the simulation stops.
 description = "TrackMania DS driving, bit for bit as far as tested: buttons, car, collisions, race rules. No I/O, no floats."
 
+[features]
+# `step_batch` on all cores. Off for the website, which has no threads.
+parallel = ["dep:rayon"]
+
 [dependencies]
 # The formats a race is made of, and the fixed-point functions already compared with the game.
 tmds-core = { path = "../tmds-core" }
+# A pool of threads that is there already when a batch comes: starting them anew takes longer than 256 cars. MIT or Apache-2.0.
+rayon = { version = "1.12", optional = true }
 
 [lints]
 workspace = true

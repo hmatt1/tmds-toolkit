@@ -874,6 +874,7 @@ impl TracksView {
             parts: w.car(self.rig()?)?,
             shadow: true,
             solid: 100,
+            tint: [0; 4],
         })
     }
 

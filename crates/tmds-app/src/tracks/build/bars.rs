@@ -187,6 +187,7 @@ impl TracksView {
         let has_start = work.has_start();
         // Into the game's save no solution can go.
         let details = work.solves.is_none().then(|| details(work));
+        let is_empty = work.track.layout.is_empty();
         let solves = work.solves.is_some();
         let name = work.track.name.to_string();
         if is_narrow {
@@ -255,6 +256,12 @@ impl TracksView {
             w.ui.strong("In the real game");
             // A list spreads its words over the whole width otherwise.
             w.ui.vertical(|ui| ui.weak(details));
+            w.enabled = !is_empty;
+            let hover = "Into a copy of your save, for an emulator or your DS";
+            if w.button_here(egui::Button::new(crate::app::INTO_THE_GAME), hover) {
+                w.studio().wish(Wish::TrackIntoGame(number));
+            }
+            w.enabled = true;
         }
         self.keep_its_blocks(w);
         w.ui.separator();
@@ -312,6 +319,10 @@ impl TracksView {
                 None => words::best_time(&time, is_one_go),
             };
         }
+        if help == Help::Drive && !w.gaps.open.is_empty() && best.is_none() {
+            // It can be driven perhaps, but it is not what it was.
+            (text, color) = (words::STILL_HAS_GAPS.to_owned(), NEEDS);
+        }
         if let Some((said, is_solved)) = self.solving_line(w) {
             (text, color) = (said, if is_solved { READY } else { NEEDS });
         }
@@ -343,6 +354,8 @@ impl TracksView {
                 }
             });
         }
+        self.gaps_line(ui, acts);
+        let Some(w) = &self.builder.work else { return };
         // Only a time in one go can become the author's, and spare whoever has it the test drive in the game.
         let is_driven = best.is_some_and(|(_, is_one_go)| is_one_go);
         let memory = w.memory.filter(|_| w.solves.is_none());
@@ -437,7 +450,7 @@ impl TracksView {
 fn details(w: &Work) -> String {
     let cat: &EnvCatalog = w.catalog();
     if w.track.layout.has_own() {
-        return words::NOT_IN_THE_GAME.to_owned();
+        return words::WITH_YOUR_BLOCKS.to_owned();
     }
     let ids = || w.track.layout.blocks().map(|(_, b)| b.id);
     let mut sold: Vec<u8> = ids().filter(|id| cat.shop_entry(*id).is_some()).collect();

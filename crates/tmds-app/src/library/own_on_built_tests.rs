@@ -7,6 +7,10 @@ use tmds_core::build::Carried;
 use super::super::own_block_tests::hill;
 use super::*;
 
+/// Into copies of a save and of the game.
+#[path = "into_game_tests.rs"]
+mod into_game_tests;
+
 impl App {
     /// Puts it in place of so many of the track's straights, behind the first ones. What a race there is called.
     fn wear(&mut self, file: &BlockFile, from: usize, count: usize) -> TrackSource {
@@ -412,7 +416,7 @@ impl App {
     }
 
     fn makes(&mut self, shape: &str) {
-        self.turns(4);
+        self.turn_until("the editor", |a| a.sees("< Track") && a.sees(shape));
         self.press(shape);
         self.press("< Track");
         self.rest();

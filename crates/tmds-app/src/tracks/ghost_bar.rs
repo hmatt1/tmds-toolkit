@@ -160,7 +160,7 @@ impl TracksView {
     /// Play or pause.
     pub(super) fn play_button(&self, w: &mut Widgets<'_>, has_room: bool) {
         // Without a ghost there is nothing to play, but there is a track to drive on.
-        let anyone = self.playback.focus().is_some();
+        let anyone = self.playback.anyone();
         w.enabled = anyone;
         let playing = self.playback.state().stage.transport.playing;
         let text = if playing { "Pause" } else { "Play" };
@@ -195,7 +195,7 @@ impl TracksView {
             ui.spacing_mut().button_padding.x = 4.0;
         }
         let w = &mut Widgets::new(ui, &self.playback.studio);
-        let anyone = self.playback.focus().is_some();
+        let anyone = self.playback.anyone();
         let (start, _) = self.playback.ends();
         let (playing, speed) = {
             let t = &self.playback.state().stage.transport;

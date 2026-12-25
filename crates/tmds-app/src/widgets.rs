@@ -323,7 +323,7 @@ impl<'a> Widgets<'a> {
         let edit = egui::TextEdit::singleline(text)
             .char_limit(most)
             .desired_width(180.0);
-        let r = self.ui.add(edit);
+        let r = self.ui.add(in_the_middle(self.ui, edit));
         note(&r);
         if is_new && !r.has_focus() && !r.lost_focus() {
             r.request_focus();
@@ -682,7 +682,7 @@ impl<'a> Widgets<'a> {
             .desired_width(width)
             .char_limit(64)
             .hint_text(hint);
-        note(&self.ui.add(field));
+        note(&self.ui.add(in_the_middle(self.ui, field)));
     }
 
     /// The name of something, to be typed over. It is sent when somebody is done with it: with Enter, or by going elsewhere. Escape leaves it as it
@@ -700,7 +700,8 @@ impl<'a> Widgets<'a> {
             .id(id)
             .desired_width(width)
             .char_limit(64);
-        let r = self.ui.add(field).on_hover_text(hover);
+        let r = self.ui.add(in_the_middle(self.ui, field));
+        let r = r.on_hover_text(hover);
         note(&r);
         if r.has_focus() {
             self.ui.data_mut(|d| d.insert_temp(id, text));
@@ -1057,5 +1058,59 @@ pub mod check {
 
     pub fn forget() {
         NOTED.with(|n| n.borrow_mut().clear());
+    }
+}
+
+/// A field of one line for a phone. egui makes it as high as a button, and leaves the text at its top: here it is in the middle.
+pub fn in_the_middle<'t>(ui: &egui::Ui, field: egui::TextEdit<'t>) -> egui::TextEdit<'t> {
+    if !crate::phone::is_for_fingers(ui.ctx()) {
+        return field;
+    }
+    let space = ui.spacing();
+    let row = ui.text_style_height(&egui::TextStyle::Body);
+    let above = ((space.interact_size.y - row) / 2.0).max(space.button_padding.y);
+    field.margin(egui::vec2(space.button_padding.x, above))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_ui::Window;
+
+    /// What is typed, and what stands there before, is in the middle of the field, however high a phone makes it.
+    #[test]
+    fn a_field_has_its_text_in_the_middle() {
+        for size in [[1280, 800], [390, 844], [844, 390]] {
+            for typed in ["", "curve"] {
+                let mut w = Window::new(None, size);
+                if size[0] != 1280 {
+                    crate::phone::has_no_mouse(&w.ctx);
+                }
+                let host = crate::host::Host::new(&w.ctx);
+                let studio = host.studio();
+                let [id, name] = ["a field", "a name"].map(egui::Id::unique);
+                let mut text = typed.to_owned();
+                for _ in 0..4 {
+                    crate::phone::dress(&w.ctx);
+                    w.frame(Vec::new(), |ui| {
+                        ui.horizontal(|ui| {
+                            let _ = ui.button("Beside");
+                            let w = &mut Widgets::new(ui, &studio);
+                            w.field_here(id, 150.0, "Search", &mut text);
+                            w.name_field((name, 90.0), "Anna", "", |_| tmds_session::EditUndo {});
+                        });
+                    });
+                }
+                let shown = if typed.is_empty() { "Search" } else { typed };
+                for (id, shown) in [(id, shown), (name, "Anna")] {
+                    let field = w.ctx.read_response(id).expect("a field").rect;
+                    let at = w.find(shown).expect("its text");
+                    let off = (at.center().y - field.center().y).abs();
+                    assert!(off < 1.5, "{size:?} {shown:?}: {off} beside the middle");
+                    let high = w.ctx.global_style().spacing.interact_size.y;
+                    assert!((field.height() - high).abs() < 2.5, "{size:?}: {field:?}");
+                }
+            }
+        }
     }
 }

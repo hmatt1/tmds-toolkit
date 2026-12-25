@@ -200,7 +200,7 @@ then the second one is better, though it is slower. `runs.get` has `retries` as 
   call is refused (`conflict`) if something has changed since you looked. So: `app.hello` first, then read, then change. In a studio of your own nobody else changes anything; it is for
   when a script shares the app with you.
 - Beside `params` a call can have `options`: `{"dry_run": true}` says what would happen; `{"names": true}` gives names and tags, too.
-- Until version 1.0 names can still change. `app.hello` with `{"api": "0.1"}` fails if this toolkit speaks another version than you were written for.
+- The commands have a version of their own, `0.1` today, whatever number the toolkit has. Until theirs is 1.0 names can still change. `app.hello` with `{"api": "0.1"}` fails if this toolkit speaks another version than you were written for.
 
 ## 3. An AI assistant
 

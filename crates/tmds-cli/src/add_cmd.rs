@@ -12,7 +12,9 @@ use tmds_core::pieces::Catalog;
 use tmds_core::rom::{Rom, SUPPORTED_SIZE};
 use tmds_core::vfs::Vfs;
 
-use crate::blocks_cmd::{open, read, shown};
+use tmds_models::into_game::shown;
+
+use crate::blocks_cmd::{open, read};
 use crate::into_game_cmd::may_be_called;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;

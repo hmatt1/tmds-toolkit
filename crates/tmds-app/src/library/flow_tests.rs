@@ -132,7 +132,7 @@ impl App {
 }
 
 /// A save with these tracks, in the slots from 0 on. An empty name leaves the slot free.
-pub(super) fn with_tracks(tracks: &[&str]) -> Vec<u8> {
+pub fn with_tracks(tracks: &[&str]) -> Vec<u8> {
     let mut i = Image::default();
     for (slot, text) in tracks.iter().enumerate().filter(|(_, t)| !t.is_empty()) {
         let p = Packed {
@@ -280,7 +280,7 @@ fn a_game_that_is_not_to_be_kept_is_not() {
 fn everything_is_forgotten_at_once() {
     let place = Place::new("everything");
     let dir = Folder::new("everything-files");
-    let mut a = App::with([390, 900], place.open());
+    let mut a = App::with([390, 1000], place.open());
     a.open(&rom_path());
     a.open(&dir.file("my.sav", &one_track("FIRST")));
     a.open(&dir.file("car.nsbmd", &synth::Spec::new(1).build()));

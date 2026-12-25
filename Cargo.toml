@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/tmds-core", "crates/tmds-cli", "crates/tmds-app", "crates/tmds-files", "crates/tmds-models", "crates/tmds-oracle", "crates/tmds-render", "crates/tmds-rpc", "crates/tmds-session", "crates/tmds-sim", "crates/tmds-video"]
+members = ["crates/tmds-core", "crates/tmds-cli", "crates/tmds-app", "crates/tmds-files", "crates/tmds-models", "crates/tmds-oracle", "crates/tmds-py", "crates/tmds-render", "crates/tmds-rpc", "crates/tmds-session", "crates/tmds-sim", "crates/tmds-video"]
 
 [workspace.package]
-version = "0.0.0"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -16,8 +16,21 @@ unsafe_code = "forbid"
 all = { level = "warn", priority = -1 }
 
 # Enough for a backtrace with lines, and a fraction of the room on the disk and of the time to link.
+# Optimised, because the tests go through the whole game: hours become minutes. What makes a `dev` build careful stays on: checks for overflow and debug_assert!.
+# docs/development.md, "Tests are built with optimisation".
 [profile.dev]
 debug = "line-tables-only"
+opt-level = 1
 
 [profile.dev.package."*"]
 debug = false
+opt-level = 3
+
+[profile.dev.package.tmds-core]
+opt-level = 3
+[profile.dev.package.tmds-sim]
+opt-level = 3
+[profile.dev.package.tmds-models]
+opt-level = 3
+[profile.dev.package.tmds-render]
+opt-level = 3

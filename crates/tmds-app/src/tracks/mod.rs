@@ -22,6 +22,9 @@ mod camera_menu;
 mod camera_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod car_effects_tests;
+mod crowd;
+mod crowd_rows;
+pub use crowd_rows::grouped;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod draw_log;
 pub(crate) mod drive;
@@ -57,6 +60,7 @@ mod ghosts;
 mod glass_tests;
 mod held_lines;
 mod held_over;
+mod held_strands;
 mod hills;
 mod in_place;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -139,7 +143,7 @@ use crate::sounds::race::RaceSound;
 use crate::stays::{LANGUAGES, Stays};
 use crate::viewers::{GoesOn, OpenSave, Panels, SaveRequest, SourceContext, SourceView, YourBlock};
 use crate::widgets::{self, Widgets};
-pub use build::DRIVE;
+pub use build::{DRIVE, plain_name};
 use camera::{Fly, Mode};
 pub use drive::{free_place, over_the_race};
 pub use settings::part;
@@ -1380,6 +1384,9 @@ impl TracksView {
         // Of cars with the same rank the last of the list comes first, so that the best medal lies over the others.
         let (mut cars, smoke) = self.cars_and_smoke(cars);
         cars.extend(self.stage_the_driver(self.drivers_car_in_view()));
+        let (tries, many) = self.tries_in_view(camera.eye, cars.len());
+        cars.extend(tries);
+        let strands = self.tries_lines(ui.ctx());
         let lines = self.ghost_lines();
         let over = self.over();
         // Whoever drives sees what the game shows.
@@ -1399,10 +1406,12 @@ impl TracksView {
             overlays,
             overlays_through: self.on_top,
             lines: &lines,
+            strands: &strands,
             cars: Cars {
                 env: self.playback.env(),
                 detailed: self.playback.detailed,
                 cars: &cars,
+                many: &many,
             },
             smoke: &smoke,
             over: &over,

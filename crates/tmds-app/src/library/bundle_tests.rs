@@ -509,3 +509,39 @@ fn file_names_have_the_day() {
         assert_eq!(file_name(now), format!("TMDS library {name}"));
     }
 }
+
+/// A training on the solution of a puzzle leaves without the blocks that the puzzle gives, like a single drive, and is known for what it is elsewhere.
+#[test]
+fn a_puzzles_pack_leaves_without_its_layout() {
+    use tmds_sim::pack::{Pack, Writer};
+    let ground = tmds_session::made_up::ground();
+    let pack = tmds_session::made_up::pack(&ground, 5);
+    let mut common = pack.common().clone();
+    let id = ground.track.id.as_ref().expect("a track with a name");
+    common.kind = tmds_sim::ghost::Kind::Puzzle;
+    (common.track.name, common.about.with_track) = (None, true);
+    common.track.layout = Some(id.layout.clone());
+    let mut writer = Writer::new(common).expect("a pack");
+    for (i, row) in pack.rows().iter().enumerate() {
+        writer.push(*row, pack.presses(i)).expect("a try");
+    }
+    let whole = writer.to_file().expect("a file");
+    let blocks = id.layout.bytes();
+    let has = |f: &[u8]| f.windows(blocks.len()).any(|w| w == blocks);
+    assert!(has(&whole));
+    let (index, files) = library(&[("Night run", whole)]);
+    let zip = write(&index, &files).expect("it fits");
+    assert!(!has(&zip));
+    let back = Bundle::read(zip).unwrap_or_else(|e| panic!("{e:?}"));
+    let [thing] = &back.things[..] else {
+        panic!("{} things", back.things.len());
+    };
+    assert_eq!(
+        (thing.new.kind, thing.new.name.as_str()),
+        ("pack", "Night run")
+    );
+    let read = Pack::read(back.bytes(thing)).expect("a pack");
+    assert_eq!(read.common().track.fingerprint, id.layout.fingerprint());
+    assert_eq!(read.rows().len(), 5);
+    assert!(read.common().track.layout.is_none());
+}

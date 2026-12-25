@@ -12,6 +12,13 @@ fn shared_example() -> String {
     crate::own::to_base64(file.to_string().as_bytes())
 }
 
+/// A track of Nations Forever: a start, a straight, dirt, which there is not here, and a finish.
+fn nations_example() -> String {
+    let mut made = crate::build::made_up::gbx::Made::default();
+    made.blocks[2].0 = "StadiumRoadDirt".to_owned();
+    crate::own::to_base64(&made.file())
+}
+
 pub fn area() -> Area {
     let curve = json!({ "blocks": [{ "block": "sta/0x01", "cell": [8, 0, 16], "rotation": 1 }], "track": "t1" });
     let there = json!({ "block": "sta/0x01", "cell": [8, 0, 16] });
@@ -83,6 +90,27 @@ pub fn area() -> Area {
             ("build.clear", json!({ "track": "t1" }), |_, s| {
                 s.doc.built(1).is_some_and(|t| t.layout.is_empty())
             }),
+            (
+                "build.preview_nations",
+                json!({ "from": { "bytes": nations_example() } }),
+                |r, _| {
+                    r["fit"] == 3 && r["left"][0]["kind"] == "dirt" && r["parts"][0]["gaps"] == 1
+                },
+            ),
+            (
+                "build.import_nations",
+                json!({ "from": { "bytes": nations_example() }, "name": "Theirs" }),
+                |r, _| r["track"] == "t5" && r["blocks"] == 3 && r["gaps"] == 1,
+            ),
+            ("build.gaps", json!({ "track": "t5" }), |r, _| {
+                r["gaps"][0]["block"] == "StadiumRoadDirt"
+                    && r["gaps"][0]["nearest"]["block"] == "sta/0x02"
+            }),
+            (
+                "build.close_gaps",
+                json!({ "track": "t5", "blocks": ["StadiumRoadDirt"] }),
+                |r, s| r["open"] == 0 && s.doc.built(5).is_some_and(|t| t.layout.len() == 4),
+            ),
             ("build.close", json!({}), |_, s| s.building.open().is_none()),
         ],
     }

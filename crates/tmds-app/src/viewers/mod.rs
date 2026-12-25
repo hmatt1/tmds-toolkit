@@ -8,6 +8,9 @@
 
 pub mod block;
 pub mod lua;
+pub mod nations;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub mod nations_made_up;
 pub mod track;
 
 use std::collections::HashMap;
@@ -44,6 +47,10 @@ pub trait Viewer {
     }
     /// A block that has come with a track, and that somebody wants to have in their library.
     fn wants_to_keep(&mut self) -> Option<Rc<BlockFile>> {
+        None
+    }
+    /// The same for one that they want in a copy of their game.
+    fn wants_into_game(&mut self) -> Option<Rc<BlockFile>> {
         None
     }
     /// The same for one that they want to change in the block editor.
@@ -101,6 +108,11 @@ pub const REGISTRY: &[Registration] = &[
         name: "Track that somebody has built (.tmdstrack)",
         matches: track::matches,
         open: Open::WithContext(track::open),
+    },
+    Registration {
+        name: "Track of TrackMania Nations Forever (.Challenge.Gbx)",
+        matches: nations::matches,
+        open: Open::WithContext(nations::open),
     },
     Registration {
         name: "Lua chunk (.luac, .dcsc)",

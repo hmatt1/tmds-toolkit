@@ -673,7 +673,7 @@ fn the_sky_turns_as_fast_as_the_games() {
 
 /// After the end of a drive the picture goes to white and comes back, all of it and in any shape, each colour as the DS has it.
 #[test]
-#[ignore = "needs TMDS_ROM"]
+#[ignore = "needs TMDS_ROM and TMDS_EMULATOR_TRACES"]
 fn a_drive_fades_as_the_game_does() {
     let Some(shared) = gpu("a_drive_fades_as_the_game_does") else {
         return;

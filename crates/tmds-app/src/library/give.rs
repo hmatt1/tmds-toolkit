@@ -597,7 +597,7 @@ impl TmdsApp {
             if share.with_author {
                 let field = egui::TextEdit::singleline(&mut share.author);
                 let field = field.char_limit(MAX_NAME).hint_text("What you want to be called");
-                ui.add(field.desired_width(240.0));
+                ui.add(crate::widgets::in_the_middle(ui, field.desired_width(240.0)));
             }
             if !share.own.is_empty() {
                 ui.add_space(8.0);
@@ -761,7 +761,8 @@ impl TmdsApp {
                 let s = session.state();
                 let track = s.doc.built(number).zip(s.building.record(number));
                 let race = s.building.kit().zip(track).and_then(|(kit, (t, record))| {
-                    let is_whole = kit.missing_in(t, record).is_empty();
+                    // One out of another game is looked at in the builder first: a gap can be left in it, and nobody has driven there.
+                    let is_whole = !one.is_converted() && kit.missing_in(t, record).is_empty();
                     is_whole.then(|| kit.source(t, record))
                 });
                 let name = s.doc.built(number).map(|t| t.name.to_string());

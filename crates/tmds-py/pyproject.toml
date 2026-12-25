@@ -1,0 +1,48 @@
+[build-system]
+requires = ["maturin>=1.17,<2"]
+build-backend = "maturin"
+
+[project]
+name = "tmds-py"
+description = "Train agents to drive TrackMania DS: many cars at once, for Gymnasium. Needs your own copy of the game, but for a made-up track."
+license = "MIT"
+requires-python = ">=3.11"
+dynamic = ["version"]
+# The versions that the tests run with are in tests/test_envs.py.
+dependencies = ["gymnasium>=1.1,<2", "numpy>=1.26"]
+
+[project.optional-dependencies]
+# For tmds-train.
+# Before 2.10.0 a prepared agent.pt could run code on the computer that opens it, also with weights_only=True (CVE-2026-24747).
+train = ["torch>=2.10", "tyro>=0.9"]
+tests = ["pytest>=8", "tensorboard>=2.17"]
+
+[project.scripts]
+tmds-train = "tmds_py.train:main"
+
+[project.urls]
+Repository = "https://github.com/hmatt1/tmds-toolkit"
+Guide = "https://github.com/hmatt1/tmds-toolkit/blob/main/docs/training.md"
+
+[tool.maturin]
+module-name = "tmds_py._native"
+python-source = "python"
+features = ["python"]
+
+# Its list of parts would have the path of the folder in it where the wheel was built. What is in it: licences/Libraries.txt, by tools/wheel.py.
+[tool.maturin.sbom]
+rust = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+# Help texts and comments may be longer, as in the Rust files.
+ignore = ["E501"]
+isort.known-first-party = ["tmds_py"]
+# As in CleanRL, so that the two can be compared line by line.
+per-file-ignores = { "python/tmds_py/example/ppo.py" = ["B", "UP"] }

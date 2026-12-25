@@ -25,6 +25,65 @@ Useful reading: [ROADMAP.md](../ROADMAP.md), [app.md](app.md), [studio/driving.m
 `rust-toolchain.toml` pins Rust 1.99.1 with `rustfmt`, `clippy` and the `wasm32-unknown-unknown` target. rustup
 installs it the first time you run `cargo` in the repository (or run `rustup toolchain install`).
 
+## The whole check
+
+```powershell
+tools\check.ps1 quick     # about 2 minutes, and the build: before a commit
+tools\check.ps1 full      # about 7 minutes, and the build: before a merge
+```
+
+On Linux and macOS it is `tools/check.sh`. Both only call `tools/check.py`, which needs Python and nothing else.
+
+- **It takes its paths from the environment** (the variables are below). `full` needs `TMDS_ROM`, `TMDS_DECOMP_DIR`, `TMDS_EMULATOR_TRACES`, `TMDS_OWN_BLOCK_TRACES`, `TMDS_BLENDER`, `ffmpeg`,
+  `node` and a graphics card, and does not begin without the first six. `quick` leaves out the tests that need a missing one, and says which one was missing.
+- **At the end there is a short summary.** What failed is named with its last words, and whether it works when it runs alone. All that was said is in `check` in the build folder.
+- **It cleans up.** All files that the tests make for themselves are in one temporary folder, which goes at the end.
+- **It minds the disk.** With less than 60 GB free it does not begin. A build folder with more than 25 GB is emptied first.
+- `--only tmds-app` runs just the tests of the programs with this in their name.
+
+The programs with the tests run side by side. Those of `tmds-app` are split over 16 processes, because tests that share the graphics card wait for each other within one.
+
+| What | quick | full | CI |
+|---|---|---|---|
+| Format, licences | yes | yes | yes |
+| Clippy: everything, the app and the videos for the browser, `tmds-models` alone | yes | yes | yes |
+| Clippy: the app with `review-renders` and with `browser-tests`, everything for Linux | | yes | Linux |
+| Tests without the game | yes, without the slow ones | yes | yes |
+| Tests with the game, the decompilation, the emulator's recordings, Blender, `ffmpeg` | yes, without the slow ones | yes | |
+| The slow ones: 44 tests, each with its name in `tools/check_slow.txt` | | yes | those without the game |
+| Tests in the documentation | | yes | yes |
+| `tmds-core` for the browser; lifted blocks and the simulation give the same there | | yes | yes |
+| The website as it is published; the app on Windows without a console | | | yes |
+
+**In neither level** are tests that check nothing by themselves: those that print times or write a list, those that write what the visits in browsers need (`films.py`, `visits.py` in `tests/browser`), and one that looks at a film which somebody names.
+Also only by hand: the tests in real browsers (`tests/browser`), the pictures for looking at (`review-renders`), and the few of `tmds-oracle` with `--features unicorn`.
+
+**When a test gets slow** (half a minute or more), its name goes into `tools/check_slow.txt`, and something of the same kind stays in `quick`. How long each test took is in `check/times.json` in the build folder.
+
+## The pictures in README and guide
+
+15 pictures in `docs/images/`, 1280 x 800, but for the block with 640 x 480. **To be taken again when the page has its new layout,** all at once, so that no two show different buttons. `pictures.png` is used nowhere and can go; `training-curve.svg` shows no window and stays.
+
+| Picture | What it shows | How |
+|---|---|---|
+| `tracks`, `tracks-desert` | Stadium B1 and Desert D3 from above | options at the start |
+| `ghosts` | Stadium B1 behind gold, at 0:03.58, with the ghosts' list | options at the start |
+| `cars`, `sounds`, `block-finish` | Desert car, skin 1; Stadium race music; the Stadium finish with its box | options at the start; the block is a review picture |
+| `line-speed` | Stadium C2 from above, gold's line by speed | commands |
+| `your-tracks`, `library` | a **made-up** save with five tracks; a library with three drives | made-up files, then commands |
+| `drive`, `physics` | a drive in the Desert at sunset beside gold, 0:06.88; the physics lab, step 1200 of a drive | a drive with its buttons, then commands |
+| `drive-finish`, `editor` | Stadium A1: the finish at 0:16.70; one press of Left changed, 0.34 s earlier | the same |
+| `many-ghosts` | 28 of 30 ghosts before a loop, with trails | made out of one drive, then commands |
+| `build` | the builder with *My first track* | there: `e0_readme` of `write_builder_review_renders` |
+
+"Options at the start" are those of [app.md](app.md); the others are painted without a window, as `app_review_renders.rs` does it. **There is no command for all of them yet.** Planned with the new layout: `write_guide_pictures`, a review render in a file of its own, that leaves all 15 under these names in `TMDS_RENDER_DIR`. It sets its scenes by commands and not by clicks, so that a button that moves breaks nothing.
+**Never in a picture:** a page of *Pictures*, *Texts* or *Game files*, a real save, the path of a folder. The words for people who don't see them (`alt`) are to be read again with each picture.
+
+## Tests are built with optimisation
+
+The `dev` profile in `Cargo.toml` optimises: the libraries, `tmds-core`, `tmds-sim`, `tmds-models` and `tmds-render` fully, the rest a little. A build from nothing takes about a minute and a half longer, one after a
+change is as quick as before, and the tests are many times faster. Checks for overflow and `debug_assert!` stay on, as in every `dev` build.
+
 ## Checks (what CI runs)
 
 CI (`.github/workflows/ci.yml`, on every push and pull request) runs exactly these on Linux, and on Windows `cargo check -p tmds-app`
@@ -52,6 +111,8 @@ them and says so. Include them with `--include-ignored`. They read:
 |---|---|
 | `TMDS_ROM` | path to your TrackMania DS (USA) ROM, SHA-1 `cb3d7bc711edd63b3a079375bbab719d8f6f1ade` |
 | `TMDS_DECOMP_DIR` | path to a local checkout of the decompilation (uses its `extract/` and `src/`) |
+| `TMDS_EMULATOR_TRACES` | the folder with recordings of the real game in an emulator ([oracle.md](oracle.md), [studio/emulator-trace.md](studio/emulator-trace.md)) |
+| `TMDS_OWN_BLOCK_TRACES` | the same for copies of the game with changed blocks: a folder with `traces` and `shapes` |
 | `TMDS_GLB_DIR` | `.glb` files to look at in the app's viewer, such as the test with Blender leaves in `TMDS_RENDER_DIR`. Without it `files_that_are_there` checks nothing, and says so |
 | `TMDS_BLENDER` | Blender's program, or several with `;` between them, for `tmds-models`' test with real files (`tests/blender.rs`). Nothing of it is shown |
 
@@ -92,13 +153,32 @@ Robustness tests (`crates/tmds-core/tests/robustness.rs`) build a small zip, ind
 (no ROM data) and check that truncation at every length and thousands of random byte mutations give errors,
 never panics. They run in CI.
 
-## Parallel builds
+## The Python package
 
-When several builds run at once (e.g. one per crate), give each its own target directory:
+`crates/tmds-py` builds and is tested without Python like the other crates. Its Python side ([training.md](training.md)) has checks of its own, which CI does
+not run. The workflow *Python* (`.github/workflows/python.yml`) runs them on Linux and Windows without the game, when files of `tmds-py` or `tmds-sim` change or by hand, trains an agent on
+the made-up track as the guide says it, and builds the wheels for both. By hand, in `crates/tmds-py`, with an environment that has `maturin`, `pytest` and `ruff`:
+
+```sh
+maturin develop --release
+pytest                      # with TMDS_ROM set, a race of the game too
+ruff check . && ruff format --check .
+cargo clippy -p tmds-py --features python --all-targets -- -D warnings
+```
+
+`python tools/wheel.py --try`, from the top, builds the wheel for the system it runs on: with everybody's licences, looked through for paths of this computer, installed elsewhere and tried. It is in `dist`. The workflow keeps its two for 14 days; nothing is published.
+
+`tmds-train` runs `python/tmds_py/example/ppo.py`. That file has a folder of its own: Python looks into the folder of the file it starts first, and our `cuda.py` would hide what PyTorch calls so.
+
+## One build folder
+
+Each working copy has one build folder, `target/w`, and no other: a second one takes as much room again. The check uses it by itself. For your own commands:
 
 ```powershell
-$env:CARGO_TARGET_DIR = "target/tmds-core"
+$env:CARGO_TARGET_DIR = "$PWD\target\w"
 ```
+
+Use `cargo test --workspace` with a name, and not `-p`: with `-p` the libraries are built once more with other features.
 
 ## CLI
 
@@ -108,12 +188,13 @@ The `tmds` binary (`crates/tmds-cli`) reads your ROM; it refuses any other image
 cargo run -p tmds-cli -- rom info  "C:\path\to\TrackMania DS (U).nds"
 cargo run -p tmds-cli -- rom ls    "C:\path\to\TrackMania DS (U).nds"
 cargo run -p tmds-cli -- saves show "C:\path\to\save.sav"   # the tracks in a save; it is only read
-cargo run -p tmds-cli -- saves add-track --help             # a copy of a save with one more track in it
+cargo run -p tmds-cli -- saves add-track --help             # a copy of a save with one more track in it, also one of the builder's (--track)
 cargo run -p tmds-cli -- vfs ls    "C:\path\to\TrackMania DS (U).nds" Scripts/config
 cargo run -p tmds-cli -- vfs cat   "C:\path\to\TrackMania DS (U).nds" Scripts/config/vehicles.luac > vehicles.luac
 cargo run -p tmds-cli -- vfs extract "C:\path\to\TrackMania DS (U).nds" out\vfs   # --force to reuse a non-empty dir
 cargo run -p tmds-cli -- models export "C:\path\to\TrackMania DS (U).nds" sta/easy/0 out\track.glb   # for Blender; also a block, a car, a model
 cargo run -p tmds-cli -- gbx check Hills.Challenge.Gbx --game "C:\path\to\TrackMania DS (U).nds"   # how much of a track of Nations Forever there is here
+cargo run -p tmds-cli -- gbx open Hills.Challenge.Gbx --game "C:\path\to\TrackMania DS (U).nds" -o Hills.tmdstrack   # and a track for the builder out of it
 cargo run -p tmds-cli -- models check out\track.glb   # what a .glb is, and what is different here; needs no ROM
 ```
 

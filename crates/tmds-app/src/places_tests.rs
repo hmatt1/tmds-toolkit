@@ -135,14 +135,32 @@ fn building_leads_back_to_build() {
     a.press("Desert");
     a.frames(10);
     a.says("Fits here");
+    // What belongs to the track lies over the builder, and leads back into it. Then it is still known from where somebody came.
+    for (does, page) in [
+        ("Share it", Page::Share),
+        ("Into the real game", Page::IntoGame),
+    ] {
+        a.press("More   ");
+        a.frames(2);
+        a.press(does);
+        a.frames(3);
+        assert_eq!(a.page(), page);
+        a.goes_back("The builder");
+        a.frames(3);
+        a.says("Fits here");
+    }
     a.press("< Build");
     a.frames(4);
     assert_eq!(a.page(), Page::Build);
     a.says("My track");
-    // On with it, from Home as well.
+    // It is new in the library as soon as it is stored there, a second after the last change.
     a.visit("Home");
-    a.frames(2);
-    a.says("My track");
+    let patience = crate::test_ui::Patience::new();
+    while !a.sees("My track") {
+        a.frames(1);
+        patience.check("the track");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     // From an open track the way out leads to that.
     a.visit("Tracks");
     a.frames(2);

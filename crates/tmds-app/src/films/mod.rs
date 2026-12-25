@@ -883,7 +883,7 @@ fn why_in_a_word(e: &tmds_video::Error) -> Option<&'static str> {
         E::Cancelled => return None,
         E::Invalid { .. } => "setting",
         E::NoEncoder(_) => "no_encoder",
-        E::Encoder(_) | E::System(_) => "encoder",
+        E::Encoder(_) | E::System(_) | E::Stuck => "encoder",
         E::Source(_) => "not_drawn",
         E::Gpu(_) => "graphics",
         E::NoRoom { .. } => "storage_full",

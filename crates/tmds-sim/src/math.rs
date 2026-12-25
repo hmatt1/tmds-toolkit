@@ -122,7 +122,8 @@ pub fn length(v: Vec3) -> i32 {
 /// The vector with length 1.0. (0, 0, 1.0) for the zero vector.
 #[inline]
 pub fn unit(v: Vec3) -> Vec3 {
-    if v == [0; 3] {
+    // Not `v == [0; 3]`: the compiler for graphics cards cannot compare arrays (docs/studio/gpu-experiment.md).
+    if v[0] | v[1] | v[2] == 0 {
         return [0, 0, ONE];
     }
     let square = dot_wide(v, v);
@@ -139,7 +140,7 @@ pub fn unit(v: Vec3) -> Vec3 {
 /// `v` without its part along the unit vector `n`; `v` itself when `n` is zero.
 #[inline]
 pub fn without_part_along(v: Vec3, n: Vec3) -> Vec3 {
-    if n == [0; 3] {
+    if n[0] | n[1] | n[2] == 0 {
         v
     } else {
         sub(v, scale(n, dot(n, v)))

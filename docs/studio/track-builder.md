@@ -297,7 +297,7 @@ In the list of tracks, *Built here* is a part of **Your tracks**, above *Built i
 - **`id`** is random and made once. With it a track is the same one after any change, and two new tracks with the same content are two. A copy gets a new one, and a shared file has none (4.6).
 - **`times`:** the best of each layout and kind, by the fingerprint of the layout (5.4). So undo, or going back, finds the time again. 50 at most, the latest ones; those of the present layout and of the states in `before` are spared. **`not_in_one_go`** is there if it was not driven in one go: the bits of hunting's part 3 (1 went back, 16 step by step); one that nobody knows counts as such. **`drive`** is how it was driven: which buttons were held, and for how many updates. With the physics of version `sim` they give the whole drive again, to the last bit; a ghost's file is many times as large. Step 4 makes the author's ghost of it. If a file gets too large, these go first, the oldest before the others, then times, then earlier states. **What had to go is said.** Without blocks of one's own a file is never larger than 256 KB, as older versions read no more. What was driven with another version of the physics is driven again when there is a new time on that layout, and stays only if it still gives its time.
 - **`goals`**, **`difficulty`**, **`changed`**, **`author`:** what the game's own form has ([custom-tracks.md](../formats/custom-tracks.md) 1.2), from the start, so that no track has to be guessed at later. `goals` as null are the author's time + 2, + 5, + 10 s. The app only writes `author` when somebody types one.
-- **`author`** and **`source`** (where a converted track is from, M24) are reserved: kept if they are there, never made up.
+- **`author`** and **`source`** are kept if they are there, never made up. A track that was made out of one of Nations Forever has both: `source` says so, and which blocks were missing where ([tmnf-import.md](tmnf-import.md) 8).
 - **Newer and older versions** as for projects ([session.md](session.md) 10): `needs` above ours is refused and said so; **fields that this version doesn't know are written back.** `needs` 2 is a solution of a puzzle, 3 the form for sharing (4.6), which is never stored, and 4 a track with blocks of one's own on it or in a state from before (9.3). A grid larger than 20 x 20 x 20 and more than 126 blocks get the next numbers, as they are built. **A file says the lowest number that can read it,** and not the version that wrote it: a plain track stays at 1. A larger file than today's limit needs a higher number as well: then this version says *newer*, and not *too large*.
 - **Blocks of one's own** have another fingerprint, `tmds-layout-2`, that has a checksum of each such block: the same name with another shape is another track to drive on. `tmds-layout-1` ([studio-ghost.md](../formats/studio-ghost.md) 2.5) stays for tracks of the game's blocks only.
 - **Read like anything from a stranger:** 1 MB at most (9.3), then every value within its limits, then the blocks against the person's own game; what is wrong refuses the file and names the block. Names go through the library's `rules::clean`.
@@ -647,8 +647,8 @@ commands (`build.wear`, `own` in `build.place` and `build.get`), and the app's t
   1. **Every block of that number wears the same one:** a copy with the block replaced, as `into-game` does today. The save opens everywhere, with the game's block in it.
   2. **Some of them:** the hill takes the number of a block that no track of the game has, with the same footprint: Stadium 7, Desert 13, Rally 4 at most. The builder writes that number into the save. A game without the copy shows the old block and says nothing.
   3. **A number of its own.** Second, as decided: only once the emulator has shown what a game without it does with such a save.
-- **Until then** *More, In the real game* says: *It has blocks of your own, so it can't go into the real game yet.* The commands for saves refuse such a track already.
-- **A painted block** drives right in a copy and looks like the game's until its look is written there (`block-editor.md` 7.3).
+- **Way 1 is built:** *More, Into the real game* makes the copy of the save and that of the game together ([into-the-game.md](into-the-game.md) 6.3). Where one number has several blocks on the track, the person chooses. `tmds saves add-track --track` refuses such a track and names that page.
+- **Painted blocks look right there:** their looks are made out of the recipe, near and far.
 
 ### 9.8 Steps
 
@@ -658,7 +658,7 @@ commands (`build.wear`, `own` in `build.place` and `build.get`), and the app's t
 | **B** | **Share it** | give the track to a friend, and take one | the same |
 | **C** | From elsewhere | build with blocks from Blender and from friends | a shape or a look of its own, in the file |
 | **D** | Any block | open ends, larger blocks, starts and checkpoints | the shape decides what fits |
-| **E** | Into the real game | ways 1 and 2 of 9.7 | after the button for the copy |
+| **E** | Into the real game | way 1 of 9.7 (built); way 2 is still open | what is built with today |
 
 **Why A is the smallest that is worth something:** without the test drive over the hill it is a toy, and without storing nobody does it twice. Without sharing it still is what somebody has wished for. B follows directly, since the file is made for it from the start.
 

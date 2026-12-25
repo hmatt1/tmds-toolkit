@@ -709,12 +709,10 @@ impl BuildCopy {
                 let short: String = old.name.chars().take(crate::own::MAX_NAME - 12).collect();
                 let record = state.building.record(number);
                 // What it is stays; whose it is, and its goals, are the other one's.
-                let rest = record.into_iter().flat_map(|r| &r.rest);
-                let rest = rest.filter(|(k, _)| STAYS.contains(&k.as_str()));
                 (
                     (**old).clone(),
                     format!("{} (copy)", short.trim_end()),
-                    rest.map(|(k, v)| (k.clone(), v.clone())).collect(),
+                    what_stays(record),
                 )
             }
         };
@@ -728,6 +726,16 @@ impl BuildCopy {
 
 /// What a copy has of the file of the other track, besides its blocks and laps.
 const STAYS: [&str; 5] = ["kind", "solves", "time_of_day", "difficulty", "begun_from"];
+/// The same of one that was made out of a track of another game: it stays its author's work.
+const STAYS_OF_THEIRS: [&str; 2] = ["author", super::nations::SOURCE];
+
+fn what_stays(of: Option<&Record>) -> Map<String, Json> {
+    let is_theirs = of.is_some_and(Record::is_converted);
+    let stays = |k: &str| STAYS.contains(&k) || is_theirs && STAYS_OF_THEIRS.contains(&k);
+    let all = of.into_iter().flat_map(|r| &r.rest);
+    let all = all.filter(|(k, _)| stays(k));
+    all.map(|(k, v)| (k.clone(), v.clone())).collect()
+}
 
 /// The blocks of a track that was not built here: one of the game, or whatever is open. What it could be called, and what its file says besides.
 fn begin_with(
@@ -735,12 +743,13 @@ fn begin_with(
     of: TrackSource,
 ) -> Result<(BuiltTrack, String, Map<String, Json>), Error> {
     let kit = kit(&state.building)?;
-    // One with blocks of one's own knows what they are made of only where it is built.
-    if let Some((number, built)) = state.built_as(of).filter(|(_, t)| t.layout.has_own()) {
-        let rest = state.building.record(number).into_iter();
-        let rest = rest.flat_map(|r| &r.rest);
-        let rest = rest.filter(|(k, _)| STAYS.contains(&k.as_str()));
-        let rest = rest.map(|(k, v)| (k.clone(), v.clone())).collect();
+    // One with blocks of one's own knows what they are made of only where it is built, and one out of another game what is missing in it, and whose it is.
+    let record = |n: u32| state.building.record(n);
+    let is_known_there = |(n, t): &(u32, &Arc<BuiltTrack>)| {
+        t.layout.has_own() || record(*n).is_some_and(Record::is_converted)
+    };
+    if let Some((number, built)) = state.built_as(of).filter(is_known_there) {
+        let rest = what_stays(record(number));
         return Ok(((**built).clone(), "Copy of a track".to_owned(), rest));
     }
     let open = state.race.as_ref().and_then(|r| r.track.as_ref());
@@ -946,7 +955,10 @@ pub(crate) fn missing_word(m: Missing) -> &'static str {
 }
 
 /// The track that a query is about.
-fn asked(s: &Session, track: Option<TrackRef>) -> Result<(u32, &Arc<BuiltTrack>), Error> {
+pub(super) fn asked(
+    s: &Session,
+    track: Option<TrackRef>,
+) -> Result<(u32, &Arc<BuiltTrack>), Error> {
     let state = s.state();
     let number = state.building.number(&state.doc, track, s.asker())?;
     let track = state.doc.built(number);
@@ -998,7 +1010,7 @@ pub struct Ends {
     pub ends: Vec<EndIs>,
 }
 
-fn not_yet() -> Error {
+pub(super) fn not_yet() -> Error {
     let text = "what goes with what is still being worked out";
     Error::new(Kind::NotReady, text)
 }

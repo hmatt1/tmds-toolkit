@@ -23,6 +23,7 @@ use tmds_sim::ghost::{Extra, Kind as Driven, read_extra, write_to_share};
 
 use super::commands::{free_name, kit};
 use super::file::{self, FORMAT, KINDS, WITH_OWN, refused};
+use super::nations::SOURCE;
 use super::own::{cannot_be_read, told};
 use super::{BlockKit, BuiltTrack, LAPS, Record, block_name, parse_block_name, track_key};
 use crate::commands::{BuildExport, BuildImport, Target};
@@ -203,6 +204,10 @@ pub struct TrackFromFile {
 }
 
 impl TrackFromFile {
+    pub(super) fn record(&self) -> &Record {
+        &self.record
+    }
+
     pub fn kind(&self) -> TrackKind {
         self.record.kind()
     }
@@ -258,7 +263,7 @@ fn is_wanted(block: &BlockFile, env: Environment, kinds: &[KindSums]) -> bool {
     block.block.environment == env && kinds.iter().any(is_it)
 }
 
-fn text(from: &str) -> Option<String> {
+pub(super) fn text(from: &str) -> Option<String> {
     let short: String = clean_text(from).chars().take(MAX_NAME).collect();
     Some(clean_text(&short)).filter(|t| !t.is_empty())
 }
@@ -295,9 +300,13 @@ impl BlockKit {
     /// What of a track is the game's, and that the rest is enough to be given away.
     ///
     /// # Errors
-    /// `why`: `empty`, `block_stays` with the block's `own`, `the_games` with the `track`, or `nothing_placed` in a puzzle.
+    /// `why`: `converted`, `empty`, `block_stays` with the block's `own`, `the_games` with the `track`, or `nothing_placed` in a puzzle.
     pub fn games_part(&self, of: &BuiltTrack, record: &Record) -> Result<GamesPart, Error> {
         let no = |why: &'static str, text: String| Err(Error::invalid(text).with("why", why));
+        if record.is_converted() {
+            let text = "this track was made out of somebody's track for TrackMania Nations Forever. It is their work, so it can't be shared from here";
+            return no("converted", text.into());
+        }
         if of.layout.is_empty() {
             return no("empty", "there is no block on this track yet".into());
         }
@@ -579,7 +588,10 @@ impl BlockKit {
             ..track
         };
         let mut rest = record.rest;
+        // One that somebody has converted without the app, or taken out of their library, keeps its gaps.
+        let source = rest.get(SOURCE).and_then(super::nations::cleaned);
         rest.retain(|k, v| v.as_str().is_some_and(|v| is_known(k, v)));
+        rest.extend(source.map(|s| (SOURCE.to_owned(), s)));
         self.checked(
             track,
             rest,
@@ -589,7 +601,7 @@ impl BlockKit {
     }
 
     /// The track against this game.
-    fn checked(
+    pub(super) fn checked(
         &self,
         mut track: BuiltTrack,
         mut rest: Map<String, Json>,

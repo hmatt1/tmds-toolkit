@@ -6,8 +6,10 @@
 
 mod commands;
 mod file;
+mod into_game;
 #[cfg(any(test, feature = "made-up"))]
 pub mod made_up;
+mod nations;
 mod own;
 #[cfg(test)]
 mod own_tests;
@@ -41,6 +43,8 @@ use crate::score::{Retries, Score};
 pub use commands::{BlockAt, EndAt, NewBlock, PlaceAt, SideName, TrackRef};
 pub use file::{LeftOut, MAX_TRACK_FILE, is_ours, name_of};
 pub(crate) use file::{read, write, write_to_store};
+pub use into_game::{DrivenHere, ForASave, GameFiles, has_own};
+pub use nations::{FromNations, is_gbx, read_nations};
 pub use own::{OwnRef, ReadFile};
 pub use share::{
     GamesPart, GoesAlong, MAX_SHARED_FILE, MAX_SHARED_GHOSTS, SharedTrack, TrackFromFile,
@@ -520,7 +524,7 @@ impl BlockKit {
     pub fn packed(&self, of: &BuiltTrack, record: &Record) -> Result<PackedTrack, Error> {
         if of.layout.has_own() {
             return Err(own::only_the_games(
-                "it has blocks of your own, so it can't go into the real game yet",
+                "it has blocks of your own, and your game has only its own blocks: it needs a copy of the game with yours in it. The toolkit's window makes both: More, Into the real game",
             ));
         }
         self.with_the_games(of, record)

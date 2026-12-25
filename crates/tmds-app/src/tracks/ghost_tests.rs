@@ -245,6 +245,113 @@ fn a_made_up_ghost_drives_through_the_views_own_path() {
     assert_eq!((problem(&v), &v.screen.picture.lines.error), (None, &None));
 }
 
+/// With more cars than are drawn one by one the simple model is there as well, and none of them is missing.
+#[test]
+fn a_crowd_has_the_simple_model_as_well() {
+    use super::draw_log;
+    use super::garage::NEAREST;
+    let Some(shared) = gpu("a_crowd_has_the_simple_model_as_well") else {
+        return;
+    };
+    let mut w = Window::new(Some(&shared), [900, 600]);
+    let mut v = view(&w);
+    v.playback.show([true; 3]);
+    v.playback.hide_overlaps = false;
+    settle(&mut w, &mut v);
+    assert_eq!(v.screen.picture.garage.held().0, 1, "three need no other");
+    let bytes = made_up::file(made_up::Drive::Circle, 300);
+    let ghost = tmds_core::ghosts::Ghost::decode(&bytes).expect("a ghost");
+    let track = TrackSource::parse("sta/practice/0").expect("a race");
+    let file = tmds_session::GhostFile::new(track, &bytes, &ghost);
+    let own = NEAREST + 20;
+    w.host.shell().session().put_ghosts(vec![file; own]);
+    read_ghosts(&mut w, &v);
+    settle(&mut w, &mut v);
+    assert_eq!(v.screen.picture.garage.held().0, 2);
+    draw_log::start();
+    v.screen.render_needed = true;
+    frame(&mut w, &mut v, Vec::new());
+    let log = draw_log::take();
+    let want = format!(" {} in crowds", own + 3 - NEAREST);
+    assert!(log.last().is_some_and(|l| l.contains(&want)), "{log:?}");
+    assert_no_gpu_errors(&v);
+    assert_eq!(problem(&v), None);
+}
+
+/// The tries of a training are in the picture, each of them, also without any ghost. Whoever drives sees none.
+#[test]
+fn a_training_is_seen() {
+    use super::draw_log;
+    use super::garage::NEAREST;
+    let Some(shared) = gpu("a_training_is_seen") else {
+        return;
+    };
+    let mut w = Window::new(Some(&shared), [900, 600]);
+    let mut v = view(&w);
+    v.playback.show([false; 3]);
+    settle(&mut w, &mut v);
+    let tries = 250;
+    let pack = made_up::pack(&made_up::ground(), tries);
+    let number = w.host.shell().session().open_crowd("Mine", pack.into());
+    let number = number.expect("opens");
+    settle(&mut w, &mut v);
+    let count = v.playback.state().crowds()[0].count();
+    // One in ten is not what the pack says of it.
+    assert_eq!((count.shown, count.coming, count.other), (225, 0, 25));
+    let drawn = |w: &mut Window, v: &mut TracksView| {
+        draw_log::start();
+        v.screen.render_needed = true;
+        frame(w, v, Vec::new());
+        draw_log::take().pop().expect("a frame")
+    };
+    let log = drawn(&mut w, &mut v);
+    let far = count.shown - NEAREST;
+    let want = format!(" {NEAREST} shadows {far} in crowds");
+    assert!(log.contains(&want), "{log}");
+    v.playback.show([true; 3]);
+    v.playback.hide_overlaps = false;
+    settle(&mut w, &mut v);
+    let log = drawn(&mut w, &mut v);
+    let want = format!(" {NEAREST} shadows {} in crowds", far + 3);
+    assert!(log.contains(&want), "with three ghosts: {log}");
+    // It plays, and they move.
+    v.playback.seek(60.0);
+    let eye = v.camera().eye;
+    let (near, _) = v.tries_in_view(eye, 0);
+    v.playback.seek(120.0);
+    let (later, _) = v.tries_in_view(eye, 0);
+    let at = |c: &Car| c.parts.body.m[3];
+    assert!(near.iter().zip(&later).any(|(a, b)| at(a) != at(b)));
+    // The ways they drive, each of them once on the graphics card, whatever is chosen or coloured.
+    let look = tmds_session::CrowdLook {
+        lines: true,
+        ..Default::default()
+    };
+    w.host.shell().session().dress_crowd(number, look);
+    settle(&mut w, &mut v);
+    let (lines, points) = v.screen.picture.strands.count();
+    assert_eq!(lines, count.shown);
+    let has_lines = |log: &str| log.contains(&format!(", {points} points of strands"));
+    assert!(has_lines(&drawn(&mut w, &mut v)));
+    let red = |v: &TracksView| picture(v).rgba;
+    let before = red(&v);
+    w.host.shell().session().want_part_of(number, [0.0, 0.1]);
+    let log = drawn(&mut w, &mut v);
+    assert!(has_lines(&log), "{log}");
+    assert_ne!(before, red(&v), "only a few are seen");
+    assert_eq!(v.screen.picture.strands.count(), (lines, points));
+    w.host.shell().session().show_crowd(number, false);
+    let log = drawn(&mut w, &mut v);
+    assert!(
+        !log.contains("in crowds") && !log.contains("strands"),
+        "{log}"
+    );
+    w.host.shell().session().close_crowd(number);
+    drawn(&mut w, &mut v);
+    assert_eq!(v.screen.picture.strands.count(), (0, 0));
+    assert_no_gpu_errors(&v);
+}
+
 /// The cars of a frame in the scene's list: after the backdrop, before the pieces, and gone when they are switched off.
 #[test]
 fn cars_come_after_the_backdrop() {

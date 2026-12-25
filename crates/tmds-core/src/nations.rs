@@ -1,6 +1,11 @@
 //! Which block of TrackMania Nations Forever becomes which one here, and how much of a track that makes (`docs/studio/tmnf-import.md` 2 to 4).
 //!
-//! **By name only.** The shapes of the two games have not been compared. So a track is only counted here, and what is said of its road says as well how many of its ends meet.
+//! **By name only.** The shapes of the two games have not been compared. So what is said of a track's road says as well how many of its ends meet. What becomes a track here makes
+//! [`convert`]; what is missing in it, and what could be put there, knows [`Gap`].
+
+mod convert;
+mod gaps;
+mod ways;
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -8,6 +13,10 @@ use crate::build::{Block, Fits, MOST_FOLLOWED, Rests, Rules, Standing};
 use crate::gbx::{Challenge, Placed};
 use crate::pieces::{Catalog, Environment, Role};
 use crate::tracks::GRID_SIZE;
+
+pub use convert::{Converted, LEAST_DRIVEN, Part, Spot, SpotKind, convert};
+pub use gaps::{Gap, MAX_GAPS, nearest};
+pub use ways::{Ways, ways};
 
 /// The most blocks that a track here can have.
 pub const MOST_BLOCKS: usize = crate::build::MAX_BLOCKS;
@@ -55,6 +64,39 @@ impl Kind {
             Self::Scenery => "scenery",
             Self::Unknown => "blocks that are not known here",
         }
+    }
+
+    /// One of them, for people.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::OpenPlatform => "open platform",
+            Self::Dirt => "dirt",
+            Self::Trench => "trench",
+            Self::Bridge => "sculpture bridge",
+            Self::Tube => "tube",
+            Self::Fabric => "fabric",
+            Self::Water => "water",
+            Self::Road => "special road",
+            Self::Scenery => "scenery",
+            Self::Unknown => "unknown block",
+        }
+    }
+
+    /// The one with this [`Kind::code`].
+    pub fn parse(code: &str) -> Option<Self> {
+        let all = [
+            Self::OpenPlatform,
+            Self::Dirt,
+            Self::Trench,
+            Self::Bridge,
+            Self::Tube,
+            Self::Fabric,
+            Self::Water,
+            Self::Road,
+            Self::Scenery,
+            Self::Unknown,
+        ];
+        all.into_iter().find(|k| k.code() == code)
     }
 
     /// For programs. These never change.
@@ -277,6 +319,15 @@ fn key(name: &str) -> Option<String> {
     Some(key)
 }
 
+/// The name of a block as it can be repeated. In a file it can be any words of a stranger: only what looks like a name of the game is one.
+pub fn plain_name(name: &str) -> &str {
+    let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    match name.len() <= 64 && !name.is_empty() && name.chars().all(is_name) {
+        true => name,
+        false => "(another name)",
+    }
+}
+
 /// The block that stands here for this one, or what kind it is if there is none.
 ///
 /// # Errors
@@ -306,6 +357,22 @@ pub fn partner(name: &str, variant: u8) -> Result<Partner, Kind> {
     Err(kind.map_or(Kind::Unknown, |(_, kind)| *kind))
 }
 
+/// The other way round: what their game calls the block that has this one as its partner, and in which form. For whoever writes a track as theirs, as tests do.
+pub fn their_name(id: u8) -> Option<(String, u8)> {
+    if let Some((variant, _)) = PLAIN_ROAD.iter().find(|(_, i)| *i == id) {
+        return Some(("StadiumRoadMain".to_owned(), *variant));
+    }
+    // Of two pairs only one is named.
+    let id = match id {
+        0xc8 => 0xc7,
+        0xca => 0xc9,
+        id => id,
+    };
+    let mut all = SURE.iter().chain(UNSURE).chain(SCENERY);
+    let found = all.find(|(_, i)| *i == id)?;
+    Some((format!("Stadium{}", found.0), 0))
+}
+
 /// How a block is turned here. One quarter leads the other way round there. `rest`: how it is turned here if it is not turned there.
 pub fn turn(there: u8, rest: u8) -> u8 {
     (4 - there % 4 + rest) % 4
@@ -318,6 +385,10 @@ pub type Turns = BTreeMap<u8, u8>;
 
 /// Works out [`Turns`] from tracks of Stadium. The more there are, the more kinds are certain.
 pub fn turns<'a>(tracks: impl IntoIterator<Item = &'a Challenge>, here: Here<'_>) -> Turns {
+    seen(tracks, here).settle(usual_turn)
+}
+
+fn seen<'a>(tracks: impl IntoIterator<Item = &'a Challenge>, here: Here<'_>) -> Rests {
     let rules = Rules::new(here.catalog);
     let mut rests = Rests::default();
     for track in tracks {
@@ -329,7 +400,7 @@ pub fn turns<'a>(tracks: impl IntoIterator<Item = &'a Challenge>, here: Here<'_>
         let blocks: Vec<[Standing; 4]> = track.blocks.iter().filter_map(of).collect();
         rests.see(here.fits, &blocks);
     }
-    rests.settle(usual_turn)
+    rests
 }
 
 /// As long as no track says more. A guess: half round for the start and all that is built like it here, a quarter for the rest.
@@ -357,6 +428,61 @@ fn standing(rules: Rules<'_>, id: u8, b: &Placed, rest: u8) -> (Standing, [u8; 3
 pub fn cell(there: [u8; 3], size: [u8; 3]) -> [i32; 3] {
     let [x, y, z] = there.map(i32::from);
     [x + i32::from(size[0]) - 1, y - 1, z]
+}
+
+/// What one of their blocks becomes here.
+enum Becomes {
+    /// The game there has put it down by itself.
+    Added,
+    /// It has no partner.
+    Nothing(Kind),
+    /// It has one, which can't stand at that height.
+    NotAtThatHeight(Kind),
+    /// `size`: how many cells it takes. Without the game it is 1.
+    Stands {
+        partner: Partner,
+        at: Standing,
+        size: [u8; 3],
+    },
+}
+
+fn becomes(b: &Placed, rules: Option<(Rules<'_>, &Turns)>) -> Becomes {
+    if b.is_added_by_the_game() {
+        return Becomes::Added;
+    }
+    let partner = match partner(&b.name, b.variant()) {
+        Ok(p) => p,
+        Err(kind) => return Becomes::Nothing(kind),
+    };
+    let id = partner.id;
+    let Some((rules, turns)) = rules else {
+        let cell = cell(b.cell, [1; 3]);
+        return Becomes::Stands {
+            partner,
+            at: Standing { id, cell, turn: 0 },
+            size: [1; 3],
+        };
+    };
+    let rest = turns.get(&id).copied().unwrap_or(usual_turn(id));
+    let (at, size) = standing(rules, id, b, rest);
+    let (low, top) = rules.rows(Environment::Stadium, id).unwrap_or((1, 0));
+    if !(i32::from(low)..=i32::from(top)).contains(&at.cell[1]) {
+        return Becomes::NotAtThatHeight(match partner.is_scenery {
+            true => Kind::Scenery,
+            false => Kind::Road,
+        });
+    }
+    Becomes::Stands { partner, at, size }
+}
+
+/// Which cells it reaches along x, y and z, both ends included.
+fn reach(cell: [i32; 3], size: [u8; 3]) -> [[i32; 2]; 3] {
+    let [w, h, d] = size.map(i32::from);
+    [
+        [cell[0] - w + 1, cell[0]],
+        [cell[1], cell[1] + h - 1],
+        [cell[2], cell[2] + d - 1],
+    ]
 }
 
 /// Blocks of one name that have no partner, or that can't stand where they are.
@@ -468,68 +594,38 @@ pub fn count(track: &Challenge, here: Option<(Here<'_>, &Turns)>) -> Counted {
         skins: 0,
     };
     let rules = here.map(|(h, turns)| (Rules::new(h.catalog), turns));
-    let env = Environment::Stadium;
     let mut bounds: Option<[[i32; 2]; 3]> = None;
     let mut roads: Vec<(Standing, &Placed)> = Vec::new();
     let mut gaps: Vec<&Placed> = Vec::new();
     for b in &track.blocks {
-        if b.is_added_by_the_game() {
+        let is = becomes(b, rules);
+        if matches!(is, Becomes::Added) {
             out.added_by_the_game += 1;
             continue;
         }
         out.blocks += 1;
         out.skins += usize::from(b.has_skin);
-        let p = match partner(&b.name, b.variant()) {
-            Ok(p) => p,
-            Err(kind) => {
+        let (p, at, size) = match is {
+            Becomes::Added => continue,
+            Becomes::Nothing(kind) => {
                 *left.entry((&b.name, kind)).or_default() += 1;
                 gaps.push(b);
                 continue;
             }
-        };
-        let (at, size) = match rules {
-            Some((rules, turns)) => {
-                let rest = turns.get(&p.id).copied();
-                standing(rules, p.id, b, rest.unwrap_or(usual_turn(p.id)))
-            }
-            None => {
-                let cell = cell(b.cell, [1; 3]);
-                (
-                    Standing {
-                        id: p.id,
-                        cell,
-                        turn: 0,
-                    },
-                    [1; 3],
-                )
-            }
-        };
-        let Standing { cell, .. } = at;
-        if let Some((rules, _)) = rules {
-            let (low, top) = rules.rows(env, p.id).unwrap_or((1, 0));
-            if !(i32::from(low)..=i32::from(top)).contains(&cell[1]) {
-                let kind = if p.is_scenery {
-                    Kind::Scenery
-                } else {
-                    Kind::Road
-                };
+            Becomes::NotAtThatHeight(kind) => {
                 *misplaced.entry((&b.name, kind)).or_default() += 1;
                 gaps.push(b);
                 continue;
             }
-        }
+            Becomes::Stands { partner, at, size } => (partner, at, size),
+        };
         out.fit += 1;
         out.unsure += usize::from(p.is_unsure);
         if p.is_scenery {
             continue;
         }
         out.driven_on += 1;
-        let [w, h, d] = size.map(i32::from);
-        let reach = [
-            [cell[0] - w + 1, cell[0]],
-            [cell[1], cell[1] + h - 1],
-            [cell[2], cell[2] + d - 1],
-        ];
+        let reach = reach(at.cell, size);
         let all = bounds.get_or_insert(reach);
         for (all, one) in all.iter_mut().zip(reach) {
             *all = [all[0].min(one[0]), all[1].max(one[1])];

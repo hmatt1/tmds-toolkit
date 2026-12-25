@@ -166,6 +166,12 @@ impl SaveCopy {
         self.sizes.iter().filter(|s| **s == 0).count()
     }
 
+    /// Where the next new track goes: the first free place, as in the game.
+    pub fn first_free(&self) -> Option<u8> {
+        let free = (0..SLOT_COUNT).zip(self.sizes).find(|(_, size)| *size == 0);
+        free.map(|(n, _)| n)
+    }
+
     /// The track at a place, as the copy has it by now.
     pub fn track_at(&self, place: u8) -> Option<TrackThere> {
         let i = usize::from(place);
@@ -206,8 +212,7 @@ impl SaveCopy {
         if let Some(n) = self.place_of(track.name.text()) {
             return Err(CopyError::NameTaken(n));
         }
-        let free = (0..SLOT_COUNT).zip(self.sizes).find(|(_, size)| *size == 0);
-        let (n, _) = free.ok_or(CopyError::Full)?;
+        let n = self.first_free().ok_or(CopyError::Full)?;
         self.put(n, track, packed);
         Ok(n)
     }

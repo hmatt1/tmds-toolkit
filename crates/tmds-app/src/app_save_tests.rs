@@ -20,13 +20,16 @@ use crate::test_ui::{Files, Window};
 
 /// Opening, keeping, forgetting: the library in the whole app.
 #[path = "library/flow_tests.rs"]
-mod flow_tests;
+pub(super) mod flow_tests;
 /// Programs that join it.
 #[path = "joined_tests.rs"]
 mod joined_tests;
 /// One ghost in the library and on its track.
 #[path = "library/on_track_tests.rs"]
-mod on_track_tests;
+pub(super) mod on_track_tests;
+/// The tries of trainings.
+#[path = "library/pack_tests.rs"]
+mod pack_tests;
 /// Phones and small tablets.
 #[path = "app_phone_tests.rs"]
 mod phone_tests;
@@ -415,6 +418,30 @@ fn a_save_without_a_rom_asks_for_the_rom() {
         a.load();
         a.says("TrackMania DS toolkit");
         assert!(a.w.find("Library").is_none(), "as for a new visitor");
+    }
+}
+
+/// A pack with the tries of a training: without the game it is said what is missing, and what is damaged is refused in words.
+#[test]
+fn a_training_waits_for_the_game() {
+    use tmds_session::made_up;
+    let dir = Folder::new("training");
+    let pack = made_up::pack_file(&made_up::ground(), 12);
+    for size in [[1280, 800], [390, 700]] {
+        let mut a = App::new(size);
+        a.open(&dir.file("night.ghostpack", &pack));
+        a.says("This training has 12 tries. Add your game to watch them.");
+        assert!(!a.w.text.contains("night"));
+        // It is known by what is in it.
+        a.app.desk.notices.clear();
+        a.open(&dir.file("renamed.bin", &pack));
+        a.says("This training has 12 tries.");
+        a.app.desk.notices.clear();
+        a.open(&dir.file("half.ghostpack", &pack[..pack.len() / 2]));
+        assert!(!a.w.text.contains("This training has"), "{}", a.w.text);
+        assert_eq!(a.app.desk.notices.len(), 1, "it is said why");
+        a.open(&dir.file("notes.ghostpack", b"some notes"));
+        a.says("This is not a ghost pack.");
     }
 }
 

@@ -23,11 +23,12 @@ const CHOICES: [&str; 16] = [
 ];
 
 /// How many of them there are in each file, all of them decided on: `docs/studio/library.md` 7.6 says which stay, and why the others don't.
-const DECIDED: [(&str, usize); 34] = [
+const DECIDED: [(&str, usize); 37] = [
     ("blocks/mod.rs", 23),
     ("cars/mod.rs", 10),
     ("files.rs", 4),
     ("library/give.rs", 5),
+    ("library/into_game/page.rs", 3),
     ("library/pages.rs", 5),
     ("model_view/glb_view.rs", 2),
     ("model_view/mod.rs", 11),
@@ -44,6 +45,7 @@ const DECIDED: [(&str, usize); 34] = [
     ("tracks/build/place.rs", 2),
     ("tracks/build/solving.rs", 1),
     ("tracks/camera_menu.rs", 2),
+    ("tracks/crowd_rows.rs", 7),
     ("tracks/drive.rs", 9),
     ("tracks/editor/mod.rs", 4),
     ("tracks/film_card.rs", 9),
@@ -52,13 +54,13 @@ const DECIDED: [(&str, usize); 34] = [
     ("tracks/ghost_list.rs", 14),
     ("tracks/ghost_ui.rs", 6),
     ("tracks/mod.rs", 16),
-    // The speed, which is `ghost_bar.rs`'s, in another place.
     ("tracks/on_phone.rs", 1),
     ("tracks/physics/panel.rs", 2),
     ("tracks/pick.rs", 1),
     ("tracks/settings.rs", 3),
     ("tracks/shape/bars.rs", 3),
     ("viewers/mod.rs", 2),
+    ("viewers/nations.rs", 1),
 ];
 
 const HOW: &str = "Decide whether it stays: if so, it needs one line in the view's `choices` (or in tmds_session::choices) and a row in the table of \

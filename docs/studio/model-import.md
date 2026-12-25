@@ -221,7 +221,7 @@ DsPicture  = Game { name, size } | Own { name, size, colours: Vec<Rgb5>, has_hol
 - **Not handed over:** reflections of new materials, glow, bones, movement, and the collision shape, which goes its own way (`Shape::build`).
 - **Open the file as it is shown on a track** (`Opening::as_beside`, with the painted materials that `Opened::beside` tells): otherwise paint over the game's light is taken for light.
 
-**The limits stand beside the model** on its page, quietly (`open/room.rs`): about 120 polygons near and 50 in the distance, own pictures of 64 x 64 in 16 colours, the game's for nothing (real-ds.md 3), and which colours would be lost. Only for blocks, and with *That isn't possible yet.*
+**The limits stand beside the model** on its page, quietly (`open/room.rs`): about 120 polygons near and 50 in the distance, own pictures of 64 x 64 in 16 colours, the game's for nothing (real-ds.md 3), and which colours would be lost. Only for blocks, and with the way there: `tmds blocks make`.
 
 ## 13. A changed block on the track
 

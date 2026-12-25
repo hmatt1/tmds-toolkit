@@ -109,6 +109,10 @@ pub trait Encoder {
     fn pulse(&self) -> u64 {
         0
     }
+    /// Whether only the encoder itself can be what it waits for now, and no disk: that may take minutes. Only then a film gives up on it ([`GIVE_UP`]).
+    fn is_encoding(&self) -> bool {
+        true
+    }
     /// For the visitor, while it goes on.
     fn warning(&self) -> Option<String> {
         None
@@ -157,6 +161,8 @@ pub struct Progress {
 
 /// After this time without anything done it is said that something may be stuck.
 pub const QUIET: Duration = Duration::from_secs(30);
+/// After this time an encoder that has not moved never will: nobody has to sit before it, and it is given up ([`Error::Stuck`]).
+pub const GIVE_UP: Duration = Duration::from_secs(120);
 /// A turn counts for this long at most: a page that sleeps in a hidden tab is no encoder that is stuck.
 const LONGEST_TURN: Duration = Duration::from_secs(1);
 
@@ -323,16 +329,16 @@ impl<P: PictureSource, S: SoundSource, E: Encoder> Film<P, S, E> {
     /// Goes on for as long as `more` says so and there is something to do.
     ///
     /// # Errors
-    /// Why there will be no film. Nothing of it is left behind, and every further call says [`Error::Cancelled`].
+    /// Why there will be no film, also because the encoder is stuck. Nothing of it is left behind, and every further call says [`Error::Cancelled`].
     pub fn go(&mut self, more: &mut dyn FnMut() -> bool) -> Result<Turn<E::Made>, Error> {
         if self.over {
             return Err(Error::Cancelled);
         }
         let not_yet = self.not_yet;
-        let turn = self.turn(more);
+        let mut turn = self.turn(more);
         self.saving = match &turn {
             // The last piece and the end come at once.
-            Ok(Turn::Done(_)) => self.saving.map(|(_, of)| (of, of)),
+            Ok(Turn::Done(_)) => (self.encoder.saving().or(self.saving)).map(|(_, of)| (of, of)),
             _ => self.encoder.saving(),
         };
         let saved = self.saving.map_or(0, |s| s.0);
@@ -351,6 +357,10 @@ impl<P: PictureSource, S: SoundSource, E: Encoder> Film<P, S, E> {
             self.encoder.pulse(),
         ];
         self.watch.look((self.time)(), done);
+        let is_stuck = self.quiet() >= GIVE_UP && self.waits_for == For::Encoder;
+        if is_stuck && matches!(turn, Ok(Turn::Waiting)) && self.encoder.is_encoding() {
+            turn = Err(Error::Stuck);
+        }
         match &turn {
             Ok(Turn::Done(_)) => self.over = true,
             Ok(_) => {}

@@ -159,6 +159,11 @@ impl<S: Shelf> Encoder for Series<S> {
         self.shelf.can_stop()
     }
 
+    /// Nothing is encoded here. What is slow is the disk.
+    fn is_encoding(&self) -> bool {
+        false
+    }
+
     fn warning(&self) -> Option<String> {
         let most = self.shelf.most();
         let about = self.about_bytes().filter(|b| *b > most)?;

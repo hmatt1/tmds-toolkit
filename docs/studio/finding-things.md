@@ -32,9 +32,9 @@ What the toolkit can do, how somebody with only their game file finds it today, 
 | **Put my own things into the game** | | |
 | make a block: a hill, a ramp, a jump | `tmds blocks lift`, `make`, `check` | command |
 | drive on it here | drop the `.tmdsblock`, *Use it on a track* | hidden |
-| put it into the real game | `tmds blocks into-game`: a copy of the game, or a patch | command |
+| put it into the real game | *Into the real game* on the block's page: a copy of the game. `tmds blocks into-game`: that, or a patch | window, command |
 | put a track from a save into another save | `tmds saves add-track`: a copy of the save | command |
-| put a track **built here** into the real game | **not possible yet:** `add-track` does not take the builder's file | - |
+| put a track **built here** into the real game | *More*, *Into the real game*: a copy of the save, and of the game if it has own blocks. `tmds saves add-track --track` for one without | window, command |
 | **Look inside, and take out** | | |
 | blocks, cars, pictures, sounds, texts, files; save one | the buttons at the top | one click |
 | save a whole track as a 3D model | *More options*, at the end | hidden |
@@ -63,10 +63,9 @@ On a phone *Physics*, *Fly around* and *Programs* are not there. *Programs* is n
 | 7 | **A track as a 3D model, and the way back from Blender** | The button moves from *More options* to below *Build on this track*. One line on its card: *Changed a block or a car? Drop the file here to see it in the game's light* (`save_card.rs`) | S |
 | 8 | **Scripts and AI assistants** | The button is called *Programs and AI*. On its card `docs/scripting.md` is a link and no longer only a name (`programs.rs`) | S |
 | 9 | **A block of one's own** | **Settled otherwise:** *Change this block* on the page *Blocks* opens the block editor (block-editor.md) | |
-| 10 | **That block in the real game** | On the page of a `.tmdsblock`, a line *For an emulator*: the `tmds blocks into-game` command, with *Copy* (`viewers/block.rs`) | S |
+| 10 | **That block in the real game** | **Built:** *Into the real game* on the page of a `.tmdsblock` (`viewers/block.rs`) | |
 
-- **10 needs `tmds`,** which today one has to build. It is worth it for people only with the [ready-made downloads](downloads.md), or a button in place of the command.
-- **A track built here in the real game** is what people will ask for first after building. Words don't help there: the step is missing ([into-the-game.md](into-the-game.md) 6.2 and 8).
+- **A track built here in the real game** is what people will ask for first after building: *More*, *Into the real game* in the builder ([into-the-game.md](into-the-game.md) 6.2 and 6.3).
 
 ## 3. The README
 

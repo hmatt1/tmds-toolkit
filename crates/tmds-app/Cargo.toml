@@ -23,6 +23,8 @@ no-console = []
 tmds-core = { path = "../tmds-core" }
 # The game's models as the renderer draws them, and as files.
 tmds-models = { path = "../tmds-models" }
+# New files, and copies of a person's save: the command line does it the same way. In a browser it can do nothing, and is not asked.
+tmds-files = { path = "../tmds-files" }
 # The DS-style model renderer (its own input types; the adapter is in tmds-models).
 tmds-render = { path = "../tmds-render" }
 # The open project: state, commands, undo, clock and jobs.

@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::fmt::Write as _;
 
-use tmds_render::{DrawInstance, OffscreenTarget, OverlayDraw, Scene};
+use tmds_render::{DrawInstance, Many, OffscreenTarget, OverlayDraw, Scene};
 
 use super::held_over::PictureDraw;
 
@@ -29,7 +29,7 @@ pub fn hash(bytes: impl IntoIterator<Item = u8>) -> u64 {
 /// is there, but not by which one.
 pub fn note(
     target: &OffscreenTarget,
-    instances: &[DrawInstance<'_>],
+    (instances, all_of): (&[DrawInstance<'_>], &Many<'_>),
     scene: &Scene,
     overlays: &[OverlayDraw<'_>],
     over: &[PictureDraw],
@@ -51,6 +51,16 @@ pub fn note(
         .expect("writes");
         shadows += usize::from(i.shadow);
     }
+    let crowds = all_of.crowds;
+    let many: usize = crowds.iter().map(|c| c.places.len()).sum();
+    for c in crowds {
+        writeln!(all, "{:?} {:?}", c.places, c.materials).expect("writes");
+    }
+    // Only where there are any, so that all other frames are written as ever.
+    let many = match many {
+        0 => String::new(),
+        n => format!(" {n} in crowds"),
+    };
     let mut lines = String::new();
     for o in overlays {
         writeln!(
@@ -64,13 +74,20 @@ pub fn note(
         let depth = if o.depth_test { "behind" } else { "through" };
         write!(lines, " {}{}", o.overlay.line_count(), &depth[..1]).expect("writes");
     }
+    let points = all_of.strands.iter().flat_map(|d| d.strands);
+    let points: usize = points.map(tmds_render::GpuStrands::len).sum();
+    if points > 0 {
+        let looks: Vec<_> = all_of.strands.iter().map(|d| d.look).collect();
+        writeln!(all, "{points} {looks:?}").expect("writes");
+        write!(lines, ", {points} points of strands").expect("writes");
+    }
     if !over.is_empty() {
         let names: Vec<u32> = over.iter().map(|o| o.id.0).collect();
         writeln!(all, "{over:?}").expect("writes");
         write!(lines, ", over {names:?}").expect("writes");
     }
     let line = format!(
-        "{}x{} {} models {shadows} shadows, lines{lines}, {:016x}",
+        "{}x{} {} models {shadows} shadows{many}, lines{lines}, {:016x}",
         target.width(),
         target.height(),
         instances.len(),

@@ -55,6 +55,167 @@ fn names(folder: &Path) -> Vec<String> {
     all
 }
 
+/// Prints how long a video of half a minute takes with the tries of a training, at 1920 x 1080 and 60 pictures a second. `PACK`: the file of one that was driven on a
+/// track of the game; `CROWDS`: also with so many tries made from it, and 0 for none; `CROWD_PICTURES`: where the videos stay.
+#[cfg(windows)]
+#[test]
+#[ignore = "needs TMDS_ROM and PACK, prints times, checks nothing"]
+fn what_a_video_of_a_training_costs() {
+    use std::time::Instant;
+    use tmds_sim::pack::Pack;
+
+    let Some(gpu) = gpu("what_a_video_of_a_training_costs") else {
+        return;
+    };
+    let Ok(file) = std::env::var("PACK") else {
+        println!("no PACK is given");
+        return;
+    };
+    let pack = Pack::read(&std::fs::read(file).expect("the file")).expect("a pack");
+    let name = pack.common().track.name.clone().expect("one of the game's");
+    let sizes = std::env::var("CROWDS").unwrap_or_default();
+    let sizes: Vec<usize> = sizes.split(',').filter_map(|n| n.parse().ok()).collect();
+    for n in sizes {
+        let mut w = Window::new(Some(&gpu), [1280, 800]);
+        w.host = crate::host::Host::new(&w.ctx);
+        let mut v = rom_view(&w);
+        v.select(&name).expect("selects");
+        settle_whole(&mut w, &mut v);
+        if n > 0 {
+            let world = w.host.shell().world(pack.common().balloon);
+            let world = world.expect("its ground");
+            let own = match n <= pack.rows().len() {
+                true => pack.clone(),
+                false => super::walk_tests::times::a_larger_pack(&pack, &world, n),
+            };
+            let mut s = w.host.shell().session();
+            let number = s.open_crowd("A training", own.into()).expect("opens");
+            let look = tmds_session::CrowdLook {
+                lines: true,
+                ..Default::default()
+            };
+            s.want_tries(number, n);
+            s.dress_crowd(number, look);
+        }
+        // The film is asked for while they still come in.
+        v.set_mode(Mode::Overview);
+        let films = v.films.clone();
+        let place = Place::new("training");
+        let to = std::env::var("CROWD_PICTURES").map_or(place.0.clone(), PathBuf::from);
+        let to = to.join(format!("training_{n}.mp4"));
+        let _ = std::fs::remove_file(&to);
+        let with = json!({ "size_px": [1920, 1080], "rate": 60, "from_step": 0, "to_step": 1800, "quality": "good" });
+        let start = Instant::now();
+        let mut answer = None;
+        while answer.is_none() {
+            // As soon as the medals are there.
+            answer = films
+                .export(&w.ctx, &w.host, &v, with.clone(), path(&to))
+                .ok();
+            w.host.turn_by(&w.ctx, 0.0);
+            assert!(start.elapsed().as_secs() < 60, "it begins");
+        }
+        let (mut longest, mut turns) = (std::time::Duration::ZERO, 0);
+        while films.is_busy() {
+            let one = Instant::now();
+            films.turn(&w.ctx, &w.host);
+            w.host.turn_by(&w.ctx, 0.0);
+            longest = longest.max(one.elapsed());
+            turns += 1;
+            assert!(start.elapsed().as_secs() < 400, "it ends");
+        }
+        let long = start.elapsed();
+        println!(
+            "video with {n} tries: {long:?} for 1800 steps, {turns} turns, the longest {longest:?}; {:?}; {} bytes",
+            films.told(),
+            std::fs::metadata(&to).map_or(0, |m| m.len())
+        );
+    }
+}
+
+/// Pictures and a video of a training for showing it to somebody, 1920 x 1080, into `TMDS_RENDER_DIR`: from above in the colours of its course, and behind a car in the
+/// middle of the crowd. `PACK`: the file of one that was driven on a track of the game.
+#[cfg(windows)]
+#[test]
+#[ignore = "needs TMDS_ROM, PACK and TMDS_RENDER_DIR"]
+fn write_a_training_to_show() {
+    let Some(gpu) = gpu("write_a_training_to_show") else {
+        return;
+    };
+    let dir = PathBuf::from(std::env::var_os("TMDS_RENDER_DIR").expect("TMDS_RENDER_DIR"));
+    let file = std::env::var_os("PACK").expect("PACK");
+    let pack = tmds_sim::pack::Pack::read(&std::fs::read(file).expect("the file"));
+    let pack = pack.expect("a pack");
+    let name = pack.common().track.name.clone().expect("one of the game's");
+    let mut w = Window::new(Some(&gpu), [1280, 800]);
+    w.host = crate::host::Host::new(&w.ctx);
+    let mut v = rom_view(&w);
+    v.select(&name).expect("selects");
+    settle_whole(&mut w, &mut v);
+    let opened = w
+        .host
+        .shell()
+        .session()
+        .open_crowd("A training", pack.into());
+    let number = opened.expect("opens");
+    let set = json!({ "crowd": number, "colour": "training", "lines": true });
+    call(&w, "crowds.set", set);
+    let patience = Patience::new();
+    while v.playback.state().crowds()[0].count().coming > 0 {
+        frame(&mut w, &mut v, Vec::new());
+        patience.check("the tries");
+    }
+    // One from the middle of those that have finished, for the camera.
+    let middle = {
+        let s = v.playback.state();
+        let c = &s.crowds()[0];
+        c.best(c.finished() / 2).last().expect("a try").number
+    };
+    call(
+        &w,
+        "crowds.keep",
+        json!({ "crowd": number, "number": middle }),
+    );
+    settle_whole(&mut w, &mut v);
+    call(&w, "ghosts.follow", json!({ "ghost": "last" }));
+    for medal in ["gold", "silver", "bronze"] {
+        call(&w, "ghosts.set", json!({ "ghosts": medal, "shown": false }));
+    }
+    settle_whole(&mut w, &mut v);
+    let films = v.films.clone();
+    let make = |w: &mut Window, v: &mut TracksView, name: &str, from: i32, to: i32| {
+        let is_video = to - from > 1;
+        let kind = if is_video { "mp4" } else { "pictures" };
+        let place = dir.join(if is_video {
+            format!("{name}.mp4")
+        } else {
+            name.into()
+        });
+        let with = json!({
+            "size_px": [1920, 1080], "rate": 60, "from_step": from, "to_step": to, "quality": "good", "kind": kind, "music": false,
+            "without": ["names", "race_display"],
+        });
+        // What this computer can make is found out first.
+        let patience = Patience::new();
+        while let Err(e) = films.export(&w.ctx, &w.host, v, with.clone(), path(&place)) {
+            assert_eq!(e.kind, Kind::NotReady, "{e}");
+            turn(w, v, &films);
+            patience.check("the encoder");
+        }
+        let told = finish(w, v, &films);
+        println!("{name}: {told:?}");
+        assert!(!told.1);
+    };
+    v.set_mode(Mode::Overview);
+    (v.orbit.distance, v.orbit_untouched) = (v.orbit.distance * 0.74, false);
+    v.orbit.pitch = 1.0;
+    make(&mut w, &mut v, "above", 1000, 1001);
+    v.orbit.pitch = 0.8;
+    make(&mut w, &mut v, "training", 0, 900);
+    v.set_mode(Mode::Follow);
+    make(&mut w, &mut v, "behind", 1000, 1001);
+}
+
 /// The view with three made-up ghosts, all there, and with sounds.
 fn made_up(gpu: &Gpu) -> (Window, TracksView, Films) {
     let mut w = Window::new(Some(gpu), [1000, 700]);

@@ -364,6 +364,16 @@ fn one_line_at_a_time() {
         call(&mut a, "drive.step", serde_json::json!({ "steps": 300 }));
         call(&mut a, "drive.stop", serde_json::json!({ "keep": true }));
         a.run(60);
+        // Before it is stored nobody says that it is.
+        let patience = crate::test_ui::Patience::new();
+        while !a.w.text.contains("Drive 1 is stored on this device")
+            && !a.w.text.contains("Your game is ready")
+            || !a.is_idle()
+        {
+            a.run(1);
+            patience.check("what became of the drive");
+        }
+        a.run(4);
         let mut said = 0;
         while a.count("OK") > 0 {
             assert_eq!(a.count("OK"), 1, "{size:?}:\n{}", a.w.text);

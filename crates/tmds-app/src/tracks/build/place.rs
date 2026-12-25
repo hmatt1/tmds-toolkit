@@ -42,6 +42,8 @@ const ORANGE: [u8; 4] = [255, 170, 40, 255];
 const RED: [u8; 4] = [255, 80, 70, 255];
 const EDGE: [u8; 4] = [255, 140, 60, 255];
 const WHITE: [u8; 4] = [255, 255, 255, 235];
+/// Where a block of another game is missing: as on the map of the page from which the track has come.
+const MISSING: [u8; 4] = [235, 110, 220, 255];
 /// What nobody can move or take away.
 const FIXED: [u8; 4] = [110, 190, 255, 255];
 const CELL: [f32; 3] = [32.0, 8.0, 32.0];
@@ -88,6 +90,8 @@ pub struct Marks {
     /// Those of the blocks that would go.
     goes: Vec<[u8; 3]>,
     chosen: Vec<[u8; 3]>,
+    /// Where a block of another game is missing, and whether somebody looks at that place.
+    gaps: Vec<([u8; 3], bool)>,
     /// The open ends: where, where to, and whether it is the chosen one.
     ends: Vec<([f32; 3], [i32; 2], bool)>,
 }
@@ -190,6 +194,11 @@ impl Marks {
         let mut o = LineOverlay::new();
         for (at, to, is_chosen) in &self.ends {
             arrow(&mut o, *at, *to, *is_chosen);
+        }
+        for (cell, is_chosen) in &self.gaps {
+            let color = if *is_chosen { WHITE } else { MISSING };
+            outline(&mut o, &[*cell], color);
+            legs(&mut o, &[*cell], color);
         }
         outline(&mut o, &self.goes, ORANGE);
         outline(&mut o, &self.chosen, WHITE);
@@ -534,6 +543,9 @@ impl Work {
         // Also where the one stood that is being moved.
         let moved = self.hand.and_then(|h| h.from);
         m.chosen = self.chosen.or(moved).map(cells).unwrap_or_default();
+        let at = self.gaps.chosen().map(|(_, o)| o.gap.cell);
+        let gaps = self.gaps.open.iter().map(|o| o.gap.cell);
+        m.gaps = gaps.map(|cell| (cell, Some(cell) == at)).collect();
         let snaps = self.seen.as_ref().is_some_and(|s| s.snaps);
         let all = self.ends.iter().map(|e| (*e, Some(*e) == self.end));
         // Where the block in the hand goes on, it is in the arrow's place.
@@ -1176,6 +1188,18 @@ impl TracksView {
             && let Some(at) = project(rect, &camera, at)
         {
             left_here(&p, rect, at, text);
+        }
+        if let Some((_, open)) = w.gaps.chosen() {
+            let [x, y, z] = open.gap.cell.map(f32::from);
+            let above = [x * CELL[0], (y + 1.0) * CELL[1] + 4.0, z * CELL[2]];
+            if let Some(at) = project(rect, &camera, above).filter(|at| rect.contains(*at)) {
+                pill(
+                    &p,
+                    at,
+                    &format!("Missing: {}", open.gap.kind.word()),
+                    rect.width(),
+                );
+            }
         }
         if let Some(s) = &w.seen {
             sign(&p, rect, &camera, w, s);

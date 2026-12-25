@@ -12,6 +12,9 @@
 //! **Files are for other threads** ([`crate::beside`]): opening them, putting the film together, and waiting until it is on the disk. [`MediaFoundation`] itself
 //! never waits for a disk.
 //!
+//! **Now and then it stands still for ever:** with several films at once on a busy computer all of its threads wait for each other, ours has pictures and sound ready, and
+//! nobody asks for them. Nothing says so. So a film gives up on it after a while ([`crate::film::GIVE_UP`]).
+//!
 //! **In software only.** Windows would use the graphics card if it were told to. On the one computer where that was tried it refused every
 //! size, and a card's encoder that works a little differently would be noticed by nobody. The software one is the same everywhere.
 
@@ -580,7 +583,8 @@ impl Encoder for MediaFoundation {
 
     fn saving(&self) -> Option<(u64, u64)> {
         match &self.stage {
-            Stage::Finishing(_) => {
+            // Also when it is done: it may have been so quick that nobody has seen the numbers before.
+            Stage::Finishing(_) | Stage::Over => {
                 let of = |v: &AtomicU64| v.load(Ordering::Relaxed);
                 Some((of(&self.finish.done), of(&self.finish.of)))
             }
@@ -593,6 +597,10 @@ impl Encoder for MediaFoundation {
         let stream = self.encoded.as_ref().and_then(|e| e.stream.as_ref());
         let size = stream.and_then(|s| s.Size().ok());
         size.unwrap_or(0) ^ u64::from(matches!(self.stage, Stage::Preparing(_))) << 63
+    }
+
+    fn is_encoding(&self) -> bool {
+        matches!(self.stage, Stage::Preparing(_) | Stage::Encoding(_))
     }
 
     fn poll(&mut self) -> Result<Option<Saved>, Error> {

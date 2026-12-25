@@ -56,6 +56,9 @@ pub fn needs(missing: &[Missing]) -> (String, &'static str, Help) {
     (text.to_owned(), button, help)
 }
 
+/// A start and a finish are there, and blocks between them are missing.
+pub const STILL_HAS_GAPS: &str = "It has a start and a finish, and gaps are left in it.";
+
 /// Nobody can tell from where.
 pub const NO_BLOCK_HERE: &str =
     "There is no block in the middle of the picture. Click on the one to drive from.";
@@ -153,9 +156,8 @@ pub fn newer(name: &str, n: usize) -> String {
     format!("{name} has changed since. Use the new one here? It is in {places}.")
 }
 
-/// For whoever wants the track in the real game.
-pub const NOT_IN_THE_GAME: &str =
-    "It has blocks of your own, so it can't go into the real game yet.";
+/// For whoever wants the track in the real game, which knows none of them.
+pub const WITH_YOUR_BLOCKS: &str = "It has blocks of your own, so it needs a copy of your game with them in it. You can make one here.";
 
 /// Why the block in the hand can't be there.
 pub fn cannot(e: &Error) -> String {

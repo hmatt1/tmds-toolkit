@@ -8,6 +8,7 @@ use tmds_core::ghosts::{Medal, Split, SplitPoint, split_difference};
 use crate::build::{BlockAt, Building, EndAt, NewBlock, OwnRef, PlaceAt, TrackRef};
 use crate::cameras::{CameraChoice, CarCamera, Habits};
 use crate::clock::{Sight, WhenHidden};
+use crate::crowd::CrowdBy;
 use crate::document::{Document, EditCx, StepId, Whose};
 use crate::drive::{COUNTDOWN, Driving, why_no_buttons};
 use crate::error::{Error, Kind};
@@ -370,6 +371,52 @@ commands! {
         track: Option<TrackName>,
         /// In the app: it leaves the track when you do, unless the person has done something with it, or a run was made of it.
         while_you_are_here: bool,
+    }
+
+    /// Puts the tries of a training onto the open track, from a ghost pack: thousands of drives with their buttons only. They are driven again, the best ones first,
+    /// and those that come out as they were in the training are shown, as one thing that has no part in the list of ghosts. `crowds.list` tells how many are
+    /// there. The answer has its number. It is not undone: `crowds.remove` takes it away.
+    Run CrowdsOpen = "crowds.open" {
+        /// Where the file comes from; at most 8 MiB.
+        from: FileFrom,
+    } optional {
+        /// What it is called, in 1 to 64 letters. The name of the training, if it is left out.
+        name: Option<String>,
+    }
+
+    /// Changes how a training on the open track is shown: only what is named. It is not undone.
+    Run CrowdsSet = "crowds.set" {
+        /// Its number, as in `crowds.list`.
+        crowd: u32,
+    } optional {
+        /// Whether its tries are seen.
+        shown: Option<bool>,
+        /// How many of them, from 1 to 10000 (5000 in a browser). Fewer are shown if there are no more, or no memory for them.
+        most: Option<u32>,
+        /// Only tries from one share of the training to another, both from 0 to 1: `[0, 0.1]` is its first tenth.
+        part: Option<[f64; 2]>,
+        /// What the colours of cars and lines stand for.
+        colour: Option<CrowdBy>,
+        /// Whether the ways they drive are drawn. Which part of them is seen is as `lines.set` has it for all.
+        lines: Option<bool>,
+    }
+
+    /// Takes a training off the track. Its file stays as it is, and so do tries of it that were kept as ghosts.
+    Run CrowdsRemove = "crowds.remove" {
+        /// Its number, as in `crowds.list`.
+        crowd: u32,
+    } optional {}
+
+    /// Keeps one try of a training as an ordinary ghost of the project, with its buttons, and with the word that a program drove it. The answer is that of
+    /// `ghosts.import`.
+    Run CrowdsKeep = "crowds.keep" {
+        /// The training's number, as in `crowds.list`.
+        crowd: u32,
+        /// The try's number in the training, as in `crowds.list`.
+        number: u32,
+    } optional {
+        /// What it is called, in 1 to 64 letters. The training and its number, if it is left out.
+        name: Option<String>,
     }
 
     /// Takes ghosts off their track and out of this project, with everything they have here. `edit.undo` brings them back. No file is deleted, and nothing in
@@ -784,6 +831,20 @@ commands! {
         with_ghosts: bool,
     }
 
+    /// Makes a track of yours out of a track of TrackMania Nations Forever, with the blocks that there are here. What is missing is a gap: `build.gaps` has them, and nothing is put
+    /// there by itself. One that is too large comes in parts. Such a track can't be exported: it is its author's work. Undo does not take it away.
+    Run BuildImportNations = "build.import_nations" {
+        /// Where the `.Challenge.Gbx` comes from. `build.preview_nations` tells what is in it.
+        from: FileFrom,
+    } optional {
+        /// Which of its `parts`, from 1 on. The first one, with the start, if it is left out.
+        part: Option<i32>,
+        /// What it is called, in 1 to 64 letters. As the file says, if it is left out.
+        name: Option<String>,
+        /// Whether it goes into the builder.
+        open: bool,
+    }
+
     /// Puts a track into the builder.
     View BuildOpen = "build.open" {
         /// Which one, like `t4`.
@@ -840,6 +901,18 @@ commands! {
         /// Which ones, each by what it is and its cell.
         blocks: Vec<BlockAt>,
     } optional {
+        /// Which track. The one in the builder, if it is left out.
+        track: Option<TrackRef>,
+    }
+
+    /// Puts the nearest blocks into gaps of a track that was made out of one of Nations Forever, as `build.gaps` names them. They drive differently from what stood there. Gaps where
+    /// nothing goes on stay open; if that is so for all of them, `why` is `nothing_goes_on`.
+    Edit BuildCloseGaps = "build.close_gaps" {
+        /// The names of the missing blocks that are meant, like `StadiumRoadDirt`.
+        blocks: Vec<String>,
+    } optional {
+        /// Only those in these cells.
+        cells: Vec<[i32; 3]>,
         /// Which track. The one in the builder, if it is left out.
         track: Option<TrackRef>,
     }
@@ -1059,6 +1132,20 @@ queries! {
         track: Option<TrackRef>,
     }
 
+    /// Tells what becomes of a track of TrackMania Nations Forever here, before `build.import_nations`: which blocks fit, which are missing, how far the road goes, and whether there is room.
+    /// Blocks are compared by their names, not by their shapes. Changes nothing.
+    Query BuildPreviewNations = "build.preview_nations" {
+        /// Where the `.Challenge.Gbx` comes from.
+        from: FileFrom,
+    } optional {}
+
+    /// Lists the places on a track where a block of Nations Forever is missing and nothing stands yet, each with the block that would go on best from the roads around it. If several of a
+    /// row are missing, each is worked out as if those before it were there.
+    Query BuildGaps = "build.gaps" {} optional {
+        /// Which track. The one in the builder, if it is left out.
+        track: Option<TrackRef>,
+    }
+
     /// Gives a track as a small file for others. What is the game's is not in it: whoever opens the file has it in their own game. A track that is still the game's, with
     /// fewer than 5 blocks changed, is refused with `why`: `the_games`. Earlier states and times stay here.
     Query BuildExport = "build.export" {
@@ -1193,6 +1280,12 @@ queries! {
 
     /// Tells who drives, how, and what has happened; and after a drive what it came to.
     Query DriveGet = "drive.get" {} optional {}
+
+    /// Tells which trainings are on the open track, how many of their tries are seen, and which are the best ones.
+    Query CrowdsList = "crowds.list" {} optional {
+        /// How many of the best tries, from 0 to 100; 5 if it is left out. Of the part of the training that is chosen.
+        best: Option<u32>,
+    }
 
     /// Tells how far a job is.
     Query JobsGet = "jobs.get" {
@@ -1460,7 +1553,7 @@ impl ViewCx<'_> {
         let Some(race) = race else {
             return Err(Error::needs("track", "no track with ghosts is open"));
         };
-        let any = race.on(self.sight.doc).next().is_some();
+        let any = self.sight.crowds_end.is_some() || race.on(self.sight.doc).next().is_some();
         if !any || self.sight.is_ready() && !self.sight.anyone() {
             return Err(Error::needs("ghost", "no ghost is shown"));
         }
