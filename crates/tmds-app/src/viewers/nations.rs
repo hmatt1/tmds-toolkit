@@ -217,12 +217,20 @@ fn wrapped(ui: &mut egui::Ui, text: impl Into<egui::RichText>) {
     ui.add(egui::Label::new(text.into()).wrap());
 }
 
+/// Until somebody has opened a track of theirs and said how that went (`docs/backlog.md`).
+const NEW: &str =
+    "This is new, and was tried with made-up files only. Is something wrong with yours?";
+
 fn heading(ui: &mut egui::Ui, one: &FromNations) {
     let name = one.name.as_deref().unwrap_or("A track without a name");
     wrapped(ui, egui::RichText::new(name).heading());
     let by = one.author.as_ref().map(|a| format!("by {a}, "));
     let text = format!("{}for TrackMania Nations Forever", by.unwrap_or_default());
     wrapped(ui, egui::RichText::new(sentence(&text)).weak());
+    wrapped(ui, NEW);
+    let page = crate::site::Page::Issues;
+    let hover = "Opens the page where everybody can say what is wrong. It is public";
+    crate::widgets::link(ui, "Tell us", page, hover);
     ui.add_space(4.0);
 }
 

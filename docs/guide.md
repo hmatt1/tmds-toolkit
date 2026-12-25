@@ -34,7 +34,9 @@ way the game itself reads it. With it you can:
 - **drive** the game's 90 races, its 15 platform tracks, its 15 puzzles and the tracks you built yourself, by keyboard, gamepad or touch, with the game's own physics;
 - **race and compare ghosts**: the bronze, silver and gold ones of the game, your own, and those of friends, as many as you like;
 - **build your own tracks** out of the game's blocks, and drive them at once;
-- **make your own blocks**, with the command line, and drive on them;
+- **make your own blocks**: hills, ramps and other ground, to drive on and to build with;
+- **put your tracks and blocks into copies** of your own save and game, for an emulator;
+- **open tracks of TrackMania Nations Forever** that you have, as far as their blocks are here;
 - **solve the game's puzzles**: build the missing blocks out of those that the puzzle gives you, and drive to the finish for a medal;
 - **change a drive afterwards**, one button press at a time;
 - **see why the car does what it does**, step by step, in the physics lab;
@@ -149,11 +151,15 @@ In **Tracks** click **Build a track**: the next block is in your hand already, a
 
 **To give your track to a friend,** press **Share it** under **More** in the builder. It makes one small file, a `.tmdstrack`. Your friend drops it on the toolkit, sees what it is, and presses **Open this track**. Parts of the game's own tracks are not in the file: they come out of your friend's own game. The track's name, yours, and your drives go along only if you tick them.
 
-**A track from TrackMania Nations Forever:** drop your own `.Challenge.Gbx` on the toolkit, or add it with **Add file**. Its page says how many of its blocks there are here, what is missing, and how far the road goes. **Open what fits** makes a track of yours out of it, in the builder. Where a block is missing there is a mark: **Show the first gap** leads you there. You can put the nearest block there, or any other. Most tracks are larger than the DS allows. Then you open a part, for example the one that begins at the start. Such a track is its author's work, so it can't be shared from here.
+**A track from TrackMania Nations Forever:** drop your own `.Challenge.Gbx` on the toolkit, or add it with **Add file**. Its page says how many of its blocks there are here, what is missing, and how far the road goes. **Open what fits** makes a track of yours out of it, in the builder. Where a block is missing there is a mark: **Show the first gap** leads you there. You can put the nearest block there, or any other. Most tracks are larger than the DS allows. Then you open a part, for example the one that begins at the start. Such a track is its author's work, so it can't be shared from here. **This is new, and tried with made-up files only:** [tell us](https://github.com/hmatt1/tmds-toolkit/issues) how it goes with yours.
 
 ## Blocks of your own
 
-A block of your own stands in place of one of the game's: a hill in a straight piece of road, or a ramp where there was none. You see it and drive on it. The command-line tool makes one ([how to get it](#run-it-on-your-computer)):
+A block of your own stands in place of one of the game's: a hill in a straight piece of road, or a ramp where there was none. You see it and drive on it.
+
+**To make one,** open a block on the page **Blocks** and press **Change this block**. Choose a ready shape, such as *Hill* or *Jump*, or pull at the points yourself. Under *Ground* you paint grass, or a boost. After each change trial cars drive over it at three speeds and you see their ways, and a test drive puts you at the wheel. The block is stored by itself.
+
+**Or with the command line** ([how to get it](#run-it-on-your-computer)):
 
 ```sh
 tmds blocks lift --game "path/to/rom.nds" --block sta/0x02 --shape hill --name "Small hill" -o hill.tmdsblock
@@ -161,9 +167,7 @@ tmds blocks lift --game "path/to/rom.nds" --block sta/0x02 --shape hill --name "
 
 The shapes are `hill`, `ramp`, `jump`, `waves`, `table`, `bank` and `dip`. A trial car drives over it at three speeds, and you read what became of it. `tmds pieces list "path/to/rom.nds"` lists all blocks.
 
-**To drive on it,** drop `hill.tmdsblock` on the toolkit and press **Use it on a track**. The track then has its own best times, without the game's medals and ghosts. The game's own track stays as it was.
-
-**Without the command line:** open a block on the page **Blocks** and press **Change this block**. Choose a ready shape, such as *Hill* or *Jump*, or pull at the points yourself. Under *Ground* you paint grass, or a boost. After each change trial cars drive over it at three speeds and you see their ways, and a test drive puts you at the wheel. The block is stored by itself.
+**To drive on it,** open it in the **Library**, or drop the file `hill.tmdsblock` on the toolkit, and press **Use it on a track**. The track then has its own best times, without the game's medals and ghosts. The game's own track stays as it was.
 
 **To build with it,** click on a straight in your own track and press **Change this block**. **Back** puts your hill in that place, and nowhere else; **Everywhere on this track** puts it in place of all blocks of that kind. Later you find it under **All blocks**, in **Yours**. If you change it again, your tracks stay as they were, and the builder asks whether you want the new one there. You can share such a track: the file has only what you have done to the game's blocks, and your friend's own game makes your blocks from that.
 
@@ -251,7 +255,7 @@ The models belong to the makers of the game.
 </tr>
 </table>
 
-See the [roadmap](../ROADMAP.md) for what is planned.
+[What it doesn't have](backlog.md), and what may come later.
 
 ## For programs and AI assistants
 
@@ -327,6 +331,14 @@ The details are in [verification.md](verification.md), and the file formats are 
 [formats](formats/inventory.md).
 
 ## Run it on your computer
+
+**For Windows 10 or 11 there is a download:** the newest one on [this page](https://github.com/hmatt1/tmds-toolkit/releases). Unpack it, open the folder, and double-click **TMDS toolkit**. Nothing is installed, and `tmds`, the command-line tool, is in it as well.
+
+Windows says "Windows protected your PC", as of every program without a paid signature. If you have it from that page, click **More info**, then **Run anyway**. If your computer doesn't offer that, use the [version in your browser](https://hmatt1.github.io/tmds-toolkit/), which can do nearly everything. If Windows says that it has *found* something, don't start it, and tell us.
+
+The toolkit doesn't look for new versions by itself. For Linux and Mac there is no download; the version in the browser runs there.
+
+### Build it yourself
 
 You'll need [Rust](https://rustup.rs/). The right version installs itself the first time you build.
 

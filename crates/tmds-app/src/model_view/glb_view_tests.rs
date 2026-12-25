@@ -148,7 +148,7 @@ fn a_thing_of_the_game_stands_beside_its_original() {
         // What the real game has room for, and the way to the track, are for blocks.
         for says in [
             "As a block in the real game",
-            "That isn't possible yet.",
+            "makes a block of your own out of it, and that can go into a copy of your game.",
             "This one has about 1",
             "the game's own has 141. It has no model of its own for the distance.",
             "Its pictures are the game's",
