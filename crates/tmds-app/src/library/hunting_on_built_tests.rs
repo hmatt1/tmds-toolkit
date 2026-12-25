@@ -259,6 +259,8 @@ fn a_test_drive_is_never_stored() {
             let s = studio.read();
             let w = s.drive.wheel().expect("at the wheel");
             assert!(w.is_test() && w.finish_raw().is_some());
+            // So nothing says that it is being stored, the physics lab neither.
+            assert!(!s.stores_this_drive());
             assert!(!s.races_my_best() && s.at_finish().is_none(), "{what}");
             assert_eq!(s.race.as_ref().expect("a race").on(&s.doc).count(), 0);
         }

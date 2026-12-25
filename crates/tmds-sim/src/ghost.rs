@@ -358,6 +358,25 @@ pub fn write_to_share(file: &[u8]) -> Option<Vec<u8>> {
     block.behind(plain).ok()
 }
 
+/// A drive on the solution of a puzzle as it can be given to somebody else: without the layout, since the blocks that a puzzle gives are the game's. `None`: the
+/// file is not of that kind, or has no layout, and is as it can be given away.
+pub fn to_give_away(file: &[u8]) -> Option<Vec<u8>> {
+    let ghost = Ghost::decode(file).ok()?;
+    let Extra::Good(block) = read_extra(file, &ghost) else {
+        return None;
+    };
+    let is_there = |p: &Part| p.number == LAYOUT_PART;
+    let has_layout = block.track.layout.is_some() || block.other_parts.iter().any(is_there);
+    if block.kind != Kind::Puzzle || !has_layout {
+        return None;
+    }
+    let about = About {
+        with_track: false,
+        ..block.about
+    };
+    write_again(file, &about)?.ok()
+}
+
 fn going_part(bits: u32) -> Part {
     Part {
         number: GOING_PART,

@@ -599,8 +599,8 @@ impl TracksView {
     pub(super) fn own_about(&self, ui: &mut egui::Ui, o: &Opened, own: &OwnTrack) {
         let (t, h) = (&o.track, &own.header);
         let kind = t.source.kind;
-        if let Some(number) = own.built.filter(|_| t.source.puzzle().is_some()) {
-            return self.solution_about(ui, o, number);
+        if t.source.puzzle().is_some() {
+            return self.solution_about(ui, o, own.built);
         }
         if let Some(number) = own.built {
             self.built_heading(ui, number);
