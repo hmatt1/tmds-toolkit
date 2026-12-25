@@ -412,6 +412,48 @@ fn a_track_of_ones_own_goes_along_if_asked() {
 }
 
 /// Cut off anywhere, or with any byte changed: an answer each time and never a panic, also when length and check value are right.
+/// The blocks that a puzzle gives are the game's: a pack for others does not have them, and is the same in everything else. Nobody else's track is touched.
+#[test]
+fn a_puzzles_layout_stays_here() {
+    let world = straight();
+    let file = |kind: tmds_sim::ghost::Kind, with_track: bool| {
+        let mut c = common(&world);
+        c.kind = kind;
+        c.about.with_track = with_track;
+        let layout = world.track.id.as_ref().map(|id| id.layout.clone());
+        c.track.layout = layout.filter(|_| with_track);
+        let mut w = Writer::new(c).expect("a pack");
+        for n in [2, 3, 6] {
+            let (row, held) = a_try(&world, n, 60, 20);
+            w.push(row, held).expect("a try");
+        }
+        w.to_file().expect("a file")
+    };
+    use tmds_sim::ghost::Kind;
+    let whole = file(Kind::Puzzle, true);
+    let given = pack::to_give_away(&whole).expect("without its layout");
+    let [before, after] = [&whole, &given].map(|f| Pack::read(f).expect("a pack"));
+    let layout = before.common().track.layout.as_ref().expect("a layout");
+    let has = |f: &[u8]| f.windows(layout.bytes().len()).any(|w| w == layout.bytes());
+    assert!(has(&whole) && !has(&given));
+    assert_eq!(after.common().track.layout, None);
+    let print = |p: &Pack| p.common().track.fingerprint;
+    assert_eq!(print(&after), print(&before));
+    assert_eq!(after.rows(), before.rows());
+    for i in 0..before.rows().len() {
+        assert_eq!(after.buttons(i), before.buttons(i));
+    }
+    for other in [
+        given,
+        file(Kind::Puzzle, false),
+        file(Kind::Race, true),
+        whole[..whole.len() - 1].to_vec(),
+        b"no pack".to_vec(),
+    ] {
+        assert_eq!(pack::to_give_away(&other), None);
+    }
+}
+
 #[test]
 fn damaged_and_hostile_files() {
     let world = straight();
