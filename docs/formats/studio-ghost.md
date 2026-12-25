@@ -253,14 +253,26 @@ in a save.
   then is it known what is driven on.
 - **A track without an own kind has the first form, always.** Whatever these two cannot say gets a new head, never a new meaning.
 
-**How own kinds are placed** decides drives as well, and is as permanent:
+**How own kinds are placed** decides drives as well, and is as permanent. There are two rules, one for the variants and one for the names; everything else is as in the game ([tracks.md](tracks.md) 3.5, [collision.md](collision.md) 2.1).
 
-- **Neighbours are counted by kind.** Where the game gives pieces of one number that touch each other separate meshes ([collision.md](collision.md) 2.1), two pieces are alike here if they have the same number **and the same kind**.
-- **The shape of an own kind is called as the game calls the block's, with `own-n-` in front,** at both heights, also where it has no shape and is driven on the game's. So pieces share a mesh just as the game's would, and never with another kind. **Its pillars have `own-n-` in front as well,** with the
-  variant of the piece above them and the game's shapes.
-- **This rule is ours.** For blocks that are replaced it gives what the game's own code gives, and for added ones with pillars of their own as well: compared for blocks with and without a role, with one shape and with two ([oracle.md](../oracle.md), "M23").
-  Two exceptions, both in Rally. The game itself goes by the *number* for 0x39, which it loads first, and 0x2d, whose pillars stop above a 0x39; here an own kind of them does the same, but an added block with another number would not. And some of
-  the game's blocks have the same pillars (0x2d, 0x38, 0x3f and 0x4c; 0x5e and 0x5f): two of them near each other can share one pillar's mesh in the game, an own kind and another block never do here.
+1. **Neighbours are counted by kind.** Where the game gives pieces of one number that touch each other separate meshes, two pieces are alike here if they have the same number **and the same kind**.
+2. **Names decide who shares a mesh,** and are compared without regard to case. The piece is of the nth own kind, and v is its variant after rule 1:
+
+| | Name |
+|---|---|
+| **Its shape,** at both heights, also where the kind has no shape there and is driven on the game's | `<folder>/own-n-<model>v_dup` |
+| **Each of its pillars, if all pieces of its number on this track are of the nth kind** | `<folder>/<pillar's model>v_dup`, as in the game |
+| **Each of its pillars, if there is a piece of its number of another kind,** also of kind 0 | `<folder>/own-n-<pillar's model>v_dup` |
+| Shape and pillars of a piece of kind 0 | as in the game |
+
+`<model>` is the game's for this block at this height. Pillars always have the game's shapes.
+
+- **What follows from that:** two kinds never share the mesh of a shape, and two kinds of one *number* never that of a pillar. Blocks of different numbers can share a pillar's mesh, as in the game: in Rally 0x2d, 0x38, 0x3f and 0x4c have the same pillars, and so have 0x5e and 0x5f. Two of them near each other can take one
+  away from each other. That is part of the drive.
+- **A block that is replaced everywhere on a track is driven on exactly as in a copy of the game with other files for it.** Compared with the game's own code and with the real game, those pillars included ([oracle.md](../oracle.md), "M23").
+- **Mixed kinds are what the game does with an added block that has pillars of its own.** This part of the rule is ours, since the game has no such blocks. If an added one stands on a track *without* the block it was made after, the track is the same as one on which that block was replaced, and
+  its pillars are the game's.
+- **By number, not by kind,** the game treats 0x39, which it loads first, and 0x2d, whose pillars stop above a 0x39 ([tracks.md](tracks.md) 3.4). An own kind of one of them has its number, so the same holds for it.
 
 ### 2.6 Car and meshes
 
@@ -278,7 +290,7 @@ side friction, steering when fast, when slow, angular friction, drag; then the 5
 first use; per mesh: number of vertices, x, y, z of each; number of triangles, three vertex numbers of each; a surface for each triangle, -1 for none; 0 without a
 grid, else 1, cells in x, y, z, origin, cells per unit (three i64), where each cell's triangles begin and where the last end, and the triangles
 of all cells. **A mesh is counted once for each name without its variant** (`_dup`), names compared without regard to case. So each own kind has meshes of its own, one for each height it stands at, even where it is driven on the game's
-shape (2.5).
+shape, and pillars of its own only where 2.5 gives them a name of their own.
 
 **A drive with changed physics is never written**, not even without the block: the game's format cannot say that its time is not real.
 Track, kind and balloon variant are not asked for when writing. They are those of the world that was driven in.
