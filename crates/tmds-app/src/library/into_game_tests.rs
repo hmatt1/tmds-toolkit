@@ -370,6 +370,42 @@ fn hills_go_into_a_copy_of_the_game() {
     a.says("Which one should all of them be there?");
 }
 
+/// Writes what `tests/browser/visits.py` brings along into `TMDS_RENDER_DIR`: a track with a hill in three places, that block, a save, and both copies as this computer makes them. The browser's
+/// have to be the same.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR, writes files"]
+fn write_files_for_browser_visits_into_the_game() {
+    let out = std::path::PathBuf::from(std::env::var_os("TMDS_RENDER_DIR").expect("a folder"));
+    let mut a = with_game(&Memory::default());
+    a.call(
+        "build.copy",
+        json!({ "of": OF, "name": NAME, "open": true }),
+    );
+    a.rest();
+    let low = hill("Low one", 1, 80);
+    a.wear(&low, 0, 3);
+    let track = a.app.host.shell().session().track_file(1);
+    let write = |name: &str, bytes: &[u8]| std::fs::write(out.join(name), bytes).expect("writes");
+    write("hills.tmdstrack", &track.expect("its file"));
+    write("hill.tmdsblock", &low.write().expect("a file"));
+    let save = with_tracks(&["ONE"]);
+    write("made-up.sav", &save);
+    a.open_the_page();
+    let dir = Folder::new("for the browser");
+    a.pick_save(&dir.file("TrackMania.sav", &save));
+    a.press("\"Low one\", now in 3 places");
+    a.turns(2);
+    a.looked_at();
+    a.press("Make both copies");
+    a.looked_at();
+    a.says("Both copies are ready");
+    for ending in ["nds", "sav"] {
+        let made = dir.0.join(format!("trackmania-ds with my track.{ending}"));
+        let made = std::fs::read(made).expect("the copy");
+        write(&format!("as-on-the-desktop.{ending}"), &made);
+    }
+}
+
 /// From the page of a block: a copy of the game, and of the save if somebody wants to go on with that.
 #[test]
 #[ignore = "needs TMDS_ROM"]

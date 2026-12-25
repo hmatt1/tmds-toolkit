@@ -1,4 +1,5 @@
-"""Visits for what somebody brings along, in real Chrome and Edge: the tries of a training, and a track of TrackMania Nations Forever.
+"""Visits for what somebody brings along and takes away, in real Chrome and Edge: the tries of a training, a track of TrackMania Nations Forever, and a track with a
+hill that goes *Into the real game*.
 
     TMDS_ROM=path/to/rom.nds TMDS_RENDER_DIR=out cargo test -p tmds-app write_files_for_browser_visits -- --ignored
     cd crates/tmds-app
@@ -6,13 +7,16 @@
     cd ../..
     python crates/tmds-app/tests/browser/visits.py target/browser-tests --rom path/to/rom.nds --files out
 
-Both files are made up by that test. Each visit has a profile of its own, and comes back once: what was stored has to be there then. Whatever a page writes into
+All files are made up by those tests, and the copies for the real game are made there by the desktop app as well: what the browser downloads has to be the same. Of
+the copy of the game, which is as large as the game, it is printed how long the page stands still and what becomes of the memory. **It is a copy of your game:** the
+folder of `--files` is for yourself, and each download goes as soon as it has been compared. Each visit has a profile of its own, and comes back once: what was stored has to be there then. Whatever a page writes into
 its console must not name a file. Without windows, muted, from 127.0.0.1. `--keep` keeps pictures in a folder. Nothing leaves this computer.
 
 **What is called how, and which way leads there, is only in `NAMES` and `WAYS`:** when the app is arranged in another way, nothing else has to change here.
 """
 
 import argparse
+import hashlib
 import os
 import re
 import shutil
@@ -50,6 +54,17 @@ NAMES = {
     "first gap": "Show the first gap",
     "fill it": "Put plain road here",
     "stored": "Stored on this device",
+    # The page of a track that somebody has given away, and the builder's menu.
+    "open a track": "Open this track",
+    "build on it": "Build on it",
+    "builder": "Test drive",
+    "more": "More",
+    # Its page, and what is on it.
+    "real game": "Into the real game",
+    "pick a save": "Pick your save",
+    "pick another save": "Pick another one",
+    "new game": "Download the new game",
+    "new save": "Download the new save",
 }
 
 
@@ -72,14 +87,40 @@ def to_the_training(p):
     to_the_ghosts(p)
 
 
-WAYS = {"library": to_the_library, "ghosts": to_the_ghosts, "training": to_the_training}
+def to_the_real_game(p):
+    """From a track of one's own that is open: over the builder."""
+    click(p, NAMES["build on it"])
+    p.until(NAMES["builder"])
+    click(p, NAMES["more"], exact=False)
+    click(p, NAMES["real game"])
+
+
+WAYS = {"library": to_the_library, "ghosts": to_the_ghosts, "training": to_the_training, "real game": to_the_real_game}
 
 # What the page writes into its console, from its first line on.
 LISTEN = """window.tmdsSaid = [];
 for (const kind of ['info', 'log', 'warn', 'error', 'debug']) {
   const before = console[kind].bind(console);
   console[kind] = (...a) => { window.tmdsSaid.push(a.join(' ')); before(...a); };
-}"""
+}
+// The program's own memory, and the longest time between two pictures.
+for (const way of ['instantiate', 'instantiateStreaming']) {
+  const before = WebAssembly[way].bind(WebAssembly);
+  WebAssembly[way] = async (...a) => {
+    const made = await before(...a);
+    window.tmdsMemory = (made.instance ?? made).exports.memory;
+    return made;
+  };
+}
+let last = performance.now();
+window.tmdsStill = 0;
+const picture = () => {
+  const now = performance.now();
+  window.tmdsStill = Math.max(window.tmdsStill, now - last);
+  last = now;
+  requestAnimationFrame(picture);
+};
+requestAnimationFrame(picture);"""
 
 DROP = """(async () => {
   const file = await (await fetch('/ghost')).blob();
@@ -190,7 +231,169 @@ def nations(p, files, shot):
     nothing_personal(p)
 
 
-VISITS = {"training": training, "nations": nations}
+def pick(p, file, how="pick a save"):
+    """Picks a file from the disk. The browser gives us the system's dialog, which would else open now."""
+    p.ask("Page.setInterceptFileChooserDialog", enabled=True)
+    p.events.clear()
+    click(p, NAMES[how])
+    end = time.time() + 10
+    while not (opened := [e for e in p.events if e["method"] == "Page.fileChooserOpened"]):
+        if time.time() > end:
+            raise RuntimeError("no dialog opens")
+        time.sleep(0.05)
+        p.seen()
+    p.ask("DOM.setFileInputFiles", files=[file], backendNodeId=opened[0]["params"]["backendNodeId"])
+    p.until("It has 1 track of your own, and room for 59 more.")
+
+
+def begun(p):
+    """The downloads since somebody has last looked, by what the browser says of them."""
+    p.seen()
+    return [e["params"] for e in p.events if e["method"] == "Browser.downloadWillBegin"]
+
+
+def arrives(p, folder, name):
+    """The only download that has begun, once it is whole."""
+    end = time.time() + 60
+    while time.time() < end:
+        states = [e["params"] for e in p.events if e["method"] == "Browser.downloadProgress"]
+        if any(s["state"] == "completed" for s in states):
+            break
+        if any(s["state"] == "canceled" for s in states):
+            raise RuntimeError(f"the browser has stopped the download of {name}")
+        begun(p)
+        time.sleep(0.05)
+    all_of = begun(p)
+    if [d["suggestedFilename"] for d in all_of] != [name]:
+        raise RuntimeError(f"not {name} has come, but {all_of}")
+    file = os.path.join(folder, all_of[0]["guid"])
+    with open(file, "rb") as f:
+        whole = f.read()
+    os.remove(file)
+    p.events.clear()
+    return whole
+
+
+def of_the_browser(p):
+    """What all of this browser's processes have for themselves, in MB. None where nobody tells."""
+    if sys.platform != "win32":
+        return None
+    find = """$all = Get-CimInstance Win32_Process; $own = @(%d); do { $n = $own.Count; $own = @($all | Where-Object { $own -contains $_.ProcessId -or $own -contains $_.ParentProcessId } | ForEach-Object ProcessId) } while ($own.Count -ne $n)
+      ($all | Where-Object { $own -contains $_.ProcessId } | Measure-Object PrivatePageCount -Sum).Sum / 1MB"""
+    out = subprocess.run(["powershell", "-NoProfile", "-Command", find % p.process], capture_output=True, text=True).stdout
+    return round(float(out.strip().replace(",", ".")))
+
+
+def memory(p):
+    """The program's own, and all of the browser's, in MB, after the browser has tidied up."""
+    p.ask("HeapProfiler.collectGarbage")
+    time.sleep(1.5)
+    return p.run("Math.round(window.tmdsMemory.buffer.byteLength / 1048576)"), of_the_browser(p)
+
+
+def facts(file):
+    with open(file, "rb") as f:
+        return hashlib.sha1(f.read()).hexdigest(), os.stat(file).st_mtime_ns
+
+
+def to_the_game(p, files, shot):
+    """A track with a hill goes into copies of a save and of the game. Without a save, with one that is gone, and without the game nothing comes, and it is said why."""
+    theirs = {}
+    for ending in ("nds", "sav"):
+        with open(os.path.join(files, f"as-on-the-desktop.{ending}"), "rb") as f:
+            theirs[ending] = f.read()
+    down, own = os.path.join(p.folder, "downloads"), os.path.join(p.folder, "PERSONAL NAME.sav")
+    os.makedirs(down)
+    shutil.copy(os.path.join(files, "made-up.sav"), own)
+    # An hour ago, or the page wonders whether the game is still running.
+    os.utime(own, (time.time() - 3600,) * 2)
+    before = facts(own)
+    p.ask("Browser.setDownloadBehavior", behavior="allowAndName", downloadPath=down, eventsEnabled=True)
+    name = "trackmania-ds with my track"
+
+    # Without the game there is no way there: neither from a track nor from a block.
+    come(p)
+    p.until(NAMES["start"], seconds=60)
+    bring(p, os.path.join(files, "hills.tmdstrack"), "PERSONAL NAME.tmdstrack")
+    p.until("Add your game, and you can open it: the blocks come from there.")
+    never(p, NAMES["real game"])
+    bring(p, os.path.join(files, "hill.tmdsblock"), "PERSONAL NAME.tmdsblock")
+    p.until("Add your game, and you can use this block on its tracks.")
+    click(p, NAMES["real game"])
+    time.sleep(0.5)
+    never(p, "Here you make a copy")
+    shot("no_game")
+
+    p.run(ADD)
+    p.until(NAMES["game is stored"], seconds=60)
+    click(p, "OK")
+    bring(p, os.path.join(files, "hills.tmdstrack"), "PERSONAL NAME.tmdstrack")
+    click(p, NAMES["open a track"])
+    WAYS["real game"](p)
+    p.until("So you get two new files")
+    click(p, '"Low one", now in 3 places')
+    # Without a save neither button does anything.
+    p.until("Pick your save first.")
+    for button in ("new game", "new save"):
+        click(p, NAMES[button])
+    time.sleep(0.5)
+    if begun(p):
+        raise RuntimeError(f"without a save there is {begun(p)}")
+    shot("no_save")
+    pick(p, own)
+    p.until("It goes into the first free place of your save.")
+    shot("ready")
+
+    # The copy of the game, three times: what the first one takes may stay, but the others must not add to it.
+    took, sizes = [], [memory(p)]
+    p.events.clear()
+    for _ in range(3):
+        p.run("window.tmdsStill = 0")
+        click(p, NAMES["new game"])
+        copy = arrives(p, down, name + ".nds")
+        time.sleep(0.5)
+        took.append(round(p.run("window.tmdsStill")))
+        if copy != theirs["nds"]:
+            raise RuntimeError(f"the copy of the game has {len(copy)} bytes, and is not the desktop's")
+        sizes.append(memory(p))
+    p.until("One of the two files is on its way. The other one is still missing.")
+    words = f"{len(copy) >> 20} MB, the page stands still for {took} ms; the program has {[a for a, _ in sizes]} MB, the browser {[b for _, b in sizes]} MB"
+    if sizes[-1][0] > sizes[1][0]:
+        raise RuntimeError(f"each copy takes more memory: {words}")
+
+    # The save is gone from the disk before it is wanted: nothing comes, and the page says why.
+    away = own + ".away"
+    os.rename(own, away)
+    click(p, NAMES["new save"])
+    p.until("There is no copy. Your browser can't read the file any more.")
+    p.until("Your own files were not changed.")
+    shot("save_gone")
+    if begun(p):
+        raise RuntimeError("a copy of a save that is gone")
+    os.rename(away, own)
+    pick(p, own, "pick another save")
+    click(p, NAMES["new save"])
+    save = arrives(p, down, name + ".sav")
+    p.until("Your browser is downloading both copies")
+    shot("both")
+    # The day in it is the browser's, by the person's own clock. So that and its check values may differ, and nothing else.
+    other = [i for i, (a, b) in enumerate(zip(save, theirs["sav"])) if a != b]
+    if len(save) != len(theirs["sav"]) or len(other) > 32:
+        raise RuntimeError(f"the copy of the save has {len(save)} bytes, and {len(other)} are not the desktop's")
+    if facts(own) != before:
+        raise RuntimeError("somebody has touched the person's own save")
+    with open(own, "rb") as f:
+        if f.read() == save:
+            raise RuntimeError("the copy has nothing new in it")
+    nothing_personal(p)
+    # The game in the library is what it was: it opens the next time, and is checked there.
+    come(p)
+    p.until(NAMES["builder"], seconds=60)
+    nothing_personal(p)
+    return f"{words}. {len(other)} bytes of the save are of another day"
+
+
+VISITS = {"training": training, "nations": nations, "real game": to_the_game}
 
 
 def main():
@@ -200,6 +403,7 @@ def main():
     a.add_argument("--files", required=True, help="the folder that the test has written into")
     a.add_argument("--only", help="one browser")
     a.add_argument("--visit", choices=VISITS, help="only this one")
+    a.add_argument("--slow", type=float, default=1, help="the browser slows its processor down so many times")
     a.add_argument("--keep", help="a folder for pictures, outside the repository")
     a.add_argument("--port", type=int, default=PORT, help="where the pages come from; a free one if it is taken")
     a = a.parse_args()
@@ -221,16 +425,18 @@ def main():
             page, start = None, time.time()
             try:
                 page = Page(profile)
+                page.process, page.folder = process.pid, profile
                 page.ask("Page.enable")
                 page.ask("Page.addScriptToEvaluateOnNewDocument", source=LISTEN)
-                visit(page, a.files, lambda n: page.shot(a.keep, f"{name}_{what}_{n}"))
-                print(f"{name}, {what}: ok, {time.time() - start:.0f} s", flush=True)
+                page.ask("Emulation.setCPUThrottlingRate", rate=a.slow)
+                said = visit(page, a.files, lambda n: page.shot(a.keep, f"{name}_{what}_{n}".replace(" ", "_")))
+                print(f"{name}, {what}: ok, {time.time() - start:.0f} s", f"\n  {said}" if said else "", flush=True)
             except Exception as e:  # noqa: BLE001
                 failed += 1
                 print(f"{name}, {what}: FAILED: {e}", flush=True)
                 if page:
                     try:
-                        page.shot(a.keep, f"{name}_{what}_failed")
+                        page.shot(a.keep, f"{name}_{what}_failed".replace(" ", "_"))
                     except Exception:  # noqa: BLE001
                         pass
             finally:

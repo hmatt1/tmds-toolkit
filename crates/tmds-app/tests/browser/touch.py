@@ -71,6 +71,8 @@ class Page:
             pass
         self.n = 0
         self.fingers = {}
+        # What the browser has said without being asked.
+        self.events = []
 
     def read(self):
         whole = b""
@@ -94,6 +96,8 @@ class Page:
         self.s.sendall(head + mask + bytes(c ^ mask[i % 4] for i, c in enumerate(text)))
         while True:
             got = self.read()
+            if "method" in got:
+                self.events.append(got)
             if got.get("id") == self.n:
                 if "error" in got:
                     raise RuntimeError(f"{method}: {got['error']}")
