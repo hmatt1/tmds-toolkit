@@ -4,6 +4,8 @@ name: Python
 
 on:
   workflow_dispatch:
+  # downloads.yml runs the same before it builds anything.
+  workflow_call:
   push:
     paths:
       - "crates/tmds-py/**"
@@ -15,6 +17,7 @@ on:
       # The guide's own steps are a test (tests/test_ppo.py).
       - "docs/training.md"
       - "tools/wheel.py"
+      - "tools/wheel.txt"
       - "tools/licences.py"
       - "tools/downloads/pack.py"
       - ".github/workflows/python.yml"
@@ -29,6 +32,7 @@ on:
       # The guide's own steps are a test (tests/test_ppo.py).
       - "docs/training.md"
       - "tools/wheel.py"
+      - "tools/wheel.txt"
       - "tools/licences.py"
       - "tools/downloads/pack.py"
       - ".github/workflows/python.yml"
@@ -104,7 +108,7 @@ jobs:
           assert pack.check() == len(pack) > 200 and (pack.rows["end"] == 1).any(), len(pack)
           EOF
 
-  # One file for `pip install`, for whoever has neither Git nor Rust. It is kept with the run for some days, for people with an account at GitHub; nothing is published.
+  # Other names than in downloads.yml, which calls this in the same run. One file for `pip install`, for whoever has neither Git nor Rust. It is kept with the run for some days, for people with an account at GitHub; nothing is published.
   wheel-windows:
     runs-on: windows-latest
     timeout-minutes: 30
@@ -114,11 +118,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install maturin==1.17.0
+      - run: |
+          python -m pip install --require-hashes --only-binary :all: -r tools/wheel.txt
       - run: python tools/wheel.py --out out --try
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: wheel-windows
+          name: tried-wheel-windows
           path: out
           if-no-files-found: error
           retention-days: 14
@@ -139,11 +144,11 @@ jobs:
           rustup toolchain install && rustup show
       - run: |
           python3.12 -m venv /tmp/build
-          /tmp/build/bin/pip install maturin==1.17.0
+          /tmp/build/bin/pip install --require-hashes --only-binary :all: -r tools/wheel.txt
           /tmp/build/bin/python tools/wheel.py --out out --try
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: wheel-linux
+          name: tried-wheel-linux
           path: out
           if-no-files-found: error
           retention-days: 14

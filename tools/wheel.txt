@@ -1,0 +1,4 @@
+# What builds the wheels (tools/wheel.py), and nothing else: these files for Linux and Windows. `pip install --require-hashes` takes no others.
+maturin==1.17.0 \
+    --hash=sha256:cb2693312e57dd97d291f8c6bad9527959ae887aeb121432367be487d45c0f07 \
+    --hash=sha256:3754a0494425e8e7e028c7b6d218dcbc4f2b6f0a2e43591753dcf00736fc794c

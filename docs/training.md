@@ -2,14 +2,14 @@
 
 A program learns to drive TrackMania DS by itself: 256 cars try at once, at first with buttons at random. Nobody shows it how. You need **Python 3.11 or newer** and **your own game file**, which stays on your computer.
 
-**1. Install it,** into a folder of its own, `tmds`:
+**1. Install it.** Download `tmds_py-…-win_amd64.whl` from the [newest release](https://github.com/hmatt1/tmds-toolkit/releases/latest), open a terminal in that folder, and type, with the file's whole name:
 
 ```powershell
 python -m venv tmds
-tmds\Scripts\pip install "tmds-py[train] @ git+https://github.com/hmatt1/tmds-toolkit#subdirectory=crates/tmds-py"
+tmds\Scripts\pip install "tmds_py-….whl[train]"
 ```
 
-This builds it, for which it needs [Git and Rust](#what-the-installation-needs). If somebody has given you a ready-made `tmds_py-….whl`, you need neither: `tmds\Scripts\pip install "tmds_py-….whl[train]"`.
+Everything goes into the folder `tmds`. No release there yet? Then [build it from the repository](#build-it-yourself), also with one command.
 
 **2. Train it** on the race Stadium B1:
 
@@ -22,12 +22,12 @@ tmds\Scripts\tmds-train --track "Stadium B1"
 
 **3. Watch it learn.** Open the [toolkit](https://hmatt1.github.io/tmds-toolkit/) with your game and add the file `tries.ghostpack` from the folder `runs`, which is now beside `tmds`: up to 1000 tries of the training drive at once, from the first crash to the best drive.
 
-*On Linux: `python3 -m venv tmds`, `tmds/bin/pip`, `export TMDS_ROM="/path/to/…"` and `tmds/bin/tmds-train`. Without the game: leave out `--track`, and it learns on a small made-up track, which the toolkit can't show.*
+*On Linux it is the file with `manylinux`, `python3 -m venv tmds`, `tmds/bin/pip`, `export TMDS_ROM="/path/to/…"` and `tmds/bin/tmds-train`. Without the game: leave out `--track`, and it learns on a small made-up track, which the toolkit can't show.*
 
 ---
 
 **More:** [while it trains](#while-it-trains) · [which tracks work](#which-tracks-work) · [pick what it sees, what it is paid for, and when a try ends](#pick-what-it-sees-what-it-is-paid-for-and-when-a-try-ends) · [what is in the folder](#what-is-in-the-folder) · [the words](#the-words) · [make it your own](#make-it-your-own) ·
-[what the installation needs](#what-the-installation-needs) · [with an NVIDIA card](#with-an-nvidia-card) · [if something goes wrong](#if-something-goes-wrong)
+[build it yourself](#build-it-yourself) · [with an NVIDIA card](#with-an-nvidia-card) · [if something goes wrong](#if-something-goes-wrong)
 
 From here on only `tmds-train` is written. It is in `tmds\Scripts` (on Linux `tmds/bin`).
 
@@ -207,15 +207,24 @@ What there is to know about the cars, such as `cars.steps_in_air`, is [in a tabl
 The environments follow [Gymnasium](https://gymnasium.farama.org/) 1.1 or newer, so other training programs can use them as well: `gym.make_vec("tmds/Beginner-v1", num_envs=256, tracks="Stadium B1", flat=True)`. CleanRL's own files need the older 0.29.1, so they can't run in the same
 Python environment. How all of it works: [studio/training.md](studio/training.md).
 
-## What the installation needs
+## Build it yourself
 
-To build it:
+The newest state, straight from the repository:
+
+```powershell
+python -m venv tmds
+tmds\Scripts\pip install "tmds-py[train] @ git+https://github.com/hmatt1/tmds-toolkit#subdirectory=crates/tmds-py"
+```
+
+This needs
 
 - **[Git](https://git-scm.com/)**
 - **[Rust](https://rustup.rs/)**
 - **a C compiler.** On Windows the [Build Tools for Visual Studio](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with *Desktop development with C++* (Rust's installer offers them, too); on Linux `sudo apt install build-essential python3-venv` or the like
 
-It takes some minutes, once: on Windows 150 MB are fetched and 750 MB stay in the folder `tmds`, nearly all of it [PyTorch](https://pytorch.org/). Delete the folder, and it is gone.
+and takes a few minutes, once.
+
+**In both ways** 150 MB are fetched on Windows and 750 MB stay in the folder `tmds`, nearly all of it [PyTorch](https://pytorch.org/). Delete the folder, and it is gone.
 
 **On Linux** pip's usual PyTorch brings several gigabytes for graphics cards. Fetch the one for the processor first:
 
@@ -223,7 +232,7 @@ It takes some minutes, once: on Windows 150 MB are fetched and 750 MB stay in th
 tmds/bin/pip install torch --index-url https://download.pytorch.org/whl/cpu
 ```
 
-**A ready-made file** of your own, for somebody who has neither Git nor Rust: in a copy of the repository `pip install maturin`, then `python tools/wheel.py`. It is in `dist`, 1.2 MB, for Windows or Linux, whichever you are on.
+**The ready-made file** of the newest state, for somebody who has neither Git nor Rust: in a copy of the repository `pip install -r tools/wheel.txt`, then `python tools/wheel.py`. It is in `dist`, 1.2 MB, for Windows or Linux, whichever you are on.
 
 ## With an NVIDIA card
 
@@ -244,5 +253,5 @@ The first line of a training says what runs where. With a card too old for the b
 | `it needs your own ROM` | Say where your game is, in the same window: step 2 |
 | `there is no track …` | Tracks are called as in the toolkit: `"Stadium B1"`, with quotes |
 | `cargo` or `rustc` is not found while installing | Install Rust, and open a new window |
-| `link.exe` is not found | The C compiler is missing: [above](#what-the-installation-needs) |
+| `link.exe` is not found | The C compiler is missing: [above](#build-it-yourself) |
 | `0% finished` until the end | [Many tracks don't work yet](#which-tracks-work). On Stadium B1 try `--seed 2` |

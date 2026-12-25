@@ -47,14 +47,14 @@ reputation" for programs that people start. So it may say no to a young project.
 `.github/workflows/downloads.yml`. **Only by hand** (*Actions*, *Downloads*, *Run workflow*), and it asks for the version. It ends with a **draft** of a release: only those who may write to the repository see it. A person reads it, tries the file, and presses *Publish*, or deletes it.
 
 1. The version is the one in `Cargo.toml`, and there is no release of it. No answer is not "there is none".
-2. The same tests as for every push (`ci.yml`, called from here).
-3. Windows: `tools/downloads/pack.py`, the same script as on anybody's computer. Linux: the same with `--practice`, which keeps nothing. Nothing waits for that one.
+2. The same tests as for every push (`ci.yml` and `python.yml`, called from here).
+3. Windows: `tools/downloads/pack.py`, the same script as on anybody's computer. The Python package for Windows and Linux: `tools/wheel.py`. The app for Linux: the same with `--practice`, which keeps nothing. Nothing waits for that one.
 4. **The owner is asked.** Then the draft, with the checksum and the text from `tools/downloads/notes.md`. It stops if there is a draft of this version already.
 5. Only if somebody has asked for it: **the owner is asked again,** when the draft has been tried, and then GitHub vouches for the file.
 
 **Before the first run,** in *Settings*, *Environments*: one called `downloads`, with the owner as *required reviewer*. The workflow looks whether it is there and stops if not, as GitHub would make one that asks nobody.
 
-**What one job can do to another.** All jobs of a run share the place where files are passed on, so one that has been tampered with could swap the archive. Therefore the job that builds it says its SHA-256 itself, and the two that follow compare. Those two run nothing that was built, and each has only the right that it needs. The actions in this workflow are
+**What one job can do to another.** All jobs of a run share the place where files are passed on, so one that has been tampered with could swap the archive. Therefore each job that builds says the SHA-256 of its files itself, and the two that follow compare. Those two run nothing that was built, and each has only the right that it needs. The actions in this workflow are
 GitHub's own, named by their commits, as a tag can be moved. The tests use two by others (`Swatinem/rust-cache`, `taiki-e/install-action`); they have no rights, and what is built for the download uses neither them nor any cache.
 
 **GitHub shows *Run workflow* only for workflows that are on `main`.** So it has to be there before it can be tried, also for another branch. That publishes nothing. The first run is the first time that the Linux part is tried at all: expect to mend something.
@@ -99,7 +99,9 @@ We are no lawyers. The ways, as we see them:
 ## The Python package
 
 `tools/wheel.py` builds `tmds_py-0.1.0-cp311-abi3-….whl` for Windows and Linux, 1.2 MB each, with the same care: no path of a computer, no library that is not everywhere, everybody's licences in it. One file does for every Python from 3.11 on. The workflow *Python* builds both and keeps them for 14 days, for people with an account at GitHub.
-**They are not in the draft of a release yet.** With them a beginner would need neither Git nor Rust ([training.md](../training.md)). None of the libraries in them has an open question like the one above.
+**They are in the draft of a release** beside the Windows archive, so a beginner needs neither Git nor Rust ([training.md](../training.md)). None of the libraries in them has an open question like the one above.
+
+**maturin builds them,** the only program from elsewhere that touches what is handed out: `tools/wheel.txt` has the checksums of the two files that may be used, so nobody can swap it. For another version, look it up and change both. The job that builds a wheel does not try it, as that would run numpy and others beside the finished file; `python.yml` tries the same wheel, and has to be through before.
 
 ## Version numbers
 
