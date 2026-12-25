@@ -3,7 +3,7 @@
 Make a block of your own without Blender, drive over it a second later, and in the end put it into a copy of the real game. The plan it belongs to: [tracks-and-blocks.md](tracks-and-blocks.md) (M23, T3.1 to T3.4). The file and what a drive on it means: [own-blocks.md](own-blocks.md). What the real game takes: [real-ds.md](real-ds.md).
 `track-builder.md` and `model-import.md` are on the branches `track-builder` and `models`.
 
-**State: decided (12); the owner sees the sketches and may still turn 1, 3 or 5 round. Built, without a window: the lifting rule (2.1), the trial car (4.1). Both were held against the real game (2.3).** Not yet: the window, *Ground*, *Put on*, *Paint*, the recipe in the file.
+**State: decided (12); the owner sees the sketches and may still turn 1, 3 or 5 round. Built, without a window: the lifting rule (2.1), the ready shapes (1.3), another ground (2.4), the trial car (4.1). Both rules were held against the real game (2.3).** Not yet: the window, holes, *Put on*, *Paint*, the recipe in the file.
 **(tried)** was tried for this page: with our simulation, full throttle, straight on. **(real game)** was compared with it in an emulator. **(read)** is from the code, **(?)** is a guess.
 
 ## In short
@@ -23,7 +23,7 @@ Make a block of your own without Blender, drive over it a second later, and in t
 | | Tool | What it does | Gives |
 |---|---|---|---|
 | **1** | **Shape** | ready shapes with one click: *Hill, Ramp, Jump, Waves, Table, Bank, Dip, Flat*, with height and length. Then points that can be pulled | hills, dips, ramps, banked roads |
-| **2** | **Ground** | click fields of 4 x 4 m: *Road, Grass, Gravel, Sand, Boost, Brake, Hole* | another grip, boosts, gaps |
+| **2** | **Ground** | click fields of 4 x 4 m: *Road, Grass, Gravel, Sand, Boost, Engine off, Hole* | another grip, boosts, gaps |
 | **3** | **Put on** | a *wall*, a *ramp*, a *box* on the fields: length, width, height, quarter turns | obstacles, narrow places, kickers |
 | **4** | **Paint** | a picture or a colour for each field, and for the kerbs | one's own look |
 
@@ -32,8 +32,9 @@ Make a block of your own without Blender, drive over it a second later, and in t
 ### 1.1 What the game does not have
 
 - **Ice.** It knows twelve grounds, but only grass, gravel and sand have numbers of their own ([cars.md](../formats/cars.md) 5.5). Dirt, wood and stone drive like road, so they are under *Paint*. **The most slippery is grass,** with 30 % of the grip; sand has 50 %, gravel 80 % but steers badly. An "ice" would be grass that is painted white. A real one would need another car physics, and no drive on it would hold in the real game.
+- **A brake.** What looks like one is the game's *speed trap*: once a wheel has touched it the engine is off until the next boost or checkpoint. So it is called *Engine off* here.
 - **A dip in the ground.** Below every track lies a floor at height 0 that nobody sees ([collision.md](../formats/collision.md) 4.5). A car in a dip on the ground hits it: in 3 of 12 tries it got stuck, in most others it banged against it (tried). **One level up a dip works,** and so does a hole.
-  - So a block has both forms, as in the game, and one edit is for both: **what is below 0 is simply level in the form for the ground.** *Dip* and *Hole* are grey there, and say why in one sentence.
+  - So a block has both forms, as in the game, and one edit is for both: **what is below 0 is simply level in the form for the ground.** *Dip* and *Hole* are grey there, and say why in one sentence. **They are grey for a block that is the same at both heights as well** (`can_dip`), as that counts as standing on the ground: Rally's plain road is one, its castle road is not.
   - A hole one level up: up to 8 m long a car gets over it at each speed that was tried, at most with one bump; at 16 m its body bangs against the far edge (tried).
 
 ### 1.2 How coarse
@@ -59,9 +60,29 @@ Make a block of your own without Blender, drive over it a second later, and in t
 
 *Flies* lands well. One level up it is nearly the same. A landing is a delicate thing: a little faster or higher, and it comes out otherwise, so a table is no rule; the trial car is (4.1).
 
-So *Hill* begins with 1 m, which drives well with each car at each of these speeds. Higher ones are no mistake, jumps are fun; but one should see it before driving (4). A ramp that ends in the air and lands on level road hits from 2 m on, at each speed. *Jump* has a slope to land on: at 1 m nothing hits, at 2 m the body still touches once. *Bank*, with one side 2 m up, drives well up to 182 km/h, and hits once at 259 (all tried).
+Higher ones than 1 m are no mistake, jumps are fun; but one should see it before driving (4).
 
 **Heights:** steps of 0.5 m, with Shift 0.1 m; kept in whole centimetres, or a bank would not rise evenly. **From 0 to 11 m,** and one level up from -5 m. Above 12 m the game does not find the block under the car any more ([real-ds.md](real-ds.md) 2.1); up to 11.5 m the car drove along the top, at 13 m it sank into it and banged about, at 16 m up to 3 m deep (tried).
+
+### 1.3 The ready shapes
+
+**Built:** `blocks/lift/ready.rs`: a shape, a height, a length and the way a car goes give the heights of all points. **What a first click makes drives well:** on the plain straight of each environment each car gets over it at all three speeds, on the ground and one level up, and its body never touches the road (`the_ready_shapes`). One set of numbers does for all three environments.
+
+| Shape | First click | What it is | Up to where all is well at all speeds, 32 m long |
+|---|---|---|---|
+| Hill | 1 m, 32 m long | round | 1 m |
+| Ramp | 1 m, 32 m | evenly up, and down within the last 4 m: one flies off its end | 1 m; from the other end Stadium's and Desert's cars hit it hard, Rally's bumps |
+| Jump | 1.5 m, 32 m | evenly up to an edge and evenly down, a slope to land on | 1.5 m; Desert and Rally 2 m |
+| Waves | 0.5 m, 16 m each | round, all along the block | 0.8 m |
+| Table | 1 m, 32 m | up, 8 m level, down | 1 m; Desert and Rally 1.5 m |
+| Bank | 1.5 m, 32 m | the right side goes up, level at both ends | 1.5 m |
+| Dip | 1 m, 32 m | down, 8 m level, up | 1 m |
+| Flat | | takes the heights away | |
+
+- **Shorter is harder:** a hill of 1 m that is 16 m long makes the fastest of Stadium and Desert hit hard, one of 8 m all cars at the two higher speeds. Lengths go in steps of 8 m, from 8 m up to the whole block.
+- **On the blocks to begin with** (2.2, without a role, 16, 35 and 33 forms) a first click drives well too, but for *Jump* on two forms each in Stadium (the boost) and Desert, *Dip* on two in Desert, and two of Rally's, 0x4e and 0x2f. The trial car says so there.
+- **Even slopes stay even:** a ramp of 1 m becomes 98 cm, 14 for each field. Rounded point by point it bent by 1 cm at each, and that cost 96 polygons instead of 40, and for *Jump* 112 instead of 28.
+- **The recipe has only the heights.** The shapes may get better at any time, and no drive hangs on them. `Ready::find` sees from the heights which shape they are, so the sliders are right again when somebody comes back.
 
 ## 2. Look and ground
 
@@ -130,12 +151,38 @@ It does so with what is seen, with what is driven on, and with both again for th
 
 ### 2.3 In the real game
 
-Five copies of the game with a lifted straight, made by this rule and `Shape::build`, their file byte for byte in the copy: 1 m and 3 m in Stadium, a bank and a pulled point together (every field folded), 2 m in Desert and in Rally. Thirteen drives in melonDS, 12 818 steps, **3 473 678 numbers, no difference** to the simulation (`lifted_blocks_agree_with_the_real_game`; [oracle.md](../oracle.md), M23).
+**25 drives in melonDS over eleven copies, 22 506 steps, 6 099 126 numbers, no difference** to the simulation (`lifted_blocks_agree_with_the_real_game`; [oracle.md](../oracle.md), M23). The lifts first: five copies of the game with a lifted straight, made by this rule and `Shape::build`, their file byte for byte in the copy: 1 m and 3 m in Stadium, a bank and a pulled point together (every field folded), 2 m in Desert and in Rally. Then the ground (2.4), two copies for each environment: a hill of 1 m with the engine off, grass, gravel, sand and a boost one after the other, and a level road of gravel and sand. (These six were only driven: their look is still the road's, since nothing writes other pictures into a copy yet.)
 
-**It looks right there too:** kerbs, pictures and light go along, near and far, and there is no gap at the ends. What one sees when one looks for it:
+**The lifts look right there too:** kerbs, pictures and light go along, near and far, and there is no gap at the ends. What one sees when one looks for it:
 
 - **On Stadium's pale road a hill is hard to see** when one drives towards it: the light alone makes it. In the editor the points and lines show it.
 - The closed sides have streaks, as they repeat the colours of the edge. They look like concrete, boards and grass, and stay for now; that is only the look, so it can get better at any time.
+
+### 2.4 Another ground
+
+**Built:** `blocks/lift/ground.rs`, `change_block` and `change_look`. A field of 4 x 4 m is *Road, Grass, Gravel, Sand, Boost, Engine off,* or stays as it was.
+
+**Rule 1 of the ground is permanent (`GROUND_RULE`), and has a number of its own** beside the lifting rule's:
+
+- **Its edge:** the block is cut along each line on which the ground changes anywhere, all the way through. Four corners and two triangles for each field are all it needs: a strip across the straight makes 54 triangles out of 18, a single field 66.
+- **What gets it:** in its field everything that looks up and is flatter than 60 degrees, at any height: road, kerb, what is above a tunnel. The game has hardly any face near 60 degrees, and many between 40 and 55, which a smaller limit would have torn apart. How high it is lifted changes nothing.
+- **A loop stays a loop,** as the game holds the car to it by its surface. A side that closes a gap keeps the ground of its edge.
+- **What reaches beyond the block** belongs to its last field.
+- **Whoever paints the outer fields paints the kerb.** In Stadium the last 75 cm of road and the kerb are in the same field, and no simple rule tells them apart from Rally's banks of earth, which should be painted.
+- Seven files in `tests/data/ground-*.hzc`, in WebAssembly as well; with the game one checksum over all 314 blocks with three patterns. With something else on each field 23 large ones have too many triangles and are refused; with a strip or a single field none.
+
+**What the car makes of it** (tried, each ground, car and speed):
+
+- **At the seam nothing happens:** no jolt, no hit. The ground counts one update after a wheel has come onto it.
+- **Grass, gravel and sand count only with more than half of the wheels.** With two of four on it the road wins, and *nothing* is different. So a narrow strip beside the road does nothing until the car is on it with three.
+- **They cost grip, and hardly any speed:** 32 m of them take 3 to 11 km/h off a car that goes straight on. The trial car doesn't steer, so it says little about them.
+- **Boost: one wheel is enough, whichever way the car goes.** A field of 4 m gives up to 14 km/h, 32 m up to 45. Its arrows are only a picture.
+- **Engine off: one wheel, for a moment, and it stays off** until a boost or a checkpoint. The sentence for that has to be there before somebody uses it: *The engine stays off until the next boost or checkpoint.*
+
+**What is seen** (`picture.rs`; only the look, so it may change): a picture out of the person's own game, for each ground in each environment. Stadium's grass and Desert's sand are the landscape's, Rally has grass and gravel, and each has a boost and an engine-off of its own. The rest comes from another one's: Rally's grass in Desert, Desert's sand elsewhere, and Rally's gravel. In a copy for the real
+DS a borrowed picture takes room of its own.
+
+- Only what is driven on gets the picture, not the top of a lamp. **In some blocks of Desert and Rally the game shows the road more than 30 cm from where it is driven on** (rocks, cliffs, tunnels with a sunk floor); there the picture stays as it was in places, and the editor has to say so.
 
 ## 3. Joins
 
@@ -283,7 +330,7 @@ Four sketches were drawn by a script, with a road of our own and with the ways t
   "made": { "ground.hzc": "9c1e...", "raised.hzc": "77e0...", "ground.glb": "41b2..." } }
 ```
 
-(Two of nine rows of heights are shown. `ground`, `parts` and `paint` come with their steps, the first two with a rule of their own.)
+(Two of nine rows of heights are shown. `parts` and `paint` come with their steps, the first with a rule of its own.) Another ground: `"ground": { "rule": 1, "fields": [[null, "grass", ...], ...] }`, a row for each field by x and in it one for each by z, as the heights; `road`, `grass`, `gravel`, `sand`, `boost`, `engine-off`, or `null` for what is there.
 
 **What has to stay as it is for ever,** for the author of the file:
 
@@ -330,7 +377,7 @@ Everything the hand does, as in the builder. `own` is a proposal for the name: `
 | | Step | One can | Needs from others |
 |---|---|---|---|
 | **1** | **A hill, driven.** Rule and trial car: **built** | take a plain block of one cell; ready shapes, height, length, points; undo; the trial car; the test drive; find it again; use it on the track that is open; the line for the DS | `blocks`: writing and reading `.tmdsblock`. `models`: an own look on a track. `track-builder`: hand, camera, one value for undo. The library: a kind `block` |
-| **2** | **Ground** | grass, gravel, sand, boost, brake; one level up, with dips and holes | nobody |
+| **2** | **Ground.** Its rule: **built** | grass, gravel, sand, boost, engine off; one level up, with dips and holes | nobody |
 | **3** | **Put on and paint** | walls, ramps, boxes; pictures and colours; a picture dropped on a field | `models`: reading pictures |
 | **4** | **Beside the game's** | the block in the builder's list, next to the game's own; open ends; larger blocks, checkpoints; share the recipe | `track-builder` and `blocks`: way 2, `needs` 2 |
 | **5** | **Blender and back** | 6 | `models`: keeping models, notes for own blocks |
@@ -351,7 +398,6 @@ Everything the hand does, as in the builder. `own` is a proposal for the name: `
 **We don't know:**
 
 - How fast it is in a browser and on a phone. If the trial car is too slow while somebody pulls, it drives when they let go.
-- Which environment has a picture of grass, gravel or sand to use for nothing. In Stadium and Desert no block has such a ground at all; there it may cost a picture of its own.
 - *Put on* parts on a slope: not tried. Nor in the real game: a dip, a hill one level up, two lifted blocks beside each other, and a block of several cells.
 - A real console. All of this was an emulator.
 - Whether three speeds say enough. A block at the end of a curve is met at an angle.

@@ -22,5 +22,8 @@ pub use file::{
     Before, BlockFile, BlockId, BlockName, Day, FileError, Licence, MAX_FILE, MAX_LOOK, MadeFrom,
     Thing,
 };
-pub use lift::{LIFT_RULE, Lift, LiftError, lift_block, lift_ground, lift_look};
+pub use lift::{
+    Change, GROUND_RULE, Ground, Grounds, LIFT_RULE, Lift, LiftError, change_block, change_ground,
+    change_look, lift_block, lift_ground, lift_look,
+};
 pub use shape::{LeftOut, MAX_BYTES, MAX_REACH, MAX_TRIANGLES, SHAPE_WRITER, Shape, ShapeError};

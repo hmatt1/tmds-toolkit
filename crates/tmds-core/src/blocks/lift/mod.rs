@@ -11,7 +11,10 @@
 //! file as well, so its pieces are as permanent;** what `look.rs` does with them may get better, as no drive hangs on it.
 
 mod block;
+mod ground;
 mod look;
+mod picture;
+mod ready;
 #[cfg(test)]
 mod tests;
 
@@ -22,7 +25,10 @@ use crate::hzc::Hzc;
 use crate::tracks::fx::isqrt_u64;
 
 pub use block::*;
+pub use ground::{GROUND_RULE, Ground, Grounds, fields};
 pub use look::*;
+pub use picture::{Along, GroundPicture};
+pub use ready::{Kind, LENGTH_STEP, Ready};
 
 /// The rule that is written here.
 pub const LIFT_RULE: u32 = 1;
@@ -65,6 +71,8 @@ pub enum LiftError {
     Height(i16),
     #[error("{found} heights for {} x {} cells: there have to be {}", .cells[0], .cells[1], points(*.cells))]
     Points { cells: [u8; 2], found: usize },
+    #[error("{found} grounds for {} x {} cells: there have to be {}", .cells[0], .cells[1], fields(*.cells))]
+    Fields { cells: [u8; 2], found: usize },
     #[error("it would have more than {MOST} pieces: lift it more evenly, or take a plainer block")]
     TooMany,
     /// Its number.
@@ -72,6 +80,11 @@ pub enum LiftError {
         "it was lifted by rule {0}, and this version only knows rule 1: a newer toolkit can make it"
     )]
     Rule(u32),
+    /// Its number.
+    #[error(
+        "its ground was made by rule {0}, and this version only knows rule 1: a newer toolkit can make it"
+    )]
+    GroundRule(u32),
     #[error("there is no block {0:#04x} there")]
     NoSuchBlock(u8),
     /// The game's file, and why.
@@ -109,6 +122,8 @@ pub struct Piece<const N: usize> {
     pub corners: Vec<Corner<N>>,
     /// It was added to close a side, down to the ground.
     pub is_side: bool,
+    /// The ground that its field has got.
+    pub ground: Option<Ground>,
 }
 
 /// How many points a footprint of so many cells has.
@@ -322,16 +337,19 @@ impl Lift {
     fn apply<const N: usize>(
         &self,
         pieces: &[Piece<N>],
+        grounds: Option<&Grounds>,
         is_on_the_ground: bool,
         unseen: i64,
     ) -> Result<Vec<Piece<N>>, LiftError> {
+        let grounds = grounds.filter(|g| !g.is_empty());
         if is_on_the_ground && self.cm.iter().any(|h| *h < 0) {
-            return self.for_form(true).apply(pieces, true, unseen);
+            return self.for_form(true).apply(pieces, grounds, true, unseen);
         }
-        if self.is_level() {
+        if self.is_level() && grounds.is_none() {
             return Ok(pieces.to_vec());
         }
-        let lines = self.lines();
+        let mut lines = self.lines();
+        lines.extend(grounds.iter().flat_map(|g| g.lines()));
         let mut cut = Vec::new();
         for (whole, parts) in squares(pieces) {
             let mut now = vec![whole.clone()];
@@ -342,8 +360,14 @@ impl Lift {
                 .iter()
                 .flat_map(|p| self.split_folded(p, unseen))
                 .collect();
-            match now.len() {
-                1 => cut.extend(parts.into_iter().cloned()),
+            for p in &mut now {
+                p.ground = grounds.and_then(|g| g.on(p));
+            }
+            match &now[..] {
+                [one] => cut.extend(parts.into_iter().map(|p| Piece {
+                    ground: one.ground,
+                    ..p.clone()
+                })),
                 _ => cut.extend(now),
             }
             if cut.len() > MOST {
@@ -411,6 +435,7 @@ impl Lift {
                         of: p.of,
                         corners,
                         is_side: true,
+                        ground: None,
                     });
                 }
             }
@@ -635,6 +660,7 @@ fn pieces_of(base: &Hzc) -> Vec<Piece<0>> {
             of: of(t),
             corners: names.iter().map(corner).collect(),
             is_side: false,
+            ground: None,
         })
         .collect()
 }
@@ -645,13 +671,27 @@ fn pieces_of(base: &Hzc) -> Vec<Piece<0>> {
 /// # Errors
 /// [`LiftError::Shape`], if what comes out of it is no shape: too many triangles, for one; and [`LiftError::TooMany`].
 pub fn lift_ground(base: &Hzc, lift: &Lift, is_on_the_ground: bool) -> Result<Shape, LiftError> {
-    let lifted = lift.apply(&pieces_of(base), is_on_the_ground, 0)?;
+    change_ground(base, lift, None, is_on_the_ground)
+}
+
+/// The same, and with another ground on some fields: by rule 1 of the lifts and rule 1 of the ground.
+///
+/// # Errors
+/// As [`lift_ground`].
+pub fn change_ground(
+    base: &Hzc,
+    lift: &Lift,
+    grounds: Option<&Grounds>,
+    is_on_the_ground: bool,
+) -> Result<Shape, LiftError> {
+    let lifted = lift.apply(&pieces_of(base), grounds, is_on_the_ground, 0)?;
     let (mut corners, mut all) = (Vec::new(), Vec::new());
     for p in &lifted {
         for t in triangles(p) {
             let n = corners.len() as u32;
             corners.extend(t.map(|c| c.at));
-            all.push(([n, n + 1, n + 2], p.of as i16 - 1));
+            let surface = ground::surface(p.of as i16 - 1, p.ground);
+            all.push(([n, n + 1, n + 2], surface));
         }
     }
     Ok(Shape::by_writer_1(&corners, &all)?.0)

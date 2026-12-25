@@ -1,4 +1,4 @@
-# The drives over a lifted straight in copies of the real game (docs/studio/block-editor.md 2): copy, drive, steps up to the end of the race, whether the replay behind it is
+# The drives over a lifted straight, from l6 on with other grounds on it, in copies of the real game (docs/studio/block-editor.md 2): copy, drive, steps up to the end of the race, whether the replay behind it is
 # compared as well (race: not, since the buttons begin another race there), SHA-1 of the trace. The traces and the shapes hold data of the game and stay outside of the repository, in `lifted` beside the others.
 l1-hill-1m full 648 replay 8c12040438d0a6cc8f9c7386234ea369d98aef3c
 l1-hill-1m tap1 1348 replay 65bc8ff28d75cb74043a0402006e260858070f80
@@ -13,3 +13,15 @@ l4-desert-2m full 642 replay f7f59a4d05f9d075b726e6bd9941894198dd99a5
 l4-desert-2m tap1 1348 replay 7d029416cedc79bdc44737aebbd5b0ed5da93496
 l5-rally-2m full 592 replay 7c962cad9ebd13954a145382c814cc5613138a83
 l5-rally-2m tap1 1347 replay 0c2438060bbca3ebdde30f63c8ae0d377067b314
+l6-grounds-stadium full 648 replay fb6298ecd0676990222a1f73828721b037fee786
+l6-grounds-stadium tap1 651 replay 6b7273628b11a19b24665a6aaab5f9c2e271f8a1
+l7-grounds-desert full 604 replay 358ddf2f370dc4e6dd9a36027515b27934d70caa
+l7-grounds-desert tap1 1347 replay 76c80cbbb83df4a1f39d39fa2ec4c4b50c8707d4
+l8-grounds-rally full 582 replay 5d10a20d6fd7678e52ecb7c64d5c4c1a4ebf23df
+l8-grounds-rally tap1 1347 replay c4482da84deb4b18f0aabbd99beb9069b5f65584
+m1-gravel-stadium full 633 replay e467351fa69a50fa258040b6269b6e2525746ec2
+m1-gravel-stadium tap1 727 replay aea0ff7eca0577af008ee3544318295fd968c9ad
+m2-gravel-desert full 602 replay a96d1ec19acd05bad88e274157d71a744d6acdc7
+m2-gravel-desert tap1 614 replay 41470f720dc6c130b1ceb238edc2a93b85eb5535
+m3-gravel-rally full 586 replay 231264546c226822b155e114cbfa33178753c6dc
+m3-gravel-rally tap1 1347 replay cba4b09972a602fc6f938f95ae69e36061229994

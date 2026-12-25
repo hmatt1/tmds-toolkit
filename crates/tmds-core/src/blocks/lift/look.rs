@@ -1,6 +1,8 @@
 //! The look of a block, lifted by the same rule as what is driven on.
 
-use super::{Corner, Lift, LiftError, ONE, Piece, div};
+use super::ground::surface;
+use super::{Corner, Ground, Grounds, Lift, LiftError, ONE, Piece, div, pieces_of};
+use crate::hzc::Hzc;
 use crate::nsbmd::gx::{ColorSource, PrimitiveKind, Vertex};
 use crate::nsbmd::{MatrixOp, Model, Nsbmd, NsbmdError};
 use crate::tracks::fx::isqrt_u64;
@@ -46,6 +48,7 @@ pub fn look_pieces(file: &Nsbmd) -> Result<Vec<LookPiece>, NsbmdError> {
                 of: n * 16 + has(&p.vertices[names[0]]),
                 corners: corners(names),
                 is_side: false,
+                ground: None,
             }));
         }
     }
@@ -138,9 +141,77 @@ pub fn lift_look(
     lift: &Lift,
     is_on_the_ground: bool,
 ) -> Result<Vec<LookPiece>, LiftError> {
-    let mut all = lift.apply(base, is_on_the_ground, UNSEEN)?;
+    let all = lift.apply(base, None, is_on_the_ground, UNSEEN)?;
+    Ok(light(all, lift))
+}
+
+/// What is seen and what is driven on there may be so far apart, 30 cm, and are still the same place.
+const TOGETHER: i64 = 3 * ONE / 10;
+
+/// The same, with another ground on some fields: [`Piece::ground`] says which one is to be seen there ([`super::GroundPicture`]). `driven`: the shape of the same form of the block.
+/// **Only what is driven on gets it:** not the top of a lamp or of a banner, nor a loop.
+///
+/// # Errors
+/// As [`lift_look`].
+pub fn change_look(
+    base: &[LookPiece],
+    driven: &Hzc,
+    lift: &Lift,
+    grounds: &Grounds,
+    is_on_the_ground: bool,
+) -> Result<Vec<LookPiece>, LiftError> {
+    let mut all = lift.apply(base, Some(grounds), is_on_the_ground, UNSEEN)?;
+    let mut road = lift.apply(&pieces_of(driven), Some(grounds), is_on_the_ground, 0)?;
+    // Without what looks down, and without loops.
+    road.retain(|q| {
+        let is = |g: Ground| surface(q.of as i16 - 1, Some(g)) == g.surface();
+        q.ground.is_some_and(is)
+    });
+    for p in all.iter_mut().filter(|p| p.ground.is_some()) {
+        let n = p.corners.len() as i64;
+        let middle: [i64; 3] =
+            std::array::from_fn(|k| div(p.corners.iter().map(|c| i64::from(c.at[k])).sum(), n));
+        let is_it = |q: &Piece<0>| {
+            q.ground == p.ground
+                && height(q, [middle[0], middle[2]])
+                    .is_some_and(|y| (y - middle[1]).abs() <= TOGETHER)
+        };
+        if !road.iter().any(is_it) {
+            p.ground = None;
+        }
+    }
+    Ok(light(all, lift))
+}
+
+/// How high a piece is at a place; `None` beside it, or if it is upright.
+fn height(p: &Piece<0>, at: [i64; 2]) -> Option<i64> {
+    let c = |k: usize| p.corners[k].at.map(i64::from);
+    (1..p.corners.len().saturating_sub(1)).find_map(|k| {
+        let all = [c(0), c(k), c(k + 1)];
+        let turn = |a: [i64; 3], b: [i64; 3]| {
+            (b[0] - a[0]) * (at[1] - a[2]) - (b[2] - a[2]) * (at[0] - a[0])
+        };
+        let parts = [
+            turn(all[1], all[2]),
+            turn(all[2], all[0]),
+            turn(all[0], all[1]),
+        ];
+        let sum: i64 = parts.iter().sum();
+        let is_in = parts.iter().all(|t| *t >= 0) || parts.iter().all(|t| *t <= 0);
+        let high = || {
+            (0..3)
+                .map(|k| parts[k] as f64 * all[k][1] as f64)
+                .sum::<f64>()
+                / sum as f64
+        };
+        (is_in && sum != 0).then(|| high() as i64)
+    })
+}
+
+/// Turns the light with the slope.
+fn light(mut all: Vec<LookPiece>, lift: &Lift) -> Vec<LookPiece> {
     if lift.is_level() {
-        return Ok(all);
+        return all;
     }
     for p in &mut all {
         let side = p.is_side.then(|| {
@@ -166,5 +237,5 @@ pub fn lift_look(
             }
         }
     }
-    Ok(all)
+    all
 }

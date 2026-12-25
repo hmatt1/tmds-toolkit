@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tmds_core::blocks::lift::FIELDS;
+use tmds_core::blocks::lift::{FIELDS, Kind};
 use tmds_core::blocks::{OwnBlock, Part, lift_block};
 use tmds_core::cars::CarLibrary;
 use tmds_core::pieces::{Environment, PieceList};
@@ -123,6 +123,80 @@ fn the_plain_straights() {
     });
 }
 
+/// What a first click on a ready shape makes drives well on the plain straight, with each car, at each speed and height. A dip is there one level up only, and in Rally on the road
+/// of the castle: the plain one lies on its pillar.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_ready_shapes() {
+    with_game(|game| {
+        for env in Environment::ALL {
+            for kind in Kind::ALL {
+                for is_raised in [false, true] {
+                    let is_dip = kind == Kind::Dip;
+                    if is_dip && !is_raised {
+                        continue;
+                    }
+                    let block = if is_dip && env == Environment::Rally {
+                        0x2d
+                    } else {
+                        2
+                    };
+                    let place = Course::find(game, env, block, is_raised).expect("a road");
+                    let (own, _) = lifted(game, &place, &kind.usual(place.turn).heights([1, 1]));
+                    for run_up in RUN_UPS {
+                        let t = Course::new(game, place, Some(&own), run_up)
+                            .unwrap()
+                            .drive();
+                        println!("{env:?} raised {is_raised}, {}, {}", kind.name(), say(&t));
+                        assert!(t.verdict() <= Verdict::LandsWell);
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// `turn` is the way the car goes, in all four: a ramp that begins where the car comes from is no obstacle, one that begins at the other end is.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_ramp_goes_up_ahead() {
+    with_game(|game| {
+        let mut ways = 0;
+        // The first with roads in all four directions.
+        let env = Environment::Stadium;
+        let straight = Course::find(game, env, 2, false).unwrap();
+        for block in [3, 6, 7] {
+            for turn in 0..4 {
+                let place = Place {
+                    block,
+                    turn,
+                    ..straight
+                };
+                let is_road = |p: Place| {
+                    let course = Course::new(game, p, None, 3);
+                    course.is_ok_and(|c| c.drive().verdict() == Verdict::Rolls)
+                };
+                if !is_road(place) {
+                    continue;
+                }
+                ways |= 1 << turn;
+                let flight = |ramp: u8| {
+                    let (own, _) = lifted(game, &place, &Kind::Ramp.usual(ramp).heights([1, 1]));
+                    let t = Course::new(game, place, Some(&own), 1).unwrap().drive();
+                    (t.verdict(), t.longest_flight)
+                };
+                let (ahead, against) = (flight(turn), flight(turn + 2));
+                assert_eq!(ahead.0, Verdict::LandsWell);
+                assert!(
+                    against > ahead,
+                    "{block:#04x} {turn}: {ahead:?} {against:?}"
+                );
+            }
+        }
+        assert_eq!(ways, 0b1111);
+    });
+}
+
 /// Which blocks are there for the first step: one cell, no role, a road straight through, and a hill of 1 m on it that drives well.
 #[test]
 #[ignore = "needs TMDS_ROM"]
@@ -132,6 +206,8 @@ fn which_blocks_are_good_to_begin_with() {
             let cat = game.tracks.catalog.env(env);
             let all = cat.pieces_in_walk_order().into_iter();
             let mut counts = [0; 5];
+            // Of each ready shape: how many forms without a role it drives well on, and how many not.
+            let mut ready = [[0; 2]; Kind::ALL.len()];
             for p in all.filter(|p| p.list == PieceList::TopFolder) {
                 counts[0] += 1;
                 let shape = game.tracks.catalog.shape(p).expect("a footprint");
@@ -150,6 +226,30 @@ fn which_blocks_are_good_to_begin_with() {
                     let (own, triangles) = lifted(game, &place, &hill(&place, 100));
                     let trials =
                         RUN_UPS.map(|r| Course::new(game, place, Some(&own), r).unwrap().drive());
+                    if cat.roles_of(p.id).is_empty() {
+                        for (kind, well) in Kind::ALL.into_iter().zip(&mut ready) {
+                            if kind == Kind::Dip && !is_raised {
+                                continue;
+                            }
+                            let (own, _) =
+                                lifted(game, &place, &kind.usual(place.turn).heights([1, 1]));
+                            let all = RUN_UPS.map(|r| {
+                                Course::new(game, place, Some(&own), r)
+                                    .unwrap()
+                                    .drive()
+                                    .verdict()
+                            });
+                            let is_good = all.iter().all(|v| *v <= Verdict::LandsWell);
+                            well[usize::from(!is_good)] += 1;
+                            if !is_good {
+                                println!(
+                                    "  {env:?} {:#04x} raised {is_raised}, {}: {all:?}",
+                                    p.id,
+                                    kind.name()
+                                );
+                            }
+                        }
+                    }
                     let worst = trials.iter().map(Trial::verdict).max().unwrap();
                     counts[2] += 1;
                     counts[3] += usize::from(worst <= Verdict::LandsWell);
@@ -172,6 +272,13 @@ fn which_blocks_are_good_to_begin_with() {
                 Environment::Desert => [104, 73, 40, 40, 35],
                 Environment::Rally => [86, 59, 43, 40, 33],
             };
+            // On nearly all of them a first click makes something that drives well.
+            let well = match env {
+                Environment::Stadium => [16, 16, 14, 16, 16, 16, 8, 16],
+                Environment::Desert => [35, 35, 33, 35, 35, 35, 13, 35],
+                Environment::Rally => [31, 32, 32, 32, 31, 31, 11, 33],
+            };
+            assert_eq!(ready.map(|r| r[0]), well);
             assert_eq!(counts, expected);
             println!(
                 "{env:?}: {} blocks, {} of one cell; forms with a road straight through: {}, on which a hill of 1 m drives well: {}, without a role: {}",

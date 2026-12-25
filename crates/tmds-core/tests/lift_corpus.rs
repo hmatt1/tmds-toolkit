@@ -3,10 +3,17 @@
 
 use std::path::PathBuf;
 
-use tmds_core::blocks::lift::{Corner, FIELDS, Lifted, Piece, forms, look_pieces};
-use tmds_core::blocks::{Lift, LiftError, Shape, ShapeError, lift_block, lift_look};
+use tmds_core::blocks::lift::{
+    Change, Corner, FIELDS, GroundPicture, Lifted, Piece, can_dip, fields, forms, look_pieces,
+    points,
+};
+use tmds_core::blocks::{
+    Ground, Grounds, Lift, LiftError, Shape, ShapeError, change_block, change_look, lift_block,
+    lift_look,
+};
+use tmds_core::hzc::Hzc;
 use tmds_core::nsbmd::Nsbmd;
-use tmds_core::pieces::{Environment, PieceList, low_model, model_file};
+use tmds_core::pieces::{Environment, PieceList, collision_file, low_model, model_file};
 use tmds_core::rom::{Rom, sha1};
 use tmds_core::tracks::TrackLibrary;
 use tmds_core::vfs::Vfs;
@@ -103,6 +110,7 @@ fn crack_in(shape: &Shape, lift: &Lift) -> i64 {
         of: 0,
         corners: t.iter().map(corner).collect(),
         is_side: false,
+        ground: None,
     });
     widest_crack(&pieces.collect::<Vec<_>>(), lift)
 }
@@ -265,6 +273,15 @@ fn what_is_told_and_what_is_refused() {
     assert_eq!((t.lowest, t.is_in_its_pillar), (-200, false));
     let castle = |deep: Heights| told(Rally, 0x2d, [1, 1], deep).is_in_its_pillar;
     assert!(!castle(|k, n| -round(k[0], n[0]) / 5) && castle(|k, n| -round(k[0], n[0]) / 2));
+    // So a dip is there for the first two of these and not for Rally's plain road, which is the same at both heights.
+    let dips = |env, id| {
+        let piece = &library.catalog.env(env).pieces[&id];
+        can_dip(env, piece)
+    };
+    assert_eq!(
+        [dips(Stadium, 2), dips(Rally, 0x2d), dips(Rally, 2)],
+        [true, true, false]
+    );
     // What it does not know, and what does not fit.
     let refused = |r: Result<_, LiftError>| r.map(|_: Lifted| ()).unwrap_err();
     assert_eq!(
@@ -287,4 +304,171 @@ fn what_is_told_and_what_is_refused() {
             found: 153
         }
     );
+}
+
+/// Another ground on the fields of every block: strips, single fields, and something else on each.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn every_block_can_have_another_ground() {
+    let path = std::env::var_os("TMDS_ROM").map(PathBuf::from);
+    let bytes = std::fs::read(path.expect("TMDS_ROM is not set")).expect("reading TMDS_ROM");
+    let rom = Rom::open(&bytes).expect("the supported ROM");
+    let vfs = Vfs::from_rom(&rom).expect("VFS");
+    let library = TrackLibrary::from_rom(&rom, &vfs).expect("library");
+    let catalog = &library.catalog;
+    let read = |name: &str| match vfs.read_path(name) {
+        Ok(b) => Ok(b.into_owned()),
+        Err(e) => Err(e.to_string()),
+    };
+    type Fields = fn(usize, usize) -> Option<Ground>;
+    let patterns: [(&str, Fields); 3] = [
+        ("a strip", |i, _| (i % 8 == 3).then_some(Ground::Boost)),
+        ("one field", |i, j| {
+            ((i, j) == (3, 4)).then_some(Ground::Sand)
+        }),
+        ("mixed", |i, j| {
+            Ground::ALL.get((i * 5 + j * 3) % 8).copied()
+        }),
+    ];
+    let (mut sums, mut refused) = (Vec::new(), Vec::new());
+    for (what, of) in patterns {
+        for env in Environment::ALL {
+            let (mut before, mut triangles, mut near) = (Vec::new(), Vec::new(), Vec::new());
+            // How much is seen with another ground, how much is driven on, in m2, and the block.
+            let mut together: Vec<(i64, i64, u8)> = Vec::new();
+            let all = catalog.env(env).pieces_in_walk_order().into_iter();
+            for p in all.filter(|p| p.list == PieceList::TopFolder) {
+                let shape = catalog.shape(p).expect("a footprint");
+                let cells = [shape.sx(), shape.sz()];
+                let wide = usize::from(cells[1]) * FIELDS;
+                let of: Vec<_> = (0..fields(cells)).map(|n| of(n / wide, n % wide)).collect();
+                let level = vec![0; points(cells)];
+                let change = Change {
+                    lift_rule: 1,
+                    cm: &level,
+                    grounds: Some((1, &of)),
+                };
+                let made = match change_block(&change, catalog, env, p.id, &read) {
+                    Ok(made) => made,
+                    Err(LiftError::Shape(ShapeError::TooManyTriangles(_)) | LiftError::TooMany) => {
+                        refused.push(format!("{what}: {env:?} {:#04x}", p.id));
+                        continue;
+                    }
+                    Err(e) => panic!("{what}, {env:?} {:#04x}: {e}", p.id),
+                };
+                let lift = Lift::new(cells, &level).unwrap();
+                let grounds = Grounds::new(cells, &of).unwrap();
+                for (shape, form) in [&made.ground, &made.raised].into_iter().zip(forms(env, p)) {
+                    let (Some(shape), Some(form)) = (shape, form) else {
+                        continue;
+                    };
+                    sums.extend(shape.sum());
+                    assert_eq!(shape.missing_in_grid(), Some(0), "{form:?}");
+                    let crack = crack_in(shape, &lift);
+                    assert!(crack <= 8, "{what}, {form:?}: {crack}");
+                    let base = read(&collision_file(&form.model)).unwrap();
+                    let base = Hzc::parse(&base).unwrap();
+                    before.push(base.triangles.len());
+                    triangles.push(shape.mesh().triangles.len());
+                    let Ok(look) = read(&model_file(&form.model)) else {
+                        continue;
+                    };
+                    let look = look_pieces(&Nsbmd::parse(&look).unwrap()).unwrap();
+                    let look = change_look(&look, &base, &lift, &grounds, form.is_on_the_ground);
+                    let look = look.unwrap();
+                    near.push(look.len());
+                    let driven = changed(shape, &grounds_of(&of, cells));
+                    together.push((painted(&look), driven, p.id));
+                }
+            }
+            let sum = |k: fn(&(i64, i64, u8)) -> i64| together.iter().map(k).sum::<i64>();
+            let (driven, seen) = (sum(|t| t.1), sum(|t| t.0));
+            // In some blocks the game shows the road somewhere else than it is driven on.
+            let mut hidden: Vec<u8> = together
+                .iter()
+                .filter(|t| t.0 * 10 < t.1 * 9)
+                .map(|t| t.2)
+                .collect();
+            hidden.dedup();
+            println!(
+                "{what}, {env:?}: triangles half {} of {} before, most {}; seen half {}, most {}; driven on {driven} m2, seen {seen} m2; not seen everywhere in {} blocks: {hidden:02x?}",
+                half(&mut triangles),
+                half(&mut before),
+                largest(&triangles),
+                half(&mut near),
+                largest(&near),
+                hidden.len()
+            );
+            assert!(seen * 100 > driven * 85);
+        }
+    }
+    let count = |what: &str| refused.iter().filter(|r| r.starts_with(what)).count();
+    let counts = patterns.map(|(what, _)| count(what));
+    let names = hex(&sha1(refused.join("\n").as_bytes()));
+    println!(
+        "grounds refused {counts:?} {names}, all of it {}",
+        hex(&sha1(&sums))
+    );
+    // Only with something else on each field, and only large ones.
+    assert_eq!(counts, [0, 0, 23]);
+    assert_eq!(names, "1d029a17c6a75a8f2555efad9ab3cad28596cc63");
+    // **Never changes.**
+    assert_eq!(
+        hex(&sha1(&sums)),
+        "1a5c34caac095ed589f22f2ea8953c1d6b49b40c"
+    );
+    // Every picture is there, and as large as somebody has said.
+    for env in Environment::ALL {
+        for ground in Ground::ALL {
+            let p = GroundPicture::of(env, ground);
+            assert!(read(&model_file(p.model)).is_ok(), "{}", p.model);
+        }
+    }
+}
+
+/// By its place in m: the ground of a field.
+fn grounds_of(all: &[Option<Ground>], cells: [u8; 2]) -> impl Fn(f64, f64) -> Option<Ground> {
+    let n = cells.map(|c| usize::from(c) * FIELDS);
+    let from = 16.0 - 32.0 * f64::from(cells[0]);
+    move |x, z| {
+        let k = |p: f64, n: usize| ((p / 4.0).floor().max(0.0) as usize).min(n - 1);
+        all[k(x - from, n[0]) * n[1] + k(z + 16.0, n[1])]
+    }
+}
+
+/// How much of a shape has the ground of its field, in m2 as seen from above. Everything that is flatter than 60 degrees and looks up has to have it, and nothing that is steeper.
+fn changed(shape: &Shape, of: &dyn Fn(f64, f64) -> Option<Ground>) -> i64 {
+    let mesh = shape.mesh();
+    let mut sum = 0.0;
+    for (t, s) in mesh.triangles.iter().zip(&mesh.surfaces) {
+        let [a, b, c] = t.map(|c| mesh.vertices[usize::from(c)].map(|v| f64::from(v) / 4096.0));
+        let [u, v]: [[f64; 3]; 2] = [b, c].map(|p| std::array::from_fn(|k| p[k] - a[k]));
+        let front: [f64; 3] = std::array::from_fn(|k| {
+            let (l, m) = ((k + 1) % 3, (k + 2) % 3);
+            u[l] * v[m] - u[m] * v[l]
+        });
+        let long = front.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let here = of((a[0] + b[0] + c[0]) / 3.0, (a[2] + b[2] + c[2]) / 3.0);
+        // Slivers can lie on the other side of a line, by 2 cm.
+        let (Some(here), true) = (here, long > 0.1) else {
+            continue;
+        };
+        if front[1] > 0.51 * long && !matches!(s, 9 | 10) {
+            assert_eq!(*s, here.surface(), "{a:?} {b:?} {c:?}");
+            sum += front[1] / 2.0;
+        }
+    }
+    sum.round() as i64
+}
+
+fn painted(look: &[tmds_core::blocks::lift::LookPiece]) -> i64 {
+    let mut sum = 0.0;
+    for p in look.iter().filter(|p| p.ground.is_some()) {
+        let c = |k: usize| p.corners[k].at.map(|v| f64::from(v) / 4096.0);
+        for k in 1..p.corners.len() - 1 {
+            let (a, b, d) = (c(0), c(k), c(k + 1));
+            sum += ((b[2] - a[2]) * (d[0] - a[0]) - (b[0] - a[0]) * (d[2] - a[2])) / 2.0;
+        }
+    }
+    sum.round() as i64
 }

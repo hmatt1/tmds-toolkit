@@ -18,7 +18,7 @@ mod sim;
 use std::sync::Arc;
 
 use sim::*;
-use tmds_core::blocks::{OwnBlock, Part, Shape, lift_block};
+use tmds_core::blocks::{Change, Ground, OwnBlock, Part, Shape, change_block};
 use tmds_core::hzc::{Hzc, Parts, write};
 use tmds_core::pieces::Environment;
 use tmds_core::tracks::Track;
@@ -915,6 +915,12 @@ fn compare_on(course: &Course, steps: &[Json], with_replay: bool) -> Result<Agre
         before = Some(all);
         // The car's, the race's, the buttons now and before, the pad's three.
         a.numbers = row.len() + race.len() + 5 + more.len() + constants.len();
+        let on = |surface: i32| {
+            car.wheels
+                .iter()
+                .filter(|w| w.touches && w.surface == surface)
+                .count()
+        };
         for (on, what) in [
             (frames != 1, "steps for more than one picture"),
             (watch.put_back.is_some(), "steps that put the car back"),
@@ -931,6 +937,9 @@ fn compare_on(course: &Course, steps: &[Json], with_replay: bool) -> Result<Agre
             (watch.sums.values[6] != 0, "steps on a boost"),
             (watch.sums.values[7] != 0, "steps on a loop"),
             (car.on_trap, "steps under a speed trap"),
+            (on(1) > 2, "steps with most wheels on grass"),
+            (on(2) > 2, "steps with most wheels on gravel"),
+            (on(3) > 2, "steps with most wheels on sand"),
             (car.lost_grip > 0, "steps with lost grip"),
             (race[1] != 0, "steps after the finish"),
         ] {
@@ -1554,14 +1563,15 @@ fn own_blocks_agree_with_the_real_game() {
     assert_eq!((drives, otherwise, on_pillars), (40, 40, 6));
 }
 
-/// A copy of the game with a lifted straight: its name, whose straight, and the heights for the lifting rule by x, then by z, in centimetres.
+/// A copy of the game with a lifted straight: its name, whose straight, the heights for the lifting rule by x, then by z, in centimetres, and the ground of each field.
 struct Lifted {
     copy: &'static str,
     environment: Environment,
     cm: [[i16; 9]; 9],
+    fields: Option<[[Option<Ground>; 8]; 8]>,
 }
 
-fn lifted_straights() -> [Lifted; 5] {
+fn lifted_straights() -> [Lifted; 11] {
     use Environment::{Desert, Rally, Stadium};
     const ROUND: [i32; 9] = [0, 146, 500, 854, 1000, 854, 500, 146, 0];
     const BANK: [i32; 9] = [0, 4, 12, 21, 25, 21, 12, 4, 0];
@@ -1577,6 +1587,29 @@ fn lifted_straights() -> [Lifted; 5] {
         copy,
         environment,
         cm,
+        fields: None,
+    };
+    // The engine off by one half of the road, then grass, gravel, sand, grass on every other field, and a boost, which lets it run again.
+    let grounds = [
+        [None; 8],
+        std::array::from_fn(|j| (j < 4).then_some(Ground::EngineOff)),
+        [Some(Ground::Grass); 8],
+        [Some(Ground::Gravel); 8],
+        [Some(Ground::Sand); 8],
+        std::array::from_fn(|j| (j % 2 == 1).then_some(Ground::Grass)),
+        [Some(Ground::Boost); 8],
+        [None; 8],
+    ];
+    // Nothing but gravel and sand, and level: the car drives over it for long.
+    let gravel = |copy, environment| Lifted {
+        fields: Some(std::array::from_fn(|i| {
+            [Some(if i < 5 { Ground::Gravel } else { Ground::Sand }); 8]
+        })),
+        ..of(copy, environment, hill(0))
+    };
+    let with_grounds = |copy, environment| Lifted {
+        fields: Some(grounds),
+        ..of(copy, environment, hill(100))
     };
     [
         of("l1-hill-1m", Stadium, hill(100)),
@@ -1584,6 +1617,12 @@ fn lifted_straights() -> [Lifted; 5] {
         of("l3-bank-and-bump", Stadium, both),
         of("l4-desert-2m", Desert, hill(200)),
         of("l5-rally-2m", Rally, hill(200)),
+        with_grounds("l6-grounds-stadium", Stadium),
+        with_grounds("l7-grounds-desert", Desert),
+        with_grounds("l8-grounds-rally", Rally),
+        gravel("m1-gravel-stadium", Stadium),
+        gravel("m2-gravel-desert", Desert),
+        gravel("m3-gravel-rally", Rally),
     ]
 }
 
@@ -1603,6 +1642,7 @@ fn lifted_blocks_agree_with_the_real_game() {
         copy,
         environment,
         cm,
+        fields,
     } in lifted_straights()
     {
         // The whole way, as for heights that somebody has passed on.
@@ -1611,7 +1651,12 @@ fn lifted_blocks_agree_with_the_real_game() {
             Err(e) => Err(e.to_string()),
         };
         let catalog = &tracks().catalog;
-        let made = lift_block(1, catalog, environment, 2, cm.as_flattened(), &read).unwrap();
+        let change = Change {
+            lift_rule: 1,
+            cm: cm.as_flattened(),
+            grounds: fields.as_ref().map(|f| (1, f.as_flattened())),
+        };
+        let made = change_block(&change, catalog, environment, 2, &read).unwrap();
         let shape = made.ground.unwrap();
         let straight = &catalog.env(environment).pieces[&2];
         let model = straight.ground_model(environment).unwrap();
@@ -1666,6 +1711,16 @@ fn lifted_blocks_agree_with_the_real_game() {
         "{drives} drives over lifted straights: {steps} steps, {numbers} numbers"
     ));
     assert!(wrong.is_empty(), "{wrong:#?}");
+    // They were on each ground.
+    for what in [
+        "steps on a boost",
+        "steps under a speed trap",
+        "steps with most wheels on grass",
+        "steps with most wheels on gravel",
+        "steps with most wheels on sand",
+    ] {
+        assert!(counts.0.get(what).is_some_and(|n| *n > 50), "{what}");
+    }
     assert_eq!(drives, list.len());
 }
 

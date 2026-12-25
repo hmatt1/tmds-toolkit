@@ -3,11 +3,16 @@
 use std::rc::Rc;
 
 use tmds_core::blocks::lift::{self, Corner, FIELDS, LookPiece, look_pieces};
-use tmds_core::blocks::{Lift, lift_look};
+use tmds_core::blocks::lift::{GroundPicture, Kind};
+use tmds_core::blocks::{Ground, Grounds, Lift, change_look, lift_look};
+use tmds_core::hzc::Hzc;
 use tmds_core::nsbmd::Nsbmd;
-use tmds_core::pieces::low_model;
+use tmds_core::pieces::{collision_file, low_model, model_file};
 use tmds_core::tracks::TimeOfDay;
-use tmds_render::{Mesh, Primitive, PrimitiveKind, RenderModel, Renderer, Rgb5, Vertex};
+use tmds_render::{
+    MaterialTexture, Mesh, Primitive, PrimitiveKind, RenderModel, Renderer, Rgb5, RgbaTexture,
+    Vertex,
+};
 
 use super::camera::Mode;
 use super::rom_tests::{load_all, render_dir, view};
@@ -15,8 +20,14 @@ use super::scene::{self, Motion, Spec, Use};
 use super::stage::Loaded;
 use crate::viewers::SourceView;
 
-/// The model anew, of such pieces.
-fn model(from: &RenderModel, all: &[LookPiece]) -> RenderModel {
+/// The model anew, of such pieces. `paint`: for a ground its picture, cut out.
+fn model(
+    from: &RenderModel,
+    all: &[LookPiece],
+    paint: &dyn Fn(Ground) -> (GroundPicture, RgbaTexture),
+) -> RenderModel {
+    let (mut materials, mut textures) = (from.materials.clone(), from.textures.clone());
+    let mut painted: Vec<(Ground, usize, GroundPicture)> = Vec::new();
     let mut meshes: Vec<Mesh> = from
         .meshes
         .iter()
@@ -43,7 +54,37 @@ fn model(from: &RenderModel, all: &[LookPiece]) -> RenderModel {
                     .then(|| [w(lift::ON) / 16.0, w(lift::ON + 1) / 16.0]),
             }
         };
-        let v: Vec<Vertex> = p.corners.iter().map(vertex).collect();
+        let mut v: Vec<Vertex> = p.corners.iter().map(vertex).collect();
+        let mut mesh = p.of / 16;
+        if let Some(ground) = p.ground {
+            if !painted.iter().any(|q| q.0 == ground) {
+                let (picture, texture) = paint(ground);
+                let mut material = materials[meshes[mesh].material].clone();
+                material.texture = Some(MaterialTexture {
+                    texture: textures.len(),
+                    repeat_s: true,
+                    repeat_t: true,
+                    flip_s: false,
+                    flip_t: picture.is_mirrored,
+                    texgen: tmds_render::TexGen::TexCoord,
+                    matrix: tmds_render::math::IDENTITY4,
+                    envmap: false,
+                    orig_size: [texture.width, texture.height],
+                });
+                textures.push(texture);
+                materials.push(material);
+                meshes.push(Mesh {
+                    material: materials.len() - 1,
+                    ..Mesh::default()
+                });
+                painted.push((ground, meshes.len() - 1, picture));
+            }
+            let (_, own, picture) = painted.iter().find(|q| q.0 == ground).expect("there");
+            mesh = *own;
+            for (v, c) in v.iter_mut().zip(&p.corners) {
+                v.texcoord = Some(picture.place(c.at, 1).map(|t| t as f32 / 16.0));
+            }
+        }
         let (kind, vertices) = match v.len() {
             4 => (PrimitiveKind::Quads, v),
             n => (
@@ -51,16 +92,60 @@ fn model(from: &RenderModel, all: &[LookPiece]) -> RenderModel {
                 (1..n - 1).flat_map(|k| [v[0], v[k], v[k + 1]]).collect(),
             ),
         };
-        meshes[p.of / 16]
-            .primitives
-            .push(Primitive { kind, vertices });
+        meshes[mesh].primitives.push(Primitive { kind, vertices });
     }
     RenderModel {
         meshes,
-        materials: from.materials.clone(),
-        textures: from.textures.clone(),
+        materials,
+        textures,
     }
 }
+
+/// The part of a picture that is repeated.
+fn cut_out(model: &RenderModel, picture: &GroundPicture) -> RgbaTexture {
+    let all = &model.textures;
+    let whole = all
+        .iter()
+        .find(|t| t.name.eq_ignore_ascii_case(picture.picture));
+    let names = || all.iter().map(|t| &t.name[..]).collect::<Vec<_>>();
+    let whole = whole.unwrap_or_else(|| panic!("{picture:?}: {:?}", names()));
+    let [x, y, w, h] = picture.part.map(usize::from);
+    let row = |y: usize| {
+        let from = (y * whole.width as usize + x) * 4;
+        &whole.rgba[from..from + w * 4]
+    };
+    RgbaTexture {
+        name: whole.name.clone(),
+        width: w as u32,
+        height: h as u32,
+        rgba: (y..y + h).flat_map(row).copied().collect(),
+    }
+}
+
+type Fields = fn(usize, usize) -> Option<Ground>;
+/// Each ground across the road, one after the other.
+const STRIPES: Fields = |i, _| {
+    use Ground::{Boost, EngineOff, Grass, Gravel, Sand};
+    [
+        None,
+        Some(Grass),
+        Some(Gravel),
+        Some(Sand),
+        Some(Boost),
+        Some(EngineOff),
+        None,
+        None,
+    ][i]
+};
+/// A boost in the middle, grass and gravel in pieces beside it.
+const MIXED: Fields = |i, j| match (i, j) {
+    (2..=5, 3 | 4) => Some(Ground::Boost),
+    (1..=3, 1 | 2) => Some(Ground::Grass),
+    (4..=6, 5 | 6) => Some(Ground::Gravel),
+    (6, 2) => Some(Ground::EngineOff),
+    _ => None,
+};
+const HALF: Fields = |_, j| (j >= 4).then_some(Ground::Grass);
 
 fn along(cm: [i16; FIELDS + 1]) -> Lift {
     of(&|i, _| cm[i])
@@ -126,12 +211,29 @@ fn write_lifted_blocks() {
             _ => 0,
         };
         let bank = |i: usize, j: usize| [0, 4, 12, 21, 25, 21, 12, 4, 0][i] * j as i16;
+        let ready =
+            |kind: Kind| Lift::new([1, 1], &kind.usual(1).heights([1, 1])).expect("heights");
         let hills = [
-            ("0_flat", along([0; 9])),
-            ("1_hill_1m", along([0, 15, 50, 85, 100, 85, 50, 15, 0])),
-            ("2_hill_3m", along([0, 44, 150, 256, 300, 256, 150, 44, 0])),
-            ("3_pulled_2m", of(&pulled)),
-            ("4_bank_2m", of(&bank)),
+            ("0_flat", along([0; 9]), None),
+            (
+                "1_hill_1m",
+                along([0, 15, 50, 85, 100, 85, 50, 15, 0]),
+                None,
+            ),
+            (
+                "2_hill_3m",
+                along([0, 44, 150, 256, 300, 256, 150, 44, 0]),
+                None,
+            ),
+            ("3_pulled_2m", of(&pulled), None),
+            ("4_bank_2m", of(&bank), None),
+            ("5_ramp", ready(Kind::Ramp), None),
+            ("6_jump", ready(Kind::Jump), None),
+            ("7_waves", ready(Kind::Waves), None),
+            ("8_table", ready(Kind::Table), None),
+            ("9_grounds", along([0; 9]), Some(STRIPES as Fields)),
+            ("a_grounds_hill", ready(Kind::Hill), Some(MIXED as Fields)),
+            ("b_grass_half", ready(Kind::Hill), Some(HALF as Fields)),
         ];
         let read = |p: &str| v.library.read(p);
         let mut converter = scene::Converter::default();
@@ -159,7 +261,8 @@ fn write_lifted_blocks() {
                 d.motion == Motion::Fixed(place) && d.order == super::order::Order::Piece(n)
             })
             .expect("its draw");
-        for (name, full) in hills {
+        let environment = track.placement.environment;
+        for (name, full, fields) in hills {
             for (kind, model_name) in [("near", near.clone()), ("low", low_model(&near))] {
                 let spec = Spec {
                     path: tmds_core::pieces::model_file(&model_name).to_ascii_lowercase(),
@@ -178,14 +281,34 @@ fn write_lifted_blocks() {
                 let bytes = read(&spec.path).expect("its file");
                 let before =
                     look_pieces(&Nsbmd::parse(&bytes).expect("parses")).expect("its pieces");
-                let lifted = lift_look(&before, &lift, true).expect("few enough");
+                let lifted = match fields {
+                    None => lift_look(&before, &lift, true),
+                    Some(of) => {
+                        let all: Vec<_> = (0..64).map(|n| of(n / 8, n % 8)).collect();
+                        let grounds = Grounds::new([1, 1], &all).expect("fields");
+                        let driven = read(&collision_file(&near)).expect("its shape");
+                        let driven = Hzc::parse(&driven).expect("parses");
+                        change_look(&before, &driven, &lift, &grounds, true)
+                    }
+                }
+                .expect("few enough");
                 eprintln!(
                     "{name} {kind}: {} polygons, {} before, {} of them sides",
                     lifted.len(),
                     before.len(),
                     lifted.iter().filter(|p| p.is_side).count()
                 );
-                let gpu = r.upload(&model(&game, &lifted)).expect("upload");
+                let others = std::cell::RefCell::new(&mut converter);
+                let paint = |ground| {
+                    let picture = GroundPicture::of(environment, ground);
+                    let spec = Spec {
+                        path: model_file(picture.model).to_ascii_lowercase(),
+                        usage: Use::Model,
+                    };
+                    let all = others.borrow_mut().convert(&stage.plan, &spec, &read);
+                    (picture, cut_out(&all.expect("converts").model, &picture))
+                };
+                let gpu = r.upload(&model(&game, &lifted, &paint)).expect("upload");
                 let old = stage.models[stage.plan.draws[draw].spec]
                     .clone()
                     .expect("loaded");

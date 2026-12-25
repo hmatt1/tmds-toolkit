@@ -1,7 +1,7 @@
 //! Which file of the game is lifted, and in which form it stands. **As permanent as the rule itself:** with another base, or without its sides, the same heights are another
 //! shape.
 
-use super::{LIFT_RULE, Lift, LiftError, lift_ground};
+use super::{GROUND_RULE, Ground, Grounds, LIFT_RULE, Lift, LiftError, change_ground};
 use crate::blocks::Shape;
 use crate::hzc::Hzc;
 use crate::pieces::{Catalog, Environment, Piece, collision_file};
@@ -32,6 +32,12 @@ pub fn forms(environment: Environment, piece: &Piece) -> [Option<Form>; 2] {
             is_on_the_ground: false,
         }),
     ]
+}
+
+/// Whether anything of it can be below its level: only a form that is always raised. Without one *Dip* and *Hole* are grey.
+pub fn can_dip(environment: Environment, piece: &Piece) -> bool {
+    let mut all = forms(environment, piece).into_iter().flatten();
+    all.any(|f| !f.is_on_the_ground)
 }
 
 /// What is driven on of a lifted block, in the places where [`crate::blocks::OwnBlock`] has it.
@@ -88,11 +94,20 @@ impl Told {
     }
 }
 
-/// A block of the game, lifted: the whole way from what somebody has passed on to the files that are driven on. `cm`: as in [`Lift::new`]. `read`: a file of the game by its
-/// path.
+/// What somebody has done to a block, as far as it is driven on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Change<'a> {
+    pub lift_rule: u32,
+    /// As in [`Lift::new`].
+    pub cm: &'a [i16],
+    /// The number of its rule, and the fields as in [`Grounds::new`].
+    pub grounds: Option<(u32, &'a [Option<Ground>])>,
+}
+
+/// A block of the game, only lifted: as [`change_block`].
 ///
 /// # Errors
-/// [`LiftError`]: another rule, no such block, other heights than its footprint has points, or what comes out is no shape.
+/// As [`change_block`].
 pub fn lift_block(
     rule: u32,
     catalog: &Catalog,
@@ -101,13 +116,38 @@ pub fn lift_block(
     cm: &[i16],
     read: &dyn Fn(&str) -> Result<Vec<u8>, String>,
 ) -> Result<Lifted, LiftError> {
-    if rule != LIFT_RULE {
-        return Err(LiftError::Rule(rule));
+    let change = Change {
+        lift_rule: rule,
+        cm,
+        grounds: None,
+    };
+    change_block(&change, catalog, environment, block, read)
+}
+
+/// A block of the game, changed: the whole way from what somebody has passed on to the files that are driven on. `read`: a file of the game by its path.
+///
+/// # Errors
+/// [`LiftError`]: another rule, no such block, other heights or fields than its footprint has, or what comes out is no shape.
+pub fn change_block(
+    change: &Change<'_>,
+    catalog: &Catalog,
+    environment: Environment,
+    block: u8,
+    read: &dyn Fn(&str) -> Result<Vec<u8>, String>,
+) -> Result<Lifted, LiftError> {
+    if change.lift_rule != LIFT_RULE {
+        return Err(LiftError::Rule(change.lift_rule));
+    }
+    if let Some((rule, _)) = change.grounds.filter(|g| g.0 != GROUND_RULE) {
+        return Err(LiftError::GroundRule(rule));
     }
     let piece = catalog.env(environment).pieces.get(&block);
     let found = piece.and_then(|p| Some((p, catalog.shape(p)?)));
     let (piece, footprint) = found.ok_or(LiftError::NoSuchBlock(block))?;
-    let lift = Lift::new([footprint.sx(), footprint.sz()], cm)?;
+    let cells = [footprint.sx(), footprint.sz()];
+    let lift = Lift::new(cells, change.cm)?;
+    let grounds = change.grounds.map(|(_, all)| Grounds::new(cells, all));
+    let grounds = grounds.transpose()?;
     let mut told = Told::default();
     let mut shapes = [None, None];
     for (to, form) in shapes.iter_mut().zip(forms(environment, piece)) {
@@ -117,7 +157,7 @@ pub fn lift_block(
         let path = collision_file(&form.model);
         let fail = |e: String| LiftError::File(path.clone(), e);
         let base = Hzc::parse(&read(&path).map_err(fail)?).map_err(|e| fail(e.to_string()))?;
-        let shape = lift_ground(&base, &lift, form.is_on_the_ground)?;
+        let shape = change_ground(&base, &lift, grounds.as_ref(), form.is_on_the_ground)?;
         let limit = (i32::from(footprint.sy()) - 1) * LAYER + FOUND;
         let has_pillars = !form.is_on_the_ground && piece.combo_parts.is_some();
         told.look_at(&shape, &lift, &form, limit);
