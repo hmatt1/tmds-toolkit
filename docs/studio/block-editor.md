@@ -280,7 +280,7 @@ The rule is there ([own-blocks.md](own-blocks.md) 4): a drive belongs to the che
 
 ## 5. The real game, in one line
 
-Below on the right, small and grey, always there: *Real DS: fine*, or *Real DS: may stutter*. **Grey as well if it is the second:** the first hill of 1 m has 132 triangles already, and nobody who only plays here has done anything wrong. Yellow is for whoever makes a copy of the game. A click says what that means and has the numbers: near, far, triangles to drive on. (Built so; pictures and room in the memory come with *Paint*.) The numbers stood in the line at first, *132 of about 100 triangles*, and said nothing to a beginner.
+Below on the right, small and grey, always there: *Real DS: fine*, or *Real DS: may stutter*. **Until the look is written into the file (7.4) each block that is not as the game has it says *Real DS: not yet*,** and a click says why: a copy shows the game's block, and one drives on theirs. **Grey as well if it is the second:** the first hill of 1 m has 132 triangles already, and nobody who only plays here has done anything wrong. Yellow is for whoever makes a copy of the game. A click says what that means and has the numbers: near, far, triangles to drive on. (Built so; pictures and room in the memory come with *Paint*.) The numbers stood in the line at first, *132 of about 100 triangles*, and said nothing to a beginner.
 
 | | Good | More than the game itself has |
 |---|---|---|
@@ -390,7 +390,7 @@ Four sketches were drawn by a script, with a road of our own and with the ways t
 - ***As it was* has a sign and no picture:** our *Road* is not always what was there, and the top of Stadium's picture of it has advertisements.
 - **The three cars** say how fast they are two blocks behind a painted one. The whole plain straight as a boost, in km/h for the three speeds: Stadium 199, 229, 293 become 236, 260, 336; Desert 236, 263, 311 become 280, 297, 318; Rally 228, 245, 252 become 248, 251, 252, where the fastest gains nothing. Grass takes 3 to 10 of them.
 - **Each of the 174 blocks that the editor offers takes both grounds** (`paint_on_every_block`).
-- **Real DS** says *not yet* for a painted block, and why. `tmds blocks into-game` takes one, though, and says only that the game's own block is seen there.
+- **Real DS** says *not yet*, as for a hill (5).
 - **On a phone on its side** the tabs are above, beside the name: each row next to the picture counts there.
 
 **The plan, and what is known for it:**
@@ -422,6 +422,50 @@ Four sketches were drawn by a script, with a road of our own and with the ways t
 
 **Decided:** *Boost* in the first step, and no *Road* in Rally.
 
+### 7.4 The look into the file, and so into the real game (a plan, nothing of it is built)
+
+**The way is there already, only nobody goes it.** `LiftedBase::model` makes the look, `Thing::write` a `.glb` of it, and `block_looks` ([model-import.md](model-import.md) 14) makes of that what the DS reads. **(tried)** by a test that was thrown away: all 262 forms that the editor offers, as they are, with a hill of 1 m, and with a row of grass on it, near and far. Each came through, and all corners have directions and none a fixed colour, so the light should be the game's at each time of day.
+
+**What is written:** `ground.glb` and `raised.glb` for each form that has a shape of its own, the near model and the one for the distance in the same file, with our notes, and their checksums in `made`. Never the DS's own form: whoever makes a copy makes that anew (own-blocks.md 1).
+
+- **The recipe stays what counts,** the look is only what comes out of it. The window goes on showing the block by its recipe, in the light of the moment. A look that `made` does not name was changed elsewhere, and stays what is seen (8).
+- **The far model** is lifted with every other point (`Lift::for_the_distance`), and paint goes there as well (tried).
+- **The arrows of a boost** need the way of the road (`LiftedBase::turn`), which so far only the window works out.
+
+**What a DS has to draw** (tried, polygons and corners as they are sent; a picture has room for 2048 and 6144, and **Stadium's races run out of corners first**):
+
+| | Near, as it is | Near, hill of 1 m | Far, as it is and with the hill | Hills with more polygons than any of the game's blocks there |
+|---|---|---|---|---|
+| Stadium's plain straight | 12, 44 corners | 88, 204 corners | 5, 18 | |
+| Half of Stadium's forms have up to | 122, 328 | 240, 624 | 45, 62 | 13 of 97 near; 6 far, 5 of them without a hill, too |
+| Desert's | 114, 328 | 203, 545 | 56, 70 | 1 of 110, 0 |
+| Rally's | 52, 134 | 112, 328 | 26, 38 | 2 of 55, 1 |
+
+Ten such straights in one picture are 1600 corners more, and a race in Stadium has 3257 on average. So the DS line counts corners, too. **Strips** are the writer's work; squares stay squares.
+
+**Pictures.** The block keeps the game's, for nothing. Paint costs 2048 bytes for each picture that is not the environment's, once for all blocks:
+
+| | Grass | Boost |
+|---|---|---|
+| Stadium | 2048, and coarser: 64 x 64 for 128 x 128. **It could be free:** the landscape's `grass` is loaded before the blocks (read, `ov002_track_scene.cpp:253-279`), and the game takes what has the same name. The writer only looks at blocks so far | free |
+| Desert | 2048 | 2048 |
+| Rally | free | 2048 |
+
+**It may not be given away.** With the look the file has the game's own shape and pictures in it. The rule is there (own-blocks.md 1.1): `made_from` says it, now with `"look": true` as well, `something_of_the_game` is *yes*, and *Share* and the patch refuse. A copy of one's own game is for oneself. What can be passed on later is the recipe alone (8), without shapes and looks.
+
+**What it costs:** half of the looks are up to 70 KB for each height, the largest 203 KB, before packing; the straight with a row of grass has 6 KB without them. 15 ms for each height, 30 at most (release, one core). A browser was not measured.
+
+**Steps:**
+
+1. **Before the editor goes live: it can open a file with such a look.** Today `MadeBlock::of_file` refuses each file that has one. A tab of that version would refuse what the next version stores. So: a look that `made` names is no reason to refuse, and it is left out when the block is stored again. Shapes are compared as today, looks by their checksum only.
+2. **The first step: `tmds blocks lift` writes the look,** by one function in `tmds_models::lifted`. No window, nothing in `open/`. Tests: all forms through `block_looks`; a level block is the game's, corner by corner; and the look drawn from the DS's form is the one in the window, at each time of day.
+3. **The window writes it** with each version that it stores. If a browser takes too long for that, only when somebody leaves the editor. What a closing tab leaves (7.2, 11) stays without one: no game is at hand there. The DS line says *fine* or *may stutter* again.
+
+**For part 4** (`open/`, `into-game`), as wishes: refuse paint only if the file has no look for it; take the landscape's pictures as known ones; say corners as well as polygons.
+
+**To be seen in the emulator, before any of this is called ready:** a hill, near and far, and the moment one takes over from the other; two of them side by side, and one beside the game's own straight; grass and boost in each environment, each picture right and the landscape's still there; the same at sunset and by night; one level up; in the game's editor as well; and a track with ten hills, whether anything is missing in the picture.
+
+**To decide:** the look in the file (proposed), or made out of the recipe only when a copy is made. The second keeps files small and the game's pictures out of them. But then every program that shows a block has to know the recipe, and one that doesn't shows the flat block. 8 says already that looks are always written out.
 ## 8. Where it is kept, and whom one can give it to
 
 **Built:** `blocks/recipe.rs`: reading, writing and making it (`Recipe`); `BlockFile::recipe` and `set_recipe`.

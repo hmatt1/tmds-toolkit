@@ -218,17 +218,17 @@ pub fn is_rich(now: Counts) -> bool {
     now.iter().zip(GOOD).any(|(n, good)| *n > good)
 }
 
-/// What that means, in one line. The numbers are for whoever clicks on it.
-pub fn real_ds(now: Counts, is_painted: bool) -> &'static str {
-    match (is_painted, is_rich(now)) {
-        (true, _) => "Real DS: not yet",
+/// What that means, in one line. The numbers are for whoever clicks on it. `is_level`: the block is as the game has it.
+pub fn real_ds(now: Counts, is_level: bool) -> &'static str {
+    match (is_level, is_rich(now)) {
+        (false, _) => "Real DS: not yet",
         (_, true) => "Real DS: may stutter",
         (_, false) => "Real DS: fine",
     }
 }
 
-/// Nothing writes its look into a copy.
-pub const NOT_PAINTED: &str = "A painted block can't go into a copy of the real game yet: there it would drive like grass or a boost, and look like the road.";
+/// Nothing writes the look of a changed block into its file, so a copy has the game's.
+pub const NOT_YET: &str = "This block is not ready for a copy of the real game yet: there one would see the game's own block and drive on yours. A hill would not be seen, and grass would look like road.";
 
 pub fn real_ds_more(now: Counts) -> [String; 5] {
     let means = match is_rich(now) {
@@ -257,9 +257,9 @@ mod tests {
             [100, 150, 98, -100, 0].map(metres),
             ["1 m", "1.5 m", "0.98 m", "-1 m", "0 m"]
         );
-        assert_eq!(real_ds([112, 40, 90], false), "Real DS: fine");
-        assert_eq!(real_ds([84, 40, 144], false), "Real DS: may stutter");
-        assert_eq!(real_ds([84, 40, 144], true), "Real DS: not yet");
+        assert_eq!(real_ds([112, 40, 90], true), "Real DS: fine");
+        assert_eq!(real_ds([84, 40, 144], true), "Real DS: may stutter");
+        assert_eq!(real_ds([84, 40, 90], false), "Real DS: not yet");
         assert!(is_rich([112, 60, 90]));
         // Even slopes rise by whole centimetres from point to point.
         assert_eq!([98, 152, 100, 335].map(about), [100, 150, 100, 335]);

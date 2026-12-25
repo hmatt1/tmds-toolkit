@@ -527,7 +527,7 @@ impl TracksView {
             }
             _ => ("Getting the block…".to_owned(), GOOD),
         };
-        let (counts, is_painted) = (w.counts, w.block.is_painted());
+        let (counts, is_level) = (w.counts, w.block.is_level());
         let name = {
             let s = self.playback.state();
             Arc::clone(s.block_name(w.number).unwrap_or(&w.block.name))
@@ -542,7 +542,7 @@ impl TracksView {
             let right = egui::Layout::right_to_left(egui::Align::Center);
             ui.with_layout(right, |ui| {
                 if let Some(counts) = counts {
-                    let text = words::real_ds(counts, is_painted);
+                    let text = words::real_ds(counts, is_level);
                     let hover = "Only if you want to put the block into a copy of the real game. Here it makes no difference";
                     let before = ui.visuals().override_text_color;
                     let weak = ui.visuals().weak_text_color();
@@ -553,8 +553,8 @@ impl TracksView {
                         w.ui.visuals_mut().override_text_color = None;
                         w.ui.set_max_width(280.0);
                         w.ui.vertical(|ui| {
-                            if is_painted {
-                                ui.strong(words::NOT_PAINTED);
+                            if !is_level {
+                                ui.strong(words::NOT_YET);
                             }
                             for line in words::real_ds_more(counts) {
                                 ui.label(line);
