@@ -1,16 +1,36 @@
-//! An ordinary zip file, not squeezed, in the one way in which it is written here (`docs/studio/own-blocks.md` 1), as the exported library is: entries one behind the
-//! other without gaps or overlaps, every field the same as it would be written again. So nothing in it can be larger than the file, and nothing can be hidden between the entries.
+//! An ordinary zip file, not squeezed, in the one way in which our own files are written: a block (`docs/studio/own-blocks.md` 1) and an exported library (`docs/studio/library.md` 5.1).
+//! Entries stand one behind the other without gaps or overlaps, and every field is the same as it would be written again. So nothing in it can be larger than the file, and nothing can
+//! be hidden between the entries. What the names may be is up to whoever reads it. The game's own archive is read by [`crate::vfs::ZipArchive`].
+//!
+//! **What is written may never change by a byte:** versions that are out there read it just as strictly.
 
 use std::ops::Range;
 
 const LOCAL: u32 = 0x0403_4B50;
-const LOCAL_LEN: usize = 30;
+/// How long the header before an entry's name is.
+pub const LOCAL_LEN: usize = 30;
 const CENTRAL: u32 = 0x0201_4B50;
 const CENTRAL_LEN: usize = 46;
 const END: u32 = 0x0605_4B50;
 const END_LEN: usize = 22;
 /// 1980-01-01, the first day there is: when something was made is nobody else's business.
 const DATE: u16 = 0x21;
+
+/// Why a file cannot be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unreadable {
+    /// Not laid out as [`pack`] does it.
+    Layout,
+    /// It has more entries than were asked for.
+    TooMany,
+}
+
+/// Whether a file begins as one whose first entry has this name. Its first [`LOCAL_LEN`] bytes and those of the name are enough to tell.
+pub fn begins_with(file: &[u8], name: &str) -> bool {
+    u32_at(file, 0) == Some(LOCAL)
+        && u16_at(file, 26).map(usize::from) == Some(name.len())
+        && file.get(LOCAL_LEN..LOCAL_LEN + name.len()) == Some(name.as_bytes())
+}
 
 fn u16_at(b: &[u8], at: usize) -> Option<u16> {
     let two = b.get(at..at.checked_add(2)?)?;
@@ -54,8 +74,11 @@ fn headers(name: &str, bytes: &[u8], at: usize) -> Option<[Vec<u8>; 2]> {
 }
 
 /// A zip file with these entries. `None`: too large for one.
-pub(super) fn pack(all: &[(&str, &[u8])]) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
+pub fn pack(all: &[(&str, &[u8])]) -> Option<Vec<u8>> {
+    // An exported library can have 256 MB: made at once in its full size.
+    let len =
+        |(name, bytes): &(&str, &[u8])| LOCAL_LEN + CENTRAL_LEN + 2 * name.len() + bytes.len();
+    let mut out = Vec::with_capacity(all.iter().map(len).sum::<usize>() + END_LEN);
     let mut directory = Vec::new();
     for (name, bytes) in all {
         let [local, central] = headers(name, bytes, out.len())?;
@@ -76,8 +99,17 @@ pub(super) fn pack(all: &[(&str, &[u8])]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// The names of all entries, and where their bytes are. `None`: it is not laid out as [`pack`] does it, or has more than `most` entries.
-pub(super) fn entries(zip: &[u8], most: usize) -> Option<Vec<(&str, Range<usize>)>> {
+/// The names of all entries, and where their bytes are. `most`: so many entries it may have.
+pub fn entries(zip: &[u8], most: usize) -> Result<Vec<(&str, Range<usize>)>, Unreadable> {
+    let (count, start, end) = directory(zip).ok_or(Unreadable::Layout)?;
+    if count > most {
+        return Err(Unreadable::TooMany);
+    }
+    all(zip, count, start, end).ok_or(Unreadable::Layout)
+}
+
+/// How many entries there are, and from where to where their directory goes.
+fn directory(zip: &[u8]) -> Option<(usize, usize, usize)> {
     // The end first: it says how many there are.
     let end = zip.len().checked_sub(END_LEN)?;
     let tail = &zip[end..];
@@ -88,9 +120,10 @@ pub(super) fn entries(zip: &[u8], most: usize) -> Option<Vec<(&str, Range<usize>
         && u16_at(tail, 8) == Some(count)
         && u16_at(tail, 20) == Some(0)
         && start.checked_add(size) == Some(end);
-    if !is_plain || usize::from(count) > most {
-        return None;
-    }
+    is_plain.then_some((count.into(), start, end))
+}
+
+fn all(zip: &[u8], count: usize, start: usize, end: usize) -> Option<Vec<(&str, Range<usize>)>> {
     let mut all = Vec::new();
     // Where the next local header has to be, and the next entry of the directory.
     let (mut local, mut at) = (0, start);
@@ -110,4 +143,41 @@ pub(super) fn entries(zip: &[u8], most: usize) -> Option<Vec<(&str, Range<usize>
         all.push((name, bytes));
     }
     (local == start && at == end).then_some(all)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Both checksums are of what the two writers made that were here before this one: the library's and the blocks'.
+    #[test]
+    fn not_a_byte_is_written_differently() {
+        let bytes: Vec<u8> = (0..=255).collect();
+        let these: [(&str, &[u8]); 4] = [
+            ("library.json", b"{}"),
+            ("Anna \u{1F3C1}", &bytes),
+            ("empty", b""),
+            ("files/a", b"PK\x05\x06"),
+        ];
+        let zip = pack(&these).unwrap();
+        let sum: String = crate::rom::sha1(&zip)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(sum, "af3e6b98ee065f43525817c63635a6827d6424ba");
+        assert_eq!(zip.capacity(), zip.len());
+
+        let back = entries(&zip, 4).unwrap();
+        let back: Vec<(&str, &[u8])> = back.into_iter().map(|(n, at)| (n, &zip[at])).collect();
+        assert_eq!(back, these);
+        assert_eq!(entries(&zip, 3), Err(Unreadable::TooMany));
+        // How many there are counts for nothing in a file that is none.
+        assert_eq!(entries(&zip[1..], 3), Err(Unreadable::Layout));
+        assert_eq!(entries(&pack(&[]).unwrap(), 0), Ok(Vec::new()));
+
+        let head = LOCAL_LEN + these[0].0.len();
+        assert!(begins_with(&zip[..head], "library.json"));
+        assert!(!begins_with(&zip[..head - 1], "library.json"));
+        assert!(!begins_with(&zip, "library.jso") && !begins_with(&zip, "library.jsoN"));
+    }
 }

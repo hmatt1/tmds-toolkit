@@ -12,7 +12,7 @@
 
 ## 1. The file: `name.tmdsblock`
 
-A plain zip file, not squeezed, laid out as strictly as the exported library (`library/bundle.rs`): one entry behind the other, nothing hidden between them. People can open it, and take the model out again. **An entry that this version doesn't know is skipped and kept** when the file is written again.
+A plain zip file, not squeezed, laid out as strictly as the exported library, by the same code (`tmds_core::plain_zip`): one entry behind the other, nothing hidden between them. People can open it, and take the model out again. **An entry that this version doesn't know is skipped and kept** when the file is written again.
 
 - **At most 256 entries.** A name has 1 to 64 letters, figures, `.`, `_`, `-` and `/`. No part of it is empty, `.` or `..`, no name is there twice (also not in other letters: `A` and `a`), and none is the folder of another one. The toolkit never uses a name as a path, but other programs do when somebody unpacks the file.
 

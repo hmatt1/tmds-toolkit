@@ -13,6 +13,7 @@
 //! - [`build`]: building tracks: the blocks in the editor's order, where one can stand and what it replaces.
 //! - [`blocks`]: blocks of one's own: what is driven on, checked and written in the game's form.
 //! - [`game_copy`]: a copy of the game with some of its files replaced, and the difference as a patch.
+//! - [`plain_zip`]: the zip files that we write ourselves: a block, an exported library.
 //! - [`names`]: what a name may be in our own files.
 //! - [`save`]: save files, read-only: recognising and checking one, its 60 track slots.
 //! - [`cars`]: cars and skins: models, vehicle parameters, assembly, rest pose, skin shop, viewer screens.
@@ -56,6 +57,7 @@ pub mod blocks;
 pub mod custom;
 pub mod game_copy;
 pub mod names;
+pub mod plain_zip;
 pub mod save;
 // B-core (M21): building tracks.
 pub mod build;

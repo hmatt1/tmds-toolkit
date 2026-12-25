@@ -13,7 +13,6 @@ mod file;
 pub mod lift;
 mod recipe;
 mod shape;
-mod zip;
 
 pub use block::{Look, OwnBlock, Part, Words};
 pub use check::{
