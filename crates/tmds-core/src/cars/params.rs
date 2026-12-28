@@ -123,6 +123,11 @@ macro_rules! numbers {
                 }
             }
 
+            /// Sets the number of a key, fx32 raw. Whether there is such a key.
+            pub fn set(&mut self, key: &str, raw: i32) -> bool {
+                self.slot(key.as_bytes()).map(|v| *v = raw).is_some()
+            }
+
             fn slot(&mut self, key: &[u8]) -> Option<&mut i32> {
                 $(if key == $key.as_bytes() {
                     return Some(&mut self.$field);

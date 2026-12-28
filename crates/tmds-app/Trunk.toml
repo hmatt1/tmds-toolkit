@@ -20,6 +20,9 @@ window.tmdsStart = async (canvasId) => {
     throw Object.assign(new Error(String((e && (e.stack || e.message)) || e)), { filesFailed: true });
   }
   await app.start_app(canvasId);
+  // For workers, which get this same program (src/host/team.rs). It is taken along now, out of the browser's cache: once a new version is there, nobody may have this
+  // one's files any more. Without it there are no workers.
+  fetch('{base}{js}').then((r) => r.ok ? r.blob() : null).then((b) => { if (b) window.tmdsProgram = URL.createObjectURL(b); }).catch(() => {});
   return app;
 };
 </script>

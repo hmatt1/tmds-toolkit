@@ -76,6 +76,91 @@ fn any_number_of_them_is_a_fair_choice() {
     }
 }
 
+/// Drives all there is to drive as workers would: each portion goes there and comes back as bytes. How many went.
+fn drive_all_elsewhere(s: &mut Session) -> usize {
+    let mut other: Option<(Portion, Elsewhere)> = None;
+    let mut n = 0;
+    while let Some(mut p) = s.next_portion() {
+        if other.as_ref().is_none_or(|(of, _)| !of.is_of_the_same(&p)) {
+            let [pack, world] = p.to_go_elsewhere().expect("it can go");
+            let there = Elsewhere::open(&pack, &world).expect("it is the same there");
+            other = Some((p.clone(), there));
+        }
+        let (_, there) = other.as_ref().expect("a worker");
+        // Some were begun here.
+        if n % 3 == 0 {
+            p.go(|| false);
+        }
+        let mut before = p.tries();
+        assert!(p.come_back(&there.drive(&before)) && p.tries().is_empty());
+        before.extend(p.done.iter().map(|d| d.0));
+        n += 1;
+        s.give_portion(p);
+    }
+    n
+}
+
+/// A worker's tries are the same as those that are driven here, to the last bit, and those that are not as in the training are found there as well.
+#[test]
+fn tries_can_be_driven_elsewhere() {
+    let pack = Arc::new(pack(&ground(), 150));
+    let [mut here, mut there] = [session(), session()];
+    for s in [&mut here, &mut there] {
+        s.open_crowd("A training", Arc::clone(&pack))
+            .expect("opens");
+    }
+    drive_all(&mut here);
+    assert!(drive_all_elsewhere(&mut there) > SINGLE);
+    let [a, b] = [&here, &there].map(|s| &s.state().crowds()[0]);
+    assert_eq!((a.count(), b.count().other), (b.count(), 15));
+    let ways =
+        |c: &Crowd| -> Vec<(u32, Way)> { c.ways().map(|(i, w)| (i, (**w).clone())).collect() };
+    assert!(ways(a) == ways(b));
+}
+
+/// What comes back is another thing, or only half of it: then the portion is as it was, and is driven here.
+#[test]
+fn what_comes_back_wrong_is_driven_here() {
+    let mut s = session();
+    s.open_crowd("A training", Arc::new(pack(&ground(), 80)))
+        .expect("opens");
+    let mut p = s.next_portion().expect("something to do");
+    let [pack_bytes, world] = p.to_go_elsewhere().expect("it can go");
+    let there = Elsewhere::open(&pack_bytes, &world).expect("the same");
+    let good = there.drive(&p.tries());
+    let twice = [&good[..], &good].concat();
+    let own = p.tries()[0];
+    let another = there.drive(&[if own == 0 { 1 } else { 0 }]);
+    for bad in [
+        &[][..],
+        &good[..good.len() - 1],
+        &good[1..],
+        &twice,
+        &another,
+        &[7; 40],
+    ] {
+        assert!(!p.come_back(bad));
+        assert_eq!(p.tries(), [own]);
+    }
+    // Any byte changed: an answer each time, and never a panic.
+    for at in (0..good.len()).step_by(7) {
+        let mut bad = good.clone();
+        bad[at] ^= 0x55;
+        p.clone().come_back(&bad);
+    }
+    assert!(p.come_back(&good));
+    s.give_portion(p);
+    drive_all(&mut s);
+    assert_eq!(s.state().crowds()[0].count().shown, 72);
+    // Numbers that nobody has do no harm there, and a worker never drives on another track, nor on half of one.
+    assert!(there.drive(&[80, u32::MAX]).is_empty());
+    let other = crate::made_up::other_ground().to_bytes().expect("bytes");
+    assert!(Elsewhere::open(&pack_bytes, &other).is_none());
+    for n in (0..world.len()).step_by(97) {
+        assert!(Elsewhere::open(&pack_bytes, &world[..n]).is_none());
+    }
+}
+
 #[test]
 fn tries_come_in_and_are_counted() {
     let mut s = session();

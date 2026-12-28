@@ -59,7 +59,7 @@ The game's file, saves and ghosts are read from the disk or the library, and nev
 1. The browser fetches `sw.js` anew with every visit of the page, past its own cache (`updateViaCache: 'none'`). The page asks for it as well, every hour in which it is looked at: an installed page may stay open for days.
 2. It has another version in it, so other bytes, and the browser installs it beside the old one. It fetches the new files while everything goes on.
 3. **As soon as all of them are there it takes over** (`skipWaiting`, `clients.claim`), without waiting for old pages to close. That is what most sites are afraid of, as an old page may want a file that only the old worker has. Ours cannot: a page loads its script
-   and its WebAssembly when it starts, and nothing after that. And one that is just starting finds them, as the version before is still stored.
+   and its WebAssembly when it starts, and nothing after that. (The workers that drive a training's tries get both from the page, which has kept them in memory.) And one that is just starting finds them, as the version before is still stored.
 4. The open page asks the worker for its version. If that is not its own, there is a line at the bottom of the window: **A new version is ready. Reload.** The line is not there while somebody drives or edits, or has something that is kept nowhere yet. It
    comes when that is over. Nothing else happens. (`Host::is_at_ease`. The track builder has to be asked there, too, once there is one.)
 

@@ -20,9 +20,26 @@ A training writes a pack ([ghost-pack.md](../formats/ghost-pack.md)): thousands 
 
 1. `Session::open_crowd` compares the track, takes the rows and is done, in under a millisecond. The timeline is as long as it will be from then on.
 2. The world is the same as for driving; `Common::fits` says whether it is theirs.
-3. `Session::next_portion` hands out work: one try each for the first 64, then about 15 ms of driving at once. The host has a thread for each core but two (`host/crew.rs`); in a browser the page does it itself, 12 ms between two pictures, and 4 while something plays. A
+3. `Session::next_portion` hands out work: one try each for the first 64, then about 15 ms of driving at once. The host has a thread for each core but two (`host/crew.rs`); in a browser workers do it (2.1). A
    portion can be stopped anywhere and goes on later.
 4. What stays of a try is its way (`crowd/way.rs`): every second step in 14 bytes, and 20 for each 16 of those. That is about 8 bytes for a step, where a decoded ghost takes 44. It is off by millimetres. For whoever wants the drive itself there are the buttons.
+
+### 2.1 In a browser
+
+A page on a plain server shares no memory with its workers, so they get messages (`host/team.rs`):
+
+- **The program** is the page's own, which the browser has compiled already. So there is no second one that could be of another version, and nothing more is loaded or stored. The page takes its script into memory when it starts, so that an old page has its own workers even
+  when a new version is out ([offline.md](offline.md)).
+- **The pack and the world** go there once, as bytes (`World::to_bytes`, at most 207 KB for a race). They are read back and compared before they go. Out there `Common::fits` looks again whether both belong together.
+- **Then only the numbers of tries,** two portions for each worker at a time, so that none waits for a picture. Their ways come back as bytes. Whether a try is the one in the training is found out there, by the same code; here it is looked at whether just what was asked for has come,
+  and whole.
+
+There are as many as the computer has cores, but for two: at least one, at most 8, on a phone 4. Under 60 tries there are none. They end when no try is missing any more, when the training or its track goes, and when somebody drives.
+
+**If they don't work,** the page drives the tries itself, 12 ms between two pictures and 4 while something plays, as it does until the first worker is ready. That is so when the browser refuses them, when they fail, and when none has said anything for 2 s. What a worker had that fails, says something wrong or is silent for 10 s is given to
+others. So there are never fewer tries, they only take longer. `tests/browser/crowds.py --workers refused` (or `broken`, `dead`) tries that.
+
+### 2.2 Everywhere
 
 A video has all that were wanted: it waits for those that were still to come, and drives them on all cores but two meanwhile (`tracks/film.rs`).
 
@@ -81,7 +98,21 @@ While the pictures are made the memory stays the same. The four were made one af
 
 Once, at full load, a picture took 10 to 18 ms with 2469. All tries came out the same.
 
-**In a browser,** the same day at 74 to 96 % load, Chrome without a window, 1920 x 1080, all of the track in view while the race plays. *Ours* is the time of our own code for a picture; *slowed down* is what Chrome does to its processor to be like a slower computer:
+**In a browser,** 2026-12-27 at 13 to 63 % load, on the same computer, 1000 tries of the real training. Before, the page drove them itself; now up to 8 workers do (2.1). Counted by the page from before the click on *Watch them*. *Slowed down* is what Chrome does to its processor to be like a slower
+computer. That holds only for the page, so the workers wait after each answer as long as they would have needed more:
+
+| Slowed down | Cores | Before: 100 there after | All | Now: 100 there after | All |
+|---|---|---|---|---|---|
+| no | 32 | 1.3 s | 7.5 s | 0.9 s | 2.1 s |
+| 2 times | 32 | 2.7 s | 22.9 s | 1.0 s | 2.4 s |
+| 4 times | 32 | 8.0 s | 72.2 s | 1.7 s | 4.3 s |
+| 2 times | 4, so 2 workers | not measured | not measured | 2.3 s | 6.2 s |
+| 4 times | 4, so 2 workers | not measured | not measured | 2.9 s | 12.3 s |
+
+From 1000 to 5000 it takes 3.4 s more, and took 29.8 s; slowed down 4 times with 4 cores and at a higher load it was 49 s. Edge is within a second of all of these; without workers its first 100 came after 2.5 s once. When workers are refused, 1000 take 7.3 s, as before.
+It is still 1000 at first: a phone has not been measured, and more is one click away.
+
+**The pictures,** with the page driving the tries, 2026-12-25 at 74 to 96 % load, Chrome without a window, 1920 x 1080, all of the track in view while the race plays. *Ours* is the time of our own code for a picture:
 
 | Tries | Slowed down | All there after | Ours without lines | With lines | Pictures a second with lines |
 |---|---|---|---|---|---|
@@ -91,7 +122,7 @@ Once, at full load, a picture took 10 to 18 ms with 2469. All tries came out the
 | 1000 | 2 times | 37 s | 14 ms | 15 ms | 68 |
 | 1000 | 4 times | 111 s | 35 ms | 38 ms | 25 |
 
-The first one is seen after 0.5 to 0.7 s everywhere. Edge is the same. So it is not the pictures that set the limit in a browser, but how long the tries take to come in, as one thread drives them all. Hence 1000 at first, and 5000 at most.
+Edge is the same. So it is not the pictures that set the limit in a browser, but how long the tries take to come in, and the memory of a phone.
 
 **A computer without a graphics card of its own,** by counting and not measured: the simple car has 446 triangles, and such a one takes 8 ms for a picture with 1.1 million triangles and 35 ms with 6.5 million ([model-import.md](model-import.md) 13), so the cars alone take about 8 ms with 2469, 13 ms with 5000 and 24 ms with 10 000, and the track and the lines come on top.
 

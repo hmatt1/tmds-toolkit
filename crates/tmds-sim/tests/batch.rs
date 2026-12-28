@@ -138,6 +138,18 @@ fn races() -> Vec<(String, World)> {
         .collect()
 }
 
+/// For a browser's workers: `to_bytes` gives nothing where what is read back is not equal in every field.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn every_race_can_be_carried_as_bytes() {
+    let mut most = 0;
+    for (name, world) in races() {
+        let bytes = world.to_bytes().unwrap_or_else(|| panic!("{name}"));
+        most = most.max(bytes.len());
+    }
+    eprintln!("at most {most} bytes");
+}
+
 #[test]
 #[ignore = "needs TMDS_ROM"]
 fn a_batch_is_single_steps_on_the_races() {

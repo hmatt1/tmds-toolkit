@@ -38,7 +38,7 @@ fn before_more(all: usize, in_a_browser: bool) -> Option<String> {
     }
     let mut out = match in_a_browser {
         true => format!(
-            "In a browser more than {} take a while to come in, on a slow computer minutes.",
+            "In a browser more than {} take a while to come in, on a slow computer a minute or more.",
             grouped(USUAL_TRIES)
         ),
         false => format!(
